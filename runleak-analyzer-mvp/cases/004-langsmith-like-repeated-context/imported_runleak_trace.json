@@ -1,7 +1,8 @@
 {
   "case_id": "ls-trace-004",
-  "label": "Doc Q&A Demo Session (imported via langsmith-like)",
-  "task": "Document Q&A Chain",
+  "label": "Imported synthetic fixture. Not customer data.",
+  "data_classification": "imported_synthetic_fixture",
+  "task": "Document Q&A Chain (imported via langsmith-like)",
   "run_type": "bad",
   "estimated_total_cost_usd": 0.25,
   "total_input_tokens": 74900,

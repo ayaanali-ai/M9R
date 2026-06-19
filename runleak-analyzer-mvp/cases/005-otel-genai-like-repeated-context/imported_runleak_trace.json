@@ -1,7 +1,8 @@
 {
   "case_id": "otel-trace-005",
-  "label": "Imported OTel GenAI-like trace (imported via otel-genai-like)",
-  "task": "imported from OTel GenAI spans",
+  "label": "Imported synthetic fixture. Not customer data.",
+  "data_classification": "imported_synthetic_fixture",
+  "task": "imported from OTel GenAI spans (imported via otel-genai-like)",
   "run_type": "bad",
   "estimated_total_cost_usd": 0.24,
   "total_input_tokens": 74500,
