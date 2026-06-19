@@ -1,0 +1,268 @@
+"use client";
+
+import { useState, useCallback } from "react";
+import Link from "next/link";
+import { analyzeTrace, type AnalyzerResult } from "@/lib/analyzer";
+
+const SAMPLE_TRACE = [
+  "model=gpt-4o input_tokens=4500 output_tokens=1200 task=file_classification repeated_context=true",
+  "model=gpt-4o input_tokens=3200 output_tokens=2800 raw_dump=true task=code_analysis",
+  "model=claude-3-opus input_tokens=5600 output_tokens=3400 planning_loop=true retry=true task=research",
+  "model=gpt-4o-mini input_tokens=800 output_tokens=200 cache_miss=true task=search",
+  "model=gpt-4o input_tokens=4200 output_tokens=5100 task=code_generation",
+  "model=claude-3-opus input_tokens=7800 output_tokens=4200 planning_loop=true task=planning",
+  "model=gpt-4o input_tokens=1500 output_tokens=600 retry=true task=extract",
+  "model=gpt-4o input_tokens=6400 output_tokens=3800 raw_dump=true task=code_review",
+  "model=claude-3-opus input_tokens=8900 output_tokens=5600 repeated_context=true planning_loop=true task=analysis",
+  "model=gpt-4o-mini input_tokens=400 output_tokens=150 cache_miss=true task=lookup",
+].join("\n");
+
+const severityColor: Record<string, string> = {
+  "Repeated Context": "border-red/30 text-red",
+  "Tool Output Bloat": "border-orange-500/30 text-orange-400",
+  "Cache Misses": "border-yellow-500/30 text-yellow-400",
+  "Model Overkill": "border-purple-500/30 text-purple-400",
+  "Planning Loops": "border-red/30 text-red",
+  "Raw File Dumps": "border-orange-500/30 text-orange-400",
+  "Retries": "border-red/30 text-red",
+};
+
+function LeakBadge({ type }: { type: string }) {
+  const colors = severityColor[type] || "border-zinc-700 text-zinc-400";
+  return (
+    <span className={`inline-flex items-center gap-1 px-2 py-0.5 rounded text-[11px] font-mono border ${colors}`}>
+      <span className="w-1 h-1 rounded-full bg-current" />
+      {type}
+    </span>
+  );
+}
+
+export default function DemoPage() {
+  const [traceText, setTraceText] = useState(SAMPLE_TRACE);
+  const [result, setResult] = useState<AnalyzerResult | null>(null);
+  const [copied, setCopied] = useState(false);
+  const [analyzing, setAnalyzing] = useState(false);
+
+  const handleAnalyze = useCallback(() => {
+    setAnalyzing(true);
+    const lines = traceText.split("\n").filter(l => l.trim());
+    const res = analyzeTrace({ lines });
+    setResult(res);
+    setAnalyzing(false);
+  }, [traceText]);
+
+  const handleCopy = useCallback(() => {
+    if (!result) return;
+    const text = [
+      `RunLeak Leak Report`,
+      `Leak Score: ${result.leakScore}/100`,
+      `Baseline Cost: $${result.baselineCost}`,
+      `Optimized Cost: $${result.optimizedCost}`,
+      `Net Savings: $${result.netSavings} (${result.savingsPercent}%)`,
+      `Waste: ${result.wastePercent}%`,
+      `Top Leak: ${result.topLeakCategory}`,
+      ``,
+      `Fix Plan:`,
+      ...result.fixPlan.map(f => `  • ${f}`),
+    ].join("\n");
+    navigator.clipboard.writeText(text);
+    setCopied(true);
+    setTimeout(() => setCopied(false), 2000);
+  }, [result]);
+
+  return (
+    <div className="min-h-screen bg-black text-white">
+      <nav className="border-b border-[#1a1a1a] bg-black/80 backdrop-blur-sm">
+        <div className="mx-auto max-w-6xl px-6 h-14 flex items-center justify-between">
+          <Link href="/" className="flex items-center gap-1.5">
+            <span className="w-5 h-5 rounded bg-lime flex items-center justify-center">
+              <span className="text-black text-xs font-bold">R</span>
+            </span>
+            <span className="text-base font-semibold tracking-tight">
+              <span className="text-lime">Run</span>Leak
+            </span>
+          </Link>
+          <div className="flex items-center gap-5 text-sm">
+            <Link href="/report/sample" className="text-muted hover:text-white transition-colors">Sample Report</Link>
+            <Link
+              href="/submit"
+              className="bg-lime text-black px-4 py-1.5 rounded-md font-semibold text-sm hover:bg-[#b8e030] transition-colors"
+            >
+              Submit trace
+            </Link>
+          </div>
+        </div>
+      </nav>
+
+      <main className="mx-auto max-w-6xl px-6 py-12">
+        <div className="mb-10">
+          <div className="flex items-center gap-2 text-xs text-muted font-mono mb-2">
+            <span className="w-2 h-2 rounded-full bg-lime" />
+            Free Leak Report
+          </div>
+          <h1 className="text-3xl sm:text-4xl font-bold mb-2">Analyze your trace</h1>
+          <p className="text-muted text-sm">Paste an agent trace or use the sample below.</p>
+        </div>
+
+        <div className="grid lg:grid-cols-2 gap-8">
+          <div>
+            <div className="flex items-center justify-between mb-3">
+              <label className="text-xs font-mono text-muted uppercase tracking-wider">Agent Trace</label>
+              <button
+                onClick={() => setTraceText(SAMPLE_TRACE)}
+                className="text-xs text-lime hover:underline font-mono"
+              >
+                Load sample
+              </button>
+            </div>
+            <div className="relative">
+              <textarea
+                value={traceText}
+                onChange={(e) => setTraceText(e.target.value)}
+                className="w-full h-64 md:h-80 bg-[#111] border border-[#222] rounded-lg p-4 text-sm font-mono text-white placeholder:text-muted focus:outline-none focus:border-lime/40 resize-y scrollbar-thin"
+                placeholder="Paste your agent trace here..."
+                spellCheck={false}
+              />
+              <div className="absolute bottom-3 right-3 text-[10px] font-mono text-muted bg-[#111] px-1.5 py-0.5 rounded">
+                {traceText.split("\n").filter(l => l.trim()).length} lines
+              </div>
+            </div>
+            <button
+              onClick={handleAnalyze}
+              disabled={analyzing || !traceText.trim()}
+              className="mt-3 w-full bg-lime text-black px-6 py-3 rounded-md font-bold text-sm hover:bg-[#b8e030] transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
+            >
+              {analyzing ? "Analyzing..." : "Analyze trace"}
+            </button>
+          </div>
+
+          <div>
+            <div className="flex items-center justify-between mb-3">
+              <h2 className="text-xs font-mono text-muted uppercase tracking-wider">
+                {result ? "Leak Report" : "Waiting for trace..."}
+              </h2>
+              {result && (
+                <button
+                  onClick={handleCopy}
+                  className="text-xs text-lime hover:underline font-mono"
+                >
+                  {copied ? "Copied!" : "Copy report"}
+                </button>
+              )}
+            </div>
+
+            {!result ? (
+              <div className="h-64 md:h-80 bg-[#0d0d0d] border border-[#1a1a1a] rounded-lg flex items-center justify-center">
+                <div className="text-center text-muted">
+                  <p className="text-sm">Paste a trace and click Analyze</p>
+                  <p className="text-xs mt-2">or use the sample trace to see a demo</p>
+                </div>
+              </div>
+            ) : (
+              <div className="space-y-3 max-h-[32rem] overflow-y-auto pr-1 scrollbar-thin">
+                <div className="bg-[#0d0d0d] border border-[#1a1a1a] rounded-lg p-4">
+                  <div className="flex items-center justify-between mb-4">
+                    <div>
+                      <div className="text-[11px] text-muted mb-0.5 font-mono">Leak Score</div>
+                      <div className={`text-2xl font-bold ${result.leakScore > 60 ? "text-red" : result.leakScore > 30 ? "text-yellow-400" : "text-green"}`}>
+                        {result.leakScore}/100
+                      </div>
+                    </div>
+                    <div className="text-right">
+                      <div className="text-[11px] text-muted mb-1 font-mono">Top leak</div>
+                      <LeakBadge type={result.topLeakCategory} />
+                    </div>
+                  </div>
+
+                  <div className="text-[11px] font-mono text-muted mb-2 uppercase tracking-wider">What happened</div>
+                  <div className="grid grid-cols-2 gap-2 mb-4">
+                    <div className="bg-[#111] border border-[#222] rounded p-2.5">
+                      <div className="text-[10px] text-muted">Baseline</div>
+                      <div className="text-base font-bold">${result.baselineCost}</div>
+                    </div>
+                    <div className="bg-[#111] border border-[#222] rounded p-2.5">
+                      <div className="text-[10px] text-muted">Optimized</div>
+                      <div className="text-base font-bold text-green">${result.optimizedCost}</div>
+                    </div>
+                    <div className="bg-[#111] border border-[#222] rounded p-2.5">
+                      <div className="text-[10px] text-muted">Waste</div>
+                      <div className="text-base font-bold text-red">{result.wastePercent}%</div>
+                    </div>
+                    <div className="bg-[#111] border border-[#222] rounded p-2.5">
+                      <div className="text-[10px] text-muted">Net savings</div>
+                      <div className="text-base font-bold text-green">${result.netSavings} ({result.savingsPercent}%)</div>
+                    </div>
+                  </div>
+
+                  <div className="text-[10px] text-muted font-mono">Analysis overhead: ${result.optimizerOverhead}</div>
+                </div>
+
+                {result.categories.length > 0 && (
+                  <div className="bg-[#0d0d0d] border border-[#1a1a1a] rounded-lg p-4">
+                    <div className="text-[11px] font-mono text-muted mb-3 uppercase tracking-wider">Where it leaked</div>
+                    <div className="space-y-1.5">
+                      {result.categories.map((cat) => (
+                        <div key={cat.name} className="flex items-center justify-between bg-[#111] border border-[#222] rounded p-2.5">
+                          <LeakBadge type={cat.name} />
+                          <div className="text-right">
+                            <div className="text-xs font-mono">{cat.wasteTokens.toLocaleString()} tokens</div>
+                            <div className="text-[10px] text-muted">${cat.wasteCost.toFixed(4)}</div>
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
+
+                <div className="bg-[#0d0d0d] border border-[#1a1a1a] rounded-lg p-4">
+                  <div className="text-[11px] font-mono text-muted mb-3 uppercase tracking-wider">How to fix</div>
+                  <ul className="space-y-2">
+                    {result.fixPlan.map((fix, i) => (
+                      <li key={i} className="text-xs text-muted flex items-start gap-2 leading-relaxed">
+                        <span className="text-green shrink-0 mt-0.5">→</span>
+                        <span>{fix}</span>
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+
+                {result.timeline.length > 0 && (
+                  <div className="bg-[#0d0d0d] border border-[#1a1a1a] rounded-lg p-4">
+                    <div className="text-[11px] font-mono text-muted mb-3 uppercase tracking-wider">Timeline</div>
+                    <div className="space-y-0.5 max-h-40 overflow-y-auto scrollbar-thin">
+                      {result.timeline.map((entry) => (
+                        <div key={entry.step} className={`flex items-center gap-2.5 text-[11px] font-mono p-1.5 rounded ${entry.isLeak ? "bg-red/[0.03]" : ""}`}>
+                          <span className="text-muted w-5 shrink-0 text-[10px]">#{entry.step}</span>
+                          {entry.isLeak ? (
+                            <span className="text-red shrink-0">●</span>
+                          ) : (
+                            <span className="text-muted shrink-0">○</span>
+                          )}
+                          <span className="text-muted truncate flex-1">{entry.description}</span>
+                          <span className="text-muted shrink-0">{entry.tokens}t</span>
+                          <span className="text-muted shrink-0 w-10 text-right">${entry.cost.toFixed(4)}</span>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
+
+                <div className="text-center pt-3">
+                  <Link
+                    href="/submit"
+                    className="bg-lime text-black px-6 py-2.5 rounded-md font-bold text-sm hover:bg-[#b8e030] transition-colors inline-flex items-center gap-2"
+                  >
+                    Submit your trace for a full report
+                    <svg width="12" height="12" viewBox="0 0 16 16" fill="none">
+                      <path d="M6 3L11 8L6 13" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"/>
+                    </svg>
+                  </Link>
+                </div>
+              </div>
+            )}
+          </div>
+        </div>
+      </main>
+    </div>
+  );
+}
