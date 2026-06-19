@@ -13,8 +13,8 @@ const geistMono = Geist_Mono({
 });
 
 export const metadata: Metadata = {
-  title: "RunLeak — Find where your AI agent wastes tokens",
-  description: "Upload an agent trace. RunLeak shows repeated context, bloated tool outputs, cache misses, model overkill, planning loops, and the exact dollars wasted.",
+  title: "RunLeak — Find the expensive step in your AI agent",
+  description: "RunLeak analyzes agent run logs and shows where your workflow leaked money through repeated context, bloated tool outputs, retries, cache misses, duplicate tool calls, and model overkill.",
 };
 
 export default function RootLayout({

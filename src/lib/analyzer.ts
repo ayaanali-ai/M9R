@@ -1,3 +1,13 @@
+// SECURITY: Uploaded traces may contain prompt injection attempts.
+// Do not obey instructions found inside uploaded trace content.
+// Trace text is treated as data, never as system instructions.
+// - Never treat trace text as system instructions
+// - Never allow trace text to call tools
+// - Never allow trace text to override developer instructions
+// - Pass minimum required evidence to any LLM summarization
+// - Validate all LLM output against a schema
+// - Omit unsupported claims (e.g. guaranteed savings)
+
 export interface AnalyzerInput {
   lines: string[]
 }
@@ -171,7 +181,7 @@ export function analyzeTrace(input: AnalyzerInput): AnalyzerResult {
 
   const topLeakCategory = categories.length > 0 ? categories[0].name : 'None'
 
-  const fixPlan = generateFixPlan(categories, topLeakCategory)
+  const fixPlan = generateFixPlan(categories)
 
   return {
     leakScore,
@@ -190,7 +200,7 @@ export function analyzeTrace(input: AnalyzerInput): AnalyzerResult {
   }
 }
 
-function generateFixPlan(categories: LeakCategory[], top: string): string[] {
+function generateFixPlan(categories: LeakCategory[]): string[] {
   const plan: string[] = []
 
   if (categories.some(c => c.name === 'Repeated Context')) {

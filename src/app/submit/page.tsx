@@ -2,6 +2,7 @@
 
 import { useState } from "react";
 import Link from "next/link";
+import Nav from "@/components/Nav";
 
 const AGENT_TYPES = [
   "coding agent",
@@ -36,7 +37,7 @@ export default function SubmitPage() {
 
   const handleChange = (e: React.ChangeEvent<HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement>) => {
     const { name, value } = e.target;
-    setForm(prev => ({ ...prev, [name]: value }));
+    setForm((prev) => ({ ...prev, [name]: value }));
   };
 
   const handleSubmit = async (e: React.FormEvent) => {
@@ -100,10 +101,7 @@ export default function SubmitPage() {
           <p className="text-muted text-sm mb-6 leading-relaxed">
             Your trace was submitted. RunLeak will send a leak report if the trace has enough usable data.
           </p>
-          <Link
-            href="/"
-            className="text-lime hover:underline text-sm"
-          >
+          <Link href="/" className="text-lime hover:underline text-sm">
             Back to home
           </Link>
         </div>
@@ -113,28 +111,17 @@ export default function SubmitPage() {
 
   return (
     <div className="min-h-screen bg-black text-white">
-      <nav className="border-b border-[#1a1a1a] bg-black/80 backdrop-blur-sm">
-        <div className="mx-auto max-w-3xl px-6 h-14 flex items-center justify-between">
-          <Link href="/" className="flex items-center gap-1.5">
-            <span className="w-5 h-5 rounded bg-lime flex items-center justify-center">
-              <span className="text-black text-xs font-bold">R</span>
-            </span>
-            <span className="text-base font-semibold tracking-tight">
-              <span className="text-lime">Run</span>Leak
-            </span>
-          </Link>
-          <div className="text-sm text-muted">Submit trace</div>
-        </div>
-      </nav>
-
-      <main className="mx-auto max-w-3xl px-6 py-12">
+      <Nav />
+      <main className="mx-auto max-w-3xl px-6 pt-24 pb-12">
         <div className="mb-10">
           <div className="flex items-center gap-2 text-xs text-muted font-mono mb-2">
             <span className="w-2 h-2 rounded-full bg-lime" />
-            Get a real leak report
+            Free trace autopsy
           </div>
-          <h1 className="text-3xl sm:text-4xl font-bold mb-2">Submit your trace</h1>
-          <p className="text-muted text-sm">We&apos;ll analyze it and send you a detailed leak report.</p>
+          <h1 className="text-3xl sm:text-4xl font-bold mb-2">Get a free trace autopsy</h1>
+          <p className="text-muted text-sm">
+            Send one redacted run log. We&apos;ll return the top leaks, affected steps, estimated waste, and suggested fixes.
+          </p>
         </div>
 
         <form onSubmit={handleSubmit} className="space-y-5 bg-[#0d0d0d] border border-[#1a1a1a] rounded-xl p-6 sm:p-8">
@@ -189,7 +176,7 @@ export default function SubmitPage() {
                 className="w-full bg-[#111] border border-[#222] rounded-lg px-4 py-2.5 text-sm text-white focus:outline-none focus:border-lime/40 appearance-none"
               >
                 <option value="">Select type...</option>
-                {AGENT_TYPES.map(t => (
+                {AGENT_TYPES.map((t) => (
                   <option key={t} value={t}>{t}</option>
                 ))}
               </select>
@@ -204,7 +191,7 @@ export default function SubmitPage() {
                 className="w-full bg-[#111] border border-[#222] rounded-lg px-4 py-2.5 text-sm text-white focus:outline-none focus:border-lime/40 appearance-none"
               >
                 <option value="">Select range...</option>
-                {SPEND_RANGES.map(r => (
+                {SPEND_RANGES.map((r) => (
                   <option key={r} value={r}>{r}</option>
                 ))}
               </select>
@@ -212,7 +199,7 @@ export default function SubmitPage() {
           </div>
 
           <div>
-            <label className="block text-xs font-medium mb-1.5" htmlFor="traceText">Trace paste *</label>
+            <label className="block text-xs font-medium mb-1.5" htmlFor="traceText">Trace / Run Log *</label>
             <div className="relative">
               <textarea
                 id="traceText"
@@ -236,7 +223,7 @@ export default function SubmitPage() {
             <input
               type="checkbox"
               checked={form.confirmed}
-              onChange={(e) => setForm(prev => ({ ...prev, confirmed: e.target.checked }))}
+              onChange={(e) => setForm((prev) => ({ ...prev, confirmed: e.target.checked }))}
               className="mt-0.5 accent-lime"
             />
             <span className="text-sm text-muted leading-relaxed">
@@ -245,9 +232,7 @@ export default function SubmitPage() {
           </label>
 
           {error && (
-            <div className="bg-red/10 border border-red/30 rounded-lg p-3 text-sm text-red">
-              {error}
-            </div>
+            <div className="bg-red/10 border border-red/30 rounded-lg p-3 text-sm text-red">{error}</div>
           )}
 
           <button
@@ -255,11 +240,14 @@ export default function SubmitPage() {
             disabled={submitting}
             className="w-full bg-lime text-black px-6 py-3 rounded-md font-bold text-sm hover:bg-[#b8e030] transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
           >
-            {submitting ? "Submitting..." : "Request free leak report"}
+            {submitting ? "Submitting..." : "Request free trace autopsy"}
           </button>
 
           <p className="text-[11px] text-center text-muted">
-            By submitting, you agree to our analysis terms. We do not store or share your trace data beyond generating your report.
+            By submitting, you agree to our{" "}
+            <Link href="/terms" className="text-lime hover:underline">Terms</Link> and{" "}
+            <Link href="/privacy" className="text-lime hover:underline">Privacy Policy</Link>.
+            We do not train on uploaded traces.
           </p>
         </form>
       </main>
