@@ -1,4 +1,4 @@
-import type { AgentTrace, ValidationResult } from "./types.js";
+import type { AgentTrace, DataClassification, ValidationResult } from "./types.js";
 
 const requiredFields: (keyof AgentTrace)[] = [
   "case_id",
@@ -14,6 +14,20 @@ const requiredFields: (keyof AgentTrace)[] = [
   "steps",
 ];
 
+const VALID_LABELS = [
+  "Synthetic benchmark trace. Not customer data.",
+  "Imported synthetic fixture. Not customer data.",
+  "Redacted trace. Review before sharing.",
+  "Redacted user-provided trace. Shared with permission.",
+];
+
+const VALID_CLASSIFICATIONS: DataClassification[] = [
+  "synthetic_benchmark",
+  "imported_synthetic_fixture",
+  "redacted_trace",
+  "redacted_user_trace",
+];
+
 export function validateTrace(trace: AgentTrace, tracePath: string): ValidationResult {
   const errors: string[] = [];
 
@@ -23,8 +37,24 @@ export function validateTrace(trace: AgentTrace, tracePath: string): ValidationR
     }
   }
 
-  if (trace.label !== "Synthetic benchmark trace. Not customer data.") {
-    errors.push(`label must be "Synthetic benchmark trace. Not customer data."`);
+  const labelOk = VALID_LABELS.includes(trace.label);
+  const classOk = trace.data_classification !== undefined
+    && VALID_CLASSIFICATIONS.includes(trace.data_classification);
+
+  if (!labelOk && !classOk) {
+    errors.push(
+      `label must be one of: ${VALID_LABELS.map(l => `"${l}"`).join(", ")}`
+      + (trace.data_classification !== undefined
+        ? `, or data_classification must be one of: ${VALID_CLASSIFICATIONS.map(c => `"${c}"`).join(", ")}`
+        : ", or add a valid data_classification field"),
+    );
+  }
+
+  if (trace.data_classification !== undefined
+    && !VALID_CLASSIFICATIONS.includes(trace.data_classification)) {
+    errors.push(
+      `data_classification must be one of: ${VALID_CLASSIFICATIONS.map(c => `"${c}"`).join(", ")}, got "${trace.data_classification}"`,
+    );
   }
 
   if (trace.run_type !== "bad" && trace.run_type !== "fixed") {

@@ -1,4 +1,4 @@
-import type { AgentTrace, TraceStep, PromptBlock } from "../types.js";
+import type { AgentTrace, TraceStep, DataClassification } from "../types.js";
 
 export function createRunleakTrace(params: {
   case_id: string;
@@ -16,14 +16,13 @@ export function createRunleakTrace(params: {
   const toolCalls = steps.filter((s) => s.type === "tool_call" || s.type === "retrieval").length;
   const retries = steps.filter((s) => s.type === "retry").length;
 
-  const labelText = params.imported_from
-    ? `${params.label} (imported via ${params.imported_from})`
-    : params.label;
+  const isImported = !!params.imported_from;
 
   return {
     case_id: params.case_id,
-    label: labelText,
-    task: params.task,
+    label: isImported ? "Imported synthetic fixture. Not customer data." : params.label,
+    data_classification: (isImported ? "imported_synthetic_fixture" : undefined) as DataClassification | undefined,
+    task: isImported ? `${params.task} (imported via ${params.imported_from})` : params.task,
     run_type: params.run_type,
     estimated_total_cost_usd: Math.round(totalCost * 100) / 100,
     total_input_tokens: totalInput,

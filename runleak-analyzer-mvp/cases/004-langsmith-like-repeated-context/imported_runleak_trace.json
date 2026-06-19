@@ -1,0 +1,101 @@
+{
+  "case_id": "ls-trace-004",
+  "label": "Doc Q&A Demo Session (imported via langsmith-like)",
+  "task": "Document Q&A Chain",
+  "run_type": "bad",
+  "estimated_total_cost_usd": 0.25,
+  "total_input_tokens": 74900,
+  "total_output_tokens": 5800,
+  "model_calls": 5,
+  "tool_calls": 1,
+  "retries": 0,
+  "steps": [
+    {
+      "id": "child-llm-001",
+      "type": "model_call",
+      "model": "gpt-4o",
+      "input_tokens": 18600,
+      "output_tokens": 1200,
+      "estimated_cost_usd": 0.059,
+      "latency_ms": 0,
+      "prompt_blocks": [
+        {
+          "block_id": "ls_document",
+          "label": "LangSmith input: document",
+          "estimated_tokens": 18600,
+          "text": "[DOCUMENT_BEGIN] RunLeak Product Spec v2.3 — Full specification. EXECUTIVE SUMMARY RunLeak is an AI-agent monitoring platform that detects costly patterns in LLM-powered agent traces. The platform hooks into agent frameworks, collects step-level telemetry, and applies pattern detectors to identify repeated context, model overkill, retry loops, tool output bloat, and cache misses. Each detector produces evidence-backed findings with cost estimates. ARCHITECTURE The system uses a pipeline architecture: Trace Ingestion Layer receives raw agent traces via SDK or file upload; Normalization Layer converts external formats into a uniform schema; Detection Pipeline runs registered pattern detectors against normalized traces; Report Generation Layer produces structured reports with findings, evidence, and cost assumptions. DETECTION ENGINE Each detector implements a standard interface: analyze(trace) returns Finding[]. Detectors operate independently and can be enabled or disabled per run. The repeated-context detector was the first built and serves as the proof target. It identifies prompt blocks that appear across multiple model calls with high text similarity and estimates waste based on input token pricing. COST ENGINE Costs are calculated using model-specific pricing tables with support for gpt-4o, gpt-4o-mini, claude-3.5-sonnet, claude-3-haiku, and claude-4 models. REPORT FORMAT Two formats: Markdown for human readability and JSON for machine consumption. Both include findings with severity, detection method, evidence, and cost assumptions. Compare reports add a Cost Attribution table showing total delta, detected waste, and unattributed delta with an explicit note. CLAIMS POLICY All claims are labeled by data source tier with three tiers: synthetic benchmark, internal validation, and customer-evidenced. Prohibited claims include savings percentages and implying detected waste equals total savings. API REFERENCE The analyzer exposes a CLI with analyze, compare, validate, import, and redact commands. SECURITY Redaction scans string fields for secrets and preserves trace structure. DEPLOYMENT The analyzer runs locally with no external dependencies. CONFIGURATION Detection thresholds are configurable with defaults of 3 minimum occurrences, 3000 minimum block tokens, $0.05 minimum waste cost, and 0.85 similarity threshold. This document is a synthetic fixture for testing. It is not actual product documentation. [DOCUMENT_END]"
+        }
+      ]
+    },
+    {
+      "id": "child-llm-002",
+      "type": "model_call",
+      "model": "gpt-4o",
+      "input_tokens": 18600,
+      "output_tokens": 1500,
+      "estimated_cost_usd": 0.062,
+      "latency_ms": 0,
+      "prompt_blocks": [
+        {
+          "block_id": "ls_document",
+          "label": "LangSmith input: document",
+          "estimated_tokens": 18600,
+          "text": "[DOCUMENT_BEGIN] RunLeak Product Spec v2.3 — Full specification. EXECUTIVE SUMMARY RunLeak is an AI-agent monitoring platform that detects costly patterns in LLM-powered agent traces. The platform hooks into agent frameworks, collects step-level telemetry, and applies pattern detectors to identify repeated context, model overkill, retry loops, tool output bloat, and cache misses. Each detector produces evidence-backed findings with cost estimates. ARCHITECTURE The system uses a pipeline architecture: Trace Ingestion Layer receives raw agent traces via SDK or file upload; Normalization Layer converts external formats into a uniform schema; Detection Pipeline runs registered pattern detectors against normalized traces; Report Generation Layer produces structured reports with findings, evidence, and cost assumptions. DETECTION ENGINE Each detector implements a standard interface: analyze(trace) returns Finding[]. Detectors operate independently and can be enabled or disabled per run. The repeated-context detector was the first built and serves as the proof target. It identifies prompt blocks that appear across multiple model calls with high text similarity and estimates waste based on input token pricing. COST ENGINE Costs are calculated using model-specific pricing tables with support for gpt-4o, gpt-4o-mini, claude-3.5-sonnet, claude-3-haiku, and claude-4 models. REPORT FORMAT Two formats: Markdown for human readability and JSON for machine consumption. Both include findings with severity, detection method, evidence, and cost assumptions. Compare reports add a Cost Attribution table showing total delta, detected waste, and unattributed delta with an explicit note. CLAIMS POLICY All claims are labeled by data source tier with three tiers: synthetic benchmark, internal validation, and customer-evidenced. Prohibited claims include savings percentages and implying detected waste equals total savings. API REFERENCE The analyzer exposes a CLI with analyze, compare, validate, import, and redact commands. SECURITY Redaction scans string fields for secrets and preserves trace structure. DEPLOYMENT The analyzer runs locally with no external dependencies. CONFIGURATION Detection thresholds are configurable with defaults of 3 minimum occurrences, 3000 minimum block tokens, $0.05 minimum waste cost, and 0.85 similarity threshold. This document is a synthetic fixture for testing. It is not actual product documentation. [DOCUMENT_END]"
+        }
+      ]
+    },
+    {
+      "id": "child-llm-003",
+      "type": "model_call",
+      "model": "gpt-4o",
+      "input_tokens": 18600,
+      "output_tokens": 1400,
+      "estimated_cost_usd": 0.061,
+      "latency_ms": 0,
+      "prompt_blocks": [
+        {
+          "block_id": "ls_document",
+          "label": "LangSmith input: document",
+          "estimated_tokens": 18600,
+          "text": "[DOCUMENT_BEGIN] RunLeak Product Spec v2.3 — Full specification. EXECUTIVE SUMMARY RunLeak is an AI-agent monitoring platform that detects costly patterns in LLM-powered agent traces. The platform hooks into agent frameworks, collects step-level telemetry, and applies pattern detectors to identify repeated context, model overkill, retry loops, tool output bloat, and cache misses. Each detector produces evidence-backed findings with cost estimates. ARCHITECTURE The system uses a pipeline architecture: Trace Ingestion Layer receives raw agent traces via SDK or file upload; Normalization Layer converts external formats into a uniform schema; Detection Pipeline runs registered pattern detectors against normalized traces; Report Generation Layer produces structured reports with findings, evidence, and cost assumptions. DETECTION ENGINE Each detector implements a standard interface: analyze(trace) returns Finding[]. Detectors operate independently and can be enabled or disabled per run. The repeated-context detector was the first built and serves as the proof target. It identifies prompt blocks that appear across multiple model calls with high text similarity and estimates waste based on input token pricing. COST ENGINE Costs are calculated using model-specific pricing tables with support for gpt-4o, gpt-4o-mini, claude-3.5-sonnet, claude-3-haiku, and claude-4 models. REPORT FORMAT Two formats: Markdown for human readability and JSON for machine consumption. Both include findings with severity, detection method, evidence, and cost assumptions. Compare reports add a Cost Attribution table showing total delta, detected waste, and unattributed delta with an explicit note. CLAIMS POLICY All claims are labeled by data source tier with three tiers: synthetic benchmark, internal validation, and customer-evidenced. Prohibited claims include savings percentages and implying detected waste equals total savings. API REFERENCE The analyzer exposes a CLI with analyze, compare, validate, import, and redact commands. SECURITY Redaction scans string fields for secrets and preserves trace structure. DEPLOYMENT The analyzer runs locally with no external dependencies. CONFIGURATION Detection thresholds are configurable with defaults of 3 minimum occurrences, 3000 minimum block tokens, $0.05 minimum waste cost, and 0.85 similarity threshold. This document is a synthetic fixture for testing. It is not actual product documentation. [DOCUMENT_END]"
+        }
+      ]
+    },
+    {
+      "id": "child-llm-004",
+      "type": "model_call",
+      "model": "gpt-4o",
+      "input_tokens": 18600,
+      "output_tokens": 1300,
+      "estimated_cost_usd": 0.06,
+      "latency_ms": 0,
+      "prompt_blocks": [
+        {
+          "block_id": "ls_document",
+          "label": "LangSmith input: document",
+          "estimated_tokens": 18600,
+          "text": "[DOCUMENT_BEGIN] RunLeak Product Spec v2.3 — Full specification. EXECUTIVE SUMMARY RunLeak is an AI-agent monitoring platform that detects costly patterns in LLM-powered agent traces. The platform hooks into agent frameworks, collects step-level telemetry, and applies pattern detectors to identify repeated context, model overkill, retry loops, tool output bloat, and cache misses. Each detector produces evidence-backed findings with cost estimates. ARCHITECTURE The system uses a pipeline architecture: Trace Ingestion Layer receives raw agent traces via SDK or file upload; Normalization Layer converts external formats into a uniform schema; Detection Pipeline runs registered pattern detectors against normalized traces; Report Generation Layer produces structured reports with findings, evidence, and cost assumptions. DETECTION ENGINE Each detector implements a standard interface: analyze(trace) returns Finding[]. Detectors operate independently and can be enabled or disabled per run. The repeated-context detector was the first built and serves as the proof target. It identifies prompt blocks that appear across multiple model calls with high text similarity and estimates waste based on input token pricing. COST ENGINE Costs are calculated using model-specific pricing tables with support for gpt-4o, gpt-4o-mini, claude-3.5-sonnet, claude-3-haiku, and claude-4 models. REPORT FORMAT Two formats: Markdown for human readability and JSON for machine consumption. Both include findings with severity, detection method, evidence, and cost assumptions. Compare reports add a Cost Attribution table showing total delta, detected waste, and unattributed delta with an explicit note. CLAIMS POLICY All claims are labeled by data source tier with three tiers: synthetic benchmark, internal validation, and customer-evidenced. Prohibited claims include savings percentages and implying detected waste equals total savings. API REFERENCE The analyzer exposes a CLI with analyze, compare, validate, import, and redact commands. SECURITY Redaction scans string fields for secrets and preserves trace structure. DEPLOYMENT The analyzer runs locally with no external dependencies. CONFIGURATION Detection thresholds are configurable with defaults of 3 minimum occurrences, 3000 minimum block tokens, $0.05 minimum waste cost, and 0.85 similarity threshold. This document is a synthetic fixture for testing. It is not actual product documentation. [DOCUMENT_END]"
+        }
+      ]
+    },
+    {
+      "id": "child-tool-001",
+      "type": "tool_call",
+      "model": "unknown",
+      "input_tokens": 0,
+      "output_tokens": 0,
+      "estimated_cost_usd": 0,
+      "latency_ms": 0,
+      "tool_name": "search_docs"
+    },
+    {
+      "id": "child-llm-005",
+      "type": "model_call",
+      "model": "gpt-4o",
+      "input_tokens": 500,
+      "output_tokens": 400,
+      "estimated_cost_usd": 0.005,
+      "latency_ms": 0
+    }
+  ]
+}

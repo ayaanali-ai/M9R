@@ -1,0 +1,9 @@
+{
+  "case_id": "otel-trace-005",
+  "label": "Imported OTel GenAI-like trace (imported via otel-genai-like)",
+  "detection_method": "text_similarity",
+  "confidence": "high",
+  "estimated_waste_usd": 0.05,
+  "min_expected_findings": 1,
+  "note": "Synthetic benchmark. Not customer data. Detection relies on text similarity because block IDs from OTel import are index-based and differ per step."
+}

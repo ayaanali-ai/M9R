@@ -1,0 +1,113 @@
+{
+  "trace_id": "otel-trace-005",
+  "resource_spans": [
+    {
+      "resource": {
+        "attributes": {
+          "service.name": "doc-qa-agent"
+        }
+      },
+      "scope_spans": [
+        {
+          "scope": {
+            "name": "gen_ai.instrumentation"
+          },
+          "spans": [
+            {
+              "span_id": "span-001",
+              "name": "analyze_document",
+              "attributes": {
+                "gen_ai.system": "openai",
+                "gen_ai.request.model": "gpt-4o",
+                "gen_ai.usage.input_tokens": "18500",
+                "gen_ai.usage.output_tokens": "1200"
+              },
+              "events": [
+                {
+                  "name": "gen_ai.prompt",
+                  "attributes": {
+                    "system": "You are a document Q&A assistant.",
+                    "document": "[DOCUMENT_BEGIN] RunLeak Product Spec v2.3 — Full specification. EXECUTIVE SUMMARY RunLeak is an AI-agent monitoring platform that detects costly patterns in LLM-powered agent traces. The platform hooks into agent frameworks, collects step-level telemetry, and applies pattern detectors to identify repeated context, model overkill, retry loops, tool output bloat, and cache misses. Each detector produces evidence-backed findings with cost estimates. ARCHITECTURE The system uses a pipeline architecture: Trace Ingestion Layer receives raw agent traces via SDK or file upload; Normalization Layer converts external formats into a uniform schema; Detection Pipeline runs registered pattern detectors against normalized traces; Report Generation Layer produces structured reports with findings, evidence, and cost assumptions. DETECTION ENGINE Each detector implements a standard interface: analyze(trace) returns Finding[]. Detectors operate independently and can be enabled or disabled per run. The repeated-context detector was the first built and serves as the proof target. COST ENGINE Costs are calculated using model-specific pricing tables with support for gpt-4o, gpt-4o-mini, claude-3.5-sonnet, claude-3-haiku, and claude-4 models. REPORT FORMAT Two formats: Markdown for human readability and JSON for machine consumption. Compare reports add a Cost Attribution table with explicit caveat. CLAIMS POLICY All claims are labeled by data source tier. Prohibited claims include savings percentages and implying detected waste equals total savings. API REFERENCE The analyzer exposes CLI commands: analyze, compare, validate, import, redact. SECURITY Redaction scans string fields for secrets. DEPLOYMENT The analyzer runs locally with no external dependencies. CONFIGURATION Detection thresholds are configurable with defaults. This document is a synthetic fixture for testing. It is not actual product documentation. [DOCUMENT_END]"
+                  }
+                }
+              ]
+            },
+            {
+              "span_id": "span-002",
+              "parent_span_id": "span-001",
+              "name": "answer_q1_pricing",
+              "attributes": {
+                "gen_ai.system": "openai",
+                "gen_ai.request.model": "gpt-4o",
+                "gen_ai.usage.input_tokens": "18500",
+                "gen_ai.usage.output_tokens": "1500"
+              },
+              "events": [
+                {
+                  "name": "gen_ai.prompt",
+                  "attributes": {
+                    "system": "You are a document Q&A assistant.",
+                    "document": "[DOCUMENT_BEGIN] RunLeak Product Spec v2.3 — Full specification. EXECUTIVE SUMMARY RunLeak is an AI-agent monitoring platform that detects costly patterns in LLM-powered agent traces. The platform hooks into agent frameworks, collects step-level telemetry, and applies pattern detectors to identify repeated context, model overkill, retry loops, tool output bloat, and cache misses. Each detector produces evidence-backed findings with cost estimates. ARCHITECTURE The system uses a pipeline architecture: Trace Ingestion Layer receives raw agent traces via SDK or file upload; Normalization Layer converts external formats into a uniform schema; Detection Pipeline runs registered pattern detectors against normalized traces; Report Generation Layer produces structured reports with findings, evidence, and cost assumptions. DETECTION ENGINE Each detector implements a standard interface: analyze(trace) returns Finding[]. Detectors operate independently and can be enabled or disabled per run. The repeated-context detector was the first built and serves as the proof target. COST ENGINE Costs are calculated using model-specific pricing tables with support for gpt-4o, gpt-4o-mini, claude-3.5-sonnet, claude-3-haiku, and claude-4 models. REPORT FORMAT Two formats: Markdown for human readability and JSON for machine consumption. Compare reports add a Cost Attribution table with explicit caveat. CLAIMS POLICY All claims are labeled by data source tier. Prohibited claims include savings percentages and implying detected waste equals total savings. API REFERENCE The analyzer exposes CLI commands: analyze, compare, validate, import, redact. SECURITY Redaction scans string fields for secrets. DEPLOYMENT The analyzer runs locally with no external dependencies. CONFIGURATION Detection thresholds are configurable with defaults. This document is a synthetic fixture for testing. It is not actual product documentation. [DOCUMENT_END]",
+                    "question": "What is the pricing model?"
+                  }
+                }
+              ]
+            },
+            {
+              "span_id": "span-003",
+              "parent_span_id": "span-001",
+              "name": "answer_q2_detection",
+              "attributes": {
+                "gen_ai.system": "openai",
+                "gen_ai.request.model": "gpt-4o",
+                "gen_ai.usage.input_tokens": "18500",
+                "gen_ai.usage.output_tokens": "1400"
+              },
+              "events": [
+                {
+                  "name": "gen_ai.prompt",
+                  "attributes": {
+                    "system": "You are a document Q&A assistant.",
+                    "document": "[DOCUMENT_BEGIN] RunLeak Product Spec v2.3 — Full specification. EXECUTIVE SUMMARY RunLeak is an AI-agent monitoring platform that detects costly patterns in LLM-powered agent traces. The platform hooks into agent frameworks, collects step-level telemetry, and applies pattern detectors to identify repeated context, model overkill, retry loops, tool output bloat, and cache misses. Each detector produces evidence-backed findings with cost estimates. ARCHITECTURE The system uses a pipeline architecture: Trace Ingestion Layer receives raw agent traces via SDK or file upload; Normalization Layer converts external formats into a uniform schema; Detection Pipeline runs registered pattern detectors against normalized traces; Report Generation Layer produces structured reports with findings, evidence, and cost assumptions. DETECTION ENGINE Each detector implements a standard interface: analyze(trace) returns Finding[]. Detectors operate independently and can be enabled or disabled per run. The repeated-context detector was the first built and serves as the proof target. COST ENGINE Costs are calculated using model-specific pricing tables with support for gpt-4o, gpt-4o-mini, claude-3.5-sonnet, claude-3-haiku, and claude-4 models. REPORT FORMAT Two formats: Markdown for human readability and JSON for machine consumption. Compare reports add a Cost Attribution table with explicit caveat. CLAIMS POLICY All claims are labeled by data source tier. Prohibited claims include savings percentages and implying detected waste equals total savings. API REFERENCE The analyzer exposes CLI commands: analyze, compare, validate, import, redact. SECURITY Redaction scans string fields for secrets. DEPLOYMENT The analyzer runs locally with no external dependencies. CONFIGURATION Detection thresholds are configurable with defaults. This document is a synthetic fixture for testing. It is not actual product documentation. [DOCUMENT_END]",
+                    "question": "How does the detection engine work?"
+                  }
+                }
+              ]
+            },
+            {
+              "span_id": "span-004",
+              "parent_span_id": "span-001",
+              "name": "search_tool",
+              "attributes": {
+                "gen_ai.system": "",
+                "tool.name": "search_docs"
+              },
+              "events": []
+            },
+            {
+              "span_id": "span-005",
+              "parent_span_id": "span-001",
+              "name": "answer_q3_integrations",
+              "attributes": {
+                "gen_ai.system": "openai",
+                "gen_ai.request.model": "gpt-4o",
+                "gen_ai.usage.input_tokens": "18500",
+                "gen_ai.usage.output_tokens": "1300"
+              },
+              "events": [
+                {
+                  "name": "gen_ai.prompt",
+                  "attributes": {
+                    "system": "You are a document Q&A assistant.",
+                    "document": "[DOCUMENT_BEGIN] RunLeak Product Spec v2.3 — Full specification. EXECUTIVE SUMMARY RunLeak is an AI-agent monitoring platform that detects costly patterns in LLM-powered agent traces. The platform hooks into agent frameworks, collects step-level telemetry, and applies pattern detectors to identify repeated context, model overkill, retry loops, tool output bloat, and cache misses. Each detector produces evidence-backed findings with cost estimates. ARCHITECTURE The system uses a pipeline architecture: Trace Ingestion Layer receives raw agent traces via SDK or file upload; Normalization Layer converts external formats into a uniform schema; Detection Pipeline runs registered pattern detectors against normalized traces; Report Generation Layer produces structured reports with findings, evidence, and cost assumptions. DETECTION ENGINE Each detector implements a standard interface: analyze(trace) returns Finding[]. Detectors operate independently and can be enabled or disabled per run. The repeated-context detector was the first built and serves as the proof target. COST ENGINE Costs are calculated using model-specific pricing tables with support for gpt-4o, gpt-4o-mini, claude-3.5-sonnet, claude-3-haiku, and claude-4 models. REPORT FORMAT Two formats: Markdown for human readability and JSON for machine consumption. Compare reports add a Cost Attribution table with explicit caveat. CLAIMS POLICY All claims are labeled by data source tier. Prohibited claims include savings percentages and implying detected waste equals total savings. API REFERENCE The analyzer exposes CLI commands: analyze, compare, validate, import, redact. SECURITY Redaction scans string fields for secrets. DEPLOYMENT The analyzer runs locally with no external dependencies. CONFIGURATION Detection thresholds are configurable with defaults. This document is a synthetic fixture for testing. It is not actual product documentation. [DOCUMENT_END]",
+                    "question": "What integrations are supported?"
+                  }
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}
