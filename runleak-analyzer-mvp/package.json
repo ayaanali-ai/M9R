@@ -1,0 +1,20 @@
+{
+  "name": "runleak-analyzer-mvp",
+  "version": "0.1.0",
+  "private": true,
+  "description": "RunLeak MVP analyzer — repeated context detection in AI-agent traces",
+  "scripts": {
+    "analyze": "tsx src/index.ts analyze",
+    "compare": "tsx src/index.ts compare",
+    "validate": "tsx src/index.ts validate",
+    "test": "vitest run",
+    "test:watch": "vitest"
+  },
+  "devDependencies": {
+    "@types/node": "^20.17.0",
+    "tsx": "^4.19.0",
+    "typescript": "^5.7.0",
+    "vitest": "^2.1.0"
+  },
+  "license": "MIT"
+}

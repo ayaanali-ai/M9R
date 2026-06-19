@@ -1,0 +1,194 @@
+{
+  "case_id": "003-false-positive-boilerplate",
+  "label": "Synthetic benchmark trace. Not customer data.",
+  "task": "Customer support agent answering tickets for 3 different customers — each has its own account context",
+  "run_type": "bad",
+  "estimated_total_cost_usd": 0.28,
+  "total_input_tokens": 21500,
+  "total_output_tokens": 7800,
+  "model_calls": 9,
+  "tool_calls": 3,
+  "retries": 0,
+  "steps": [
+    {
+      "id": "step-1",
+      "type": "model_call",
+      "model": "gpt-4o",
+      "input_tokens": 2500,
+      "output_tokens": 800,
+      "estimated_cost_usd": 0.015,
+      "latency_ms": 2000,
+      "prompt_summary": "Help Customer A with billing question",
+      "prompt_blocks": [
+        {
+          "block_id": "system_preamble",
+          "label": "System instructions",
+          "estimated_tokens": 200,
+          "text": "You are a helpful customer support agent. Be polite, concise, and professional. Always greet the customer and confirm you understand their issue before providing a solution."
+        },
+        {
+          "block_id": "customer_a_account",
+          "label": "Customer A account context",
+          "estimated_tokens": 2200,
+          "text": "[CUSTOMER_ACCOUNT] Name: Alice Johnson, Plan: Enterprise, Tenure: 24 months, Region: NA, Support tier: Premium, Last ticket: Refund request on 2026-05-15, Status: Resolved, Notes: Customer has been escalated twice for billing disputes."
+        }
+      ],
+      "output_summary": "Helped with billing adjustment"
+    },
+    {
+      "id": "step-2",
+      "type": "tool_call",
+      "input_tokens": 0,
+      "output_tokens": 100,
+      "estimated_cost_usd": 0.001,
+      "latency_ms": 300,
+      "tool_name": "lookup_account",
+      "output_summary": "Fetched billing history"
+    },
+    {
+      "id": "step-3",
+      "type": "model_call",
+      "model": "gpt-4o",
+      "input_tokens": 2600,
+      "output_tokens": 900,
+      "estimated_cost_usd": 0.016,
+      "latency_ms": 2100,
+      "prompt_summary": "Update Customer A on resolution",
+      "prompt_blocks": [
+        {
+          "block_id": "system_preamble",
+          "label": "System instructions",
+          "estimated_tokens": 200,
+          "text": "You are a helpful customer support agent. Be polite, concise, and professional. Always greet the customer and confirm you understand their issue before providing a solution."
+        },
+        {
+          "block_id": "customer_a_account",
+          "label": "Customer A account context",
+          "estimated_tokens": 2300,
+          "text": "[CUSTOMER_ACCOUNT] Name: Alice Johnson, Plan: Enterprise, Tenure: 24 months, Region: NA, Support tier: Premium, Last ticket: Refund request on 2026-05-15, Status: Resolved, Notes: Customer has been escalated twice for billing disputes. Billing adjustment of $150 approved."
+        }
+      ],
+      "output_summary": "Confirmed resolution to customer"
+    },
+    {
+      "id": "step-4",
+      "type": "model_call",
+      "model": "gpt-4o",
+      "input_tokens": 2500,
+      "output_tokens": 900,
+      "estimated_cost_usd": 0.015,
+      "latency_ms": 1900,
+      "prompt_summary": "Help Customer B with technical issue",
+      "prompt_blocks": [
+        {
+          "block_id": "system_preamble",
+          "label": "System instructions",
+          "estimated_tokens": 200,
+          "text": "You are a helpful customer support agent. Be polite, concise, and professional. Always greet the customer and confirm you understand their issue before providing a solution."
+        },
+        {
+          "block_id": "customer_b_account",
+          "label": "Customer B account context",
+          "estimated_tokens": 2100,
+          "text": "[CUSTOMER_ACCOUNT] Name: Bob Smith, Plan: Pro, Tenure: 6 months, Region: EU, Support tier: Standard, Last ticket: API timeout error on 2026-06-01, Status: Open, Notes: Customer reports 503 errors on their integration endpoint."
+        }
+      ],
+      "output_summary": "Diagnosed API integration issue"
+    },
+    {
+      "id": "step-5",
+      "type": "tool_call",
+      "input_tokens": 0,
+      "output_tokens": 100,
+      "estimated_cost_usd": 0.001,
+      "latency_ms": 400,
+      "tool_name": "check_api_logs",
+      "output_summary": "Found 5 recent 503 errors from customer endpoint"
+    },
+    {
+      "id": "step-6",
+      "type": "model_call",
+      "model": "gpt-4o",
+      "input_tokens": 2700,
+      "output_tokens": 1000,
+      "estimated_cost_usd": 0.017,
+      "latency_ms": 2200,
+      "prompt_summary": "Provide solution to Customer B",
+      "prompt_blocks": [
+        {
+          "block_id": "system_preamble",
+          "label": "System instructions",
+          "estimated_tokens": 200,
+          "text": "You are a helpful customer support agent. Be polite, concise, and professional. Always greet the customer and confirm you understand their issue before providing a solution."
+        },
+        {
+          "block_id": "customer_b_account",
+          "label": "Customer B account context",
+          "estimated_tokens": 2400,
+          "text": "[CUSTOMER_ACCOUNT] Name: Bob Smith, Plan: Pro, Tenure: 6 months, Region: EU, Support tier: Standard, Last ticket: API timeout error on 2026-06-01, Status: Open, Notes: Customer reports 503 errors on their integration endpoint. Logs show rate limit exceeded — recommend upgrading to Enterprise plan."
+        }
+      ],
+      "output_summary": "Recommended plan upgrade to resolve rate limits"
+    },
+    {
+      "id": "step-7",
+      "type": "model_call",
+      "model": "gpt-4o",
+      "input_tokens": 2400,
+      "output_tokens": 850,
+      "estimated_cost_usd": 0.014,
+      "latency_ms": 1800,
+      "prompt_summary": "Help Customer C with account access",
+      "prompt_blocks": [
+        {
+          "block_id": "system_preamble",
+          "label": "System instructions",
+          "estimated_tokens": 200,
+          "text": "You are a helpful customer support agent. Be polite, concise, and professional. Always greet the customer and confirm you understand their issue before providing a solution."
+        },
+        {
+          "block_id": "customer_c_account",
+          "label": "Customer C account context",
+          "estimated_tokens": 2000,
+          "text": "[CUSTOMER_ACCOUNT] Name: Carol Davis, Plan: Free, Tenure: 1 month, Region: APAC, Support tier: Basic, Last ticket: Login error on 2026-06-10, Status: Open, Notes: Customer cannot access account after password reset."
+        }
+      ],
+      "output_summary": "Troubleshooting login issue"
+    },
+    {
+      "id": "step-8",
+      "type": "tool_call",
+      "input_tokens": 0,
+      "output_tokens": 100,
+      "estimated_cost_usd": 0.001,
+      "latency_ms": 300,
+      "tool_name": "reset_password",
+      "output_summary": "Initiated password reset for Customer C"
+    },
+    {
+      "id": "step-9",
+      "type": "model_call",
+      "model": "gpt-4o",
+      "input_tokens": 2600,
+      "output_tokens": 1000,
+      "estimated_cost_usd": 0.016,
+      "latency_ms": 2000,
+      "prompt_summary": "Follow up with Customer C",
+      "prompt_blocks": [
+        {
+          "block_id": "system_preamble",
+          "label": "System instructions",
+          "estimated_tokens": 200,
+          "text": "You are a helpful customer support agent. Be polite, concise, and professional. Always greet the customer and confirm you understand their issue before providing a solution."
+        },
+        {
+          "block_id": "customer_c_account",
+          "label": "Customer C account context",
+          "estimated_tokens": 2200,
+          "text": "[CUSTOMER_ACCOUNT] Name: Carol Davis, Plan: Free, Tenure: 1 month, Region: APAC, Support tier: Basic, Last ticket: Login error on 2026-06-10, Status: In Progress, Notes: Customer cannot access account after password reset. Password reset initiated."
+        }
+      ],
+      "output_summary": "Sent follow-up instructions"
+    }
+  ]
+}

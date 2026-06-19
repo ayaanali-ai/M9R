@@ -1,0 +1,200 @@
+{
+  "case_id": "001-repeated-context",
+  "label": "Synthetic benchmark trace. Not customer data.",
+  "task": "Document Q&A agent — answer 4 questions from a 50-page product spec document",
+  "run_type": "fixed",
+  "estimated_total_cost_usd": 0.74,
+  "total_input_tokens": 41800,
+  "total_output_tokens": 6900,
+  "model_calls": 11,
+  "tool_calls": 4,
+  "retries": 0,
+  "steps": [
+    {
+      "id": "step-1",
+      "type": "router",
+      "input_tokens": 200,
+      "output_tokens": 50,
+      "estimated_cost_usd": 0.001,
+      "latency_ms": 200,
+      "prompt_summary": "Route to document-qa agent"
+    },
+    {
+      "id": "step-2",
+      "type": "retrieval",
+      "input_tokens": 0,
+      "output_tokens": 200,
+      "estimated_cost_usd": 0.001,
+      "latency_ms": 800,
+      "tool_name": "vector_search",
+      "output_summary": "Retrieved 8 chunks from product spec"
+    },
+    {
+      "id": "step-3",
+      "type": "model_call",
+      "model": "gpt-4o",
+      "input_tokens": 18500,
+      "output_tokens": 1200,
+      "estimated_cost_usd": 0.058,
+      "latency_ms": 4500,
+      "prompt_summary": "Analyze doc structure, generate summary for follow-up Q&A",
+      "prompt_blocks": [
+        {
+          "block_id": "system_preamble",
+          "label": "System preamble",
+          "estimated_tokens": 80,
+          "text": "You are a helpful document Q&A assistant. Analyze the provided document and answer questions based on its content."
+        },
+        {
+          "block_id": "full_doc_18420",
+          "label": "Full product spec document (50 pages)",
+          "estimated_tokens": 18420,
+          "text": "[DOCUMENT_BEGIN] RunLeak Product Specification Document v2.3.0\n\nEXECUTIVE SUMMARY\nRunLeak is an AI-agent monitoring platform that detects costly patterns in LLM-powered agent traces...\n\n[CONTINUED — full 50-page product spec document, ~14,170 words, covering all sections: architecture, pricing, API reference, deployment, configuration, etc.]\n[DOCUMENT_END]"
+        }
+      ],
+      "output_summary": "Document summary generated (cached as context_ref: cached_summary_step_3)"
+    },
+    {
+      "id": "step-4",
+      "type": "model_call",
+      "model": "gpt-4o",
+      "input_tokens": 400,
+      "output_tokens": 1500,
+      "estimated_cost_usd": 0.006,
+      "latency_ms": 1200,
+      "prompt_summary": "Answer Q1: What is the pricing model?",
+      "prompt_blocks": [
+        {
+          "block_id": "system_preamble",
+          "label": "System preamble",
+          "estimated_tokens": 80,
+          "text": "You are a helpful document Q&A assistant."
+        },
+        {
+          "block_id": "cached_summary_320",
+          "label": "Cached doc summary (320 tokens)",
+          "estimated_tokens": 320,
+          "text": "[CONTEXT_REF: cached_summary_step_3] The product spec covers: architecture, pricing tiers, API reference, deployment, and configuration. Key sections for pricing include per-API-call and volume pricing models."
+        }
+      ],
+      "output_summary": "Answer: Pricing is $0.01 per API call, volume discounts available"
+    },
+    {
+      "id": "step-5",
+      "type": "model_call",
+      "model": "gpt-4o",
+      "input_tokens": 400,
+      "output_tokens": 1400,
+      "estimated_cost_usd": 0.0055,
+      "latency_ms": 1100,
+      "prompt_summary": "Answer Q2: How does the detection engine work?",
+      "prompt_blocks": [
+        {
+          "block_id": "system_preamble",
+          "label": "System preamble",
+          "estimated_tokens": 80,
+          "text": "You are a helpful document Q&A assistant."
+        },
+        {
+          "block_id": "cached_summary_320",
+          "label": "Cached doc summary (320 tokens)",
+          "estimated_tokens": 320,
+          "text": "[CONTEXT_REF: cached_summary_step_3] The product spec covers: architecture, pricing tiers, API reference, deployment, and configuration. Key sections for pricing include per-API-call and volume pricing models."
+        }
+      ],
+      "output_summary": "Answer: Detection engine uses pattern matching on trace step metadata"
+    },
+    {
+      "id": "step-6",
+      "type": "model_call",
+      "model": "gpt-4o",
+      "input_tokens": 400,
+      "output_tokens": 1300,
+      "estimated_cost_usd": 0.005,
+      "latency_ms": 1000,
+      "prompt_summary": "Answer Q3: What integrations are supported?",
+      "prompt_blocks": [
+        {
+          "block_id": "system_preamble",
+          "label": "System preamble",
+          "estimated_tokens": 80,
+          "text": "You are a helpful document Q&A assistant."
+        },
+        {
+          "block_id": "cached_summary_320",
+          "label": "Cached doc summary (320 tokens)",
+          "estimated_tokens": 320,
+          "text": "[CONTEXT_REF: cached_summary_step_3] The product spec covers: architecture, pricing tiers, API reference, deployment, and configuration. Key sections for pricing include per-API-call and volume pricing models."
+        }
+      ],
+      "output_summary": "Answer: LangChain, AutoGen, CrewAI, custom SDK"
+    },
+    {
+      "id": "step-7",
+      "type": "model_call",
+      "model": "gpt-4o",
+      "input_tokens": 400,
+      "output_tokens": 1600,
+      "estimated_cost_usd": 0.006,
+      "latency_ms": 1100,
+      "prompt_summary": "Answer Q4: What are the deployment options?",
+      "prompt_blocks": [
+        {
+          "block_id": "system_preamble",
+          "label": "System preamble",
+          "estimated_tokens": 80,
+          "text": "You are a helpful document Q&A assistant."
+        },
+        {
+          "block_id": "cached_summary_320",
+          "label": "Cached doc summary (320 tokens)",
+          "estimated_tokens": 320,
+          "text": "[CONTEXT_REF: cached_summary_step_3] The product spec covers: architecture, pricing tiers, API reference, deployment, and configuration. Key sections for pricing include per-API-call and volume pricing models."
+        }
+      ],
+      "output_summary": "Answer: Cloud (AWS, GCP, Azure) and self-hosted on Kubernetes"
+    },
+    {
+      "id": "step-8",
+      "type": "tool_call",
+      "input_tokens": 0,
+      "output_tokens": 100,
+      "estimated_cost_usd": 0.001,
+      "latency_ms": 300,
+      "tool_name": "search_docs",
+      "output_summary": "Searched for detail on enterprise pricing"
+    },
+    {
+      "id": "step-9",
+      "type": "model_call",
+      "model": "gpt-4o",
+      "input_tokens": 200,
+      "output_tokens": 400,
+      "estimated_cost_usd": 0.003,
+      "latency_ms": 1200,
+      "prompt_summary": "Summarize enterprise pricing findings",
+      "output_summary": "Enterprise pricing starts at $500/month"
+    },
+    {
+      "id": "step-10",
+      "type": "model_call",
+      "model": "gpt-4o",
+      "input_tokens": 200,
+      "output_tokens": 300,
+      "estimated_cost_usd": 0.002,
+      "latency_ms": 900,
+      "prompt_summary": "Format final response draft",
+      "output_summary": "Response draft generated"
+    },
+    {
+      "id": "step-11",
+      "type": "tool_call",
+      "input_tokens": 0,
+      "output_tokens": 50,
+      "estimated_cost_usd": 0.001,
+      "latency_ms": 200,
+      "tool_name": "format_output",
+      "output_summary": "Formatted final response"
+    }
+  ]
+}

@@ -1,0 +1,17 @@
+{
+  "case_id": "001-repeated-context",
+  "description": "Repeated context block 'full_doc_18420' appears across steps 3-7",
+  "expected_findings": [
+    {
+      "leak_type": "repeated_context",
+      "severity": "critical",
+      "affected_steps": ["step-3", "step-4", "step-5", "step-6", "step-7"],
+      "block_id": "full_doc_18420",
+      "block_estimated_tokens": 18420,
+      "occurrences": 5,
+      "first_occurrence_step": "step-3",
+      "estimated_waste_usd": 0.51,
+      "confidence": "high"
+    }
+  ]
+}

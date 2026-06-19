@@ -1,0 +1,124 @@
+{
+  "case_id": "002-repeated-context-no-block-id",
+  "label": "Synthetic benchmark trace. Not customer data.",
+  "task": "Document Q&A agent — answer 3 policy questions — prompt blocks have no block_id",
+  "run_type": "fixed",
+  "estimated_total_cost_usd": 0.32,
+  "total_input_tokens": 23100,
+  "total_output_tokens": 4800,
+  "model_calls": 6,
+  "tool_calls": 2,
+  "retries": 0,
+  "steps": [
+    {
+      "id": "step-1",
+      "type": "model_call",
+      "model": "gpt-4o",
+      "input_tokens": 18600,
+      "output_tokens": 1100,
+      "estimated_cost_usd": 0.058,
+      "latency_ms": 4200,
+      "prompt_summary": "Analyze employee handbook, generate summary",
+      "prompt_blocks": [
+        {
+          "block_id": "",
+          "label": "System instructions",
+          "estimated_tokens": 80,
+          "text": "You are a policy Q&A assistant. Answer questions based on the employee handbook."
+        },
+        {
+          "block_id": "",
+          "label": "Full employee handbook content",
+          "estimated_tokens": 18520,
+          "text": "[HANDBOOK_START] Acme Corp Employee Handbook v4.2\n\nTABLE OF CONTENTS\n1. Introduction and Mission Statement\n2. Code of Conduct\n3. Compensation and Benefits\n4. Paid Time Off and Leave Policies\n5. Remote Work Policy\n6. Performance Review Process\n7. Termination and Resignation\n8. Legal and Compliance\n\n[FULL HANDBOOK TEXT — 45 pages, ~14,000 words covering all policies, legal disclaimers, HR procedures, benefits schedules, etc.]\n[HANDBOOK_END]"
+        }
+      ],
+      "output_summary": "Handbook summary generated (cached for follow-up Q&A)"
+    },
+    {
+      "id": "step-2",
+      "type": "model_call",
+      "model": "gpt-4o",
+      "input_tokens": 400,
+      "output_tokens": 1400,
+      "estimated_cost_usd": 0.006,
+      "latency_ms": 1200,
+      "prompt_summary": "Answer Q1: What is the remote work policy?",
+      "prompt_blocks": [
+        {
+          "block_id": "",
+          "label": "System instructions",
+          "estimated_tokens": 80,
+          "text": "You are a policy Q&A assistant. Answer questions based on the employee handbook."
+        },
+        {
+          "block_id": "",
+          "label": "Cached handbook summary",
+          "estimated_tokens": 320,
+          "text": "[CONTEXT_REF: cached_summary_step_1] Handbook covers: code of conduct, compensation, PTO, remote work, performance reviews, termination. Remote work section allows up to 3 days WFH."
+        }
+      ],
+      "output_summary": "Answer: Remote work policy allows 3 days WFH per week"
+    },
+    {
+      "id": "step-3",
+      "type": "model_call",
+      "model": "gpt-4o",
+      "input_tokens": 400,
+      "output_tokens": 1300,
+      "estimated_cost_usd": 0.0055,
+      "latency_ms": 1100,
+      "prompt_summary": "Answer Q2: What is the PTO policy?",
+      "prompt_blocks": [
+        {
+          "block_id": "",
+          "label": "System instructions",
+          "estimated_tokens": 80,
+          "text": "You are a policy Q&A assistant. Answer questions based on the employee handbook."
+        },
+        {
+          "block_id": "",
+          "label": "Cached handbook summary",
+          "estimated_tokens": 320,
+          "text": "[CONTEXT_REF: cached_summary_step_1] Handbook covers: code of conduct, compensation, PTO, remote work, performance reviews, termination. Remote work section allows up to 3 days WFH."
+        }
+      ],
+      "output_summary": "Answer: 20 days PTO per year"
+    },
+    {
+      "id": "step-4",
+      "type": "tool_call",
+      "input_tokens": 0,
+      "output_tokens": 100,
+      "estimated_cost_usd": 0.001,
+      "latency_ms": 200,
+      "tool_name": "search_policy",
+      "output_summary": "Searched for performance review details"
+    },
+    {
+      "id": "step-5",
+      "type": "model_call",
+      "model": "gpt-4o",
+      "input_tokens": 400,
+      "output_tokens": 1100,
+      "estimated_cost_usd": 0.004,
+      "latency_ms": 2000,
+      "prompt_summary": "Answer Q3: How do performance reviews work?",
+      "prompt_blocks": [
+        {
+          "block_id": "",
+          "label": "System instructions",
+          "estimated_tokens": 80,
+          "text": "You are a policy Q&A assistant. Answer questions based on the employee handbook."
+        },
+        {
+          "block_id": "",
+          "label": "Performance review section",
+          "estimated_tokens": 320,
+          "text": "[CONTEXT_REF: search_policy_results] Performance reviews occur bi-annually. Managers submit evaluations by June 1 and December 1. Employees receive a rating of 1-5 and are eligible for merit increases based on rating."
+        }
+      ],
+      "output_summary": "Answer: Bi-annual reviews with merit increases"
+    }
+  ]
+}
