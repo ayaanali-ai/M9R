@@ -1,6 +1,6 @@
 import { argv, exit } from "process";
-import { readFileSync, existsSync, mkdirSync, writeFileSync, readdirSync, statSync } from "fs";
-import { join, dirname } from "path";
+import { readFileSync, existsSync, mkdirSync, writeFileSync } from "fs";
+import { join } from "path";
 import type { AgentTrace } from "./types.js";
 import { loadTrace } from "./loadTrace.js";
 import { validateTrace } from "./validateTrace.js";
@@ -9,16 +9,20 @@ import { generateMarkdownReport } from "./report/generateMarkdownReport.js";
 import { generateJsonReport } from "./report/generateJsonReport.js";
 import { compareRuns, formatCompareTable } from "./compare/compareRuns.js";
 import { calculateTraceCost } from "./costEngine.js";
+import { importTrace, listAdapters } from "./adapters/adapterRegistry.js";
+import { redactTrace } from "./redaction/redactTrace.js";
 
 function main() {
   const args = argv.slice(2);
   const command = args[0];
 
   if (!command) {
-    console.error("Usage: runleak <analyze|compare|validate> [args...]");
+    console.error("Usage: runleak <analyze|compare|validate|import|redact> [args...]");
     console.error("  analyze <trace.json>    — analyze a trace for leaks");
     console.error("  compare <bad> <fixed>   — compare a bad vs fixed trace");
     console.error("  validate <trace.json>   — validate a trace file format");
+    console.error("  import --format <f> --input <file> --output <file>   — import external trace");
+    console.error("  redact --input <file> --output <file>   — redact secrets from a trace");
     exit(1);
   }
 
@@ -29,10 +33,31 @@ function main() {
       return handleCompare(args.slice(1));
     case "validate":
       return handleValidate(args.slice(1));
+    case "import":
+      return handleImport(args.slice(1));
+    case "redact":
+      return handleRedact(args.slice(1));
     default:
       console.error(`Unknown command: ${command}`);
       exit(1);
   }
+}
+
+function parseFlagArgs(args: string[]): Record<string, string> {
+  const flags: Record<string, string> = {};
+  for (let i = 0; i < args.length; i++) {
+    if (args[i].startsWith("--")) {
+      const key = args[i].slice(2);
+      const val = args[i + 1];
+      if (val && !val.startsWith("--")) {
+        flags[key] = val;
+        i++;
+      } else {
+        flags[key] = "true";
+      }
+    }
+  }
+  return flags;
 }
 
 function handleAnalyze(pathArgs: string[]) {
@@ -140,6 +165,81 @@ function handleValidate(pathArgs: string[]) {
     } catch (err) {
       console.error(`✗ ${tracePath} — ${(err as Error).message}`);
     }
+  }
+}
+
+function handleImport(args: string[]) {
+  const flags = parseFlagArgs(args);
+  const format = flags["format"];
+  const input = flags["input"];
+  const output = flags["output"];
+
+  if (!format || !input) {
+    console.error("Usage: runleak import --format <adapter> --input <file> [--output <file>]");
+    console.error(`Available adapters: ${listAdapters().join(", ")}`);
+    exit(1);
+  }
+
+  if (!(listAdapters() as string[]).includes(format)) {
+    console.error(`Unknown format: ${format}. Available: ${listAdapters().join(", ")}`);
+    exit(1);
+  }
+
+  try {
+    const adapterName = format as "langsmith-like" | "otel-genai-like" | "generic-json";
+    const result = importTrace(adapterName, input);
+
+    const outputStr = JSON.stringify(result.trace, null, 2);
+
+    if (output) {
+      writeFileSync(output, outputStr, "utf-8");
+      console.log(`Imported ${format} trace written to ${output}`);
+    } else {
+      console.log(outputStr);
+    }
+
+    console.log(`\nImport summary:`);
+    console.log(`  Format: ${format}`);
+    console.log(`  Model calls: ${result.trace.model_calls}`);
+    console.log(`  Tool calls: ${result.trace.tool_calls}`);
+    console.log(`  Input tokens: ${result.trace.total_input_tokens.toLocaleString()}`);
+    console.log(`  Estimated cost: $${result.trace.estimated_total_cost_usd.toFixed(2)}`);
+  } catch (err) {
+    console.error("Import error:", (err as Error).message);
+    exit(1);
+  }
+}
+
+function handleRedact(args: string[]) {
+  const flags = parseFlagArgs(args);
+  const input = flags["input"];
+  const output = flags["output"];
+
+  if (!input) {
+    console.error("Usage: runleak redact --input <file> [--output <file>]");
+    exit(1);
+  }
+
+  try {
+    const raw = readFileSync(input, "utf-8");
+    const data = JSON.parse(raw);
+    const { redacted, summary } = redactTrace(data);
+
+    if (output) {
+      writeFileSync(output, JSON.stringify(redacted, null, 2), "utf-8");
+      console.log(`Redacted trace written to ${output}`);
+    } else {
+      console.log(JSON.stringify(redacted, null, 2));
+    }
+
+    console.log(`\nRedaction summary:`);
+    console.log(`  Total redactions: ${summary.total_redactions}`);
+    for (const [type, count] of Object.entries(summary.by_type)) {
+      console.log(`    ${type}: ${count}`);
+    }
+  } catch (err) {
+    console.error("Redaction error:", (err as Error).message);
+    exit(1);
   }
 }
 

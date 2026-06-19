@@ -7,6 +7,8 @@
     "analyze": "tsx src/index.ts analyze",
     "compare": "tsx src/index.ts compare",
     "validate": "tsx src/index.ts validate",
+    "import": "tsx src/index.ts import",
+    "redact": "tsx src/index.ts redact",
     "test": "vitest run",
     "test:watch": "vitest"
   },

@@ -1,0 +1,96 @@
+{
+  "trace_id": "ls-trace-004",
+  "session_name": "Doc Q&A Demo Session",
+  "run": {
+    "id": "root-001",
+    "name": "Document Q&A Chain",
+    "run_type": "chain",
+    "start_time": "2026-06-19T10:00:00Z",
+    "end_time": "2026-06-19T10:02:30Z",
+    "child_runs": [
+      {
+        "id": "child-llm-001",
+        "name": "Analyze Document",
+        "run_type": "llm",
+        "start_time": "2026-06-19T10:00:00Z",
+        "end_time": "2026-06-19T10:00:04Z",
+        "serialized": { "model": "gpt-4o" },
+        "token_usage": { "input_tokens": 18600, "output_tokens": 1200 },
+        "inputs": {
+          "system": "You are a document Q&A assistant.",
+          "document": "[DOCUMENT_BEGIN] RunLeak Product Spec v2.3 — Full 50-page specification covering architecture, API reference, deployment, pricing, configuration, security model, rate limits, webhooks, SDK reference, CLI reference, changelog, and known issues. This is a comprehensive product specification document for internal and external stakeholders.\n\nEXECUTIVE SUMMARY\nRunLeak is an AI-agent monitoring platform that detects costly patterns in LLM-powered agent traces...\n\n[FULL DOCUMENT TEXT — ~14,000 words, 18,520 estimated tokens]\n[DOCUMENT_END]"
+        },
+        "outputs": { "response": "Document summary generated." }
+      },
+      {
+        "id": "child-llm-002",
+        "name": "Answer Q1: Pricing",
+        "run_type": "llm",
+        "start_time": "2026-06-19T10:00:05Z",
+        "end_time": "2026-06-19T10:00:09Z",
+        "serialized": { "model": "gpt-4o" },
+        "token_usage": { "input_tokens": 18600, "output_tokens": 1500 },
+        "inputs": {
+          "system": "You are a document Q&A assistant.",
+          "document": "[DOCUMENT_BEGIN] RunLeak Product Spec v2.3 — Full 50-page specification covering architecture, API reference, deployment, pricing, configuration, security model, rate limits, webhooks, SDK reference, CLI reference, changelog, and known issues. This is a comprehensive product specification document for internal and external stakeholders.\n\nEXECUTIVE SUMMARY\nRunLeak is an AI-agent monitoring platform that detects costly patterns in LLM-powered agent traces...\n\n[FULL DOCUMENT TEXT — ~14,000 words, 18,520 estimated tokens]\n[DOCUMENT_END]",
+          "question": "What is the pricing model?"
+        },
+        "outputs": { "response": "Pricing is $0.01 per API call with volume discounts." }
+      },
+      {
+        "id": "child-llm-003",
+        "name": "Answer Q2: Detection Engine",
+        "run_type": "llm",
+        "start_time": "2026-06-19T10:00:10Z",
+        "end_time": "2026-06-19T10:00:13Z",
+        "serialized": { "model": "gpt-4o" },
+        "token_usage": { "input_tokens": 18600, "output_tokens": 1400 },
+        "inputs": {
+          "system": "You are a document Q&A assistant.",
+          "document": "[DOCUMENT_BEGIN] RunLeak Product Spec v2.3 — Full 50-page specification covering architecture, API reference, deployment, pricing, configuration, security model, rate limits, webhooks, SDK reference, CLI reference, changelog, and known issues. This is a comprehensive product specification document for internal and external stakeholders.\n\nEXECUTIVE SUMMARY\nRunLeak is an AI-agent monitoring platform that detects costly patterns in LLM-powered agent traces...\n\n[FULL DOCUMENT TEXT — ~14,000 words, 18,520 estimated tokens]\n[DOCUMENT_END]",
+          "question": "How does the detection engine work?"
+        },
+        "outputs": { "response": "Uses pattern matching on trace step metadata." }
+      },
+      {
+        "id": "child-llm-004",
+        "name": "Answer Q3: Integrations",
+        "run_type": "llm",
+        "start_time": "2026-06-19T10:00:14Z",
+        "end_time": "2026-06-19T10:00:17Z",
+        "serialized": { "model": "gpt-4o" },
+        "token_usage": { "input_tokens": 18600, "output_tokens": 1300 },
+        "inputs": {
+          "system": "You are a document Q&A assistant.",
+          "document": "[DOCUMENT_BEGIN] RunLeak Product Spec v2.3 — Full 50-page specification covering architecture, API reference, deployment, pricing, configuration, security model, rate limits, webhooks, SDK reference, CLI reference, changelog, and known issues. This is a comprehensive product specification document for internal and external stakeholders.\n\nEXECUTIVE SUMMARY\nRunLeak is an AI-agent monitoring platform that detects costly patterns in LLM-powered agent traces...\n\n[FULL DOCUMENT TEXT — ~14,000 words, 18,520 estimated tokens]\n[DOCUMENT_END]",
+          "question": "What integrations are supported?"
+        },
+        "outputs": { "response": "LangChain, AutoGen, CrewAI, custom SDK." }
+      },
+      {
+        "id": "child-tool-001",
+        "name": "search_docs",
+        "run_type": "tool",
+        "start_time": "2026-06-19T10:00:18Z",
+        "end_time": "2026-06-19T10:00:19Z",
+        "inputs": { "query": "enterprise pricing details" },
+        "outputs": { "result": "Enterprise pricing starts at $500/month." }
+      },
+      {
+        "id": "child-llm-005",
+        "name": "Summarize Findings",
+        "run_type": "llm",
+        "start_time": "2026-06-19T10:00:20Z",
+        "end_time": "2026-06-19T10:00:22Z",
+        "serialized": { "model": "gpt-4o" },
+        "token_usage": { "input_tokens": 500, "output_tokens": 400 },
+        "inputs": {
+          "system": "You are a document Q&A assistant.",
+          "context": "Enterprise pricing starts at $500/month.",
+          "task": "Summarize enterprise pricing"
+        },
+        "outputs": { "response": "Enterprise plan is $500/month with dedicated support." }
+      }
+    ]
+  }
+}
