@@ -1,11 +1,34 @@
 "use client";
 
 import { useState } from "react";
-import Link from "next/link";
 import Nav from "@/components/Nav";
 import Footer from "@/components/Footer";
 
-const AUDIT_EMAIL = "audit@runleak.dev";
+const AUDIT_EMAIL = "tysonali989@gmail.com";
+
+const statusTiles = [
+  { label: "Current detector", value: "repeated context" },
+  { label: "Current proof", value: "synthetic traces only" },
+  { label: "Audit method", value: "manual / private review" },
+  { label: "Customer claims", value: "none yet" },
+];
+
+const whatToSend = [
+  "A redacted agent run log or trace JSON",
+  "The agent framework or stack you used",
+  "What felt expensive, slow, repetitive, or broken",
+  "Whether I can publish an anonymized case study after approval",
+];
+
+const whatYouGetBack = [
+  "affected steps",
+  "repeated-context evidence",
+  "estimated waste",
+  "token / cost assumptions",
+  "caveats",
+  "recommended fix",
+  "prevention plan if applicable",
+];
 
 export default function ClinicPage() {
   const [name, setName] = useState("");
@@ -16,19 +39,24 @@ export default function ClinicPage() {
   const [trace, setTrace] = useState("");
   const [permission, setPermission] = useState<"private" | "publish">("private");
 
-  const subject = encodeURIComponent("RunLeak trace audit request");
+  const permissionLabel =
+    permission === "private"
+      ? "Private audit only"
+      : "May publish anonymized case study after approval";
+
+  const subject = encodeURIComponent("RunLeak Trace Clinic Submission");
   const body = encodeURIComponent(
     [
       `Name: ${name}`,
       `Email or X handle: ${contact}`,
       `Agent stack: ${stack}`,
       `Trace format: ${format}`,
-      `Permission: ${permission === "private" ? "Private audit only" : "May publish anonymized case study after approval"}`,
+      `Permission level: ${permissionLabel}`,
       ``,
       `What felt expensive or broken:`,
       pain,
       ``,
-      `Trace (redacted):`,
+      `Message / trace notes:`,
       trace,
     ].join("\n"),
   );
@@ -47,33 +75,62 @@ export default function ClinicPage() {
             Get a private RunLeak trace audit.
           </h1>
           <p className="text-sm text-muted leading-relaxed">
-            Send one redacted agent run log. I&apos;ll return affected steps, repeated-context
-            evidence, estimated waste, cost assumptions, caveats, and recommended fixes.
+            Send one redacted agent run log. I&apos;ll manually inspect it with RunLeak and send
+            back affected steps, repeated-context evidence, estimated waste, cost assumptions,
+            caveats, and recommended fixes.
           </p>
         </div>
 
-        <div className="bg-yellow-400/5 border border-yellow-400/20 rounded-lg p-4 mb-3 text-xs text-yellow-100 leading-relaxed">
-          <span className="text-yellow-400 font-semibold">This form opens an email draft for now. </span>
-          Do not submit secrets or customer-sensitive data. Nothing is stored, processed,
-          deleted, or redacted server-side from this page — submitting just composes an email
-          to {AUDIT_EMAIL} in your local mail client.
+        <div className="bg-[#0d0d0d] border border-[#1a1a1a] rounded-xl p-6 mb-8">
+          <div className="grid sm:grid-cols-2 gap-4">
+            {statusTiles.map((tile) => (
+              <div key={tile.label} className="bg-[#111] border border-[#222] rounded-lg p-4">
+                <div className="text-[11px] text-muted mb-1 font-mono">{tile.label}</div>
+                <div className="text-sm font-mono">{tile.value}</div>
+              </div>
+            ))}
+          </div>
         </div>
-        <div className="bg-red/5 border border-red/20 rounded-lg p-4 mb-3 text-xs text-muted leading-relaxed">
+
+        <div className="bg-red/5 border border-red/20 rounded-lg p-4 mb-3 text-xs leading-relaxed">
           <span className="text-red font-semibold">Do not submit </span>
           API keys, secrets, private keys, customer PII, PHI, payment data, or regulated sensitive
-          data. Redact at the CLI before sending.
+          data. Redact your trace before sending it.
         </div>
+
         <div className="bg-[#0d0d0d] border border-[#1a1a1a] rounded-lg p-4 mb-8 text-xs text-muted leading-relaxed">
-          Or DM me on X:{" "}
-          <a
-            href="https://x.com/joinRunLeak"
-            target="_blank"
-            rel="noreferrer"
-            className="text-lime hover:underline"
-          >
-            @joinRunLeak
-          </a>
-          .
+          This composes a draft in your own mail client — your form text becomes the email body.
+          Email bodies can be logged or cached, and very long traces may be truncated by the mail
+          client. Paste only a short redacted excerpt; attach larger files yourself in your mail
+          client after the draft opens.
+        </div>
+
+        <div className="bg-[#0d0d0d] border border-[#1a1a1a] rounded-xl p-6 mb-4">
+          <div className="text-[11px] font-mono text-muted uppercase tracking-wider mb-3">
+            What to send
+          </div>
+          <div className="space-y-2 text-sm">
+            {whatToSend.map((item) => (
+              <div key={item} className="flex items-start gap-2">
+                <span className="text-lime mt-0.5">✓</span>
+                <span>{item}</span>
+              </div>
+            ))}
+          </div>
+        </div>
+
+        <div className="bg-[#0d0d0d] border border-[#1a1a1a] rounded-xl p-6 mb-8">
+          <div className="text-[11px] font-mono text-muted uppercase tracking-wider mb-3">
+            What you get back
+          </div>
+          <div className="space-y-2 text-sm">
+            {whatYouGetBack.map((item) => (
+              <div key={item} className="flex items-start gap-2">
+                <span className="text-lime mt-0.5">✓</span>
+                <span>{item}</span>
+              </div>
+            ))}
+          </div>
         </div>
 
         <form
@@ -123,15 +180,6 @@ export default function ClinicPage() {
               className="form-input resize-y"
             />
           </Field>
-          <Field label="Paste trace or upload file">
-            <textarea
-              value={trace}
-              onChange={(e) => setTrace(e.target.value)}
-              rows={8}
-              placeholder="Paste a redacted trace here, or attach a file in the email after submitting."
-              className="form-input resize-y font-mono text-xs"
-            />
-          </Field>
 
           <fieldset>
             <legend className="text-[11px] font-mono text-muted uppercase tracking-wider mb-2">
@@ -159,23 +207,37 @@ export default function ClinicPage() {
             </div>
           </fieldset>
 
-          <button
-            type="submit"
-            className="bg-lime text-black px-6 py-3 rounded-md font-bold text-sm hover:bg-[#b8e030] transition-colors"
-          >
-            Submit redacted trace
-          </button>
+          <Field label="Message / trace notes">
+            <textarea
+              value={trace}
+              onChange={(e) => setTrace(e.target.value)}
+              rows={8}
+              placeholder="Paste a short redacted excerpt or notes here."
+              className="form-input resize-y font-mono text-xs"
+            />
+          </Field>
+
+          <div className="flex flex-col sm:flex-row items-center gap-3">
+            <button
+              type="submit"
+              className="bg-lime text-black px-6 py-3 rounded-md font-bold text-sm hover:bg-[#b8e030] transition-colors"
+            >
+              Open email draft
+            </button>
+            <a
+              href="https://x.com/tysonali989"
+              target="_blank"
+              rel="noreferrer"
+              className="border border-[#333] text-white px-6 py-3 rounded-md font-semibold text-sm hover:bg-[#111] transition-colors"
+            >
+              DM on X
+            </a>
+          </div>
           <p className="text-xs text-muted">
-            Submitting opens your email client to {AUDIT_EMAIL}. There is no server-side intake
-            on this page. Nothing here is stored, processed, deleted, or redacted automatically.
+            This form opens an email draft. RunLeak does not process or store traces through this
+            page yet.
           </p>
         </form>
-
-        <div className="mt-10 text-center">
-          <Link href="/report/sample" className="text-muted text-sm hover:text-white">
-            View sample report →
-          </Link>
-        </div>
       </main>
       <Footer />
       <style>{`
