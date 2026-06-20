@@ -12,6 +12,9 @@ const eslintConfig = defineConfig([
     "out/**",
     "build/**",
     "next-env.d.ts",
+    // The CLI analyzer ships its own tsconfig/eslint setup; do not lint it
+    // from the website root.
+    "runleak-analyzer-mvp/**",
   ]),
 ]);
 

@@ -160,11 +160,15 @@ export default function DemoPage() {
             <span className="w-2 h-2 rounded-full bg-lime" />
             Analysis
           </div>
-          <h1 className="text-3xl sm:text-4xl font-bold mb-2">Analyze an agent run</h1>
-          <p className="text-muted text-sm max-w-lg">
-            Drop in an agent run log. Accepted: JSON traces, LangSmith exports, Langfuse exports,
-            OpenAI Agents traces, Vercel AI SDK telemetry exports, or custom model/tool call logs.
+          <h1 className="text-3xl sm:text-4xl font-bold mb-2">Demo analyzer</h1>
+          <p className="text-muted text-sm max-w-2xl leading-relaxed">
+            Demo only. Do not upload secrets or customer data. RunLeak analysis is currently
+            handled through private trace audits while the hosted analyzer is being hardened.
+            For a real audit, <Link href="/clinic" className="text-lime hover:underline">submit a redacted trace</Link>.
           </p>
+          <div className="mt-3 inline-flex items-center gap-2 text-[11px] font-mono text-yellow-400 bg-yellow-400/5 border border-yellow-400/20 rounded px-2 py-1">
+            ⚠ Demo only — do not paste real production traces, API keys, or PII.
+          </div>
         </div>
 
         <div className="grid lg:grid-cols-2 gap-8">

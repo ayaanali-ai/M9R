@@ -4,11 +4,11 @@ const sections = [
   {
     title: "Product",
     links: [
-      { href: "/", label: "How it works" },
-      { href: "/find-run-log", label: "Find my run log" },
+      { href: "/", label: "Overview" },
       { href: "/leaks", label: "Leak taxonomy" },
       { href: "/report/sample", label: "Sample report" },
-      { href: "/demo", label: "Analyze an agent run" },
+      { href: "/clinic", label: "Trace clinic" },
+      { href: "/demo", label: "Demo" },
     ],
   },
   {

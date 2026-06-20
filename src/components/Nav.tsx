@@ -5,9 +5,9 @@ import { usePathname } from "next/navigation";
 
 const links = [
   { href: "/report/sample", label: "Sample report" },
-  { href: "/find-run-log", label: "Find my run log" },
   { href: "/leaks", label: "Leak taxonomy" },
-  { href: "/demo", label: "Analyze" },
+  { href: "/clinic", label: "Trace clinic" },
+  { href: "/demo", label: "Demo" },
 ];
 
 export default function Nav() {
@@ -38,10 +38,10 @@ export default function Nav() {
             </Link>
           ))}
           <Link
-            href="/demo"
+            href="/clinic"
             className="bg-lime text-black px-4 py-1.5 rounded-md font-semibold text-sm hover:bg-[#b8e030] transition-colors"
           >
-            Analyze an agent run
+            Get a private trace audit
           </Link>
         </div>
       </div>

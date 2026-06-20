@@ -13,8 +13,15 @@ const geistMono = Geist_Mono({
 });
 
 export const metadata: Metadata = {
-  title: "RunLeak — Find the expensive step in your AI agent",
-  description: "RunLeak analyzes agent run logs and shows where your workflow leaked money through repeated context, bloated tool outputs, retries, cache misses, duplicate tool calls, and model overkill.",
+  title: "RunLeak — Find where your AI agent leaked tokens",
+  description:
+    "RunLeak analyzes agent traces and shows repeated-context waste with step-level evidence, token math, cost assumptions, and recommended fixes. Repeated-context detector live. Synthetic proof only. Real traces next.",
+  openGraph: {
+    title: "RunLeak — Find where your AI agent leaked tokens",
+    description:
+      "Cost dashboards show the bill. RunLeak shows the leak. Repeated-context detector live. Synthetic proof only.",
+    type: "website",
+  },
 };
 
 export default function RootLayout({

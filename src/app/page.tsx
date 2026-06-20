@@ -2,74 +2,86 @@ import Link from "next/link";
 import Nav from "@/components/Nav";
 import Footer from "@/components/Footer";
 
-const howItWorksCards = [
+const proofItems = [
+  "Local CLI analyzer",
+  "Repeated-context detection",
+  "Cost attribution",
+  "Markdown + JSON reports",
+  "Redaction CLI",
+  "LangSmith-like import fixture",
+  "OpenTelemetry GenAI-like import fixture",
+];
+
+const liveDetectors = ["Repeated Context"];
+
+const roadmapDetectors = [
+  "Tool-output bloat",
+  "Retry loops",
+  "Cache misses",
+  "Duplicate tool calls",
+  "Model overkill",
+  "Planning loops",
+  "Raw file dumps",
+  "Unused retrieval",
+];
+
+const terminalBlocks = [
   {
-    icon: "01",
-    title: "Parse the run",
-    desc: "Read the execution trace and break it into model calls, tool calls, retries, retrieval steps, cache events, token usage, and latency.",
+    cmd: "npm run analyze -- cases/001-repeated-context/bad_trace.json",
+    out: [
+      "same 18,420-token context block",
+      "5 occurrences",
+      "4 wasted occurrences",
+      "~$0.18 detected repeated-context waste",
+    ],
   },
   {
-    icon: "02",
-    title: "Price every step",
-    desc: "Apply provider-specific pricing to every model call and tool invocation. Build a per-step cost ledger.",
+    cmd: "npm run compare -- cases/001-repeated-context/bad_trace.json cases/001-repeated-context/fixed_trace.json",
+    out: [
+      "Bad run: $1.42",
+      "Fixed run: $0.74",
+      "Detected waste: $0.18",
+      "Unattributed delta: $0.50",
+    ],
   },
   {
-    icon: "03",
-    title: "Detect leaks",
-    desc: "Run each step through the leak detector suite: repeated context, model overkill, tool bloat, retry loops, cache misses, duplicate calls, and more.",
-  },
-  {
-    icon: "04",
-    title: "Show evidence",
-    desc: "Every finding includes the exact step, the pattern detected, the token and cost impact, and the detection confidence.",
-  },
-  {
-    icon: "05",
-    title: "Generate fixes",
-    desc: "For each confirmed leak, produce a specific, actionable fix with an estimated savings range.",
+    cmd: "npm run redact -- --input cases/006-redaction/dirty_trace.json --output cases/006-redaction/redacted_trace.json",
+    out: [
+      "Scanning for secret patterns…",
+      "Redacted: OpenAI keys, bearer tokens, emails",
+      "Wrote cases/006-redaction/redacted_trace.json",
+    ],
   },
 ];
 
 const faqs = [
   {
-    q: "What is an agent run log?",
-    a: "A record of one AI-agent execution: the prompts, model calls, tool calls, retries, retrieved context, token usage, latency, errors, and final output.",
+    q: "What does RunLeak actually do today?",
+    a: "RunLeak is a local CLI analyzer that reads agent traces, detects repeated-context waste, attributes cost per step, and emits Markdown and JSON reports. There is also a redaction CLI. Everything else on the roadmap is clearly marked.",
   },
   {
     q: "What is a trace?",
-    a: "A trace is the same thing as a run log — the step-by-step execution receipt for one agent run. Some tools call it a trace (LangSmith, Langfuse) and others call it a run log.",
+    a: "A trace is the step-by-step receipt for one agent run: prompts, model calls, tool calls, retries, retrieved context, token usage, latency, errors, and final output. Some tools call it a run log.",
   },
   {
-    q: "Do I need LangSmith or Langfuse?",
-    a: "No. RunLeak accepts JSON logs, LangSmith exports, Langfuse exports, OpenAI Agents traces, Vercel AI SDK telemetry exports, and custom logs. If your agent produces structured output, it probably works.",
+    q: "Which trace formats are supported?",
+    a: "RunLeak has import adapters that read LangSmith-like and OpenTelemetry GenAI-like JSON fixtures. Real LangSmith/Langfuse/OTel ingestion is still being hardened — treat the fixtures as the current contract.",
   },
   {
-    q: "Are you just sending my trace to another AI model?",
-    a: "No. The core leak detection is based on trace structure, token usage, repeated context, tool calls, retries, cache behavior, model choice, and cost modeling. An LLM may be used to explain findings in plain English, but every leak must be backed by trace evidence.",
+    q: "Are you sending my trace to another AI model?",
+    a: "No. Detection is structural: token math, repeated block hashing, similarity, and cost modeling. No third-party model call is required to produce a finding.",
   },
   {
-    q: "Does RunLeak train on my data?",
-    a: "No. We do not train models on uploaded traces. Your trace data is used only to generate the requested report.",
+    q: "Do you have customer savings to point to?",
+    a: "No. RunLeak is synthetic-proof only right now. We do not claim customer savings or production wins. Real redacted traces are the next milestone.",
   },
   {
     q: "Can RunLeak guarantee savings?",
-    a: "No. RunLeak provides estimates and recommendations. Actual savings depend on your agent architecture, provider pricing, traffic, and whether you apply the fixes.",
+    a: "No. RunLeak reports detected waste with cost assumptions and confidence. Whether you realize savings depends on your agent, your traffic, and whether you apply the fixes.",
   },
   {
-    q: "What if my trace contains sensitive data?",
-    a: "Redact sensitive values before upload. RunLeak also runs automatic secret redaction. Reports hide raw content by default. See our Security page for details.",
-  },
-  {
-    q: "Can I delete uploaded runs?",
-    a: "Yes. You can delete individual uploaded runs at any time. Account deletion is also available on request.",
-  },
-  {
-    q: "What data does RunLeak need?",
-    a: "At minimum: model calls with token usage or prompt text. For richer analysis: tool calls, retries, latency, cache events, and error data.",
-  },
-  {
-    q: "Is this for production teams or indie builders?",
-    a: "Both. Indie builders get immediate, actionable leak reports. Teams can integrate RunLeak into their deployment pipeline for per-release cost regression monitoring.",
+    q: "What if my trace contains secrets or PII?",
+    a: "Redact before sending. The local CLI ships a redaction command. Do not submit API keys, secrets, private keys, customer PII, PHI, payment data, or regulated sensitive data.",
   },
 ];
 
@@ -79,10 +91,10 @@ export default function Home() {
       <Nav />
       <main>
         <Hero />
-        <WhatIsRunLog />
-        <HowItWorksSection />
-        <ArchitectureSection />
-        <SampleReportPreview />
+        <ProofCard />
+        <TerminalProof />
+        <DetectorStatus />
+        <CredibilityBlock />
         <FaqSection />
         <FinalCta />
       </main>
@@ -93,25 +105,35 @@ export default function Home() {
 
 function Hero() {
   return (
-    <section className="pt-32 pb-20 px-6">
+    <section className="pt-32 pb-16 px-6">
       <div className="mx-auto max-w-4xl text-center">
         <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full border border-[#2a2a2a] text-xs text-muted mb-6">
-          Trace-level cost debugger
+          Cost dashboards show the bill. RunLeak shows the leak.
         </div>
         <h1 className="text-4xl sm:text-5xl lg:text-6xl font-bold tracking-tight leading-[1.1] mb-6">
-          Find the expensive step in your AI agent.
+          Find where your AI agent leaked tokens.
         </h1>
-        <p className="text-base sm:text-lg text-muted leading-relaxed max-w-2xl mx-auto mb-8">
-          RunLeak analyzes agent run logs and shows where your workflow leaked money through
-          repeated context, bloated tool outputs, retries, cache misses, duplicate tool calls,
-          and model overkill.
+        <p className="text-base sm:text-lg text-muted leading-relaxed max-w-2xl mx-auto mb-6">
+          RunLeak analyzes agent traces and shows repeated-context waste with step-level evidence,
+          token math, cost assumptions, and recommended fixes.
         </p>
-        <div className="flex flex-col sm:flex-row items-center justify-center gap-3 mb-8">
+        <div className="inline-flex flex-wrap items-center justify-center gap-2 mb-8 text-[11px] font-mono text-muted">
+          <span className="px-2 py-1 rounded border border-[#222] bg-[#0d0d0d]">
+            <span className="text-lime">●</span> Repeated-context detector live
+          </span>
+          <span className="px-2 py-1 rounded border border-[#222] bg-[#0d0d0d]">
+            Synthetic proof only
+          </span>
+          <span className="px-2 py-1 rounded border border-[#222] bg-[#0d0d0d]">
+            Real traces next
+          </span>
+        </div>
+        <div className="flex flex-col sm:flex-row items-center justify-center gap-3">
           <Link
-            href="/demo"
+            href="/clinic"
             className="bg-lime text-black px-6 py-3 rounded-md font-bold text-sm hover:bg-[#b8e030] transition-colors inline-flex items-center gap-2"
           >
-            Analyze an agent run
+            Get a private trace audit
             <svg width="14" height="14" viewBox="0 0 16 16" fill="none">
               <path d="M6 3L11 8L6 13" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"/>
             </svg>
@@ -120,74 +142,70 @@ function Hero() {
             href="/report/sample"
             className="border border-[#333] text-white px-6 py-3 rounded-md font-semibold text-sm hover:bg-[#111] transition-colors"
           >
-            View sample leak report
+            View sample report
           </Link>
         </div>
-        <p className="text-xs text-muted max-w-xl mx-auto leading-relaxed">
-          No black-box AI audit. Every finding includes the exact step, cost impact, evidence,
-          and recommended fix.
-        </p>
       </div>
     </section>
   );
 }
 
-function WhatIsRunLog() {
+function ProofCard() {
   return (
-    <section className="py-20 px-6 border-t border-[#1a1a1a]">
+    <section className="pb-16 px-6">
       <div className="mx-auto max-w-3xl">
-        <h2 className="text-2xl sm:text-3xl font-bold mb-3 text-center">
-          Don&apos;t know what a trace is?
-        </h2>
-        <p className="text-muted text-sm text-center mb-8 max-w-xl mx-auto">
-          Every AI agent run produces one.
-        </p>
         <div className="bg-[#0d0d0d] border border-[#1a1a1a] rounded-xl p-6">
-          <p className="text-sm text-muted leading-relaxed mb-6">
-            A trace is the receipt for one AI-agent run. It shows the step-by-step execution:
-            prompts, model calls, tool calls, retries, retrieved context, token usage, latency,
-            errors, and final output.
-          </p>
-          <p className="text-sm text-muted leading-relaxed mb-6">
-            RunLeak accepts traces, run logs, JSON logs, or exports from tools like LangSmith,
-            Langfuse, OpenAI Agents SDK, Vercel AI SDK telemetry, or custom agent logs.
-          </p>
-          <Link
-            href="/find-run-log"
-            className="inline-flex items-center gap-2 text-lime text-sm hover:underline font-semibold"
-          >
-            Find my run log
-            <svg width="12" height="12" viewBox="0 0 16 16" fill="none">
-              <path d="M6 3L11 8L6 13" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"/>
-            </svg>
-          </Link>
+          <div className="grid sm:grid-cols-2 gap-4">
+            <div className="bg-[#111] border border-[#222] rounded-lg p-4">
+              <div className="text-[11px] text-muted mb-1 font-mono">Detected repeated-context waste</div>
+              <div className="text-2xl font-bold text-red">$0.18</div>
+            </div>
+            <div className="bg-[#111] border border-[#222] rounded-lg p-4">
+              <div className="text-[11px] text-muted mb-1 font-mono">Repeated block</div>
+              <div className="text-sm font-mono">18,420 tokens × 5 occurrences</div>
+            </div>
+            <div className="bg-[#111] border border-[#222] rounded-lg p-4">
+              <div className="text-[11px] text-muted mb-1 font-mono">Wasted steps</div>
+              <div className="text-sm font-mono">step-4, step-5, step-6, step-7</div>
+            </div>
+            <div className="bg-[#111] border border-[#222] rounded-lg p-4">
+              <div className="text-[11px] text-muted mb-1 font-mono">Trace type</div>
+              <div className="text-sm font-mono">Synthetic benchmark. Not customer data.</div>
+            </div>
+          </div>
         </div>
       </div>
     </section>
   );
 }
 
-function HowItWorksSection() {
+function TerminalProof() {
   return (
-    <section className="py-20 px-6 border-t border-[#1a1a1a]">
-      <div className="mx-auto max-w-5xl">
-        <h2 className="text-2xl sm:text-3xl font-bold text-center mb-3">How RunLeak works</h2>
-        <p className="text-muted text-sm text-center mb-12 max-w-xl mx-auto">
-          RunLeak does not guess from your bill. It reads the execution trace, breaks it into
-          model calls, tool calls, retries, retrieval steps, cache events, token usage, and
-          latency, then detects specific cost-waste patterns.
+    <section className="py-16 px-6 border-t border-[#1a1a1a]">
+      <div className="mx-auto max-w-4xl">
+        <h2 className="text-2xl sm:text-3xl font-bold mb-3 text-center">Terminal proof</h2>
+        <p className="text-muted text-sm text-center mb-10 max-w-2xl mx-auto leading-relaxed">
+          RunLeak is currently a working local analyzer, not a black-box SaaS claim. The terminal
+          proof shows repeated-context detection, cost attribution, and redaction running on
+          synthetic traces.
         </p>
-        <div className="grid sm:grid-cols-5 gap-4">
-          {howItWorksCards.map((card) => (
-            <div
-              key={card.icon}
-              className="bg-[#0d0d0d] border border-[#1a1a1a] rounded-xl p-5 text-center"
-            >
-              <div className="w-8 h-8 rounded-full bg-[#1a1a1a] border border-[#333] text-lime font-bold flex items-center justify-center mx-auto mb-3 text-xs">
-                {card.icon}
+        <div className="space-y-4">
+          {terminalBlocks.map((t) => (
+            <div key={t.cmd} className="bg-[#0d0d0d] border border-[#1a1a1a] rounded-xl overflow-hidden">
+              <div className="border-b border-[#1a1a1a] px-4 py-2 flex items-center gap-2 text-[11px] font-mono text-muted">
+                <span className="w-2 h-2 rounded-full bg-red/70" />
+                <span className="w-2 h-2 rounded-full bg-yellow-500/70" />
+                <span className="w-2 h-2 rounded-full bg-green/70" />
+                <span className="ml-2">~/runleak</span>
               </div>
-              <h3 className="font-semibold text-sm mb-2">{card.title}</h3>
-              <p className="text-xs text-muted leading-relaxed">{card.desc}</p>
+              <div className="p-4 font-mono text-xs leading-relaxed">
+                <div className="text-white"><span className="text-lime">$</span> {t.cmd}</div>
+                <div className="mt-2 space-y-0.5 text-muted">
+                  {t.out.map((line) => (
+                    <div key={line}>{line}</div>
+                  ))}
+                </div>
+              </div>
             </div>
           ))}
         </div>
@@ -196,105 +214,66 @@ function HowItWorksSection() {
   );
 }
 
-function ArchitectureSection() {
+function DetectorStatus() {
   return (
-    <section className="py-16 px-6 border-t border-[#1a1a1a] bg-[#080808]">
+    <section className="py-16 px-6 border-t border-[#1a1a1a]">
       <div className="mx-auto max-w-4xl">
-        <h2 className="text-lg font-bold text-center mb-6 font-mono text-muted">
-          Trace Ingest → Normalization → Cost Engine → Leak Detectors → Severity Scoring → Fix Report
-        </h2>
-        <div className="grid sm:grid-cols-6 gap-2 text-center">
-          {["Trace Ingest", "Normalization", "Cost Engine", "Leak Detectors", "Severity Scoring", "Fix Report"].map(
-            (step) => (
-              <div
-                key={step}
-                className="bg-[#0d0d0d] border border-[#1a1a1a] rounded-lg px-3 py-4"
-              >
-                <div className="text-[10px] font-mono text-muted leading-relaxed">{step}</div>
-              </div>
-            ),
-          )}
+        <h2 className="text-2xl sm:text-3xl font-bold mb-3 text-center">Detector status</h2>
+        <p className="text-muted text-sm text-center mb-10 max-w-xl mx-auto">
+          We are deliberate about what is live and what is on the roadmap.
+        </p>
+        <div className="grid sm:grid-cols-2 gap-4">
+          <div className="bg-[#0d0d0d] border border-[#1a1a1a] rounded-xl p-5">
+            <div className="text-[11px] font-mono text-lime mb-3 uppercase tracking-wider">
+              ● Live
+            </div>
+            <ul className="space-y-2 text-sm">
+              {liveDetectors.map((d) => (
+                <li key={d} className="flex items-center gap-2">
+                  <span className="text-lime">✓</span>
+                  <span>{d}</span>
+                </li>
+              ))}
+            </ul>
+          </div>
+          <div className="bg-[#0d0d0d] border border-[#1a1a1a] rounded-xl p-5">
+            <div className="text-[11px] font-mono text-muted mb-3 uppercase tracking-wider">
+              ○ Roadmap
+            </div>
+            <ul className="space-y-2 text-sm text-muted">
+              {roadmapDetectors.map((d) => (
+                <li key={d} className="flex items-center gap-2">
+                  <span>○</span>
+                  <span>{d}</span>
+                </li>
+              ))}
+            </ul>
+          </div>
         </div>
       </div>
     </section>
   );
 }
 
-function SampleReportPreview() {
+function CredibilityBlock() {
   return (
-    <section className="py-20 px-6 border-t border-[#1a1a1a]">
-      <div className="mx-auto max-w-5xl">
-        <h2 className="text-2xl sm:text-3xl font-bold mb-3 text-center">Sample leak report</h2>
-        <p className="text-muted text-sm text-center mb-3 max-w-lg mx-auto">
-          Demo report using synthetic trace data.
+    <section className="py-16 px-6 border-t border-[#1a1a1a]">
+      <div className="mx-auto max-w-3xl">
+        <h2 className="text-2xl sm:text-3xl font-bold mb-3 text-center">Current proof</h2>
+        <p className="text-muted text-sm text-center mb-8 max-w-xl mx-auto">
+          What actually exists today.
         </p>
-        <div className="bg-[#0d0d0d] border border-[#1a1a1a] rounded-xl overflow-hidden">
-          <div className="border-b border-[#1a1a1a] px-5 py-2.5 flex items-center gap-3 text-xs text-muted font-mono">
-            <span className="w-2 h-2 rounded-full bg-green" />
-            Leak Report — Synthetic Demo
-          </div>
-          <div className="p-5 space-y-6">
-            <div className="grid sm:grid-cols-2 gap-3">
-              <div className="bg-[#111] border border-[#222] rounded-lg p-4">
-                <div className="text-[11px] text-muted mb-1 font-mono">Run cost</div>
-                <div className="text-xl font-bold">$1.42</div>
-              </div>
-              <div className="bg-[#111] border border-[#222] rounded-lg p-4">
-                <div className="text-[11px] text-muted mb-1 font-mono">Estimated waste</div>
-                <div className="text-xl font-bold text-red">$0.83</div>
-              </div>
-              <div className="bg-[#111] border border-[#222] rounded-lg p-4">
-                <div className="text-[11px] text-muted mb-1 font-mono">Leak score</div>
-                <div className="text-xl font-bold text-red">78/100</div>
-              </div>
-              <div className="bg-[#111] border border-[#222] rounded-lg p-4">
-                <div className="text-[11px] text-muted mb-1 font-mono">Estimated savings</div>
-                <div className="text-xl font-bold text-green">$0.74–$0.88</div>
-              </div>
-            </div>
-
-            <div className="bg-red/5 border border-red/20 rounded-lg p-4">
-              <div className="flex items-center gap-2 mb-2">
-                <span className="w-1.5 h-1.5 rounded-full bg-red" />
-                <span className="text-[11px] font-mono text-red font-semibold uppercase tracking-wider">
-                  Critical Leak: Repeated Context Across Model Calls
-                </span>
-              </div>
-              <div className="text-xs text-muted space-y-1 leading-relaxed">
-                <p>
-                  <span className="text-white font-mono">Evidence:</span> Steps 4, 5, 6, and 7
-                  shared 91% prompt similarity. The same 18,420-token context block was passed four
-                  times.
-                </p>
-                <p>
-                  <span className="text-white font-mono">Impact:</span> Repeated context accounted
-                  for an estimated <span className="text-red">$0.51</span> of total run cost.
-                </p>
-                <p>
-                  <span className="text-white font-mono">Fix:</span> Cache the document summary
-                  after Step 3. Pass a reference ID into later steps instead of the full context
-                  block.
-                </p>
-              </div>
-            </div>
-
-            <div className="flex flex-col sm:flex-row gap-3">
-              <Link
-                href="/report/sample"
-                className="bg-lime text-black px-5 py-2.5 rounded-md font-semibold text-sm hover:bg-[#b8e030] transition-colors inline-flex items-center gap-2 self-start"
-              >
-                View full sample report
-                <svg width="12" height="12" viewBox="0 0 16 16" fill="none">
-                  <path d="M6 3L11 8L6 13" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"/>
-                </svg>
-              </Link>
-              <Link
-                href="/demo"
-                className="border border-[#333] text-white px-5 py-2.5 rounded-md font-semibold text-sm hover:bg-[#111] transition-colors self-start"
-              >
-                Analyze your own trace
-              </Link>
-            </div>
+        <div className="bg-[#0d0d0d] border border-[#1a1a1a] rounded-xl p-6">
+          <ul className="grid sm:grid-cols-2 gap-3">
+            {proofItems.map((p) => (
+              <li key={p} className="flex items-start gap-2 text-sm">
+                <span className="text-lime mt-0.5">✓</span>
+                <span>{p}</span>
+              </li>
+            ))}
+          </ul>
+          <div className="mt-6 border-t border-[#1a1a1a] pt-4 text-xs text-muted leading-relaxed">
+            RunLeak is currently synthetic-proof only. No customer savings claims yet.
           </div>
         </div>
       </div>
@@ -308,7 +287,7 @@ function FaqSection() {
       <div className="mx-auto max-w-3xl">
         <h2 className="text-2xl sm:text-3xl font-bold text-center mb-3">FAQ</h2>
         <p className="text-muted text-sm text-center mb-10 max-w-lg mx-auto">
-          Questions about traces, leaks, and how RunLeak works.
+          Honest answers about what RunLeak is and is not.
         </p>
         <div className="space-y-3">
           {faqs.map((faq) => (
@@ -343,18 +322,18 @@ function FinalCta() {
     <section className="py-20 px-6 border-t border-[#1a1a1a]">
       <div className="mx-auto max-w-3xl text-center">
         <h2 className="text-2xl sm:text-3xl font-bold mb-3">
-          Find your leaks. Fix your spend.
+          Send one redacted trace. Get a private audit.
         </h2>
         <p className="text-muted text-sm mb-8 max-w-md mx-auto">
-          Send one redacted run log. We&apos;ll return the top leaks, affected steps, estimated
-          waste, and suggested fixes.
+          Affected steps, repeated-context evidence, estimated waste, cost assumptions, caveats,
+          and recommended fixes.
         </p>
         <div className="flex flex-col sm:flex-row items-center justify-center gap-3">
           <Link
-            href="/demo"
+            href="/clinic"
             className="bg-lime text-black px-6 py-3 rounded-md font-bold text-sm hover:bg-[#b8e030] transition-colors inline-flex items-center gap-2"
           >
-            Get a free trace autopsy
+            Get a private trace audit
             <svg width="14" height="14" viewBox="0 0 16 16" fill="none">
               <path d="M6 3L11 8L6 13" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"/>
             </svg>

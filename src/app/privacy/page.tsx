@@ -52,18 +52,21 @@ export default function PrivacyPage() {
           <section>
             <h2 className="text-white font-semibold mb-2">Data Retention</h2>
             <p>
-              Uploaded traces are retained only as long as needed to provide the service or
-              according to your account settings. Generated reports are retained for your
-              reference until you delete them.
+              Uploaded traces are retained for manual review and to follow up on the
+              submission. There is no user-facing deletion UI yet — to delete a submission,
+              email{" "}
+              <a href="mailto:security@runleak.dev" className="text-lime hover:underline">
+                security@runleak.dev
+              </a>{" "}
+              with the email address you submitted under, and we will delete the record.
             </p>
           </section>
 
           <section>
             <h2 className="text-white font-semibold mb-2">Deletion</h2>
             <p>
-              You can delete individual uploaded runs at any time. You can request account
-              deletion by contacting us. Upon account deletion, we will delete or anonymize
-              your data within a reasonable timeframe, subject to legal retention requirements.
+              Deletion is handled manually on request today. Self-service deletion is planned
+              but not yet implemented.
             </p>
           </section>
 
@@ -82,9 +85,11 @@ export default function PrivacyPage() {
           <section>
             <h2 className="text-white font-semibold mb-2">Security</h2>
             <p>
-              We implement encryption in transit (HTTPS), access controls, automatic secret
-              redaction, and least-privilege data access. See our{" "}
-              <a href="/security" className="text-lime hover:underline">Security page</a> for details.
+              Connections use HTTPS. The hosted intake runs basic regex-based secret redaction on
+              submitted trace text before storage; this is best-effort, not a guarantee. Users
+              should redact before submitting. See our{" "}
+              <a href="/security" className="text-lime hover:underline">Security page</a> for the
+              current and planned controls.
             </p>
           </section>
 

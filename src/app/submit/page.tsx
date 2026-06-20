@@ -99,7 +99,8 @@ export default function SubmitPage() {
           </div>
           <h1 className="text-2xl font-bold mb-3">Trace submitted</h1>
           <p className="text-muted text-sm mb-6 leading-relaxed">
-            Your trace was submitted. RunLeak will send a leak report if the trace has enough usable data.
+            Your trace was submitted. I&apos;ll review it manually and reply by email. No
+            automated report is generated yet.
           </p>
           <Link href="/" className="text-lime hover:underline text-sm">
             Back to home
@@ -116,12 +117,18 @@ export default function SubmitPage() {
         <div className="mb-10">
           <div className="flex items-center gap-2 text-xs text-muted font-mono mb-2">
             <span className="w-2 h-2 rounded-full bg-lime" />
-            Free trace autopsy
+            Trace intake (hosted)
           </div>
-          <h1 className="text-3xl sm:text-4xl font-bold mb-2">Get a free trace autopsy</h1>
-          <p className="text-muted text-sm">
-            Send one redacted run log. We&apos;ll return the top leaks, affected steps, estimated waste, and suggested fixes.
+          <h1 className="text-3xl sm:text-4xl font-bold mb-2">Submit a redacted trace</h1>
+          <p className="text-muted text-sm leading-relaxed">
+            Hosted intake form. The server runs basic regex secret redaction on the trace text
+            before storing it for manual review. No automated leak report is generated yet — I
+            review submissions by hand and reply by email. For a faster path, use the{" "}
+            <Link href="/clinic" className="text-lime hover:underline">Trace Clinic</Link>.
           </p>
+          <div className="mt-3 inline-flex items-center gap-2 text-[11px] font-mono text-yellow-400 bg-yellow-400/5 border border-yellow-400/20 rounded px-2 py-1">
+            ⚠ Do not submit API keys, secrets, private keys, customer PII, PHI, payment data, or regulated sensitive data.
+          </div>
         </div>
 
         <form onSubmit={handleSubmit} className="space-y-5 bg-[#0d0d0d] border border-[#1a1a1a] rounded-xl p-6 sm:p-8">
@@ -240,7 +247,7 @@ export default function SubmitPage() {
             disabled={submitting}
             className="w-full bg-lime text-black px-6 py-3 rounded-md font-bold text-sm hover:bg-[#b8e030] transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
           >
-            {submitting ? "Submitting..." : "Request free trace autopsy"}
+            {submitting ? "Submitting..." : "Submit redacted trace"}
           </button>
 
           <p className="text-[11px] text-center text-muted">

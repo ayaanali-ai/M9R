@@ -6,39 +6,30 @@ import Nav from "@/components/Nav";
 import Footer from "@/components/Footer";
 
 const stacks = [
-  { id: "langchain", label: "LangChain / LangGraph" },
-  { id: "langsmith", label: "LangSmith" },
+  { id: "langsmith", label: "LangSmith / LangChain" },
   { id: "langfuse", label: "Langfuse" },
   { id: "openai-agents", label: "OpenAI Agents SDK" },
+  { id: "otel", label: "OpenTelemetry GenAI" },
   { id: "vercel-ai", label: "Vercel AI SDK" },
-  { id: "crewai", label: "CrewAI" },
-  { id: "autogen", label: "AutoGen" },
-  { id: "custom-py", label: "Custom Python" },
-  { id: "custom-ts", label: "Custom TypeScript" },
+  { id: "custom", label: "Custom JSON" },
   { id: "not-sure", label: "Not sure" },
 ];
 
 const instructions: Record<string, string> = {
-  langchain:
-    "If you use LangSmith for tracing, export your run as JSON from the LangSmith dashboard (Runs → Export). If you log traces manually via LangChain callbacks, capture the serialized Run objects. LangChain traces contain model_name, input_tokens, output_tokens, prompts, tool calls, retries, and latency.",
   langsmith:
-    "Go to the LangSmith dashboard, open your project, select a run, and click Export → JSON. The export includes model calls, token usage, prompts, outputs, latency, and error data. RunLeak parses the LangSmith export format directly.",
+    "Export the run as JSON from the LangSmith dashboard. RunLeak ships a LangSmith-like import fixture and a CLI adapter for that fixture shape. Official LangSmith integration is not built yet — for a real run, send the redacted JSON via the Trace Clinic.",
   langfuse:
-    "In the Langfuse dashboard, navigate to Traces, select a trace, and use the export button (JSON format). Langfuse exports include model calls, token usage, prompts, tool calls, costs, and metadata. RunLeak parses the Langfuse export format.",
+    "Export the trace as JSON from Langfuse. RunLeak does not have an official Langfuse adapter today — the LangSmith-like fixture shape is the closest contract. For a real run, send the redacted JSON via the Trace Clinic.",
   "openai-agents":
-    "If you use the OpenAI Agents SDK with tracing enabled, export the trace JSON from the dashboard or capture it via the SDK's trace logging. Traces include model calls, function/tool calls, token usage, retries, handoffs, and guardrail results.",
+    "Capture the OpenAI Agents SDK trace JSON. There is no official OpenAI Agents adapter yet. Redact and send the trace via the Trace Clinic.",
+  otel:
+    "Export OpenTelemetry GenAI spans as JSON. RunLeak ships an OTel GenAI-like import fixture and a CLI adapter for that fixture shape. Custom OTel collectors may need a small format tweak.",
   "vercel-ai":
-    "Enable telemetry in your Vercel AI SDK setup (experimental_telemetry). The SDK emits OpenTelemetry-compatible spans. Export as JSON from your telemetry collector or use the Vercel dashboard. Traces include model invocations, tool calls, token counts, and latency.",
-  crewai:
-    "CrewAI logs execution details to the console by default. Capture the console output or enable structured logging. CrewAI traces show task assignments, tool usage, model calls, and output. RunLeak can parse structured CrewAI logs.",
-  autogen:
-    "AutoGen agents can output structured logs via the built-in logging configuration. Enable JSON logging in your AutoGen setup. Traces include agent messages, model calls, tool execution, token usage, and conversation history.",
-  "custom-py":
-    "Add structured logging to your Python agent: log model_name, input_tokens, output_tokens, tool calls, retries, latency, and prompt text for each step. Export as JSON or newline-delimited JSON. RunLeak parses common custom formats.",
-  "custom-ts":
-    "Add structured logging to your TypeScript agent: log model, input_tokens, output_tokens, tool calls, retries, latency, and prompt text per step. Export as JSON. RunLeak parses common custom formats.",
+    "Enable experimental_telemetry on the Vercel AI SDK. The SDK emits OTel-compatible spans. Export from your collector and use the OTel GenAI-like fixture as the contract.",
+  custom:
+    "Any JSON log with per-step model calls (model, input_tokens, output_tokens, prompts, tool calls) can be adapted. Easiest path: massage it into the LangSmith-like or OTel GenAI-like fixture shape.",
   "not-sure":
-    "Upload anything you have: JSON logs, console output, request logs, OpenAI usage logs, or a redacted run export. RunLeak will check whether it contains model calls, tool calls, token usage, retries, and outputs before analysis.",
+    "Send whatever you have — redacted — via the Trace Clinic. If there are model calls with token counts, RunLeak can usually adapt it.",
 };
 
 export default function FindRunLogPage() {
@@ -51,13 +42,15 @@ export default function FindRunLogPage() {
         <div className="mb-10">
           <div className="flex items-center gap-2 text-xs text-muted font-mono mb-2">
             <span className="w-2 h-2 rounded-full bg-lime" />
-            Find your run log
+            Find your trace
           </div>
           <h1 className="text-3xl sm:text-4xl font-bold mb-3">
             How did you build your agent?
           </h1>
-          <p className="text-sm text-muted">
-            Select your stack and we&apos;ll show you exactly how to export a trace for analysis.
+          <p className="text-sm text-muted leading-relaxed">
+            Pick your stack. RunLeak today has working import adapters for two fixture shapes — a
+            LangSmith-like JSON shape and an OpenTelemetry GenAI-like JSON shape. Hosted official
+            integrations are not built yet.
           </p>
         </div>
 
@@ -78,19 +71,19 @@ export default function FindRunLogPage() {
         </div>
 
         {selected && (
-          <div className="bg-[#0d0d0d] border border-[#1a1a1a] rounded-xl p-6 animate-fade-in">
+          <div className="bg-[#0d0d0d] border border-[#1a1a1a] rounded-xl p-6">
             <div className="flex items-center gap-2 text-sm font-semibold mb-3">
               <span className="w-2 h-2 rounded-full bg-lime" />
-              Export instructions
+              How to send it
             </div>
             <p className="text-sm text-muted leading-relaxed mb-6">
               {instructions[selected]}
             </p>
             <Link
-              href="/demo"
+              href="/clinic"
               className="inline-flex items-center gap-2 bg-lime text-black px-5 py-2.5 rounded-md font-bold text-sm hover:bg-[#b8e030] transition-colors"
             >
-              Go to analyzer
+              Send to Trace Clinic
               <svg width="12" height="12" viewBox="0 0 16 16" fill="none">
                 <path d="M6 3L11 8L6 13" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"/>
               </svg>
@@ -101,14 +94,13 @@ export default function FindRunLogPage() {
         <div className="mt-12 bg-[#0d0d0d] border border-[#1a1a1a] rounded-xl p-6">
           <div className="flex items-center gap-2 text-sm font-semibold mb-2">
             <span className="w-2 h-2 rounded-full bg-lime" />
-            Don&apos;t know what a trace is?
+            What counts as a trace?
           </div>
           <p className="text-sm text-muted leading-relaxed">
-            A trace is the receipt for one AI-agent run. It shows the step-by-step execution:
-            prompts, model calls, tool calls, retries, retrieved context, token usage, latency,
-            errors, and final output. RunLeak accepts traces, run logs, JSON logs, or exports
-            from tools like LangSmith, Langfuse, OpenAI Agents SDK, Vercel AI SDK telemetry,
-            or custom agent logs.
+            A trace is the step-by-step receipt for one agent run: prompts, model calls, tool
+            calls, retries, retrieved context, token usage, latency, errors, and final output.
+            RunLeak&apos;s import adapters read JSON in a LangSmith-like or OTel GenAI-like shape.
+            Other formats can usually be coerced into either shape.
           </p>
         </div>
       </main>

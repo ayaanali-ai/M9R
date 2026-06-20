@@ -1,6 +1,8 @@
 import { NextRequest, NextResponse } from "next/server";
 import { supabase } from "@/lib/supabase";
 
+// Best-effort regex secret redaction. NOT a guarantee. Users must redact before
+// submission. See /security and /privacy for what is and is not promised.
 const SECRET_PATTERNS = [
   /sk-[a-zA-Z0-9]{20,}/g,
   /sk-ant-[a-zA-Z0-9]{20,}/g,
