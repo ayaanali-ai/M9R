@@ -3,8 +3,13 @@
 :root {
   --background: #0a0a0a;
   --foreground: #ededed;
-  --lime: #C8F135;
-  --lime-dim: #8fb824;
+  /* Brand accent = the RunLeak [ RL ] logo blue. The historical "lime"
+     token/utility names are kept as back-compat aliases of --accent to avoid
+     a sitewide rename; they render the brand blue. */
+  --accent: #1E5BFF;
+  --accent-dim: #1648cc;
+  --lime: var(--accent);
+  --lime-dim: var(--accent-dim);
   --red: #ef4444;
   --red-dim: #b91c1c;
   --green: #22c55e;
@@ -31,13 +36,13 @@ body {
 
 @layer utilities {
   .text-lime {
-    color: #C8F135;
+    color: var(--accent);
   }
   .bg-lime {
-    background-color: #C8F135;
+    background-color: var(--accent);
   }
   .border-lime {
-    border-color: #C8F135;
+    border-color: var(--accent);
   }
   .text-red {
     color: #ef4444;

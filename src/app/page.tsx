@@ -100,10 +100,13 @@ export default function Home() {
       <Nav />
       <main>
         <Hero />
+        <ProofCards />
         <AgenticWorkflows />
         <ProofCard />
         <TerminalProof />
         <DetectorStatus />
+        <EvidenceBeforeNarrative />
+        <GovernorRoadmap />
         <CredibilityBlock />
         <FaqSection />
         <FinalCta />
@@ -121,11 +124,16 @@ function Hero() {
           Cost dashboards show the bill. RunLeak shows the leak.
         </div>
         <h1 className="text-4xl sm:text-5xl lg:text-6xl font-bold tracking-tight leading-[1.1] mb-6">
-          Find where your agentic software leaked tokens.
+          RunLeak is the resource ledger for AI agents.
         </h1>
         <p className="text-base sm:text-lg text-muted leading-relaxed max-w-2xl mx-auto mb-6">
-          RunLeak analyzes agentic software traces and detects repeated-context waste with
-          step-level evidence, token math, cost assumptions, and an advisory prevention plan.
+          AI agents waste inference through repeated context, bloated tool outputs, retry loops,
+          and oversized model calls. RunLeak detects the waste, explains the root cause, and
+          translates it into tokens, dollars, latency, estimated energy, heat, and infrastructure
+          burden.
+        </p>
+        <p className="text-sm text-white/80 font-medium mb-6">
+          Today AI waste costs money. Tomorrow it costs mass and energy.
         </p>
         <div className="inline-flex flex-wrap items-center justify-center gap-2 mb-8 text-[11px] font-mono text-muted">
           <span className="px-2 py-1 rounded border border-[#222] bg-[#0d0d0d]">
@@ -144,7 +152,7 @@ function Hero() {
         <div className="flex flex-col sm:flex-row items-center justify-center gap-3">
           <Link
             href="/clinic"
-            className="bg-lime text-black px-6 py-3 rounded-md font-bold text-sm hover:bg-[#b8e030] transition-colors inline-flex items-center gap-2"
+            className="bg-lime text-white px-6 py-3 rounded-md font-bold text-sm hover:bg-[#1648cc] transition-colors inline-flex items-center gap-2"
           >
             Analyze a redacted trace
             <svg width="14" height="14" viewBox="0 0 16 16" fill="none">
@@ -155,9 +163,109 @@ function Hero() {
             href="/report/sample"
             className="border border-[#333] text-white px-6 py-3 rounded-md font-semibold text-sm hover:bg-[#111] transition-colors"
           >
-            View sample report
+            View Mass &amp; Energy Ledger
           </Link>
         </div>
+      </div>
+    </section>
+  );
+}
+
+const proofCards = [
+  {
+    title: "Detect Waste",
+    body: "Repeated context, retry loops, bloated tool outputs, cache misses, and model overkill.",
+  },
+  {
+    title: "Explain Root Cause",
+    body: "Trace evidence is converted into plain-English diagnosis and implementation fixes.",
+  },
+  {
+    title: "Prevent Future Runs",
+    body: "Recommendations for caching, compression, model routing, budget gates, and loop control.",
+  },
+  {
+    title: "Measure Resource Burden",
+    body: "Translate avoidable inference into estimated energy, heat, and infrastructure pressure.",
+  },
+];
+
+function ProofCards() {
+  return (
+    <section className="py-16 px-6 border-t border-[#1a1a1a]">
+      <div className="mx-auto max-w-5xl">
+        <div className="grid sm:grid-cols-2 lg:grid-cols-4 gap-4">
+          {proofCards.map((c) => (
+            <div
+              key={c.title}
+              className="bg-[#0d0d0d] border border-[#1a1a1a] rounded-xl p-5"
+            >
+              <div className="text-sm font-semibold mb-2">{c.title}</div>
+              <p className="text-xs text-muted leading-relaxed">{c.body}</p>
+            </div>
+          ))}
+        </div>
+      </div>
+    </section>
+  );
+}
+
+function EvidenceBeforeNarrative() {
+  return (
+    <section className="py-16 px-6 border-t border-[#1a1a1a]">
+      <div className="mx-auto max-w-3xl text-center">
+        <h2 className="text-2xl sm:text-3xl font-bold mb-3">Evidence before narrative.</h2>
+        <p className="text-muted text-sm leading-relaxed max-w-2xl mx-auto">
+          RunLeak does not claim exact hardware energy usage or guaranteed savings. It starts
+          with measurable trace evidence: tokens, calls, repeated spans, tool outputs, latency,
+          and cost assumptions. Energy and heat are modeled estimates until connected to real
+          telemetry.
+        </p>
+      </div>
+    </section>
+  );
+}
+
+const governorStages = [
+  "Post-run analyzer",
+  "Root-cause diagnosis",
+  "Prevention recommendations",
+  "Benchmark harness",
+  "Runtime controller",
+  "Resource-aware workload routing",
+  "Infrastructure-aware AI governor",
+];
+
+function GovernorRoadmap() {
+  return (
+    <section className="py-16 px-6 border-t border-[#1a1a1a]">
+      <div className="mx-auto max-w-4xl">
+        <h2 className="text-2xl sm:text-3xl font-bold mb-3 text-center">
+          From Analyzer to Governor
+        </h2>
+        <p className="text-muted text-sm text-center mb-10 max-w-2xl mx-auto leading-relaxed">
+          RunLeak starts by analyzing completed traces. The next step is a runtime
+          controller that prevents waste before the next model call happens — caching
+          repeated context, blocking redundant tool calls, compressing oversized tool
+          outputs, routing simple calls to smaller models, pausing loops, applying budget
+          gates, and estimating energy/heat burden before execution.
+        </p>
+        <ol className="grid sm:grid-cols-2 gap-2">
+          {governorStages.map((stage, i) => (
+            <li
+              key={stage}
+              className="bg-[#0d0d0d] border border-[#1a1a1a] rounded-lg px-4 py-3 text-sm flex items-center gap-3"
+            >
+              <span className="text-[11px] font-mono text-lime w-5 shrink-0">
+                {String(i + 1).padStart(2, "0")}
+              </span>
+              <span className={i === 0 ? "" : "text-muted"}>{stage}</span>
+            </li>
+          ))}
+        </ol>
+        <p className="text-xs text-muted text-center mt-6">
+          Stages beyond the post-run analyzer are roadmap, not shipped features.
+        </p>
       </div>
     </section>
   );
@@ -391,7 +499,7 @@ function FinalCta() {
         <div className="flex flex-col sm:flex-row items-center justify-center gap-3">
           <Link
             href="/clinic"
-            className="bg-lime text-black px-6 py-3 rounded-md font-bold text-sm hover:bg-[#b8e030] transition-colors inline-flex items-center gap-2"
+            className="bg-lime text-white px-6 py-3 rounded-md font-bold text-sm hover:bg-[#1648cc] transition-colors inline-flex items-center gap-2"
           >
             Analyze a redacted trace
             <svg width="14" height="14" viewBox="0 0 16 16" fill="none">

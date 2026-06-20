@@ -81,7 +81,7 @@ export default function FindRunLogPage() {
             </p>
             <Link
               href="/clinic"
-              className="inline-flex items-center gap-2 bg-lime text-black px-5 py-2.5 rounded-md font-bold text-sm hover:bg-[#b8e030] transition-colors"
+              className="inline-flex items-center gap-2 bg-lime text-white px-5 py-2.5 rounded-md font-bold text-sm hover:bg-[#1648cc] transition-colors"
             >
               Open Trace Clinic
               <svg width="12" height="12" viewBox="0 0 16 16" fill="none">
