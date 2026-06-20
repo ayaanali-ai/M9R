@@ -17,12 +17,12 @@ const live = [
     desc: "The local CLI scans and redacts common secret patterns: OpenAI keys, Anthropic keys, Stripe keys, AWS keys, GitHub tokens, bearer tokens, JWTs, private keys, and common contact data.",
   },
   {
-    title: "Treat uploaded traces as untrusted",
-    desc: "When a trace is processed, its content is treated as data, never as instructions. Trace text is never used as system prompt, never allowed to invoke tools, and never allowed to override developer instructions.",
+    title: "Client-side Trace Clinic",
+    desc: "The browser Trace Clinic runs analysis for the current session. By default, traces are not uploaded or stored.",
   },
   {
-    title: "Constrained LLM use",
-    desc: "If an LLM is used to summarize findings, only the minimum required evidence is passed, and outputs are constrained by schema. Unsupportable claims are omitted.",
+    title: "Treat trace text as untrusted",
+    desc: "Trace content is treated as data, never as instructions. Trace text is not used as a system prompt and cannot invoke tools.",
   },
 ];
 
@@ -47,8 +47,8 @@ export default function SecurityPage() {
           </div>
           <h1 className="text-3xl sm:text-4xl font-bold mb-3">Security &amp; Data Handling</h1>
           <p className="text-sm text-muted leading-relaxed">
-            RunLeak treats traces as sensitive. Users should redact before submission. The local
-            CLI includes secret redaction, and hosted intake is being hardened. Do not submit API
+            RunLeak treats traces as sensitive. The Trace Clinic runs client-side by default, and
+            the local CLI includes secret redaction. Hosted/manual intake is separate. Do not submit API
             keys, secrets, private keys, customer PII, PHI, payment data, or regulated sensitive
             data.
           </p>
@@ -84,7 +84,7 @@ export default function SecurityPage() {
           <h2 className="font-semibold text-sm mb-2">Do not submit</h2>
           <p className="text-sm text-muted leading-relaxed">
             API keys, secrets, private keys, customer PII, PHI, payment data, or regulated
-            sensitive data. Redact at the CLI before sending anything to a private audit.
+            sensitive data. Redact before using any hosted/manual intake path.
           </p>
         </div>
 

@@ -5,10 +5,15 @@ boundaries. When in doubt, downgrade the claim.
 
 ## Safe claims
 
+- agentic software traces
+- coding-agent trace shapes next
+- RunLeak JSON works today
+- repeated-context detector only
+- client-side analysis
+- advisory prevention plan
 - trace-level cost debugging
 - repeated-context detection
 - synthetic proof
-- private trace audit
 - evidence-backed finding
 - cost assumptions included
 - real redacted traces next
@@ -19,9 +24,14 @@ boundaries. When in doubt, downgrade the claim.
 - cost repair layer
 - agent cost-control layer
 - prevention layer
+- Claude Code support
+- Codex support
+- OpenTelemetry support
 - works with LangSmith / Langfuse / OpenTelemetry
 
-These are acceptable only when paired with a caveat such as "via fixture import" or
+Claude Code, Codex, and OpenTelemetry may only be described as "style" or "shape"
+being tested, not official support. Broader compatibility claims are acceptable only
+when paired with a caveat such as "via fixture import", "trace-shape target", or
 "local CLI today, hosted intake hardening" — never as a bare claim.
 
 ## Banned claims for now
@@ -29,6 +39,9 @@ These are acceptable only when paired with a caveat such as "via fixture import"
 - customer savings
 - production-proven
 - detects every leak
+- official Claude Code integration
+- official Codex integration
+- automatic production fixes
 - full leak detector suite
 - guaranteed savings
 - "Datadog for AI agents"
@@ -41,6 +54,17 @@ These are acceptable only when paired with a caveat such as "via fixture import"
 Live detector:
 
 - Repeated Context
+
+Live trace shape:
+
+- RunLeak JSON
+
+Testing next trace shapes (do not market as live or official integrations):
+
+- Claude Code-style
+- Codex/OpenTelemetry-style
+- LangGraph/LangChain-style
+- generic coding-agent logs
 
 Roadmap detectors (do not market as live):
 

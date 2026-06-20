@@ -119,11 +119,11 @@ export default function SubmitPage() {
             <span className="w-2 h-2 rounded-full bg-lime" />
             Trace intake (hosted)
           </div>
-          <h1 className="text-3xl sm:text-4xl font-bold mb-2">Submit a redacted trace</h1>
+          <h1 className="text-3xl sm:text-4xl font-bold mb-2">Manual intake for redacted traces</h1>
           <p className="text-muted text-sm leading-relaxed">
-            Hosted intake form. The server runs basic regex secret redaction on the trace text
-            before storing it for manual review. No automated leak report is generated yet — I
-            review submissions by hand and reply by email. For a faster path, use the{" "}
+            Trace Clinic is the default client-side path and does not upload or store traces.
+            This separate hosted intake stores your submitted text for manual review. No automated
+            leak report is generated yet. For the default browser-only path, use the{" "}
             <Link href="/clinic" className="text-lime hover:underline">Trace Clinic</Link>.
           </p>
           <div className="mt-3 inline-flex items-center gap-2 text-[11px] font-mono text-yellow-400 bg-yellow-400/5 border border-yellow-400/20 rounded px-2 py-1">

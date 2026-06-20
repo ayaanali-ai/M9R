@@ -17,9 +17,9 @@ const MAX_BYTES = 2 * 1024 * 1024;
 
 const statusBadges = [
   { label: "Instant analysis", dot: true },
+  { label: "RunLeak JSON live", dot: false },
   { label: "Repeated-context detector only", dot: false },
-  { label: "Synthetic proof today", dot: false },
-  { label: "No customer claims", dot: false },
+  { label: "Client-side analysis", dot: false },
 ];
 
 function buildMarkdown(result: AnalyzeResult): string {
@@ -150,7 +150,7 @@ export default function ClinicPage() {
       if (err instanceof TraceFormatError) {
         setError(
           err.message +
-            " RunLeak expects steps with prompt blocks. Try the sample trace to see the shape.",
+            " RunLeak works today with RunLeak JSON traces that include steps and prompt blocks. Try the sample trace to see the shape.",
         );
       } else {
         setError("Unexpected analyzer error. Try the sample trace, or simplify your input.");
@@ -192,7 +192,10 @@ export default function ClinicPage() {
           </div>
           <h1 className="text-3xl sm:text-4xl font-bold mb-2">RunLeak Trace Clinic</h1>
           <p className="text-sm text-muted leading-relaxed">
-            Paste a redacted agent trace. Get an instant repeated-context leak report.
+            Paste a redacted agentic workflow trace. Get an instant repeated-context leak report.
+          </p>
+          <p className="mt-2 text-xs text-muted leading-relaxed">
+            Works today with RunLeak JSON. Claude Code/Codex-style traces are being tested next.
           </p>
           <div className="mt-4 flex flex-wrap gap-2">
             {statusBadges.map((b) => (
@@ -211,8 +214,7 @@ export default function ClinicPage() {
         <div className="bg-red/5 border border-red/20 rounded-lg p-4 mb-8 text-xs leading-relaxed">
           <span className="text-red font-semibold">Do not paste </span>
           API keys, secrets, private keys, customer PII, PHI, payment data, or regulated sensitive
-          data. RunLeak analyzes this trace in memory for this session only — it is not stored or
-          sent to a third-party model. Redaction is best-effort and not a guarantee.
+          data. Analysis runs client-side for this session.
         </div>
 
         <div className="grid lg:grid-cols-2 gap-8">

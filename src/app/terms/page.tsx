@@ -19,9 +19,10 @@ export default function TermsPage() {
           <section>
             <h2 className="text-white font-semibold mb-2">1. Service Description</h2>
             <p>
-              RunLeak provides trace-level cost analysis for AI agent runs. The current product
-              is a local CLI analyzer plus a private trace audit service. The live detector is
-              repeated context. Reports use estimates and assumptions; they are not guarantees.
+              RunLeak provides trace-level cost analysis for agentic software runs. The current
+              product is a local CLI analyzer plus a client-side Trace Clinic. The live
+              detector is repeated context. Reports use estimates and assumptions; they are not
+              guarantees.
             </p>
           </section>
 
@@ -30,8 +31,8 @@ export default function TermsPage() {
             <p>
               RunLeak provides analysis and estimates, not guaranteed savings. Cost calculations
               may be estimated depending on available trace data and provider pricing. Actual
-              savings depend on your agent architecture, provider pricing, traffic patterns, and
-              whether you apply the recommended fixes. RunLeak does not guarantee specific
+              savings depend on your workflow architecture, provider pricing, traffic patterns,
+              and whether you apply the advisory prevention plan. RunLeak does not guarantee specific
               cost reductions.
             </p>
           </section>

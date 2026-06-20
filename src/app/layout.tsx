@@ -13,13 +13,13 @@ const geistMono = Geist_Mono({
 });
 
 export const metadata: Metadata = {
-  title: "RunLeak — Find where your AI agent leaked tokens",
+  title: "RunLeak — Trace-Level Cost Debugging for Agentic Software",
   description:
-    "RunLeak analyzes agent traces and shows repeated-context waste with step-level evidence, token math, cost assumptions, and recommended fixes. Repeated-context detector live. Synthetic proof only. Real traces next.",
+    "RunLeak detects repeated-context waste inside agentic software traces with step-level evidence, token math, cost assumptions, and advisory prevention plans.",
   openGraph: {
-    title: "RunLeak — Find where your AI agent leaked tokens",
+    title: "RunLeak — Trace-Level Cost Debugging for Agentic Software",
     description:
-      "Cost dashboards show the bill. RunLeak shows the leak. Repeated-context detector live. Synthetic proof only.",
+      "RunLeak detects repeated-context waste inside agentic software traces with step-level evidence, token math, cost assumptions, and advisory prevention plans.",
     type: "website",
   },
 };

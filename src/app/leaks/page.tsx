@@ -94,6 +94,15 @@ const roadmapLeaks: Leak[] = [
   },
 ];
 
+const liveTraceShapes = ["RunLeak JSON"];
+
+const testingTraceShapes = [
+  "Claude Code-style",
+  "Codex/OpenTelemetry-style",
+  "LangGraph/LangChain-style",
+  "generic coding-agent logs",
+];
+
 function LeakCard({ leak, live }: { leak: Leak; live: boolean }) {
   return (
     <section className="bg-[#0d0d0d] border border-[#1a1a1a] rounded-xl overflow-hidden">
@@ -154,6 +163,41 @@ export default function LeaksPage() {
           </p>
         </div>
 
+        <section className="mb-12">
+          <h2 className="text-lg font-bold mb-4">Trace shapes</h2>
+          <div className="grid sm:grid-cols-2 gap-4">
+            <div className="bg-[#0d0d0d] border border-[#1a1a1a] rounded-xl p-5">
+              <div className="text-[11px] font-mono text-lime mb-3 uppercase tracking-wider">
+                ● Live
+              </div>
+              <ul className="space-y-2 text-sm">
+                {liveTraceShapes.map((shape) => (
+                  <li key={shape} className="flex items-center gap-2">
+                    <span className="text-lime">✓</span>
+                    <span>{shape}</span>
+                  </li>
+                ))}
+              </ul>
+            </div>
+            <div className="bg-[#0d0d0d] border border-[#1a1a1a] rounded-xl p-5">
+              <div className="text-[11px] font-mono text-muted mb-3 uppercase tracking-wider">
+                ○ Testing next
+              </div>
+              <ul className="space-y-2 text-sm text-muted">
+                {testingTraceShapes.map((shape) => (
+                  <li key={shape} className="flex items-center gap-2">
+                    <span>○</span>
+                    <span>{shape}</span>
+                  </li>
+                ))}
+              </ul>
+              <p className="mt-5 border-t border-[#1a1a1a] pt-4 text-xs text-muted leading-relaxed">
+                These are trace-shape targets, not official integrations or live support.
+              </p>
+            </div>
+          </div>
+        </section>
+
         <h2 className="text-lg font-bold mb-4 flex items-center gap-2">
           <span className="w-2 h-2 rounded-full bg-lime" /> Live
         </h2>
@@ -180,7 +224,7 @@ export default function LeaksPage() {
             href="/clinic"
             className="inline-flex items-center gap-2 bg-lime text-black px-6 py-3 rounded-md font-bold text-sm hover:bg-[#b8e030] transition-colors"
           >
-            Get a private trace audit
+            Open Trace Clinic
             <svg width="14" height="14" viewBox="0 0 16 16" fill="none">
               <path d="M6 3L11 8L6 13" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"/>
             </svg>

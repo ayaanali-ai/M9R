@@ -4,12 +4,21 @@ import Footer from "@/components/Footer";
 
 const proofItems = [
   "Local CLI analyzer",
+  "RunLeak JSON live",
   "Repeated-context detection",
   "Cost attribution",
   "Markdown + JSON reports",
   "Redaction CLI",
-  "LangSmith-like import fixture",
-  "OpenTelemetry GenAI-like import fixture",
+];
+
+const currentTraceShapes = ["RunLeak JSON"];
+
+const testingTraceShapes = [
+  "Claude Code-style traces",
+  "Codex/OpenTelemetry-style traces",
+  "LangGraph/LangChain-style traces",
+  "generic coding-agent logs",
+  "custom tool-using workflow logs",
 ];
 
 const liveDetectors = ["Repeated Context"];
@@ -57,15 +66,15 @@ const terminalBlocks = [
 const faqs = [
   {
     q: "What does RunLeak actually do today?",
-    a: "RunLeak is a local CLI analyzer that reads agent traces, detects repeated-context waste, attributes cost per step, and emits Markdown and JSON reports. There is also a redaction CLI. Everything else on the roadmap is clearly marked.",
+    a: "RunLeak is a local analyzer that reads RunLeak JSON traces, detects repeated-context waste, attributes cost per step, and emits Markdown and JSON reports. There is also a redaction CLI. Everything else on the roadmap is clearly marked.",
   },
   {
     q: "What is a trace?",
-    a: "A trace is the step-by-step receipt for one agent run: prompts, model calls, tool calls, retries, retrieved context, token usage, latency, errors, and final output. Some tools call it a run log.",
+    a: "A trace is the step-by-step receipt for one agentic workflow run: prompts, model calls, tool calls, retries, retrieved context, token usage, latency, errors, and final output. Some tools call it a run log.",
   },
   {
     q: "Which trace formats are supported?",
-    a: "RunLeak has import adapters that read LangSmith-like and OpenTelemetry GenAI-like JSON fixtures. Real LangSmith/Langfuse/OTel ingestion is still being hardened — treat the fixtures as the current contract.",
+    a: "RunLeak JSON works today. Claude Code-style, Codex/OpenTelemetry-style, LangGraph/LangChain-style, generic coding-agent, and custom tool-using workflow logs are trace-shape targets being tested next, not official integrations.",
   },
   {
     q: "Are you sending my trace to another AI model?",
@@ -91,6 +100,7 @@ export default function Home() {
       <Nav />
       <main>
         <Hero />
+        <AgenticWorkflows />
         <ProofCard />
         <TerminalProof />
         <DetectorStatus />
@@ -111,21 +121,24 @@ function Hero() {
           Cost dashboards show the bill. RunLeak shows the leak.
         </div>
         <h1 className="text-4xl sm:text-5xl lg:text-6xl font-bold tracking-tight leading-[1.1] mb-6">
-          Find where your AI agent leaked tokens.
+          Find where your agentic software leaked tokens.
         </h1>
         <p className="text-base sm:text-lg text-muted leading-relaxed max-w-2xl mx-auto mb-6">
-          RunLeak analyzes agent traces and shows repeated-context waste with step-level evidence,
-          token math, cost assumptions, and recommended fixes.
+          RunLeak analyzes agentic software traces and detects repeated-context waste with
+          step-level evidence, token math, cost assumptions, and an advisory prevention plan.
         </p>
         <div className="inline-flex flex-wrap items-center justify-center gap-2 mb-8 text-[11px] font-mono text-muted">
           <span className="px-2 py-1 rounded border border-[#222] bg-[#0d0d0d]">
-            <span className="text-lime">●</span> Repeated-context detector live
+            <span className="text-lime">●</span> RunLeak JSON live
           </span>
           <span className="px-2 py-1 rounded border border-[#222] bg-[#0d0d0d]">
-            Synthetic proof only
+            Repeated-context detector only
           </span>
           <span className="px-2 py-1 rounded border border-[#222] bg-[#0d0d0d]">
-            Real traces next
+            Client-side analysis
+          </span>
+          <span className="px-2 py-1 rounded border border-[#222] bg-[#0d0d0d]">
+            Coding-agent trace shapes next
           </span>
         </div>
         <div className="flex flex-col sm:flex-row items-center justify-center gap-3">
@@ -144,6 +157,53 @@ function Hero() {
           >
             View sample report
           </Link>
+        </div>
+      </div>
+    </section>
+  );
+}
+
+function AgenticWorkflows() {
+  return (
+    <section className="py-16 px-6 border-t border-[#1a1a1a]">
+      <div className="mx-auto max-w-4xl">
+        <h2 className="text-2xl sm:text-3xl font-bold mb-3 text-center">
+          Built for agentic workflows
+        </h2>
+        <p className="text-muted text-sm text-center mb-10 max-w-2xl mx-auto leading-relaxed">
+          RunLeak is not tied to one model. It inspects the trace of the run: model calls,
+          prompt blocks, tool calls, repeated context, token estimates, and cost assumptions.
+        </p>
+        <div className="grid sm:grid-cols-2 gap-4">
+          <div className="bg-[#0d0d0d] border border-[#1a1a1a] rounded-xl p-5">
+            <div className="text-[11px] font-mono text-lime mb-3 uppercase tracking-wider">
+              ● Current support
+            </div>
+            <ul className="space-y-2 text-sm">
+              {currentTraceShapes.map((shape) => (
+                <li key={shape} className="flex items-center gap-2">
+                  <span className="text-lime">✓</span>
+                  <span>{shape}</span>
+                </li>
+              ))}
+            </ul>
+          </div>
+          <div className="bg-[#0d0d0d] border border-[#1a1a1a] rounded-xl p-5">
+            <div className="text-[11px] font-mono text-muted mb-3 uppercase tracking-wider">
+              ○ Testing next
+            </div>
+            <ul className="space-y-2 text-sm text-muted">
+              {testingTraceShapes.map((shape) => (
+                <li key={shape} className="flex items-center gap-2">
+                  <span>○</span>
+                  <span>{shape}</span>
+                </li>
+              ))}
+            </ul>
+            <div className="mt-5 border-t border-[#1a1a1a] pt-4 text-xs text-muted leading-relaxed">
+              These are not official integrations yet. They are trace-shape targets.
+            </div>
+          </div>
         </div>
       </div>
     </section>
@@ -322,11 +382,11 @@ function FinalCta() {
     <section className="py-20 px-6 border-t border-[#1a1a1a]">
       <div className="mx-auto max-w-3xl text-center">
         <h2 className="text-2xl sm:text-3xl font-bold mb-3">
-          Send one redacted trace. Get a private audit.
+          Analyze a redacted trace in your browser.
         </h2>
         <p className="text-muted text-sm mb-8 max-w-md mx-auto">
           Affected steps, repeated-context evidence, estimated waste, cost assumptions, caveats,
-          and recommended fixes.
+          and an advisory prevention plan.
         </p>
         <div className="flex flex-col sm:flex-row items-center justify-center gap-3">
           <Link

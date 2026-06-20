@@ -1,11 +1,11 @@
 # Real Trace Request
 
-We need real AI-agent traces to validate RunLeak against production conditions.
-If you build AI agents and can share a redacted trace, we would appreciate your help.
+We need real agentic software traces to validate RunLeak against production conditions.
+If you build AI agents or tool-using workflows and can share a redacted trace, we would appreciate your help.
 
 ## What We Need
 
-A JSON file containing step-level telemetry from an AI-agent run. The more detail,
+A JSON file containing step-level telemetry from an agentic workflow run. The more detail,
 the better.
 
 ### Accepted Input Formats
@@ -18,7 +18,7 @@ Any of the following, in order of preference:
 3. **Langfuse-like export** — observation or generation objects with model, tokens,
    timestamps (if available)
 4. **OpenTelemetry GenAI spans** — span tree with `gen_ai.*` attributes, events
-5. **Raw model/tool call logs** — structured or semi-structured log of the agent's
+5. **Raw model/tool call logs** — structured or semi-structured log of the workflow's
    steps
 
 ### Minimum Useful Fields

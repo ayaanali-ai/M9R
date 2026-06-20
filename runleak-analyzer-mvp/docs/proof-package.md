@@ -6,7 +6,7 @@
 
 RunLeak currently demonstrates detection capabilities using:
 
-- **Synthetic traces** — hand-crafted agent traces with known repeated-context patterns
+- **Synthetic traces** — hand-crafted agentic software traces with known repeated-context patterns
 - **Adapter-like test fixtures** — LangSmith-shaped and OTel GenAI-shaped traces that simulate real-world import flows
 
 All traces are labeled: *"Synthetic benchmark trace. Not customer data."*
@@ -55,7 +55,7 @@ Key expectations:
 
 ## Caveats
 
-1. **Synthetic data only.** All traces are generated. Real agent traces may differ in structure, scale, and noise level.
+1. **Synthetic data only.** All traces are generated. Real agentic software traces may differ in structure, scale, and noise level.
 2. **Single detector.** The MVP only detects repeated context. Other leak types are not yet implemented.
 3. **Default thresholds.** Detection uses `minOccurrences=3`, `minBlockTokens=3000`, `minWasteCost=$0.05`, `similarityThreshold=0.85`. Real workloads may need tuning.
 4. **Cost assumptions.** Waste estimates use listed model pricing (gpt-4o: $2.50/M input tokens). Actual costs depend on your contract, caching, and batching.

@@ -17,19 +17,19 @@ const stacks = [
 
 const instructions: Record<string, string> = {
   langsmith:
-    "Export the run as JSON from the LangSmith dashboard. RunLeak ships a LangSmith-like import fixture and a CLI adapter for that fixture shape. Official LangSmith integration is not built yet — for a real run, send the redacted JSON via the Trace Clinic.",
+    "RunLeak JSON works today. LangSmith/LangChain-style traces are trace-shape targets being tested next, not official integrations.",
   langfuse:
-    "Export the trace as JSON from Langfuse. RunLeak does not have an official Langfuse adapter today — the LangSmith-like fixture shape is the closest contract. For a real run, send the redacted JSON via the Trace Clinic.",
+    "RunLeak JSON works today. Langfuse-style traces are trace-shape targets being tested next, not official integrations.",
   "openai-agents":
-    "Capture the OpenAI Agents SDK trace JSON. There is no official OpenAI Agents adapter yet. Redact and send the trace via the Trace Clinic.",
+    "RunLeak JSON works today. OpenAI Agents SDK-style traces are trace-shape targets being tested next, not official integrations.",
   otel:
-    "Export OpenTelemetry GenAI spans as JSON. RunLeak ships an OTel GenAI-like import fixture and a CLI adapter for that fixture shape. Custom OTel collectors may need a small format tweak.",
+    "RunLeak JSON works today. OpenTelemetry-style traces are trace-shape targets being tested next, not official support.",
   "vercel-ai":
-    "Enable experimental_telemetry on the Vercel AI SDK. The SDK emits OTel-compatible spans. Export from your collector and use the OTel GenAI-like fixture as the contract.",
+    "RunLeak JSON works today. Vercel AI SDK telemetry-style traces are trace-shape targets being tested next, not official support.",
   custom:
-    "Any JSON log with per-step model calls (model, input_tokens, output_tokens, prompts, tool calls) can be adapted. Easiest path: massage it into the LangSmith-like or OTel GenAI-like fixture shape.",
+    "RunLeak JSON works today. Custom tool-using workflow logs are trace-shape targets being tested next.",
   "not-sure":
-    "Send whatever you have — redacted — via the Trace Clinic. If there are model calls with token counts, RunLeak can usually adapt it.",
+    "Start with the Trace Clinic sample. RunLeak JSON works today; other trace shapes are being tested next.",
 };
 
 export default function FindRunLogPage() {
@@ -45,12 +45,12 @@ export default function FindRunLogPage() {
             Find your trace
           </div>
           <h1 className="text-3xl sm:text-4xl font-bold mb-3">
-            How did you build your agent?
+            What shape is your trace?
           </h1>
           <p className="text-sm text-muted leading-relaxed">
-            Pick your stack. RunLeak today has working import adapters for two fixture shapes — a
-            LangSmith-like JSON shape and an OpenTelemetry GenAI-like JSON shape. Hosted official
-            integrations are not built yet.
+            RunLeak JSON works today. Claude Code-style, Codex-style, OTel-style,
+            LangGraph/LangChain-style, and custom workflow traces are trace-shape targets being
+            tested next, not official integrations.
           </p>
         </div>
 
@@ -74,7 +74,7 @@ export default function FindRunLogPage() {
           <div className="bg-[#0d0d0d] border border-[#1a1a1a] rounded-xl p-6">
             <div className="flex items-center gap-2 text-sm font-semibold mb-3">
               <span className="w-2 h-2 rounded-full bg-lime" />
-              How to send it
+              Current status
             </div>
             <p className="text-sm text-muted leading-relaxed mb-6">
               {instructions[selected]}
@@ -83,7 +83,7 @@ export default function FindRunLogPage() {
               href="/clinic"
               className="inline-flex items-center gap-2 bg-lime text-black px-5 py-2.5 rounded-md font-bold text-sm hover:bg-[#b8e030] transition-colors"
             >
-              Send to Trace Clinic
+              Open Trace Clinic
               <svg width="12" height="12" viewBox="0 0 16 16" fill="none">
                 <path d="M6 3L11 8L6 13" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"/>
               </svg>
@@ -97,10 +97,9 @@ export default function FindRunLogPage() {
             What counts as a trace?
           </div>
           <p className="text-sm text-muted leading-relaxed">
-            A trace is the step-by-step receipt for one agent run: prompts, model calls, tool
-            calls, retries, retrieved context, token usage, latency, errors, and final output.
-            RunLeak&apos;s import adapters read JSON in a LangSmith-like or OTel GenAI-like shape.
-            Other formats can usually be coerced into either shape.
+            A trace is the step-by-step record of one agentic workflow run: prompts or messages,
+            model calls, tool calls, token usage, retries, latency, and outputs. The live browser
+            analyzer expects RunLeak JSON. Other formats are trace-shape targets being tested next.
           </p>
         </div>
       </main>

@@ -139,7 +139,7 @@ export default function DemoPage() {
       `Leak Score: ${result.leakScore}/100`,
       `Baseline Cost: $${result.baselineCost}`,
       `Optimized Cost: $${result.optimizedCost}`,
-      `Net Savings: $${result.netSavings} (${result.savingsPercent}%)`,
+      `Modeled Cost Delta: $${result.netSavings} (${result.savingsPercent}%)`,
       `Waste: ${result.wastePercent}%`,
       `Top Leak: ${result.topLeakCategory}`,
       ``,
@@ -163,8 +163,8 @@ export default function DemoPage() {
           <h1 className="text-3xl sm:text-4xl font-bold mb-2">Demo analyzer</h1>
           <p className="text-muted text-sm max-w-2xl leading-relaxed">
             Demo only. Do not upload secrets or customer data. RunLeak analysis is currently
-            handled through private trace audits while the hosted analyzer is being hardened.
-            For a real audit, <Link href="/clinic" className="text-lime hover:underline">submit a redacted trace</Link>.
+            handled in the browser through Trace Clinic.
+            For a real check, <Link href="/clinic" className="text-lime hover:underline">analyze a redacted trace</Link>.
           </p>
           <div className="mt-3 inline-flex items-center gap-2 text-[11px] font-mono text-yellow-400 bg-yellow-400/5 border border-yellow-400/20 rounded px-2 py-1">
             ⚠ Demo only — do not paste real production traces, API keys, or PII.
@@ -297,7 +297,7 @@ export default function DemoPage() {
                       <div className="text-base font-bold text-red">{result.wastePercent}%</div>
                     </div>
                     <div className="bg-[#111] border border-[#222] rounded p-2.5">
-                      <div className="text-[10px] text-muted">Est. savings range</div>
+                      <div className="text-[10px] text-muted">Modeled cost delta</div>
                       <div className="text-base font-bold text-green">${result.netSavings.toFixed(2)}</div>
                     </div>
                   </div>

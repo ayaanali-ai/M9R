@@ -1,6 +1,6 @@
 # RunLeak Analyzer (MVP)
 
-A local CLI tool that detects costly repeated context patterns in AI-agent traces.
+A local CLI tool that detects costly repeated context patterns in agentic software traces.
 
 **This is a synthetic benchmark tool. Not customer data. Not a hosted product.**
 **No external LLM APIs. No database. No auth. No telemetry.**
@@ -16,7 +16,7 @@ shapes. Redaction scans for secrets. 37 tests passing.
 - Repeated-context detection works in a controlled environment
 - Block ID matching and text similarity matching both detect the pattern
 - Cost attribution clarifies that detected waste ≠ total savings
-- Import adapters can convert LangSmith-like and OTel-like formats
+- Import adapters can convert LangSmith-like and OTel-like fixture shapes
 - Redaction can find and replace 11+ secret types
 
 ## What This Does NOT Prove
@@ -124,9 +124,9 @@ See `docs/real-trace-request.md` for full submission guidelines.
 
 - "RunLeak saves teams money" — no customer data exists to support this
 - "RunLeak cuts AI costs by X%" — no customer benchmarks
-- "RunLeak works with LangSmith/Langfuse" — adapters handle "like" shapes only
+- "RunLeak works with LangSmith/Langfuse/OpenTelemetry" — adapters handle "like" fixture shapes only
 - "RunLeak is enterprise-ready" — no SOC 2, encryption audit, or RBAC
-- "RunLeak detects all agent cost leaks" — only repeated context is implemented
+- "RunLeak detects all agentic software cost leaks" — only repeated context is implemented
 
 See `docs/claims-policy.md` for the full policy.
 See `docs/public-posting-guidelines.md` for what can be posted publicly.

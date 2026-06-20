@@ -59,7 +59,7 @@ export default function Footer() {
             <span className="text-lime">Run</span>Leak
           </span>
           <p className="text-xs text-muted text-center sm:text-left">
-            Trace-level cost debugging for AI agents. Every finding includes evidence, not guesses.
+            Trace-level cost debugging for agentic software. Every finding includes evidence, not guesses.
           </p>
         </div>
       </div>

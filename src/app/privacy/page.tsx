@@ -18,13 +18,12 @@ export default function PrivacyPage() {
         <div className="space-y-6 text-sm text-muted leading-relaxed">
           <section>
             <h2 className="text-white font-semibold mb-2">What We Collect</h2>
-            <p>We may collect the following data:</p>
+            <p>Trace Clinic runs client-side by default and does not upload or store traces. If you use a separate hosted/manual intake path, we may collect:</p>
             <ul className="list-disc list-inside mt-2 space-y-1">
-              <li>Account information (name, email, company)</li>
-              <li>Uploaded traces, run logs, and execution data</li>
-              <li>Generated leak reports and analysis results</li>
-              <li>Usage analytics (page views, feature usage, errors)</li>
-              <li>Billing information if you have a paid plan</li>
+              <li>Contact information you submit (name, email, company)</li>
+              <li>Redacted traces, run logs, and execution data you submit through hosted intake</li>
+              <li>Manual review notes and analysis results</li>
+              <li>Basic operational logs needed for security and abuse prevention</li>
               <li>Support messages and communications</li>
             </ul>
           </section>
@@ -33,10 +32,9 @@ export default function PrivacyPage() {
             <h2 className="text-white font-semibold mb-2">Why We Use It</h2>
             <p>We use collected data for:</p>
             <ul className="list-disc list-inside mt-2 space-y-1">
-              <li>Operating your account and providing the service</li>
-              <li>Generating leak reports and analysis</li>
+              <li>Providing client-side Trace Clinic analysis</li>
+              <li>Manually reviewing hosted intake submissions when you choose that path</li>
               <li>Product security and abuse prevention</li>
-              <li>Billing and account management</li>
               <li>Customer support</li>
             </ul>
           </section>
@@ -44,16 +42,17 @@ export default function PrivacyPage() {
           <section>
             <h2 className="text-white font-semibold mb-2">What We Do Not Do</h2>
             <p>
-              We do not train models on uploaded traces unless you explicitly opt in. Your trace
-              data is used only to generate the requested report and improve product security.
+              We do not train models on submitted traces. Trace Clinic analysis runs client-side
+              for the session. Hosted/manual intake submissions are used only to review the
+              submission, reply, and improve product security.
             </p>
           </section>
 
           <section>
             <h2 className="text-white font-semibold mb-2">Data Retention</h2>
             <p>
-              Uploaded traces are retained for manual review and to follow up on the
-              submission. There is no user-facing deletion UI yet — to delete a submission,
+              Trace Clinic traces are not uploaded or stored. Hosted/manual intake submissions
+              are retained for manual review and follow-up. There is no user-facing deletion UI yet — to delete a submission,
               email{" "}
               <a href="mailto:security@runleak.dev" className="text-lime hover:underline">
                 security@runleak.dev
@@ -75,19 +74,16 @@ export default function PrivacyPage() {
             <p>We use the following third-party services as data processors:</p>
             <ul className="list-disc list-inside mt-2 space-y-1">
               <li>Hosting provider (Vercel)</li>
-              <li>Database provider (Supabase)</li>
-              <li>Analytics provider</li>
-              <li>Payment provider (if applicable)</li>
-              <li>LLM provider (if used for report generation)</li>
+              <li>Database provider for hosted/manual intake only (Supabase)</li>
             </ul>
           </section>
 
           <section>
             <h2 className="text-white font-semibold mb-2">Security</h2>
             <p>
-              Connections use HTTPS. The hosted intake runs basic regex-based secret redaction on
-              submitted trace text before storage; this is best-effort, not a guarantee. Users
-              should redact before submitting. See our{" "}
+              Connections use HTTPS. Trace Clinic runs client-side for the session. If you use
+              hosted/manual intake, redact before submitting; server-side checks are best-effort,
+              not a guarantee. See our{" "}
               <a href="/security" className="text-lime hover:underline">Security page</a> for the
               current and planned controls.
             </p>

@@ -1,6 +1,6 @@
-# Agent Trace Format
+# Agentic Software Trace Format
 
-This document describes the JSON format used by RunLeak analyzer for agent traces.
+This document describes the JSON format used by RunLeak analyzer for agentic software traces.
 
 ## Overview
 
@@ -10,7 +10,7 @@ Trace files are JSON with the following top-level schema:
 {
   "case_id": "unique-case-identifier",
   "label": "Synthetic benchmark trace. Not customer data.",
-  "task": "Description of the agent's task",
+  "task": "Description of the workflow task",
   "run_type": "bad" | "fixed",
   "estimated_total_cost_usd": 0.00,
   "total_input_tokens": 0,
@@ -24,7 +24,7 @@ Trace files are JSON with the following top-level schema:
 
 ## Steps
 
-Each step in the `steps` array represents one action by the agent.
+Each step in the `steps` array represents one action in the workflow.
 
 ### Common Fields
 
