@@ -41,7 +41,7 @@ export default function Nav() {
             href="/clinic"
             className="bg-lime text-black px-4 py-1.5 rounded-md font-semibold text-sm hover:bg-[#b8e030] transition-colors"
           >
-            Get a private trace audit
+            Analyze a redacted trace
           </Link>
         </div>
       </div>

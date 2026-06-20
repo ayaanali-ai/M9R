@@ -133,7 +133,7 @@ function Hero() {
             href="/clinic"
             className="bg-lime text-black px-6 py-3 rounded-md font-bold text-sm hover:bg-[#b8e030] transition-colors inline-flex items-center gap-2"
           >
-            Get a private trace audit
+            Analyze a redacted trace
             <svg width="14" height="14" viewBox="0 0 16 16" fill="none">
               <path d="M6 3L11 8L6 13" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"/>
             </svg>
@@ -333,7 +333,7 @@ function FinalCta() {
             href="/clinic"
             className="bg-lime text-black px-6 py-3 rounded-md font-bold text-sm hover:bg-[#b8e030] transition-colors inline-flex items-center gap-2"
           >
-            Get a private trace audit
+            Analyze a redacted trace
             <svg width="14" height="14" viewBox="0 0 16 16" fill="none">
               <path d="M6 3L11 8L6 13" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"/>
             </svg>
