@@ -6,6 +6,9 @@ import Footer from "@/components/Footer";
 import {
   analyzeRepeatedContext,
   buildSampleTrace,
+  buildGenericCodingAgentSample,
+  buildClaudeCodeStyleSample,
+  buildCodexOtelStyleSample,
   TraceFormatError,
   type AnalyzeResult,
   type RepeatedContextFinding,
@@ -20,6 +23,50 @@ const statusBadges = [
   { label: "RunLeak JSON live", dot: false },
   { label: "Repeated-context detector only", dot: false },
   { label: "Client-side analysis", dot: false },
+];
+
+type SampleDef = {
+  key: string;
+  label: string;
+  status: string;
+  statusLive: boolean;
+  caveat: string;
+  build: () => unknown;
+};
+
+const SAMPLE_DEFS: SampleDef[] = [
+  {
+    key: "runleak",
+    label: "RunLeak JSON sample",
+    status: "Live supported format",
+    statusLive: true,
+    caveat: "Synthetic repeated-context benchmark matching the CLI proof.",
+    build: buildSampleTrace,
+  },
+  {
+    key: "coding-agent",
+    label: "Generic coding-agent trace",
+    status: "Shape test",
+    statusLive: false,
+    caveat: "Synthetic shape test. Not customer data.",
+    build: buildGenericCodingAgentSample,
+  },
+  {
+    key: "claude-code-style",
+    label: "Claude Code-style trace",
+    status: "Shape test, not official integration",
+    statusLive: false,
+    caveat: "Shape test only. Not an official Claude Code integration.",
+    build: buildClaudeCodeStyleSample,
+  },
+  {
+    key: "codex-otel",
+    label: "Codex / OTel-style trace",
+    status: "Shape test, not official integration",
+    statusLive: false,
+    caveat: "Shape test only. Not an official Codex or OpenTelemetry integration.",
+    build: buildCodexOtelStyleSample,
+  },
 ];
 
 function buildMarkdown(result: AnalyzeResult): string {
@@ -98,15 +145,20 @@ export default function ClinicPage() {
   const [result, setResult] = useState<AnalyzeResult | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [copied, setCopied] = useState(false);
+  const [loadedSample, setLoadedSample] = useState<string | null>(null);
 
-  function loadSample() {
-    setTraceText(JSON.stringify(buildSampleTrace(), null, 2));
+  function handleLoadSample(key: string) {
+    const sample = SAMPLE_DEFS.find((s) => s.key === key);
+    if (!sample) return;
+    setTraceText(JSON.stringify(sample.build(), null, 2));
+    setLoadedSample(key);
     setResult(null);
     setError(null);
   }
 
   function clearAll() {
     setTraceText("");
+    setLoadedSample(null);
     setResult(null);
     setError(null);
   }
@@ -195,7 +247,7 @@ export default function ClinicPage() {
             Paste a redacted agentic workflow trace. Get an instant repeated-context leak report.
           </p>
           <p className="mt-2 text-xs text-muted leading-relaxed">
-            Works today with RunLeak JSON. Claude Code/Codex-style traces are being tested next.
+            RunLeak JSON works today. Coding-agent trace shapes are being tested next.
           </p>
           <div className="mt-4 flex flex-wrap gap-2">
             {statusBadges.map((b) => (
@@ -220,17 +272,11 @@ export default function ClinicPage() {
         <div className="grid lg:grid-cols-2 gap-8">
           {/* Input card */}
           <div>
-            <div className="flex items-center justify-between mb-3">
-              <label className="text-xs font-mono text-muted uppercase tracking-wider">
-                Trace JSON
-              </label>
-              <div className="flex gap-3">
-                <button
-                  onClick={loadSample}
-                  className="text-xs text-lime hover:underline font-mono"
-                >
-                  Load sample trace
-                </button>
+            <div className="mb-3">
+              <div className="flex items-center justify-between mb-2">
+                <label className="text-xs font-mono text-muted uppercase tracking-wider">
+                  Trace JSON
+                </label>
                 <button
                   onClick={clearAll}
                   className="text-xs text-lime hover:underline font-mono"
@@ -238,12 +284,32 @@ export default function ClinicPage() {
                   Clear
                 </button>
               </div>
+              <div className="flex flex-wrap gap-1.5">
+                {SAMPLE_DEFS.map((s) => (
+                  <button
+                    key={s.key}
+                    onClick={() => handleLoadSample(s.key)}
+                    title={s.caveat}
+                    className={`text-[11px] font-mono px-2 py-1 rounded border transition-colors ${
+                      loadedSample === s.key
+                        ? "border-lime/50 text-lime bg-lime/5"
+                        : "border-[#222] text-muted hover:border-lime/30 hover:text-white bg-[#0d0d0d]"
+                    }`}
+                  >
+                    {s.label}
+                    {s.statusLive && <span className="ml-1 text-lime text-[9px]">●</span>}
+                  </button>
+                ))}
+              </div>
             </div>
 
             <div className="relative">
               <textarea
                 value={traceText}
-                onChange={(e) => setTraceText(e.target.value)}
+                onChange={(e) => {
+                  setTraceText(e.target.value);
+                  if (loadedSample) setLoadedSample(null);
+                }}
                 className="w-full h-64 md:h-80 bg-[#111] border border-[#222] rounded-lg p-4 text-sm font-mono text-white placeholder:text-muted focus:outline-none focus:border-lime/40 resize-y"
                 placeholder="Paste your redacted trace JSON here…"
                 spellCheck={false}
@@ -254,6 +320,18 @@ export default function ClinicPage() {
                 </div>
               )}
             </div>
+
+            {loadedSample && (() => {
+              const s = SAMPLE_DEFS.find((d) => d.key === loadedSample);
+              return s ? (
+                <div className="mt-2 flex flex-wrap items-center gap-2">
+                  <span className="inline-flex items-center px-2 py-0.5 rounded border border-yellow-500/30 bg-yellow-500/5 text-[11px] font-mono text-yellow-400">
+                    Synthetic sample. Not customer data.
+                  </span>
+                  <span className="text-[11px] text-muted font-mono">{s.caveat}</span>
+                </div>
+              ) : null;
+            })()}
 
             <label className="block mt-4">
               <span className="text-[11px] font-mono text-muted uppercase tracking-wider mb-1.5 block">
@@ -273,7 +351,7 @@ export default function ClinicPage() {
             <button
               onClick={handleAnalyze}
               disabled={!traceText.trim()}
-              className="mt-4 w-full bg-lime text-black px-6 py-3 rounded-md font-bold text-sm hover:bg-[#b8e030] transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
+              className="mt-4 w-full bg-lime text-white px-6 py-3 rounded-md font-bold text-sm hover:bg-[#1648cc] transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
             >
               Analyze trace
             </button>

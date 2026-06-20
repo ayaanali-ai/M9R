@@ -1,0 +1,44 @@
+
+> runleak@0.1.0 build
+> next build
+
+▲ Next.js 16.2.9 (Turbopack)
+- Environments: .env.local
+
+  Creating an optimized production build ...
+✓ Compiled successfully in 2.9s
+  Running TypeScript ...
+  Finished TypeScript in 4.0s ...
+  Collecting page data using 11 workers ...
+  Generating static pages using 11 workers (0/21) ...
+  Generating static pages using 11 workers (5/21) 
+  Generating static pages using 11 workers (10/21) 
+  Generating static pages using 11 workers (15/21) 
+✓ Generating static pages using 11 workers (21/21) in 613ms
+  Finalizing page optimization ...
+
+Route (app)
+┌ ○ /
+├ ○ /_not-found
+├ ○ /acceptable-use
+├ ○ /admin/submissions
+├ ƒ /api/admin/submissions
+├ ƒ /api/submit-trace
+├ ○ /bench
+├ ○ /clinic
+├ ○ /compare
+├ ○ /data-processing
+├ ○ /demo
+├ ○ /find-run-log
+├ ○ /leaks
+├ ○ /normalize
+├ ○ /privacy
+├ ○ /report/sample
+├ ○ /security
+├ ○ /submit
+└ ○ /terms
+
+
+○  (Static)   prerendered as static content
+ƒ  (Dynamic)  server-rendered on demand
+

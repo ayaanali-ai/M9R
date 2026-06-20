@@ -1,4 +1,5 @@
 import Link from "next/link";
+import Logo from "@/components/Logo";
 
 const sections = [
   {
@@ -7,6 +8,10 @@ const sections = [
       { href: "/", label: "Overview" },
       { href: "/leaks", label: "Leak taxonomy" },
       { href: "/report/sample", label: "Sample report" },
+      { href: "/bench", label: "Benchmark" },
+      { href: "/normalize", label: "Normalize trace" },
+      { href: "/import", label: "Import log" },
+      { href: "/compare", label: "Compare runs" },
       { href: "/clinic", label: "Trace clinic" },
       { href: "/demo", label: "Demo" },
     ],
@@ -55,9 +60,7 @@ export default function Footer() {
           ))}
         </div>
         <div className="border-t border-[#1a1a1a] pt-6 flex flex-col sm:flex-row items-center justify-between gap-3">
-          <span className="text-sm font-semibold">
-            <span className="text-lime">Run</span>Leak
-          </span>
+          <Logo size={20} />
           <p className="text-xs text-muted text-center sm:text-left">
             Trace-level cost debugging for agentic software. Every finding includes evidence, not guesses.
           </p>

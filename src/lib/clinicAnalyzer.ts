@@ -284,6 +284,49 @@ export function analyzeRepeatedContext(
   }
 }
 
+// ---------------------------------------------------------------------------
+// Normalization helpers — convert various trace shapes into the RunLeak JSON
+// format that analyzeRepeatedContext understands. Lightweight pass-throughs
+// when the input is already in the expected shape.
+// ---------------------------------------------------------------------------
+
+export function normalizeRunLeakJson(trace: unknown): unknown {
+  // Already in the expected shape — pass through.
+  return trace
+}
+
+export function normalizeGenericCodingAgentTrace(trace: unknown): unknown {
+  if (isObject(trace)) {
+    if (Array.isArray(trace.calls)) return { ...trace, steps: trace.calls }
+    if (Array.isArray(trace.invocations)) return { ...trace, steps: trace.invocations }
+  }
+  return trace
+}
+
+export function normalizeClaudeCodeStyleTrace(trace: unknown): unknown {
+  if (isObject(trace) && Array.isArray(trace.model_calls)) {
+    return { ...trace, steps: trace.model_calls }
+  }
+  return trace
+}
+
+export function normalizeCodexOtelStyleTrace(trace: unknown): unknown {
+  if (!isObject(trace) || !Array.isArray(trace.spans)) return trace
+  const spans = (trace.spans as unknown[]).map((span) => {
+    if (!isObject(span)) return span
+    const attrs = span.attributes
+    if (isObject(attrs) && Array.isArray(attrs.prompt_blocks)) {
+      return { ...span, prompt_blocks: attrs.prompt_blocks }
+    }
+    return span
+  })
+  return { ...trace, spans }
+}
+
+// ---------------------------------------------------------------------------
+// Sample trace builders
+// ---------------------------------------------------------------------------
+
 export function buildSampleTrace(): unknown {
   const fullDocBlock = {
     block_id: "full_doc_18420",
@@ -315,6 +358,160 @@ export function buildSampleTrace(): unknown {
       { step: "step-5", type: "model_call", prompt_blocks: [{ ...fullDocBlock }] },
       { step: "step-6", type: "model_call", prompt_blocks: [{ ...fullDocBlock }] },
       { step: "step-7", type: "model_call", prompt_blocks: [{ ...fullDocBlock }] },
+    ],
+  }
+}
+
+// Generic coding-agent: a coding agent reads the same large source file across
+// multiple model calls. Shape test — synthetic data, not customer data.
+export function buildGenericCodingAgentSample(): unknown {
+  const fileBlock = {
+    block_id: "src_main_ts_full",
+    estimated_tokens: 4200,
+    text: "[synthetic 4,200-token source file — full content omitted in shape-test sample]",
+  }
+  return {
+    trace_id: "synthetic-coding-agent-001",
+    task: "coding_agent_file_edit",
+    synthetic: true,
+    _shape_test: true,
+    steps: [
+      {
+        step: "step-1",
+        type: "model_call",
+        prompt_blocks: [
+          { block_id: "system_prompt", estimated_tokens: 280, text: "You are a coding agent." },
+          { ...fileBlock },
+        ],
+      },
+      {
+        step: "step-2",
+        type: "model_call",
+        prompt_blocks: [
+          { block_id: "edit_instruction", estimated_tokens: 120, text: "Apply the edit to the file." },
+          { ...fileBlock },
+        ],
+      },
+      {
+        step: "step-3",
+        type: "model_call",
+        prompt_blocks: [
+          { block_id: "verify_instruction", estimated_tokens: 95, text: "Verify the change is correct." },
+          { ...fileBlock },
+        ],
+      },
+      {
+        step: "step-4",
+        type: "model_call",
+        prompt_blocks: [
+          { block_id: "summarize_instruction", estimated_tokens: 80, text: "Summarize the change made." },
+          { ...fileBlock },
+        ],
+      },
+    ],
+  }
+}
+
+// Claude Code-style: synthetic trace shaped like a coding-agent run with file
+// reads, model calls, and a repeated large context block. Shape test only —
+// not an official Claude Code integration.
+export function buildClaudeCodeStyleSample(): unknown {
+  const contextBlock = {
+    block_id: "conversation_context_full",
+    estimated_tokens: 8500,
+    text: "[synthetic 8,500-token conversation context — full content omitted in shape-test sample]",
+  }
+  return {
+    trace_id: "synthetic-claude-code-style-001",
+    task: "coding_agent_multi_step",
+    synthetic: true,
+    _shape_test: true,
+    _note: "Trace shape test only. Not an official Claude Code integration.",
+    steps: [
+      {
+        step: "read_file",
+        type: "model_call",
+        prompt_blocks: [
+          { block_id: "system_context", estimated_tokens: 410, text: "You are a coding assistant." },
+          { ...contextBlock },
+        ],
+      },
+      {
+        step: "plan_changes",
+        type: "model_call",
+        prompt_blocks: [
+          { ...contextBlock },
+          { block_id: "plan_instruction", estimated_tokens: 150, text: "Plan the required changes." },
+        ],
+      },
+      {
+        step: "apply_patch",
+        type: "model_call",
+        prompt_blocks: [
+          { ...contextBlock },
+          { block_id: "patch_instruction", estimated_tokens: 200, text: "Apply the patch now." },
+        ],
+      },
+      {
+        step: "verify_output",
+        type: "model_call",
+        prompt_blocks: [
+          { ...contextBlock },
+          { block_id: "verify_instruction", estimated_tokens: 100, text: "Verify the output is correct." },
+        ],
+      },
+    ],
+  }
+}
+
+// Codex/OTel-style: synthetic OpenTelemetry-style span trace with model-call
+// spans and a repeated prompt block. Uses the `spans` key already supported by
+// the analyzer. Shape test only — not an official Codex or OpenTelemetry integration.
+export function buildCodexOtelStyleSample(): unknown {
+  const promptBlock = {
+    block_id: "full_codebase_context",
+    estimated_tokens: 6800,
+    text: "[synthetic 6,800-token codebase context — full content omitted in shape-test sample]",
+  }
+  return {
+    trace_id: "synthetic-otel-style-001",
+    task: "codex_otel_shape_test",
+    synthetic: true,
+    _shape_test: true,
+    _note: "Trace shape test only. Not an official Codex or OpenTelemetry integration.",
+    spans: [
+      {
+        step: "span-model-call-1",
+        type: "model_call",
+        prompt_blocks: [
+          { block_id: "system_prompt", estimated_tokens: 300, text: "You are a coding agent." },
+          { ...promptBlock },
+        ],
+      },
+      {
+        step: "span-model-call-2",
+        type: "model_call",
+        prompt_blocks: [
+          { ...promptBlock },
+          { block_id: "task_prompt", estimated_tokens: 180, text: "Complete the coding task." },
+        ],
+      },
+      {
+        step: "span-model-call-3",
+        type: "model_call",
+        prompt_blocks: [
+          { ...promptBlock },
+          { block_id: "review_prompt", estimated_tokens: 120, text: "Review the output for correctness." },
+        ],
+      },
+      {
+        step: "span-model-call-4",
+        type: "model_call",
+        prompt_blocks: [
+          { ...promptBlock },
+          { block_id: "finalize_prompt", estimated_tokens: 90, text: "Finalize and output the result." },
+        ],
+      },
     ],
   }
 }

@@ -2,6 +2,7 @@
 
 import { useState, useCallback } from "react";
 import Link from "next/link";
+import Logo from "@/components/Logo";
 
 interface Submission {
   id: number;
@@ -66,13 +67,8 @@ export default function AdminSubmissionsPage() {
       <div className="mx-auto max-w-6xl">
         <div className="flex items-center justify-between mb-8">
           <div className="flex items-center gap-2">
-            <Link href="/" className="flex items-center gap-1.5">
-              <span className="w-5 h-5 rounded bg-lime flex items-center justify-center">
-                <span className="text-black text-xs font-bold">R</span>
-              </span>
-              <span className="text-base font-semibold tracking-tight">
-                <span className="text-lime">Run</span>Leak
-              </span>
+            <Link href="/" className="flex items-center">
+              <Logo size={22} />
             </Link>
             <span className="text-muted text-sm ml-2">/ Admin</span>
           </div>
@@ -96,7 +92,7 @@ export default function AdminSubmissionsPage() {
               <button
                 onClick={fetchSubmissions}
                 disabled={loading}
-                className="w-full bg-lime text-black px-4 py-2.5 rounded-md font-bold text-sm hover:bg-[#b8e030] transition-colors disabled:opacity-50"
+                className="w-full bg-lime text-white px-4 py-2.5 rounded-md font-bold text-sm hover:bg-[#1648cc] transition-colors disabled:opacity-50"
               >
                 {loading ? "Checking..." : "Login"}
               </button>

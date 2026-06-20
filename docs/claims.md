@@ -19,6 +19,30 @@ boundaries. When in doubt, downgrade the claim.
 - real redacted traces next
 - local CLI analyzer
 
+## Mass & Energy Ledger claims (estimate-only, always caveated)
+
+The Mass & Energy Ledger translates trace-derived waste into resource estimates.
+These are allowed ONLY as modeled, configurable estimates and must always carry
+the required caveat below. They are never stated as measured facts.
+
+Allowed (estimate framing):
+
+- estimates token waste, dollar waste, and latency waste from trace evidence
+- estimates energy and heat using a configurable joules-per-1k-tokens assumption
+- presents a "Modeled Infrastructure Burden Index" as a relative 0–100 score
+- offers deployment-mode interpretations (earth datacenter, edge/robotics,
+  orbital compute, mars habitat) as directional context, not engineering specs
+
+Required caveat anywhere energy, heat, or infrastructure-burden values appear:
+
+> Energy, heat, and infrastructure-burden values are estimates based on
+> configurable assumptions. RunLeak currently measures trace-derived waste such
+> as repeated context, token duplication, and execution patterns. Hardware-level
+> validation requires direct telemetry.
+
+The Infrastructure Burden Index is a relative burden score, not a physical mass,
+radiator, cooling, or launch-mass calculation.
+
 ## Risky claims (use only with caveats)
 
 - cost repair layer
@@ -46,7 +70,11 @@ when paired with a caveat such as "via fixture import", "trace-shape target", or
 - guaranteed savings
 - "Datadog for AI agents"
 - "Terafab control layer"
-- "orbital compute solution"
+- "orbital compute solution" (the orbital-compute deployment *mode* is allowed
+  only as a modeled, caveated burden estimate — never as a solved/built solution)
+- exact energy, heat, cooling, mass, radiator, or launch-mass figures
+- "converts heat into energy" / "converts AI heat into electricity"
+- guaranteed or production-proven energy/cost/mass savings
 - any implied affiliation with Elon Musk, Tesla, SpaceX, xAI, or Terafab
 
 ## Detector status

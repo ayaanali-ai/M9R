@@ -245,7 +245,7 @@ export default function SubmitPage() {
           <button
             type="submit"
             disabled={submitting}
-            className="w-full bg-lime text-black px-6 py-3 rounded-md font-bold text-sm hover:bg-[#b8e030] transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
+            className="w-full bg-lime text-white px-6 py-3 rounded-md font-bold text-sm hover:bg-[#1648cc] transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
           >
             {submitting ? "Submitting..." : "Submit redacted trace"}
           </button>

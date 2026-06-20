@@ -1,0 +1,15 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 64" fill="none" role="img" aria-label="RunLeak">
+  <!-- Approved canonical mark: white bracket-style [ RL ] on transparent background. -->
+  <g stroke="#ffffff" stroke-width="6" stroke-linecap="square" stroke-linejoin="miter">
+    <!-- [ left bracket -->
+    <path d="M26 11 H12 V53 H26" />
+    <!-- ] right bracket -->
+    <path d="M102 11 H116 V53 H102" />
+  </g>
+  <g stroke="#ffffff" stroke-width="6" stroke-linecap="round" stroke-linejoin="round">
+    <!-- R -->
+    <path d="M44 53 V14 H56 a10 10 0 0 1 0 20 H44 M54 34 L66 53" />
+    <!-- L -->
+    <path d="M80 14 V53 H96" />
+  </g>
+</svg>

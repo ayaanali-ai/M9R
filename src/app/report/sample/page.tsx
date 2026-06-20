@@ -1,8 +1,18 @@
 import Link from "next/link";
 import Nav from "@/components/Nav";
 import Footer from "@/components/Footer";
+import MassEnergyLedger from "@/components/MassEnergyLedger";
+import RootCauseDiagnosis from "@/components/RootCauseDiagnosis";
+import PreventionPlan from "@/components/PreventionPlan";
+import { REQUIRED_LEDGER_CAVEAT } from "@/lib/resource-ledger";
+import {
+  SAMPLE_REPORT,
+  SAMPLE_TOTAL_DELTA_USD,
+  SAMPLE_FINDINGS,
+} from "@/lib/sample-report";
 
 const wastedSteps = ["step-4", "step-5", "step-6", "step-7"];
+const usd = (n: number) => `$${n.toFixed(2)}`;
 
 export default function SampleReport() {
   return (
@@ -26,11 +36,19 @@ export default function SampleReport() {
             Run Summary
           </div>
           <div className="grid sm:grid-cols-2 lg:grid-cols-3 gap-3">
-            <Stat label="Run cost" value="$1.42" />
-            <Stat label="Fixed run cost" value="$0.74" />
-            <Stat label="Total cost delta" value="$0.68" />
-            <Stat label="Detected repeated-context waste" value="$0.18" tone="red" />
-            <Stat label="Unattributed delta" value="$0.50" tone="muted" />
+            <Stat label="Run cost" value={usd(SAMPLE_REPORT.totalCostUsd)} />
+            <Stat label="Fixed run cost" value={usd(SAMPLE_REPORT.fixedCostUsd)} />
+            <Stat label="Total cost delta" value={usd(SAMPLE_TOTAL_DELTA_USD)} />
+            <Stat
+              label="Detected repeated-context waste"
+              value={usd(SAMPLE_REPORT.wastedCostUsd)}
+              tone="red"
+            />
+            <Stat
+              label="Unattributed delta"
+              value={usd(SAMPLE_REPORT.unattributedDeltaUsd)}
+              tone="muted"
+            />
             <Stat label="Detection method" value="block_id_and_similarity" mono />
           </div>
         </section>
@@ -111,6 +129,41 @@ export default function SampleReport() {
           </div>
         </section>
 
+        <div className="mb-8">
+          <RootCauseDiagnosis findings={SAMPLE_FINDINGS} />
+        </div>
+
+        <div className="mb-8">
+          <PreventionPlan findings={SAMPLE_FINDINGS} />
+        </div>
+
+        <div className="mb-8">
+          <MassEnergyLedger
+            totalTokens={SAMPLE_REPORT.totalTokens}
+            wastedTokens={SAMPLE_REPORT.wastedTokens}
+            totalCostUsd={SAMPLE_REPORT.totalCostUsd}
+            wastedCostUsd={SAMPLE_REPORT.wastedCostUsd}
+          />
+        </div>
+
+        <section className="mb-8 bg-[#0d0d0d] border border-[#1a1a1a] rounded-xl p-6">
+          <div className="flex items-center gap-2 text-sm font-semibold mb-3">
+            <span className="w-2 h-2 rounded-full bg-muted" />
+            Caveats
+          </div>
+          <ul className="text-xs text-muted space-y-2 leading-relaxed list-disc list-inside">
+            <li>
+              This is a synthetic benchmark trace, not customer data. No customer
+              savings are claimed.
+            </li>
+            <li>
+              Only the repeated-context detector is live; it explains $0.18 of the
+              cost difference. The remaining delta is labeled unattributed.
+            </li>
+            <li>{REQUIRED_LEDGER_CAVEAT}</li>
+          </ul>
+        </section>
+
         <div className="text-center pt-4">
           <p className="text-muted text-sm mb-5">
             Analyze a redacted RunLeak JSON trace in your browser.
@@ -118,7 +171,7 @@ export default function SampleReport() {
           <div className="flex flex-col sm:flex-row items-center justify-center gap-3">
             <Link
               href="/clinic"
-              className="bg-lime text-black px-6 py-3 rounded-md font-bold text-sm hover:bg-[#b8e030] transition-colors inline-flex items-center gap-2"
+              className="bg-lime text-white px-6 py-3 rounded-md font-bold text-sm hover:bg-[#1648cc] transition-colors inline-flex items-center gap-2"
             >
               Open Trace Clinic
               <svg width="14" height="14" viewBox="0 0 16 16" fill="none">

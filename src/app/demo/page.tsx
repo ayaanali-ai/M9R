@@ -237,7 +237,7 @@ export default function DemoPage() {
             <button
               onClick={handleAnalyze}
               disabled={analyzing || !traceText.trim()}
-              className="mt-3 w-full bg-lime text-black px-6 py-3 rounded-md font-bold text-sm hover:bg-[#b8e030] transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
+              className="mt-3 w-full bg-lime text-white px-6 py-3 rounded-md font-bold text-sm hover:bg-[#1648cc] transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
             >
               {analyzing ? "Analyzing..." : "Analyze trace"}
             </button>
