@@ -1,0 +1,53 @@
+{
+  "case_id": "006-redaction",
+  "label": "Synthetic trace with embedded secrets for redaction testing. Not customer data.",
+  "task": "Demo trace for redaction testing",
+  "run_type": "bad",
+  "estimated_total_cost_usd": 0.05,
+  "total_input_tokens": 1000,
+  "total_output_tokens": 500,
+  "model_calls": 1,
+  "tool_calls": 0,
+  "retries": 0,
+  "steps": [
+    {
+      "id": "step-1",
+      "type": "model_call",
+      "model": "gpt-4o",
+      "input_tokens": 1000,
+      "output_tokens": 500,
+      "estimated_cost_usd": 0.05,
+      "latency_ms": 2000,
+      "prompt_summary": "Test prompt with secrets",
+      "prompt_blocks": [
+        {
+          "block_id": "config_block",
+          "label": "Configuration with secrets",
+          "estimated_tokens": 500,
+          "text": "OPENAI_API_KEY=[REDACTED_OPENAI_KEY]\nANTHROPIC_KEY=[REDACTED_ANTHROPIC_KEY]\nAWS_ACCESS_KEY=[REDACTED_AWS_KEY]\nGITHUB_TOKEN=[REDACTED_GITHUB_TOKEN]\nEMAIL=[REDACTED_EMAIL]\nPHONE=[REDACTED_PHONE]\nPRIVATE_KEY_DATA=-----BEGIN RSA PRIVATE KEY-----\nMIIEpAIBAAKCAQEA0OcVF3X0Tz5hFJq6Yr8R7Lz9x4Xy5W2t3\n-----END RSA PRIVATE KEY-----"
+        }
+      ],
+      "output_summary": "Test output"
+    }
+  ],
+  "config": {
+    "api_key": "[REDACTED_SECRET]",
+    "password": "[REDACTED_SECRET]",
+    "auth_token": "[REDACTED_SECRET]",
+    "url": "https://example.com?token=[REDACTED_GITHUB_TOKEN]",
+    "bearer": "[REDACTED_BEARER_TOKEN]"
+  },
+  "redaction_summary": {
+    "total_redactions": 11,
+    "by_type": {
+      "openai_key": 1,
+      "anthropic_key": 1,
+      "aws_key": 1,
+      "github_token": 2,
+      "email": 1,
+      "phone": 1,
+      "field_secret": 3,
+      "bearer_token": 1
+    }
+  }
+}

@@ -1,0 +1,41 @@
+{
+  "case_id": "006-redaction",
+  "label": "Synthetic benchmark trace. Not customer data.",
+  "data_classification": "synthetic_benchmark",
+  "task": "Demo trace for redaction testing",
+  "run_type": "bad",
+  "estimated_total_cost_usd": 0.05,
+  "total_input_tokens": 1000,
+  "total_output_tokens": 500,
+  "model_calls": 1,
+  "tool_calls": 0,
+  "retries": 0,
+  "steps": [
+    {
+      "id": "step-1",
+      "type": "model_call",
+      "model": "gpt-4o",
+      "input_tokens": 1000,
+      "output_tokens": 500,
+      "estimated_cost_usd": 0.05,
+      "latency_ms": 2000,
+      "prompt_summary": "Test prompt with secrets",
+      "prompt_blocks": [
+        {
+          "block_id": "config_block",
+          "label": "Configuration with secrets",
+          "estimated_tokens": 500,
+          "text": "OPENAI_API_KEY=sk-abc123def456ghi789jkl012\nANTHROPIC_KEY=sk-ant-abc123def456ghi789jkl012mno345\nAWS_ACCESS_KEY=AKIA1234567890ABCDEF\nGITHUB_TOKEN=ghp_abc123def456ghi789jkl012mno345pqr678\nEMAIL=admin@runleak.example.com\nPHONE=(555) 123-4567\nPRIVATE_KEY_DATA=-----BEGIN RSA PRIVATE KEY-----\nMIIEpAIBAAKCAQEA0OcVF3X0Tz5hFJq6Yr8R7Lz9x4Xy5W2t3\n-----END RSA PRIVATE KEY-----"
+        }
+      ],
+      "output_summary": "Test output"
+    }
+  ],
+  "config": {
+    "api_key": "sk-live-abc123def456",
+    "password": "s3cret!password",
+    "auth_token": "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.dozjgNryP4J3j6TfUeX1H6YxqMlX3wZoKxVYQ5sWt7c",
+    "url": "https://example.com?token=gho_abc123def456ghi789jkl012mno345pqr678stu901",
+    "bearer": "Bearer eyJhbGciOiJSUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIiwibmFtZSI6IkpvaG4gRG9lIn0.XYZ123"
+  }
+}

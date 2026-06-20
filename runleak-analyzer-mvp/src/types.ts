@@ -22,11 +22,18 @@ export interface TraceStep {
   notes?: string;
 }
 
+export type DataClassification =
+  | "synthetic_benchmark"
+  | "imported_synthetic_fixture"
+  | "redacted_trace"
+  | "redacted_user_trace";
+
 export interface AgentTrace {
   case_id: string;
   label: string;
   task: string;
   run_type: "bad" | "fixed";
+  data_classification?: DataClassification;
   estimated_total_cost_usd: number;
   total_input_tokens: number;
   total_output_tokens: number;
