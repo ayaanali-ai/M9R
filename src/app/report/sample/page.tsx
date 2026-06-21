@@ -4,6 +4,10 @@ import Footer from "@/components/Footer";
 import MassEnergyLedger from "@/components/MassEnergyLedger";
 import RootCauseDiagnosis from "@/components/RootCauseDiagnosis";
 import PreventionPlan from "@/components/PreventionPlan";
+import PreventionRulesPanel from "@/components/PreventionRulesPanel";
+import { getPreventionRulesForFindings } from "@/lib/prevention-rules";
+import AdvisoryPolicyPanel from "@/components/AdvisoryPolicyPanel";
+import { createAdvisoryPolicyReport } from "@/lib/advisory-policy-check";
 import { REQUIRED_LEDGER_CAVEAT } from "@/lib/resource-ledger";
 import {
   SAMPLE_REPORT,
@@ -135,6 +139,38 @@ export default function SampleReport() {
 
         <div className="mb-8">
           <PreventionPlan findings={SAMPLE_FINDINGS} />
+        </div>
+
+        <div className="mb-8">
+          <PreventionRulesPanel
+            rules={getPreventionRulesForFindings({ findings: SAMPLE_FINDINGS })}
+          />
+        </div>
+
+        <div className="mb-8">
+          <AdvisoryPolicyPanel
+            report={createAdvisoryPolicyReport({
+              // Synthetic sample: exact fields stay null/unknown; energy & cost
+              // caveats present so the checker passes honesty checks.
+              normalizedTrace: {
+                run_name: "Sample leak report (synthetic)",
+                exact_model_calls: null,
+                exact_token_count: null,
+                exact_cost_usd: null,
+                exact_energy_wh: null,
+                build_result: null,
+                lint_result: null,
+                limitations: [
+                  "Synthetic benchmark trace; no customer savings claimed.",
+                  "exact_energy_wh stays null; energy/heat are not measured.",
+                  "exact_cost_usd is null unless explicitly supplied.",
+                ],
+                source: { synthetic: true },
+              },
+              findings: SAMPLE_FINDINGS,
+              preventionRules: getPreventionRulesForFindings({ findings: SAMPLE_FINDINGS }),
+            })}
+          />
         </div>
 
         <div className="mb-8">

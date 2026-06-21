@@ -1,0 +1,21 @@
+$ npm run proof:package -- examples/gemini-live-smoke.normalized.example.json --recorded examples/gemini-live-smoke.recorded.example.json --out examples/gemini-live-smoke.proof-package.example.json
+Wrote examples/gemini-live-smoke.proof-package.example.json
+
+$ npm run proof:package -- <synthetic-normalized.json> --prevention examples/prevention-rules.example.json --synthetic --out examples/prevention-rules.proof-package.example.json
+Wrote examples/prevention-rules.proof-package.example.json
+
+--- gemini-live-smoke.proof-package summary (real, synthetic:false) ---
+    "normalizedTracePath": "examples/gemini-live-smoke.normalized.example.json",
+    "synthetic": false
+  },
+  "summary": {
+    "runName": "Gemini LIVE smoke test (user-owned key)",
+    "exactModelCalls": 1,
+    "exactTokenCount": 22,
+    "exactCostUsd": null,
+    "exactEnergyWh": null,
+    "buildResult": null,
+    "lintResult": null
+  },
+  "findings": [],
+  "preventionRules": [],

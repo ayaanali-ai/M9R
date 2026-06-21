@@ -1,0 +1,15 @@
+> runleak@0.1.0 example:gemini-live-smoke
+> node --disable-warning=ExperimentalWarning --disable-warning=MODULE_TYPELESS_PACKAGE_JSON --import ./scripts/register-alias.mjs ./examples/gemini-live-smoke.example.ts
+
+Wrote examples/gemini-live-smoke.recorded.example.json
+{
+  "live": true,
+  "provider": "google",
+  "model": "gemini-2.5-flash-lite",
+  "success": true,
+  "input_tokens": 13,
+  "output_tokens": 9,
+  "total_tokens": 22,
+  "costUsd": null,
+  "note": "summaries only; raw prompt/response not stored; energy null"
+}

@@ -1,0 +1,5 @@
+
+> runleak@0.1.0 example:gemini-live-smoke
+> node --disable-warning=ExperimentalWarning --disable-warning=MODULE_TYPELESS_PACKAGE_JSON --import ./scripts/register-alias.mjs ./examples/gemini-live-smoke.example.ts
+
+Gemini live smoke test SKIPPED: RUNLEAK_PROVIDER_TEST_ENABLED is not 'true'. No live call was made; no live artifacts written.

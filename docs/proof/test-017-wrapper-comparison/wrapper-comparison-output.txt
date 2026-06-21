@@ -1,0 +1,24 @@
+Wrote examples/provider-wrapper-comparison.anthropic.recorded.example.json
+Wrote examples/provider-wrapper-comparison.openai.recorded.example.json
+Wrote examples/provider-wrapper-comparison.anthropic.normalized.example.json
+Wrote examples/provider-wrapper-comparison.openai.normalized.example.json
+Wrote examples/provider-wrapper-comparison.report.json
+{
+  "anthropic": {
+    "exact_model_calls": 4,
+    "exact_token_count": 10400,
+    "exact_cost_usd": 0.15,
+    "exact_energy_wh": null,
+    "build": "pass",
+    "lint": "pass"
+  },
+  "openai": {
+    "exact_model_calls": 4,
+    "exact_token_count": 9700,
+    "exact_cost_usd": 0.13,
+    "exact_energy_wh": null,
+    "build": "pass",
+    "lint": "pass"
+  },
+  "report_summary": "Detector findings unchanged (0). Quality appears preserved (build/lint evidence holds, no new high-severity findings)."
+}

@@ -1,0 +1,5 @@
+$ npm run policy:check -- examples/gemini-live-smoke.normalized.example.json --proof examples/gemini-live-smoke.proof-package.example.json --out examples/gemini-live-smoke.policy-report.example.json
+Wrote examples/gemini-live-smoke.policy-report.example.json (overall: warn)
+
+$ npm run policy:check -- examples/prevention-rules.proof-package.example.json --out examples/prevention-rules.policy-report.example.json
+Wrote examples/prevention-rules.policy-report.example.json (overall: warn)

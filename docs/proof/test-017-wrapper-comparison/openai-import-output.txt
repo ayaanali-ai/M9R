@@ -1,0 +1,44 @@
+{
+  "run_name": "Comparison — OpenAI-style run",
+  "objective": "OpenAI-style mocked run for the wrapper comparison proof.",
+  "files_changed": [
+    "src/lib/feature-a.ts",
+    "src/app/a/page.tsx"
+  ],
+  "components_created": [],
+  "pages_updated": [
+    "src/app/a/page.tsx"
+  ],
+  "commands_run": [
+    "npm run lint",
+    "npm run build"
+  ],
+  "lint_result": "pass",
+  "build_result": "pass",
+  "known_errors": [],
+  "correction_loops": "none",
+  "suspected_waste_patterns": [],
+  "repeated_context_risks": "none",
+  "redundant_edit_risks": "none",
+  "claims_risks": "none",
+  "quality_checks": {
+    "build_passes": true,
+    "lint_passes": true
+  },
+  "limitations": [
+    "Imported from recorded session (source: manual, schema runleak.recorded.v0).",
+    "exact_token_count summed from explicit per-call token fields only.",
+    "exact_cost_usd summed from explicit per-call cost fields only.",
+    "Recorded model-call latency total ≈ 0 ms (not represented in the normalized schema).",
+    "exact_energy_wh stays null; energy/heat remain configurable estimates, not recorder-measured.",
+    "Structured from pasted evidence; not a measured trace.",
+    "Token, cost, latency, energy, and heat are null unless supplied in the source.",
+    "Risk/waste labels are qualitative heuristics over the pasted text, not detector findings.",
+    "Note: Synthetic demo: OpenAI-style side of the wrapper comparison."
+  ],
+  "exact_token_count": 9700,
+  "exact_model_calls": 4,
+  "exact_cost_usd": 0.13,
+  "exact_energy_wh": null,
+  "trace_kind": "normalized_manual"
+}

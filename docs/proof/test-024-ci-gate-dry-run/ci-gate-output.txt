@@ -1,0 +1,15 @@
+$ npm run ci:gate -- examples/gemini-live-smoke.policy-report.example.json --out examples/gemini-live-smoke.ci-gate.example.json
+Wrote examples/gemini-live-smoke.ci-gate.example.json (mode: dry-run, threshold: fail, wouldBlock: false, exitCode: 0)
+(exit: 0)
+
+$ npm run ci:gate -- examples/prevention-rules.policy-report.example.json --threshold warn --out examples/prevention-rules.ci-gate.example.json
+Wrote examples/prevention-rules.ci-gate.example.json (mode: dry-run, threshold: warn, wouldBlock: true, exitCode: 0)
+(exit: 0)
+
+--- enforce-mode demonstration (not saved as example) ---
+$ npm run ci:gate -- examples/prevention-rules.policy-report.example.json --mode enforce --threshold warn
+  "mode": "enforce",
+  "threshold": "warn",
+  "wouldBlock": true,
+  "exitCode": 1,
+(exit: 0)
