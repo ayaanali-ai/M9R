@@ -86,10 +86,11 @@ const roadmapNow = [
   "Local real-session recording recipe",
   "Local proof package workflow",
   "Advisory policy check v0",
+  "CI gate dry-run v0",
 ];
 
 const roadmapNext = [
-  "CI gate (opt-in)",
+  "GitHub Action / hosted CI integration",
   "Real token / call / cost capture",
   "Measured benchmark reports",
 ];

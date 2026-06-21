@@ -254,6 +254,19 @@ export default function LiveGeminiReport() {
           <AdvisoryPolicyPanel report={policyReport} />
         </div>
 
+        {/* CI gate note */}
+        <section className="mb-8 bg-[#111] border border-[#222] rounded-xl p-5">
+          <div className="text-sm font-semibold mb-2">CI gate (dry-run)</div>
+          <p className="text-xs text-muted leading-relaxed">
+            The advisory report above can feed a local CI gate via{" "}
+            <code className="text-white">npm run ci:gate</code>. The default is{" "}
+            <span className="text-white">dry-run</span>: advisory warnings remain{" "}
+            <span className="text-white">non-blocking</span> (exit 0). Blocking only happens in
+            explicit <code className="text-white">--mode enforce</code>. See{" "}
+            <code className="text-white">docs/CI_GATE_DRY_RUN.md</code>.
+          </p>
+        </section>
+
         {/* Proof package note */}
         <section className="mb-8 bg-[#111] border border-[#222] rounded-xl p-5">
           <div className="text-sm font-semibold mb-2">Proof package</div>
