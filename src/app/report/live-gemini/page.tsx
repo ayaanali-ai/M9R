@@ -4,6 +4,8 @@ import type { Metadata } from "next";
 import Link from "next/link";
 import Nav from "@/components/Nav";
 import Footer from "@/components/Footer";
+import AdvisoryPolicyPanel from "@/components/AdvisoryPolicyPanel";
+import { createAdvisoryPolicyReport } from "@/lib/advisory-policy-check";
 
 export const metadata: Metadata = {
   title: "Live Gemini Trace Report",
@@ -60,6 +62,14 @@ const normalized = readJson<Normalized>(
 );
 
 const call = recorded.modelCalls[0];
+
+// Deterministic advisory policy report over the real Gemini normalized trace.
+// No waste findings exist, so none are invented; cost warns, energy passes.
+const policyReport = createAdvisoryPolicyReport({
+  normalizedTrace: normalized,
+  findings: [],
+  preventionRules: [],
+});
 
 const fmt = (v: number | null | undefined): string =>
   v === null || v === undefined ? "unknown / null" : String(v);
@@ -238,6 +248,11 @@ export default function LiveGeminiReport() {
             {JSON.stringify(recordedPreview, null, 2)}
           </pre>
         </section>
+
+        {/* Advisory policy check */}
+        <div className="mb-8">
+          <AdvisoryPolicyPanel report={policyReport} />
+        </div>
 
         {/* Proof package note */}
         <section className="mb-8 bg-[#111] border border-[#222] rounded-xl p-5">

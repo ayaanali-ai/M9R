@@ -85,10 +85,11 @@ const roadmapNow = [
   "Prevention rules (deterministic, finding-based)",
   "Local real-session recording recipe",
   "Local proof package workflow",
+  "Advisory policy check v0",
 ];
 
 const roadmapNext = [
-  "Advisory policy check",
+  "CI gate (opt-in)",
   "Real token / call / cost capture",
   "Measured benchmark reports",
 ];
