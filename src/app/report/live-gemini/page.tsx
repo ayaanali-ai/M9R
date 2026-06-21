@@ -239,6 +239,19 @@ export default function LiveGeminiReport() {
           </pre>
         </section>
 
+        {/* Proof package note */}
+        <section className="mb-8 bg-[#111] border border-[#222] rounded-xl p-5">
+          <div className="text-sm font-semibold mb-2">Proof package</div>
+          <p className="text-xs text-muted leading-relaxed">
+            This normalized trace can be bundled into a{" "}
+            <code className="text-white">runleak.proof.v0</code> package with{" "}
+            <code className="text-white">npm run proof:package</code> (see{" "}
+            <code className="text-white">examples/gemini-live-smoke.proof-package.example.json</code>
+            ). It has no waste findings, so its prevention-rule set is empty — the package proves
+            usage capture only, not waste detection or cost savings.
+          </p>
+        </section>
+
         {/* 8. CTA */}
         <div className="text-center pt-2">
           <p className="text-muted text-sm mb-5">

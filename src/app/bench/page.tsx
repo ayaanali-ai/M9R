@@ -82,10 +82,13 @@ const roadmapNow = [
   "Provider wrapper comparison proof",
   "Gemini live smoke (opt-in, user-owned key)",
   "Live Gemini trace report",
+  "Prevention rules (deterministic, finding-based)",
+  "Local real-session recording recipe",
+  "Local proof package workflow",
 ];
 
 const roadmapNext = [
-  "Local real-session recording recipe",
+  "Advisory policy check",
   "Real token / call / cost capture",
   "Measured benchmark reports",
 ];
