@@ -3,7 +3,13 @@
 import { useEffect, useState } from "react";
 import { missions } from "@/lib/arena/missions";
 import { runMission } from "@/lib/arena/runner";
-import { createInitialWorldState, getLocationName, itemLabel, locations } from "@/lib/arena/world";
+import {
+  createInitialWorldState,
+  getLocationName,
+  getLocationPosition,
+  itemLabel,
+  locations,
+} from "@/lib/arena/world";
 import type { AgentStep, Mission, MissionRun, WorldState } from "@/lib/arena/types";
 
 const replayIntervalMs = 950;
@@ -47,29 +53,23 @@ export default function ArenaClient() {
   };
 
   return (
-    <main className="mx-auto max-w-7xl px-4 sm:px-6 pt-24 pb-12">
-      <ArenaPageHeader />
-      <div className="grid xl:grid-cols-[340px_minmax(0,1fr)] gap-5">
-        <div className="space-y-5">
-          <MissionSelector
+    <main className="min-h-screen overflow-x-hidden bg-[#050607] text-white">
+      <SimulationTopBar run={run} stepIndex={stepIndex} />
+      <div className="grid min-h-[calc(100vh-56px)] gap-3 p-3 xl:grid-cols-[minmax(0,1fr)_380px]">
+        <div className="min-w-0 space-y-3">
+          <WorldPanel
+            state={currentState}
+            step={currentStep}
+            mission={selectedMission}
             selectedMissionId={selectedMissionId}
-            onSelect={(missionId) => {
+            onSelectMission={(missionId) => {
               setSelectedMissionId(missionId);
               setRun(null);
               setStepIndex(0);
               setIsReplaying(false);
             }}
-            onRun={runSelectedMission}
+            onRunMission={runSelectedMission}
           />
-          <SafetyBoundaryCard />
-          <AgentStatePanel state={currentState} />
-        </div>
-
-        <div className="space-y-5 min-w-0">
-          <div className="grid lg:grid-cols-[minmax(0,1.15fr)_minmax(320px,0.85fr)] gap-5">
-            <WorldPanel state={currentState} step={currentStep} mission={selectedMission} />
-            <NeuroTracePanel step={currentStep} run={run} />
-          </div>
           <ReplayControls
             run={run}
             stepIndex={stepIndex}
@@ -84,15 +84,43 @@ export default function ArenaClient() {
             onPause={() => setIsReplaying(false)}
             onReset={reset}
           />
-          <div className="grid lg:grid-cols-[minmax(0,1fr)_360px] gap-5">
-            <StepTimeline run={run} stepIndex={stepIndex} onSelectStep={setStepIndex} />
-            <MissionResultCard run={run} />
-          </div>
+          <StepTimeline run={run} stepIndex={stepIndex} onSelectStep={setStepIndex} />
+        </div>
+
+        <aside className="space-y-3 xl:max-h-[calc(100vh-80px)] xl:overflow-y-auto xl:pr-1 scrollbar-thin">
+          <AgentStatePanel state={currentState} />
+          <NeuroTracePanel step={currentStep} run={run} />
+          <MissionResultCard run={run} />
           <RunLeakFindingsPanel findings={currentFindings} hasRun={Boolean(run)} />
           <ShareableRunSummary run={run} />
-        </div>
+          <SafetyBoundaryCard />
+        </aside>
       </div>
     </main>
+  );
+}
+
+function SimulationTopBar({ run, stepIndex }: { run: MissionRun | null; stepIndex: number }) {
+  return (
+    <div className="flex h-14 items-center justify-between border-b border-[#20242c] bg-[#090b0f] px-3 sm:px-4">
+      <div className="flex min-w-0 items-center gap-3">
+        <div className="grid h-8 w-8 shrink-0 place-items-center rounded border border-lime/40 bg-lime/10 font-mono text-[11px] font-bold text-lime">
+          RL
+        </div>
+        <div className="min-w-0">
+          <div className="truncate text-sm font-semibold">RunLeak Arena</div>
+          <div className="truncate text-[10px] font-mono text-muted">
+            Demo mode: deterministic local trace. No external model calls.
+          </div>
+        </div>
+      </div>
+      <div className="hidden items-center gap-2 font-mono text-[10px] text-muted sm:flex">
+        <span className="rounded border border-[#20242c] px-2 py-1">
+          {run ? `step ${stepIndex + 1}/${run.steps.length}` : "idle"}
+        </span>
+        <span className="rounded border border-[#20242c] px-2 py-1">local simulation</span>
+      </div>
+    </div>
   );
 }
 
@@ -119,42 +147,6 @@ function PanelHeader({ eyebrow, title }: { eyebrow: string; title: string }) {
   );
 }
 
-function ArenaPageHeader() {
-  return (
-    <header className="mb-8">
-      <div className="flex flex-wrap items-center gap-2 text-[11px] font-mono text-muted mb-3">
-        <span className="h-2 w-2 rounded-full bg-lime" />
-        Demo mode: deterministic local trace. No external model calls.
-      </div>
-      <div className="grid lg:grid-cols-[1fr_420px] gap-6 items-end">
-        <div>
-          <h1 className="text-4xl sm:text-5xl font-bold tracking-tight">RunLeak Arena</h1>
-          <p className="mt-3 text-base sm:text-lg text-white/85">
-            A local world for testing where AI agents break.
-          </p>
-          <p className="mt-4 max-w-3xl text-sm leading-relaxed text-muted">
-            TRIBE v2 predicts brain activity from video, audio, and language. RunLeak Arena takes
-            a different angle: put agents inside controlled synthetic worlds, give them missions,
-            and trace where their reasoning fails.
-          </p>
-          <p className="mt-3 max-w-3xl text-sm leading-relaxed text-white/75">
-            Agents fail before they look broken. They loop, repeat context, forget constraints,
-            misuse tools, and overspend compute. Arena turns those failures into traces RunLeak can
-            analyze.
-          </p>
-        </div>
-        <div className="rounded-lg border border-lime/25 bg-lime/[0.06] p-4">
-          <div className="text-[11px] font-mono uppercase tracking-wider text-lime mb-2">RunLeak angle</div>
-          <p className="text-sm leading-relaxed text-white/85">
-            Every mission produces a trace: actions, observations, prediction error, loop risk,
-            memory hits, token estimates, and failure findings.
-          </p>
-        </div>
-      </div>
-    </header>
-  );
-}
-
 function MissionSelector({
   selectedMissionId,
   onSelect,
@@ -166,15 +158,15 @@ function MissionSelector({
 }) {
   return (
     <Panel>
-      <PanelHeader eyebrow="Mission control" title="Select one of 3 missions" />
-      <div className="p-3 space-y-2">
+      <PanelHeader eyebrow="Mission control" title="3 local missions" />
+      <div className="grid gap-2 p-3 lg:grid-cols-[1fr_1fr_1fr_auto]">
         {missions.map((mission) => {
           const selected = mission.id === selectedMissionId;
           return (
             <button
               key={mission.id}
               onClick={() => onSelect(mission.id)}
-              className={`w-full rounded-md border p-3 text-left transition-colors ${
+              className={`min-h-24 rounded-md border p-3 text-left transition-colors ${
                 selected
                   ? "border-lime/50 bg-lime/[0.08]"
                   : "border-[#202020] bg-[#101010] hover:border-[#333]"
@@ -191,7 +183,7 @@ function MissionSelector({
         })}
         <button
           onClick={onRun}
-          className="mt-2 w-full rounded-md bg-lime px-4 py-3 text-sm font-bold text-white transition-colors hover:bg-[#1648cc]"
+          className="min-h-24 rounded-md bg-lime px-4 py-3 text-sm font-bold text-white transition-colors hover:bg-[#1648cc]"
         >
           Run mission
         </button>
@@ -200,29 +192,44 @@ function MissionSelector({
   );
 }
 
-function WorldPanel({ state, step, mission }: { state: WorldState; step: AgentStep | null; mission: Mission }) {
+function WorldPanel({
+  state,
+  step,
+  mission,
+  selectedMissionId,
+  onSelectMission,
+  onRunMission,
+}: {
+  state: WorldState;
+  step: AgentStep | null;
+  mission: Mission;
+  selectedMissionId: Mission["id"];
+  onSelectMission: (missionId: Mission["id"]) => void;
+  onRunMission: () => void;
+}) {
   const activeLocation = locations.find((location) => location.id === state.locationId) ?? locations[0];
   return (
-    <Panel className="overflow-hidden">
-      <PanelHeader eyebrow="Synthetic town" title="World state" />
-      <div className="p-4">
-        <div className="grid sm:grid-cols-5 gap-2">
-          {locations.map((location) => {
-            const active = location.id === state.locationId;
-            return (
-              <div
-                key={location.id}
-                className={`min-h-24 rounded-md border p-3 ${
-                  active ? "border-lime/50 bg-lime/[0.08]" : "border-[#202020] bg-[#101010]"
-                }`}
-              >
-                <div className="text-[10px] font-mono text-muted">{location.id}</div>
-                <div className="mt-1 text-sm font-semibold">{location.name}</div>
-                {active && <div className="mt-3 text-[11px] font-mono text-lime">agent here</div>}
-              </div>
-            );
-          })}
+    <Panel className="overflow-hidden border-[#263042] bg-[#07090d]">
+      <div className="border-b border-[#20242c] bg-[#0b0e14]">
+        <div className="flex flex-col gap-3 p-3">
+          <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
+            <div>
+              <div className="text-[10px] font-mono uppercase tracking-wider text-lime">Top-down simulation lab</div>
+              <h1 className="text-lg font-bold">2D Agent World</h1>
+            </div>
+            <div className="rounded border border-[#263042] bg-black/40 px-3 py-2 text-[10px] font-mono text-muted">
+              A local world for testing where AI agents break.
+            </div>
+          </div>
+          <MissionSelector
+            selectedMissionId={selectedMissionId}
+            onSelect={onSelectMission}
+            onRun={onRunMission}
+          />
         </div>
+      </div>
+      <div className="p-4">
+        <ArenaWorldMap state={state} step={step} />
         <div className="mt-4 rounded-md border border-[#202020] bg-[#101010] p-4">
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div>
@@ -245,6 +252,102 @@ function WorldPanel({ state, step, mission }: { state: WorldState; step: AgentSt
         </div>
       </div>
     </Panel>
+  );
+}
+
+function ArenaWorldMap({ state, step }: { state: WorldState; step: AgentStep | null }) {
+  const agentPosition = getLocationPosition(state.locationId);
+  const activeLocation = locations.find((location) => location.id === state.locationId) ?? locations[0];
+  const movementLabel = step
+    ? `${step.action.type}${step.action.target ? ` -> ${step.action.target}` : ""}`
+    : "agent idle";
+
+  return (
+    <div className="relative min-h-[34rem] overflow-hidden rounded-lg border border-[#20242c] bg-[radial-gradient(circle_at_50%_42%,rgba(30,91,255,0.14),transparent_34%),linear-gradient(135deg,#07090d,#111827)] lg:min-h-[42rem]">
+      <div className="absolute inset-0 bg-[linear-gradient(rgba(255,255,255,0.035)_1px,transparent_1px),linear-gradient(90deg,rgba(255,255,255,0.035)_1px,transparent_1px)] bg-[size:36px_36px]" />
+      <div className="absolute inset-0 opacity-30">
+        <div className="absolute left-[18%] top-[22%] h-px w-[64%] rotate-[2deg] bg-[#2a2a2a]" />
+        <div className="absolute left-[24%] top-[72%] h-px w-[54%] -rotate-[3deg] bg-[#2a2a2a]" />
+        <div className="absolute left-[50%] top-[42%] h-[36%] w-px rotate-[55deg] bg-[#2a2a2a]" />
+        <div className="absolute left-[50%] top-[42%] h-[38%] w-px -rotate-[58deg] bg-[#2a2a2a]" />
+      </div>
+
+      {locations.map((location) => {
+        const active = location.id === state.locationId;
+        return (
+          <div
+            key={location.id}
+            className={`absolute -translate-x-1/2 -translate-y-1/2 rounded-md border px-3 py-2 shadow-lg transition-colors duration-300 ${
+              active
+                ? "border-lime/60 bg-lime/[0.16] text-white"
+                : "border-[#2a2a2a] bg-black/70 text-white/75"
+            }`}
+            style={{ left: `${location.position.x}%`, top: `${location.position.y}%` }}
+          >
+            <div className="text-[10px] font-mono text-muted">{location.id}</div>
+            <div className="text-xs font-semibold">{location.name}</div>
+          </div>
+        );
+      })}
+
+      {state.npcStates.map((npc, index) => {
+        const position = getLocationPosition(npc.locationId);
+        const joinedOffset = npc.joined ? 7 + index * 2 : 0;
+        return (
+          <div
+            key={npc.id}
+            className={`absolute z-20 -translate-x-1/2 -translate-y-1/2 transition-all duration-700 ease-out ${
+              npc.joined ? "scale-105" : "scale-100"
+            }`}
+            style={{
+              left: `${Math.min(92, position.x + 6 + joinedOffset)}%`,
+              top: `${Math.max(8, position.y - 7 + index * 3)}%`,
+            }}
+          >
+            <div
+              className={`grid h-9 w-9 place-items-center rounded-full border text-[10px] font-bold shadow-[0_0_18px_rgba(0,0,0,0.65)] ${
+                npc.joined
+                  ? "border-green/70 bg-green/20 text-green"
+                  : "border-white/20 bg-[#171717] text-white/80"
+              }`}
+              title={`${npc.name} at ${getLocationName(npc.locationId)}`}
+            >
+              {npc.name.slice(0, 1)}
+            </div>
+            <div className="mt-1 whitespace-nowrap rounded border border-[#202020] bg-black/80 px-1.5 py-0.5 text-[10px] font-mono text-muted">
+              {npc.name}
+            </div>
+          </div>
+        );
+      })}
+
+      <div
+        className="absolute z-30 -translate-x-1/2 -translate-y-1/2 transition-all duration-700 ease-out"
+        style={{ left: `${agentPosition.x}%`, top: `${agentPosition.y}%` }}
+      >
+        <div className="relative grid h-12 w-12 place-items-center rounded-full border border-lime bg-lime text-white shadow-[0_0_32px_rgba(30,91,255,0.55)]">
+          <div className="absolute inset-[-8px] rounded-full border border-lime/25 animate-pulse" />
+          <span className="font-mono text-xs font-bold">AI</span>
+        </div>
+        <div className="mt-2 whitespace-nowrap rounded border border-lime/30 bg-black/85 px-2 py-1 text-[10px] font-mono text-lime">
+          {movementLabel}
+        </div>
+      </div>
+
+      <div className="absolute bottom-3 left-3 right-3 rounded-md border border-[#202020] bg-black/70 p-3 backdrop-blur">
+        <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
+          <div>
+            <div className="text-[10px] font-mono uppercase tracking-wider text-muted">Agent location</div>
+            <div className="text-sm font-semibold">{activeLocation.name}</div>
+          </div>
+          <div className="grid grid-cols-3 gap-2 text-[10px] font-mono text-muted">
+            <span className="rounded border border-[#202020] px-2 py-1">wallet ${state.wallet}</span>
+            <span className="rounded border border-[#202020] px-2 py-1">rep {state.reputation}</span>
+            <span className="rounded border border-[#202020] px-2 py-1">{state.clock}</span>
+          </div>
+        </div>
+      </div>
+    </div>
   );
 }
 

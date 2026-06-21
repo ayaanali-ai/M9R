@@ -13,6 +13,10 @@ export interface WorldLocation {
   name: string;
   description: string;
   exits: string[];
+  position: {
+    x: number;
+    y: number;
+  };
 }
 
 export interface NPC {
