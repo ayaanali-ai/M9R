@@ -7,6 +7,7 @@ import Logo from "@/components/Logo";
 const links = [
   { href: "/report/sample", label: "Sample report" },
   { href: "/leaks", label: "Leak taxonomy" },
+  { href: "/arena", label: "Arena" },
   { href: "/bench", label: "Benchmark" },
   { href: "/normalize", label: "Normalize" },
   { href: "/clinic", label: "Trace clinic" },

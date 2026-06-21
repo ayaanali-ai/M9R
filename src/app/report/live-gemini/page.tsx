@@ -395,6 +395,17 @@ export default function LiveGeminiReport() {
           </p>
         </section>
 
+        {/* Trace audit invite */}
+        <section className="mb-8 bg-[#111] border border-[#222] rounded-xl p-5 text-center">
+          <p className="text-sm text-muted">
+            Want your agent run audited?{" "}
+            <Link href="/trace-audit" className="text-lime hover:underline">
+              Submit a redacted trace
+            </Link>
+            .
+          </p>
+        </section>
+
         {/* 8. CTA */}
         <div className="text-center pt-2">
           <p className="text-muted text-sm mb-5">

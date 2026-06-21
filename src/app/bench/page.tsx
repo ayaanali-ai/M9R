@@ -88,12 +88,13 @@ const roadmapNow = [
   "Advisory policy check v0",
   "CI gate dry-run v0",
   "Public proof page polish",
+  "Public trace audit intake",
 ];
 
 const roadmapNext = [
-  "Public trace audit intake",
   "CI gate GitHub Action spec",
   "Real-session recording recipe refinement",
+  "Hosted upload pipeline (future)",
 ];
 
 // Compact subset of metrics for the inline preview.
