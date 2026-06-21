@@ -72,6 +72,7 @@ const roadmapNow = [
   "Provider-agnostic recorder wrapper",
   "Anthropic-style wrapper prototype (mocked)",
   "OpenAI-style wrapper prototype (mocked)",
+  "Provider wrapper comparison proof",
 ];
 
 const roadmapNext = [

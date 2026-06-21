@@ -70,6 +70,12 @@ export default function ComparePage() {
             baseline run and a controlled run — to see whether the workflow improved, without
             inventing token, cost, or energy data.
           </p>
+          <p className="text-muted text-xs leading-relaxed max-w-2xl mt-2">
+            Provider wrapper comparison: the Anthropic-style and OpenAI-style mocked wrappers
+            both normalize into this same pipeline — see{" "}
+            <span className="font-mono">examples/provider-wrapper-comparison.report.json</span>{" "}
+            (run <span className="font-mono">npm run example:wrapper-comparison</span>).
+          </p>
         </div>
 
         <div className="flex items-center justify-between mb-3">
