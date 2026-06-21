@@ -108,11 +108,23 @@ This run **skipped**, so no recorded/normalized live artifacts were created and 
 
 ## This run
 
-Live test **SKIPPED** (no opt-in env vars present). No live call was made, no recorded/
-normalized live artifacts were created. Lint and build are green. To run live locally, set the
-three env vars above (in a local `.env.local`, never committed) and run
-`npm run example:gemini-live-smoke`, then
-`npm run import:recorded -- examples/gemini-live-smoke.recorded.example.json`.
+Live test **RAN** locally with a user-owned key (all three opt-in env vars set). One tiny
+`generateContent` call to `gemini-2.5-flash-lite` succeeded and recorded explicit usage:
+
+- `inputTokens: 13`, `outputTokens: 9`, `totalTokens: 22` (explicit Gemini `totalTokenCount`)
+- `success: true`, `latencyMs: 681`, `costUsd: null`, energy null
+- summaries only — no raw prompt/response stored; no API key in any artifact
+
+Artifacts written:
+- `examples/gemini-live-smoke.recorded.example.json` (recorded session)
+- `examples/gemini-live-smoke.normalized.example.json` (after `npm run import:recorded`)
+- proof: `live-smoke-output.txt`, `import-output.txt`
+
+The import normalized the trace to `exact_token_count: 22`, `exact_model_calls: 1`,
+`exact_cost_usd: null`, `exact_energy_wh: null`, `trace_kind: "normalized_manual"`.
+
+(The earlier `live-skipped-output.txt` records the default skipped-by-default behavior when the
+opt-in vars are absent.)
 
 ## Next recommended build
 
