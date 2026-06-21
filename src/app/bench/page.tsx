@@ -7,11 +7,18 @@ import {
   SAMPLE_BASELINE_RUN,
   SAMPLE_CONTROLLED_RUN,
 } from "@/lib/sample-normalized-runs";
+import PreventionRulesPanel from "@/components/PreventionRulesPanel";
+import { getPreventionRulesForFindings } from "@/lib/prevention-rules";
 
 // Computed at render time from existing sample runs — no invented numbers.
 const sampleComparison = compareNormalizedRuns({
   baseline: SAMPLE_BASELINE_RUN,
   controlled: SAMPLE_CONTROLLED_RUN,
+});
+
+// Deterministic prevention rules mapped from the baseline run's detector findings.
+const samplePreventionRules = getPreventionRulesForFindings({
+  findings: sampleComparison.baselineFindings,
 });
 
 const workflowSteps = [
@@ -252,6 +259,18 @@ export default function BenchPage() {
             </Link>
           </div>
         </section>
+
+        {/* Prevention rules from the baseline sample findings */}
+        {samplePreventionRules.length > 0 && (
+          <section className="mb-12">
+            <h2 className="text-lg font-semibold mb-1">Prevention Rules</h2>
+            <p className="text-xs text-muted mb-4 leading-relaxed">
+              Deterministic rules mapped from the baseline run&apos;s detector findings — Leak →
+              Cause → Fix → Prevention Rule. Not LLM-generated; no measured cost or energy implied.
+            </p>
+            <PreventionRulesPanel rules={samplePreventionRules} />
+          </section>
+        )}
 
         {/* What can be compared now vs unknown */}
         <section className="grid sm:grid-cols-2 gap-4 mb-12">

@@ -12,6 +12,8 @@ import {
 } from "@/lib/manual-trace-normalizer";
 import { detectCodingAgentWaste } from "@/lib/coding-agent-detectors";
 import CodingAgentFindings from "@/components/CodingAgentFindings";
+import PreventionRulesPanel from "@/components/PreventionRulesPanel";
+import { getPreventionRulesForFindings } from "@/lib/prevention-rules";
 
 const EMPTY: ManualTraceInput = {
   runName: "",
@@ -52,6 +54,7 @@ export default function NormalizePage() {
 
   const json = result ? JSON.stringify(result, null, 2) : "";
   const findings = result ? detectCodingAgentWaste(result) : [];
+  const preventionRules = getPreventionRulesForFindings({ findings });
 
   const handleNormalize = () => {
     setResult(normalizeManualTrace(form));
@@ -213,6 +216,12 @@ export default function NormalizePage() {
         {result && (
           <div className="mt-8">
             <CodingAgentFindings findings={findings} />
+          </div>
+        )}
+
+        {result && findings.length > 0 && (
+          <div className="mt-6">
+            <PreventionRulesPanel rules={preventionRules} />
           </div>
         )}
       </main>

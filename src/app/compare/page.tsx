@@ -4,6 +4,8 @@ import { useState } from "react";
 import Nav from "@/components/Nav";
 import Footer from "@/components/Footer";
 import TraceComparisonReport from "@/components/TraceComparisonReport";
+import PreventionRulesPanel from "@/components/PreventionRulesPanel";
+import { getPreventionRulesForFindings } from "@/lib/prevention-rules";
 import {
   compareNormalizedRuns,
   type TraceComparison,
@@ -128,6 +130,21 @@ export default function ComparePage() {
         </div>
 
         {comparison && <TraceComparisonReport comparison={comparison} />}
+
+        {comparison &&
+          (() => {
+            const rules = getPreventionRulesForFindings({
+              findings: comparison.baselineFindings,
+            });
+            return rules.length > 0 ? (
+              <div className="mt-6">
+                <PreventionRulesPanel
+                  rules={rules}
+                  title="Prevention Rules (baseline findings)"
+                />
+              </div>
+            ) : null;
+          })()}
       </main>
       <Footer />
     </div>

@@ -4,6 +4,8 @@ import Footer from "@/components/Footer";
 import MassEnergyLedger from "@/components/MassEnergyLedger";
 import RootCauseDiagnosis from "@/components/RootCauseDiagnosis";
 import PreventionPlan from "@/components/PreventionPlan";
+import PreventionRulesPanel from "@/components/PreventionRulesPanel";
+import { getPreventionRulesForFindings } from "@/lib/prevention-rules";
 import { REQUIRED_LEDGER_CAVEAT } from "@/lib/resource-ledger";
 import {
   SAMPLE_REPORT,
@@ -135,6 +137,12 @@ export default function SampleReport() {
 
         <div className="mb-8">
           <PreventionPlan findings={SAMPLE_FINDINGS} />
+        </div>
+
+        <div className="mb-8">
+          <PreventionRulesPanel
+            rules={getPreventionRulesForFindings({ findings: SAMPLE_FINDINGS })}
+          />
         </div>
 
         <div className="mb-8">
