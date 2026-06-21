@@ -13,9 +13,13 @@
     "example:recorder-wrapper": "node --disable-warning=ExperimentalWarning --disable-warning=MODULE_TYPELESS_PACKAGE_JSON --import ./scripts/register-alias.mjs ./examples/recorder-wrapper-example.ts",
     "example:anthropic-wrapper": "node --disable-warning=ExperimentalWarning --disable-warning=MODULE_TYPELESS_PACKAGE_JSON --import ./scripts/register-alias.mjs ./examples/anthropic-wrapper-example.ts",
     "example:openai-wrapper": "node --disable-warning=ExperimentalWarning --disable-warning=MODULE_TYPELESS_PACKAGE_JSON --import ./scripts/register-alias.mjs ./examples/openai-wrapper-example.ts",
-    "example:wrapper-comparison": "node --disable-warning=ExperimentalWarning --disable-warning=MODULE_TYPELESS_PACKAGE_JSON --import ./scripts/register-alias.mjs ./examples/provider-wrapper-comparison-example.ts"
+    "example:wrapper-comparison": "node --disable-warning=ExperimentalWarning --disable-warning=MODULE_TYPELESS_PACKAGE_JSON --import ./scripts/register-alias.mjs ./examples/provider-wrapper-comparison-example.ts",
+    "example:anthropic-live-smoke": "node --disable-warning=ExperimentalWarning --disable-warning=MODULE_TYPELESS_PACKAGE_JSON --import ./scripts/register-alias.mjs ./examples/anthropic-live-smoke.example.ts",
+    "example:gemini-live-smoke": "node --disable-warning=ExperimentalWarning --disable-warning=MODULE_TYPELESS_PACKAGE_JSON --import ./scripts/register-alias.mjs ./examples/gemini-live-smoke.example.ts"
   },
   "dependencies": {
+    "@anthropic-ai/sdk": "^0.105.0",
+    "@google/genai": "^2.9.0",
     "@supabase/supabase-js": "^2.108.2",
     "next": "16.2.9",
     "react": "19.2.4",
