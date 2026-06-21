@@ -73,10 +73,12 @@ const roadmapNow = [
   "Anthropic-style wrapper prototype (mocked)",
   "OpenAI-style wrapper prototype (mocked)",
   "Provider wrapper comparison proof",
+  "Gemini live smoke (opt-in, user-owned key)",
+  "Live Gemini trace report",
 ];
 
 const roadmapNext = [
-  "Real provider SDK integrations",
+  "Local real-session recording recipe",
   "Real token / call / cost capture",
   "Measured benchmark reports",
 ];
@@ -139,6 +141,12 @@ export default function BenchPage() {
             className="border border-[#333] text-white px-5 py-2.5 rounded-md font-semibold text-sm hover:bg-[#111] transition-colors"
           >
             Import an agent log
+          </Link>
+          <Link
+            href="/report/live-gemini"
+            className="border border-[#333] text-white px-5 py-2.5 rounded-md font-semibold text-sm hover:bg-[#111] transition-colors"
+          >
+            Live Gemini trace report
           </Link>
           <a href="#sample-comparison" className="text-sm text-lime hover:underline">
             View sample comparison ↓

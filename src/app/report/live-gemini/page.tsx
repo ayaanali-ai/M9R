@@ -1,0 +1,295 @@
+import { readFileSync } from "node:fs";
+import path from "node:path";
+import type { Metadata } from "next";
+import Link from "next/link";
+import Nav from "@/components/Nav";
+import Footer from "@/components/Footer";
+
+export const metadata: Metadata = {
+  title: "Live Gemini Trace Report",
+  description:
+    "One local Gemini live smoke test recorded explicit provider usage into RunLeak's recorded-session schema and normalized it into exact model calls and token count.",
+};
+
+// --- Read the real, sanitized artifacts at build time (no live call). ---
+// These files were produced by the opt-in live smoke test (Test 019C/019D) and
+// contain summaries + explicit usage only — no API keys, no raw prompt, no raw
+// response body. See docs/proof/test-019d-gemini-live-run/.
+type RecordedModelCall = {
+  id: string;
+  provider?: string;
+  model?: string;
+  inputTokens: number | null;
+  outputTokens: number | null;
+  totalTokens: number | null;
+  costUsd: number | null;
+  latencyMs: number | null;
+  promptSummary?: string;
+  outputSummary?: string;
+  success?: boolean;
+};
+type Recorded = {
+  schemaVersion: string;
+  runName: string;
+  objective: string;
+  source: string;
+  modelCalls: RecordedModelCall[];
+  notes: string[];
+};
+type Normalized = {
+  run_name: string;
+  objective: string;
+  exact_model_calls: number;
+  exact_token_count: number | null;
+  exact_cost_usd: number | null;
+  exact_energy_wh: number | null;
+  limitations: string[];
+};
+
+function readJson<T>(relPath: string): T {
+  return JSON.parse(
+    readFileSync(path.join(process.cwd(), relPath), "utf8"),
+  ) as T;
+}
+
+const recorded = readJson<Recorded>(
+  "examples/gemini-live-smoke.recorded.example.json",
+);
+const normalized = readJson<Normalized>(
+  "examples/gemini-live-smoke.normalized.example.json",
+);
+
+const call = recorded.modelCalls[0];
+
+const fmt = (v: number | null | undefined): string =>
+  v === null || v === undefined ? "unknown / null" : String(v);
+
+// Compact, safe normalized-trace preview (no secrets, no raw bodies).
+const normalizedPreview = {
+  run_name: normalized.run_name,
+  objective: normalized.objective,
+  exact_model_calls: normalized.exact_model_calls,
+  exact_token_count: normalized.exact_token_count,
+  exact_cost_usd: normalized.exact_cost_usd,
+  exact_energy_wh: normalized.exact_energy_wh,
+  limitations: normalized.limitations,
+};
+
+// Recorded-session preview — safe fields only. No raw response content.
+const recordedPreview = {
+  schemaVersion: recorded.schemaVersion,
+  source: recorded.source,
+  provider: call?.provider ?? null,
+  model: call?.model ?? null,
+  success: call?.success ?? null,
+  usage: {
+    inputTokens: call?.inputTokens ?? null,
+    outputTokens: call?.outputTokens ?? null,
+    totalTokens: call?.totalTokens ?? null,
+    costUsd: call?.costUsd ?? null,
+  },
+  promptSummary: call?.promptSummary ?? null,
+  outputSummary: call?.outputSummary ?? null,
+  notes: recorded.notes,
+};
+
+export default function LiveGeminiReport() {
+  return (
+    <div className="min-h-screen bg-black text-white">
+      <Nav />
+      <main className="mx-auto max-w-4xl px-6 pt-24 pb-16">
+        <div className="mb-8">
+          <div className="flex items-center gap-2 text-xs text-muted font-mono mb-2">
+            <span className="w-2 h-2 rounded-full bg-lime" />
+            Live Trace Proof · Test 020
+          </div>
+          <h1 className="text-3xl sm:text-4xl font-bold mb-3">
+            Live Gemini Trace Report
+          </h1>
+          <p className="text-muted text-sm leading-relaxed max-w-2xl">
+            One local Gemini live smoke test recorded explicit provider usage into RunLeak&apos;s
+            recorded-session schema and normalized it into exact model calls and token count. Cost
+            and energy remain unknown because they were not measured or explicitly supplied.
+          </p>
+        </div>
+
+        {/* 1. Proof header */}
+        <section className="mb-8 bg-[#0d0d0d] border border-[#1a1a1a] rounded-xl p-6">
+          <div className="flex items-center gap-2 text-sm font-semibold mb-5">
+            <span className="w-2 h-2 rounded-full bg-lime" />
+            Proof header
+          </div>
+          <div className="grid sm:grid-cols-2 lg:grid-cols-3 gap-3">
+            <Stat label="Provider" value="Google Gemini" />
+            <Stat label="Model" value={call?.model ?? "gemini-2.5-flash-lite"} mono />
+            <Stat label="Source" value="Local opt-in live smoke test" />
+            <Stat label="Status" value="success" tone="lime" />
+            <Stat label="Raw prompt/response stored" value="no" />
+            <Stat label="API key stored" value="no" />
+            <Stat label="Production validation" value="no" tone="muted" />
+          </div>
+        </section>
+
+        {/* 2. Exact usage ledger */}
+        <section className="mb-8 bg-[#0d0d0d] border border-[#1a1a1a] rounded-xl p-6">
+          <div className="flex items-center gap-2 text-sm font-semibold mb-5">
+            <span className="w-2 h-2 rounded-full bg-lime" />
+            Exact usage ledger
+          </div>
+          <div className="grid sm:grid-cols-2 lg:grid-cols-3 gap-3">
+            <Stat label="exact_model_calls" value={fmt(normalized.exact_model_calls)} mono />
+            <Stat label="exact_token_count" value={fmt(normalized.exact_token_count)} mono />
+            <Stat label="inputTokens" value={fmt(call?.inputTokens)} mono />
+            <Stat label="outputTokens" value={fmt(call?.outputTokens)} mono />
+            <Stat label="exact_cost_usd" value={fmt(normalized.exact_cost_usd)} mono tone="muted" />
+            <Stat label="exact_energy_wh" value={fmt(normalized.exact_energy_wh)} mono tone="muted" />
+            <Stat label="latencyMs" value={fmt(call?.latencyMs)} mono />
+          </div>
+          <p className="text-xs text-muted leading-relaxed border-t border-[#1a1a1a] mt-4 pt-3">
+            Latency is captured per call but is not yet represented in the normalized schema, so it
+            is shown here for transparency only and is not part of the exact ledger.
+          </p>
+        </section>
+
+        {/* 3 + 4. measured vs not measured */}
+        <section className="grid sm:grid-cols-2 gap-4 mb-8">
+          <div className="bg-[#0d0d0d] border border-[#1a1a1a] rounded-xl p-5">
+            <div className="text-[11px] font-mono text-lime mb-3 uppercase tracking-wider">
+              ● What RunLeak measured
+            </div>
+            <ul className="space-y-1.5 text-sm">
+              {[
+                "Model call count from recorded modelCalls",
+                "Token count from explicit Gemini usage metadata",
+                "Provider / model / success from the recorded trace",
+                "No raw prompt or response body",
+              ].map((m) => (
+                <li key={m} className="flex items-start gap-2">
+                  <span className="text-lime mt-0.5">✓</span>
+                  <span>{m}</span>
+                </li>
+              ))}
+            </ul>
+          </div>
+          <div className="bg-[#0d0d0d] border border-[#1a1a1a] rounded-xl p-5">
+            <div className="text-[11px] font-mono text-muted mb-3 uppercase tracking-wider">
+              ○ What RunLeak did not measure
+            </div>
+            <ul className="space-y-1.5 text-sm text-muted">
+              {[
+                "Cost",
+                "Energy",
+                "Heat",
+                "Production savings",
+                "Customer impact",
+                "All possible waste patterns",
+              ].map((m) => (
+                <li key={m} className="flex items-start gap-2">
+                  <span className="mt-0.5">○</span>
+                  <span>{m}</span>
+                </li>
+              ))}
+            </ul>
+          </div>
+        </section>
+
+        {/* 5. Caveats / claims discipline */}
+        <section className="mb-8 bg-[#111] border border-[#222] rounded-xl p-6">
+          <div className="text-sm font-semibold mb-3">Caveats &amp; claims discipline</div>
+          <ul className="text-xs text-muted space-y-2 leading-relaxed list-disc list-inside">
+            <li>Exact token count is summed only from explicit per-call token fields.</li>
+            <li>Exact cost is null unless explicit per-call costUsd is supplied.</li>
+            <li>
+              exact_energy_wh stays null; energy/heat remain configurable estimates, not
+              recorder-measured.
+            </li>
+            <li>This is one local smoke test, not production validation.</li>
+            <li>No customer savings are claimed.</li>
+          </ul>
+        </section>
+
+        {/* 6. Normalized trace preview */}
+        <section className="mb-8 bg-[#0d0d0d] border border-[#1a1a1a] rounded-xl p-6">
+          <div className="flex items-center gap-2 text-sm font-semibold mb-3">
+            <span className="w-2 h-2 rounded-full bg-lime" />
+            Normalized trace preview
+          </div>
+          <p className="text-xs text-muted mb-3">
+            Compact view of{" "}
+            <code className="text-white">examples/gemini-live-smoke.normalized.example.json</code>.
+          </p>
+          <pre className="bg-[#0a0a0a] border border-[#1a1a1a] rounded-lg p-4 text-xs text-muted overflow-x-auto scrollbar-thin leading-relaxed">
+            {JSON.stringify(normalizedPreview, null, 2)}
+          </pre>
+        </section>
+
+        {/* 7. Recorded-session preview */}
+        <section className="mb-8 bg-[#0d0d0d] border border-[#1a1a1a] rounded-xl p-6">
+          <div className="flex items-center gap-2 text-sm font-semibold mb-3">
+            <span className="w-2 h-2 rounded-full bg-lime" />
+            Recorded-session preview (safe fields only)
+          </div>
+          <p className="text-xs text-muted mb-3">
+            Safe subset of{" "}
+            <code className="text-white">examples/gemini-live-smoke.recorded.example.json</code> —
+            summaries and explicit usage only. No raw response content.
+          </p>
+          <pre className="bg-[#0a0a0a] border border-[#1a1a1a] rounded-lg p-4 text-xs text-muted overflow-x-auto scrollbar-thin leading-relaxed">
+            {JSON.stringify(recordedPreview, null, 2)}
+          </pre>
+        </section>
+
+        {/* 8. CTA */}
+        <div className="text-center pt-2">
+          <p className="text-muted text-sm mb-5">
+            Next: connect recorded traces to prevention rules.
+          </p>
+          <div className="flex flex-col sm:flex-row items-center justify-center gap-3">
+            <Link
+              href="/bench"
+              className="bg-lime text-white px-6 py-3 rounded-md font-bold text-sm hover:bg-[#1648cc] transition-colors"
+            >
+              Back to Benchmark Mode
+            </Link>
+            <Link
+              href="/report/sample"
+              className="border border-[#333] text-white px-6 py-3 rounded-md font-semibold text-sm hover:bg-[#111] transition-colors"
+            >
+              View sample leak report
+            </Link>
+          </div>
+        </div>
+      </main>
+      <Footer />
+    </div>
+  );
+}
+
+function Stat({
+  label,
+  value,
+  tone,
+  mono,
+}: {
+  label: string;
+  value: string;
+  tone?: "lime" | "red" | "muted";
+  mono?: boolean;
+}) {
+  const color =
+    tone === "lime"
+      ? "text-lime"
+      : tone === "red"
+        ? "text-red"
+        : tone === "muted"
+          ? "text-muted"
+          : "text-white";
+  return (
+    <div className="bg-[#111] border border-[#222] rounded-lg p-4">
+      <div className="text-[11px] text-muted mb-1 font-mono">{label}</div>
+      <div className={`${mono ? "text-sm font-mono" : "text-lg font-bold"} ${color}`}>
+        {value}
+      </div>
+    </div>
+  );
+}
