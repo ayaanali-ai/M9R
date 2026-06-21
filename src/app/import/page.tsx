@@ -57,6 +57,10 @@ export default function ImportPage() {
             Anthropic-style wrapper prototype records explicit input/output token usage from
             user-supplied callbacks without importing the Anthropic SDK.
           </p>
+          <p className="text-xs text-muted leading-relaxed mt-3">
+            OpenAI-style wrapper prototype records explicit input/output/total token usage from
+            user-supplied callbacks without importing the OpenAI SDK.
+          </p>
         </section>
 
         <div className="mt-10 flex flex-wrap items-center gap-4 text-sm border-t border-[#1a1a1a] pt-6">

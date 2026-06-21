@@ -71,6 +71,7 @@ const roadmapNow = [
   "Provider usage mappers (OpenAI / Anthropic / generic)",
   "Provider-agnostic recorder wrapper",
   "Anthropic-style wrapper prototype (mocked)",
+  "OpenAI-style wrapper prototype (mocked)",
 ];
 
 const roadmapNext = [
