@@ -90,19 +90,36 @@ export function recordedSessionToNormalizedTrace(
     typeof c.latencyMs === "number" ? c.latencyMs : null,
   );
 
+  // Recorded-session imports are NOT "pasted evidence". Drop the generic manual
+  // caveats that misdescribe a strict recorded import, but keep the per-note
+  // entries the manual normalizer carries through. Then prepend accurate,
+  // recorded-session-specific limitations. (Do not remove caveats entirely.)
+  const MISLEADING_MANUAL_CAVEATS = new Set<string>([
+    "Structured from pasted evidence; not a measured trace.",
+    "Token, cost, latency, energy, and heat are null unless supplied in the source.",
+    "Risk/waste labels are qualitative heuristics over the pasted text, not detector findings.",
+  ]);
+
   const provenance: string[] = [
-    `Imported from recorded session (source: ${session.source}, schema ${session.schemaVersion}).`,
+    `Imported from recorded session (schema ${session.schemaVersion}).`,
+    "Exact model calls are counted from recorded modelCalls.",
     exact_token_count === null
-      ? "No explicit token counts in source; exact_token_count remains null."
-      : "exact_token_count summed from explicit per-call token fields only.",
+      ? "Exact token count is summed only from explicit per-call token fields; none present, so it stays null."
+      : "Exact token count is summed only from explicit per-call token fields.",
     exact_cost_usd === null
-      ? "No explicit cost in source; exact_cost_usd remains null."
-      : "exact_cost_usd summed from explicit per-call cost fields only.",
+      ? "Exact cost is summed only from explicit per-call costUsd fields; none present, so it stays null."
+      : "Exact cost is summed only from explicit per-call costUsd fields.",
+    "Missing usage remains null/unknown.",
     latencySum === null
-      ? "No explicit latency in source."
-      : `Recorded model-call latency total ≈ ${latencySum} ms (not represented in the normalized schema).`,
+      ? "Recorded latency is captured per call but not yet represented in the normalized schema."
+      : `Recorded latency is captured per call (total ≈ ${latencySum} ms) but not yet represented in the normalized schema.`,
     "exact_energy_wh stays null; energy/heat remain configurable estimates, not recorder-measured.",
+    "Waste labels remain detector/heuristic findings, not provider measurements.",
   ];
+
+  const carriedNotes = base.limitations.filter(
+    (l) => !MISLEADING_MANUAL_CAVEATS.has(l),
+  );
 
   return {
     ...base,
@@ -121,7 +138,7 @@ export function recordedSessionToNormalizedTrace(
           ? null
           : session.lintResult === "pass",
     },
-    limitations: [...provenance, ...base.limitations],
+    limitations: [...provenance, ...carriedNotes],
     exact_token_count,
     exact_model_calls,
     exact_cost_usd,
