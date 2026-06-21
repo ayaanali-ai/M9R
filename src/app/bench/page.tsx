@@ -87,12 +87,13 @@ const roadmapNow = [
   "Local proof package workflow",
   "Advisory policy check v0",
   "CI gate dry-run v0",
+  "Public proof page polish",
 ];
 
 const roadmapNext = [
-  "GitHub Action / hosted CI integration",
-  "Real token / call / cost capture",
-  "Measured benchmark reports",
+  "Public trace audit intake",
+  "CI gate GitHub Action spec",
+  "Real-session recording recipe refinement",
 ];
 
 // Compact subset of metrics for the inline preview.

@@ -6,6 +6,7 @@ import Nav from "@/components/Nav";
 import Footer from "@/components/Footer";
 import AdvisoryPolicyPanel from "@/components/AdvisoryPolicyPanel";
 import { createAdvisoryPolicyReport } from "@/lib/advisory-policy-check";
+import LiveGeminiProofCard from "@/components/LiveGeminiProofCard";
 
 export const metadata: Metadata = {
   title: "Live Gemini Trace Report",
@@ -111,33 +112,80 @@ export default function LiveGeminiReport() {
         <div className="mb-8">
           <div className="flex items-center gap-2 text-xs text-muted font-mono mb-2">
             <span className="w-2 h-2 rounded-full bg-lime" />
-            Live Trace Proof · Test 020
+            Live Trace Proof
           </div>
           <h1 className="text-3xl sm:text-4xl font-bold mb-3">
-            Live Gemini Trace Report
+            First real provider response into RunLeak
           </h1>
           <p className="text-muted text-sm leading-relaxed max-w-2xl">
-            One local Gemini live smoke test recorded explicit provider usage into RunLeak&apos;s
-            recorded-session schema and normalized it into exact model calls and token count. Cost
-            and energy remain unknown because they were not measured or explicitly supplied.
+            1 Gemini call → recorded trace → normalized ledger → advisory policy check. Exact model
+            calls and tokens were measured; cost and energy stay unknown because they were not
+            measured or explicitly supplied.
           </p>
+        </div>
+
+        {/* Screenshot-friendly proof card */}
+        <div className="mb-8">
+          <LiveGeminiProofCard
+            model={call?.model ?? "gemini-2.5-flash-lite"}
+            modelCalls={`${fmt(normalized.exact_model_calls)} measured`}
+            tokens={`${fmt(normalized.exact_token_count)} measured`}
+          />
         </div>
 
         {/* 1. Proof header */}
         <section className="mb-8 bg-[#0d0d0d] border border-[#1a1a1a] rounded-xl p-6">
-          <div className="flex items-center gap-2 text-sm font-semibold mb-5">
-            <span className="w-2 h-2 rounded-full bg-lime" />
-            Proof header
+          <div className="flex items-center justify-between gap-3 mb-5">
+            <div className="flex items-center gap-2 text-sm font-semibold">
+              <span className="w-2 h-2 rounded-full bg-lime" />
+              Proof header
+            </div>
+            <span className="text-[11px] font-mono uppercase tracking-wider text-lime border border-lime/40 rounded px-2.5 py-1">
+              Unknown stays unknown
+            </span>
           </div>
           <div className="grid sm:grid-cols-2 lg:grid-cols-3 gap-3">
             <Stat label="Provider" value="Google Gemini" />
             <Stat label="Model" value={call?.model ?? "gemini-2.5-flash-lite"} mono />
-            <Stat label="Source" value="Local opt-in live smoke test" />
-            <Stat label="Status" value="success" tone="lime" />
-            <Stat label="Raw prompt/response stored" value="no" />
+            <Stat label="Model calls" value={`${fmt(normalized.exact_model_calls)} measured`} tone="lime" />
+            <Stat label="Tokens" value={`${fmt(normalized.exact_token_count)} measured`} tone="lime" />
+            <Stat label="Cost" value="unknown" tone="muted" />
+            <Stat label="Energy" value="unknown" tone="muted" />
+            <Stat label="Raw prompt stored" value="no" />
             <Stat label="API key stored" value="no" />
             <Stat label="Production validation" value="no" tone="muted" />
           </div>
+        </section>
+
+        {/* 2. Proof flow visual */}
+        <section className="mb-8 bg-[#0d0d0d] border border-[#1a1a1a] rounded-xl p-6">
+          <div className="flex items-center gap-2 text-sm font-semibold mb-5">
+            <span className="w-2 h-2 rounded-full bg-lime" />
+            Proof flow
+          </div>
+          <ol className="space-y-2">
+            {[
+              ["Live provider response", "Gemini returned explicit usage metadata."],
+              ["Recorded session", "RunLeak stored safe summaries and usage fields."],
+              ["Normalized ledger", "Exact calls/tokens were preserved."],
+              ["Proof package", "Allowed/forbidden claims were attached."],
+              ["Advisory policy", "Unknown cost/energy stayed honest."],
+              ["CI gate dry-run", "Warnings remained non-blocking."],
+            ].map(([step, desc], i, arr) => (
+              <li key={step} className="bg-[#111] border border-[#222] rounded-lg p-3 flex gap-3 items-start">
+                <span className="text-[11px] font-mono text-lime shrink-0 mt-0.5">
+                  {String(i + 1).padStart(2, "0")}
+                </span>
+                <div>
+                  <div className="text-sm font-medium flex items-center gap-2">
+                    {step}
+                    {i < arr.length - 1 && <span className="text-muted text-xs">→</span>}
+                  </div>
+                  <p className="text-xs text-muted leading-relaxed mt-0.5">{desc}</p>
+                </div>
+              </li>
+            ))}
+          </ol>
         </section>
 
         {/* 2. Exact usage ledger */}
@@ -247,6 +295,73 @@ export default function LiveGeminiReport() {
           <pre className="bg-[#0a0a0a] border border-[#1a1a1a] rounded-lg p-4 text-xs text-muted overflow-x-auto scrollbar-thin leading-relaxed">
             {JSON.stringify(recordedPreview, null, 2)}
           </pre>
+        </section>
+
+        {/* What this proves / does not prove */}
+        <section className="grid sm:grid-cols-2 gap-4 mb-8">
+          <div className="bg-[#0d0d0d] border border-[#1a1a1a] rounded-xl p-5">
+            <div className="text-[11px] font-mono text-lime mb-3 uppercase tracking-wider">
+              ● What this proves
+            </div>
+            <ul className="space-y-1.5 text-sm">
+              {[
+                "RunLeak can record a real provider response locally.",
+                "Explicit usage metadata can become exact model-call/token fields.",
+                "Unknown cost and energy remain unknown.",
+                "Raw prompt/response and API key are not stored by default.",
+                "The same trace can feed proof package, policy report, and dry-run gate.",
+              ].map((m) => (
+                <li key={m} className="flex items-start gap-2">
+                  <span className="text-lime mt-0.5">✓</span>
+                  <span>{m}</span>
+                </li>
+              ))}
+            </ul>
+          </div>
+          <div className="bg-[#0d0d0d] border border-[#1a1a1a] rounded-xl p-5">
+            <div className="text-[11px] font-mono text-muted mb-3 uppercase tracking-wider">
+              ○ What this does not prove
+            </div>
+            <ul className="space-y-1.5 text-sm text-muted">
+              {[
+                "Production validation",
+                "Customer savings",
+                "Energy measurement",
+                "Cross-provider completeness",
+                "Full agent waste detection on the Gemini smoke test",
+              ].map((m) => (
+                <li key={m} className="flex items-start gap-2">
+                  <span className="mt-0.5">○</span>
+                  <span>{m}</span>
+                </li>
+              ))}
+            </ul>
+          </div>
+        </section>
+
+        {/* Share this proof */}
+        <section className="mb-8 bg-[#0d0d0d] border border-[#1a1a1a] rounded-xl p-6">
+          <div className="flex items-center gap-2 text-sm font-semibold mb-1">
+            <span className="w-2 h-2 rounded-full bg-lime" />
+            Share this proof
+          </div>
+          <p className="text-xs text-muted mb-4 leading-relaxed">
+            Copy-ready, claim-safe text. No savings, energy, or production claims.
+          </p>
+          <div className="space-y-3">
+            {[
+              "First real provider response into RunLeak: 1 Gemini call, 22 measured tokens, cost unknown, energy unknown. Unknown stays unknown.",
+              "AI agent infrastructure needs a ledger. Not every value should be guessed. RunLeak records what was measured and keeps the rest unknown.",
+              "RunLeak is not another agent. It is the black box around agent runs: trace, ledger, waste findings, prevention rules, and policy checks.",
+            ].map((post, i) => (
+              <div key={i} className="bg-[#111] border border-[#222] rounded-lg p-4">
+                <div className="text-[10px] font-mono text-muted uppercase tracking-wider mb-1.5">
+                  Post {i + 1}
+                </div>
+                <p className="text-sm text-muted leading-relaxed">{post}</p>
+              </div>
+            ))}
+          </div>
         </section>
 
         {/* Advisory policy check */}
