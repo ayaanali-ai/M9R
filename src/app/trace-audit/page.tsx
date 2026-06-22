@@ -52,6 +52,13 @@ export default function TraceAuditPage() {
             Free audits are manual and limited. RunLeak does not guarantee savings. Unknown values
             stay unknown. Do not send secrets. Public examples require permission.
           </p>
+          <p className="text-muted text-xs leading-relaxed max-w-2xl mt-2">
+            Not sure what to send?{" "}
+            <Link href="/sample-traces" className="text-lime hover:underline">
+              View sample redacted traces
+            </Link>
+            .
+          </p>
         </div>
 
         {/* Primary CTA */}
@@ -195,6 +202,12 @@ export default function TraceAuditPage() {
             See what you&apos;ll get back
           </div>
           <div className="flex flex-wrap gap-3">
+            <Link
+              href="/sample-traces"
+              className="border border-[#333] text-white px-4 py-2 rounded-md font-semibold text-sm hover:bg-[#111] transition-colors"
+            >
+              Sample traces
+            </Link>
             <Link
               href="/evidence"
               className="border border-[#333] text-white px-4 py-2 rounded-md font-semibold text-sm hover:bg-[#111] transition-colors"

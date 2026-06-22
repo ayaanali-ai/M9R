@@ -91,6 +91,7 @@ const roadmapNow = [
   "Public trace audit intake",
   "Evidence Gallery + Graphs v0",
   "Launch Pack + Audit Campaign Assets",
+  "Sample Trace Library v0",
 ];
 
 const roadmapNext = [

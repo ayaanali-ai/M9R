@@ -11,6 +11,7 @@ const links = [
   { href: "/bench", label: "Benchmark" },
   { href: "/normalize", label: "Normalize" },
   { href: "/clinic", label: "Trace clinic" },
+  { href: "/sample-traces", label: "Sample traces" },
   { href: "/trace-audit", label: "Trace audit" },
   { href: "/demo", label: "Demo" },
 ];

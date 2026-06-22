@@ -271,6 +271,12 @@ export default function EvidenceGallery() {
             >
               Submit a trace
             </Link>
+            <Link
+              href="/sample-traces"
+              className="border border-[#333] text-white px-4 py-2 rounded-md font-semibold text-sm hover:bg-[#111] transition-colors"
+            >
+              Sample traces
+            </Link>
           </div>
           <div className="text-[11px] font-mono text-muted uppercase tracking-wider mb-1">
             Copy launch caption
