@@ -67,6 +67,16 @@ export default function TraceAuditPage() {
           </span>
         </div>
 
+        {/* Why now? */}
+        <section className="mb-8 bg-[#111] border border-[#222] rounded-xl p-6">
+          <div className="text-sm font-semibold mb-2">Why now?</div>
+          <p className="text-xs text-muted leading-relaxed">
+            AI agents are starting to do serious work, but their execution is still hard to audit.
+            RunLeak turns redacted traces into ledgers, findings, prevention rules, and policy
+            checks.
+          </p>
+        </section>
+
         {/* 1. What you get */}
         <section className="mb-8 bg-[#0d0d0d] border border-[#1a1a1a] rounded-xl p-6">
           <div className="flex items-center gap-2 text-sm font-semibold mb-4">
@@ -185,6 +195,12 @@ export default function TraceAuditPage() {
             See what you&apos;ll get back
           </div>
           <div className="flex flex-wrap gap-3">
+            <Link
+              href="/evidence"
+              className="border border-[#333] text-white px-4 py-2 rounded-md font-semibold text-sm hover:bg-[#111] transition-colors"
+            >
+              Evidence gallery
+            </Link>
             <Link
               href="/report/live-gemini"
               className="border border-[#333] text-white px-4 py-2 rounded-md font-semibold text-sm hover:bg-[#111] transition-colors"

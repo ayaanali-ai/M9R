@@ -30,6 +30,9 @@ const preventionExample = readJson<{ preventionRules: PreventionRule[] }>(
 );
 const preventionRules = preventionExample.preventionRules ?? [];
 
+const LAUNCH_CAPTION =
+  "RunLeak evidence gallery: one real Gemini trace, measured tokens, unknown cost/energy, proof package, advisory policy, and CI dry-run. The point is simple: agent runs need ledgers where unknown stays unknown.";
+
 const overviewCards: Array<{ title: string; desc: string; href: string }> = [
   {
     title: "Live Gemini trace",
@@ -247,6 +250,34 @@ export default function EvidenceGallery() {
               ))}
             </ul>
           </div>
+        </section>
+
+        {/* Use this proof */}
+        <section className="mb-10 bg-[#0d0d0d] border border-[#1a1a1a] rounded-xl p-6">
+          <div className="flex items-center gap-2 text-sm font-semibold mb-4">
+            <span className="w-2 h-2 rounded-full bg-lime" />
+            Use this proof
+          </div>
+          <div className="flex flex-wrap gap-3 mb-4">
+            <Link
+              href="/report/live-gemini"
+              className="border border-[#333] text-white px-4 py-2 rounded-md font-semibold text-sm hover:bg-[#111] transition-colors"
+            >
+              View proof
+            </Link>
+            <Link
+              href="/trace-audit"
+              className="border border-[#333] text-white px-4 py-2 rounded-md font-semibold text-sm hover:bg-[#111] transition-colors"
+            >
+              Submit a trace
+            </Link>
+          </div>
+          <div className="text-[11px] font-mono text-muted uppercase tracking-wider mb-1">
+            Copy launch caption
+          </div>
+          <pre className="bg-[#0a0a0a] border border-[#1a1a1a] rounded-lg p-4 text-xs text-muted whitespace-pre-wrap leading-relaxed">
+            {LAUNCH_CAPTION}
+          </pre>
         </section>
 
         {/* 7. CTA */}

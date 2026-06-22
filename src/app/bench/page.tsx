@@ -90,6 +90,7 @@ const roadmapNow = [
   "Public proof page polish",
   "Public trace audit intake",
   "Evidence Gallery + Graphs v0",
+  "Launch Pack + Audit Campaign Assets",
 ];
 
 const roadmapNext = [
