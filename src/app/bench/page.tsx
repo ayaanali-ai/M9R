@@ -89,6 +89,7 @@ const roadmapNow = [
   "CI gate dry-run v0",
   "Public proof page polish",
   "Public trace audit intake",
+  "Evidence Gallery + Graphs v0",
 ];
 
 const roadmapNext = [
