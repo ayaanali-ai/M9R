@@ -57,7 +57,11 @@ export default function TraceAuditPage() {
             <Link href="/sample-traces" className="text-lime hover:underline">
               View sample redacted traces
             </Link>
-            .
+            , or{" "}
+            <Link href="/report/sample-trace" className="text-lime hover:underline">
+              see a sample audit report
+            </Link>{" "}
+            to preview exactly what you get back.
           </p>
         </div>
 

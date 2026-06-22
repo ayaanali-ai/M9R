@@ -76,6 +76,12 @@ export default function SampleTracesPage() {
             Use these examples to see what a safe, redacted agent run looks like before submitting
             your own trace.
           </p>
+          <p className="text-muted text-xs leading-relaxed max-w-2xl mt-2">
+            <Link href="/report/sample-trace" className="text-lime hover:underline">
+              View a sample audit report
+            </Link>{" "}
+            to see the full RunLeak output on a synthetic trace.
+          </p>
         </div>
 
         {/* 1. What this library is */}

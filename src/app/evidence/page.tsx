@@ -54,6 +54,11 @@ const overviewCards: Array<{ title: string; desc: string; href: string }> = [
     desc: "Non-blocking gate result; enforce mode is explicit opt-in.",
     href: "/report/live-gemini",
   },
+  {
+    title: "Sample audit report",
+    desc: "Full audit output on a synthetic redacted trace: findings → rules → policy → CI.",
+    href: "/report/sample-trace",
+  },
 ];
 
 export default function EvidenceGallery() {
