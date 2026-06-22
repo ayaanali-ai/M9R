@@ -92,6 +92,7 @@ const roadmapNow = [
   "Evidence Gallery + Graphs v0",
   "Launch Pack + Audit Campaign Assets",
   "Sample Trace Library v0",
+  "Detector Expansion v1",
 ];
 
 const roadmapNext = [

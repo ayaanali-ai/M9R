@@ -32,8 +32,9 @@ Known token/cost metadata: not reported by the tool (unknown).
 What felt wasteful:
 - Re-read the same file with no edit in between.
 - Two failed builds with edits to unrelated files before isolating the real error.
+- Used the strongest model for a simple formatting / lint fix (model overkill).
 
 Can RunLeak quote this publicly? yes (synthetic example).
 
-<!-- Demonstrates: redundant_file_read + build_fix_loop evidence; usage metadata MISSING,
-     so exact tokens/cost stay null (unknown stays unknown). -->
+<!-- Demonstrates: redundant_file_read + build_fix_loop + model_overkill evidence; usage
+     metadata MISSING, so exact tokens/cost stay null (unknown stays unknown). -->

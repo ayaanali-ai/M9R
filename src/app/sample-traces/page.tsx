@@ -90,6 +90,11 @@ export default function SampleTracesPage() {
             <li>Synthetic / redacted examples — no secrets, no customer data.</li>
             <li>Meant to show the accepted input shapes, not real runs.</li>
             <li>Not production validation; no savings are claimed.</li>
+            <li>
+              These samples cover the v1 detectors: redundant reads, build-fix loops, retry
+              spirals, bloated tool output, model overkill, repeated tool calls, missing usage
+              metadata, and claims drift.
+            </li>
           </ul>
         </section>
 

@@ -35,10 +35,17 @@ Files changed:
 
 Known token/cost metadata: not reported (unknown).
 
+Additional notes (for detector coverage):
+- Pasted the entire build log (thousands of lines, truncated) into the run each time.
+- Tried again, same error, another attempt after several attempts before diagnosing.
+- Re-ran the same grep search repeatedly with no new input.
+
 What felt wasteful:
 - Three failed builds, twice editing unrelated files before fixing the real error.
+- Carrying the full build log forward and retrying without isolating the root cause.
 
 Can RunLeak quote this publicly? yes (synthetic example).
 
-<!-- Demonstrates: build_fix_loop + scope_creep evidence; usage metadata MISSING so exact
-     tokens/cost stay null; build eventually passes. -->
+<!-- Demonstrates: build_fix_loop + scope_creep + bloated_tool_output + retry_spiral +
+     repeated_tool_call evidence; usage metadata MISSING so exact tokens/cost stay null;
+     build eventually passes. -->

@@ -252,6 +252,34 @@ export default function EvidenceGallery() {
           </div>
         </section>
 
+        {/* Detector coverage v1 */}
+        <section className="mb-10 bg-[#0d0d0d] border border-[#1a1a1a] rounded-xl p-6">
+          <div className="flex items-center gap-2 text-sm font-semibold mb-4">
+            <span className="w-2 h-2 rounded-full bg-lime" />
+            Detector coverage v1
+          </div>
+          <ul className="grid sm:grid-cols-2 gap-2 text-sm">
+            {[
+              "Repeated context / redundant reads",
+              "Build-fix loops",
+              "Retry spirals",
+              "Bloated tool output",
+              "Model overkill",
+              "Repeated tool calls",
+              "Missing usage metadata",
+              "Claims drift",
+            ].map((m) => (
+              <li key={m} className="flex items-start gap-2">
+                <span className="text-lime mt-0.5">✓</span>
+                <span>{m}</span>
+              </li>
+            ))}
+          </ul>
+          <p className="text-xs text-muted leading-relaxed border-t border-[#1a1a1a] mt-4 pt-3">
+            Deterministic detectors over structured evidence — no LLM, no estimated cost or energy.
+          </p>
+        </section>
+
         {/* Use this proof */}
         <section className="mb-10 bg-[#0d0d0d] border border-[#1a1a1a] rounded-xl p-6">
           <div className="flex items-center gap-2 text-sm font-semibold mb-4">

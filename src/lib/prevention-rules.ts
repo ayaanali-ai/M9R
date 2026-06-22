@@ -225,6 +225,46 @@ export const PREVENTION_RULES: Record<string, PreventionRule> = {
       "This rule enforces honesty about unknowns; it never estimates the missing values.",
     ],
   },
+  retry_spiral: {
+    id: "retry_spiral",
+    title: "Retry spiral",
+    leakType: "retry_spiral",
+    severity: "high",
+    cause:
+      "The same action is retried repeatedly without isolating the root cause, wasting calls and time.",
+    fixNow: "Stop retrying and isolate the smallest failing case before the next attempt.",
+    promptFix:
+      "After two failed attempts, switch to diagnostic mode instead of retrying the same action.",
+    policyRule:
+      "After two failed attempts at the same action, require a diagnosis step before another retry.",
+    evidenceNeeded: [
+      "Repeated retry/attempt language across the run",
+      "Multiple correction loops or repeated failures",
+    ],
+    limitations: [
+      "Qualitative; the registry does not measure retry cost or latency.",
+    ],
+  },
+  repeated_tool_call: {
+    id: "repeated_tool_call",
+    title: "Repeated tool call",
+    leakType: "repeated_tool_call",
+    severity: "low",
+    cause:
+      "The same command/read/search is invoked more than once with unchanged input.",
+    fixNow: "Reuse the prior result instead of re-running the same tool call.",
+    promptFix:
+      "Before invoking a tool, check whether the same call with the same input already ran.",
+    policyRule:
+      "Warn when an identical tool call (same command/input) repeats in the same run.",
+    evidenceNeeded: [
+      "Identical commands repeated in commands_run",
+      "Repeated same read/search/grep with no new input",
+    ],
+    limitations: [
+      "Detected from structured evidence; exact token/cost impact requires measured metadata.",
+    ],
+  },
 };
 
 // Aliases: detector/finding type strings (current and likely) → canonical rule id.
@@ -242,6 +282,9 @@ const TYPE_ALIASES: Record<string, string> = {
   bloated_tool_output: "bloated_tool_output",
   model_overkill: "model_overkill",
   missing_usage_metadata: "missing_usage_metadata",
+  retry_spiral: "retry_spiral",
+  repeated_tool_call: "repeated_tool_call",
+  duplicate_tool_call: "repeated_tool_call",
 };
 
 function canonicalId(raw?: string): string | undefined {
