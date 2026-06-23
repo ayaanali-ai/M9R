@@ -1,5 +1,6 @@
 import Nav from "@/components/Nav";
 import Footer from "@/components/Footer";
+import { CONTACT_EMAIL, CONTACT_MAILTO } from "@/lib/contact";
 
 export default function AcceptableUsePage() {
   return (
@@ -55,8 +56,8 @@ export default function AcceptableUsePage() {
             <h2 className="text-white font-semibold mb-2">Reporting Violations</h2>
             <p>
               If you believe someone is violating this policy, contact{" "}
-              <a href="mailto:security@runleak.dev" className="text-lime hover:underline">
-                security@runleak.dev
+              <a href={CONTACT_MAILTO} className="text-lime hover:underline">
+                {CONTACT_EMAIL}
               </a>
               .
             </p>
@@ -67,3 +68,4 @@ export default function AcceptableUsePage() {
     </div>
   );
 }
+

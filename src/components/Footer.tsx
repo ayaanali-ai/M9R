@@ -1,5 +1,6 @@
 import Link from "next/link";
 import Logo from "@/components/Logo";
+import { CONTACT_MAILTO } from "@/lib/contact";
 
 const sections = [
   {
@@ -29,7 +30,7 @@ const sections = [
   {
     title: "Company",
     links: [
-      { href: "mailto:security@runleak.dev", label: "Security contact" },
+      { href: CONTACT_MAILTO, label: "Security contact" },
     ],
   },
 ];
@@ -69,3 +70,4 @@ export default function Footer() {
     </footer>
   );
 }
+

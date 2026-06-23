@@ -1,5 +1,6 @@
 import Nav from "@/components/Nav";
 import Footer from "@/components/Footer";
+import { CONTACT_EMAIL, CONTACT_MAILTO } from "@/lib/contact";
 
 export default function PrivacyPage() {
   return (
@@ -54,8 +55,8 @@ export default function PrivacyPage() {
               Custody clinic traces are not uploaded or stored. Hosted/manual intake submissions
               are retained for manual review and follow-up. There is no user-facing deletion UI yet — to delete a submission,
               email{" "}
-              <a href="mailto:security@runleak.dev" className="text-lime hover:underline">
-                security@runleak.dev
+              <a href={CONTACT_MAILTO} className="text-lime hover:underline">
+                {CONTACT_EMAIL}
               </a>{" "}
               with the email address you submitted under, and we will delete the record.
             </p>
@@ -94,8 +95,8 @@ export default function PrivacyPage() {
             <p>
               Depending on your jurisdiction, you may have rights to access, correct, delete, or
               export your data. To exercise these rights, contact{" "}
-              <a href="mailto:security@runleak.dev" className="text-lime hover:underline">
-                security@runleak.dev
+              <a href={CONTACT_MAILTO} className="text-lime hover:underline">
+                {CONTACT_EMAIL}
               </a>
               .
             </p>
@@ -105,8 +106,8 @@ export default function PrivacyPage() {
             <h2 className="text-white font-semibold mb-2">Contact</h2>
             <p>
               For privacy questions:{" "}
-              <a href="mailto:security@runleak.dev" className="text-lime hover:underline">
-                security@runleak.dev
+              <a href={CONTACT_MAILTO} className="text-lime hover:underline">
+                {CONTACT_EMAIL}
               </a>
             </p>
           </section>
@@ -116,3 +117,4 @@ export default function PrivacyPage() {
     </div>
   );
 }
+

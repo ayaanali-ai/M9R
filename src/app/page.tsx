@@ -2,6 +2,7 @@ import Link from "next/link";
 import Nav from "@/components/Nav";
 import Footer from "@/components/Footer";
 import { AuditCTA, DetectorCard, EvidenceBadge, RiskFinding } from "@/components/CustodyUI";
+import CleanVsMessyProof from "@/components/CleanVsMessyProof";
 
 const detectorGroups = [
   {
@@ -58,6 +59,7 @@ export default function Home() {
         <WhatYouGet />
         <WhyNotObservability />
         <SampleBlackbox />
+        <CleanVsMessyProofSection />
         <EvidenceLevels />
         <AuditOffer />
       </main>
@@ -165,6 +167,26 @@ function StartWithReport() {
         >
           Open the proof artifact
         </Link>
+      </div>
+    </section>
+  );
+}
+
+function CleanVsMessyProofSection() {
+  return (
+    <section className="border-t border-[#1a1a1a] px-6 py-16">
+      <div className="mx-auto max-w-6xl">
+        <div className="mb-8 max-w-3xl">
+          <div className="mb-2 font-mono text-[11px] uppercase tracking-wider text-red">
+            Evidence
+          </div>
+          <h2 className="text-3xl font-bold">Clean vs messy, same analyzer.</h2>
+          <p className="mt-4 text-sm leading-relaxed text-muted">
+            OathLock distinguishes a clean AI-agent run from a messy one using the
+            official anonymized coding-agent fixtures — no new instrumentation.
+          </p>
+        </div>
+        <CleanVsMessyProof />
       </div>
     </section>
   );
@@ -352,3 +374,4 @@ function AuditOffer() {
     </section>
   );
 }
+

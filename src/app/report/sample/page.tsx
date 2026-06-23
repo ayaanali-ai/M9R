@@ -28,6 +28,7 @@ import {
   MissingEvidencePanel,
   PreventionPlanList,
 } from "@/components/Blackbox";
+import CleanVsMessyProof from "@/components/CleanVsMessyProof";
 
 const usd = (n: number) => `$${n.toFixed(2)}`;
 
@@ -134,6 +135,11 @@ export default function SampleReport() {
             savings.
           </div>
         </Section>
+
+        {/* Clean vs messy trace proof */}
+        <div className="mt-10">
+          <CleanVsMessyProof />
+        </div>
 
         {/* 6. Missing Chain Data */}
         <div className="mt-10">
@@ -290,3 +296,4 @@ function Legend({ swatch, label }: { swatch: string; label: string }) {
     </span>
   );
 }
+
