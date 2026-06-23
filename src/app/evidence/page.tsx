@@ -1,393 +1,171 @@
-import { readFileSync } from "node:fs";
-import path from "node:path";
 import type { Metadata } from "next";
 import Link from "next/link";
 import Nav from "@/components/Nav";
 import Footer from "@/components/Footer";
-import EvidenceFlow from "@/components/EvidenceFlow";
+import { AuditCTA, EvidenceBadge } from "@/components/CustodyUI";
 
 export const metadata: Metadata = {
-  title: "RunLeak Evidence Gallery",
+  title: "Evidence — OathLock",
   description:
-    "Proof artifacts for AI agent accountability: recorded traces, measured-vs-unknown ledgers, prevention rules, advisory policy, and CI dry-run results — with no fake savings claims.",
+    "What OathLock can prove from traces today, what requires provider metadata, and what requires signed receipts or runtime attestation.",
 };
 
-// --- Read committed artifacts at build time (no provider call, no estimation). ---
-type PreventionRule = {
-  id: string;
-  title?: string;
-  leakType?: string;
-  fixNow?: string;
-  policyRule?: string;
-};
-
-function readJson<T>(rel: string): T {
-  return JSON.parse(readFileSync(path.join(process.cwd(), rel), "utf8")) as T;
-}
-
-const preventionExample = readJson<{ preventionRules: PreventionRule[] }>(
-  "examples/prevention-rules.example.json",
-);
-const preventionRules = preventionExample.preventionRules ?? [];
-
-const LAUNCH_CAPTION =
-  "RunLeak evidence gallery: one real Gemini trace, measured tokens, unknown cost/energy, proof package, advisory policy, and CI dry-run. The point is simple: agent runs need ledgers where unknown stays unknown.";
-
-const overviewCards: Array<{ title: string; desc: string; href: string }> = [
+const levels = [
   {
-    title: "Live Gemini trace",
-    desc: "One real provider response recorded into a normalized ledger.",
-    href: "/report/live-gemini",
+    title: "Claimed",
+    status: "Available today",
+    body: "A log, user, system, or agent says something happened. OathLock can preserve the claim, but it remains weak proof.",
   },
   {
-    title: "Proof package",
-    desc: "Allowed/forbidden claims attached; exact fields copied verbatim.",
-    href: "/report/live-gemini",
+    title: "Observed metadata",
+    status: "Available today",
+    body: "Trace fields explicitly include model calls, token counts, tool names, timing, or step IDs. OathLock can report these without guessing.",
   },
   {
-    title: "Advisory policy",
-    desc: "Deterministic pass/warn/fail honesty checks over the trace.",
-    href: "/report/live-gemini",
+    title: "Correlated logs",
+    status: "Partial today",
+    body: "Multiple records line up across a run, such as normalized trace, proof package, advisory policy, and CI dry-run artifacts.",
   },
   {
-    title: "CI dry-run",
-    desc: "Non-blocking gate result; enforce mode is explicit opt-in.",
-    href: "/report/live-gemini",
+    title: "Tamper-evident chain",
+    status: "Planned",
+    body: "Events are linked after capture so modification becomes visible. This is not claimed as implemented.",
   },
   {
-    title: "Sample audit report",
-    desc: "Full audit output on a synthetic redacted trace: findings → rules → policy → CI.",
-    href: "/report/sample-trace",
+    title: "Signed receipt",
+    status: "Planned",
+    body: "A provider, tool, or runtime signs the fields it produced. Required for stronger model and tool proof.",
+  },
+  {
+    title: "Runtime attestation",
+    status: "Planned",
+    body: "The runtime proves what code, identity, credential, and policy were active during execution.",
   },
 ];
 
-export default function EvidenceGallery() {
+export default function EvidencePage() {
   return (
     <div className="min-h-screen bg-black text-white">
       <Nav />
-      <main className="mx-auto max-w-4xl px-6 pt-24 pb-16">
-        <div className="mb-8">
-          <div className="flex items-center gap-2 text-xs text-muted font-mono mb-2">
-            <span className="w-2 h-2 rounded-full bg-lime" />
-            Evidence Gallery
+      <main className="mx-auto max-w-6xl px-6 pb-20 pt-28">
+        <div className="mb-10 max-w-3xl">
+          <div className="mb-2 flex items-center gap-2 font-mono text-xs text-muted">
+            <span className="h-2 w-2 rounded-full bg-lime" />
+            Evidence
           </div>
-          <h1 className="text-3xl sm:text-4xl font-bold mb-3">
-            Proof artifacts for AI agent accountability
-          </h1>
-          <p className="text-muted text-sm leading-relaxed max-w-2xl">
-            Recorded traces, measured-vs-unknown ledgers, prevention rules, advisory policy, and CI
-            dry-run results — with no fake savings claims.
+          <h1 className="text-4xl font-bold">Evidence levels for autonomous AI custody</h1>
+          <p className="mt-3 text-sm leading-relaxed text-muted">
+            We show what is claimed, observed, correlated, missing, or cryptographically proven.
+            OathLock does not magically prove what logs do not contain.
           </p>
         </div>
 
-        {/* 1. Evidence overview cards */}
-        <section className="grid sm:grid-cols-2 lg:grid-cols-4 gap-3 mb-10">
-          {overviewCards.map((c) => (
-            <Link
-              key={c.title}
-              href={c.href}
-              className="bg-[#0d0d0d] border border-[#1a1a1a] rounded-xl p-5 hover:border-[#333] transition-colors"
-            >
-              <div className="text-sm font-semibold mb-1">{c.title}</div>
-              <p className="text-xs text-muted leading-relaxed">{c.desc}</p>
-            </Link>
+        <section className="mb-10 grid gap-4 md:grid-cols-2 lg:grid-cols-3">
+          {levels.map((level, index) => (
+            <div key={level.title} className="border border-[#24201f] bg-[#0d0d0d] p-5">
+              <div className="mb-3 flex items-start justify-between gap-3">
+                <div>
+                  <div className="font-mono text-[11px] uppercase tracking-wider text-muted">
+                    Level {index + 1}
+                  </div>
+                  <h2 className="mt-1 text-lg font-semibold">{level.title}</h2>
+                </div>
+                <EvidenceBadge level={level.status.includes("Planned") ? "planned" : "observed"}>
+                  {level.status}
+                </EvidenceBadge>
+              </div>
+              <p className="text-sm leading-relaxed text-muted">{level.body}</p>
+            </div>
           ))}
         </section>
 
-        {/* 2. Measured vs unknown ledger */}
-        <section className="mb-10 bg-[#0d0d0d] border border-[#1a1a1a] rounded-xl p-6">
-          <div className="flex items-center justify-between gap-3 mb-5">
-            <div className="flex items-center gap-2 text-sm font-semibold">
-              <span className="w-2 h-2 rounded-full bg-lime" />
-              Measured vs unknown ledger
-            </div>
-            <span className="text-[11px] font-mono uppercase tracking-wider text-lime border border-lime/40 rounded px-2.5 py-1">
-              Unknown stays unknown
-            </span>
-          </div>
-          <div className="grid sm:grid-cols-3 gap-4">
-            <LedgerCol
-              tone="lime"
-              heading="● Measured"
-              rows={[
-                ["Model calls", "1"],
-                ["Tokens", "22"],
-                ["Provider", "Google Gemini"],
-                ["Model", "gemini-2.5-flash-lite"],
-              ]}
-            />
-            <LedgerCol
-              tone="muted"
-              heading="○ Unknown"
-              rows={[
-                ["Cost", "unknown"],
-                ["Energy", "unknown"],
-                ["Heat", "unknown"],
-                ["Production savings", "unknown"],
-              ]}
-            />
-            <LedgerCol
-              tone="white"
-              heading="▣ Privacy"
-              rows={[
-                ["Raw prompt stored", "no"],
-                ["API key stored", "no"],
-              ]}
-            />
-          </div>
-          <p className="text-xs text-muted leading-relaxed border-t border-[#1a1a1a] mt-4 pt-3">
-            Measured values come from{" "}
-            <code className="text-white">examples/gemini-live-smoke.normalized.example.json</code>.
-            Cost and energy are <span className="font-mono">null</span> — never estimated.
-          </p>
-        </section>
-
-        {/* 3. Trace-to-policy flow */}
-        <section className="mb-10 bg-[#0d0d0d] border border-[#1a1a1a] rounded-xl p-6">
-          <div className="flex items-center gap-2 text-sm font-semibold mb-5">
-            <span className="w-2 h-2 rounded-full bg-lime" />
-            Trace-to-policy flow
-          </div>
-          <EvidenceFlow
-            steps={[
-              ["Provider response", "A real Gemini call returns explicit usage metadata."],
-              ["Recorded session", "RunLeak stores safe summaries and usage fields only."],
-              ["Normalized ledger", "Exact model calls and tokens are preserved."],
-              ["Proof package", "Allowed/forbidden claims are attached to the trace."],
-              ["Advisory policy", "Deterministic checks keep unknown cost/energy honest."],
-              ["CI dry-run", "Gate result is non-blocking by default."],
+        <section className="mb-10 grid gap-4 lg:grid-cols-3">
+          <ProofColumn
+            title="Can prove today from traces"
+            badge="Observed"
+            rows={[
+              "Repeated-context evidence when prompt blocks are present",
+              "Explicit token counts and model calls when source metadata includes them",
+              "Measured-vs-unknown ledger fields",
+              "Advisory prevention rules mapped from supported findings",
+            ]}
+          />
+          <ProofColumn
+            title="Requires provider metadata"
+            badge="Partial"
+            rows={[
+              "Exact model identity",
+              "Provider token accounting",
+              "Provider-returned cost fields",
+              "Stronger tool-call timing and usage attribution",
+            ]}
+          />
+          <ProofColumn
+            title="Requires signed receipts or attestation"
+            badge="Planned"
+            rows={[
+              "Full model verification",
+              "Credential owner proof",
+              "Tamper-evident custody chain",
+              "Runtime policy enforcement proof",
             ]}
           />
         </section>
 
-        {/* 4. Synthetic prevention example */}
-        <section className="mb-10 bg-[#0d0d0d] border border-[#1a1a1a] rounded-xl p-6">
-          <div className="flex items-center justify-between gap-3 mb-2">
-            <div className="flex items-center gap-2 text-sm font-semibold">
-              <span className="w-2 h-2 rounded-full bg-lime" />
-              Synthetic prevention example
-            </div>
-            <span className="text-[11px] font-mono uppercase tracking-wider text-orange-400 border border-orange-500/40 rounded px-2.5 py-1">
-              Synthetic
-            </span>
+        <section className="mb-10 border border-[#24201f] bg-[#0d0d0d] p-6">
+          <div className="mb-4 flex items-center gap-2">
+            <EvidenceBadge level="observed">current artifacts</EvidenceBadge>
+            <EvidenceBadge level="planned">stronger proof planned</EvidenceBadge>
           </div>
-          <p className="text-xs text-muted mb-4 leading-relaxed">
-            Synthetic example — not customer data, not production validation. Source:{" "}
-            <code className="text-white">examples/prevention-rules.example.json</code>. Format:
-            Leak → Fix now → Policy rule.
+          <h2 className="text-2xl font-bold">Current proof artifacts</h2>
+          <p className="mt-3 max-w-3xl text-sm leading-relaxed text-muted">
+            Existing sample reports, normalized traces, proof packages, advisory policy reports,
+            and CI dry-run outputs remain useful evidence. They are now presented as OathLock
+            custody artifacts, with old engine schema names retained internally for compatibility.
           </p>
-          <div className="space-y-3">
-            {preventionRules.map((r) => (
-              <div key={r.id} className="bg-[#111] border border-[#222] rounded-lg p-4">
-                <div className="text-sm font-semibold mb-2 font-mono">{r.leakType ?? r.id}</div>
-                <Row label="Fix now" value={r.fixNow ?? "—"} />
-                <Row label="Policy rule" value={r.policyRule ?? "—"} />
-              </div>
-            ))}
-          </div>
-        </section>
-
-        {/* 5. CI dry-run visual */}
-        <section className="mb-10 bg-[#0d0d0d] border border-[#1a1a1a] rounded-xl p-6">
-          <div className="flex items-center gap-2 text-sm font-semibold mb-4">
-            <span className="w-2 h-2 rounded-full bg-lime" />
-            CI dry-run
-          </div>
-          <div className="grid sm:grid-cols-3 gap-3">
-            <Note title="Dry-run does not block">
-              The default mode always exits 0. It can report what <em>would</em> block without
-              breaking anything.
-            </Note>
-            <Note title="Enforce is explicit">
-              Blocking (exit 1) only happens in <span className="font-mono">--mode enforce</span>,
-              when the threshold is met.
-            </Note>
-            <Note title="Deterministic thresholds">
-              <span className="font-mono">fail</span> blocks fail checks;{" "}
-              <span className="font-mono">warn</span> blocks warn or fail checks.
-            </Note>
-          </div>
-          <p className="text-xs text-muted leading-relaxed border-t border-[#1a1a1a] mt-4 pt-3">
-            Source:{" "}
-            <code className="text-white">examples/gemini-live-smoke.ci-gate.example.json</code> and{" "}
-            <code className="text-white">examples/prevention-rules.ci-gate.example.json</code>. Not
-            an active production CI.
-          </p>
-        </section>
-
-        {/* 6. Proves / does not prove */}
-        <section className="grid sm:grid-cols-2 gap-4 mb-10">
-          <div className="bg-[#0d0d0d] border border-[#1a1a1a] rounded-xl p-5">
-            <div className="text-[11px] font-mono text-lime mb-3 uppercase tracking-wider">
-              ● What this proves
-            </div>
-            <ul className="space-y-1.5 text-sm">
-              {[
-                "Real provider usage can become a RunLeak trace.",
-                "Exact model calls/tokens are preserved when explicit.",
-                "Unknown cost/energy stay unknown.",
-                "Traces can feed proof packages, advisory policy, and dry-run gates.",
-                "Prevention rules can be deterministically mapped from findings.",
-              ].map((m) => (
-                <li key={m} className="flex items-start gap-2">
-                  <span className="text-lime mt-0.5">✓</span>
-                  <span>{m}</span>
-                </li>
-              ))}
-            </ul>
-          </div>
-          <div className="bg-[#0d0d0d] border border-[#1a1a1a] rounded-xl p-5">
-            <div className="text-[11px] font-mono text-muted mb-3 uppercase tracking-wider">
-              ○ What this does not prove
-            </div>
-            <ul className="space-y-1.5 text-sm text-muted">
-              {[
-                "Customer savings",
-                "Production validation",
-                "Energy measurement",
-                "Complete provider coverage",
-                "Complete waste detection on every agent run",
-              ].map((m) => (
-                <li key={m} className="flex items-start gap-2">
-                  <span className="mt-0.5">○</span>
-                  <span>{m}</span>
-                </li>
-              ))}
-            </ul>
-          </div>
-        </section>
-
-        {/* Detector coverage v1 */}
-        <section className="mb-10 bg-[#0d0d0d] border border-[#1a1a1a] rounded-xl p-6">
-          <div className="flex items-center gap-2 text-sm font-semibold mb-4">
-            <span className="w-2 h-2 rounded-full bg-lime" />
-            Detector coverage v1
-          </div>
-          <ul className="grid sm:grid-cols-2 gap-2 text-sm">
-            {[
-              "Repeated context / redundant reads",
-              "Build-fix loops",
-              "Retry spirals",
-              "Bloated tool output",
-              "Model overkill",
-              "Repeated tool calls",
-              "Missing usage metadata",
-              "Claims drift",
-            ].map((m) => (
-              <li key={m} className="flex items-start gap-2">
-                <span className="text-lime mt-0.5">✓</span>
-                <span>{m}</span>
-              </li>
-            ))}
-          </ul>
-          <p className="text-xs text-muted leading-relaxed border-t border-[#1a1a1a] mt-4 pt-3">
-            Deterministic detectors over structured evidence — no LLM, no estimated cost or energy.
-          </p>
-        </section>
-
-        {/* Use this proof */}
-        <section className="mb-10 bg-[#0d0d0d] border border-[#1a1a1a] rounded-xl p-6">
-          <div className="flex items-center gap-2 text-sm font-semibold mb-4">
-            <span className="w-2 h-2 rounded-full bg-lime" />
-            Use this proof
-          </div>
-          <div className="flex flex-wrap gap-3 mb-4">
-            <Link
-              href="/report/live-gemini"
-              className="border border-[#333] text-white px-4 py-2 rounded-md font-semibold text-sm hover:bg-[#111] transition-colors"
-            >
-              View proof
+          <div className="mt-5 flex flex-wrap gap-3">
+            <Link href="/report/sample" className="rounded-md border border-[#333] px-4 py-2 text-sm font-semibold hover:bg-[#111]">
+              Sample blackbox report
             </Link>
-            <Link
-              href="/trace-audit"
-              className="border border-[#333] text-white px-4 py-2 rounded-md font-semibold text-sm hover:bg-[#111] transition-colors"
-            >
-              Submit a trace
+            <Link href="/report/live-gemini" className="rounded-md border border-[#333] px-4 py-2 text-sm font-semibold hover:bg-[#111]">
+              Live Gemini proof
             </Link>
-            <Link
-              href="/sample-traces"
-              className="border border-[#333] text-white px-4 py-2 rounded-md font-semibold text-sm hover:bg-[#111] transition-colors"
-            >
+            <Link href="/sample-traces" className="rounded-md border border-[#333] px-4 py-2 text-sm font-semibold hover:bg-[#111]">
               Sample traces
             </Link>
           </div>
-          <div className="text-[11px] font-mono text-muted uppercase tracking-wider mb-1">
-            Copy launch caption
-          </div>
-          <pre className="bg-[#0a0a0a] border border-[#1a1a1a] rounded-lg p-4 text-xs text-muted whitespace-pre-wrap leading-relaxed">
-            {LAUNCH_CAPTION}
-          </pre>
         </section>
 
-        {/* 7. CTA */}
-        <div className="text-center pt-2">
-          <div className="flex flex-col sm:flex-row items-center justify-center gap-3">
-            <Link
-              href="/trace-audit"
-              className="bg-lime text-white px-6 py-3 rounded-md font-bold text-sm hover:bg-[#1648cc] transition-colors"
-            >
-              Submit a redacted trace
-            </Link>
-            <Link
-              href="/report/live-gemini"
-              className="border border-[#333] text-white px-6 py-3 rounded-md font-semibold text-sm hover:bg-[#111] transition-colors"
-            >
-              View live Gemini proof
-            </Link>
-          </div>
-        </div>
+        <AuditCTA />
       </main>
       <Footer />
     </div>
   );
 }
 
-function LedgerCol({
-  heading,
+function ProofColumn({
+  title,
+  badge,
   rows,
-  tone,
 }: {
-  heading: string;
-  rows: Array<[string, string]>;
-  tone: "lime" | "muted" | "white";
+  title: string;
+  badge: string;
+  rows: string[];
 }) {
-  const headColor =
-    tone === "lime" ? "text-lime" : tone === "muted" ? "text-muted" : "text-white";
-  const valColor =
-    tone === "lime" ? "text-lime" : tone === "muted" ? "text-muted" : "text-white";
   return (
-    <div className="bg-[#111] border border-[#222] rounded-lg p-4">
-      <div className={`text-[11px] font-mono uppercase tracking-wider mb-3 ${headColor}`}>
-        {heading}
+    <div className="border border-[#24201f] bg-[#0d0d0d] p-5">
+      <div className="mb-3 flex items-start justify-between gap-3">
+        <h2 className="text-lg font-semibold">{title}</h2>
+        <EvidenceBadge level={badge === "Planned" ? "planned" : "observed"}>{badge}</EvidenceBadge>
       </div>
-      <dl className="space-y-2">
-        {rows.map(([k, v]) => (
-          <div key={k} className="flex items-center justify-between gap-2">
-            <dt className="text-[11px] text-muted font-mono">{k}</dt>
-            <dd className={`text-xs font-semibold ${valColor}`}>{v}</dd>
-          </div>
+      <ul className="space-y-2 text-sm leading-relaxed text-muted">
+        {rows.map((row) => (
+          <li key={row} className="flex gap-2">
+            <span className="mt-1 text-red">-</span>
+            <span>{row}</span>
+          </li>
         ))}
-      </dl>
-    </div>
-  );
-}
-
-function Row({ label, value }: { label: string; value: string }) {
-  return (
-    <div className="mb-2 last:mb-0">
-      <div className="text-[11px] font-mono text-muted uppercase tracking-wider mb-0.5">
-        {label}
-      </div>
-      <p className="text-xs text-muted leading-relaxed">{value}</p>
-    </div>
-  );
-}
-
-function Note({ title, children }: { title: string; children: React.ReactNode }) {
-  return (
-    <div className="bg-[#111] border border-[#222] rounded-lg p-4">
-      <div className="text-sm font-medium mb-1">{title}</div>
-      <p className="text-xs text-muted leading-relaxed">{children}</p>
+      </ul>
     </div>
   );
 }

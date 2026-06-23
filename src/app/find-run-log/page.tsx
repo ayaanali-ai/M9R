@@ -17,19 +17,19 @@ const stacks = [
 
 const instructions: Record<string, string> = {
   langsmith:
-    "RunLeak JSON works today. LangSmith/LangChain-style traces are trace-shape targets being tested next, not official integrations.",
+    "Legacy engine JSON works today. LangSmith/LangChain-style traces are trace-shape targets being tested next, not official integrations.",
   langfuse:
-    "RunLeak JSON works today. Langfuse-style traces are trace-shape targets being tested next, not official integrations.",
+    "Legacy engine JSON works today. Langfuse-style traces are trace-shape targets being tested next, not official integrations.",
   "openai-agents":
-    "RunLeak JSON works today. OpenAI Agents SDK-style traces are trace-shape targets being tested next, not official integrations.",
+    "Legacy engine JSON works today. OpenAI Agents SDK-style traces are trace-shape targets being tested next, not official integrations.",
   otel:
-    "RunLeak JSON works today. OpenTelemetry-style traces are trace-shape targets being tested next, not official support.",
+    "Legacy engine JSON works today. OpenTelemetry-style traces are trace-shape targets being tested next, not official support.",
   "vercel-ai":
-    "RunLeak JSON works today. Vercel AI SDK telemetry-style traces are trace-shape targets being tested next, not official support.",
+    "Legacy engine JSON works today. Vercel AI SDK telemetry-style traces are trace-shape targets being tested next, not official support.",
   custom:
-    "RunLeak JSON works today. Custom tool-using workflow logs are trace-shape targets being tested next.",
+    "Legacy engine JSON works today. Custom tool-using workflow logs are trace-shape targets being tested next.",
   "not-sure":
-    "Start with the Trace Clinic sample. RunLeak JSON works today; other trace shapes are being tested next.",
+    "Start with the custody clinic sample. Legacy engine JSON works today; other trace shapes are being tested next.",
 };
 
 export default function FindRunLogPage() {
@@ -48,7 +48,7 @@ export default function FindRunLogPage() {
             What shape is your trace?
           </h1>
           <p className="text-sm text-muted leading-relaxed">
-            RunLeak JSON works today. Claude Code-style, Codex-style, OTel-style,
+            Legacy engine JSON works today. Claude Code-style, Codex-style, OTel-style,
             LangGraph/LangChain-style, and custom workflow traces are trace-shape targets being
             tested next, not official integrations.
           </p>
@@ -81,9 +81,9 @@ export default function FindRunLogPage() {
             </p>
             <Link
               href="/clinic"
-              className="inline-flex items-center gap-2 bg-lime text-white px-5 py-2.5 rounded-md font-bold text-sm hover:bg-[#1648cc] transition-colors"
+              className="inline-flex items-center gap-2 bg-lime text-white px-5 py-2.5 rounded-md font-bold text-sm hover:bg-[#64131f] transition-colors"
             >
-              Open Trace Clinic
+              Open custody clinic
               <svg width="12" height="12" viewBox="0 0 16 16" fill="none">
                 <path d="M6 3L11 8L6 13" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"/>
               </svg>
@@ -99,7 +99,7 @@ export default function FindRunLogPage() {
           <p className="text-sm text-muted leading-relaxed">
             A trace is the step-by-step record of one agentic workflow run: prompts or messages,
             model calls, tool calls, token usage, retries, latency, and outputs. The live browser
-            analyzer expects RunLeak JSON. Other formats are trace-shape targets being tested next.
+            analyzer expects legacy engine JSON. Other formats are trace-shape targets being tested next.
           </p>
         </div>
       </main>

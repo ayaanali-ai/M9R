@@ -108,7 +108,7 @@ function SimulationTopBar({ run, stepIndex }: { run: MissionRun | null; stepInde
           RL
         </div>
         <div className="min-w-0">
-          <div className="truncate text-sm font-semibold">RunLeak Arena</div>
+          <div className="truncate text-sm font-semibold">OathLock Arena</div>
           <div className="truncate text-[10px] font-mono text-muted">
             Demo mode: deterministic local trace. No external model calls.
           </div>
@@ -183,7 +183,7 @@ function MissionSelector({
         })}
         <button
           onClick={onRun}
-          className="min-h-24 rounded-md bg-lime px-4 py-3 text-sm font-bold text-white transition-colors hover:bg-[#1648cc]"
+          className="min-h-24 rounded-md bg-lime px-4 py-3 text-sm font-bold text-white transition-colors hover:bg-[#64131f]"
         >
           Run mission
         </button>
@@ -325,7 +325,7 @@ function ArenaWorldMap({ state, step }: { state: WorldState; step: AgentStep | n
         className="absolute z-30 -translate-x-1/2 -translate-y-1/2 transition-all duration-700 ease-out"
         style={{ left: `${agentPosition.x}%`, top: `${agentPosition.y}%` }}
       >
-        <div className="relative grid h-12 w-12 place-items-center rounded-full border border-lime bg-lime text-white shadow-[0_0_32px_rgba(30,91,255,0.55)]">
+        <div className="relative grid h-12 w-12 place-items-center rounded-full border border-lime bg-lime text-white shadow-[0_0_32px_rgba(143,29,44,0.45)]">
           <div className="absolute inset-[-8px] rounded-full border border-lime/25 animate-pulse" />
           <span className="font-mono text-xs font-bold">AI</span>
         </div>
@@ -508,7 +508,7 @@ function RunLeakFindingsPanel({
 }) {
   return (
     <Panel>
-      <PanelHeader eyebrow="RunLeak findings" title="Failure signals from the run" />
+      <PanelHeader eyebrow="OathLock findings" title="Failure signals from the run" />
       <div className="grid md:grid-cols-3 gap-3 p-3">
         {!hasRun ? (
           <div className="md:col-span-3 rounded-md border border-[#202020] bg-[#101010] p-4 text-sm text-muted">
@@ -560,7 +560,7 @@ function MissionResultCard({ run }: { run: MissionRun | null }) {
               <Metric label="Highest loop risk" value={`${result.highestLoopRisk}/100`} />
             </div>
             <TraceLine label="Top failure cause" value={result.topFailureCause} />
-            <TraceLine label="RunLeak diagnosis" value={result.diagnosis} />
+            <TraceLine label="OathLock diagnosis" value={result.diagnosis} />
           </>
         )}
       </div>
@@ -576,7 +576,7 @@ function ShareableRunSummary({ run }: { run: MissionRun | null }) {
         <div className="flex flex-col sm:flex-row sm:items-start sm:justify-between gap-3 border-b border-[#1a1a1a] pb-4">
           <div>
             <div className="text-[10px] font-mono uppercase tracking-wider text-lime">Shareable run summary</div>
-            <h2 className="mt-1 text-xl font-bold">RunLeak Arena trace receipt</h2>
+            <h2 className="mt-1 text-xl font-bold">OathLock Arena trace receipt</h2>
           </div>
           <div className="rounded border border-lime/30 bg-lime/[0.07] px-3 py-2 text-[11px] font-mono text-lime">
             deterministic local demo
@@ -593,7 +593,7 @@ function ShareableRunSummary({ run }: { run: MissionRun | null }) {
             <SummaryCell label="Steps" value={String(run.result.totalSteps)} />
             <SummaryCell label="Est. tokens" value={run.result.totalTokenEstimate.toLocaleString()} />
             <SummaryCell label="Top failure" value={run.result.topFailureCause} className="md:col-span-2" />
-            <SummaryCell label="RunLeak finding" value={topFinding?.title ?? "No finding"} className="md:col-span-3" />
+            <SummaryCell label="OathLock finding" value={topFinding?.title ?? "No finding"} className="md:col-span-3" />
           </div>
         )}
       </div>

@@ -18,7 +18,7 @@ export default function AcceptableUsePage() {
         <div className="space-y-6 text-sm text-muted leading-relaxed">
           <section>
             <h2 className="text-white font-semibold mb-2">Prohibited Content</h2>
-            <p>You must not upload or submit to RunLeak:</p>
+            <p>You must not upload or submit to OathLock:</p>
             <ul className="list-disc list-inside mt-2 space-y-1">
               <li>Data you do not have the legal right to process</li>
               <li>Secrets, private keys, passwords, or authentication tokens</li>
@@ -32,7 +32,7 @@ export default function AcceptableUsePage() {
 
           <section>
             <h2 className="text-white font-semibold mb-2">Prohibited Activities</h2>
-            <p>You must not use RunLeak to:</p>
+            <p>You must not use OathLock to:</p>
             <ul className="list-disc list-inside mt-2 space-y-1">
               <li>Attack, reverse engineer, exfiltrate, or abuse third-party systems</li>
               <li>Attempt to bypass rate limits, security controls, or access restrictions</li>

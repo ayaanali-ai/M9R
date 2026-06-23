@@ -84,7 +84,7 @@ export default function NormalizePage() {
           <h1 className="text-3xl sm:text-4xl font-bold mb-3">Normalize a messy agent run</h1>
           <p className="text-muted text-sm leading-relaxed max-w-2xl">
             Paste a Claude Code summary, Codex log, terminal output, PR summary, or rough
-            notes. RunLeak structures it into a normalized trace artifact — without inventing
+            notes. OathLock structures it into a normalized trace artifact — without inventing
             token, cost, or energy numbers.
           </p>
         </div>
@@ -155,7 +155,7 @@ export default function NormalizePage() {
             <button
               type="button"
               onClick={handleNormalize}
-              className="bg-lime text-white px-5 py-2.5 rounded-md font-bold text-sm hover:bg-[#1648cc] transition-colors"
+              className="bg-lime text-white px-5 py-2.5 rounded-md font-bold text-sm hover:bg-[#64131f] transition-colors"
             >
               Normalize trace
             </button>
@@ -206,7 +206,7 @@ export default function NormalizePage() {
             <p className="text-xs text-muted">
               Want detector-level analysis of a clean trace?{" "}
               <Link href="/clinic" className="text-lime hover:underline">
-                Open the Trace Clinic
+                Open the custody clinic
               </Link>
               .
             </p>
@@ -238,7 +238,7 @@ export default function NormalizePage() {
           color: #ededed;
           outline: none;
         }
-        .input:focus { border-color: #1E5BFF; }
+        .input:focus { border-color: #8f1d2c; }
         .input::placeholder { color: #666; }
       `}</style>
     </div>

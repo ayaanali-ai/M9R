@@ -145,7 +145,7 @@ export default function BenchPage() {
         <div className="flex flex-wrap items-center gap-3 mb-12">
           <Link
             href="/normalize"
-            className="bg-lime text-white px-5 py-2.5 rounded-md font-bold text-sm hover:bg-[#1648cc] transition-colors"
+            className="bg-lime text-white px-5 py-2.5 rounded-md font-bold text-sm hover:bg-[#64131f] transition-colors"
           >
             Normalize a trace
           </Link>

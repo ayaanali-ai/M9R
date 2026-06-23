@@ -18,7 +18,7 @@ export default function PrivacyPage() {
         <div className="space-y-6 text-sm text-muted leading-relaxed">
           <section>
             <h2 className="text-white font-semibold mb-2">What We Collect</h2>
-            <p>Trace Clinic runs client-side by default and does not upload or store traces. If you use a separate hosted/manual intake path, we may collect:</p>
+            <p>The custody clinic runs client-side by default and does not upload or store traces. If you use a separate hosted/manual intake path, we may collect:</p>
             <ul className="list-disc list-inside mt-2 space-y-1">
               <li>Contact information you submit (name, email, company)</li>
               <li>Redacted traces, run logs, and execution data you submit through hosted intake</li>
@@ -32,7 +32,7 @@ export default function PrivacyPage() {
             <h2 className="text-white font-semibold mb-2">Why We Use It</h2>
             <p>We use collected data for:</p>
             <ul className="list-disc list-inside mt-2 space-y-1">
-              <li>Providing client-side Trace Clinic analysis</li>
+              <li>Providing client-side custody analysis</li>
               <li>Manually reviewing hosted intake submissions when you choose that path</li>
               <li>Product security and abuse prevention</li>
               <li>Customer support</li>
@@ -42,7 +42,7 @@ export default function PrivacyPage() {
           <section>
             <h2 className="text-white font-semibold mb-2">What We Do Not Do</h2>
             <p>
-              We do not train models on submitted traces. Trace Clinic analysis runs client-side
+              We do not train models on submitted traces. Custody clinic analysis runs client-side
               for the session. Hosted/manual intake submissions are used only to review the
               submission, reply, and improve product security.
             </p>
@@ -51,7 +51,7 @@ export default function PrivacyPage() {
           <section>
             <h2 className="text-white font-semibold mb-2">Data Retention</h2>
             <p>
-              Trace Clinic traces are not uploaded or stored. Hosted/manual intake submissions
+              Custody clinic traces are not uploaded or stored. Hosted/manual intake submissions
               are retained for manual review and follow-up. There is no user-facing deletion UI yet — to delete a submission,
               email{" "}
               <a href="mailto:security@runleak.dev" className="text-lime hover:underline">
@@ -81,7 +81,7 @@ export default function PrivacyPage() {
           <section>
             <h2 className="text-white font-semibold mb-2">Security</h2>
             <p>
-              Connections use HTTPS. Trace Clinic runs client-side for the session. If you use
+              Connections use HTTPS. The custody clinic runs client-side for the session. If you use
               hosted/manual intake, redact before submitting; server-side checks are best-effort,
               not a guarantee. See our{" "}
               <a href="/security" className="text-lime hover:underline">Security page</a> for the

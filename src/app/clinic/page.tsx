@@ -20,7 +20,7 @@ const MAX_BYTES = 2 * 1024 * 1024;
 
 const statusBadges = [
   { label: "Instant analysis", dot: true },
-  { label: "RunLeak JSON live", dot: false },
+  { label: "Legacy engine live", dot: false },
   { label: "Repeated-context detector only", dot: false },
   { label: "Client-side analysis", dot: false },
 ];
@@ -37,7 +37,7 @@ type SampleDef = {
 const SAMPLE_DEFS: SampleDef[] = [
   {
     key: "runleak",
-    label: "RunLeak JSON sample",
+    label: "OathLock sample trace",
     status: "Live supported format",
     statusLive: true,
     caveat: "Synthetic repeated-context benchmark matching the CLI proof.",
@@ -71,7 +71,7 @@ const SAMPLE_DEFS: SampleDef[] = [
 
 function buildMarkdown(result: AnalyzeResult): string {
   const lines: string[] = [];
-  lines.push("# RunLeak Trace Clinic Report");
+  lines.push("# OathLock Chain-of-Custody Audit Report");
   lines.push("");
   if (result.traceId) lines.push(`Trace ID: ${result.traceId}`);
   if (result.task) lines.push(`Task: ${result.task}`);
@@ -82,7 +82,7 @@ function buildMarkdown(result: AnalyzeResult): string {
     lines.push("## No repeated-context leak detected");
     lines.push("");
     lines.push(
-      "This does not mean the trace is waste-free — RunLeak currently checks repeated context only, and other forms of waste are not yet detected.",
+      "This does not mean the trace is risk-free — OathLock currently checks repeated context only, and other forms of custody risk are not yet detected.",
     );
     lines.push("");
   } else {
@@ -202,7 +202,7 @@ export default function ClinicPage() {
       if (err instanceof TraceFormatError) {
         setError(
           err.message +
-            " RunLeak works today with RunLeak JSON traces that include steps and prompt blocks. Try the sample trace to see the shape.",
+            " OathLock works today with legacy engine JSON traces that include steps and prompt blocks. Try the sample trace to see the shape.",
         );
       } else {
         setError("Unexpected analyzer error. Try the sample trace, or simplify your input.");
@@ -223,7 +223,7 @@ export default function ClinicPage() {
     const url = URL.createObjectURL(blob);
     const a = document.createElement("a");
     a.href = url;
-    a.download = "runleak-report.json";
+    a.download = "oathlock-report.json";
     document.body.appendChild(a);
     a.click();
     document.body.removeChild(a);
@@ -240,14 +240,14 @@ export default function ClinicPage() {
         <div className="mb-8">
           <div className="flex items-center gap-2 text-xs text-muted font-mono mb-2">
             <span className="w-2 h-2 rounded-full bg-lime" />
-            Trace Clinic
+            Chain-of-Custody Audit
           </div>
-          <h1 className="text-3xl sm:text-4xl font-bold mb-2">RunLeak Trace Clinic</h1>
+          <h1 className="text-3xl sm:text-4xl font-bold mb-2">OathLock Chain-of-Custody Audit</h1>
           <p className="text-sm text-muted leading-relaxed">
-            Paste a redacted agentic workflow trace. Get an instant repeated-context leak report.
+            Paste a redacted AI trace or log. OathLock reconstructs the available action chain and identifies supported cost/context findings.
           </p>
           <p className="mt-2 text-xs text-muted leading-relaxed">
-            RunLeak JSON works today. Coding-agent trace shapes are being tested next.
+            Legacy engine JSON works today. Coding-agent trace shapes are being tested next.
           </p>
           <div className="mt-4 flex flex-wrap gap-2">
             {statusBadges.map((b) => (
@@ -351,7 +351,7 @@ export default function ClinicPage() {
             <button
               onClick={handleAnalyze}
               disabled={!traceText.trim()}
-              className="mt-4 w-full bg-lime text-white px-6 py-3 rounded-md font-bold text-sm hover:bg-[#1648cc] transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
+              className="mt-4 w-full bg-lime text-white px-6 py-3 rounded-md font-bold text-sm hover:bg-[#64131f] transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
             >
               Analyze trace
             </button>
@@ -363,7 +363,7 @@ export default function ClinicPage() {
           {/* Results card */}
           <div>
             <h2 className="text-xs font-mono text-muted uppercase tracking-wider mb-3">
-              {result ? "Leak Report" : "Report"}
+              {result ? "Custody Report" : "Report"}
             </h2>
 
             {error ? (
@@ -384,8 +384,8 @@ export default function ClinicPage() {
                     No repeated-context leak detected
                   </div>
                   <p className="text-xs text-muted leading-relaxed">
-                    This does not mean the trace is waste-free — RunLeak currently checks repeated
-                    context only, and other forms of waste are not yet detected.
+                    This does not mean the trace is risk-free — OathLock currently checks repeated
+                    context only, and other custody gaps are not yet detected.
                   </p>
                 </div>
                 <CaveatsBox caveats={result.caveats} />

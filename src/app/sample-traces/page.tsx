@@ -6,7 +6,7 @@ import Footer from "@/components/Footer";
 export const metadata: Metadata = {
   title: "Sample Agent Traces",
   description:
-    "Synthetic, redacted examples of agent run logs RunLeak accepts — and the output you can expect. Use them before submitting your own trace.",
+    "Synthetic, redacted examples of agent run logs OathLock accepts — and the output you can expect. Use them before submitting your own trace.",
 };
 
 type Card = {
@@ -80,7 +80,7 @@ export default function SampleTracesPage() {
             <Link href="/report/sample-trace" className="text-lime hover:underline">
               View a sample audit report
             </Link>{" "}
-            to see the full RunLeak output on a synthetic trace.
+            to see the full OathLock output on a synthetic trace.
           </p>
         </div>
 
@@ -112,7 +112,7 @@ export default function SampleTracesPage() {
               <div className="grid sm:grid-cols-2 gap-x-6 gap-y-2 text-xs">
                 <Field label="Attempted" value={c.attempted} />
                 <Field label="Evidence present" value={c.evidence} />
-                <Field label="RunLeak can detect" value={c.detects} tone="lime" />
+                <Field label="OathLock can detect" value={c.detects} tone="lime" />
                 <Field label="Stays unknown" value={c.unknown} tone="muted" />
               </div>
               <div className="mt-3 pt-3 border-t border-[#1a1a1a]">
@@ -148,11 +148,11 @@ export default function SampleTracesPage() {
           </ul>
         </section>
 
-        {/* 4. What RunLeak can return */}
+        {/* 4. What OathLock can return */}
         <section className="mb-8 bg-[#0d0d0d] border border-[#1a1a1a] rounded-xl p-6">
           <div className="flex items-center gap-2 text-sm font-semibold mb-3">
             <span className="w-2 h-2 rounded-full bg-lime" />
-            What RunLeak can return
+            What OathLock can return
           </div>
           <ul className="grid sm:grid-cols-2 gap-2 text-sm">
             {[
@@ -177,7 +177,7 @@ export default function SampleTracesPage() {
           <div className="flex flex-col sm:flex-row items-center justify-center gap-3">
             <Link
               href="/trace-audit"
-              className="bg-lime text-white px-6 py-3 rounded-md font-bold text-sm hover:bg-[#1648cc] transition-colors"
+              className="bg-lime text-white px-6 py-3 rounded-md font-bold text-sm hover:bg-[#64131f] transition-colors"
             >
               Submit a redacted trace
             </Link>

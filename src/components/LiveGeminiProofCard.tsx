@@ -42,7 +42,7 @@ export default function LiveGeminiProofCard({
       </div>
 
       <h2 className="text-2xl sm:text-3xl font-bold leading-tight mb-1">
-        First real provider response into RunLeak
+        First real provider response into OathLock
       </h2>
       <p className="text-muted text-sm mb-6">
         1 Gemini call → recorded trace → normalized ledger → advisory policy check

@@ -11,7 +11,7 @@ import LiveGeminiProofCard from "@/components/LiveGeminiProofCard";
 export const metadata: Metadata = {
   title: "Live Gemini Trace Report",
   description:
-    "One local Gemini live smoke test recorded explicit provider usage into RunLeak's recorded-session schema and normalized it into exact model calls and token count.",
+    "One local Gemini live smoke test recorded explicit provider usage into the legacy recorded-session schema and normalized it into exact model calls and token count.",
 };
 
 // --- Read the real, sanitized artifacts at build time (no live call). ---
@@ -115,7 +115,7 @@ export default function LiveGeminiReport() {
             Live Trace Proof
           </div>
           <h1 className="text-3xl sm:text-4xl font-bold mb-3">
-            First real provider response into RunLeak
+            First real provider response into OathLock
           </h1>
           <p className="text-muted text-sm leading-relaxed max-w-2xl">
             1 Gemini call → recorded trace → normalized ledger → advisory policy check. Exact model
@@ -166,7 +166,7 @@ export default function LiveGeminiReport() {
           <ol className="space-y-2">
             {[
               ["Live provider response", "Gemini returned explicit usage metadata."],
-              ["Recorded session", "RunLeak stored safe summaries and usage fields."],
+              ["Recorded session", "OathLock stored safe summaries and usage fields."],
               ["Normalized ledger", "Exact calls/tokens were preserved."],
               ["Proof package", "Allowed/forbidden claims were attached."],
               ["Advisory policy", "Unknown cost/energy stayed honest."],
@@ -213,7 +213,7 @@ export default function LiveGeminiReport() {
         <section className="grid sm:grid-cols-2 gap-4 mb-8">
           <div className="bg-[#0d0d0d] border border-[#1a1a1a] rounded-xl p-5">
             <div className="text-[11px] font-mono text-lime mb-3 uppercase tracking-wider">
-              ● What RunLeak measured
+              ● What OathLock measured
             </div>
             <ul className="space-y-1.5 text-sm">
               {[
@@ -231,7 +231,7 @@ export default function LiveGeminiReport() {
           </div>
           <div className="bg-[#0d0d0d] border border-[#1a1a1a] rounded-xl p-5">
             <div className="text-[11px] font-mono text-muted mb-3 uppercase tracking-wider">
-              ○ What RunLeak did not measure
+              ○ What OathLock did not measure
             </div>
             <ul className="space-y-1.5 text-sm text-muted">
               {[
@@ -305,7 +305,7 @@ export default function LiveGeminiReport() {
             </div>
             <ul className="space-y-1.5 text-sm">
               {[
-                "RunLeak can record a real provider response locally.",
+                "OathLock can record a real provider response locally.",
                 "Explicit usage metadata can become exact model-call/token fields.",
                 "Unknown cost and energy remain unknown.",
                 "Raw prompt/response and API key are not stored by default.",
@@ -350,9 +350,9 @@ export default function LiveGeminiReport() {
           </p>
           <div className="space-y-3">
             {[
-              "First real provider response into RunLeak: 1 Gemini call, 22 measured tokens, cost unknown, energy unknown. Unknown stays unknown.",
-              "AI agent infrastructure needs a ledger. Not every value should be guessed. RunLeak records what was measured and keeps the rest unknown.",
-              "RunLeak is not another agent. It is the black box around agent runs: trace, ledger, waste findings, prevention rules, and policy checks.",
+              "First real provider response into OathLock: 1 Gemini call, 22 measured tokens, cost unknown, energy unknown. Unknown stays unknown.",
+              "AI agent infrastructure needs a custody record. Not every value should be guessed. OathLock records what was measured and keeps the rest unknown.",
+              "OathLock is not another agent. It is the black box around agent runs: trace, custody ledger, findings, prevention rules, and policy checks.",
             ].map((post, i) => (
               <div key={i} className="bg-[#111] border border-[#222] rounded-lg p-4">
                 <div className="text-[10px] font-mono text-muted uppercase tracking-wider mb-1.5">
@@ -414,7 +414,7 @@ export default function LiveGeminiReport() {
           <div className="flex flex-col sm:flex-row items-center justify-center gap-3">
             <Link
               href="/bench"
-              className="bg-lime text-white px-6 py-3 rounded-md font-bold text-sm hover:bg-[#1648cc] transition-colors"
+              className="bg-lime text-white px-6 py-3 rounded-md font-bold text-sm hover:bg-[#64131f] transition-colors"
             >
               Back to Benchmark Mode
             </Link>
@@ -422,7 +422,7 @@ export default function LiveGeminiReport() {
               href="/report/sample"
               className="border border-[#333] text-white px-6 py-3 rounded-md font-semibold text-sm hover:bg-[#111] transition-colors"
             >
-              View sample leak report
+              View sample blackbox report
             </Link>
           </div>
         </div>

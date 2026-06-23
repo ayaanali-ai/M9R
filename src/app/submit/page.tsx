@@ -121,10 +121,10 @@ export default function SubmitPage() {
           </div>
           <h1 className="text-3xl sm:text-4xl font-bold mb-2">Manual intake for redacted traces</h1>
           <p className="text-muted text-sm leading-relaxed">
-            Trace Clinic is the default client-side path and does not upload or store traces.
+            The custody clinic is the default client-side path and does not upload or store traces.
             This separate hosted intake stores your submitted text for manual review. No automated
-            leak report is generated yet. For the default browser-only path, use the{" "}
-            <Link href="/clinic" className="text-lime hover:underline">Trace Clinic</Link>.
+            blackbox report is generated yet. For the default browser-only path, use the{" "}
+            <Link href="/clinic" className="text-lime hover:underline">custody clinic</Link>.
           </p>
           <div className="mt-3 inline-flex items-center gap-2 text-[11px] font-mono text-yellow-400 bg-yellow-400/5 border border-yellow-400/20 rounded px-2 py-1">
             ⚠ Do not submit API keys, secrets, private keys, customer PII, PHI, payment data, or regulated sensitive data.
@@ -245,7 +245,7 @@ export default function SubmitPage() {
           <button
             type="submit"
             disabled={submitting}
-            className="w-full bg-lime text-white px-6 py-3 rounded-md font-bold text-sm hover:bg-[#1648cc] transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
+            className="w-full bg-lime text-white px-6 py-3 rounded-md font-bold text-sm hover:bg-[#64131f] transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
           >
             {submitting ? "Submitting..." : "Submit redacted trace"}
           </button>

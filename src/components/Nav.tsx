@@ -5,21 +5,18 @@ import { usePathname } from "next/navigation";
 import Logo from "@/components/Logo";
 
 const links = [
-  { href: "/report/sample", label: "Sample report" },
+  { href: "/", label: "Home" },
+  { href: "/report/sample", label: "Blackbox Report" },
+  { href: "/detectors", label: "Detectors" },
   { href: "/evidence", label: "Evidence" },
-  { href: "/leaks", label: "Leak taxonomy" },
-  { href: "/bench", label: "Benchmark" },
-  { href: "/normalize", label: "Normalize" },
-  { href: "/clinic", label: "Trace clinic" },
-  { href: "/sample-traces", label: "Sample traces" },
-  { href: "/trace-audit", label: "Trace audit" },
-  { href: "/demo", label: "Demo" },
+  { href: "/security", label: "Security" },
+  { href: "/trace-audit", label: "Audit" },
 ];
 
 export default function Nav() {
   const pathname = usePathname();
   const isHome = pathname === "/";
-  if (!isHome && pathname !== "/report/sample" && pathname !== "/find-run-log" && pathname !== "/leaks" && pathname !== "/demo" && pathname !== "/submit" && pathname !== "/security" && pathname !== "/terms" && pathname !== "/privacy" && pathname !== "/acceptable-use" && pathname !== "/data-processing") {
+  if (!isHome && pathname !== "/report/sample" && pathname !== "/find-run-log" && pathname !== "/detectors" && pathname !== "/leaks" && pathname !== "/demo" && pathname !== "/submit" && pathname !== "/security" && pathname !== "/terms" && pathname !== "/privacy" && pathname !== "/acceptable-use" && pathname !== "/data-processing") {
     // render anyway for legal/detail pages
   }
   return (
@@ -39,10 +36,10 @@ export default function Nav() {
             </Link>
           ))}
           <Link
-            href="/clinic"
-            className="bg-lime text-white px-4 py-1.5 rounded-md font-semibold text-sm hover:bg-[#1648cc] transition-colors"
+            href="/trace-audit"
+            className="bg-lime text-white px-4 py-1.5 rounded-md font-semibold text-sm hover:bg-[#64131f] transition-colors"
           >
-            Analyze a redacted trace
+            Request audit
           </Link>
         </div>
       </div>

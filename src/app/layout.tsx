@@ -13,13 +13,13 @@ const geistMono = Geist_Mono({
 });
 
 export const metadata: Metadata = {
-  title: "RunLeak — Trace-Level Cost Debugging for Agentic Software",
+  title: "OathLock — Black box layer for autonomous AI",
   description:
-    "RunLeak detects repeated-context waste inside agentic software traces with step-level evidence, token math, cost assumptions, and advisory prevention plans.",
+    "Reconstruct the chain of custody behind AI actions across agents, models, tools, data, cost, policy, and proof.",
   openGraph: {
-    title: "RunLeak — Trace-Level Cost Debugging for Agentic Software",
+    title: "OathLock — Black box layer for autonomous AI",
     description:
-      "RunLeak detects repeated-context waste inside agentic software traces with step-level evidence, token math, cost assumptions, and advisory prevention plans.",
+      "Reconstruct the chain of custody behind AI actions across agents, models, tools, data, cost, policy, and proof.",
     type: "website",
   },
 };

@@ -8,7 +8,7 @@ import Footer from "@/components/Footer";
 export const metadata: Metadata = {
   title: "Sample Trace Audit Report",
   description:
-    "What a RunLeak trace audit returns: a synthetic redacted OpenCode-style run → ledger → findings → prevention rules → advisory policy → CI dry-run.",
+    "What an OathLock chain-of-custody audit returns: a synthetic redacted OpenCode-style run to ledger, findings, prevention rules, advisory policy, and CI dry-run.",
 };
 
 const DIR = "examples/sample-traces";
@@ -93,7 +93,7 @@ export default function SampleTraceAuditReport() {
             Sample Audit Report
           </div>
           <h1 className="text-3xl sm:text-4xl font-bold mb-3">
-            What a RunLeak trace audit returns
+            What an OathLock chain-of-custody audit returns
           </h1>
           <p className="text-muted text-sm leading-relaxed max-w-2xl">
             Synthetic redacted OpenCode-style run → ledger → findings → prevention rules → advisory
@@ -265,7 +265,7 @@ export default function SampleTraceAuditReport() {
             </div>
             <ul className="space-y-1.5 text-sm">
               {[
-                "RunLeak can turn a redacted synthetic trace into findings and prevention rules.",
+                "OathLock can turn a redacted synthetic trace into findings and prevention rules.",
                 "Missing usage remains unknown.",
                 "Advisory/CI outputs are deterministic.",
                 "Users can see the shape of an audit package.",
@@ -303,7 +303,7 @@ export default function SampleTraceAuditReport() {
           <div className="flex flex-col sm:flex-row items-center justify-center gap-3">
             <Link
               href="/trace-audit"
-              className="bg-lime text-white px-6 py-3 rounded-md font-bold text-sm hover:bg-[#1648cc] transition-colors"
+              className="bg-lime text-white px-6 py-3 rounded-md font-bold text-sm hover:bg-[#64131f] transition-colors"
             >
               Submit your redacted trace
             </Link>

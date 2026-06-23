@@ -4,9 +4,9 @@ import Nav from "@/components/Nav";
 import Footer from "@/components/Footer";
 
 export const metadata: Metadata = {
-  title: "Free RunLeak Trace Audit",
+  title: "Chain-of-Custody Audit — OathLock",
   description:
-    "Send a redacted AI-agent / coding-agent run log. RunLeak returns a local proof package: normalized ledger, waste findings if evidence exists, prevention rules, advisory policy, and CI dry-run result.",
+    "Send a redacted AI-agent run log. OathLock returns a chain-of-custody report across identity, model proof, data access, cost, policy, and available evidence.",
 };
 
 // Established contact address (reused from the app footer/security pages). To use
@@ -20,7 +20,7 @@ Was it successful:
 Log/trace:
 Known token/cost metadata:
 What felt wasteful:
-Can RunLeak quote this publicly? yes/no:`;
+Can OathLock quote this publicly? yes/no:`;
 
 // mailto body must NOT request secrets. It carries the template + a redaction
 // reminder only.
@@ -29,7 +29,7 @@ const MAILTO_BODY = `Paste your REDACTED trace below. Do NOT include API keys, .
 ${SUBMISSION_TEMPLATE}`;
 
 const mailtoHref = `mailto:${AUDIT_EMAIL}?subject=${encodeURIComponent(
-  "RunLeak Trace Audit",
+  "OathLock Chain-of-Custody Audit",
 )}&body=${encodeURIComponent(MAILTO_BODY)}`;
 
 export default function TraceAuditPage() {
@@ -40,16 +40,17 @@ export default function TraceAuditPage() {
         <div className="mb-8">
           <div className="flex items-center gap-2 text-xs text-muted font-mono mb-2">
             <span className="w-2 h-2 rounded-full bg-lime" />
-            Trace Audit Intake
+            Audit Intake
           </div>
-          <h1 className="text-3xl sm:text-4xl font-bold mb-3">Free RunLeak Trace Audit</h1>
+          <h1 className="text-3xl sm:text-4xl font-bold mb-3">Chain-of-Custody Audit</h1>
           <p className="text-muted text-sm leading-relaxed max-w-2xl">
             Send a redacted Claude Code, Codex, OpenCode, Gemini CLI, Cursor-style agent, or custom
-            agent run log. RunLeak will return a local proof package: normalized ledger, waste
-            findings if evidence exists, prevention rules, advisory policy, and CI dry-run result.
+            agent run log. OathLock will reconstruct the action chain and identify cost leaks,
+            identity gaps, model proof gaps, sensitive-data risks, and policy failures when the
+            source evidence supports them.
           </p>
           <p className="text-muted text-xs leading-relaxed max-w-2xl mt-2">
-            Free audits are manual and limited. RunLeak does not guarantee savings. Unknown values
+            Free audits are manual and limited. OathLock does not guarantee savings. Unknown values
             stay unknown. Do not send secrets. Public examples require permission.
           </p>
           <p className="text-muted text-xs leading-relaxed max-w-2xl mt-2">
@@ -69,12 +70,12 @@ export default function TraceAuditPage() {
         <div className="flex flex-wrap items-center gap-3 mb-10">
           <a
             href={mailtoHref}
-            className="bg-lime text-white px-5 py-2.5 rounded-md font-bold text-sm hover:bg-[#1648cc] transition-colors"
+            className="bg-lime text-white px-5 py-2.5 rounded-md font-bold text-sm hover:bg-[#64131f] transition-colors"
           >
             Send redacted trace
           </a>
           <span className="text-xs text-muted font-mono">
-            opens your mail client · subject &ldquo;RunLeak Trace Audit&rdquo;
+            opens your mail client · subject &ldquo;OathLock Chain-of-Custody Audit&rdquo;
           </span>
         </div>
 
@@ -83,7 +84,7 @@ export default function TraceAuditPage() {
           <div className="text-sm font-semibold mb-2">Why now?</div>
           <p className="text-xs text-muted leading-relaxed">
             AI agents are starting to do serious work, but their execution is still hard to audit.
-            RunLeak turns redacted traces into ledgers, findings, prevention rules, and policy
+            OathLock turns redacted traces into chain-of-custody reports, findings, prevention rules, and policy
             checks.
           </p>
         </section>
@@ -119,7 +120,7 @@ export default function TraceAuditPage() {
               ● What to send
             </div>
             <p className="text-xs text-muted mb-3 leading-relaxed">
-              RunLeak accepts redacted logs/traces from:
+              OathLock accepts redacted logs/traces from:
             </p>
             <ul className="space-y-1.5 text-sm">
               {[
@@ -129,7 +130,7 @@ export default function TraceAuditPage() {
                 "Gemini CLI logs",
                 "Cursor-style agent logs",
                 "Terminal output",
-                "Structured runleak.recorded.v0",
+                "Structured runleak.recorded.v0 (legacy engine schema)",
                 "Screenshots only if text logs are unavailable",
               ].map((m) => (
                 <li key={m} className="flex items-start gap-2">
@@ -228,7 +229,7 @@ export default function TraceAuditPage() {
               href="/report/sample"
               className="border border-[#333] text-white px-4 py-2 rounded-md font-semibold text-sm hover:bg-[#111] transition-colors"
             >
-              Sample leak report
+              Sample blackbox report
             </Link>
             <Link
               href="/bench"
@@ -244,7 +245,7 @@ export default function TraceAuditPage() {
           <div className="text-sm font-semibold mb-3">Before you submit</div>
           <ul className="text-xs text-muted space-y-2 leading-relaxed list-disc list-inside">
             <li>Free audits are manual and limited.</li>
-            <li>RunLeak does not guarantee savings.</li>
+            <li>OathLock does not guarantee savings.</li>
             <li>Unknown values stay unknown.</li>
             <li>Do not send secrets.</li>
             <li>Public examples require permission.</li>
@@ -254,7 +255,7 @@ export default function TraceAuditPage() {
         <div className="text-center pt-2">
           <a
             href={mailtoHref}
-            className="bg-lime text-white px-6 py-3 rounded-md font-bold text-sm hover:bg-[#1648cc] transition-colors inline-block"
+            className="bg-lime text-white px-6 py-3 rounded-md font-bold text-sm hover:bg-[#64131f] transition-colors inline-block"
           >
             Send redacted trace
           </a>
