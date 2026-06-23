@@ -1,7 +1,7 @@
 import type { WasteFinding, WasteFindingType } from "@/lib/resource-ledger";
 
 // Converts trace-derived waste findings into plain-English diagnosis. This does
-// not assume RunLeak knows the system internals — every line is framed as what
+// not assume OathLock knows the system internals — every line is framed as what
 // the trace evidence suggests.
 
 const DIFFICULTY: Record<WasteFindingType, "low" | "medium" | "high"> = {

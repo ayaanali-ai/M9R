@@ -422,7 +422,7 @@ export default function LiveGeminiReport() {
               href="/report/sample"
               className="border border-[#333] text-white px-6 py-3 rounded-md font-semibold text-sm hover:bg-[#111] transition-colors"
             >
-              View sample blackbox report
+              View sample Blackbox Report
             </Link>
           </div>
         </div>

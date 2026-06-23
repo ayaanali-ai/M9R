@@ -1,5 +1,6 @@
 import Nav from "@/components/Nav";
 import Footer from "@/components/Footer";
+import { CONTACT_EMAIL, CONTACT_MAILTO } from "@/lib/contact";
 
 export default function TermsPage() {
   return (
@@ -101,8 +102,8 @@ export default function TermsPage() {
             <h2 className="text-white font-semibold mb-2">9. Contact</h2>
             <p>
               For questions about these terms, contact{" "}
-              <a href="mailto:security@runleak.dev" className="text-lime hover:underline">
-                security@runleak.dev
+              <a href={CONTACT_MAILTO} className="text-lime hover:underline">
+                {CONTACT_EMAIL}
               </a>
               .
             </p>
@@ -113,3 +114,4 @@ export default function TermsPage() {
     </div>
   );
 }
+

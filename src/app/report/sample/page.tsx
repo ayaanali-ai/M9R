@@ -5,172 +5,165 @@ import MassEnergyLedger from "@/components/MassEnergyLedger";
 import RootCauseDiagnosis from "@/components/RootCauseDiagnosis";
 import PreventionPlan from "@/components/PreventionPlan";
 import PreventionRulesPanel from "@/components/PreventionRulesPanel";
-import { CustodyChain, EvidenceBadge } from "@/components/CustodyUI";
-import { getPreventionRulesForFindings } from "@/lib/prevention-rules";
 import AdvisoryPolicyPanel from "@/components/AdvisoryPolicyPanel";
+import { getPreventionRulesForFindings } from "@/lib/prevention-rules";
 import { createAdvisoryPolicyReport } from "@/lib/advisory-policy-check";
 import { REQUIRED_LEDGER_CAVEAT } from "@/lib/resource-ledger";
+import { SAMPLE_REPORT, SAMPLE_TOTAL_DELTA_USD, SAMPLE_FINDINGS } from "@/lib/sample-report";
 import {
-  SAMPLE_REPORT,
-  SAMPLE_TOTAL_DELTA_USD,
-  SAMPLE_FINDINGS,
-} from "@/lib/sample-report";
+  SAMPLE_CHAIN,
+  PROOF_LEVELS,
+  MISSING_EVIDENCE,
+  OATHLOCK_CONTROLS,
+  COST,
+  summarizeChain,
+  getBlackboxFindings,
+} from "@/lib/chain-of-custody";
+import {
+  ReportHeader,
+  MetricTile,
+  ChainTimeline,
+  ProofLevelBadge,
+  FindingCard,
+  MissingEvidencePanel,
+  PreventionPlanList,
+} from "@/components/Blackbox";
+import CleanVsMessyProof from "@/components/CleanVsMessyProof";
 
-const wastedSteps = ["step-4", "step-5", "step-6", "step-7"];
 const usd = (n: number) => `$${n.toFixed(2)}`;
 
 export default function SampleReport() {
+  const chain = summarizeChain(SAMPLE_CHAIN);
+  const findings = getBlackboxFindings(SAMPLE_FINDINGS);
+
   return (
     <div className="min-h-screen bg-black text-white">
       <Nav />
       <main className="mx-auto max-w-5xl px-6 pt-24 pb-16">
-        <div className="mb-6">
-          <div className="flex items-center gap-2 text-xs text-muted font-mono mb-2">
-            <span className="w-2 h-2 rounded-full bg-lime" />
-            Sample Blackbox Report
+        <ReportHeader
+          status="Partial chain reconstructed"
+          evidenceLabel="Evidence: correlated trace metadata (L2)"
+        />
+
+        <section className="mt-6 border border-lime/25 bg-lime/5 p-5">
+          <div className="grid gap-4 md:grid-cols-[1fr_auto] md:items-center">
+            <div>
+              <div className="mb-1 font-mono text-[11px] uppercase tracking-wider text-lime">
+                Forensic audit
+              </div>
+              <p className="text-sm leading-relaxed text-muted">
+                Want this for your trace? Request a forensic audit.
+              </p>
+            </div>
+            <Link
+              href="/trace-audit"
+              className="inline-flex justify-center rounded-md bg-lime px-5 py-3 text-sm font-bold text-white transition-colors hover:bg-[#64131f]"
+            >
+              Request a forensic audit
+            </Link>
           </div>
-          <h1 className="text-3xl sm:text-4xl font-bold mb-1">OathLock Blackbox Report</h1>
-          <p className="text-muted text-sm">
-            Synthetic benchmark trace. Not customer data. Numbers match the local CLI output.
-          </p>
+        </section>
+
+        {/* 1. Executive Summary */}
+        <Section index="01" title="Executive summary">
+          <div className="grid gap-3 sm:grid-cols-2">
+            <SummaryRow label="Chain status" value="Partial chain reconstructed" tone="accent" />
+            <SummaryRow label="Evidence level" value="Correlated trace metadata (Level 2)" />
+            <SummaryRow label="Primary finding" value="Cost / context leak detected" tone="accent" />
+            <SummaryRow label="Links reconstructed" value={`${chain.reconstructed} of ${chain.total} (confirmed or inferred)`} />
+          </div>
+          <div className="mt-3 border border-[#222] bg-[#111] p-4 text-sm leading-relaxed text-muted">
+            <span className="font-semibold text-white">Secondary gaps. </span>
+            Model proof incomplete, identity metadata missing, policy layer not yet
+            connected.
+          </div>
+          <div className="mt-3 border border-[#222] bg-[#111] p-4 text-sm leading-relaxed text-muted">
+            <span className="font-semibold text-white">Outcome. </span>
+            Repeated context and retry/tool behaviour caused measurable waste. This
+            report distinguishes what is claimed, observed, correlated, missing, or
+            cryptographically proven — and never upgrades a field the source trace
+            does not contain.
+          </div>
+        </Section>
+
+        {/* 2. Chain of Custody Timeline */}
+        <Section index="02" title="Evidence chain" subtitle="Confirmed, inferred, missing, and unproven fields from the provided trace">
+          <ChainTimeline nodes={SAMPLE_CHAIN} />
+          <div className="mt-4 flex flex-wrap gap-x-5 gap-y-1 font-mono text-[11px] text-muted">
+            <Legend swatch="border-lime/50 bg-lime/5" label="Confirmed" />
+            <Legend swatch="border-white/25 bg-white/5" label="Inferred" />
+            <Legend swatch="border-zinc-700 bg-zinc-900/60" label="Missing / planned / not present" />
+          </div>
+        </Section>
+
+        {/* 3. Findings */}
+        <Section index="03" title="Findings" subtitle="Only findings with detector output or sample evidence are shown. Roadmap detectors are labelled planned.">
+          <div className="grid gap-3 md:grid-cols-2">
+            {findings.map((f) => (
+              <FindingCard key={f.id} finding={f} />
+            ))}
+          </div>
+        </Section>
+
+        {/* 4. Evidence Levels */}
+        <Section index="04" title="Evidence levels" subtitle="This report reaches Level 2. It does not claim signed receipts or runtime attestation.">
+          <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-3">
+            {PROOF_LEVELS.map((lvl) => (
+              <ProofLevelBadge key={lvl.level} level={lvl} />
+            ))}
+          </div>
+        </Section>
+
+        {/* 5. Cost + Context Leak Summary */}
+        <Section index="05" title="Cost + context leak summary">
+          <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
+            <MetricTile label="Run cost" value={usd(COST.runCostUsd)} />
+            <MetricTile label="Fixed run cost" value={usd(COST.fixedCostUsd)} />
+            <MetricTile label="Total cost delta" value={usd(SAMPLE_TOTAL_DELTA_USD)} />
+            <MetricTile label="Detected repeated-context waste" value={usd(COST.detectedWasteUsd)} tone="accent" sub="attributed by live detector" />
+            <MetricTile label="Unattributed delta" value={usd(COST.unattributedDeltaUsd)} tone="muted" sub="not attributed to any detector" />
+            <MetricTile label="Token waste" value={`${COST.wastedTokens.toLocaleString()} tok`} mono sub={`of ${COST.totalTokens.toLocaleString()} total`} />
+          </div>
+          <div className="mt-3 border border-[#222] bg-[#111] p-4 text-xs leading-relaxed text-muted">
+            <span className="font-semibold text-white">Cost attribution caveat. </span>
+            OathLock&apos;s live detector explains {usd(COST.detectedWasteUsd)} of the
+            cost difference in this synthetic trace. The remaining{" "}
+            {usd(COST.unattributedDeltaUsd)} comes from broader changes in the fixed
+            run (fewer model calls, fewer tool calls, lower input tokens) and is
+            labelled unattributed. This report does not claim repeated context caused
+            the full {usd(SAMPLE_TOTAL_DELTA_USD)} reduction, and claims no guaranteed
+            savings.
+          </div>
+        </Section>
+
+        {/* Clean vs messy trace proof */}
+        <div className="mt-10">
+          <CleanVsMessyProof />
         </div>
 
-        <section className="mb-8 bg-[#0d0d0d] border border-[#1a1a1a] p-6">
-          <div className="flex flex-wrap items-center gap-2 text-sm font-semibold mb-5">
-            <span className="w-2 h-2 rounded-full bg-lime" />
-            Chain reconstructed
-            <EvidenceBadge level="claimed">sample metadata</EvidenceBadge>
-            <EvidenceBadge level="observed">cost/context observed</EvidenceBadge>
-          </div>
-          <CustodyChain />
-          <div className="mt-5 grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
-            <Stat label="Human" value="sample operator" mono />
-            <Stat label="Agent" value="sample coding agent" mono />
-            <Stat label="Model" value="not present in source trace" tone="muted" mono />
-            <Stat label="Policy proof" value="advisory only" tone="muted" mono />
-          </div>
-        </section>
+        {/* 6. Missing Chain Data */}
+        <div className="mt-10">
+          <MissingEvidencePanel items={MISSING_EVIDENCE} />
+        </div>
 
-        <section className="mb-8 bg-[#0d0d0d] border border-[#1a1a1a] rounded-xl p-6">
-          <div className="flex items-center gap-2 text-sm font-semibold mb-5">
-            <span className="w-2 h-2 rounded-full bg-lime" />
-            What happened
+        {/* 7. Prevention Plan */}
+        <Section index="06" title="Prevention plan" subtitle="Cost/context fixes are advisory and motivated by live detectors. Broader chain-of-custody controls are roadmap modules.">
+          <PreventionPlanList controls={OATHLOCK_CONTROLS} />
+          <div className="mt-3 border border-[#222] bg-[#111] p-3 text-xs text-muted">
+            This plan is advisory. OathLock does not automatically modify production
+            agents yet.
           </div>
-          <div className="grid sm:grid-cols-2 lg:grid-cols-3 gap-3">
-            <Stat label="Run cost" value={usd(SAMPLE_REPORT.totalCostUsd)} />
-            <Stat label="Fixed run cost" value={usd(SAMPLE_REPORT.fixedCostUsd)} />
-            <Stat label="Total cost delta" value={usd(SAMPLE_TOTAL_DELTA_USD)} />
-            <Stat
-              label="Detected repeated-context waste"
-              value={usd(SAMPLE_REPORT.wastedCostUsd)}
-              tone="red"
-            />
-            <Stat
-              label="Unattributed delta"
-              value={usd(SAMPLE_REPORT.unattributedDeltaUsd)}
-              tone="muted"
-            />
-            <Stat label="Detection method" value="block_id_and_similarity" mono />
-          </div>
-        </section>
+        </Section>
 
-        <section className="mb-8 bg-[#0d0d0d] border border-[#1a1a1a] rounded-xl p-6">
-          <div className="flex items-center gap-2 text-sm font-semibold mb-5">
-            <span className="w-2 h-2 rounded-full bg-red" />
-            Cost/context finding: Repeated Context
-          </div>
-          <div className="bg-red/5 border border-red/20 rounded-lg p-4 mb-4">
-            <div className="text-xs text-muted space-y-2 leading-relaxed font-mono">
-              <div><span className="text-white">Repeated block:</span> 18,420 tokens</div>
-              <div><span className="text-white">Occurrences:</span> 5</div>
-              <div><span className="text-white">Wasted occurrences:</span> 4</div>
-              <div><span className="text-white">First occurrence:</span> step-3</div>
-              <div><span className="text-white">Wasted steps:</span> {wastedSteps.join(", ")}</div>
-              <div><span className="text-white">Detection method:</span> block_id_and_similarity</div>
-              <div><span className="text-white">Confidence:</span> high</div>
-              <div><span className="text-white">Detected waste:</span> <span className="text-red">$0.18</span></div>
-            </div>
-          </div>
-
-          <div className="bg-[#111] border border-[#222] rounded-lg p-4 text-xs text-muted leading-relaxed">
-            <span className="text-white font-semibold">Cost attribution caveat. </span>
-            OathLock&apos;s internal detector explains $0.18 of the cost difference in this
-            synthetic trace. The remaining $0.50 comes from broader changes in the fixed run,
-            including fewer model calls, fewer tool calls, and lower total input tokens. This
-            report does not claim repeated context caused the full $0.68 reduction.
-          </div>
-        </section>
-
-        <section className="mb-8 bg-[#0d0d0d] border border-[#1a1a1a] rounded-xl p-6">
-          <div className="flex items-center gap-2 text-sm font-semibold mb-5">
-            <span className="w-2 h-2 rounded-full bg-lime" />
-            Prevention plan
-          </div>
-          <div className="space-y-4 text-sm">
-            <div>
-              <div className="text-[11px] font-mono text-muted uppercase tracking-wider mb-1">
-                What to stop
-              </div>
-              <p className="text-muted leading-relaxed">
-                Do not pass the full 18,420-token context block after the first use.
-              </p>
-            </div>
-            <div>
-              <div className="text-[11px] font-mono text-muted uppercase tracking-wider mb-1">
-                What to do instead
-              </div>
-              <p className="text-muted leading-relaxed">
-                Summarize or cache the document once, then pass a short summary or reference ID
-                into later calls.
-              </p>
-            </div>
-            <div>
-              <div className="text-[11px] font-mono text-muted uppercase tracking-wider mb-1">
-                Agent policy
-              </div>
-              <p className="text-muted leading-relaxed">
-                Before making a model call, check whether the required context block has already
-                been summarized or cached. If yes, pass the cached summary or reference ID instead
-                of the full context. Only resend full context when exact source text is required.
-              </p>
-            </div>
-            <div>
-              <div className="text-[11px] font-mono text-muted uppercase tracking-wider mb-1">
-                Middleware rule
-              </div>
-              <p className="text-muted leading-relaxed">
-                If a prompt block above 3,000 tokens repeats after first occurrence, warn, block,
-                or replace it with a cached reference.
-              </p>
-            </div>
-            <div className="bg-[#111] border border-[#222] rounded-lg p-3 text-xs text-muted">
-              This prevention plan is advisory. OathLock does not automatically modify production
-              agents yet.
-            </div>
-          </div>
-        </section>
-
-        <div className="mb-8">
+        {/* Preserved detector-driven analysis from the legacy engine */}
+        <div className="mt-10 space-y-6">
           <RootCauseDiagnosis findings={SAMPLE_FINDINGS} />
-        </div>
-
-        <div className="mb-8">
           <PreventionPlan findings={SAMPLE_FINDINGS} />
-        </div>
-
-        <div className="mb-8">
-          <PreventionRulesPanel
-            rules={getPreventionRulesForFindings({ findings: SAMPLE_FINDINGS })}
-          />
-        </div>
-
-        <div className="mb-8">
+          <PreventionRulesPanel rules={getPreventionRulesForFindings({ findings: SAMPLE_FINDINGS })} />
           <AdvisoryPolicyPanel
             report={createAdvisoryPolicyReport({
-              // Synthetic sample: exact fields stay null/unknown; energy & cost
-              // caveats present so the checker passes honesty checks.
               normalizedTrace: {
-                run_name: "Sample blackbox report (synthetic)",
+                run_name: "Sample Blackbox Report (synthetic)",
                 exact_model_calls: null,
                 exact_token_count: null,
                 exact_cost_usd: null,
@@ -188,9 +181,6 @@ export default function SampleReport() {
               preventionRules: getPreventionRulesForFindings({ findings: SAMPLE_FINDINGS }),
             })}
           />
-        </div>
-
-        <div className="mb-8">
           <MassEnergyLedger
             totalTokens={SAMPLE_REPORT.totalTokens}
             wastedTokens={SAMPLE_REPORT.wastedTokens}
@@ -199,68 +189,111 @@ export default function SampleReport() {
           />
         </div>
 
-        <section className="mb-8 bg-[#0d0d0d] border border-[#1a1a1a] rounded-xl p-6">
-          <div className="flex items-center gap-2 text-sm font-semibold mb-3">
-            <span className="w-2 h-2 rounded-full bg-muted" />
+        {/* Caveats */}
+        <section className="mt-10 border border-[#1a1a1a] bg-[#0d0d0d] p-6">
+          <div className="mb-3 flex items-center gap-2 text-sm font-semibold">
+            <span className="inline-block h-2 w-2 bg-muted" />
             Caveats
           </div>
-          <ul className="text-xs text-muted space-y-2 leading-relaxed list-disc list-inside">
-            <li>
-              This is a synthetic benchmark trace, not customer data. No customer
-              savings are claimed.
-            </li>
-            <li>
-              Only the repeated-context detector is live; it explains $0.18 of the
-              cost difference. The remaining delta is labeled unattributed.
-            </li>
+          <ul className="list-inside list-disc space-y-2 text-xs leading-relaxed text-muted">
+            <li>This is a synthetic benchmark trace, not customer data. No customer savings are claimed.</li>
+            <li>Only the repeated-context detector is live; it explains {usd(COST.detectedWasteUsd)} of the cost difference. The remaining delta is labelled unattributed.</li>
+            <li>Chain links shown as missing, planned, or not present are not proven by this trace.</li>
             <li>{REQUIRED_LEDGER_CAVEAT}</li>
           </ul>
         </section>
 
-        <div className="text-center pt-4">
-          <p className="text-muted text-sm mb-5">
-            Analyze a redacted trace in your browser.
-          </p>
-          <div className="flex flex-col sm:flex-row items-center justify-center gap-3">
-            <Link
-              href="/clinic"
-              className="bg-lime text-white px-6 py-3 rounded-md font-bold text-sm hover:bg-[#64131f] transition-colors inline-flex items-center gap-2"
-            >
-                Open custody clinic
-              <svg width="14" height="14" viewBox="0 0 16 16" fill="none">
-                <path d="M6 3L11 8L6 13" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"/>
-              </svg>
-            </Link>
-            <Link
-              href="/detectors"
-              className="border border-[#333] text-white px-6 py-3 rounded-md font-semibold text-sm hover:bg-[#111] transition-colors"
-            >
-              View detectors
-            </Link>
+        {/* 8. Audit CTA */}
+        <section className="mt-10 border border-lime/25 bg-lime/5 p-6">
+          <div className="grid gap-5 md:grid-cols-[1fr_auto] md:items-center">
+            <div>
+              <div className="mb-2 font-mono text-[11px] uppercase tracking-wider text-lime">
+                Audit offer
+              </div>
+              <h2 className="text-2xl font-bold">Want this for your trace?</h2>
+              <p className="mt-2 max-w-2xl text-sm leading-relaxed text-muted">
+                Request a forensic audit. Send one anonymized AI-agent trace/log; OathLock returns
+                a Blackbox Report showing cost leaks, retry loops, model overkill, missing
+                metadata, and what cannot be proven.
+              </p>
+            </div>
+            <div className="flex flex-col gap-2">
+              <Link
+                href="/trace-audit"
+                className="inline-flex items-center justify-center gap-2 rounded-md bg-lime px-5 py-3 text-sm font-bold text-white transition-colors hover:bg-[#64131f]"
+              >
+                Request a forensic audit
+                <svg width="14" height="14" viewBox="0 0 16 16" fill="none">
+                  <path d="M6 3L11 8L6 13" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
+                </svg>
+              </Link>
+              <Link
+                href="/trace-audit"
+                className="inline-flex items-center justify-center rounded-md border border-[#333] px-5 py-3 text-sm font-semibold text-white transition-colors hover:bg-[#111]"
+              >
+                Upload trace/log
+              </Link>
+            </div>
           </div>
-        </div>
+        </section>
       </main>
       <Footer />
     </div>
   );
 }
 
-function Stat({
+function Section({
+  index,
+  title,
+  subtitle,
+  children,
+}: {
+  index: string;
+  title: string;
+  subtitle?: string;
+  children: React.ReactNode;
+}) {
+  return (
+    <section className="mt-10">
+      <div className="mb-4 border-b border-[#1a1a1a] pb-3">
+        <div className="flex items-baseline gap-3">
+          <span className="font-mono text-[11px] text-lime">{index}</span>
+          <h2 className="text-lg font-semibold tracking-tight">{title}</h2>
+        </div>
+        {subtitle ? (
+          <p className="mt-1 font-mono text-[11px] leading-relaxed text-muted">{subtitle}</p>
+        ) : null}
+      </div>
+      {children}
+    </section>
+  );
+}
+
+function SummaryRow({
   label,
   value,
   tone,
-  mono,
 }: {
   label: string;
   value: string;
-  tone?: "red" | "muted";
-  mono?: boolean;
+  tone?: "accent";
 }) {
-  const color = tone === "red" ? "text-red" : tone === "muted" ? "text-muted" : "text-white";
   return (
-    <div className="bg-[#111] border border-[#222] rounded-lg p-4">
-      <div className="text-[11px] text-muted mb-1 font-mono">{label}</div>
-      <div className={`${mono ? "text-sm font-mono" : "text-xl font-bold"} ${color}`}>{value}</div>
+    <div className="flex items-center justify-between gap-3 border border-[#222] bg-[#111] px-4 py-3">
+      <span className="font-mono text-[11px] uppercase tracking-wider text-muted">{label}</span>
+      <span className={`text-sm font-semibold ${tone === "accent" ? "text-lime" : "text-white"}`}>
+        {value}
+      </span>
     </div>
   );
 }
+
+function Legend({ swatch, label }: { swatch: string; label: string }) {
+  return (
+    <span className="inline-flex items-center gap-2">
+      <span className={`inline-block h-2.5 w-2.5 border ${swatch}`} />
+      {label}
+    </span>
+  );
+}
+

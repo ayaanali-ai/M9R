@@ -15,6 +15,8 @@ const eslintConfig = defineConfig([
     // The CLI analyzer ships its own tsconfig/eslint setup; do not lint it
     // from the website root.
     "runleak-analyzer-mvp/**",
+    // Standalone pitch-deck build helper (plain Node script, not app source).
+    "oathlock-deck/**",
   ]),
 ]);
 

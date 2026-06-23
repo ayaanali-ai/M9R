@@ -66,9 +66,8 @@ See `docs/LOCAL_REAL_SESSION_RECIPE.md`, `docs/CI_GATE_DRY_RUN.md`.
 - No backend, no database, no file upload, no automated ingestion — email only.
 - RunLeak cannot un-send anything you transmit; redact before sending.
 - Audits are manual and limited; turnaround is best-effort.
-- Contact address: `security@runleak.dev` (reused established contact). To route audits to a
-  dedicated inbox later, change the single `AUDIT_EMAIL` constant in
-  `src/app/trace-audit/page.tsx` (e.g. `audits@runleak.dev`).
+- Public contact address: `runleak@proton.me`, defined once in `src/lib/contact.ts`
+  (`CONTACT_EMAIL`). To route audits to a dedicated inbox later, change that single constant.
 
 ## What RunLeak can claim
 

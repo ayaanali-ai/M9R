@@ -1,5 +1,6 @@
 import Nav from "@/components/Nav";
 import Footer from "@/components/Footer";
+import { CONTACT_EMAIL, CONTACT_MAILTO } from "@/lib/contact";
 
 export default function DataProcessingPage() {
   return (
@@ -23,8 +24,8 @@ export default function DataProcessingPage() {
           <p className="text-sm text-muted leading-relaxed">
             A formal Data Processing Agreement (DPA) is coming soon. For immediate data processing
             questions or to request a custom agreement, contact{" "}
-            <a href="mailto:security@runleak.dev" className="text-lime hover:underline">
-              security@runleak.dev
+            <a href={CONTACT_MAILTO} className="text-lime hover:underline">
+              {CONTACT_EMAIL}
             </a>
             .
           </p>
@@ -67,3 +68,4 @@ export default function DataProcessingPage() {
     </div>
   );
 }
+

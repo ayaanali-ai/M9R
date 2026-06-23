@@ -1,6 +1,6 @@
 import type { WasteFinding } from "@/lib/resource-ledger";
 
-// Advisory prevention recommendations. RunLeak does not automatically modify
+// Advisory prevention recommendations. OathLock does not automatically modify
 // production agents; these are configurable strategies, not guaranteed savings.
 
 type PreventionItem = {

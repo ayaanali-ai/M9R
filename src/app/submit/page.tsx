@@ -123,7 +123,7 @@ export default function SubmitPage() {
           <p className="text-muted text-sm leading-relaxed">
             The custody clinic is the default client-side path and does not upload or store traces.
             This separate hosted intake stores your submitted text for manual review. No automated
-            blackbox report is generated yet. For the default browser-only path, use the{" "}
+            Blackbox Report is generated yet. For the default browser-only path, use the{" "}
             <Link href="/clinic" className="text-lime hover:underline">custody clinic</Link>.
           </p>
           <div className="mt-3 inline-flex items-center gap-2 text-[11px] font-mono text-yellow-400 bg-yellow-400/5 border border-yellow-400/20 rounded px-2 py-1">
