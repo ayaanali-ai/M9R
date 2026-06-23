@@ -113,17 +113,17 @@ export function AuditCTA() {
       <div className="grid gap-5 md:grid-cols-[1fr_auto] md:items-center">
         <div>
           <div className="mb-2 font-mono text-[11px] uppercase tracking-wider text-red">Audit offer</div>
-          <h2 className="text-2xl font-bold">Request a chain-of-custody audit</h2>
+          <h2 className="text-2xl font-bold">Request a forensic AI-agent audit</h2>
           <p className="mt-2 max-w-2xl text-sm leading-relaxed text-muted">
-            Send us one anonymized agent trace or log. We return a chain-of-custody report showing
-            where identity, model proof, data access, cost, or policy broke.
+            Send one anonymized trace/log. OathLock returns a Blackbox Report showing cost leaks,
+            retry loops, model overkill, missing metadata, and what cannot be proven.
           </p>
         </div>
         <Link
           href="/trace-audit"
           className="inline-flex items-center justify-center rounded-md bg-lime px-5 py-3 text-sm font-bold text-white transition-colors hover:bg-[#64131f]"
         >
-          Request chain-of-custody audit
+          Upload trace/log
         </Link>
       </div>
     </section>

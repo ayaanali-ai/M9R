@@ -91,7 +91,7 @@ export default function ArenaClient() {
           <AgentStatePanel state={currentState} />
           <NeuroTracePanel step={currentStep} run={run} />
           <MissionResultCard run={run} />
-          <RunLeakFindingsPanel findings={currentFindings} hasRun={Boolean(run)} />
+          <OathLockFindingsPanel findings={currentFindings} hasRun={Boolean(run)} />
           <ShareableRunSummary run={run} />
           <SafetyBoundaryCard />
         </aside>
@@ -499,7 +499,7 @@ function StepTimeline({
   );
 }
 
-function RunLeakFindingsPanel({
+function OathLockFindingsPanel({
   findings,
   hasRun,
 }: {

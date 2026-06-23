@@ -2,266 +2,208 @@ import type { Metadata } from "next";
 import Link from "next/link";
 import Nav from "@/components/Nav";
 import Footer from "@/components/Footer";
+import { EvidenceBadge } from "@/components/CustodyUI";
+import TraceAuditForm from "@/components/TraceAuditForm";
 
 export const metadata: Metadata = {
-  title: "Chain-of-Custody Audit — OathLock",
+  title: "Forensic AI-Agent Audit — OathLock",
   description:
-    "Send a redacted AI-agent run log. OathLock returns a chain-of-custody report across identity, model proof, data access, cost, policy, and available evidence.",
+    "Send one anonymized AI-agent trace/log. Get a Blackbox Report showing cost leaks, retry loops, model overkill, missing metadata, and evidence gaps.",
 };
 
-// Established contact address (reused from the app footer/security pages). To use
-// a dedicated inbox later, swap this single constant for e.g. audits@runleak.dev.
-const AUDIT_EMAIL = "security@runleak.dev";
+const sendItems = [
+  "LangSmith export",
+  "Langfuse export",
+  "OpenTelemetry GenAI spans",
+  "Raw JSON trace",
+  "Generic JSON/CSV if supported",
+  "Generic tool-call logs",
+  "Token/cost metadata if available",
+  "Model metadata if available",
+  "No secrets, no API keys, no customer PII",
+];
 
-const SUBMISSION_TEMPLATE = `Project/tool:
-Agent used:
-Goal of the run:
-Was it successful:
-Log/trace:
-Known token/cost metadata:
-What felt wasteful:
-Can OathLock quote this publicly? yes/no:`;
+const getItems = [
+  "Blackbox Report",
+  "Detector findings",
+  "Cost/context leak summary",
+  "Evidence levels",
+  "Missing metadata/gaps",
+  "Prevention plan",
+  "Clear labels for confirmed, inferred, missing, unproven",
+];
 
-// mailto body must NOT request secrets. It carries the template + a redaction
-// reminder only.
-const MAILTO_BODY = `Paste your REDACTED trace below. Do NOT include API keys, .env files, tokens, cookies, PII, or unredacted production logs.
+const liveDetectors = [
+  "Repeated context",
+  "Bloated tool output",
+  "Retry spiral",
+  "Model overkill",
+  "Missing usage/model metadata",
+];
 
-${SUBMISSION_TEMPLATE}`;
-
-const mailtoHref = `mailto:${AUDIT_EMAIL}?subject=${encodeURIComponent(
-  "OathLock Chain-of-Custody Audit",
-)}&body=${encodeURIComponent(MAILTO_BODY)}`;
+const roadmapModules = [
+  "Identity gaps",
+  "Credential chain",
+  "Model receipts",
+  "Data/policy gaps",
+  "Live enforcement",
+];
 
 export default function TraceAuditPage() {
   return (
     <div className="min-h-screen bg-black text-white">
       <Nav />
-      <main className="mx-auto max-w-4xl px-6 pt-24 pb-16">
-        <div className="mb-8">
-          <div className="flex items-center gap-2 text-xs text-muted font-mono mb-2">
-            <span className="w-2 h-2 rounded-full bg-lime" />
-            Audit Intake
+      <main className="mx-auto max-w-6xl px-6 pt-24 pb-16">
+        <header className="border-b border-[#1a1a1a] pb-8">
+          <div className="mb-3 flex items-center gap-2 font-mono text-[11px] uppercase tracking-[0.2em] text-muted">
+            <span className="h-2 w-2 bg-lime" />
+            Forensic intake
           </div>
-          <h1 className="text-3xl sm:text-4xl font-bold mb-3">Chain-of-Custody Audit</h1>
-          <p className="text-muted text-sm leading-relaxed max-w-2xl">
-            Send a redacted Claude Code, Codex, OpenCode, Gemini CLI, Cursor-style agent, or custom
-            agent run log. OathLock will reconstruct the action chain and identify cost leaks,
-            identity gaps, model proof gaps, sensitive-data risks, and policy failures when the
-            source evidence supports them.
+          <h1 className="max-w-4xl text-4xl font-bold tracking-tight sm:text-5xl">
+            Forensic AI-Agent Audit
+          </h1>
+          <p className="mt-4 max-w-3xl text-lg leading-relaxed text-white">
+            Send one anonymized AI-agent trace/log. Get a Blackbox Report.
           </p>
-          <p className="text-muted text-xs leading-relaxed max-w-2xl mt-2">
-            Free audits are manual and limited. OathLock does not guarantee savings. Unknown values
-            stay unknown. Do not send secrets. Public examples require permission.
+          <p className="mt-3 max-w-3xl text-sm leading-relaxed text-muted">
+            OathLock audits agent runs for cost leaks, retry loops, model overkill, missing
+            metadata, and evidence gaps. Long term, this becomes chain-of-custody infrastructure
+            for autonomous AI.
           </p>
-          <p className="text-muted text-xs leading-relaxed max-w-2xl mt-2">
-            Not sure what to send?{" "}
-            <Link href="/sample-traces" className="text-lime hover:underline">
-              View sample redacted traces
-            </Link>
-            , or{" "}
-            <Link href="/report/sample-trace" className="text-lime hover:underline">
-              see a sample audit report
-            </Link>{" "}
-            to preview exactly what you get back.
-          </p>
-        </div>
-
-        {/* Primary CTA */}
-        <div className="flex flex-wrap items-center gap-3 mb-10">
-          <a
-            href={mailtoHref}
-            className="bg-lime text-white px-5 py-2.5 rounded-md font-bold text-sm hover:bg-[#64131f] transition-colors"
-          >
-            Send redacted trace
-          </a>
-          <span className="text-xs text-muted font-mono">
-            opens your mail client · subject &ldquo;OathLock Chain-of-Custody Audit&rdquo;
-          </span>
-        </div>
-
-        {/* Why now? */}
-        <section className="mb-8 bg-[#111] border border-[#222] rounded-xl p-6">
-          <div className="text-sm font-semibold mb-2">Why now?</div>
-          <p className="text-xs text-muted leading-relaxed">
-            AI agents are starting to do serious work, but their execution is still hard to audit.
-            OathLock turns redacted traces into chain-of-custody reports, findings, prevention rules, and policy
-            checks.
-          </p>
-        </section>
-
-        {/* 1. What you get */}
-        <section className="mb-8 bg-[#0d0d0d] border border-[#1a1a1a] rounded-xl p-6">
-          <div className="flex items-center gap-2 text-sm font-semibold mb-4">
-            <span className="w-2 h-2 rounded-full bg-lime" />
-            What you get
-          </div>
-          <ul className="grid sm:grid-cols-2 gap-2 text-sm">
-            {[
-              "Normalized trace ledger",
-              "Measured vs unknown fields",
-              "Waste findings if evidence exists",
-              "Prevention rules",
-              "Advisory policy report",
-              "CI gate dry-run result",
-              "Claim-safe proof package",
-            ].map((m) => (
-              <li key={m} className="flex items-start gap-2">
-                <span className="text-lime mt-0.5">✓</span>
-                <span>{m}</span>
-              </li>
-            ))}
-          </ul>
-        </section>
-
-        {/* 2 + 3. what to send / not send */}
-        <section className="grid sm:grid-cols-2 gap-4 mb-8">
-          <div className="bg-[#0d0d0d] border border-[#1a1a1a] rounded-xl p-5">
-            <div className="text-[11px] font-mono text-lime mb-3 uppercase tracking-wider">
-              ● What to send
-            </div>
-            <p className="text-xs text-muted mb-3 leading-relaxed">
-              OathLock accepts redacted logs/traces from:
-            </p>
-            <ul className="space-y-1.5 text-sm">
-              {[
-                "Claude Code summaries",
-                "Codex logs",
-                "OpenCode logs",
-                "Gemini CLI logs",
-                "Cursor-style agent logs",
-                "Terminal output",
-                "Structured runleak.recorded.v0 (legacy engine schema)",
-                "Screenshots only if text logs are unavailable",
-              ].map((m) => (
-                <li key={m} className="flex items-start gap-2">
-                  <span className="text-lime mt-0.5">✓</span>
-                  <span>{m}</span>
-                </li>
-              ))}
-            </ul>
-          </div>
-          <div className="bg-[#0d0d0d] border border-[#1a1a1a] rounded-xl p-5">
-            <div className="text-[11px] font-mono text-red mb-3 uppercase tracking-wider">
-              ✕ What not to send
-            </div>
-            <ul className="space-y-1.5 text-sm text-muted">
-              {[
-                "API keys",
-                ".env files",
-                "Customer PII",
-                "Private keys",
-                "Auth tokens",
-                "Cookies",
-                "Full proprietary source files (unless intentionally shared)",
-                "Unredacted production logs",
-              ].map((m) => (
-                <li key={m} className="flex items-start gap-2">
-                  <span className="text-red mt-0.5">✕</span>
-                  <span>{m}</span>
-                </li>
-              ))}
-            </ul>
-          </div>
-        </section>
-
-        {/* 4. Redaction checklist */}
-        <section className="mb-8 bg-[#111] border border-[#222] rounded-xl p-6">
-          <div className="text-sm font-semibold mb-3">Redaction checklist</div>
-          <ul className="grid sm:grid-cols-2 gap-2 text-xs text-muted">
-            {[
-              "Remove API keys",
-              "Remove tokens/secrets",
-              "Remove customer names/emails",
-              "Remove private URLs",
-              "Remove internal credentials",
-              "Replace sensitive file names if needed",
-              "Keep command names, error types, token/cost usage if safe",
-            ].map((m) => (
-              <li key={m} className="flex items-start gap-2">
-                <span className="text-muted mt-0.5">☐</span>
-                <span>{m}</span>
-              </li>
-            ))}
-          </ul>
-        </section>
-
-        {/* 5. Submission format */}
-        <section className="mb-8 bg-[#0d0d0d] border border-[#1a1a1a] rounded-xl p-6">
-          <div className="flex items-center gap-2 text-sm font-semibold mb-3">
-            <span className="w-2 h-2 rounded-full bg-lime" />
-            Submission format
-          </div>
-          <p className="text-xs text-muted mb-3 leading-relaxed">
-            Copy this template into your email (the &ldquo;Send redacted trace&rdquo; button
-            pre-fills it). Paste your redacted log under <span className="font-mono">Log/trace</span>.
-          </p>
-          <pre className="bg-[#0a0a0a] border border-[#1a1a1a] rounded-lg p-4 text-xs text-muted overflow-x-auto scrollbar-thin leading-relaxed">
-            {SUBMISSION_TEMPLATE}
-          </pre>
-        </section>
-
-        {/* 6. Proof links */}
-        <section className="mb-8 bg-[#0d0d0d] border border-[#1a1a1a] rounded-xl p-6">
-          <div className="flex items-center gap-2 text-sm font-semibold mb-3">
-            <span className="w-2 h-2 rounded-full bg-lime" />
-            See what you&apos;ll get back
-          </div>
-          <div className="flex flex-wrap gap-3">
-            <Link
-              href="/sample-traces"
-              className="border border-[#333] text-white px-4 py-2 rounded-md font-semibold text-sm hover:bg-[#111] transition-colors"
+          <div className="mt-6 flex flex-wrap gap-3">
+            <a
+              href="#request-audit"
+              className="inline-flex rounded-md bg-lime px-6 py-3 text-sm font-bold text-white transition-colors hover:bg-[#64131f]"
             >
-              Sample traces
-            </Link>
-            <Link
-              href="/evidence"
-              className="border border-[#333] text-white px-4 py-2 rounded-md font-semibold text-sm hover:bg-[#111] transition-colors"
-            >
-              Evidence gallery
-            </Link>
-            <Link
-              href="/report/live-gemini"
-              className="border border-[#333] text-white px-4 py-2 rounded-md font-semibold text-sm hover:bg-[#111] transition-colors"
-            >
-              Live Gemini proof
-            </Link>
+              Upload trace/log
+            </a>
             <Link
               href="/report/sample"
-              className="border border-[#333] text-white px-4 py-2 rounded-md font-semibold text-sm hover:bg-[#111] transition-colors"
+              className="inline-flex rounded-md border border-[#333] px-6 py-3 text-sm font-semibold text-white transition-colors hover:bg-[#111]"
             >
-              Sample blackbox report
-            </Link>
-            <Link
-              href="/bench"
-              className="border border-[#333] text-white px-4 py-2 rounded-md font-semibold text-sm hover:bg-[#111] transition-colors"
-            >
-              Benchmark Mode
+              View Blackbox Report
             </Link>
           </div>
+        </header>
+
+        <section className="mt-8 border border-[#222] bg-[#111] p-5">
+          <p className="max-w-4xl text-sm leading-relaxed text-muted">
+            Send one anonymized AI-agent trace/log. OathLock returns a Blackbox Report showing cost
+            leaks, retry loops, model overkill, missing metadata, and what cannot be proven.
+          </p>
         </section>
 
-        {/* Claims discipline */}
-        <section className="mb-8 bg-[#111] border border-[#222] rounded-xl p-6">
-          <div className="text-sm font-semibold mb-3">Before you submit</div>
-          <ul className="text-xs text-muted space-y-2 leading-relaxed list-disc list-inside">
-            <li>Free audits are manual and limited.</li>
-            <li>OathLock does not guarantee savings.</li>
-            <li>Unknown values stay unknown.</li>
-            <li>Do not send secrets.</li>
-            <li>Public examples require permission.</li>
-          </ul>
-        </section>
+        <div className="mt-10 grid gap-8 lg:grid-cols-[1fr_0.95fr]">
+          <div className="space-y-8">
+            <ChecklistSection index="01" title="What to send" items={sendItems} />
+            <ChecklistSection index="02" title="What you get" items={getItems} />
 
-        <div className="text-center pt-2">
-          <a
-            href={mailtoHref}
-            className="bg-lime text-white px-6 py-3 rounded-md font-bold text-sm hover:bg-[#64131f] transition-colors inline-block"
-          >
-            Send redacted trace
-          </a>
+            <section className="border border-[#1a1a1a] bg-[#0d0d0d] p-6">
+              <SectionHeader index="03" title="What OathLock detects today" />
+              <div className="grid gap-4 md:grid-cols-2">
+                <DetectorList title="Live" badge="available today" items={liveDetectors} live />
+                <DetectorList title="Roadmap" badge="future modules" items={roadmapModules} />
+              </div>
+            </section>
+
+            <section className="border border-[#1a1a1a] bg-[#0d0d0d] p-6">
+              <SectionHeader index="04" title="Why not observability?" />
+              <p className="text-sm leading-relaxed text-muted">
+                OathLock does not replace LangSmith, Langfuse, Datadog, or your existing tracing
+                stack. It audits traces after the fact and produces a forensic report showing
+                waste, gaps, and missing proof.
+              </p>
+            </section>
+
+            <section className="border border-[#1a1a1a] bg-[#0d0d0d] p-6">
+              <SectionHeader index="05" title="Trust / caveat" />
+              <p className="text-sm leading-relaxed text-muted">
+                OathLock does not invent proof. It labels what is confirmed, inferred, missing, or
+                unproven from the trace/logs provided.
+              </p>
+            </section>
+
+            <section className="border border-[#1a1a1a] bg-[#0d0d0d] p-6">
+              <SectionHeader index="06" title="Report examples" />
+              <div className="flex flex-wrap gap-3">
+                <Link
+                  href="/report/sample"
+                  className="rounded-md border border-lime/35 bg-lime/5 px-4 py-2 text-sm font-semibold text-lime hover:bg-lime/10"
+                >
+                  Current detector sample
+                </Link>
+                <Link
+                  href="/report/full-chain-demo"
+                  className="rounded-md border border-[#333] px-4 py-2 text-sm font-semibold text-white hover:bg-[#111]"
+                >
+                  Full synthetic chain demo
+                </Link>
+              </div>
+            </section>
+          </div>
+
+          <div id="request-audit" className="lg:sticky lg:top-20 lg:self-start">
+            <TraceAuditForm />
+          </div>
         </div>
       </main>
       <Footer />
+    </div>
+  );
+}
+
+function SectionHeader({ index, title }: { index: string; title: string }) {
+  return (
+    <div className="mb-4 border-b border-[#1a1a1a] pb-3">
+      <div className="flex items-baseline gap-3">
+        <span className="font-mono text-[11px] text-lime">{index}</span>
+        <h2 className="text-lg font-semibold tracking-tight">{title}</h2>
+      </div>
+    </div>
+  );
+}
+
+function ChecklistSection({ index, title, items }: { index: string; title: string; items: string[] }) {
+  return (
+    <section className="border border-[#1a1a1a] bg-[#0d0d0d] p-6">
+      <SectionHeader index={index} title={title} />
+      <ul className="grid gap-2 text-sm leading-relaxed text-muted sm:grid-cols-2">
+        {items.map((item) => (
+          <li key={item} className="flex gap-2">
+            <span className="mt-1 text-lime">-</span>
+            <span>{item}</span>
+          </li>
+        ))}
+      </ul>
+    </section>
+  );
+}
+
+function DetectorList({
+  title,
+  badge,
+  items,
+  live,
+}: {
+  title: string;
+  badge: string;
+  items: string[];
+  live?: boolean;
+}) {
+  return (
+    <div className="border border-[#222] bg-[#111] p-4">
+      <div className="mb-3 flex items-center justify-between gap-3">
+        <h3 className="text-sm font-semibold">{title}</h3>
+        <EvidenceBadge level={live ? "observed" : "planned"}>{badge}</EvidenceBadge>
+      </div>
+      <ul className="space-y-2 text-sm text-muted">
+        {items.map((item) => (
+          <li key={item} className="flex gap-2">
+            <span className={live ? "text-lime" : "text-zinc-600"}>-</span>
+            <span>{item}</span>
+          </li>
+        ))}
+      </ul>
     </div>
   );
 }

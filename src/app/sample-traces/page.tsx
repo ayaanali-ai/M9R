@@ -68,7 +68,7 @@ export default function SampleTracesPage() {
       <main className="mx-auto max-w-4xl px-6 pt-24 pb-16">
         <div className="mb-8">
           <div className="flex items-center gap-2 text-xs text-muted font-mono mb-2">
-            <span className="w-2 h-2 rounded-full bg-lime" />
+            <span className="w-2 h-2 bg-lime" />
             Sample Trace Library
           </div>
           <h1 className="text-3xl sm:text-4xl font-bold mb-3">Sample Agent Traces</h1>
@@ -77,8 +77,8 @@ export default function SampleTracesPage() {
             your own trace.
           </p>
           <p className="text-muted text-xs leading-relaxed max-w-2xl mt-2">
-            <Link href="/report/sample-trace" className="text-lime hover:underline">
-              View a sample audit report
+            <Link href="/report/sample" className="text-lime hover:underline">
+              View the sample Blackbox Report
             </Link>{" "}
             to see the full OathLock output on a synthetic trace.
           </p>
@@ -124,9 +124,9 @@ export default function SampleTracesPage() {
         </section>
 
         {/* 3. What makes a good trace */}
-        <section className="mb-8 bg-[#0d0d0d] border border-[#1a1a1a] rounded-xl p-6">
+        <section className="mb-8 bg-[#0d0d0d] border border-[#1a1a1a] p-6">
           <div className="flex items-center gap-2 text-sm font-semibold mb-3">
-            <span className="w-2 h-2 rounded-full bg-lime" />
+            <span className="w-2 h-2 bg-lime" />
             What makes a good trace
           </div>
           <ul className="grid sm:grid-cols-2 gap-2 text-xs text-muted">
@@ -149,9 +149,9 @@ export default function SampleTracesPage() {
         </section>
 
         {/* 4. What OathLock can return */}
-        <section className="mb-8 bg-[#0d0d0d] border border-[#1a1a1a] rounded-xl p-6">
+        <section className="mb-8 bg-[#0d0d0d] border border-[#1a1a1a] p-6">
           <div className="flex items-center gap-2 text-sm font-semibold mb-3">
-            <span className="w-2 h-2 rounded-full bg-lime" />
+            <span className="w-2 h-2 bg-lime" />
             What OathLock can return
           </div>
           <ul className="grid sm:grid-cols-2 gap-2 text-sm">

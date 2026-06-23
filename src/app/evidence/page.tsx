@@ -50,14 +50,20 @@ export default function EvidencePage() {
       <main className="mx-auto max-w-6xl px-6 pb-20 pt-28">
         <div className="mb-10 max-w-3xl">
           <div className="mb-2 flex items-center gap-2 font-mono text-xs text-muted">
-            <span className="h-2 w-2 rounded-full bg-lime" />
+            <span className="h-2 w-2 bg-lime" />
             Evidence
           </div>
           <h1 className="text-4xl font-bold">Evidence levels for autonomous AI custody</h1>
           <p className="mt-3 text-sm leading-relaxed text-muted">
-            We show what is claimed, observed, correlated, missing, or cryptographically proven.
-            OathLock does not magically prove what logs do not contain.
+            OathLock does not invent proof. It labels what is claimed, observed, correlated,
+            missing, or cryptographically proven.
           </p>
+          <Link
+            href="/report/sample"
+            className="mt-5 inline-flex rounded-md bg-lime px-5 py-3 text-sm font-bold text-white transition-colors hover:bg-[#64131f]"
+          >
+            View evidence levels in the sample Blackbox Report
+          </Link>
         </div>
 
         <section className="mb-10 grid gap-4 md:grid-cols-2 lg:grid-cols-3">
@@ -122,10 +128,12 @@ export default function EvidencePage() {
             Existing sample reports, normalized traces, proof packages, advisory policy reports,
             and CI dry-run outputs remain useful evidence. They are now presented as OathLock
             custody artifacts, with old engine schema names retained internally for compatibility.
+            The canonical example is the Blackbox Report, where each evidence level is tied to a
+            specific chain status and caveat.
           </p>
           <div className="mt-5 flex flex-wrap gap-3">
             <Link href="/report/sample" className="rounded-md border border-[#333] px-4 py-2 text-sm font-semibold hover:bg-[#111]">
-              Sample blackbox report
+              Sample Blackbox Report
             </Link>
             <Link href="/report/live-gemini" className="rounded-md border border-[#333] px-4 py-2 text-sm font-semibold hover:bg-[#111]">
               Live Gemini proof
