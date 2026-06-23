@@ -1,0 +1,68 @@
+
+> runleak@0.1.0 build
+> next build
+
+▲ Next.js 16.2.9 (Turbopack)
+- Environments: .env.local
+
+  Creating an optimized production build ...
+Turbopack build encountered 1 warnings:
+./next.config.ts
+Encountered unexpected file in NFT list
+A file was traced that indicates that the whole project was traced unintentionally. Somewhere in the import trace below, there are:
+- filesystem operations (like path.join, path.resolve or fs.readFile), or
+- very dynamic requires (like require('./' + foo)).
+To resolve this, you can
+- remove them if possible, or
+- only use them in development, or
+- make sure they are statically scoped to some subfolder: path.join(process.cwd(), 'data', bar), or
+- add ignore comments: path.join(/*turbopackIgnore: true*/ process.cwd(), bar)
+
+Import trace:
+  Server Component:
+    ./next.config.ts
+    ./src/app/report/live-gemini/page.tsx
+
+
+✓ Compiled successfully in 2.6s
+  Running TypeScript ...
+  Finished TypeScript in 7.9s ...
+  Collecting page data using 11 workers ...
+  Generating static pages using 11 workers (0/27) ...
+  Generating static pages using 11 workers (6/27) 
+  Generating static pages using 11 workers (13/27) 
+  Generating static pages using 11 workers (20/27) 
+✓ Generating static pages using 11 workers (27/27) in 405ms
+  Finalizing page optimization ...
+
+Route (app)
+┌ ○ /
+├ ○ /_not-found
+├ ○ /acceptable-use
+├ ○ /admin/submissions
+├ ƒ /api/admin/submissions
+├ ƒ /api/submit-trace
+├ ○ /arena
+├ ○ /bench
+├ ○ /clinic
+├ ○ /compare
+├ ○ /data-processing
+├ ○ /demo
+├ ○ /evidence
+├ ○ /find-run-log
+├ ○ /import
+├ ○ /leaks
+├ ○ /normalize
+├ ○ /privacy
+├ ○ /report/live-gemini
+├ ○ /report/sample
+├ ○ /sample-traces
+├ ○ /security
+├ ○ /submit
+├ ○ /terms
+└ ○ /trace-audit
+
+
+○  (Static)   prerendered as static content
+ƒ  (Dynamic)  server-rendered on demand
+

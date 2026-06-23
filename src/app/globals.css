@@ -3,11 +3,10 @@
 :root {
   --background: #0a0a0a;
   --foreground: #ededed;
-  /* Brand accent = the RunLeak [ RL ] logo blue. The historical "lime"
-     token/utility names are kept as back-compat aliases of --accent to avoid
-     a sitewide rename; they render the brand blue. */
-  --accent: #1E5BFF;
-  --accent-dim: #1648cc;
+  /* OathLock accent. Historical utility names are kept as aliases to avoid a
+     sitewide class rename while rendering the current brand system. */
+  --accent: #8f1d2c;
+  --accent-dim: #64131f;
   --lime: var(--accent);
   --lime-dim: var(--accent-dim);
   --red: #ef4444;

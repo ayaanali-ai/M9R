@@ -1,0 +1,9 @@
+Wrote examples/sample-traces/opencode-audit.normalized.example.json
+Wrote examples/sample-traces/opencode-audit.findings.example.json
+Wrote examples/sample-traces/opencode-audit.prevention-rules.example.json
+Wrote examples/sample-traces/opencode-audit.policy-report.example.json
+Wrote examples/sample-traces/opencode-audit.ci-gate.example.json
+Wrote examples/sample-traces/opencode-audit.proof-package.example.json
+findings: build_fix_loop, bloated_tool_output, missing_usage_metadata, retry_spiral, repeated_tool_call
+policy overall: fail
+ci-gate: mode=dry-run wouldBlock=true exitCode=0

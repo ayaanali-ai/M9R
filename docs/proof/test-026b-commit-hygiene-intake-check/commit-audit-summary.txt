@@ -1,0 +1,54 @@
+RunLeak Test 026B — Commit Audit Summary
+=========================================
+
+Commit inspected: 9f09016 "test-026-public-trace-audit-intake"
+
+Files in 9f09016 (16 files, +2104 / -1):
+
+  Trace-audit (intended Test 026 work):
+    docs/TRACE_AUDIT_INTAKE.md
+    docs/proof/test-026-public-trace-audit-intake/README.md
+    docs/proof/test-026-public-trace-audit-intake/build-output.txt
+    docs/proof/test-026-public-trace-audit-intake/lint-output.txt
+    examples/trace-audit-request.example.md
+    src/app/trace-audit/page.tsx
+    src/app/report/live-gemini/page.tsx   (added "Submit a redacted trace" link)
+    src/app/bench/page.tsx                (roadmap: intake -> Current)
+    src/components/Nav.tsx                 (+1: added "/arena" link — see below)
+
+  Arena (incidentally swept in via `git add -A`):
+    src/app/arena/page.tsx
+    src/app/arena/ArenaClient.tsx         (596 lines)
+    src/lib/arena/findings.ts
+    src/lib/arena/missions.ts
+    src/lib/arena/runner.ts               (668 lines)
+    src/lib/arena/types.ts
+    src/lib/arena/world.ts
+    src/components/Nav.tsx                 (the "/arena" link line)
+
+Finding: YES — arena files were incidentally included. They are UNRELATED to
+the Test 026 trace-audit feature.
+
+Provenance: the arena files were pre-existing UNTRACKED working-tree files (a
+substantial, self-contained, Nav-linked "Arena" feature: ~1600 lines across
+src/app/arena + src/lib/arena). They were not created during Test 026; they were
+swept into the 026 commit by `git add -A`.
+
+Decision (revised): KEEP SOURCE FILES, HIDE FROM PUBLIC NAV.
+Rationale:
+  - The arena code is real, in-progress work; deleting ~1600 lines of building
+    code would be destructive, so the source files are left untouched.
+  - BUT arena is unrelated to the current RunLeak public proof path (live Gemini
+    trace report, trace audit intake, proof packages, advisory policy, CI dry-run).
+    The public nav should stay focused on trace accountability, proof, reports,
+    and audit intake.
+  - Action taken: removed the "/arena" link from src/components/Nav.tsx. The
+    /arena route still exists and builds (static), but is no longer surfaced in
+    the public navigation until its product relevance is clear.
+  - No history rewrite: commit 9f09016 is already pushed; un-mixing it would be
+    more destructive than the mixed commit. Future commits should stage specific
+    paths instead of `git add -A`.
+
+Arena source files: KEPT (untouched).
+Arena public nav link: REMOVED (hidden until product relevance is clear).
+No arena source files were reverted or modified in Test 026B.

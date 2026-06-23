@@ -127,7 +127,7 @@ export default function PreventionPlan({
         })}
       </div>
       <div className="mt-4 bg-[#111] border border-[#222] rounded-lg p-3 text-xs text-muted">
-        This prevention plan is advisory. RunLeak does not automatically modify
+        This prevention plan is advisory. OathLock does not automatically modify
         production agents, and impact depends on your agent, traffic, and whether
         the fixes are applied.
       </div>

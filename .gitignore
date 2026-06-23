@@ -48,3 +48,6 @@ next-env.d.ts
 
 !runleak-analyzer-mvp/
 
+
+# MCP browser session artifacts (not source)
+.playwright-mcp/

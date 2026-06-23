@@ -88,12 +88,18 @@ const roadmapNow = [
   "Advisory policy check v0",
   "CI gate dry-run v0",
   "Public proof page polish",
+  "Public trace audit intake",
+  "Evidence Gallery + Graphs v0",
+  "Launch Pack + Audit Campaign Assets",
+  "Sample Trace Library v0",
+  "Detector Expansion v1",
+  "Sample Trace Audit Report v0",
 ];
 
 const roadmapNext = [
-  "Public trace audit intake",
   "CI gate GitHub Action spec",
   "Real-session recording recipe refinement",
+  "Hosted upload pipeline (future)",
 ];
 
 // Compact subset of metrics for the inline preview.
@@ -139,7 +145,7 @@ export default function BenchPage() {
         <div className="flex flex-wrap items-center gap-3 mb-12">
           <Link
             href="/normalize"
-            className="bg-lime text-white px-5 py-2.5 rounded-md font-bold text-sm hover:bg-[#1648cc] transition-colors"
+            className="bg-lime text-white px-5 py-2.5 rounded-md font-bold text-sm hover:bg-[#64131f] transition-colors"
           >
             Normalize a trace
           </Link>

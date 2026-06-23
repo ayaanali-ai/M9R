@@ -6,13 +6,13 @@ const sections = [
     title: "Product",
     links: [
       { href: "/", label: "Overview" },
-      { href: "/leaks", label: "Leak taxonomy" },
-      { href: "/report/sample", label: "Sample report" },
-      { href: "/bench", label: "Benchmark" },
+      { href: "/detectors", label: "Detectors" },
+      { href: "/report/sample", label: "Blackbox report" },
+      { href: "/bench", label: "Benchmarks" },
       { href: "/normalize", label: "Normalize trace" },
       { href: "/import", label: "Import log" },
       { href: "/compare", label: "Compare runs" },
-      { href: "/clinic", label: "Trace clinic" },
+      { href: "/trace-audit", label: "Custody audit" },
       { href: "/demo", label: "Demo" },
     ],
   },
@@ -29,7 +29,7 @@ const sections = [
   {
     title: "Company",
     links: [
-      { href: "mailto:security@runleak.dev", label: "Contact" },
+      { href: "mailto:security@runleak.dev", label: "Security contact" },
     ],
   },
 ];
@@ -62,7 +62,7 @@ export default function Footer() {
         <div className="border-t border-[#1a1a1a] pt-6 flex flex-col sm:flex-row items-center justify-between gap-3">
           <Logo size={20} />
           <p className="text-xs text-muted text-center sm:text-left">
-            Trace-level cost debugging for agentic software. Every finding includes evidence, not guesses.
+            Chain-of-custody reports for autonomous AI actions. Evidence levels distinguish claims from proof.
           </p>
         </div>
       </div>

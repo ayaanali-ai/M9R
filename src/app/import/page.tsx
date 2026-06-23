@@ -16,7 +16,7 @@ export default function ImportPage() {
           <h1 className="text-3xl sm:text-4xl font-bold mb-3">Import an AI coding log</h1>
           <p className="text-muted text-sm leading-relaxed max-w-2xl">
             Convert an existing AI coding-session log or summary — Claude Code, Codex,
-            OpenCode, or a generic terminal log — into a normalized RunLeak trace. Adapters add
+            OpenCode, or a generic terminal log — into a normalized OathLock trace. Adapters add
             format-specific extraction on top of the manual normalizer. They do not record
             live, call any external model, or invent token/cost/energy numbers.
           </p>

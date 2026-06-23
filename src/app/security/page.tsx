@@ -3,22 +3,22 @@ import Nav from "@/components/Nav";
 import Footer from "@/components/Footer";
 
 export const metadata: Metadata = {
-  title: "Security — RunLeak",
-  description: "RunLeak security posture, data handling, and current limitations.",
+  title: "Security — OathLock",
+  description: "OathLock security posture, data handling, and current limitations.",
 };
 
 const live = [
   {
     title: "Local-first analysis",
-    desc: "The RunLeak analyzer and redaction CLI run locally. You do not have to upload a trace to get value.",
+    desc: "The internal analyzer and redaction CLI run locally. You do not have to upload a trace to get value.",
   },
   {
     title: "Secret redaction (CLI)",
     desc: "The local CLI scans and redacts common secret patterns: OpenAI keys, Anthropic keys, Stripe keys, AWS keys, GitHub tokens, bearer tokens, JWTs, private keys, and common contact data.",
   },
   {
-    title: "Client-side Trace Clinic",
-    desc: "The browser Trace Clinic runs analysis for the current session. By default, traces are not uploaded or stored.",
+    title: "Client-side custody clinic",
+    desc: "The browser custody clinic runs analysis for the current session. By default, traces are not uploaded or stored.",
   },
   {
     title: "Treat trace text as untrusted",
@@ -47,7 +47,7 @@ export default function SecurityPage() {
           </div>
           <h1 className="text-3xl sm:text-4xl font-bold mb-3">Security &amp; Data Handling</h1>
           <p className="text-sm text-muted leading-relaxed">
-            RunLeak treats traces as sensitive. The Trace Clinic runs client-side by default, and
+            OathLock treats traces as sensitive. The custody clinic runs client-side by default, and
             the local CLI includes secret redaction. Hosted/manual intake is separate. Do not submit API
             keys, secrets, private keys, customer PII, PHI, payment data, or regulated sensitive
             data.
@@ -90,7 +90,7 @@ export default function SecurityPage() {
 
         <div className="text-xs text-muted">
           <p className="mb-2">
-            RunLeak does not claim SOC 2, HIPAA, GDPR, or enterprise compliance. The product is
+            OathLock does not claim SOC 2, HIPAA, GDPR, or enterprise compliance. The product is
             early. We will only add a security claim here once it is implemented and verifiable.
           </p>
           <p>

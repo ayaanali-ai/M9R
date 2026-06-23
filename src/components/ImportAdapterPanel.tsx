@@ -154,7 +154,7 @@ export default function ImportAdapterPanel() {
               <button
                 type="button"
                 onClick={handleLogImport}
-                className="bg-lime text-white px-5 py-2.5 rounded-md font-bold text-sm hover:bg-[#1648cc] transition-colors"
+                className="bg-lime text-white px-5 py-2.5 rounded-md font-bold text-sm hover:bg-[#64131f] transition-colors"
               >
                 Import log
               </button>
@@ -183,7 +183,7 @@ export default function ImportAdapterPanel() {
               <button
                 type="button"
                 onClick={handleStrictImport}
-                className="bg-lime text-white px-5 py-2.5 rounded-md font-bold text-sm hover:bg-[#1648cc] transition-colors"
+                className="bg-lime text-white px-5 py-2.5 rounded-md font-bold text-sm hover:bg-[#64131f] transition-colors"
               >
                 Import recorded session
               </button>
@@ -233,7 +233,7 @@ export default function ImportAdapterPanel() {
               Caveat
             </div>
             <p className="text-xs text-muted leading-relaxed">
-              Import adapters structure existing logs into RunLeak traces. They do not create
+              Import adapters structure existing logs into OathLock traces. They do not create
               measured token, model-call, cost, latency, energy, or heat data unless those
               values are present in the source log. Strict recorded-session imports populate
               exact model-call, token, and cost fields only from explicit metadata.

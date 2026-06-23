@@ -92,7 +92,7 @@ export default function AdminSubmissionsPage() {
               <button
                 onClick={fetchSubmissions}
                 disabled={loading}
-                className="w-full bg-lime text-white px-4 py-2.5 rounded-md font-bold text-sm hover:bg-[#1648cc] transition-colors disabled:opacity-50"
+                className="w-full bg-lime text-white px-4 py-2.5 rounded-md font-bold text-sm hover:bg-[#64131f] transition-colors disabled:opacity-50"
               >
                 {loading ? "Checking..." : "Login"}
               </button>

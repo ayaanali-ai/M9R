@@ -5,6 +5,7 @@ import MassEnergyLedger from "@/components/MassEnergyLedger";
 import RootCauseDiagnosis from "@/components/RootCauseDiagnosis";
 import PreventionPlan from "@/components/PreventionPlan";
 import PreventionRulesPanel from "@/components/PreventionRulesPanel";
+import { CustodyChain, EvidenceBadge } from "@/components/CustodyUI";
 import { getPreventionRulesForFindings } from "@/lib/prevention-rules";
 import AdvisoryPolicyPanel from "@/components/AdvisoryPolicyPanel";
 import { createAdvisoryPolicyReport } from "@/lib/advisory-policy-check";
@@ -26,18 +27,34 @@ export default function SampleReport() {
         <div className="mb-6">
           <div className="flex items-center gap-2 text-xs text-muted font-mono mb-2">
             <span className="w-2 h-2 rounded-full bg-lime" />
-            Sample Report
+            Sample Blackbox Report
           </div>
-          <h1 className="text-3xl sm:text-4xl font-bold mb-1">Leak Report</h1>
+          <h1 className="text-3xl sm:text-4xl font-bold mb-1">OathLock Blackbox Report</h1>
           <p className="text-muted text-sm">
             Synthetic benchmark trace. Not customer data. Numbers match the local CLI output.
           </p>
         </div>
 
+        <section className="mb-8 bg-[#0d0d0d] border border-[#1a1a1a] p-6">
+          <div className="flex flex-wrap items-center gap-2 text-sm font-semibold mb-5">
+            <span className="w-2 h-2 rounded-full bg-lime" />
+            Chain reconstructed
+            <EvidenceBadge level="claimed">sample metadata</EvidenceBadge>
+            <EvidenceBadge level="observed">cost/context observed</EvidenceBadge>
+          </div>
+          <CustodyChain />
+          <div className="mt-5 grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+            <Stat label="Human" value="sample operator" mono />
+            <Stat label="Agent" value="sample coding agent" mono />
+            <Stat label="Model" value="not present in source trace" tone="muted" mono />
+            <Stat label="Policy proof" value="advisory only" tone="muted" mono />
+          </div>
+        </section>
+
         <section className="mb-8 bg-[#0d0d0d] border border-[#1a1a1a] rounded-xl p-6">
           <div className="flex items-center gap-2 text-sm font-semibold mb-5">
             <span className="w-2 h-2 rounded-full bg-lime" />
-            Run Summary
+            What happened
           </div>
           <div className="grid sm:grid-cols-2 lg:grid-cols-3 gap-3">
             <Stat label="Run cost" value={usd(SAMPLE_REPORT.totalCostUsd)} />
@@ -60,7 +77,7 @@ export default function SampleReport() {
         <section className="mb-8 bg-[#0d0d0d] border border-[#1a1a1a] rounded-xl p-6">
           <div className="flex items-center gap-2 text-sm font-semibold mb-5">
             <span className="w-2 h-2 rounded-full bg-red" />
-            Finding: Repeated Context
+            Cost/context finding: Repeated Context
           </div>
           <div className="bg-red/5 border border-red/20 rounded-lg p-4 mb-4">
             <div className="text-xs text-muted space-y-2 leading-relaxed font-mono">
@@ -77,7 +94,7 @@ export default function SampleReport() {
 
           <div className="bg-[#111] border border-[#222] rounded-lg p-4 text-xs text-muted leading-relaxed">
             <span className="text-white font-semibold">Cost attribution caveat. </span>
-            RunLeak&apos;s repeated-context detector explains $0.18 of the cost difference in this
+            OathLock&apos;s internal detector explains $0.18 of the cost difference in this
             synthetic trace. The remaining $0.50 comes from broader changes in the fixed run,
             including fewer model calls, fewer tool calls, and lower total input tokens. This
             report does not claim repeated context caused the full $0.68 reduction.
@@ -87,7 +104,7 @@ export default function SampleReport() {
         <section className="mb-8 bg-[#0d0d0d] border border-[#1a1a1a] rounded-xl p-6">
           <div className="flex items-center gap-2 text-sm font-semibold mb-5">
             <span className="w-2 h-2 rounded-full bg-lime" />
-            Prevention Plan
+            Prevention plan
           </div>
           <div className="space-y-4 text-sm">
             <div>
@@ -127,7 +144,7 @@ export default function SampleReport() {
               </p>
             </div>
             <div className="bg-[#111] border border-[#222] rounded-lg p-3 text-xs text-muted">
-              This prevention plan is advisory. RunLeak does not automatically modify production
+              This prevention plan is advisory. OathLock does not automatically modify production
               agents yet.
             </div>
           </div>
@@ -153,7 +170,7 @@ export default function SampleReport() {
               // Synthetic sample: exact fields stay null/unknown; energy & cost
               // caveats present so the checker passes honesty checks.
               normalizedTrace: {
-                run_name: "Sample leak report (synthetic)",
+                run_name: "Sample blackbox report (synthetic)",
                 exact_model_calls: null,
                 exact_token_count: null,
                 exact_cost_usd: null,
@@ -202,23 +219,23 @@ export default function SampleReport() {
 
         <div className="text-center pt-4">
           <p className="text-muted text-sm mb-5">
-            Analyze a redacted RunLeak JSON trace in your browser.
+            Analyze a redacted trace in your browser.
           </p>
           <div className="flex flex-col sm:flex-row items-center justify-center gap-3">
             <Link
               href="/clinic"
-              className="bg-lime text-white px-6 py-3 rounded-md font-bold text-sm hover:bg-[#1648cc] transition-colors inline-flex items-center gap-2"
+              className="bg-lime text-white px-6 py-3 rounded-md font-bold text-sm hover:bg-[#64131f] transition-colors inline-flex items-center gap-2"
             >
-              Open Trace Clinic
+                Open custody clinic
               <svg width="14" height="14" viewBox="0 0 16 16" fill="none">
                 <path d="M6 3L11 8L6 13" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"/>
               </svg>
             </Link>
             <Link
-              href="/leaks"
+              href="/detectors"
               className="border border-[#333] text-white px-6 py-3 rounded-md font-semibold text-sm hover:bg-[#111] transition-colors"
             >
-              View leak taxonomy
+              View detectors
             </Link>
           </div>
         </div>

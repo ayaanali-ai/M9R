@@ -19,7 +19,12 @@ export type CodingAgentFinding = {
     | "ambiguous_edit_retry"
     | "scope_creep"
     | "claims_drift"
-    | "duplicate_copy";
+    | "duplicate_copy"
+    | "bloated_tool_output"
+    | "model_overkill"
+    | "missing_usage_metadata"
+    | "retry_spiral"
+    | "repeated_tool_call";
   title: string;
   severity: "low" | "medium" | "high";
   summary: string;
@@ -291,6 +296,195 @@ function detectDuplicateCopy(
   };
 }
 
+// Shared text surface for the text-evidence detectors below. Reads only the
+// structured manual fields; invents nothing.
+function textLines(trace: NormalizedManualTrace): string[] {
+  return [
+    trace.objective,
+    ...trace.suspected_waste_patterns,
+    ...trace.limitations,
+    ...trace.known_errors,
+    ...trace.commands_run,
+  ].filter((l): l is string => typeof l === "string" && l.length > 0);
+}
+
+// 7. Bloated Tool Output Detector
+function detectBloatedToolOutput(
+  trace: NormalizedManualTrace,
+): CodingAgentFinding | null {
+  const evidence = linesMatching(
+    textLines(trace),
+    /full output|entire log|large output|truncated|thousands of lines|dumped output|full build log|repeated stack trace|huge (output|log)|pasted (the )?(whole|entire)/i,
+  );
+  if (evidence.length === 0) return null;
+
+  return {
+    id: "ca-bloated-tool-output",
+    type: "bloated_tool_output",
+    title: "Bloated tool output",
+    severity: evidence.length >= 2 ? "medium" : "low",
+    summary:
+      "Oversized tool/terminal output (full logs, repeated stack traces, dumped output) appears to have been carried into the run, which can bloat context. Only the relevant error block should be passed forward.",
+    evidence,
+    affectedFields: ["limitations", "known_errors", "commands_run"],
+    preventionPlan: [
+      "Pass only the relevant error block forward, not the full log.",
+      "Filter, paginate, or summarize large tool output before feeding it to the model.",
+      "Exact token waste is unknown unless explicit measured usage exists — do not estimate it.",
+    ],
+    confidence: "low",
+  };
+}
+
+// 8. Model Overkill Detector (only when text explicitly implies a mismatch)
+function detectModelOverkill(
+  trace: NormalizedManualTrace,
+): CodingAgentFinding | null {
+  const evidence = linesMatching(
+    textLines(trace),
+    /(opus|strongest|premium|expensive|most capable|largest) model.*(format|lint|trivial|simple|mechanical|rename|typo)|used (opus|the strongest|a premium|an expensive).*(for|to).*(format|lint|simple|trivial|rename)|(format|lint fix|trivial change|simple edit).*(opus|strongest|premium|expensive) model/i,
+  );
+  if (evidence.length === 0) return null;
+
+  return {
+    id: "ca-model-overkill",
+    type: "model_overkill",
+    title: "Model overkill",
+    severity: "low",
+    summary:
+      "Text suggests a strong/expensive model was used for a simple mechanical step (e.g. formatting or a lint fix). Model choice may be excessive for the task.",
+    evidence,
+    affectedFields: ["objective", "limitations", "suspected_waste_patterns"],
+    preventionPlan: [
+      "Route simple mechanical tasks (formatting, lint fixes, renames) to cheaper models.",
+      "Reserve the strongest model for genuinely hard steps.",
+      "Do not estimate savings — model-tier impact is not measured here.",
+    ],
+    confidence: "low",
+  };
+}
+
+// 9. Missing Usage Metadata Detector
+function detectMissingUsageMetadata(
+  trace: NormalizedManualTrace,
+): CodingAgentFinding | null {
+  const noExactUsage =
+    trace.exact_model_calls === null &&
+    trace.exact_token_count === null &&
+    trace.exact_cost_usd === null;
+  const textEvidence = linesMatching(
+    textLines(trace),
+    /usage unknown|no token metadata|cost unknown|tokens not (provided|reported)|no usage metadata|usage not (provided|reported)/i,
+  );
+
+  if (!noExactUsage && textEvidence.length === 0) return null;
+
+  const evidence: string[] = [];
+  if (noExactUsage) {
+    evidence.push("exact_model_calls = null", "exact_token_count = null", "exact_cost_usd = null");
+  }
+  evidence.push(...textEvidence);
+
+  return {
+    id: "ca-missing-usage-metadata",
+    type: "missing_usage_metadata",
+    title: "Missing usage metadata",
+    severity: "medium",
+    summary:
+      "The trace has no explicit token/cost/model-call metadata, so cost and token reporting cannot be trusted. Unknown must stay unknown.",
+    evidence,
+    affectedFields: ["exact_model_calls", "exact_token_count", "exact_cost_usd"],
+    preventionPlan: [
+      "Require provider usage metadata or a strict runleak.recorded.v0 JSON.",
+      "Leave cost and tokens null when usage is absent — never estimate them.",
+      "Do not summarize cost unless explicit per-call usage exists.",
+    ],
+    confidence: noExactUsage ? "medium" : "low",
+  };
+}
+
+// 10. Retry Spiral Detector (repeated attempts without diagnosis; distinct from
+// build_fix_loop when retries are not specifically build/lint related)
+function detectRetrySpiral(
+  trace: NormalizedManualTrace,
+): CodingAgentFinding | null {
+  const correction = severityFromLabel(trace.correction_loops);
+  const evidence = linesMatching(
+    textLines(trace),
+    /try again|retried?|failed again|same error|another attempt|after (several|multiple) attempts|kept (failing|retrying)|over and over/i,
+  );
+  // Require explicit retry language; correction_loops alone strengthens severity.
+  if (evidence.length === 0) return null;
+
+  const severity: CodingAgentFinding["severity"] =
+    correction === "high" || evidence.length >= 3 ? "high" : correction ? "medium" : "low";
+
+  return {
+    id: "ca-retry-spiral",
+    type: "retry_spiral",
+    title: "Retry spiral",
+    severity,
+    summary:
+      "Repeated attempts appear to have been made without isolating the root cause. Retrying without diagnosis wastes calls and time.",
+    evidence: [
+      ...(correction && trace.correction_loops !== "none"
+        ? [`correction_loops = ${trace.correction_loops}`]
+        : []),
+      ...evidence,
+    ],
+    affectedFields: ["correction_loops", "known_errors", "limitations"],
+    preventionPlan: [
+      "After two failed attempts, switch to diagnostic mode before retrying.",
+      "Isolate the root cause (smallest failing case) instead of repeating the same action.",
+      "Cap retries; re-plan when the same error recurs.",
+    ],
+    confidence: correction ? "medium" : "low",
+  };
+}
+
+// 11. Repeated Tool Call Detector (same command/read/search repeated with no new input)
+function detectRepeatedToolCall(
+  trace: NormalizedManualTrace,
+): CodingAgentFinding | null {
+  // Exact duplicate commands are a strong, deterministic signal.
+  const seen = new Map<string, number>();
+  for (const c of trace.commands_run) {
+    const key = c.trim().toLowerCase();
+    if (!key) continue;
+    seen.set(key, (seen.get(key) ?? 0) + 1);
+  }
+  const dupCommands = [...seen.entries()].filter(([, n]) => n > 1);
+
+  const textEvidence = linesMatching(
+    textLines(trace),
+    /repeated (the )?(same )?(command|read|search|grep|list|tool call|web|lookup)|read .* again|same (grep|search|command) (again|repeatedly)|re-?ran the same/i,
+  );
+
+  if (dupCommands.length === 0 && textEvidence.length === 0) return null;
+
+  const evidence: string[] = [
+    ...dupCommands.map(([cmd, n]) => `command repeated ${n}x: ${cmd}`),
+    ...textEvidence,
+  ];
+
+  return {
+    id: "ca-repeated-tool-call",
+    type: "repeated_tool_call",
+    title: "Repeated tool call",
+    severity: dupCommands.some(([, n]) => n >= 3) ? "medium" : "low",
+    summary:
+      "The same command/read/search appears to have been run more than once with unchanged input. Repeated tool calls should be cached or deduped.",
+    evidence,
+    affectedFields: ["commands_run", "limitations"],
+    preventionPlan: [
+      "Cache or reuse results when a tool's input is unchanged.",
+      "Dedupe repeated reads/searches; only re-run when inputs actually change.",
+      "Exact token/cost impact requires measured metadata — do not estimate it.",
+    ],
+    confidence: dupCommands.length > 0 ? "medium" : "low",
+  };
+}
+
 const DETECTORS = [
   detectRedundantFileRead,
   detectBuildFixLoop,
@@ -298,6 +492,11 @@ const DETECTORS = [
   detectScopeCreep,
   detectClaimsDrift,
   detectDuplicateCopy,
+  detectBloatedToolOutput,
+  detectModelOverkill,
+  detectMissingUsageMetadata,
+  detectRetrySpiral,
+  detectRepeatedToolCall,
 ];
 
 export function detectCodingAgentWaste(
