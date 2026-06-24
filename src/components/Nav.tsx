@@ -6,6 +6,7 @@ import Logo from "@/components/Logo";
 
 const links = [
   { href: "/report/sample", label: "Blackbox Report" },
+  { href: "/demo", label: "Demo" },
   { href: "/detectors", label: "Detectors" },
   { href: "/evidence", label: "Evidence" },
   { href: "/security", label: "Security" },

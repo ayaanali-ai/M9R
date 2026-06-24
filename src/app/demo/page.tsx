@@ -1,370 +1,258 @@
 "use client";
 
-import { useState, useCallback, useRef } from "react";
+import { useState } from "react";
 import Link from "next/link";
 import Nav from "@/components/Nav";
 import Footer from "@/components/Footer";
-import { analyzeTrace, type AnalyzerResult } from "@/lib/analyzer";
+import {
+  DEMO_TRACE,
+  DEMO_FINDINGS,
+  DEMO_EVIDENCE_GAPS,
+  DEMO_VERDICT,
+  DEMO_PREVENTION_PLAN,
+  DEMO_SAMPLE_NOTICE,
+  DEMO_SAMPLE_BADGE,
+  type DemoSeverity,
+  type EvidenceLabel,
+} from "@/lib/demo-trace";
 
-const SAMPLE_TRACE = [
-  "model=gpt-4o input_tokens=4500 output_tokens=1200 task=file_classification repeated_context=true",
-  "model=gpt-4o input_tokens=3200 output_tokens=2800 raw_dump=true task=code_analysis",
-  "model=claude-3-opus input_tokens=5600 output_tokens=3400 planning_loop=true retry=true task=research",
-  "model=gpt-4o-mini input_tokens=800 output_tokens=200 cache_miss=true task=search",
-  "model=gpt-4o input_tokens=4200 output_tokens=5100 task=code_generation",
-  "model=claude-3-opus input_tokens=7800 output_tokens=4200 planning_loop=true task=planning",
-  "model=gpt-4o input_tokens=1500 output_tokens=600 retry=true task=extract",
-  "model=gpt-4o input_tokens=6400 output_tokens=3800 raw_dump=true task=code_review",
-  "model=claude-3-opus input_tokens=8900 output_tokens=5600 repeated_context=true planning_loop=true task=analysis",
-  "model=gpt-4o-mini input_tokens=400 output_tokens=150 cache_miss=true task=lookup",
-].join("\n");
-
-const severityColor: Record<string, string> = {
-  "Repeated Context": "border-red/30 text-red",
-  "Tool Output Bloat": "border-orange-500/30 text-orange-400",
-  "Cache Misses": "border-yellow-500/30 text-yellow-400",
-  "Model Overkill": "border-purple-500/30 text-purple-400",
-  "Planning Loops": "border-red/30 text-red",
-  "Raw File Dumps": "border-orange-500/30 text-orange-400",
-  "Retries": "border-red/30 text-red",
+const severityMeta: Record<DemoSeverity, { label: string; cls: string }> = {
+  high: { label: "High", cls: "border-red/40 text-red" },
+  medium: { label: "Medium", cls: "border-white/25 text-white" },
+  low: { label: "Low", cls: "border-zinc-700 text-muted" },
 };
 
-function LeakBadge({ type }: { type: string }) {
-  const colors = severityColor[type] || "border-zinc-700 text-zinc-400";
+const evidenceMeta: Record<EvidenceLabel, string> = {
+  Confirmed: "border-lime/50 text-lime",
+  Inferred: "border-white/25 text-white",
+  Missing: "border-zinc-700 text-muted",
+  Unproven: "border-zinc-700 text-muted",
+};
+
+function Tag({ className, children }: { className: string; children: React.ReactNode }) {
   return (
-    <span className={`inline-flex items-center gap-1 px-2 py-0.5 rounded text-[11px] font-mono border ${colors}`}>
-      <span className="w-1 h-1 rounded-full bg-current" />
-      {type}
+    <span className={`inline-flex items-center gap-1 border px-2 py-0.5 font-mono text-[10px] uppercase tracking-wider ${className}`}>
+      {children}
     </span>
   );
 }
 
 export default function DemoPage() {
-  const [traceText, setTraceText] = useState(SAMPLE_TRACE);
-  const [result, setResult] = useState<AnalyzerResult | null>(null);
-  const [copied, setCopied] = useState(false);
-  const [analyzing, setAnalyzing] = useState(false);
-  const [detectionSummary, setDetectionSummary] = useState<string | null>(null);
-  const [validationError, setValidationError] = useState<string | null>(null);
-  const fileInputRef = useRef<HTMLInputElement>(null);
-
-  const validateTrace = useCallback((text: string): string | null => {
-    const lines = text.split("\n").filter((l) => l.trim());
-    if (lines.length === 0) return null;
-
-    let modelCalls = 0;
-    let toolCalls = 0;
-    let retries = 0;
-    let inputTokens = 0;
-    let outputTokens = 0;
-
-    for (const line of lines) {
-      if (/model\s*[:=]/i.test(line)) modelCalls++;
-      if (/\btool\b.*call/i.test(line) || /tool_call/i.test(line)) toolCalls++;
-      if (/retry\s*[:=]\s*true/i.test(line) || /retry/i.test(line)) retries++;
-      const inputMatch = line.match(/input_tokens\s*[:=]\s*(\d+)/i);
-      const outputMatch = line.match(/output_tokens\s*[:=]\s*(\d+)/i);
-      if (inputMatch) inputTokens += parseInt(inputMatch[1]);
-      if (outputMatch) outputTokens += parseInt(outputMatch[1]);
-    }
-
-    const hasModelData = modelCalls > 0;
-    const hasTokenData = inputTokens > 0 || outputTokens > 0;
-
-    if (!hasModelData && !hasTokenData) return null;
-
-    const parts: string[] = [];
-    if (modelCalls > 0) parts.push(`${modelCalls} model call${modelCalls !== 1 ? "s" : ""}`);
-    if (toolCalls > 0) parts.push(`${toolCalls} tool call${toolCalls !== 1 ? "s" : ""}`);
-    if (retries > 0) parts.push(`${retries} retr${retries !== 1 ? "ies" : "y"}`);
-    if (inputTokens > 0) parts.push(`${(inputTokens / 1000).toFixed(1)}k input tokens`);
-    if (outputTokens > 0) parts.push(`${(outputTokens / 1000).toFixed(1)}k output tokens`);
-
-    return parts.length > 0 ? parts.join(", ") : null;
-  }, []);
-
-  const handleFileUpload = useCallback(
-    (e: React.ChangeEvent<HTMLInputElement>) => {
-      const file = e.target.files?.[0];
-      if (!file) return;
-
-      const ext = file.name.split(".").pop()?.toLowerCase();
-      const validExts = ["json", "txt", "csv", "ndjson", "jsonl", "log"];
-
-      if (!validExts.includes(ext || "")) {
-        setValidationError("Unsupported file type. Accepted: .json, .txt, .csv, .ndjson, .jsonl, .log");
-        return;
-      }
-
-      if (file.size > 10 * 1024 * 1024) {
-        setValidationError("File too large. Maximum size is 10 MB.");
-        return;
-      }
-
-      setValidationError(null);
-
-      const reader = new FileReader();
-      reader.onload = (event) => {
-        const text = event.target?.result as string;
-        setTraceText(text);
-        const summary = validateTrace(text);
-        setDetectionSummary(summary);
-      };
-      reader.readAsText(file);
-    },
-    [validateTrace],
-  );
-
-  const handleAnalyze = useCallback(() => {
-    const lines = traceText.split("\n").filter((l) => l.trim());
-    const summary = validateTrace(traceText);
-    if (!summary) {
-      setValidationError(
-        "We could not detect enough model/tool step data in this file. OathLock needs at least one model call and one of: token usage, prompt text, tool call data, retry data, or latency data.",
-      );
-      return;
-    }
-    setValidationError(null);
-    setDetectionSummary(summary);
-    setAnalyzing(true);
-    const res = analyzeTrace({ lines });
-    setResult(res);
-    setAnalyzing(false);
-  }, [traceText, validateTrace]);
-
-  const handleCopy = useCallback(() => {
-    if (!result) return;
-    const text = [
-      `OathLock Blackbox Report`,
-      `Leak Score: ${result.leakScore}/100`,
-      `Baseline Cost: $${result.baselineCost}`,
-      `Optimized Cost: $${result.optimizedCost}`,
-      `Modeled Cost Delta: $${result.netSavings} (${result.savingsPercent}%)`,
-      `Waste: ${result.wastePercent}%`,
-      `Top Leak: ${result.topLeakCategory}`,
-      ``,
-      `Fix Plan:`,
-      ...result.fixPlan.map((f) => `  \u2022 ${f}`),
-    ].join("\n");
-    navigator.clipboard.writeText(text);
-    setCopied(true);
-    setTimeout(() => setCopied(false), 2000);
-  }, [result]);
+  const [revealed, setRevealed] = useState(false);
 
   return (
     <div className="min-h-screen bg-black text-white">
       <Nav />
-      <main className="mx-auto max-w-6xl px-6 pt-24 pb-12">
-        <div className="mb-10">
-          <div className="flex items-center gap-2 text-xs text-muted font-mono mb-2">
-            <span className="w-2 h-2 rounded-full bg-lime" />
-            Analysis
+      <main className="mx-auto max-w-6xl px-6 pt-24 pb-16">
+        {/* Hero */}
+        <div className="mb-8">
+          <div className="mb-2 flex items-center gap-2 font-mono text-[11px] uppercase tracking-wider text-lime">
+            <span className="h-2 w-2 rounded-full bg-lime" />
+            OathLock Demo
           </div>
-          <h1 className="text-3xl sm:text-4xl font-bold mb-2">Demo analyzer</h1>
-          <p className="text-muted text-sm max-w-2xl leading-relaxed">
-            Demo only. Do not upload secrets or customer data. OathLock analysis is currently
-            handled in the browser through the custody clinic.
-            For a real check, <Link href="/clinic" className="text-lime hover:underline">analyze a redacted trace</Link>.
+          <h1 className="text-3xl font-bold tracking-tight sm:text-4xl">
+            From messy AI-agent trace to Blackbox Report.
+          </h1>
+          <p className="mt-3 max-w-2xl text-sm leading-relaxed text-muted">
+            See how OathLock turns an AI-agent run into forensic findings, evidence gaps, and
+            prevention controls.
           </p>
-          <div className="mt-3 inline-flex items-center gap-2 text-[11px] font-mono text-yellow-400 bg-yellow-400/5 border border-yellow-400/20 rounded px-2 py-1">
-            ⚠ Demo only — do not paste real production traces, API keys, or PII.
+          <div className="mt-4 border border-[#222] bg-[#111] px-3 py-2 font-mono text-[11px] leading-relaxed text-muted">
+            {DEMO_SAMPLE_NOTICE}
           </div>
         </div>
 
-        <div className="grid lg:grid-cols-2 gap-8">
-          <div>
-            <div className="flex items-center justify-between mb-3">
-              <label className="text-xs font-mono text-muted uppercase tracking-wider">
-                Agent Run Log
-              </label>
-              <div className="flex gap-3">
-                <button
-                  onClick={() => fileInputRef.current?.click()}
-                  className="text-xs text-lime hover:underline font-mono"
-                >
-                  Upload file
-                </button>
-                <button
-                  onClick={() => {
-                    setTraceText(SAMPLE_TRACE);
-                    setDetectionSummary(null);
-                    setResult(null);
-                    setValidationError(null);
-                  }}
-                  className="text-xs text-lime hover:underline font-mono"
-                >
-                  Load sample
-                </button>
-              </div>
-            </div>
-            <input
-              ref={fileInputRef}
-              type="file"
-              accept=".json,.txt,.csv,.ndjson,.jsonl,.log"
-              onChange={handleFileUpload}
-              className="hidden"
-            />
-            <div className="relative">
-              <textarea
-                value={traceText}
-                onChange={(e) => {
-                  setTraceText(e.target.value);
-                  const summary = validateTrace(e.target.value);
-                  setDetectionSummary(summary);
-                  if (summary) setValidationError(null);
-                }}
-                className="w-full h-64 md:h-80 bg-[#111] border border-[#222] rounded-lg p-4 text-sm font-mono text-white placeholder:text-muted focus:outline-none focus:border-lime/40 resize-y scrollbar-thin"
-                placeholder="Paste your agent run log here..."
-                spellCheck={false}
-              />
-              <div className="absolute bottom-3 right-3 text-[10px] font-mono text-muted bg-[#111] px-1.5 py-0.5 rounded">
-                {traceText.split("\n").filter((l) => l.trim()).length} lines
-              </div>
-            </div>
-
-            {detectionSummary && !validationError && (
-              <div className="mt-3 bg-lime/5 border border-lime/20 rounded-lg p-3">
-                <div className="text-[11px] font-mono text-lime">Detected: {detectionSummary}</div>
-              </div>
-            )}
-
-            {validationError && (
-              <div className="mt-3 bg-red/5 border border-red/20 rounded-lg p-3">
-                <div className="text-[11px] font-mono text-red leading-relaxed">{validationError}</div>
-              </div>
-            )}
-
-            <button
-              onClick={handleAnalyze}
-              disabled={analyzing || !traceText.trim()}
-              className="mt-3 w-full bg-lime text-white px-6 py-3 rounded-md font-bold text-sm hover:bg-[#64131f] transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
-            >
-              {analyzing ? "Analyzing..." : "Analyze trace"}
-            </button>
-          </div>
-
-          <div>
-            <div className="flex items-center justify-between mb-3">
-              <h2 className="text-xs font-mono text-muted uppercase tracking-wider">
-                {result ? "Leak Report" : "Waiting for trace..."}
+        <div className="grid gap-6 lg:grid-cols-[minmax(0,1fr)_minmax(0,1.4fr)]">
+          {/* Left: input trace */}
+          <section className="border border-[#1a1a1a] bg-[#0d0d0d] p-5">
+            <div className="mb-4 flex items-center justify-between border-b border-[#1a1a1a] pb-3">
+              <h2 className="font-mono text-[11px] uppercase tracking-wider text-muted">
+                Input trace
               </h2>
-              {result && (
-                <button onClick={handleCopy} className="text-xs text-lime hover:underline font-mono">
-                  {copied ? "Copied!" : "Copy report"}
-                </button>
-              )}
+              <Tag className="border-lime/40 text-lime">{DEMO_SAMPLE_BADGE}</Tag>
             </div>
 
-            {!result ? (
-              <div className="h-64 md:h-80 bg-[#0d0d0d] border border-[#1a1a1a] rounded-lg flex items-center justify-center">
-                <div className="text-center text-muted">
-                  <p className="text-sm">Paste a trace or upload a file</p>
-                  <p className="text-xs mt-2">or load the sample trace to see a demo</p>
+            <dl className="space-y-1.5">
+              {DEMO_TRACE.fields.map((f) => (
+                <div
+                  key={f.label}
+                  className="flex items-start justify-between gap-3 border border-[#222] bg-[#111] px-3 py-2"
+                >
+                  <dt className="font-mono text-[11px] uppercase tracking-wider text-muted">
+                    {f.label}
+                  </dt>
+                  <dd className={`text-right font-mono text-xs ${f.flagged ? "text-red" : "text-white"}`}>
+                    {f.value}
+                  </dd>
                 </div>
+              ))}
+            </dl>
+
+            <div className="mt-4">
+              <div className="mb-2 font-mono text-[10px] uppercase tracking-wider text-muted">
+                Raw trace snippet
+              </div>
+              <pre className="overflow-x-auto border border-[#222] bg-black p-3 font-mono text-[11px] leading-relaxed text-muted scrollbar-thin">
+                {DEMO_TRACE.raw}
+              </pre>
+            </div>
+          </section>
+
+          {/* Right: action + report */}
+          <section className="border border-[#1a1a1a] bg-[#0d0d0d] p-5">
+            {!revealed ? (
+              <div className="flex h-full min-h-[20rem] flex-col items-center justify-center text-center">
+                <p className="max-w-sm text-sm leading-relaxed text-muted">
+                  Run the bundled sample trace through OathLock&apos;s forensic audit to produce a
+                  Blackbox Report.
+                </p>
+                <button
+                  onClick={() => setRevealed(true)}
+                  className="mt-5 inline-flex items-center justify-center rounded-md bg-lime px-6 py-3 text-sm font-bold text-white transition-colors hover:bg-[#64131f]"
+                >
+                  Generate Blackbox Report
+                </button>
+                <p className="mt-3 font-mono text-[10px] uppercase tracking-wider text-muted">
+                  Renders bundled sample data — not a live run
+                </p>
               </div>
             ) : (
-              <div className="space-y-3 max-h-[32rem] overflow-y-auto pr-1 scrollbar-thin">
-                <div className="bg-[#0d0d0d] border border-[#1a1a1a] rounded-lg p-4">
-                  <div className="flex items-center justify-between mb-4">
-                    <div>
-                      <div className="text-[11px] text-muted mb-0.5 font-mono">Leak Score</div>
-                      <div
-                        className={`text-2xl font-bold ${
-                          result.leakScore > 60 ? "text-red" : result.leakScore > 30 ? "text-yellow-400" : "text-green"
-                        }`}
-                      >
-                        {result.leakScore}/100
-                      </div>
-                    </div>
-                    <div className="text-right">
-                      <div className="text-[11px] text-muted mb-1 font-mono">Top leak</div>
-                      <LeakBadge type={result.topLeakCategory} />
-                    </div>
+              <div className="space-y-5">
+                {/* Verdict */}
+                <div className="border border-lime/25 bg-lime/5 p-4">
+                  <div className="mb-1 font-mono text-[11px] uppercase tracking-wider text-lime">
+                    Verdict
                   </div>
-
-                  <div className="text-[11px] font-mono text-muted mb-2 uppercase tracking-wider">What happened</div>
-                  <div className="grid grid-cols-2 gap-2 mb-4">
-                    <div className="bg-[#111] border border-[#222] rounded p-2.5">
-                      <div className="text-[10px] text-muted">Run cost</div>
-                      <div className="text-base font-bold">${result.baselineCost}</div>
-                    </div>
-                    <div className="bg-[#111] border border-[#222] rounded p-2.5">
-                      <div className="text-[10px] text-muted">Estimated waste</div>
-                      <div className="text-base font-bold text-red">${(result.baselineCost - result.optimizedCost + result.optimizerOverhead).toFixed(2)}</div>
-                    </div>
-                    <div className="bg-[#111] border border-[#222] rounded p-2.5">
-                      <div className="text-[10px] text-muted">Waste</div>
-                      <div className="text-base font-bold text-red">{result.wastePercent}%</div>
-                    </div>
-                    <div className="bg-[#111] border border-[#222] rounded p-2.5">
-                      <div className="text-[10px] text-muted">Modeled cost delta</div>
-                      <div className="text-base font-bold text-green">${result.netSavings.toFixed(2)}</div>
-                    </div>
+                  <div className="text-sm font-semibold text-white">{DEMO_VERDICT.status}</div>
+                  <p className="mt-2 text-sm leading-relaxed text-muted">{DEMO_VERDICT.headline}</p>
+                  <p className="mt-2 text-xs leading-relaxed text-muted">{DEMO_VERDICT.summary}</p>
+                  <div className="mt-3 flex flex-wrap gap-x-5 gap-y-1 font-mono text-[11px] text-muted">
+                    <span>Evidence: {DEMO_VERDICT.evidenceLevel}</span>
+                    <span>{DEMO_VERDICT.findingsCount} findings</span>
+                    <span className="text-red">{DEMO_VERDICT.highSeverityCount} high severity</span>
                   </div>
-
-                  <div className="text-[10px] text-muted font-mono">Analysis overhead: ${result.optimizerOverhead.toFixed(4)}</div>
                 </div>
 
-                {result.categories.length > 0 && (
-                  <div className="bg-[#0d0d0d] border border-[#1a1a1a] rounded-lg p-4">
-                    <div className="text-[11px] font-mono text-muted mb-3 uppercase tracking-wider">Where it leaked</div>
-                    <div className="space-y-1.5">
-                      {result.categories.map((cat) => (
-                        <div key={cat.name} className="flex items-center justify-between bg-[#111] border border-[#222] rounded p-2.5">
-                          <LeakBadge type={cat.name} />
-                          <div className="text-right">
-                            <div className="text-xs font-mono">{cat.wasteTokens.toLocaleString()} tokens</div>
-                            <div className="text-[10px] text-muted">${cat.wasteCost.toFixed(4)}</div>
-                          </div>
-                        </div>
-                      ))}
-                    </div>
+                {/* Findings */}
+                <div>
+                  <div className="mb-3 font-mono text-[11px] uppercase tracking-wider text-muted">
+                    Findings
                   </div>
-                )}
+                  <div className="space-y-3">
+                    {DEMO_FINDINGS.map((f) => (
+                      <div key={f.id} className="border border-[#222] bg-[#111] p-4">
+                        <div className="mb-2 flex flex-wrap items-center gap-2">
+                          <span className="text-sm font-semibold text-white">{f.detector}</span>
+                          <Tag className={severityMeta[f.severity].cls}>{severityMeta[f.severity].label}</Tag>
+                          <Tag className={evidenceMeta[f.evidenceLabel]}>{f.evidenceLabel}</Tag>
+                        </div>
+                        <p className="text-sm leading-relaxed text-white">{f.verdict}</p>
+                        <p className="mt-2 font-mono text-[11px] leading-relaxed text-muted">
+                          <span className="text-muted/70">Evidence: </span>
+                          {f.evidenceSummary}
+                        </p>
+                        <p className="mt-2 text-xs leading-relaxed text-muted">
+                          <span className="text-lime">Control: </span>
+                          {f.preventionControl}
+                        </p>
+                      </div>
+                    ))}
+                  </div>
+                </div>
 
-                <div className="bg-[#0d0d0d] border border-[#1a1a1a] rounded-lg p-4">
-                  <div className="text-[11px] font-mono text-muted mb-3 uppercase tracking-wider">Fix Plan</div>
+                {/* Evidence gaps */}
+                <div>
+                  <div className="mb-3 font-mono text-[11px] uppercase tracking-wider text-muted">
+                    Evidence gaps
+                  </div>
+                  <div className="space-y-2">
+                    {DEMO_EVIDENCE_GAPS.map((g) => (
+                      <div
+                        key={g.label}
+                        className="flex items-start justify-between gap-3 border border-[#222] bg-[#111] px-3 py-2.5"
+                      >
+                        <div>
+                          <div className="text-xs font-semibold text-white">{g.label}</div>
+                          <div className="mt-0.5 text-[11px] leading-relaxed text-muted">{g.detail}</div>
+                        </div>
+                        <Tag className={`${evidenceMeta[g.evidenceLabel]} shrink-0`}>{g.evidenceLabel}</Tag>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+
+                {/* Prevention plan */}
+                <div>
+                  <div className="mb-3 font-mono text-[11px] uppercase tracking-wider text-muted">
+                    Prevention plan
+                  </div>
                   <ul className="space-y-2">
-                    {result.fixPlan.map((fix, i) => (
-                      <li key={i} className="text-xs text-muted flex items-start gap-2 leading-relaxed">
-                        <span className="text-green shrink-0 mt-0.5">→</span>
-                        <span>{fix}</span>
+                    {DEMO_PREVENTION_PLAN.map((p) => (
+                      <li
+                        key={p.id}
+                        className="flex items-start justify-between gap-3 border border-[#222] bg-[#111] px-3 py-2.5"
+                      >
+                        <span className="flex items-start gap-2 text-sm leading-relaxed text-white">
+                          <span className="mt-0.5 shrink-0 text-lime">→</span>
+                          {p.control}
+                        </span>
+                        <span className="shrink-0 font-mono text-[10px] uppercase tracking-wider text-muted">
+                          {p.addresses}
+                        </span>
                       </li>
                     ))}
                   </ul>
                 </div>
 
-                {result.timeline.length > 0 && (
-                  <div className="bg-[#0d0d0d] border border-[#1a1a1a] rounded-lg p-4">
-                    <div className="text-[11px] font-mono text-muted mb-3 uppercase tracking-wider">Timeline</div>
-                    <div className="space-y-0.5 max-h-40 overflow-y-auto scrollbar-thin">
-                      {result.timeline.map((entry) => (
-                        <div
-                          key={entry.step}
-                          className={`flex items-center gap-2.5 text-[11px] font-mono p-1.5 rounded ${entry.isLeak ? "bg-red/[0.03]" : ""}`}
-                        >
-                          <span className="text-muted w-5 shrink-0 text-[10px]">#{entry.step}</span>
-                          {entry.isLeak ? <span className="text-red shrink-0">●</span> : <span className="text-muted shrink-0">○</span>}
-                          <span className="text-muted truncate flex-1">{entry.description}</span>
-                          <span className="text-muted shrink-0">{entry.tokens}t</span>
-                          <span className="text-muted shrink-0 w-10 text-right">${entry.cost.toFixed(4)}</span>
-                        </div>
-                      ))}
-                    </div>
-                  </div>
-                )}
-
-                <div className="text-center pt-3">
-                  <Link
-                    href="/find-run-log"
-                    className="text-lime text-sm hover:underline font-mono"
-                  >
-                    Not sure what to upload? Find your run log →
+                <div className="border border-[#222] bg-[#111] p-3 font-mono text-[11px] leading-relaxed text-muted">
+                  This report renders a bundled anonymized sample trace client-side, not a live run.
+                  Real trace submissions go through{" "}
+                  <Link href="/trace-audit" className="text-lime hover:underline">
+                    /trace-audit
                   </Link>
+                  .
                 </div>
               </div>
             )}
+          </section>
+        </div>
+
+        {/* Bottom CTA */}
+        <section className="mt-10 border border-lime/25 bg-lime/5 p-6">
+          <div className="grid gap-5 md:grid-cols-[1fr_auto] md:items-center">
+            <div>
+              <div className="mb-2 font-mono text-[11px] uppercase tracking-wider text-lime">
+                Forensic audit
+              </div>
+              <h2 className="text-2xl font-bold">Have a real trace/log? Request a forensic audit.</h2>
+              <p className="mt-2 max-w-2xl text-sm leading-relaxed text-muted">
+                Send one anonymized AI-agent trace/log. OathLock returns a Blackbox Report showing
+                cost leaks, retry loops, bloated output, missing metadata, and what cannot be proven.
+              </p>
+            </div>
+            <Link
+              href="/trace-audit"
+              className="inline-flex items-center justify-center gap-2 rounded-md bg-lime px-5 py-3 text-sm font-bold text-white transition-colors hover:bg-[#64131f]"
+            >
+              Request a forensic audit
+              <svg width="14" height="14" viewBox="0 0 16 16" fill="none">
+                <path d="M6 3L11 8L6 13" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
+              </svg>
+            </Link>
           </div>
+        </section>
+
+        {/* Small links */}
+        <div className="mt-6 flex flex-wrap gap-x-6 gap-y-2 font-mono text-[11px] text-muted">
+          <Link href="/report/sample" className="hover:text-lime hover:underline">
+            View sample Blackbox Report →
+          </Link>
+          <Link href="/trace-audit" className="hover:text-lime hover:underline">
+            Submit trace/log →
+          </Link>
+          <Link href="/detectors" className="hover:text-lime hover:underline">
+            View detectors →
+          </Link>
         </div>
       </main>
       <Footer />
