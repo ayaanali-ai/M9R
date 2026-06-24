@@ -97,7 +97,7 @@ function Hero() {
               href="/trace-audit"
               className="inline-flex items-center justify-center rounded-md border border-[#333] px-6 py-3 text-sm font-semibold text-white transition-colors hover:bg-[#111]"
             >
-              Upload trace/log
+              Request audit
             </Link>
           </div>
         </div>

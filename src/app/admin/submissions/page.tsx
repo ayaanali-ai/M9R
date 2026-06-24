@@ -16,6 +16,16 @@ interface Submission {
   created_at: string;
 }
 
+interface Referrer {
+  id: string;
+  email: string;
+  name: string | null;
+  code: string;
+  reward_status: string;
+  qualified: number;
+  created_at: string;
+}
+
 const STATUS_STYLES: Record<string, string> = {
   new: "bg-blue-900/20 text-blue-400 border-blue-400/30",
   reviewing: "bg-yellow-900/20 text-yellow-400 border-yellow-400/30",
@@ -23,10 +33,18 @@ const STATUS_STYLES: Record<string, string> = {
   rejected: "bg-red-900/20 text-red-400 border-red-400/30",
 };
 
+const REWARD_STYLES: Record<string, string> = {
+  locked: "bg-zinc-800 text-muted border-zinc-700",
+  earned: "bg-green-900/20 text-green-400 border-green-400/30",
+  fulfilled: "bg-blue-900/20 text-blue-400 border-blue-400/30",
+};
+
 export default function AdminSubmissionsPage() {
   const [password, setPassword] = useState("");
   const [authed, setAuthed] = useState(false);
+  const [view, setView] = useState<"submissions" | "referrals">("submissions");
   const [submissions, setSubmissions] = useState<Submission[]>([]);
+  const [referrers, setReferrers] = useState<Referrer[]>([]);
   const [loading, setLoading] = useState(false);
   const [selectedId, setSelectedId] = useState<number | null>(null);
 
@@ -60,6 +78,43 @@ export default function AdminSubmissionsPage() {
         prev.map(s => s.id === id ? { ...s, status } : s)
       );
     }
+  };
+
+  const fetchReferrals = useCallback(async () => {
+    setLoading(true);
+    try {
+      const res = await fetch("/api/admin/referrals", {
+        headers: { Authorization: `Bearer ${password}` },
+      });
+      if (res.ok) {
+        const data = await res.json();
+        setReferrers(data.referrers ?? []);
+      }
+    } catch {
+      // ignore — keep existing list
+    }
+    setLoading(false);
+  }, [password]);
+
+  const markFulfilled = async (id: string) => {
+    const res = await fetch("/api/admin/referrals", {
+      method: "PATCH",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${password}`,
+      },
+      body: JSON.stringify({ id, reward_status: "fulfilled" }),
+    });
+    if (res.ok) {
+      setReferrers(prev =>
+        prev.map(r => r.id === id ? { ...r, reward_status: "fulfilled" } : r)
+      );
+    }
+  };
+
+  const switchView = (next: "submissions" | "referrals") => {
+    setView(next);
+    if (next === "referrals" && referrers.length === 0) fetchReferrals();
   };
 
   return (
@@ -100,12 +155,71 @@ export default function AdminSubmissionsPage() {
           </div>
         ) : (
           <>
-            <div className="flex items-center justify-between mb-6">
-              <div className="text-sm text-muted font-mono">{submissions.length} submission{submissions.length !== 1 ? "s" : ""}</div>
-              <button onClick={fetchSubmissions} className="text-xs text-lime hover:underline font-mono">Refresh</button>
+            <div className="flex items-center gap-2 mb-6">
+              <button
+                onClick={() => switchView("submissions")}
+                className={`text-xs font-mono px-3 py-1.5 rounded border transition-colors ${
+                  view === "submissions" ? "border-lime/40 text-lime" : "border-[#222] text-muted hover:border-[#333]"
+                }`}
+              >
+                Submissions
+              </button>
+              <button
+                onClick={() => switchView("referrals")}
+                className={`text-xs font-mono px-3 py-1.5 rounded border transition-colors ${
+                  view === "referrals" ? "border-lime/40 text-lime" : "border-[#222] text-muted hover:border-[#333]"
+                }`}
+              >
+                Referrals
+              </button>
+              <button
+                onClick={view === "submissions" ? fetchSubmissions : fetchReferrals}
+                className="ml-auto text-xs text-lime hover:underline font-mono"
+              >
+                Refresh
+              </button>
             </div>
 
-            {submissions.length === 0 ? (
+            {view === "referrals" ? (
+              referrers.length === 0 ? (
+                <div className="bg-[#0d0d0d] border border-[#1a1a1a] rounded-xl p-8 text-center">
+                  <p className="text-sm text-muted">{loading ? "Loading…" : "No referrers yet."}</p>
+                </div>
+              ) : (
+                <div className="space-y-2">
+                  <div className="text-xs text-muted font-mono mb-2">
+                    {referrers.length} referrer{referrers.length !== 1 ? "s" : ""} ·{" "}
+                    {referrers.filter(r => r.reward_status === "earned").length} reward(s) owed
+                  </div>
+                  {referrers.map(r => (
+                    <div key={r.id} className="bg-[#0d0d0d] border border-[#1a1a1a] rounded-lg p-4">
+                      <div className="flex items-center justify-between gap-3 flex-wrap">
+                        <div>
+                          <div className="font-semibold text-sm">{r.email}</div>
+                          <div className="text-[11px] text-muted font-mono mt-0.5">
+                            code {r.code} · {new Date(r.created_at).toLocaleString()}
+                          </div>
+                        </div>
+                        <div className="flex items-center gap-2">
+                          <span className="text-xs font-mono text-muted">{r.qualified}/3 qualified</span>
+                          <span className={`text-[10px] font-mono px-2 py-0.5 rounded border ${REWARD_STYLES[r.reward_status] || REWARD_STYLES.locked}`}>
+                            {r.reward_status}
+                          </span>
+                          {r.reward_status === "earned" && (
+                            <button
+                              onClick={() => markFulfilled(r.id)}
+                              className="text-[10px] font-mono px-2 py-1 rounded border border-lime/40 text-lime hover:bg-lime/10 transition-colors"
+                            >
+                              Mark fulfilled
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )
+            ) : submissions.length === 0 ? (
               <div className="bg-[#0d0d0d] border border-[#1a1a1a] rounded-xl p-8 text-center">
                 <p className="text-sm text-muted">No submissions yet.</p>
               </div>
