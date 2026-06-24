@@ -4,25 +4,21 @@ import { useState } from "react";
 import Nav from "@/components/Nav";
 import Footer from "@/components/Footer";
 import {
-  analyzeRepeatedContext,
+  analyzeClinicTrace,
   buildSampleTrace,
   buildGenericCodingAgentSample,
   buildClaudeCodeStyleSample,
   buildCodexOtelStyleSample,
   buildOathlockCleanSample,
   buildOathlockMessySample,
-  isOathlockTraceV0,
-  analyzeOathlockTraceV0,
   TraceFormatError,
+  UNSUPPORTED_TRACE_MESSAGE,
   type AnalyzeResult,
   type RepeatedContextFinding,
   type PreventionPlan,
   type OathlockClinicResult,
   type OathlockClinicFinding,
 } from "@/lib/clinicAnalyzer";
-
-const UNSUPPORTED_TRACE_MESSAGE =
-  "This trace does not match the legacy prompt-block format or the OathLock trace v0 format. Use /trace-audit to submit it for manual review, or load a sample trace.";
 
 const DEFAULT_PRICE = 2.5;
 const MAX_BYTES = 2 * 1024 * 1024;
@@ -46,7 +42,7 @@ type SampleDef = {
 const SAMPLE_DEFS: SampleDef[] = [
   {
     key: "oathlock-clean",
-    label: "Clean OathLock coding-agent trace",
+    label: "Clean OathLock v0 trace",
     status: "OathLock trace v0",
     statusLive: true,
     caveat: "Synthetic OathLock trace v0. Clean run — few findings. Not customer data.",
@@ -54,15 +50,15 @@ const SAMPLE_DEFS: SampleDef[] = [
   },
   {
     key: "oathlock-messy",
-    label: "Messy OathLock coding-agent trace",
+    label: "Messy OathLock v0 trace",
     status: "OathLock trace v0",
     statusLive: true,
     caveat: "Synthetic OathLock trace v0. Messy run — repeated context, retries, bloat. Not customer data.",
     build: buildOathlockMessySample,
   },
   {
-    key: "runleak",
-    label: "OathLock sample trace",
+    key: "legacy",
+    label: "Legacy prompt-block trace",
     status: "Live supported format",
     statusLive: true,
     caveat: "Synthetic repeated-context benchmark matching the CLI proof.",
@@ -221,28 +217,18 @@ export default function ClinicPage() {
       );
       return;
     }
-    // 4. Format detection — OathLock trace v0 routes through the coding-agent
-    //    detectors; everything else uses the legacy prompt-block path.
-    if (isOathlockTraceV0(parsed)) {
-      try {
-        const res = analyzeOathlockTraceV0(parsed);
-        setOathlockResult(res);
-        setResult(null);
-        setError(null);
-      } catch {
-        setResult(null);
-        setOathlockResult(null);
-        setError(UNSUPPORTED_TRACE_MESSAGE);
-      }
-      return;
-    }
-    // 5. Legacy prompt-block path.
+    // 4. The shared dispatcher checks OathLock v0 before the legacy format.
     const parsedPrice = parseFloat(priceInput);
     const price = Number.isFinite(parsedPrice) && parsedPrice > 0 ? parsedPrice : DEFAULT_PRICE;
     try {
-      const res = analyzeRepeatedContext(parsed, { inputPricePerMillion: price });
-      setResult(res);
-      setOathlockResult(null);
+      const analysis = analyzeClinicTrace(parsed, { inputPricePerMillion: price });
+      if (analysis.format === "oathlock_v0") {
+        setOathlockResult(analysis.result);
+        setResult(null);
+      } else {
+        setResult(analysis.result);
+        setOathlockResult(null);
+      }
       setError(null);
     } catch (err) {
       setResult(null);

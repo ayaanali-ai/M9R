@@ -4,13 +4,13 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
   isOathlockTraceV0,
-  analyzeOathlockTraceV0,
   buildOathlockCleanSample,
   buildOathlockMessySample,
   buildSampleTrace,
-  analyzeRepeatedContext,
+  analyzeClinicTrace,
   TraceFormatError,
   OATHLOCK_TRACE_CAVEAT,
+  UNSUPPORTED_TRACE_MESSAGE,
 } from "@/lib/clinicAnalyzer";
 
 test("detects OathLock trace v0 by schema and by structural fields", () => {
@@ -20,6 +20,11 @@ test("detects OathLock trace v0 by schema and by structural fields", () => {
   const structural = {
     steps: [
       {
+        step: 1,
+        actor: "human",
+      },
+      {
+        step: 2,
         actor: "agent",
         tool_name: "read_file",
         tool_input_summary: "x",
@@ -35,7 +40,9 @@ test("detects OathLock trace v0 by schema and by structural fields", () => {
 });
 
 test("OathLock clean trace parses and returns 2 findings", () => {
-  const r = analyzeOathlockTraceV0(buildOathlockCleanSample());
+  const routed = analyzeClinicTrace(buildOathlockCleanSample());
+  assert.equal(routed.format, "oathlock_v0");
+  const r = routed.result;
   assert.equal(r.kind, "oathlock_v0");
   assert.equal(r.variant, "clean");
   assert.equal(r.stepCount, 7);
@@ -44,7 +51,9 @@ test("OathLock clean trace parses and returns 2 findings", () => {
 });
 
 test("OathLock messy trace parses and returns 6 findings", () => {
-  const r = analyzeOathlockTraceV0(buildOathlockMessySample());
+  const routed = analyzeClinicTrace(buildOathlockMessySample());
+  assert.equal(routed.format, "oathlock_v0");
+  const r = routed.result;
   assert.equal(r.variant, "messy");
   assert.equal(r.stepCount, 10);
   assert.equal(r.findingCount, 6);
@@ -58,13 +67,24 @@ test("OathLock messy trace parses and returns 6 findings", () => {
 });
 
 test("legacy prompt-block sample still works unchanged", () => {
-  const r = analyzeRepeatedContext(buildSampleTrace());
+  const routed = analyzeClinicTrace(buildSampleTrace());
+  assert.equal(routed.format, "legacy_prompt_blocks");
+  const r = routed.result;
   assert.equal(r.findingCount, 1);
   assert.equal(r.findings[0].type, "repeated_context");
 });
 
-test("unsupported shape: not OathLock v0 and legacy path throws TraceFormatError", () => {
+test("OathLock v0 never throws the legacy prompt-block error", () => {
+  assert.doesNotThrow(() => analyzeClinicTrace(buildOathlockCleanSample()));
+  assert.doesNotThrow(() => analyzeClinicTrace(buildOathlockMessySample()));
+});
+
+test("unsupported shape returns the public unsupported-format message", () => {
   const junk = { foo: "bar", numbers: [1, 2, 3] };
   assert.equal(isOathlockTraceV0(junk), false);
-  assert.throws(() => analyzeRepeatedContext(junk), TraceFormatError);
+  assert.throws(
+    () => analyzeClinicTrace(junk),
+    (error: unknown) =>
+      error instanceof TraceFormatError && error.message === UNSUPPORTED_TRACE_MESSAGE,
+  );
 });

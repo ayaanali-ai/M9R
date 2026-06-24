@@ -55,12 +55,15 @@ export class TraceFormatError extends Error {
   }
 }
 
+export const UNSUPPORTED_TRACE_MESSAGE =
+  "This trace does not match the legacy prompt-block format or the OathLock trace v0 format. Use /trace-audit to submit it for manual review, or load a sample trace."
+
 const DEFAULT_PRICE_PER_MILLION = 2.5
 const TOKEN_THRESHOLD = 3000
 const OCCURRENCE_THRESHOLD = 3
 
 const BASE_CAVEATS = [
-  "RunLeak currently detects repeated-context waste only. Other waste types are not checked yet.",
+  "The legacy OathLock analyzer detects repeated-context waste only. Other waste types are not checked on legacy prompt-block traces.",
   "Estimated waste is a modeled figure based on token count, occurrence count, and the stated price-per-token assumption — not a measured bill or a guaranteed saving.",
 ]
 
@@ -115,7 +118,7 @@ function findSteps(trace: Record<string, unknown> | unknown[]): Step[] {
   }
 
   if (!candidates) {
-    throw new TraceFormatError("No model-call steps with prompt blocks found")
+    throw new TraceFormatError("Legacy prompt-block format not detected")
   }
 
   const steps = candidates.filter(
@@ -123,7 +126,7 @@ function findSteps(trace: Record<string, unknown> | unknown[]): Step[] {
   )
 
   if (steps.length === 0) {
-    throw new TraceFormatError("No model-call steps with prompt blocks found")
+    throw new TraceFormatError("Legacy prompt-block format not detected")
   }
   return steps
 }
@@ -271,7 +274,7 @@ export function analyzeRepeatedContext(
       pseudoCodePatch:
         "const cache = new Map();\nfunction getContext(blockId, full) {\n  if (cache.has(blockId)) return { ref: blockId };\n  cache.set(blockId, summarize(full));\n  return { text: full };\n}",
       caveat:
-        "This prevention plan is advisory only. RunLeak does not modify production agents.",
+        "This prevention plan is advisory only. OathLock does not modify production agents.",
     })
   }
 
@@ -567,16 +570,23 @@ export function isOathlockTraceV0(parsed: unknown): boolean {
   if (parsed.schema === "oathlock.trace.v0") return true;
   const steps = parsed.steps;
   if (!Array.isArray(steps) || steps.length === 0) return false;
-  const s = steps[0];
-  if (!isObject(s)) return false;
-  const hasToolShape = "tool_name" in s || "tool_input_summary" in s;
-  return (
-    "actor" in s &&
-    hasToolShape &&
-    "files_read" in s &&
-    "shell_commands" in s &&
-    "missing_metadata" in s
-  );
+  return steps.some((step) => {
+    if (!isObject(step) || !("actor" in step)) return false;
+    const oathlockFields = [
+      "tool_name",
+      "tool_input_summary",
+      "tool_output_summary",
+      "files_read",
+      "files_written",
+      "shell_commands",
+      "errors",
+      "retries",
+      "token_usage",
+      "estimated_cost_usd",
+      "missing_metadata",
+    ];
+    return oathlockFields.filter((field) => field in step).length >= 3;
+  });
 }
 
 // Compute run totals from steps when a pasted trace omits them, so the adapter
@@ -663,6 +673,38 @@ export function analyzeOathlockTraceV0(parsed: unknown): OathlockClinicResult {
       "Findings are derived from the trace structure (repeated reads, retries, errors, bloated output, absent usage). Only detectors with evidence in this trace are shown.",
     ],
   };
+}
+
+export type ClinicAnalysisResult =
+  | { format: "oathlock_v0"; result: OathlockClinicResult }
+  | { format: "legacy_prompt_blocks"; result: AnalyzeResult };
+
+export function analyzeClinicTrace(
+  parsed: unknown,
+  opts?: { inputPricePerMillion?: number },
+): ClinicAnalysisResult {
+  if (isOathlockTraceV0(parsed)) {
+    try {
+      return { format: "oathlock_v0", result: analyzeOathlockTraceV0(parsed) };
+    } catch (error) {
+      if (error instanceof TraceFormatError) {
+        throw new TraceFormatError(UNSUPPORTED_TRACE_MESSAGE);
+      }
+      throw error;
+    }
+  }
+
+  try {
+    return {
+      format: "legacy_prompt_blocks",
+      result: analyzeRepeatedContext(parsed, opts),
+    };
+  } catch (error) {
+    if (error instanceof TraceFormatError) {
+      throw new TraceFormatError(UNSUPPORTED_TRACE_MESSAGE);
+    }
+    throw error;
+  }
 }
 
 // --- Browser-safe OathLock sample builders ---------------------------------
