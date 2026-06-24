@@ -6,6 +6,7 @@ import Logo from "@/components/Logo";
 
 const links = [
   { href: "/report/sample", label: "Blackbox Report" },
+  { href: "/report/full-chain-demo", label: "Full-chain demo" },
   { href: "/demo", label: "Demo" },
   { href: "/detectors", label: "Detectors" },
   { href: "/evidence", label: "Evidence" },
@@ -43,7 +44,7 @@ export default function Nav() {
             href="/trace-audit"
             className="bg-lime text-white px-4 py-1.5 rounded-md font-semibold text-sm hover:bg-[#64131f] transition-colors"
           >
-            Upload trace/log
+            Request audit
           </Link>
         </div>
       </div>
