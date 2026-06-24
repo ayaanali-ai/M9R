@@ -9,11 +9,20 @@ import {
   buildGenericCodingAgentSample,
   buildClaudeCodeStyleSample,
   buildCodexOtelStyleSample,
+  buildOathlockCleanSample,
+  buildOathlockMessySample,
+  isOathlockTraceV0,
+  analyzeOathlockTraceV0,
   TraceFormatError,
   type AnalyzeResult,
   type RepeatedContextFinding,
   type PreventionPlan,
+  type OathlockClinicResult,
+  type OathlockClinicFinding,
 } from "@/lib/clinicAnalyzer";
+
+const UNSUPPORTED_TRACE_MESSAGE =
+  "This trace does not match the legacy prompt-block format or the OathLock trace v0 format. Use /trace-audit to submit it for manual review, or load a sample trace.";
 
 const DEFAULT_PRICE = 2.5;
 const MAX_BYTES = 2 * 1024 * 1024;
@@ -35,6 +44,22 @@ type SampleDef = {
 };
 
 const SAMPLE_DEFS: SampleDef[] = [
+  {
+    key: "oathlock-clean",
+    label: "Clean OathLock coding-agent trace",
+    status: "OathLock trace v0",
+    statusLive: true,
+    caveat: "Synthetic OathLock trace v0. Clean run — few findings. Not customer data.",
+    build: buildOathlockCleanSample,
+  },
+  {
+    key: "oathlock-messy",
+    label: "Messy OathLock coding-agent trace",
+    status: "OathLock trace v0",
+    statusLive: true,
+    caveat: "Synthetic OathLock trace v0. Messy run — repeated context, retries, bloat. Not customer data.",
+    build: buildOathlockMessySample,
+  },
   {
     key: "runleak",
     label: "OathLock sample trace",
@@ -143,6 +168,7 @@ export default function ClinicPage() {
   const [traceText, setTraceText] = useState("");
   const [priceInput, setPriceInput] = useState(String(DEFAULT_PRICE));
   const [result, setResult] = useState<AnalyzeResult | null>(null);
+  const [oathlockResult, setOathlockResult] = useState<OathlockClinicResult | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [copied, setCopied] = useState(false);
   const [loadedSample, setLoadedSample] = useState<string | null>(null);
@@ -153,6 +179,7 @@ export default function ClinicPage() {
     setTraceText(JSON.stringify(sample.build(), null, 2));
     setLoadedSample(key);
     setResult(null);
+    setOathlockResult(null);
     setError(null);
   }
 
@@ -160,6 +187,7 @@ export default function ClinicPage() {
     setTraceText("");
     setLoadedSample(null);
     setResult(null);
+    setOathlockResult(null);
     setError(null);
   }
 
@@ -168,6 +196,7 @@ export default function ClinicPage() {
     // 1. Size cap.
     if (new TextEncoder().encode(traceText).length > MAX_BYTES) {
       setResult(null);
+      setOathlockResult(null);
       setError(
         "Trace is too large to analyze in-browser (max 2 MB). Paste a smaller redacted excerpt.",
       );
@@ -176,6 +205,7 @@ export default function ClinicPage() {
     // 2. Empty.
     if (!traceText.trim()) {
       setResult(null);
+      setOathlockResult(null);
       setError("Paste a trace or load the sample first.");
       return;
     }
@@ -185,25 +215,40 @@ export default function ClinicPage() {
       parsed = JSON.parse(traceText);
     } catch {
       setResult(null);
+      setOathlockResult(null);
       setError(
         "That doesn't look like valid JSON. Check for a missing comma or bracket, or load the sample trace.",
       );
       return;
     }
-    // 4. Analyze.
+    // 4. Format detection — OathLock trace v0 routes through the coding-agent
+    //    detectors; everything else uses the legacy prompt-block path.
+    if (isOathlockTraceV0(parsed)) {
+      try {
+        const res = analyzeOathlockTraceV0(parsed);
+        setOathlockResult(res);
+        setResult(null);
+        setError(null);
+      } catch {
+        setResult(null);
+        setOathlockResult(null);
+        setError(UNSUPPORTED_TRACE_MESSAGE);
+      }
+      return;
+    }
+    // 5. Legacy prompt-block path.
     const parsedPrice = parseFloat(priceInput);
     const price = Number.isFinite(parsedPrice) && parsedPrice > 0 ? parsedPrice : DEFAULT_PRICE;
     try {
       const res = analyzeRepeatedContext(parsed, { inputPricePerMillion: price });
       setResult(res);
+      setOathlockResult(null);
       setError(null);
     } catch (err) {
       setResult(null);
+      setOathlockResult(null);
       if (err instanceof TraceFormatError) {
-        setError(
-          err.message +
-            " OathLock works today with legacy engine JSON traces that include steps and prompt blocks. Try the sample trace to see the shape.",
-        );
+        setError(UNSUPPORTED_TRACE_MESSAGE);
       } else {
         setError("Unexpected analyzer error. Try the sample trace, or simplify your input.");
       }
@@ -247,7 +292,7 @@ export default function ClinicPage() {
             Paste a redacted AI trace or log. OathLock reconstructs the available action chain and identifies supported cost/context findings.
           </p>
           <p className="mt-2 text-xs text-muted leading-relaxed">
-            Legacy engine JSON works today. Coding-agent trace shapes are being tested next.
+            Supports OathLock trace v0 (coding-agent detectors) and legacy prompt-block JSON.
           </p>
           <div className="mt-4 flex flex-wrap gap-2">
             {statusBadges.map((b) => (
@@ -363,13 +408,15 @@ export default function ClinicPage() {
           {/* Results card */}
           <div>
             <h2 className="text-xs font-mono text-muted uppercase tracking-wider mb-3">
-              {result ? "Custody Report" : "Report"}
+              {result || oathlockResult ? "Custody Report" : "Report"}
             </h2>
 
             {error ? (
               <div className="bg-red/5 border border-red/20 rounded-lg p-4">
                 <div className="text-sm text-red leading-relaxed">{error}</div>
               </div>
+            ) : oathlockResult ? (
+              <OathlockReport result={oathlockResult} />
             ) : !result ? (
               <div className="h-64 md:h-80 bg-[#0d0d0d] border border-[#1a1a1a] rounded-lg flex items-center justify-center">
                 <p className="text-sm text-muted text-center px-6">
@@ -417,6 +464,110 @@ export default function ClinicPage() {
         </div>
       </main>
       <Footer />
+    </div>
+  );
+}
+
+function OathlockReport({ result }: { result: OathlockClinicResult }) {
+  return (
+    <div className="space-y-4 max-h-[40rem] overflow-y-auto pr-1">
+      <div className="bg-[#0d0d0d] border border-[#1a1a1a] rounded-xl p-5">
+        <div className="flex flex-wrap items-center gap-2 mb-4">
+          <span className="text-sm font-semibold">OathLock trace v0</span>
+          {result.variant && (
+            <span className="inline-flex items-center px-2 py-0.5 rounded text-[11px] font-mono border border-lime/40 bg-lime/5 text-lime uppercase tracking-wider">
+              {result.variant}
+            </span>
+          )}
+          <span className="inline-flex items-center px-2 py-0.5 rounded text-[11px] font-mono border border-[#222] bg-[#0d0d0d] text-muted">
+            {result.stepCount} steps
+          </span>
+          <span className="inline-flex items-center px-2 py-0.5 rounded text-[11px] font-mono border border-[#222] bg-[#0d0d0d] text-muted">
+            {result.findingCount} findings
+          </span>
+        </div>
+        {result.taskSummary && (
+          <p className="text-xs text-muted leading-relaxed mb-2">
+            <span className="text-white">Task: </span>
+            {result.taskSummary}
+          </p>
+        )}
+        <div className="bg-[#111] border border-[#222] rounded-lg p-3 text-xs text-muted leading-relaxed">
+          <span className="text-white font-semibold">Missing metadata. </span>
+          {result.missingMetadataNote}
+        </div>
+      </div>
+
+      {result.findingCount === 0 ? (
+        <div className="bg-[#0d0d0d] border border-[#1a1a1a] rounded-xl p-5">
+          <div className="flex items-center gap-2 text-sm font-semibold mb-3">
+            <span className="w-2 h-2 rounded-full bg-green" />
+            No coding-agent waste findings
+          </div>
+          <p className="text-xs text-muted leading-relaxed">
+            No detector found evidence in this trace. This does not prove the run was clean — only
+            that no supported detector fired on the provided fields.
+          </p>
+        </div>
+      ) : (
+        result.findings.map((f) => <OathlockFindingCard key={f.type} finding={f} />)
+      )}
+
+      <CaveatsBox caveats={result.caveats} />
+    </div>
+  );
+}
+
+function OathlockFindingCard({ finding }: { finding: OathlockClinicFinding }) {
+  return (
+    <div className="bg-[#0d0d0d] border border-[#1a1a1a] rounded-xl p-5">
+      <div className="flex flex-wrap items-center gap-2 mb-3">
+        <span className="text-sm font-semibold">{finding.title}</span>
+        <span className="font-mono text-[10px] text-muted">{finding.type}</span>
+        <span
+          className={`inline-flex items-center gap-1 px-2 py-0.5 rounded text-[11px] font-mono border ${severityClasses(
+            finding.severity,
+          )}`}
+        >
+          <span className="w-1 h-1 rounded-full bg-current" />
+          {finding.severity}
+        </span>
+        <span className="inline-flex items-center px-2 py-0.5 rounded text-[11px] font-mono border border-[#222] bg-[#0d0d0d] text-muted">
+          confidence: {finding.confidence}
+        </span>
+      </div>
+      <p className="text-xs text-muted leading-relaxed mb-3">{finding.summary}</p>
+      {finding.evidence.length > 0 && (
+        <div className="mb-3">
+          <div className="text-[11px] font-mono text-muted uppercase tracking-wider mb-1">Evidence</div>
+          <ul className="space-y-1">
+            {finding.evidence.map((e, i) => (
+              <li key={i} className="text-xs text-muted flex items-start gap-2 leading-relaxed">
+                <span className="text-muted shrink-0 mt-0.5">○</span>
+                <span>{e}</span>
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
+      {finding.affectedFields.length > 0 && (
+        <p className="text-[11px] font-mono text-muted mb-3">
+          Affected: {finding.affectedFields.join(", ")}
+        </p>
+      )}
+      {finding.preventionPlan.length > 0 && (
+        <div className="border-t border-[#1a1a1a] pt-3">
+          <div className="text-[11px] font-mono text-muted uppercase tracking-wider mb-1">Prevention</div>
+          <ul className="space-y-1">
+            {finding.preventionPlan.map((p, i) => (
+              <li key={i} className="text-xs text-muted flex items-start gap-2 leading-relaxed">
+                <span className="text-lime shrink-0 mt-0.5">›</span>
+                <span>{p}</span>
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
     </div>
   );
 }
@@ -583,3 +734,4 @@ function Stat({
     </div>
   );
 }
+
