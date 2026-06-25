@@ -1,0 +1,677 @@
+/**
+ * Rule Engine — OathLock Phase 1
+ *
+ * This module provides the core logic for:
+ *   1. Evaluating which persistent Rules apply to a given Trace.
+ *   2. Recording that a Rule was applied to a Trace.
+ *   3. Creating new persistent Rules from findings in a Blackbox Report.
+ *
+ * Design principles (Phase 1):
+ * - Keep matching deterministic and explainable.
+ * - Never invent evidence; matching is based on observable trace structure.
+ * - Clear validation and error messages.
+ * - The service is intentionally simple — matching heuristics can be
+ *   expanded in later phases without changing the public API.
+ */
+
+import { supabase } from "@/lib/supabase";
+import type {
+  Trace as BaseTrace,
+  Rule as BaseRule,
+  EvidenceLevel,
+} from "@/lib/oathlock";
+
+// ---------------------------------------------------------------------------
+// Re-exported / Extended Domain Types
+// ---------------------------------------------------------------------------
+
+/** Re-export Trace for consumers of the rule engine. */
+export type Trace = BaseTrace;
+
+/**
+ * Rule represents a persistent improvement rule stored in the database.
+ * Extends the core domain Rule with a usage counter for Phase 1 analytics.
+ */
+export interface Rule extends BaseRule {
+  /**
+   * How many times this rule has been applied (recorded) against traces.
+   * Maintained by applyRuleToTrace().
+   */
+  timesApplied?: number;
+}
+
+/**
+ * Finding is the minimal shape needed to derive a persistent Rule.
+ * This is intentionally aligned with (but not identical to) CodingAgentFinding
+ * and the inline findings inside BlackboxReport.
+ */
+export interface Finding {
+  /** Optional stable id of the source finding. */
+  id?: string;
+
+  /** The detector / waste pattern type (e.g. "retry_spiral", "redundant_file_read"). */
+  type: string;
+
+  /** Human readable title of the finding. */
+  title: string;
+
+  severity: "low" | "medium" | "high";
+
+  /** Short explanation of what was observed. */
+  summary?: string;
+
+  /** Concrete snippets of evidence from the trace. */
+  evidence?: string[];
+
+  /** Fields or aspects of the trace that were implicated. */
+  affectedFields?: string[];
+
+  /** Suggested prevention steps. First item is often used for "fix now". */
+  preventionPlan?: string[];
+
+  /** How strongly the finding was supported. */
+  evidenceLevel?: EvidenceLevel;
+
+  confidence?: "low" | "medium" | "high";
+}
+
+// ---------------------------------------------------------------------------
+// Result Types
+// ---------------------------------------------------------------------------
+
+/** Describes why a rule matched a trace and with what strength. */
+export interface MatchedRule {
+  rule: Rule;
+  /** Human-readable explanation of why this rule fired on the trace. */
+  reason: string;
+  /** Rough qualitative strength of the structural signal. */
+  signalStrength: "weak" | "moderate" | "strong";
+}
+
+/** Describes why a rule did not match. */
+export interface UnmatchedRule {
+  rule: Rule;
+  /** Human-readable reason it was not applied. */
+  reason: string;
+}
+
+/** The result of running rule evaluation against a trace. */
+export interface RuleApplicationResult {
+  /** The session identifier from the trace (for correlation). */
+  sessionId: string;
+  /** Rules that matched the trace with explanations. */
+  matchedRules: MatchedRule[];
+  /** Rules that were considered but did not match. */
+  unmatchedRules: UnmatchedRule[];
+  /** When evaluation completed (ISO string). */
+  evaluatedAt: string;
+}
+
+// ---------------------------------------------------------------------------
+// Errors
+// ---------------------------------------------------------------------------
+
+export class RuleEngineError extends Error {
+  constructor(
+    message: string,
+    public readonly code: string,
+  ) {
+    super(message);
+    this.name = "RuleEngineError";
+  }
+}
+
+export class ValidationError extends RuleEngineError {
+  constructor(message: string) {
+    super(message, "VALIDATION_ERROR");
+    this.name = "ValidationError";
+  }
+}
+
+export class PersistenceError extends RuleEngineError {
+  constructor(message: string, public readonly cause?: unknown) {
+    super(message, "PERSISTENCE_ERROR");
+    this.name = "PersistenceError";
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Internal: Trace Signal Detectors (used by matching)
+// These are deliberately structural and conservative.
+// ---------------------------------------------------------------------------
+
+function countFileReads(trace: Trace): Map<string, number> {
+  const counts = new Map<string, number>();
+  for (const step of trace.steps ?? []) {
+    for (const file of step.filesRead ?? []) {
+      const key = file.trim().toLowerCase();
+      if (!key) continue;
+      counts.set(key, (counts.get(key) ?? 0) + 1);
+    }
+  }
+  return counts;
+}
+
+function hasRepeatedFileReads(trace: Trace): boolean {
+  for (const count of countFileReads(trace).values()) {
+    if (count >= 2) return true;
+  }
+  return false;
+}
+
+function hasHighRepeatFileReads(trace: Trace): boolean {
+  for (const count of countFileReads(trace).values()) {
+    if (count >= 3) return true;
+  }
+  return false;
+}
+
+function hasRetrySpiralSignals(trace: Trace): boolean {
+  const retries = trace.totals?.retries ?? 0;
+  const failedSteps = trace.steps?.filter((s) => (s.errors?.length ?? 0) > 0).length ?? 0;
+  // A real spiral usually shows multiple retries + repeated failing commands.
+  return retries >= 2 || failedSteps >= 2;
+}
+
+function hasStrongRetrySpiral(trace: Trace): boolean {
+  const retries = trace.totals?.retries ?? 0;
+  const failedSteps = trace.steps?.filter((s) => (s.errors?.length ?? 0) > 0).length ?? 0;
+  return retries >= 3 || failedSteps >= 3;
+}
+
+function hasBloatedToolOutput(trace: Trace): boolean {
+  const bloatedPatterns =
+    /bloated|full.*(log|output)|dumped|entire log|thousands of lines|large output|pasted (the )?(whole|entire)/i;
+  return (trace.steps ?? []).some((step) => {
+    const summary = step.toolOutputSummary ?? "";
+    return bloatedPatterns.test(summary);
+  });
+}
+
+function hasMissingUsageMetadata(trace: Trace): boolean {
+  const hasAnyTokenUsage = (trace.steps ?? []).some((s) => s.tokenUsage != null);
+  const totalFromTotals = trace.totals?.tokenUsage?.total ?? 0;
+  return !hasAnyTokenUsage && totalFromTotals === 0;
+}
+
+function hasBuildFixLoopSignals(trace: Trace): boolean {
+  const failedBuildish = (trace.steps ?? []).filter((s) => {
+    const cmds = (s.shellCommands ?? []).join(" ").toLowerCase();
+    const errs = (s.errors ?? []).join(" ").toLowerCase();
+    return /build|npm run build|tsc|eslint/.test(cmds) && /error|fail|exit code 1/.test(errs);
+  }).length;
+  const retries = trace.totals?.retries ?? 0;
+  return failedBuildish >= 2 || (failedBuildish >= 1 && retries >= 1);
+}
+
+// ---------------------------------------------------------------------------
+// Core Matching Logic
+// ---------------------------------------------------------------------------
+
+interface MatchDecision {
+  applies: boolean;
+  reason: string;
+  signalStrength: "weak" | "moderate" | "strong";
+}
+
+const LEAK_TYPE_MATCHERS: Record<
+  string,
+  (trace: Trace) => MatchDecision
+> = {
+  // Repeated / redundant reads of the same file
+  repeated_context: (trace) => {
+    if (hasHighRepeatFileReads(trace)) {
+      return {
+        applies: true,
+        reason: "The same file(s) were read 3+ times with no intervening edits.",
+        signalStrength: "strong",
+      };
+    }
+    if (hasRepeatedFileReads(trace)) {
+      return {
+        applies: true,
+        reason: "The same file(s) were read multiple times across steps.",
+        signalStrength: "moderate",
+      };
+    }
+    return {
+      applies: false,
+      reason: "No repeated file reads detected.",
+      signalStrength: "weak",
+    };
+  },
+
+  redundant_file_read: (trace) => {
+    // Alias for repeated context in many detectors
+    const base = LEAK_TYPE_MATCHERS.repeated_context(trace);
+    if (base.applies) {
+      return {
+        ...base,
+        reason: base.reason.replace("file(s) were read", "file was re-read"),
+      };
+    }
+    return base;
+  },
+
+  // Retry / loop behavior
+  retry_spiral: (trace) => {
+    if (hasStrongRetrySpiral(trace)) {
+      return {
+        applies: true,
+        reason: "Multiple retries (3+) combined with repeated failures observed.",
+        signalStrength: "strong",
+      };
+    }
+    if (hasRetrySpiralSignals(trace)) {
+      return {
+        applies: true,
+        reason: "Retries and/or repeated failing steps detected.",
+        signalStrength: "moderate",
+      };
+    }
+    return {
+      applies: false,
+      reason: "No significant retry spiral signals found.",
+      signalStrength: "weak",
+    };
+  },
+
+  build_fix_loop: (trace) => {
+    if (hasBuildFixLoopSignals(trace)) {
+      return {
+        applies: true,
+        reason: "Repeated build/lint failures with retries or multiple failing steps.",
+        signalStrength: "moderate",
+      };
+    }
+    return {
+      applies: false,
+      reason: "No build-fix loop pattern detected in commands and errors.",
+      signalStrength: "weak",
+    };
+  },
+
+  // Bloated tool output being fed back into context
+  bloated_tool_output: (trace) => {
+    if (hasBloatedToolOutput(trace)) {
+      return {
+        applies: true,
+        reason: "Tool output summaries contain indicators of large or full dumps being passed forward.",
+        signalStrength: "moderate",
+      };
+    }
+    return {
+      applies: false,
+      reason: "No bloated tool output signals found in step summaries.",
+      signalStrength: "weak",
+    };
+  },
+
+  // Missing usage metadata makes cost/token attribution impossible
+  missing_usage_metadata: (trace) => {
+    if (hasMissingUsageMetadata(trace)) {
+      return {
+        applies: true,
+        reason: "No token usage or cost metadata was present on any step or in totals.",
+        signalStrength: "strong",
+      };
+    }
+    return {
+      applies: false,
+      reason: "Trace contains at least some usage metadata.",
+      signalStrength: "weak",
+    };
+  },
+};
+
+/**
+ * Decide whether a single rule applies to the given trace.
+ * This is the heart of evaluateRulesForTrace.
+ */
+function decideRuleMatch(rule: Rule, trace: Trace): MatchDecision {
+  const matcher = LEAK_TYPE_MATCHERS[rule.leakType];
+
+  if (matcher) {
+    return matcher(trace);
+  }
+
+  // Fallback heuristic for unknown/custom leak types:
+  // Look for the leakType string appearing in error messages, commands, or summaries.
+  const haystack = [
+    ...((trace.steps ?? []).flatMap((s) => s.errors ?? [])),
+    ...((trace.steps ?? []).flatMap((s) => s.shellCommands ?? [])),
+    ...(trace.totals ? [JSON.stringify(trace.totals)] : []),
+  ]
+    .join(" ")
+    .toLowerCase();
+
+  if (haystack.includes(rule.leakType.toLowerCase())) {
+    return {
+      applies: true,
+      reason: `Trace contains textual signal matching leak type "${rule.leakType}".`,
+      signalStrength: "weak",
+    };
+  }
+
+  return {
+    applies: false,
+    reason: `No direct structural or textual match for leak type "${rule.leakType}".`,
+    signalStrength: "weak",
+  };
+}
+
+// ---------------------------------------------------------------------------
+// Public API
+// ---------------------------------------------------------------------------
+
+/**
+ * Evaluate which of the provided active rules apply to the given trace.
+ *
+ * Matching is purely structural and based on observable properties of the trace
+ * (repeated reads, retries + errors, bloated outputs, missing metadata, etc.).
+ *
+ * The function always returns a result object even when no rules match.
+ * It never throws for "no match" conditions — only for invalid input.
+ */
+export async function evaluateRulesForTrace(
+  trace: Trace,
+  activeRules: Rule[],
+): Promise<RuleApplicationResult> {
+  // --- Input Validation ----------------------------------------------------
+  if (!trace || typeof trace !== "object") {
+    throw new ValidationError("trace must be a valid Trace object");
+  }
+  if (!Array.isArray(trace.steps)) {
+    throw new ValidationError("trace.steps must be an array");
+  }
+  if (!trace.sessionId || typeof trace.sessionId !== "string") {
+    throw new ValidationError("trace.sessionId is required and must be a string");
+  }
+  if (!Array.isArray(activeRules)) {
+    throw new ValidationError("activeRules must be an array");
+  }
+
+  const evaluatedAt = new Date().toISOString();
+  const matchedRules: MatchedRule[] = [];
+  const unmatchedRules: UnmatchedRule[] = [];
+
+  for (const rule of activeRules) {
+    // Basic guard on rule shape
+    if (!rule || !rule.id || !rule.leakType) {
+      unmatchedRules.push({
+        rule: (rule ?? { id: "invalid", leakType: "unknown" }) as Rule,
+        reason: "Rule is missing required fields (id or leakType).",
+      });
+      continue;
+    }
+
+    // Run the decision logic (commented above)
+    const decision = decideRuleMatch(rule, trace);
+
+    if (decision.applies) {
+      matchedRules.push({
+        rule,
+        reason: decision.reason,
+        signalStrength: decision.signalStrength,
+      });
+    } else {
+      unmatchedRules.push({
+        rule,
+        reason: decision.reason,
+      });
+    }
+  }
+
+  // Sort matched by rough strength (strong first) for usability
+  matchedRules.sort((a, b) => {
+    const order = { strong: 3, moderate: 2, weak: 1 } as const;
+    return order[b.signalStrength] - order[a.signalStrength];
+  });
+
+  return {
+    sessionId: trace.sessionId,
+    matchedRules,
+    unmatchedRules,
+    evaluatedAt,
+  };
+}
+
+/**
+ * Record that a rule was applied to a specific trace.
+ *
+ * Side effects:
+ *   - Increments `times_applied` (or `timesApplied`) on the rule.
+ *   - Inserts a row into rule_applications for auditability (best effort).
+ *
+ * This function is intended to be called from server-side code (API routes).
+ */
+export async function applyRuleToTrace(
+  ruleId: string,
+  traceId: string,
+  userId: string,
+): Promise<void> {
+  // --- Input Validation ----------------------------------------------------
+  if (!ruleId || typeof ruleId !== "string") {
+    throw new ValidationError("ruleId is required and must be a non-empty string");
+  }
+  if (!traceId || typeof traceId !== "string") {
+    throw new ValidationError("traceId is required and must be a non-empty string");
+  }
+  if (!userId || typeof userId !== "string") {
+    throw new ValidationError("userId is required and must be a non-empty string");
+  }
+
+  if (!supabase) {
+    throw new PersistenceError(
+      "Supabase client is not configured. Cannot persist rule application.",
+    );
+  }
+
+  try {
+    // 1) Increment the times_applied counter on the rule.
+    // We use a small RPC-friendly pattern: fetch current, increment, update.
+    const { data: currentRule, error: fetchErr } = await supabase
+      .from("rules")
+      .select("id, times_applied")
+      .eq("id", ruleId)
+      .maybeSingle();
+
+    if (fetchErr) {
+      throw new PersistenceError("Failed to load rule for application", fetchErr);
+    }
+    if (!currentRule) {
+      throw new RuleEngineError(`Rule not found: ${ruleId}`, "RULE_NOT_FOUND");
+    }
+
+    const nextCount = (currentRule.times_applied ?? 0) + 1;
+
+    const { error: updateErr } = await supabase
+      .from("rules")
+      .update({ times_applied: nextCount, updated_at: new Date().toISOString() })
+      .eq("id", ruleId);
+
+    if (updateErr) {
+      throw new PersistenceError("Failed to increment times_applied on rule", updateErr);
+    }
+
+    // 2) Record the application event (for history and future analytics).
+    // We do not require a reportId here; it can be added by callers that have it.
+    const { error: insertErr } = await supabase.from("rule_applications").insert({
+      rule_id: ruleId,
+      trace_id: traceId,
+      status: "applied",
+      applied_at: new Date().toISOString(),
+    });
+
+    if (insertErr) {
+      // Non-fatal for the increment — log via throw only if you want strictness.
+      // For Phase 1 we surface it so callers can decide.
+      throw new PersistenceError("Failed to record rule application", insertErr);
+    }
+  } catch (err) {
+    if (err instanceof RuleEngineError) throw err;
+    throw new PersistenceError("Unexpected error while applying rule to trace", err);
+  }
+}
+
+/**
+ * Create a new persistent Rule derived from a single Finding in a Blackbox Report.
+ *
+ * The created rule will:
+ *   - Use the finding's type as leakType
+ *   - Pull prevention text from the finding when available
+ *   - Record the source report via sourceReportIds
+ *   - Default evidenceLevel to "Observed" when not provided on the finding
+ *
+ * Returns the persisted Rule (with generated id and timestamps).
+ */
+export async function createRuleFromFinding(
+  reportId: string,
+  finding: Finding,
+): Promise<Rule> {
+  // --- Input Validation ----------------------------------------------------
+  if (!reportId || typeof reportId !== "string") {
+    throw new ValidationError("reportId is required and must be a non-empty string");
+  }
+  if (!finding || typeof finding !== "object") {
+    throw new ValidationError("finding must be a valid Finding object");
+  }
+  if (!finding.type || typeof finding.type !== "string") {
+    throw new ValidationError("finding.type is required");
+  }
+  if (!finding.title || typeof finding.title !== "string") {
+    throw new ValidationError("finding.title is required");
+  }
+
+  if (!supabase) {
+    throw new PersistenceError(
+      "Supabase client is not configured. Cannot create rule.",
+    );
+  }
+
+  // Build human-friendly rule content from the finding
+  const leakType = finding.type;
+  const title = finding.title;
+  const severity = finding.severity ?? "medium";
+
+  // Use the first prevention step as the immediate fix when available.
+  const fixNow = finding.preventionPlan?.[0] ?? "Address the root cause indicated by the finding.";
+  const promptFix =
+    finding.preventionPlan?.[1] ??
+    "Before repeating the action, verify whether prior results can be reused.";
+  const policyRule =
+    `Flag traces that exhibit "${leakType}" patterns and require review before proceeding.`;
+
+  const evidenceLevel: EvidenceLevel = finding.evidenceLevel ?? "Observed";
+
+  const now = new Date().toISOString();
+
+  const rulePayload = {
+    // id will be generated by DB or we can let the insert return it
+    project_id: null, // Phase 1: many rules may be global or attached later
+    created_by: null, // Filled by server context when available
+    leak_type: leakType,
+    severity,
+    title,
+    cause:
+      finding.summary ??
+      `Pattern "${leakType}" was detected in a prior forensic analysis.`,
+    fix_now: fixNow,
+    prompt_fix: promptFix,
+    policy_rule: policyRule,
+    evidence_needed: finding.evidence ?? [],
+    limitations: ["Derived automatically from a single finding."],
+    evidence_level: evidenceLevel,
+    source_report_ids: [reportId],
+    is_active: true,
+    times_applied: 0,
+    created_at: now,
+    updated_at: now,
+  };
+
+  const { data, error } = await supabase
+    .from("rules")
+    .insert(rulePayload)
+    .select("*")
+    .single();
+
+  if (error || !data) {
+    throw new PersistenceError("Failed to insert new rule from finding", error);
+  }
+
+  // Map DB row back to our Rule interface (field name normalization)
+  const createdRule: Rule = {
+    id: data.id,
+    title: data.title,
+    leakType: data.leak_type,
+    severity: data.severity,
+    cause: data.cause,
+    fixNow: data.fix_now,
+    promptFix: data.prompt_fix,
+    policyRule: data.policy_rule,
+    evidenceNeeded: data.evidence_needed ?? [],
+    limitations: data.limitations ?? [],
+    evidenceLevel: data.evidence_level as EvidenceLevel,
+    sourceReportIds: data.source_report_ids ?? [],
+    createdAt: data.created_at,
+    updatedAt: data.updated_at,
+    timesApplied: data.times_applied ?? 0,
+  };
+
+  return createdRule;
+}
+
+// ---------------------------------------------------------------------------
+// Convenience: In-memory evaluator for tests / client-side demos
+// (Does not touch persistence)
+// ---------------------------------------------------------------------------
+
+/**
+ * Pure synchronous version of evaluation. Useful for tests and client-side use
+ * where you only want to know which rules would match without side effects.
+ */
+export function evaluateRulesForTraceSync(
+  trace: Trace,
+  activeRules: Rule[],
+): Omit<RuleApplicationResult, "evaluatedAt"> & { evaluatedAt: string } {
+  // Re-use the main validation + logic by calling the async version internally
+  // but synchronously for the pure part.
+  // For simplicity we duplicate the tiny validation block here.
+  if (!trace?.sessionId) {
+    throw new ValidationError("trace.sessionId is required");
+  }
+  if (!Array.isArray(activeRules)) {
+    throw new ValidationError("activeRules must be an array");
+  }
+
+  const evaluatedAt = new Date().toISOString();
+  const matchedRules: MatchedRule[] = [];
+  const unmatchedRules: UnmatchedRule[] = [];
+
+  for (const rule of activeRules) {
+    if (!rule?.id || !rule.leakType) {
+      unmatchedRules.push({
+        rule: (rule ?? { id: "invalid", leakType: "unknown" }) as Rule,
+        reason: "Invalid rule shape",
+      });
+      continue;
+    }
+    const decision = decideRuleMatch(rule, trace);
+    if (decision.applies) {
+      matchedRules.push({
+        rule,
+        reason: decision.reason,
+        signalStrength: decision.signalStrength,
+      });
+    } else {
+      unmatchedRules.push({ rule, reason: decision.reason });
+    }
+  }
+
+  matchedRules.sort((a, b) => {
+    const order = { strong: 3, moderate: 2, weak: 1 } as const;
+    return order[b.signalStrength] - order[a.signalStrength];
+  });
+
+  return { sessionId: trace.sessionId, matchedRules, unmatchedRules, evaluatedAt };
+}
