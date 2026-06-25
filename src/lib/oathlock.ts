@@ -475,6 +475,10 @@ export type SecuritySignalKind =
   | "policy_violation"
   | "unusual_model_switch"
   | "sensitive_data_access"
+  // --- MTM (model-to-model) signals — see lib/mtm-signals.ts ---------------
+  | "high_volume_queries"
+  | "possible_distillation"
+  | "missing_credentials"
   | "other";
 
 /**

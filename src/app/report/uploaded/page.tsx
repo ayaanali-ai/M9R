@@ -1,0 +1,256 @@
+"use client";
+
+/**
+ * Blackbox Report — for a freshly uploaded trace.
+ *
+ * This is the destination of the upload page's "Generate Blackbox Report" CTA.
+ * The trace is handed off via sessionStorage (see lib/trace-handoff) so it
+ * arrives here "pre-loaded" — the user lands straight on a generating report,
+ * no re-entry of data required.
+ *
+ * States: generating → report (success) → no-trace / error fallbacks. Each one
+ * gives the user a clear way forward (back to upload).
+ */
+
+import { useEffect, useRef, useState } from "react";
+import Link from "next/link";
+import { generateBlackboxReport, type BlackboxReport } from "@/lib/blackbox-report";
+import { normalizeToTrace } from "@/lib/normalize-trace";
+import { computeTraceMetrics, formatTokens, formatUsd, type TraceMetrics } from "@/lib/trace-metrics";
+import { BlackboxReportView, ReportLoadingState } from "@/components/BlackboxReportView";
+import { recordRun, buildRunRecord } from "@/lib/run-history";
+import { takePendingTrace } from "@/lib/trace-handoff";
+
+type ViewState =
+  | { kind: "loading" }
+  | { kind: "empty" }
+  | { kind: "error"; message: string }
+  | { kind: "ready"; report: BlackboxReport; usage: TraceMetrics; fileName: string | null };
+
+export default function UploadedReportPage() {
+  const [state, setState] = useState<ViewState>({ kind: "loading" });
+  // Guard against React 18 StrictMode double-invocation consuming the hand-off
+  // twice (takePendingTrace clears storage on read).
+  const startedRef = useRef(false);
+
+  useEffect(() => {
+    if (startedRef.current) return;
+    startedRef.current = true;
+
+    const pending = takePendingTrace();
+
+    (async () => {
+      if (!pending) {
+        setState({ kind: "empty" });
+        return;
+      }
+      try {
+        const trace = normalizeToTrace(JSON.parse(pending.raw));
+        const report = await generateBlackboxReport(trace);
+        const usage = computeTraceMetrics(trace);
+
+        // Record the run so it shows up in the Improvement / history views.
+        recordRun(
+          buildRunRecord({
+            metrics: usage,
+            sessionId: report.traceSessionId,
+            taskSummary: trace.taskSummary || "Untitled run",
+            findings: report.findings.length,
+            highSeverity: report.findings.filter((f) => f.severity === "high").length,
+            rulesApplied: 0,
+            highSeverityAddressed: 0,
+          }),
+        );
+
+        setState({ kind: "ready", report, usage, fileName: pending.fileName });
+      } catch (err) {
+        setState({
+          kind: "error",
+          message:
+            err instanceof Error
+              ? err.message
+              : "The trace could not be parsed into a report.",
+        });
+      }
+    })();
+  }, []);
+
+  return (
+    <main className="min-h-screen bg-[#0a0a0a] text-[#ededed]">
+      <div className="mx-auto max-w-5xl px-6 py-10">
+        {/* Breadcrumb / back affordance — always present so the user is never stuck. */}
+        <Link
+          href="/traces/upload"
+          className="inline-flex items-center gap-1.5 text-xs text-zinc-500 transition-colors hover:text-zinc-300"
+        >
+          <svg className="h-3 w-3" viewBox="0 0 12 12" fill="none" aria-hidden>
+            <path d="M7.5 2.5 4 6l3.5 3.5" stroke="currentColor" strokeWidth="1.3" strokeLinecap="round" strokeLinejoin="round" />
+          </svg>
+          Upload
+        </Link>
+
+        {state.kind === "loading" && (
+          <div className="mt-8">
+            <h1 className="text-2xl font-semibold tracking-tight">Generating report…</h1>
+            <p className="mt-2 text-sm text-zinc-500">
+              Running detectors over your trace. This takes a few seconds.
+            </p>
+            <div className="mt-8">
+              <ReportLoadingState />
+            </div>
+          </div>
+        )}
+
+        {state.kind === "empty" && (
+          <Fallback
+            title="No trace to report on"
+            body="This page renders a report from a trace you just uploaded. Head back and load one to get started."
+          />
+        )}
+
+        {state.kind === "error" && (
+          <Fallback
+            title="Couldn't generate the report"
+            body={state.message}
+            tone="error"
+          />
+        )}
+
+        {state.kind === "ready" && (
+          <div className="mt-7 space-y-6">
+            <header className="flex flex-wrap items-end justify-between gap-4">
+              <div>
+                <div className="text-[11px] font-medium uppercase tracking-[1.5px] text-zinc-600">
+                  Blackbox Report
+                </div>
+                <h1 className="mt-1.5 text-2xl font-semibold tracking-tight">
+                  {state.report.taskSummary || "Untitled run"}
+                </h1>
+                <p className="mt-1 font-mono text-[11px] text-zinc-600">
+                  {state.fileName ? `${state.fileName} · ` : ""}
+                  session {state.report.traceSessionId}
+                </p>
+              </div>
+              <Link href="/traces/upload" className="product-secondary">
+                Upload another
+              </Link>
+            </header>
+
+            <UsagePanel usage={state.usage} />
+
+            <BlackboxReportView report={state.report} label="Blackbox Report" />
+          </div>
+        )}
+      </div>
+    </main>
+  );
+}
+
+/** Centered fallback with a clear path back to the upload page. */
+function Fallback({
+  title,
+  body,
+  tone = "neutral",
+}: {
+  title: string;
+  body: string;
+  tone?: "neutral" | "error";
+}) {
+  return (
+    <div className="mt-24 flex flex-col items-center text-center">
+      <div
+        className={`flex h-11 w-11 items-center justify-center rounded-full ${
+          tone === "error" ? "bg-red-500/10 text-red-400" : "bg-white/[0.04] text-zinc-500"
+        }`}
+      >
+        <svg className="h-5 w-5" viewBox="0 0 20 20" fill="none" aria-hidden>
+          {tone === "error" ? (
+            <path d="M10 6.5v4M10 13.5h.01M10 2.5 2.5 15.5h15L10 2.5Z" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" />
+          ) : (
+            <path d="M10 7V3m0 0L7 6m3-3 3 3M4 12.5V15h12v-2.5" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" />
+          )}
+        </svg>
+      </div>
+      <h1 className="mt-4 text-lg font-semibold tracking-tight text-zinc-100">{title}</h1>
+      <p className="mt-1.5 max-w-sm text-sm leading-relaxed text-zinc-500">{body}</p>
+      <Link href="/traces/upload" className="product-primary mt-6">
+        Go to upload
+      </Link>
+    </div>
+  );
+}
+
+/**
+ * Honest token & cost panel — reports only what the trace actually contains,
+ * and says plainly when usage/cost metadata is missing rather than showing 0.
+ * (Mirrors the panel previously inlined on the upload page.)
+ */
+function UsagePanel({ usage }: { usage: TraceMetrics }) {
+  const retryPct = Math.round(usage.retryRate * 100);
+  return (
+    <div className="rounded-xl border border-[#222] bg-[#111] p-4">
+      <div className="mb-3 text-[11px] font-semibold uppercase tracking-[1px] text-zinc-500">
+        Token &amp; cost
+      </div>
+      <div className="grid grid-cols-2 gap-px overflow-hidden rounded-lg border border-[#222] bg-[#222] sm:grid-cols-4">
+        <UsageStat label="Total tokens" value={usage.hasTokenUsage ? formatTokens(usage.totalTokens) : "—"} />
+        <UsageStat
+          // Show the best available cost; flag clearly when it's estimated.
+          label={usage.costIsEstimated && !usage.hasCostData ? "Est. cost" : "Cost"}
+          value={formatUsd(usage.effectiveCostUsd)}
+          hint={usage.costIsEstimated ? "estimated from model pricing" : usage.hasCostData ? "recorded" : undefined}
+        />
+        <UsageStat label="Failed steps" value={`${usage.failedSteps}/${usage.stepCount}`} />
+        <UsageStat label="Retry rate" value={`${retryPct}%`} />
+      </div>
+
+      {/* Waste line — only shown when there were failures/retries to attribute. */}
+      {(usage.failedSteps > 0 || usage.retries > 0) && (
+        <div className="mt-3 flex items-start gap-2 rounded-lg border border-amber-500/20 bg-amber-500/[0.05] px-3 py-2.5">
+          <span className="mt-1 h-1.5 w-1.5 shrink-0 rounded-full bg-amber-400" aria-hidden />
+          <p className="text-xs leading-relaxed text-amber-200/90">
+            <span className="font-medium">
+              Estimated waste: {formatUsd(usage.wasteUsd)}
+              {usage.wasteTokens != null ? ` · ${formatTokens(usage.wasteTokens)} tokens` : ""}
+            </span>{" "}
+            <span className="text-amber-200/60">{usage.wasteNote}</span>
+          </p>
+        </div>
+      )}
+
+      {usage.usageCompleteness === "partial" && (
+        <p className="mt-3 text-xs leading-relaxed text-amber-300/80">
+          Token metadata is partial: {Math.round(usage.tokenCoverage * 100)}% of steps include usage
+          and {Math.round(usage.costCoverage * 100)}% include cost. Totals shown are recorded totals,
+          but per-step attribution and waste calculations may be incomplete.
+        </p>
+      )}
+
+      {(!usage.hasTokenUsage || !usage.hasCostData) && (
+        <p className="mt-3 text-xs leading-relaxed text-amber-300/80">
+          {!usage.hasTokenUsage && !usage.hasCostData
+            ? "No token or cost metadata in this trace — cost waste can't be measured. "
+            : !usage.hasTokenUsage
+              ? "No token usage recorded — token totals can't be measured. "
+              : "No cost field recorded — cost can't be measured. "}
+          <span className="text-zinc-500">
+            Add{" "}
+            <code className="rounded bg-zinc-800 px-1 py-0.5 text-zinc-300">token_usage</code> /{" "}
+            <code className="rounded bg-zinc-800 px-1 py-0.5 text-zinc-300">estimated_cost_usd</code>{" "}
+            to your steps to unlock this. We never estimate numbers the trace doesn&apos;t contain.
+          </span>
+        </p>
+      )}
+    </div>
+  );
+}
+
+function UsageStat({ label, value, hint }: { label: string; value: string; hint?: string }) {
+  return (
+    <div className="bg-[#0d0d0d] px-3 py-2.5">
+      <div className="text-lg font-semibold tabular-nums text-zinc-100">{value}</div>
+      <div className="text-[10px] uppercase tracking-wide text-zinc-500">{label}</div>
+      {hint && <div className="mt-0.5 text-[9px] text-zinc-600">{hint}</div>}
+    </div>
+  );
+}
