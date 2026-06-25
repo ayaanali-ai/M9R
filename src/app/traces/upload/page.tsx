@@ -170,9 +170,6 @@ export default function TraceUploadPage() {
   const [result, setResult] = useState<UploadedTrace | null>(null);
   const [error, setError] = useState<string | null>(null);
 
-  // The normalized trace captured at upload time, ready for report generation.
-  const [uploadedTrace, setUploadedTrace] = useState<Trace | null>(null);
-
   // --- Report state --------------------------------------------------------
   const [applyRules, setApplyRules] = useState(true);
   const [isGenerating, setIsGenerating] = useState(false);
@@ -210,7 +207,6 @@ export default function TraceUploadPage() {
     setRawJson(text);
     // A new trace invalidates any prior upload/report.
     setResult(null);
-    setUploadedTrace(null);
     resetReport();
   }
 
@@ -226,7 +222,6 @@ export default function TraceUploadPage() {
     setFileName(null);
     setRawJson("");
     setResult(null);
-    setUploadedTrace(null);
     setError(null);
     resetReport();
     if (fileInputRef.current) fileInputRef.current.value = "";
@@ -266,8 +261,6 @@ export default function TraceUploadPage() {
         return;
       }
       setResult(json.trace);
-      // Capture the normalized trace so the user can generate a report instantly.
-      setUploadedTrace(normalizeToTrace(parsed));
     } catch (err) {
       setError(err instanceof Error ? err.message : "Network error.");
     } finally {
@@ -275,18 +268,37 @@ export default function TraceUploadPage() {
     }
   }
 
+  // Parse + normalize the currently loaded JSON into a Trace (no DB needed).
+  // Returns null and sets a report error when the JSON is invalid.
+  function getLoadedTrace(): Trace | null {
+    if (!rawJson.trim()) {
+      setReportError("Provide a trace — choose a file or paste JSON.");
+      return null;
+    }
+    try {
+      return normalizeToTrace(JSON.parse(rawJson));
+    } catch {
+      setReportError("The trace is not valid JSON.");
+      return null;
+    }
+  }
+
   // Generate the real Blackbox Report (+ optional Before/After via rules).
+  // Decoupled from DB upload: works directly from the loaded/pasted trace, so
+  // you can test reports without valid Supabase user/project IDs.
   async function generateReport() {
-    if (!uploadedTrace) return;
     setReportError(null);
+    const trace = getLoadedTrace();
+    if (!trace) return;
+
     setIsGenerating(true);
     try {
-      const before = await generateBlackboxReport(uploadedTrace);
+      const before = await generateBlackboxReport(trace);
       setBeforeReport(before);
 
       if (applyRules) {
         // Pass the report so rule matching is consistent with what it surfaced.
-        const evald = evaluateRulesForTraceSync(uploadedTrace, demoRules, before);
+        const evald = evaluateRulesForTraceSync(trace, demoRules, before);
         setMatchedDetails(evald.matchedRules);
         setAfterReport(createAfterReportUsingEval(before, evald.matchedRules));
       } else {
@@ -451,151 +463,102 @@ export default function TraceUploadPage() {
           , then generate a Blackbox Report with a Before/After comparison.
         </p>
 
-        {/* ============================ UPLOAD ============================ */}
-        {!result && (
-          <>
-            <div className="mt-8 grid grid-cols-1 gap-4 sm:grid-cols-2">
-              <label className="block">
-                <span className="text-xs font-medium uppercase tracking-wide text-zinc-500">User ID</span>
-                <input
-                  value={userId}
-                  onChange={(e) => setUserId(e.target.value)}
-                  placeholder="uuid of the owning user"
-                  className="mt-1 w-full rounded-lg border border-zinc-800 bg-zinc-900 px-3 py-2 text-sm outline-none focus:border-zinc-600"
-                />
-              </label>
-              <label className="block">
-                <span className="text-xs font-medium uppercase tracking-wide text-zinc-500">Project ID</span>
-                <input
-                  value={projectId}
-                  onChange={(e) => setProjectId(e.target.value)}
-                  placeholder="uuid of the project"
-                  className="mt-1 w-full rounded-lg border border-zinc-800 bg-zinc-900 px-3 py-2 text-sm outline-none focus:border-zinc-600"
-                />
-              </label>
-            </div>
-
-            <div
-              onDragOver={(e) => {
-                e.preventDefault();
-                setIsDragging(true);
+        {/* ===================== 1. LOAD A TRACE ======================== */}
+        <section className="mt-8">
+          <div className="text-xs uppercase tracking-[1px] text-zinc-500 mb-3">1. Load a trace</div>
+          <div
+            onDragOver={(e) => {
+              e.preventDefault();
+              setIsDragging(true);
+            }}
+            onDragLeave={() => setIsDragging(false)}
+            onDrop={onDrop}
+            onClick={() => fileInputRef.current?.click()}
+            className={`cursor-pointer rounded-xl border border-dashed px-6 py-8 text-center transition-colors ${
+              isDragging ? "border-blue-500 bg-blue-500/5" : "border-zinc-700 bg-zinc-900/40 hover:border-zinc-600"
+            }`}
+          >
+            <input
+              ref={fileInputRef}
+              type="file"
+              accept="application/json,.json"
+              className="hidden"
+              onChange={(e) => {
+                const f = e.target.files?.[0];
+                if (f) void loadFile(f);
               }}
-              onDragLeave={() => setIsDragging(false)}
-              onDrop={onDrop}
-              onClick={() => fileInputRef.current?.click()}
-              className={`mt-6 cursor-pointer rounded-xl border border-dashed px-6 py-8 text-center transition-colors ${
-                isDragging ? "border-blue-500 bg-blue-500/5" : "border-zinc-700 bg-zinc-900/40 hover:border-zinc-600"
-              }`}
-            >
-              <input
-                ref={fileInputRef}
-                type="file"
-                accept="application/json,.json"
-                className="hidden"
-                onChange={(e) => {
-                  const f = e.target.files?.[0];
-                  if (f) void loadFile(f);
-                }}
-              />
-              <p className="text-sm text-zinc-300">
-                {fileName ? (
-                  <>
-                    Loaded <span className="font-medium text-zinc-100">{fileName}</span>
-                  </>
-                ) : (
-                  <>Drag a .json trace here, or click to choose a file</>
-                )}
-              </p>
-              <p className="mt-1 text-xs text-zinc-500">Max {MAX_TRACE_BYTES / 1_000_000} MB</p>
-            </div>
-
-            <label className="mt-6 block">
-              <span className="text-xs font-medium uppercase tracking-wide text-zinc-500">
-                Trace JSON {fileName ? "(from file — editable)" : "(or paste here)"}
-              </span>
-              <textarea
-                value={rawJson}
-                onChange={(e) => {
-                  setRawJson(e.target.value);
-                  if (fileName) setFileName(null);
-                }}
-                spellCheck={false}
-                rows={12}
-                placeholder='{ "session_id": "ol_sess_1", "task_summary": "…", "steps": [ … ] }'
-                className="mt-1 w-full rounded-lg border border-zinc-800 bg-zinc-900 px-3 py-2 font-mono text-xs leading-relaxed outline-none focus:border-zinc-600"
-              />
-            </label>
-
-            <div className="mt-4 flex items-center gap-3">
-              <button
-                onClick={() => void handleSubmit()}
-                disabled={isSubmitting}
-                className="rounded-lg bg-blue-600 px-4 py-2 text-sm font-medium text-white transition-colors hover:bg-blue-500 disabled:cursor-not-allowed disabled:opacity-50"
-              >
-                {isSubmitting ? "Uploading…" : "Upload trace"}
-              </button>
-            </div>
-
-            {error && (
-              <div className="mt-6 rounded-lg border border-red-500/30 bg-red-500/10 px-4 py-3 text-sm text-red-300">
-                {error}
-              </div>
-            )}
-          </>
-        )}
-
-        {/* ===================== SUCCESS + GENERATE ====================== */}
-        {result && (
-          <>
-            <div className="mt-8 rounded-lg border border-emerald-500/30 bg-emerald-500/10 px-4 py-4">
-              <div className="flex items-center justify-between gap-3">
-                <p className="text-sm font-medium text-emerald-300">Trace uploaded</p>
-                <button
-                  onClick={uploadAnother}
-                  className="text-xs px-3 py-1.5 rounded border border-zinc-700 text-zinc-300 hover:border-zinc-500"
-                >
-                  Upload another
-                </button>
-              </div>
-              <dl className="mt-3 grid grid-cols-1 gap-x-6 gap-y-2 text-sm sm:grid-cols-3">
-                <Detail label="Trace ID" value={result.id} mono />
-                <Detail label="Session ID" value={result.sessionId ?? "—"} mono />
-                <Detail label="Task" value={result.taskSummary ?? "—"} />
-                <Detail label="Steps" value={String(result.stepCount)} />
-                <Detail label="Token usage present" value={result.hasTokenUsage ? "yes" : "no"} />
-                <Detail label="Size" value={`${result.byteSize} bytes`} />
-              </dl>
-            </div>
-
-            {/* Generate controls */}
-            <section className="mt-6">
-              <div className="flex flex-wrap items-center gap-4">
-                <button
-                  onClick={() => void generateReport()}
-                  disabled={isGenerating}
-                  className="px-6 py-2.5 rounded-lg bg-[#8f1d2c] hover:bg-[#a52a3a] disabled:opacity-50 text-white text-sm font-medium transition-colors"
-                >
-                  {isGenerating ? "Generating Report…" : "Generate Blackbox Report"}
-                </button>
-                <label className="flex items-center gap-2 text-sm cursor-pointer select-none">
-                  <input
-                    type="checkbox"
-                    checked={applyRules}
-                    onChange={(e) => setApplyRules(e.target.checked)}
-                    className="accent-[#8f1d2c]"
-                  />
-                  Apply rules for Before / After comparison
-                </label>
-              </div>
-              {reportError && (
-                <div className="mt-3 rounded border border-red-900 bg-red-950/40 p-3 text-sm text-red-400">
-                  <strong>Error:</strong> {reportError}
-                </div>
+            />
+            <p className="text-sm text-zinc-300">
+              {fileName ? (
+                <>
+                  Loaded <span className="font-medium text-zinc-100">{fileName}</span>
+                </>
+              ) : (
+                <>Drag a .json trace here, or click to choose a file</>
               )}
-            </section>
+            </p>
+            <p className="mt-1 text-xs text-zinc-500">Max {MAX_TRACE_BYTES / 1_000_000} MB</p>
+          </div>
 
-            {/* ========================== REPORT ======================== */}
-            <section id="report-section" className="mt-8">
+          <label className="mt-6 block">
+            <span className="text-xs font-medium uppercase tracking-wide text-zinc-500">
+              Trace JSON {fileName ? "(from file — editable)" : "(or paste here)"}
+            </span>
+            <textarea
+              value={rawJson}
+              onChange={(e) => {
+                setRawJson(e.target.value);
+                if (fileName) setFileName(null);
+              }}
+              spellCheck={false}
+              rows={12}
+              placeholder='{ "session_id": "ol_sess_1", "task_summary": "…", "steps": [ … ] }'
+              className="mt-1 w-full rounded-lg border border-zinc-800 bg-zinc-900 px-3 py-2 font-mono text-xs leading-relaxed outline-none focus:border-zinc-600"
+            />
+          </label>
+        </section>
+
+        {/* ===================== 2. GENERATE REPORT ===================== */}
+        {/* Decoupled from DB upload: works as soon as a trace is loaded. */}
+        <section className="mt-6">
+          <div className="text-xs uppercase tracking-[1px] text-zinc-500 mb-3">
+            2. Generate Blackbox Report
+          </div>
+          <div className="flex flex-wrap items-center gap-4">
+            <button
+              onClick={() => void generateReport()}
+              disabled={isGenerating || !rawJson.trim()}
+              className="px-6 py-2.5 rounded-lg bg-[#8f1d2c] hover:bg-[#a52a3a] disabled:opacity-50 text-white text-sm font-medium transition-colors"
+            >
+              {isGenerating ? "Generating Report…" : "Generate Blackbox Report"}
+            </button>
+            <label className="flex items-center gap-2 text-sm cursor-pointer select-none">
+              <input
+                type="checkbox"
+                checked={applyRules}
+                onChange={(e) => setApplyRules(e.target.checked)}
+                className="accent-[#8f1d2c]"
+              />
+              Apply rules for Before / After comparison
+            </label>
+            {(beforeReport || rawJson) && (
+              <button
+                onClick={uploadAnother}
+                className="text-xs px-3 py-1.5 rounded border border-zinc-700 text-zinc-300 hover:border-zinc-500"
+              >
+                Clear / start over
+              </button>
+            )}
+          </div>
+          {reportError && (
+            <div className="mt-3 rounded border border-red-900 bg-red-950/40 p-3 text-sm text-red-400">
+              <strong>Error:</strong> {reportError}
+            </div>
+          )}
+        </section>
+
+        {/* ========================== REPORT ======================== */}
+        <section id="report-section" className="mt-8">
               {beforeReport && (
                 <div className="space-y-8">
                   <div>
@@ -693,8 +656,71 @@ export default function TraceUploadPage() {
                 </div>
               )}
             </section>
-          </>
-        )}
+
+        {/* ============== 3. OPTIONAL: PERSIST TO DATABASE ============== */}
+        <section className="mt-10 border-t border-[#222] pt-8">
+          <div className="text-xs uppercase tracking-[1px] text-zinc-500 mb-3">
+            3. Save to database (optional)
+          </div>
+          <p className="text-xs text-zinc-500 mb-4 max-w-prose">
+            Persist the loaded trace via{" "}
+            <code className="rounded bg-zinc-800 px-1.5 py-0.5 text-zinc-300">POST /api/traces/upload</code>.
+            Requires a <span className="text-zinc-300">userId</span> and{" "}
+            <span className="text-zinc-300">projectId</span> that already exist in Supabase
+            (they are foreign keys). Report generation above does not need this.
+          </p>
+
+          <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+            <label className="block">
+              <span className="text-xs font-medium uppercase tracking-wide text-zinc-500">User ID</span>
+              <input
+                value={userId}
+                onChange={(e) => setUserId(e.target.value)}
+                placeholder="uuid of the owning user"
+                className="mt-1 w-full rounded-lg border border-zinc-800 bg-zinc-900 px-3 py-2 text-sm outline-none focus:border-zinc-600"
+              />
+            </label>
+            <label className="block">
+              <span className="text-xs font-medium uppercase tracking-wide text-zinc-500">Project ID</span>
+              <input
+                value={projectId}
+                onChange={(e) => setProjectId(e.target.value)}
+                placeholder="uuid of the project"
+                className="mt-1 w-full rounded-lg border border-zinc-800 bg-zinc-900 px-3 py-2 text-sm outline-none focus:border-zinc-600"
+              />
+            </label>
+          </div>
+
+          <div className="mt-4 flex items-center gap-3">
+            <button
+              onClick={() => void handleSubmit()}
+              disabled={isSubmitting || !rawJson.trim()}
+              className="rounded-lg bg-blue-600 px-4 py-2 text-sm font-medium text-white transition-colors hover:bg-blue-500 disabled:cursor-not-allowed disabled:opacity-50"
+            >
+              {isSubmitting ? "Uploading…" : "Upload trace to database"}
+            </button>
+          </div>
+
+          {error && (
+            <div className="mt-4 rounded-lg border border-red-500/30 bg-red-500/10 px-4 py-3 text-sm text-red-300">
+              {error}
+            </div>
+          )}
+
+          {result && (
+            <div className="mt-4 rounded-lg border border-emerald-500/30 bg-emerald-500/10 px-4 py-4">
+              <p className="text-sm font-medium text-emerald-300">Trace saved</p>
+              <dl className="mt-3 grid grid-cols-1 gap-x-6 gap-y-2 text-sm sm:grid-cols-3">
+                <Detail label="Trace ID" value={result.id} mono />
+                <Detail label="Session ID" value={result.sessionId ?? "—"} mono />
+                <Detail label="Task" value={result.taskSummary ?? "—"} />
+                <Detail label="Steps" value={String(result.stepCount)} />
+                <Detail label="Token usage present" value={result.hasTokenUsage ? "yes" : "no"} />
+                <Detail label="Size" value={`${result.byteSize} bytes`} />
+              </dl>
+            </div>
+          )}
+        </section>
       </div>
     </main>
   );
