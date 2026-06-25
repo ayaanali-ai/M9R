@@ -112,12 +112,12 @@ export interface RuleApplicationResult {
 // ---------------------------------------------------------------------------
 
 export class RuleEngineError extends Error {
-  constructor(
-    message: string,
-    public readonly code: string,
-  ) {
+  readonly code: string;
+
+  constructor(message: string, code: string) {
     super(message);
     this.name = "RuleEngineError";
+    this.code = code;
   }
 }
 
@@ -129,9 +129,12 @@ export class ValidationError extends RuleEngineError {
 }
 
 export class PersistenceError extends RuleEngineError {
-  constructor(message: string, public readonly cause?: unknown) {
+  readonly cause?: unknown;
+
+  constructor(message: string, cause?: unknown) {
     super(message, "PERSISTENCE_ERROR");
     this.name = "PersistenceError";
+    this.cause = cause;
   }
 }
 
@@ -188,10 +191,53 @@ function hasBloatedToolOutput(trace: Trace): boolean {
   });
 }
 
+/**
+ * Missing usage metadata detector.
+ *
+ * IMPORTANT: This intentionally mirrors `detectMissingUsageMetadata` in
+ * blackbox-report.ts so that a rule fires whenever the report flags the same
+ * pattern. Previously this only returned true when usage was *entirely* absent,
+ * which meant traces with partial metadata were flagged by the report but the
+ * rule silently failed to trigger.
+ *
+ * We return a structured result so callers can distinguish "no data at all"
+ * (strong signal) from "partial coverage" (moderate signal).
+ */
+function detectMissingUsageMetadata(trace: Trace): {
+  missing: boolean;
+  /** True when there is no usage/cost data whatsoever. */
+  total: boolean;
+} {
+  const steps = trace.steps ?? [];
+  const stepsWithUsage = steps.filter((s) => s.tokenUsage != null).length;
+  const totalSteps = steps.length;
+
+  const hasGlobalTokens = (trace.totals?.tokenUsage?.total ?? 0) > 0;
+  const hasAnyCost = steps.some((s) => s.estimatedCostUsd != null);
+
+  // Case 1: nothing at all — no per-step usage, no totals, no cost.
+  if (stepsWithUsage === 0 && !hasGlobalTokens && !hasAnyCost) {
+    return { missing: true, total: true };
+  }
+
+  // Case 2: partial coverage on a non-trivial trace (matches the report).
+  if (stepsWithUsage < totalSteps * 0.5 && totalSteps > 3) {
+    return { missing: true, total: false };
+  }
+
+  return { missing: false, total: false };
+}
+
+/** Convenience boolean wrapper for matchers that only need a yes/no. */
 function hasMissingUsageMetadata(trace: Trace): boolean {
-  const hasAnyTokenUsage = (trace.steps ?? []).some((s) => s.tokenUsage != null);
-  const totalFromTotals = trace.totals?.tokenUsage?.total ?? 0;
-  return !hasAnyTokenUsage && totalFromTotals === 0;
+  return detectMissingUsageMetadata(trace).missing;
+}
+
+/** True when no step recorded which model was used (mirrors the report). */
+function hasMissingModelIdentity(trace: Trace): boolean {
+  const steps = trace.steps ?? [];
+  if (steps.length === 0) return false;
+  return steps.every((s) => !s.model || s.model.trim() === "");
 }
 
 function hasBuildFixLoopSignals(trace: Trace): boolean {
@@ -307,29 +353,100 @@ const LEAK_TYPE_MATCHERS: Record<
     };
   },
 
-  // Missing usage metadata makes cost/token attribution impossible
+  // Missing usage metadata makes cost/token attribution impossible.
+  // Mirrors the report: fires on both total absence and partial coverage.
   missing_usage_metadata: (trace) => {
-    if (hasMissingUsageMetadata(trace)) {
+    const result = detectMissingUsageMetadata(trace);
+    if (result.missing) {
+      return result.total
+        ? {
+            applies: true,
+            reason:
+              "No token usage or cost metadata was present on any step or in totals.",
+            signalStrength: "strong",
+          }
+        : {
+            applies: true,
+            reason:
+              "Fewer than half of the steps carry token usage metadata, making cost attribution unreliable.",
+            signalStrength: "moderate",
+          };
+    }
+    return {
+      applies: false,
+      reason: "Trace contains sufficient usage metadata.",
+      signalStrength: "weak",
+    };
+  },
+
+  // No model identity recorded on any step.
+  missing_model_identity: (trace) => {
+    if (hasMissingModelIdentity(trace)) {
       return {
         applies: true,
-        reason: "No token usage or cost metadata was present on any step or in totals.",
+        reason: "No `model` field was recorded on any step.",
         signalStrength: "strong",
       };
     }
     return {
       applies: false,
-      reason: "Trace contains at least some usage metadata.",
+      reason: "At least one step records a model identity.",
       signalStrength: "weak",
     };
   },
 };
 
 /**
+ * Alias map: normalizes the many leak-type / finding-type spellings onto a
+ * single canonical matcher key.
+ *
+ * This is the fix for the most common silent failure: the Blackbox Report
+ * emits findings of type `repeated_file_read`, while the matcher map was keyed
+ * on `repeated_context` / `redundant_file_read`. A rule created from such a
+ * finding (leakType === "repeated_file_read") therefore never found a matcher
+ * and fell through to the weak text-search fallback, so it never triggered.
+ *
+ * Keep both keys and values lowercase. Add new synonyms here rather than
+ * duplicating matcher logic.
+ */
+const LEAK_TYPE_ALIASES: Record<string, string> = {
+  repeated_file_read: "repeated_context",
+  redundant_file_read: "repeated_context",
+  repeated_reads: "repeated_context",
+  retry_loop: "retry_spiral",
+  retries: "retry_spiral",
+  build_loop: "build_fix_loop",
+  missing_metadata: "missing_usage_metadata",
+  missing_usage: "missing_usage_metadata",
+  usage_metadata_missing: "missing_usage_metadata",
+  missing_model: "missing_model_identity",
+  model_identity_missing: "missing_model_identity",
+};
+
+/**
+ * Resolve a rule's leakType to a matcher, applying canonicalization and
+ * aliasing. Returns null when no structural matcher exists for the type.
+ */
+function resolveMatcher(
+  leakType: string,
+): ((trace: Trace) => MatchDecision) | null {
+  const key = leakType.trim().toLowerCase();
+  // 1) Direct hit on a known matcher.
+  if (LEAK_TYPE_MATCHERS[key]) return LEAK_TYPE_MATCHERS[key];
+  // 2) Alias resolution onto a canonical matcher.
+  const aliased = LEAK_TYPE_ALIASES[key];
+  if (aliased && LEAK_TYPE_MATCHERS[aliased]) return LEAK_TYPE_MATCHERS[aliased];
+  return null;
+}
+
+/**
  * Decide whether a single rule applies to the given trace.
  * This is the heart of evaluateRulesForTrace.
  */
 function decideRuleMatch(rule: Rule, trace: Trace): MatchDecision {
-  const matcher = LEAK_TYPE_MATCHERS[rule.leakType];
+  // Resolve via canonicalization + alias map so finding-type spellings
+  // (e.g. "repeated_file_read") reach the right structural matcher.
+  const matcher = resolveMatcher(rule.leakType);
 
   if (matcher) {
     return matcher(trace);
