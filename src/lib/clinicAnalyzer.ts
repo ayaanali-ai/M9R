@@ -596,9 +596,9 @@ function computeTotals(steps: OathlockTraceStep[]): OathlockTrace["totals"] {
   const token_usage = withUsage.length
     ? withUsage.reduce(
         (a, s) => ({
-          input: a.input + s.token_usage!.input,
-          output: a.output + s.token_usage!.output,
-          total: a.total + s.token_usage!.total,
+          input: a.input + (s.token_usage!.input ?? 0),
+          output: a.output + (s.token_usage!.output ?? 0),
+          total: a.total + (s.token_usage!.total ?? 0),
         }),
         { input: 0, output: 0, total: 0 },
       )

@@ -29,7 +29,7 @@ export type OathlockTraceStep = {
   shell_commands: string[];
   errors: string[];
   retries: number;
-  token_usage: { input: number; output: number; total: number } | null;
+  token_usage: { input: number | null; output: number | null; total: number | null } | null;
   estimated_cost_usd: number | null;
   missing_metadata: string[];
 };
@@ -48,7 +48,7 @@ export type OathlockTrace = {
     steps: number;
     failed_commands: number;
     retries: number;
-    token_usage: { input: number; output: number; total: number } | null;
+    token_usage: { input: number | null; output: number | null; total: number | null } | null;
     estimated_cost_usd: number | null;
   };
   missing_metadata_global: string[];

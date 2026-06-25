@@ -29,6 +29,12 @@ export interface TraceMetrics {
   outputTokens: number | null;
   totalTokens: number | null;
   costUsd: number | null;
+  /** Fraction of steps carrying any token usage, 0..1. */
+  tokenCoverage: number;
+  /** Fraction of steps carrying explicit cost, 0..1. */
+  costCoverage: number;
+  /** Distinguishes measured totals from incomplete attribution. */
+  usageCompleteness: "none" | "partial" | "complete";
 
   distinctModels: string[];
 }
@@ -56,6 +62,9 @@ export function computeTraceMetrics(trace: Trace): TraceMetrics {
   let stepCost: number | null = null;
   let sawTokenUsage = false;
   let sawCost = false;
+  let usageSteps = 0;
+  let completeUsageSteps = 0;
+  let costSteps = 0;
 
   for (const s of steps) {
     if ((s.errors?.length ?? 0) > 0) failedSteps += 1;
@@ -64,17 +73,20 @@ export function computeTraceMetrics(trace: Trace): TraceMetrics {
     const usage = s.tokenUsage;
     if (usage != null) {
       sawTokenUsage = true;
+      usageSteps += 1;
       const i = num(usage.input);
       const o = num(usage.output);
       const t = num(usage.total);
       if (i != null) stepInput = (stepInput ?? 0) + i;
       if (o != null) stepOutput = (stepOutput ?? 0) + o;
       if (t != null) stepTotal = (stepTotal ?? 0) + t;
+      if (i != null && o != null && t != null) completeUsageSteps += 1;
     }
 
     const cost = num(s.estimatedCostUsd);
     if (cost != null) {
       sawCost = true;
+      costSteps += 1;
       stepCost = (stepCost ?? 0) + cost;
     }
   }
@@ -105,6 +117,14 @@ export function computeTraceMetrics(trace: Trace): TraceMetrics {
     outputTokens: hasTokenUsage ? outputTokens : null,
     totalTokens: hasTokenUsage ? totalTokens : null,
     costUsd: hasCostData ? costUsd : null,
+    tokenCoverage: stepCount > 0 ? usageSteps / stepCount : 0,
+    costCoverage: stepCount > 0 ? costSteps / stepCount : 0,
+    usageCompleteness:
+      !hasTokenUsage
+        ? "none"
+        : usageSteps === stepCount && completeUsageSteps === stepCount
+          ? "complete"
+          : "partial",
     distinctModels: [...models],
   };
 }

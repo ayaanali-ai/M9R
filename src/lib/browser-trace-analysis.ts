@@ -19,6 +19,11 @@ import {
   detectCodingAgentWaste,
   type CodingAgentFinding,
 } from "@/lib/coding-agent-detectors";
+import {
+  extractCost,
+  extractTokenUsage,
+  summarizeUsage,
+} from "@/lib/usage-normalization";
 
 export type TraceFormat =
   | "oathlock.trace.v0"
@@ -68,17 +73,7 @@ const READ_TOOLS = /read|cat|open|view|inspect|get_file|fetch_file/i;
 const SHELL_TOOLS = /shell|bash|exec|run|terminal|command/i;
 
 function normalizeUsage(raw: unknown): OathlockTraceStep["token_usage"] {
-  if (!raw || typeof raw !== "object") return null;
-  const u = raw as Record<string, unknown>;
-  const input = num(pick(u, ["input", "input_tokens", "prompt_tokens", "gen_ai.usage.input_tokens"]));
-  const output = num(pick(u, ["output", "output_tokens", "completion_tokens", "gen_ai.usage.output_tokens"]));
-  if (input == null && output == null) {
-    const total = num(pick(u, ["total", "total_tokens"]));
-    return total != null ? { input: 0, output: 0, total } : null;
-  }
-  const i = input ?? 0;
-  const o = output ?? 0;
-  return { input: i, output: o, total: i + o };
+  return extractTokenUsage(raw).usage;
 }
 
 function normalizeStep(raw: unknown, index: number): OathlockTraceStep {
@@ -105,9 +100,18 @@ function normalizeStep(raw: unknown, index: number): OathlockTraceStep {
 
   const errors = strList(pick(e, ["errors", "error", "error_message", "stderr"]));
   const status = str(pick(e, ["status", "outcome"]));
+  const success = pick(e, ["success", "ok"]);
   if (status && /fail|error/i.test(status) && errors.length === 0) {
     errors.push(`status=${status}`);
   }
+  if (success === false && errors.length === 0) {
+    errors.push("success=false");
+  }
+
+  const explicitRetries = num(pick(e, ["retries", "retry_count", "retryCount"]));
+  const attempt = num(pick(e, ["attempt", "attempt_number", "attemptNumber"]));
+  // attempt=1 is the initial try; only subsequent attempts are retries.
+  const retries = explicitRetries ?? (attempt !== null ? Math.max(0, attempt - 1) : 0);
 
   return {
     step: num(pick(e, ["step", "index"])) ?? index + 1,
@@ -127,9 +131,9 @@ function normalizeStep(raw: unknown, index: number): OathlockTraceStep {
     files_written: strList(pick(e, ["files_written", "files_changed"])),
     shell_commands,
     errors,
-    retries: num(pick(e, ["retries", "retry_count"])) ?? 0,
-    token_usage: normalizeUsage(pick(e, ["token_usage", "usage", "tokens", "attributes"])),
-    estimated_cost_usd: num(pick(e, ["estimated_cost_usd", "cost", "cost_usd"])),
+    retries,
+    token_usage: normalizeUsage(e),
+    estimated_cost_usd: extractCost(e).costUsd,
     missing_metadata: strList(pick(e, ["missing_metadata"])),
   };
 }
@@ -201,9 +205,8 @@ export function normalizeUploadedTrace(parsed: unknown): NormalizationResult {
     );
   }
 
-  const usageSteps = steps.filter((s) => s.token_usage);
-  const totalTokens = usageSteps.reduce((a, s) => a + (s.token_usage?.total ?? 0), 0);
-  const totalCost = steps.reduce((a, s) => a + (s.estimated_cost_usd ?? 0), 0);
+  const rootTotals = pick(root, ["totals", "usage", "usageMetadata"]);
+  const usageSummary = summarizeUsage({ steps: rawSteps, totals: rootTotals });
 
   const trace: OathlockTrace = {
     schema: "oathlock.trace.v0",
@@ -221,10 +224,19 @@ export function normalizeUploadedTrace(parsed: unknown): NormalizationResult {
       steps: steps.length,
       failed_commands: steps.filter((s) => s.errors.length > 0).length,
       retries: steps.reduce((a, s) => a + s.retries, 0),
-      token_usage: usageSteps.length ? { input: 0, output: 0, total: totalTokens } : null,
-      estimated_cost_usd: totalCost > 0 ? totalCost : null,
+      token_usage: usageSummary.tokenCompleteness !== "none"
+        ? {
+            input: usageSummary.tokens.input,
+            output: usageSummary.tokens.output,
+            total: usageSummary.tokens.total,
+          }
+        : null,
+      estimated_cost_usd: usageSummary.costUsd,
     },
-    missing_metadata_global: usageSteps.length ? [] : ["token_usage", "estimated_cost_usd"],
+    missing_metadata_global: [
+      ...(usageSummary.tokenCompleteness === "complete" ? [] : ["token_usage_partial"]),
+      ...(usageSummary.costUsd === null ? ["estimated_cost_usd"] : []),
+    ],
     anonymization: { applied: false, notes: [] },
   };
 

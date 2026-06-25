@@ -730,10 +730,18 @@ function UsagePanel({ usage }: { usage: TraceMetrics }) {
       </div>
       <div className="grid grid-cols-2 gap-px overflow-hidden rounded-lg border border-[#222] bg-[#222] sm:grid-cols-4">
         <UsageStat label="Total tokens" value={usage.hasTokenUsage ? formatTokens(usage.totalTokens) : "—"} />
-        <UsageStat label="Est. cost" value={usage.hasCostData ? formatUsd(usage.costUsd) : "—"} />
+        <UsageStat label="Recorded cost" value={usage.hasCostData ? formatUsd(usage.costUsd) : "—"} />
         <UsageStat label="Failed steps" value={`${usage.failedSteps}/${usage.stepCount}`} />
         <UsageStat label="Retry rate" value={`${retryPct}%`} />
       </div>
+
+      {usage.usageCompleteness === "partial" && (
+        <p className="mt-3 text-xs leading-relaxed text-amber-300/80">
+          Token metadata is partial: {Math.round(usage.tokenCoverage * 100)}% of steps include usage
+          and {Math.round(usage.costCoverage * 100)}% include cost. Totals shown are recorded totals,
+          but per-step attribution and waste calculations may be incomplete.
+        </p>
+      )}
 
       {/* Be explicit about why cost/token numbers may be missing. */}
       {(!usage.hasTokenUsage || !usage.hasCostData) && (
