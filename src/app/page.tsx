@@ -1,50 +1,25 @@
 import Link from "next/link";
 import Nav from "@/components/Nav";
 import Footer from "@/components/Footer";
-import { AuditCTA, DetectorCard, EvidenceBadge, RiskFinding } from "@/components/CustodyUI";
-import CleanVsMessyProof from "@/components/CleanVsMessyProof";
 
-const detectorGroups = [
-  {
-    title: "Repeated context",
-    category: "Cost/context leaks",
-    status: "Live" as const,
-    body: "Detects repeated prompt blocks across model calls using block IDs and similarity matching. The current sample report attributes only the waste supported by trace evidence.",
-  },
-  {
-    title: "Bloated tool output",
-    category: "Cost/context leaks",
-    status: "Live" as const,
-    body: "Flags oversized tool output carried into later model calls when the trace includes tool payloads.",
-  },
-  {
-    title: "Retry spiral",
-    category: "Cost/context leaks",
-    status: "Live" as const,
-    body: "Flags repeated attempts or near-identical loops after failures when the trace exposes step outcomes.",
-  },
-  {
-    title: "Model overkill",
-    category: "Cost/context leaks",
-    status: "Live" as const,
-    body: "Flags premium-model usage where task shape and metadata indicate a lower-cost model could have handled the step.",
-  },
-  {
-    title: "Missing usage/model metadata",
-    category: "Evidence gaps",
-    status: "Live" as const,
-    body: "Flags absent model IDs, token counts, cost fields, tool timings, or usage metadata needed for attribution.",
-  },
-];
+/**
+ * OathLock — public homepage.
+ *
+ * Goals (in order): instant clarity, problem awareness, clear solution, simple
+ * journey. Tone is confident, grounded, and technical — no hype. The page reuses
+ * the existing dark theme tokens from globals.css:
+ *   - bg #0a0a0a / surface #0d0d0d / cards #111
+ *   - accent red via `bg-lime` / `text-lime` (= --accent #8f1d2c)
+ *   - `text-muted` for secondary copy, mono uppercase eyebrows
+ *   - `border-[#1a1a1a]` section dividers
+ *
+ * Section order matches the brief:
+ *   Hero → Problem → Solution → How It Works → Benefits → Final CTA
+ */
 
-const evidenceLevels = [
-  ["Claimed", "A system or user says something happened. Useful context, weak proof."],
-  ["Observed metadata", "The trace contains explicit fields such as model, tokens, tool name, or timestamps."],
-  ["Correlated logs", "Multiple logs agree on the same action chain or cost event."],
-  ["Unproven", "The trace does not contain enough evidence to support the claim."],
-  ["Roadmap: signed receipt", "Future module when providers or tools expose signed evidence."],
-  ["Roadmap: runtime attestation", "Future module for proving execution environment details."],
-];
+// Primary action targets the real upload→report flow; secondary shows proof.
+const PRIMARY_CTA = { href: "/traces/upload", label: "Upload a trace" };
+const SECONDARY_CTA = { href: "/report/sample", label: "See a sample report" };
 
 export default function Home() {
   return (
@@ -53,20 +28,36 @@ export default function Home() {
       <main>
         <Hero />
         <Problem />
-        <StartWithReport />
-        <Detects />
-        <WhatWeNeed />
-        <WhatYouGet />
-        <WhyNotObservability />
-        <SampleBlackbox />
-        <CleanVsMessyProofSection />
-        <EvidenceLevels />
-        <AuditOffer />
+        <Solution />
+        <HowItWorks />
+        <Benefits />
+        <FinalCTA />
       </main>
       <Footer />
     </>
   );
 }
+
+/* -------------------------------------------------------------------------- */
+/* Small shared building blocks                                               */
+/* -------------------------------------------------------------------------- */
+
+/** Mono uppercase eyebrow label that sits above each section heading. */
+function Eyebrow({ children, tone = "accent" }: { children: React.ReactNode; tone?: "accent" | "warn" }) {
+  return (
+    <div
+      className={`mb-2 font-mono text-[11px] uppercase tracking-wider ${
+        tone === "warn" ? "text-red" : "text-lime"
+      }`}
+    >
+      {children}
+    </div>
+  );
+}
+
+/* -------------------------------------------------------------------------- */
+/* 1. Hero — instant clarity: what it is, who it's for, what to do next       */
+/* -------------------------------------------------------------------------- */
 
 function Hero() {
   return (
@@ -74,54 +65,93 @@ function Hero() {
       <div className="mx-auto max-w-6xl">
         <div className="max-w-4xl">
           <div className="mb-5 inline-flex border border-[#24201f] bg-[#0d0d0d] px-3 py-1 font-mono text-[11px] uppercase tracking-wider text-muted">
-            Forensic auditor for AI-agent runs
+            Accountability layer for AI agents
           </div>
-          <h1 className="max-w-4xl text-5xl font-bold leading-[1.02] tracking-tight text-[#f5f0e8] sm:text-6xl lg:text-7xl">
-            Forensic audits for AI-agent runs.
+
+          {/* Headline: understandable in ~5 seconds. */}
+          <h1 className="max-w-4xl text-5xl font-bold leading-[1.04] tracking-tight text-[#f5f0e8] sm:text-6xl lg:text-7xl">
+            Know exactly what your AI agents did — and make them better.
           </h1>
+
+          {/* Subheadline: speaks directly to the pain. */}
           <p className="mt-6 max-w-3xl text-base leading-relaxed text-muted sm:text-lg">
-            Upload traces/logs. Get a Blackbox Report showing cost leaks, retry loops, model
-            overkill, missing metadata, and what cannot be proven.
+            Autonomous agents burn budget on retry loops, re-read the same context, reach for
+            premium models they don&apos;t need, and touch data nobody approved — with no clear record
+            of what happened. OathLock turns an agent run into a forensic{" "}
+            <span className="text-[#f5f0e8]">Blackbox Report</span>, then captures the lessons as
+            persistent rules so the same failures don&apos;t repeat.
           </p>
-          <p className="mt-3 font-mono text-xs uppercase tracking-wider text-muted">
-            Long term: chain of custody for autonomous AI.
-          </p>
+
           <div className="mt-8 flex flex-col gap-3 sm:flex-row">
             <Link
-              href="/report/sample"
+              href={PRIMARY_CTA.href}
               className="inline-flex items-center justify-center rounded-md bg-lime px-6 py-3 text-sm font-bold text-white transition-colors hover:bg-[#64131f]"
             >
-              View sample Blackbox Report
+              {PRIMARY_CTA.label}
             </Link>
             <Link
-              href="/trace-audit"
+              href={SECONDARY_CTA.href}
               className="inline-flex items-center justify-center rounded-md border border-[#333] px-6 py-3 text-sm font-semibold text-white transition-colors hover:bg-[#111]"
             >
-              Request audit
+              {SECONDARY_CTA.label}
             </Link>
           </div>
+
+          <p className="mt-4 font-mono text-xs text-muted">
+            Works from traces you already have — LangSmith, Langfuse, OpenTelemetry, or raw JSON.
+          </p>
         </div>
       </div>
     </section>
   );
 }
+
+/* -------------------------------------------------------------------------- */
+/* 2. Problem — make the current state feel real                              */
+/* -------------------------------------------------------------------------- */
+
+const problems = [
+  {
+    title: "Spend leaks quietly",
+    body: "Repeated context, oversized tool output, and premium-model overuse inflate token bills run after run — and never show up as a single line item you can point at.",
+  },
+  {
+    title: "Agents loop on failure",
+    body: "After an error, agents retry near-identical actions instead of diagnosing. A stuck run can spend for minutes with nothing to show for it.",
+  },
+  {
+    title: "No record of what happened",
+    body: "When a run goes wrong, you scroll thousands of trace lines by hand. There's no incident-style summary of what the agent actually did, or why.",
+  },
+  {
+    title: "Security gaps go unseen",
+    body: "Model-to-model handoffs and access to sensitive data happen mid-run with no flag — so unauthorized or unusual behavior passes silently.",
+  },
+];
 
 function Problem() {
   return (
-    <section className="border-t border-[#1a1a1a] px-6 py-16">
-      <div className="mx-auto grid max-w-6xl gap-8 lg:grid-cols-[0.8fr_1.2fr]">
-        <div>
-          <div className="mb-2 font-mono text-[11px] uppercase tracking-wider text-red">The problem</div>
-          <h2 className="text-3xl font-bold">Agent runs are expensive to debug after the fact.</h2>
+    <section className="border-t border-[#1a1a1a] px-6 py-20">
+      <div className="mx-auto max-w-6xl">
+        <div className="mb-10 max-w-3xl">
+          <Eyebrow tone="warn">The problem</Eyebrow>
+          <h2 className="text-3xl font-bold tracking-tight sm:text-4xl">
+            Agents are autonomous. Your visibility into them isn&apos;t.
+          </h2>
+          <p className="mt-4 text-sm leading-relaxed text-muted sm:text-base">
+            Teams ship agents fast, then struggle to answer basic questions after the fact: where did
+            the money go, why did it fail, and did it stay inside the lines?
+          </p>
         </div>
-        <div className="grid gap-4 sm:grid-cols-3">
-          {[
-            "Teams already have traces, spans, tool logs, and provider metadata, but they are hard to turn into a clear incident-style report.",
-            "Waste often hides in repeated context, oversized tool output, retries, premium-model overuse, and missing usage fields.",
-            "OathLock audits the run after the fact and labels what is confirmed, inferred, missing, or unproven.",
-          ].map((copy) => (
-            <div key={copy} className="border border-[#24201f] bg-[#0d0d0d] p-5 text-sm leading-relaxed text-muted">
-              {copy}
+
+        <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
+          {problems.map((p) => (
+            <div
+              key={p.title}
+              className="border border-[#24201f] bg-[#0d0d0d] p-5"
+            >
+              <h3 className="text-sm font-semibold text-[#f5f0e8]">{p.title}</h3>
+              <p className="mt-2 text-sm leading-relaxed text-muted">{p.body}</p>
             </div>
           ))}
         </div>
@@ -130,120 +160,179 @@ function Problem() {
   );
 }
 
-function StartWithReport() {
-  const steps = [
-    "Upload anonymized trace/log",
-    "OathLock runs forensic detectors and evidence checks",
-    "Receive a Blackbox Report with findings, gaps, and prevention steps",
-  ];
+/* -------------------------------------------------------------------------- */
+/* 3. Solution — OathLock as the accountability + improvement layer           */
+/* -------------------------------------------------------------------------- */
 
+const capabilities = [
+  {
+    label: "01",
+    title: "Forensic Blackbox Reports",
+    body: "Every run becomes a structured report: findings, cost/context leaks, model handoffs, and a prevention plan — not a wall of logs.",
+  },
+  {
+    label: "02",
+    title: "Honest evidence levels",
+    body: "Each finding is labeled Observed, Correlated, Claimed, or Unprovable. OathLock never invents proof — if the trace can't support a claim, it says so.",
+  },
+  {
+    label: "03",
+    title: "Persistent rules from failures",
+    body: "Turn any finding into a durable rule. Rules carry the cause, the immediate fix, a prompt change, and a policy — ready to apply to future runs.",
+  },
+  {
+    label: "04",
+    title: "Compounding improvement",
+    body: "Rules are evaluated against new traces automatically, so the same waste and failure patterns get caught before they cost you again.",
+  },
+  {
+    label: "05",
+    title: "Model-to-model security signals",
+    body: "Conservative, evidence-backed flags for unusual model switching and sensitive-data access — surfacing risk without crying wolf.",
+  },
+  {
+    label: "06",
+    title: "Works with what you have",
+    body: "Start from existing traces. No new SDK, no re-instrumentation — upload a run and get a report in seconds.",
+  },
+];
+
+function Solution() {
   return (
-    <section className="border-t border-[#1a1a1a] px-6 py-16">
+    <section className="border-t border-[#1a1a1a] px-6 py-20">
       <div className="mx-auto max-w-6xl">
-        <div className="mb-8 max-w-3xl">
-          <div className="mb-2 font-mono text-[11px] uppercase tracking-wider text-red">
-            Core artifact
-          </div>
-          <h2 className="text-3xl font-bold">Start with the Blackbox Report</h2>
-          <p className="mt-4 text-sm leading-relaxed text-muted">
-            The day-one product is the Blackbox Report: a forensic audit artifact for one AI-agent
-            run. It starts from anonymized traces/logs and shows cost/context leaks, retry loops,
-            model overkill, missing metadata, and evidence gaps.
+        <div className="mb-10 max-w-3xl">
+          <Eyebrow>The solution</Eyebrow>
+          <h2 className="text-3xl font-bold tracking-tight sm:text-4xl">
+            An accountability and improvement layer for agents.
+          </h2>
+          <p className="mt-4 text-sm leading-relaxed text-muted sm:text-base">
+            OathLock audits a run after the fact, tells you what actually happened with explicit
+            evidence, and converts the lessons into rules that make the next run cheaper and safer.
           </p>
         </div>
-        <div className="grid gap-3 md:grid-cols-3">
-          {steps.map((step, index) => (
-            <div key={step} className="border border-[#222] bg-[#0d0d0d] p-5">
-              <div className="mb-3 font-mono text-[11px] text-lime">
-                {String(index + 1).padStart(2, "0")}
-              </div>
-              <div className="text-sm font-semibold">{step}</div>
+
+        <div className="grid gap-4 md:grid-cols-2 lg:grid-cols-3">
+          {capabilities.map((c) => (
+            <div key={c.title} className="border border-[#222] bg-[#0d0d0d] p-6">
+              <div className="mb-3 font-mono text-[11px] text-lime">{c.label}</div>
+              <h3 className="text-base font-semibold text-[#f5f0e8]">{c.title}</h3>
+              <p className="mt-2 text-sm leading-relaxed text-muted">{c.body}</p>
             </div>
           ))}
         </div>
+      </div>
+    </section>
+  );
+}
+
+/* -------------------------------------------------------------------------- */
+/* 4. How It Works — simple 4-step journey                                    */
+/* -------------------------------------------------------------------------- */
+
+const steps = [
+  {
+    n: "1",
+    title: "Upload a trace",
+    body: "Drop in an agent run as JSON, or paste it directly. No instrumentation required.",
+  },
+  {
+    n: "2",
+    title: "Get a Blackbox Report",
+    body: "OathLock runs its detectors and returns findings, evidence levels, handoffs, and security signals.",
+  },
+  {
+    n: "3",
+    title: "Create rules from insights",
+    body: "Capture any recommendation as a persistent rule with a cause, fix, and policy.",
+  },
+  {
+    n: "4",
+    title: "Agents get better and safer",
+    body: "Rules are evaluated against future runs, so repeated waste and risk get caught early.",
+  },
+];
+
+function HowItWorks() {
+  return (
+    <section className="border-t border-[#1a1a1a] px-6 py-20">
+      <div className="mx-auto max-w-6xl">
+        <div className="mb-10 max-w-3xl">
+          <Eyebrow>How it works</Eyebrow>
+          <h2 className="text-3xl font-bold tracking-tight sm:text-4xl">
+            From a raw run to a safer agent in four steps.
+          </h2>
+        </div>
+
+        <div className="grid gap-px overflow-hidden rounded-lg border border-[#222] bg-[#222] md:grid-cols-2 lg:grid-cols-4">
+          {steps.map((s) => (
+            <div key={s.n} className="flex flex-col bg-[#0d0d0d] p-6">
+              <div className="flex h-9 w-9 items-center justify-center rounded-md border border-lime/40 bg-lime/5 font-mono text-sm font-bold text-lime">
+                {s.n}
+              </div>
+              <h3 className="mt-4 text-base font-semibold text-[#f5f0e8]">{s.title}</h3>
+              <p className="mt-2 text-sm leading-relaxed text-muted">{s.body}</p>
+            </div>
+          ))}
+        </div>
+
         <Link
-          href="/report/sample"
+          href={PRIMARY_CTA.href}
           className="mt-6 inline-flex rounded-md bg-lime px-5 py-3 text-sm font-bold text-white transition-colors hover:bg-[#64131f]"
         >
-          Open the proof artifact
+          {PRIMARY_CTA.label}
         </Link>
       </div>
     </section>
   );
 }
 
-function CleanVsMessyProofSection() {
-  return (
-    <section className="border-t border-[#1a1a1a] px-6 py-16">
-      <div className="mx-auto max-w-6xl">
-        <div className="mb-8 max-w-3xl">
-          <div className="mb-2 font-mono text-[11px] uppercase tracking-wider text-red">
-            Evidence
-          </div>
-          <h2 className="text-3xl font-bold">Clean vs messy, same analyzer.</h2>
-          <p className="mt-4 text-sm leading-relaxed text-muted">
-            OathLock distinguishes a clean AI-agent run from a messy one using the
-            official anonymized coding-agent fixtures — no new instrumentation.
-          </p>
-        </div>
-        <CleanVsMessyProof />
-      </div>
-    </section>
-  );
-}
+/* -------------------------------------------------------------------------- */
+/* 5. Benefits / Outcomes                                                     */
+/* -------------------------------------------------------------------------- */
 
-function Detects() {
+const benefits = [
+  {
+    title: "Reduce wasted spend",
+    body: "Find the repeated context, oversized output, and model overkill that quietly inflate every run.",
+  },
+  {
+    title: "Stop repeated failures",
+    body: "Catch retry spirals and known failure patterns before they burn time and budget again.",
+  },
+  {
+    title: "Build compounding gains",
+    body: "Each rule you capture keeps paying off — improvements accumulate instead of resetting every run.",
+  },
+  {
+    title: "Add visibility and security",
+    body: "Get an incident-style record of every run, with conservative flags for unusual model and data behavior.",
+  },
+];
+
+function Benefits() {
   return (
-    <section className="border-t border-[#1a1a1a] px-6 py-16">
+    <section className="border-t border-[#1a1a1a] px-6 py-20">
       <div className="mx-auto max-w-6xl">
-        <div className="mb-8 flex flex-col justify-between gap-4 md:flex-row md:items-end">
-          <div>
-            <div className="mb-2 font-mono text-[11px] uppercase tracking-wider text-red">What OathLock detects</div>
-            <h2 className="text-3xl font-bold">Cost/context forensics plus evidence gaps.</h2>
-          </div>
-          <p className="max-w-xl text-sm leading-relaxed text-muted">
-            These detectors depend on what your trace contains. OathLock reports supported
-            findings and labels missing fields instead of filling them in.
-          </p>
+        <div className="mb-10 max-w-3xl">
+          <Eyebrow>Outcomes</Eyebrow>
+          <h2 className="text-3xl font-bold tracking-tight sm:text-4xl">
+            What you get out of it.
+          </h2>
         </div>
-        <div className="grid gap-4 md:grid-cols-2 lg:grid-cols-3">
-          {detectorGroups.map((detector) => (
-            <DetectorCard
-              key={detector.title}
-              title={detector.title}
-              category={detector.category}
-              status={detector.status}
+
+        <div className="grid gap-4 sm:grid-cols-2">
+          {benefits.map((b) => (
+            <div
+              key={b.title}
+              className="flex gap-4 border border-[#222] bg-[#0d0d0d] p-6"
             >
-              {detector.body}
-            </DetectorCard>
-          ))}
-        </div>
-      </div>
-    </section>
-  );
-}
-
-function WhatWeNeed() {
-  return (
-    <section className="border-t border-[#1a1a1a] px-6 py-16">
-      <div className="mx-auto max-w-6xl">
-        <div className="mb-8 max-w-3xl">
-          <div className="mb-2 font-mono text-[11px] uppercase tracking-wider text-red">
-            What we need from you
-          </div>
-          <h2 className="text-3xl font-bold">One anonymized AI-agent trace/log.</h2>
-        </div>
-        <div className="grid gap-3 md:grid-cols-3">
-          {[
-            "No secrets",
-            "No customer PII",
-            "Provider/model metadata if available",
-            "Token/cost metadata if available",
-            "Tool call logs if available",
-            "LangSmith, Langfuse, OpenTelemetry GenAI, raw JSON, or generic logs",
-          ].map((item) => (
-            <div key={item} className="border border-[#222] bg-[#0d0d0d] p-4 text-sm text-muted">
-              {item}
+              {/* Simple accent marker — grounded, not flashy. */}
+              <div className="mt-1 h-2 w-2 shrink-0 rounded-full bg-lime" aria-hidden />
+              <div>
+                <h3 className="text-base font-semibold text-[#f5f0e8]">{b.title}</h3>
+                <p className="mt-1 text-sm leading-relaxed text-muted">{b.body}</p>
+              </div>
             </div>
           ))}
         </div>
@@ -252,126 +341,37 @@ function WhatWeNeed() {
   );
 }
 
-function WhatYouGet() {
-  return (
-    <section className="border-t border-[#1a1a1a] px-6 py-16">
-      <div className="mx-auto max-w-6xl">
-        <div className="mb-8 max-w-3xl">
-          <div className="mb-2 font-mono text-[11px] uppercase tracking-wider text-red">
-            What you get
-          </div>
-          <h2 className="text-3xl font-bold">A Blackbox Report built for forensic review.</h2>
-        </div>
-        <div className="grid gap-3 md:grid-cols-3">
-          {[
-            "Blackbox Report",
-            "Detector findings",
-            "Cost/context leak summary",
-            "Evidence levels",
-            "Missing metadata/gaps",
-            "Prevention plan",
-          ].map((item) => (
-            <div key={item} className="border border-[#222] bg-[#111] p-4 text-sm font-semibold">
-              {item}
-            </div>
-          ))}
-        </div>
-      </div>
-    </section>
-  );
-}
+/* -------------------------------------------------------------------------- */
+/* 6. Final CTA                                                               */
+/* -------------------------------------------------------------------------- */
 
-function WhyNotObservability() {
+function FinalCTA() {
   return (
-    <section className="border-t border-[#1a1a1a] px-6 py-16">
-      <div className="mx-auto grid max-w-6xl gap-8 lg:grid-cols-[0.8fr_1.2fr]">
-        <div>
-          <div className="mb-2 font-mono text-[11px] uppercase tracking-wider text-red">
-            Why not observability?
-          </div>
-          <h2 className="text-3xl font-bold">OathLock audits traces after the fact.</h2>
-        </div>
-        <p className="text-sm leading-relaxed text-muted">
-          OathLock does not replace LangSmith, Langfuse, Datadog, or your existing tracing stack.
-          It audits traces after the fact and produces a forensic report showing waste, gaps, and
-          missing proof.
+    <section className="border-t border-[#1a1a1a] px-6 py-24">
+      <div className="mx-auto max-w-3xl text-center">
+        <Eyebrow>Get started</Eyebrow>
+        <h2 className="text-3xl font-bold tracking-tight sm:text-4xl">
+          Turn your next agent run into evidence.
+        </h2>
+        <p className="mx-auto mt-4 max-w-xl text-sm leading-relaxed text-muted sm:text-base">
+          Upload a single trace and get a Blackbox Report in seconds. No instrumentation, no setup —
+          just a clear, honest read on what your agent did.
         </p>
-      </div>
-    </section>
-  );
-}
-
-function SampleBlackbox() {
-  return (
-    <section className="border-t border-[#1a1a1a] px-6 py-16">
-      <div className="mx-auto grid max-w-6xl gap-6 lg:grid-cols-[0.9fr_1.1fr]">
-        <div>
-          <div className="mb-2 font-mono text-[11px] uppercase tracking-wider text-red">Sample Blackbox Report</div>
-          <h2 className="text-3xl font-bold">OathLock Blackbox Report</h2>
-          <p className="mt-4 text-sm leading-relaxed text-muted">
-            This is the core proof artifact for the wedge: current detector evidence, cost/context
-            findings, caveats, prevention plan, and evidence levels.
-          </p>
-          <Link href="/report/sample" className="mt-6 inline-flex rounded-md border border-[#333] px-5 py-3 text-sm font-semibold hover:bg-[#111]">
-            View full report
+        <div className="mt-8 flex flex-col items-center justify-center gap-3 sm:flex-row">
+          <Link
+            href={PRIMARY_CTA.href}
+            className="inline-flex items-center justify-center rounded-md bg-lime px-6 py-3 text-sm font-bold text-white transition-colors hover:bg-[#64131f]"
+          >
+            {PRIMARY_CTA.label}
+          </Link>
+          <Link
+            href={SECONDARY_CTA.href}
+            className="inline-flex items-center justify-center rounded-md border border-[#333] px-6 py-3 text-sm font-semibold text-white transition-colors hover:bg-[#111]"
+          >
+            {SECONDARY_CTA.label}
           </Link>
         </div>
-        <div className="grid gap-3 sm:grid-cols-2">
-          <RiskFinding title="What happened" status="Sample">
-            A synthetic run repeated the same 18,420-token context block across later model calls.
-          </RiskFinding>
-          <RiskFinding title="Chain reconstructed" status="Sample">
-            Confirmed, inferred, missing, and unproven fields are labeled.
-          </RiskFinding>
-          <RiskFinding title="Cost/context finding" status="Live">
-            The internal detector engine attributes $0.18 to repeated-context waste and leaves the remaining delta unattributed.
-          </RiskFinding>
-          <RiskFinding title="Policy gaps" status="Sample">
-            Identity proof, signed receipts, and live enforcement remain roadmap modules.
-          </RiskFinding>
-        </div>
       </div>
     </section>
   );
 }
-
-function EvidenceLevels() {
-  return (
-    <section className="border-t border-[#1a1a1a] px-6 py-16">
-      <div className="mx-auto max-w-6xl">
-        <div className="mb-8 max-w-3xl">
-          <div className="mb-2 font-mono text-[11px] uppercase tracking-wider text-red">Evidence levels</div>
-          <h2 className="text-3xl font-bold">We label what is confirmed, inferred, missing, or unproven.</h2>
-          <p className="mt-4 text-sm leading-relaxed text-muted">
-            OathLock does not invent proof. Stronger chain-of-custody modules are roadmap work,
-            not the day-one forensic audit wedge.
-          </p>
-        </div>
-        <div className="grid gap-3 md:grid-cols-2 lg:grid-cols-3">
-          {evidenceLevels.map(([title, desc], index) => (
-            <div key={title} className="border border-[#24201f] bg-[#0d0d0d] p-5">
-              <div className="mb-3 flex items-center justify-between gap-3">
-                <h3 className="font-semibold">{title}</h3>
-                <EvidenceBadge level={index < 2 ? "observed" : index < 3 ? "correlated" : "planned"}>
-                  Level {index + 1}
-                </EvidenceBadge>
-              </div>
-              <p className="text-sm leading-relaxed text-muted">{desc}</p>
-            </div>
-          ))}
-        </div>
-      </div>
-    </section>
-  );
-}
-
-function AuditOffer() {
-  return (
-    <section className="border-t border-[#1a1a1a] px-6 py-16">
-      <div className="mx-auto max-w-6xl">
-        <AuditCTA />
-      </div>
-    </section>
-  );
-}
-
