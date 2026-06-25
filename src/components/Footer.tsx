@@ -7,6 +7,8 @@ const sections = [
     title: "Product",
     links: [
       { href: "/", label: "Overview" },
+      { href: "/traces/upload", label: "Upload a trace" },
+      { href: "/rules", label: "Rules" },
       { href: "/detectors", label: "Detectors" },
       { href: "/report/sample", label: "Blackbox report" },
       { href: "/bench", label: "Benchmarks" },
