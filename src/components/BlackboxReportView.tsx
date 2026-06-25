@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useId, useState } from "react";
+import React, { useEffect, useId, useState } from "react";
 import type {
   BlackboxReport,
   Finding,
@@ -192,6 +192,8 @@ export function BlackboxReportView({
   const reportId = useId().replace(/:/g, "");
   const [creatingId, setCreatingId] = useState<string | null>(null);
   const [createdId, setCreatedId] = useState<string | null>(null);
+  // Scroll-spy: which section is currently in view (drives the sticky index).
+  const [activeSection, setActiveSection] = useState<string>("evidence");
   const findings = [...report.findings].sort(
     (a, b) => severityRank[b.severity] - severityRank[a.severity],
   );
@@ -204,6 +206,34 @@ export function BlackboxReportView({
     { Claimed: 0, Observed: 0, Correlated: 0, Unprovable: 0 },
   );
   const sectionId = (name: string) => `${reportId}-${name}`;
+
+  // Track the section nearest the top of the viewport so the sticky index can
+  // highlight it. Skipped in compact mode (no aside is rendered).
+  useEffect(() => {
+    if (compact) return;
+    const names = ["evidence", "handoffs", "security", "recommendations"];
+    const els = names
+      .map((name) => document.getElementById(`${reportId}-${name}`))
+      .filter((el): el is HTMLElement => el != null);
+    if (els.length === 0) return;
+
+    const observer = new IntersectionObserver(
+      (entries) => {
+        // Choose the topmost intersecting section for a stable active state.
+        const visible = entries
+          .filter((e) => e.isIntersecting)
+          .sort((a, b) => a.boundingClientRect.top - b.boundingClientRect.top)[0];
+        if (visible) {
+          const name = visible.target.id.replace(`${reportId}-`, "");
+          setActiveSection(name);
+        }
+      },
+      // Bias the "active" line toward the upper third of the viewport.
+      { rootMargin: "-12% 0px -70% 0px", threshold: [0, 1] },
+    );
+    els.forEach((el) => observer.observe(el));
+    return () => observer.disconnect();
+  }, [compact, reportId]);
 
   function createRule(recommendation: Recommendation) {
     setCreatingId(recommendation.id);
@@ -435,9 +465,15 @@ export function BlackboxReportView({
                     ["security", "Security signals", report.securitySignals.length],
                     ["recommendations", "Recommendations", report.recommendations.length],
                   ].map(([id, text, count]) => (
-                    <a key={id} href={`#${sectionId(String(id))}`} className="report-index-link">
+                    <a
+                      key={id}
+                      href={`#${sectionId(String(id))}`}
+                      className="report-index-link"
+                      data-active={activeSection === id}
+                      aria-current={activeSection === id ? "true" : undefined}
+                    >
                       <span>{text}</span>
-                      <span className="font-mono text-[9px] text-zinc-700">{count}</span>
+                      <span className="report-index-count font-mono text-[9px] text-zinc-700">{count}</span>
                     </a>
                   ))}
                 </nav>

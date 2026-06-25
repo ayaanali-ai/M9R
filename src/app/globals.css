@@ -228,6 +228,17 @@ html {
   outline-offset: 1px;
 }
 
+/* Scroll-spy: the section currently in view is highlighted with a calm
+   accent rail + brighter label, the way Linear marks the active doc section. */
+.report-index-link[data-active="true"] {
+  background: rgb(255 255 255 / 0.045);
+  color: #e4e4e7;
+  box-shadow: inset 2px 0 0 0 rgb(183 91 103 / 0.8);
+}
+.report-index-link[data-active="true"] .report-index-count {
+  color: #a1a1aa;
+}
+
 .report-row {
   border-radius: 0.75rem;
   background: #101011;
