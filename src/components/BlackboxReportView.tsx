@@ -22,7 +22,7 @@
  * #222 borders, `text-muted`, accent via `text-lime`.
  */
 
-import React from "react";
+import React, { useId, useState } from "react";
 import type {
   BlackboxReport,
   Finding,
@@ -91,7 +91,7 @@ const severityRank = { high: 3, medium: 2, low: 1 } as const;
 
 function Chip({ className, children }: { className: string; children: React.ReactNode }) {
   return (
-    <span className={`inline-flex items-center gap-1 rounded border px-2 py-0.5 text-[10px] font-medium ${className}`}>
+    <span className={`inline-flex items-center gap-1.5 rounded-md border px-2 py-1 text-[10px] font-medium tracking-[0.01em] ${className}`}>
       {children}
     </span>
   );
@@ -109,10 +109,10 @@ function EvidenceChip({ level }: { level: EvidenceLevel }) {
 
 function SectionTitle({ children, count }: { children: React.ReactNode; count?: number }) {
   return (
-    <div className="mb-3 flex items-center gap-2">
-      <h3 className="text-[11px] font-semibold uppercase tracking-[1px] text-zinc-500">{children}</h3>
+    <div className="mb-4 flex items-center gap-2">
+      <h3 className="text-sm font-semibold tracking-[-0.01em] text-zinc-100">{children}</h3>
       {typeof count === "number" && (
-        <span className="text-[10px] text-zinc-600">{count}</span>
+        <span className="rounded-md bg-white/[0.045] px-1.5 py-0.5 font-mono text-[10px] text-zinc-500">{count}</span>
       )}
     </div>
   );
@@ -183,12 +183,12 @@ export function deriveAfterReport(
 
 function EvidenceLegend() {
   return (
-    <details className="group mb-3 rounded-lg border border-[#222] bg-[#0d0d0d]">
-      <summary className="flex cursor-pointer list-none items-center justify-between px-3 py-2 text-[11px] text-zinc-400">
+    <details className="group mb-4 rounded-xl bg-white/[0.025] ring-1 ring-inset ring-white/[0.055]">
+      <summary className="flex cursor-pointer list-none items-center justify-between rounded-xl px-3.5 py-3 text-xs text-zinc-400 transition-colors hover:bg-white/[0.025] hover:text-zinc-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[#8f1d2c]">
         <span>What do evidence levels mean?</span>
-        <span className="text-zinc-600 transition-transform group-open:rotate-90">›</span>
+        <Chevron />
       </summary>
-      <div className="grid gap-2 border-t border-[#222] px-3 py-3 sm:grid-cols-2">
+      <div className="grid gap-3 border-t border-white/[0.055] px-3.5 py-3.5 sm:grid-cols-2">
         {(Object.keys(evidenceMeta) as EvidenceLevel[]).map((lvl) => (
           <div key={lvl} className="flex items-start gap-2">
             <span className={`mt-1 h-1.5 w-1.5 shrink-0 rounded-full ${evidenceMeta[lvl].dot}`} aria-hidden />
@@ -226,53 +226,79 @@ export function BlackboxReportView({
   addressedRecIds,
   compact,
 }: BlackboxReportViewProps) {
+  const reportId = useId().replace(/:/g, "");
+  const [creatingId, setCreatingId] = useState<string | null>(null);
   const findings = [...report.findings].sort(
     (a, b) => severityRank[b.severity] - severityRank[a.severity],
   );
   const highCount = report.findings.filter((f) => f.severity === "high").length;
-  const pad = compact ? "p-4" : "p-5 sm:p-6";
+  const pad = compact ? "p-4 sm:p-5" : "p-4 sm:p-7";
+  const sectionId = (name: string) => `${reportId}-${name}`;
+
+  const createRule = (rec: Recommendation) => {
+    setCreatingId(rec.id);
+    onCreateRule?.(rec);
+    window.setTimeout(() => setCreatingId((id) => (id === rec.id ? null : id)), 900);
+  };
 
   return (
-    <div className={`rounded-xl border border-[#222] bg-[#111] ${pad}`}>
+    <article className={`blackbox-report overflow-hidden rounded-2xl bg-[#101011] ring-1 ring-inset ring-white/[0.07] ${pad}`}>
       {/* --- Header: the verdict, seen first ------------------------------ */}
-      <div className="flex items-start justify-between gap-4">
+      <header className="flex items-start justify-between gap-4">
         <div className="min-w-0">
           {label && (
-            <div className="mb-1 text-[10px] font-medium uppercase tracking-[1px] text-zinc-500">
+            <div className="mb-2 text-[10px] font-semibold uppercase tracking-[0.16em] text-zinc-500">
               {label}
             </div>
           )}
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
             <Chip className={riskChip[report.overallRisk]}>{report.overallRisk} risk</Chip>
-            <span className="font-mono text-[10px] text-zinc-600">{report.traceSessionId}</span>
+            <span className="font-mono text-[10px] text-zinc-500">{report.traceSessionId}</span>
           </div>
-          <p className="mt-2 text-sm leading-relaxed text-zinc-200">{report.summary}</p>
+          <h2 className="mt-4 max-w-3xl text-balance text-xl font-semibold leading-tight tracking-[-0.025em] text-zinc-50 sm:text-2xl">
+            {report.summary}
+          </h2>
         </div>
-      </div>
+      </header>
 
       {/* --- At-a-glance stat strip -------------------------------------- */}
-      <div className="mt-4 grid grid-cols-2 gap-px overflow-hidden rounded-lg border border-[#222] bg-[#222] sm:grid-cols-4">
+      <div className="mt-6 grid grid-cols-2 gap-px overflow-hidden rounded-xl bg-white/[0.06] ring-1 ring-inset ring-white/[0.04] sm:grid-cols-4">
         <Stat label="Findings" value={report.findings.length} sub={highCount > 0 ? `${highCount} high` : undefined} subTone="warn" />
         <Stat label="Handoffs" value={report.modelHandoffs.length} />
         <Stat label="Signals" value={report.securitySignals.length} />
         <Stat label="Actions" value={report.recommendations.length} />
       </div>
 
+      {!compact && (
+        <nav aria-label="Report sections" className="blackbox-section-nav -mx-1 mt-4 flex gap-1 overflow-x-auto p-1">
+          {[
+            ["evidence", "Evidence"],
+            ["handoffs", "Handoffs"],
+            ["security", "Security"],
+            ["recommendations", "Actions"],
+          ].map(([id, text]) => (
+            <a key={id} href={`#${sectionId(id)}`} className="whitespace-nowrap rounded-md px-2.5 py-1.5 text-[11px] font-medium text-zinc-500 transition hover:bg-white/[0.045] hover:text-zinc-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#8f1d2c]">
+              {text}
+            </a>
+          ))}
+        </nav>
+      )}
+
       {/* --- Evidence Analysis ------------------------------------------- */}
-      <div className="mt-6">
+      <section id={sectionId("evidence")} className="blackbox-section mt-8 scroll-mt-24">
         <SectionTitle count={report.findings.length}>Evidence analysis</SectionTitle>
         <EvidenceLegend />
         <div className="space-y-2">
           {findings.length === 0 && <Empty>No findings.</Empty>}
           {findings.map((f) => (
-            <div
+            <article
               key={f.id}
-              className={`rounded-lg border border-[#222] border-l-2 bg-[#0a0a0a] p-3 ${severityBorder[f.severity]}`}
+              className={`group rounded-xl border-l-2 bg-[#0b0b0c] p-3.5 ring-1 ring-inset ring-white/[0.055] transition duration-200 hover:-translate-y-px hover:bg-[#0d0d0e] hover:ring-white/[0.09] ${severityBorder[f.severity]}`}
             >
               <div className="flex items-start justify-between gap-3">
                 <div className="min-w-0">
-                  <div className="text-sm font-medium text-zinc-100">{f.title}</div>
-                  <div className="mt-1 text-xs leading-relaxed text-zinc-400">{f.summary}</div>
+                  <div className="text-sm font-medium tracking-[-0.01em] text-zinc-100">{f.title}</div>
+                  <div className="mt-1.5 max-w-3xl text-xs leading-relaxed text-zinc-400">{f.summary}</div>
                 </div>
                 <div className="flex shrink-0 flex-col items-end gap-1">
                   <EvidenceChip level={f.evidenceLevel} />
@@ -282,24 +308,24 @@ export function BlackboxReportView({
               {/* Progressive disclosure: raw evidence hidden until requested. */}
               {f.evidence.length > 0 && (
                 <details className="group mt-2">
-                  <summary className="flex cursor-pointer list-none items-center gap-1 text-[11px] text-zinc-500 hover:text-zinc-300">
-                    <span className="text-zinc-600 transition-transform group-open:rotate-90">›</span>
+                  <summary className="flex cursor-pointer list-none items-center gap-1 text-[11px] text-zinc-500 transition hover:text-zinc-300 focus-visible:outline-none focus-visible:text-zinc-200">
+                    <Chevron />
                     {f.evidence.length} evidence item{f.evidence.length > 1 ? "s" : ""}
                   </summary>
-                  <ul className="mt-2 list-disc space-y-0.5 pl-5 text-[11px] text-zinc-500">
+                  <ul className="mt-2 space-y-1 rounded-lg bg-black/25 px-3 py-2.5 font-mono text-[10px] leading-relaxed text-zinc-500">
                     {f.evidence.map((e, i) => (
-                      <li key={i} className="break-words">{e}</li>
+                      <li key={i} className="break-words"><span className="mr-2 text-zinc-700">{String(i + 1).padStart(2, "0")}</span>{e}</li>
                     ))}
                   </ul>
                 </details>
               )}
-            </div>
+            </article>
           ))}
         </div>
-      </div>
+      </section>
 
       {/* --- Model Handoffs ---------------------------------------------- */}
-      <div className="mt-6">
+      <section id={sectionId("handoffs")} className="blackbox-section mt-8 scroll-mt-24">
         <SectionTitle count={report.modelHandoffs.length}>Model handoffs</SectionTitle>
         {report.modelHandoffs.length === 0 ? (
           <Empty>No model switches detected.</Empty>
@@ -308,11 +334,11 @@ export function BlackboxReportView({
             {report.modelHandoffs.map((h) => (
               <div
                 key={h.id}
-                className="flex items-center justify-between gap-3 rounded-lg border border-[#222] bg-[#0a0a0a] px-3 py-2 text-xs"
+                className="flex items-center justify-between gap-3 rounded-xl bg-[#0b0b0c] px-3.5 py-3 text-xs ring-1 ring-inset ring-white/[0.055] transition hover:bg-[#0d0d0e]"
               >
                 <div className="flex items-center gap-2 font-mono text-zinc-300">
                   <span>{h.fromModel ?? "unknown"}</span>
-                  <span className="text-lime">→</span>
+                  <span className="text-[#b34a58]">→</span>
                   <span>{h.toModel ?? "unknown"}</span>
                 </div>
                 <span className="font-mono text-[10px] text-zinc-600">
@@ -322,10 +348,10 @@ export function BlackboxReportView({
             ))}
           </div>
         )}
-      </div>
+      </section>
 
       {/* --- Security Signals (important, not alarming) ------------------ */}
-      <div className="mt-6">
+      <section id={sectionId("security")} className="blackbox-section mt-8 scroll-mt-24">
         <SectionTitle count={report.securitySignals.length}>Security signals</SectionTitle>
         {report.securitySignals.length === 0 ? (
           <Empty>No security signals.</Empty>
@@ -334,7 +360,7 @@ export function BlackboxReportView({
             {report.securitySignals.map((s) => (
               <div
                 key={s.id}
-                className="rounded-lg border border-[#222] border-l-2 border-l-amber-500/40 bg-[#0a0a0a] p-3"
+                className="rounded-xl border-l-2 border-l-amber-500/40 bg-[#0b0b0c] p-3.5 ring-1 ring-inset ring-white/[0.055] transition hover:bg-[#0d0d0e]"
               >
                 <div className="flex items-start justify-between gap-3">
                   <div className="min-w-0">
@@ -352,7 +378,7 @@ export function BlackboxReportView({
                   </div>
                 </div>
                 {s.recommendedAction && (
-                  <div className="mt-2 rounded border border-[#1d1d1d] bg-[#0d0d0d] px-2.5 py-1.5 text-[11px] text-zinc-400">
+                  <div className="mt-3 rounded-lg bg-white/[0.025] px-3 py-2 text-[11px] leading-relaxed text-zinc-400">
                     <span className="text-zinc-500">Suggested: </span>
                     {s.recommendedAction}
                   </div>
@@ -361,19 +387,19 @@ export function BlackboxReportView({
             ))}
           </div>
         )}
-      </div>
+      </section>
 
       {/* --- Recommendations (actionable) -------------------------------- */}
-      <div className="mt-6">
+      <section id={sectionId("recommendations")} className="blackbox-section mt-8 scroll-mt-24">
         <SectionTitle count={report.recommendations.length}>Recommendations</SectionTitle>
         <div className="space-y-2">
           {report.recommendations.length === 0 && <Empty>No recommendations.</Empty>}
           {report.recommendations.map((rec) => {
             const addressed = addressedRecIds?.has(rec.id);
             return (
-              <div
+              <article
                 key={rec.id}
-                className="flex items-start justify-between gap-3 rounded-lg border border-[#222] bg-[#0a0a0a] p-3"
+                className="group flex flex-col items-start justify-between gap-3 rounded-xl bg-[#0b0b0c] p-3.5 ring-1 ring-inset ring-white/[0.055] transition duration-200 hover:-translate-y-px hover:bg-[#0d0d0e] hover:ring-white/[0.09] sm:flex-row"
               >
                 <div className="min-w-0 text-sm">
                   <div className="flex items-center gap-2">
@@ -390,19 +416,20 @@ export function BlackboxReportView({
                 ) : (
                   onCreateRule && (
                     <button
-                      onClick={() => onCreateRule(rec)}
-                      className="shrink-0 rounded border border-[#333] px-3 py-1 text-xs text-zinc-300 transition-colors hover:border-lime hover:text-white"
+                      onClick={() => createRule(rec)}
+                      disabled={creatingId === rec.id}
+                      className="blackbox-action shrink-0 rounded-lg bg-white/[0.065] px-3 py-1.5 text-xs font-medium text-zinc-200 ring-1 ring-inset ring-white/[0.08] transition duration-150 hover:bg-white/[0.1] hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#8f1d2c] active:scale-[0.97] disabled:cursor-wait disabled:text-zinc-500"
                     >
-                      + Create Rule
+                      {creatingId === rec.id ? "Creating…" : "+ Create rule"}
                     </button>
                   )
                 )}
-              </div>
+              </article>
             );
           })}
         </div>
-      </div>
-    </div>
+      </section>
+    </article>
   );
 }
 
@@ -422,9 +449,9 @@ function Stat({
   subTone?: "warn";
 }) {
   return (
-    <div className="bg-[#0d0d0d] px-3 py-2.5">
-      <div className="text-lg font-semibold tabular-nums text-zinc-100">{value}</div>
-      <div className="text-[10px] uppercase tracking-wide text-zinc-500">{label}</div>
+    <div className="bg-[#0b0b0c] px-3.5 py-3.5">
+      <div className="font-mono text-xl font-medium tabular-nums tracking-[-0.04em] text-zinc-100">{value}</div>
+      <div className="mt-1 text-[10px] font-medium text-zinc-500">{label}</div>
       {sub && (
         <div className={`text-[10px] ${subTone === "warn" ? "text-red-400" : "text-zinc-500"}`}>{sub}</div>
       )}
@@ -433,7 +460,15 @@ function Stat({
 }
 
 function Empty({ children }: { children: React.ReactNode }) {
-  return <div className="rounded-lg border border-dashed border-[#222] px-3 py-3 text-sm text-zinc-600">{children}</div>;
+  return <div className="rounded-xl bg-white/[0.02] px-3.5 py-4 text-sm text-zinc-600 ring-1 ring-inset ring-white/[0.045]">{children}</div>;
+}
+
+function Chevron() {
+  return (
+    <svg className="h-3.5 w-3.5 text-zinc-600 transition-transform duration-200 group-open:rotate-90" viewBox="0 0 16 16" fill="none" aria-hidden>
+      <path d="m6 4 4 4-4 4" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" />
+    </svg>
+  );
 }
 
 /* -------------------------------------------------------------------------- */
@@ -462,22 +497,27 @@ export function ReportDelta({ before, after }: { before: BlackboxReport; after: 
   ];
 
   return (
-    <div className="rounded-xl border border-[#222] bg-[#111] p-4">
-      <div className="mb-3 text-[11px] font-semibold uppercase tracking-[1px] text-emerald-400">
-        What changed
+    <section className="blackbox-delta rounded-2xl bg-[#101011] p-4 ring-1 ring-inset ring-white/[0.07] sm:p-5">
+      <div className="mb-4 flex items-center justify-between">
+        <div>
+          <div className="text-sm font-semibold tracking-[-0.01em] text-zinc-100">Impact summary</div>
+          <div className="mt-0.5 text-[11px] text-zinc-500">Measured change after matched rules</div>
+        </div>
+        <Chip className="border-emerald-500/20 bg-emerald-500/[0.08] text-emerald-300">Improved</Chip>
       </div>
       <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
         {rows.map((r) => (
-          <div key={r.label} className="rounded-lg border border-[#222] bg-[#0a0a0a] px-3 py-2.5">
-            <div className="text-[10px] uppercase tracking-wide text-zinc-500">{r.label}</div>
-            <div className="mt-1 flex items-baseline gap-2 text-sm tabular-nums">
+          <div key={r.label} className="rounded-xl bg-[#0b0b0c] px-3.5 py-3 ring-1 ring-inset ring-white/[0.055]">
+            <div className="text-[10px] font-medium text-zinc-500">{r.label}</div>
+            <div className="mt-1.5 flex items-baseline gap-2 font-mono text-sm tabular-nums">
               <span className="text-zinc-300">{r.b}</span>
               <span className="text-zinc-600">→</span>
               <span className={`font-semibold ${deltaTone(r.b, r.a)}`}>{r.a}</span>
+              {r.b > r.a && <span className="ml-auto text-[10px] text-emerald-400">−{r.b - r.a}</span>}
             </div>
           </div>
         ))}
       </div>
-    </div>
+    </section>
   );
 }

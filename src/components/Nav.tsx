@@ -41,10 +41,10 @@ export default function Nav() {
             </Link>
           ))}
           <Link
-            href="/trace-audit"
+            href="/auth"
             className="bg-lime text-white px-4 py-1.5 rounded-md font-semibold text-sm hover:bg-[#64131f] transition-colors"
           >
-            Request audit
+            Sign in
           </Link>
         </div>
       </div>
