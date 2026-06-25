@@ -28,8 +28,14 @@ import {
   type Rule,
   type MatchedRule,
 } from "@/lib/rule-engine";
-import type { Trace, EvidenceLevel } from "@/lib/oathlock";
+import type { Trace } from "@/lib/oathlock";
 import { normalizeToTrace } from "@/lib/normalize-trace";
+import {
+  BlackboxReportView,
+  ReportDelta,
+  deriveAfterReport,
+  addressedRecommendationIds,
+} from "@/components/BlackboxReportView";
 
 // Keep in sync with MAX_TRACE_BYTES on the server (2 MB).
 const MAX_TRACE_BYTES = 2_000_000;
@@ -96,67 +102,10 @@ const demoRules: Rule[] = [
   },
 ];
 
-// Evidence-level badge colors (matches the lab aesthetic).
-const evidenceStyles: Record<EvidenceLevel, { bg: string; text: string; border: string }> = {
-  Claimed: { bg: "bg-amber-500/10", text: "text-amber-400", border: "border-amber-500/30" },
-  Observed: { bg: "bg-blue-500/10", text: "text-blue-400", border: "border-blue-500/30" },
-  Correlated: { bg: "bg-emerald-500/10", text: "text-emerald-400", border: "border-emerald-500/30" },
-  Unprovable: { bg: "bg-zinc-500/10", text: "text-zinc-400", border: "border-zinc-500/30" },
-};
-
 let idCounter = 0;
 function nextId(prefix: string) {
   idCounter += 1;
   return `${prefix}-${idCounter}`;
-}
-
-/**
- * Derive an "After" report from the real evaluation results: annotate findings
- * addressed by a matched rule, drop addressed high-severity findings, and mark
- * the related recommendations. (Same approach as /lab.)
- */
-function createAfterReportUsingEval(
-  before: BlackboxReport,
-  matched: MatchedRule[],
-): BlackboxReport {
-  const leakTypeToMatch = new Map(matched.map((m) => [m.rule.leakType, m]));
-
-  const updatedFindings = before.findings.map((f) => {
-    const match = leakTypeToMatch.get(f.type);
-    if (match) {
-      return {
-        ...f,
-        summary: `${f.summary} [Addressed by rule: ${match.reason}]`,
-        evidenceLevel: "Correlated" as EvidenceLevel,
-      };
-    }
-    return f;
-  });
-
-  const filteredFindings = updatedFindings.filter((f) => {
-    const match = leakTypeToMatch.get(f.type);
-    return !(match && f.severity === "high");
-  });
-
-  const updatedRecs = before.recommendations.map((r) => {
-    const addressed = r.relatedFindingIds?.some((fid) => {
-      const original = before.findings.find((f) => f.id === fid);
-      return original && leakTypeToMatch.has(original.type);
-    });
-    return addressed
-      ? { ...r, title: "✓ " + r.title, description: r.description + " (addressed by matched rule)" }
-      : r;
-  });
-
-  return {
-    ...before,
-    id: before.id + "-after",
-    summary:
-      before.summary +
-      " — Rules evaluated against trace; high-impact patterns mitigated per evaluation.",
-    findings: filteredFindings,
-    recommendations: updatedRecs,
-  };
 }
 
 export default function TraceUploadPage() {
@@ -300,7 +249,7 @@ export default function TraceUploadPage() {
         // Pass the report so rule matching is consistent with what it surfaced.
         const evald = evaluateRulesForTraceSync(trace, demoRules, before);
         setMatchedDetails(evald.matchedRules);
-        setAfterReport(createAfterReportUsingEval(before, evald.matchedRules));
+        setAfterReport(deriveAfterReport(before, evald.matchedRules));
       } else {
         setMatchedDetails([]);
         setAfterReport(null);
@@ -336,121 +285,10 @@ export default function TraceUploadPage() {
     setCapturedRules((prev) => [...prev, newRule]);
   }
 
-  // --- Render helpers ------------------------------------------------------
-
-  function EvidenceBadge({ level }: { level: EvidenceLevel }) {
-    const s = evidenceStyles[level];
-    return (
-      <span className={`inline-block px-2 py-0.5 text-[10px] font-medium rounded border ${s.bg} ${s.text} ${s.border}`}>
-        {level}
-      </span>
-    );
-  }
-
-  function renderReport(report: BlackboxReport | null, label: string) {
-    if (!report) return null;
-    return (
-      <div className="border border-[#222] bg-[#111] rounded-xl p-5">
-        <div className="flex items-center justify-between mb-4 gap-3">
-          <div>
-            <div className="text-xs uppercase tracking-[1px] text-zinc-500">{label}</div>
-            <div className="font-medium text-sm mt-0.5">{report.summary}</div>
-          </div>
-          <div className="text-right text-[10px] text-zinc-500 shrink-0">
-            {report.traceSessionId}
-            <br />
-            {new Date(report.generatedAt).toLocaleTimeString()}
-          </div>
-        </div>
-
-        {/* Evidence analysis */}
-        <div className="mb-5">
-          <div className="text-xs font-medium text-zinc-500 mb-2">EVIDENCE ANALYSIS</div>
-          <div className="space-y-2">
-            {report.findings.length === 0 && (
-              <div className="text-sm text-zinc-500">No findings.</div>
-            )}
-            {report.findings.map((f) => (
-              <div key={f.id} className="border border-[#222] bg-[#0a0a0a] rounded-lg p-3">
-                <div className="flex items-start justify-between gap-3">
-                  <div>
-                    <div className="font-medium text-sm">{f.title}</div>
-                    <div className="text-xs text-zinc-400 mt-1">{f.summary}</div>
-                  </div>
-                  <div className="flex flex-col items-end gap-1 shrink-0">
-                    <EvidenceBadge level={f.evidenceLevel} />
-                    <span className="text-[10px] text-zinc-500">{f.severity}</span>
-                  </div>
-                </div>
-                {f.evidence.length > 0 && (
-                  <ul className="mt-2 text-[11px] text-zinc-500 list-disc pl-4 space-y-0.5">
-                    {f.evidence.slice(0, 3).map((e, i) => (
-                      <li key={i}>{e}</li>
-                    ))}
-                  </ul>
-                )}
-              </div>
-            ))}
-          </div>
-        </div>
-
-        {/* Handoffs + signals */}
-        <div className="grid grid-cols-1 md:grid-cols-2 gap-4 mb-5">
-          <div>
-            <div className="text-xs font-medium text-zinc-500 mb-2">MODEL HANDOFFS</div>
-            {report.modelHandoffs.length === 0 ? (
-              <div className="text-sm text-zinc-500">None detected</div>
-            ) : (
-              report.modelHandoffs.map((h) => (
-                <div key={h.id} className="text-xs mb-1 text-zinc-300">
-                  {h.fromModel} → {h.toModel} (step {h.fromStep} → {h.toStep})
-                </div>
-              ))
-            )}
-          </div>
-          <div>
-            <div className="text-xs font-medium text-zinc-500 mb-2">SECURITY SIGNALS</div>
-            {report.securitySignals.length === 0 ? (
-              <div className="text-sm text-zinc-500">None detected</div>
-            ) : (
-              report.securitySignals.map((s) => (
-                <div key={s.id} className="text-xs mb-1 text-zinc-300">
-                  {s.title} — {s.description}
-                </div>
-              ))
-            )}
-          </div>
-        </div>
-
-        {/* Recommendations + Create Rule */}
-        <div>
-          <div className="flex items-center justify-between mb-2">
-            <div className="text-xs font-medium text-zinc-500">RECOMMENDATIONS</div>
-            <span className="text-[10px] text-zinc-500">{report.recommendations.length} total</span>
-          </div>
-          <div className="space-y-2">
-            {report.recommendations.map((rec) => (
-              <div
-                key={rec.id}
-                className="flex items-start justify-between gap-3 border border-[#222] bg-[#0a0a0a] rounded p-3"
-              >
-                <div className="text-sm">
-                  <div className="font-medium">{rec.title}</div>
-                  <div className="text-zinc-400 text-xs mt-0.5">{rec.description}</div>
-                </div>
-                <button
-                  onClick={() => createRuleFromItem(rec)}
-                  className="text-xs px-3 py-1 border border-[#333] hover:border-[#555] rounded shrink-0"
-                >
-                  Create Rule
-                </button>
-              </div>
-            ))}
-          </div>
-        </div>
-      </div>
-    );
-  }
+  // Recommendations already covered by a matched rule (for the Before view).
+  const addressedRecIds = beforeReport
+    ? addressedRecommendationIds(beforeReport, matchedDetails)
+    : undefined;
 
   // --- UI ------------------------------------------------------------------
   return (
@@ -559,103 +397,63 @@ export default function TraceUploadPage() {
 
         {/* ========================== REPORT ======================== */}
         <section id="report-section" className="mt-8">
-              {beforeReport && (
-                <div className="space-y-8">
-                  <div>
-                    <div className="flex items-baseline justify-between mb-3">
-                      <div className="text-lg font-semibold tracking-tight">
-                        Before → After comparison
-                      </div>
-                      {matchedDetails.length > 0 && (
-                        <div className="text-xs text-emerald-400">
-                          {matchedDetails.length} rule(s) matched via real evaluation
-                        </div>
-                      )}
-                    </div>
+          {beforeReport && (
+            <div className="space-y-6">
+              {/* Delta first when rules applied: the change is the headline. */}
+              {afterReport && <ReportDelta before={beforeReport} after={afterReport} />}
 
-                    <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
-                      <div>
-                        <div className="uppercase text-[10px] tracking-widest text-zinc-500 mb-1.5 pl-1">
-                          BEFORE (Baseline)
-                        </div>
-                        {renderReport(beforeReport, "Baseline Report")}
-                      </div>
-                      <div>
-                        <div className="uppercase text-[10px] tracking-widest text-zinc-500 mb-1.5 pl-1">
-                          AFTER (Rules Applied)
-                        </div>
-                        {afterReport ? (
-                          renderReport(afterReport, "Report with Rules")
-                        ) : (
-                          <div className="text-sm text-zinc-500 border border-[#222] rounded-xl p-6">
-                            Enable “Apply rules” and regenerate to see the simulated impact.
-                          </div>
-                        )}
-                      </div>
-                    </div>
+              {afterReport ? (
+                // Before/After: two columns, change-annotated.
+                <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
+                  <BlackboxReportView
+                    report={beforeReport}
+                    label="Before — baseline"
+                    addressedRecIds={addressedRecIds}
+                    compact
+                  />
+                  <BlackboxReportView report={afterReport} label="After — rules applied" compact />
+                </div>
+              ) : (
+                // Single report when rules are off.
+                <BlackboxReportView
+                  report={beforeReport}
+                  label="Blackbox Report"
+                  onCreateRule={createRuleFromItem}
+                />
+              )}
 
-                    {/* Delta summary */}
-                    {afterReport && (
-                      <div className="mt-4 border border-[#222] bg-[#111] rounded-xl p-4 text-sm">
-                        <div className="font-medium mb-2 text-emerald-400">Observed Changes</div>
-                        <div className="grid grid-cols-1 md:grid-cols-3 gap-x-6 gap-y-1 text-zinc-400">
-                          <div>
-                            Findings:{" "}
-                            <span className="text-zinc-100 font-medium">{beforeReport.findings.length}</span> →{" "}
-                            <span className="text-zinc-100 font-medium">{afterReport.findings.length}</span>
-                          </div>
-                          <div>
-                            High-severity:{" "}
-                            <span className="text-zinc-100 font-medium">
-                              {beforeReport.findings.filter((f) => f.severity === "high").length}
-                            </span>{" "}
-                            →{" "}
-                            <span className="text-zinc-100 font-medium">
-                              {afterReport.findings.filter((f) => f.severity === "high").length}
-                            </span>
-                          </div>
-                          <div>
-                            Recommendations:{" "}
-                            <span className="text-zinc-100 font-medium">{beforeReport.recommendations.length}</span> →{" "}
-                            <span className="text-zinc-100 font-medium">{afterReport.recommendations.length}</span>
-                          </div>
-                        </div>
-                      </div>
-                    )}
+              {/* Rules triggered (real evaluation) + manually captured rules. */}
+              {(matchedDetails.length > 0 || capturedRules.length > 0) && (
+                <div>
+                  <div className="mb-3 text-[11px] font-semibold uppercase tracking-[1px] text-zinc-500">
+                    Rules triggered &amp; captured
                   </div>
-
-                  {/* Rules triggered / captured */}
-                  {(matchedDetails.length > 0 || capturedRules.length > 0) && (
-                    <div>
-                      <div className="text-xs uppercase tracking-[1px] text-zinc-500 mb-3">
-                        Rules triggered / captured
+                  <div className="space-y-2">
+                    {matchedDetails.map((md, idx) => (
+                      <div key={md.rule.id + idx} className="rounded-lg border border-[#222] border-l-2 border-l-emerald-500/50 bg-[#111] p-4 text-sm">
+                        <div className="font-medium text-zinc-100">{md.rule.title}</div>
+                        <div className="mt-0.5 font-mono text-[11px] text-zinc-500">
+                          {md.rule.leakType} · {md.rule.severity} · {md.signalStrength} signal
+                        </div>
+                        <div className="mt-1 text-xs text-emerald-400">Why it matched: {md.reason}</div>
                       </div>
-                      <div className="space-y-3">
-                        {matchedDetails.map((md, idx) => (
-                          <div key={md.rule.id + idx} className="border border-[#222] bg-[#111] rounded-lg p-4 text-sm">
-                            <div className="font-medium">{md.rule.title}</div>
-                            <div className="text-zinc-500 text-xs">
-                              leakType: {md.rule.leakType} • severity: {md.rule.severity} • signal: {md.signalStrength}
-                            </div>
-                            <div className="text-emerald-400 text-xs mt-1">Evaluation reason: {md.reason}</div>
-                          </div>
-                        ))}
-                        {capturedRules.map((rule, idx) => (
-                          <div key={rule.id + idx} className="border border-amber-500/30 bg-[#111] rounded-lg p-4 text-sm">
-                            <div className="font-medium">
-                              {rule.title} <span className="text-amber-400 text-xs">(captured)</span>
-                            </div>
-                            <div className="text-zinc-500 text-xs">
-                              leakType: {rule.leakType} • severity: {rule.severity}
-                            </div>
-                          </div>
-                        ))}
+                    ))}
+                    {capturedRules.map((rule, idx) => (
+                      <div key={rule.id + idx} className="rounded-lg border border-[#222] border-l-2 border-l-amber-500/50 bg-[#111] p-4 text-sm">
+                        <div className="font-medium text-zinc-100">
+                          {rule.title} <span className="text-[11px] text-amber-400">(captured)</span>
+                        </div>
+                        <div className="mt-0.5 font-mono text-[11px] text-zinc-500">
+                          {rule.leakType} · {rule.severity}
+                        </div>
                       </div>
-                    </div>
-                  )}
+                    ))}
+                  </div>
                 </div>
               )}
-            </section>
+            </div>
+          )}
+        </section>
 
         {/* ============== 3. OPTIONAL: PERSIST TO DATABASE ============== */}
         <section className="mt-10 border-t border-[#222] pt-8">

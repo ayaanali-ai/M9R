@@ -28,8 +28,14 @@ import {
   type MatchedRule,
   type RuleApplicationResult,
 } from "@/lib/rule-engine";
-import type { Trace, EvidenceLevel } from "@/lib/oathlock";
+import type { Trace } from "@/lib/oathlock";
 import { normalizeToTrace } from "@/lib/normalize-trace";
+import {
+  BlackboxReportView,
+  ReportDelta,
+  deriveAfterReport,
+  addressedRecommendationIds,
+} from "@/components/BlackboxReportView";
 
 // ---------------------------------------------------------------------------
 // Sample traces (loaded from repo root for convenience in dev)
@@ -98,40 +104,6 @@ const demoRules: Rule[] = [
     createdAt: new Date().toISOString(),
   },
 ];
-
-// ---------------------------------------------------------------------------
-// Evidence level color mapping (professional, high-contrast on dark)
-// ---------------------------------------------------------------------------
-
-const evidenceStyles: Record<
-  EvidenceLevel,
-  { bg: string; text: string; border: string; label: string }
-> = {
-  Claimed: {
-    bg: "bg-amber-500/10",
-    text: "text-amber-400",
-    border: "border-amber-500/30",
-    label: "Claimed",
-  },
-  Observed: {
-    bg: "bg-blue-500/10",
-    text: "text-blue-400",
-    border: "border-blue-500/30",
-    label: "Observed",
-  },
-  Correlated: {
-    bg: "bg-emerald-500/10",
-    text: "text-emerald-400",
-    border: "border-emerald-500/30",
-    label: "Correlated",
-  },
-  Unprovable: {
-    bg: "bg-zinc-500/10",
-    text: "text-zinc-400",
-    border: "border-zinc-500/30",
-    label: "Unprovable",
-  },
-};
 
 // ---------------------------------------------------------------------------
 // Main Lab Page
@@ -248,66 +220,6 @@ export default function OathLockLabPage() {
     e.target.value = "";
   }
 
-  /**
-   * Creates an "After" report view using the *real* evaluation results from rule-engine.
-   * Starts from the real BlackboxReport returned by generateBlackboxReport,
-   * then uses the matched rules (and their real `reason` strings) to annotate
-   * or filter findings that the evaluation determined would be addressed.
-   */
-  function createAfterReportUsingEval(
-    before: BlackboxReport,
-    matched: MatchedRule[]
-  ): BlackboxReport {
-    const leakTypeToMatch = new Map(matched.map((m) => [m.rule.leakType, m]));
-
-    // Annotate findings with real evaluation reasons where matched
-    const updatedFindings = before.findings.map((f) => {
-      const match = leakTypeToMatch.get(f.type);
-      if (match) {
-        return {
-          ...f,
-          summary: `${f.summary} [Addressed by rule: ${match.reason}]`,
-          evidenceLevel: "Correlated" as EvidenceLevel,
-        };
-      }
-      return f;
-    });
-
-    // For visual "after", drop high-severity findings that are now addressed
-    const filteredFindings = updatedFindings.filter((f) => {
-      const match = leakTypeToMatch.get(f.type);
-      return !(match && f.severity === "high");
-    });
-
-    // Update recommendations based on real matches too
-    const updatedRecs = before.recommendations.map((r) => {
-      const addressed = r.relatedFindingIds?.some((fid) => {
-        const original = before.findings.find((f) => f.id === fid);
-        return original && leakTypeToMatch.has(original.type);
-      });
-      if (addressed) {
-        return {
-          ...r,
-          title: "✓ " + r.title,
-          description: r.description + " (addressed by matched rule)",
-        };
-      }
-      return r;
-    });
-
-    const afterSummary =
-      before.summary +
-      " — Rules evaluated against trace; high-impact patterns mitigated per evaluation.";
-
-    return {
-      ...before,
-      id: before.id + "-after",
-      summary: afterSummary,
-      findings: filteredFindings.length > 0 ? filteredFindings : updatedFindings,
-      recommendations: updatedRecs,
-    };
-  }
-
   // Main generation entry point
   async function generateReport() {
     if (!currentTrace) {
@@ -342,7 +254,7 @@ export default function OathLockLabPage() {
         setMatchedDetails(result.matchedRules);
 
         // Build After view driven by the *real* evaluation results
-        after = createAfterReportUsingEval(before, result.matchedRules);
+        after = deriveAfterReport(before, result.matchedRules);
         setAfterReport(after);
       } else {
         setMatchedRules([]);
@@ -481,129 +393,10 @@ ${
     });
   }
 
-  // --- Render helpers ------------------------------------------------------
-
-  function EvidenceBadge({ level }: { level: EvidenceLevel }) {
-    const style = evidenceStyles[level];
-    return (
-      <span
-        className={`inline-block px-2 py-0.5 text-[10px] font-medium rounded border ${style.bg} ${style.text} ${style.border}`}
-      >
-        {style.label}
-      </span>
-    );
-  }
-
-  function renderReport(report: BlackboxReport | null, label: string) {
-    if (!report) return null;
-
-    return (
-      <div className="border border-[#222] bg-[#111] rounded-xl p-6">
-        <div className="flex items-center justify-between mb-4">
-          <div>
-            <div className="text-xs uppercase tracking-[1px] text-muted">{label}</div>
-            <div className="font-semibold text-lg">{report.summary}</div>
-          </div>
-          <div className="text-right text-xs text-muted">
-            {report.traceSessionId}
-            <br />
-            {new Date(report.generatedAt).toLocaleTimeString()}
-          </div>
-        </div>
-
-        {/* Evidence Analysis */}
-        <div className="mb-6">
-          <div className="text-xs font-medium text-muted mb-2">EVIDENCE ANALYSIS</div>
-          <div className="space-y-3">
-            {report.findings.length === 0 && (
-              <div className="text-sm text-muted">No findings.</div>
-            )}
-            {report.findings.map((f) => (
-              <div
-                key={f.id}
-                className="border border-[#222] bg-[#0a0a0a] rounded-lg p-4"
-              >
-                <div className="flex items-start justify-between gap-3">
-                  <div>
-                    <div className="font-medium">{f.title}</div>
-                    <div className="text-sm text-muted mt-1">{f.summary}</div>
-                  </div>
-                  <div className="flex flex-col items-end gap-1 shrink-0">
-                    <EvidenceBadge level={f.evidenceLevel} />
-                    <span className="text-[10px] text-muted">{f.severity}</span>
-                  </div>
-                </div>
-                {f.evidence.length > 0 && (
-                  <ul className="mt-3 text-xs text-muted list-disc pl-4 space-y-0.5">
-                    {f.evidence.slice(0, 3).map((e, i) => (
-                      <li key={i}>{e}</li>
-                    ))}
-                  </ul>
-                )}
-              </div>
-            ))}
-          </div>
-        </div>
-
-        {/* Model Handoffs + Signals */}
-        <div className="grid grid-cols-1 md:grid-cols-2 gap-4 mb-6">
-          <div>
-            <div className="text-xs font-medium text-muted mb-2">MODEL HANDOFFS</div>
-            {report.modelHandoffs.length === 0 ? (
-              <div className="text-sm text-muted">None detected</div>
-            ) : (
-              report.modelHandoffs.map((h) => (
-                <div key={h.id} className="text-sm mb-1">
-                  {h.fromModel} → {h.toModel} (step {h.fromStep} → {h.toStep})
-                </div>
-              ))
-            )}
-          </div>
-          <div>
-            <div className="text-xs font-medium text-muted mb-2">SECURITY SIGNALS</div>
-            {report.securitySignals.length === 0 ? (
-              <div className="text-sm text-muted">None detected</div>
-            ) : (
-              report.securitySignals.map((s) => (
-                <div key={s.id} className="text-sm mb-1">
-                  {s.title} — {s.description}
-                </div>
-              ))
-            )}
-          </div>
-        </div>
-
-        {/* Recommendations */}
-        <div>
-          <div className="flex items-center justify-between mb-2">
-            <div className="text-xs font-medium text-muted">RECOMMENDATIONS</div>
-            <span className="text-[10px] text-muted">
-              {report.recommendations.length} total
-            </span>
-          </div>
-          <div className="space-y-2">
-            {report.recommendations.map((rec) => (
-              <div
-                key={rec.id}
-                className="flex items-start justify-between gap-3 border border-[#222] bg-[#0a0a0a] rounded p-3"
-              >
-                <div className="text-sm">
-                  <div className="font-medium">{rec.title}</div>
-                  <div className="text-muted text-xs mt-0.5">{rec.description}</div>
-                </div>
-                <button
-                  onClick={() => createRuleFromItem(rec)}
-                  className="text-xs px-3 py-1 border border-[#333] hover:border-[#555] rounded shrink-0"
-                >
-                  Create Rule
-                </button>
-              </div>
-            ))}
-          </div>
-        </div>
-      </div>
-    );
-  }
+  // Recommendations already addressed by a matched rule (for the Before view).
+  const addressedRecIds = beforeReport
+    ? addressedRecommendationIds(beforeReport, matchedDetails)
+    : undefined;
 
   // --- UI ------------------------------------------------------------------
 
@@ -741,90 +534,37 @@ ${
           {beforeReport && (
             <div className="space-y-10">
               {/* Prominent Before / After Comparison */}
-              <div>
-                <div className="flex items-baseline justify-between mb-3">
-                  <div>
-                    <div className="text-xs uppercase tracking-[1px] text-muted">
-                      BEFORE → AFTER COMPARISON
-                    </div>
-                    <div className="text-xl font-semibold tracking-tight">
-                      Impact when rules are applied
-                    </div>
+              <div className="space-y-4">
+                <div className="flex items-baseline justify-between">
+                  <div className="text-xl font-semibold tracking-tight">
+                    {afterReport ? "Impact when rules are applied" : "Blackbox Report"}
                   </div>
-                  {(matchedDetails.length > 0 || matchedRules.length > 0) && (
+                  {afterReport && matchedDetails.length > 0 && (
                     <div className="text-xs text-emerald-400">
-                      {matchedDetails.length || matchedRules.length} rule(s) matched via real evaluation
+                      {matchedDetails.length} rule(s) matched via real evaluation
                     </div>
                   )}
                 </div>
 
-                <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
-                  {/* Before */}
-                  <div>
-                    <div className="uppercase text-[10px] tracking-widest text-muted mb-1.5 pl-1">
-                      BEFORE (Baseline)
-                    </div>
-                    {renderReport(beforeReport, "Baseline Report")}
-                  </div>
+                {/* Delta first — the change is the headline. */}
+                {afterReport && <ReportDelta before={beforeReport} after={afterReport} />}
 
-                  {/* After */}
-                  <div>
-                    <div className="uppercase text-[10px] tracking-widest text-muted mb-1.5 pl-1">
-                      AFTER (Rules Applied)
-                    </div>
-                    {afterReport ? (
-                      renderReport(afterReport, "Report with Rules")
-                    ) : (
-                      <div className="text-sm text-muted border border-[#222] rounded-xl p-6">
-                        Run with “Apply rules” checked to see the simulated impact.
-                      </div>
-                    )}
+                {afterReport ? (
+                  <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
+                    <BlackboxReportView
+                      report={beforeReport}
+                      label="Before — baseline"
+                      addressedRecIds={addressedRecIds}
+                      compact
+                    />
+                    <BlackboxReportView report={afterReport} label="After — rules applied" compact />
                   </div>
-                </div>
-
-                {/* Delta summary — the strongest part of the UI */}
-                {beforeReport && afterReport && (
-                  <div className="mt-4 border border-[#222] bg-[#111] rounded-xl p-4 text-sm">
-                    <div className="font-medium mb-2 text-emerald-400">
-                      Observed Changes
-                    </div>
-                    <div className="grid grid-cols-1 md:grid-cols-3 gap-x-6 gap-y-1 text-muted">
-                      <div>
-                        Findings:{" "}
-                        <span className="text-foreground font-medium">
-                          {beforeReport.findings.length}
-                        </span>{" "}
-                        →{" "}
-                        <span className="text-foreground font-medium">
-                          {afterReport.findings.length}
-                        </span>
-                      </div>
-                      <div>
-                        High-severity:{" "}
-                        <span className="text-foreground font-medium">
-                          {beforeReport.findings.filter((f) => f.severity === "high").length}
-                        </span>{" "}
-                        →{" "}
-                        <span className="text-foreground font-medium">
-                          {afterReport.findings.filter((f) => f.severity === "high").length}
-                        </span>
-                      </div>
-                      <div>
-                        Recommendations:{" "}
-                        <span className="text-foreground font-medium">
-                          {beforeReport.recommendations.length}
-                        </span>{" "}
-                        →{" "}
-                        <span className="text-foreground font-medium">
-                          {afterReport.recommendations.length}
-                        </span>
-                      </div>
-                    </div>
-                    <div className="text-[11px] text-muted mt-2">
-                      Green improvements are simulated from matched rules. Real runs
-                      would re-execute the agent with preventive controls.
-                    </div>
-                  </div>
+                ) : (
+                  <BlackboxReportView
+                    report={beforeReport}
+                    label="Blackbox Report"
+                    onCreateRule={createRuleFromItem}
+                  />
                 )}
               </div>
 
