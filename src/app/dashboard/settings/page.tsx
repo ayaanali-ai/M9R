@@ -1,4 +1,4 @@
-import { PageHeader } from "../page";
+import { PageHeader } from "@/components/product/WorkspaceUI";
 import { createClient } from "@/lib/supabase/server";
 
 export default async function SettingsPage() {

@@ -32,7 +32,9 @@ import type { Trace } from "@/lib/oathlock";
 import { normalizeToTrace } from "@/lib/normalize-trace";
 import {
   BlackboxReportView,
-  ReportDelta,
+  ReportComparison,
+  ReportLoadingState,
+  ReportStartState,
   deriveAfterReport,
   addressedRecommendationIds,
 } from "@/components/BlackboxReportView";
@@ -273,7 +275,6 @@ export default function OathLockLabPage() {
       console.error(err);
       const message = err instanceof Error ? err.message : String(err);
       setError(message);
-      alert("Error generating report: " + message);
     } finally {
       setIsGenerating(false);
     }
@@ -517,19 +518,20 @@ ${
 
           {/* Error state */}
           {error && (
-            <div className="mt-3 rounded border border-red-900 bg-red-950/40 p-3 text-sm text-red-400">
-              <strong>Error:</strong> {error}
+            <div className="product-error mt-3" role="alert">
+              <span className="product-error-mark" aria-hidden />
+              <div>
+                <div className="text-xs font-medium text-red-200">Report generation failed</div>
+                <div className="mt-0.5 text-xs text-red-200/65">{error}</div>
+              </div>
             </div>
           )}
         </section>
 
         {/* 3 + 4 + 5. Reports + Strong Before/After + Rules */}
         <section id="report-section">
-          {!beforeReport && (
-            <div className="text-muted text-sm py-12 text-center border border-dashed border-[#222] rounded-xl">
-              Select a trace and click <span className="font-medium text-foreground">Generate Blackbox Report</span> to begin.
-            </div>
-          )}
+          {isGenerating && !beforeReport && <ReportLoadingState />}
+          {!isGenerating && !beforeReport && <ReportStartState />}
 
           {beforeReport && (
             <div className="space-y-10">
@@ -546,19 +548,12 @@ ${
                   )}
                 </div>
 
-                {/* Delta first — the change is the headline. */}
-                {afterReport && <ReportDelta before={beforeReport} after={afterReport} />}
-
                 {afterReport ? (
-                  <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
-                    <BlackboxReportView
-                      report={beforeReport}
-                      label="Before — baseline"
-                      addressedRecIds={addressedRecIds}
-                      compact
-                    />
-                    <BlackboxReportView report={afterReport} label="After — rules applied" compact />
-                  </div>
+                  <ReportComparison
+                    before={beforeReport}
+                    after={afterReport}
+                    addressedRecIds={addressedRecIds}
+                  />
                 ) : (
                   <BlackboxReportView
                     report={beforeReport}

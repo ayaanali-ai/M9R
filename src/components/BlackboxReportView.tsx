@@ -1,27 +1,5 @@
 "use client";
 
-/**
- * BlackboxReportView — the core report-reading experience.
- *
- * One reusable, scannable view of a Blackbox Report, used on both /lab and
- * /traces/upload. Design goals:
- *   - Most important info first: a header verdict + an at-a-glance stat strip.
- *   - Evidence Levels are unmistakable (color + label + a collapsible legend).
- *   - Model Handoffs and Security Signals are clear; security reads as
- *     "important, not alarming" (amber/blue accents, never a wall of red).
- *   - Recommendations are actionable: one-click Create Rule, or an
- *     "Addressed by rule" badge when a matched rule already covers it.
- *   - Progressive disclosure (native <details>) keeps evidence out of the way
- *     until asked for.
- *
- * It renders a SINGLE report. Before/After is composed from two of these plus
- * <ReportDelta>; the pure helpers `deriveAfterReport` and
- * `addressedRecommendationIds` live here so pages don't duplicate that logic.
- *
- * Styling matches the lab aesthetic: #0a0a0a bg, #111/#0d0d0d cards,
- * #222 borders, `text-muted`, accent via `text-lime`.
- */
-
 import React, { useId, useState } from "react";
 import type {
   BlackboxReport,
@@ -31,191 +9,176 @@ import type {
 import type { MatchedRule } from "@/lib/rule-engine";
 import type { EvidenceLevel } from "@/lib/oathlock";
 
-/* -------------------------------------------------------------------------- */
-/* Evidence levels — single source of truth for label, meaning, and color.    */
-/* -------------------------------------------------------------------------- */
-
 export const evidenceMeta: Record<
   EvidenceLevel,
   { label: string; desc: string; dot: string; chip: string }
 > = {
   Observed: {
     label: "Observed",
-    desc: "A field or value was directly present in the trace.",
-    dot: "bg-blue-400",
-    chip: "bg-blue-500/10 text-blue-300 border-blue-500/30",
+    desc: "Directly recorded in the source trace.",
+    dot: "bg-sky-400",
+    chip: "border-sky-400/20 bg-sky-400/[0.07] text-sky-200",
   },
   Correlated: {
     label: "Correlated",
-    desc: "Multiple independent signals in the trace agree.",
+    desc: "Multiple independent trace signals agree.",
     dot: "bg-emerald-400",
-    chip: "bg-emerald-500/10 text-emerald-300 border-emerald-500/30",
+    chip: "border-emerald-400/20 bg-emerald-400/[0.07] text-emerald-200",
   },
   Claimed: {
     label: "Claimed",
-    desc: "Asserted by the run, but not independently verified.",
+    desc: "Asserted by the run, not independently verified.",
     dot: "bg-amber-400",
-    chip: "bg-amber-500/10 text-amber-300 border-amber-500/30",
+    chip: "border-amber-400/20 bg-amber-400/[0.07] text-amber-200",
   },
   Unprovable: {
     label: "Unprovable",
-    desc: "Not enough evidence in the trace to support the claim.",
-    dot: "bg-zinc-400",
-    chip: "bg-zinc-500/10 text-zinc-300 border-zinc-500/30",
+    desc: "The trace does not contain enough evidence.",
+    dot: "bg-zinc-500",
+    chip: "border-white/[0.08] bg-white/[0.035] text-zinc-400",
   },
 };
 
-// Severity → subtle accent. High is the only one that leans red, and only as a
-// thin left-border / chip — never a filled alarming block.
 const severityChip: Record<"low" | "medium" | "high", string> = {
-  high: "bg-red-500/10 text-red-300 border-red-500/30",
-  medium: "bg-amber-500/10 text-amber-300 border-amber-500/30",
-  low: "bg-zinc-500/10 text-zinc-400 border-zinc-500/30",
+  high: "border-red-400/20 bg-red-400/[0.07] text-red-200",
+  medium: "border-amber-400/20 bg-amber-400/[0.07] text-amber-200",
+  low: "border-white/[0.08] bg-white/[0.035] text-zinc-400",
 };
-const severityBorder: Record<"low" | "medium" | "high", string> = {
-  high: "border-l-red-500/60",
-  medium: "border-l-amber-500/50",
-  low: "border-l-zinc-600",
-};
+
 const riskChip: Record<"low" | "medium" | "high", string> = {
-  low: "bg-emerald-500/10 text-emerald-300 border-emerald-500/30",
-  medium: "bg-amber-500/10 text-amber-300 border-amber-500/30",
-  high: "bg-red-500/10 text-red-300 border-red-500/30",
+  low: "border-emerald-400/20 bg-emerald-400/[0.07] text-emerald-200",
+  medium: "border-amber-400/20 bg-amber-400/[0.07] text-amber-200",
+  high: "border-red-400/20 bg-red-400/[0.07] text-red-200",
 };
 
 const severityRank = { high: 3, medium: 2, low: 1 } as const;
 
-/* -------------------------------------------------------------------------- */
-/* Small presentational atoms                                                 */
-/* -------------------------------------------------------------------------- */
-
-function Chip({ className, children }: { className: string; children: React.ReactNode }) {
+function Chip({
+  className,
+  children,
+}: {
+  className: string;
+  children: React.ReactNode;
+}) {
   return (
-    <span className={`inline-flex items-center gap-1.5 rounded-md border px-2 py-1 text-[10px] font-medium tracking-[0.01em] ${className}`}>
+    <span
+      className={`inline-flex items-center gap-1.5 rounded-md border px-2 py-1 text-[10px] font-medium leading-none ${className}`}
+    >
       {children}
     </span>
   );
 }
 
 function EvidenceChip({ level }: { level: EvidenceLevel }) {
-  const m = evidenceMeta[level];
+  const meta = evidenceMeta[level];
   return (
-    <Chip className={m.chip}>
-      <span className={`h-1.5 w-1.5 rounded-full ${m.dot}`} aria-hidden />
-      {m.label}
+    <Chip className={meta.chip}>
+      <span className={`h-1.5 w-1.5 rounded-full ${meta.dot}`} aria-hidden />
+      {meta.label}
     </Chip>
   );
 }
 
-function SectionTitle({ children, count }: { children: React.ReactNode; count?: number }) {
+function SectionHeader({
+  eyebrow,
+  title,
+  count,
+  description,
+}: {
+  eyebrow: string;
+  title: string;
+  count: number;
+  description: string;
+}) {
   return (
-    <div className="mb-4 flex items-center gap-2">
-      <h3 className="text-sm font-semibold tracking-[-0.01em] text-zinc-100">{children}</h3>
-      {typeof count === "number" && (
-        <span className="rounded-md bg-white/[0.045] px-1.5 py-0.5 font-mono text-[10px] text-zinc-500">{count}</span>
-      )}
-    </div>
+    <header className="mb-4">
+      <div className="font-mono text-[9px] uppercase tracking-[0.16em] text-zinc-600">
+        {eyebrow}
+      </div>
+      <div className="mt-1.5 flex items-center gap-2">
+        <h3 className="text-base font-semibold tracking-[-0.02em] text-zinc-100">
+          {title}
+        </h3>
+        <span className="rounded bg-white/[0.04] px-1.5 py-0.5 font-mono text-[9px] text-zinc-600">
+          {count}
+        </span>
+      </div>
+      <p className="mt-1 max-w-2xl text-xs leading-relaxed text-zinc-500">
+        {description}
+      </p>
+    </header>
   );
 }
 
-/* -------------------------------------------------------------------------- */
-/* Pure helpers shared by pages (Before/After derivation)                     */
-/* -------------------------------------------------------------------------- */
-
-/** Recommendation ids that a matched rule already addresses (via its finding). */
 export function addressedRecommendationIds(
   before: BlackboxReport,
   matched: MatchedRule[],
 ): Set<string> {
-  const matchedTypes = new Set(matched.map((m) => m.rule.leakType));
+  const matchedTypes = new Set(matched.map((match) => match.rule.leakType));
   const ids = new Set<string>();
-  for (const rec of before.recommendations) {
-    const hit = rec.relatedFindingIds?.some((fid) => {
-      const f = before.findings.find((x) => x.id === fid);
-      return f && matchedTypes.has(f.type);
+  for (const recommendation of before.recommendations) {
+    const hit = recommendation.relatedFindingIds?.some((findingId) => {
+      const finding = before.findings.find((item) => item.id === findingId);
+      return finding && matchedTypes.has(finding.type);
     });
-    if (hit) ids.add(rec.id);
+    if (hit) ids.add(recommendation.id);
   }
   return ids;
 }
 
-/**
- * Derive the "After" report from real evaluation results: addressed findings
- * are annotated + their high-severity copies dropped, and addressed
- * recommendations are marked resolved. (Same semantics both pages used before,
- * centralized here.)
- */
 export function deriveAfterReport(
   before: BlackboxReport,
   matched: MatchedRule[],
 ): BlackboxReport {
-  const byType = new Map(matched.map((m) => [m.rule.leakType, m]));
-
-  const updatedFindings = before.findings.map((f) => {
-    const m = byType.get(f.type);
-    return m
-      ? { ...f, summary: `${f.summary} [Addressed by rule: ${m.reason}]`, evidenceLevel: "Correlated" as EvidenceLevel }
-      : f;
+  const byType = new Map(matched.map((match) => [match.rule.leakType, match]));
+  const updatedFindings = before.findings.map((finding) => {
+    const match = byType.get(finding.type);
+    return match
+      ? {
+          ...finding,
+          summary: `${finding.summary} Addressed by rule: ${match.reason}`,
+          evidenceLevel: "Correlated" as EvidenceLevel,
+        }
+      : finding;
   });
-
-  // Visual "after": addressed high-severity findings are considered mitigated.
-  const filtered = updatedFindings.filter((f) => !(byType.has(f.type) && f.severity === "high"));
-
+  const filteredFindings = updatedFindings.filter(
+    (finding) => !(byType.has(finding.type) && finding.severity === "high"),
+  );
+  const remainingHigh = filteredFindings.filter((finding) => finding.severity === "high").length;
   const addressed = addressedRecommendationIds(before, matched);
-  const updatedRecs = before.recommendations.map((r) =>
-    addressed.has(r.id)
-      ? { ...r, title: "✓ " + r.title, description: r.description + " (addressed by matched rule)" }
-      : r,
+  const recommendations = before.recommendations.map((recommendation) =>
+    addressed.has(recommendation.id)
+      ? {
+          ...recommendation,
+          title: `✓ ${recommendation.title}`,
+          description: `${recommendation.description} Addressed by a matched rule.`,
+        }
+      : recommendation,
   );
 
   return {
     ...before,
-    id: before.id + "-after",
-    summary: before.summary + " — Rules evaluated; addressed patterns mitigated.",
-    findings: filtered,
-    recommendations: updatedRecs,
+    id: `${before.id}-after`,
+    summary:
+      filteredFindings.length === 0
+        ? `${matched.length} matched rule${matched.length === 1 ? "" : "s"} mitigated all supported findings in this comparison.`
+        : `${matched.length} matched rule${matched.length === 1 ? "" : "s"} mitigated supported patterns. ${filteredFindings.length} finding${filteredFindings.length === 1 ? "" : "s"} remain for review.`,
+    findings: filteredFindings,
+    recommendations,
+    overallRisk:
+      remainingHigh >= 2 || before.securitySignals.some((signal) => signal.severity === "high")
+        ? "high"
+        : remainingHigh === 1 || filteredFindings.length >= 3 || before.securitySignals.length >= 2
+          ? "medium"
+          : "low",
   };
 }
 
-/* -------------------------------------------------------------------------- */
-/* Evidence-level legend (collapsible — progressive disclosure)               */
-/* -------------------------------------------------------------------------- */
-
-function EvidenceLegend() {
-  return (
-    <details className="group mb-4 rounded-xl bg-white/[0.025] ring-1 ring-inset ring-white/[0.055]">
-      <summary className="flex cursor-pointer list-none items-center justify-between rounded-xl px-3.5 py-3 text-xs text-zinc-400 transition-colors hover:bg-white/[0.025] hover:text-zinc-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[#8f1d2c]">
-        <span>What do evidence levels mean?</span>
-        <Chevron />
-      </summary>
-      <div className="grid gap-3 border-t border-white/[0.055] px-3.5 py-3.5 sm:grid-cols-2">
-        {(Object.keys(evidenceMeta) as EvidenceLevel[]).map((lvl) => (
-          <div key={lvl} className="flex items-start gap-2">
-            <span className={`mt-1 h-1.5 w-1.5 shrink-0 rounded-full ${evidenceMeta[lvl].dot}`} aria-hidden />
-            <div>
-              <div className="text-[11px] font-medium text-zinc-300">{evidenceMeta[lvl].label}</div>
-              <div className="text-[11px] leading-snug text-zinc-500">{evidenceMeta[lvl].desc}</div>
-            </div>
-          </div>
-        ))}
-      </div>
-    </details>
-  );
-}
-
-/* -------------------------------------------------------------------------- */
-/* Main view                                                                  */
-/* -------------------------------------------------------------------------- */
-
 export interface BlackboxReportViewProps {
   report: BlackboxReport;
-  /** Optional label shown as an eyebrow (e.g. "Baseline", "With rules"). */
   label?: string;
-  /** Enables the one-click "Create Rule" affordance on recommendations. */
   onCreateRule?: (item: Recommendation | Finding) => void;
-  /** Recommendation ids already addressed by a rule → shown as resolved. */
   addressedRecIds?: Set<string>;
-  /** Compact mode trims paddings for side-by-side Before/After columns. */
   compact?: boolean;
 }
 
@@ -224,300 +187,569 @@ export function BlackboxReportView({
   label,
   onCreateRule,
   addressedRecIds,
-  compact,
+  compact = false,
 }: BlackboxReportViewProps) {
   const reportId = useId().replace(/:/g, "");
   const [creatingId, setCreatingId] = useState<string | null>(null);
+  const [createdId, setCreatedId] = useState<string | null>(null);
   const findings = [...report.findings].sort(
     (a, b) => severityRank[b.severity] - severityRank[a.severity],
   );
-  const highCount = report.findings.filter((f) => f.severity === "high").length;
-  const pad = compact ? "p-4 sm:p-5" : "p-4 sm:p-7";
+  const highCount = findings.filter((finding) => finding.severity === "high").length;
+  const evidenceCounts = findings.reduce<Record<EvidenceLevel, number>>(
+    (counts, finding) => {
+      counts[finding.evidenceLevel] += 1;
+      return counts;
+    },
+    { Claimed: 0, Observed: 0, Correlated: 0, Unprovable: 0 },
+  );
   const sectionId = (name: string) => `${reportId}-${name}`;
 
-  const createRule = (rec: Recommendation) => {
-    setCreatingId(rec.id);
-    onCreateRule?.(rec);
-    window.setTimeout(() => setCreatingId((id) => (id === rec.id ? null : id)), 900);
-  };
+  function createRule(recommendation: Recommendation) {
+    setCreatingId(recommendation.id);
+    setCreatedId(null);
+    onCreateRule?.(recommendation);
+    window.setTimeout(() => {
+      setCreatingId(null);
+      setCreatedId(recommendation.id);
+    }, 280);
+    window.setTimeout(
+      () => setCreatedId((id) => (id === recommendation.id ? null : id)),
+      1500,
+    );
+  }
 
   return (
-    <article className={`blackbox-report overflow-hidden rounded-2xl bg-[#101011] ring-1 ring-inset ring-white/[0.07] ${pad}`}>
-      {/* --- Header: the verdict, seen first ------------------------------ */}
-      <header className="flex items-start justify-between gap-4">
-        <div className="min-w-0">
+    <article className={`blackbox-report ${compact ? "blackbox-report-compact" : ""}`}>
+      <header className="report-hero">
+        <div className="flex flex-wrap items-center gap-2">
           {label && (
-            <div className="mb-2 text-[10px] font-semibold uppercase tracking-[0.16em] text-zinc-500">
+            <span className="font-mono text-[9px] uppercase tracking-[0.18em] text-zinc-500">
               {label}
-            </div>
+            </span>
           )}
-          <div className="flex flex-wrap items-center gap-2">
-            <Chip className={riskChip[report.overallRisk]}>{report.overallRisk} risk</Chip>
-            <span className="font-mono text-[10px] text-zinc-500">{report.traceSessionId}</span>
-          </div>
-          <h2 className="mt-4 max-w-3xl text-balance text-xl font-semibold leading-tight tracking-[-0.025em] text-zinc-50 sm:text-2xl">
-            {report.summary}
-          </h2>
+          <Chip className={riskChip[report.overallRisk]}>{report.overallRisk} risk</Chip>
+          <span className="font-mono text-[10px] text-zinc-600">
+            {report.traceSessionId}
+          </span>
+        </div>
+        <h2 className="mt-4 max-w-4xl text-balance text-xl font-semibold leading-[1.25] tracking-[-0.03em] text-zinc-50 sm:text-[1.65rem]">
+          {report.summary}
+        </h2>
+        <div className="report-metrics mt-6">
+          <ReportMetric label="Findings" value={report.findings.length} detail={highCount ? `${highCount} high severity` : "No high severity"} tone={highCount ? "warn" : "neutral"} />
+          <ReportMetric label="Model handoffs" value={report.modelHandoffs.length} detail="Observed transitions" />
+          <ReportMetric label="Security signals" value={report.securitySignals.length} detail="Evidence-backed" />
+          <ReportMetric label="Open actions" value={report.recommendations.length} detail="Recommended next steps" />
         </div>
       </header>
 
-      {/* --- At-a-glance stat strip -------------------------------------- */}
-      <div className="mt-6 grid grid-cols-2 gap-px overflow-hidden rounded-xl bg-white/[0.06] ring-1 ring-inset ring-white/[0.04] sm:grid-cols-4">
-        <Stat label="Findings" value={report.findings.length} sub={highCount > 0 ? `${highCount} high` : undefined} subTone="warn" />
-        <Stat label="Handoffs" value={report.modelHandoffs.length} />
-        <Stat label="Signals" value={report.securitySignals.length} />
-        <Stat label="Actions" value={report.recommendations.length} />
-      </div>
-
-      {!compact && (
-        <nav aria-label="Report sections" className="blackbox-section-nav -mx-1 mt-4 flex gap-1 overflow-x-auto p-1">
-          {[
-            ["evidence", "Evidence"],
-            ["handoffs", "Handoffs"],
-            ["security", "Security"],
-            ["recommendations", "Actions"],
-          ].map(([id, text]) => (
-            <a key={id} href={`#${sectionId(id)}`} className="whitespace-nowrap rounded-md px-2.5 py-1.5 text-[11px] font-medium text-zinc-500 transition hover:bg-white/[0.045] hover:text-zinc-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#8f1d2c]">
-              {text}
-            </a>
-          ))}
-        </nav>
-      )}
-
-      {/* --- Evidence Analysis ------------------------------------------- */}
-      <section id={sectionId("evidence")} className="blackbox-section mt-8 scroll-mt-24">
-        <SectionTitle count={report.findings.length}>Evidence analysis</SectionTitle>
-        <EvidenceLegend />
-        <div className="space-y-2">
-          {findings.length === 0 && <Empty>No findings.</Empty>}
-          {findings.map((f) => (
-            <article
-              key={f.id}
-              className={`group rounded-xl border-l-2 bg-[#0b0b0c] p-3.5 ring-1 ring-inset ring-white/[0.055] transition duration-200 hover:-translate-y-px hover:bg-[#0d0d0e] hover:ring-white/[0.09] ${severityBorder[f.severity]}`}
-            >
-              <div className="flex items-start justify-between gap-3">
-                <div className="min-w-0">
-                  <div className="text-sm font-medium tracking-[-0.01em] text-zinc-100">{f.title}</div>
-                  <div className="mt-1.5 max-w-3xl text-xs leading-relaxed text-zinc-400">{f.summary}</div>
-                </div>
-                <div className="flex shrink-0 flex-col items-end gap-1">
-                  <EvidenceChip level={f.evidenceLevel} />
-                  <Chip className={severityChip[f.severity]}>{f.severity}</Chip>
-                </div>
-              </div>
-              {/* Progressive disclosure: raw evidence hidden until requested. */}
-              {f.evidence.length > 0 && (
-                <details className="group mt-2">
-                  <summary className="flex cursor-pointer list-none items-center gap-1 text-[11px] text-zinc-500 transition hover:text-zinc-300 focus-visible:outline-none focus-visible:text-zinc-200">
-                    <Chevron />
-                    {f.evidence.length} evidence item{f.evidence.length > 1 ? "s" : ""}
-                  </summary>
-                  <ul className="mt-2 space-y-1 rounded-lg bg-black/25 px-3 py-2.5 font-mono text-[10px] leading-relaxed text-zinc-500">
-                    {f.evidence.map((e, i) => (
-                      <li key={i} className="break-words"><span className="mr-2 text-zinc-700">{String(i + 1).padStart(2, "0")}</span>{e}</li>
-                    ))}
-                  </ul>
-                </details>
+      <div className={`report-layout ${compact ? "report-layout-compact" : ""}`}>
+        <div className="min-w-0">
+          <ReportSection id={sectionId("evidence")}>
+            <SectionHeader
+              eyebrow="01 / Evidence"
+              title="Evidence analysis"
+              count={findings.length}
+              description="Findings are ordered by severity. Every claim includes the strength of the supporting trace data."
+            />
+            <div className="space-y-2">
+              {findings.length === 0 ? (
+                <ReportEmpty
+                  title="No findings detected"
+                  body="The trace did not trigger a supported waste or risk pattern."
+                />
+              ) : (
+                findings.map((finding) => (
+                  <FindingRow key={finding.id} finding={finding} />
+                ))
               )}
-            </article>
-          ))}
-        </div>
-      </section>
+            </div>
+          </ReportSection>
 
-      {/* --- Model Handoffs ---------------------------------------------- */}
-      <section id={sectionId("handoffs")} className="blackbox-section mt-8 scroll-mt-24">
-        <SectionTitle count={report.modelHandoffs.length}>Model handoffs</SectionTitle>
-        {report.modelHandoffs.length === 0 ? (
-          <Empty>No model switches detected.</Empty>
-        ) : (
-          <div className="space-y-1.5">
-            {report.modelHandoffs.map((h) => (
-              <div
-                key={h.id}
-                className="flex items-center justify-between gap-3 rounded-xl bg-[#0b0b0c] px-3.5 py-3 text-xs ring-1 ring-inset ring-white/[0.055] transition hover:bg-[#0d0d0e]"
-              >
-                <div className="flex items-center gap-2 font-mono text-zinc-300">
-                  <span>{h.fromModel ?? "unknown"}</span>
-                  <span className="text-[#b34a58]">→</span>
-                  <span>{h.toModel ?? "unknown"}</span>
-                </div>
-                <span className="font-mono text-[10px] text-zinc-600">
-                  step {h.fromStep} → {h.toStep}
-                </span>
-              </div>
-            ))}
-          </div>
-        )}
-      </section>
-
-      {/* --- Security Signals (important, not alarming) ------------------ */}
-      <section id={sectionId("security")} className="blackbox-section mt-8 scroll-mt-24">
-        <SectionTitle count={report.securitySignals.length}>Security signals</SectionTitle>
-        {report.securitySignals.length === 0 ? (
-          <Empty>No security signals.</Empty>
-        ) : (
-          <div className="space-y-2">
-            {report.securitySignals.map((s) => (
-              <div
-                key={s.id}
-                className="rounded-xl border-l-2 border-l-amber-500/40 bg-[#0b0b0c] p-3.5 ring-1 ring-inset ring-white/[0.055] transition hover:bg-[#0d0d0e]"
-              >
-                <div className="flex items-start justify-between gap-3">
-                  <div className="min-w-0">
-                    <div className="flex items-center gap-2">
-                      <span className="text-sm font-medium text-zinc-100">{s.title}</span>
-                      <span className="font-mono text-[10px] text-zinc-600">{s.kind}</span>
+          <ReportSection id={sectionId("handoffs")}>
+            <SectionHeader
+              eyebrow="02 / Routing"
+              title="Model handoffs"
+              count={report.modelHandoffs.length}
+              description="Sequential model changes recorded during the run."
+            />
+            {report.modelHandoffs.length === 0 ? (
+              <ReportEmpty
+                title="No model switches"
+                body="A single model identity was observed, or the trace did not contain model metadata."
+              />
+            ) : (
+              <div className="report-list">
+                {report.modelHandoffs.map((handoff, index) => (
+                  <div key={handoff.id} className="handoff-row">
+                    <div className="handoff-track" aria-hidden>
+                      <span className="handoff-node" />
+                      {index < report.modelHandoffs.length - 1 && <span className="handoff-line" />}
                     </div>
-                    <div className="mt-1 text-xs leading-relaxed text-zinc-400">{s.description}</div>
+                    <div className="min-w-0 flex-1">
+                      <div className="flex flex-wrap items-center gap-2 font-mono text-xs text-zinc-300">
+                        <span>{handoff.fromModel ?? "unknown model"}</span>
+                        <span className="text-[#b75b67]">→</span>
+                        <span>{handoff.toModel ?? "unknown model"}</span>
+                      </div>
+                      <div className="mt-1 text-[11px] text-zinc-600">
+                        Step {handoff.fromStep} to step {handoff.toStep}
+                      </div>
+                    </div>
+                    <EvidenceChip level={handoff.evidenceLevel} />
                   </div>
-                  <div className="flex shrink-0 flex-col items-end gap-1">
-                    <Chip className={severityChip[s.severity]}>{s.severity}</Chip>
-                    {s.heuristic && (
-                      <span className="text-[10px] text-zinc-600">heuristic</span>
-                    )}
-                  </div>
-                </div>
-                {s.recommendedAction && (
-                  <div className="mt-3 rounded-lg bg-white/[0.025] px-3 py-2 text-[11px] leading-relaxed text-zinc-400">
-                    <span className="text-zinc-500">Suggested: </span>
-                    {s.recommendedAction}
-                  </div>
-                )}
+                ))}
               </div>
-            ))}
-          </div>
-        )}
-      </section>
+            )}
+          </ReportSection>
 
-      {/* --- Recommendations (actionable) -------------------------------- */}
-      <section id={sectionId("recommendations")} className="blackbox-section mt-8 scroll-mt-24">
-        <SectionTitle count={report.recommendations.length}>Recommendations</SectionTitle>
-        <div className="space-y-2">
-          {report.recommendations.length === 0 && <Empty>No recommendations.</Empty>}
-          {report.recommendations.map((rec) => {
-            const addressed = addressedRecIds?.has(rec.id);
-            return (
-              <article
-                key={rec.id}
-                className="group flex flex-col items-start justify-between gap-3 rounded-xl bg-[#0b0b0c] p-3.5 ring-1 ring-inset ring-white/[0.055] transition duration-200 hover:-translate-y-px hover:bg-[#0d0d0e] hover:ring-white/[0.09] sm:flex-row"
-              >
-                <div className="min-w-0 text-sm">
-                  <div className="flex items-center gap-2">
-                    <span className="font-medium text-zinc-100">{rec.title}</span>
-                    <Chip className={severityChip[rec.priority]}>{rec.priority}</Chip>
-                  </div>
-                  <div className="mt-0.5 text-xs text-zinc-400">{rec.description}</div>
-                </div>
-                {/* Resolved state takes priority over the Create Rule button. */}
-                {addressed ? (
-                  <Chip className="shrink-0 bg-emerald-500/10 text-emerald-300 border-emerald-500/30">
-                    ✓ Rule applied
-                  </Chip>
-                ) : (
-                  onCreateRule && (
-                    <button
-                      onClick={() => createRule(rec)}
-                      disabled={creatingId === rec.id}
-                      className="blackbox-action shrink-0 rounded-lg bg-white/[0.065] px-3 py-1.5 text-xs font-medium text-zinc-200 ring-1 ring-inset ring-white/[0.08] transition duration-150 hover:bg-white/[0.1] hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#8f1d2c] active:scale-[0.97] disabled:cursor-wait disabled:text-zinc-500"
-                    >
-                      {creatingId === rec.id ? "Creating…" : "+ Create rule"}
-                    </button>
-                  )
-                )}
-              </article>
-            );
-          })}
+          <ReportSection id={sectionId("security")}>
+            <SectionHeader
+              eyebrow="03 / Security"
+              title="Security signals"
+              count={report.securitySignals.length}
+              description="Operational signals, presented without overstating certainty."
+            />
+            {report.securitySignals.length === 0 ? (
+              <ReportEmpty
+                title="No security signals"
+                body="No supported security pattern was observed in this trace."
+              />
+            ) : (
+              <div className="space-y-2">
+                {report.securitySignals.map((signal) => (
+                  <article key={signal.id} className="report-row p-4">
+                    <div className="flex items-start gap-3">
+                      <span
+                        className={`mt-1.5 h-2 w-2 shrink-0 rounded-full ${
+                          signal.severity === "high"
+                            ? "bg-red-400"
+                            : signal.severity === "medium"
+                              ? "bg-amber-400"
+                              : "bg-zinc-500"
+                        }`}
+                        aria-hidden
+                      />
+                      <div className="min-w-0 flex-1">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <h4 className="text-sm font-medium tracking-[-0.01em] text-zinc-100">
+                            {signal.title}
+                          </h4>
+                          <span className="font-mono text-[9px] text-zinc-600">
+                            {signal.kind}
+                          </span>
+                        </div>
+                        <p className="mt-1.5 max-w-3xl text-xs leading-relaxed text-zinc-400">
+                          {signal.description}
+                        </p>
+                        {signal.recommendedAction && (
+                          <div className="mt-3 flex gap-2 border-t border-white/[0.055] pt-3 text-[11px] leading-relaxed">
+                            <span className="shrink-0 text-zinc-600">Next</span>
+                            <span className="text-zinc-400">{signal.recommendedAction}</span>
+                          </div>
+                        )}
+                      </div>
+                      <div className="flex shrink-0 flex-col items-end gap-1.5">
+                        <Chip className={severityChip[signal.severity]}>{signal.severity}</Chip>
+                        {signal.heuristic && (
+                          <span className="text-[9px] text-zinc-600">heuristic</span>
+                        )}
+                      </div>
+                    </div>
+                  </article>
+                ))}
+              </div>
+            )}
+          </ReportSection>
+
+          <ReportSection id={sectionId("recommendations")} last>
+            <SectionHeader
+              eyebrow="04 / Actions"
+              title="Recommendations"
+              count={report.recommendations.length}
+              description="Concrete next steps tied back to this report's evidence."
+            />
+            {report.recommendations.length === 0 ? (
+              <ReportEmpty
+                title="No recommendations"
+                body="No action is required from the supported findings in this report."
+              />
+            ) : (
+              <div className="space-y-2" aria-live="polite">
+                {report.recommendations.map((recommendation, index) => {
+                  const addressed = addressedRecIds?.has(recommendation.id);
+                  const creating = creatingId === recommendation.id;
+                  const created = createdId === recommendation.id;
+                  return (
+                    <article key={recommendation.id} className="recommendation-row">
+                      <span className="recommendation-index">
+                        {String(index + 1).padStart(2, "0")}
+                      </span>
+                      <div className="min-w-0 flex-1">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <h4 className="text-sm font-medium tracking-[-0.01em] text-zinc-100">
+                            {recommendation.title}
+                          </h4>
+                          <Chip className={severityChip[recommendation.priority]}>
+                            {recommendation.priority}
+                          </Chip>
+                        </div>
+                        <p className="mt-1.5 max-w-3xl text-xs leading-relaxed text-zinc-400">
+                          {recommendation.description}
+                        </p>
+                      </div>
+                      {addressed ? (
+                        <Chip className="shrink-0 border-emerald-400/20 bg-emerald-400/[0.07] text-emerald-200">
+                          Rule applied
+                        </Chip>
+                      ) : onCreateRule ? (
+                        <button
+                          type="button"
+                          onClick={() => createRule(recommendation)}
+                          disabled={creating}
+                          className={`blackbox-action shrink-0 ${created ? "blackbox-action-success" : ""}`}
+                        >
+                          <span className="blackbox-action-content">
+                            {creating ? "Creating…" : created ? "Rule created" : "Create rule"}
+                          </span>
+                        </button>
+                      ) : null}
+                    </article>
+                  );
+                })}
+              </div>
+            )}
+          </ReportSection>
         </div>
-      </section>
+
+        {!compact && (
+          <aside className="report-aside" aria-label="Report summary">
+            <div className="report-aside-sticky">
+              <div className="report-aside-block">
+                <div className="report-aside-title">Report index</div>
+                <nav className="mt-2 space-y-0.5">
+                  {[
+                    ["evidence", "Evidence analysis", report.findings.length],
+                    ["handoffs", "Model handoffs", report.modelHandoffs.length],
+                    ["security", "Security signals", report.securitySignals.length],
+                    ["recommendations", "Recommendations", report.recommendations.length],
+                  ].map(([id, text, count]) => (
+                    <a key={id} href={`#${sectionId(String(id))}`} className="report-index-link">
+                      <span>{text}</span>
+                      <span className="font-mono text-[9px] text-zinc-700">{count}</span>
+                    </a>
+                  ))}
+                </nav>
+              </div>
+
+              <div className="report-aside-block">
+                <div className="report-aside-title">Evidence model</div>
+                <div className="mt-3 space-y-3">
+                  {(Object.keys(evidenceMeta) as EvidenceLevel[]).map((level) => (
+                    <div key={level} className="flex items-start gap-2.5">
+                      <span className={`mt-1 h-1.5 w-1.5 shrink-0 rounded-full ${evidenceMeta[level].dot}`} />
+                      <div className="min-w-0 flex-1">
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="text-[11px] font-medium text-zinc-300">{level}</span>
+                          <span className="font-mono text-[9px] text-zinc-700">{evidenceCounts[level]}</span>
+                        </div>
+                        <p className="mt-0.5 text-[10px] leading-relaxed text-zinc-600">
+                          {evidenceMeta[level].desc}
+                        </p>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            </div>
+          </aside>
+        )}
+      </div>
     </article>
   );
 }
 
-/* -------------------------------------------------------------------------- */
-/* Stat cell + empty state                                                    */
-/* -------------------------------------------------------------------------- */
+function FindingRow({ finding }: { finding: Finding }) {
+  return (
+    <article className="report-row p-4">
+      <div className="flex items-start justify-between gap-4">
+        <div className="min-w-0">
+          <div className="flex flex-wrap items-center gap-2">
+            <h4 className="text-sm font-medium tracking-[-0.01em] text-zinc-100">
+              {finding.title}
+            </h4>
+            <EvidenceChip level={finding.evidenceLevel} />
+          </div>
+          <p className="mt-1.5 max-w-3xl text-xs leading-relaxed text-zinc-400">
+            {finding.summary}
+          </p>
+        </div>
+        <Chip className={`shrink-0 ${severityChip[finding.severity]}`}>
+          {finding.severity}
+        </Chip>
+      </div>
+      {finding.evidence.length > 0 && (
+        <details className="report-details group mt-3">
+          <summary>
+            <Chevron />
+            <span>
+              {finding.evidence.length} evidence item
+              {finding.evidence.length > 1 ? "s" : ""}
+            </span>
+          </summary>
+          <ol className="mt-2 space-y-1.5 rounded-lg bg-black/20 px-3 py-2.5 font-mono text-[10px] leading-relaxed text-zinc-500">
+            {finding.evidence.map((item, index) => (
+              <li key={index} className="flex gap-2 break-words">
+                <span className="text-zinc-700">{String(index + 1).padStart(2, "0")}</span>
+                <span>{item}</span>
+              </li>
+            ))}
+          </ol>
+        </details>
+      )}
+    </article>
+  );
+}
 
-function Stat({
+function ReportSection({
+  id,
+  last = false,
+  children,
+}: {
+  id: string;
+  last?: boolean;
+  children: React.ReactNode;
+}) {
+  return (
+    <section
+      id={id}
+      className={`blackbox-section scroll-mt-20 py-7 sm:py-8 ${last ? "" : "border-b border-white/[0.055]"}`}
+    >
+      {children}
+    </section>
+  );
+}
+
+function ReportMetric({
   label,
   value,
-  sub,
-  subTone,
+  detail,
+  tone = "neutral",
 }: {
   label: string;
   value: number;
-  sub?: string;
-  subTone?: "warn";
+  detail: string;
+  tone?: "neutral" | "warn";
 }) {
   return (
-    <div className="bg-[#0b0b0c] px-3.5 py-3.5">
-      <div className="font-mono text-xl font-medium tabular-nums tracking-[-0.04em] text-zinc-100">{value}</div>
-      <div className="mt-1 text-[10px] font-medium text-zinc-500">{label}</div>
-      {sub && (
-        <div className={`text-[10px] ${subTone === "warn" ? "text-red-400" : "text-zinc-500"}`}>{sub}</div>
-      )}
+    <div className="report-metric">
+      <div className="font-mono text-xl font-medium tabular-nums tracking-[-0.045em] text-zinc-100">
+        {value}
+      </div>
+      <div className="mt-1 text-[10px] font-medium text-zinc-400">{label}</div>
+      <div className={`mt-0.5 text-[9px] ${tone === "warn" ? "text-red-300/70" : "text-zinc-600"}`}>
+        {detail}
+      </div>
     </div>
   );
 }
 
-function Empty({ children }: { children: React.ReactNode }) {
-  return <div className="rounded-xl bg-white/[0.02] px-3.5 py-4 text-sm text-zinc-600 ring-1 ring-inset ring-white/[0.045]">{children}</div>;
+function ReportEmpty({ title, body }: { title: string; body: string }) {
+  return (
+    <div className="report-empty">
+      <span className="report-empty-mark" aria-hidden />
+      <div>
+        <div className="text-sm font-medium text-zinc-300">{title}</div>
+        <p className="mt-1 text-xs leading-relaxed text-zinc-600">{body}</p>
+      </div>
+    </div>
+  );
 }
 
 function Chevron() {
   return (
-    <svg className="h-3.5 w-3.5 text-zinc-600 transition-transform duration-200 group-open:rotate-90" viewBox="0 0 16 16" fill="none" aria-hidden>
-      <path d="m6 4 4 4-4 4" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" />
+    <svg
+      className="h-3.5 w-3.5 text-zinc-600 transition-transform duration-150 group-open:rotate-90"
+      viewBox="0 0 16 16"
+      fill="none"
+      aria-hidden
+    >
+      <path
+        d="m6 4 4 4-4 4"
+        stroke="currentColor"
+        strokeWidth="1.5"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+      />
     </svg>
   );
 }
 
-/* -------------------------------------------------------------------------- */
-/* ReportDelta — the Before/After change summary                              */
-/* -------------------------------------------------------------------------- */
-
-function deltaTone(before: number, after: number, lowerIsBetter = true) {
+function deltaTone(before: number, after: number) {
   if (after === before) return "text-zinc-300";
-  const improved = lowerIsBetter ? after < before : after > before;
-  return improved ? "text-emerald-400" : "text-red-400";
+  return after < before ? "text-emerald-300" : "text-red-300";
 }
 
-export function ReportDelta({ before, after }: { before: BlackboxReport; after: BlackboxReport }) {
-  const rows: Array<{ label: string; b: number; a: number }> = [
-    { label: "Findings", b: before.findings.length, a: after.findings.length },
+export function ReportDelta({
+  before,
+  after,
+}: {
+  before: BlackboxReport;
+  after: BlackboxReport;
+}) {
+  const rows = [
+    { label: "Findings", before: before.findings.length, after: after.findings.length },
     {
       label: "High severity",
-      b: before.findings.filter((f) => f.severity === "high").length,
-      a: after.findings.filter((f) => f.severity === "high").length,
+      before: before.findings.filter((finding) => finding.severity === "high").length,
+      after: after.findings.filter((finding) => finding.severity === "high").length,
     },
     {
-      label: "Open recommendations",
-      b: before.recommendations.filter((r) => !r.title.startsWith("✓")).length,
-      a: after.recommendations.filter((r) => !r.title.startsWith("✓")).length,
+      label: "Open actions",
+      before: before.recommendations.filter((item) => !item.title.startsWith("✓")).length,
+      after: after.recommendations.filter((item) => !item.title.startsWith("✓")).length,
     },
   ];
 
   return (
-    <section className="blackbox-delta rounded-2xl bg-[#101011] p-4 ring-1 ring-inset ring-white/[0.07] sm:p-5">
-      <div className="mb-4 flex items-center justify-between">
-        <div>
-          <div className="text-sm font-semibold tracking-[-0.01em] text-zinc-100">Impact summary</div>
-          <div className="mt-0.5 text-[11px] text-zinc-500">Measured change after matched rules</div>
+    <section className="blackbox-delta">
+      <div>
+        <div className="font-mono text-[9px] uppercase tracking-[0.16em] text-emerald-300/70">
+          Rule impact
         </div>
-        <Chip className="border-emerald-500/20 bg-emerald-500/[0.08] text-emerald-300">Improved</Chip>
+        <h3 className="mt-1.5 text-base font-semibold tracking-[-0.02em] text-zinc-100">
+          What changed
+        </h3>
+        <p className="mt-1 text-xs text-zinc-500">
+          Differences are derived from matched rules, not projected savings.
+        </p>
       </div>
-      <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
-        {rows.map((r) => (
-          <div key={r.label} className="rounded-xl bg-[#0b0b0c] px-3.5 py-3 ring-1 ring-inset ring-white/[0.055]">
-            <div className="text-[10px] font-medium text-zinc-500">{r.label}</div>
+      <div className="grid flex-1 gap-px overflow-hidden rounded-xl bg-white/[0.06] sm:grid-cols-3">
+        {rows.map((row) => (
+          <div key={row.label} className="bg-[#0c0c0d] px-4 py-3">
+            <div className="text-[10px] text-zinc-500">{row.label}</div>
             <div className="mt-1.5 flex items-baseline gap-2 font-mono text-sm tabular-nums">
-              <span className="text-zinc-300">{r.b}</span>
-              <span className="text-zinc-600">→</span>
-              <span className={`font-semibold ${deltaTone(r.b, r.a)}`}>{r.a}</span>
-              {r.b > r.a && <span className="ml-auto text-[10px] text-emerald-400">−{r.b - r.a}</span>}
+              <span className="text-zinc-500">{row.before}</span>
+              <span className="text-zinc-700">→</span>
+              <span className={`font-semibold ${deltaTone(row.before, row.after)}`}>
+                {row.after}
+              </span>
+              {row.before > row.after && (
+                <span className="ml-auto text-[9px] text-emerald-300/70">
+                  −{row.before - row.after}
+                </span>
+              )}
             </div>
           </div>
         ))}
       </div>
     </section>
+  );
+}
+
+export function ReportComparison({
+  before,
+  after,
+  addressedRecIds,
+}: {
+  before: BlackboxReport;
+  after: BlackboxReport;
+  addressedRecIds?: Set<string>;
+}) {
+  const [view, setView] = useState<"before" | "after" | "compare">("after");
+
+  return (
+    <div className="space-y-4">
+      <div className="report-comparison-bar">
+        <div>
+          <div className="text-sm font-semibold tracking-[-0.01em] text-zinc-100">
+            Rule comparison
+          </div>
+          <div className="mt-0.5 text-[11px] text-zinc-600">
+            Inspect the baseline, mitigated result, or both.
+          </div>
+        </div>
+        <div className="report-view-switcher" role="tablist" aria-label="Report comparison view">
+          {[
+            ["before", "Baseline"],
+            ["after", "With rules"],
+            ["compare", "Compare"],
+          ].map(([value, text]) => (
+            <button
+              key={value}
+              type="button"
+              role="tab"
+              aria-selected={view === value}
+              onClick={() => setView(value as typeof view)}
+              className={view === value ? "report-view-active" : ""}
+            >
+              {text}
+            </button>
+          ))}
+        </div>
+      </div>
+
+      <ReportDelta before={before} after={after} />
+
+      <div key={view} className="report-view-transition">
+        {view === "before" && (
+          <BlackboxReportView
+            report={before}
+            label="Baseline"
+            addressedRecIds={addressedRecIds}
+          />
+        )}
+        {view === "after" && <BlackboxReportView report={after} label="With rules" />}
+        {view === "compare" && (
+          <div className="grid gap-4 xl:grid-cols-2">
+            <BlackboxReportView
+              report={before}
+              label="Baseline"
+              addressedRecIds={addressedRecIds}
+              compact
+            />
+            <BlackboxReportView report={after} label="With rules" compact />
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}
+
+export function ReportLoadingState() {
+  return (
+    <div className="report-loading" role="status" aria-label="Generating Blackbox Report">
+      <div className="h-2 w-24 rounded bg-white/[0.06]" />
+      <div className="mt-5 h-7 w-4/5 rounded-md bg-white/[0.07]" />
+      <div className="mt-2 h-7 w-2/3 rounded-md bg-white/[0.05]" />
+      <div className="mt-7 grid grid-cols-2 gap-px overflow-hidden rounded-xl bg-white/[0.05] sm:grid-cols-4">
+        {[0, 1, 2, 3].map((item) => (
+          <div key={item} className="h-20 bg-[#0c0c0d]" />
+        ))}
+      </div>
+      <div className="mt-8 space-y-2">
+        {[0, 1, 2].map((item) => (
+          <div key={item} className="h-20 rounded-xl bg-white/[0.035]" />
+        ))}
+      </div>
+      <span className="sr-only">Generating report</span>
+    </div>
+  );
+}
+
+export function ReportStartState() {
+  return (
+    <div className="report-start-state">
+      <div className="report-start-glyph" aria-hidden>
+        <span />
+        <span />
+        <span />
+      </div>
+      <h3 className="mt-5 text-sm font-medium text-zinc-300">Report workspace ready</h3>
+      <p className="mt-1 max-w-sm text-xs leading-relaxed text-zinc-600">
+        Select a trace and generate a report. Evidence, routing, security signals, and actions will appear here.
+      </p>
+    </div>
   );
 }

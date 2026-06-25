@@ -32,7 +32,9 @@ import type { Trace } from "@/lib/oathlock";
 import { normalizeToTrace } from "@/lib/normalize-trace";
 import {
   BlackboxReportView,
-  ReportDelta,
+  ReportComparison,
+  ReportLoadingState,
+  ReportStartState,
   deriveAfterReport,
   addressedRecommendationIds,
 } from "@/components/BlackboxReportView";
@@ -576,33 +578,31 @@ export default function TraceUploadPage() {
               : "Load a valid trace above to enable report generation."}
           </p>
           {reportError && (
-            <div className="mt-3 rounded border border-red-900 bg-red-950/40 p-3 text-sm text-red-400">
-              <strong>Error:</strong> {reportError}
+            <div className="product-error mt-3" role="alert">
+              <span className="product-error-mark" aria-hidden />
+              <div>
+                <div className="text-xs font-medium text-red-200">Report generation failed</div>
+                <div className="mt-0.5 text-xs text-red-200/65">{reportError}</div>
+              </div>
             </div>
           )}
         </section>
 
         {/* ========================== REPORT ======================== */}
         <section id="report-section" className="mt-8">
+          {isGenerating && !beforeReport && <ReportLoadingState />}
+          {!isGenerating && !beforeReport && <ReportStartState />}
           {beforeReport && (
             <div className="space-y-6">
               {/* Honest token & cost panel — shows real numbers or says why not. */}
               {usage && <UsagePanel usage={usage} />}
 
-              {/* Delta first when rules applied: the change is the headline. */}
-              {afterReport && <ReportDelta before={beforeReport} after={afterReport} />}
-
               {afterReport ? (
-                // Before/After: two columns, change-annotated.
-                <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
-                  <BlackboxReportView
-                    report={beforeReport}
-                    label="Before — baseline"
-                    addressedRecIds={addressedRecIds}
-                    compact
-                  />
-                  <BlackboxReportView report={afterReport} label="After — rules applied" compact />
-                </div>
+                <ReportComparison
+                  before={beforeReport}
+                  after={afterReport}
+                  addressedRecIds={addressedRecIds}
+                />
               ) : (
                 // Single report when rules are off.
                 <BlackboxReportView

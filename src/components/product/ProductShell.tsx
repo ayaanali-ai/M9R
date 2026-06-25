@@ -2,6 +2,7 @@
 
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
+import { useState } from "react";
 import Logo from "@/components/Logo";
 import { createClient } from "@/lib/supabase/browser";
 
@@ -13,42 +14,132 @@ const items = [
   ["/dashboard/settings", "Settings", "settings"],
 ] as const;
 
-export default function ProductShell({ email, children }: { email: string; children: React.ReactNode }) {
+export default function ProductShell({
+  email,
+  children,
+}: {
+  email: string;
+  children: React.ReactNode;
+}) {
   const pathname = usePathname();
   const router = useRouter();
+  const [signingOut, setSigningOut] = useState(false);
+  const activeItem =
+    items.find(([href]) => (href === "/dashboard" ? pathname === href : pathname.startsWith(href))) ??
+    items[0];
+  const initial = email.trim().charAt(0).toUpperCase() || "O";
 
   async function signOut() {
+    setSigningOut(true);
     await createClient()?.auth.signOut();
     router.replace("/");
     router.refresh();
   }
 
   return (
-    <div className="min-h-screen bg-[#09090a] text-zinc-100">
-      <aside className="fixed inset-y-0 left-0 z-40 hidden w-60 border-r border-white/[0.06] bg-[#0c0c0d] p-3 md:flex md:flex-col">
-        <Link href="/dashboard" className="flex h-11 items-center gap-2.5 px-2"><Logo size={24} /><span className="text-sm font-semibold">OathLock</span></Link>
-        <nav className="mt-5 space-y-1" aria-label="Workspace">
+    <div className="product-shell min-h-screen text-zinc-100">
+      <a href="#workspace-content" className="product-skip-link">
+        Skip to workspace
+      </a>
+
+      <aside className="product-sidebar">
+        <Link href="/dashboard" className="product-brand">
+          <Logo size={23} withWordmark={false} />
+          <span>OathLock</span>
+        </Link>
+
+        <Link href="/dashboard/projects" className="workspace-switcher" aria-label="Current workspace">
+          <span className="workspace-switcher-mark">D</span>
+          <span className="min-w-0 flex-1 text-left">
+            <span className="block truncate text-xs font-medium text-zinc-300">Default workspace</span>
+            <span className="mt-0.5 block text-[9px] text-zinc-600">Personal</span>
+          </span>
+          <svg className="h-3 w-3 text-zinc-700" viewBox="0 0 12 12" fill="none" aria-hidden>
+            <path d="m3.5 5 2.5 2 2.5-2" stroke="currentColor" strokeWidth="1.2" strokeLinecap="round" strokeLinejoin="round" />
+          </svg>
+        </Link>
+
+        <div className="product-nav-label">Workspace</div>
+        <nav className="product-nav" aria-label="Workspace navigation">
           {items.map(([href, label, icon]) => {
             const active = href === "/dashboard" ? pathname === href : pathname.startsWith(href);
-            return <Link key={href} href={href} className={`flex items-center gap-3 rounded-lg px-2.5 py-2 text-sm transition ${active ? "bg-white/[0.07] text-zinc-100" : "text-zinc-500 hover:bg-white/[0.035] hover:text-zinc-200"}`}><NavIcon name={icon} /><span>{label}</span></Link>;
+            return (
+              <Link
+                key={href}
+                href={href}
+                aria-current={active ? "page" : undefined}
+                className={active ? "product-nav-active" : ""}
+              >
+                <NavIcon name={icon} />
+                <span>{label}</span>
+                {active && <span className="product-nav-indicator" aria-hidden />}
+              </Link>
+            );
           })}
         </nav>
-        <div className="mt-auto border-t border-white/[0.06] pt-3">
-          <div className="truncate px-2.5 text-xs text-zinc-500">{email}</div>
-          <button onClick={signOut} className="mt-2 w-full rounded-lg px-2.5 py-2 text-left text-xs text-zinc-500 transition hover:bg-white/[0.035] hover:text-zinc-200">Sign out</button>
+
+        <div className="product-sidebar-footer">
+          <Link href="/traces/upload" className="sidebar-upload">
+            <svg className="h-3.5 w-3.5" viewBox="0 0 16 16" fill="none" aria-hidden>
+              <path d="M8 11V3m0 0L5 6m3-3 3 3M3 11.5V14h10v-2.5" stroke="currentColor" strokeWidth="1.3" strokeLinecap="round" strokeLinejoin="round" />
+            </svg>
+            Upload trace
+          </Link>
+          <div className="product-account">
+            <span className="product-avatar">{initial}</span>
+            <span className="min-w-0 flex-1 truncate text-[11px] text-zinc-500">{email}</span>
+            <button type="button" onClick={signOut} disabled={signingOut} aria-label="Sign out">
+              {signingOut ? (
+                <span className="product-mini-loader" />
+              ) : (
+                <svg viewBox="0 0 16 16" fill="none" aria-hidden>
+                  <path d="M6 3H3.5v10H6M9 5l3 3-3 3M5 8h7" stroke="currentColor" strokeWidth="1.2" strokeLinecap="round" strokeLinejoin="round" />
+                </svg>
+              )}
+            </button>
+          </div>
         </div>
       </aside>
-      <header className="sticky top-0 z-30 flex h-14 items-center justify-between border-b border-white/[0.06] bg-[#09090a]/90 px-4 backdrop-blur md:hidden">
-        <Logo size={24} />
-        <Link href="/dashboard/settings" className="max-w-44 truncate text-xs text-zinc-500">{email}</Link>
-      </header>
-      <main className="md:pl-60">
-        <div className="mx-auto max-w-6xl px-4 py-7 sm:px-7 sm:py-10">{children}</div>
-      </main>
-      <nav className="fixed inset-x-0 bottom-0 z-40 grid grid-cols-5 border-t border-white/[0.07] bg-[#0c0c0d]/95 p-1.5 backdrop-blur md:hidden">
+
+      <div className="product-main-frame">
+        <header className="product-topbar">
+          <div className="flex min-w-0 items-center gap-2">
+            <span className="hidden text-[10px] text-zinc-700 sm:inline">Default workspace</span>
+            <span className="hidden text-zinc-800 sm:inline">/</span>
+            <span className="truncate text-xs font-medium text-zinc-400">{activeItem[1]}</span>
+          </div>
+          <div className="flex items-center gap-2">
+            <Link href="/traces/upload" className="topbar-action">
+              <svg className="h-3 w-3" viewBox="0 0 14 14" fill="none" aria-hidden>
+                <path d="M7 10V2.5m0 0L4.5 5M7 2.5 9.5 5M2.5 10.5v1h9v-1" stroke="currentColor" strokeWidth="1.2" strokeLinecap="round" strokeLinejoin="round" />
+              </svg>
+              <span>Upload trace</span>
+            </Link>
+            <Link href="/dashboard/settings" className="topbar-avatar" aria-label="Account settings">
+              {initial}
+            </Link>
+          </div>
+        </header>
+
+        <main id="workspace-content" className="product-content" tabIndex={-1}>
+          {children}
+        </main>
+      </div>
+
+      <nav className="product-mobile-nav" aria-label="Mobile workspace navigation">
         {items.map(([href, label, icon]) => {
           const active = href === "/dashboard" ? pathname === href : pathname.startsWith(href);
-          return <Link key={href} href={href} aria-label={label} className={`flex min-h-11 items-center justify-center rounded-lg ${active ? "bg-white/[0.07] text-zinc-100" : "text-zinc-600"}`}><NavIcon name={icon} /></Link>;
+          return (
+            <Link
+              key={href}
+              href={href}
+              aria-current={active ? "page" : undefined}
+              className={active ? "product-mobile-active" : ""}
+            >
+              <NavIcon name={icon} />
+              <span>{label === "Traces & reports" ? "Traces" : label}</span>
+            </Link>
+          );
         })}
       </nav>
     </div>
@@ -63,5 +154,18 @@ function NavIcon({ name }: { name: string }) {
     project: <><path d="M2.5 5.5h5l1.5 2h6.5v7H2.5z"/><path d="M2.5 5.5v-2h5l1.5 2"/></>,
     settings: <><circle cx="9" cy="9" r="2.5"/><path d="M9 2.5v2M9 13.5v2M2.5 9h2M13.5 9h2M4.4 4.4l1.4 1.4M12.2 12.2l1.4 1.4M13.6 4.4l-1.4 1.4M5.8 12.2l-1.4 1.4"/></>,
   };
-  return <svg className="h-4 w-4" viewBox="0 0 18 18" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" aria-hidden>{paths[name]}</svg>;
+  return (
+    <svg
+      className="h-4 w-4"
+      viewBox="0 0 18 18"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.35"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden
+    >
+      {paths[name]}
+    </svg>
+  );
 }
