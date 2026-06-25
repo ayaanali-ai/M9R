@@ -51,3 +51,6 @@ next-env.d.ts
 
 # MCP browser session artifacts (not source)
 .playwright-mcp/
+
+# Local dev server log
+dev-server.log
