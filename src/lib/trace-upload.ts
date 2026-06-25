@@ -380,8 +380,27 @@ export async function uploadTrace(
     .single();
 
   if (error || !inserted) {
-    // Log only the DB error message — never the trace content.
-    throw new TracePersistenceError("Failed to insert trace.", error?.message ?? error);
+    // Translate common DB failures into clear, actionable messages.
+    // (Log only the DB error — never the trace content.)
+    const code = (error as { code?: string } | null)?.code;
+    if (code === "23503") {
+      // Foreign-key violation: userId or projectId doesn't exist.
+      throw new TracePersistenceError(
+        "Couldn't save: the provided userId or projectId doesn't exist. " +
+          "Use ids that already exist in your users and projects tables.",
+        error?.message ?? error,
+      );
+    }
+    if (code === "42P01") {
+      throw new TracePersistenceError(
+        "Couldn't save: the 'traces' table is missing. Run the Phase 1 schema (supabase-oathlock-phase1.sql).",
+        error?.message ?? error,
+      );
+    }
+    throw new TracePersistenceError(
+      "Couldn't save the trace to the database. Report generation still works without saving.",
+      error?.message ?? error,
+    );
   }
 
   // --- 4. Return a clean, typed record -------------------------------------

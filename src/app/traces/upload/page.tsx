@@ -36,6 +36,8 @@ import {
   deriveAfterReport,
   addressedRecommendationIds,
 } from "@/components/BlackboxReportView";
+import { computeTraceMetrics, formatTokens, formatUsd, type TraceMetrics } from "@/lib/trace-metrics";
+import { recordRun, buildRunRecord } from "@/lib/run-history";
 
 // Keep in sync with MAX_TRACE_BYTES on the server (2 MB).
 const MAX_TRACE_BYTES = 2_000_000;
@@ -237,6 +239,7 @@ export default function TraceUploadPage() {
   const [matchedDetails, setMatchedDetails] = useState<MatchedRule[]>([]);
   const [capturedRules, setCapturedRules] = useState<Rule[]>([]);
   const [reportError, setReportError] = useState<string | null>(null);
+  const [usage, setUsage] = useState<TraceMetrics | null>(null);
 
   const fileInputRef = useRef<HTMLInputElement>(null);
 
@@ -249,6 +252,7 @@ export default function TraceUploadPage() {
     setMatchedDetails([]);
     setCapturedRules([]);
     setReportError(null);
+    setUsage(null);
   }
 
   async function loadFile(file: File) {
@@ -364,21 +368,50 @@ export default function TraceUploadPage() {
       const before = await generateBlackboxReport(trace);
       setBeforeReport(before);
 
+      // Honest token/cost + run characteristics (null where not measurable).
+      const metrics = computeTraceMetrics(trace);
+      setUsage(metrics);
+
+      let matched: MatchedRule[] = [];
+      let after = null;
       if (applyRules) {
         // Pass the report so rule matching is consistent with what it surfaced.
         const evald = evaluateRulesForTraceSync(trace, demoRules, before);
-        setMatchedDetails(evald.matchedRules);
-        setAfterReport(deriveAfterReport(before, evald.matchedRules));
+        matched = evald.matchedRules;
+        after = deriveAfterReport(before, matched);
+        setMatchedDetails(matched);
+        setAfterReport(after);
       } else {
         setMatchedDetails([]);
         setAfterReport(null);
       }
 
+      // Record this run for the Improvement view (trends over time).
+      const beforeHigh = before.findings.filter((f) => f.severity === "high").length;
+      const afterHigh = (after ?? before).findings.filter((f) => f.severity === "high").length;
+      recordRun(
+        buildRunRecord({
+          metrics,
+          sessionId: before.traceSessionId,
+          taskSummary: trace.taskSummary || "Untitled run",
+          findings: before.findings.length,
+          highSeverity: beforeHigh,
+          rulesApplied: matched.length,
+          highSeverityAddressed: Math.max(0, beforeHigh - afterHigh),
+        }),
+      );
+
       setTimeout(() => {
         document.getElementById("report-section")?.scrollIntoView({ behavior: "smooth" });
       }, 50);
     } catch (err) {
-      setReportError(err instanceof Error ? err.message : "Failed to generate report.");
+      // Friendly, specific message; the raw error is still logged for devs.
+      console.error("Report generation failed:", err);
+      setReportError(
+        err instanceof Error
+          ? `Could not generate the report: ${err.message}`
+          : "Could not generate the report. Check that the trace has a non-empty steps[] array.",
+      );
     } finally {
       setIsGenerating(false);
     }
@@ -553,6 +586,9 @@ export default function TraceUploadPage() {
         <section id="report-section" className="mt-8">
           {beforeReport && (
             <div className="space-y-6">
+              {/* Honest token & cost panel — shows real numbers or says why not. */}
+              {usage && <UsagePanel usage={usage} />}
+
               {/* Delta first when rules applied: the change is the headline. */}
               {afterReport && <ReportDelta before={beforeReport} after={afterReport} />}
 
@@ -675,6 +711,56 @@ export default function TraceUploadPage() {
         </section>
       </div>
     </main>
+  );
+}
+
+/**
+ * Honest token & cost panel.
+ *
+ * Reports only what the trace actually contains. When usage/cost metadata is
+ * absent, it says so plainly (and points at the fix) rather than showing 0 or
+ * an "unknown" that looks like a bug.
+ */
+function UsagePanel({ usage }: { usage: TraceMetrics }) {
+  const retryPct = Math.round(usage.retryRate * 100);
+  return (
+    <div className="rounded-xl border border-[#222] bg-[#111] p-4">
+      <div className="mb-3 text-[11px] font-semibold uppercase tracking-[1px] text-zinc-500">
+        Token &amp; cost
+      </div>
+      <div className="grid grid-cols-2 gap-px overflow-hidden rounded-lg border border-[#222] bg-[#222] sm:grid-cols-4">
+        <UsageStat label="Total tokens" value={usage.hasTokenUsage ? formatTokens(usage.totalTokens) : "—"} />
+        <UsageStat label="Est. cost" value={usage.hasCostData ? formatUsd(usage.costUsd) : "—"} />
+        <UsageStat label="Failed steps" value={`${usage.failedSteps}/${usage.stepCount}`} />
+        <UsageStat label="Retry rate" value={`${retryPct}%`} />
+      </div>
+
+      {/* Be explicit about why cost/token numbers may be missing. */}
+      {(!usage.hasTokenUsage || !usage.hasCostData) && (
+        <p className="mt-3 text-xs leading-relaxed text-amber-300/80">
+          {!usage.hasTokenUsage && !usage.hasCostData
+            ? "No token or cost metadata in this trace — cost waste can't be measured. "
+            : !usage.hasTokenUsage
+              ? "No token usage recorded — token totals can't be measured. "
+              : "No cost field recorded — cost can't be measured. "}
+          <span className="text-zinc-500">
+            Add{" "}
+            <code className="rounded bg-zinc-800 px-1 py-0.5 text-zinc-300">token_usage</code> /{" "}
+            <code className="rounded bg-zinc-800 px-1 py-0.5 text-zinc-300">estimated_cost_usd</code>{" "}
+            to your steps to unlock this. We never estimate numbers the trace doesn&apos;t contain.
+          </span>
+        </p>
+      )}
+    </div>
+  );
+}
+
+function UsageStat({ label, value }: { label: string; value: string }) {
+  return (
+    <div className="bg-[#0d0d0d] px-3 py-2.5">
+      <div className="text-lg font-semibold tabular-nums text-zinc-100">{value}</div>
+      <div className="text-[10px] uppercase tracking-wide text-zinc-500">{label}</div>
+    </div>
   );
 }
 

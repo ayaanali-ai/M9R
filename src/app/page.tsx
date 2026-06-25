@@ -1,6 +1,7 @@
 import Link from "next/link";
 import Nav from "@/components/Nav";
 import Footer from "@/components/Footer";
+import Onboarding from "@/components/Onboarding";
 
 /**
  * OathLock — public homepage.
@@ -24,6 +25,8 @@ const SECONDARY_CTA = { href: "/report/sample", label: "See a sample report" };
 export default function Home() {
   return (
     <>
+      {/* First-visit welcome (dismissible, localStorage-gated). */}
+      <Onboarding />
       <Nav />
       <main>
         <Hero />
