@@ -1,41 +1,85 @@
 /**
- * Trace Metrics — OathLock Phase 1 (client-safe, pure)
+ * Trace Metrics — OathLock (client-safe, pure)
+ * ----------------------------------------------------------------------------
+ * Derives honest, measurable, and *useful* numbers from a normalized Trace:
+ * token usage, recorded vs. estimated cost, retry/failure behavior, and waste.
  *
- * Derives honest, measurable numbers from a normalized Trace. The guiding rule:
- * never fabricate. Tokens and cost are `null` when the trace doesn't carry the
- * data — callers must render that as "not measurable", not as 0.
+ * Guiding rules:
+ *  - Never fabricate. A field is `null` when the trace can't support it, and
+ *    callers render that as "not measurable", never as 0.
+ *  - Be transparent about estimation. Cost the trace did not record but that we
+ *    derive from a model price table is reported separately and flagged
+ *    (`hasEstimatedCost` / `costIsEstimated`), never silently merged.
+ *  - Make waste actionable: attribute tokens/cost to the steps that failed or
+ *    were retried, so "Estimated waste: $X from repeated failures" is grounded.
  *
- * Used by:
- *  - the upload page's honest "Token & cost" panel,
- *  - run-history recording (improvement tracking).
+ * Consumers: the report's Token & Cost panel, run-history (improvement trends),
+ * and the Blackbox report's waste findings.
  */
 
-import type { Trace } from "@/lib/oathlock";
+import type { Trace, TraceStep } from "@/lib/oathlock";
+import { estimateCostFromTokens } from "@/lib/cost-model";
+
+export interface RepeatedFailure {
+  command: string;
+  count: number;
+}
 
 export interface TraceMetrics {
+  // --- Run shape ----------------------------------------------------------
   stepCount: number;
   failedSteps: number;
+  /** failedSteps / stepCount, 0..1. */
+  failedStepRatio: number;
   retries: number;
   /** retries / stepCount, 0..1. 0 when no steps. */
   retryRate: number;
 
+  // --- Token usage --------------------------------------------------------
   /** True when at least one step (or totals) carried token usage. */
   hasTokenUsage: boolean;
-  /** True when at least one step carried an explicit cost. */
-  hasCostData: boolean;
-
-  // Null = not present in the trace. Never invented.
   inputTokens: number | null;
   outputTokens: number | null;
   totalTokens: number | null;
-  costUsd: number | null;
   /** Fraction of steps carrying any token usage, 0..1. */
   tokenCoverage: number;
-  /** Fraction of steps carrying explicit cost, 0..1. */
-  costCoverage: number;
   /** Distinguishes measured totals from incomplete attribution. */
   usageCompleteness: "none" | "partial" | "complete";
 
+  // --- Cost (recorded vs estimated) ---------------------------------------
+  /** True when the trace explicitly recorded cost on a step or in totals. */
+  hasCostData: boolean;
+  /** Total of *recorded* cost only. Null when nothing recorded. */
+  costUsd: number | null;
+  /** Fraction of steps carrying explicit cost, 0..1. */
+  costCoverage: number;
+  /** True when we could derive any cost from token counts + the price table. */
+  hasEstimatedCost: boolean;
+  /** Model-priced estimate for steps lacking recorded cost. Null when none. */
+  estimatedCostUsd: number | null;
+  /**
+   * Best available total cost: recorded where present, estimated elsewhere.
+   * Null only when neither recorded nor estimable.
+   */
+  effectiveCostUsd: number | null;
+  /** True when `effectiveCostUsd` includes any estimated (non-recorded) cost. */
+  costIsEstimated: boolean;
+
+  // --- Retry / failure behavior -------------------------------------------
+  /** Commands that failed 2+ times — the core retry-spiral evidence. */
+  repeatedFailures: RepeatedFailure[];
+  /** True when the agent appears stuck (repeated identical failures / high retries). */
+  stuckLoop: boolean;
+
+  // --- Waste --------------------------------------------------------------
+  /** Tokens spent on steps that failed or were retried (lower bound). */
+  wasteTokens: number | null;
+  /** Recorded-or-estimated cost of steps that failed or were retried. */
+  wasteUsd: number | null;
+  /** Plain-English basis for the waste numbers (always set). */
+  wasteNote: string;
+
+  // --- Models -------------------------------------------------------------
   distinctModels: string[];
 }
 
@@ -43,9 +87,28 @@ function num(v: unknown): number | null {
   return typeof v === "number" && Number.isFinite(v) ? v : null;
 }
 
+/** A step "wasted" effort if it errored or was retried — no clean progress. */
+function isWastedStep(s: TraceStep): boolean {
+  return (s.errors?.length ?? 0) > 0 || (num(s.retries) ?? 0) > 0;
+}
+
+/**
+ * Best-known USD cost for a single step: the recorded value if present,
+ * otherwise a model-priced estimate. Returns `{ value, estimated }` so the
+ * caller can track whether any estimation was involved.
+ */
+function stepCost(s: TraceStep): { value: number | null; estimated: boolean } {
+  const recorded = num(s.estimatedCostUsd);
+  if (recorded != null) return { value: recorded, estimated: false };
+
+  const u = s.tokenUsage;
+  const est = estimateCostFromTokens(s.model, num(u?.input), num(u?.output), num(u?.total));
+  return { value: est, estimated: est != null };
+}
+
 /**
  * Compute measurable metrics from a normalized Trace.
- * Prefers explicit `totals` for tokens/cost, falling back to summing steps.
+ * Prefers explicit `totals` for token aggregates, falling back to summing steps.
  */
 export function computeTraceMetrics(trace: Trace): TraceMetrics {
   const steps = trace.steps ?? [];
@@ -54,79 +117,159 @@ export function computeTraceMetrics(trace: Trace): TraceMetrics {
   let failedSteps = 0;
   const models = new Set<string>();
 
-  // Token/cost accumulators. Kept null until we actually see data, so a trace
-  // with no usage reports null (not 0).
+  // Token accumulators — kept null until we see data, so "no usage" → null, not 0.
   let stepInput: number | null = null;
   let stepOutput: number | null = null;
   let stepTotal: number | null = null;
-  let stepCost: number | null = null;
-  let sawTokenUsage = false;
-  let sawCost = false;
   let usageSteps = 0;
   let completeUsageSteps = 0;
+
+  // Cost accumulators, split into recorded vs. estimated.
+  let recordedCost: number | null = null;
+  let estimatedOnlyCost: number | null = null;
   let costSteps = 0;
 
+  // Waste accumulators (steps that failed or were retried).
+  let wasteTokens: number | null = null;
+  let wasteUsd: number | null = null;
+
+  const failedCommandCounts = new Map<string, number>();
+
   for (const s of steps) {
-    if ((s.errors?.length ?? 0) > 0) failedSteps += 1;
+    const failed = (s.errors?.length ?? 0) > 0;
+    if (failed) failedSteps += 1;
     if (s.model && s.model.trim()) models.add(s.model.trim());
 
+    // Tally repeated failing commands (retry-spiral evidence).
+    if (failed) {
+      for (const cmd of s.shellCommands ?? []) {
+        const key = cmd.trim().toLowerCase();
+        if (key) failedCommandCounts.set(key, (failedCommandCounts.get(key) ?? 0) + 1);
+      }
+    }
+
+    // --- Tokens ---
     const usage = s.tokenUsage;
-    if (usage != null) {
-      sawTokenUsage = true;
+    const i = num(usage?.input);
+    const o = num(usage?.output);
+    const t = num(usage?.total) ?? (i != null && o != null ? i + o : null);
+    if (usage != null && (i != null || o != null || t != null)) {
       usageSteps += 1;
-      const i = num(usage.input);
-      const o = num(usage.output);
-      const t = num(usage.total);
       if (i != null) stepInput = (stepInput ?? 0) + i;
       if (o != null) stepOutput = (stepOutput ?? 0) + o;
       if (t != null) stepTotal = (stepTotal ?? 0) + t;
       if (i != null && o != null && t != null) completeUsageSteps += 1;
     }
 
-    const cost = num(s.estimatedCostUsd);
+    // --- Cost (recorded vs estimated) ---
+    const { value: cost, estimated } = stepCost(s);
     if (cost != null) {
-      sawCost = true;
-      costSteps += 1;
-      stepCost = (stepCost ?? 0) + cost;
+      if (estimated) estimatedOnlyCost = (estimatedOnlyCost ?? 0) + cost;
+      else {
+        recordedCost = (recordedCost ?? 0) + cost;
+        costSteps += 1;
+      }
+    }
+
+    // --- Waste attribution ---
+    if (isWastedStep(s)) {
+      if (t != null) wasteTokens = (wasteTokens ?? 0) + t;
+      if (cost != null) wasteUsd = (wasteUsd ?? 0) + cost;
     }
   }
 
-  // Prefer authoritative totals when present.
+  // Prefer authoritative aggregate totals when the trace recorded them.
   const totals = trace.totals;
   const totalsTokens = totals?.tokenUsage ?? null;
   const totalsCost = num(totals?.estimatedCostUsd);
 
-  const hasTokenUsage = sawTokenUsage || (num(totalsTokens?.total) ?? 0) > 0;
-  const hasCostData = sawCost || totalsCost != null;
-
+  const hasTokenUsage = usageSteps > 0 || (num(totalsTokens?.total) ?? 0) > 0;
   const inputTokens = num(totalsTokens?.input) ?? stepInput;
   const outputTokens = num(totalsTokens?.output) ?? stepOutput;
-  const totalTokens = num(totalsTokens?.total) ?? stepTotal;
-  const costUsd = totalsCost ?? stepCost;
+  const totalTokens =
+    num(totalsTokens?.total) ?? stepTotal ?? (inputTokens != null && outputTokens != null ? inputTokens + outputTokens : null);
+
+  // Recorded cost: prefer totals, else summed recorded step costs.
+  const recordedTotal = totalsCost ?? recordedCost;
+  const hasCostData = recordedTotal != null;
+  const hasEstimatedCost = estimatedOnlyCost != null;
+  const effectiveCostUsd =
+    recordedTotal != null || estimatedOnlyCost != null
+      ? (recordedTotal ?? 0) + (estimatedOnlyCost ?? 0)
+      : null;
+  const costIsEstimated = hasEstimatedCost;
 
   const retries = num(totals?.retries) ?? steps.reduce((a, s) => a + (num(s.retries) ?? 0), 0);
+
+  // Retry-spiral evidence: identical commands that failed 2+ times.
+  const repeatedFailures: RepeatedFailure[] = [...failedCommandCounts.entries()]
+    .filter(([, count]) => count >= 2)
+    .map(([command, count]) => ({ command, count }))
+    .sort((a, b) => b.count - a.count);
+  const stuckLoop = repeatedFailures.length > 0 || retries >= 3 || failedSteps >= 3;
+
+  const wasteNote = buildWasteNote(failedSteps, retries, wasteUsd, wasteTokens, costIsEstimated);
 
   return {
     stepCount,
     failedSteps,
+    failedStepRatio: stepCount > 0 ? failedSteps / stepCount : 0,
     retries,
     retryRate: stepCount > 0 ? retries / stepCount : 0,
+
     hasTokenUsage,
-    hasCostData,
     inputTokens: hasTokenUsage ? inputTokens : null,
     outputTokens: hasTokenUsage ? outputTokens : null,
     totalTokens: hasTokenUsage ? totalTokens : null,
-    costUsd: hasCostData ? costUsd : null,
     tokenCoverage: stepCount > 0 ? usageSteps / stepCount : 0,
+    usageCompleteness: !hasTokenUsage
+      ? "none"
+      : usageSteps === stepCount && completeUsageSteps === stepCount
+        ? "complete"
+        : "partial",
+
+    hasCostData,
+    costUsd: hasCostData ? recordedTotal : null,
     costCoverage: stepCount > 0 ? costSteps / stepCount : 0,
-    usageCompleteness:
-      !hasTokenUsage
-        ? "none"
-        : usageSteps === stepCount && completeUsageSteps === stepCount
-          ? "complete"
-          : "partial",
+    hasEstimatedCost,
+    estimatedCostUsd: estimatedOnlyCost,
+    effectiveCostUsd,
+    costIsEstimated,
+
+    repeatedFailures,
+    stuckLoop,
+
+    wasteTokens,
+    wasteUsd,
+    wasteNote,
+
     distinctModels: [...models],
   };
+}
+
+/** Compose an honest, specific one-liner describing the waste basis. */
+function buildWasteNote(
+  failedSteps: number,
+  retries: number,
+  wasteUsd: number | null,
+  wasteTokens: number | null,
+  estimated: boolean,
+): string {
+  if (failedSteps === 0 && retries === 0) {
+    return "No failed or retried steps — no waste attributed.";
+  }
+  const cause =
+    failedSteps > 0 && retries > 0
+      ? `${failedSteps} failed step(s) and ${retries} retr${retries === 1 ? "y" : "ies"}`
+      : failedSteps > 0
+        ? `${failedSteps} failed step(s)`
+        : `${retries} retr${retries === 1 ? "y" : "ies"}`;
+
+  if (wasteUsd == null && wasteTokens == null) {
+    return `Waste from ${cause}, but those steps carried no token/cost data — impact not measurable.`;
+  }
+  const qualifier = estimated ? " (partly estimated from model pricing)" : "";
+  return `Attributed to ${cause}${qualifier}. Lower bound — steps without usage data are excluded.`;
 }
 
 /** Compact human formatting helpers (honest about unknowns). */

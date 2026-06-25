@@ -17,6 +17,8 @@ import {
   type ModelHandoff,
   type SecuritySignal,
 } from "@/lib/oathlock";
+import { computeTraceMetrics, formatUsd, formatTokens, type TraceMetrics } from "@/lib/trace-metrics";
+import { detectMtmSignals } from "@/lib/mtm-signals";
 
 // ---------------------------------------------------------------------------
 // Types for Blackbox Report Generation
@@ -351,7 +353,7 @@ function assignMissingMetadataEvidenceLevel(trace: Trace): EvidenceLevel {
  * Extracts structured findings from the trace.
  * This is the primary place where Evidence Levels are decided.
  */
-function extractFindings(trace: Trace): Finding[] {
+function extractFindings(trace: Trace, metrics: TraceMetrics): Finding[] {
   const findings: Finding[] = [];
 
   // --- Repeated file reads -------------------------------------------------
@@ -377,15 +379,52 @@ function extractFindings(trace: Trace): Finding[] {
   if (retrySpiral.detected) {
     const evidenceLevel = assignRetryEvidenceLevel(trace, retrySpiral);
 
+    // Enrich with the concrete metrics view: repeated identical failures and
+    // the measurable cost/token impact of the wasted attempts.
+    const evidence = [...retrySpiral.evidence];
+    for (const rf of metrics.repeatedFailures) {
+      evidence.push(`Command "${rf.command}" failed ${rf.count}× (no progress between attempts).`);
+    }
+    if (metrics.wasteUsd != null || metrics.wasteTokens != null) {
+      evidence.push(
+        `Estimated waste from failures/retries: ${formatUsd(metrics.wasteUsd)}` +
+          (metrics.wasteTokens != null ? ` / ${formatTokens(metrics.wasteTokens)} tokens` : "") +
+          ` — ${metrics.wasteNote}`,
+      );
+    }
+
     findings.push({
       id: generateId("finding"),
       type: "retry_spiral",
-      title: "Retry spiral or repeated failures",
+      title: metrics.stuckLoop ? "Retry spiral — agent stuck in a loop" : "Retry spiral or repeated failures",
       summary:
         "The agent retried similar actions multiple times after failures, with limited new information between attempts.",
-      evidence: retrySpiral.evidence,
+      evidence,
       evidenceLevel,
       severity: "high",
+      affectedSteps: retrySpiral.affectedSteps,
+    });
+  }
+
+  // --- Cost waste from failed/retried work ---------------------------------
+  // Only emitted when we can actually attribute measured or estimated cost to
+  // wasted steps — we never invent a dollar figure.
+  if (metrics.wasteUsd != null && metrics.wasteUsd > 0 && retrySpiral.detected) {
+    findings.push({
+      id: generateId("finding"),
+      type: "cost_waste",
+      title: `Estimated cost waste: ${formatUsd(metrics.wasteUsd)} from repeated failures`,
+      summary:
+        "Tokens and cost were spent on steps that failed or were retried without making progress. " +
+        "This is wasted spend that prevention rules can recover.",
+      evidence: [
+        `Wasted cost: ${formatUsd(metrics.wasteUsd)}${metrics.costIsEstimated ? " (partly estimated from model pricing)" : " (recorded)"}.`,
+        metrics.wasteTokens != null ? `Wasted tokens: ${formatTokens(metrics.wasteTokens)}.` : "Token impact not measurable on these steps.",
+        metrics.wasteNote,
+      ],
+      // Recorded cost → Correlated (cost + failure align); estimated → Observed.
+      evidenceLevel: metrics.costIsEstimated ? "Observed" : "Correlated",
+      severity: metrics.wasteUsd >= 0.5 ? "high" : "medium",
       affectedSteps: retrySpiral.affectedSteps,
     });
   }
@@ -645,9 +684,17 @@ export async function generateBlackboxReport(trace: Trace): Promise<BlackboxRepo
   }
 
   // --- Analysis ------------------------------------------------------------
-  const findings = extractFindings(trace);
+  // Compute honest metrics once and thread them through findings + signals so
+  // cost/token/waste numbers are consistent everywhere in the report.
+  const metrics = computeTraceMetrics(trace);
+  const findings = extractFindings(trace, metrics);
   const modelHandoffs = detectModelHandoffs(trace);
-  const securitySignals = generateSecuritySignals(trace, modelHandoffs);
+  // Generic operational signals + lightweight MTM (model-to-model) security
+  // signals (escalation, high-volume, distillation, missing credentials).
+  const securitySignals = [
+    ...generateSecuritySignals(trace, modelHandoffs),
+    ...detectMtmSignals(trace, modelHandoffs),
+  ];
   const recommendations = generateRecommendations(findings, securitySignals);
 
   // --- Summarization --------------------------------------------------------
