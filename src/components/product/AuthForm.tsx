@@ -1,89 +1,245 @@
 "use client";
 
-import { useState, type FormEvent } from "react";
+import { useId, useState, type FormEvent } from "react";
 import { useRouter } from "next/navigation";
 import { createClient } from "@/lib/supabase/browser";
 
+type AuthMode = "login" | "signup";
+type Notice = { tone: "error" | "success"; text: string };
+
+const passwordChecks = [
+  { label: "8 or more characters", test: (value: string) => value.length >= 8 },
+  { label: "One uppercase letter", test: (value: string) => /[A-Z]/.test(value) },
+  { label: "One number", test: (value: string) => /\d/.test(value) },
+] as const;
+
+function getFriendlyError(message: string) {
+  const normalized = message.toLowerCase();
+
+  if (normalized.includes("invalid login credentials")) {
+    return "The email or password is incorrect. Check your details and try again.";
+  }
+  if (normalized.includes("email not confirmed")) {
+    return "Confirm your email before signing in. Check your inbox for the verification link.";
+  }
+  if (normalized.includes("user already registered")) {
+    return "An account already exists for this email. Sign in instead.";
+  }
+  if (normalized.includes("password")) {
+    return "Your password does not meet the security requirements.";
+  }
+  if (normalized.includes("rate") || normalized.includes("too many")) {
+    return "Too many attempts. Wait a moment before trying again.";
+  }
+
+  return "We couldn’t complete that request. Please try again.";
+}
+
 export default function AuthForm({ configured }: { configured: boolean }) {
   const router = useRouter();
-  const [mode, setMode] = useState<"login" | "signup">("login");
+  const emailId = useId();
+  const passwordId = useId();
+  const passwordHelpId = useId();
+  const [mode, setMode] = useState<AuthMode>("login");
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [busy, setBusy] = useState(false);
-  const [message, setMessage] = useState<{ tone: "error" | "success"; text: string } | null>(null);
+  const [notice, setNotice] = useState<Notice | null>(null);
 
-  async function submit(event: FormEvent) {
+  const passwordIsValid = passwordChecks.every(({ test }) => test(password));
+
+  function changeMode(nextMode: AuthMode) {
+    setMode(nextMode);
+    setPassword("");
+    setNotice(null);
+  }
+
+  async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
+    if (busy) return;
+
+    if (mode === "signup" && !passwordIsValid) {
+      setNotice({ tone: "error", text: "Complete all password requirements to continue." });
+      return;
+    }
+
     const supabase = createClient();
-    if (!supabase) {
-      setMessage({ tone: "error", text: "Authentication is not configured yet." });
+    if (!configured || !supabase) {
+      setNotice({
+        tone: "error",
+        text: "Sign-in is temporarily unavailable. Please try again shortly.",
+      });
       return;
     }
 
     setBusy(true);
-    setMessage(null);
-    const result = mode === "login"
-      ? await supabase.auth.signInWithPassword({ email, password })
-      : await supabase.auth.signUp({
-          email,
-          password,
-          options: { emailRedirectTo: `${window.location.origin}/auth/confirm` },
-        });
-    setBusy(false);
+    setNotice(null);
 
-    if (result.error) {
-      setMessage({ tone: "error", text: result.error.message });
-      return;
+    try {
+      const result =
+        mode === "login"
+          ? await supabase.auth.signInWithPassword({ email: email.trim(), password })
+          : await supabase.auth.signUp({
+              email: email.trim(),
+              password,
+              options: { emailRedirectTo: `${window.location.origin}/auth/confirm` },
+            });
+
+      if (result.error) {
+        setNotice({ tone: "error", text: getFriendlyError(result.error.message) });
+        return;
+      }
+
+      if (mode === "signup" && !result.data.session) {
+        setNotice({
+          tone: "success",
+          text: `Confirmation sent to ${email.trim()}. Open the link in that email to activate your account.`,
+        });
+        return;
+      }
+
+      setNotice({ tone: "success", text: "Signed in. Opening your workspace…" });
+      router.replace("/dashboard");
+      router.refresh();
+    } catch {
+      setNotice({
+        tone: "error",
+        text: "We couldn’t reach the sign-in service. Check your connection and try again.",
+      });
+    } finally {
+      setBusy(false);
     }
-    if (mode === "signup" && !result.data.session) {
-      setMessage({ tone: "success", text: "Check your email to confirm your account." });
-      return;
-    }
-    router.replace("/dashboard");
-    router.refresh();
   }
 
   return (
-    <>
-      <div className="mb-7">
-        <h2 className="text-2xl font-semibold tracking-[-0.025em]">
-          {mode === "login" ? "Sign in to OathLock" : "Create your workspace"}
-        </h2>
-        <p className="mt-2 text-sm text-zinc-500">
-          {mode === "login" ? "Continue to your reports and rules." : "Start with one private workspace."}
-        </p>
+    <div className="auth-card">
+      <div className="auth-mode-switch" role="tablist" aria-label="Authentication method">
+        <button
+          type="button"
+          role="tab"
+          aria-selected={mode === "login"}
+          className={mode === "login" ? "auth-mode-active" : ""}
+          onClick={() => changeMode("login")}
+          disabled={busy}
+        >
+          Sign in
+        </button>
+        <button
+          type="button"
+          role="tab"
+          aria-selected={mode === "signup"}
+          className={mode === "signup" ? "auth-mode-active" : ""}
+          onClick={() => changeMode("signup")}
+          disabled={busy}
+        >
+          Create account
+        </button>
       </div>
 
-      {!configured && (
-        <div className="mb-4 rounded-xl bg-amber-500/[0.08] px-3.5 py-3 text-xs leading-relaxed text-amber-200 ring-1 ring-inset ring-amber-500/20">
-          Add the Supabase URL and publishable key to enable authentication.
-        </div>
-      )}
+      <header className="auth-heading">
+        <p className="auth-eyebrow">{mode === "login" ? "Welcome back" : "Private by default"}</p>
+        <h1>{mode === "login" ? "Sign in to OathLock" : "Create your workspace"}</h1>
+        <p>
+          {mode === "login"
+            ? "Access your traces, reports, and prevention rules."
+            : "Start a secure workspace for your AI execution evidence."}
+        </p>
+      </header>
 
-      <form onSubmit={submit} className="space-y-4">
-        <Field label="Email">
-          <input type="email" autoComplete="email" required value={email} onChange={(e) => setEmail(e.target.value)} className="product-input" placeholder="you@company.com" />
-        </Field>
-        <Field label="Password">
-          <input type="password" autoComplete={mode === "login" ? "current-password" : "new-password"} required minLength={8} value={password} onChange={(e) => setPassword(e.target.value)} className="product-input" placeholder="At least 8 characters" />
-        </Field>
-        {message && (
-          <div role="status" className={`rounded-xl px-3.5 py-3 text-xs ring-1 ring-inset ${message.tone === "error" ? "bg-red-500/[0.08] text-red-200 ring-red-500/20" : "bg-emerald-500/[0.08] text-emerald-200 ring-emerald-500/20"}`}>
-            {message.text}
+      <form onSubmit={submit} className="auth-form">
+        <div className="auth-field">
+          <label htmlFor={emailId}>Work email</label>
+          <input
+            id={emailId}
+            type="email"
+            inputMode="email"
+            autoComplete="email"
+            required
+            value={email}
+            onChange={(event) => setEmail(event.target.value)}
+            className="product-input auth-input"
+            placeholder="you@company.com"
+            disabled={busy}
+          />
+        </div>
+
+        <div className="auth-field">
+          <label htmlFor={passwordId}>Password</label>
+          <input
+            id={passwordId}
+            type="password"
+            autoComplete={mode === "login" ? "current-password" : "new-password"}
+            required
+            minLength={8}
+            value={password}
+            onChange={(event) => setPassword(event.target.value)}
+            aria-describedby={mode === "signup" ? passwordHelpId : undefined}
+            className="product-input auth-input"
+            placeholder={mode === "login" ? "Enter your password" : "Create a strong password"}
+            disabled={busy}
+          />
+        </div>
+
+        {mode === "signup" && (
+          <div id={passwordHelpId} className="auth-requirements" aria-label="Password requirements">
+            {passwordChecks.map(({ label, test }) => {
+              const met = test(password);
+              return (
+                <span key={label} className={met ? "auth-requirement-met" : ""}>
+                  <span aria-hidden="true">{met ? "✓" : "·"}</span>
+                  {label}
+                </span>
+              );
+            })}
           </div>
         )}
-        <button disabled={busy || !configured} className="w-full rounded-xl bg-[#8f1d2c] px-4 py-2.5 text-sm font-semibold text-white transition hover:bg-[#a62b3b] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#b34a58] active:scale-[0.99] disabled:cursor-not-allowed disabled:opacity-50">
-          {busy ? "Working…" : mode === "login" ? "Sign in" : "Create account"}
+
+        {notice && (
+          <div
+            className={`auth-notice auth-notice-${notice.tone}`}
+            role={notice.tone === "error" ? "alert" : "status"}
+            aria-live={notice.tone === "error" ? "assertive" : "polite"}
+          >
+            <span className="auth-notice-mark" aria-hidden="true">
+              {notice.tone === "success" ? "✓" : "!"}
+            </span>
+            <span>{notice.text}</span>
+          </div>
+        )}
+
+        <button
+          type="submit"
+          disabled={busy || !email || !password}
+          className="auth-submit"
+        >
+          {busy && <span className="auth-spinner" aria-hidden="true" />}
+          <span>
+            {busy
+              ? mode === "login"
+                ? "Signing in…"
+                : "Creating account…"
+              : mode === "login"
+                ? "Sign in securely"
+                : "Create account"}
+          </span>
         </button>
       </form>
 
-      <button onClick={() => { setMode(mode === "login" ? "signup" : "login"); setMessage(null); }} className="mt-5 text-sm text-zinc-500 transition hover:text-zinc-200">
-        {mode === "login" ? "New to OathLock? Create an account" : "Already have an account? Sign in"}
-      </button>
-    </>
-  );
-}
+      <p className="auth-switch-copy">
+        {mode === "login" ? "New to OathLock?" : "Already have an account?"}{" "}
+        <button
+          type="button"
+          onClick={() => changeMode(mode === "login" ? "signup" : "login")}
+          disabled={busy}
+        >
+          {mode === "login" ? "Create an account" : "Sign in"}
+        </button>
+      </p>
 
-function Field({ label, children }: { label: string; children: React.ReactNode }) {
-  return <label className="block"><span className="mb-1.5 block text-xs font-medium text-zinc-400">{label}</span>{children}</label>;
+      <div className="auth-trust-note">
+        <span aria-hidden="true">◇</span>
+        Your evidence remains isolated to your workspace.
+      </div>
+    </div>
+  );
 }

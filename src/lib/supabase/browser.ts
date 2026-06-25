@@ -1,11 +1,11 @@
 "use client";
 
 import { createBrowserClient } from "@supabase/ssr";
+import { getSupabasePublicConfig } from "@/lib/supabase/config";
 
 export function createClient() {
-  const url = process.env.NEXT_PUBLIC_SUPABASE_URL;
-  const key = process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY;
+  const config = getSupabasePublicConfig();
 
-  if (!url || !key) return null;
-  return createBrowserClient(url, key);
+  if (!config) return null;
+  return createBrowserClient(config.url, config.publishableKey);
 }
