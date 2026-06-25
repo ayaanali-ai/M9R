@@ -16,7 +16,7 @@
  * and rule evaluation run client-side via the real shared functions.
  */
 
-import React, { useRef, useState } from "react";
+import React, { useMemo, useRef, useState } from "react";
 import {
   generateBlackboxReport,
   type BlackboxReport,
@@ -108,6 +108,116 @@ function nextId(prefix: string) {
   return `${prefix}-${idCounter}`;
 }
 
+// ---------------------------------------------------------------------------
+// A small, runnable sample so first-time users can try the flow in one click.
+// Exercises several detectors: repeated reads, a retry spiral, and missing
+// usage metadata.
+// ---------------------------------------------------------------------------
+const SAMPLE_TRACE = JSON.stringify(
+  {
+    schema: "oathlock.trace.v0",
+    session_id: "ol_sess_demo_001",
+    task_summary: "Fix failing build and update config",
+    variant: "messy",
+    steps: [
+      { step: 1, actor: "agent", files_read: ["src/config.ts"], errors: ["build failed"], retries: 1 },
+      { step: 2, actor: "agent", files_read: ["src/config.ts"], errors: ["build failed"], retries: 1 },
+      { step: 3, actor: "agent", files_read: ["src/config.ts"], errors: ["build failed"], retries: 1 },
+      { step: 4, actor: "agent", shell_commands: ["npm run build"] },
+    ],
+    totals: { steps: 4, failed_commands: 3, retries: 3 },
+  },
+  null,
+  2,
+);
+
+// ---------------------------------------------------------------------------
+// Instant, client-side structural validation.
+//
+// Mirrors (loosely) the server's validateAndExtractTraceMeta so the user gets
+// immediate feedback as they paste/drop — before any network call. The server
+// remains the source of truth; this is purely for fast, trustworthy UX.
+// ---------------------------------------------------------------------------
+type TraceInspection =
+  | { state: "idle" }
+  | { state: "invalid"; message: string }
+  | {
+      state: "valid" | "warning";
+      message: string;
+      stepCount: number;
+      sessionId: string | null;
+      hasTokenUsage: boolean;
+      sizeBytes: number;
+    };
+
+function inspectTraceInput(raw: string): TraceInspection {
+  if (!raw.trim()) return { state: "idle" };
+
+  // Size is measured the same way the server does (UTF-8 byte length).
+  const sizeBytes = new TextEncoder().encode(raw).length;
+  if (sizeBytes > MAX_TRACE_BYTES) {
+    return {
+      state: "invalid",
+      message: `Too large (${(sizeBytes / 1_000_000).toFixed(2)} MB). Limit is ${MAX_TRACE_BYTES / 1_000_000} MB.`,
+    };
+  }
+
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    return { state: "invalid", message: "Not valid JSON yet." };
+  }
+
+  if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
+    return { state: "invalid", message: "The top level must be a JSON object." };
+  }
+
+  const obj = parsed as Record<string, unknown>;
+  const steps = obj.steps;
+  if (!Array.isArray(steps)) {
+    return { state: "invalid", message: "Missing a steps[] array." };
+  }
+  if (steps.length === 0) {
+    return { state: "invalid", message: "steps[] is empty — need at least one step." };
+  }
+
+  const sessionId =
+    typeof obj.session_id === "string"
+      ? obj.session_id
+      : typeof obj.sessionId === "string"
+        ? obj.sessionId
+        : null;
+
+  const hasTokenUsage = steps.some((s) => {
+    if (typeof s !== "object" || s === null) return false;
+    const step = s as Record<string, unknown>;
+    return step.token_usage != null || step.tokenUsage != null;
+  });
+
+  // A missing session id is a soft warning: report generation still works
+  // (a placeholder id is used), but it's worth flagging.
+  if (!sessionId) {
+    return {
+      state: "warning",
+      message: "No session_id — a placeholder will be used.",
+      stepCount: steps.length,
+      sessionId: null,
+      hasTokenUsage,
+      sizeBytes,
+    };
+  }
+
+  return {
+    state: "valid",
+    message: "Looks like a valid trace.",
+    stepCount: steps.length,
+    sessionId,
+    hasTokenUsage,
+    sizeBytes,
+  };
+}
+
 export default function TraceUploadPage() {
   // --- Upload state --------------------------------------------------------
   const [userId, setUserId] = useState("");
@@ -164,6 +274,15 @@ export default function TraceUploadPage() {
     setIsDragging(false);
     const file = e.dataTransfer.files?.[0];
     if (file) void loadFile(file);
+  }
+
+  // One-click sample so new users can see the whole flow immediately.
+  function loadSample() {
+    setError(null);
+    setFileName("sample-trace.json");
+    setRawJson(SAMPLE_TRACE);
+    setResult(null);
+    resetReport();
   }
 
   // Full reset — ready to upload another trace.
@@ -290,20 +409,34 @@ export default function TraceUploadPage() {
     ? addressedRecommendationIds(beforeReport, matchedDetails)
     : undefined;
 
+  // Live structural validation of whatever is currently in the editor.
+  const inspection = useMemo(() => inspectTraceInput(rawJson), [rawJson]);
+  const canGenerate = inspection.state === "valid" || inspection.state === "warning";
+
   // --- UI ------------------------------------------------------------------
   return (
     <main className="min-h-screen bg-[#0a0a0a] text-[#ededed]">
       <div className="mx-auto max-w-5xl px-6 py-12">
         <h1 className="text-2xl font-semibold tracking-tight">Upload a trace</h1>
-        <p className="mt-2 text-sm text-zinc-400">
-          Send a raw agent trace to{" "}
-          <code className="rounded bg-zinc-800 px-1.5 py-0.5 text-zinc-300">POST /api/traces/upload</code>
-          , then generate a Blackbox Report with a Before/After comparison.
+        <p className="mt-2 max-w-2xl text-sm leading-relaxed text-zinc-400">
+          Drop in a single agent run and OathLock turns it into a Blackbox Report —
+          findings, evidence levels, model handoffs, and recommendations. Nothing leaves
+          your browser until you generate the report. It takes a few seconds.
         </p>
 
         {/* ===================== 1. LOAD A TRACE ======================== */}
         <section className="mt-8">
-          <div className="text-xs uppercase tracking-[1px] text-zinc-500 mb-3">1. Load a trace</div>
+          <div className="mb-3 flex items-center justify-between gap-3">
+            <div className="text-xs uppercase tracking-[1px] text-zinc-500">1. Load a trace</div>
+            {/* Low-friction entry point for first-time / semi-technical users. */}
+            <button
+              onClick={loadSample}
+              className="text-xs text-zinc-400 underline-offset-2 hover:text-zinc-200 hover:underline"
+            >
+              Load a sample
+            </button>
+          </div>
+
           <div
             onDragOver={(e) => {
               e.preventDefault();
@@ -332,11 +465,22 @@ export default function TraceUploadPage() {
                   Loaded <span className="font-medium text-zinc-100">{fileName}</span>
                 </>
               ) : (
-                <>Drag a .json trace here, or click to choose a file</>
+                <>
+                  <span className="font-medium text-zinc-200">Drag a .json trace here</span>, or click to
+                  choose a file
+                </>
               )}
             </p>
-            <p className="mt-1 text-xs text-zinc-500">Max {MAX_TRACE_BYTES / 1_000_000} MB</p>
+            <p className="mt-1 text-xs text-zinc-500">JSON only · max {MAX_TRACE_BYTES / 1_000_000} MB</p>
           </div>
+
+          {/* What we accept — sets expectations up front. */}
+          <p className="mt-2 text-xs leading-relaxed text-zinc-500">
+            Works with any JSON run that has a{" "}
+            <code className="rounded bg-zinc-800 px-1 py-0.5 text-zinc-300">steps[]</code> array —
+            OathLock traces, or exports from LangSmith, Langfuse, OpenTelemetry, or raw logs.
+            snake_case and camelCase are both fine.
+          </p>
 
           <label className="mt-6 block">
             <span className="text-xs font-medium uppercase tracking-wide text-zinc-500">
@@ -354,6 +498,9 @@ export default function TraceUploadPage() {
               className="mt-1 w-full rounded-lg border border-zinc-800 bg-zinc-900 px-3 py-2 font-mono text-xs leading-relaxed outline-none focus:border-zinc-600"
             />
           </label>
+
+          {/* Live structural validation — instant, before any network call. */}
+          <TraceStatus inspection={inspection} />
         </section>
 
         {/* ===================== 2. GENERATE REPORT ===================== */}
@@ -365,8 +512,9 @@ export default function TraceUploadPage() {
           <div className="flex flex-wrap items-center gap-4">
             <button
               onClick={() => void generateReport()}
-              disabled={isGenerating || !rawJson.trim()}
-              className="px-6 py-2.5 rounded-lg bg-[#8f1d2c] hover:bg-[#a52a3a] disabled:opacity-50 text-white text-sm font-medium transition-colors"
+              disabled={isGenerating || !canGenerate}
+              title={!canGenerate ? "Load a valid trace first" : undefined}
+              className="px-6 py-2.5 rounded-lg bg-[#8f1d2c] hover:bg-[#a52a3a] disabled:opacity-50 disabled:cursor-not-allowed text-white text-sm font-medium transition-colors"
             >
               {isGenerating ? "Generating Report…" : "Generate Blackbox Report"}
             </button>
@@ -388,6 +536,12 @@ export default function TraceUploadPage() {
               </button>
             )}
           </div>
+          {/* Sets expectations for the next step. */}
+          <p className="mt-2 text-xs text-zinc-500">
+            {canGenerate
+              ? "Runs in your browser — no upload required. You can save the trace to your project afterward."
+              : "Load a valid trace above to enable report generation."}
+          </p>
           {reportError && (
             <div className="mt-3 rounded border border-red-900 bg-red-950/40 p-3 text-sm text-red-400">
               <strong>Error:</strong> {reportError}
@@ -530,6 +684,47 @@ function Detail({ label, value, mono }: { label: string; value: string; mono?: b
     <div className="min-w-0">
       <dt className="text-xs uppercase tracking-wide text-zinc-500">{label}</dt>
       <dd className={`truncate text-zinc-200 ${mono ? "font-mono text-xs" : ""}`}>{value}</dd>
+    </div>
+  );
+}
+
+/**
+ * Live, inline validation feedback for the trace editor.
+ * - idle: nothing (don't nag an empty field)
+ * - invalid: amber inline message explaining exactly what's wrong
+ * - valid/warning: a calm green/amber summary with a quick at-a-glance preview
+ */
+function TraceStatus({ inspection }: { inspection: TraceInspection }) {
+  if (inspection.state === "idle") return null;
+
+  if (inspection.state === "invalid") {
+    return (
+      <div className="mt-2 flex items-center gap-2 rounded-lg border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-xs text-amber-300">
+        <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-amber-400" aria-hidden />
+        {inspection.message}
+      </div>
+    );
+  }
+
+  const ok = inspection.state === "valid";
+  const tone = ok
+    ? "border-emerald-500/30 bg-emerald-500/10 text-emerald-300"
+    : "border-amber-500/30 bg-amber-500/10 text-amber-300";
+  const dot = ok ? "bg-emerald-400" : "bg-amber-400";
+
+  return (
+    <div className={`mt-2 rounded-lg border px-3 py-2 ${tone}`}>
+      <div className="flex items-center gap-2 text-xs font-medium">
+        <span className={`h-1.5 w-1.5 shrink-0 rounded-full ${dot}`} aria-hidden />
+        {inspection.message}
+      </div>
+      {/* Quick preview so the user trusts what was parsed. */}
+      <div className="mt-1.5 flex flex-wrap gap-x-4 gap-y-1 pl-3.5 text-[11px] text-zinc-400">
+        <span>{inspection.stepCount} step{inspection.stepCount === 1 ? "" : "s"}</span>
+        <span>session: {inspection.sessionId ?? "—"}</span>
+        <span>token usage: {inspection.hasTokenUsage ? "present" : "none"}</span>
+        <span>{(inspection.sizeBytes / 1024).toFixed(1)} KB</span>
+      </div>
     </div>
   );
 }
