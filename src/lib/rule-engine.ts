@@ -440,11 +440,183 @@ function resolveMatcher(
 }
 
 /**
+ * Canonicalize any leak-type / finding-type string to its stable key.
+ * Lowercases, trims, and resolves known synonyms via the alias map.
+ */
+function canonicalLeakType(type: string): string {
+  const key = (type ?? "").trim().toLowerCase();
+  return LEAK_TYPE_ALIASES[key] ?? key;
+}
+
+// ---------------------------------------------------------------------------
+// Report-Driven Matching
+//
+// The most reliable way to keep rule evaluation consistent with the Blackbox
+// Report is to match rules directly against what the report actually surfaced
+// (findings, security signals, and recommendations) — not to independently
+// re-derive signals from the raw trace and hope the two detectors agree.
+//
+// This closes a whole class of silent misses. For example, the recommendation
+// "Require usage metadata on all model calls" is produced from a *security
+// signal*, which the structural trace matchers never inspected. By indexing the
+// report we guarantee: if the report flagged a pattern, a rule for that pattern
+// triggers.
+// ---------------------------------------------------------------------------
+
+/**
+ * Minimal structural view of a Blackbox Report needed for matching.
+ * Declared locally so the rule engine does not hard-depend on the report module
+ * (callers can pass the real BlackboxReport — it is structurally compatible).
+ */
+export interface ReportLike {
+  findings?: Array<{
+    id?: string;
+    type: string;
+    title?: string;
+    severity?: "low" | "medium" | "high";
+  }>;
+  securitySignals?: Array<{
+    kind?: string;
+    title?: string;
+    severity?: "low" | "medium" | "high";
+  }>;
+  recommendations?: Array<{
+    title?: string;
+    relatedFindingIds?: string[];
+  }>;
+}
+
+/** A pattern the report surfaced, keyed by canonical leak type. */
+interface ReportSignal {
+  reason: string;
+  severity: "low" | "medium" | "high";
+}
+
+/** Map a finding/signal severity onto a qualitative signal strength. */
+function severityToStrength(
+  severity: "low" | "medium" | "high" | undefined,
+): "weak" | "moderate" | "strong" {
+  if (severity === "high") return "strong";
+  if (severity === "low") return "weak";
+  return "moderate"; // medium or unspecified
+}
+
+/**
+ * Map a security signal (by kind/title) onto a canonical leak type.
+ * Security signals do not carry a `type`, so we infer it from their semantics.
+ */
+function leakTypeForSecuritySignal(signal: {
+  kind?: string;
+  title?: string;
+}): string | null {
+  const haystack = `${signal.kind ?? ""} ${signal.title ?? ""}`.toLowerCase();
+  if (haystack.includes("metadata")) return "missing_usage_metadata";
+  if (haystack.includes("retry")) return "retry_spiral";
+  if (haystack.includes("model_switch") || haystack.includes("model switch")) {
+    return "unusual_model_switch";
+  }
+  return null;
+}
+
+/**
+ * Build an index of every pattern the report surfaced, keyed by canonical leak
+ * type. When the same leak type appears multiple times, the strongest severity
+ * wins so the rule fires with the most accurate signal strength.
+ */
+function buildReportSignalIndex(report: ReportLike): Map<string, ReportSignal> {
+  const index = new Map<string, ReportSignal>();
+  const sevRank = { low: 1, medium: 2, high: 3 } as const;
+
+  const add = (
+    rawType: string | null,
+    reason: string,
+    severity: "low" | "medium" | "high" = "medium",
+  ) => {
+    if (!rawType) return;
+    const key = canonicalLeakType(rawType);
+    if (!key) return;
+    const existing = index.get(key);
+    // Keep whichever occurrence carries the higher severity.
+    if (!existing || sevRank[severity] > sevRank[existing.severity]) {
+      index.set(key, { reason, severity });
+    }
+  };
+
+  // 1) Findings — the primary, type-bearing source.
+  for (const f of report.findings ?? []) {
+    add(
+      f.type,
+      `Report finding "${f.title ?? f.type}" (${f.severity ?? "medium"}) matches this rule.`,
+      f.severity ?? "medium",
+    );
+  }
+
+  // 2) Security signals — inferred type from kind/title.
+  for (const s of report.securitySignals ?? []) {
+    const type = leakTypeForSecuritySignal(s);
+    add(
+      type,
+      `Report security signal "${s.title ?? type}" (${s.severity ?? "medium"}) matches this rule.`,
+      s.severity ?? "medium",
+    );
+  }
+
+  // 3) Recommendations — resolve via their related findings, then keywords.
+  const findingTypeById = new Map<string, string>();
+  for (const f of report.findings ?? []) {
+    if (f.id) findingTypeById.set(f.id, f.type);
+  }
+  for (const r of report.recommendations ?? []) {
+    // a) Resolve through the findings a recommendation explicitly references.
+    for (const fid of r.relatedFindingIds ?? []) {
+      const t = findingTypeById.get(fid);
+      if (t) add(t, `Report recommendation "${r.title ?? t}" targets this rule.`);
+    }
+    // b) Keyword fallback for recommendations not tied to a finding
+    //    (e.g. "Require usage metadata on all model calls").
+    const title = (r.title ?? "").toLowerCase();
+    if (title.includes("usage metadata") || title.includes("usage or cost")) {
+      add("missing_usage_metadata", `Report recommendation "${r.title}" targets this rule.`);
+    }
+    if (title.includes("retry") || title.includes("repeated failure")) {
+      add("retry_spiral", `Report recommendation "${r.title}" targets this rule.`);
+    }
+    if (title.includes("repeated file") || title.includes("re-read") || title.includes("cache")) {
+      add("repeated_context", `Report recommendation "${r.title}" targets this rule.`);
+    }
+  }
+
+  return index;
+}
+
+/**
  * Decide whether a single rule applies to the given trace.
  * This is the heart of evaluateRulesForTrace.
+ *
+ * Matching order:
+ *   1. Report-driven: if a report index is provided and it surfaced a pattern
+ *      matching the rule's (canonical) leak type, the rule fires. This keeps
+ *      evaluation consistent with the report by construction.
+ *   2. Structural: otherwise fall back to deterministic trace detectors.
  */
-function decideRuleMatch(rule: Rule, trace: Trace): MatchDecision {
-  // Resolve via canonicalization + alias map so finding-type spellings
+function decideRuleMatch(
+  rule: Rule,
+  trace: Trace,
+  reportIndex?: Map<string, ReportSignal>,
+): MatchDecision {
+  // 1) Prefer the report's own conclusions when available.
+  if (reportIndex) {
+    const signal = reportIndex.get(canonicalLeakType(rule.leakType));
+    if (signal) {
+      return {
+        applies: true,
+        reason: signal.reason,
+        signalStrength: severityToStrength(signal.severity),
+      };
+    }
+  }
+
+  // 2) Resolve via canonicalization + alias map so finding-type spellings
   // (e.g. "repeated_file_read") reach the right structural matcher.
   const matcher = resolveMatcher(rule.leakType);
 
@@ -489,10 +661,17 @@ function decideRuleMatch(rule: Rule, trace: Trace): MatchDecision {
  *
  * The function always returns a result object even when no rules match.
  * It never throws for "no match" conditions — only for invalid input.
+ *
+ * @param report Optional Blackbox Report. When supplied, rules are matched
+ *   against what the report actually surfaced (findings, security signals,
+ *   recommendations) first, then fall back to structural trace detection.
+ *   Passing the report is strongly recommended: it guarantees that any pattern
+ *   the report flagged will trigger its corresponding rule.
  */
 export async function evaluateRulesForTrace(
   trace: Trace,
   activeRules: Rule[],
+  report?: ReportLike,
 ): Promise<RuleApplicationResult> {
   // --- Input Validation ----------------------------------------------------
   if (!trace || typeof trace !== "object") {
@@ -511,6 +690,7 @@ export async function evaluateRulesForTrace(
   const evaluatedAt = new Date().toISOString();
   const matchedRules: MatchedRule[] = [];
   const unmatchedRules: UnmatchedRule[] = [];
+  const reportIndex = report ? buildReportSignalIndex(report) : undefined;
 
   for (const rule of activeRules) {
     // Basic guard on rule shape
@@ -523,7 +703,7 @@ export async function evaluateRulesForTrace(
     }
 
     // Run the decision logic (commented above)
-    const decision = decideRuleMatch(rule, trace);
+    const decision = decideRuleMatch(rule, trace, reportIndex);
 
     if (decision.applies) {
       matchedRules.push({
@@ -750,6 +930,7 @@ export async function createRuleFromFinding(
 export function evaluateRulesForTraceSync(
   trace: Trace,
   activeRules: Rule[],
+  report?: ReportLike,
 ): Omit<RuleApplicationResult, "evaluatedAt"> & { evaluatedAt: string } {
   // Re-use the main validation + logic by calling the async version internally
   // but synchronously for the pure part.
@@ -764,6 +945,7 @@ export function evaluateRulesForTraceSync(
   const evaluatedAt = new Date().toISOString();
   const matchedRules: MatchedRule[] = [];
   const unmatchedRules: UnmatchedRule[] = [];
+  const reportIndex = report ? buildReportSignalIndex(report) : undefined;
 
   for (const rule of activeRules) {
     if (!rule?.id || !rule.leakType) {
@@ -773,7 +955,7 @@ export function evaluateRulesForTraceSync(
       });
       continue;
     }
-    const decision = decideRuleMatch(rule, trace);
+    const decision = decideRuleMatch(rule, trace, reportIndex);
     if (decision.applies) {
       matchedRules.push({
         rule,

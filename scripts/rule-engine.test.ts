@@ -138,3 +138,76 @@ test("matched rules carry a non-empty human-readable reason", () => {
     assert.ok(["weak", "moderate", "strong"].includes(m.signalStrength));
   }
 });
+
+// --- Report-driven matching ------------------------------------------------
+
+test("a rule fires when the report recommends it via a SECURITY SIGNAL only", () => {
+  // The report flags missing metadata through a security signal (and a
+  // recommendation) — NOT a finding the rule's structural matcher would catch.
+  // Without report-driven matching, this rule would silently miss.
+  const reportWithSignalOnly = {
+    findings: [], // deliberately empty
+    securitySignals: [
+      {
+        kind: "other",
+        title: "Missing execution metadata",
+        severity: "medium" as const,
+      },
+    ],
+    recommendations: [
+      { title: "Require usage metadata on all model calls" },
+    ],
+  };
+  // Use a trace that on its own would NOT trip the structural matcher
+  // (only 2 steps, so partial-coverage rule cannot fire).
+  const thinTrace: Trace = {
+    sessionId: "thin-1",
+    taskSummary: "thin",
+    steps: [
+      { step: 1, model: "m", tokenUsage: { input: 1, output: 1, total: 2 } },
+      { step: 2, model: "m" },
+    ],
+    totals: { steps: 2, failedCommands: 0, retries: 0 },
+  };
+
+  const structuralOnly = matchedLeakTypes(thinTrace, [MISSING_META_RULE]);
+  assert.ok(
+    !structuralOnly.has("missing_usage_metadata"),
+    "sanity: structural matching alone should NOT fire here",
+  );
+
+  const result = evaluateRulesForTraceSync(thinTrace, [MISSING_META_RULE], reportWithSignalOnly);
+  const matched = new Set(result.matchedRules.map((m) => m.rule.leakType));
+  assert.ok(
+    matched.has("missing_usage_metadata"),
+    "report's signal/recommendation must trigger the rule",
+  );
+});
+
+test("report-driven matching derives signal strength from finding severity", () => {
+  const report = {
+    findings: [
+      { id: "f1", type: "retry_spiral", title: "Retry spiral", severity: "high" as const },
+    ],
+    securitySignals: [],
+    recommendations: [],
+  };
+  const result = evaluateRulesForTraceSync(cleanTrace, [RETRY_RULE], report);
+  const m = result.matchedRules.find((x) => x.rule.leakType === "retry_spiral");
+  assert.ok(m, "retry rule should match via the report finding");
+  assert.equal(m!.signalStrength, "strong", "high-severity finding => strong signal");
+});
+
+test("report-driven matching does not invent matches for unrelated rules", () => {
+  const report = {
+    findings: [
+      { id: "f1", type: "retry_spiral", title: "Retry spiral", severity: "high" as const },
+    ],
+    securitySignals: [],
+    recommendations: [],
+  };
+  // Clean trace + a report that only mentions retry_spiral: the metadata rule
+  // must NOT match (no finding, no signal, structural matcher clean).
+  const result = evaluateRulesForTraceSync(cleanTrace, [MISSING_META_RULE], report);
+  assert.equal(result.matchedRules.length, 0, "unrelated rules must not match");
+});

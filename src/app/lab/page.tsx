@@ -402,9 +402,13 @@ export default function OathLockLabPage() {
 
       if (applyRules) {
         // === REAL: Evaluate rules against the trace using actual logic ===
+        // Pass the generated report so rules match what the report actually
+        // surfaced (findings/signals/recommendations), not just re-derived
+        // trace signals. This keeps rule triggering consistent with the report.
         const result: RuleApplicationResult = evaluateRulesForTraceSync(
           currentTrace,
-          demoRules
+          demoRules,
+          before
         );
 
         // Store both the rules and the full details (incl. real reasons)
