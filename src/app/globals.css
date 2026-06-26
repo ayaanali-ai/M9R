@@ -30,11 +30,30 @@
 }
 
 body {
-  background:
-    radial-gradient(circle at 48% -20%, rgb(143 29 44 / 0.055), transparent 32rem),
-    var(--background);
+  background: var(--background);
   color: var(--foreground);
   font-family: var(--font-sans), Arial, Helvetica, sans-serif;
+  /* Slightly tightened body tracking + crisper rendering reads as premium. */
+  letter-spacing: -0.011em;
+  text-rendering: optimizeLegibility;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+}
+
+/* ---- Premium display typography ----------------------------------------- *
+ * Large headings move to the display grotesque with tight optical tracking
+ * and balanced wrapping. This is the single highest-leverage change for the
+ * "serious, hand-crafted" feel — applied globally so every page benefits. */
+h1,
+h2,
+h3,
+.font-display {
+  font-family: var(--font-display), var(--font-sans), sans-serif;
+  letter-spacing: -0.022em;
+  text-wrap: balance;
+}
+h1 {
+  letter-spacing: -0.032em;
 }
 
 html {
@@ -969,7 +988,7 @@ html {
 .auth-oauth-grid {
   margin-top: 1.1rem;
   display: grid;
-  grid-template-columns: 1fr 1fr;
+  grid-template-columns: repeat(3, 1fr);
   gap: 0.5rem;
 }
 
@@ -2807,4 +2826,108 @@ html {
     transform: translate(-50%, -50%) scale(1);
     transition: none;
   }
+}
+
+/* ========================================================================== *
+ * Ambient background — calm, serious motion (Anduril-style)                  *
+ * Three quiet layers + vignette, all GPU-cheap transforms/opacity. Rendered  *
+ * once globally via <AmbientBackground />. Paused for reduced-motion.        *
+ * ========================================================================== */
+.ambient {
+  position: fixed;
+  inset: 0;
+  z-index: -1;
+  overflow: hidden;
+  pointer-events: none;
+  background: var(--background);
+}
+
+/* 1) Fine technical grid, drifting almost imperceptibly and masked to fade. */
+.ambient-grid {
+  position: absolute;
+  inset: -120px;
+  background-image:
+    linear-gradient(to right, rgb(255 255 255 / 0.022) 1px, transparent 1px),
+    linear-gradient(to bottom, rgb(255 255 255 / 0.022) 1px, transparent 1px);
+  background-size: 56px 56px;
+  -webkit-mask-image: radial-gradient(ellipse 90% 70% at 50% 32%, #000 35%, transparent 100%);
+  mask-image: radial-gradient(ellipse 90% 70% at 50% 32%, #000 35%, transparent 100%);
+  animation: ambient-grid-drift 80s linear infinite;
+}
+@keyframes ambient-grid-drift {
+  from { transform: translate3d(0, 0, 0); }
+  to   { transform: translate3d(56px, 56px, 0); }
+}
+
+/* 2) Two large, blurred accent fields that breathe — never a hard glow. */
+.ambient-field {
+  position: absolute;
+  border-radius: 9999px;
+  filter: blur(90px);
+  opacity: 0.5;
+  will-change: transform, opacity;
+}
+.ambient-field-a {
+  top: -16%;
+  left: 8%;
+  width: 46vw;
+  height: 46vw;
+  background: radial-gradient(circle, rgb(143 29 44 / 0.16), transparent 68%);
+  animation: ambient-breathe-a 34s ease-in-out infinite;
+}
+.ambient-field-b {
+  bottom: -22%;
+  right: 4%;
+  width: 52vw;
+  height: 52vw;
+  background: radial-gradient(circle, rgb(90 30 40 / 0.12), transparent 70%);
+  animation: ambient-breathe-b 46s ease-in-out infinite;
+}
+@keyframes ambient-breathe-a {
+  0%, 100% { transform: translate3d(0, 0, 0) scale(1); opacity: 0.45; }
+  50%      { transform: translate3d(3vw, 4vh, 0) scale(1.12); opacity: 0.62; }
+}
+@keyframes ambient-breathe-b {
+  0%, 100% { transform: translate3d(0, 0, 0) scale(1.05); opacity: 0.4; }
+  50%      { transform: translate3d(-4vw, -3vh, 0) scale(1); opacity: 0.55; }
+}
+
+/* 3) A single faint scan line sweeping slowly down the page. */
+.ambient-scan {
+  position: absolute;
+  left: 0;
+  right: 0;
+  height: 1px;
+  top: -10%;
+  background: linear-gradient(
+    to right,
+    transparent,
+    rgb(215 134 145 / 0.28) 30%,
+    rgb(215 134 145 / 0.28) 70%,
+    transparent
+  );
+  opacity: 0.5;
+  animation: ambient-scan 14s cubic-bezier(0.4, 0, 0.2, 1) infinite;
+}
+@keyframes ambient-scan {
+  0%   { top: -10%; opacity: 0; }
+  12%  { opacity: 0.55; }
+  88%  { opacity: 0.55; }
+  100% { top: 110%; opacity: 0; }
+}
+
+/* Edge vignette keeps focus on content and deepens the dark theme. */
+.ambient-vignette {
+  position: absolute;
+  inset: 0;
+  background: radial-gradient(ellipse 100% 80% at 50% 30%, transparent 55%, rgb(0 0 0 / 0.55) 100%);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .ambient-grid,
+  .ambient-field,
+  .ambient-scan {
+    animation: none !important;
+  }
+  .ambient-scan { display: none; }
 }
