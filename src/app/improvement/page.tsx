@@ -283,7 +283,7 @@ function EmptyState({ title, body, cta }: { title: string; body: string; cta?: b
       <p className="mx-auto mt-1 max-w-md text-xs leading-relaxed text-zinc-500">{body}</p>
       {cta && (
         <a
-          href="/traces/upload"
+          href="/dashboard#quick-upload"
           className="mt-5 inline-flex rounded-lg bg-[#8f1d2c] px-4 py-2 text-sm font-medium text-white transition-colors hover:bg-[#a52a3a]"
         >
           Upload a trace

@@ -91,7 +91,11 @@ export default function QuickUpload() {
   function generate() {
     if (!ready) return;
     setIsGenerating(true);
-    stagePendingTrace(rawJson, fileName);
+    // Hand off the resolved trace JSON: the original for structured input, or
+    // the *parsed* trace when the user pasted raw output.
+    const json =
+      inspection.state === "valid" || inspection.state === "warning" ? inspection.handoffJson : rawJson;
+    stagePendingTrace(json, fileName);
     router.push("/report/uploaded");
   }
 
@@ -100,7 +104,7 @@ export default function QuickUpload() {
       <div className="workspace-panel-header">
         <div>
           <h2>Analyze a trace</h2>
-          <p>Drop a run in and get a Blackbox Report in seconds — no page change.</p>
+          <p>Drop a JSON run — or paste raw agent output. Blackbox Report in seconds.</p>
         </div>
         <div className="inline-flex rounded-lg bg-white/[0.04] p-0.5 text-[11px] font-medium">
           {(["file", "paste"] as const).map((m) => (
@@ -178,7 +182,7 @@ export default function QuickUpload() {
           }}
           spellCheck={false}
           rows={6}
-          placeholder={'{ "session_id": "…", "steps": [ … ] }'}
+          placeholder={'Paste structured JSON  { "steps": [ … ] }\n— or just paste raw agent / terminal output:\n\n$ npm run build\nError: build failed\nReading src/config.ts'}
           className="mt-3 w-full rounded-xl border border-zinc-800 bg-black/30 px-3 py-2.5 font-mono text-[11px] leading-relaxed text-zinc-200 outline-none transition-colors placeholder:text-zinc-700 focus:border-zinc-600"
         />
       )}
@@ -229,12 +233,7 @@ export default function QuickUpload() {
             Try a sample
           </button>
         )}
-        <a
-          href="/traces/upload"
-          className="ml-auto text-xs text-zinc-600 transition-colors hover:text-zinc-300"
-        >
-          Full uploader →
-        </a>
+        <span className="ml-auto text-[11px] text-zinc-700">JSON or raw output · validated locally</span>
       </div>
     </article>
   );
@@ -262,7 +261,12 @@ function QuickStatus({ inspection }: { inspection: Inspection }) {
     >
       <div className={`flex items-center gap-2 text-[11px] font-medium ${ok ? "text-emerald-300" : "text-amber-200"}`}>
         <span className={`h-1.5 w-1.5 shrink-0 rounded-full ${ok ? "bg-emerald-400" : "bg-amber-400"}`} aria-hidden />
-        {inspection.message}
+        <span className="min-w-0 flex-1">{inspection.message}</span>
+        {inspection.source === "raw" && (
+          <span className="shrink-0 rounded bg-white/[0.06] px-1.5 py-0.5 text-[9px] font-medium uppercase tracking-wide text-zinc-400">
+            parsed
+          </span>
+        )}
       </div>
       <div className="mt-2 flex flex-wrap gap-x-4 gap-y-1 pl-3.5 text-[10px] text-zinc-500">
         <span>{inspection.stepCount} steps</span>

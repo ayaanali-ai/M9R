@@ -129,7 +129,7 @@ export default function Onboarding() {
             I&apos;ll explore on my own
           </button>
           <Link
-            href="/traces/upload"
+            href="/dashboard#quick-upload"
             onClick={dismiss}
             className="inline-flex items-center justify-center rounded-lg bg-lime px-5 py-2.5 text-sm font-semibold text-white transition-colors hover:bg-[#64131f]"
           >

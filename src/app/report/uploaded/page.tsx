@@ -136,7 +136,7 @@ export default function UploadedReportPage() {
     <main className="min-h-screen bg-[#0a0a0a] text-[#ededed]">
       <div className="mx-auto max-w-5xl px-6 py-10">
         {/* Breadcrumb / back affordance — always present so the user is never stuck. */}
-        <BackLink href="/traces/upload" label="Back to upload" />
+        <BackLink href="/dashboard" label="Back to dashboard" />
 
         {state.kind === "loading" && (
           <div className="mt-8">
@@ -180,7 +180,7 @@ export default function UploadedReportPage() {
                   session {state.report.traceSessionId}
                 </p>
               </div>
-              <Link href="/traces/upload" className="product-secondary">
+              <Link href="/dashboard#quick-upload" className="product-secondary">
                 Upload another
               </Link>
             </header>
@@ -229,7 +229,7 @@ function Fallback({
       </div>
       <h1 className="mt-4 text-lg font-semibold tracking-tight text-zinc-100">{title}</h1>
       <p className="mt-1.5 max-w-sm text-sm leading-relaxed text-zinc-500">{body}</p>
-      <Link href="/traces/upload" className="product-primary mt-6">
+      <Link href="/dashboard#quick-upload" className="product-primary mt-6">
         Go to upload
       </Link>
     </div>

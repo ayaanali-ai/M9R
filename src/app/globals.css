@@ -148,6 +148,19 @@ html {
   animation: fade-in 0.5s ease-out forwards;
 }
 
+/* Subtle lift on hover for homepage marketing cards. */
+.home-card {
+  transition:
+    transform 200ms var(--ease-out-ui),
+    border-color 200ms ease,
+    box-shadow 200ms ease;
+}
+.home-card:hover {
+  transform: translateY(-2px);
+  border-color: #3a3630;
+  box-shadow: 0 12px 32px rgb(0 0 0 / 0.28);
+}
+
 .trace-block {
   background: #111;
   border: 1px solid #222;
@@ -290,7 +303,12 @@ html {
   box-shadow: inset 0 0 0 1px rgb(255 255 255 / 0.055);
   transition:
     background-color 160ms ease,
-    box-shadow 160ms ease;
+    box-shadow 160ms ease,
+    transform 180ms var(--ease-out-ui);
+}
+.report-row:hover {
+  background: #131314;
+  box-shadow: inset 0 0 0 1px rgb(255 255 255 / 0.085), 0 4px 16px rgb(0 0 0 / 0.18);
 }
 
 .report-list {
@@ -376,7 +394,12 @@ html {
   box-shadow: inset 0 0 0 1px rgb(255 255 255 / 0.055);
   transition:
     background-color 160ms ease,
-    box-shadow 160ms ease;
+    box-shadow 160ms ease,
+    transform 180ms var(--ease-out-ui);
+}
+.recommendation-row:hover {
+  background: #131314;
+  box-shadow: inset 0 0 0 1px rgb(255 255 255 / 0.08);
 }
 
 .recommendation-index {
@@ -579,6 +602,7 @@ html {
     background: #0f0f10;
     padding: 1rem;
     box-shadow: inset 0 0 0 1px rgb(255 255 255 / 0.06);
+    transition: box-shadow 180ms ease;
   }
   .product-section-title,
   .workspace-panel-header h2 {
@@ -805,6 +829,140 @@ html {
     0 30px 80px rgb(0 0 0 / 0.28);
   backdrop-filter: blur(18px);
   animation: auth-card-enter 380ms var(--ease-out-ui) both;
+}
+
+/* ---- Homepage interactive demo ------------------------------------------- */
+.home-demo {
+  overflow: hidden;
+  border-radius: 0.875rem;
+  background: #0c0c0d;
+  box-shadow:
+    inset 0 0 0 1px rgb(255 255 255 / 0.07),
+    0 30px 80px rgb(0 0 0 / 0.4);
+}
+
+.home-demo-bar {
+  display: flex;
+  align-items: center;
+  gap: 0.375rem;
+  border-bottom: 1px solid rgb(255 255 255 / 0.06);
+  background: rgb(255 255 255 / 0.015);
+  padding: 0.625rem 0.875rem;
+}
+.home-demo-dot {
+  height: 0.5rem;
+  width: 0.5rem;
+  border-radius: 999px;
+  background: rgb(255 255 255 / 0.1);
+}
+
+.home-demo-body {
+  padding: 1.25rem;
+  min-height: 17rem;
+}
+
+/* Soft fade/slide as phases change. */
+.home-demo-fade {
+  animation: home-demo-in 320ms var(--ease-out-ui) both;
+}
+@keyframes home-demo-in {
+  from { opacity: 0; transform: translateY(6px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+
+.home-demo-drop {
+  display: flex;
+  width: 100%;
+  flex-direction: column;
+  align-items: center;
+  border-radius: 0.75rem;
+  border: 1px dashed rgb(255 255 255 / 0.12);
+  background: rgb(0 0 0 / 0.25);
+  padding: 1.5rem 1.25rem;
+}
+.home-demo-glyph {
+  display: flex;
+  height: 2.5rem;
+  width: 2.5rem;
+  align-items: center;
+  justify-content: center;
+  border-radius: 999px;
+  background: rgb(143 29 44 / 0.16);
+  color: #e98c97;
+  box-shadow: inset 0 0 0 1px rgb(183 91 103 / 0.2);
+}
+.home-demo-glyph svg { height: 1.25rem; width: 1.25rem; }
+
+.home-demo-file {
+  margin-top: 0.875rem;
+  display: flex;
+  align-items: center;
+  gap: 0.625rem;
+  border-radius: 0.5rem;
+  background: rgb(255 255 255 / 0.03);
+  padding: 0.5rem 0.75rem;
+  box-shadow: inset 0 0 0 1px rgb(255 255 255 / 0.06);
+}
+
+.home-demo-cta {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4rem;
+  border-radius: 0.5rem;
+  background: #8f1d2c;
+  padding: 0.5rem 0.95rem;
+  font-size: 0.8125rem;
+  font-weight: 600;
+  color: #fff;
+  transition: background-color 140ms ease, transform 130ms var(--ease-out-ui);
+}
+.home-demo-cta:hover { background: #a62b3b; }
+.home-demo-cta:active { transform: scale(0.98); }
+
+.home-demo-track {
+  height: 0.25rem;
+  overflow: hidden;
+  border-radius: 999px;
+  background: rgb(255 255 255 / 0.06);
+}
+.home-demo-track span {
+  display: block;
+  height: 100%;
+  border-radius: inherit;
+  background: linear-gradient(90deg, #8f1d2c, #b75b67);
+  transition: width 460ms var(--ease-out-ui);
+}
+
+.home-demo-spinner {
+  height: 1rem;
+  width: 1rem;
+  border-radius: 999px;
+  border: 2px solid rgb(255 255 255 / 0.2);
+  border-top-color: #d78691;
+  animation: mini-spin 0.6s linear infinite;
+}
+
+.home-demo-risk {
+  display: inline-flex;
+  border-radius: 999px;
+  background: rgb(251 191 36 / 0.1);
+  padding: 0.1rem 0.5rem;
+  font-size: 0.5625rem;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: rgb(253 224 71 / 0.85);
+  box-shadow: inset 0 0 0 1px rgb(251 191 36 / 0.2);
+}
+.home-demo-mtm {
+  border-radius: 0.25rem;
+  background: rgb(143 29 44 / 0.18);
+  padding: 0.05rem 0.3rem;
+  font-family: var(--font-geist-mono), monospace;
+  font-size: 0.5rem;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  color: #d78691;
 }
 
 /* Social sign-in buttons + the "or continue with email" divider. */
@@ -1469,6 +1627,10 @@ html {
   color: #71717a;
   transition: background-color 140ms ease, color 140ms ease;
 }
+.product-nav a:not(.product-nav-active):hover {
+  background: rgb(255 255 255 / 0.035);
+  color: #a1a1aa;
+}
 
 .product-nav a:focus-visible,
 .workspace-switcher:focus-visible,
@@ -1610,6 +1772,7 @@ html {
   max-width: 76rem;
   padding: 1.75rem 1rem 6rem;
   outline: none;
+  animation: fade-in 280ms var(--ease-out-ui) both;
 }
 
 .product-mobile-nav {
@@ -1805,6 +1968,99 @@ html {
   gap: 1rem;
 }
 
+/* ---- Dashboard welcome / first-run guide --------------------------------- */
+.dash-welcome {
+  position: relative;
+  margin-top: 1.75rem;
+  border-radius: 0.875rem;
+  background:
+    radial-gradient(circle at 0% 0%, rgb(143 29 44 / 0.1), transparent 22rem),
+    #0f0f10;
+  padding: 1.25rem;
+  box-shadow: inset 0 0 0 1px rgb(183 91 103 / 0.18);
+  animation: home-demo-in 360ms var(--ease-out-ui) both;
+}
+.dash-welcome-close {
+  position: absolute;
+  right: 0.75rem;
+  top: 0.75rem;
+  display: flex;
+  height: 1.5rem;
+  width: 1.5rem;
+  align-items: center;
+  justify-content: center;
+  border-radius: 0.375rem;
+  color: #52525b;
+  transition: background-color 130ms ease, color 130ms ease;
+}
+.dash-welcome-close:hover {
+  background: rgb(255 255 255 / 0.05);
+  color: #d4d4d8;
+}
+.dash-welcome-close svg { height: 0.8rem; width: 0.8rem; }
+
+.dash-welcome-cta {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4rem;
+  border-radius: 0.5rem;
+  background: #8f1d2c;
+  padding: 0.45rem 0.85rem;
+  font-size: 0.75rem;
+  font-weight: 600;
+  color: #fff;
+  transition: background-color 140ms ease, transform 130ms var(--ease-out-ui);
+}
+.dash-welcome-cta:hover { background: #a62b3b; }
+.dash-welcome-cta:active { transform: scale(0.98); }
+
+.dash-welcome-steps {
+  display: grid;
+  gap: 0.5rem;
+  min-width: 15rem;
+}
+.dash-welcome-step {
+  display: flex;
+  align-items: flex-start;
+  gap: 0.625rem;
+}
+.dash-welcome-step-mark {
+  display: flex;
+  height: 1.25rem;
+  width: 1.25rem;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  border-radius: 999px;
+  background: rgb(255 255 255 / 0.04);
+  font-family: var(--font-geist-mono), monospace;
+  font-size: 0.625rem;
+  font-weight: 600;
+  color: #71717a;
+  box-shadow: inset 0 0 0 1px rgb(255 255 255 / 0.08);
+  transition: background-color 160ms ease, color 160ms ease, box-shadow 160ms ease;
+}
+.dash-welcome-step-mark svg { height: 0.7rem; width: 0.7rem; }
+.dash-welcome-step.is-done .dash-welcome-step-mark {
+  background: rgb(52 211 153 / 0.14);
+  color: #6ee7b7;
+  box-shadow: inset 0 0 0 1px rgb(52 211 153 / 0.3);
+}
+
+.dash-welcome-track {
+  height: 0.1875rem;
+  overflow: hidden;
+  border-radius: 999px;
+  background: rgb(255 255 255 / 0.055);
+}
+.dash-welcome-track span {
+  display: block;
+  height: 100%;
+  border-radius: inherit;
+  background: linear-gradient(90deg, #8f1d2c, #b75b67);
+  transition: width 420ms var(--ease-out-ui);
+}
+
 /* ---- Dashboard QuickUpload ------------------------------------------------ */
 .quick-upload {
   border-radius: 0.875rem;
@@ -1813,6 +2069,16 @@ html {
     #0f0f10;
   padding: 1.125rem;
   box-shadow: inset 0 0 0 1px rgb(255 255 255 / 0.06);
+}
+
+/* Brief attention pulse when the welcome guide points the user here. */
+.quick-upload-attention {
+  animation: quick-upload-pulse 1.5s var(--ease-out-ui);
+}
+@keyframes quick-upload-pulse {
+  0% { box-shadow: inset 0 0 0 1px rgb(255 255 255 / 0.06), 0 0 0 0 rgb(183 91 103 / 0.5); }
+  40% { box-shadow: inset 0 0 0 1px rgb(183 91 103 / 0.5), 0 0 0 6px rgb(143 29 44 / 0.12); }
+  100% { box-shadow: inset 0 0 0 1px rgb(255 255 255 / 0.06), 0 0 0 0 rgb(183 91 103 / 0); }
 }
 
 .quick-upload-drop {
@@ -1924,7 +2190,12 @@ html {
   gap: 0.75rem;
   border-bottom: 1px solid rgb(255 255 255 / 0.05);
   padding-block: 0.85rem;
-  transition: color 140ms ease;
+  border-radius: 0.5rem;
+  padding-inline: 0.25rem;
+  transition: background-color 140ms ease, color 140ms ease;
+}
+.dashboard-trace-row:hover {
+  background: rgb(255 255 255 / 0.025);
 }
 
 .dashboard-trace-row:last-child {
@@ -2180,4 +2451,246 @@ html {
   .report-view-switcher button {
     transition: background-color 140ms ease, color 140ms ease;
   }
+}
+
+/* ===========================================================================
+ * Roadmap — scroll-animated first-principles journey
+ * ======================================================================== */
+.roadmap {
+  position: relative;
+  margin: 0 auto;
+  max-width: 64rem;
+  padding: 8rem 1.5rem 6rem;
+}
+
+/* ---- Intro --------------------------------------------------------------- */
+.roadmap-intro {
+  text-align: center;
+}
+.roadmap-scroll-hint {
+  display: inline-flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 0.5rem;
+  font-family: var(--font-geist-mono), monospace;
+  font-size: 0.625rem;
+  letter-spacing: 0.16em;
+  text-transform: uppercase;
+  color: #52525b;
+}
+.roadmap-scroll-hint svg {
+  height: 1.25rem;
+  width: 0.85rem;
+  animation: roadmap-bob 1.8s var(--ease-in-out-ui) infinite;
+}
+@keyframes roadmap-bob {
+  0%, 100% { transform: translateY(0); opacity: 0.7; }
+  50% { transform: translateY(3px); opacity: 1; }
+}
+
+/* ---- The journey + spine ------------------------------------------------- */
+.roadmap-journey {
+  position: relative;
+  margin-top: 5rem;
+  --progress: 0%;
+}
+.roadmap-spine {
+  position: absolute;
+  left: 1.125rem;
+  top: 0.5rem;
+  bottom: 0.5rem;
+  width: 2px;
+  border-radius: 999px;
+  background: rgb(255 255 255 / 0.07);
+  overflow: hidden;
+}
+.roadmap-spine-fill {
+  position: absolute;
+  inset: 0 0 auto 0;
+  height: var(--progress);
+  border-radius: inherit;
+  background: linear-gradient(180deg, #8f1d2c, #b75b67 60%, rgb(183 91 103 / 0.2));
+  transition: height 120ms linear;
+}
+@media (min-width: 820px) {
+  .roadmap-spine { left: 50%; transform: translateX(-1px); }
+}
+
+/* ---- Phase --------------------------------------------------------------- */
+.roadmap-phase {
+  position: relative;
+  padding-left: 3.5rem;
+  min-height: 9rem;
+  margin-bottom: 2.5rem;
+  /* reveal state */
+  opacity: 0;
+  transform: translateY(26px);
+  transition: opacity 620ms var(--ease-out-ui), transform 620ms var(--ease-out-ui);
+  transition-delay: var(--delay, 0ms);
+}
+.roadmap-phase.is-visible {
+  opacity: 1;
+  transform: translateY(0);
+}
+
+.roadmap-node {
+  position: absolute;
+  left: 0.375rem;
+  top: 0.35rem;
+  display: flex;
+  height: 1.5rem;
+  width: 1.5rem;
+  align-items: center;
+  justify-content: center;
+}
+.roadmap-node-dot {
+  height: 0.55rem;
+  width: 0.55rem;
+  border-radius: 999px;
+  background: #b75b67;
+  box-shadow: 0 0 0 4px rgb(143 29 44 / 0.18);
+  z-index: 1;
+}
+.roadmap-node-ring {
+  position: absolute;
+  inset: 0;
+  border-radius: 999px;
+  border: 1px solid rgb(183 91 103 / 0.4);
+  animation: roadmap-pulse 2.6s var(--ease-out-ui) infinite;
+}
+.roadmap-phase.is-visible .roadmap-node-ring {
+  animation-play-state: running;
+}
+@keyframes roadmap-pulse {
+  0% { transform: scale(0.7); opacity: 0.9; }
+  70% { transform: scale(1.4); opacity: 0; }
+  100% { opacity: 0; }
+}
+
+.roadmap-card {
+  border-radius: 0.875rem;
+  background: #0f0f10;
+  padding: 1.25rem;
+  box-shadow: inset 0 0 0 1px rgb(255 255 255 / 0.06);
+  transition: transform 200ms var(--ease-out-ui), box-shadow 200ms ease;
+}
+.roadmap-card:hover {
+  transform: translateY(-2px);
+  box-shadow: inset 0 0 0 1px rgb(183 91 103 / 0.22), 0 18px 40px rgb(0 0 0 / 0.3);
+}
+.roadmap-card-glyph {
+  display: flex;
+  height: 2.25rem;
+  width: 2.25rem;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  border-radius: 0.625rem;
+  background: rgb(143 29 44 / 0.14);
+  color: #e98c97;
+  box-shadow: inset 0 0 0 1px rgb(183 91 103 / 0.2);
+}
+.roadmap-card-glyph svg { height: 1.25rem; width: 1.25rem; }
+
+/* Alternating sides on wide screens for a flowing, non-blocky layout. */
+@media (min-width: 820px) {
+  .roadmap-phase { padding-left: 0; width: calc(50% - 2.5rem); }
+  .roadmap-phase.is-left { margin-left: 0; text-align: right; }
+  .roadmap-phase.is-left .roadmap-card { text-align: left; }
+  .roadmap-phase.is-right { margin-left: calc(50% + 2.5rem); }
+  .roadmap-phase.is-left .roadmap-node { left: auto; right: -3.4rem; }
+  .roadmap-phase.is-right .roadmap-node { left: -3.4rem; }
+  /* Slide in from each phase's side. */
+  .roadmap-phase.is-left { transform: translateX(-26px); }
+  .roadmap-phase.is-right { transform: translateX(26px); }
+  .roadmap-phase.is-visible { transform: translateX(0); }
+}
+
+/* ---- Finale: converge into the OathLock mark ----------------------------- */
+.roadmap-finale {
+  margin-top: 5rem;
+  text-align: center;
+  opacity: 0;
+  transform: translateY(26px);
+  transition: opacity 700ms var(--ease-out-ui), transform 700ms var(--ease-out-ui);
+}
+.roadmap-finale.is-visible { opacity: 1; transform: translateY(0); }
+
+.roadmap-finale-stage {
+  position: relative;
+  margin: 0 auto;
+  height: 9.5rem;
+  width: 9.5rem;
+}
+.roadmap-lock {
+  height: 100%;
+  width: 100%;
+  color: #b75b67;
+}
+/* Draw the shield + lock in. */
+.roadmap-lock-shield,
+.roadmap-lock-body,
+.roadmap-lock-shackle,
+.roadmap-lock-keyhole {
+  stroke-dasharray: 360;
+  stroke-dashoffset: 360;
+}
+.roadmap-finale.is-visible .roadmap-lock-shield { animation: roadmap-draw 1100ms var(--ease-out-ui) 200ms forwards; }
+.roadmap-finale.is-visible .roadmap-lock-body { animation: roadmap-draw 700ms var(--ease-out-ui) 900ms forwards; }
+.roadmap-finale.is-visible .roadmap-lock-shackle { animation: roadmap-draw 600ms var(--ease-out-ui) 1100ms forwards; }
+.roadmap-finale.is-visible .roadmap-lock-keyhole { animation: roadmap-draw 400ms var(--ease-out-ui) 1300ms forwards; }
+@keyframes roadmap-draw { to { stroke-dashoffset: 0; } }
+
+/* Five nodes fly inward to "assemble" the mark. */
+.roadmap-converge {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  height: 0.5rem;
+  width: 0.5rem;
+  margin: -0.25rem 0 0 -0.25rem;
+  border-radius: 999px;
+  background: #d78691;
+  opacity: 0;
+}
+.roadmap-finale.is-visible .roadmap-converge {
+  animation: roadmap-converge 900ms var(--ease-out-ui) forwards;
+}
+.roadmap-converge-0 { --fx: -7rem; --fy: -3.5rem; }
+.roadmap-converge-1 { --fx: 7rem; --fy: -2.5rem; }
+.roadmap-converge-2 { --fx: -6rem; --fy: 4rem; }
+.roadmap-converge-3 { --fx: 6.5rem; --fy: 4.5rem; }
+.roadmap-converge-4 { --fx: 0; --fy: -7rem; }
+@keyframes roadmap-converge {
+  0% { transform: translate(var(--fx), var(--fy)) scale(1); opacity: 0; }
+  30% { opacity: 1; }
+  100% { transform: translate(0, 0) scale(0.4); opacity: 0; }
+}
+
+.roadmap-finale-reveal {
+  opacity: 0;
+  transform: scale(0.96);
+  transition: opacity 600ms var(--ease-out-ui), transform 600ms var(--ease-out-ui);
+}
+.roadmap-finale.is-visible .roadmap-finale-reveal {
+  opacity: 1;
+  transform: scale(1);
+  transition-delay: 1500ms; /* let the lock draw + nodes converge first */
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .roadmap-phase,
+  .roadmap-finale,
+  .roadmap-finale-reveal {
+    opacity: 1;
+    transform: none;
+    transition: none;
+  }
+  .roadmap-node-ring,
+  .roadmap-scroll-hint svg,
+  .roadmap-converge { animation: none; }
+  .roadmap-lock-shield,
+  .roadmap-lock-body,
+  .roadmap-lock-shackle,
+  .roadmap-lock-keyhole { stroke-dashoffset: 0; }
 }

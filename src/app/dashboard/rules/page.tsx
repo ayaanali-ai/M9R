@@ -18,7 +18,7 @@ export default function DashboardRulesPage() {
         title="Rules"
         description="Persistent controls created from report recommendations — edit, toggle, or remove them."
         action={
-          <Link href="/traces/upload" className="product-secondary">
+          <Link href="/dashboard#quick-upload" className="product-secondary">
             Generate a report
           </Link>
         }

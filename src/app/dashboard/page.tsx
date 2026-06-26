@@ -1,6 +1,7 @@
 import Link from "next/link";
 import { PageHeader, WorkspaceEmpty } from "@/components/product/WorkspaceUI";
 import QuickUpload from "@/components/product/QuickUpload";
+import DashboardWelcome from "@/components/product/DashboardWelcome";
 import SecuritySignalsPanel, { type DashboardSignal } from "@/components/product/SecuritySignalsPanel";
 import { createClient } from "@/lib/supabase/server";
 import { formatTokens, formatUsd } from "@/lib/trace-metrics";
@@ -159,7 +160,7 @@ export default async function DashboardPage() {
         title="Dashboard"
         description="Cost, waste, and security at a glance — with your latest reports."
         action={
-          <Link href="/traces/upload" className="product-primary">
+          <Link href="#quick-upload" className="product-primary">
             <PlusIcon />
             Upload trace
           </Link>
@@ -176,8 +177,13 @@ export default async function DashboardPage() {
         </div>
       )}
 
+      {/* ---- First-run guide for new users (dismissible, progress-aware).
+          Renders nothing once dismissed or all steps are complete, so it
+          leaves no gap. Its own top margin lives in `.dash-welcome`. --------- */}
+      <DashboardWelcome hasReports={reports.length > 0} hasRules={ruleSummary.total > 0} />
+
       {/* ---- 0. Quick upload — the primary action, right on the hub -------- */}
-      <div className="mt-7">
+      <div id="quick-upload" className="mt-7 scroll-mt-6">
         <QuickUpload />
       </div>
 
@@ -258,7 +264,7 @@ export default async function DashboardPage() {
             <WorkspaceEmpty
               title="Your first report starts above"
               body="Drop a trace into the box above and OathLock turns it into a Blackbox Report — findings, cost waste, and security signals in seconds. No setup, no card."
-              action={<Link href="/traces/upload" className="product-secondary">Open the full uploader</Link>}
+              action={<Link href="#quick-upload" className="product-secondary">Start above ↑</Link>}
             />
           )}
         </article>

@@ -11,6 +11,7 @@
 
 import { normalizeToTrace } from "@/lib/normalize-trace";
 import { computeTraceMetrics } from "@/lib/trace-metrics";
+import { parseRawOutput } from "@/lib/raw-trace-parser";
 
 // Keep in sync with MAX_TRACE_BYTES on the server (2 MB).
 export const MAX_TRACE_BYTES = 2_000_000;
@@ -33,6 +34,13 @@ export type Inspection =
       costUsd: number | null;
       /** True when costUsd is a model-pricing estimate, not a recorded value. */
       costIsEstimated: boolean;
+      /** How the trace was obtained: structured JSON, or parsed from raw output. */
+      source: "json" | "raw";
+      /**
+       * The JSON string to actually hand off to the report. For JSON input this
+       * is the original text; for raw output it's the *parsed* trace JSON.
+       */
+      handoffJson: string;
     };
 
 /** True when a trace is loaded and structurally usable. */
@@ -56,24 +64,20 @@ export function inspectTraceInput(raw: string): Inspection {
     };
   }
 
+  // Try structured JSON first. If it isn't usable trace JSON, fall back to
+  // parsing it as raw agent/terminal output (the "vibe coder" path).
   let parsed: unknown;
   try {
     parsed = JSON.parse(raw);
   } catch {
-    return { state: "invalid", message: "This isn't valid JSON yet — check for a stray comma or quote." };
+    return inspectRaw(raw, sizeBytes);
   }
 
-  if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
-    return { state: "invalid", message: "The top level must be a JSON object, not an array or value." };
-  }
-
-  const obj = parsed as Record<string, unknown>;
-  const steps = obj.steps;
-  if (!Array.isArray(steps)) {
-    return { state: "invalid", message: "Couldn't find a steps[] array — that's the one field we need." };
-  }
-  if (steps.length === 0) {
-    return { state: "invalid", message: "steps[] is empty — a trace needs at least one step." };
+  const obj = parsed && typeof parsed === "object" && !Array.isArray(parsed) ? (parsed as Record<string, unknown>) : null;
+  const steps = obj?.steps;
+  if (!obj || !Array.isArray(steps) || steps.length === 0) {
+    // Valid JSON, but not a trace (e.g. a raw provider response). Raw-parse it.
+    return inspectRaw(raw, sizeBytes);
   }
 
   const sessionId =
@@ -89,32 +93,68 @@ export function inspectTraceInput(raw: string): Inspection {
         ? obj.taskSummary
         : null;
 
-  // Run the real metrics pipeline so the preview shows the same token totals
-  // and (recorded or estimated) cost the report will. Defensive: validation
-  // must never crash on an odd-but-parseable shape.
-  let totalTokens: number | null = null;
-  let costUsd: number | null = null;
-  let costIsEstimated = false;
-  let hasTokenUsage = false;
-  try {
-    const metrics = computeTraceMetrics(normalizeToTrace(parsed));
-    hasTokenUsage = metrics.hasTokenUsage;
-    totalTokens = metrics.totalTokens;
-    costUsd = metrics.effectiveCostUsd;
-    costIsEstimated = metrics.costIsEstimated;
-  } catch {
-    hasTokenUsage = steps.some((s) => {
-      if (typeof s !== "object" || s === null) return false;
-      const step = s as Record<string, unknown>;
-      return step.token_usage != null || step.tokenUsage != null;
-    });
-  }
-
-  const base = { stepCount: steps.length, sessionId, taskSummary, hasTokenUsage, sizeBytes, totalTokens, costUsd, costIsEstimated };
+  const metrics = safeMetrics(parsed);
+  const base = {
+    stepCount: steps.length,
+    sessionId,
+    taskSummary,
+    sizeBytes,
+    source: "json" as const,
+    handoffJson: raw,
+    ...metrics,
+  };
   if (!sessionId) {
     return { state: "warning", message: "Valid — but no session_id, so a placeholder will be used.", ...base };
   }
   return { state: "valid", message: "Looks like a valid trace.", ...base };
+}
+
+/**
+ * Inspect non-JSON (or non-trace-JSON) input by parsing it as raw output. On
+ * success we carry the *parsed* trace JSON as the hand-off payload.
+ */
+function inspectRaw(raw: string, sizeBytes: number): Inspection {
+  const result = parseRawOutput(raw);
+  if (!result.ok || !result.trace) {
+    return { state: "invalid", message: result.note };
+  }
+  const handoffJson = JSON.stringify(result.trace);
+  const trace = result.trace as { task_summary?: string; session_id?: string };
+  return {
+    state: "warning", // raw-parsed traces carry no usage data — flag as a soft note
+    message: result.note,
+    stepCount: result.stepCount,
+    sessionId: trace.session_id ?? null,
+    taskSummary: trace.task_summary ?? null,
+    sizeBytes,
+    source: "raw",
+    handoffJson,
+    ...safeMetrics(result.trace),
+  };
+}
+
+/**
+ * Run the real metrics pipeline so the preview shows the same token totals and
+ * (recorded or estimated) cost the report will. Defensive: never crash on an
+ * odd-but-parseable shape.
+ */
+function safeMetrics(parsed: unknown): {
+  hasTokenUsage: boolean;
+  totalTokens: number | null;
+  costUsd: number | null;
+  costIsEstimated: boolean;
+} {
+  try {
+    const m = computeTraceMetrics(normalizeToTrace(parsed));
+    return {
+      hasTokenUsage: m.hasTokenUsage,
+      totalTokens: m.totalTokens,
+      costUsd: m.effectiveCostUsd,
+      costIsEstimated: m.costIsEstimated,
+    };
+  } catch {
+    return { hasTokenUsage: false, totalTokens: null, costUsd: null, costIsEstimated: false };
+  }
 }
 
 /** Human-friendly byte formatting shared across upload surfaces. */

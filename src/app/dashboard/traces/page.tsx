@@ -20,7 +20,7 @@ export default async function TracesPage() {
         title="Traces & reports"
         description="Execution history and the Blackbox Reports generated from it."
         action={
-          <Link href="/traces/upload" className="product-primary">
+          <Link href="/dashboard#quick-upload" className="product-primary">
             Upload trace
           </Link>
         }
@@ -34,7 +34,7 @@ export default async function TracesPage() {
               return (
                 <div
                   key={trace.id}
-                  className="group grid gap-3 rounded-lg py-4 transition-colors sm:grid-cols-[1fr_auto_auto] sm:items-center"
+                  className="group grid gap-3 rounded-lg px-2 py-4 transition-colors hover:bg-white/[0.025] sm:grid-cols-[1fr_auto_auto] sm:items-center"
                 >
                   <div className="min-w-0">
                     <div className="truncate text-sm text-zinc-200">
@@ -60,7 +60,7 @@ export default async function TracesPage() {
             title="No runs here yet"
             body="Upload an agent run and OathLock builds an evidence-backed report you can come back to. Every trace you analyze lands here."
             action={
-              <Link href="/traces/upload" className="product-secondary">
+              <Link href="/dashboard#quick-upload" className="product-secondary">
                 Analyze your first trace
               </Link>
             }
