@@ -38,9 +38,11 @@ function getFriendlyError(message: string) {
 export default function AuthForm({ configured }: { configured: boolean }) {
   const router = useRouter();
   const emailId = useId();
+  const nameId = useId();
   const passwordId = useId();
   const passwordHelpId = useId();
   const [mode, setMode] = useState<AuthMode>("login");
+  const [name, setName] = useState("");
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [busy, setBusy] = useState(false);
@@ -54,6 +56,7 @@ export default function AuthForm({ configured }: { configured: boolean }) {
     setMode(nextMode);
     setPassword("");
     setNotice(null);
+    // Don't clear name — user may have already typed it before switching tabs
   }
 
   /**
@@ -109,7 +112,10 @@ export default function AuthForm({ configured }: { configured: boolean }) {
           : await supabase.auth.signUp({
               email: email.trim(),
               password,
-              options: { emailRedirectTo: `${window.location.origin}/auth/confirm` },
+              options: {
+                emailRedirectTo: `${window.location.origin}/auth/confirm`,
+                data: { full_name: name.trim() || undefined },
+              },
             });
 
       if (result.error) {
@@ -200,6 +206,23 @@ export default function AuthForm({ configured }: { configured: boolean }) {
       </div>
 
       <form onSubmit={submit} className="auth-form">
+        {/* Name field — signup only. Stored as full_name in user metadata. */}
+        {mode === "signup" && (
+          <div className="auth-field">
+            <label htmlFor={nameId}>Your name</label>
+            <input
+              id={nameId}
+              type="text"
+              autoComplete="name"
+              value={name}
+              onChange={(e) => setName(e.target.value)}
+              className="product-input auth-input"
+              placeholder="Ada Lovelace"
+              disabled={busy}
+            />
+          </div>
+        )}
+
         <div className="auth-field">
           <label htmlFor={emailId}>Work email</label>
           <input
