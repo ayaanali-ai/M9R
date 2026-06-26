@@ -172,8 +172,8 @@ export default function RulesManager() {
           <div className=”rounded-xl border border-dashed border-[#222] px-6 py-12 text-center”>
             <p className=”text-sm font-medium text-zinc-300”>Your rules live here.</p>
             <p className=”mt-1.5 text-xs leading-relaxed text-zinc-600”>
-              Upload a trace, get a Blackbox Report, then hit “Create rule” on any recommendation
-              — it lands here as a persistent guard for future runs.
+              Upload a trace, get a Blackbox Report, then hit &ldquo;Create rule&rdquo; on any recommendation
+              &mdash; it lands here as a persistent guard for future runs.
             </p>
           </div>
         )}
