@@ -20,6 +20,7 @@ import { normalizeToTrace } from "@/lib/normalize-trace";
 import { computeTraceMetrics, formatTokens, formatUsd, type TraceMetrics } from "@/lib/trace-metrics";
 import { BlackboxReportView, ReportLoadingState } from "@/components/BlackboxReportView";
 import type { Finding, Recommendation } from "@/lib/blackbox-report";
+import type { SecuritySignal } from "@/lib/oathlock";
 import { recordRun, buildRunRecord } from "@/lib/run-history";
 import { takePendingTrace } from "@/lib/trace-handoff";
 
@@ -40,13 +41,35 @@ async function persistRule(report: BlackboxReport, item: Recommendation | Findin
     severity: isFinding ? item.severity : item.priority === "low" ? "low" : item.priority === "high" ? "high" : "medium",
     description: isFinding ? item.summary : item.description,
     evidenceLevel: isFinding ? item.evidenceLevel : "Observed",
-    sourceReportId: report.id,
   };
 
+  await postRule(payload, report.id);
+}
+
+/**
+ * Apply an MTM/security signal as a guarding rule. The "adjustment" builders
+ * can act on directly from the report's security section.
+ */
+async function persistSignal(report: BlackboxReport, signal: SecuritySignal): Promise<void> {
+  await postRule(
+    {
+      title: `Guard: ${signal.title}`,
+      leakType: signal.kind,
+      severity: signal.severity,
+      description: signal.description,
+      fixNow: signal.recommendedAction ?? undefined,
+      evidenceLevel: signal.evidenceLevel,
+    },
+    report.id,
+  );
+}
+
+/** Shared POST to /api/rules with friendly error handling. */
+async function postRule(payload: Record<string, unknown>, sourceReportId: string): Promise<void> {
   const res = await fetch("/api/rules", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(payload),
+    body: JSON.stringify({ ...payload, sourceReportId }),
   });
   if (!res.ok) {
     const json = (await res.json().catch(() => ({}))) as { error?: string };
@@ -169,6 +192,8 @@ export default function UploadedReportPage() {
               label="Blackbox Report"
               // Saving a recommendation as a rule persists it to the Rules section.
               onCreateRule={(item) => persistRule(state.report, item)}
+              // MTM signals become one-click "adjustments" → guarding rules.
+              onApplySignal={(signal) => persistSignal(state.report, signal)}
             />
           </div>
         )}
