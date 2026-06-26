@@ -148,6 +148,19 @@ html {
   animation: fade-in 0.5s ease-out forwards;
 }
 
+/* Subtle lift on hover for homepage marketing cards. */
+.home-card {
+  transition:
+    transform 200ms var(--ease-out-ui),
+    border-color 200ms ease,
+    box-shadow 200ms ease;
+}
+.home-card:hover {
+  transform: translateY(-2px);
+  border-color: #3a3630;
+  box-shadow: 0 12px 32px rgb(0 0 0 / 0.28);
+}
+
 .trace-block {
   background: #111;
   border: 1px solid #222;
@@ -290,7 +303,12 @@ html {
   box-shadow: inset 0 0 0 1px rgb(255 255 255 / 0.055);
   transition:
     background-color 160ms ease,
-    box-shadow 160ms ease;
+    box-shadow 160ms ease,
+    transform 180ms var(--ease-out-ui);
+}
+.report-row:hover {
+  background: #131314;
+  box-shadow: inset 0 0 0 1px rgb(255 255 255 / 0.085), 0 4px 16px rgb(0 0 0 / 0.18);
 }
 
 .report-list {
@@ -376,7 +394,12 @@ html {
   box-shadow: inset 0 0 0 1px rgb(255 255 255 / 0.055);
   transition:
     background-color 160ms ease,
-    box-shadow 160ms ease;
+    box-shadow 160ms ease,
+    transform 180ms var(--ease-out-ui);
+}
+.recommendation-row:hover {
+  background: #131314;
+  box-shadow: inset 0 0 0 1px rgb(255 255 255 / 0.08);
 }
 
 .recommendation-index {
@@ -579,6 +602,7 @@ html {
     background: #0f0f10;
     padding: 1rem;
     box-shadow: inset 0 0 0 1px rgb(255 255 255 / 0.06);
+    transition: box-shadow 180ms ease;
   }
   .product-section-title,
   .workspace-panel-header h2 {
@@ -1603,6 +1627,10 @@ html {
   color: #71717a;
   transition: background-color 140ms ease, color 140ms ease;
 }
+.product-nav a:not(.product-nav-active):hover {
+  background: rgb(255 255 255 / 0.035);
+  color: #a1a1aa;
+}
 
 .product-nav a:focus-visible,
 .workspace-switcher:focus-visible,
@@ -1744,6 +1772,7 @@ html {
   max-width: 76rem;
   padding: 1.75rem 1rem 6rem;
   outline: none;
+  animation: fade-in 280ms var(--ease-out-ui) both;
 }
 
 .product-mobile-nav {
@@ -2161,7 +2190,12 @@ html {
   gap: 0.75rem;
   border-bottom: 1px solid rgb(255 255 255 / 0.05);
   padding-block: 0.85rem;
-  transition: color 140ms ease;
+  border-radius: 0.5rem;
+  padding-inline: 0.25rem;
+  transition: background-color 140ms ease, color 140ms ease;
+}
+.dashboard-trace-row:hover {
+  background: rgb(255 255 255 / 0.025);
 }
 
 .dashboard-trace-row:last-child {

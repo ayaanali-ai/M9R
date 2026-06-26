@@ -169,10 +169,11 @@ export default function RulesManager() {
         {loading && <SkeletonRows />}
 
         {!loading && rules.length === 0 && !error && (
-          <div className="rounded-xl border border-dashed border-[#222] px-6 py-12 text-center">
-            <p className="text-sm text-zinc-400">No rules yet.</p>
-            <p className="mt-1 text-xs text-zinc-600">
-              Generate a Blackbox Report and use “Create rule” on a recommendation to add one.
+          <div className=”rounded-xl border border-dashed border-[#222] px-6 py-12 text-center”>
+            <p className=”text-sm font-medium text-zinc-300”>Your rules live here.</p>
+            <p className=”mt-1.5 text-xs leading-relaxed text-zinc-600”>
+              Upload a trace, get a Blackbox Report, then hit “Create rule” on any recommendation
+              — it lands here as a persistent guard for future runs.
             </p>
           </div>
         )}

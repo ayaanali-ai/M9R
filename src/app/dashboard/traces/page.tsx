@@ -34,7 +34,7 @@ export default async function TracesPage() {
               return (
                 <div
                   key={trace.id}
-                  className="group grid gap-3 rounded-lg py-4 transition-colors sm:grid-cols-[1fr_auto_auto] sm:items-center"
+                  className="group grid gap-3 rounded-lg px-2 py-4 transition-colors hover:bg-white/[0.025] sm:grid-cols-[1fr_auto_auto] sm:items-center"
                 >
                   <div className="min-w-0">
                     <div className="truncate text-sm text-zinc-200">

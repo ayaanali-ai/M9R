@@ -70,7 +70,7 @@ function Hero() {
       <div className="mx-auto grid max-w-6xl items-center gap-12 lg:grid-cols-[1.05fr_0.95fr]">
         {/* Left: the message. */}
         <div>
-          <div className="mb-5 inline-flex border border-[#24201f] bg-[#0d0d0d] px-3 py-1 font-mono text-[11px] uppercase tracking-wider text-muted">
+          <div className="mb-5 inline-flex rounded-full border border-[#24201f] bg-[#0d0d0d] px-3 py-1 font-mono text-[11px] uppercase tracking-wider text-muted">
             Accountability layer for AI agents
           </div>
 
@@ -90,13 +90,13 @@ function Hero() {
           <div className="mt-8 flex flex-col gap-3 sm:flex-row">
             <Link
               href={PRIMARY_CTA.href}
-              className="inline-flex items-center justify-center rounded-md bg-lime px-6 py-3 text-sm font-bold text-white transition-colors hover:bg-[#64131f]"
+              className="inline-flex items-center justify-center rounded-xl bg-lime px-6 py-3 text-sm font-bold text-white shadow-[0_8px_24px_rgb(80_10_22/0.28)] transition-all hover:bg-[#64131f] active:scale-[0.98]"
             >
               {PRIMARY_CTA.label}
             </Link>
             <Link
               href={SECONDARY_CTA.href}
-              className="inline-flex items-center justify-center rounded-md border border-[#333] px-6 py-3 text-sm font-semibold text-white transition-colors hover:bg-[#111]"
+              className="inline-flex items-center justify-center rounded-xl border border-[#333] px-6 py-3 text-sm font-semibold text-white transition-all hover:border-[#444] hover:bg-[#111] active:scale-[0.98]"
             >
               {SECONDARY_CTA.label}
             </Link>
@@ -161,7 +161,7 @@ function Problem() {
           {problems.map((p) => (
             <div
               key={p.title}
-              className="border border-[#24201f] bg-[#0d0d0d] p-5"
+              className="home-card rounded-xl border border-[#24201f] bg-[#0d0d0d] p-5"
             >
               <h3 className="text-sm font-semibold text-[#f5f0e8]">{p.title}</h3>
               <p className="mt-2 text-sm leading-relaxed text-muted">{p.body}</p>
@@ -227,7 +227,7 @@ function Solution() {
 
         <div className="grid gap-4 md:grid-cols-2 lg:grid-cols-3">
           {capabilities.map((c) => (
-            <div key={c.title} className="border border-[#222] bg-[#0d0d0d] p-6">
+            <div key={c.title} className="home-card rounded-xl border border-[#222] bg-[#0d0d0d] p-6">
               <div className="mb-3 font-mono text-[11px] text-lime">{c.label}</div>
               <h3 className="text-base font-semibold text-[#f5f0e8]">{c.title}</h3>
               <p className="mt-2 text-sm leading-relaxed text-muted">{c.body}</p>
@@ -277,9 +277,9 @@ function HowItWorks() {
           </h2>
         </div>
 
-        <div className="grid gap-px overflow-hidden rounded-lg border border-[#222] bg-[#222] md:grid-cols-2 lg:grid-cols-4">
+        <div className="grid gap-px overflow-hidden rounded-xl border border-[#222] bg-[#222] md:grid-cols-2 lg:grid-cols-4">
           {steps.map((s) => (
-            <div key={s.n} className="flex flex-col bg-[#0d0d0d] p-6">
+            <div key={s.n} className="flex flex-col bg-[#0d0d0d] p-6 transition-colors duration-150 hover:bg-[#111]">
               <div className="flex h-9 w-9 items-center justify-center rounded-md border border-lime/40 bg-lime/5 font-mono text-sm font-bold text-lime">
                 {s.n}
               </div>
@@ -291,7 +291,7 @@ function HowItWorks() {
 
         <Link
           href={PRIMARY_CTA.href}
-          className="mt-6 inline-flex rounded-md bg-lime px-5 py-3 text-sm font-bold text-white transition-colors hover:bg-[#64131f]"
+          className="mt-6 inline-flex rounded-xl bg-lime px-5 py-3 text-sm font-bold text-white transition-all hover:bg-[#64131f] active:scale-[0.98]"
         >
           {PRIMARY_CTA.label}
         </Link>
@@ -338,7 +338,7 @@ function Benefits() {
           {benefits.map((b) => (
             <div
               key={b.title}
-              className="flex gap-4 border border-[#222] bg-[#0d0d0d] p-6"
+              className="home-card flex gap-4 rounded-xl border border-[#222] bg-[#0d0d0d] p-6"
             >
               {/* Simple accent marker — grounded, not flashy. */}
               <div className="mt-1 h-2 w-2 shrink-0 rounded-full bg-lime" aria-hidden />
@@ -373,13 +373,13 @@ function FinalCTA() {
         <div className="mt-8 flex flex-col items-center justify-center gap-3 sm:flex-row">
           <Link
             href={PRIMARY_CTA.href}
-            className="inline-flex items-center justify-center rounded-md bg-lime px-6 py-3 text-sm font-bold text-white transition-colors hover:bg-[#64131f]"
+            className="inline-flex items-center justify-center rounded-xl bg-lime px-6 py-3 text-sm font-bold text-white shadow-[0_8px_24px_rgb(80_10_22/0.28)] transition-all hover:bg-[#64131f] active:scale-[0.98]"
           >
             {PRIMARY_CTA.label}
           </Link>
           <Link
             href={SECONDARY_CTA.href}
-            className="inline-flex items-center justify-center rounded-md border border-[#333] px-6 py-3 text-sm font-semibold text-white transition-colors hover:bg-[#111]"
+            className="inline-flex items-center justify-center rounded-xl border border-[#333] px-6 py-3 text-sm font-semibold text-white transition-all hover:border-[#444] hover:bg-[#111] active:scale-[0.98]"
           >
             {SECONDARY_CTA.label}
           </Link>
