@@ -7,7 +7,7 @@ import type {
   Recommendation,
 } from "@/lib/blackbox-report";
 import type { MatchedRule } from "@/lib/rule-engine";
-import type { EvidenceLevel } from "@/lib/oathlock";
+import type { EvidenceLevel, SecuritySignal } from "@/lib/oathlock";
 
 export const evidenceMeta: Record<
   EvidenceLevel,
@@ -183,6 +183,12 @@ export interface BlackboxReportViewProps {
    * Reject the promise to surface an inline error.
    */
   onCreateRule?: (item: Recommendation | Finding) => void | Promise<void>;
+  /**
+   * Called when the user applies an MTM/security signal as a guarding rule.
+   * May be async; the button reflects pending/success/error. When omitted, the
+   * signal's recommended action is shown but no apply button is rendered.
+   */
+  onApplySignal?: (signal: SecuritySignal) => void | Promise<void>;
   addressedRecIds?: Set<string>;
   compact?: boolean;
 }
@@ -191,6 +197,7 @@ export function BlackboxReportView({
   report,
   label,
   onCreateRule,
+  onApplySignal,
   addressedRecIds,
   compact = false,
 }: BlackboxReportViewProps) {
@@ -199,6 +206,8 @@ export function BlackboxReportView({
   const [createdId, setCreatedId] = useState<string | null>(null);
   // Inline error for a failed save (e.g. not signed in), keyed by item id.
   const [createError, setCreateError] = useState<{ id: string; message: string } | null>(null);
+  // Per-signal apply state for MTM "adjustments".
+  const [signalState, setSignalState] = useState<Record<string, "applying" | "applied" | string>>({});
   // Scroll-spy: which section is currently in view (drives the sticky index).
   const [activeSection, setActiveSection] = useState<string>("evidence");
   const findings = [...report.findings].sort(
@@ -263,6 +272,22 @@ export function BlackboxReportView({
       });
     } finally {
       setCreatingId(null);
+    }
+  }
+
+  // Apply an MTM/security signal as a guarding rule. Mirrors createRule's
+  // await-real-persistence pattern, with per-signal state.
+  async function applySignal(signal: SecuritySignal) {
+    if (!onApplySignal) return;
+    setSignalState((s) => ({ ...s, [signal.id]: "applying" }));
+    try {
+      await onApplySignal(signal);
+      setSignalState((s) => ({ ...s, [signal.id]: "applied" }));
+    } catch (err) {
+      setSignalState((s) => ({
+        ...s,
+        [signal.id]: err instanceof Error ? err.message : "Could not apply.",
+      }));
     }
   }
 
@@ -391,9 +416,39 @@ export function BlackboxReportView({
                           {signal.description}
                         </p>
                         {signal.recommendedAction && (
-                          <div className="mt-3 flex gap-2 border-t border-white/[0.055] pt-3 text-[11px] leading-relaxed">
-                            <span className="shrink-0 text-zinc-600">Next</span>
-                            <span className="text-zinc-400">{signal.recommendedAction}</span>
+                          <div className="mt-3 border-t border-white/[0.055] pt-3">
+                            <div className="flex gap-2 text-[11px] leading-relaxed">
+                              <span className="shrink-0 text-zinc-600">Adjustment</span>
+                              <span className="text-zinc-400">{signal.recommendedAction}</span>
+                            </div>
+                            {/* One-click "adjustment": turn the signal into a guarding rule. */}
+                            {onApplySignal && (
+                              <div className="mt-2.5 flex items-center gap-2">
+                                {signalState[signal.id] === "applied" ? (
+                                  <span className="inline-flex items-center gap-1 text-[11px] font-medium text-emerald-300">
+                                    <svg className="h-3 w-3" viewBox="0 0 12 12" fill="none" aria-hidden>
+                                      <path d="m2.5 6 2.2 2.2L9.5 3.5" stroke="currentColor" strokeWidth="1.3" strokeLinecap="round" strokeLinejoin="round" />
+                                    </svg>
+                                    Rule created
+                                  </span>
+                                ) : (
+                                  <button
+                                    type="button"
+                                    onClick={() => applySignal(signal)}
+                                    disabled={signalState[signal.id] === "applying"}
+                                    className="blackbox-action"
+                                  >
+                                    <span className="blackbox-action-content">
+                                      {signalState[signal.id] === "applying" ? "Applying…" : "Apply as rule"}
+                                    </span>
+                                  </button>
+                                )}
+                                {typeof signalState[signal.id] === "string" &&
+                                  !["applying", "applied"].includes(signalState[signal.id]) && (
+                                    <span className="text-[10px] text-red-300/80">{signalState[signal.id]}</span>
+                                  )}
+                              </div>
+                            )}
                           </div>
                         )}
                       </div>

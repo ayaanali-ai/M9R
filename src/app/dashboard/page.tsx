@@ -256,9 +256,9 @@ export default async function DashboardPage() {
             </div>
           ) : (
             <WorkspaceEmpty
-              title="No reports yet"
-              body="Upload an execution trace to generate your first evidence-backed Blackbox Report."
-              action={<Link href="/traces/upload" className="product-secondary">Upload first trace</Link>}
+              title="Your first report starts above"
+              body="Drop a trace into the box above and OathLock turns it into a Blackbox Report — findings, cost waste, and security signals in seconds. No setup, no card."
+              action={<Link href="/traces/upload" className="product-secondary">Open the full uploader</Link>}
             />
           )}
         </article>
