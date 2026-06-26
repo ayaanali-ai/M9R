@@ -1,5 +1,6 @@
 import { redirect } from "next/navigation";
 import AuthForm from "@/components/product/AuthForm";
+import BackLink from "@/components/product/BackLink";
 import Logo from "@/components/Logo";
 import { createClient } from "@/lib/supabase/server";
 
@@ -50,6 +51,8 @@ export default async function AuthPage() {
         <div className="auth-mobile-brand">
           <Logo size={28} />
         </div>
+        {/* Always-visible way back to the marketing site (top-right). */}
+        <BackLink href="/" label="Back to home" className="auth-back" />
         <AuthForm configured={Boolean(supabase)} />
       </section>
     </main>

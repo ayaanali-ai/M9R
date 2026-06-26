@@ -14,12 +14,46 @@
 
 import { useEffect, useRef, useState } from "react";
 import Link from "next/link";
+import BackLink from "@/components/product/BackLink";
 import { generateBlackboxReport, type BlackboxReport } from "@/lib/blackbox-report";
 import { normalizeToTrace } from "@/lib/normalize-trace";
 import { computeTraceMetrics, formatTokens, formatUsd, type TraceMetrics } from "@/lib/trace-metrics";
 import { BlackboxReportView, ReportLoadingState } from "@/components/BlackboxReportView";
+import type { Finding, Recommendation } from "@/lib/blackbox-report";
 import { recordRun, buildRunRecord } from "@/lib/run-history";
 import { takePendingTrace } from "@/lib/trace-handoff";
+
+/**
+ * Persist a recommendation/finding as a rule via POST /api/rules.
+ *
+ * The report shown here is generated in-browser and was never stored, so its
+ * client-side id isn't a DB UUID — the service simply records no source report
+ * in that case. The rule itself still saves and shows up in the Rules section.
+ * Throws on failure so the report view can show an inline error.
+ */
+async function persistRule(report: BlackboxReport, item: Recommendation | Finding): Promise<void> {
+  // Findings carry { type, severity, summary }; recommendations carry { priority }.
+  const isFinding = "type" in item;
+  const payload = {
+    title: "title" in item ? item.title : "Captured rule",
+    leakType: isFinding ? item.type : "custom",
+    severity: isFinding ? item.severity : item.priority === "low" ? "low" : item.priority === "high" ? "high" : "medium",
+    description: isFinding ? item.summary : item.description,
+    evidenceLevel: isFinding ? item.evidenceLevel : "Observed",
+    sourceReportId: report.id,
+  };
+
+  const res = await fetch("/api/rules", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  });
+  if (!res.ok) {
+    const json = (await res.json().catch(() => ({}))) as { error?: string };
+    // Friendly message for the most common case (not signed in).
+    throw new Error(res.status === 401 ? "Sign in to save rules to your workspace." : json.error || "Could not save the rule.");
+  }
+}
 
 type ViewState =
   | { kind: "loading" }
@@ -79,15 +113,7 @@ export default function UploadedReportPage() {
     <main className="min-h-screen bg-[#0a0a0a] text-[#ededed]">
       <div className="mx-auto max-w-5xl px-6 py-10">
         {/* Breadcrumb / back affordance — always present so the user is never stuck. */}
-        <Link
-          href="/traces/upload"
-          className="inline-flex items-center gap-1.5 text-xs text-zinc-500 transition-colors hover:text-zinc-300"
-        >
-          <svg className="h-3 w-3" viewBox="0 0 12 12" fill="none" aria-hidden>
-            <path d="M7.5 2.5 4 6l3.5 3.5" stroke="currentColor" strokeWidth="1.3" strokeLinecap="round" strokeLinejoin="round" />
-          </svg>
-          Upload
-        </Link>
+        <BackLink href="/traces/upload" label="Back to upload" />
 
         {state.kind === "loading" && (
           <div className="mt-8">
@@ -138,7 +164,12 @@ export default function UploadedReportPage() {
 
             <UsagePanel usage={state.usage} />
 
-            <BlackboxReportView report={state.report} label="Blackbox Report" />
+            <BlackboxReportView
+              report={state.report}
+              label="Blackbox Report"
+              // Saving a recommendation as a rule persists it to the Rules section.
+              onCreateRule={(item) => persistRule(state.report, item)}
+            />
           </div>
         )}
       </div>

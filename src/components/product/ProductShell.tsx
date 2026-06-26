@@ -6,11 +6,14 @@ import { useState } from "react";
 import Logo from "@/components/Logo";
 import { createClient } from "@/lib/supabase/browser";
 
+// Primary workspace navigation. These five are the spine of the product:
+// Dashboard, Reports, Rules, Upload, Settings. (Projects stays reachable via
+// the workspace switcher above the nav, so it doesn't crowd the main list.)
 const items = [
   ["/dashboard", "Dashboard", "grid"],
-  ["/dashboard/traces", "Traces & reports", "trace"],
+  ["/dashboard/traces", "Reports", "trace"],
   ["/dashboard/rules", "Rules", "rule"],
-  ["/dashboard/projects", "Projects", "project"],
+  ["/traces/upload", "Upload", "upload"],
   ["/dashboard/settings", "Settings", "settings"],
 ] as const;
 
@@ -79,12 +82,8 @@ export default function ProductShell({
         </nav>
 
         <div className="product-sidebar-footer">
-          <Link href="/traces/upload" className="sidebar-upload">
-            <svg className="h-3.5 w-3.5" viewBox="0 0 16 16" fill="none" aria-hidden>
-              <path d="M8 11V3m0 0L5 6m3-3 3 3M3 11.5V14h10v-2.5" stroke="currentColor" strokeWidth="1.3" strokeLinecap="round" strokeLinejoin="round" />
-            </svg>
-            Upload trace
-          </Link>
+          {/* Upload now lives in the primary nav above; the footer stays focused
+              on the account row. */}
           <div className="product-account">
             <span className="product-avatar">{initial}</span>
             <span className="min-w-0 flex-1 truncate text-[11px] text-zinc-500">{email}</span>
@@ -137,7 +136,7 @@ export default function ProductShell({
               className={active ? "product-mobile-active" : ""}
             >
               <NavIcon name={icon} />
-              <span>{label === "Traces & reports" ? "Traces" : label}</span>
+              <span>{label}</span>
             </Link>
           );
         })}
@@ -151,7 +150,7 @@ function NavIcon({ name }: { name: string }) {
     grid: <><rect x="3" y="3" width="4" height="4" rx="1"/><rect x="11" y="3" width="4" height="4" rx="1"/><rect x="3" y="11" width="4" height="4" rx="1"/><rect x="11" y="11" width="4" height="4" rx="1"/></>,
     trace: <><path d="M3 5h7M3 9h12M3 13h9"/><circle cx="13" cy="5" r="2"/></>,
     rule: <><path d="M4 4h10v10H4z"/><path d="m6.5 9 1.5 1.5 3.5-4"/></>,
-    project: <><path d="M2.5 5.5h5l1.5 2h6.5v7H2.5z"/><path d="M2.5 5.5v-2h5l1.5 2"/></>,
+    upload: <><path d="M9 12V3m0 0L5.5 6.5M9 3l3.5 3.5"/><path d="M3 11.5V15h12v-3.5"/></>,
     settings: <><circle cx="9" cy="9" r="2.5"/><path d="M9 2.5v2M9 13.5v2M2.5 9h2M13.5 9h2M4.4 4.4l1.4 1.4M12.2 12.2l1.4 1.4M13.6 4.4l-1.4 1.4M5.8 12.2l-1.4 1.4"/></>,
   };
   return (
