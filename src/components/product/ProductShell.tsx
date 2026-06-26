@@ -5,6 +5,9 @@ import { usePathname, useRouter } from "next/navigation";
 import { useState } from "react";
 import Logo from "@/components/Logo";
 import { createClient } from "@/lib/supabase/browser";
+import WorkspaceSwitcher from "@/components/product/WorkspaceSwitcher";
+import AccountMenu from "@/components/product/AccountMenu";
+import type { ProjectItem } from "@/lib/projects-service";
 
 // Primary workspace navigation. These five are the spine of the product:
 // Dashboard, Reports, Rules, Upload, Settings. (Projects stays reachable via
@@ -19,9 +22,15 @@ const items = [
 
 export default function ProductShell({
   email,
+  userId,
+  projects = [],
+  activeProjectId = null,
   children,
 }: {
   email: string;
+  userId: string;
+  projects?: ProjectItem[];
+  activeProjectId?: string | null;
   children: React.ReactNode;
 }) {
   const pathname = usePathname();
@@ -31,6 +40,8 @@ export default function ProductShell({
     items.find(([href]) => (href === "/dashboard" ? pathname === href : pathname.startsWith(href))) ??
     items[0];
   const initial = email.trim().charAt(0).toUpperCase() || "O";
+  const activeWorkspaceName =
+    projects.find((p) => p.id === activeProjectId)?.name ?? projects[0]?.name ?? "Default workspace";
 
   async function signOut() {
     setSigningOut(true);
@@ -51,16 +62,8 @@ export default function ProductShell({
           <span>OathLock</span>
         </Link>
 
-        <Link href="/dashboard/projects" className="workspace-switcher" aria-label="Current workspace">
-          <span className="workspace-switcher-mark">D</span>
-          <span className="min-w-0 flex-1 text-left">
-            <span className="block truncate text-xs font-medium text-zinc-300">Default workspace</span>
-            <span className="mt-0.5 block text-[9px] text-zinc-600">Personal</span>
-          </span>
-          <svg className="h-3 w-3 text-zinc-700" viewBox="0 0 12 12" fill="none" aria-hidden>
-            <path d="m3.5 5 2.5 2 2.5-2" stroke="currentColor" strokeWidth="1.2" strokeLinecap="round" strokeLinejoin="round" />
-          </svg>
-        </Link>
+        {/* Interactive workspace switcher (create / switch). */}
+        <WorkspaceSwitcher projects={projects} activeProjectId={activeProjectId} />
 
         <div className="product-nav-label">Workspace</div>
         <nav className="product-nav" aria-label="Workspace navigation">
@@ -103,7 +106,7 @@ export default function ProductShell({
       <div className="product-main-frame">
         <header className="product-topbar">
           <div className="flex min-w-0 items-center gap-2">
-            <span className="hidden text-[10px] text-zinc-700 sm:inline">Default workspace</span>
+            <span className="hidden truncate text-[10px] text-zinc-700 sm:inline">{activeWorkspaceName}</span>
             <span className="hidden text-zinc-800 sm:inline">/</span>
             <span className="truncate text-xs font-medium text-zinc-400">{activeItem[1]}</span>
           </div>
@@ -114,9 +117,8 @@ export default function ProductShell({
               </svg>
               <span>Upload trace</span>
             </Link>
-            <Link href="/dashboard/settings" className="topbar-avatar" aria-label="Account settings">
-              {initial}
-            </Link>
+            {/* Grok/Linear-style avatar popup menu. */}
+            <AccountMenu email={email} userId={userId} />
           </div>
         </header>
 

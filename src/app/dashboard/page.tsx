@@ -1,5 +1,7 @@
 import Link from "next/link";
 import { PageHeader, WorkspaceEmpty } from "@/components/product/WorkspaceUI";
+import QuickUpload from "@/components/product/QuickUpload";
+import SecuritySignalsPanel, { type DashboardSignal } from "@/components/product/SecuritySignalsPanel";
 import { createClient } from "@/lib/supabase/server";
 import { formatTokens, formatUsd } from "@/lib/trace-metrics";
 
@@ -42,19 +44,8 @@ function formatRelativeDate(value: string | null) {
 
 const SEVERITY_RANK: Record<string, number> = { high: 3, medium: 2, low: 1 };
 
-// Friendly, plain-English labels for the otherwise machine-y signal kinds.
-const SIGNAL_LABELS: Record<string, string> = {
-  unusual_model_switch: "Unusual model switch",
-  high_volume_queries: "High-volume queries",
-  possible_distillation: "Possible distillation",
-  missing_credentials: "Missing credentials",
-  secret_in_output: "Secret in output",
-  prompt_injection_risk: "Prompt-injection risk",
-  excessive_privilege: "Excessive privilege",
-  policy_violation: "Policy violation",
-  sensitive_data_access: "Sensitive data access",
-  other: "Security signal",
-};
+// Signal kind → friendly label and severity styling now live in
+// SecuritySignalsPanel (the active, client-side MTM surface).
 
 type ReportRow = {
   id: string;
@@ -73,6 +64,7 @@ type SignalRow = {
   description: string;
   severity: "low" | "medium" | "high";
   heuristic: boolean;
+  recommended_action: string | null;
 };
 
 export default async function DashboardPage() {
@@ -94,10 +86,11 @@ export default async function DashboardPage() {
           .select("id, failure_type, high_severity_count, cost_waste_value, cost_waste_known, created_at, traces(session_id, task_summary)")
           .order("created_at", { ascending: false })
           .limit(5),
-        // MTM / security signals — most operationally severe first.
+        // MTM / security signals — most operationally severe first. We pull the
+        // recommended_action so each signal becomes a one-click adjustment.
         supabase
           .from("security_signals")
-          .select("id, kind, title, description, severity, heuristic")
+          .select("id, kind, title, description, severity, heuristic, recommended_action")
           .order("created_at", { ascending: false })
           .limit(12),
         // Rules, for the overview summary (active count + severity mix).
@@ -134,10 +127,18 @@ export default async function DashboardPage() {
     ? traceRows.reduce((sum, r) => sum + (r.cost_waste_known ? num(r.cost_waste_value) : 0), 0)
     : null;
 
-  // --- Security signals: rank by severity for a friendly, useful order -----
-  const signals = ([...((securitySignals.data as SignalRow[]) ?? [])])
+  // --- Security signals: rank by severity, map to the panel's shape --------
+  const signals: DashboardSignal[] = ([...((securitySignals.data as SignalRow[]) ?? [])])
     .sort((a, b) => (SEVERITY_RANK[b.severity] ?? 0) - (SEVERITY_RANK[a.severity] ?? 0))
-    .slice(0, 4);
+    .slice(0, 4)
+    .map((s) => ({
+      id: s.id,
+      kind: s.kind,
+      title: s.title,
+      description: s.description,
+      severity: s.severity,
+      recommendedAction: s.recommended_action,
+    }));
 
   // --- Rules overview summary ----------------------------------------------
   const rules = (ruleRows.data ?? []) as { severity: string; is_active: boolean }[];
@@ -175,8 +176,13 @@ export default async function DashboardPage() {
         </div>
       )}
 
+      {/* ---- 0. Quick upload — the primary action, right on the hub -------- */}
+      <div className="mt-7">
+        <QuickUpload />
+      </div>
+
       {/* ---- 1. Headline metrics: Cost · Tokens · Waste --------------------- */}
-      <section className="mt-7 grid gap-3 sm:grid-cols-3" aria-label="Workspace metrics">
+      <section className="mt-4 grid gap-3 sm:grid-cols-3" aria-label="Workspace metrics">
         <MetricCard
           label="Estimated cost"
           icon="cost"
@@ -259,51 +265,8 @@ export default async function DashboardPage() {
 
         {/* Right: MTM security signals + Rules overview. */}
         <aside className="space-y-4">
-          {/* MTM Security Signals — friendly, plain-English warnings. */}
-          <article className="workspace-panel">
-            <div className="workspace-panel-header">
-              <div>
-                <h2>Security signals</h2>
-                <p>Model-to-model &amp; safety observations.</p>
-              </div>
-              {signals.length > 0 && (
-                <span className="rounded-full bg-white/[0.05] px-2 py-0.5 text-[10px] font-medium text-zinc-400">
-                  {signals.length}
-                </span>
-              )}
-            </div>
-
-            {signals.length > 0 ? (
-              <div className="mt-3 space-y-2">
-                {signals.map((signal) => (
-                  <div
-                    key={signal.id}
-                    className="rounded-lg bg-white/[0.02] p-3 shadow-[inset_0_0_0_1px_rgba(255,255,255,0.05)]"
-                  >
-                    <div className="flex items-center gap-2">
-                      <span className={`h-1.5 w-1.5 shrink-0 rounded-full ${severityDot(signal.severity)}`} aria-hidden />
-                      <span className="min-w-0 flex-1 truncate text-xs font-medium text-zinc-200">
-                        {SIGNAL_LABELS[signal.kind] ?? signal.title}
-                      </span>
-                      <span className={`text-[9px] uppercase tracking-wide ${severityText(signal.severity)}`}>
-                        {signal.severity}
-                      </span>
-                    </div>
-                    <p className="mt-1.5 line-clamp-2 text-[11px] leading-relaxed text-zinc-500">
-                      {signal.description}
-                    </p>
-                  </div>
-                ))}
-              </div>
-            ) : (
-              <div className="mt-3 flex items-center gap-2.5 rounded-lg bg-emerald-500/[0.05] p-3 shadow-[inset_0_0_0_1px_rgba(52,211,153,0.12)]">
-                <ShieldIcon />
-                <p className="text-[11px] leading-relaxed text-emerald-200/80">
-                  No security signals detected. Your recent runs look clean.
-                </p>
-              </div>
-            )}
-          </article>
+          {/* MTM Security Signals — active: each one is an applyable adjustment. */}
+          <SecuritySignalsPanel signals={signals} />
 
           {/* Rules overview summary. */}
           <article className="workspace-panel">
@@ -383,13 +346,6 @@ function SeverityRow({ label, color, count }: { label: string; color: string; co
   );
 }
 
-function severityDot(severity: string) {
-  return severity === "high" ? "bg-red-400" : severity === "medium" ? "bg-amber-400" : "bg-zinc-500";
-}
-function severityText(severity: string) {
-  return severity === "high" ? "text-red-300/70" : severity === "medium" ? "text-amber-300/70" : "text-zinc-600";
-}
-
 // ---------------------------------------------------------------------------
 // Icons
 // ---------------------------------------------------------------------------
@@ -410,15 +366,6 @@ function MetricIcon({ name, tone }: { name: "cost" | "token" | "waste"; tone: "n
         {paths[name]}
       </svg>
     </span>
-  );
-}
-
-function ShieldIcon() {
-  return (
-    <svg className="h-4 w-4 shrink-0 text-emerald-400/80" viewBox="0 0 16 16" fill="none" aria-hidden>
-      <path d="M8 1.8 3 3.5v4c0 3 2.2 5.2 5 6.7 2.8-1.5 5-3.7 5-6.7v-4L8 1.8Z" stroke="currentColor" strokeWidth="1.2" strokeLinejoin="round" />
-      <path d="m6 8 1.5 1.5L10.5 6" stroke="currentColor" strokeWidth="1.2" strokeLinecap="round" strokeLinejoin="round" />
-    </svg>
   );
 }
 

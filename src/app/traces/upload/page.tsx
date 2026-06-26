@@ -22,13 +22,16 @@
 import React, { useMemo, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import { stagePendingTrace } from "@/lib/trace-handoff";
-import { normalizeToTrace } from "@/lib/normalize-trace";
-import { computeTraceMetrics, formatTokens, formatUsd } from "@/lib/trace-metrics";
+import { formatTokens, formatUsd } from "@/lib/trace-metrics";
+import {
+  inspectTraceInput,
+  canGenerate as inspectionCanGenerate,
+  formatBytes,
+  MAX_TRACE_BYTES,
+  MAX_MB,
+  type Inspection,
+} from "@/lib/trace-inspection";
 import BackLink from "@/components/product/BackLink";
-
-// Keep in sync with MAX_TRACE_BYTES on the server (2 MB).
-const MAX_TRACE_BYTES = 2_000_000;
-const MAX_MB = MAX_TRACE_BYTES / 1_000_000;
 
 // A small, runnable sample so first-time users can try the flow in one click.
 // Exercises several detectors: repeated reads, a retry spiral, missing usage.
@@ -50,123 +53,8 @@ const SAMPLE_TRACE = JSON.stringify(
   2,
 );
 
-// ---------------------------------------------------------------------------
-// Instant, client-side structural validation.
-//
-// Mirrors (loosely) the server's validation so the user gets immediate
-// feedback as they paste/drop — before any network call. The server stays the
-// source of truth; this is purely for fast, trustworthy UX.
-// ---------------------------------------------------------------------------
-type Inspection =
-  | { state: "idle" }
-  | { state: "invalid"; message: string }
-  | {
-      state: "valid" | "warning";
-      message: string;
-      stepCount: number;
-      sessionId: string | null;
-      taskSummary: string | null;
-      hasTokenUsage: boolean;
-      sizeBytes: number;
-      // Real metrics from the same pipeline the report uses, so the preview's
-      // numbers exactly match what the user will see next.
-      totalTokens: number | null;
-      /** Best-available cost (recorded or model-estimated), null when neither. */
-      costUsd: number | null;
-      /** True when costUsd is a model-pricing estimate, not a recorded value. */
-      costIsEstimated: boolean;
-    };
-
-function inspectTraceInput(raw: string): Inspection {
-  if (!raw.trim()) return { state: "idle" };
-
-  // Size is measured the same way the server does (UTF-8 byte length).
-  const sizeBytes = new TextEncoder().encode(raw).length;
-  if (sizeBytes > MAX_TRACE_BYTES) {
-    return {
-      state: "invalid",
-      message: `Too large (${(sizeBytes / 1_000_000).toFixed(2)} MB). The limit is ${MAX_MB} MB.`,
-    };
-  }
-
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(raw);
-  } catch {
-    return { state: "invalid", message: "This isn't valid JSON yet — check for a stray comma or quote." };
-  }
-
-  if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
-    return { state: "invalid", message: "The top level must be a JSON object, not an array or value." };
-  }
-
-  const obj = parsed as Record<string, unknown>;
-  const steps = obj.steps;
-  if (!Array.isArray(steps)) {
-    return { state: "invalid", message: "Couldn't find a steps[] array — that's the one field we need." };
-  }
-  if (steps.length === 0) {
-    return { state: "invalid", message: "steps[] is empty — a trace needs at least one step." };
-  }
-
-  const sessionId =
-    typeof obj.session_id === "string"
-      ? obj.session_id
-      : typeof obj.sessionId === "string"
-        ? obj.sessionId
-        : null;
-  const taskSummary =
-    typeof obj.task_summary === "string"
-      ? obj.task_summary
-      : typeof obj.taskSummary === "string"
-        ? obj.taskSummary
-        : null;
-
-  // Run the real metrics pipeline so the preview shows the same token totals
-  // and (recorded or estimated) cost the report will. Defensive try/catch:
-  // validation must never crash on an odd-but-parseable shape.
-  let totalTokens: number | null = null;
-  let costUsd: number | null = null;
-  let costIsEstimated = false;
-  let hasTokenUsage = false;
-  try {
-    const metrics = computeTraceMetrics(normalizeToTrace(parsed));
-    hasTokenUsage = metrics.hasTokenUsage;
-    totalTokens = metrics.totalTokens;
-    costUsd = metrics.effectiveCostUsd;
-    costIsEstimated = metrics.costIsEstimated;
-  } catch {
-    // Fall back to a cheap structural check for token presence.
-    hasTokenUsage = steps.some((s) => {
-      if (typeof s !== "object" || s === null) return false;
-      const step = s as Record<string, unknown>;
-      return step.token_usage != null || step.tokenUsage != null;
-    });
-  }
-
-  // A missing session id is a soft warning: report generation still works
-  // (a placeholder id is used), but it's worth flagging.
-  const base = {
-    stepCount: steps.length,
-    sessionId,
-    taskSummary,
-    hasTokenUsage,
-    sizeBytes,
-    totalTokens,
-    costUsd,
-    costIsEstimated,
-  };
-  if (!sessionId) {
-    return { state: "warning", message: "Valid — but no session_id, so a placeholder will be used.", ...base };
-  }
-  return { state: "valid", message: "Looks like a valid trace.", ...base };
-}
-
-function formatBytes(bytes: number): string {
-  if (bytes < 1024) return `${bytes} B`;
-  if (bytes < 1_000_000) return `${(bytes / 1024).toFixed(1)} KB`;
-  return `${(bytes / 1_000_000).toFixed(2)} MB`;
-}
+// Validation, the Inspection type, and byte formatting now live in
+// lib/trace-inspection so the dashboard QuickUpload shares the exact same logic.
 
 type InputMode = "file" | "paste";
 
@@ -184,7 +72,7 @@ export default function TraceUploadPage() {
 
   // Live structural validation of whatever is currently loaded.
   const inspection = useMemo(() => inspectTraceInput(rawJson), [rawJson]);
-  const canGenerate = inspection.state === "valid" || inspection.state === "warning";
+  const canGenerate = inspectionCanGenerate(inspection);
 
   // --- Loading a trace -----------------------------------------------------
 

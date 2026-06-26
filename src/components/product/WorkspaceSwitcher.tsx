@@ -1,0 +1,187 @@
+"use client";
+
+/**
+ * WorkspaceSwitcher — the sidebar workspace control.
+ * ----------------------------------------------------------------------------
+ * Shows the active workspace and opens a dropdown to switch between projects or
+ * create a new one (Linear-style). Switching writes a cookie via
+ * /api/projects/active and refreshes server data; creating posts to
+ * /api/projects then switches to the new workspace.
+ */
+
+import { useState } from "react";
+import { useRouter } from "next/navigation";
+import { usePopover } from "@/components/product/usePopover";
+import type { ProjectItem } from "@/lib/projects-service";
+
+export default function WorkspaceSwitcher({
+  projects,
+  activeProjectId,
+}: {
+  projects: ProjectItem[];
+  activeProjectId: string | null;
+}) {
+  const router = useRouter();
+  const { open, setOpen, ref } = usePopover<HTMLDivElement>();
+  const [busy, setBusy] = useState(false);
+  const [creating, setCreating] = useState(false);
+  const [newName, setNewName] = useState("");
+  const [error, setError] = useState<string | null>(null);
+
+  const active = projects.find((p) => p.id === activeProjectId) ?? projects[0] ?? null;
+  const activeName = active?.name ?? "Default workspace";
+  const mark = activeName.trim().charAt(0).toUpperCase() || "D";
+
+  async function switchTo(projectId: string) {
+    if (projectId === active?.id) return setOpen(false);
+    setBusy(true);
+    setError(null);
+    try {
+      const res = await fetch("/api/projects/active", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ projectId }),
+      });
+      if (!res.ok) {
+        setError("Couldn't switch workspace.");
+        return;
+      }
+      setOpen(false);
+      router.refresh();
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function createWorkspace() {
+    const name = newName.trim();
+    if (!name) return;
+    setBusy(true);
+    setError(null);
+    try {
+      const res = await fetch("/api/projects", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ name }),
+      });
+      const json = (await res.json()) as { ok: true; project: ProjectItem } | { error: string };
+      if (!res.ok || !("ok" in json)) {
+        setError(("error" in json && json.error) || "Couldn't create workspace.");
+        return;
+      }
+      // Make the new workspace active immediately, then refresh.
+      await fetch("/api/projects/active", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ projectId: json.project.id }),
+      });
+      setNewName("");
+      setCreating(false);
+      setOpen(false);
+      router.refresh();
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <div className="workspace-switcher-wrap" ref={ref}>
+      <button
+        type="button"
+        className="workspace-switcher"
+        aria-haspopup="menu"
+        aria-expanded={open}
+        onClick={() => setOpen((v) => !v)}
+      >
+        <span className="workspace-switcher-mark">{mark}</span>
+        <span className="min-w-0 flex-1 text-left">
+          <span className="block truncate text-xs font-medium text-zinc-300">{activeName}</span>
+          <span className="mt-0.5 block text-[9px] text-zinc-600">Personal · {projects.length || 1} workspace{projects.length === 1 ? "" : "s"}</span>
+        </span>
+        <svg className={`h-3 w-3 text-zinc-600 transition-transform ${open ? "rotate-180" : ""}`} viewBox="0 0 12 12" fill="none" aria-hidden>
+          <path d="m3.5 5 2.5 2 2.5-2" stroke="currentColor" strokeWidth="1.2" strokeLinecap="round" strokeLinejoin="round" />
+        </svg>
+      </button>
+
+      {open && (
+        <div className="popover-menu workspace-popover" role="menu">
+          <div className="popover-label">Workspaces</div>
+          <div className="max-h-56 overflow-y-auto">
+            {(projects.length ? projects : [{ id: "_default", name: "Default workspace", description: null, createdAt: "" }]).map(
+              (p) => {
+                const isActive = p.id === (active?.id ?? "_default");
+                return (
+                  <button
+                    key={p.id}
+                    type="button"
+                    role="menuitemradio"
+                    aria-checked={isActive}
+                    disabled={busy || p.id === "_default"}
+                    onClick={() => switchTo(p.id)}
+                    className="popover-item"
+                  >
+                    <span className="workspace-switcher-mark workspace-switcher-mark-sm">
+                      {p.name.charAt(0).toUpperCase()}
+                    </span>
+                    <span className="min-w-0 flex-1 truncate text-left">{p.name}</span>
+                    {isActive && (
+                      <svg className="h-3.5 w-3.5 text-[#b75b67]" viewBox="0 0 14 14" fill="none" aria-hidden>
+                        <path d="m3 7 2.5 2.5L11 4" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" />
+                      </svg>
+                    )}
+                  </button>
+                );
+              },
+            )}
+          </div>
+
+          <div className="popover-divider" />
+
+          {creating ? (
+            <div className="px-2 pb-1.5 pt-1">
+              <input
+                autoFocus
+                value={newName}
+                onChange={(e) => setNewName(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter") void createWorkspace();
+                  if (e.key === "Escape") setCreating(false);
+                }}
+                placeholder="Workspace name…"
+                className="w-full rounded-md border border-zinc-800 bg-black/40 px-2.5 py-1.5 text-xs text-zinc-200 outline-none focus:border-zinc-600"
+              />
+              <div className="mt-1.5 flex items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => void createWorkspace()}
+                  disabled={busy || !newName.trim()}
+                  className="rounded-md bg-[#8f1d2c] px-2.5 py-1 text-[11px] font-medium text-white transition-colors hover:bg-[#a62b3b] disabled:opacity-40"
+                >
+                  Create
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setCreating(false)}
+                  className="px-1.5 py-1 text-[11px] text-zinc-500 hover:text-zinc-300"
+                >
+                  Cancel
+                </button>
+              </div>
+            </div>
+          ) : (
+            <button type="button" className="popover-item text-zinc-300" onClick={() => setCreating(true)}>
+              <span className="popover-item-glyph" aria-hidden>
+                <svg viewBox="0 0 14 14" fill="none">
+                  <path d="M7 3v8M3 7h8" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" />
+                </svg>
+              </span>
+              New workspace
+            </button>
+          )}
+
+          {error && <div className="px-3 pb-2 pt-1 text-[10px] text-red-300/80">{error}</div>}
+        </div>
+      )}
+    </div>
+  );
+}
