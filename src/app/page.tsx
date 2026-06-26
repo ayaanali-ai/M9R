@@ -1,7 +1,6 @@
 import Link from "next/link";
 import Nav from "@/components/Nav";
 import Footer from "@/components/Footer";
-import Onboarding from "@/components/Onboarding";
 import HomeDemo from "@/components/HomeDemo";
 
 /**
@@ -28,8 +27,8 @@ const SECONDARY_CTA = { href: "/report/sample", label: "See a sample report" };
 export default function Home() {
   return (
     <>
-      {/* First-visit welcome (dismissible, localStorage-gated). */}
-      <Onboarding />
+      {/* The interactive demo in the hero is the first-run experience now —
+          no blocking modal, so X visitors land straight on something to try. */}
       <Nav />
       <main>
         <Hero />

@@ -1,6 +1,7 @@
 import Link from "next/link";
 import { PageHeader, WorkspaceEmpty } from "@/components/product/WorkspaceUI";
 import QuickUpload from "@/components/product/QuickUpload";
+import DashboardWelcome from "@/components/product/DashboardWelcome";
 import SecuritySignalsPanel, { type DashboardSignal } from "@/components/product/SecuritySignalsPanel";
 import { createClient } from "@/lib/supabase/server";
 import { formatTokens, formatUsd } from "@/lib/trace-metrics";
@@ -176,8 +177,13 @@ export default async function DashboardPage() {
         </div>
       )}
 
+      {/* ---- First-run guide for new users (dismissible, progress-aware).
+          Renders nothing once dismissed or all steps are complete, so it
+          leaves no gap. Its own top margin lives in `.dash-welcome`. --------- */}
+      <DashboardWelcome hasReports={reports.length > 0} hasRules={ruleSummary.total > 0} />
+
       {/* ---- 0. Quick upload — the primary action, right on the hub -------- */}
-      <div className="mt-7">
+      <div id="quick-upload" className="mt-7 scroll-mt-6">
         <QuickUpload />
       </div>
 
