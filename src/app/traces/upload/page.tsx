@@ -24,6 +24,7 @@ import { useRouter } from "next/navigation";
 import { stagePendingTrace } from "@/lib/trace-handoff";
 import { normalizeToTrace } from "@/lib/normalize-trace";
 import { computeTraceMetrics, formatTokens, formatUsd } from "@/lib/trace-metrics";
+import BackLink from "@/components/product/BackLink";
 
 // Keep in sync with MAX_TRACE_BYTES on the server (2 MB).
 const MAX_TRACE_BYTES = 2_000_000;
@@ -238,6 +239,10 @@ export default function TraceUploadPage() {
   return (
     <main className="min-h-screen bg-[#0a0a0a] text-[#ededed]">
       <div className="mx-auto max-w-3xl px-6 py-14">
+        {/* ---- Back navigation — keeps the focused upload screen connected
+            to the rest of the workspace. ---------------------------------- */}
+        <BackLink href="/dashboard" label="Back to dashboard" className="mb-7" />
+
         {/* ---- Header ---------------------------------------------------- */}
         <div className="text-[11px] font-medium uppercase tracking-[1.5px] text-zinc-600">
           OathLock

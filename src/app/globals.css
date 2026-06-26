@@ -46,6 +46,51 @@ html {
   color: #fff;
 }
 
+/* ---------------------------------------------------------------------------
+ * Interaction baseline
+ * Requirement: every clickable element shows a pointer cursor, and disabled
+ * controls clearly read as inert. Native <a href> already does this, but
+ * <button>, role-based controls, and <summary> do not by default.
+ * ------------------------------------------------------------------------- */
+@layer base {
+  button:not(:disabled),
+  [role="button"]:not([aria-disabled="true"]),
+  label[for],
+  summary,
+  a[href] {
+    cursor: pointer;
+  }
+
+  button:disabled,
+  [aria-disabled="true"],
+  [data-disabled="true"] {
+    cursor: not-allowed;
+  }
+}
+
+/* Calm, consistent back-navigation affordance used on entry pages
+ * (auth, upload, reports). Subtle color shift + the chevron nudging left on
+ * hover — a small Cursor/Linear-style motion cue. */
+.back-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4rem;
+  font-size: 0.75rem;
+  color: #71717a;
+  transition: color 150ms ease;
+}
+.back-link:hover {
+  color: #d4d4d8;
+}
+.back-link svg {
+  height: 0.85rem;
+  width: 0.85rem;
+  transition: transform 160ms var(--ease-out-ui);
+}
+.back-link:hover svg {
+  transform: translateX(-2px);
+}
+
 @layer utilities {
   .text-lime {
     color: var(--accent);
@@ -739,6 +784,14 @@ html {
   position: absolute;
   left: 1.25rem;
   top: 1.5rem;
+}
+
+/* Back-to-home link, pinned to the top-right of the form column. */
+.auth-back {
+  position: absolute;
+  right: 1.5rem;
+  top: 1.6rem;
+  z-index: 2;
 }
 
 .auth-card {

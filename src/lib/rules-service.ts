@@ -13,6 +13,7 @@
  */
 
 import { supabase } from "@/lib/supabase";
+import { createClient } from "@/lib/supabase/server";
 
 // ---------------------------------------------------------------------------
 // Errors
@@ -51,6 +52,24 @@ export interface RuleListItem {
   lastAppliedAt: string | null;
   /** Applications recorded in the recent window (used = "currently in use"). */
   recentApplications: number;
+  /** Report id(s) this rule was created from — powers the "link back" affordance. */
+  sourceReportIds: string[];
+}
+
+/** Fields needed to persist a brand-new rule created from a report. */
+export interface CreateRuleInput {
+  title: string;
+  leakType: string;
+  severity: "low" | "medium" | "high";
+  /** Maps to `cause` — the short human description. */
+  description: string;
+  fixNow?: string;
+  promptFix?: string;
+  policyRule?: string;
+  evidenceNeeded?: string[];
+  evidenceLevel?: "Claimed" | "Observed" | "Correlated" | "Unprovable";
+  /** Optional source report id (stored only when it is a real UUID). */
+  sourceReportId?: string | null;
 }
 
 /** Fields a user may edit from the dashboard. */
@@ -87,6 +106,7 @@ type RuleRow = {
   evidence_level: string | null;
   is_active: boolean;
   times_applied: number | null;
+  source_report_ids: string[] | null;
   created_at: string;
   updated_at: string | null;
 };
@@ -102,6 +122,7 @@ function mapRow(row: RuleRow): RuleListItem {
     evidenceLevel: row.evidence_level ?? "Observed",
     isActive: row.is_active,
     timesApplied: row.times_applied ?? 0,
+    sourceReportIds: row.source_report_ids ?? [],
     createdAt: row.created_at,
     updatedAt: row.updated_at,
     lastAppliedAt: null, // filled by enrichment below
@@ -132,11 +153,11 @@ function requireDb() {
  * scale and avoids a DB view.
  */
 const FULL_COLUMNS =
-  "id, title, leak_type, severity, cause, fix_now, evidence_level, is_active, times_applied, created_at, updated_at";
+  "id, title, leak_type, severity, cause, fix_now, evidence_level, is_active, times_applied, source_report_ids, created_at, updated_at";
 // Same set minus times_applied, used as a fallback when the column hasn't been
 // added yet (see supabase-rules-dashboard.sql). timesApplied then defaults to 0.
 const FALLBACK_COLUMNS =
-  "id, title, leak_type, severity, cause, fix_now, evidence_level, is_active, created_at, updated_at";
+  "id, title, leak_type, severity, cause, fix_now, evidence_level, is_active, source_report_ids, created_at, updated_at";
 
 export async function listRules(opts: ListRulesOptions = {}): Promise<RuleListItem[]> {
   const db = requireDb();
@@ -218,6 +239,107 @@ async function enrichWithRecentUsage(items: RuleListItem[], windowDays: number):
 }
 
 // ---------------------------------------------------------------------------
+// Create (from a Blackbox Report)
+// ---------------------------------------------------------------------------
+
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+/**
+ * Persist a new rule created from a report recommendation/finding.
+ *
+ * Runs as the **signed-in user** (cookie session) so the rule is owned
+ * correctly and RLS applies. `rules.project_id` and `rules.created_by` are
+ * NOT NULL, so we resolve the user's default project (creating one on first
+ * use) rather than asking the UI to supply raw UUIDs.
+ *
+ * The source report id is stored only when it's a real UUID — client-generated
+ * report ids (from in-browser analysis that was never persisted) are dropped,
+ * keeping the link-back honest.
+ */
+export async function createRule(input: CreateRuleInput): Promise<RuleListItem> {
+  // Basic validation up front for clear 400s.
+  if (!input.title?.trim()) throw new RulesServiceError("Title is required.", "BAD_INPUT", 400);
+  if (!input.leakType?.trim()) throw new RulesServiceError("leakType is required.", "BAD_INPUT", 400);
+  if (!["low", "medium", "high"].includes(input.severity)) {
+    throw new RulesServiceError("Invalid severity.", "BAD_INPUT", 400);
+  }
+
+  const db = await createClient();
+  if (!db) {
+    throw new RulesServiceError("Supabase is not configured.", "DB_NOT_CONFIGURED", 503);
+  }
+
+  // Must be signed in — rules are owned by a user + project.
+  const {
+    data: { user },
+  } = await db.auth.getUser();
+  if (!user) {
+    throw new RulesServiceError("Sign in to save a rule.", "UNAUTHENTICATED", 401);
+  }
+
+  const projectId = await resolveDefaultProjectId(db, user.id);
+
+  const sourceReportIds =
+    input.sourceReportId && UUID_RE.test(input.sourceReportId) ? [input.sourceReportId] : [];
+
+  const payload = {
+    project_id: projectId,
+    created_by: user.id,
+    leak_type: input.leakType.trim(),
+    severity: input.severity,
+    title: input.title.trim(),
+    cause: input.description?.trim() || `Pattern "${input.leakType}" observed in a Blackbox Report.`,
+    fix_now: input.fixNow?.trim() || "Address the root cause indicated by this recommendation.",
+    prompt_fix: input.promptFix?.trim() || "Incorporate this lesson into the agent's instructions.",
+    policy_rule:
+      input.policyRule?.trim() || `Flag traces exhibiting "${input.leakType}" and require review.`,
+    evidence_needed: input.evidenceNeeded ?? [],
+    limitations: ["Created from a Blackbox Report recommendation."],
+    evidence_level: input.evidenceLevel ?? "Observed",
+    source_report_ids: sourceReportIds,
+    is_active: true,
+  };
+
+  // Select the fallback set (no times_applied) so creation works even before
+  // the rules-dashboard migration adds that column; a new rule is 0 applications.
+  const { data, error } = await db.from("rules").insert(payload).select(FALLBACK_COLUMNS).single();
+  if (error || !data) {
+    console.error("createRule failed:", error?.message, error?.code);
+    throw new RulesServiceError("Failed to save the rule.", "CREATE_FAILED", 500);
+  }
+  return mapRow(data as unknown as RuleRow);
+}
+
+/**
+ * Find the user's first (oldest) active project, creating a "Default workspace"
+ * project on first use so rule creation never dead-ends on a missing project.
+ */
+async function resolveDefaultProjectId(
+  db: NonNullable<Awaited<ReturnType<typeof createClient>>>,
+  userId: string,
+): Promise<string> {
+  const { data: existing } = await db
+    .from("projects")
+    .select("id")
+    .eq("owner_id", userId)
+    .is("deleted_at", null)
+    .order("created_at", { ascending: true })
+    .limit(1)
+    .maybeSingle();
+  if (existing?.id) return existing.id as string;
+
+  const { data: created, error } = await db
+    .from("projects")
+    .insert({ owner_id: userId, name: "Default workspace" })
+    .select("id")
+    .single();
+  if (error || !created) {
+    throw new RulesServiceError("Could not resolve a workspace for the rule.", "NO_PROJECT", 500);
+  }
+  return created.id as string;
+}
+
+// ---------------------------------------------------------------------------
 // Update (edit / deactivate)
 // ---------------------------------------------------------------------------
 
@@ -246,9 +368,7 @@ export async function updateRule(id: string, patch: RuleUpdate): Promise<RuleLis
     .update(update)
     .eq("id", id)
     .is("deleted_at", null)
-    .select(
-      "id, title, leak_type, severity, cause, fix_now, evidence_level, is_active, times_applied, created_at, updated_at",
-    )
+    .select(FULL_COLUMNS)
     .maybeSingle();
 
   if (error) throw new RulesServiceError("Failed to update rule.", "UPDATE_FAILED", 500);

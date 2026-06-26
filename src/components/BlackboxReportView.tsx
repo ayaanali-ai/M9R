@@ -177,7 +177,12 @@ export function deriveAfterReport(
 export interface BlackboxReportViewProps {
   report: BlackboxReport;
   label?: string;
-  onCreateRule?: (item: Recommendation | Finding) => void;
+  /**
+   * Called when the user saves a recommendation/finding as a rule. May be async
+   * (e.g. a real API call); the button reflects its pending/success/error state.
+   * Reject the promise to surface an inline error.
+   */
+  onCreateRule?: (item: Recommendation | Finding) => void | Promise<void>;
   addressedRecIds?: Set<string>;
   compact?: boolean;
 }
@@ -192,6 +197,8 @@ export function BlackboxReportView({
   const reportId = useId().replace(/:/g, "");
   const [creatingId, setCreatingId] = useState<string | null>(null);
   const [createdId, setCreatedId] = useState<string | null>(null);
+  // Inline error for a failed save (e.g. not signed in), keyed by item id.
+  const [createError, setCreateError] = useState<{ id: string; message: string } | null>(null);
   // Scroll-spy: which section is currently in view (drives the sticky index).
   const [activeSection, setActiveSection] = useState<string>("evidence");
   const findings = [...report.findings].sort(
@@ -235,18 +242,28 @@ export function BlackboxReportView({
     return () => observer.disconnect();
   }, [compact, reportId]);
 
-  function createRule(recommendation: Recommendation) {
+  async function createRule(recommendation: Recommendation) {
+    if (!onCreateRule) return;
     setCreatingId(recommendation.id);
     setCreatedId(null);
-    onCreateRule?.(recommendation);
-    window.setTimeout(() => {
-      setCreatingId(null);
+    setCreateError(null);
+    try {
+      // Await the handler so the UI reflects real persistence, not an optimistic
+      // guess. A thrown/rejected handler surfaces an inline error.
+      await onCreateRule(recommendation);
       setCreatedId(recommendation.id);
-    }, 280);
-    window.setTimeout(
-      () => setCreatedId((id) => (id === recommendation.id ? null : id)),
-      1500,
-    );
+      window.setTimeout(
+        () => setCreatedId((id) => (id === recommendation.id ? null : id)),
+        2000,
+      );
+    } catch (err) {
+      setCreateError({
+        id: recommendation.id,
+        message: err instanceof Error ? err.message : "Could not save the rule.",
+      });
+    } finally {
+      setCreatingId(null);
+    }
   }
 
   return (
@@ -428,6 +445,11 @@ export function BlackboxReportView({
                         <p className="mt-1.5 max-w-3xl text-xs leading-relaxed text-zinc-400">
                           {recommendation.description}
                         </p>
+                        {createError?.id === recommendation.id && (
+                          <p className="mt-1.5 text-[11px] text-red-300/90" role="alert">
+                            {createError.message}
+                          </p>
+                        )}
                       </div>
                       {addressed ? (
                         <Chip className="shrink-0 border-emerald-400/20 bg-emerald-400/[0.07] text-emerald-200">
