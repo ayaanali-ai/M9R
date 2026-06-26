@@ -160,7 +160,7 @@ export default async function DashboardPage() {
         title="Dashboard"
         description="Cost, waste, and security at a glance — with your latest reports."
         action={
-          <Link href="/traces/upload" className="product-primary">
+          <Link href="#quick-upload" className="product-primary">
             <PlusIcon />
             Upload trace
           </Link>
@@ -264,7 +264,7 @@ export default async function DashboardPage() {
             <WorkspaceEmpty
               title="Your first report starts above"
               body="Drop a trace into the box above and OathLock turns it into a Blackbox Report — findings, cost waste, and security signals in seconds. No setup, no card."
-              action={<Link href="/traces/upload" className="product-secondary">Open the full uploader</Link>}
+              action={<Link href="#quick-upload" className="product-secondary">Start above ↑</Link>}
             />
           )}
         </article>

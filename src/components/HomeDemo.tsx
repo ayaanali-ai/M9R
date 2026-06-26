@@ -186,12 +186,20 @@ function ReportView({ onRestart }: { onRestart: () => void }) {
         <Metric label="Waste" value="$0.06" warn />
       </div>
 
-      {/* Findings */}
+      {/* Findings — each carries an evidence level (the proof discipline). */}
       <div className="mt-3 space-y-1.5">
-        <Finding severity="high" title="Retry spiral — stuck on `npm run build`" detail="Same command failed 3× with no diagnosis between attempts." />
-        <Finding severity="medium" title="Repeated file reads" detail="src/config.ts read 3 times unchanged — context bloat." />
-        <Finding severity="medium" title="Model escalation to a stronger model" detail="gpt-4o-mini → claude-opus mid-run." mtm />
+        <Finding severity="high" evidence="Correlated" title="Retry spiral — stuck on `npm run build`" detail="Same command failed 3× with no diagnosis between attempts." />
+        <Finding severity="medium" evidence="Observed" title="Repeated file reads" detail="src/config.ts read 3 times unchanged — context bloat." />
+        <Finding severity="medium" evidence="Observed" title="Model escalation to a stronger model" detail="gpt-4o-mini → claude-opus mid-run." mtm />
       </div>
+
+      {/* Proof discipline — what makes the result defensible, not hand-wavy. */}
+      <p className="mt-3 flex items-center gap-1.5 text-[10px] leading-relaxed text-zinc-600">
+        <svg className="h-3 w-3 shrink-0 text-zinc-500" viewBox="0 0 12 12" fill="none" aria-hidden>
+          <path d="M6 1 2 2.5v3c0 2.2 1.7 3.9 4 4.5 2.3-.6 4-2.3 4-4.5v-3L6 1Z" stroke="currentColor" strokeWidth="0.9" strokeLinejoin="round" />
+        </svg>
+        Every claim is labeled by evidence level — Observed, Correlated, or Unprovable. OathLock never invents proof.
+      </p>
 
       {/* CTAs — the only real navigation in the whole demo. */}
       <div className="mt-4 flex flex-wrap items-center gap-3 border-t border-white/[0.06] pt-4">
@@ -227,11 +235,13 @@ function Metric({ label, value, warn }: { label: string; value: string; warn?: b
 
 function Finding({
   severity,
+  evidence,
   title,
   detail,
   mtm,
 }: {
   severity: "high" | "medium" | "low";
+  evidence: string;
   title: string;
   detail: string;
   mtm?: boolean;
@@ -240,13 +250,17 @@ function Finding({
   return (
     <div className="flex items-start gap-2.5 rounded-lg bg-white/[0.02] p-3 shadow-[inset_0_0_0_1px_rgba(255,255,255,0.05)]">
       <span className={`mt-1 h-1.5 w-1.5 shrink-0 rounded-full ${dot}`} aria-hidden />
-      <div className="min-w-0">
+      <div className="min-w-0 flex-1">
         <div className="flex flex-wrap items-center gap-2">
           <span className="text-xs font-medium text-zinc-200">{title}</span>
           {mtm && <span className="home-demo-mtm">MTM</span>}
         </div>
         <p className="mt-0.5 text-[11px] leading-relaxed text-zinc-500">{detail}</p>
       </div>
+      {/* Evidence level — the proof handle on every finding. */}
+      <span className="shrink-0 rounded border border-white/[0.08] px-1.5 py-0.5 text-[9px] text-zinc-500">
+        {evidence}
+      </span>
     </div>
   );
 }

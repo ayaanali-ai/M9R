@@ -9,14 +9,13 @@ import WorkspaceSwitcher from "@/components/product/WorkspaceSwitcher";
 import AccountMenu from "@/components/product/AccountMenu";
 import type { ProjectItem } from "@/lib/projects-service";
 
-// Primary workspace navigation. These five are the spine of the product:
-// Dashboard, Reports, Rules, Upload, Settings. (Projects stays reachable via
-// the workspace switcher above the nav, so it doesn't crowd the main list.)
+// Primary workspace navigation. Upload isn't a destination of its own anymore —
+// it's the quick action on the Dashboard — so the spine is four clear items.
+// (Projects stays reachable via the workspace switcher above the nav.)
 const items = [
   ["/dashboard", "Dashboard", "grid"],
   ["/dashboard/traces", "Reports", "trace"],
   ["/dashboard/rules", "Rules", "rule"],
-  ["/traces/upload", "Upload", "upload"],
   ["/dashboard/settings", "Settings", "settings"],
 ] as const;
 
@@ -111,7 +110,7 @@ export default function ProductShell({
             <span className="truncate text-xs font-medium text-zinc-400">{activeItem[1]}</span>
           </div>
           <div className="flex items-center gap-2">
-            <Link href="/traces/upload" className="topbar-action">
+            <Link href="/dashboard#quick-upload" className="topbar-action">
               <svg className="h-3 w-3" viewBox="0 0 14 14" fill="none" aria-hidden>
                 <path d="M7 10V2.5m0 0L4.5 5M7 2.5 9.5 5M2.5 10.5v1h9v-1" stroke="currentColor" strokeWidth="1.2" strokeLinecap="round" strokeLinejoin="round" />
               </svg>
