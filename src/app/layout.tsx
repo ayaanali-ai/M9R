@@ -13,14 +13,24 @@ const geistMono = Geist_Mono({
 });
 
 export const metadata: Metadata = {
-  title: "OathLock — Black box layer for autonomous AI",
+  metadataBase: new URL("https://oathlock.dev"),
+  title: "OathLock — Know exactly what your AI agents did",
   description:
-    "Reconstruct the chain of custody behind AI actions across agents, models, tools, data, cost, policy, and proof.",
+    "Turn any agent run into a forensic Blackbox Report. Find cost waste, catch retry spirals, and capture fixes as persistent prevention rules.",
   openGraph: {
-    title: "OathLock — Black box layer for autonomous AI",
+    title: "OathLock — Know exactly what your AI agents did",
     description:
-      "Reconstruct the chain of custody behind AI actions across agents, models, tools, data, cost, policy, and proof.",
+      "Turn any agent run into a forensic Blackbox Report. Find cost waste, catch retry spirals, and capture fixes as persistent prevention rules.",
     type: "website",
+    url: "https://oathlock.dev",
+    siteName: "OathLock",
+  },
+  twitter: {
+    card: "summary_large_image",
+    title: "OathLock — Know exactly what your AI agents did",
+    description:
+      "Turn any agent run into a forensic Blackbox Report. Find cost waste, catch retry spirals, and capture fixes as persistent prevention rules.",
+    creator: "@oathlockdev",
   },
 };
 
