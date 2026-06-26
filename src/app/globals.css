@@ -2418,3 +2418,245 @@ html {
     transition: background-color 140ms ease, color 140ms ease;
   }
 }
+
+/* ===========================================================================
+ * Roadmap — scroll-animated first-principles journey
+ * ======================================================================== */
+.roadmap {
+  position: relative;
+  margin: 0 auto;
+  max-width: 64rem;
+  padding: 8rem 1.5rem 6rem;
+}
+
+/* ---- Intro --------------------------------------------------------------- */
+.roadmap-intro {
+  text-align: center;
+}
+.roadmap-scroll-hint {
+  display: inline-flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 0.5rem;
+  font-family: var(--font-geist-mono), monospace;
+  font-size: 0.625rem;
+  letter-spacing: 0.16em;
+  text-transform: uppercase;
+  color: #52525b;
+}
+.roadmap-scroll-hint svg {
+  height: 1.25rem;
+  width: 0.85rem;
+  animation: roadmap-bob 1.8s var(--ease-in-out-ui) infinite;
+}
+@keyframes roadmap-bob {
+  0%, 100% { transform: translateY(0); opacity: 0.7; }
+  50% { transform: translateY(3px); opacity: 1; }
+}
+
+/* ---- The journey + spine ------------------------------------------------- */
+.roadmap-journey {
+  position: relative;
+  margin-top: 5rem;
+  --progress: 0%;
+}
+.roadmap-spine {
+  position: absolute;
+  left: 1.125rem;
+  top: 0.5rem;
+  bottom: 0.5rem;
+  width: 2px;
+  border-radius: 999px;
+  background: rgb(255 255 255 / 0.07);
+  overflow: hidden;
+}
+.roadmap-spine-fill {
+  position: absolute;
+  inset: 0 0 auto 0;
+  height: var(--progress);
+  border-radius: inherit;
+  background: linear-gradient(180deg, #8f1d2c, #b75b67 60%, rgb(183 91 103 / 0.2));
+  transition: height 120ms linear;
+}
+@media (min-width: 820px) {
+  .roadmap-spine { left: 50%; transform: translateX(-1px); }
+}
+
+/* ---- Phase --------------------------------------------------------------- */
+.roadmap-phase {
+  position: relative;
+  padding-left: 3.5rem;
+  min-height: 9rem;
+  margin-bottom: 2.5rem;
+  /* reveal state */
+  opacity: 0;
+  transform: translateY(26px);
+  transition: opacity 620ms var(--ease-out-ui), transform 620ms var(--ease-out-ui);
+  transition-delay: var(--delay, 0ms);
+}
+.roadmap-phase.is-visible {
+  opacity: 1;
+  transform: translateY(0);
+}
+
+.roadmap-node {
+  position: absolute;
+  left: 0.375rem;
+  top: 0.35rem;
+  display: flex;
+  height: 1.5rem;
+  width: 1.5rem;
+  align-items: center;
+  justify-content: center;
+}
+.roadmap-node-dot {
+  height: 0.55rem;
+  width: 0.55rem;
+  border-radius: 999px;
+  background: #b75b67;
+  box-shadow: 0 0 0 4px rgb(143 29 44 / 0.18);
+  z-index: 1;
+}
+.roadmap-node-ring {
+  position: absolute;
+  inset: 0;
+  border-radius: 999px;
+  border: 1px solid rgb(183 91 103 / 0.4);
+  animation: roadmap-pulse 2.6s var(--ease-out-ui) infinite;
+}
+.roadmap-phase.is-visible .roadmap-node-ring {
+  animation-play-state: running;
+}
+@keyframes roadmap-pulse {
+  0% { transform: scale(0.7); opacity: 0.9; }
+  70% { transform: scale(1.4); opacity: 0; }
+  100% { opacity: 0; }
+}
+
+.roadmap-card {
+  border-radius: 0.875rem;
+  background: #0f0f10;
+  padding: 1.25rem;
+  box-shadow: inset 0 0 0 1px rgb(255 255 255 / 0.06);
+  transition: transform 200ms var(--ease-out-ui), box-shadow 200ms ease;
+}
+.roadmap-card:hover {
+  transform: translateY(-2px);
+  box-shadow: inset 0 0 0 1px rgb(183 91 103 / 0.22), 0 18px 40px rgb(0 0 0 / 0.3);
+}
+.roadmap-card-glyph {
+  display: flex;
+  height: 2.25rem;
+  width: 2.25rem;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  border-radius: 0.625rem;
+  background: rgb(143 29 44 / 0.14);
+  color: #e98c97;
+  box-shadow: inset 0 0 0 1px rgb(183 91 103 / 0.2);
+}
+.roadmap-card-glyph svg { height: 1.25rem; width: 1.25rem; }
+
+/* Alternating sides on wide screens for a flowing, non-blocky layout. */
+@media (min-width: 820px) {
+  .roadmap-phase { padding-left: 0; width: calc(50% - 2.5rem); }
+  .roadmap-phase.is-left { margin-left: 0; text-align: right; }
+  .roadmap-phase.is-left .roadmap-card { text-align: left; }
+  .roadmap-phase.is-right { margin-left: calc(50% + 2.5rem); }
+  .roadmap-phase.is-left .roadmap-node { left: auto; right: -3.4rem; }
+  .roadmap-phase.is-right .roadmap-node { left: -3.4rem; }
+  /* Slide in from each phase's side. */
+  .roadmap-phase.is-left { transform: translateX(-26px); }
+  .roadmap-phase.is-right { transform: translateX(26px); }
+  .roadmap-phase.is-visible { transform: translateX(0); }
+}
+
+/* ---- Finale: converge into the OathLock mark ----------------------------- */
+.roadmap-finale {
+  margin-top: 5rem;
+  text-align: center;
+  opacity: 0;
+  transform: translateY(26px);
+  transition: opacity 700ms var(--ease-out-ui), transform 700ms var(--ease-out-ui);
+}
+.roadmap-finale.is-visible { opacity: 1; transform: translateY(0); }
+
+.roadmap-finale-stage {
+  position: relative;
+  margin: 0 auto;
+  height: 9.5rem;
+  width: 9.5rem;
+}
+.roadmap-lock {
+  height: 100%;
+  width: 100%;
+  color: #b75b67;
+}
+/* Draw the shield + lock in. */
+.roadmap-lock-shield,
+.roadmap-lock-body,
+.roadmap-lock-shackle,
+.roadmap-lock-keyhole {
+  stroke-dasharray: 360;
+  stroke-dashoffset: 360;
+}
+.roadmap-finale.is-visible .roadmap-lock-shield { animation: roadmap-draw 1100ms var(--ease-out-ui) 200ms forwards; }
+.roadmap-finale.is-visible .roadmap-lock-body { animation: roadmap-draw 700ms var(--ease-out-ui) 900ms forwards; }
+.roadmap-finale.is-visible .roadmap-lock-shackle { animation: roadmap-draw 600ms var(--ease-out-ui) 1100ms forwards; }
+.roadmap-finale.is-visible .roadmap-lock-keyhole { animation: roadmap-draw 400ms var(--ease-out-ui) 1300ms forwards; }
+@keyframes roadmap-draw { to { stroke-dashoffset: 0; } }
+
+/* Five nodes fly inward to "assemble" the mark. */
+.roadmap-converge {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  height: 0.5rem;
+  width: 0.5rem;
+  margin: -0.25rem 0 0 -0.25rem;
+  border-radius: 999px;
+  background: #d78691;
+  opacity: 0;
+}
+.roadmap-finale.is-visible .roadmap-converge {
+  animation: roadmap-converge 900ms var(--ease-out-ui) forwards;
+}
+.roadmap-converge-0 { --fx: -7rem; --fy: -3.5rem; }
+.roadmap-converge-1 { --fx: 7rem; --fy: -2.5rem; }
+.roadmap-converge-2 { --fx: -6rem; --fy: 4rem; }
+.roadmap-converge-3 { --fx: 6.5rem; --fy: 4.5rem; }
+.roadmap-converge-4 { --fx: 0; --fy: -7rem; }
+@keyframes roadmap-converge {
+  0% { transform: translate(var(--fx), var(--fy)) scale(1); opacity: 0; }
+  30% { opacity: 1; }
+  100% { transform: translate(0, 0) scale(0.4); opacity: 0; }
+}
+
+.roadmap-finale-reveal {
+  opacity: 0;
+  transform: scale(0.96);
+  transition: opacity 600ms var(--ease-out-ui), transform 600ms var(--ease-out-ui);
+}
+.roadmap-finale.is-visible .roadmap-finale-reveal {
+  opacity: 1;
+  transform: scale(1);
+  transition-delay: 1500ms; /* let the lock draw + nodes converge first */
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .roadmap-phase,
+  .roadmap-finale,
+  .roadmap-finale-reveal {
+    opacity: 1;
+    transform: none;
+    transition: none;
+  }
+  .roadmap-node-ring,
+  .roadmap-scroll-hint svg,
+  .roadmap-converge { animation: none; }
+  .roadmap-lock-shield,
+  .roadmap-lock-body,
+  .roadmap-lock-shackle,
+  .roadmap-lock-keyhole { stroke-dashoffset: 0; }
+}
