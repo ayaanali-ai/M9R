@@ -6,12 +6,10 @@ import Logo from "@/components/Logo";
 
 const links = [
   { href: "/report/sample", label: "Blackbox Report" },
-  { href: "/report/full-chain-demo", label: "Full-chain demo" },
-  { href: "/demo", label: "Demo" },
   { href: "/detectors", label: "Detectors" },
   { href: "/evidence", label: "Evidence" },
   { href: "/security", label: "Security" },
-  { href: "/trace-audit", label: "Audit" },
+  { href: "/pricing", label: "Pricing" },
 ];
 
 export default function Nav() {

@@ -2,6 +2,7 @@ import Link from "next/link";
 import Nav from "@/components/Nav";
 import Footer from "@/components/Footer";
 import Onboarding from "@/components/Onboarding";
+import HomeDemo from "@/components/HomeDemo";
 
 /**
  * OathLock — public homepage.
@@ -18,8 +19,10 @@ import Onboarding from "@/components/Onboarding";
  *   Hero → Problem → Solution → How It Works → Benefits → Final CTA
  */
 
-// Primary action targets the real upload→report flow; secondary shows proof.
-const PRIMARY_CTA = { href: "/traces/upload", label: "Upload a trace" };
+// The homepage invites exploration via the interactive demo below; the buttons
+// lead into the real product (dashboard) and proof (sample report) rather than
+// a standalone upload page — keeping upload consolidated in one place.
+const PRIMARY_CTA = { href: "/dashboard", label: "Open the dashboard" };
 const SECONDARY_CTA = { href: "/report/sample", label: "See a sample report" };
 
 export default function Home() {
@@ -65,22 +68,22 @@ function Eyebrow({ children, tone = "accent" }: { children: React.ReactNode; ton
 function Hero() {
   return (
     <section className="px-6 pb-20 pt-32">
-      <div className="mx-auto max-w-6xl">
-        <div className="max-w-4xl">
+      <div className="mx-auto grid max-w-6xl items-center gap-12 lg:grid-cols-[1.05fr_0.95fr]">
+        {/* Left: the message. */}
+        <div>
           <div className="mb-5 inline-flex border border-[#24201f] bg-[#0d0d0d] px-3 py-1 font-mono text-[11px] uppercase tracking-wider text-muted">
             Accountability layer for AI agents
           </div>
 
           {/* Headline: understandable in ~5 seconds. */}
-          <h1 className="max-w-4xl text-5xl font-bold leading-[1.04] tracking-tight text-[#f5f0e8] sm:text-6xl lg:text-7xl">
+          <h1 className="text-4xl font-bold leading-[1.05] tracking-tight text-[#f5f0e8] sm:text-5xl lg:text-6xl">
             Know exactly what your AI agents did — and make them better.
           </h1>
 
           {/* Subheadline: speaks directly to the pain. */}
-          <p className="mt-6 max-w-3xl text-base leading-relaxed text-muted sm:text-lg">
-            Autonomous agents burn budget on retry loops, re-read the same context, reach for
-            premium models they don&apos;t need, and touch data nobody approved — with no clear record
-            of what happened. OathLock turns an agent run into a forensic{" "}
+          <p className="mt-6 max-w-xl text-base leading-relaxed text-muted">
+            Agents burn budget on retry loops, re-read the same context, reach for premium models
+            they don&apos;t need, and touch data nobody approved. OathLock turns a run into a forensic{" "}
             <span className="text-[#f5f0e8]">Blackbox Report</span>, then captures the lessons as
             persistent rules so the same failures don&apos;t repeat.
           </p>
@@ -103,6 +106,14 @@ function Hero() {
           <p className="mt-4 font-mono text-xs text-muted">
             Works from traces you already have — LangSmith, Langfuse, OpenTelemetry, or raw JSON.
           </p>
+        </div>
+
+        {/* Right: interactive, no-friction demo (Cursor-style "try it here"). */}
+        <div>
+          <p className="mb-3 text-center font-mono text-[11px] uppercase tracking-wider text-muted lg:text-left">
+            Try it — no signup
+          </p>
+          <HomeDemo />
         </div>
       </div>
     </section>
