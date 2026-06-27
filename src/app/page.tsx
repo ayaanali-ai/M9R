@@ -4,31 +4,26 @@ import Footer from "@/components/Footer";
 import HomeDemo from "@/components/HomeDemo";
 
 /**
- * OathLock — public homepage.
+ * OathLock — public homepage (v5).
  *
- * Goals (in order): instant clarity, problem awareness, clear solution, simple
- * journey. Tone is confident, grounded, and technical — no hype. The page reuses
- * the existing dark theme tokens from globals.css:
- *   - bg #0a0a0a / surface #0d0d0d / cards #111
- *   - accent red via `bg-lime` / `text-lime` (= --accent #8f1d2c)
- *   - `text-muted` for secondary copy, mono uppercase eyebrows
- *   - `border-[#1a1a1a]` section dividers
+ * Positioning: OathLock is the rule-quality and provenance layer for AI coding
+ * agents. It analyzes Claude, Cursor, and Codex sessions, finds costly repeat
+ * patterns, and turns them into portable, evidence-backed rules that make future
+ * runs better. The page sells the *repeatable loop*, not a one-time postmortem.
  *
- * Section order matches the brief:
- *   Hero → Problem → Solution → How It Works → Benefits → Final CTA
+ * Copy rules: no "failed run" as the primary phrase, no guaranteed savings/
+ * prevention, no cryptographic/real-time-supervision claims. Plain English.
+ *
+ * Reuses the existing dark theme tokens (bg #0a0a0a, accent via bg-lime/text-lime,
+ * text-muted, mono eyebrows, #1a1a1a dividers).
  */
 
-// The homepage invites exploration via the interactive demo below; the buttons
-// lead into the real product (dashboard) and proof (sample report) rather than
-// a standalone upload page — keeping upload consolidated in one place.
-const PRIMARY_CTA = { href: "/dashboard", label: "Open the dashboard" };
-const SECONDARY_CTA = { href: "/report/sample", label: "See a sample report" };
+const PRIMARY_CTA = { href: "/dashboard#quick-upload", label: "Analyze agent session" };
+const SECONDARY_CTA = { href: "/report/sample", label: "View sample Blackbox Report" };
 
 export default function Home() {
   return (
     <>
-      {/* The interactive demo in the hero is the first-run experience now —
-          no blocking modal, so X visitors land straight on something to try. */}
       <Nav />
       <main>
         <Hero />
@@ -47,7 +42,6 @@ export default function Home() {
 /* Small shared building blocks                                               */
 /* -------------------------------------------------------------------------- */
 
-/** Mono uppercase eyebrow label that sits above each section heading. */
 function Eyebrow({ children, tone = "accent" }: { children: React.ReactNode; tone?: "accent" | "warn" }) {
   return (
     <div
@@ -61,30 +55,27 @@ function Eyebrow({ children, tone = "accent" }: { children: React.ReactNode; ton
 }
 
 /* -------------------------------------------------------------------------- */
-/* 1. Hero — instant clarity: what it is, who it's for, what to do next       */
+/* 1. Hero                                                                     */
 /* -------------------------------------------------------------------------- */
 
 function Hero() {
   return (
     <section className="px-6 pb-20 pt-32">
       <div className="mx-auto grid max-w-6xl items-center gap-12 lg:grid-cols-[1.05fr_0.95fr]">
-        {/* Left: the message. */}
         <div>
           <div className="mb-5 inline-flex rounded-full border border-[#24201f] bg-[#0d0d0d] px-3 py-1 font-mono text-[11px] uppercase tracking-wider text-muted">
-            Accountability layer for AI agents
+            Rule-quality layer for AI coding agents
           </div>
 
-          {/* Headline: understandable in ~5 seconds. */}
+          {/* Core homepage sentence — understandable in ~10 seconds. */}
           <h1 className="text-4xl font-bold leading-[1.05] tracking-tight text-[#f5f0e8] sm:text-5xl lg:text-6xl">
-            Know exactly what your AI agents did — and make them better.
+            Make your AI coding agent learn from every run.
           </h1>
 
-          {/* Subheadline: speaks directly to the pain. */}
           <p className="mt-6 max-w-xl text-base leading-relaxed text-muted">
-            Agents burn budget on retry loops, re-read the same context, reach for premium models
-            they don&apos;t need, and touch data nobody approved. OathLock turns a run into a forensic{" "}
-            <span className="text-[#f5f0e8]">Blackbox Report</span>, then captures the lessons as
-            persistent rules so the same failures don&apos;t repeat.
+            OathLock analyzes Claude, Cursor, and Codex sessions, finds costly repeat patterns, and
+            turns them into <span className="text-[#f5f0e8]">portable rules</span> your next agent run
+            can use.
           </p>
 
           <div className="mt-8 flex flex-col gap-3 sm:flex-row">
@@ -103,11 +94,10 @@ function Hero() {
           </div>
 
           <p className="mt-4 font-mono text-xs text-muted">
-            Works from traces you already have — LangSmith, Langfuse, OpenTelemetry, or raw JSON.
+            Paste a Claude / Cursor / Codex transcript, or upload a trace as JSON. No instrumentation.
           </p>
         </div>
 
-        {/* Right: interactive, no-friction demo (Cursor-style "try it here"). */}
         <div>
           <p className="mb-3 text-center font-mono text-[11px] uppercase tracking-wider text-muted lg:text-left">
             Try it — no signup
@@ -120,25 +110,25 @@ function Hero() {
 }
 
 /* -------------------------------------------------------------------------- */
-/* 2. Problem — make the current state feel real                              */
+/* 2. Problem — repeat patterns across runs                                    */
 /* -------------------------------------------------------------------------- */
 
 const problems = [
   {
-    title: "Spend leaks quietly",
-    body: "Repeated context, oversized tool output, and premium-model overuse inflate token bills run after run — and never show up as a single line item you can point at.",
+    title: "The same mistakes, every run",
+    body: "Agents loop on the same failing command, re-edit the same file, and re-read the same context — run after run — because nothing carries the lesson forward.",
   },
   {
-    title: "Agents loop on failure",
-    body: "After an error, agents retry near-identical actions instead of diagnosing. A stuck run can spend for minutes with nothing to show for it.",
+    title: "Long runs hide expensive habits",
+    body: "On a messy or long session it's hard to see which behaviors actually cost you time and tokens, and which were one-offs worth ignoring.",
   },
   {
-    title: "No record of what happened",
-    body: "When a run goes wrong, you scroll thousands of trace lines by hand. There's no incident-style summary of what the agent actually did, or why.",
+    title: "Generic advice doesn't change behavior",
+    body: "\"Be careful\" and \"write clean code\" train nothing. Agents need specific, checkable rules tied to what actually went wrong.",
   },
   {
-    title: "Security gaps go unseen",
-    body: "Model-to-model handoffs and access to sensitive data happen mid-run with no flag — so unauthorized or unusual behavior passes silently.",
+    title: "Rules drift and pile up",
+    body: "Hand-written AGENTS.md and Cursor rules grow stale and contradictory. Without evidence, you can't tell which rules still earn their place.",
   },
 ];
 
@@ -149,20 +139,18 @@ function Problem() {
         <div className="mb-10 max-w-3xl">
           <Eyebrow tone="warn">The problem</Eyebrow>
           <h2 className="text-3xl font-bold tracking-tight sm:text-4xl">
-            Agents are autonomous. Your visibility into them isn&apos;t.
+            Your agent doesn&apos;t remember what it learned last run.
           </h2>
           <p className="mt-4 text-sm leading-relaxed text-muted sm:text-base">
-            Teams ship agents fast, then struggle to answer basic questions after the fact: where did
-            the money go, why did it fail, and did it stay inside the lines?
+            Every session starts from zero. The repeat patterns that waste the most time and budget are
+            exactly the ones a good set of rules could prevent — if you could see them clearly and carry
+            them forward.
           </p>
         </div>
 
         <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
           {problems.map((p) => (
-            <div
-              key={p.title}
-              className="home-card rounded-xl border border-[#24201f] bg-[#0d0d0d] p-5"
-            >
+            <div key={p.title} className="home-card rounded-xl border border-[#24201f] bg-[#0d0d0d] p-5">
               <h3 className="text-sm font-semibold text-[#f5f0e8]">{p.title}</h3>
               <p className="mt-2 text-sm leading-relaxed text-muted">{p.body}</p>
             </div>
@@ -174,39 +162,39 @@ function Problem() {
 }
 
 /* -------------------------------------------------------------------------- */
-/* 3. Solution — OathLock as the accountability + improvement layer           */
+/* 3. Solution — the rule-quality layer                                        */
 /* -------------------------------------------------------------------------- */
 
 const capabilities = [
   {
     label: "01",
     title: "Forensic Blackbox Reports",
-    body: "Every run becomes a structured report: findings, cost/context leaks, model handoffs, and a prevention plan — not a wall of logs.",
+    body: "Every session becomes a structured report: repeat patterns, evidence, and what each one likely cost — not a wall of logs.",
   },
   {
     label: "02",
     title: "Honest evidence levels",
-    body: "Each finding is labeled Observed, Correlated, Claimed, or Unprovable. OathLock never invents proof — if the trace can't support a claim, it says so.",
+    body: "Each finding is labeled Observed, Correlated, Claimed, or Unprovable. If the session can't support a claim, OathLock says so.",
   },
   {
     label: "03",
-    title: "Persistent rules from failures",
-    body: "Turn any finding into a durable rule. Rules carry the cause, the immediate fix, a prompt change, and a policy — ready to apply to future runs.",
+    title: "Specific, behavioral rules",
+    body: "Findings become checkable rules — \"after a command fails twice, don't rerun it unless inputs changed\" — never vague platitudes.",
   },
   {
     label: "04",
-    title: "Compounding improvement",
-    body: "Rules are evaluated against new traces automatically, so the same waste and failure patterns get caught before they cost you again.",
+    title: "Portable export formats",
+    body: "Export to AGENTS.md, CLAUDE.md, a Cursor project rule, or a copy/paste instruction block for your next prompt.",
   },
   {
     label: "05",
-    title: "Model-to-model security signals",
-    body: "Conservative, evidence-backed flags for unusual model switching and sensitive-data access — surfacing risk without crying wolf.",
+    title: "Before / after comparison",
+    body: "Upload a later session and see whether retries, edit-thrash, and repetition actually went down — described conservatively, never overclaimed.",
   },
   {
     label: "06",
-    title: "Works with what you have",
-    body: "Start from existing traces. No new SDK, no re-instrumentation — upload a run and get a report in seconds.",
+    title: "Rule health & curation",
+    body: "Keep, rewrite, or retire rules based on evidence. OathLock prioritizes fewer, higher-signal rules over a sprawling list.",
   },
 ];
 
@@ -217,11 +205,11 @@ function Solution() {
         <div className="mb-10 max-w-3xl">
           <Eyebrow>The solution</Eyebrow>
           <h2 className="text-3xl font-bold tracking-tight sm:text-4xl">
-            An accountability and improvement layer for agents.
+            A living rules system for your coding agents.
           </h2>
           <p className="mt-4 text-sm leading-relaxed text-muted sm:text-base">
-            OathLock audits a run after the fact, tells you what actually happened with explicit
-            evidence, and converts the lessons into rules that make the next run cheaper and safer.
+            OathLock reads a session, identifies the repeat patterns with evidence, and turns them into
+            portable rules. Apply them, run again, and compare — so each session improves the next.
           </p>
         </div>
 
@@ -240,29 +228,29 @@ function Solution() {
 }
 
 /* -------------------------------------------------------------------------- */
-/* 4. How It Works — simple 4-step journey                                    */
+/* 4. How It Works — the repeatable loop                                       */
 /* -------------------------------------------------------------------------- */
 
 const steps = [
   {
     n: "1",
-    title: "Upload a trace",
-    body: "Drop in an agent run as JSON, or paste it directly. No instrumentation required.",
+    title: "Analyze a session",
+    body: "Paste or upload a Claude, Cursor, or Codex session. OathLock parses it into a structured run.",
   },
   {
     n: "2",
-    title: "Get a Blackbox Report",
-    body: "OathLock runs its detectors and returns findings, evidence levels, handoffs, and security signals.",
+    title: "Get rules with evidence",
+    body: "The Blackbox Report surfaces repeat patterns and generates specific rules, each tied to what was observed.",
   },
   {
     n: "3",
-    title: "Create rules from insights",
-    body: "Capture any recommendation as a persistent rule with a cause, fix, and policy.",
+    title: "Export into your workflow",
+    body: "Drop the rules into AGENTS.md, CLAUDE.md, a Cursor rule, or paste them at the top of your next prompt.",
   },
   {
     n: "4",
-    title: "Agents get better and safer",
-    body: "Rules are evaluated against future runs, so repeated waste and risk get caught early.",
+    title: "Run again, then compare",
+    body: "Upload the follow-up session. OathLock shows whether the behavior improved — and which rules to keep, rewrite, or retire.",
   },
 ];
 
@@ -273,7 +261,7 @@ function HowItWorks() {
         <div className="mb-10 max-w-3xl">
           <Eyebrow>How it works</Eyebrow>
           <h2 className="text-3xl font-bold tracking-tight sm:text-4xl">
-            From a raw run to a safer agent in four steps.
+            One loop that makes each run better than the last.
           </h2>
         </div>
 
@@ -301,25 +289,25 @@ function HowItWorks() {
 }
 
 /* -------------------------------------------------------------------------- */
-/* 5. Benefits / Outcomes                                                     */
+/* 5. Benefits / Outcomes                                                      */
 /* -------------------------------------------------------------------------- */
 
 const benefits = [
   {
-    title: "Reduce wasted spend",
-    body: "Find the repeated context, oversized output, and model overkill that quietly inflate every run.",
+    title: "Catch repeat patterns early",
+    body: "See the retry loops, edit-thrash, and context bloat that quietly recur across your agent runs.",
   },
   {
-    title: "Stop repeated failures",
-    body: "Catch retry spirals and known failure patterns before they burn time and budget again.",
+    title: "Turn lessons into portable rules",
+    body: "Specific, evidence-backed rules that travel with your project — not advice that gets forgotten next session.",
   },
   {
-    title: "Build compounding gains",
-    body: "Each rule you capture keeps paying off — improvements accumulate instead of resetting every run.",
+    title: "Prove whether rules helped",
+    body: "Compare a follow-up run against the original and watch the behavioral metrics move, described honestly.",
   },
   {
-    title: "Add visibility and security",
-    body: "Get an incident-style record of every run, with conservative flags for unusual model and data behavior.",
+    title: "Keep your rule set clean",
+    body: "Fewer, sharper rules. Promote what works, retire what doesn't, and avoid the stale-rules pile-up.",
   },
 ];
 
@@ -329,18 +317,12 @@ function Benefits() {
       <div className="mx-auto max-w-6xl">
         <div className="mb-10 max-w-3xl">
           <Eyebrow>Outcomes</Eyebrow>
-          <h2 className="text-3xl font-bold tracking-tight sm:text-4xl">
-            What you get out of it.
-          </h2>
+          <h2 className="text-3xl font-bold tracking-tight sm:text-4xl">What you get out of it.</h2>
         </div>
 
         <div className="grid gap-4 sm:grid-cols-2">
           {benefits.map((b) => (
-            <div
-              key={b.title}
-              className="home-card flex gap-4 rounded-xl border border-[#222] bg-[#0d0d0d] p-6"
-            >
-              {/* Simple accent marker — grounded, not flashy. */}
+            <div key={b.title} className="home-card flex gap-4 rounded-xl border border-[#222] bg-[#0d0d0d] p-6">
               <div className="mt-1 h-2 w-2 shrink-0 rounded-full bg-lime" aria-hidden />
               <div>
                 <h3 className="text-base font-semibold text-[#f5f0e8]">{b.title}</h3>
@@ -355,7 +337,7 @@ function Benefits() {
 }
 
 /* -------------------------------------------------------------------------- */
-/* 6. Final CTA                                                               */
+/* 6. Final CTA                                                                */
 /* -------------------------------------------------------------------------- */
 
 function FinalCTA() {
@@ -364,11 +346,11 @@ function FinalCTA() {
       <div className="mx-auto max-w-3xl text-center">
         <Eyebrow>Get started</Eyebrow>
         <h2 className="text-3xl font-bold tracking-tight sm:text-4xl">
-          Turn your next agent run into evidence.
+          Make every coding session improve the next one.
         </h2>
         <p className="mx-auto mt-4 max-w-xl text-sm leading-relaxed text-muted sm:text-base">
-          Upload a single trace and get a Blackbox Report in seconds. No instrumentation, no setup —
-          just a clear, honest read on what your agent did.
+          Analyze a session, generate evidence-backed rules, export them into your workflow, and compare
+          your next run. No instrumentation, no setup.
         </p>
         <div className="mt-8 flex flex-col items-center justify-center gap-3 sm:flex-row">
           <Link
