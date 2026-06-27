@@ -36,12 +36,21 @@ export const SESSION_SAFETY_NOTE =
 export const AGENTS: AgentInfo[] = [
   {
     kind: "claude-code",
-    label: "Claude Code",
+    label: "Claude Code CLI",
     getSessionCopy:
-      "Copy or export the relevant session text. Include the user request, agent responses, tool calls, terminal output, errors, file edits, and final answer if available.",
+      "Inside Claude Code, use /export [filename] to export the current conversation as readable plain text. You can also paste the visible terminal session if that is easier. Include the user request, tool calls, terminal output, errors, file edits, and final answer if available. Advanced users can upload local JSONL session files if they know where Claude Code stores them.",
     installFormats: ["claude"],
     installExplanation:
       "Use this when you want Claude Code to load these project instructions in future sessions.",
+  },
+  {
+    kind: "claude-app",
+    label: "Claude Desktop / web",
+    getSessionCopy:
+      "Copy the relevant conversation text manually and paste it here. If you use Claude's account data export from Settings → Privacy, it may include broader chat history, so review and extract only the session you want OathLock to analyze.",
+    installFormats: ["plain"],
+    installExplanation:
+      "Use this when you want to paste the active rules directly into your next Claude conversation.",
   },
   {
     kind: "cursor",
@@ -56,7 +65,7 @@ export const AGENTS: AgentInfo[] = [
     kind: "codex",
     label: "Codex",
     getSessionCopy:
-      "Copy the relevant transcript or local session output. Include commands, errors, file changes, and final response if available.",
+      "Copy the relevant session transcript or local session output. Include commands, errors, file changes, and final response if available.",
     installFormats: ["agents"],
     installExplanation:
       "Use this when you want Codex to read these instructions before working in the repo.",
@@ -74,6 +83,32 @@ export const AGENTS: AgentInfo[] = [
 
 const BY_KIND = new Map<AgentKind, AgentInfo>(AGENTS.map((a) => [a.kind, a]));
 
+/**
+ * Normalize legacy / external agent identifiers to a current AgentKind.
+ * Older data used `claude_code` (and a collapsed `claude`) — both map to the
+ * Claude Code CLI path for backwards compatibility.
+ */
+export function normalizeAgentKind(kind: string | null | undefined): AgentKind {
+  switch ((kind ?? "").trim().toLowerCase()) {
+    case "claude-code":
+    case "claude_code":
+    case "claudecode":
+    case "claude":
+      return "claude-code";
+    case "claude-app":
+    case "claude_app":
+    case "claude-desktop":
+    case "claude-web":
+      return "claude-app";
+    case "cursor":
+      return "cursor";
+    case "codex":
+      return "codex";
+    default:
+      return "other";
+  }
+}
+
 export function agentInfo(kind: AgentKind): AgentInfo {
   return BY_KIND.get(kind) ?? AGENTS[AGENTS.length - 1];
 }
@@ -88,11 +123,22 @@ export function detectAgentFromText(text: string): AgentKind | null {
 
   // Cursor: Composer / "RunTerminalCmd" / .cursor references.
   if (/\bcursor\b|composer|runterminalcmd|\.cursor\/rules/.test(t)) return "cursor";
-  // Claude Code: ⏺ tool bullets, "claude code", CLAUDE.md, anthropic models.
-  if (/⏺|claude code|claude-(?:opus|sonnet|haiku)|claude\.md/.test(text ?? "")) {
+  // Claude Code CLI: ⏺ tool bullets, "claude code", CLAUDE.md, /export, JSONL
+  // session paths, or terminal tool-call markers. These are specific to the CLI.
+  if (
+    /⏺|claude code|claude\.md|\/export\b|\.jsonl\b|\bbash\(|\btool_use\b|\$ npm |\$ git /i.test(
+      text ?? "",
+    )
+  ) {
     return "claude-code";
   }
   // Codex: codex CLI / OpenAI codex references.
   if (/\bcodex\b/.test(t)) return "codex";
+  // Generic Claude conversation WITHOUT tool/terminal markers — most likely the
+  // Claude Desktop / web app. Detect only on an explicit Claude/Anthropic marker
+  // so we don't over-detect arbitrary prose.
+  if (/\bclaude\b|\banthropic\b|claude-(?:opus|sonnet|haiku|fable)/.test(t)) {
+    return "claude-app";
+  }
   return null;
 }

@@ -10,9 +10,26 @@ The front door is [`/analyze`](../../src/app/analyze/page.tsx), powered by
 
 1. **Choose input** — paste a session, upload a session file, or try a sample
    session. No account or setup is required for the first report.
-2. **Identify agent** — Claude Code, Cursor, Codex, or Other/unknown.
-   Auto-detected when possible ([`detectAgentFromText`](../../src/lib/agent-targets.ts)),
-   always overridable.
+2. **Identify agent** — Claude Code CLI, Claude Desktop / web, Cursor, Codex, or
+   Other/unknown. Auto-detected when possible
+   ([`detectAgentFromText`](../../src/lib/agent-targets.ts)), always overridable.
+
+   Session intake differs by tool, because export paths differ:
+
+   - **Claude Code CLI** — use `/export [filename]` to export the conversation as
+     plain text, or paste the visible terminal session. Advanced users can upload
+     a local JSONL session file if they know where Claude Code stores them.
+   - **Claude Desktop / web** — manually copy the relevant conversation text and
+     paste it, or use Claude's account data export (Settings → Privacy) *only*
+     with review/extraction, since it may include broader chat history. There is
+     no per-session technical trace export.
+   - **Cursor / Codex / Other** — paste or upload the relevant session
+     (Agent/Composer/Chat for Cursor, transcript or local session output for
+     Codex, any transcript for Other).
+
+   > OathLock should not assume every Claude user is using Claude Code CLI.
+   > `/export` is a Claude Code terminal command and is shown only for the
+   > Claude Code CLI source.
 3. **Redaction preview** — [`redactSession`](../../src/lib/session-redaction.ts)
    runs *before* analysis. The user sees a redaction summary, the redacted
    preview, can copy/download it, and must tick two consent boxes:

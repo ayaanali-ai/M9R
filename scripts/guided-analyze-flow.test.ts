@@ -14,7 +14,7 @@ import { resolve } from "node:path";
 
 import { redactSession } from "../src/lib/session-redaction.ts";
 import { canRunAnalysis } from "../src/lib/analyze-flow.ts";
-import { AGENTS, agentInfo, detectAgentFromText, SESSION_SAFETY_NOTE } from "../src/lib/agent-targets.ts";
+import { AGENTS, agentInfo, detectAgentFromText, normalizeAgentKind, SESSION_SAFETY_NOTE } from "../src/lib/agent-targets.ts";
 import { generateRulesFile } from "../src/lib/rules-file-generator.ts";
 import { inspectTraceInput, canGenerate } from "../src/lib/trace-inspection.ts";
 import { normalizeToTrace } from "../src/lib/normalize-trace.ts";
@@ -81,24 +81,50 @@ test("analyze action is disabled until both consent boxes are checked", () => {
   );
 });
 
-test("agent selection supports Claude Code, Cursor, Codex, and Other", () => {
+test("source selector includes both Claude Code CLI and Claude Desktop / web (plus Cursor, Codex, Other)", () => {
   const kinds = AGENTS.map((a) => a.kind);
-  for (const k of ["claude-code", "cursor", "codex", "other"]) {
+  for (const k of ["claude-code", "claude-app", "cursor", "codex", "other"]) {
     assert.ok(kinds.includes(k as (typeof kinds)[number]), `missing agent ${k}`);
   }
+  // The two Claude paths are NOT collapsed into one and carry the right labels.
+  assert.equal(agentInfo("claude-code").label, "Claude Code CLI");
+  assert.equal(agentInfo("claude-app").label, "Claude Desktop / web");
 });
 
-test("auto-detect identifies agents but stays overridable (returns null when unsure)", () => {
+test("legacy claude_code values map to Claude Code CLI", () => {
+  assert.equal(normalizeAgentKind("claude_code"), "claude-code");
+  assert.equal(normalizeAgentKind("claude"), "claude-code");
+  assert.equal(normalizeAgentKind("claude-app"), "claude-app");
+  assert.equal(normalizeAgentKind("cursor"), "cursor");
+  assert.equal(normalizeAgentKind("unknown-thing"), "other");
+});
+
+test("auto-detect distinguishes Claude Code CLI markers from generic Claude conversation", () => {
+  // CLI markers → Claude Code CLI.
   assert.equal(detectAgentFromText("⏺ Bash(npm test) in Claude Code"), "claude-code");
+  assert.equal(detectAgentFromText("Inside Claude Code I ran /export session.txt"), "claude-code");
+  // Generic Claude conversation without tool/terminal markers → Claude Desktop / web.
+  assert.equal(
+    detectAgentFromText("I asked Claude to help me write an essay and it replied with prose."),
+    "claude-app",
+  );
   assert.equal(detectAgentFromText("Cursor Composer edited app/x.ts"), "cursor");
   assert.equal(detectAgentFromText("codex exec ran the command"), "codex");
   assert.equal(detectAgentFromText("just some plain prose with no agent markers"), null);
 });
 
+test("Claude Code CLI guidance includes /export; Claude Desktop/web does not lead with it", () => {
+  const cli = agentInfo("claude-code").getSessionCopy;
+  assert.match(cli, /\/export/, "Claude Code CLI guidance must mention /export");
+  assert.match(cli, /JSONL/i, "Claude Code CLI guidance mentions local JSONL for advanced users");
+
+  const app = agentInfo("claude-app").getSessionCopy;
+  assert.ok(!/\/export/.test(app), "Claude Desktop/web guidance must not use /export as the main path");
+  assert.match(app, /copy the relevant conversation text/i, "Claude Desktop/web says manually copy text");
+  assert.match(app, /Settings\s*→\s*Privacy/i, "Claude Desktop/web mentions account export with review");
+});
+
 test("help drawer carries practical, agent-specific session-getting instructions", () => {
-  const claude = agentInfo("claude-code").getSessionCopy;
-  assert.match(claude, /tool calls/i);
-  assert.match(claude, /terminal output/i);
   const cursor = agentInfo("cursor").getSessionCopy;
   assert.match(cursor, /Composer|Chat/);
   const codex = agentInfo("codex").getSessionCopy;
@@ -109,9 +135,13 @@ test("help drawer carries practical, agent-specific session-getting instructions
 });
 
 test("rule install panel maps each agent to the correct export target", () => {
-  // Claude Code → CLAUDE.md
+  // Claude Code CLI → CLAUDE.md
   assert.deepEqual(agentInfo("claude-code").installFormats, ["claude"]);
   assert.equal(generateRulesFile("claude", [], { sessionName: "s" }).filename, "CLAUDE.md");
+
+  // Claude Desktop / web → generic copy block (plain), NOT CLAUDE.md.
+  assert.deepEqual(agentInfo("claude-app").installFormats, ["plain"]);
+  assert.equal(generateRulesFile("plain", [], { sessionName: "s" }).format, "plain");
 
   // Cursor → .cursor/rules/oathlock.mdc (+ AGENTS.md optional)
   assert.deepEqual(agentInfo("cursor").installFormats, ["cursor", "agents"]);

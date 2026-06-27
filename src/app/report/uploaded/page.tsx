@@ -25,6 +25,7 @@ import type { Finding, Recommendation } from "@/lib/blackbox-report";
 import type { SecuritySignal, Trace } from "@/lib/oathlock";
 import { recordRun, buildRunRecord } from "@/lib/run-history";
 import { takePendingTrace, type AgentKind } from "@/lib/trace-handoff";
+import { normalizeAgentKind } from "@/lib/agent-targets";
 
 /**
  * Persist a recommendation/finding as a rule via POST /api/rules.
@@ -128,7 +129,7 @@ export default function UploadedReportPage() {
           }),
         );
 
-        setState({ kind: "ready", report, usage, trace, fileName: pending.fileName, agent: pending.agent ?? null });
+        setState({ kind: "ready", report, usage, trace, fileName: pending.fileName, agent: pending.agent ? normalizeAgentKind(pending.agent) : null });
 
         // Fetch the user's active rules so we can show an honest "your rules
         // already guard N of this run's patterns" banner. Best-effort: any

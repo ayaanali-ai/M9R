@@ -13,7 +13,7 @@
 const HANDOFF_KEY = "oathlock:pending-trace";
 
 /** The coding agent a session came from / is headed to next. */
-export type AgentKind = "claude-code" | "cursor" | "codex" | "other";
+export type AgentKind = "claude-code" | "claude-app" | "cursor" | "codex" | "other";
 
 export type PendingTrace = {
   /** Raw JSON text exactly as loaded/pasted (server stays source of truth). */
