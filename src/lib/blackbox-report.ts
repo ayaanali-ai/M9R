@@ -123,11 +123,12 @@ export interface BlackboxReport {
 // ---------------------------------------------------------------------------
 
 export class BlackboxReportError extends Error {
-  constructor(
-    message: string,
-    public readonly code: string,
-  ) {
+  // Plain field instead of a TS parameter property so Node's type-stripping
+  // loader (used by the test runner) can execute this module directly.
+  readonly code: string;
+  constructor(message: string, code: string) {
     super(message);
+    this.code = code;
     this.name = "BlackboxReportError";
   }
 }
@@ -201,6 +202,53 @@ function detectRepeatedReads(trace: Trace): {
 
   return {
     repeated: evidence.length > 0,
+    affectedSteps: [...new Set(affectedSteps)].sort((a, b) => a - b),
+    evidence,
+  };
+}
+
+/**
+ * Count how many times each file was written/edited across the entire trace.
+ */
+function countFileWrites(trace: Trace): Map<string, number> {
+  const counts = new Map<string, number>();
+  for (const step of trace.steps) {
+    for (const file of step.filesWritten ?? []) {
+      const key = file.trim().toLowerCase();
+      if (!key) continue;
+      counts.set(key, (counts.get(key) ?? 0) + 1);
+    }
+  }
+  return counts;
+}
+
+/**
+ * Detect edit thrash: the same file edited many times across a run, which on
+ * real coding-agent transcripts signals trial-and-error churn (the agent keeps
+ * re-editing the same file instead of fixing it once).
+ */
+function detectRepeatedEdits(trace: Trace): {
+  detected: boolean;
+  affectedSteps: number[];
+  evidence: string[];
+} {
+  const counts = countFileWrites(trace);
+  const affectedSteps: number[] = [];
+  const evidence: string[] = [];
+
+  for (const [file, count] of counts.entries()) {
+    // 3+ edits to one file is the threshold for "thrash" (2 is normal).
+    if (count >= 3) {
+      const stepsWithFile = trace.steps
+        .filter((s) => (s.filesWritten ?? []).some((f) => f.trim().toLowerCase() === file))
+        .map((s) => s.step);
+      affectedSteps.push(...stepsWithFile);
+      evidence.push(`File "${file}" was edited ${count} times (steps: ${stepsWithFile.join(", ")})`);
+    }
+  }
+
+  return {
+    detected: evidence.length > 0,
     affectedSteps: [...new Set(affectedSteps)].sort((a, b) => a - b),
     evidence,
   };
@@ -429,6 +477,24 @@ function extractFindings(trace: Trace, metrics: TraceMetrics): Finding[] {
     });
   }
 
+  // --- Edit thrash (same file rewritten repeatedly) ------------------------
+  const repeatedEdits = detectRepeatedEdits(trace);
+  if (repeatedEdits.detected) {
+    findings.push({
+      id: generateId("finding"),
+      type: "repeated_file_edit",
+      title: "Edit thrash — same file rewritten repeatedly",
+      summary:
+        "One or more files were edited many times during the run, a hallmark of trial-and-error churn " +
+        "rather than a single, planned change.",
+      evidence: repeatedEdits.evidence,
+      // We directly observed the same path in filesWritten multiple times.
+      evidenceLevel: "Observed",
+      severity: repeatedEdits.affectedSteps.length >= 5 ? "high" : "medium",
+      affectedSteps: repeatedEdits.affectedSteps,
+    });
+  }
+
   // --- Missing usage metadata ----------------------------------------------
   const missingUsage = detectMissingUsageMetadata(trace);
   if (missingUsage.missing) {
@@ -600,6 +666,20 @@ function generateRecommendations(
       description:
         "Instead of re-reading the same files, store results in memory or pass lightweight references/summaries to subsequent model calls.",
       relatedFindingIds: [repeatedReadFinding.id],
+    });
+  }
+
+  // Edit-thrash advice
+  const editFinding = findings.find((f) => f.type === "repeated_file_edit");
+  if (editFinding) {
+    recommendations.push({
+      id: generateId("rec"),
+      priority: "medium",
+      title: "Plan the change before editing",
+      description:
+        "When a file is edited 3+ times in a run, have the agent read the file fully and outline the " +
+        "complete change first, then apply it in one pass — instead of incremental trial-and-error edits.",
+      relatedFindingIds: [editFinding.id],
     });
   }
 
