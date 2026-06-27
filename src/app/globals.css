@@ -658,6 +658,72 @@ html {
   .product-secondary:hover { background: rgb(255 255 255 / 0.09); color: white; }
   .product-primary:active,
   .product-secondary:active { transform: scale(0.98); }
+
+  /* --- Guided Analyze Flow ------------------------------------------------ */
+  .guided-card {
+    border-radius: 0.875rem;
+    border: 1px solid rgb(255 255 255 / 0.07);
+    background: #0d0d0d;
+    padding: 1.25rem 1.25rem 1.5rem;
+  }
+  .guided-h2 {
+    font-size: 1.125rem;
+    font-weight: 600;
+    letter-spacing: -0.02em;
+    color: #fafafa;
+  }
+  .guided-sub {
+    margin-top: 0.35rem;
+    max-width: 42rem;
+    font-size: 0.8125rem;
+    line-height: 1.55;
+    color: #a1a1aa;
+  }
+  .guided-primary,
+  .guided-secondary,
+  .guided-chip {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    border-radius: 0.625rem;
+    font-weight: 600;
+    transition: background-color 140ms ease, color 140ms ease, border-color 140ms ease, transform 130ms var(--ease-out-ui);
+  }
+  .guided-primary {
+    background: #8f1d2c;
+    color: white;
+    padding: 0.5rem 0.9rem;
+    font-size: 0.8125rem;
+  }
+  .guided-primary:hover { background: #a62b3b; }
+  .guided-primary:disabled { opacity: 0.4; cursor: not-allowed; }
+  .guided-secondary {
+    background: rgb(255 255 255 / 0.04);
+    color: #d4d4d8;
+    box-shadow: inset 0 0 0 1px rgb(255 255 255 / 0.08);
+    padding: 0.5rem 0.9rem;
+    font-size: 0.8125rem;
+  }
+  .guided-secondary:hover { color: white; background: rgb(255 255 255 / 0.07); }
+  .guided-chip {
+    background: rgb(255 255 255 / 0.03);
+    color: #d4d4d8;
+    box-shadow: inset 0 0 0 1px rgb(255 255 255 / 0.1);
+    padding: 0.35rem 0.65rem;
+    font-size: 0.6875rem;
+    font-weight: 500;
+  }
+  .guided-chip:hover { color: white; border-color: rgb(255 255 255 / 0.2); }
+  .guided-drop {
+    cursor: pointer;
+    border-radius: 0.75rem;
+    border: 1px dashed rgb(255 255 255 / 0.14);
+    background: rgb(255 255 255 / 0.015);
+    padding: 1.5rem 1rem;
+    text-align: center;
+    transition: border-color 140ms ease, background-color 140ms ease;
+  }
+  .guided-drop:hover { border-color: rgb(255 255 255 / 0.28); }
   .product-link {
     font-size: 0.75rem;
     color: #a1a1aa;

@@ -468,6 +468,10 @@ export function BlackboxReportView({
           <ReportMetric label="Open actions" value={report.recommendations.length} detail="Recommended next steps" />
         </div>
 
+        <InputProfileStrip report={report} />
+
+        <ParserConfidenceStrip report={report} />
+
         {/* The headline "this actually helps" CTA — copy rules into the next run. */}
         {!compact && <AgentInstructionPanel report={report} />}
       </header>
@@ -832,6 +836,111 @@ function ReportMetric({
       <div className={`mt-0.5 text-[9px] ${tone === "warn" ? "text-red-300/70" : "text-zinc-600"}`}>
         {detail}
       </div>
+    </div>
+  );
+}
+
+const PARSER_CONFIDENCE_TONE: Record<string, string> = {
+  high: "border-emerald-500/30 bg-emerald-500/[0.07] text-emerald-300",
+  medium: "border-amber-500/30 bg-amber-500/[0.07] text-amber-300",
+  low: "border-orange-500/30 bg-orange-500/[0.07] text-orange-300",
+  none: "border-zinc-500/30 bg-zinc-500/[0.07] text-zinc-300",
+};
+
+/**
+ * Parser-confidence strip — shown at the top of every report so the reader can
+ * verify what OathLock actually extracted before trusting any finding.
+ */
+/**
+ * Honest "how this session came in" strip: input format, detected source,
+ * source quality, what was extracted, and what is unavailable. Uses only the
+ * detection profile — never claims exact cost/tokens without metadata.
+ */
+function InputProfileStrip({ report }: { report: BlackboxReport }) {
+  const ip = report.inputProfile;
+  if (!ip) return null;
+  const qualityTone =
+    ip.sourceQuality === "strong"
+      ? "border-emerald-500/30 text-emerald-300"
+      : ip.sourceQuality === "medium"
+        ? "border-amber-500/30 text-amber-300"
+        : ip.sourceQuality === "limited"
+          ? "border-orange-500/30 text-orange-300"
+          : "border-zinc-600/40 text-zinc-400";
+
+  return (
+    <div className="mt-6 rounded-xl border border-white/[0.08] bg-white/[0.02] p-4">
+      <div className="flex flex-wrap items-center gap-2">
+        <span className="rounded-md border border-white/10 px-2 py-0.5 font-mono text-[10px] uppercase tracking-[0.14em] text-zinc-300">
+          Input format: {ip.formatLabel}
+        </span>
+        <span className="rounded-md border border-white/10 px-2 py-0.5 font-mono text-[10px] uppercase tracking-[0.14em] text-zinc-300">
+          Source: {ip.sourceLabel}
+        </span>
+        <span className={`rounded-md border px-2 py-0.5 font-mono text-[10px] uppercase tracking-[0.14em] ${qualityTone}`}>
+          Source quality: {ip.sourceQualityLabel}
+        </span>
+      </div>
+      <div className="mt-3 grid gap-3 sm:grid-cols-2">
+        {ip.extracted.length > 0 && (
+          <div>
+            <div className="text-[9px] uppercase tracking-[0.14em] text-zinc-500">Extracted</div>
+            <ul className="mt-1 space-y-0.5 text-[11px] text-zinc-300">
+              {ip.extracted.map((e, i) => (
+                <li key={i}>• {e}</li>
+              ))}
+            </ul>
+          </div>
+        )}
+        {ip.unavailable.length > 0 && (
+          <div>
+            <div className="text-[9px] uppercase tracking-[0.14em] text-zinc-500">Unavailable</div>
+            <ul className="mt-1 space-y-0.5 text-[11px] text-zinc-500">
+              {ip.unavailable.map((e, i) => (
+                <li key={i}>• {e}</li>
+              ))}
+            </ul>
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}
+
+function ParserConfidenceStrip({ report }: { report: BlackboxReport }) {
+  const pc = report.parserConfidence;
+  if (!pc) return null;
+  const tone = PARSER_CONFIDENCE_TONE[pc.confidence] ?? PARSER_CONFIDENCE_TONE.none;
+
+  const stat = (label: string, value: React.ReactNode) => (
+    <div className="flex flex-col">
+      <span className="font-mono text-sm tabular-nums text-zinc-100">{value}</span>
+      <span className="text-[9px] uppercase tracking-[0.14em] text-zinc-500">{label}</span>
+    </div>
+  );
+
+  return (
+    <div className="mt-6 rounded-xl border border-white/[0.08] bg-white/[0.02] p-4">
+      <div className="flex flex-wrap items-center gap-2">
+        <span className={`rounded-md border px-2 py-0.5 font-mono text-[10px] uppercase tracking-[0.14em] ${tone}`}>
+          Parser confidence: {pc.confidence}
+        </span>
+        <span className="text-[11px] text-zinc-400">{pc.reason}</span>
+      </div>
+      <div className="mt-3 grid grid-cols-3 gap-3 sm:grid-cols-6">
+        {stat("Turns", pc.turnsDetected)}
+        {stat("Commands", pc.commandsDetected)}
+        {stat("Failed cmds", pc.failedCommandsDetected)}
+        {stat("Files", pc.filesMentioned)}
+        {stat("Metadata", pc.metadataDetected ? "Yes" : "No")}
+        {stat("Usage fields", pc.usageFieldsDetected ? "Yes" : "No")}
+      </div>
+      {report.noNewRuleRecommended && (
+        <p className="mt-3 border-t border-white/[0.06] pt-3 text-[11px] text-zinc-400">
+          {report.noNewRuleReason ??
+            "No high-confidence repeat patterns found. No new workspace rule recommended from this session."}
+        </p>
+      )}
     </div>
   );
 }

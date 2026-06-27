@@ -199,6 +199,32 @@ export interface Trace {
     applied: boolean;
     notes: string[];
   };
+
+  /**
+   * How this session was ingested: detected input format, source agent, and an
+   * honest source-quality score, plus what was/wasn't extracted. Populated by
+   * the raw-session normalizer; absent for legacy/structured-only paths.
+   */
+  inputProfile?: InputProfile;
+}
+
+/**
+ * Honest description of how a session entered OathLock — shown at the top of the
+ * Blackbox Report and used to gate workspace-rule generation.
+ */
+export interface InputProfile {
+  format: string;
+  formatLabel: string;
+  source: string;
+  sourceLabel: string;
+  sourceQuality: "strong" | "medium" | "limited" | "insufficient";
+  sourceQualityLabel: string;
+  /** What OathLock extracted from this input. */
+  extracted: string[];
+  /** What OathLock could not extract or safely claim. */
+  unavailable: string[];
+  /** Honest reasons for the format/source/quality classification. */
+  reasons: string[];
 }
 
 // ---------------------------------------------------------------------------

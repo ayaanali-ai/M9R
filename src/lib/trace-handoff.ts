@@ -12,19 +12,28 @@
 
 const HANDOFF_KEY = "oathlock:pending-trace";
 
+/** The coding agent a session came from / is headed to next. */
+export type AgentKind = "claude-code" | "claude-app" | "cursor" | "codex" | "other";
+
 export type PendingTrace = {
   /** Raw JSON text exactly as loaded/pasted (server stays source of truth). */
   raw: string;
   /** Original file name, when the trace came from a file (for display only). */
   fileName: string | null;
+  /** Which agent produced this session, when identified in the guided flow. */
+  agent?: AgentKind | null;
   /** When it was staged — lets the report page ignore very stale hand-offs. */
   stagedAt: number;
 };
 
 /** Stage a trace for the report page to pick up after navigation. */
-export function stagePendingTrace(raw: string, fileName: string | null): void {
+export function stagePendingTrace(
+  raw: string,
+  fileName: string | null,
+  agent?: AgentKind | null,
+): void {
   if (typeof window === "undefined") return;
-  const payload: PendingTrace = { raw, fileName, stagedAt: Date.now() };
+  const payload: PendingTrace = { raw, fileName, agent: agent ?? null, stagedAt: Date.now() };
   sessionStorage.setItem(HANDOFF_KEY, JSON.stringify(payload));
 }
 

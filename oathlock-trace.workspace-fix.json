@@ -1,0 +1,251 @@
+{
+  "schema": "oathlock.trace.v0",
+  "variant": "clean",
+  "provenance": "Reconstructed from the live coding-agent session that fixed workspace + rule-creation bugs. Tool I/O is summarized. No token/cost receipts were captured by the harness, so all token_usage and estimated_cost_usd fields are null and listed in missing_metadata. Timestamps are approximate (relative ordering is accurate; absolute wall-clock not attested).",
+  "session_id": "ol_sess_workspacefix_reconstructed",
+  "task_summary": "Fix 'Could not resolve a workspace for the rule' error, failing workspace creation, and rules not linking to the active/default workspace.",
+  "started_at": "2026-06-26T00:00:00Z",
+  "ended_at": "2026-06-26T00:00:00Z",
+  "actors_observed": [
+    "human",
+    "agent",
+    "tool"
+  ],
+  "steps": [
+    {
+      "step": 1,
+      "timestamp": null,
+      "actor": "human",
+      "model_name": null,
+      "tool_name": null,
+      "tool_input_summary": "Task: fix workspace resolution + creation bugs; auto-provision Default workspace; rules use active/default workspace; robust error handling.",
+      "tool_output_summary": null,
+      "files_read": [],
+      "files_written": [],
+      "shell_commands": [],
+      "errors": [],
+      "retries": 0,
+      "token_usage": null,
+      "estimated_cost_usd": null,
+      "missing_metadata": [
+        "human_identity",
+        "credential",
+        "timestamp"
+      ]
+    },
+    {
+      "step": 2,
+      "timestamp": null,
+      "actor": "agent",
+      "model_name": "claude-opus-4-8",
+      "tool_name": "shell+grep",
+      "tool_input_summary": "ls repo root + read package.json; grep for 'Could not resolve a workspace'.",
+      "tool_output_summary": "Stack = Next.js 16.2.9 / React 19 / Supabase SSR. Error string located in src/lib/rules-service.ts.",
+      "files_read": [
+        "package.json"
+      ],
+      "files_written": [],
+      "shell_commands": [
+        "ls",
+        "grep 'Could not resolve a workspace'"
+      ],
+      "errors": [],
+      "retries": 0,
+      "token_usage": null,
+      "estimated_cost_usd": null,
+      "missing_metadata": [
+        "token_usage (no provider receipt)",
+        "timestamp"
+      ]
+    },
+    {
+      "step": 3,
+      "timestamp": null,
+      "actor": "agent",
+      "model_name": "claude-opus-4-8",
+      "tool_name": "read_file",
+      "tool_input_summary": "Read rules-service.ts; grep 'workspace' across repo (37 files).",
+      "tool_output_summary": "Found resolveDefaultProjectId throwing NO_PROJECT; mapped workspace surface (services, API routes, UI).",
+      "files_read": [
+        "src/lib/rules-service.ts"
+      ],
+      "files_written": [],
+      "shell_commands": [
+        "grep -i workspace"
+      ],
+      "errors": [],
+      "retries": 0,
+      "token_usage": null,
+      "estimated_cost_usd": null,
+      "missing_metadata": [
+        "token_usage (no provider receipt)",
+        "timestamp"
+      ]
+    },
+    {
+      "step": 4,
+      "timestamp": null,
+      "actor": "agent",
+      "model_name": "claude-opus-4-8",
+      "tool_name": "read_file",
+      "tool_input_summary": "Read projects-service.ts, active-project.ts, api/projects routes, WorkspaceSwitcher.tsx.",
+      "tool_output_summary": "Confirmed cookie-based active workspace; createProject inserts owner_id; switcher posts to /api/projects then /active.",
+      "files_read": [
+        "src/lib/projects-service.ts",
+        "src/lib/active-project.ts",
+        "src/app/api/projects/route.ts",
+        "src/app/api/projects/active/route.ts",
+        "src/components/product/WorkspaceSwitcher.tsx"
+      ],
+      "files_written": [],
+      "shell_commands": [],
+      "errors": [],
+      "retries": 0,
+      "token_usage": null,
+      "estimated_cost_usd": null,
+      "missing_metadata": [
+        "token_usage (no provider receipt)",
+        "timestamp"
+      ]
+    },
+    {
+      "step": 5,
+      "timestamp": null,
+      "actor": "agent",
+      "model_name": "claude-opus-4-8",
+      "tool_name": "read_file",
+      "tool_input_summary": "Inspect SQL: phase1 schema + auth-foundation trigger.",
+      "tool_output_summary": "ROOT CAUSES found: (1) projects.owner_id FK -> public.users(id), missing user row => insert fails; (2) trigger ON CONFLICT predicate mismatches partial unique index => aborts signup; (3) rule creation uses oldest project, ignores active workspace.",
+      "files_read": [
+        "supabase-oathlock-phase1.sql",
+        "supabase-auth-foundation.sql"
+      ],
+      "files_written": [],
+      "shell_commands": [
+        "grep -i 'projects|owner_id|policy'",
+        "grep -i 'auth.users|trigger|on conflict'"
+      ],
+      "errors": [],
+      "retries": 0,
+      "token_usage": null,
+      "estimated_cost_usd": null,
+      "missing_metadata": [
+        "token_usage (no provider receipt)",
+        "timestamp"
+      ]
+    },
+    {
+      "step": 6,
+      "timestamp": null,
+      "actor": "agent",
+      "model_name": "claude-opus-4-8",
+      "tool_name": "edit_file",
+      "tool_input_summary": "projects-service.ts: import getActiveProjectId; add ensureUserRow() (upsert public.users) + resolveActiveOrDefaultProjectId() (active cookie -> oldest -> create Default); createProject calls ensureUserRow first.",
+      "tool_output_summary": "Added 2 shared helpers; createProject now self-heals FK target and logs real error code.",
+      "files_read": [],
+      "files_written": [
+        "src/lib/projects-service.ts"
+      ],
+      "shell_commands": [],
+      "errors": [],
+      "retries": 0,
+      "token_usage": null,
+      "estimated_cost_usd": null,
+      "missing_metadata": [
+        "token_usage (no provider receipt)",
+        "timestamp"
+      ]
+    },
+    {
+      "step": 7,
+      "timestamp": null,
+      "actor": "agent",
+      "model_name": "claude-opus-4-8",
+      "tool_name": "edit_file",
+      "tool_input_summary": "rules-service.ts: import + use resolveActiveOrDefaultProjectId in createRule; remove duplicate local resolver; update docstring.",
+      "tool_output_summary": "Rules now land in active workspace; self-heals missing user row.",
+      "files_read": [],
+      "files_written": [
+        "src/lib/rules-service.ts"
+      ],
+      "shell_commands": [],
+      "errors": [],
+      "retries": 0,
+      "token_usage": null,
+      "estimated_cost_usd": null,
+      "missing_metadata": [
+        "token_usage (no provider receipt)",
+        "timestamp"
+      ]
+    },
+    {
+      "step": 8,
+      "timestamp": null,
+      "actor": "agent",
+      "model_name": "claude-opus-4-8",
+      "tool_name": "edit_file",
+      "tool_input_summary": "supabase-auth-foundation.sql: replace invalid ON CONFLICT with NOT EXISTS guard for default workspace insert.",
+      "tool_output_summary": "Trigger reliably provisions Default workspace without aborting signup.",
+      "files_read": [],
+      "files_written": [
+        "supabase-auth-foundation.sql"
+      ],
+      "shell_commands": [],
+      "errors": [],
+      "retries": 0,
+      "token_usage": null,
+      "estimated_cost_usd": null,
+      "missing_metadata": [
+        "token_usage (no provider receipt)",
+        "timestamp"
+      ]
+    },
+    {
+      "step": 9,
+      "timestamp": null,
+      "actor": "tool",
+      "model_name": null,
+      "tool_name": "shell",
+      "tool_input_summary": "npx tsc --noEmit -p tsconfig.json",
+      "tool_output_summary": "Only pre-existing errors in scripts/*.test.ts; filtered to src/ => 0 errors (clean).",
+      "files_read": [],
+      "files_written": [],
+      "shell_commands": [
+        "npx tsc --noEmit -p tsconfig.json"
+      ],
+      "errors": [
+        "pre-existing: scripts/*.test.ts TS5097/TS18047 (unrelated to change)"
+      ],
+      "retries": 0,
+      "token_usage": null,
+      "estimated_cost_usd": null,
+      "missing_metadata": [
+        "model_name (shell step has no model)",
+        "timestamp"
+      ]
+    }
+  ],
+  "totals": {
+    "steps": 9,
+    "failed_commands": 0,
+    "retries": 0,
+    "token_usage": null,
+    "estimated_cost_usd": null
+  },
+  "missing_metadata_global": [
+    "token_usage not captured (harness emitted no provider receipts this session)",
+    "estimated_cost_usd not derivable without token receipts",
+    "per-step timestamps not captured (only ordering is attested)",
+    "human_identity not captured (no verified owner)",
+    "model_name self-reported (claude-opus-4-8), not attested",
+    "verification was typecheck-only: app not run, DB migration not applied, npm test not run"
+  ],
+  "anonymization": {
+    "applied": true,
+    "notes": [
+      "No secrets, API keys, credentials, or env vars included.",
+      "No full file contents — tool I/O is summarized.",
+      "Paths are repo-relative; session_id is a random opaque token."
+    ]
+  }
+}

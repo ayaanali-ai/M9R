@@ -30,6 +30,8 @@ import {
 } from "@/lib/generated-rules";
 import { dedupeRules } from "@/lib/rule-deduplication";
 import { generateRulesFile, type RulesFileFormat } from "@/lib/rules-file-generator";
+import RuleInstallPanel from "@/components/report/RuleInstallPanel";
+import type { AgentKind } from "@/lib/agent-targets";
 import {
   summarizeRun,
   compareRuns,
@@ -120,6 +122,7 @@ export default function RulesWorkbench({
   trace,
   sessionName,
   sampleFollowup,
+  nextAgent,
 }: {
   report: BlackboxReport;
   metrics: TraceMetrics;
@@ -127,6 +130,8 @@ export default function RulesWorkbench({
   sessionName?: string | null;
   /** Optional transcript to pre-fill the "Did the rules help?" box (sample page). */
   sampleFollowup?: string;
+  /** Agent identified in the guided flow — pre-selects the install target. */
+  nextAgent?: AgentKind | null;
 }) {
   // Generate + dedupe once; curation lives in component state from there.
   const initial = useMemo(() => {
@@ -178,6 +183,7 @@ export default function RulesWorkbench({
   return (
     <div className="space-y-4">
       <RulesHero report={report} rules={rules} meta={meta} exportableCount={exportableCount} />
+      <RuleInstallPanel rules={rules} meta={meta} initialAgent={nextAgent} />
       <WorkspacePromotion
         rules={rules}
         reportId={report.id}

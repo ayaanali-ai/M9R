@@ -82,6 +82,26 @@ export function normalizeToTrace(raw: unknown): Trace {
       applied: false,
       notes: [],
     },
+    inputProfile: normalizeInputProfile(r.input_profile ?? r.inputProfile),
+  };
+}
+
+/** Map a snake_case input_profile (from the normalizer) onto the camelCase type. */
+function normalizeInputProfile(raw: unknown): Trace["inputProfile"] {
+  if (!raw || typeof raw !== "object") return undefined;
+  const p = raw as Record<string, unknown>;
+  const quality = String(p.source_quality ?? p.sourceQuality ?? "");
+  if (!["strong", "medium", "limited", "insufficient"].includes(quality)) return undefined;
+  return {
+    format: String(p.format ?? "unknown"),
+    formatLabel: String(p.format_label ?? p.formatLabel ?? "Unknown"),
+    source: String(p.source ?? "unknown"),
+    sourceLabel: String(p.source_label ?? p.sourceLabel ?? "Unknown"),
+    sourceQuality: quality as NonNullable<Trace["inputProfile"]>["sourceQuality"],
+    sourceQualityLabel: String(p.source_quality_label ?? p.sourceQualityLabel ?? ""),
+    extracted: Array.isArray(p.extracted) ? (p.extracted as unknown[]).map(String) : [],
+    unavailable: Array.isArray(p.unavailable) ? (p.unavailable as unknown[]).map(String) : [],
+    reasons: Array.isArray(p.reasons) ? (p.reasons as unknown[]).map(String) : [],
   };
 }
 
