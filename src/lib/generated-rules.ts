@@ -21,6 +21,7 @@
 import type { BlackboxReport, Finding } from "@/lib/blackbox-report";
 import type { TraceMetrics } from "@/lib/trace-metrics";
 import type { EvidenceLevel } from "@/lib/oathlock";
+import { type EvidenceSupport, NO_NEW_RULE_COPY } from "@/lib/evidence-reliability";
 
 // --- Schema -----------------------------------------------------------------
 
@@ -103,20 +104,11 @@ const FINDING_BLUEPRINTS: Record<string, RuleBlueprint> = {
       "Stop and diagnose after the first failed attempt instead of spending more tokens re-running work that already failed without new information.",
     expectedPrevention: "May reduce spend on steps that repeat failed work.",
   },
-  missing_usage_metadata: {
-    ruleType: "metadata",
-    title: "State missing metadata instead of estimating",
-    body:
-      "If usage metadata (tokens, cost, model id) is missing, state exactly what is missing instead of estimating cost or token waste.",
-    expectedPrevention: "May improve auditability and prevent fabricated cost/token figures.",
-  },
-  missing_model_identity: {
-    ruleType: "metadata",
-    title: "Record the model on every step",
-    body:
-      "Include the model id on every model/tool step so cost and model handoffs are attributable.",
-    expectedPrevention: "May restore model attribution for later analysis.",
-  },
+  // NOTE: metadata-quality findings (missing_usage_metadata,
+  // missing_model_identity) are intentionally NOT mapped to workspace rules.
+  // They are honest report-level notes about what could not be measured — not
+  // repeat behavioral patterns. Minting a "record the model" rule from a clean
+  // session would contradict the "No new rule recommended" trust guarantee.
 };
 
 /** Security-signal kind → rule blueprint (kept conservative). */
@@ -156,6 +148,23 @@ function statusForConfidence(confidence: RuleConfidence): RuleStatus {
   return confidence === "low" ? "low_confidence" : "active";
 }
 
+/**
+ * Evidence gate for rule generation.
+ *
+ * - observed / metadata_backed → eligible, status follows confidence (may be active).
+ * - estimated                  → eligible but never active: needs_review.
+ * - unavailable                → not eligible; we never mint a rule from absence.
+ */
+function gateForSupport(
+  support: EvidenceSupport | undefined,
+  confidence: RuleConfidence,
+): { eligible: boolean; status: RuleStatus } {
+  if (support === "unavailable") return { eligible: false, status: "low_confidence" };
+  if (support === "estimated") return { eligible: true, status: "needs_review" };
+  // observed / metadata_backed (or undefined, treated as observed for back-compat)
+  return { eligible: true, status: statusForConfidence(confidence) };
+}
+
 /** Honest one-line evidence summary from a finding's evidence list. */
 function evidenceSummaryFromFinding(finding: Finding): string {
   if (finding.evidence.length === 0) return `${finding.title} (observed in this session).`;
@@ -192,6 +201,10 @@ export function generateRulesFromReport(
     const bp = FINDING_BLUEPRINTS[finding.type];
     if (!bp) continue;
     const confidence = deriveConfidence(finding.evidenceLevel, finding.severity);
+    // Evidence gate: never mint a rule from unavailable evidence; estimated
+    // evidence yields a needs_review (never active) rule.
+    const gate = gateForSupport(finding.evidenceSupport, confidence);
+    if (!gate.eligible) continue;
     rules.push({
       id: ruleId(bp.ruleType),
       title: bp.title,
@@ -202,7 +215,7 @@ export function generateRulesFromReport(
       sourceFindingId: finding.id,
       expectedPrevention: bp.expectedPrevention,
       createdAt: now,
-      status: statusForConfidence(confidence),
+      status: gate.status,
       lastSeenAt: now,
     });
   }
@@ -248,6 +261,35 @@ export function generateRulesFromReport(
   }
 
   return rules;
+}
+
+/**
+ * Summarize whether this report should yield any new workspace rule.
+ *
+ * Returns the honest "No new rule recommended" state when no active or
+ * needs_review rule could be generated, so the UI never fabricates a rule from
+ * a clean or low-evidence session.
+ */
+export function summarizeRuleGeneration(rules: GeneratedRule[]): {
+  recommended: boolean;
+  message: string;
+  activeCount: number;
+  needsReviewCount: number;
+} {
+  const meaningful = rules.filter(
+    (r) => r.status === "active" || r.status === "needs_review",
+  );
+  const activeCount = rules.filter((r) => r.status === "active").length;
+  const needsReviewCount = rules.filter((r) => r.status === "needs_review").length;
+  const recommended = meaningful.length > 0;
+  return {
+    recommended,
+    message: recommended
+      ? `${activeCount} rule(s) recommended${needsReviewCount > 0 ? `, ${needsReviewCount} for review` : ""}.`
+      : NO_NEW_RULE_COPY,
+    activeCount,
+    needsReviewCount,
+  };
 }
 
 /** Human label for a rule type (UI + export headings). */

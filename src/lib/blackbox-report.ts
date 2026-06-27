@@ -19,6 +19,17 @@ import {
 } from "@/lib/oathlock";
 import { computeTraceMetrics, formatUsd, formatTokens, type TraceMetrics } from "@/lib/trace-metrics";
 import { detectMtmSignals } from "@/lib/mtm-signals";
+import {
+  type EvidenceSupport,
+  type MetricReliability,
+  type FindingCategory,
+  type ParserConfidenceSummary,
+  categorizeFinding,
+  reliabilityForSupport,
+  usageEvidenceSupport,
+  computeParserConfidence,
+  USAGE_UNAVAILABLE_COPY,
+} from "@/lib/evidence-reliability";
 
 // ---------------------------------------------------------------------------
 // Types for Blackbox Report Generation
@@ -56,6 +67,25 @@ export interface Finding {
    */
   evidenceLevel: EvidenceLevel;
 
+  /**
+   * Whether this is a core behavioral finding (works without usage metadata)
+   * or an optional usage finding (needs token/cost metadata).
+   */
+  category: FindingCategory;
+
+  /**
+   * Why this finding has the evidence level it does — observed in the visible
+   * session, backed by exact metadata, estimated from visible text, or
+   * unavailable. This is the honest "why" the product promises.
+   */
+  evidenceSupport: EvidenceSupport;
+
+  /** How reliable the resulting claim is, for quick triage. */
+  metricReliability: MetricReliability;
+
+  /** One-line explanation of the evidence support for this finding. */
+  evidenceReason: string;
+
   /** Relative impact of this finding. */
   severity: "low" | "medium" | "high";
 
@@ -86,6 +116,21 @@ export interface BlackboxReport {
 
   /** The session/run identifier from the source trace. */
   traceSessionId: string;
+
+  /**
+   * Parser-confidence summary shown at the top of the report: how much
+   * structure was extracted, plus turns/commands/files/metadata counts.
+   */
+  parserConfidence: ParserConfidenceSummary;
+
+  /**
+   * True when the session is clean or evidence is too weak to justify any new
+   * workspace rule. Prevents OathLock from inventing low-trust rules.
+   */
+  noNewRuleRecommended: boolean;
+
+  /** Human reason for the no-new-rule state (set only when true). */
+  noNewRuleReason?: string;
 
   /** Short task description from the trace. */
   taskSummary: string;
@@ -401,8 +446,68 @@ function assignMissingMetadataEvidenceLevel(trace: Trace): EvidenceLevel {
  * Extracts structured findings from the trace.
  * This is the primary place where Evidence Levels are decided.
  */
+type RawFinding = Omit<
+  Finding,
+  "category" | "evidenceSupport" | "metricReliability" | "evidenceReason"
+>;
+
+/**
+ * Attach the honest evidence-reliability fields to a finding. Behavioral
+ * findings derive support from their evidence level (they never need metadata);
+ * usage findings derive support from whether real token/cost metadata exists.
+ */
+function enrichFinding(raw: RawFinding, metrics: TraceMetrics): Finding {
+  const category = categorizeFinding(raw.type);
+
+  let evidenceSupport: EvidenceSupport;
+  let evidenceReason: string;
+
+  if (category === "usage") {
+    if (raw.type === "missing_usage_metadata") {
+      evidenceSupport = "unavailable";
+      evidenceReason =
+        "No exact token/cost usage fields are present, so usage analysis is unavailable.";
+    } else {
+      // cost_waste / token_waste etc. — strength follows the metadata.
+      evidenceSupport = usageEvidenceSupport(metrics, "cost");
+      evidenceReason =
+        evidenceSupport === "metadata_backed"
+          ? "Backed by recorded cost/token metadata in the trace."
+          : evidenceSupport === "estimated"
+            ? "Estimated from model pricing applied to visible token counts — labeled as an estimate."
+            : "No usage metadata available to support an exact figure.";
+    }
+  } else {
+    // Behavioral findings: observed from the visible session, never metadata.
+    switch (raw.evidenceLevel) {
+      case "Observed":
+      case "Correlated":
+        evidenceSupport = "observed";
+        evidenceReason =
+          "Directly visible in the session (repeated commands, file paths, or error lines).";
+        break;
+      case "Claimed":
+        evidenceSupport = "estimated";
+        evidenceReason =
+          "Asserted in the transcript but not independently verifiable from execution data.";
+        break;
+      default:
+        evidenceSupport = "unavailable";
+        evidenceReason = "Insufficient visible evidence to support this finding.";
+    }
+  }
+
+  return {
+    ...raw,
+    category,
+    evidenceSupport,
+    evidenceReason,
+    metricReliability: reliabilityForSupport(evidenceSupport),
+  };
+}
+
 function extractFindings(trace: Trace, metrics: TraceMetrics): Finding[] {
-  const findings: Finding[] = [];
+  const findings: RawFinding[] = [];
 
   // --- Repeated file reads -------------------------------------------------
   const repeatedReads = detectRepeatedReads(trace);
@@ -503,9 +608,8 @@ function extractFindings(trace: Trace, metrics: TraceMetrics): Finding[] {
     findings.push({
       id: generateId("finding"),
       type: "missing_usage_metadata",
-      title: "Missing usage or cost metadata",
-      summary:
-        "Significant portions of the trace lack token usage or cost information, making accurate attribution impossible.",
+      title: "Exact token/cost analysis unavailable",
+      summary: USAGE_UNAVAILABLE_COPY,
       evidence: missingUsage.evidence,
       evidenceLevel,
       severity: "medium",
@@ -527,7 +631,7 @@ function extractFindings(trace: Trace, metrics: TraceMetrics): Finding[] {
     });
   }
 
-  return findings;
+  return findings.map((raw) => enrichFinding(raw, metrics));
 }
 
 /**
@@ -798,10 +902,30 @@ export async function generateBlackboxReport(trace: Trace): Promise<BlackboxRepo
         ? "medium"
         : "low";
 
+  // --- Parser confidence + rule recommendation gate ------------------------
+  const parserConfidence = computeParserConfidence(trace, metrics);
+
+  // A new workspace rule is only worth recommending when we have at least one
+  // behavioral finding with strong (observed/metadata-backed) support. Clean or
+  // weak sessions explicitly produce no rule — this is a trust feature.
+  const ruleWorthyFinding = findings.find(
+    (f) =>
+      f.category === "behavioral" &&
+      (f.evidenceSupport === "observed" || f.evidenceSupport === "metadata_backed") &&
+      f.type !== "missing_model_identity",
+  );
+  const noNewRuleRecommended = ruleWorthyFinding == null;
+  const noNewRuleReason = noNewRuleRecommended
+    ? "No high-confidence repeat patterns found. No new workspace rule recommended from this session."
+    : undefined;
+
   // --- Assemble Report -----------------------------------------------------
   const report: BlackboxReport = {
     id: generateId("report"),
     traceSessionId: trace.sessionId,
+    parserConfidence,
+    noNewRuleRecommended,
+    noNewRuleReason,
     taskSummary: trace.taskSummary ?? "Unknown task",
     generatedAt: new Date().toISOString(),
     summary,
