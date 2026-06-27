@@ -221,7 +221,18 @@ test("workspace rules UI carries no banned legacy language", () => {
   const banned = [/chain of custody/i, /cryptograph/i, /\bMTM\b/, /model-to-model/i, /real-time supervision/i, /guaranteed/i];
   for (const re of banned) assert.ok(!re.test(ui), `workspace rules UI must not contain ${re}`);
   // And it must carry the v5.1 positioning.
-  assert.match(ui, /active instructions OathLock recommends carrying into future/i);
+  assert.match(ui, /OathLock recommends carrying only active workspace rules into future agent runs/i);
+});
+
+test("export setup copy explains each supported rules artifact", () => {
+  const workspaceUi = readFileSync(resolve(process.cwd(), "src/components/product/WorkspaceRulesView.tsx"), "utf8");
+  const reportUi = readFileSync(resolve(process.cwd(), "src/components/report/RulesWorkbench.tsx"), "utf8");
+  const combined = `${workspaceUi}\n${reportUi}`;
+  assert.match(combined, /AGENTS\.md.*agent-compatible project instructions/i);
+  assert.match(combined, /CLAUDE\.md.*Claude Code project memory/i);
+  assert.match(combined, /Cursor rule.*Cursor project rules/i);
+  assert.match(combined, /Copy (instruction )?block.*past(e|ing) directly/i);
+  assert.match(combined, /OathLock recommends carrying\s+only active workspace rules into future agent runs/i);
 });
 
 test("migration guidance doc exists and references supabase-workspace-rules.sql", () => {
@@ -235,4 +246,45 @@ test("migration guidance doc exists and references supabase-workspace-rules.sql"
 
   const readme = readFileSync(resolve(process.cwd(), "README.md"), "utf8");
   assert.match(readme, /docs\/migrations\/workspace-rules-v5\.1\.md/);
+});
+
+test("production smoke test doc covers the full v5.1 loop", () => {
+  const doc = readFileSync(resolve(process.cwd(), "docs/proof/v5.1-production-smoke-test.md"), "utf8");
+  for (const phrase of [
+    "open homepage",
+    "Analyze agent session",
+    "Generate Blackbox Report",
+    "3+ specific rules",
+    "promote selected rules to workspace",
+    "promoted rules persist after refresh",
+    "retired rule is excluded",
+    "Export CLAUDE.md",
+    "Export Cursor rule",
+    "mark related rule as helped / needs review / retired",
+    "unauthenticated users are gated",
+  ]) {
+    assert.match(doc, new RegExp(phrase.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), "i"));
+  }
+});
+
+test("before-after proof template keeps claims conservative", () => {
+  const doc = readFileSync(resolve(process.cwd(), "docs/proof/v5.1-before-after-proof-template.md"), "utf8");
+  for (const phrase of [
+    "Original session name/date",
+    "Agent used",
+    "Task attempted",
+    "Observed repeat patterns",
+    "Rules generated",
+    "Rules exported to which format",
+    "Follow-up session name/date",
+    "Metrics before/after",
+    "What improved",
+    "What worsened",
+    "What was inconclusive",
+    "Which rules were kept/rewritten/retired",
+    "Evidence limitations",
+  ]) {
+    assert.match(doc, new RegExp(phrase.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), "i"));
+  }
+  assert.match(doc, /Do not claim causation unless the evidence directly proves it/i);
 });

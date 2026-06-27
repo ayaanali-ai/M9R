@@ -237,9 +237,8 @@ function RulesHero({
         {exportableCount} rule{exportableCount === 1 ? "" : "s"} ready for your next agent run
       </h2>
       <p className="mt-1 max-w-2xl text-xs leading-relaxed text-zinc-400">
-        These rules were generated from observed patterns in this session. Export them into AGENTS.md,
-        CLAUDE.md, Cursor rules, or copy them into your next prompt. Re-analyze a later session to see
-        whether they helped.
+        These rules were generated from observed patterns in this session. OathLock recommends carrying
+        only active workspace rules into future agent runs.
       </p>
 
       <div className="mt-4 flex flex-wrap items-center gap-2">
@@ -256,8 +255,9 @@ function RulesHero({
       </div>
 
       <p className="mt-3 text-[10px] leading-relaxed text-zinc-600">
-        More rules are not always better. OathLock prioritizes high-signal rules backed by observed
-        agent behavior — retire anything below that doesn&apos;t earn its place.
+        AGENTS.md is for agent-compatible project instructions. CLAUDE.md is for Claude Code project
+        memory. Cursor rule is for Cursor project rules. Copy instruction block is for pasting directly
+        into the next session.
       </p>
     </section>
   );

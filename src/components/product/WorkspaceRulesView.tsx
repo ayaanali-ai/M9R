@@ -147,8 +147,7 @@ export default function WorkspaceRulesView() {
       <section className="rounded-xl border border-white/[0.07] bg-[#0d0d0d] p-5">
         <h2 className="text-base font-semibold tracking-[-0.01em] text-zinc-100">Workspace Rules</h2>
         <p className="mt-1 max-w-2xl text-xs leading-relaxed text-zinc-500">
-          These are the active instructions OathLock recommends carrying into future AI coding-agent
-          runs. More rules are not always better — keep only rules backed by observed behavior. Retired
+          OathLock recommends carrying only active workspace rules into future agent runs. Retired
           rules are preserved for history but excluded from exports.
         </p>
 
@@ -168,6 +167,10 @@ export default function WorkspaceRulesView() {
             Include needs-review rules
           </label>
         </div>
+        <p className="mt-2 text-[10px] leading-relaxed text-zinc-600">
+          AGENTS.md: agent-compatible project instructions. CLAUDE.md: Claude Code project memory.
+          Cursor rule: Cursor project rules. Copy block: paste directly into the next session.
+        </p>
         {exportNote && <p className="mt-2 text-[11px] text-zinc-400">{exportNote}</p>}
       </section>
 
