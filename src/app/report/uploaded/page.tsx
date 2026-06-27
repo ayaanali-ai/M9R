@@ -18,7 +18,8 @@ import BackLink from "@/components/product/BackLink";
 import { generateBlackboxReport, type BlackboxReport } from "@/lib/blackbox-report";
 import { normalizeToTrace } from "@/lib/normalize-trace";
 import { computeTraceMetrics, formatTokens, formatUsd, type TraceMetrics } from "@/lib/trace-metrics";
-import { BlackboxReportView, ReportLoadingState } from "@/components/BlackboxReportView";
+import { BlackboxReportView, ReportLoadingState, WorkspaceRulesSummary } from "@/components/BlackboxReportView";
+import { coveredFindingCount } from "@/lib/agent-instructions";
 import type { Finding, Recommendation } from "@/lib/blackbox-report";
 import type { SecuritySignal } from "@/lib/oathlock";
 import { recordRun, buildRunRecord } from "@/lib/run-history";
@@ -84,8 +85,15 @@ type ViewState =
   | { kind: "error"; message: string }
   | { kind: "ready"; report: BlackboxReport; usage: TraceMetrics; fileName: string | null };
 
+/** Active-rules summary state, fetched in the background after the report loads. */
+type RulesSummary =
+  | { kind: "loading" }
+  | { kind: "ready"; activeRuleCount: number; leakTypes: string[] }
+  | { kind: "skipped" }; // not signed in / unavailable — hide the banner
+
 export default function UploadedReportPage() {
   const [state, setState] = useState<ViewState>({ kind: "loading" });
+  const [rules, setRules] = useState<RulesSummary>({ kind: "loading" });
   // Guard against React 18 StrictMode double-invocation consuming the hand-off
   // twice (takePendingTrace clears storage on read).
   const startedRef = useRef(false);
@@ -120,6 +128,24 @@ export default function UploadedReportPage() {
         );
 
         setState({ kind: "ready", report, usage, fileName: pending.fileName });
+
+        // Fetch the user's active rules so we can show an honest "your rules
+        // already guard N of this run's patterns" banner. Best-effort: any
+        // failure (e.g. not signed in) simply hides the banner.
+        try {
+          const res = await fetch("/api/rules");
+          if (res.ok) {
+            const json = (await res.json()) as { rules?: Array<{ leakType?: string }> };
+            const leakTypes = (json.rules ?? [])
+              .map((r) => r.leakType)
+              .filter((t): t is string => Boolean(t));
+            setRules({ kind: "ready", activeRuleCount: json.rules?.length ?? 0, leakTypes });
+          } else {
+            setRules({ kind: "skipped" });
+          }
+        } catch {
+          setRules({ kind: "skipped" });
+        }
       } catch (err) {
         setState({
           kind: "error",
@@ -187,9 +213,23 @@ export default function UploadedReportPage() {
 
             <UsagePanel usage={state.usage} />
 
+            {/* Cumulative workspace-rules banner — hidden when rules are unavailable. */}
+            {rules.kind !== "skipped" && (
+              <WorkspaceRulesSummary
+                loading={rules.kind === "loading"}
+                activeRuleCount={rules.kind === "ready" ? rules.activeRuleCount : 0}
+                coveredInThisRun={
+                  rules.kind === "ready" ? coveredFindingCount(state.report, rules.leakTypes) : 0
+                }
+                findingCount={state.report.findings.length}
+              />
+            )}
+
             <BlackboxReportView
               report={state.report}
               label="Blackbox Report"
+              // Real run metrics power the honest per-finding "Expected impact" lines.
+              metrics={state.usage}
               // Saving a recommendation as a rule persists it to the Rules section.
               onCreateRule={(item) => persistRule(state.report, item)}
               // MTM signals become one-click "adjustments" → guarding rules.
