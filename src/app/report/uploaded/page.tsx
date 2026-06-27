@@ -24,7 +24,7 @@ import { coveredFindingCount } from "@/lib/agent-instructions";
 import type { Finding, Recommendation } from "@/lib/blackbox-report";
 import type { SecuritySignal, Trace } from "@/lib/oathlock";
 import { recordRun, buildRunRecord } from "@/lib/run-history";
-import { takePendingTrace } from "@/lib/trace-handoff";
+import { takePendingTrace, type AgentKind } from "@/lib/trace-handoff";
 
 /**
  * Persist a recommendation/finding as a rule via POST /api/rules.
@@ -84,7 +84,7 @@ type ViewState =
   | { kind: "loading" }
   | { kind: "empty" }
   | { kind: "error"; message: string }
-  | { kind: "ready"; report: BlackboxReport; usage: TraceMetrics; trace: Trace; fileName: string | null };
+  | { kind: "ready"; report: BlackboxReport; usage: TraceMetrics; trace: Trace; fileName: string | null; agent: AgentKind | null };
 
 /** Active-rules summary state, fetched in the background after the report loads. */
 type RulesSummary =
@@ -128,7 +128,7 @@ export default function UploadedReportPage() {
           }),
         );
 
-        setState({ kind: "ready", report, usage, trace, fileName: pending.fileName });
+        setState({ kind: "ready", report, usage, trace, fileName: pending.fileName, agent: pending.agent ?? null });
 
         // Fetch the user's active rules so we can show an honest "your rules
         // already guard N of this run's patterns" banner. Best-effort: any
@@ -221,6 +221,7 @@ export default function UploadedReportPage() {
               metrics={state.usage}
               trace={state.trace}
               sessionName={state.fileName ?? state.report.taskSummary}
+              nextAgent={state.agent}
             />
 
             {/* Cumulative workspace-rules banner — hidden when rules are unavailable. */}

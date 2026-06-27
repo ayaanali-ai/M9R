@@ -18,7 +18,7 @@ import HomeDemo from "@/components/HomeDemo";
  * text-muted, mono eyebrows, #1a1a1a dividers).
  */
 
-const PRIMARY_CTA = { href: "/dashboard#quick-upload", label: "Analyze agent session" };
+const PRIMARY_CTA = { href: "/analyze", label: "Analyze agent session" };
 const SECONDARY_CTA = { href: "/report/sample", label: "View sample Blackbox Report" };
 
 export default function Home() {
@@ -94,7 +94,8 @@ function Hero() {
           </div>
 
           <p className="mt-4 font-mono text-xs text-muted">
-            Paste a Claude / Cursor / Codex transcript, or upload a trace as JSON. No instrumentation.
+            Paste or upload a Claude, Cursor, Codex, or other coding-agent session. OathLock finds
+            repeat patterns, creates workspace rules, and checks whether future runs improve.
           </p>
         </div>
 
