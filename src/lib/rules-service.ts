@@ -14,6 +14,7 @@
 
 import { supabase } from "@/lib/supabase";
 import { createClient } from "@/lib/supabase/server";
+import { resolveActiveOrDefaultProjectId } from "@/lib/projects-service";
 
 // ---------------------------------------------------------------------------
 // Errors
@@ -249,8 +250,9 @@ const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
  *
  * Runs as the **signed-in user** (cookie session) so the rule is owned
  * correctly and RLS applies. `rules.project_id` and `rules.created_by` are
- * NOT NULL, so we resolve the user's default project (creating one on first
- * use) rather than asking the UI to supply raw UUIDs.
+ * NOT NULL, so we resolve the user's *active* workspace — falling back to their
+ * default and creating one on first use — rather than asking the UI to supply
+ * raw UUIDs. See resolveActiveOrDefaultProjectId in projects-service.
  *
  * The source report id is stored only when it's a real UUID — client-generated
  * report ids (from in-browser analysis that was never persisted) are dropped,
@@ -277,7 +279,14 @@ export async function createRule(input: CreateRuleInput): Promise<RuleListItem> 
     throw new RulesServiceError("Sign in to save a rule.", "UNAUTHENTICATED", 401);
   }
 
-  const projectId = await resolveDefaultProjectId(db, user.id);
+  // Use the workspace the user is actually looking at (active cookie), falling
+  // back to their default — creating one on first use. Self-heals a missing
+  // public.users row so this never fails with "Could not resolve a workspace".
+  const projectId = await resolveActiveOrDefaultProjectId(db, {
+    id: user.id,
+    email: user.email,
+    name: (user.user_metadata?.name as string | undefined) ?? null,
+  });
 
   const sourceReportIds =
     input.sourceReportId && UUID_RE.test(input.sourceReportId) ? [input.sourceReportId] : [];
@@ -308,35 +317,6 @@ export async function createRule(input: CreateRuleInput): Promise<RuleListItem> 
     throw new RulesServiceError("Failed to save the rule.", "CREATE_FAILED", 500);
   }
   return mapRow(data as unknown as RuleRow);
-}
-
-/**
- * Find the user's first (oldest) active project, creating a "Default workspace"
- * project on first use so rule creation never dead-ends on a missing project.
- */
-async function resolveDefaultProjectId(
-  db: NonNullable<Awaited<ReturnType<typeof createClient>>>,
-  userId: string,
-): Promise<string> {
-  const { data: existing } = await db
-    .from("projects")
-    .select("id")
-    .eq("owner_id", userId)
-    .is("deleted_at", null)
-    .order("created_at", { ascending: true })
-    .limit(1)
-    .maybeSingle();
-  if (existing?.id) return existing.id as string;
-
-  const { data: created, error } = await db
-    .from("projects")
-    .insert({ owner_id: userId, name: "Default workspace" })
-    .select("id")
-    .single();
-  if (error || !created) {
-    throw new RulesServiceError("Could not resolve a workspace for the rule.", "NO_PROJECT", 500);
-  }
-  return created.id as string;
 }
 
 // ---------------------------------------------------------------------------

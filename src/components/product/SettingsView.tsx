@@ -51,7 +51,10 @@ export default function SettingsView({ email, userId }: { email: string; userId:
 /* -------------------------------------------------------------------------- */
 
 function AccountSection({ email, userId, initial }: { email: string; userId: string; initial: string }) {
+  const router = useRouter();
   const [copied, setCopied] = useState(false);
+  const [ensuring, setEnsuring] = useState(false);
+  const [ensureNotice, setEnsureNotice] = useState<string | null>(null);
 
   async function copyId() {
     try {
@@ -60,6 +63,29 @@ function AccountSection({ email, userId, initial }: { email: string; userId: str
       setTimeout(() => setCopied(false), 1400);
     } catch {
       /* clipboard may be unavailable; ignore */
+    }
+  }
+
+  // One-click repair: guarantees a "Default workspace" exists for this account.
+  // Useful for users created before the signup trigger reliably provisioned one.
+  async function ensureDefaultWorkspace() {
+    setEnsuring(true);
+    setEnsureNotice(null);
+    try {
+      const res = await fetch("/api/projects/ensure-default", { method: "POST" });
+      const json = (await res.json().catch(() => ({}))) as {
+        ok?: boolean;
+        error?: string;
+        project?: { name: string };
+      };
+      if (!res.ok || !json.ok) {
+        setEnsureNotice(json.error || "Couldn't ensure a workspace.");
+        return;
+      }
+      setEnsureNotice(`Workspace ready: ${json.project?.name ?? "Default workspace"}.`);
+      router.refresh();
+    } finally {
+      setEnsuring(false);
     }
   }
 
@@ -86,6 +112,20 @@ function AccountSection({ email, userId, initial }: { email: string; userId: str
           </div>
         </Row>
       </dl>
+
+      {/* Workspace repair — idempotent guarantee that a Default workspace exists. */}
+      <div className="mt-5 flex flex-wrap items-center justify-between gap-3 border-t border-white/[0.06] pt-5">
+        <div>
+          <div className="text-sm text-zinc-200">Default workspace</div>
+          <p className="mt-0.5 text-[11px] text-zinc-600">
+            Ensure your account has a workspace for traces and rules. Safe to run anytime.
+          </p>
+        </div>
+        <button onClick={ensureDefaultWorkspace} disabled={ensuring} className="settings-btn">
+          {ensuring ? "Checking…" : "Ensure Default Workspace"}
+        </button>
+      </div>
+      {ensureNotice && <p className="mt-2.5 text-[11px] text-zinc-400">{ensureNotice}</p>}
     </Section>
   );
 }
