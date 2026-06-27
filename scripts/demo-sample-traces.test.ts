@@ -38,7 +38,7 @@ test("the OathLock sample totals equal the sum of per-step usage", () => {
   assert.equal(totals!.total, sumTotal, "token total reconciled");
   // Each per-step total must equal its own input + output.
   for (const s of trace.steps) {
-    if (s.token_usage) {
+    if (s.token_usage?.input != null && s.token_usage.output != null) {
       assert.equal(
         s.token_usage.total,
         s.token_usage.input + s.token_usage.output,

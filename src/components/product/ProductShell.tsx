@@ -15,7 +15,8 @@ import type { ProjectItem } from "@/lib/projects-service";
 const items = [
   ["/dashboard", "Dashboard", "grid"],
   ["/dashboard/traces", "Reports", "trace"],
-  ["/dashboard/rules", "Rules", "rule"],
+  ["/dashboard/rules", "Report Rules", "rule"],
+  ["/dashboard/workspace-rules", "Workspace Rules", "rule"],
   ["/dashboard/settings", "Settings", "settings"],
 ] as const;
 

@@ -16,14 +16,24 @@
  * Pure module (no DOM/IO).
  */
 
-import type { GeneratedRule } from "@/lib/generated-rules";
+import type { GeneratedRule, RuleType } from "@/lib/generated-rules";
 import { RULE_TYPE_LABELS } from "@/lib/generated-rules";
 
 export type RulesFileFormat = "agents" | "claude" | "cursor" | "plain";
 
 export interface RulesFileMeta {
-  /** Source session name or id, when known. */
+  /** Source session name or id, when known (report-local exports). */
   sessionName?: string | null;
+  /** Workspace name, for workspace-scoped exports. */
+  workspaceName?: string | null;
+  /**
+   * Export context. "session" → report-local rules from a single run.
+   * "workspace" → the active persisted workspace ruleset. Controls titles,
+   * grouping, and what counts as exportable. Defaults to "session".
+   */
+  scope?: "session" | "workspace";
+  /** Include needs-review rules in addition to active ones. Default false. */
+  includeNeedsReview?: boolean;
   /** Override the generated date (defaults to today). Mostly for tests. */
   date?: string;
 }
@@ -193,19 +203,155 @@ function plainBody(rules: GeneratedRule[], meta?: RulesFileMeta): string {
   return lines.join("\n");
 }
 
+// --- Workspace-scoped exports -----------------------------------------------
+
+const WORKSPACE_PURPOSE =
+  "These are the active instructions OathLock recommends carrying into future AI coding-agent runs, promoted from observed sessions. Retired and needs-review rules are excluded by default.";
+
+/** Rules eligible for a workspace export: active, plus needs-review when asked. */
+function exportableWorkspaceRules(rules: GeneratedRule[], meta?: RulesFileMeta): GeneratedRule[] {
+  return rules.filter(
+    (r) => r.status === "active" || (meta?.includeNeedsReview && r.status === "needs_review"),
+  );
+}
+
+function workspaceHeaderLine(meta?: RulesFileMeta): string {
+  const name = meta?.workspaceName?.trim() || "(unnamed workspace)";
+  return `> OathLock Workspace Rules · workspace: ${name} · generated ${today(meta)}.`;
+}
+
+/** Group rules by rule type, preserving first-seen order of the types. */
+function groupByType(rules: GeneratedRule[]): Array<[string, GeneratedRule[]]> {
+  const groups = new Map<string, GeneratedRule[]>();
+  for (const r of rules) {
+    const list = groups.get(r.ruleType) ?? [];
+    list.push(r);
+    groups.set(r.ruleType, list);
+  }
+  return [...groups.entries()];
+}
+
+function workspaceMarkdownBody(title: string, rules: GeneratedRule[], meta?: RulesFileMeta): string {
+  const active = exportableWorkspaceRules(rules, meta);
+  const lines: string[] = [];
+
+  lines.push(`# ${title}`);
+  lines.push("");
+  lines.push(workspaceHeaderLine(meta));
+  lines.push("");
+  lines.push(WORKSPACE_PURPOSE);
+  lines.push("");
+  lines.push(`**${active.length} active rule${active.length === 1 ? "" : "s"}.** ${EVIDENCE_WARNING}`);
+  lines.push("");
+
+  if (active.length === 0) {
+    lines.push("_No active workspace rules yet. Promote rules from a Blackbox Report to populate this._");
+    lines.push("");
+  } else {
+    for (const [type, group] of groupByType(active)) {
+      lines.push(`## ${RULE_TYPE_LABELS[type as RuleType] ?? type}`);
+      lines.push("");
+      for (const rule of group) lines.push(ruleBullet(rule));
+      lines.push("");
+    }
+  }
+
+  lines.push("## Verification protocol");
+  lines.push("");
+  for (const item of VERIFICATION_PROTOCOL) lines.push(`- ${item}`);
+  lines.push("");
+
+  lines.push("## Keep these rules honest");
+  lines.push("");
+  lines.push(`- ${REVIEW_REMINDER}`);
+  lines.push("- Retired rules are preserved for history but excluded from this export.");
+  lines.push("");
+
+  return lines.join("\n");
+}
+
+function workspaceCursorBody(rules: GeneratedRule[], meta?: RulesFileMeta): string {
+  const active = exportableWorkspaceRules(rules, meta);
+  const lines: string[] = [];
+  lines.push("---");
+  lines.push("description: OathLock workspace rules — active instructions for AI coding-agent runs");
+  lines.push("globs:");
+  lines.push("alwaysApply: true");
+  lines.push("---");
+  lines.push("");
+  lines.push(`# OathLock Workspace Rules (generated ${today(meta)})`);
+  lines.push("");
+  lines.push(WORKSPACE_PURPOSE);
+  lines.push("");
+  if (active.length === 0) {
+    lines.push("- (no active workspace rules yet)");
+  } else {
+    for (const [type, group] of groupByType(active)) {
+      lines.push(`## ${RULE_TYPE_LABELS[type as RuleType] ?? type}`);
+      for (const rule of group) lines.push(`- ${rule.body}`);
+      lines.push("");
+    }
+  }
+  lines.push("## Verification");
+  for (const item of VERIFICATION_PROTOCOL) lines.push(`- ${item}`);
+  lines.push("");
+  lines.push(`> ${REVIEW_REMINDER}`);
+  return lines.join("\n");
+}
+
+function workspacePlainBody(rules: GeneratedRule[], meta?: RulesFileMeta): string {
+  const active = exportableWorkspaceRules(rules, meta);
+  const lines: string[] = [];
+  lines.push("=== OATHLOCK WORKSPACE RULES ===");
+  lines.push(`# ${active.length} active rule(s) · generated ${today(meta)}`);
+  lines.push("");
+  if (active.length === 0) {
+    lines.push("* (no active workspace rules yet)");
+  } else {
+    for (const rule of active) lines.push(`* ${rule.body}`);
+  }
+  lines.push("");
+  lines.push("# Verification protocol");
+  for (const item of VERIFICATION_PROTOCOL) lines.push(`* ${item}`);
+  lines.push("");
+  lines.push(`# ${REVIEW_REMINDER}`);
+  lines.push("# Retired rules are preserved for history but excluded from exports.");
+  lines.push("=== END OATHLOCK WORKSPACE RULES ===");
+  return lines.join("\n");
+}
+
 // --- Public API -------------------------------------------------------------
 
-/** Generate a single rules artifact in the requested format. */
+/**
+ * Generate a single rules artifact in the requested format. The export context
+ * (meta.scope) selects report-local titling ("OathLock Rules From This Session")
+ * vs workspace titling ("OathLock Workspace Rules", grouped, active-only).
+ */
 export function generateRulesFile(
   format: RulesFileFormat,
   rules: GeneratedRule[],
   meta?: RulesFileMeta,
 ): RulesFile {
+  const workspace = meta?.scope === "workspace";
+
+  if (workspace) {
+    switch (format) {
+      case "agents":
+        return { format, filename: "AGENTS.md", content: workspaceMarkdownBody("OathLock Workspace Rules", rules, meta) };
+      case "claude":
+        return { format, filename: "CLAUDE.md", content: workspaceMarkdownBody("OathLock Workspace Rules", rules, meta) };
+      case "cursor":
+        return { format, filename: ".cursor/rules/oathlock.mdc", content: workspaceCursorBody(rules, meta) };
+      case "plain":
+        return { format, filename: "oathlock-workspace-rules.txt", content: workspacePlainBody(rules, meta) };
+    }
+  }
+
   switch (format) {
     case "agents":
-      return { format, filename: "AGENTS.md", content: markdownBody("Agent Rules", rules, meta) };
+      return { format, filename: "AGENTS.md", content: markdownBody("OathLock Rules From This Session", rules, meta) };
     case "claude":
-      return { format, filename: "CLAUDE.md", content: markdownBody("Project Rules for Claude", rules, meta) };
+      return { format, filename: "CLAUDE.md", content: markdownBody("OathLock Rules From This Session", rules, meta) };
     case "cursor":
       return { format, filename: ".cursor/rules/oathlock.mdc", content: cursorBody(rules, meta) };
     case "plain":

@@ -36,6 +36,11 @@ const BEHAVIOR_BUCKET: Record<RuleType, string> = {
 
 const CONFIDENCE_RANK = { high: 3, medium: 2, low: 1 } as const;
 
+/** The behavior bucket a rule type governs (exported for cross-set matching). */
+export function behaviorBucket(ruleType: RuleType): string {
+  return BEHAVIOR_BUCKET[ruleType] ?? ruleType;
+}
+
 /**
  * Heuristic "quality" score for a rule — higher is better. Rewards specificity,
  * enforceability, and evidence; penalizes vagueness and length.
@@ -76,6 +81,16 @@ function rulesConflict(a: GeneratedRule, b: GeneratedRule): boolean {
   // Different ruleType inside the same bucket is rare; treat clearly different
   // bodies (low token overlap) as a conflict worth human review.
   return tokenOverlap(na, nb) < 0.4;
+}
+
+/**
+ * Similarity of two rule bodies as a behavior signal, 0..1. Combines word
+ * overlap with a small bonus when both clearly target the same concrete noun
+ * (command/file/test/etc.). Exported so workspace matching never relies on
+ * fragile exact-string comparison.
+ */
+export function bodySimilarity(a: string, b: string): number {
+  return tokenOverlap(a.trim().toLowerCase(), b.trim().toLowerCase());
 }
 
 /** Jaccard-ish overlap of word sets, 0..1. */

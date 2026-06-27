@@ -14,12 +14,12 @@ export default function DashboardRulesPage() {
   return (
     <>
       <PageHeader
-        eyebrow="Workspace"
-        title="Rules"
-        description="Persistent controls created from report recommendations — edit, toggle, or remove them."
+        eyebrow="Reports"
+        title="Report Rules"
+        description="Detector-style controls created from individual report recommendations. For the persistent agent instructions OathLock carries into future runs, see Workspace Rules."
         action={
-          <Link href="/dashboard#quick-upload" className="product-secondary">
-            Generate a report
+          <Link href="/dashboard/workspace-rules" className="product-secondary">
+            Go to Workspace Rules
           </Link>
         }
       />
