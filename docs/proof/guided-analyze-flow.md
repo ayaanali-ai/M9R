@@ -86,3 +86,13 @@ later, opt-in, and repo-scoped — never as the first thing a new user must do.
 
 Each rung is explicit and opt-in. None of them turn OathLock into a silent
 monitor, an auto-uploader, or an enterprise control plane.
+
+## Supported input formats
+
+The upload/paste flow accepts `.json`, `.jsonl`, `.md`, `.txt`, `.log`, and
+pasted raw text. The UI copy is format-agnostic ("Drop a session file or paste a
+transcript") and shows the detected format, source, and expected quality before
+analysis. See [markdown-raw-ingestion](./markdown-raw-ingestion.md) for the
+detection/normalization pipeline and
+[session-source-quality](./session-source-quality.md) for how source quality
+gates rule generation.

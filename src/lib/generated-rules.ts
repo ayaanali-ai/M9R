@@ -197,6 +197,18 @@ export function generateRulesFromReport(
   const now = new Date().toISOString();
   const rules: GeneratedRule[] = [];
 
+  // Source-quality gate: honest inputs only mint active rules when the evidence
+  // is strong enough. "limited" inputs can suggest rules but never as active;
+  // "insufficient" inputs produce no rules at all.
+  const quality = report.inputProfile?.sourceQuality;
+  const allowAnyRule = quality !== "insufficient";
+  const allowActiveRule = quality !== "limited" && allowAnyRule;
+  if (!allowAnyRule) return rules;
+
+  /** Apply the source-quality ceiling on top of the per-finding evidence gate. */
+  const capStatus = (status: RuleStatus): RuleStatus =>
+    !allowActiveRule && status === "active" ? "needs_review" : status;
+
   for (const finding of report.findings) {
     const bp = FINDING_BLUEPRINTS[finding.type];
     if (!bp) continue;
@@ -215,7 +227,7 @@ export function generateRulesFromReport(
       sourceFindingId: finding.id,
       expectedPrevention: bp.expectedPrevention,
       createdAt: now,
-      status: gate.status,
+      status: capStatus(gate.status),
       lastSeenAt: now,
     });
   }
@@ -234,7 +246,7 @@ export function generateRulesFromReport(
       sourceFindingId: signal.id,
       expectedPrevention: bp.expectedPrevention,
       createdAt: now,
-      status: statusForConfidence(confidence),
+      status: capStatus(statusForConfidence(confidence)),
       lastSeenAt: now,
     });
   }
@@ -255,7 +267,7 @@ export function generateRulesFromReport(
       sourceFindingId: null,
       expectedPrevention: VERIFICATION_BLUEPRINT.expectedPrevention,
       createdAt: now,
-      status: "active",
+      status: capStatus("active"),
       lastSeenAt: now,
     });
   }

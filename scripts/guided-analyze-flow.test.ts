@@ -62,7 +62,7 @@ test('"trace" is not the primary first-time wording on the analyze page', () => 
 
 test("guided flow uses session-first vocabulary in its steps", () => {
   const flow = read("src/components/product/GuidedAnalyze.tsx");
-  assert.match(flow, /Analyze an agent session/);
+  assert.match(flow, /Drop a session file or paste a transcript/);
   assert.match(flow, /Paste session/);
   assert.match(flow, /Upload session file/);
   assert.match(flow, /Try sample session/);

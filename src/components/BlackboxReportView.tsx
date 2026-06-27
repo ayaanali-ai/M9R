@@ -468,6 +468,8 @@ export function BlackboxReportView({
           <ReportMetric label="Open actions" value={report.recommendations.length} detail="Recommended next steps" />
         </div>
 
+        <InputProfileStrip report={report} />
+
         <ParserConfidenceStrip report={report} />
 
         {/* The headline "this actually helps" CTA — copy rules into the next run. */}
@@ -849,6 +851,62 @@ const PARSER_CONFIDENCE_TONE: Record<string, string> = {
  * Parser-confidence strip — shown at the top of every report so the reader can
  * verify what OathLock actually extracted before trusting any finding.
  */
+/**
+ * Honest "how this session came in" strip: input format, detected source,
+ * source quality, what was extracted, and what is unavailable. Uses only the
+ * detection profile — never claims exact cost/tokens without metadata.
+ */
+function InputProfileStrip({ report }: { report: BlackboxReport }) {
+  const ip = report.inputProfile;
+  if (!ip) return null;
+  const qualityTone =
+    ip.sourceQuality === "strong"
+      ? "border-emerald-500/30 text-emerald-300"
+      : ip.sourceQuality === "medium"
+        ? "border-amber-500/30 text-amber-300"
+        : ip.sourceQuality === "limited"
+          ? "border-orange-500/30 text-orange-300"
+          : "border-zinc-600/40 text-zinc-400";
+
+  return (
+    <div className="mt-6 rounded-xl border border-white/[0.08] bg-white/[0.02] p-4">
+      <div className="flex flex-wrap items-center gap-2">
+        <span className="rounded-md border border-white/10 px-2 py-0.5 font-mono text-[10px] uppercase tracking-[0.14em] text-zinc-300">
+          Input format: {ip.formatLabel}
+        </span>
+        <span className="rounded-md border border-white/10 px-2 py-0.5 font-mono text-[10px] uppercase tracking-[0.14em] text-zinc-300">
+          Source: {ip.sourceLabel}
+        </span>
+        <span className={`rounded-md border px-2 py-0.5 font-mono text-[10px] uppercase tracking-[0.14em] ${qualityTone}`}>
+          Source quality: {ip.sourceQualityLabel}
+        </span>
+      </div>
+      <div className="mt-3 grid gap-3 sm:grid-cols-2">
+        {ip.extracted.length > 0 && (
+          <div>
+            <div className="text-[9px] uppercase tracking-[0.14em] text-zinc-500">Extracted</div>
+            <ul className="mt-1 space-y-0.5 text-[11px] text-zinc-300">
+              {ip.extracted.map((e, i) => (
+                <li key={i}>• {e}</li>
+              ))}
+            </ul>
+          </div>
+        )}
+        {ip.unavailable.length > 0 && (
+          <div>
+            <div className="text-[9px] uppercase tracking-[0.14em] text-zinc-500">Unavailable</div>
+            <ul className="mt-1 space-y-0.5 text-[11px] text-zinc-500">
+              {ip.unavailable.map((e, i) => (
+                <li key={i}>• {e}</li>
+              ))}
+            </ul>
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}
+
 function ParserConfidenceStrip({ report }: { report: BlackboxReport }) {
   const pc = report.parserConfidence;
   if (!pc) return null;

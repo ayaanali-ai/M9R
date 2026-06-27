@@ -51,8 +51,8 @@ export default function GuidedAnalyze() {
   const redaction = useMemo(() => redactSession(rawText), [rawText]);
   // Inspection of the REDACTED text — the report only ever sees redacted input.
   const inspection = useMemo(
-    () => inspectTraceInput(redaction.redactedText),
-    [redaction.redactedText],
+    () => inspectTraceInput(redaction.redactedText, fileName),
+    [redaction.redactedText, fileName],
   );
   const detected = useMemo(() => detectAgentFromText(rawText), [rawText]);
 
@@ -98,11 +98,18 @@ export default function GuidedAnalyze() {
 
       {step === 1 && (
         <section className="guided-card">
-          <h2 className="guided-h2">Analyze an agent session</h2>
+          <h2 className="guided-h2">Drop a session file or paste a transcript</h2>
           <p className="guided-sub">
-            Paste or upload a Claude, Cursor, Codex, or other coding-agent session. No setup, no
-            install — OathLock parses what it can and labels evidence confidence honestly.
+            Upload a Claude Code export, Codex transcript, Cursor session text, JSON trace, or raw
+            coding-agent transcript. No setup, no install — OathLock parses what it can and labels
+            evidence confidence honestly.
           </p>
+          <ul className="mt-3 space-y-1 text-[11px] text-zinc-500">
+            <li>• Claude Code CLI: <code className="text-zinc-400">/export oathlock-session.md</code></li>
+            <li>• Codex CLI: transcript / session output</li>
+            <li>• Cursor: Agent / Composer session text</li>
+            <li>• Structured trace: JSON / JSONL</li>
+          </ul>
 
           <div className="mt-4 inline-flex rounded-lg bg-white/[0.04] p-0.5 text-xs font-medium">
             {(["paste", "file", "sample"] as const).map((m) => (
@@ -255,6 +262,27 @@ export default function GuidedAnalyze() {
             OathLock redacted likely secrets before analysis. Review the redacted session below — this
             is exactly what will be analyzed.
           </p>
+
+          {(inspection.state === "valid" || inspection.state === "warning") && (
+            <div className="mt-3 rounded-lg border border-white/[0.08] bg-white/[0.02] px-3 py-2.5 text-[11px]">
+              <div className="flex flex-wrap items-center gap-x-4 gap-y-1">
+                <span className="text-zinc-400">
+                  Detected format:{" "}
+                  <span className="font-medium text-zinc-200">{inspection.detection.formatLabel}</span>
+                </span>
+                <span className="text-zinc-400">
+                  Source:{" "}
+                  <span className="font-medium text-zinc-200">{inspection.detection.sourceLabel}</span>
+                </span>
+                <span className="text-zinc-400">
+                  Expected quality:{" "}
+                  <span className="font-medium text-zinc-200">
+                    {inspection.detection.sourceQualityLabel}
+                  </span>
+                </span>
+              </div>
+            </div>
+          )}
 
           <RedactionPanel redaction={redaction} />
 

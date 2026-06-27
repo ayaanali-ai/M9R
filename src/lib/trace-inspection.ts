@@ -11,7 +11,11 @@
 
 import { normalizeToTrace } from "@/lib/normalize-trace";
 import { computeTraceMetrics } from "@/lib/trace-metrics";
-import { parseRawOutput } from "@/lib/raw-trace-parser";
+import { normalizeRawSession } from "@/lib/raw-session-normalizer";
+import {
+  detectSessionInput,
+  type SessionInputDetection,
+} from "@/lib/session-input-detection";
 
 // Keep in sync with MAX_TRACE_BYTES on the server (2 MB).
 export const MAX_TRACE_BYTES = 2_000_000;
@@ -36,6 +40,8 @@ export type Inspection =
       costIsEstimated: boolean;
       /** How the trace was obtained: structured JSON, or parsed from raw output. */
       source: "json" | "raw";
+      /** Detected input format / source / source-quality for the UI + report. */
+      detection: SessionInputDetection;
       /**
        * The JSON string to actually hand off to the report. For JSON input this
        * is the original text; for raw output it's the *parsed* trace JSON.
@@ -52,7 +58,7 @@ export function canGenerate(inspection: Inspection): boolean {
  * Instant, client-side structural validation. Mirrors (loosely) the server's
  * checks and returns a friendly, specific message plus a metadata preview.
  */
-export function inspectTraceInput(raw: string): Inspection {
+export function inspectTraceInput(raw: string, fileName?: string | null): Inspection {
   if (!raw.trim()) return { state: "idle" };
 
   // Size is measured the same way the server does (UTF-8 byte length).
@@ -64,70 +70,47 @@ export function inspectTraceInput(raw: string): Inspection {
     };
   }
 
-  // Try structured JSON first. If it isn't usable trace JSON, fall back to
-  // parsing it as raw agent/terminal output (the "vibe coder" path).
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(raw);
-  } catch {
-    return inspectRaw(raw, sizeBytes);
-  }
+  // One front door: detect the input format/source, then normalize into a
+  // trace. This unifies JSON, JSONL, Claude Code markdown, and raw text without
+  // forking the report logic. If JSON parsing fails, we DON'T hard-fail — the
+  // normalizer falls back to raw-text handling.
+  const detection = detectSessionInput(raw, fileName ?? null);
+  const result = normalizeRawSession(raw, fileName ?? null, detection);
 
-  const obj = parsed && typeof parsed === "object" && !Array.isArray(parsed) ? (parsed as Record<string, unknown>) : null;
-  const steps = obj?.steps;
-  if (!obj || !Array.isArray(steps) || steps.length === 0) {
-    // Valid JSON, but not a trace (e.g. a raw provider response). Raw-parse it.
-    return inspectRaw(raw, sizeBytes);
-  }
-
-  const sessionId =
-    typeof obj.session_id === "string"
-      ? obj.session_id
-      : typeof obj.sessionId === "string"
-        ? obj.sessionId
-        : null;
-  const taskSummary =
-    typeof obj.task_summary === "string"
-      ? obj.task_summary
-      : typeof obj.taskSummary === "string"
-        ? obj.taskSummary
-        : null;
-
-  const metrics = safeMetrics(parsed);
-  const base = {
-    stepCount: steps.length,
-    sessionId,
-    taskSummary,
-    sizeBytes,
-    source: "json" as const,
-    handoffJson: raw,
-    ...metrics,
-  };
-  if (!sessionId) {
-    return { state: "warning", message: "Valid — but no session_id, so a placeholder will be used.", ...base };
-  }
-  return { state: "valid", message: "Looks like a valid trace.", ...base };
-}
-
-/**
- * Inspect non-JSON (or non-trace-JSON) input by parsing it as raw output. On
- * success we carry the *parsed* trace JSON as the hand-off payload.
- */
-function inspectRaw(raw: string, sizeBytes: number): Inspection {
-  const result = parseRawOutput(raw);
   if (!result.ok || !result.trace) {
-    return { state: "invalid", message: result.note };
+    return {
+      state: "invalid",
+      message:
+        result.note ||
+        "This did not parse as structured JSON, so OathLock analyzed it as raw session text — but no commands, edits, or tool activity were visible.",
+    };
   }
+
   const handoffJson = JSON.stringify(result.trace);
   const trace = result.trace as { task_summary?: string; session_id?: string };
+  const isJson = detection.format === "structured_json" || detection.format === "jsonl";
+  const sessionId = trace.session_id ?? null;
+
+  // Structured JSON with a session id is the "valid" happy path; everything
+  // else is a soft "warning" so the user notices it was raw/markdown-parsed.
+  const state: "valid" | "warning" = isJson && sessionId ? "valid" : "warning";
+  const message = isJson
+    ? sessionId
+      ? "Looks like a valid trace."
+      : "Valid — but no session_id, so a placeholder will be used."
+    : result.note;
+
   return {
-    state: "warning", // raw-parsed traces carry no usage data — flag as a soft note
-    message: result.note,
-    stepCount: result.stepCount,
-    sessionId: trace.session_id ?? null,
+    state,
+    message,
+    stepCount: Array.isArray((result.trace as Record<string, unknown>).steps)
+      ? ((result.trace as Record<string, unknown>).steps as unknown[]).length
+      : 0,
+    sessionId,
     taskSummary: trace.task_summary ?? null,
     sizeBytes,
-    source: "raw",
+    source: isJson ? "json" : "raw",
+    detection,
     handoffJson,
     ...safeMetrics(result.trace),
   };

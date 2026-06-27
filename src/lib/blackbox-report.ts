@@ -124,6 +124,13 @@ export interface BlackboxReport {
   parserConfidence: ParserConfidenceSummary;
 
   /**
+   * How the session was ingested (input format, source agent, source quality,
+   * what was/wasn't extracted). Present when the normalizer ran; absent for
+   * legacy/structured-only inputs.
+   */
+  inputProfile?: Trace["inputProfile"];
+
+  /**
    * True when the session is clean or evidence is too weak to justify any new
    * workspace rule. Prevents OathLock from inventing low-trust rules.
    */
@@ -924,6 +931,7 @@ export async function generateBlackboxReport(trace: Trace): Promise<BlackboxRepo
     id: generateId("report"),
     traceSessionId: trace.sessionId,
     parserConfidence,
+    inputProfile: trace.inputProfile,
     noNewRuleRecommended,
     noNewRuleReason,
     taskSummary: trace.taskSummary ?? "Unknown task",

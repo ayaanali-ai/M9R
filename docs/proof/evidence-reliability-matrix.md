@@ -70,3 +70,13 @@ confidence-scored.** A report is never blocked because usage metadata is missing
 - Missing metadata never suppresses behavioral findings.
 - Active workspace rules are generated only from `observed` / `metadata_backed`
   findings; `estimated` → `needs_review`; `unavailable` → no rule.
+
+## Input format & source quality
+
+Behavioral evidence reliability is independent of the input *format*: a Claude
+Code CLI markdown export, a raw `.txt` log, a JSONL transcript, and a structured
+JSON trace all flow through the same evidence-reliability model. What differs is
+**source quality**, an honest ceiling on rule generation — `insufficient` inputs
+generate no rules, `limited` inputs never generate active rules. See
+[session-source-quality](./session-source-quality.md) and
+[markdown-raw-ingestion](./markdown-raw-ingestion.md).
