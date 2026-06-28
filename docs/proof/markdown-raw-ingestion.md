@@ -106,3 +106,36 @@ analyzes it as raw session text and tells the user:
   invalid-JSON fallback, and source-quality rule gating.
 - Fixtures in `test-fixtures/sessions/`: `claude-code-export-md.md`,
   `raw-coding-session.txt`, `jsonl-session.jsonl`, `invalid-json-fallback.txt`.
+
+## Markdown exports are behavioral evidence, not billing records
+
+A Claude Code CLI `/export` is a behavioral transcript, not a usage ledger.
+OathLock treats it accordingly:
+
+- **OathLock can** analyze visible behavior from markdown exports — files read/
+  edited, repeated edits, retry loops, verification summaries, commit hashes,
+  model/working-directory context.
+- **OathLock cannot** claim exact cost or token counts without usage metadata.
+  Missing receipts are reported as a *limitation* in the source profile, never as
+  a finding, security signal, or workspace rule.
+- **Collapsed tool summaries** (e.g. “Ran 1 shell command”) limit command-level
+  claims. When command output is collapsed, the report says
+  “Verification summary present; full command output unavailable” rather than
+  inventing detail or claiming verification was missing.
+- **Missing metadata is a limitation, not a failure of the user.** The export
+  format simply does not carry receipts — that is expected, and OathLock says so
+  plainly.
+
+### What is suppressed for markdown/raw input
+
+| Over-reach                                   | Correct behavior                          |
+| -------------------------------------------- | ----------------------------------------- |
+| `claude-code → claude-app` "model handoff"   | no handoff — text mentions aren't runtime |
+| "High-volume queries to a single model"      | not shown without real call metadata      |
+| "Missing execution metadata" security signal | a profile limitation only                 |
+| "Require usage metadata" recommendation/rule | not generated                             |
+| "Verify before final response" rule          | suppressed when verification is summarized |
+
+Model handoffs and high-volume model-call findings require **structured** model
+metadata (`structured_json` / `jsonl`), where model identifiers come from real
+per-call records rather than free text.

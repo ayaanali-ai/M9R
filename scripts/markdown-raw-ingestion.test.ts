@@ -15,7 +15,8 @@ import {
   detectSessionInput,
   sourceQualityAllowsActiveRules,
 } from "../src/lib/session-input-detection.ts";
-import { normalizeRawSession } from "../src/lib/raw-session-normalizer.ts";
+import { isAcceptedSessionFile } from "../src/lib/trace-inspection.ts";
+import { normalizeRawSession, MAX_TITLE_LENGTH } from "../src/lib/raw-session-normalizer.ts";
 import { normalizeToTrace } from "../src/lib/normalize-trace.ts";
 import { computeTraceMetrics } from "../src/lib/trace-metrics.ts";
 import { generateBlackboxReport } from "../src/lib/blackbox-report.ts";
@@ -210,4 +211,144 @@ test("medium/strong quality can produce active rules when evidence supports it",
   assert.ok(sourceQualityAllowsActiveRules("medium"));
   // The raw session has a build-fix loop; an active rule should be possible.
   assert.ok(rules.length > 0);
+});
+
+// ===========================================================================
+// Correctness pass: honest reports from markdown/raw exports
+// ===========================================================================
+
+// --- 1. Upload acceptance ---------------------------------------------------
+
+test("upload accepts .json/.jsonl/.md/.txt/.log; rejects binary", () => {
+  for (const name of ["s.json", "s.jsonl", "s.md", "s.txt", "s.log"]) {
+    assert.equal(isAcceptedSessionFile(name, ""), true, name);
+  }
+  assert.equal(isAcceptedSessionFile("transcript", "text/plain"), true);
+  assert.equal(isAcceptedSessionFile("photo.png", "image/png"), false);
+  assert.equal(isAcceptedSessionFile("archive.zip", "application/zip"), false);
+});
+
+// --- 2. No false model handoffs from text mentions --------------------------
+
+test("real Claude Code export does not produce claude-code -> claude-app handoff", async () => {
+  const { report } = await ingest("claude-code-export-md.md");
+  assert.equal(report.modelHandoffs.length, 0);
+});
+
+test("pasted prompt mentioning multiple agents does not create a handoff", async () => {
+  const prompt =
+    "Compare Claude Code CLI, Claude Desktop/web (claude-app), Cursor, and Codex export paths.\n" +
+    "$ npm run build\nError: build failed\nEdited src/x.ts\n$ npm run build\nBuild succeeded";
+  const detection = detectSessionInput(prompt);
+  const result = normalizeRawSession(prompt, null, detection);
+  const report = await generateBlackboxReport(normalizeToTrace(result.trace));
+  assert.equal(report.modelHandoffs.length, 0);
+});
+
+test("structured trace with real model changes still creates a handoff", async () => {
+  const trace = normalizeToTrace({
+    schema: "oathlock.trace.v0",
+    session_id: "handoff-1",
+    steps: [
+      { step: 1, actor: "model", model: "claude-haiku-4-5" },
+      { step: 2, actor: "model", model: "claude-opus-4-8" },
+    ],
+  });
+  const report = await generateBlackboxReport(trace);
+  assert.equal(report.modelHandoffs.length, 1);
+  assert.equal(report.modelHandoffs[0].toModel, "claude-opus-4-8");
+});
+
+// --- 3. High-volume model-call findings need real call metadata -------------
+
+test("markdown export does not produce a high-volume model-call finding", async () => {
+  const { report } = await ingest("claude-code-export-md.md");
+  assert.ok(!report.securitySignals.some((s) => s.kind === "high_volume_queries"));
+});
+
+test("structured trace with repeated model calls can produce high-volume signal", async () => {
+  const steps = Array.from({ length: 10 }, (_, i) => ({
+    step: i + 1,
+    actor: "model",
+    model: "claude-opus-4-8",
+  }));
+  const report = await generateBlackboxReport(
+    normalizeToTrace({ session_id: "vol-1", steps }),
+  );
+  assert.ok(report.securitySignals.some((s) => s.kind === "high_volume_queries"));
+});
+
+// --- 4. Missing metadata is a limitation, not a finding/signal/rule ---------
+
+test("markdown export: missing token/cost shown in profile, not as finding/signal", async () => {
+  const { report, rules, metrics } = await ingest("claude-code-export-md.md");
+  // Surfaced as a limitation in the input profile.
+  assert.ok(report.inputProfile!.unavailable.some((u) => /token/i.test(u)));
+  assert.ok(report.inputProfile!.unavailable.some((u) => /cost/i.test(u)));
+  // NOT a finding, NOT a security signal, NOT a recommendation/rule.
+  assert.ok(!report.findings.some((f) => f.type === "missing_usage_metadata"));
+  assert.ok(!report.securitySignals.some((s) => /metadata/i.test(s.title)));
+  assert.ok(!report.recommendations.some((r) => /require usage metadata/i.test(r.title)));
+  assert.ok(!rules.some((r) => r.ruleType === "metadata"));
+  // Exact cost/tokens stay blocked.
+  assert.equal(metrics.hasCostData, false);
+  assert.equal(metrics.hasTokenUsage, false);
+});
+
+// --- 5. Verification detection for recap/export summaries -------------------
+
+test("real markdown fixture detects verification summary present", async () => {
+  const { report } = await ingest("claude-code-export-md.md");
+  assert.equal(report.verificationPresent, true);
+});
+
+test("markdown fixture does not generate a generic verification rule", async () => {
+  const { rules } = await ingest("claude-code-export-md.md");
+  assert.ok(!rules.some((r) => r.ruleType === "verification"));
+});
+
+test("missing-verification fixture still produces a verification rule", async () => {
+  // Failures with no verification success → the verify rule should still fire.
+  const trace = normalizeToTrace({
+    session_id: "noverify-1",
+    steps: [
+      { step: 1, shell_commands: ["npm run build"], errors: ["build failed"] },
+      { step: 2, shell_commands: ["npm run build"], errors: ["build failed"], retries: 1 },
+    ],
+  });
+  const report = await generateBlackboxReport(trace);
+  assert.equal(report.verificationPresent, false);
+  const rules = generateRulesFromReport(report, computeTraceMetrics(trace));
+  assert.ok(rules.some((r) => r.ruleType === "verification"));
+});
+
+// --- 6. Rule generation stays tight for markdown exports --------------------
+
+test("markdown fixture generates only supported visible-evidence rules", async () => {
+  const { rules } = await ingest("claude-code-export-md.md");
+  for (const r of rules) {
+    assert.ok(
+      ["edit_thrash_prevention", "context_control", "retry_prevention"].includes(r.ruleType),
+      `unexpected rule from markdown export: ${r.ruleType}`,
+    );
+    assert.ok(r.body.length > 30, "rule should be specific, not generic");
+  }
+});
+
+// --- 7. Readable report title ----------------------------------------------
+
+test("long prompt produces a short, readable report title", async () => {
+  const { trace } = await ingest("claude-code-export-md.md");
+  assert.ok(trace.taskSummary.length <= MAX_TITLE_LENGTH, trace.taskSummary);
+  assert.match(trace.taskSummary, /^Claude Code export/);
+});
+
+// --- 8. Source profile copy -------------------------------------------------
+
+test("markdown export profile lists extracted behavioral evidence", async () => {
+  const { report } = await ingest("claude-code-export-md.md");
+  const extracted = report.inputProfile!.extracted.join(" | ").toLowerCase();
+  for (const term of ["model", "working directory", "verification"]) {
+    assert.match(extracted, new RegExp(term));
+  }
 });

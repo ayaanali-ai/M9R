@@ -131,6 +131,14 @@ export interface BlackboxReport {
   inputProfile?: Trace["inputProfile"];
 
   /**
+   * True when the session shows evidence that verification (tests/build/
+   * typecheck) was actually run/summarized. Suppresses the synthesized
+   * "Verify before final response" rule so we don't claim verification was
+   * missing when a Claude Code recap clearly verified.
+   */
+  verificationPresent: boolean;
+
+  /**
    * True when the session is clean or evidence is too weak to justify any new
    * workspace rule. Prevents OathLock from inventing low-trust rules.
    */
@@ -210,6 +218,62 @@ function generateId(prefix: string): string {
  */
 function getModelName(step: Trace["steps"][number]): string | null {
   return step.model ? step.model.trim() : null;
+}
+
+/**
+ * Whether model/usage identifiers on this trace are trustworthy STRUCTURED
+ * metadata (real per-call records) rather than names scraped from free text.
+ *
+ * Markdown/raw exports surface model names because the user's prompt or pasted
+ * diff mentions them — that is NOT runtime model-call evidence. So for those
+ * inputs we do not detect model handoffs, high-volume model-call findings, or
+ * "missing usage metadata" findings/signals. Legacy/structured uploads (no
+ * inputProfile) keep their existing behavior.
+ */
+function hasStructuredModelMetadata(trace: Trace): boolean {
+  const ip = trace.inputProfile;
+  if (ip) return ip.format === "structured_json" || ip.format === "jsonl";
+  return true;
+}
+
+/** Verification-success phrases. "npm test" alone isn't success — see below. */
+const VERIFICATION_SUCCESS_RE =
+  /\b(verification (?:passed|present)|tests? pass(?:ed|ing)?|build success(?:ful)?|production build clean|all green|all \d+ pass|typecheck (?:clean|pass(?:ed)?)|build succeeded|✓ tests?|0 errors?)\b/i;
+/** Verification commands — count only when not paired with an error/failure. */
+const VERIFICATION_CMD_RE = /\b(npm (?:test|run build)|npx? tsc|tsc\b|vitest|jest|pytest|typecheck)\b/i;
+const FAILURE_NEARBY_RE = /\b(error|fail(?:ed|ure|ing)?|not defined|✗|✖|❌)\b/i;
+
+/**
+ * Whether the session shows evidence that verification (tests/build/typecheck)
+ * was actually run and summarized — so we don't tell the user "verification
+ * missing" when their Claude Code recap clearly verified.
+ *
+ * Honest: a verification COMMAND that failed (npm test → error) is not
+ * verification success. We require an explicit success phrase, an extracted
+ * "verification summary" from the input profile, or a verification command on a
+ * step with no error.
+ */
+function detectVerificationPresent(trace: Trace): boolean {
+  // 1. Input profile already extracted a verification summary (markdown export).
+  if (trace.inputProfile?.extracted.some((e) => /verif/i.test(e))) return true;
+
+  // 2. Explicit success phrasing in visible step OUTPUT only. We deliberately do
+  // NOT scan the task summary or commands — "make the tests pass" / "npm test"
+  // are requests/commands, not evidence that verification succeeded.
+  const haystacks: string[] = [];
+  for (const s of trace.steps) {
+    haystacks.push(s.toolOutputSummary ?? "", s.toolInputSummary ?? "");
+  }
+  if (haystacks.some((h) => VERIFICATION_SUCCESS_RE.test(h))) return true;
+
+  // 3. A verification command on a step that recorded no error.
+  for (const s of trace.steps) {
+    const hadError = (s.errors?.length ?? 0) > 0;
+    if (hadError) continue;
+    const text = [...(s.shellCommands ?? []), s.toolOutputSummary ?? ""].join(" ");
+    if (VERIFICATION_CMD_RE.test(text) && !FAILURE_NEARBY_RE.test(text)) return true;
+  }
+  return false;
 }
 
 /**
@@ -608,8 +672,11 @@ function extractFindings(trace: Trace, metrics: TraceMetrics): Finding[] {
   }
 
   // --- Missing usage metadata ----------------------------------------------
+  // For markdown/raw exports this is a LIMITATION surfaced in the input profile,
+  // not a finding (and never a security signal or rule). We only emit the finding
+  // for structured traces, where usage metadata is expected by schema but absent.
   const missingUsage = detectMissingUsageMetadata(trace);
-  if (missingUsage.missing) {
+  if (missingUsage.missing && hasStructuredModelMetadata(trace)) {
     const evidenceLevel = assignMissingMetadataEvidenceLevel(trace);
 
     findings.push({
@@ -619,7 +686,7 @@ function extractFindings(trace: Trace, metrics: TraceMetrics): Finding[] {
       summary: USAGE_UNAVAILABLE_COPY,
       evidence: missingUsage.evidence,
       evidenceLevel,
-      severity: "medium",
+      severity: "low",
     });
   }
 
@@ -647,6 +714,10 @@ function extractFindings(trace: Trace, metrics: TraceMetrics): Finding[] {
  * A handoff is recorded when two consecutive model-involved steps use different models.
  */
 function detectModelHandoffs(trace: Trace): ModelHandoff[] {
+  // Never infer model handoffs from text-derived model names (a prompt or pasted
+  // diff mentioning "claude-code"/"claude-app" is not a runtime transition).
+  if (!hasStructuredModelMetadata(trace)) return [];
+
   const handoffs: ModelHandoff[] = [];
   let previousModel: string | null = null;
   let previousStepNum: number | null = null;
@@ -705,22 +776,12 @@ function generateSecuritySignals(
     });
   }
 
-  // Missing metadata as a security/compliance risk (auditability)
-  const missingUsage = detectMissingUsageMetadata(trace);
-  if (missingUsage.missing) {
-    signals.push({
-      id: generateId("signal"),
-      kind: "other",
-      title: "Missing execution metadata",
-      description: "Critical usage and cost metadata is absent. This reduces auditability and makes it hard to detect anomalies or abuse.",
-      evidenceLevel: "Observed",
-      affectedSteps: [],
-      evidence: missingUsage.evidence,
-      recommendedAction: "Ensure every model call records provider usage data (tokens, model id, cost if available).",
-      severity: "medium",
-      heuristic: false,
-    });
-  }
+  // NOTE: Missing token/cost metadata is intentionally NOT a security signal.
+  // It is a data-quality limitation surfaced in the report's input/source
+  // profile and the "Exact token/cost analysis unavailable" note — not a risk,
+  // not a high-severity finding, and never a "Require usage metadata" rule. This
+  // keeps markdown/raw exports honest: missing receipts is a limitation, not a
+  // failure of the user.
 
   // Very high retry count can be a sign of stuck behavior (potential DoS on downstream tools)
   const totalRetries = trace.totals?.retries ?? 0;
@@ -819,16 +880,9 @@ function generateRecommendations(
     });
   }
 
-  const metadataSignal = signals.find((s) => s.title.includes("metadata"));
-  if (metadataSignal) {
-    recommendations.push({
-      id: generateId("rec"),
-      priority: "high",
-      title: "Require usage metadata on all model calls",
-      description: metadataSignal.recommendedAction,
-      relatedSignalIds: [metadataSignal.id],
-    });
-  }
+  // NOTE: We intentionally do not emit a "Require usage metadata" recommendation.
+  // Missing token/cost metadata is a limitation shown in the source profile, not
+  // an action item — especially for markdown/raw exports that never carry receipts.
 
   // Fallback general recommendation when nothing strong was found
   if (recommendations.length === 0) {
@@ -884,7 +938,7 @@ export async function generateBlackboxReport(trace: Trace): Promise<BlackboxRepo
   // signals (escalation, high-volume, distillation, missing credentials).
   const securitySignals = [
     ...generateSecuritySignals(trace, modelHandoffs),
-    ...detectMtmSignals(trace, modelHandoffs),
+    ...detectMtmSignals(trace, modelHandoffs, hasStructuredModelMetadata(trace)),
   ];
   const recommendations = generateRecommendations(findings, securitySignals);
 
@@ -932,6 +986,7 @@ export async function generateBlackboxReport(trace: Trace): Promise<BlackboxRepo
     traceSessionId: trace.sessionId,
     parserConfidence,
     inputProfile: trace.inputProfile,
+    verificationPresent: detectVerificationPresent(trace),
     noNewRuleRecommended,
     noNewRuleReason,
     taskSummary: trace.taskSummary ?? "Unknown task",

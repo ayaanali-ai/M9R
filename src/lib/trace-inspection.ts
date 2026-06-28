@@ -21,6 +21,33 @@ import {
 export const MAX_TRACE_BYTES = 2_000_000;
 export const MAX_MB = MAX_TRACE_BYTES / 1_000_000;
 
+/**
+ * Session file types OathLock accepts as first-class input. Markdown/raw exports
+ * are behavioral evidence — not just JSON traces. Keep the `accept` attribute on
+ * every upload control in sync with this list.
+ */
+export const ACCEPTED_SESSION_EXTENSIONS = [".json", ".jsonl", ".md", ".txt", ".log"] as const;
+export const ACCEPT_ATTR = ".json,.jsonl,.md,.txt,.log,text/plain,application/json";
+
+/**
+ * Whether a chosen file is an accepted session input. Permissive by design:
+ * raw text/markdown transcripts are valid, so anything text-like (or with no
+ * type) is allowed and the parser decides quality. We only reject clearly
+ * binary types (images, pdfs, archives).
+ */
+export function isAcceptedSessionFile(name: string, mimeType = ""): boolean {
+  const lower = name.toLowerCase();
+  if (ACCEPTED_SESSION_EXTENSIONS.some((ext) => lower.endsWith(ext))) return true;
+  // Allow any text/* or JSON mime even with an unusual extension.
+  if (mimeType.startsWith("text/") || mimeType === "application/json") return true;
+  // Reject obviously-binary content types.
+  if (/^(image|audio|video|application)\//.test(mimeType) && mimeType !== "application/json") {
+    return false;
+  }
+  // No extension and no/unknown type — let the parser try (paste-from-file case).
+  return mimeType === "";
+}
+
 export type Inspection =
   | { state: "idle" }
   | { state: "invalid"; message: string }
