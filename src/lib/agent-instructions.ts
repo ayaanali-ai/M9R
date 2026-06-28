@@ -51,7 +51,7 @@ const FINDING_INSTRUCTIONS: Record<string, { text: string; priority: "high" | "m
   },
   repeated_file_edit: {
     text:
-      "Plan the full change before touching a file, then apply it in one pass. Avoid repeated trial-and-error edits to the same file.",
+      "Inspect the root cause before re-editing a file. Read it fully and plan the complete change, then apply it in one pass instead of trial-and-error edits.",
     priority: "medium",
   },
   missing_usage_metadata: {
@@ -198,9 +198,12 @@ export function expectedImpact(finding: Finding, metrics?: TraceMetrics): Expect
 
     case "repeated_file_edit": {
       if (stepsTouched < 2) return null;
+      // No fake precision: we don't claim a rule would have "collapsed N edits".
+      // Edit churn is a workflow pattern, and we can't prove the counterfactual.
       return {
-        text: `Would have collapsed ${stepsTouched} trial-and-error edits into one planned change.`,
-        tone: "win",
+        text:
+          "May reduce edit churn by forcing a root-cause pass before further edits to the same file.",
+        tone: "neutral",
       };
     }
 

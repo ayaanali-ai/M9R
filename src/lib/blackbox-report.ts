@@ -666,7 +666,11 @@ function extractFindings(trace: Trace, metrics: TraceMetrics): Finding[] {
       evidence: repeatedEdits.evidence,
       // We directly observed the same path in filesWritten multiple times.
       evidenceLevel: "Observed",
-      severity: repeatedEdits.affectedSteps.length >= 5 ? "high" : "medium",
+      // Edit thrash is a workflow risk, not a high-severity incident. High
+      // severity is reserved for stronger evidence (repeated destructive
+      // commands, exposed secrets, skipped verification after changes, runaway
+      // metered tool/model calls). Keep this medium regardless of edit count.
+      severity: "medium",
       affectedSteps: repeatedEdits.affectedSteps,
     });
   }
@@ -813,20 +817,11 @@ function generateRecommendations(
   signals: SecuritySignal[],
 ): Recommendation[] {
   const recommendations: Recommendation[] = [];
-  const highFindings = findings.filter((f) => f.severity === "high");
 
-  // General recommendation from high-severity findings
-  if (highFindings.length > 0) {
-    const ids = highFindings.map((f) => f.id);
-    recommendations.push({
-      id: generateId("rec"),
-      priority: "high",
-      title: "Address highest-severity waste patterns first",
-      description:
-        "Focus remediation on the high-severity findings before optimizing lower-impact areas. High-severity issues usually dominate token and time cost.",
-      relatedFindingIds: ids,
-    });
-  }
+  // NOTE: We intentionally do NOT emit a generic "Address highest-severity waste
+  // patterns first" recommendation. It adds no product value and competes with
+  // the specific, evidence-tied recommendations below. Every recommendation here
+  // points at a concrete observed pattern.
 
   // Repeated reads specific advice
   const repeatedReadFinding = findings.find((f) => f.type === "repeated_file_read");

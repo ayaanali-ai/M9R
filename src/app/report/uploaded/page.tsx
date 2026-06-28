@@ -20,6 +20,8 @@ import { normalizeToTrace } from "@/lib/normalize-trace";
 import { computeTraceMetrics, formatTokens, formatUsd, type TraceMetrics } from "@/lib/trace-metrics";
 import { BlackboxReportView, ReportLoadingState, WorkspaceRulesSummary } from "@/components/BlackboxReportView";
 import RulesWorkbench from "@/components/report/RulesWorkbench";
+import { generateRulesFromReport } from "@/lib/generated-rules";
+import { dedupeRules } from "@/lib/rule-deduplication";
 import { coveredFindingCount } from "@/lib/agent-instructions";
 import type { Finding, Recommendation } from "@/lib/blackbox-report";
 import type { SecuritySignal, Trace } from "@/lib/oathlock";
@@ -195,14 +197,16 @@ export default function UploadedReportPage() {
 
         {state.kind === "ready" && (
           <div className="mt-7 space-y-6">
+            {/* ONE primary report header. The source line replaces the old
+                "Blackbox Report" eyebrow so there's no second report identity. */}
             <header className="flex flex-wrap items-end justify-between gap-4">
-              <div>
-                <div className="text-[11px] font-medium uppercase tracking-[1.5px] text-zinc-600">
-                  Blackbox Report
-                </div>
-                <h1 className="mt-1.5 text-2xl font-semibold tracking-tight">
+              <div className="min-w-0">
+                <h1 className="text-2xl font-semibold tracking-tight">
                   {state.report.taskSummary || "Untitled run"}
                 </h1>
+                <p className="mt-1.5 text-[12px] leading-relaxed text-zinc-400">
+                  {sourceLine(state.report)}
+                </p>
                 <p className="mt-1 font-mono text-[11px] text-zinc-600">
                   {state.fileName ? `${state.fileName} · ` : ""}
                   session {state.report.traceSessionId}
@@ -213,7 +217,9 @@ export default function UploadedReportPage() {
               </Link>
             </header>
 
-            <UsagePanel usage={state.usage} />
+            {/* Measurability for behavioral exports; Token & cost for structured
+                traces that actually carry usage metadata. */}
+            <MeasurabilityPanel report={state.report} usage={state.usage} />
 
             {/* PRIMARY surface: generate, export, curate rules, and compare a
                 follow-up run. This is the "make the next run better" loop. */}
@@ -229,24 +235,42 @@ export default function UploadedReportPage() {
             {rules.kind !== "skipped" && (
               <WorkspaceRulesSummary
                 loading={rules.kind === "loading"}
+                generatedRuleCount={generatedRuleCount(state.report, state.usage)}
                 activeRuleCount={rules.kind === "ready" ? rules.activeRuleCount : 0}
                 coveredInThisRun={
                   rules.kind === "ready" ? coveredFindingCount(state.report, rules.leakTypes) : 0
                 }
-                findingCount={state.report.findings.length}
               />
             )}
 
-            <BlackboxReportView
-              report={state.report}
-              label="Blackbox Report"
-              // Real run metrics power the honest per-finding "Expected impact" lines.
-              metrics={state.usage}
-              // Saving a recommendation as a rule persists it to the Rules section.
-              onCreateRule={(item) => persistRule(state.report, item)}
-              // MTM signals become one-click "adjustments" → guarding rules.
-              onApplySignal={(signal) => persistSignal(state.report, signal)}
-            />
+            {/* SECONDARY: forensic evidence, collapsed by default so it supports
+                the rule workflow above instead of competing with it. */}
+            <details className="group rounded-xl border border-white/[0.07] bg-[#0d0d0d]">
+              <summary className="flex cursor-pointer list-none items-center justify-between gap-3 px-5 py-4">
+                <div>
+                  <h2 className="text-sm font-semibold tracking-[-0.01em] text-zinc-100">
+                    Evidence details
+                  </h2>
+                  <p className="mt-0.5 text-[11px] text-zinc-500">
+                    Findings, source profile, routing, operational signals, and recommendations.
+                  </p>
+                </div>
+                <span className="shrink-0 text-[11px] text-zinc-500 group-open:hidden">Show</span>
+                <span className="hidden shrink-0 text-[11px] text-zinc-500 group-open:inline">Hide</span>
+              </summary>
+              <div className="border-t border-white/[0.06] px-5 pb-5 pt-1">
+                <BlackboxReportView
+                  report={state.report}
+                  secondary
+                  // Real run metrics power the honest per-finding "Expected impact" lines.
+                  metrics={state.usage}
+                  // Saving a recommendation as a rule persists it to the Rules section.
+                  onCreateRule={(item) => persistRule(state.report, item)}
+                  // MTM signals become one-click "adjustments" → guarding rules.
+                  onApplySignal={(signal) => persistSignal(state.report, signal)}
+                />
+              </div>
+            </details>
           </div>
         )}
       </div>
@@ -284,6 +308,96 @@ function Fallback({
       <Link href="/dashboard#quick-upload" className="product-primary mt-6">
         Go to upload
       </Link>
+    </div>
+  );
+}
+
+/** True for markdown / raw / Claude Code exports (no structured call metadata). */
+function isBehavioralExport(report: BlackboxReport): boolean {
+  const fmt = report.inputProfile?.format;
+  return fmt != null && fmt !== "structured_json" && fmt !== "jsonl";
+}
+
+/** One-line source summary for the primary header. */
+function sourceLine(report: BlackboxReport): string {
+  const parts: string[] = [];
+  const ip = report.inputProfile;
+  if (ip) {
+    parts.push(ip.sourceLabel || ip.formatLabel);
+    if (ip.sourceQualityLabel) parts.push(`${ip.sourceQualityLabel.toLowerCase()} source quality`);
+  }
+  const pc = report.parserConfidence;
+  if (pc) parts.push(`${pc.confidence} parser confidence`);
+  return parts.join(" · ") || "Session analyzed";
+}
+
+/** Count of promotable rules generated from this report (active or needs review). */
+function generatedRuleCount(report: BlackboxReport, usage: TraceMetrics): number {
+  return dedupeRules(generateRulesFromReport(report, usage)).rules.filter(
+    (r) => r.status === "active" || r.status === "needs_review",
+  ).length;
+}
+
+/**
+ * Choose the right top-of-report measurability surface. Behavioral exports lead
+ * with "Measurability" (what is/isn't measurable) instead of "Token & cost", so
+ * the report never feels primarily about cost when cost can't be measured.
+ */
+function MeasurabilityPanel({ report, usage }: { report: BlackboxReport; usage: TraceMetrics }) {
+  if (isBehavioralExport(report)) return <BehavioralMeasurability report={report} />;
+  return <UsagePanel usage={usage} />;
+}
+
+/**
+ * Measurability for markdown/raw exports: states plainly that token/cost are
+ * unavailable while behavioral evidence is available, then lists each side from
+ * the honest input profile. No "estimated waste", no token/cost cards.
+ */
+function BehavioralMeasurability({ report }: { report: BlackboxReport }) {
+  const ip = report.inputProfile;
+  const available = ip?.extracted ?? [];
+  const unavailable =
+    ip?.unavailable && ip.unavailable.length > 0
+      ? ip.unavailable
+      : ["Exact token usage", "Exact cost", "Exact model-call counts"];
+  const verified = report.verificationPresent;
+
+  return (
+    <div className="rounded-xl border border-[#222] bg-[#111] p-4">
+      <div className="mb-1 text-[11px] font-semibold uppercase tracking-[1px] text-zinc-500">
+        Measurability
+      </div>
+      <p className="text-sm text-zinc-200">
+        Token/cost unavailable. Behavioral evidence available.
+      </p>
+      <div className="mt-3 grid gap-3 sm:grid-cols-2">
+        <div className="rounded-lg border border-white/[0.07] bg-white/[0.015] px-3.5 py-3">
+          <div className="text-[9px] uppercase tracking-[0.14em] text-emerald-300/70">Available</div>
+          <ul className="mt-1.5 space-y-1 text-[11px] leading-relaxed text-zinc-300">
+            {available.map((item, i) => (
+              <li key={i}>• {item}</li>
+            ))}
+            {available.length === 0 && (
+              <li className="text-zinc-500">Visible behavioral steps were extracted from the export.</li>
+            )}
+          </ul>
+          {!verified && (
+            <p className="mt-2 text-[10px] text-zinc-600">No verification summary found in this export.</p>
+          )}
+        </div>
+        <div className="rounded-lg border border-white/[0.07] bg-white/[0.015] px-3.5 py-3">
+          <div className="text-[9px] uppercase tracking-[0.14em] text-zinc-500">Unavailable</div>
+          <ul className="mt-1.5 space-y-1 text-[11px] leading-relaxed text-zinc-500">
+            {unavailable.map((item, i) => (
+              <li key={i}>• {item}</li>
+            ))}
+          </ul>
+        </div>
+      </div>
+      <p className="mt-3 text-[11px] leading-relaxed text-zinc-500">
+        Command failures: not independently confirmed from collapsed tool output. Markdown exports are
+        behavioral evidence, not billing records.
+      </p>
     </div>
   );
 }

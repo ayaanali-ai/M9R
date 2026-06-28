@@ -139,3 +139,45 @@ OathLock treats it accordingly:
 Model handoffs and high-volume model-call findings require **structured** model
 metadata (`structured_json` / `jsonl`), where model identifiers come from real
 per-call records rather than free text.
+
+## Markdown report presentation contract
+
+The report must read as **one product** — a rule workflow first, with forensic
+detail in a secondary place — not two reports competing on the same page.
+Enforced by `scripts/markdown-report-presentation.test.ts` and the
+`oathlock-session.md` smoke fixture.
+
+1. **One primary report.** The page header carries the session title and a single
+   source line (`Claude Code CLI export · strong source quality · medium parser
+   confidence`). There is no second "Blackbox Report" eyebrow. The old
+   Evidence / Routing / Security / Actions view is demoted into a collapsible
+   **Evidence details** section (`BlackboxReportView … secondary`).
+2. **Measurability, not "Token & cost".** Behavioral exports lead with a
+   **Measurability** panel: *"Token/cost unavailable. Behavioral evidence
+   available."* with Available / Unavailable lists from the source profile. No
+   token/cost cards and no "Estimated waste" when cost can't be measured.
+3. **No contradictory failure metrics.** The behavioral panel does not show a
+   "1/38 failed steps" ratio next to "0 failed cmds". Command failures that
+   cannot be confirmed from collapsed output are stated as *not confirmed*.
+4. **Edit-thrash is a workflow risk (medium), never high severity.** High
+   severity is reserved for stronger evidence (repeated destructive commands,
+   skipped verification after code changes, exposed secrets, runaway metered
+   tool/model calls, repeated failed commands with visible evidence).
+5. **No fake precision in expected impact.** Edit-thrash impact reads *"May
+   reduce edit churn by forcing a root-cause pass…"* — never "Would have
+   collapsed N edits". We do not claim a counterfactual the trace can't prove.
+6. **No generic recommendations.** The "Address highest-severity waste patterns
+   first" recommendation is removed entirely; recommendations are specific and
+   tied to evidence.
+7. **Rule counts are never conflated.** The workspace banner separates *rules
+   generated from this session*, *active workspace rules*, and *workspace rules
+   matching this session*.
+8. **Limitations never become findings.** Missing receipts live only in the
+   source profile.
+9. **Generated rules are visible-behavior-only**, and the secondary evidence
+   section supports — never competes with — the primary rule workflow.
+
+For the `oathlock-session.md` fixture this yields: Claude Code CLI export,
+strong source quality, medium parser confidence, verification present, no model
+handoffs, no security signals, no missing-metadata recommendation, no
+verification rule, and exactly **one generated rule (edit-thrash prevention)**.
