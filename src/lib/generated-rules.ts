@@ -256,7 +256,10 @@ export function generateRulesFromReport(
   const failed = metrics?.failedSteps ?? 0;
   const retries = metrics?.retries ?? 0;
   const alreadyHasVerification = rules.some((r) => r.ruleType === "verification");
-  if (!alreadyHasVerification && (failed > 0 || retries > 0)) {
+  // Do not synthesize a verification rule when the session already shows
+  // verification was run/summarized (e.g. a Claude Code recap with "npm test"
+  // passing). Telling the user "verification missing" then would be false.
+  if (!alreadyHasVerification && !report.verificationPresent && (failed > 0 || retries > 0)) {
     rules.push({
       id: ruleId(VERIFICATION_BLUEPRINT.ruleType),
       title: VERIFICATION_BLUEPRINT.title,

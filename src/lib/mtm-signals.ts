@@ -185,8 +185,23 @@ function detectMissingCredentials(trace: Trace): SecuritySignal[] {
 /**
  * Produce all MTM security signals for a trace. `handoffs` is passed in so we
  * reuse the report's already-computed model transitions (no recomputation).
+ *
+ * `modelMetadataReliable` gates model-call-volume and escalation/distillation
+ * signals: for markdown/raw exports, model names are scraped from free text and
+ * are NOT real model-call records, so high-volume/distillation must not fire.
+ * Handoffs are already empty for those inputs (see detectModelHandoffs), which
+ * disables escalation; we additionally skip per-model volume counting here.
  */
-export function detectMtmSignals(trace: Trace, handoffs: ModelHandoff[]): SecuritySignal[] {
+export function detectMtmSignals(
+  trace: Trace,
+  handoffs: ModelHandoff[],
+  modelMetadataReliable = true,
+): SecuritySignal[] {
+  if (!modelMetadataReliable) {
+    // Credential gaps still rely on explicit per-step missingMetadata, not text
+    // mentions, so they remain valid.
+    return [...detectMissingCredentials(trace)];
+  }
   return [
     ...detectEscalations(handoffs),
     ...detectVolumeSignals(trace),

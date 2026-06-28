@@ -18,7 +18,7 @@
 import React, { useMemo, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import { stagePendingTrace } from "@/lib/trace-handoff";
-import { inspectTraceInput, canGenerate, MAX_MB, MAX_TRACE_BYTES, formatBytes } from "@/lib/trace-inspection";
+import { inspectTraceInput, canGenerate, isAcceptedSessionFile, ACCEPT_ATTR, MAX_MB, MAX_TRACE_BYTES, formatBytes } from "@/lib/trace-inspection";
 import { redactSession, REDACTION_DISCLAIMER } from "@/lib/session-redaction";
 import { canRunAnalysis } from "@/lib/analyze-flow";
 import { AGENTS, SESSION_SAFETY_NOTE, detectAgentFromText, type AgentKind } from "@/lib/agent-targets";
@@ -71,6 +71,10 @@ export default function GuidedAnalyze() {
 
   async function loadFile(file: File) {
     setFileError(null);
+    if (!isAcceptedSessionFile(file.name, file.type)) {
+      setFileError("Unsupported file. Drop a .json, .jsonl, .md, .txt, or .log session, or paste a transcript.");
+      return;
+    }
     if (file.size > MAX_TRACE_BYTES) {
       setFileError(`That file is ${formatBytes(file.size)} — over the ${MAX_MB} MB limit.`);
       return;
@@ -153,7 +157,7 @@ export default function GuidedAnalyze() {
               <input
                 ref={fileInputRef}
                 type="file"
-                accept=".txt,.md,.json,.jsonl,.log,text/plain,application/json"
+                accept={ACCEPT_ATTR}
                 className="hidden"
                 onChange={(e) => {
                   const f = e.target.files?.[0];

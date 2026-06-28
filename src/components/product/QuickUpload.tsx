@@ -21,6 +21,8 @@ import {
   inspectTraceInput,
   canGenerate as inspectionCanGenerate,
   formatBytes,
+  isAcceptedSessionFile,
+  ACCEPT_ATTR,
   MAX_MB,
   MAX_TRACE_BYTES,
   type Inspection,
@@ -57,13 +59,13 @@ export default function QuickUpload() {
   const [isGenerating, setIsGenerating] = useState(false);
   const fileInputRef = useRef<HTMLInputElement>(null);
 
-  const inspection = useMemo(() => inspectTraceInput(rawJson), [rawJson]);
+  const inspection = useMemo(() => inspectTraceInput(rawJson, fileName), [rawJson, fileName]);
   const ready = inspectionCanGenerate(inspection);
 
   async function loadFile(file: File) {
     setFileError(null);
-    if (!file.name.endsWith(".json") && file.type !== "application/json") {
-      setFileError("That's not a .json file. Export your trace as JSON and try again.");
+    if (!isAcceptedSessionFile(file.name, file.type)) {
+      setFileError("Unsupported file. Drop a .json, .jsonl, .md, .txt, or .log session, or paste a transcript.");
       return;
     }
     if (file.size > MAX_TRACE_BYTES) {
@@ -104,7 +106,7 @@ export default function QuickUpload() {
       <div className="workspace-panel-header">
         <div>
           <h2>Analyze a trace</h2>
-          <p>Drop a JSON run — or paste raw agent output. Blackbox Report in seconds.</p>
+          <p>Drop a session file or paste a transcript. Blackbox Report in seconds.</p>
         </div>
         <div className="inline-flex rounded-lg bg-white/[0.04] p-0.5 text-[11px] font-medium">
           {(["file", "paste"] as const).map((m) => (
@@ -144,7 +146,7 @@ export default function QuickUpload() {
           <input
             ref={fileInputRef}
             type="file"
-            accept="application/json,.json"
+            accept={ACCEPT_ATTR}
             className="hidden"
             onChange={(e) => {
               const f = e.target.files?.[0];
@@ -165,12 +167,12 @@ export default function QuickUpload() {
               </>
             ) : (
               <>
-                <span className="font-medium text-zinc-100">Drag a .json trace</span>
+                <span className="font-medium text-zinc-100">Drop a session file or paste a transcript</span>
                 <span className="text-zinc-500">, or click to browse</span>
               </>
             )}
           </p>
-          <p className="mt-0.5 text-[11px] text-zinc-600">JSON · up to {MAX_MB} MB</p>
+          <p className="mt-0.5 text-[11px] text-zinc-600">.json · .jsonl · .md · .txt · .log · up to {MAX_MB} MB</p>
         </div>
       ) : (
         <textarea

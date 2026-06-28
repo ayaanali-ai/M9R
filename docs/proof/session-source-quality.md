@@ -52,3 +52,12 @@ analyze flow shows the same triple before analysis runs.
 `scripts/markdown-raw-ingestion.test.ts` asserts the level for each fixture and
 proves `insufficient` produces no active rules while `limited` never produces
 active rules.
+
+## Markdown exports are behavioral evidence, not billing records
+
+Source quality for a markdown/raw export reflects *behavioral* evidence, not
+usage receipts. A Claude Code export can be `medium`/`strong` on behavior while
+exact token/cost stays unavailable — the two are independent. Missing usage
+metadata never lowers a behavioral finding and never becomes a finding, security
+signal, or rule on its own; it is a limitation shown in the source profile. See
+[markdown-raw-ingestion](./markdown-raw-ingestion.md).

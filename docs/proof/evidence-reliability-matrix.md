@@ -80,3 +80,17 @@ JSON trace all flow through the same evidence-reliability model. What differs is
 generate no rules, `limited` inputs never generate active rules. See
 [session-source-quality](./session-source-quality.md) and
 [markdown-raw-ingestion](./markdown-raw-ingestion.md).
+
+## Markdown exports are behavioral evidence, not billing records
+
+For markdown/raw exports, model identifiers and usage are *text-derived*, so:
+
+- model handoffs and high-volume model-call findings are **not** detected
+  (they require structured per-call metadata),
+- missing token/cost metadata is a **limitation** in the source profile — not a
+  finding, not a security signal, not a `Require usage metadata` rule,
+- verification summarized in a recap suppresses the synthesized "Verify before
+  final response" rule (we never claim verification was missing when it wasn't).
+
+Behavioral findings (repeated edits, retry loops, missing verification when
+truly absent) are unaffected and work with zero metadata.

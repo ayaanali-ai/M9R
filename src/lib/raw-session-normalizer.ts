@@ -251,7 +251,7 @@ function normalizeClaudeCodeExport(
       version ? ` (Claude Code v${version})` : ""
     }. No measured token/cost data.`,
     session_id: `ccexport_${Date.now().toString(36)}`,
-    task_summary: firstPrompt ?? "Imported from Claude Code CLI export",
+    task_summary: deriveExportTitle(firstPrompt, filename, committed),
     actors_observed: ["agent"],
     model: model ?? undefined,
     working_directory: workingDir ?? undefined,
@@ -280,6 +280,42 @@ function normalizeClaudeCodeExport(
       ? `Parsed Claude Code CLI export: ${steps.length} behavioral step(s) from visible activity.`
       : "No behavioral evidence could be extracted from this Claude Code export.",
   };
+}
+
+/** Max length for a generated report title. */
+export const MAX_TITLE_LENGTH = 80;
+
+/**
+ * Derive a short, readable report title for a Claude Code export — never a huge
+ * quoted prompt body. Prefers a topic from the first prompt, else the filename
+ * stem, else the commit. Always capped to MAX_TITLE_LENGTH.
+ */
+export function deriveExportTitle(
+  firstPrompt: string | null,
+  filename: string | null | undefined,
+  committed: string | null,
+): string {
+  const base = "Claude Code export";
+  let topic = "";
+
+  if (firstPrompt) {
+    // Take the first sentence/clause, drop markdown and quoted noise.
+    topic = firstPrompt
+      .replace(/[`*_>#]/g, "")
+      .split(/(?<=[.?!:])\s|\n|—|—/)[0]
+      .replace(/^(we need to|please|can you|i want to|help me|let'?s)\s+/i, "")
+      .trim();
+  }
+  if (!topic && filename) {
+    topic = filename.replace(/\.[a-z0-9]+$/i, "").replace(/[-_]+/g, " ").trim();
+  }
+  if (!topic && committed) topic = `commit ${committed.slice(0, 7)}`;
+
+  let title = topic ? `${base} — ${topic}` : base;
+  if (title.length > MAX_TITLE_LENGTH) {
+    title = title.slice(0, MAX_TITLE_LENGTH - 1).replace(/\s+\S*$/, "").trimEnd() + "…";
+  }
+  return title;
 }
 
 // ---------------------------------------------------------------------------
