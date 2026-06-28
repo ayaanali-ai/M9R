@@ -3,6 +3,8 @@ import AuthForm from "@/components/product/AuthForm";
 import BackLink from "@/components/product/BackLink";
 import Logo from "@/components/Logo";
 import { createClient } from "@/lib/supabase/server";
+import { safeRelativePath } from "@/lib/safe-redirect";
+import AuthDebugBadge from "@/components/AuthDebugBadge";
 
 export const dynamic = "force-dynamic";
 
@@ -12,13 +14,24 @@ const workspaceFeatures = [
   "Keep evidence scoped to your workspace",
 ];
 
-export default async function AuthPage() {
+export default async function AuthPage({
+  searchParams,
+}: {
+  searchParams: Promise<{ next?: string | string[] }>;
+}) {
+  const { next } = await searchParams;
+  const nextParam = Array.isArray(next) ? next[0] : next;
+  // Where to land after auth — a safe, same-origin relative path (e.g. a claim
+  // URL the human opened while signed out), falling back to /dashboard.
+  const destination = safeRelativePath(nextParam);
+
   const supabase = await createClient();
   const { data } = supabase ? await supabase.auth.getUser() : { data: { user: null } };
-  if (data.user) redirect("/dashboard");
+  if (data.user) redirect(destination);
 
   return (
     <main className="auth-shell">
+      <AuthDebugBadge />
       <section className="auth-story" aria-label="About OathLock">
         <div className="auth-story-top">
           <Logo size={28} />
@@ -53,7 +66,7 @@ export default async function AuthPage() {
         </div>
         {/* Always-visible way back to the marketing site (top-right). */}
         <BackLink href="/" label="Back to home" className="auth-back" />
-        <AuthForm configured={Boolean(supabase)} />
+        <AuthForm configured={Boolean(supabase)} next={destination} />
       </section>
     </main>
   );

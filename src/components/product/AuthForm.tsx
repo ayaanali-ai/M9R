@@ -1,8 +1,8 @@
 "use client";
 
 import { useId, useState, type FormEvent } from "react";
-import { useRouter } from "next/navigation";
 import { createClient } from "@/lib/supabase/browser";
+import { safeRelativePath } from "@/lib/safe-redirect";
 
 type AuthMode = "login" | "signup";
 // Supabase provider ids. "twitter" is X's OAuth provider id in Supabase.
@@ -37,8 +37,16 @@ function getFriendlyError(message: string) {
   return "We couldn’t complete that request. Please try again.";
 }
 
-export default function AuthForm({ configured }: { configured: boolean }) {
-  const router = useRouter();
+export default function AuthForm({
+  configured,
+  next = "/dashboard",
+}: {
+  configured: boolean;
+  /** Safe, same-origin relative path to land on after auth (e.g. a claim URL). */
+  next?: string;
+}) {
+  // Re-validate on the client so a tampered prop can never become an open redirect.
+  const destination = safeRelativePath(next);
   const emailId = useId();
   const nameId = useId();
   const passwordId = useId();
@@ -77,7 +85,9 @@ export default function AuthForm({ configured }: { configured: boolean }) {
     setNotice(null);
     const { error } = await supabase.auth.signInWithOAuth({
       provider,
-      options: { redirectTo: `${window.location.origin}/auth/confirm` },
+      options: {
+        redirectTo: `${window.location.origin}/auth/confirm?next=${encodeURIComponent(destination)}`,
+      },
     });
     if (error) {
       setNotice({ tone: "error", text: getFriendlyError(error.message) });
@@ -115,7 +125,7 @@ export default function AuthForm({ configured }: { configured: boolean }) {
               email: email.trim(),
               password,
               options: {
-                emailRedirectTo: `${window.location.origin}/auth/confirm`,
+                emailRedirectTo: `${window.location.origin}/auth/confirm?next=${encodeURIComponent(destination)}`,
                 data: { full_name: name.trim() || undefined },
               },
             });
@@ -133,9 +143,25 @@ export default function AuthForm({ configured }: { configured: boolean }) {
         return;
       }
 
+      // Confirm the session was actually persisted (cookies written) before we
+      // navigate. Without this, a full navigation can still land on a server
+      // render that hasn't seen the cookies yet — the signed-out auth loop.
+      const { data: sessionData } = await supabase.auth.getSession();
+      if (!sessionData.session) {
+        setNotice({
+          tone: "error",
+          text: "Signed in, but the session didn't persist. Please try again.",
+        });
+        return;
+      }
+
       setNotice({ tone: "success", text: "Signed in. Opening your workspace…" });
-      router.replace("/dashboard");
-      router.refresh();
+      // Full document navigation (not a soft router.replace) so the freshly
+      // written Supabase auth cookies are sent on the next request and the
+      // destination's server components/middleware see the session immediately.
+      // A soft navigation races cookie propagation and can render signed-out
+      // (e.g. the /claim approval page looping back to /auth).
+      window.location.assign(destination);
     } catch {
       setNotice({
         tone: "error",

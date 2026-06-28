@@ -36,7 +36,12 @@ test("signup requests email confirmation through the auth callback", async () =>
   const source = await readFile("src/components/product/AuthForm.tsx", "utf8");
 
   assert.match(source, /signUp\(/);
-  assert.match(source, /emailRedirectTo:\s*`\$\{window\.location\.origin\}\/auth\/confirm`/);
+  // The confirm callback carries a safe `next` so signup returns to where the
+  // human started (e.g. a claim URL) instead of always landing on /dashboard.
+  assert.match(
+    source,
+    /emailRedirectTo:\s*`\$\{window\.location\.origin\}\/auth\/confirm\?next=\$\{encodeURIComponent\(destination\)\}`/,
+  );
   assert.match(source, /!result\.data\.session/);
   assert.match(source, /Confirmation sent to/);
 });
