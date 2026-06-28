@@ -91,6 +91,25 @@ first authenticated `claim-status` poll, then **null it** and stamp
 hash. This is the safest minimal v0; a future version can replace the transient
 hold with a short-lived KV/secret store.
 
+## Sign-in return path (open-redirect-safe)
+
+A human who opens `/claim/[claimId]` while signed out must be able to sign in and
+return to the **same** claim page (otherwise the claim stays pending forever and
+the agent never gets its token). The flow:
+
+1. The claim page renders a "Sign in to approve this claim" link:
+   `/auth?next=/claim/<claimId>` (built by `buildSignInHref`).
+2. `/auth`, the sign-in form, and the OAuth/email callback all resolve their
+   post-login destination through `safeRelativePath(next)`.
+3. After auth, the human lands back on `/claim/<claimId>` and clicks Approve.
+
+`safeRelativePath` only accepts same-origin **relative** paths starting with a
+single `/`; it rejects absolute URLs, protocol-relative (`//evil.com`) and
+backslash (`/\evil.com`) variants, and whitespace/control-char smuggling,
+falling back to `/dashboard`. This is never an automatic approval — approve and
+reject stay explicit human clicks, and the setup_code/token never touch the
+browser.
+
 ## Persistence status
 
 - `agent_claims`, `agent_connections`, `agent_tokens`, `agent_sessions` are
@@ -128,8 +147,12 @@ Public surfaces: `/agents` (human explainer), `/agent.md` + `/skill.md`
      -d '{"agent_kind":"claude-code","repo_hint":"me/repo","rule_targets":["CLAUDE.md"],"capabilities":["rules:read"],"consent_mode":"human_required"}'
    ```
 5. Confirm `claim_url`, `claim_id`, `setup_code`, `expires_at` are returned.
-6. Open the claim URL as a signed-in human.
-7. Approve.
+6. Open the claim URL **while signed out**. The page shows a "Sign in to
+   approve this claim" state whose link is `/auth?next=/claim/<claimId>`. Sign
+   in (password or OAuth) and confirm the browser returns to the **same claim
+   URL**, not /dashboard.
+7. Approve. The approval result is shown inline — the page does not redirect to
+   the dashboard before showing it.
 8. Poll status:
    ```bash
    curl -sS 'http://localhost:3000/api/agent/claim-status?claim_id=CLAIM_ID&setup_code=SETUP_CODE'

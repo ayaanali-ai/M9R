@@ -134,7 +134,11 @@ export default async function ClaimPage({
               {/* Actions */}
               {claim.status === "pending" && !claim.expired ? (
                 <div className="mt-8">
-                  <ClaimActions claimId={claim.claim_id} signedIn={signedIn} />
+                  <ClaimActions
+                    claimId={claim.claim_id}
+                    signedIn={signedIn}
+                    returnTo={`/claim/${claim.claim_id}`}
+                  />
                 </div>
               ) : null}
 

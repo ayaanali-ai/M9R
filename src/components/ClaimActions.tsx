@@ -1,6 +1,7 @@
 "use client";
 
 import { useState } from "react";
+import { buildSignInHref } from "@/lib/safe-redirect";
 
 /**
  * ClaimActions — approve/reject buttons for the human claim page. Calls
@@ -11,10 +12,14 @@ import { useState } from "react";
 export default function ClaimActions({
   claimId,
   signedIn,
+  returnTo,
 }: {
   claimId: string;
   signedIn: boolean;
+  /** Safe relative path to return to after sign-in (this claim page). */
+  returnTo: string;
 }) {
+  const signInHref = buildSignInHref(returnTo);
   const [state, setState] = useState<"idle" | "working" | "approved" | "rejected" | "error">("idle");
   const [message, setMessage] = useState<string>("");
 
@@ -70,10 +75,10 @@ export default function ClaimActions({
           Sign in to approve this connection. Approval binds the agent to a workspace you own.
         </p>
         <a
-          href="/auth"
+          href={signInHref}
           className="mt-4 inline-flex rounded-xl bg-lime px-5 py-2.5 text-sm font-semibold text-white transition-colors hover:bg-[#64131f]"
         >
-          Sign in to approve
+          Sign in to approve this claim
         </a>
       </div>
     );

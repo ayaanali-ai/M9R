@@ -3,6 +3,7 @@
 import { useId, useState, type FormEvent } from "react";
 import { useRouter } from "next/navigation";
 import { createClient } from "@/lib/supabase/browser";
+import { safeRelativePath } from "@/lib/safe-redirect";
 
 type AuthMode = "login" | "signup";
 // Supabase provider ids. "twitter" is X's OAuth provider id in Supabase.
@@ -37,8 +38,17 @@ function getFriendlyError(message: string) {
   return "We couldn’t complete that request. Please try again.";
 }
 
-export default function AuthForm({ configured }: { configured: boolean }) {
+export default function AuthForm({
+  configured,
+  next = "/dashboard",
+}: {
+  configured: boolean;
+  /** Safe, same-origin relative path to land on after auth (e.g. a claim URL). */
+  next?: string;
+}) {
   const router = useRouter();
+  // Re-validate on the client so a tampered prop can never become an open redirect.
+  const destination = safeRelativePath(next);
   const emailId = useId();
   const nameId = useId();
   const passwordId = useId();
@@ -77,7 +87,9 @@ export default function AuthForm({ configured }: { configured: boolean }) {
     setNotice(null);
     const { error } = await supabase.auth.signInWithOAuth({
       provider,
-      options: { redirectTo: `${window.location.origin}/auth/confirm` },
+      options: {
+        redirectTo: `${window.location.origin}/auth/confirm?next=${encodeURIComponent(destination)}`,
+      },
     });
     if (error) {
       setNotice({ tone: "error", text: getFriendlyError(error.message) });
@@ -115,7 +127,7 @@ export default function AuthForm({ configured }: { configured: boolean }) {
               email: email.trim(),
               password,
               options: {
-                emailRedirectTo: `${window.location.origin}/auth/confirm`,
+                emailRedirectTo: `${window.location.origin}/auth/confirm?next=${encodeURIComponent(destination)}`,
                 data: { full_name: name.trim() || undefined },
               },
             });
@@ -134,7 +146,7 @@ export default function AuthForm({ configured }: { configured: boolean }) {
       }
 
       setNotice({ tone: "success", text: "Signed in. Opening your workspace…" });
-      router.replace("/dashboard");
+      router.replace(destination);
       router.refresh();
     } catch {
       setNotice({
