@@ -24,6 +24,8 @@ import {
   generateRulesFromReport,
   summarizeRuleGeneration,
 } from "../src/lib/generated-rules.ts";
+import { dedupeRules } from "../src/lib/rule-deduplication.ts";
+import { generateAllRulesFiles } from "../src/lib/rules-file-generator.ts";
 
 const DIR = join(process.cwd(), "test-fixtures", "sessions");
 const read = (name: string) => readFileSync(join(DIR, name), "utf8");
@@ -204,6 +206,49 @@ test("smoke: real oathlock-session.md ingests as a Claude Code CLI export", asyn
   assert.equal(metrics.hasTokenUsage, false);
   assert.equal(metrics.hasCostData, false);
   assert.ok(report.inputProfile);
+});
+
+test("real oathlock-session.md exports are evidence-only: edit-thrash rule + provenance, no static guardrails", async () => {
+  const raw = readFileSync(join(process.cwd(), "oathlock-session.md"), "utf8");
+  const detection = detectSessionInput(raw, "oathlock-session.md");
+  const result = normalizeRawSession(raw, "oathlock-session.md", detection);
+  assert.equal(result.ok, true);
+  const trace = normalizeToTrace(result.trace);
+  const metrics = computeTraceMetrics(trace);
+  const report = await generateBlackboxReport(trace);
+  const rules = dedupeRules(generateRulesFromReport(report, metrics)).rules;
+
+  // The only evidence-backed rule from this session is edit-thrash prevention.
+  assert.equal(rules.length, 1, `expected exactly 1 rule, got ${rules.length}`);
+  assert.equal(rules[0].ruleType, "edit_thrash_prevention");
+
+  const files = generateAllRulesFiles(rules, {
+    sessionName: "oathlock-session.md",
+    date: "2026-06-28",
+  });
+
+  // No static, generic guardrails may leak into any export or the copy block.
+  const BANNED_SCAFFOLD = [
+    /Verification protocol/i,
+    /## Verification\b/,
+    /Before reporting a task as done/i,
+    /If a command fails/i,
+    /If usage metadata/i,
+    /Keep these rules honest/i,
+  ];
+  for (const file of files) {
+    // The real generated rule must be present...
+    assert.ok(
+      file.content.includes(rules[0].body),
+      `${file.filename} must contain the edit-thrash rule`,
+    );
+    // ...and minimal provenance...
+    assert.match(file.content, /OathLock/i);
+    // ...but none of the banned static guardrails.
+    for (const re of BANNED_SCAFFOLD) {
+      assert.ok(!re.test(file.content), `${file.filename} must not contain ${re}`);
+    }
+  }
 });
 
 test("medium/strong quality can produce active rules when evidence supports it", async () => {

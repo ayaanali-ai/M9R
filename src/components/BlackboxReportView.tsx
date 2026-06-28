@@ -343,6 +343,13 @@ export interface BlackboxReportViewProps {
    */
   metrics?: TraceMetrics;
   compact?: boolean;
+  /**
+   * Secondary "Evidence details" mode. Suppresses the big report hero (summary,
+   * metric row, agent-instruction CTA) so this view supports the primary rule
+   * workflow instead of competing with it. Source profile + parser confidence
+   * stay (as the evidence basis); sections render underneath.
+   */
+  secondary?: boolean;
 }
 
 export function BlackboxReportView({
@@ -353,6 +360,7 @@ export function BlackboxReportView({
   addressedRecIds,
   metrics,
   compact = false,
+  secondary = false,
 }: BlackboxReportViewProps) {
   const reportId = useId().replace(/:/g, "");
   const [creatingId, setCreatingId] = useState<string | null>(null);
@@ -446,35 +454,44 @@ export function BlackboxReportView({
 
   return (
     <article className={`blackbox-report ${compact ? "blackbox-report-compact" : ""}`}>
-      <header className="report-hero">
-        <div className="flex flex-wrap items-center gap-2">
-          {label && (
-            <span className="font-mono text-[9px] uppercase tracking-[0.18em] text-zinc-500">
-              {label}
+      {secondary ? (
+        // Evidence-details mode: no competing hero. Keep only the source profile
+        // and parser confidence as the basis for the findings below.
+        <div className="space-y-0">
+          <InputProfileStrip report={report} />
+          <ParserConfidenceStrip report={report} />
+        </div>
+      ) : (
+        <header className="report-hero">
+          <div className="flex flex-wrap items-center gap-2">
+            {label && (
+              <span className="font-mono text-[9px] uppercase tracking-[0.18em] text-zinc-500">
+                {label}
+              </span>
+            )}
+            <Chip className={riskChip[report.overallRisk]}>{report.overallRisk} risk</Chip>
+            <span className="font-mono text-[10px] text-zinc-600">
+              {report.traceSessionId}
             </span>
-          )}
-          <Chip className={riskChip[report.overallRisk]}>{report.overallRisk} risk</Chip>
-          <span className="font-mono text-[10px] text-zinc-600">
-            {report.traceSessionId}
-          </span>
-        </div>
-        <h2 className="mt-4 max-w-4xl text-balance text-xl font-semibold leading-[1.25] tracking-[-0.03em] text-zinc-50 sm:text-[1.65rem]">
-          {report.summary}
-        </h2>
-        <div className="report-metrics mt-6">
-          <ReportMetric label="Findings" value={report.findings.length} detail={highCount ? `${highCount} high severity` : "No high severity"} tone={highCount ? "warn" : "neutral"} />
-          <ReportMetric label="Model handoffs" value={report.modelHandoffs.length} detail="Observed transitions" />
-          <ReportMetric label="Security signals" value={report.securitySignals.length} detail="Evidence-backed" />
-          <ReportMetric label="Open actions" value={report.recommendations.length} detail="Recommended next steps" />
-        </div>
+          </div>
+          <h2 className="mt-4 max-w-4xl text-balance text-xl font-semibold leading-[1.25] tracking-[-0.03em] text-zinc-50 sm:text-[1.65rem]">
+            {report.summary}
+          </h2>
+          <div className="report-metrics mt-6">
+            <ReportMetric label="Findings" value={report.findings.length} detail={highCount ? `${highCount} high severity` : "No high severity"} tone={highCount ? "warn" : "neutral"} />
+            <ReportMetric label="Model handoffs" value={report.modelHandoffs.length} detail="Observed transitions" />
+            <ReportMetric label="Security signals" value={report.securitySignals.length} detail="Evidence-backed" />
+            <ReportMetric label="Open actions" value={report.recommendations.length} detail="Recommended next steps" />
+          </div>
 
-        <InputProfileStrip report={report} />
+          <InputProfileStrip report={report} />
 
-        <ParserConfidenceStrip report={report} />
+          <ParserConfidenceStrip report={report} />
 
-        {/* The headline "this actually helps" CTA — copy rules into the next run. */}
-        {!compact && <AgentInstructionPanel report={report} />}
-      </header>
+          {/* The headline "this actually helps" CTA — copy rules into the next run. */}
+          {!compact && <AgentInstructionPanel report={report} />}
+        </header>
+      )}
 
       <div className={`report-layout ${compact ? "report-layout-compact" : ""}`}>
         <div className="min-w-0">
@@ -1120,65 +1137,80 @@ export function ReportComparison({
 export function WorkspaceRulesSummary({
   activeRuleCount,
   coveredInThisRun,
-  findingCount,
+  generatedRuleCount,
   loading = false,
 }: {
+  /** Existing rules persisted in the workspace (not the ones generated here). */
   activeRuleCount: number;
+  /** Existing workspace rules whose pattern appears in this session. */
   coveredInThisRun: number;
-  findingCount: number;
+  /** Rules generated from THIS session's report (promotable, not yet active). */
+  generatedRuleCount: number;
   loading?: boolean;
 }) {
   if (loading) {
     return <div className="h-14 animate-pulse rounded-xl border border-white/[0.06] bg-white/[0.02]" />;
   }
 
-  const hasRules = activeRuleCount > 0;
   const win = coveredInThisRun > 0;
 
+  // Three clearly separated facts, never conflated:
+  //   A. rules generated from this session (promotable)
+  //   B. existing active workspace rules
+  //   C. how many existing workspace rules matched this session
   return (
-    <section
-      className={`flex flex-wrap items-center gap-3 rounded-xl border px-4 py-3 ${
-        win
-          ? "border-emerald-400/20 bg-emerald-400/[0.05]"
-          : "border-white/[0.08] bg-white/[0.02]"
-      }`}
-    >
-      <span
-        className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-sm font-semibold ${
-          win ? "bg-emerald-400/15 text-emerald-200" : "bg-white/[0.05] text-zinc-300"
-        }`}
-        aria-hidden
-      >
-        {activeRuleCount}
-      </span>
-      <div className="min-w-0 flex-1">
-        {hasRules ? (
-          <>
-            <div className="text-sm font-medium text-zinc-100">
-              You have {activeRuleCount} active rule{activeRuleCount === 1 ? "" : "s"} in this workspace.
-            </div>
-            <p className="mt-0.5 text-[11px] leading-relaxed text-zinc-400">
-              {win ? (
-                <span className="text-emerald-200/90">
-                  {coveredInThisRun} of them guard{coveredInThisRun === 1 ? "s" : ""} a pattern seen in this run — these would have caught it before it cost you.
-                </span>
-              ) : findingCount > 0 ? (
-                "None of them match this run's patterns yet. Create rules from the findings below to prevent recurrence."
-              ) : (
-                "No new risk patterns in this run for them to catch — clean run."
-              )}
-            </p>
-          </>
-        ) : (
-          <>
-            <div className="text-sm font-medium text-zinc-100">No active rules yet.</div>
-            <p className="mt-0.5 text-[11px] leading-relaxed text-zinc-400">
-              Copy the rule block above into your next run, or create rules from the findings below to start your guardrails.
-            </p>
-          </>
-        )}
+    <section className="rounded-xl border border-white/[0.08] bg-white/[0.02] px-4 py-3">
+      <div className="grid gap-px overflow-hidden rounded-lg border border-white/[0.06] bg-white/[0.06] sm:grid-cols-3">
+        <RuleCountCell
+          value={generatedRuleCount}
+          label="Generated from this session"
+          tone={generatedRuleCount > 0 ? "accent" : "neutral"}
+        />
+        <RuleCountCell value={activeRuleCount} label="Active workspace rules" tone="neutral" />
+        <RuleCountCell
+          value={coveredInThisRun}
+          label="Workspace rules matching this session"
+          tone={win ? "win" : "neutral"}
+        />
       </div>
+      <p className="mt-2.5 text-[11px] leading-relaxed text-zinc-400">
+        {generatedRuleCount > 0 ? (
+          <>
+            This report generated {generatedRuleCount} new rule{generatedRuleCount === 1 ? "" : "s"} you
+            can promote.{" "}
+          </>
+        ) : null}
+        {win ? (
+          <span className="text-emerald-200/90">
+            {coveredInThisRun} existing workspace rule{coveredInThisRun === 1 ? "" : "s"} already
+            guard{coveredInThisRun === 1 ? "s" : ""} a pattern seen in this session.
+          </span>
+        ) : activeRuleCount > 0 ? (
+          "No existing workspace rules matched this session — promote the generated rules above to start guarding it."
+        ) : (
+          "No active workspace rules yet — promote the generated rules above to start your guardrails."
+        )}
+      </p>
     </section>
+  );
+}
+
+function RuleCountCell({
+  value,
+  label,
+  tone,
+}: {
+  value: number;
+  label: string;
+  tone: "accent" | "win" | "neutral";
+}) {
+  const valueTone =
+    tone === "win" ? "text-emerald-300" : tone === "accent" ? "text-[#e0909a]" : "text-zinc-100";
+  return (
+    <div className="bg-[#0c0c0d] px-3 py-2.5">
+      <div className={`font-mono text-lg font-medium tabular-nums ${valueTone}`}>{value}</div>
+      <div className="mt-0.5 text-[10px] leading-tight text-zinc-500">{label}</div>
+    </div>
   );
 }
 
