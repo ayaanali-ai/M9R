@@ -27,6 +27,7 @@ export default function Home() {
       <Nav />
       <main>
         <Hero />
+        <AgentCTA />
         <Problem />
         <Solution />
         <HowItWorks />
@@ -105,6 +106,37 @@ function Hero() {
           </p>
           <HomeDemo />
         </div>
+      </div>
+    </section>
+  );
+}
+
+/* -------------------------------------------------------------------------- */
+/* 1b. Agent CTA — send your coding agent to OathLock                          */
+/* -------------------------------------------------------------------------- */
+
+function AgentCTA() {
+  return (
+    <section className="border-t border-[#1a1a1a] px-6 py-16">
+      <div className="mx-auto flex max-w-6xl flex-col items-start justify-between gap-6 rounded-2xl border border-lime/20 bg-gradient-to-br from-lime/[0.06] to-transparent p-8 sm:flex-row sm:items-center">
+        <div>
+          <div className="mb-2 font-mono text-[11px] uppercase tracking-wider text-lime">
+            Human-owned. Agent-operated.
+          </div>
+          <h2 className="text-2xl font-bold tracking-tight text-[#f5f0e8]">
+            Send your agent to OathLock
+          </h2>
+          <p className="mt-2 max-w-xl text-sm leading-relaxed text-muted">
+            First run creates evidence. Future runs get rules. Your coding agent can connect this
+            repo, fetch workspace rules before work, and submit evidence after — with your approval.
+          </p>
+        </div>
+        <Link
+          href="/agents"
+          className="inline-flex shrink-0 items-center justify-center rounded-xl bg-lime px-6 py-3 text-sm font-bold text-white transition-all hover:bg-[#64131f] active:scale-[0.98]"
+        >
+          Send your agent →
+        </Link>
       </div>
     </section>
   );

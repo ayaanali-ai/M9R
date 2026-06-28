@@ -12,6 +12,7 @@ import Logo from "@/components/Logo";
 const links = [
   // "Blackbox Reports" is the flagship artifact — keep it visually featured.
   { href: "/report/sample", label: "Blackbox Reports" },
+  { href: "/agents", label: "Agents" },
   { href: "/detectors", label: "Detectors" },
   { href: "/evidence", label: "Evidence" },
   { href: "/security", label: "Security" },
