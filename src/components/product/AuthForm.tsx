@@ -1,7 +1,6 @@
 "use client";
 
 import { useId, useState, type FormEvent } from "react";
-import { useRouter } from "next/navigation";
 import { createClient } from "@/lib/supabase/browser";
 import { safeRelativePath } from "@/lib/safe-redirect";
 
@@ -46,7 +45,6 @@ export default function AuthForm({
   /** Safe, same-origin relative path to land on after auth (e.g. a claim URL). */
   next?: string;
 }) {
-  const router = useRouter();
   // Re-validate on the client so a tampered prop can never become an open redirect.
   const destination = safeRelativePath(next);
   const emailId = useId();
@@ -145,9 +143,25 @@ export default function AuthForm({
         return;
       }
 
+      // Confirm the session was actually persisted (cookies written) before we
+      // navigate. Without this, a full navigation can still land on a server
+      // render that hasn't seen the cookies yet — the signed-out auth loop.
+      const { data: sessionData } = await supabase.auth.getSession();
+      if (!sessionData.session) {
+        setNotice({
+          tone: "error",
+          text: "Signed in, but the session didn't persist. Please try again.",
+        });
+        return;
+      }
+
       setNotice({ tone: "success", text: "Signed in. Opening your workspace…" });
-      router.replace(destination);
-      router.refresh();
+      // Full document navigation (not a soft router.replace) so the freshly
+      // written Supabase auth cookies are sent on the next request and the
+      // destination's server components/middleware see the session immediately.
+      // A soft navigation races cookie propagation and can render signed-out
+      // (e.g. the /claim approval page looping back to /auth).
+      window.location.assign(destination);
     } catch {
       setNotice({
         tone: "error",

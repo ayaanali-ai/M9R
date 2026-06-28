@@ -4,6 +4,7 @@ import BackLink from "@/components/product/BackLink";
 import Logo from "@/components/Logo";
 import { createClient } from "@/lib/supabase/server";
 import { safeRelativePath } from "@/lib/safe-redirect";
+import AuthDebugBadge from "@/components/AuthDebugBadge";
 
 export const dynamic = "force-dynamic";
 
@@ -30,6 +31,7 @@ export default async function AuthPage({
 
   return (
     <main className="auth-shell">
+      <AuthDebugBadge />
       <section className="auth-story" aria-label="About OathLock">
         <div className="auth-story-top">
           <Logo size={28} />

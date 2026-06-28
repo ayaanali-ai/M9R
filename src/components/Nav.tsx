@@ -4,6 +4,7 @@ import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { useEffect, useRef, useState } from "react";
 import Logo from "@/components/Logo";
+import { createClient } from "@/lib/supabase/browser";
 
 /* -------------------------------------------------------------------------- */
 /* Primary navigation links                                                   */
@@ -59,6 +60,31 @@ export default function Nav() {
   const pathname = usePathname();
   const [open, setOpen] = useState(false);
   const menuRef = useRef<HTMLDivElement>(null);
+
+  // Reflect the signed-in session in the nav. Uses the same @supabase/ssr
+  // browser client (cookie-backed) the server reads, so client and server agree.
+  // `undefined` = still resolving (avoid flashing the wrong CTA on first paint).
+  const [signedIn, setSignedIn] = useState<boolean | undefined>(undefined);
+  useEffect(() => {
+    const supabase = createClient();
+    if (!supabase) {
+      setSignedIn(false);
+      return;
+    }
+    let active = true;
+    supabase.auth.getUser().then(({ data }) => {
+      if (active) setSignedIn(Boolean(data.user));
+    });
+    const {
+      data: { subscription },
+    } = supabase.auth.onAuthStateChange((_event, session) => {
+      setSignedIn(Boolean(session?.user));
+    });
+    return () => {
+      active = false;
+      subscription.unsubscribe();
+    };
+  }, []);
 
   // Close the dropdown on outside click or Escape (it also closes on
   // mouse-leave and when an in-menu link is followed).
@@ -194,10 +220,10 @@ export default function Nav() {
           </div>
 
           <Link
-            href="/auth"
+            href={signedIn ? "/dashboard" : "/auth"}
             className="ml-1.5 rounded-md bg-lime px-4 py-1.5 text-sm font-semibold text-white transition-colors hover:bg-[#64131f] active:scale-[0.97]"
           >
-            Sign in
+            {signedIn ? "Dashboard" : "Sign in"}
           </Link>
         </div>
       </div>

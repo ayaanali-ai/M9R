@@ -1,7 +1,9 @@
 import Link from "next/link";
+import { cookies } from "next/headers";
 import Nav from "@/components/Nav";
 import Footer from "@/components/Footer";
 import ClaimActions from "@/components/ClaimActions";
+import AuthDebugBadge from "@/components/AuthDebugBadge";
 import { getClaimPublic } from "@/lib/agent-join-service";
 import { createClient } from "@/lib/supabase/server";
 
@@ -37,11 +39,32 @@ export default async function ClaimPage({
   const claim = await getClaimPublic(claimId);
 
   const db = await createClient();
-  const signedIn = db ? Boolean((await db.auth.getUser()).data.user) : false;
+  const user = db ? (await db.auth.getUser()).data.user : null;
+  const signedIn = Boolean(user);
+
+  // Dev-only diagnostics: explain why the page thinks the user is signed out so
+  // the auth-loop class of bug is debuggable from server logs. Never logs tokens
+  // or secrets — only booleans and the (public) claim id/state.
+  if (process.env.NODE_ENV !== "production") {
+    const hasAuthCookie = (await cookies())
+      .getAll()
+      .some((c) => c.name.startsWith("sb-") && c.name.includes("auth-token"));
+    const reasons: string[] = [];
+    if (!db) reasons.push("supabase not configured");
+    if (!signedIn) reasons.push("server session missing");
+    if (!hasAuthCookie) reasons.push("auth cookie missing");
+    if (!claim) reasons.push("invalid claim");
+    else if (claim.expired) reasons.push("expired claim");
+    console.log(
+      `[claim] id=${claimId} signedIn=${signedIn} hasAuthCookie=${hasAuthCookie} status=${claim?.status ?? "none"}` +
+        (reasons.length ? ` reasons=[${reasons.join(", ")}]` : ""),
+    );
+  }
 
   return (
     <>
       <Nav />
+      <AuthDebugBadge />
       <main className="px-6 pt-32">
         <section className="mx-auto max-w-2xl pb-20">
           <div className="mb-4 font-mono text-[11px] uppercase tracking-wider text-lime">

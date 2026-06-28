@@ -110,6 +110,40 @@ falling back to `/dashboard`. This is never an automatic approval — approve an
 reject stay explicit human clicks, and the setup_code/token never touch the
 browser.
 
+## Auth session persistence (and the "redirects to homepage" case)
+
+Sign-in must produce a session every surface agrees on: homepage/nav, dashboard,
+claim page, and the approval API. The app uses `@supabase/ssr` end to end —
+`createBrowserClient` (cookie-backed) in the browser and `createServerClient`
+(cookies from `next/headers`) on the server + in `src/proxy.ts` middleware — so
+client and server read the same cookies.
+
+Fixes that keep them in sync:
+
+- **AuthForm** verifies `getSession()` actually persisted, then does a **full
+  document navigation** (`window.location.assign(next)`) so the destination's
+  server render sees the cookies (a soft navigation raced cookie propagation).
+- **Nav** now reflects the signed-in session (shows "Dashboard" instead of
+  "Sign in") via the same browser client, so the homepage stops looking
+  signed-out after login.
+
+**Diagnostics (dev-only, never in production, no tokens/secrets):**
+
+- `GET /api/auth/debug` → `{ authenticated, userId, email, supabaseConfigured,
+  authCookiePresent, authCookieCount, path }`.
+- `AuthDebugBadge` (on `/auth` and `/claim`) shows browser-session vs
+  server-session side by side and flags a MISMATCH.
+
+**If OAuth/email "redirects to the homepage" with no session:** that is almost
+always a Supabase **Redirect URLs** allowlist problem, not a code bug. The
+OAuth/email `redirectTo` is `http://localhost:3000/auth/confirm?next=<path>`; for
+local dev the Supabase project must allow that URL (e.g. add
+`http://localhost:3000/**` under Authentication → URL Configuration → Redirect
+URLs, and set a sensible Site URL). When the URL is not allowlisted, Supabase
+falls back to the Site URL and never exchanges the code, so the browser lands on
+the homepage signed-out. Email/password sign-in does not depend on this — use it
+to isolate config issues from code issues.
+
 ## Persistence status
 
 - `agent_claims`, `agent_connections`, `agent_tokens`, `agent_sessions` are
