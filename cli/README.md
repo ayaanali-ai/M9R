@@ -109,6 +109,26 @@ loads an active rule and submits evidence.
 npx oathlock rules
 ```
 
+### `compare` / `proof`
+
+Prints a conservative two-run report (Run A vs Run B). **Evidence, not vibes:**
+
+- Token/cost is compared **only when both runs recorded usage metadata** —
+  otherwise it prints "Usage comparison unavailable…".
+- Output quality is reported **only from objective signals** (build result, test
+  result, lint result, acceptance criteria, or human approval) — otherwise it
+  prints that those signals are required, plus a short "How to make this
+  measurable" hint (include build/lint/test results and acceptance criteria in the
+  redacted session; note whether the human accepted the final diff; never include
+  secrets or full source code).
+- **Rule Health** says whether a loaded rule **held**, was **violated**, or
+  **could not be judged** — never that a rule "worked". No token/cost/quality gain
+  is fabricated.
+
+```bash
+npx oathlock compare --baseline-run <run-a-id> --later-run <run-b-id>
+```
+
 ### `submit-session <file> --approved`
 
 Submits an approved, human-redacted session for Rule Health evaluation. The file

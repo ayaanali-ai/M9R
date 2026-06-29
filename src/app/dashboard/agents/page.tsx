@@ -2,7 +2,8 @@ import { PageHeader } from "@/components/product/WorkspaceUI";
 import AgentRunsLive, { type LiveRun } from "@/components/product/AgentRunsLive";
 import PromoteRuleButton from "@/components/product/PromoteRuleButton";
 import { createClient } from "@/lib/supabase/server";
-import { listAgentRunsForUser, type DashboardRun } from "@/lib/agent-run-service";
+import { listAgentRunsForUser, getTrialComparisonForUser, type DashboardRun } from "@/lib/agent-run-service";
+import type { ProductTrialComparison } from "@/lib/product-trial-compare";
 import { listWorkspaceRules } from "@/lib/workspace-rules-service";
 import type { WorkspaceRule } from "@/lib/workspace-rule-matching";
 import {
@@ -110,6 +111,7 @@ export default async function AgentsDashboardPage() {
     .slice(0, 6);
 
   const liveRuns: LiveRun[] = runs.map(toLiveRun);
+  const trial = await getTrialComparisonForUser();
 
   return (
     <>
@@ -253,11 +255,109 @@ export default async function AgentsDashboardPage() {
         </Panel>
       </div>
 
+      {/* Product Trial / Two-Run Feedback — the full conservative comparison. */}
+      <div className="mt-4">
+        <Panel
+          title="Product Trial / Two-Run Feedback"
+          subtitle="Run A vs Run B — behavior, usage, and quality compared honestly. No improvement is claimed without evidence."
+        >
+          {trial ? (
+            <TrialPanel trial={trial} />
+          ) : (
+            <EmptyHint>
+              The trial comparison appears after a baseline run and a later run that loaded an active
+              rule and submitted evidence. Run A → promote a rule → Run B.
+            </EmptyHint>
+          )}
+        </Panel>
+      </div>
+
       <p className="mt-6 text-[11px] leading-relaxed text-zinc-600">
         OathLock evaluates evidence; it does not guarantee improvement or assert a rule is proven.
-        Rule Health only appears once a later run loads active rules and submits evidence.
+        Token/cost comparisons require explicit usage metadata; output quality requires tests, build
+        results, acceptance criteria, or human review. Rule Health only appears once a later run loads
+        active rules and submits evidence.
       </p>
     </>
+  );
+}
+
+function TrialPanel({ trial }: { trial: ProductTrialComparison }) {
+  const u = trial.usage_delta;
+  const q = trial.output_quality_delta;
+  return (
+    <div className="mt-3 space-y-3 text-[12px] text-zinc-400">
+      <ol className="space-y-1 text-[11px] text-zinc-500">
+        <li><span className="text-zinc-300">Run A</span> — {trial.baseline_run_id}</li>
+        <li>
+          <span className="text-zinc-300">Run B</span> — {trial.later_run_id} ·{" "}
+          {trial.loaded_rules.length > 0 ? `loaded ${trial.loaded_rules.length} rule(s)` : "no rules loaded"}
+        </li>
+        <li>
+          <span className="text-zinc-300">Rule Health</span> —{" "}
+          {trial.rule_health_result?.evaluated ? trial.rule_health_result.dominant ?? "evaluated" : "not evaluated"}
+        </li>
+      </ol>
+
+      <div>
+        <div className="mb-1 text-[10px] uppercase tracking-wide text-zinc-600">Behavior (before → after)</div>
+        <div className="space-y-1">
+          {trial.behavioral_delta.map((m) => (
+            <div key={m.key} className="flex items-center justify-between">
+              <span>{m.label}</span>
+              <span className="font-mono text-[10px] text-zinc-500">
+                {String(m.before)} → {String(m.after)} ({m.change})
+              </span>
+            </div>
+          ))}
+        </div>
+      </div>
+
+      <div>
+        <div className="mb-1 text-[10px] uppercase tracking-wide text-zinc-600">Usage / cost</div>
+        {u.available ? (
+          <div className="font-mono text-[10px] text-zinc-500">
+            tokens {String(u.totalTokensBefore)} → {String(u.totalTokensAfter)} · cost{" "}
+            {String(u.costBefore)} → {String(u.costAfter)}
+          </div>
+        ) : (
+          <p className="text-[11px] text-zinc-500">{u.message}</p>
+        )}
+      </div>
+
+      <div>
+        <div className="mb-1 text-[10px] uppercase tracking-wide text-zinc-600">Output quality</div>
+        {q.judgeable ? (
+          <div className="font-mono text-[10px] text-zinc-500">
+            {q.signals.map((s) => `${s.key}: ${String(s.before)}→${String(s.after)}`).join(" · ")}
+          </div>
+        ) : (
+          <>
+            <p className="text-[11px] text-zinc-500">{q.message}</p>
+            {q.hint && q.hint.length > 0 && (
+              <div className="mt-1.5">
+                <div className="text-[10px] uppercase tracking-wide text-zinc-600">How to make this measurable</div>
+                <ul className="mt-1 space-y-0.5 text-[10px] text-zinc-500">
+                  {q.hint.map((h) => (
+                    <li key={h}>— {h}</li>
+                  ))}
+                </ul>
+              </div>
+            )}
+          </>
+        )}
+      </div>
+
+      <div className="rounded-lg bg-white/[0.025] p-3 text-[11px] leading-relaxed text-zinc-400 shadow-[inset_0_0_0_1px_rgba(255,255,255,0.06)]">
+        <span className="text-zinc-300">Verdict:</span> {trial.honest_verdict}
+      </div>
+
+      <ul className="space-y-1 text-[10px] text-zinc-600">
+        {trial.limitations.map((l) => (
+          <li key={l}>— {l}</li>
+        ))}
+      </ul>
+    </div>
   );
 }
 

@@ -1,0 +1,288 @@
+/**
+ * Product Trial — two-run conservative comparison (pure)
+ * ----------------------------------------------------------------------------
+ * Builds the honest, structured comparison object for the Claude Code product
+ * trial: Run A (baseline/evidence) vs Run B (later run that loaded a promoted
+ * rule). It reuses the tested behavioral comparison (run-comparison.ts) and the
+ * conservative Rule Health copy, and adds the trial-specific discipline:
+ *
+ *  - NEVER claim token/cost savings unless BOTH runs carried usage metadata.
+ *  - NEVER assert better output quality without objective signals (tests/build/
+ *    lint/acceptance/human approval).
+ *  - NEVER use overclaiming language (see FORBIDDEN_PROOF_PHRASES).
+ *
+ * Everything here is IO-free so the verdict logic is unit-testable without a DB,
+ * a network, or a browser.
+ */
+
+import { compareRuns, type RunStats, type MetricDelta } from "@/lib/run-comparison";
+import { dominantRuleHealthStatus, type RuleHealthStatus } from "@/lib/rule-health";
+import { TWO_RUN_PROOF_COPY, FORBIDDEN_PROOF_PHRASES } from "@/lib/agent-run-core";
+
+// ---------------------------------------------------------------------------
+// Inputs
+// ---------------------------------------------------------------------------
+
+export interface UsageSnapshot {
+  inputTokens: number | null;
+  outputTokens: number | null;
+  totalTokens: number | null;
+  cost: number | null;
+}
+
+export interface QualitySignals {
+  testsPassed?: boolean | null;
+  buildPassed?: boolean | null;
+  lintPassed?: boolean | null;
+  acceptanceCriteriaMet?: boolean | null;
+  humanApproval?: boolean | null;
+  finalDiffScope?: string | null;
+}
+
+export interface RuleHealthResult {
+  evaluated: boolean;
+  /** The dominant evaluated status, when one rule's outcome is the headline. */
+  dominant?: RuleHealthStatus | null;
+  items?: Array<{ status: RuleHealthStatus; title?: string }>;
+}
+
+export interface TrialCompareInput {
+  baselineRunId: string;
+  laterRunId: string;
+  loadedRules: string[];
+  promotedRuleIds: string[];
+  ruleHealth?: RuleHealthResult | null;
+  /** Behavioral stats for each run (from summarizeRun). */
+  before: RunStats;
+  after: RunStats;
+  /** Explicit usage metadata per run (null fields when not recorded). */
+  usageBefore?: UsageSnapshot | null;
+  usageAfter?: UsageSnapshot | null;
+  /** Objective quality signals per run (all optional / nullable). */
+  qualityBefore?: QualitySignals | null;
+  qualityAfter?: QualitySignals | null;
+}
+
+// ---------------------------------------------------------------------------
+// Output
+// ---------------------------------------------------------------------------
+
+export const USAGE_UNAVAILABLE_MESSAGE =
+  "Usage comparison unavailable because one or both sessions did not include token/cost metadata.";
+
+export const QUALITY_UNJUDGEABLE_MESSAGE =
+  "Output quality comparison requires objective signals such as build result, test result, lint result, acceptance criteria, or human approval.";
+
+/** Short, actionable guidance shown when output quality cannot be judged. */
+export const QUALITY_MEASURABLE_HINT = [
+  "Include build/lint/test results in the redacted session.",
+  "Include the acceptance criteria for the task.",
+  "Include whether the human reviewer accepted the final diff.",
+  "Do not include secrets or full source code.",
+];
+
+export interface UsageDelta {
+  available: boolean;
+  message?: string;
+  inputTokensBefore: number | null;
+  inputTokensAfter: number | null;
+  outputTokensBefore: number | null;
+  outputTokensAfter: number | null;
+  totalTokensBefore: number | null;
+  totalTokensAfter: number | null;
+  costBefore: number | null;
+  costAfter: number | null;
+}
+
+export interface QualitySignalDelta {
+  key: string;
+  before: boolean | string | null;
+  after: boolean | string | null;
+}
+
+export interface OutputQualityDelta {
+  judgeable: boolean;
+  message?: string;
+  /** When not judgeable, actionable steps to make quality measurable next time. */
+  hint?: string[];
+  signals: QualitySignalDelta[];
+}
+
+export interface VerificationDelta {
+  before: boolean;
+  after: boolean;
+  change: "improved" | "worsened" | "unchanged";
+  note: string;
+}
+
+export interface ProductTrialComparison {
+  baseline_run_id: string;
+  later_run_id: string;
+  loaded_rules: string[];
+  promoted_rule_ids: string[];
+  rule_health_result: RuleHealthResult | null;
+  behavioral_delta: MetricDelta[];
+  verification_delta: VerificationDelta;
+  usage_delta: UsageDelta;
+  output_quality_delta: OutputQualityDelta;
+  honest_verdict: string;
+  limitations: string[];
+}
+
+// ---------------------------------------------------------------------------
+// Builder
+// ---------------------------------------------------------------------------
+
+function assertNoOverclaim(text: string): void {
+  const lower = text.toLowerCase();
+  for (const phrase of FORBIDDEN_PROOF_PHRASES) {
+    if (lower.includes(phrase)) throw new Error(`Overclaim in trial verdict: "${phrase}"`);
+  }
+}
+
+function bothHaveUsage(a?: UsageSnapshot | null, b?: UsageSnapshot | null): boolean {
+  return Boolean(a && b && a.totalTokens != null && b.totalTokens != null);
+}
+
+function buildUsageDelta(before?: UsageSnapshot | null, after?: UsageSnapshot | null): UsageDelta {
+  const available = bothHaveUsage(before, after);
+  return {
+    available,
+    message: available ? undefined : USAGE_UNAVAILABLE_MESSAGE,
+    inputTokensBefore: before?.inputTokens ?? null,
+    inputTokensAfter: after?.inputTokens ?? null,
+    outputTokensBefore: before?.outputTokens ?? null,
+    outputTokensAfter: after?.outputTokens ?? null,
+    totalTokensBefore: before?.totalTokens ?? null,
+    totalTokensAfter: after?.totalTokens ?? null,
+    costBefore: before?.cost ?? null,
+    costAfter: after?.cost ?? null,
+  };
+}
+
+const QUALITY_KEYS: Array<[keyof QualitySignals, string]> = [
+  ["testsPassed", "tests passed"],
+  ["buildPassed", "build passed"],
+  ["lintPassed", "lint passed"],
+  ["acceptanceCriteriaMet", "acceptance criteria met"],
+  ["humanApproval", "human approval"],
+  ["finalDiffScope", "final diff scope"],
+];
+
+/** True only when at least one objective quality signal is present in either run. */
+function anyQualitySignal(a?: QualitySignals | null, b?: QualitySignals | null): boolean {
+  for (const [key] of QUALITY_KEYS) {
+    if (a && a[key] != null) return true;
+    if (b && b[key] != null) return true;
+  }
+  return false;
+}
+
+function buildQualityDelta(before?: QualitySignals | null, after?: QualitySignals | null): OutputQualityDelta {
+  const judgeable = anyQualitySignal(before, after);
+  if (!judgeable) {
+    return { judgeable: false, message: QUALITY_UNJUDGEABLE_MESSAGE, hint: QUALITY_MEASURABLE_HINT, signals: [] };
+  }
+  const signals: QualitySignalDelta[] = QUALITY_KEYS.map(([key]) => ({
+    key,
+    before: (before?.[key] ?? null) as boolean | string | null,
+    after: (after?.[key] ?? null) as boolean | string | null,
+  }));
+  return { judgeable: true, signals };
+}
+
+/** Headline copy from Rule Health, reusing the conservative two-run wording. */
+function ruleHealthHeadline(rh?: RuleHealthResult | null): string {
+  if (!rh || !rh.evaluated) {
+    return "Rule Health was not evaluated, so it is unknown whether the loaded rule held.";
+  }
+  // Deterministic severity/decisiveness ranking — never "first item wins".
+  const dominant = rh.dominant ?? dominantRuleHealthStatus(rh.items ?? []);
+  if (dominant) return TWO_RUN_PROOF_COPY[dominant];
+  return "Rule Health was evaluated but produced no clear per-rule outcome.";
+}
+
+/**
+ * Compose the honest verdict. Strictly conservative: behavior is described as
+ * observed change (never causation), usage/quality only when measured.
+ */
+function buildVerdict(
+  behavioral: ReturnType<typeof compareRuns>,
+  usage: UsageDelta,
+  quality: OutputQualityDelta,
+  rh?: RuleHealthResult | null,
+): string {
+  const parts: string[] = [ruleHealthHeadline(rh)];
+
+  parts.push(behavioral.summary);
+
+  parts.push(
+    usage.available
+      ? "Token/cost figures are compared from recorded usage metadata below."
+      : USAGE_UNAVAILABLE_MESSAGE,
+  );
+
+  parts.push(quality.judgeable ? "Output quality is described only from the objective signals below." : QUALITY_UNJUDGEABLE_MESSAGE);
+
+  const verdict = parts.join(" ");
+  assertNoOverclaim(verdict);
+  return verdict;
+}
+
+function buildLimitations(usage: UsageDelta, quality: OutputQualityDelta, rh?: RuleHealthResult | null): string[] {
+  const limits = [
+    "This compares two sessions; an observed change is not proof that a rule caused it.",
+    "Behavioral counts are conservative proxies derived from the redacted session, not a full audit.",
+  ];
+  if (!usage.available) limits.push("No token/cost metadata was recorded, so usage was not compared.");
+  if (!quality.judgeable) limits.push("No tests/build/lint/acceptance/human-review signals were supplied, so output quality was not judged.");
+  if (!rh || !rh.evaluated) limits.push("Rule Health was not evaluated (the later run may not have loaded the rule).");
+  return limits;
+}
+
+/** Build the conservative product-trial comparison object. */
+export function buildProductTrialComparison(input: TrialCompareInput): ProductTrialComparison {
+  const behavioral = compareRuns(input.before, input.after);
+  const usage_delta = buildUsageDelta(input.usageBefore, input.usageAfter);
+  const output_quality_delta = buildQualityDelta(input.qualityBefore, input.qualityAfter);
+
+  const verifyMetric = behavioral.metrics.find((m) => m.key === "verification");
+  const verification_delta: VerificationDelta = {
+    before: input.before.verificationPresent,
+    after: input.after.verificationPresent,
+    change:
+      verifyMetric?.change === "improved"
+        ? "improved"
+        : verifyMetric?.change === "worsened"
+          ? "worsened"
+          : "unchanged",
+    note:
+      input.after.verificationPresent && !input.before.verificationPresent
+        ? "A verification step (test/build/lint) was present in the later run but not the baseline."
+        : !input.after.verificationPresent && input.before.verificationPresent
+          ? "The later run dropped the verification step that the baseline had."
+          : input.after.verificationPresent
+            ? "Both runs included a verification step."
+            : "Neither run included a verification step.",
+  };
+
+  // Behavioral delta excludes usage rows (those live in usage_delta).
+  const behavioral_delta = behavioral.metrics.filter((m) => m.key !== "totalTokens" && m.key !== "costUsd");
+
+  const honest_verdict = buildVerdict(behavioral, usage_delta, output_quality_delta, input.ruleHealth);
+  const limitations = buildLimitations(usage_delta, output_quality_delta, input.ruleHealth);
+
+  return {
+    baseline_run_id: input.baselineRunId,
+    later_run_id: input.laterRunId,
+    loaded_rules: input.loadedRules,
+    promoted_rule_ids: input.promotedRuleIds,
+    rule_health_result: input.ruleHealth ?? null,
+    behavioral_delta,
+    verification_delta,
+    usage_delta,
+    output_quality_delta,
+    honest_verdict,
+    limitations,
+  };
+}

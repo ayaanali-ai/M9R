@@ -52,6 +52,13 @@ export interface RuleHealthSignals {
   commandsDetected?: number;
   turnsDetected?: number;
   parserConfidence?: string;
+  /**
+   * Extra repeated failing commands (repeat count − 1, summed). Used to tune
+   * retry-prevention: a single ordinary failure should not read as a violation.
+   */
+  repeatedCommandFailures?: number;
+  /** Steps that errored (any failure, not necessarily repeated). */
+  failedCommands?: number;
 }
 
 /** What the agent *claims* — trusted only as a weak, non-overriding hint. */
@@ -284,6 +291,27 @@ function evaluateOne(
   if (matched.length > 0) {
     const observed = matched.some((f) => strongFinding(f.evidenceLevel));
     const label = BEHAVIOR_LABEL[ruleType] ?? ruleType;
+
+    // Retry-prevention sensitivity guard: a single ordinary failed command is
+    // NOT a retry violation. Require GENUINE repetition. When the structured
+    // repetition signal is known and shows no repeated failure, that overrides a
+    // strong-looking finding (the parser can over-flag a one-shot failure as a
+    // spiral). When the repetition signal is unknown, a strong retry_spiral
+    // finding is still enough to call a violation.
+    if (ruleType === "retry_prevention") {
+      const repetitionKnown = signals.repeatedCommandFailures !== undefined;
+      const repeatedFailure = (signals.repeatedCommandFailures ?? 0) >= 1;
+      const justified = repeatedFailure || (!repetitionKnown && observed);
+      if (!justified) {
+        return item(
+          "needs_review",
+          "Inferred",
+          `A failing command appeared, but there is no repeated-retry pattern, so this is not a ${label} violation. Review manually.`,
+          Array.from(new Set(matched.map((f) => f.type))),
+        );
+      }
+    }
+
     const note = reportedSaysFollowed
       ? " The agent reported this rule as followed, but observed evidence shows otherwise."
       : "";
@@ -358,4 +386,38 @@ export function evaluateRuleHealth(input: EvaluateRuleHealthInput): RuleHealthRe
   for (const it of items) summary[it.status] += 1;
 
   return { evaluated: true, items, summary };
+}
+
+// ---------------------------------------------------------------------------
+// Dominant status (the conservative headline across several rules)
+// ---------------------------------------------------------------------------
+
+/**
+ * Deterministic severity/decisiveness ranking for the headline status. A lower
+ * index wins. `violated` leads (any violation is the headline); `followed` beats
+ * inconclusive statuses; `not_applicable` is the weakest and only wins when it is
+ * the ONLY status present. This replaces any "first item wins" behavior.
+ */
+export const RULE_HEALTH_DOMINANCE: RuleHealthStatus[] = [
+  "violated",
+  "followed",
+  "needs_review",
+  "too_vague",
+  "obsolete",
+  "not_applicable",
+];
+
+/**
+ * Pick the dominant (headline) status from a set of evaluated rule statuses,
+ * using RULE_HEALTH_DOMINANCE. Returns null for an empty set.
+ */
+export function dominantRuleHealthStatus(
+  statuses: Array<RuleHealthStatus | { status: RuleHealthStatus }>,
+): RuleHealthStatus | null {
+  const list = statuses.map((s) => (typeof s === "string" ? s : s.status));
+  if (list.length === 0) return null;
+  for (const candidate of RULE_HEALTH_DOMINANCE) {
+    if (list.includes(candidate)) return candidate;
+  }
+  return list[0];
 }

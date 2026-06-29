@@ -251,6 +251,8 @@ interface ParsedArgs {
   agentKind?: string;
   task?: string;
   phase?: string;
+  baselineRun?: string;
+  laterRun?: string;
 }
 
 function parseArgs(args: string[]): ParsedArgs {
@@ -261,6 +263,8 @@ function parseArgs(args: string[]): ParsedArgs {
   let agentKind: string | undefined;
   let task: string | undefined;
   let phase: string | undefined;
+  let baselineRun: string | undefined;
+  let laterRun: string | undefined;
 
   for (let i = 0; i < args.length; i++) {
     const a = args[i];
@@ -276,12 +280,16 @@ function parseArgs(args: string[]): ParsedArgs {
       task = a.includes("=") ? a.split("=").slice(1).join("=") : args[++i];
     } else if (a === "--phase" || a.startsWith("--phase=")) {
       phase = a.includes("=") ? a.split("=").slice(1).join("=") : args[++i];
+    } else if (a === "--baseline-run" || a.startsWith("--baseline-run=")) {
+      baselineRun = a.includes("=") ? a.split("=").slice(1).join("=") : args[++i];
+    } else if (a === "--later-run" || a.startsWith("--later-run=")) {
+      laterRun = a.includes("=") ? a.split("=").slice(1).join("=") : args[++i];
     } else if (!a.startsWith("--")) {
       positionals.push(a);
     }
     // Unknown --flags are ignored on purpose (forward-compatible).
   }
-  return { positionals, approved, force, repo, agentKind, task, phase };
+  return { positionals, approved, force, repo, agentKind, task, phase, baselineRun, laterRun };
 }
 
 // ---------------------------------------------------------------------------
@@ -566,6 +574,73 @@ async function cmdRun(deps: CliDeps, parsed: ParsedArgs): Promise<number> {
   }
 }
 
+/**
+ * Fetch and print the conservative two-run comparison. Prints exactly what the
+ * server returns — it never fabricates token/cost or quality gains. Usage is
+ * shown only when both runs recorded metadata; quality only when judged.
+ */
+async function cmdCompare(deps: CliDeps, parsed: ParsedArgs): Promise<number> {
+  const base = apiBase(deps.env);
+  const local = await readLocal(deps);
+  if (!local?.token) {
+    deps.err("No token found. Run: oathlock init");
+    return 1;
+  }
+  const baseline = parsed.baselineRun;
+  const later = parsed.laterRun;
+  if (!baseline || !later) {
+    deps.err("Usage: oathlock compare --baseline-run <id> --later-run <id>");
+    return 1;
+  }
+
+  const url = `${base}/api/agent/compare?baseline=${encodeURIComponent(baseline)}&later=${encodeURIComponent(later)}`;
+  const res = await apiFetch(deps, url, { headers: { authorization: `Bearer ${local.token}` } });
+  if (!res.ok || !res.json) {
+    deps.err(`compare failed: ${describeFailure(res, local.token)}`);
+    return 1;
+  }
+
+  const c = (res.json.comparison ?? {}) as Record<string, unknown>;
+  deps.out(`Two-run comparison: ${baseline} → ${later}`);
+
+  const rh = c.rule_health_result as { evaluated?: boolean; dominant?: string | null } | null;
+  if (rh?.evaluated) deps.out(`rule health: ${String(rh.dominant ?? "(evaluated)")}`);
+  else deps.out("rule health: not evaluated");
+
+  const behavioral = Array.isArray(c.behavioral_delta)
+    ? (c.behavioral_delta as Array<Record<string, unknown>>)
+    : [];
+  if (behavioral.length) {
+    deps.out("behavior (before → after):");
+    for (const m of behavioral) {
+      deps.out(`  ${String(m.label)}: ${String(m.before)} → ${String(m.after)} (${String(m.change)})`);
+    }
+  }
+
+  const usage = (c.usage_delta ?? {}) as Record<string, unknown>;
+  if (usage.available) {
+    deps.out(`tokens: ${String(usage.totalTokensBefore)} → ${String(usage.totalTokensAfter)}`);
+    deps.out(`cost: ${String(usage.costBefore)} → ${String(usage.costAfter)}`);
+  } else {
+    deps.out(`usage: ${String(usage.message ?? "unavailable")}`);
+  }
+
+  const quality = (c.output_quality_delta ?? {}) as Record<string, unknown>;
+  if (!quality.judgeable) {
+    deps.out(`output quality: ${String(quality.message ?? "not judged")}`);
+    const hint = Array.isArray(quality.hint) ? (quality.hint as string[]) : [];
+    if (hint.length) {
+      deps.out("  How to make this measurable:");
+      for (const h of hint) deps.out(`    - ${h}`);
+    }
+  }
+
+  if (c.honest_verdict) deps.out(`verdict: ${String(c.honest_verdict)}`);
+  const limitations = Array.isArray(c.limitations) ? (c.limitations as string[]) : [];
+  for (const l of limitations) deps.out(`  - ${l}`);
+  return 0;
+}
+
 /** Print the rule_health section of a session result, if present and evaluated. */
 function printRuleHealth(deps: CliDeps, raw: unknown): void {
   if (!raw || typeof raw !== "object") return;
@@ -758,6 +833,7 @@ Usage:
   oathlock rules                             Fetch active workspace rules
   oathlock run status --phase "..."          Report the current phase to the dashboard
   oathlock submit-session <file> --approved  Submit an approved, redacted session
+  oathlock compare --baseline-run <id> --later-run <id>   Conservative two-run proof
 
 First-time setup runs init once. A returning workspace (where
 .oathlock/local.json already has a token) should use doctor then rules.
@@ -782,6 +858,9 @@ export async function run(argv: string[], deps: CliDeps): Promise<number> {
       return cmdRules(deps);
     case "run":
       return cmdRun(deps, parsed);
+    case "compare":
+    case "proof":
+      return cmdCompare(deps, parsed);
     case "submit-session":
       return cmdSubmitSession(deps, parsed);
     case "doctor":

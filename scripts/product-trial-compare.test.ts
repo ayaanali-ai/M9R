@@ -1,0 +1,244 @@
+/**
+ * Product Trial — conservative two-run comparison tests
+ * ----------------------------------------------------------------------------
+ * Proves the trial layer never fabricates token/cost or quality gains, reports
+ * "unavailable/unknown" honestly, detects behavioral improvement/recurrence from
+ * objective counts, and contains no overclaiming language. Docs + CLI + dashboard
+ * copy are checked structurally.
+ */
+
+import test from "node:test";
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
+
+import {
+  buildProductTrialComparison,
+  USAGE_UNAVAILABLE_MESSAGE,
+  QUALITY_UNJUDGEABLE_MESSAGE,
+  QUALITY_MEASURABLE_HINT,
+  type TrialCompareInput,
+} from "../src/lib/product-trial-compare.ts";
+import { FORBIDDEN_PROOF_PHRASES } from "../src/lib/agent-run-core.ts";
+import type { RunStats } from "../src/lib/run-comparison.ts";
+
+const read = (p: string) => readFileSync(resolve(process.cwd(), p), "utf8");
+
+function stats(overrides: Partial<RunStats> = {}): RunStats {
+  return {
+    stepCount: 5,
+    retries: 0,
+    repeatedCommands: 0,
+    repeatedFileEdits: 0,
+    failedCommands: 0,
+    toolCalls: 4,
+    changedFiles: 1,
+    scopeCreepSignals: 1,
+    verificationPresent: false,
+    totalTokens: null,
+    costUsd: null,
+    ...overrides,
+  };
+}
+
+function input(overrides: Partial<TrialCompareInput> = {}): TrialCompareInput {
+  return {
+    baselineRunId: "run-a",
+    laterRunId: "run-b",
+    loadedRules: [],
+    promotedRuleIds: [],
+    before: stats(),
+    after: stats(),
+    ...overrides,
+  };
+}
+
+function assertNoOverclaim(text: string) {
+  const lower = text.toLowerCase();
+  for (const phrase of FORBIDDEN_PROOF_PHRASES) {
+    assert.ok(!lower.includes(phrase), `overclaim found: "${phrase}" in: ${text}`);
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Usage
+// ---------------------------------------------------------------------------
+
+test("compare refuses to claim cost savings without usage metadata", () => {
+  const c = buildProductTrialComparison(
+    input({
+      before: stats({ repeatedFileEdits: 3 }),
+      after: stats({ repeatedFileEdits: 0 }),
+      usageBefore: { inputTokens: null, outputTokens: null, totalTokens: null, cost: null },
+      usageAfter: { inputTokens: null, outputTokens: null, totalTokens: null, cost: null },
+    }),
+  );
+  assert.equal(c.usage_delta.available, false);
+  // The verdict mentions improved behavior but makes NO cost claim.
+  assertNoOverclaim(c.honest_verdict);
+  assert.ok(c.honest_verdict.includes(USAGE_UNAVAILABLE_MESSAGE));
+  assert.ok(!/saved|cheaper|less cost/i.test(c.honest_verdict));
+});
+
+test("compare reports unknown usage when metadata is missing", () => {
+  const c = buildProductTrialComparison(input());
+  assert.equal(c.usage_delta.available, false);
+  assert.equal(c.usage_delta.message, USAGE_UNAVAILABLE_MESSAGE);
+  assert.equal(c.usage_delta.totalTokensBefore, null);
+  assert.equal(c.usage_delta.totalTokensAfter, null);
+});
+
+test("compare compares usage only when BOTH runs recorded metadata", () => {
+  const c = buildProductTrialComparison(
+    input({
+      before: stats({ totalTokens: 1000, costUsd: 0.02 }),
+      after: stats({ totalTokens: 600, costUsd: 0.012 }),
+      usageBefore: { inputTokens: 700, outputTokens: 300, totalTokens: 1000, cost: 0.02 },
+      usageAfter: { inputTokens: 400, outputTokens: 200, totalTokens: 600, cost: 0.012 },
+    }),
+  );
+  assert.equal(c.usage_delta.available, true);
+  assert.equal(c.usage_delta.totalTokensBefore, 1000);
+  assert.equal(c.usage_delta.totalTokensAfter, 600);
+  assert.equal(c.usage_delta.costAfter, 0.012);
+});
+
+// ---------------------------------------------------------------------------
+// Behavioral delta
+// ---------------------------------------------------------------------------
+
+test("compare detects behavioral improvement when a repeated pattern disappears", () => {
+  const c = buildProductTrialComparison(
+    input({ before: stats({ repeatedFileEdits: 4, retries: 2 }), after: stats({ repeatedFileEdits: 0, retries: 0 }) }),
+  );
+  const edits = c.behavioral_delta.find((m) => m.key === "repeatedFileEdits");
+  assert.ok(edits);
+  assert.equal(edits!.before, 4);
+  assert.equal(edits!.after, 0);
+  assert.equal(edits!.change, "improved");
+});
+
+test("compare detects violation when the pattern recurs (Rule Health violated)", () => {
+  const c = buildProductTrialComparison(
+    input({
+      before: stats({ repeatedFileEdits: 2 }),
+      after: stats({ repeatedFileEdits: 3 }),
+      ruleHealth: { evaluated: true, dominant: "violated", items: [{ status: "violated", title: "Inspect root cause" }] },
+    }),
+  );
+  const edits = c.behavioral_delta.find((m) => m.key === "repeatedFileEdits");
+  assert.equal(edits!.change, "worsened");
+  assert.match(c.honest_verdict, /pattern recurred while this rule was loaded/i);
+  assertNoOverclaim(c.honest_verdict);
+});
+
+// ---------------------------------------------------------------------------
+// Output quality
+// ---------------------------------------------------------------------------
+
+test("compare reports output quality unknown without tests/acceptance criteria", () => {
+  const c = buildProductTrialComparison(input());
+  assert.equal(c.output_quality_delta.judgeable, false);
+  assert.equal(c.output_quality_delta.message, QUALITY_UNJUDGEABLE_MESSAGE);
+  assert.ok(c.honest_verdict.includes(QUALITY_UNJUDGEABLE_MESSAGE));
+});
+
+test("the output quality message names objective signals and includes a measurable hint", () => {
+  const c = buildProductTrialComparison(input());
+  // New wording names build/test/lint/acceptance/human approval.
+  assert.match(c.output_quality_delta.message!, /build result, test result, lint result, acceptance criteria, or human approval/);
+  // Actionable hint is present and warns against secrets/source.
+  assert.deepEqual(c.output_quality_delta.hint, QUALITY_MEASURABLE_HINT);
+  assert.ok(c.output_quality_delta.hint!.some((h) => /do not include secrets/i.test(h)));
+});
+
+test("partial usage metadata (only one run) does not produce a usage comparison", () => {
+  const c = buildProductTrialComparison(
+    input({
+      before: stats({ totalTokens: 1000 }),
+      usageBefore: { inputTokens: 700, outputTokens: 300, totalTokens: 1000, cost: 0.02 },
+      usageAfter: { inputTokens: null, outputTokens: null, totalTokens: null, cost: null },
+    }),
+  );
+  assert.equal(c.usage_delta.available, false);
+  assert.equal(c.usage_delta.message, USAGE_UNAVAILABLE_MESSAGE);
+});
+
+test("compare reports output quality evidence only from objective checks", () => {
+  const c = buildProductTrialComparison(
+    input({
+      qualityBefore: { testsPassed: false, buildPassed: true },
+      qualityAfter: { testsPassed: true, buildPassed: true, humanApproval: true },
+    }),
+  );
+  assert.equal(c.output_quality_delta.judgeable, true);
+  const tests = c.output_quality_delta.signals.find((s) => s.key === "testsPassed");
+  assert.equal(tests!.before, false);
+  assert.equal(tests!.after, true);
+});
+
+// ---------------------------------------------------------------------------
+// No overclaiming — verdict, dashboard, CLI
+// ---------------------------------------------------------------------------
+
+test("the honest verdict never contains overclaiming language across statuses", () => {
+  for (const dominant of ["followed", "violated", "not_applicable", "too_vague", "needs_review", "obsolete"] as const) {
+    const c = buildProductTrialComparison(input({ ruleHealth: { evaluated: true, dominant, items: [] } }));
+    assertNoOverclaim(c.honest_verdict);
+    for (const l of c.limitations) assertNoOverclaim(l);
+  }
+});
+
+test("dashboard Product Trial copy contains no overclaiming", () => {
+  const page = read("src/app/dashboard/agents/page.tsx").toLowerCase();
+  for (const phrase of FORBIDDEN_PROOF_PHRASES) {
+    assert.ok(!page.includes(phrase), `dashboard overclaim: "${phrase}"`);
+  }
+  assert.match(read("src/app/dashboard/agents/page.tsx"), /Product Trial \/ Two-Run Feedback/);
+});
+
+test("CLI compare/proof prints server values and adds no overclaiming language", () => {
+  const cli = read("src/lib/oathlock-cli-core.ts");
+  // The compare command exists and is wired for both verbs.
+  assert.match(cli, /async function cmdCompare/);
+  assert.match(cli, /case "compare":\s*\n\s*case "proof":/);
+  // The compare command's printed strings contain no overclaim.
+  const start = cli.indexOf("async function cmdCompare");
+  const slice = cli.slice(start, start + 2500).toLowerCase();
+  for (const phrase of FORBIDDEN_PROOF_PHRASES) {
+    assert.ok(!slice.includes(phrase), `CLI compare overclaim: "${phrase}"`);
+  }
+});
+
+// ---------------------------------------------------------------------------
+// Docs require human approval before submission
+// ---------------------------------------------------------------------------
+
+test("banned overclaim language is absent from dashboard, compare layer, CLI, and docs", () => {
+  // "quality improved" / "cost improved" are now banned bare claims.
+  assert.ok(FORBIDDEN_PROOF_PHRASES.includes("quality improved"));
+  assert.ok(FORBIDDEN_PROOF_PHRASES.includes("cost improved"));
+  const sources = [
+    "src/app/dashboard/agents/page.tsx",
+    "src/lib/product-trial-compare.ts",
+    "src/lib/oathlock-cli-core.ts",
+    "src/lib/agent-md.ts",
+    "cli/README.md",
+    "src/app/agents/page.tsx",
+  ];
+  for (const file of sources) {
+    const text = read(file).toLowerCase();
+    for (const phrase of FORBIDDEN_PROOF_PHRASES) {
+      assert.ok(!text.includes(phrase), `${file} contains banned phrase: "${phrase}"`);
+    }
+  }
+});
+
+test("Claude Code flow docs require human approval before session submission", () => {
+  const agentMd = read("src/lib/agent-md.ts");
+  assert.match(agentMd, /human review \+ redaction|Ask the human before submitting/i);
+  const readme = read("cli/README.md");
+  assert.match(readme, /human|approved/i);
+  // submit-session still enforces --approved.
+  assert.match(read("src/lib/oathlock-cli-core.ts"), /Refusing to submit without explicit approval/);
+});

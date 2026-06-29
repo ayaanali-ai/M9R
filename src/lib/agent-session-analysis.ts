@@ -21,6 +21,7 @@ import { normalizeToTrace } from "@/lib/normalize-trace";
 import { computeTraceMetrics } from "@/lib/trace-metrics";
 import { generateBlackboxReport } from "@/lib/blackbox-report";
 import { generateRulesFromReport, summarizeRuleGeneration, type GeneratedRule } from "@/lib/generated-rules";
+import { summarizeRun, type RunStats } from "@/lib/run-comparison";
 import { dedupeRules } from "@/lib/rule-deduplication";
 import { evaluateRuleHealth, type RuleHealthReport } from "@/lib/rule-health";
 import type { SourceQuality } from "@/lib/session-input-detection";
@@ -38,6 +39,20 @@ export interface AgentSessionAnalysis {
   };
   findings: Array<{ type: string; title: string; severity: string; evidenceLevel: string }>;
   findingsCount: number;
+  /**
+   * Conservative behavioral snapshot (counts only, no content) for the two-run
+   * product-trial comparison: retries, repeated edits/commands, failed commands,
+   * tool calls, changed files, verification presence, and usage (null when the
+   * session carried no token/cost metadata).
+   */
+  behavior: RunStats;
+  /** Explicit usage metadata (null fields when the session recorded none). */
+  usage: {
+    inputTokens: number | null;
+    outputTokens: number | null;
+    totalTokens: number | null;
+    cost: number | null;
+  };
   /** Structured rules generated from the session (active/needs_review only). */
   generatedRules: GeneratedRule[];
   rules: {
@@ -97,6 +112,13 @@ export async function analyzeAgentSession(
       evidenceLevel: f.evidenceLevel,
     })),
     findingsCount: report.findings.length,
+    behavior: summarizeRun(trace, metrics),
+    usage: {
+      inputTokens: metrics.inputTokens,
+      outputTokens: metrics.outputTokens,
+      totalTokens: metrics.totalTokens,
+      cost: metrics.effectiveCostUsd,
+    },
     generatedRules: meaningful,
     rules: {
       recommended: summary.recommended,
@@ -161,6 +183,10 @@ export function buildAgentSessionResponse(
       commandsDetected: analysis.parserConfidence.commandsDetected,
       turnsDetected: analysis.parserConfidence.turnsDetected,
       parserConfidence: analysis.parserConfidence.confidence,
+      // Repetition signals tune retry-prevention so a single ordinary failure is
+      // not treated as a violation.
+      repeatedCommandFailures: analysis.behavior.repeatedCommands,
+      failedCommands: analysis.behavior.failedCommands,
     },
     agentReported: {
       followed: input.rulesFollowed,

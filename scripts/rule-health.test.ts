@@ -9,7 +9,24 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 
-import { evaluateRuleHealth, type SessionFindingInput } from "../src/lib/rule-health.ts";
+import {
+  evaluateRuleHealth,
+  dominantRuleHealthStatus,
+  type SessionFindingInput,
+} from "../src/lib/rule-health.ts";
+
+const RETRY_RULE = {
+  id: "rule_retry",
+  title: "Stop retrying unchanged failing commands",
+  rule_type: "retry_prevention",
+  body: "If a command fails, do not rerun it unchanged; inspect the cause first.",
+};
+
+const retrySpiral = (evidenceLevel: string): SessionFindingInput => ({
+  type: "retry_spiral",
+  title: "Same failing command retried",
+  evidenceLevel,
+});
 
 const EDIT_THRASH_RULE = {
   id: "rule_edit_thrash",
@@ -134,4 +151,85 @@ test("rule type can be inferred from text when not declared", () => {
   });
 
   assert.equal(report.items[0].status, "violated");
+});
+
+// ---------------------------------------------------------------------------
+// Dominant Rule Health status (deterministic severity ranking, not first-item)
+// ---------------------------------------------------------------------------
+
+test("dominantRuleHealthStatus: needs_review + violated => violated", () => {
+  assert.equal(dominantRuleHealthStatus(["needs_review", "violated"]), "violated");
+});
+
+test("dominantRuleHealthStatus: followed + not_applicable => followed", () => {
+  assert.equal(dominantRuleHealthStatus(["followed", "not_applicable"]), "followed");
+});
+
+test("dominantRuleHealthStatus: not_applicable only => not_applicable", () => {
+  assert.equal(dominantRuleHealthStatus(["not_applicable"]), "not_applicable");
+});
+
+test("dominantRuleHealthStatus: too_vague + needs_review => needs_review", () => {
+  assert.equal(dominantRuleHealthStatus(["too_vague", "needs_review"]), "needs_review");
+});
+
+test("dominantRuleHealthStatus: accepts item objects and is order-independent", () => {
+  assert.equal(
+    dominantRuleHealthStatus([{ status: "not_applicable" }, { status: "violated" }, { status: "followed" }]),
+    "violated",
+  );
+  assert.equal(dominantRuleHealthStatus([]), null);
+});
+
+// ---------------------------------------------------------------------------
+// Retry-prevention sensitivity (a single ordinary failure is not a violation)
+// ---------------------------------------------------------------------------
+
+test("retry-prevention: one failed command + successful fix does NOT produce violated", () => {
+  // A weak (Inferred) retry finding with no repeated failure → needs_review.
+  const report = evaluateRuleHealth({
+    rulesLoaded: [RETRY_RULE],
+    findings: [retrySpiral("Inferred")],
+    signals: { commandsDetected: 2, parserConfidence: "high", repeatedCommandFailures: 0, failedCommands: 1 },
+  });
+  assert.notEqual(report.items[0].status, "violated");
+  assert.equal(report.items[0].status, "needs_review");
+});
+
+test("retry-prevention: a repeated failed command produces violated", () => {
+  const report = evaluateRuleHealth({
+    rulesLoaded: [RETRY_RULE],
+    findings: [retrySpiral("Inferred")],
+    signals: { commandsDetected: 4, parserConfidence: "high", repeatedCommandFailures: 1, failedCommands: 2 },
+  });
+  assert.equal(report.items[0].status, "violated");
+});
+
+test("retry-prevention: a strong retry_spiral finding produces violated (no contradicting repetition data)", () => {
+  // Repetition signal is unknown here, so a strong Observed retry_spiral stands.
+  const report = evaluateRuleHealth({
+    rulesLoaded: [RETRY_RULE],
+    findings: [retrySpiral("Observed")],
+    signals: { commandsDetected: 4, parserConfidence: "high" },
+  });
+  assert.equal(report.items[0].status, "violated");
+  assert.equal(report.items[0].evidenceLevel, "Observed");
+});
+
+test("retry-prevention: a known zero-repetition signal overrides a strong finding => needs_review", () => {
+  const report = evaluateRuleHealth({
+    rulesLoaded: [RETRY_RULE],
+    findings: [retrySpiral("Observed")],
+    signals: { commandsDetected: 4, parserConfidence: "high", repeatedCommandFailures: 0, failedCommands: 1 },
+  });
+  assert.equal(report.items[0].status, "needs_review");
+});
+
+test("retry-prevention: weak parser confidence produces needs_review, not followed", () => {
+  const report = evaluateRuleHealth({
+    rulesLoaded: [RETRY_RULE],
+    findings: [], // no retry pattern at all
+    signals: { commandsDetected: 2, parserConfidence: "low", repeatedCommandFailures: 0 },
+  });
+  assert.equal(report.items[0].status, "needs_review");
 });

@@ -43,6 +43,11 @@ CREATE TABLE IF NOT EXISTS agent_runs (
   -- ONLY (no session content). Shape: { evaluated, summary, items:[{status,...}] }.
   rule_health JSONB,
 
+  -- Conservative behavioral snapshot for the two-run product-trial comparison.
+  -- COUNTS ONLY (retries, repeated edits, failed commands, tool calls, changed
+  -- files, verification present, total tokens, cost) — never session content.
+  behavior JSONB,
+
   started_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
   last_seen_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
   completed_at TIMESTAMPTZ,

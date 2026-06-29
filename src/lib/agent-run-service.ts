@@ -27,6 +27,9 @@ import {
   redactRunEvent,
   type RunStatus,
 } from "@/lib/agent-run-core";
+import { buildProductTrialComparison, type ProductTrialComparison } from "@/lib/product-trial-compare";
+import type { RunStats } from "@/lib/run-comparison";
+import { dominantRuleHealthStatus, type RuleHealthStatus } from "@/lib/rule-health";
 
 function requireService() {
   if (!supabase) {
@@ -180,12 +183,27 @@ export interface RunRuleHealth {
   items?: Array<{ status: string; title?: string; evidenceLevel?: string }>;
 }
 
+/** A content-free behavioral snapshot (counts only) stored for trial compares. */
+export interface RunBehavior {
+  retries?: number;
+  repeatedCommands?: number;
+  repeatedFileEdits?: number;
+  failedCommands?: number;
+  toolCalls?: number;
+  changedFiles?: number;
+  verificationPresent?: boolean;
+  totalTokens?: number | null;
+  costUsd?: number | null;
+  inputTokens?: number | null;
+  outputTokens?: number | null;
+}
+
 /** Link a submitted session to a run and mark it submitted/completed. */
 export async function linkSessionToRun(
   agent: AuthedAgent,
   runId: string,
   sessionId: string | null,
-  opts: { complete?: boolean; ruleHealth?: RunRuleHealth | null } = {},
+  opts: { complete?: boolean; ruleHealth?: RunRuleHealth | null; behavior?: RunBehavior | null } = {},
 ): Promise<void> {
   const db = requireService();
   await requireOwnRun(agent, runId);
@@ -197,6 +215,10 @@ export async function linkSessionToRun(
     last_seen_at: now,
     completed_at: now,
   };
+  // Conservative behavioral snapshot (counts only — never content).
+  if (opts.behavior) {
+    patch.behavior = opts.behavior;
+  }
   // Store only when Rule Health was actually evaluated (a later run loaded rules).
   if (opts.ruleHealth && opts.ruleHealth.evaluated) {
     patch.rule_health = {
@@ -228,6 +250,7 @@ export interface DashboardRun {
   rules_loaded_count: number;
   latest_session_id: string | null;
   rule_health: RunRuleHealth | null;
+  behavior: RunBehavior | null;
   started_at: string;
   last_seen_at: string;
   completed_at: string | null;
@@ -235,7 +258,7 @@ export interface DashboardRun {
 }
 
 const RUN_COLUMNS =
-  "id, connection_id, agent_kind, repo_hint, task_title, status, current_phase, rules_loaded_count, latest_session_id, rule_health, started_at, last_seen_at, completed_at, error_message";
+  "id, connection_id, agent_kind, repo_hint, task_title, status, current_phase, rules_loaded_count, latest_session_id, rule_health, behavior, started_at, last_seen_at, completed_at, error_message";
 
 /**
  * List recent runs visible to the signed-in user. RLS limits rows to runs in
@@ -260,6 +283,110 @@ export async function listAgentRunsForUser(limit = 25): Promise<DashboardRun[]> 
     return [];
   }
   return (data ?? []) as unknown as DashboardRun[];
+}
+
+// ---------------------------------------------------------------------------
+// Two-run product-trial comparison
+// ---------------------------------------------------------------------------
+
+/** Map a stored behavioral snapshot to the RunStats shape compareRuns expects. */
+function behaviorToRunStats(b: RunBehavior | null | undefined): RunStats {
+  return {
+    stepCount: 0,
+    retries: b?.retries ?? 0,
+    repeatedCommands: b?.repeatedCommands ?? 0,
+    repeatedFileEdits: b?.repeatedFileEdits ?? 0,
+    failedCommands: b?.failedCommands ?? 0,
+    toolCalls: b?.toolCalls ?? 0,
+    changedFiles: b?.changedFiles ?? 0,
+    scopeCreepSignals: 0,
+    verificationPresent: Boolean(b?.verificationPresent),
+    totalTokens: b?.totalTokens ?? null,
+    costUsd: b?.costUsd ?? null,
+  };
+}
+
+/** Build the conservative product-trial comparison from two run rows. */
+export function comparisonFromRuns(runA: DashboardRun, runB: DashboardRun): ProductTrialComparison {
+  const rh = runB.rule_health;
+  const items = (rh?.items ?? []).map((it) => ({
+    status: it.status as RuleHealthStatus,
+    title: it.title,
+  }));
+  return buildProductTrialComparison({
+    baselineRunId: runA.id,
+    laterRunId: runB.id,
+    // The rules "loaded" into Run B are the ones Rule Health actually evaluated.
+    loadedRules: items.map((it) => it.title ?? "(rule)").filter(Boolean),
+    promotedRuleIds: [],
+    ruleHealth: rh
+      ? { evaluated: Boolean(rh.evaluated), items, dominant: dominantRuleHealthStatus(items) }
+      : null,
+    before: behaviorToRunStats(runA.behavior),
+    after: behaviorToRunStats(runB.behavior),
+    usageBefore: {
+      inputTokens: runA.behavior?.inputTokens ?? null,
+      outputTokens: runA.behavior?.outputTokens ?? null,
+      totalTokens: runA.behavior?.totalTokens ?? null,
+      cost: runA.behavior?.costUsd ?? null,
+    },
+    usageAfter: {
+      inputTokens: runB.behavior?.inputTokens ?? null,
+      outputTokens: runB.behavior?.outputTokens ?? null,
+      totalTokens: runB.behavior?.totalTokens ?? null,
+      cost: runB.behavior?.costUsd ?? null,
+    },
+    // OathLock cannot observe the agent's tests/build/lint/acceptance — quality is
+    // intentionally left unjudged unless a human supplies signals out of band.
+    qualityBefore: null,
+    qualityAfter: null,
+  });
+}
+
+/**
+ * Compare two runs for a Bearer-authenticated agent (the `oathlock compare`
+ * command). Both runs must belong to the token's own workspace.
+ */
+export async function compareAgentRuns(
+  agent: AuthedAgent,
+  baselineRunId: string,
+  laterRunId: string,
+): Promise<ProductTrialComparison> {
+  const db = requireService();
+  const { data, error } = await db
+    .from("agent_runs")
+    .select(RUN_COLUMNS)
+    .in("id", [baselineRunId, laterRunId]);
+  if (error) {
+    console.error("compareAgentRuns read failed:", error.message, error.code);
+    throw new AgentJoinError("Could not read the runs.", "COMPARE_FAILED", 500);
+  }
+  const rows = (data ?? []) as unknown as DashboardRun[];
+  const runA = rows.find((r) => r.id === baselineRunId);
+  const runB = rows.find((r) => r.id === laterRunId);
+  if (!runA || !runB) throw new AgentJoinError("One or both runs were not found.", "NOT_FOUND", 404);
+  // Scope: the token can only compare runs started by its OWN connection.
+  if (runA.connection_id !== agent.connectionId || runB.connection_id !== agent.connectionId) {
+    throw new AgentJoinError("These runs belong to another connection.", "FORBIDDEN", 403);
+  }
+  return comparisonFromRuns(runA, runB);
+}
+
+/**
+ * Pick a baseline Run A and a later Run B from the user's runs and build the
+ * trial comparison, or null when there isn't a usable pair yet. Run B must have
+ * evaluated Rule Health (i.e. it loaded an active rule and submitted evidence).
+ */
+export async function getTrialComparisonForUser(): Promise<ProductTrialComparison | null> {
+  const runs = await listAgentRunsForUser(50);
+  const submitted = runs.filter((r) => r.latest_session_id);
+  const laterB = submitted.find((r) => r.rule_health?.evaluated);
+  if (!laterB) return null;
+  // Baseline = the earliest submitted run that is not Run B.
+  const candidates = submitted.filter((r) => r.id !== laterB.id);
+  const runA = candidates[candidates.length - 1] ?? null;
+  if (!runA) return null;
+  return comparisonFromRuns(runA, laterB);
 }
 
 /** Fetch a single run the user owns, or null. */

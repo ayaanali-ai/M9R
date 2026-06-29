@@ -122,7 +122,12 @@ export const TWO_RUN_PROOF_COPY: Record<RuleHealthStatus, string> = {
   obsolete: "Later evidence suggests this rule may no longer apply.",
 };
 
-/** Phrases that would overclaim. The proof copy must contain none of these. */
+/**
+ * Phrases that would overclaim. The proof copy must contain none of these.
+ * "quality improved" / "cost improved" are banned as bare claims — quality and
+ * cost may only be described when tied to objective evidence (tests/build/lint/
+ * acceptance/human review) or explicit usage metadata, respectively.
+ */
 export const FORBIDDEN_PROOF_PHRASES: string[] = [
   "proved it worked",
   "proved it",
@@ -134,6 +139,8 @@ export const FORBIDDEN_PROOF_PHRASES: string[] = [
   "compliance passed",
   "compliant",
   "the rule worked",
+  "quality improved",
+  "cost improved",
 ];
 
 /** Throw if any conservative-copy string contains a forbidden overclaim. */
