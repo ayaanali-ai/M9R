@@ -1,0 +1,34 @@
+{
+  "name": "oathlock",
+  "version": "0.1.0",
+  "description": "OathLock CLI — connect a workspace, fetch evidence-backed rules, and submit an approved/redacted coding-agent session for Rule Health.",
+  "type": "module",
+  "bin": {
+    "oathlock": "dist/oathlock.js"
+  },
+  "files": [
+    "dist/",
+    "README.md"
+  ],
+  "engines": {
+    "node": ">=18"
+  },
+  "license": "UNLICENSED",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/tysonali989-collab/OathLock.git",
+    "directory": "cli"
+  },
+  "homepage": "https://oathlock.vercel.app/agents",
+  "keywords": [
+    "oathlock",
+    "ai-agents",
+    "coding-agent",
+    "rules",
+    "cli"
+  ],
+  "scripts": {
+    "build": "node ../scripts/build-cli.mjs",
+    "prepack": "node ../scripts/build-cli.mjs"
+  }
+}

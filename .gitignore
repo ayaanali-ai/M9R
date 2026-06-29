@@ -58,3 +58,7 @@ dev-server.log
 # OathLock CLI local state (token is secret; rules.json is transient)
 .oathlock/local.json
 .oathlock/rules.json
+
+# OathLock CLI build output + packed tarballs
+cli/dist/
+oathlock-*.tgz

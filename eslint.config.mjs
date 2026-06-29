@@ -17,6 +17,8 @@ const eslintConfig = defineConfig([
     "runleak-analyzer-mvp/**",
     // Standalone pitch-deck build helper (plain Node script, not app source).
     "oathlock-deck/**",
+    // Generated CLI distributable (compiled from src by scripts/build-cli.mjs).
+    "cli/dist/**",
   ]),
 ]);
 
