@@ -7,7 +7,9 @@ The CLI is a thin client over the OathLock Agent Join API. It is **human-owned a
 agent-operated**: it never connects without human approval and never submits a
 session without an explicit `--approved` flag.
 
-## Usage
+## Quick start
+
+No install required — run it straight from npm with `npx`:
 
 ```bash
 npx oathlock init                                  # connect this workspace (human approves in browser)
@@ -17,25 +19,82 @@ npx oathlock submit-session session.md --approved  # submit an approved, redacte
 npx oathlock help
 ```
 
-`submit-session` refuses to send anything unless you pass `--approved`.
+Requires Node.js >= 18.
+
+## Commands
+
+### `init`
+
+Registers this workspace and prints a claim URL. **A human repo owner must approve
+the connection in the browser** — the CLI opens the URL for you (best-effort) and
+then waits, polling until approval. On approval it writes a scoped token to
+`.oathlock/local.json` and non-secret metadata to `.oathlock/config.json`.
+
+```bash
+npx oathlock init
+npx oathlock init --repo my-service --agent-kind claude-code   # override the hints sent on register
+```
+
+If the claim is rejected, expires, or times out, `init` exits non-zero — just run
+it again.
+
+### `doctor`
+
+Checks local setup and API reachability without changing anything: confirms
+`.oathlock/local.json` and a token are present, prints the API base, and verifies
+`/api/agent/rules` is reachable and authorized. Exits non-zero if any check fails.
+
+```bash
+npx oathlock doctor
+```
+
+### `rules`
+
+Fetches the active workspace rules using the saved token, prints the mode,
+operating instructions, and rule titles, and saves the full response to
+`.oathlock/rules.json`. Run this **before** `submit-session` so the loaded rules
+can be sent for evaluation.
+
+```bash
+npx oathlock rules
+```
+
+### `submit-session <file> --approved`
+
+Submits an approved, human-redacted session for Rule Health evaluation. The file
+format is inferred from its extension: `.md` → markdown export, `.json` → JSON,
+`.jsonl` → JSONL, `.txt`/`.log` → text log.
+
+```bash
+npx oathlock submit-session oathlock-session.md --approved
+```
+
+`submit-session` **refuses to send anything unless you pass `--approved`** — the
+gate trips before the file is even read. The session is submitted as
+`human_reviewed` / `human_approved_submission: true`. It also sends the rules
+currently loaded in `.oathlock/rules.json` (printed only as a count, never their
+contents) so the server can score them.
 
 ## Configuration
 
-| Env var            | Default                       | Notes                                  |
-| ------------------ | ----------------------------- | -------------------------------------- |
-| `OATHLOCK_API_URL` | `https://oathlock.vercel.app` | Use `http://localhost:3000` for local dev |
-| `OATHLOCK_AGENT_KIND` | `claude-code`              | Override the reported agent kind        |
-| `OATHLOCK_REPO_HINT`  | current directory name     | Override the repo hint sent on `init`   |
+| Env var               | Default                       | Notes                                       |
+| --------------------- | ----------------------------- | ------------------------------------------- |
+| `OATHLOCK_API_URL`    | `https://oathlock.vercel.app` | Use `http://localhost:3000` for local dev   |
+| `OATHLOCK_AGENT_KIND` | `claude-code`                 | Override the reported agent kind            |
+| `OATHLOCK_REPO_HINT`  | current directory name        | Override the repo hint sent on `init`       |
+
+`OATHLOCK_API_URL` controls which OathLock instance every command talks to — set it
+once in your shell to point the whole CLI at local dev or a staging deployment.
 
 ## Local files (created in your current workspace)
 
 The CLI writes to a `.oathlock/` directory in the workspace you run it from:
 
-| File                    | Contents                              | Commit? |
-| ----------------------- | ------------------------------------- | ------- |
-| `.oathlock/local.json`  | **Secret** scoped token + scopes      | **No — gitignore it** |
-| `.oathlock/rules.json`  | Last fetched rules response (transient) | **No — gitignore it** |
-| `.oathlock/config.json` | Non-secret workspace metadata         | Optional |
+| File                    | Contents                                | Commit?               |
+| ----------------------- | --------------------------------------- | --------------------- |
+| `.oathlock/local.json`  | **Secret** scoped token + scopes        | **No — gitignore it** |
+| `.oathlock/rules.json`  | Last fetched rules response (transient)  | **No — gitignore it** |
+| `.oathlock/config.json` | Non-secret workspace metadata           | Optional              |
 
 Add to your `.gitignore`:
 
@@ -44,5 +103,67 @@ Add to your `.gitignore`:
 .oathlock/rules.json
 ```
 
-The full token is **never** printed after it is saved (only a masked preview), and
-session contents are never printed.
+## Token safety
+
+- The scoped token is written **once** to `.oathlock/local.json` (gitignore it).
+- After saving, the full token is **never printed** — only a masked preview like
+  `oak_…a1b2`.
+- Any token value is **redacted** from error output before it is shown.
+- Session and rule contents are never printed; `submit-session` reports only a
+  count of loaded rules.
+
+## Human approval requirement
+
+OathLock is human-owned by design, and the CLI enforces that at two points:
+
+1. **Connecting** — `init` cannot complete until a human repo owner approves the
+   claim in the browser. The CLI only polls; it cannot self-approve.
+2. **Submitting** — `submit-session` refuses to send a session unless a human
+   passes `--approved` after reviewing and redacting it.
+
+## Rule Health
+
+When you submit a session, OathLock evaluates your workspace rules against what the
+session **actually shows** — observed evidence is the source of truth, not the
+agent's self-report (the CLI sends empty `rules_followed`/`rules_violated`). The
+result groups each rule into buckets such as `followed`, `violated`,
+`needs_review`, `not_applicable`, `too_vague`, and `obsolete`, and
+`submit-session` prints the non-empty buckets plus per-rule reasons. This is how
+OathLock tells you which rules are working, which are being ignored, and which have
+gone stale.
+
+## Publishing (maintainers)
+
+This package is currently marked `"private": true` to prevent an accidental
+publish. The name `oathlock` is unclaimed on npm (`npm view oathlock` returns
+404 / Not Found), so it is available for the first deliberate release.
+
+### Dry run
+
+Verify exactly what would be published without sending anything to the registry.
+The `prepack` hook rebuilds `dist/` first, so the tarball always reflects current
+source:
+
+```bash
+cd cli
+npm publish --dry-run
+```
+
+Confirm the file list contains only `dist/` and `README.md` (no `.oathlock/`,
+`src/`, `scripts/`, or secrets).
+
+### Before publishing
+
+- [ ] Bump `version` in `cli/package.json` (semver).
+- [ ] `npm run lint`, `npm run build`, and `npm test` all pass from the repo root.
+- [ ] `cd cli && npm publish --dry-run` shows only `dist/` and `README.md`.
+- [ ] Confirm `npm view oathlock` still returns 404 (name still available), or that
+      you own the name.
+- [ ] Confirm the `license` field is what you intend to publish under.
+- [ ] Remove `"private": true` from `cli/package.json` **only** at the moment of a
+      deliberate release.
+- [ ] `npm whoami` is the intended publisher.
+- [ ] Publish: `cd cli && npm publish` (add `--access public` if the name is ever
+      scoped).
+- [ ] Re-add `"private": true` (or tag the release) to guard against accidental
+      re-publish.
