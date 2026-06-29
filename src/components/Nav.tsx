@@ -66,12 +66,18 @@ export default function Nav() {
   // `undefined` = still resolving (avoid flashing the wrong CTA on first paint).
   const [signedIn, setSignedIn] = useState<boolean | undefined>(undefined);
   useEffect(() => {
+    let active = true;
     const supabase = createClient();
     if (!supabase) {
-      setSignedIn(false);
-      return;
+      // Resolve asynchronously (not a synchronous setState in the effect body)
+      // so the nav settles to "signed out" right after mount, same as below.
+      Promise.resolve().then(() => {
+        if (active) setSignedIn(false);
+      });
+      return () => {
+        active = false;
+      };
     }
-    let active = true;
     supabase.auth.getUser().then(({ data }) => {
       if (active) setSignedIn(Boolean(data.user));
     });

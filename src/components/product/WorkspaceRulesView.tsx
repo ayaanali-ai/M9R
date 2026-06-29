@@ -88,7 +88,10 @@ export default function WorkspaceRulesView() {
   }
 
   useEffect(() => {
-    void load();
+    // Defer off the synchronous effect body; load() resolves its own state after
+    // the initial fetch, so this avoids the cascading-render lint without any
+    // behavior change (still a single load on mount).
+    queueMicrotask(() => void load());
   }, []);
 
   async function patch(id: string, body: Record<string, unknown>) {

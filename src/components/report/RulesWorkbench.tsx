@@ -157,7 +157,10 @@ export default function RulesWorkbench({
     }
   }, []);
   useEffect(() => {
-    void reloadWorkspace();
+    // Defer off the synchronous effect body; reloadWorkspace() resolves its own
+    // state after the fetch, so this avoids the cascading-render lint without any
+    // behavior change (still reloads when the callback identity changes).
+    queueMicrotask(() => void reloadWorkspace());
   }, [reloadWorkspace]);
 
   // Export uses the CURRENT rule set, so retiring a rule removes it from exports.

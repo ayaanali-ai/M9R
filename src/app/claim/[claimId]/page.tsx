@@ -151,7 +151,7 @@ export default async function ClaimPage({
               <div className="mt-6 rounded-xl border border-[#3a2f12] bg-[#15110a] p-4 text-sm leading-relaxed text-[#e8d9b0]">
                 ⚠ Approve only if you started this from your own coding agent. Approval lets this
                 agent read your workspace rules and submit sessions you approve. It cannot delete
-                your workspace, access billing, or read other people's sessions.
+                your workspace, access billing, or read other people&apos;s sessions.
               </div>
 
               {/* Actions */}
