@@ -72,12 +72,37 @@ test("agent.md tells the agent NOT to upload secrets or full source", () => {
   }
 });
 
-test("agent.md uses curl, not a fictional CLI", () => {
+test("agent.md is CLI-first and keeps curl as a fallback", () => {
   const md = buildAgentMarkdown(BASE);
+  // The published CLI is the primary, supported path — as real steps.
+  assert.match(md, /npx oathlock init/);
+  assert.match(md, /npx oathlock doctor/);
+  assert.match(md, /npx oathlock rules/);
+  assert.match(md, /npx oathlock submit-session <file> --approved/);
+  // The CLI is no longer described as fictional / not-yet-existing.
+  assert.doesNotMatch(md, /no `npx oathlock init`/i);
+  assert.doesNotMatch(md, /does not exist yet/i);
+  // curl remains available as a raw-HTTP fallback.
   assert.match(md, /curl /);
-  // It may mention the CLI only to say it does not exist yet — never as a step.
-  assert.match(md, /no `npx oathlock init`/i);
-  assert.doesNotMatch(md, /run `npx oathlock init`/i);
+});
+
+test("agent.md documents the local token file and human approval claim", () => {
+  const md = buildAgentMarkdown(BASE);
+  assert.match(md, /\.oathlock\/local\.json/);
+  assert.match(md, /do not commit/i);
+  assert.match(md, /human approval claim/i);
+});
+
+test("agent.md explains Rule Health only after rules are loaded into a later run", () => {
+  const md = buildAgentMarkdown(BASE);
+  assert.match(md, /Rule Health/);
+  assert.match(md, /loaded into a later run/i);
+});
+
+test("agent.md exposes no real-looking token examples", () => {
+  const md = buildAgentMarkdown(BASE);
+  // Bearer headers must use placeholders, never an oak_-prefixed token value.
+  assert.doesNotMatch(md, /oak_[A-Za-z0-9]/);
 });
 
 // ---------------------------------------------------------------------------

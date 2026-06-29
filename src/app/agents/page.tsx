@@ -68,12 +68,60 @@ export default function AgentsPage() {
           </p>
         </section>
 
+        {/* CLI quickstart */}
+        <section className="mx-auto max-w-3xl border-t border-[#1a1a1a] py-12">
+          <div className="mb-2 font-mono text-[11px] uppercase tracking-wider text-lime">
+            The fastest path
+          </div>
+          <h2 className="mb-2 text-lg font-semibold text-[#f5f0e8]">Connect with the CLI</h2>
+          <p className="mb-4 text-sm text-muted">
+            The published <span className="font-mono text-[#f5f0e8]">oathlock</span> CLI runs
+            straight from npm — no install. Run these from the repo you want to connect:
+          </p>
+          <CopyBlock
+            text={`npx oathlock init
+npx oathlock doctor
+npx oathlock rules
+npx oathlock submit-session <file> --approved`}
+          />
+          <ul className="mt-5 space-y-3">
+            {[
+              ["npx oathlock init", "Opens a human approval claim — a repo owner approves it in the browser, then a scoped token is saved locally."],
+              ["npx oathlock doctor", "Checks your local setup and that the OathLock API is reachable and authorized."],
+              ["npx oathlock rules", "Fetches the active workspace rules. On the first run there are usually none yet (baseline mode) — that's expected."],
+              ["npx oathlock submit-session <file> --approved", "Submits an approved, redacted session as evidence. It refuses to send anything without --approved, so run it only after a human reviews and redacts the file."],
+            ].map(([cmd, body]) => (
+              <li key={cmd} className="text-sm leading-relaxed text-muted">
+                <span className="font-mono text-[#f5f0e8]">{cmd}</span>
+                <span className="block">{body}</span>
+              </li>
+            ))}
+          </ul>
+          <div className="mt-6 rounded-xl border border-[#222] bg-[#0d0d0d] p-5 text-sm leading-relaxed text-muted">
+            <p>
+              <span className="text-[#f5f0e8]">First run creates evidence. Future runs get rules.</span>{" "}
+              If no rules exist yet, the first approved session creates the evidence and the
+              recommendations the next run can pull. <span className="text-[#f5f0e8]">Rule Health</span>{" "}
+              (which rules were followed or violated) is only scored once those rules are loaded into a
+              later run.
+            </p>
+            <p className="mt-3">
+              <span className="text-[#f5f0e8]">Keep your token private.</span>{" "}
+              <span className="font-mono">npx oathlock init</span> saves a local token to{" "}
+              <span className="font-mono">.oathlock/local.json</span> — don&apos;t commit it. Add{" "}
+              <span className="font-mono">.oathlock/</span> to your{" "}
+              <span className="font-mono">.gitignore</span>. Only ever submit a human-reviewed,
+              redacted session.
+            </p>
+          </div>
+        </section>
+
         {/* How it works */}
         <section className="mx-auto max-w-3xl border-t border-[#1a1a1a] py-12">
           <h2 className="mb-6 text-lg font-semibold text-[#f5f0e8]">How the connection works</h2>
           <ol className="space-y-4">
             {[
-              ["Agent requests a claim", "Your agent asks OathLock for a one-time claim URL and keeps a secret setup code."],
+              ["Agent runs npx oathlock init", "Your agent runs the CLI, which asks OathLock for a one-time claim URL and keeps a secret setup code."],
               ["You approve it", "The agent hands you the claim URL. You open it, confirm you started this, and approve."],
               ["Agent gets a scoped token", "Only after your approval does OathLock issue a scoped token — returned once, stored as a hash."],
               ["Agent fetches rules", "On the first run there are usually no rules yet (baseline mode). That's expected."],
@@ -118,7 +166,7 @@ export default function AgentsPage() {
         <section className="mx-auto max-w-3xl border-t border-[#1a1a1a] py-12">
           <h2 className="mb-2 text-lg font-semibold text-[#f5f0e8]">For agents</h2>
           <p className="mb-4 text-sm text-muted">
-            The machine-readable contract and copyable curl commands live here:
+            The machine-readable contract — CLI quickstart plus a raw-HTTP fallback — lives here:
           </p>
           <div className="flex flex-wrap gap-3">
             <Link

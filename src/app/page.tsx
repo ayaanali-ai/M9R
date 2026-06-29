@@ -138,8 +138,9 @@ function AgentCTA() {
             Send your agent to OathLock
           </h2>
           <p className="mt-2 max-w-xl text-sm leading-relaxed text-muted">
-            First run creates evidence. Future runs get rules. Your coding agent can connect this
-            repo, fetch workspace rules before work, and submit evidence after — with your approval.
+            First run creates evidence. Future runs get rules. Connect this repo with{" "}
+            <span className="font-mono text-[#f5f0e8]">npx oathlock init</span>, fetch workspace rules
+            before work, and submit an approved, redacted session after — with your approval.
           </p>
         </div>
         <Link

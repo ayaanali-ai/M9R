@@ -21,6 +21,8 @@ You are an AI coding agent connecting a repository/workspace to OathLock.
 
 OathLock is **human-owned, agent-operated**. Follow these instructions exactly.
 
+First run creates evidence. Future runs get rules.
+
 ## Rules (do not violate)
 
 - Do not upload secrets, credentials, API keys, or tokens.
@@ -31,6 +33,43 @@ OathLock is **human-owned, agent-operated**. Follow these instructions exactly.
 - A claim URL only proves human ownership/approval. It does not create rules.
 - Workspace behavior rules appear only after prior session evidence exists.
 
+## Quick start (CLI)
+
+The published \`oathlock\` CLI is the primary, supported way to connect. Run it
+with \`npx\` from the repo you want to connect — no install required:
+
+\`\`\`bash
+npx oathlock init                                  # connect this workspace
+npx oathlock doctor                                # verify setup + API reachability
+npx oathlock rules                                 # fetch active workspace rules
+# ...do the work the human asked for...
+npx oathlock submit-session <file> --approved      # only after human review + redaction
+\`\`\`
+
+What the commands do:
+
+- \`npx oathlock init\` opens a **human approval claim**: it prints (and tries to
+  open) a claim URL the repo owner must approve in their browser, then waits for
+  approval before saving a scoped token.
+- On approval the token is written **once** to \`.oathlock/local.json\` in the
+  workspace. This file holds your local token — **do not commit it**. Add
+  \`.oathlock/\` to \`.gitignore\` (the CLI never prints the full token, only a
+  masked preview).
+- \`npx oathlock doctor\` confirms the token is present and the API is reachable.
+- \`npx oathlock rules\` fetches the active rules. On the **first run there are
+  usually no rules yet (baseline mode)** — that is expected. Tell the human:
+  "No evidence-backed rules exist yet. This run will create the first baseline."
+- \`npx oathlock submit-session <file> --approved\` submits an approved, redacted
+  session. It **refuses to send anything without \`--approved\`**, so only run it
+  after a human has reviewed and redacted the session file.
+
+### Rule Health
+
+Rule Health (followed / violated / needs-review per rule) is only evaluated once
+rules were **loaded into a later run** — i.e. after a baseline session has created
+rules, a future run fetches them with \`npx oathlock rules\` and submits a session
+while they are loaded. The baseline run itself has no rules to score yet.
+
 ## Flow
 
 1. Identify the repo/workspace name.
@@ -39,22 +78,23 @@ OathLock is **human-owned, agent-operated**. Follow these instructions exactly.
    - \`CLAUDE.md\`
    - \`AGENTS.md\`
    - \`.cursor/rules\`
-4. Request a claim URL from OathLock (see \`register\` below).
+4. Run \`npx oathlock init\` to request a claim and connect.
 5. Give the claim URL to the human and ask them to open and approve it.
-6. Wait for human approval — poll claim status with your \`setup_code\`.
-7. Retrieve the scoped token once approval is granted (returned once).
-8. Fetch active rules with the token.
+6. Wait for human approval — \`init\` polls until the human approves.
+7. The scoped token is saved once to \`.oathlock/local.json\` (do not commit it).
+8. Run \`npx oathlock rules\` to fetch active rules.
 9. If no rules exist, tell the human:
    "No evidence-backed rules exist yet. This run will create the first baseline."
 10. Do the work the human asked for.
-11. Ask the human before submitting the session.
-12. Submit only an approved, redacted session as evidence.
+11. Ask the human before submitting the session, and have them redact it.
+12. Run \`npx oathlock submit-session <file> --approved\` to submit the evidence.
 13. Report the OathLock result back to the human.
 
-## API (copyable curl)
+## API (raw HTTP fallback)
 
-These are the only endpoints you need. There is no \`npx oathlock init\` yet —
-use curl.
+The CLI above is the supported path. If you cannot run \`npx\`, the same flow is
+available as raw HTTP with curl. (\`<TOKEN>\` and \`<SETUP_CODE>\` are placeholders —
+never paste a real token.)
 
 ### 1. Register (request a claim)
 
@@ -77,18 +117,19 @@ retrieve your token. Give only the \`claim_url\` to the human.
 ### 2. Poll claim status (after the human approves)
 
 \`\`\`bash
-curl -sS '${base}/api/agent/claim-status?claim_id=CLAIM_ID&setup_code=SETUP_CODE'
+curl -sS '${base}/api/agent/claim-status?claim_id=CLAIM_ID&setup_code=<SETUP_CODE>'
 \`\`\`
 
 - \`{"status":"pending"}\` — keep waiting.
-- \`{"status":"approved","token":"oak_...","scopes":[...]}\` — store the token.
-  The raw token is returned **once**; subsequent polls will not return it again.
+- \`{"status":"approved", ...}\` — the response carries the scoped token and
+  scopes. The raw token is returned **once**; subsequent polls will not return it
+  again. Store it like the CLI does — in \`.oathlock/local.json\`, never committed.
 - \`{"status":"rejected"}\` or \`{"status":"expired"}\` — request a new claim.
 
 ### 3. Fetch active rules
 
 \`\`\`bash
-curl -sS ${base}/api/agent/rules -H 'authorization: Bearer oak_YOUR_TOKEN'
+curl -sS ${base}/api/agent/rules -H 'authorization: Bearer <TOKEN>'
 \`\`\`
 
 If the workspace has no evidence-backed rules yet, you get:
@@ -104,7 +145,7 @@ upload secrets"). These are operating guidance, not workspace behavior rules.
 
 \`\`\`bash
 curl -sS -X POST ${base}/api/agent/session \\
-  -H 'authorization: Bearer oak_YOUR_TOKEN' \\
+  -H 'authorization: Bearer <TOKEN>' \\
   -H 'content-type: application/json' \\
   -d '{
     "agent_kind": "claude-code",
