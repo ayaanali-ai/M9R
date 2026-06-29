@@ -20,8 +20,11 @@ import {
   configPath,
   rulesPath,
   extractLoadedRules,
+  parseLocalJson,
   type CliDeps,
 } from "../src/lib/oathlock-cli-core.ts";
+
+const BOM = String.fromCharCode(0xfeff);
 
 const CWD = "/repo";
 
@@ -252,6 +255,74 @@ test("submit-session refuses without --approved and never reads rules.json or se
   assert.equal(code, 1);
   assert.equal(requests.length, 0, "must not contact the API without approval");
   assert.match(err.join("\n"), /Refusing to submit without explicit approval/);
+});
+
+test("parseLocalJson strips a leading UTF-8 BOM and returns one loaded rule", () => {
+  const withBom = BOM + JSON.stringify({ rules: [{ id: "smoke-edit-thrash" }] });
+  const parsed = parseLocalJson(withBom);
+  assert.deepEqual(extractLoadedRules(parsed), [{ id: "smoke-edit-thrash" }]);
+  // And invalid content still parses to null (safe fallback => [] downstream).
+  assert.equal(parseLocalJson("{ not json"), null);
+  assert.deepEqual(extractLoadedRules(parseLocalJson("{ not json")), []);
+});
+
+test("submit-session: BOM-prefixed rules.json (PowerShell UTF8) prints loaded rules: 1", async () => {
+  const sessionPath = join(CWD, "oathlock-session.md");
+  const bomRulesJson =
+    BOM +
+    JSON.stringify({
+      rules: [
+        {
+          id: "smoke-edit-thrash",
+          title: "Inspect root cause before re-editing the same file",
+          rule_type: "edit_thrash_prevention",
+        },
+      ],
+    });
+  const { deps, requests, out } = makeDeps({
+    files: {
+      [localPath(CWD)]: JSON.stringify({ token: "oak_tok_bom" }),
+      [rulesPath(CWD)]: bomRulesJson,
+      [sessionPath]: "# session\nsecret session body",
+    },
+    router: () => jsonResponse(200, { ok: true, rules: {}, rule_health: { evaluated: false } }),
+  });
+
+  const code = await run(["submit-session", "oathlock-session.md", "--approved"], deps);
+  assert.equal(code, 0);
+
+  const body = JSON.parse(String(requests[0].init!.body));
+  assert.equal(body.rules_loaded.length, 1);
+  assert.equal(body.rules_loaded[0].id, "smoke-edit-thrash");
+
+  const text = out.join("\n");
+  assert.match(text, /loaded rules: 1/);
+  assert.ok(!text.includes("oak_tok_bom"), "must not print the token");
+  assert.ok(!text.includes("secret session body"), "must not print session contents");
+});
+
+test("submit-session: invalid rules.json still falls back to loaded rules: 0 without leaking", async () => {
+  const TOKEN = "oak_tok_INVALID_BOM";
+  const sessionPath = join(CWD, "oathlock-session.md");
+  const { deps, requests, out, err } = makeDeps({
+    files: {
+      [localPath(CWD)]: JSON.stringify({ token: TOKEN }),
+      [rulesPath(CWD)]: BOM + "{ this is : not valid json",
+      [sessionPath]: "# session\nsecret body",
+    },
+    router: () => jsonResponse(200, { ok: true, rules: {}, rule_health: { evaluated: false } }),
+  });
+
+  const code = await run(["submit-session", "oathlock-session.md", "--approved"], deps);
+  assert.equal(code, 0);
+
+  const body = JSON.parse(String(requests[0].init!.body));
+  assert.deepEqual(body.rules_loaded, []);
+
+  const combined = out.join("\n") + err.join("\n");
+  assert.match(out.join("\n"), /loaded rules: 0/);
+  assert.ok(!combined.includes(TOKEN), "must not leak the token");
+  assert.ok(!combined.includes("secret body"), "must not leak session contents");
 });
 
 test("submit-session: exact manual rules.json shape => loaded rules:1 + not_applicable block", async () => {

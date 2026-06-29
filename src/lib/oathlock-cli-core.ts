@@ -111,11 +111,26 @@ interface LocalState {
 // IO helpers (use injected deps)
 // ---------------------------------------------------------------------------
 
+/**
+ * Parse JSON written by a local tool. Strips a leading UTF-8 BOM first —
+ * Windows PowerShell `Set-Content -Encoding UTF8` prepends one (U+FEFF),
+ * which makes a raw `JSON.parse` throw. Returns null on any parse failure so
+ * callers keep their safe fallback (never throws).
+ */
+export function parseLocalJson(raw: string): unknown {
+  try {
+    const text = raw.charCodeAt(0) === 0xfeff ? raw.slice(1) : raw;
+    return JSON.parse(text);
+  } catch {
+    return null;
+  }
+}
+
 async function readLocal(deps: CliDeps): Promise<LocalState | null> {
   try {
     if (!(await deps.fileExists(localPath(deps.cwd)))) return null;
     const raw = await deps.readFile(localPath(deps.cwd));
-    return JSON.parse(raw) as LocalState;
+    return parseLocalJson(raw) as LocalState | null;
   } catch {
     return null;
   }
@@ -152,7 +167,7 @@ async function readSavedRules(deps: CliDeps): Promise<Array<Record<string, unkno
   try {
     if (!(await deps.fileExists(rulesPath(deps.cwd)))) return [];
     const raw = await deps.readFile(rulesPath(deps.cwd));
-    return extractLoadedRules(JSON.parse(raw));
+    return extractLoadedRules(parseLocalJson(raw));
   } catch {
     return [];
   }
