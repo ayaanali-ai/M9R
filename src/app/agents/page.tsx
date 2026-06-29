@@ -76,18 +76,37 @@ export default function AgentsPage() {
           <h2 className="mb-2 text-lg font-semibold text-[#f5f0e8]">Connect with the CLI</h2>
           <p className="mb-4 text-sm text-muted">
             The published <span className="font-mono text-[#f5f0e8]">oathlock</span> CLI runs
-            straight from npm — no install. Run these from the repo you want to connect:
+            straight from npm — no install. <span className="text-[#f5f0e8]">init is a one-time setup
+            step</span>, so there are two paths.
           </p>
+
+          <div className="mb-2 font-mono text-[11px] uppercase tracking-wider text-muted">
+            First-time setup (no <span className="text-[#f5f0e8]">.oathlock/local.json</span> yet)
+          </div>
+          <CopyBlock text={`npx oathlock init`} />
+
+          <div className="mb-2 mt-6 font-mono text-[11px] uppercase tracking-wider text-muted">
+            Returning workspace (already connected)
+          </div>
           <CopyBlock
-            text={`npx oathlock init
-npx oathlock doctor
+            text={`npx oathlock doctor
 npx oathlock rules
 npx oathlock submit-session <file> --approved`}
           />
+
+          <p className="mt-4 text-sm leading-relaxed text-muted">
+            Don&apos;t re-run <span className="font-mono">init</span> every session. If the workspace
+            is already connected, <span className="font-mono">init</span> won&apos;t create a new
+            claim — it points you to <span className="font-mono">doctor</span>/
+            <span className="font-mono">rules</span>. Use{" "}
+            <span className="font-mono">npx oathlock init --force</span> only to deliberately start a
+            brand-new connection.
+          </p>
+
           <ul className="mt-5 space-y-3">
             {[
-              ["npx oathlock init", "Opens a human approval claim — a repo owner approves it in the browser, then a scoped token is saved locally."],
-              ["npx oathlock doctor", "Checks your local setup and that the OathLock API is reachable and authorized."],
+              ["npx oathlock init", "One-time setup. Opens a human approval claim — a repo owner approves it in the browser, then a scoped token is saved locally. Reused on later runs instead of reconnecting."],
+              ["npx oathlock doctor", "Checks your local setup and that the OathLock API is reachable and authorized. Run this on a returning workspace before rules."],
               ["npx oathlock rules", "Fetches the active workspace rules. On the first run there are usually none yet (baseline mode) — that's expected."],
               ["npx oathlock submit-session <file> --approved", "Submits an approved, redacted session as evidence. It refuses to send anything without --approved, so run it only after a human reviews and redacts the file."],
             ].map(([cmd, body]) => (

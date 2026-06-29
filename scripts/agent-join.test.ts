@@ -105,6 +105,24 @@ test("agent.md exposes no real-looking token examples", () => {
   assert.doesNotMatch(md, /oak_[A-Za-z0-9]/);
 });
 
+test("agent.md treats init as one-time and says not to reconnect if already connected", () => {
+  const md = buildAgentMarkdown(BASE);
+  assert.match(md, /one-time/i);
+  // Check the local token file first; reuse the existing connection.
+  assert.match(md, /\.oathlock\/local\.json/);
+  assert.match(md, /do not run init/i);
+  assert.match(md, /do not reconnect/i);
+});
+
+test("agent.md explains first-time setup vs returning workspace", () => {
+  const md = buildAgentMarkdown(BASE);
+  assert.match(md, /first-time setup/i);
+  assert.match(md, /returning workspace/i);
+  // Returning path: doctor then rules, not init.
+  assert.match(md, /npx oathlock doctor/);
+  assert.match(md, /npx oathlock rules/);
+});
+
 // ---------------------------------------------------------------------------
 // skill.md mirrors agent.md
 // ---------------------------------------------------------------------------

@@ -519,6 +519,57 @@ test("init writes token to local.json and non-secret metadata to config.json", a
   assert.ok(!("token" in config), "config.json must never contain the token");
 });
 
+test("init reuses an existing connection and creates no new claim", async () => {
+  const TOKEN = "oak_existing_TOKEN_zzzz";
+  const { deps, requests, out } = makeDeps({
+    files: { [localPath(CWD)]: JSON.stringify({ token: TOKEN, scopes: ["rules:read"] }) },
+    // Any network call here would be a bug — init should short-circuit.
+    router: () => jsonResponse(500, { error: "should not be called" }),
+  });
+
+  const code = await run(["init"], deps);
+
+  assert.equal(code, 0);
+  assert.equal(requests.length, 0, "must not create a new claim when already connected");
+  const text = out.join("\n");
+  assert.match(text, /already appears connected/i);
+  assert.match(text, /npx oathlock doctor/);
+  assert.match(text, /npx oathlock rules/);
+  assert.match(text, /--force/);
+  assert.ok(!text.includes(TOKEN), "must not print the token");
+});
+
+test("init --force starts a fresh claim even when a token already exists", async () => {
+  const NEW_TOKEN = "oak_forced_TOKEN_5678";
+  const { deps, requests, files } = makeDeps({
+    env: { OATHLOCK_API_URL: "http://localhost:3000" },
+    files: { [localPath(CWD)]: JSON.stringify({ token: "oak_old_TOKEN_1111" }) },
+    router: (url) => {
+      if (url.includes("/api/agent/register")) {
+        return jsonResponse(201, {
+          claim_url: "http://localhost:3000/claim/forced",
+          claim_id: "forced",
+          setup_code: "setup_forced",
+          expires_at: "2030-01-01T00:00:00Z",
+        });
+      }
+      if (url.includes("/api/agent/claim-status")) {
+        return jsonResponse(200, { status: "approved", token: NEW_TOKEN, scopes: ["rules:read"] });
+      }
+      return jsonResponse(404, { error: "nope" });
+    },
+  });
+
+  const code = await run(["init", "--force"], deps);
+
+  assert.equal(code, 0);
+  assert.ok(
+    requests.some((r) => r.url.includes("/api/agent/register")),
+    "--force must register a new claim",
+  );
+  assert.equal(JSON.parse(files.get(localPath(CWD))!).token, NEW_TOKEN);
+});
+
 // ---------------------------------------------------------------------------
 // rules: sends Bearer token
 // ---------------------------------------------------------------------------

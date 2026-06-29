@@ -226,6 +226,7 @@ function describeFailure(result: ApiResult, token?: string | null): string {
 interface ParsedArgs {
   positionals: string[];
   approved: boolean;
+  force: boolean;
   repo?: string;
   agentKind?: string;
 }
@@ -233,6 +234,7 @@ interface ParsedArgs {
 function parseArgs(args: string[]): ParsedArgs {
   const positionals: string[] = [];
   let approved = false;
+  let force = false;
   let repo: string | undefined;
   let agentKind: string | undefined;
 
@@ -240,6 +242,8 @@ function parseArgs(args: string[]): ParsedArgs {
     const a = args[i];
     if (a === "--approved") {
       approved = true;
+    } else if (a === "--force") {
+      force = true;
     } else if (a === "--repo" || a.startsWith("--repo=")) {
       repo = a.includes("=") ? a.split("=").slice(1).join("=") : args[++i];
     } else if (a === "--agent-kind" || a.startsWith("--agent-kind=")) {
@@ -249,7 +253,7 @@ function parseArgs(args: string[]): ParsedArgs {
     }
     // Unknown --flags are ignored on purpose (forward-compatible).
   }
-  return { positionals, approved, repo, agentKind };
+  return { positionals, approved, force, repo, agentKind };
 }
 
 // ---------------------------------------------------------------------------
@@ -257,6 +261,23 @@ function parseArgs(args: string[]): ParsedArgs {
 // ---------------------------------------------------------------------------
 
 async function cmdInit(deps: CliDeps, parsed: ParsedArgs): Promise<number> {
+  // init is a one-time setup step. If this workspace is already connected
+  // (a token exists in .oathlock/local.json), reuse it instead of creating a
+  // new claim — unless the human explicitly passes --force. The token is never
+  // printed here.
+  if (!parsed.force) {
+    const existing = await readLocal(deps);
+    if (existing?.token) {
+      deps.out("This workspace already appears connected to OathLock.");
+      deps.out(`  (token present in ${OATHLOCK_DIR}/local.json)`);
+      deps.out("No new claim was created. To use the existing connection:");
+      deps.out("  npx oathlock doctor   # verify setup + API reachability");
+      deps.out("  npx oathlock rules    # fetch active workspace rules");
+      deps.out("To force a brand-new connection: npx oathlock init --force");
+      return 0;
+    }
+  }
+
   const base = apiBase(deps.env);
   const agentKind = parsed.agentKind || deps.env.OATHLOCK_AGENT_KIND || DEFAULT_AGENT_KIND;
   const repoHint = parsed.repo || deps.env.OATHLOCK_REPO_HINT || basename(deps.cwd) || "workspace";
@@ -590,10 +611,14 @@ async function cmdDoctor(deps: CliDeps): Promise<number> {
 const USAGE = `oathlock — local CLI for OathLock Agent Join (v0)
 
 Usage:
-  oathlock init                              Connect this workspace (human-approved)
+  oathlock init                              Connect this workspace (one-time, human-approved)
+  oathlock init --force                      Force a new claim even if already connected
   oathlock rules                             Fetch active workspace rules
   oathlock submit-session <file> --approved  Submit an approved, redacted session
   oathlock doctor                            Check local setup + API reachability
+
+First-time setup runs init once. A returning workspace (where
+.oathlock/local.json already has a token) should use doctor then rules.
 
 Environment:
   OATHLOCK_API_URL   API base (default ${DEFAULT_API_URL}; use http://localhost:3000 for local dev)

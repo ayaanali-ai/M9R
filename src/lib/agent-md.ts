@@ -36,21 +36,41 @@ First run creates evidence. Future runs get rules.
 ## Quick start (CLI)
 
 The published \`oathlock\` CLI is the primary, supported way to connect. Run it
-with \`npx\` from the repo you want to connect — no install required:
+with \`npx\` from the repo you want to connect — no install required.
+
+\`init\` is a **one-time setup step**. Do not reconnect every session — if this
+workspace is already connected, reuse the existing connection.
+
+**First, check whether the workspace is already connected:**
+
+1. Check whether \`.oathlock/local.json\` exists in the repo.
+2. **If it exists**, run \`npx oathlock doctor\`.
+   - If doctor passes, the workspace is already connected — **do not run init**.
+     Go straight to \`npx oathlock rules\`.
+   - If doctor fails (no token / unauthorized), run \`npx oathlock init\` to
+     reconnect.
+3. **If \`.oathlock/local.json\` does not exist**, this is first-time setup — run
+   \`npx oathlock init\`.
 
 \`\`\`bash
-npx oathlock init                                  # connect this workspace
+# First-time setup (no .oathlock/local.json yet):
+npx oathlock init                                  # connect this workspace (one-time)
+
+# Returning workspace (already connected):
 npx oathlock doctor                                # verify setup + API reachability
 npx oathlock rules                                 # fetch active workspace rules
-# ...do the work the human asked for...
-npx oathlock submit-session <file> --approved      # only after human review + redaction
+
+# After the work, only with human review + redaction:
+npx oathlock submit-session <file> --approved
 \`\`\`
 
 What the commands do:
 
 - \`npx oathlock init\` opens a **human approval claim**: it prints (and tries to
   open) a claim URL the repo owner must approve in their browser, then waits for
-  approval before saving a scoped token.
+  approval before saving a scoped token. If the workspace is already connected,
+  \`init\` does nothing and points you to \`doctor\`/\`rules\` — pass \`--force\` only
+  to deliberately start a brand-new claim.
 - On approval the token is written **once** to \`.oathlock/local.json\` in the
   workspace. This file holds your local token — **do not commit it**. Add
   \`.oathlock/\` to \`.gitignore\` (the CLI never prints the full token, only a
@@ -78,10 +98,14 @@ while they are loaded. The baseline run itself has no rules to score yet.
    - \`CLAUDE.md\`
    - \`AGENTS.md\`
    - \`.cursor/rules\`
-4. Run \`npx oathlock init\` to request a claim and connect.
-5. Give the claim URL to the human and ask them to open and approve it.
-6. Wait for human approval — \`init\` polls until the human approves.
-7. The scoped token is saved once to \`.oathlock/local.json\` (do not commit it).
+4. Check whether \`.oathlock/local.json\` already exists.
+   - If it exists, run \`npx oathlock doctor\`. If it passes, the workspace is
+     already connected — **skip init** and continue at step 8.
+   - If it does not exist (or doctor fails), continue to step 5 to connect.
+5. Run \`npx oathlock init\` to request a claim and connect (one-time setup).
+6. Give the claim URL to the human and ask them to open and approve it.
+7. Wait for human approval — \`init\` polls until the human approves. The scoped
+   token is saved once to \`.oathlock/local.json\` (do not commit it).
 8. Run \`npx oathlock rules\` to fetch active rules.
 9. If no rules exist, tell the human:
    "No evidence-backed rules exist yet. This run will create the first baseline."

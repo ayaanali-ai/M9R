@@ -9,15 +9,27 @@ session without an explicit `--approved` flag.
 
 ## Quick start
 
-No install required — run it straight from npm with `npx`:
+No install required — run it straight from npm with `npx`. `init` is a **one-time
+setup step**, so there are two paths:
+
+**First-time setup** (no `.oathlock/local.json` yet):
 
 ```bash
 npx oathlock init                                  # connect this workspace (human approves in browser)
+```
+
+**Returning workspace** (already connected — don't re-run `init`):
+
+```bash
 npx oathlock doctor                                # check local setup + API reachability
 npx oathlock rules                                 # fetch active workspace rules
 npx oathlock submit-session session.md --approved  # submit an approved, redacted session
 npx oathlock help
 ```
+
+If a workspace is already connected, `npx oathlock init` won't create a new claim —
+it tells you the workspace is connected and points you to `doctor`/`rules`. Use
+`npx oathlock init --force` only to deliberately start a brand-new connection.
 
 Requires Node.js >= 18.
 
@@ -25,13 +37,20 @@ Requires Node.js >= 18.
 
 ### `init`
 
-Registers this workspace and prints a claim URL. **A human repo owner must approve
-the connection in the browser** — the CLI opens the URL for you (best-effort) and
-then waits, polling until approval. On approval it writes a scoped token to
-`.oathlock/local.json` and non-secret metadata to `.oathlock/config.json`.
+One-time setup. Registers this workspace and prints a claim URL. **A human repo
+owner must approve the connection in the browser** — the CLI opens the URL for you
+(best-effort) and then waits, polling until approval. On approval it writes a
+scoped token to `.oathlock/local.json` and non-secret metadata to
+`.oathlock/config.json`.
+
+If `.oathlock/local.json` already has a token, `init` treats the workspace as
+**already connected**: it does not create a new claim, never prints the token, and
+points you to `doctor`/`rules` instead. A returning workspace should run `doctor`
+then `rules` — not `init`.
 
 ```bash
-npx oathlock init
+npx oathlock init                                              # first-time setup
+npx oathlock init --force                                      # force a new claim even if connected
 npx oathlock init --repo my-service --agent-kind claude-code   # override the hints sent on register
 ```
 
