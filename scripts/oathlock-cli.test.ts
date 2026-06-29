@@ -254,6 +254,93 @@ test("submit-session refuses without --approved and never reads rules.json or se
   assert.match(err.join("\n"), /Refusing to submit without explicit approval/);
 });
 
+test("submit-session: exact manual rules.json shape => loaded rules:1 + not_applicable block", async () => {
+  // The exact file shape from the reported manual smoke.
+  const manualRulesJson = JSON.stringify({
+    rules: [
+      {
+        id: "smoke-edit-thrash",
+        title: "Inspect root cause before re-editing the same file",
+        rule_type: "edit_thrash_prevention",
+      },
+    ],
+  });
+  const sessionPath = join(CWD, "oathlock-session.md");
+  const { deps, requests, out } = makeDeps({
+    files: {
+      [localPath(CWD)]: JSON.stringify({ token: "oak_tok_na" }),
+      [rulesPath(CWD)]: manualRulesJson,
+      [sessionPath]: "# session\nsome text",
+    },
+    // Mirrors the real production response: evaluated true, only not_applicable.
+    router: () =>
+      jsonResponse(200, {
+        ok: true,
+        source_quality: "fair",
+        parser_confidence: { confidence: "low" },
+        findings_count: 0,
+        rules: { recommended: false },
+        rule_health: {
+          evaluated: true,
+          summary: {
+            followed: 0,
+            violated: 0,
+            not_applicable: 1,
+            too_vague: 0,
+            needs_review: 0,
+            obsolete: 0,
+          },
+          items: [
+            {
+              rule_id: "smoke-edit-thrash",
+              title: "Inspect root cause before re-editing the same file",
+              status: "not_applicable",
+              evidenceLevel: "Insufficient",
+              reason:
+                "The session did not touch edit-thrash-related behavior, so the rule could not be evaluated.",
+            },
+          ],
+        },
+        next_step: "ok",
+      }),
+  });
+
+  const code = await run(["submit-session", "oathlock-session.md", "--approved"], deps);
+  assert.equal(code, 0);
+
+  // Request actually carried the one loaded rule.
+  const body = JSON.parse(String(requests[0].init!.body));
+  assert.equal(body.rules_loaded.length, 1);
+  assert.equal(body.rules_loaded[0].id, "smoke-edit-thrash");
+
+  const text = out.join("\n");
+  assert.match(text, /loaded rules: 1/);
+  assert.match(text, /rule health:/);
+  assert.match(text, /not_applicable: 1/);
+  assert.match(
+    text,
+    /- not_applicable: Inspect root cause before re-editing the same file — The session did not touch edit-thrash-related behavior/,
+  );
+  // Debug-safe: no token, no session contents.
+  assert.ok(!text.includes("oak_tok_na"), "must not print the token");
+  assert.ok(!text.includes("some text"), "must not print session contents");
+});
+
+test("submit-session prints loaded rules: 0 when no rules file is present", async () => {
+  const sessionPath = join(CWD, "oathlock-session.md");
+  const { deps, out } = makeDeps({
+    files: {
+      [localPath(CWD)]: JSON.stringify({ token: "oak_tok_zero" }),
+      [sessionPath]: "# session",
+    },
+    router: () => jsonResponse(200, { ok: true, rules: {}, rule_health: { evaluated: false } }),
+  });
+
+  const code = await run(["submit-session", "oathlock-session.md", "--approved"], deps);
+  assert.equal(code, 0);
+  assert.match(out.join("\n"), /loaded rules: 0/);
+});
+
 test("submit-session prints rule_health summary and per-rule lines when present", async () => {
   const sessionPath = join(CWD, "oathlock-session.md");
   const { deps, out } = makeDeps({

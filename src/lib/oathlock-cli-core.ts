@@ -468,6 +468,10 @@ async function cmdSubmitSession(deps: CliDeps, parsed: ParsedArgs): Promise<numb
   // violated — observed evidence is the source of truth, not the agent's claim.
   const rulesLoaded = await readSavedRules(deps);
 
+  // Debug-safe signal: shows whether .oathlock/rules.json was picked up. Prints
+  // only a count — never tokens, never file/session contents.
+  deps.out(`loaded rules: ${rulesLoaded.length}`);
+
   const sessionFormat = inferSessionFormat(file);
   const res = await apiFetch(deps, `${base}/api/agent/session`, {
     method: "POST",
