@@ -1,0 +1,514 @@
+/**
+ * OathLock CLI v0 — testable core
+ * ----------------------------------------------------------------------------
+ * A small, repo-local CLI that lets a developer or coding agent:
+ *   - `oathlock init`                       connect a workspace (human-approved)
+ *   - `oathlock rules`                      fetch active workspace rules
+ *   - `oathlock submit-session <f> --approved`  submit an approved/redacted session
+ *   - `oathlock doctor`                     check local setup + API reachability
+ *
+ * It is a thin client over the EXISTING Agent Join API. It does not change API
+ * behavior, schema, or the human-approval contract. All IO (network, fs, env,
+ * stdout) is injected via `CliDeps` so the command logic is unit-testable with
+ * no real network and no writes outside a temp dir.
+ *
+ * Secrets discipline:
+ *  - The scoped token is written ONCE to `.oathlock/local.json` (gitignored).
+ *  - The full token is never printed after saving — only a masked preview.
+ *  - Any token value is redacted from error output before it is shown.
+ */
+
+import { join, extname, basename } from "node:path";
+
+export const DEFAULT_API_URL = "https://oathlock.vercel.app";
+export const OATHLOCK_DIR = ".oathlock";
+
+/** Non-secret defaults used when registering a workspace connection. */
+const DEFAULT_RULE_TARGETS = ["CLAUDE.md", "AGENTS.md", ".cursor/rules"];
+const DEFAULT_CAPABILITIES = ["rules:read", "session:submit"];
+const DEFAULT_AGENT_KIND = "claude-code";
+
+// ---------------------------------------------------------------------------
+// Injected dependencies
+// ---------------------------------------------------------------------------
+
+export interface CliDeps {
+  cwd: string;
+  env: Record<string, string | undefined>;
+  fetch: typeof fetch;
+  readFile(path: string): Promise<string>;
+  writeFile(path: string, data: string): Promise<void>;
+  mkdir(path: string): Promise<void>;
+  fileExists(path: string): Promise<boolean>;
+  out(line: string): void;
+  err(line: string): void;
+  /** Best-effort browser open (no-op in tests). */
+  openUrl?(url: string): void | Promise<void>;
+  /** Test knobs for the init poll loop. */
+  pollIntervalMs?: number;
+  maxPolls?: number;
+  sleep?(ms: number): Promise<void>;
+}
+
+// ---------------------------------------------------------------------------
+// Small helpers (pure)
+// ---------------------------------------------------------------------------
+
+/** Resolve the API base URL: OATHLOCK_API_URL overrides the public default. */
+export function apiBase(env: Record<string, string | undefined>): string {
+  const raw = (env.OATHLOCK_API_URL || "").trim();
+  return (raw || DEFAULT_API_URL).replace(/\/+$/, "");
+}
+
+export function localPath(cwd: string): string {
+  return join(cwd, OATHLOCK_DIR, "local.json");
+}
+export function configPath(cwd: string): string {
+  return join(cwd, OATHLOCK_DIR, "config.json");
+}
+export function rulesPath(cwd: string): string {
+  return join(cwd, OATHLOCK_DIR, "rules.json");
+}
+
+/** Map a session file extension to the API's session_format value. */
+export function inferSessionFormat(filename: string): string {
+  switch (extname(filename).toLowerCase()) {
+    case ".md":
+      return "markdown_export";
+    case ".json":
+      return "json";
+    case ".jsonl":
+      return "jsonl";
+    case ".txt":
+    case ".log":
+      return "text_log";
+    default:
+      return "text_log";
+  }
+}
+
+/** A non-reversible preview of a token, e.g. `oak_…a1b2`. Never the full value. */
+export function maskToken(token: string | undefined | null): string {
+  if (!token) return "(none)";
+  const tail = token.slice(-4);
+  return `oak_…${tail}`;
+}
+
+/** Remove any occurrence of the live token from text shown to the user. */
+export function redactToken(text: string, token: string | undefined | null): string {
+  if (!token) return text;
+  return text.split(token).join("oak_***REDACTED***");
+}
+
+interface LocalState {
+  token?: string;
+  scopes?: string[];
+  claim_id?: string;
+  saved_at?: string;
+}
+
+// ---------------------------------------------------------------------------
+// IO helpers (use injected deps)
+// ---------------------------------------------------------------------------
+
+async function readLocal(deps: CliDeps): Promise<LocalState | null> {
+  try {
+    if (!(await deps.fileExists(localPath(deps.cwd)))) return null;
+    const raw = await deps.readFile(localPath(deps.cwd));
+    return JSON.parse(raw) as LocalState;
+  } catch {
+    return null;
+  }
+}
+
+async function writeJson(deps: CliDeps, path: string, value: unknown): Promise<void> {
+  await deps.mkdir(join(deps.cwd, OATHLOCK_DIR));
+  await deps.writeFile(path, JSON.stringify(value, null, 2) + "\n");
+}
+
+interface ApiResult {
+  ok: boolean;
+  status: number;
+  json: Record<string, unknown> | null;
+  text: string;
+  networkError?: string;
+}
+
+async function apiFetch(
+  deps: CliDeps,
+  url: string,
+  init?: RequestInit,
+): Promise<ApiResult> {
+  try {
+    const res = await deps.fetch(url, init);
+    const text = await res.text();
+    let json: Record<string, unknown> | null = null;
+    try {
+      json = text ? (JSON.parse(text) as Record<string, unknown>) : null;
+    } catch {
+      json = null;
+    }
+    return { ok: res.ok, status: res.status, json, text };
+  } catch (e) {
+    return {
+      ok: false,
+      status: 0,
+      json: null,
+      text: "",
+      networkError: e instanceof Error ? e.message : String(e),
+    };
+  }
+}
+
+/** Build a one-line, token-safe description of a failed API result. */
+function describeFailure(result: ApiResult, token?: string | null): string {
+  if (result.networkError) {
+    return `network error: ${redactToken(result.networkError, token)}`;
+  }
+  const apiMsg =
+    (result.json && typeof result.json.error === "string" && result.json.error) ||
+    result.text ||
+    "(no response body)";
+  return `HTTP ${result.status}: ${redactToken(String(apiMsg), token)}`;
+}
+
+// ---------------------------------------------------------------------------
+// Argument parsing
+// ---------------------------------------------------------------------------
+
+interface ParsedArgs {
+  positionals: string[];
+  approved: boolean;
+  repo?: string;
+  agentKind?: string;
+}
+
+function parseArgs(args: string[]): ParsedArgs {
+  const positionals: string[] = [];
+  let approved = false;
+  let repo: string | undefined;
+  let agentKind: string | undefined;
+
+  for (let i = 0; i < args.length; i++) {
+    const a = args[i];
+    if (a === "--approved") {
+      approved = true;
+    } else if (a === "--repo" || a.startsWith("--repo=")) {
+      repo = a.includes("=") ? a.split("=").slice(1).join("=") : args[++i];
+    } else if (a === "--agent-kind" || a.startsWith("--agent-kind=")) {
+      agentKind = a.includes("=") ? a.split("=").slice(1).join("=") : args[++i];
+    } else if (!a.startsWith("--")) {
+      positionals.push(a);
+    }
+    // Unknown --flags are ignored on purpose (forward-compatible).
+  }
+  return { positionals, approved, repo, agentKind };
+}
+
+// ---------------------------------------------------------------------------
+// Commands
+// ---------------------------------------------------------------------------
+
+async function cmdInit(deps: CliDeps, parsed: ParsedArgs): Promise<number> {
+  const base = apiBase(deps.env);
+  const agentKind = parsed.agentKind || deps.env.OATHLOCK_AGENT_KIND || DEFAULT_AGENT_KIND;
+  const repoHint = parsed.repo || deps.env.OATHLOCK_REPO_HINT || basename(deps.cwd) || "workspace";
+
+  deps.out(`OathLock init — API ${base}`);
+
+  const registerBody = {
+    agent_kind: agentKind,
+    repo_hint: repoHint,
+    rule_targets: DEFAULT_RULE_TARGETS,
+    capabilities: DEFAULT_CAPABILITIES,
+    consent_mode: "human_required",
+  };
+
+  const reg = await apiFetch(deps, `${base}/api/agent/register`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify(registerBody),
+  });
+  if (!reg.ok || !reg.json) {
+    deps.err(`init failed: ${describeFailure(reg)}`);
+    return 1;
+  }
+
+  const claimUrl = String(reg.json.claim_url || "");
+  const claimId = String(reg.json.claim_id || "");
+  const setupCode = String(reg.json.setup_code || ""); // secret, kept in memory only
+  if (!claimUrl || !claimId || !setupCode) {
+    deps.err("init failed: register response missing claim_url/claim_id/setup_code.");
+    return 1;
+  }
+
+  deps.out("");
+  deps.out("Have the repo owner approve this connection:");
+  deps.out(`  ${claimUrl}`);
+  if (reg.json.expires_at) deps.out(`  (expires ${String(reg.json.expires_at)})`);
+  deps.out("");
+  if (deps.openUrl) {
+    try {
+      await deps.openUrl(claimUrl);
+    } catch {
+      /* opening the browser is best-effort */
+    }
+  }
+
+  // Poll claim status until approved (setup_code is required and stays secret).
+  const interval = deps.pollIntervalMs ?? 2000;
+  const maxPolls = deps.maxPolls ?? 150;
+  const sleep = deps.sleep ?? ((ms: number) => new Promise((r) => setTimeout(r, ms)));
+  const statusUrl = `${base}/api/agent/claim-status?claim_id=${encodeURIComponent(
+    claimId,
+  )}&setup_code=${encodeURIComponent(setupCode)}`;
+
+  deps.out("Waiting for human approval…");
+  for (let i = 0; i < maxPolls; i++) {
+    await sleep(interval);
+    const poll = await apiFetch(deps, statusUrl);
+    if (!poll.ok || !poll.json) {
+      deps.err(`init failed while polling: ${describeFailure(poll, setupCode)}`);
+      return 1;
+    }
+    const status = String(poll.json.status || "");
+    if (status === "pending") continue;
+    if (status === "rejected") {
+      deps.err("init failed: the connection was rejected. Run init again to retry.");
+      return 1;
+    }
+    if (status === "expired") {
+      deps.err("init failed: the claim expired before approval. Run init again.");
+      return 1;
+    }
+    if (status === "approved") {
+      const token = typeof poll.json.token === "string" ? poll.json.token : "";
+      if (!token) {
+        deps.err(
+          "init failed: approved, but the token was already retrieved. Delete .oathlock and run init again.",
+        );
+        return 1;
+      }
+      const scopes = Array.isArray(poll.json.scopes) ? (poll.json.scopes as string[]) : [];
+
+      // Store the token ONCE in the gitignored local.json. Never printed in full.
+      await writeJson(deps, localPath(deps.cwd), {
+        token,
+        scopes,
+        claim_id: claimId,
+        saved_at: new Date().toISOString(),
+      } satisfies LocalState);
+
+      // Store non-secret workspace metadata separately.
+      await writeJson(deps, configPath(deps.cwd), {
+        api_url: base,
+        agent_kind: agentKind,
+        repo_hint: repoHint,
+        rule_targets: DEFAULT_RULE_TARGETS,
+        capabilities: DEFAULT_CAPABILITIES,
+      });
+
+      deps.out("");
+      deps.out("Connection approved.");
+      deps.out(`  token  ${maskToken(token)} (saved to ${OATHLOCK_DIR}/local.json)`);
+      deps.out(`  scopes ${scopes.join(", ") || "(none)"}`);
+      deps.out("Next: oathlock rules");
+      return 0;
+    }
+    deps.err(`init failed: unexpected status "${status}".`);
+    return 1;
+  }
+
+  deps.err("init failed: timed out waiting for approval. Run init again once approved.");
+  return 1;
+}
+
+async function cmdRules(deps: CliDeps): Promise<number> {
+  const base = apiBase(deps.env);
+  const local = await readLocal(deps);
+  if (!local?.token) {
+    deps.err("No token found. Run: oathlock init");
+    return 1;
+  }
+
+  const res = await apiFetch(deps, `${base}/api/agent/rules`, {
+    headers: { authorization: `Bearer ${local.token}` },
+  });
+  if (!res.ok || !res.json) {
+    deps.err(`rules failed: ${describeFailure(res, local.token)}`);
+    return 1;
+  }
+
+  const body = res.json;
+  deps.out(`mode: ${String(body.mode ?? "(unknown)")}`);
+  if (body.message) deps.out(`message: ${String(body.message)}`);
+
+  const instructions = Array.isArray(body.operating_instructions)
+    ? (body.operating_instructions as string[])
+    : [];
+  if (instructions.length) {
+    deps.out("operating instructions:");
+    for (const ins of instructions) deps.out(`  - ${ins}`);
+  }
+
+  const rules = Array.isArray(body.rules) ? (body.rules as Array<Record<string, unknown>>) : [];
+  deps.out(`rules: ${rules.length}`);
+  for (const r of rules) {
+    const title = r.title ?? r.name ?? r.id ?? "(untitled rule)";
+    deps.out(`  - ${String(title)}`);
+  }
+
+  await writeJson(deps, rulesPath(deps.cwd), body);
+  deps.out(`Saved full response to ${OATHLOCK_DIR}/rules.json`);
+  return 0;
+}
+
+async function cmdSubmitSession(deps: CliDeps, parsed: ParsedArgs): Promise<number> {
+  const file = parsed.positionals[0];
+  if (!file) {
+    deps.err("Usage: oathlock submit-session <file> --approved");
+    return 1;
+  }
+
+  // Human-approval gate: fail BEFORE reading the file or contacting the API.
+  if (!parsed.approved) {
+    deps.err(
+      "Refusing to submit without explicit approval. Re-run with --approved after a human has reviewed and redacted the session.",
+    );
+    return 1;
+  }
+
+  const base = apiBase(deps.env);
+  const local = await readLocal(deps);
+  if (!local?.token) {
+    deps.err("No token found. Run: oathlock init");
+    return 1;
+  }
+
+  let sessionText: string;
+  try {
+    sessionText = await deps.readFile(join(deps.cwd, file));
+  } catch {
+    // Allow absolute / already-resolved paths too.
+    try {
+      sessionText = await deps.readFile(file);
+    } catch {
+      deps.err(`submit-session failed: could not read file "${file}".`);
+      return 1;
+    }
+  }
+
+  const sessionFormat = inferSessionFormat(file);
+  const res = await apiFetch(deps, `${base}/api/agent/session`, {
+    method: "POST",
+    headers: {
+      authorization: `Bearer ${local.token}`,
+      "content-type": "application/json",
+    },
+    body: JSON.stringify({
+      agent_kind: deps.env.OATHLOCK_AGENT_KIND || DEFAULT_AGENT_KIND,
+      session_format: sessionFormat,
+      redaction_status: "human_reviewed",
+      human_approved_submission: true,
+      session_text: sessionText,
+    }),
+  });
+  if (!res.ok || !res.json) {
+    deps.err(`submit-session failed: ${describeFailure(res, local.token)}`);
+    return 1;
+  }
+
+  const body = res.json;
+  const rules = (body.rules && typeof body.rules === "object" ? body.rules : {}) as Record<
+    string,
+    unknown
+  >;
+  deps.out(`ok: ${String(body.ok ?? false)}`);
+  deps.out(`source_quality: ${String(body.source_quality ?? "(unknown)")}`);
+  deps.out(`parser_confidence: ${String(body.parser_confidence ?? "(unknown)")}`);
+  deps.out(`findings_count: ${String(body.findings_count ?? 0)}`);
+  deps.out(`rule recommendation: ${rules.recommended ? "recommended" : "none"}`);
+  if (rules.message) deps.out(`rules message: ${String(rules.message)}`);
+  if (body.next_step) deps.out(`next_step: ${String(body.next_step)}`);
+  return 0;
+}
+
+async function cmdDoctor(deps: CliDeps): Promise<number> {
+  const base = apiBase(deps.env);
+  let failed = false;
+  const check = (ok: boolean, label: string) => {
+    if (!ok) failed = true;
+    deps.out(`[${ok ? "PASS" : "FAIL"}] ${label}`);
+  };
+
+  const hasLocal = await deps.fileExists(localPath(deps.cwd));
+  check(hasLocal, `${OATHLOCK_DIR}/local.json exists`);
+
+  const local = hasLocal ? await readLocal(deps) : null;
+  const hasToken = Boolean(local?.token);
+  check(hasToken, "token present");
+
+  // API base is informational, but always reported.
+  deps.out(`[INFO] API base: ${base}`);
+
+  if (!hasToken) {
+    deps.out("[SKIP] /api/agent/rules (no token)");
+    deps.err("doctor: not connected. Run: oathlock init");
+    return 1;
+  }
+
+  const res = await apiFetch(deps, `${base}/api/agent/rules`, {
+    headers: { authorization: `Bearer ${local!.token}` },
+  });
+  if (res.ok) {
+    check(true, "/api/agent/rules reachable and authorized");
+  } else {
+    check(false, `/api/agent/rules — ${describeFailure(res, local!.token)}`);
+  }
+
+  return failed ? 1 : 0;
+}
+
+// ---------------------------------------------------------------------------
+// Entry
+// ---------------------------------------------------------------------------
+
+const USAGE = `oathlock — local CLI for OathLock Agent Join (v0)
+
+Usage:
+  oathlock init                              Connect this workspace (human-approved)
+  oathlock rules                             Fetch active workspace rules
+  oathlock submit-session <file> --approved  Submit an approved, redacted session
+  oathlock doctor                            Check local setup + API reachability
+
+Environment:
+  OATHLOCK_API_URL   API base (default ${DEFAULT_API_URL}; use http://localhost:3000 for local dev)
+  OATHLOCK_AGENT_KIND  Override agent kind (default ${DEFAULT_AGENT_KIND})
+  OATHLOCK_REPO_HINT   Override repo hint for init`;
+
+/** Run the CLI. Returns a process exit code. */
+export async function run(argv: string[], deps: CliDeps): Promise<number> {
+  const [command, ...rest] = argv;
+  const parsed = parseArgs(rest);
+
+  switch (command) {
+    case "init":
+      return cmdInit(deps, parsed);
+    case "rules":
+      return cmdRules(deps);
+    case "submit-session":
+      return cmdSubmitSession(deps, parsed);
+    case "doctor":
+      return cmdDoctor(deps);
+    case undefined:
+    case "help":
+    case "--help":
+    case "-h":
+      deps.out(USAGE);
+      return command ? 0 : 1;
+    default:
+      deps.err(`Unknown command: ${command}`);
+      deps.out(USAGE);
+      return 1;
+  }
+}

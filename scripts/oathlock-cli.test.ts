@@ -1,0 +1,245 @@
+/**
+ * OathLock CLI v0 — unit tests
+ * ----------------------------------------------------------------------------
+ * Exercises the testable CLI core with an in-memory filesystem and a fake fetch
+ * (no real network, no repo writes). Covers the human-approval gate, local file
+ * persistence, Bearer auth, doctor's clean failure without a token, and the
+ * guarantee that token values never leak into error output.
+ */
+
+import test from "node:test";
+import assert from "node:assert/strict";
+import { join } from "node:path";
+
+import {
+  run,
+  inferSessionFormat,
+  apiBase,
+  maskToken,
+  localPath,
+  configPath,
+  type CliDeps,
+} from "../src/lib/oathlock-cli-core.ts";
+
+const CWD = "/repo";
+
+interface FakeResponse {
+  ok: boolean;
+  status: number;
+  text(): Promise<string>;
+}
+
+function jsonResponse(status: number, body: unknown): FakeResponse {
+  const text = typeof body === "string" ? body : JSON.stringify(body);
+  return { ok: status >= 200 && status < 300, status, text: async () => text };
+}
+
+type Router = (url: string, init?: RequestInit) => FakeResponse;
+
+function makeDeps(opts: {
+  env?: Record<string, string | undefined>;
+  router?: Router;
+  files?: Record<string, string>;
+}) {
+  const files = new Map<string, string>(Object.entries(opts.files ?? {}));
+  const out: string[] = [];
+  const err: string[] = [];
+  const requests: Array<{ url: string; init?: RequestInit }> = [];
+
+  const router: Router = opts.router ?? (() => jsonResponse(500, { error: "no router" }));
+
+  const deps: CliDeps = {
+    cwd: CWD,
+    env: opts.env ?? {},
+    fetch: (async (url: string | URL, init?: RequestInit) => {
+      requests.push({ url: String(url), init });
+      return router(String(url), init);
+    }) as unknown as typeof fetch,
+    readFile: async (p) => {
+      if (files.has(p)) return files.get(p)!;
+      throw new Error(`ENOENT: ${p}`);
+    },
+    writeFile: async (p, data) => {
+      files.set(p, data);
+    },
+    mkdir: async () => {},
+    fileExists: async (p) => files.has(p),
+    out: (l) => out.push(l),
+    err: (l) => err.push(l),
+    pollIntervalMs: 0,
+    maxPolls: 3,
+    sleep: async () => {},
+  };
+
+  return { deps, files, out, err, requests };
+}
+
+// ---------------------------------------------------------------------------
+// Pure helpers
+// ---------------------------------------------------------------------------
+
+test("inferSessionFormat maps extensions to API formats", () => {
+  assert.equal(inferSessionFormat("oathlock-session.md"), "markdown_export");
+  assert.equal(inferSessionFormat("trace.json"), "json");
+  assert.equal(inferSessionFormat("trace.jsonl"), "jsonl");
+  assert.equal(inferSessionFormat("run.txt"), "text_log");
+  assert.equal(inferSessionFormat("run.log"), "text_log");
+  assert.equal(inferSessionFormat("session.weird"), "text_log");
+});
+
+test("apiBase honors OATHLOCK_API_URL and defaults to production", () => {
+  assert.equal(apiBase({}), "https://oathlock.vercel.app");
+  assert.equal(apiBase({ OATHLOCK_API_URL: "http://localhost:3000/" }), "http://localhost:3000");
+});
+
+test("maskToken never reveals the full token", () => {
+  const masked = maskToken("oak_supersecretvalue1234");
+  assert.equal(masked, "oak_…1234");
+  assert.ok(!masked.includes("supersecret"));
+});
+
+// ---------------------------------------------------------------------------
+// submit-session: human-approval gate
+// ---------------------------------------------------------------------------
+
+test("submit-session refuses without --approved and makes no request", async () => {
+  const { deps, requests, err } = makeDeps({
+    files: { [localPath(CWD)]: JSON.stringify({ token: "oak_x" }) },
+  });
+
+  const code = await run(["submit-session", "oathlock-session.md"], deps);
+
+  assert.equal(code, 1);
+  assert.equal(requests.length, 0, "must not contact the API without approval");
+  assert.match(err.join("\n"), /Refusing to submit without explicit approval/);
+});
+
+test("submit-session with --approved sends approval + human_reviewed redaction", async () => {
+  const sessionPath = join(CWD, "oathlock-session.md");
+  const { deps, requests, out } = makeDeps({
+    env: { OATHLOCK_API_URL: "http://localhost:3000" },
+    files: {
+      [localPath(CWD)]: JSON.stringify({ token: "oak_tok_999" }),
+      [sessionPath]: "# session\nsome redacted content",
+    },
+    router: () =>
+      jsonResponse(200, {
+        ok: true,
+        source_quality: "good",
+        parser_confidence: 0.9,
+        findings_count: 2,
+        rules: { recommended: true, message: "2 rules generated" },
+        next_step: "Review in dashboard.",
+      }),
+  });
+
+  const code = await run(["submit-session", "oathlock-session.md", "--approved"], deps);
+
+  assert.equal(code, 0);
+  assert.equal(requests.length, 1);
+  const body = JSON.parse(String(requests[0].init!.body));
+  assert.equal(body.human_approved_submission, true);
+  assert.equal(body.redaction_status, "human_reviewed");
+  assert.equal(body.session_format, "markdown_export");
+  assert.match(out.join("\n"), /findings_count: 2/);
+});
+
+// ---------------------------------------------------------------------------
+// init: writes local token + non-secret config to .oathlock
+// ---------------------------------------------------------------------------
+
+test("init writes token to local.json and non-secret metadata to config.json", async () => {
+  const TOKEN = "oak_issued_TOKEN_abcd";
+  const { deps, files } = makeDeps({
+    env: { OATHLOCK_API_URL: "http://localhost:3000" },
+    router: (url) => {
+      if (url.includes("/api/agent/register")) {
+        return jsonResponse(201, {
+          claim_url: "http://localhost:3000/claim/claim123",
+          claim_id: "claim123",
+          setup_code: "setup_secret_code",
+          expires_at: "2030-01-01T00:00:00Z",
+        });
+      }
+      if (url.includes("/api/agent/claim-status")) {
+        return jsonResponse(200, { status: "approved", token: TOKEN, scopes: ["rules:read"] });
+      }
+      return jsonResponse(404, { error: "nope" });
+    },
+  });
+
+  const code = await run(["init", "--repo", "me/demo"], deps);
+
+  assert.equal(code, 0);
+
+  const local = JSON.parse(files.get(localPath(CWD))!);
+  assert.equal(local.token, TOKEN);
+  assert.deepEqual(local.scopes, ["rules:read"]);
+
+  const config = JSON.parse(files.get(configPath(CWD))!);
+  assert.equal(config.repo_hint, "me/demo");
+  assert.equal(config.api_url, "http://localhost:3000");
+  assert.ok(!("token" in config), "config.json must never contain the token");
+});
+
+// ---------------------------------------------------------------------------
+// rules: sends Bearer token
+// ---------------------------------------------------------------------------
+
+test("rules sends the Bearer token and writes rules.json", async () => {
+  const TOKEN = "oak_rules_TOKEN_1234";
+  const { deps, requests, files } = makeDeps({
+    files: { [localPath(CWD)]: JSON.stringify({ token: TOKEN }) },
+    router: () =>
+      jsonResponse(200, {
+        mode: "baseline",
+        message: "No evidence-backed workspace rules exist yet.",
+        rules: [],
+        operating_instructions: ["Do not upload secrets."],
+      }),
+  });
+
+  const code = await run(["rules"], deps);
+
+  assert.equal(code, 0);
+  assert.equal(requests.length, 1);
+  const headers = requests[0].init!.headers as Record<string, string>;
+  assert.equal(headers.authorization, `Bearer ${TOKEN}`);
+  assert.ok(files.has(join(CWD, ".oathlock", "rules.json")));
+});
+
+// ---------------------------------------------------------------------------
+// doctor: clean failure without a token
+// ---------------------------------------------------------------------------
+
+test("doctor fails cleanly when there is no token", async () => {
+  const { deps, out, requests } = makeDeps({});
+
+  const code = await run(["doctor"], deps);
+
+  assert.equal(code, 1);
+  const text = out.join("\n");
+  assert.match(text, /\[FAIL\] .*local\.json exists/);
+  assert.match(text, /\[FAIL\] token present/);
+  assert.equal(requests.length, 0, "doctor must not call the API without a token");
+});
+
+// ---------------------------------------------------------------------------
+// error handling: never leak the token
+// ---------------------------------------------------------------------------
+
+test("API errors are shown without leaking the token", async () => {
+  const TOKEN = "oak_secret_LEAKME_5678";
+  const { deps, err } = makeDeps({
+    files: { [localPath(CWD)]: JSON.stringify({ token: TOKEN }) },
+    // A hostile/echoing API that includes the token in its error body.
+    router: () => jsonResponse(500, { error: `internal failure for ${TOKEN}` }),
+  });
+
+  const code = await run(["rules"], deps);
+
+  assert.equal(code, 1);
+  const text = err.join("\n");
+  assert.ok(!text.includes(TOKEN), "token must not appear in error output");
+  assert.match(text, /REDACTED/);
+});

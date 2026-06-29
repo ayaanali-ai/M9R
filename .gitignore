@@ -54,3 +54,7 @@ next-env.d.ts
 
 # Local dev server log
 dev-server.log
+
+# OathLock CLI local state (token is secret; rules.json is transient)
+.oathlock/local.json
+.oathlock/rules.json
