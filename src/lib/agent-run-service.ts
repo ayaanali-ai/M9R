@@ -1,0 +1,281 @@
+/**
+ * Agent Run Service (Agent Dashboard + Two-Run Rule Proof loop)
+ * ----------------------------------------------------------------------------
+ * DB-facing run-lifecycle operations. Two trust paths, mirroring agent-join:
+ *
+ *  - Agent (Bearer-token) writes use the SERVICE-ROLE client and are scoped in
+ *    app code to the token's OWN connection/workspace. A run can only be touched
+ *    by the connection that started it — never a client-supplied workspace id.
+ *
+ *  - Dashboard (cookie) reads use the COOKIE client, so RLS limits results to
+ *    runs in workspaces the signed-in user owns. One user can never see another
+ *    user's agent runs.
+ *
+ * Invariants:
+ *  - Run events store only short, redacted status strings (redactRunEvent). No
+ *    source code, tokens, local.json, claim URLs, or setup codes are ever stored.
+ *  - We never trust a client-supplied workspace/connection id for writes.
+ */
+
+import { supabase } from "@/lib/supabase";
+import { createClient } from "@/lib/supabase/server";
+import { AgentJoinError, type AuthedAgent } from "@/lib/agent-join-service";
+import { sanitizeString } from "@/lib/agent-join";
+import {
+  isRunStatus,
+  statusForPhase,
+  redactRunEvent,
+  type RunStatus,
+} from "@/lib/agent-run-core";
+
+function requireService() {
+  if (!supabase) {
+    throw new AgentJoinError("OathLock agent backend is not configured.", "DB_NOT_CONFIGURED", 503);
+  }
+  return supabase;
+}
+
+/** Append a redacted status/provenance event. Best-effort; never throws. */
+async function recordRunEvent(runId: string, eventType: string, message?: string): Promise<void> {
+  try {
+    const db = requireService();
+    await db.from("agent_run_events").insert({
+      run_id: runId,
+      event_type: sanitizeString(eventType, 48) || "status",
+      message: message ? redactRunEvent(message) : null,
+    });
+  } catch (err) {
+    console.error("recordRunEvent failed:", err instanceof Error ? err.message : err);
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Start
+// ---------------------------------------------------------------------------
+
+export interface StartRunInput {
+  taskTitle?: string | null;
+  repoHint?: string | null;
+  agentKind?: string | null;
+}
+
+export interface StartRunResult {
+  run_id: string;
+  status: RunStatus;
+}
+
+/** Start a run for the authenticated agent's connection. */
+export async function startAgentRun(agent: AuthedAgent, input: StartRunInput): Promise<StartRunResult> {
+  const db = requireService();
+  const taskTitle = sanitizeString(input.taskTitle, 200) || null;
+  const repoHint = sanitizeString(input.repoHint, 200) || null;
+  const agentKind = sanitizeString(input.agentKind, 32) || null;
+
+  const { data, error } = await db
+    .from("agent_runs")
+    .insert({
+      connection_id: agent.connectionId,
+      workspace_id: agent.workspaceId,
+      agent_kind: agentKind,
+      repo_hint: repoHint,
+      task_title: taskTitle,
+      status: "started",
+      current_phase: "started",
+    })
+    .select("id")
+    .single();
+
+  if (error || !data) {
+    console.error("startAgentRun insert failed:", error?.message, error?.code);
+    throw new AgentJoinError("Could not start the run.", "RUN_START_FAILED", 500);
+  }
+
+  const runId = data.id as string;
+  await recordRunEvent(runId, "started", taskTitle ? `task: ${taskTitle}` : "run started");
+  return { run_id: runId, status: "started" };
+}
+
+// ---------------------------------------------------------------------------
+// Status update
+// ---------------------------------------------------------------------------
+
+export interface UpdateRunInput {
+  runId: string;
+  status?: string | null;
+  currentPhase?: string | null;
+  message?: string | null;
+  rulesLoadedCount?: number | null;
+}
+
+/** Load a run and assert it belongs to the authenticated agent's connection. */
+async function requireOwnRun(agent: AuthedAgent, runId: string) {
+  const db = requireService();
+  const { data, error } = await db
+    .from("agent_runs")
+    .select("id, connection_id, workspace_id, status")
+    .eq("id", runId)
+    .maybeSingle();
+  if (error) {
+    console.error("requireOwnRun failed:", error.message, error.code);
+    throw new AgentJoinError("Could not read the run.", "RUN_READ_FAILED", 500);
+  }
+  if (!data) throw new AgentJoinError("Run not found.", "NOT_FOUND", 404);
+  // Scope: the token can only touch a run started by its OWN connection.
+  if (data.connection_id !== agent.connectionId) {
+    throw new AgentJoinError("This run belongs to another connection.", "FORBIDDEN", 403);
+  }
+  return data;
+}
+
+/**
+ * Update run status/phase. The status is taken from an explicit status field if
+ * valid, else inferred from the phase text. last_seen_at is always bumped.
+ */
+export async function updateAgentRunStatus(agent: AuthedAgent, input: UpdateRunInput): Promise<{ status: RunStatus }> {
+  const db = requireService();
+  await requireOwnRun(agent, input.runId);
+
+  const phase = sanitizeString(input.currentPhase, 80) || null;
+  const status: RunStatus = isRunStatus(input.status) ? input.status : statusForPhase(phase);
+  const now = new Date().toISOString();
+
+  const patch: Record<string, unknown> = {
+    status,
+    current_phase: phase,
+    last_seen_at: now,
+  };
+  if (typeof input.rulesLoadedCount === "number" && input.rulesLoadedCount >= 0) {
+    patch.rules_loaded_count = Math.floor(input.rulesLoadedCount);
+  }
+  if (status === "completed" || status === "submitted") patch.completed_at = now;
+
+  const { error } = await db.from("agent_runs").update(patch).eq("id", input.runId);
+  if (error) {
+    console.error("updateAgentRunStatus failed:", error.message, error.code);
+    throw new AgentJoinError("Could not update the run.", "RUN_UPDATE_FAILED", 500);
+  }
+
+  await recordRunEvent(input.runId, status, phase ? `phase: ${phase}` : input.message ?? undefined);
+  return { status };
+}
+
+/** Set rules_loaded_count for a run (used when the agent fetches rules). */
+export async function setRunRulesLoaded(agent: AuthedAgent, runId: string, count: number): Promise<void> {
+  const db = requireService();
+  await requireOwnRun(agent, runId);
+  await db
+    .from("agent_runs")
+    .update({ rules_loaded_count: Math.max(0, Math.floor(count)), last_seen_at: new Date().toISOString() })
+    .eq("id", runId);
+  await recordRunEvent(runId, "rules_loaded", `rules loaded: ${Math.max(0, Math.floor(count))}`);
+}
+
+/**
+ * A conservative, content-free Rule Health snapshot to store on a run. Only
+ * summary counts + per-rule status/title/evidence — never session text.
+ */
+export interface RunRuleHealth {
+  evaluated: boolean;
+  summary?: Record<string, number>;
+  items?: Array<{ status: string; title?: string; evidenceLevel?: string }>;
+}
+
+/** Link a submitted session to a run and mark it submitted/completed. */
+export async function linkSessionToRun(
+  agent: AuthedAgent,
+  runId: string,
+  sessionId: string | null,
+  opts: { complete?: boolean; ruleHealth?: RunRuleHealth | null } = {},
+): Promise<void> {
+  const db = requireService();
+  await requireOwnRun(agent, runId);
+  const now = new Date().toISOString();
+  const patch: Record<string, unknown> = {
+    latest_session_id: sessionId,
+    status: opts.complete ? "completed" : "submitted",
+    current_phase: opts.complete ? "completed" : "submitting evidence",
+    last_seen_at: now,
+    completed_at: now,
+  };
+  // Store only when Rule Health was actually evaluated (a later run loaded rules).
+  if (opts.ruleHealth && opts.ruleHealth.evaluated) {
+    patch.rule_health = {
+      evaluated: true,
+      summary: opts.ruleHealth.summary ?? {},
+      items: (opts.ruleHealth.items ?? []).map((it) => ({
+        status: it.status,
+        title: it.title,
+        evidenceLevel: it.evidenceLevel,
+      })),
+    };
+  }
+  await db.from("agent_runs").update(patch).eq("id", runId);
+  await recordRunEvent(runId, "session_submitted", "approved session submitted");
+}
+
+// ---------------------------------------------------------------------------
+// Dashboard reads (cookie-authenticated, owner-scoped by RLS)
+// ---------------------------------------------------------------------------
+
+export interface DashboardRun {
+  id: string;
+  connection_id: string;
+  agent_kind: string | null;
+  repo_hint: string | null;
+  task_title: string | null;
+  status: RunStatus;
+  current_phase: string | null;
+  rules_loaded_count: number;
+  latest_session_id: string | null;
+  rule_health: RunRuleHealth | null;
+  started_at: string;
+  last_seen_at: string;
+  completed_at: string | null;
+  error_message: string | null;
+}
+
+const RUN_COLUMNS =
+  "id, connection_id, agent_kind, repo_hint, task_title, status, current_phase, rules_loaded_count, latest_session_id, rule_health, started_at, last_seen_at, completed_at, error_message";
+
+/**
+ * List recent runs visible to the signed-in user. RLS limits rows to runs in
+ * workspaces the user owns, so a user can never see another user's runs. Returns
+ * [] (never throws) when the backend is unconfigured or the user is signed out.
+ */
+export async function listAgentRunsForUser(limit = 25): Promise<DashboardRun[]> {
+  const cookieDb = await createClient();
+  if (!cookieDb) return [];
+  const {
+    data: { user },
+  } = await cookieDb.auth.getUser();
+  if (!user) return [];
+
+  const { data, error } = await cookieDb
+    .from("agent_runs")
+    .select(RUN_COLUMNS)
+    .order("last_seen_at", { ascending: false })
+    .limit(limit);
+  if (error) {
+    console.error("listAgentRunsForUser failed:", error.message, error.code);
+    return [];
+  }
+  return (data ?? []) as unknown as DashboardRun[];
+}
+
+/** Fetch a single run the user owns, or null. */
+export async function getAgentRunForUser(runId: string): Promise<DashboardRun | null> {
+  const cookieDb = await createClient();
+  if (!cookieDb) return null;
+  const {
+    data: { user },
+  } = await cookieDb.auth.getUser();
+  if (!user) return null;
+
+  const { data, error } = await cookieDb
+    .from("agent_runs")
+    .select(RUN_COLUMNS)
+    .eq("id", runId)
+    .maybeSingle();
+  if (error || !data) return null;
+  return data as unknown as DashboardRun;
+}

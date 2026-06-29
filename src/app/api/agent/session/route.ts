@@ -4,7 +4,9 @@ import {
   authenticateAgent,
   bearerFrom,
   recordAgentSession,
+  recordRecommendedRulesForAgent,
 } from "@/lib/agent-join-service";
+import { linkSessionToRun } from "@/lib/agent-run-service";
 import { analyzeAgentSession, buildAgentSessionResponse } from "@/lib/agent-session-analysis";
 import { handleAgentError } from "../_shared";
 
@@ -79,7 +81,7 @@ export async function POST(req: NextRequest) {
     const analysis = await analyzeAgentSession(sessionText, sessionFormat ? `session.${sessionFormat}` : undefined);
 
     // Persist honest metadata only (no raw content). Best-effort.
-    await recordAgentSession(agent, {
+    const sessionId = await recordAgentSession(agent, {
       agentKind,
       sessionFormat,
       sourceQuality: analysis.sourceQuality,
@@ -89,16 +91,64 @@ export async function POST(req: NextRequest) {
       summary: analysis.rules.message,
     });
 
+    // Persist any generated rules as RECOMMENDED (needs_review) so the human can
+    // promote them in the dashboard. Never auto-activated. Best-effort.
+    if (analysis.generatedRules.length > 0) {
+      await recordRecommendedRulesForAgent(
+        agent,
+        analysis.generatedRules.map((r) => ({
+          title: r.title,
+          body: r.body,
+          ruleType: r.ruleType,
+          confidence: r.confidence,
+          evidenceSummary: r.evidenceSummary,
+          sourceFindingId: r.sourceFindingId,
+          expectedPrevention: r.expectedPrevention,
+        })),
+        sessionFormat ? `agent session (${sessionFormat})` : "agent session",
+      );
+    }
+
+    // The CLI links a submission to its active run by run_id (telemetry only).
+    const runId = sanitizeString(body.run_id, 64);
+
     // Shape the response (always includes rule_health; evaluated when rules_loaded
     // is non-empty). Evidence-based + conservative; self-reports never override.
-    return NextResponse.json(
-      buildAgentSessionResponse(analysis, {
-        rulesLoaded: body.rules_loaded,
-        rulesFollowed: body.rules_followed,
-        rulesViolated: body.rules_violated,
-        redactionStatus,
-      }),
-    );
+    const responseBody = buildAgentSessionResponse(analysis, {
+      rulesLoaded: body.rules_loaded,
+      rulesFollowed: body.rules_followed,
+      rulesViolated: body.rules_violated,
+      redactionStatus,
+    });
+
+    // If linked to a run, store the conservative Rule Health snapshot on it so the
+    // dashboard two-run proof can show whether the loaded rule held. Counts +
+    // per-rule status only — never session content.
+    if (runId) {
+      const rh = responseBody.rule_health;
+      try {
+        await linkSessionToRun(agent, runId, sessionId, {
+          complete: true,
+          ruleHealth: rh
+            ? {
+                evaluated: rh.evaluated,
+                summary: rh.summary as unknown as Record<string, number>,
+                items: Array.isArray(rh.items)
+                  ? rh.items.map((it) => ({
+                      status: String(it.status),
+                      title: typeof it.title === "string" ? it.title : undefined,
+                      evidenceLevel: typeof it.evidenceLevel === "string" ? it.evidenceLevel : undefined,
+                    }))
+                  : [],
+              }
+            : null,
+        });
+      } catch (err) {
+        console.error("linkSessionToRun failed:", err instanceof Error ? err.message : err);
+      }
+    }
+
+    return NextResponse.json(responseBody);
   } catch (err) {
     return handleAgentError(err);
   }

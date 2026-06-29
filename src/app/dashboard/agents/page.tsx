@@ -1,0 +1,350 @@
+import { PageHeader } from "@/components/product/WorkspaceUI";
+import AgentRunsLive, { type LiveRun } from "@/components/product/AgentRunsLive";
+import PromoteRuleButton from "@/components/product/PromoteRuleButton";
+import { createClient } from "@/lib/supabase/server";
+import { listAgentRunsForUser, type DashboardRun } from "@/lib/agent-run-service";
+import { listWorkspaceRules } from "@/lib/workspace-rules-service";
+import type { WorkspaceRule } from "@/lib/workspace-rule-matching";
+import {
+  proofsFromRun,
+  TWO_RUN_PROOF_COPY,
+  PROOF_PENDING_COPY,
+  type ProofRunRef,
+  type TwoRunProof,
+} from "@/lib/agent-run-core";
+import { DEMO_TWO_RUN_PROOF, DEMO_PROOF_LABEL } from "@/lib/fixtures/agent-loop-demo";
+
+/**
+ * /dashboard/agents — the agent command center.
+ * ----------------------------------------------------------------------------
+ * Shows connected agents, current/recent runs (live-polled), recent submitted
+ * sessions, rules recommended from agent sessions, active rules available to
+ * agents, and a conservative two-run rule proof. Everything is honest: empty
+ * states explain the next step, and proof copy never claims a rule "worked".
+ */
+
+export const dynamic = "force-dynamic";
+
+type ConnRow = {
+  id: string;
+  agent_kind: string;
+  repo_hint: string;
+  status: string;
+  created_at: string;
+  last_seen_at: string | null;
+};
+
+type SessionRow = {
+  id: string;
+  agent_kind: string | null;
+  source_quality: string | null;
+  findings_count: number | null;
+  rules_generated: number | null;
+  summary: string | null;
+  created_at: string;
+};
+
+function rel(value: string | null): string {
+  if (!value) return "never";
+  const secs = Math.max(0, Math.floor((Date.now() - new Date(value).getTime()) / 1000));
+  if (secs < 60) return `${secs}s ago`;
+  if (secs < 3600) return `${Math.floor(secs / 60)}m ago`;
+  if (secs < 86400) return `${Math.floor(secs / 3600)}h ago`;
+  return `${Math.floor(secs / 86400)}d ago`;
+}
+
+export default async function AgentsDashboardPage() {
+  const supabase = await createClient();
+
+  // Fetch connections + sessions via the cookie client (RLS → owner-scoped).
+  const [connResult, sessionResult] = supabase
+    ? await Promise.all([
+        supabase
+          .from("agent_connections")
+          .select("id, agent_kind, repo_hint, status, created_at, last_seen_at")
+          .eq("status", "active")
+          .order("last_seen_at", { ascending: false })
+          .limit(25),
+        supabase
+          .from("agent_sessions")
+          .select("id, agent_kind, source_quality, findings_count, rules_generated, summary, created_at")
+          .order("created_at", { ascending: false })
+          .limit(10),
+      ])
+    : [
+        { data: [], error: null },
+        { data: [], error: null },
+      ];
+
+  const connections = (connResult.data ?? []) as ConnRow[];
+  const sessions = (sessionResult.data ?? []) as SessionRow[];
+  const runs = await listAgentRunsForUser();
+
+  let rules: WorkspaceRule[] = [];
+  try {
+    rules = await listWorkspaceRules();
+  } catch {
+    rules = [];
+  }
+  const recommended = rules.filter((r) => r.status === "needs_review");
+  const active = rules.filter((r) => r.status === "active");
+
+  // --- Two-run proof: from a real later run that evaluated Rule Health, else
+  //     fall back to a clearly-labeled synthetic example so the loop is visible.
+  const baselineRunA: ProofRunRef = pickBaselineRunA(runs);
+  const realProofs: TwoRunProof[] = runs
+    .flatMap((run) =>
+      proofsFromRun(
+        {
+          runId: run.id,
+          taskTitle: run.task_title,
+          rulesLoadedCount: run.rules_loaded_count,
+          status: run.status,
+          ruleHealth: run.rule_health
+            ? { evaluated: run.rule_health.evaluated, items: run.rule_health.items ?? [] }
+            : null,
+        },
+        baselineRunA,
+      ),
+    )
+    .slice(0, 6);
+
+  const liveRuns: LiveRun[] = runs.map(toLiveRun);
+
+  return (
+    <>
+      <PageHeader
+        eyebrow="Agent command center"
+        title="Agents"
+        description="See your connected coding agents working — runs, submitted sessions, recommended rules, and the two-run rule proof."
+      />
+
+      <div className="mt-6 grid gap-4 lg:grid-cols-2">
+        {/* Connected agents */}
+        <Panel title="Connected agents" subtitle="Human-approved agent connections.">
+          {connections.length > 0 ? (
+            <div className="mt-3 space-y-2">
+              {connections.map((c) => (
+                <div key={c.id} className="rounded-lg bg-white/[0.025] p-3 shadow-[inset_0_0_0_1px_rgba(255,255,255,0.06)]">
+                  <div className="flex items-center justify-between">
+                    <span className="text-sm font-medium text-zinc-200">{c.repo_hint || "workspace"}</span>
+                    <span className="rounded-full border border-emerald-400/20 bg-emerald-400/[0.07] px-2 py-0.5 text-[10px] text-emerald-200">
+                      connected
+                    </span>
+                  </div>
+                  <div className="mt-1 flex gap-x-3 font-mono text-[10px] text-zinc-600">
+                    <span>{c.agent_kind}</span>
+                    <span>last seen {rel(c.last_seen_at)}</span>
+                  </div>
+                </div>
+              ))}
+            </div>
+          ) : (
+            <EmptyHint>
+              No agents connected yet. Run <Code>npx oathlock init</Code> from a repo.
+            </EmptyHint>
+          )}
+        </Panel>
+
+        {/* Current / recent runs (live-polled) */}
+        <Panel title="Current / recent runs" subtitle="Live phase from each agent run.">
+          <AgentRunsLive initialRuns={liveRuns} />
+        </Panel>
+
+        {/* Recent submitted sessions */}
+        <Panel title="Recent submitted sessions" subtitle="Approved, redacted sessions analyzed by OathLock.">
+          {sessions.length > 0 ? (
+            <div className="mt-3 space-y-2">
+              {sessions.map((s) => (
+                <div key={s.id} className="rounded-lg bg-white/[0.025] p-3 shadow-[inset_0_0_0_1px_rgba(255,255,255,0.06)]">
+                  <div className="truncate text-sm text-zinc-300">{s.summary || "Session analyzed"}</div>
+                  <div className="mt-1 flex flex-wrap gap-x-3 font-mono text-[10px] text-zinc-600">
+                    <span>{s.agent_kind || "agent"}</span>
+                    <span>{s.source_quality || "source: unknown"}</span>
+                    <span>{s.findings_count ?? 0} findings</span>
+                    <span>{rel(s.created_at)}</span>
+                  </div>
+                </div>
+              ))}
+            </div>
+          ) : (
+            <EmptyHint>
+              No sessions submitted yet. After an approved agent session, results will appear here.
+            </EmptyHint>
+          )}
+        </Panel>
+
+        {/* Rules recommended from agent sessions */}
+        <Panel title="Rules recommended from agent sessions" subtitle="Promote a recommendation to make it active. OathLock never auto-promotes.">
+          {recommended.length > 0 ? (
+            <div className="mt-3 space-y-2">
+              {recommended.map((r) => (
+                <div key={r.id} className="rounded-lg bg-white/[0.025] p-3 shadow-[inset_0_0_0_1px_rgba(255,255,255,0.06)]">
+                  <div className="flex items-start justify-between gap-3">
+                    <div className="min-w-0">
+                      <div className="text-sm font-medium text-zinc-200">{r.title}</div>
+                      <div className="mt-1 flex flex-wrap gap-x-3 font-mono text-[10px] text-zinc-600">
+                        <span>{r.ruleType}</span>
+                        <span>{r.confidence} confidence</span>
+                        {r.sourceSessionName && <span>from {r.sourceSessionName}</span>}
+                      </div>
+                      {r.evidenceSummary && (
+                        <p className="mt-1.5 text-[11px] leading-relaxed text-zinc-500">{r.evidenceSummary}</p>
+                      )}
+                    </div>
+                    <PromoteRuleButton ruleId={r.id} />
+                  </div>
+                </div>
+              ))}
+            </div>
+          ) : (
+            <EmptyHint>
+              No active rules yet. Submit a session with enough evidence, then promote a recommended rule.
+            </EmptyHint>
+          )}
+        </Panel>
+
+        {/* Active rules available to agents */}
+        <Panel title="Active rules available to agents" subtitle="Returned by npx oathlock rules on the next run.">
+          {active.length > 0 ? (
+            <div className="mt-3 space-y-2">
+              {active.map((r) => (
+                <div key={r.id} className="rounded-lg bg-white/[0.025] p-3 shadow-[inset_0_0_0_1px_rgba(255,255,255,0.06)]">
+                  <div className="text-sm font-medium text-zinc-200">{r.title}</div>
+                  <div className="mt-1 flex flex-wrap gap-x-3 font-mono text-[10px] text-zinc-600">
+                    <span>{r.ruleType}</span>
+                    <span className="text-emerald-300/70">active</span>
+                    {r.promotedAt && <span>promoted {rel(r.promotedAt)}</span>}
+                  </div>
+                </div>
+              ))}
+            </div>
+          ) : (
+            <EmptyHint>
+              No active rules yet. Promote a recommended rule above to make it available to agents.
+            </EmptyHint>
+          )}
+        </Panel>
+
+        {/* Two-run proof / comparison */}
+        <Panel
+          title="Two-run rule proof"
+          subtitle="Did the rule hold in a later run? Conservative — OathLock evaluates evidence, it does not guarantee improvement."
+        >
+          {realProofs.length > 0 ? (
+            <div className="mt-3 space-y-3">
+              {realProofs.map((p, i) => (
+                <ProofCard key={`${p.rule.id}-${i}`} proof={p} />
+              ))}
+            </div>
+          ) : (
+            <>
+              <EmptyHint>
+                Rule Health appears after a later run loads active rules and submits evidence.
+              </EmptyHint>
+              <div className="mt-3 rounded-lg border border-dashed border-white/10 p-3">
+                <div className="mb-2 inline-flex rounded-full border border-amber-400/20 bg-amber-400/[0.07] px-2 py-0.5 text-[10px] text-amber-200">
+                  {DEMO_PROOF_LABEL}
+                </div>
+                <ProofCard proof={DEMO_TWO_RUN_PROOF} synthetic />
+              </div>
+            </>
+          )}
+        </Panel>
+      </div>
+
+      <p className="mt-6 text-[11px] leading-relaxed text-zinc-600">
+        OathLock evaluates evidence; it does not guarantee improvement or assert a rule is proven.
+        Rule Health only appears once a later run loads active rules and submits evidence.
+      </p>
+    </>
+  );
+}
+
+// ---------------------------------------------------------------------------
+// Presentational helpers
+// ---------------------------------------------------------------------------
+
+function pickBaselineRunA(runs: DashboardRun[]): ProofRunRef {
+  // The earliest submitted run is the closest stand-in for the evidence run.
+  const submitted = runs.filter((r) => r.latest_session_id);
+  const a = submitted[submitted.length - 1] ?? runs[runs.length - 1];
+  return a
+    ? { runId: a.id, taskTitle: a.task_title, rulesLoadedCount: a.rules_loaded_count, status: a.status }
+    : { runId: "baseline", taskTitle: null, rulesLoadedCount: 0, status: "completed" };
+}
+
+function toLiveRun(r: DashboardRun): LiveRun {
+  return {
+    id: r.id,
+    agent_kind: r.agent_kind,
+    repo_hint: r.repo_hint,
+    task_title: r.task_title,
+    status: r.status,
+    current_phase: r.current_phase,
+    rules_loaded_count: r.rules_loaded_count,
+    latest_session_id: r.latest_session_id,
+    last_seen_at: r.last_seen_at,
+  };
+}
+
+function Panel({ title, subtitle, children }: { title: string; subtitle: string; children: React.ReactNode }) {
+  return (
+    <article className="workspace-panel min-w-0">
+      <div className="workspace-panel-header">
+        <div>
+          <h2>{title}</h2>
+          <p>{subtitle}</p>
+        </div>
+      </div>
+      {children}
+    </article>
+  );
+}
+
+function EmptyHint({ children }: { children: React.ReactNode }) {
+  return <p className="mt-3 text-[12px] leading-relaxed text-zinc-500">{children}</p>;
+}
+
+function Code({ children }: { children: React.ReactNode }) {
+  return <code className="rounded bg-white/[0.06] px-1.5 py-0.5 font-mono text-[11px] text-zinc-300">{children}</code>;
+}
+
+const PROOF_TONE: Record<string, string> = {
+  followed: "border-emerald-400/20 bg-emerald-400/[0.07] text-emerald-200",
+  violated: "border-red-400/20 bg-red-400/[0.07] text-red-200",
+  needs_review: "border-amber-400/20 bg-amber-400/[0.07] text-amber-200",
+  too_vague: "border-amber-400/20 bg-amber-400/[0.07] text-amber-200",
+  not_applicable: "border-white/[0.08] bg-white/[0.035] text-zinc-400",
+  obsolete: "border-white/[0.08] bg-white/[0.035] text-zinc-400",
+};
+
+function ProofCard({ proof, synthetic = false }: { proof: TwoRunProof; synthetic?: boolean }) {
+  const tone = proof.health ? PROOF_TONE[proof.health] ?? PROOF_TONE.needs_review : "border-white/[0.08] bg-white/[0.035] text-zinc-400";
+  return (
+    <div className="rounded-lg bg-white/[0.025] p-3 shadow-[inset_0_0_0_1px_rgba(255,255,255,0.06)]">
+      <div className="text-sm font-medium text-zinc-200">{proof.rule.title}</div>
+      <ol className="mt-2 space-y-1 text-[11px] text-zinc-500">
+        <li>
+          <span className="text-zinc-400">Run A</span> — {proof.runA.taskTitle || "baseline run"} (evidence
+          submitted{synthetic ? ", synthetic" : ""})
+        </li>
+        <li>
+          <span className="text-zinc-400">Rule</span> — {proof.evaluated ? "loaded into a later run" : "promoted / awaiting a later run"}
+        </li>
+        <li>
+          <span className="text-zinc-400">Run B</span> —{" "}
+          {proof.runB ? `${proof.runB.taskTitle || "later run"} (${proof.runB.rulesLoadedCount} rules loaded)` : "not yet"}
+        </li>
+      </ol>
+      <div className="mt-2 flex items-center gap-2">
+        {proof.health && (
+          <span className={`rounded-full border px-2 py-0.5 text-[10px] ${tone}`}>{proof.health}</span>
+        )}
+        <span className="text-[11px] leading-relaxed text-zinc-400">
+          {proof.health ? TWO_RUN_PROOF_COPY[proof.health] : PROOF_PENDING_COPY}
+        </span>
+      </div>
+    </div>
+  );
+}

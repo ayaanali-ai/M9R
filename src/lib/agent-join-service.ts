@@ -426,6 +426,79 @@ export async function listActiveRulesForAgent(workspaceId: string): Promise<Agen
 }
 
 // ---------------------------------------------------------------------------
+// Recommended rules from an agent session (needs_review — never auto-active)
+// ---------------------------------------------------------------------------
+
+export interface RecommendedRuleInput {
+  title: string;
+  body: string;
+  ruleType: string;
+  confidence: string;
+  evidenceSummary: string;
+  sourceFindingId: string | null;
+  expectedPrevention: string;
+}
+
+/**
+ * Persist rules generated from an agent session as RECOMMENDED (status
+ * needs_review) — never active. A human promotes them in the dashboard, which
+ * flips status to active and makes them appear in `npx oathlock rules`. This
+ * keeps the human-approval invariant: OathLock never auto-promotes a rule.
+ *
+ * Provenance is preserved (source session, finding id, evidence summary,
+ * rule_type, promoted_at). Deduped by title against existing non-deleted rules.
+ * Best-effort; never throws. Returns the number of new recommendations created.
+ */
+export async function recordRecommendedRulesForAgent(
+  agent: AuthedAgent,
+  rules: RecommendedRuleInput[],
+  sourceSessionName: string,
+): Promise<number> {
+  if (rules.length === 0) return 0;
+  try {
+    const db = requireService();
+    const { data: existing } = await db
+      .from("workspace_rules")
+      .select("title")
+      .eq("workspace_id", agent.workspaceId)
+      .is("deleted_at", null);
+    const seen = new Set(
+      ((existing ?? []) as Array<{ title: string }>).map((r) => r.title.trim().toLowerCase()),
+    );
+
+    const now = new Date().toISOString();
+    const inserts = rules
+      .filter((r) => r.title.trim() && !seen.has(r.title.trim().toLowerCase()))
+      .map((r) => ({
+        workspace_id: agent.workspaceId,
+        source_session_name: sourceSessionName.slice(0, 200),
+        title: r.title,
+        body: r.body,
+        rule_type: r.ruleType,
+        confidence: ["high", "medium", "low"].includes(r.confidence) ? r.confidence : "low",
+        // Forced needs_review: recommended, awaiting human promotion.
+        status: "needs_review",
+        evidence_summary: r.evidenceSummary,
+        source_finding_id: r.sourceFindingId,
+        expected_prevention: r.expectedPrevention,
+        last_seen_at: now,
+        times_seen: 1,
+      }));
+
+    if (inserts.length === 0) return 0;
+    const { error } = await db.from("workspace_rules").insert(inserts);
+    if (error) {
+      console.error("recordRecommendedRulesForAgent insert failed:", error.message, error.code);
+      return 0;
+    }
+    return inserts.length;
+  } catch (err) {
+    console.error("recordRecommendedRulesForAgent failed:", err instanceof Error ? err.message : err);
+    return 0;
+  }
+}
+
+// ---------------------------------------------------------------------------
 // Session metadata (no raw content)
 // ---------------------------------------------------------------------------
 
@@ -439,22 +512,32 @@ export interface RecordSessionMeta {
   summary: string;
 }
 
-/** Persist honest, non-sensitive session metadata. Best-effort; never throws. */
-export async function recordAgentSession(agent: AuthedAgent, meta: RecordSessionMeta): Promise<void> {
+/**
+ * Persist honest, non-sensitive session metadata. Best-effort; never throws.
+ * Returns the new session row id (or null on failure) so callers can link the
+ * session to an agent run.
+ */
+export async function recordAgentSession(agent: AuthedAgent, meta: RecordSessionMeta): Promise<string | null> {
   try {
     const db = requireService();
-    await db.from("agent_sessions").insert({
-      connection_id: agent.connectionId,
-      workspace_id: agent.workspaceId,
-      agent_kind: meta.agentKind ?? null,
-      session_format: meta.sessionFormat ?? null,
-      source_quality: meta.sourceQuality ?? null,
-      human_approved_submission: meta.humanApproved,
-      findings_count: meta.findingsCount,
-      rules_generated: meta.rulesGenerated,
-      summary: meta.summary.slice(0, 500),
-    });
+    const { data } = await db
+      .from("agent_sessions")
+      .insert({
+        connection_id: agent.connectionId,
+        workspace_id: agent.workspaceId,
+        agent_kind: meta.agentKind ?? null,
+        session_format: meta.sessionFormat ?? null,
+        source_quality: meta.sourceQuality ?? null,
+        human_approved_submission: meta.humanApproved,
+        findings_count: meta.findingsCount,
+        rules_generated: meta.rulesGenerated,
+        summary: meta.summary.slice(0, 500),
+      })
+      .select("id")
+      .single();
+    return (data?.id as string) ?? null;
   } catch (err) {
     console.error("recordAgentSession failed:", err instanceof Error ? err.message : err);
+    return null;
   }
 }

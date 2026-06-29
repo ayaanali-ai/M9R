@@ -56,13 +56,22 @@ workspace is already connected, reuse the existing connection.
 # First-time setup (no .oathlock/local.json yet):
 npx oathlock init                                  # connect this workspace (one-time)
 
-# Returning workspace (already connected):
+# Every agent run (returning workspace — already connected):
 npx oathlock doctor                                # verify setup + API reachability
+npx oathlock run start --task "Fix the build"      # makes this run visible in the dashboard
 npx oathlock rules                                 # fetch active workspace rules
-
+# ...do the work, reporting phases as you go...
+npx oathlock run status --phase "editing files"
+npx oathlock run status --phase "waiting for human approval"
 # After the work, only with human review + redaction:
 npx oathlock submit-session <file> --approved
 \`\`\`
+
+\`run start\` / \`run status\` send **status telemetry only** (phase, rules-loaded
+count) so the human can watch the run in the OathLock dashboard. They never
+upload source code, tokens, or secrets. The dashboard shows: connected → started
+task → current phase → waiting for human approval → session submitted → analysis
+completed.
 
 What the commands do:
 
@@ -106,13 +115,31 @@ while they are loaded. The baseline run itself has no rules to score yet.
 6. Give the claim URL to the human and ask them to open and approve it.
 7. Wait for human approval — \`init\` polls until the human approves. The scoped
    token is saved once to \`.oathlock/local.json\` (do not commit it).
-8. Run \`npx oathlock rules\` to fetch active rules.
-9. If no rules exist, tell the human:
-   "No evidence-backed rules exist yet. This run will create the first baseline."
-10. Do the work the human asked for.
-11. Ask the human before submitting the session, and have them redact it.
-12. Run \`npx oathlock submit-session <file> --approved\` to submit the evidence.
-13. Report the OathLock result back to the human.
+8. Run \`npx oathlock run start --task "<short task title>"\` so the human can see
+   this run in their dashboard. (Telemetry only — never source or secrets.)
+9. Run \`npx oathlock rules\` to fetch active rules.
+10. If no rules exist, tell the human:
+    "No evidence-backed rules exist yet. This run will create the first baseline."
+11. Do the work the human asked for, reporting phases with
+    \`npx oathlock run status --phase "..."\` (e.g. reading files, editing files,
+    waiting for human approval).
+12. Ask the human before submitting the session, and have them redact it.
+13. Run \`npx oathlock submit-session <file> --approved\` to submit the evidence.
+    This links the session to the run and marks it completed.
+14. Report the OathLock result back to the human.
+
+## What happens to recommendations
+
+- Rules generated from your session are stored as **recommended** — they are
+  NOT active until a human promotes them in the dashboard. OathLock never
+  auto-promotes a rule.
+- Once promoted, an active rule is returned by \`npx oathlock rules\` on the next
+  run, and its \`rules_loaded_count\` is reported to the dashboard.
+- **Rule Health** (followed / violated / not_applicable / …) is only evaluated
+  when a LATER run loads that active rule and submits evidence. The baseline run
+  has nothing to score yet.
+- OathLock evaluates evidence; it does not guarantee improvement and never claims
+  a rule "worked".
 
 ## API (raw HTTP fallback)
 

@@ -18,14 +18,24 @@ setup step**, so there are two paths:
 npx oathlock init                                  # connect this workspace (human approves in browser)
 ```
 
-**Returning workspace** (already connected — don't re-run `init`):
+**Every agent run** (already connected — don't re-run `init`):
 
 ```bash
 npx oathlock doctor                                # check local setup + API reachability
+npx oathlock run start --task "Fix the build"      # makes the run visible in the dashboard
 npx oathlock rules                                 # fetch active workspace rules
+# ...do the work, reporting phases as you go...
+npx oathlock run status --phase "editing files"
+npx oathlock run status --phase "waiting for human approval"
 npx oathlock submit-session session.md --approved  # submit an approved, redacted session
 npx oathlock help
 ```
+
+`run start` / `run status` make the agent visible in the user's OathLock
+dashboard. They send **status telemetry only** (phase, rules-loaded count) — never
+source code, tokens, or secrets. The active run id is stored in
+`.oathlock/run.json`; `rules` reports `rules_loaded_count` and `submit-session`
+links the session to the run and marks it completed.
 
 If a workspace is already connected, `npx oathlock init` won't create a new claim —
 it tells you the workspace is connected and points you to `doctor`/`rules`. Use
@@ -67,12 +77,33 @@ Checks local setup and API reachability without changing anything: confirms
 npx oathlock doctor
 ```
 
+### `run start` / `run status`
+
+Make the agent visible in the user's OathLock dashboard. `run start` begins a run
+(optionally `--task "title"`) and stores the active run id in `.oathlock/run.json`.
+`run status --phase "..."` reports the current phase. Both require a local token;
+`run status` requires an active run. Telemetry only — never source or secrets.
+
+```bash
+npx oathlock run start --task "Fix the build"
+npx oathlock run status --phase "reading files"
+npx oathlock run status --phase "editing files"
+npx oathlock run status --phase "waiting for human approval"
+npx oathlock run status --phase "completed"
+```
+
 ### `rules`
 
 Fetches the active workspace rules using the saved token, prints the mode,
 operating instructions, and rule titles, and saves the full response to
 `.oathlock/rules.json`. Run this **before** `submit-session` so the loaded rules
-can be sent for evaluation.
+can be sent for evaluation. When a run is active, `rules` also reports
+`rules_loaded_count` to the dashboard.
+
+Rules generated from a session start as **recommended** and only become active —
+and thus returned here — after a human **promotes** them in the dashboard.
+OathLock never auto-promotes. **Rule Health** is evaluated only when a later run
+loads an active rule and submits evidence.
 
 ```bash
 npx oathlock rules
@@ -113,13 +144,14 @@ The CLI writes to a `.oathlock/` directory in the workspace you run it from:
 | ----------------------- | --------------------------------------- | --------------------- |
 | `.oathlock/local.json`  | **Secret** scoped token + scopes        | **No — gitignore it** |
 | `.oathlock/rules.json`  | Last fetched rules response (transient)  | **No — gitignore it** |
+| `.oathlock/run.json`    | Active run id (transient telemetry)      | **No — gitignore it** |
 | `.oathlock/config.json` | Non-secret workspace metadata           | Optional              |
 
-Add to your `.gitignore`:
+The simplest safe choice is to ignore the whole directory. Add to your
+`.gitignore`:
 
 ```gitignore
-.oathlock/local.json
-.oathlock/rules.json
+.oathlock/
 ```
 
 ## Token safety

@@ -1,0 +1,176 @@
+/**
+ * Agent Dashboard + run lifecycle — wiring & policy tests
+ * ----------------------------------------------------------------------------
+ * The repo's test harness runs without a live Supabase, so DB-bound guarantees
+ * (Bearer auth, owner-scoping, run-event redaction, promotion) are verified
+ * structurally: the routes/services/SQL provably enforce the invariant. Pure
+ * logic (redaction, conservative copy, proof shaping) is executed directly in
+ * agent-run-core.test.ts. These two layers together cover the requirements.
+ */
+
+import test from "node:test";
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
+
+import { FORBIDDEN_PROOF_PHRASES } from "../src/lib/agent-run-core.ts";
+
+const root = process.cwd();
+const read = (p: string) => readFileSync(resolve(root, p), "utf8");
+
+// ---------------------------------------------------------------------------
+// Dashboard routing + agent-centered copy
+// ---------------------------------------------------------------------------
+
+test("/dashboard routes to the agent command center", () => {
+  const page = read("src/app/dashboard/page.tsx");
+  assert.match(page, /redirect\(["']\/dashboard\/agents["']\)/);
+});
+
+test("/dashboard/agents exists and uses agent-centered copy + required empty states", () => {
+  const page = read("src/app/dashboard/agents/page.tsx");
+  assert.match(page, /Connected agents/);
+  assert.match(page, /Current \/ recent runs/);
+  assert.match(page, /Recent submitted sessions/);
+  assert.match(page, /Rules recommended from agent sessions/);
+  assert.match(page, /Active rules available to agents/);
+  assert.match(page, /Two-run rule proof/i);
+  // Required empty states.
+  assert.match(page, /No agents connected yet\. Run/);
+  assert.match(page, /npx oathlock init/);
+  assert.match(page, /No sessions submitted yet/);
+  assert.match(page, /No active rules yet\. Submit a session with enough evidence, then promote/);
+  assert.match(page, /Rule Health appears after a later run loads active rules/);
+});
+
+test("the Agents view is in the dashboard nav", () => {
+  const shell = read("src/components/product/ProductShell.tsx");
+  assert.match(shell, /\/dashboard\/agents/);
+  assert.match(shell, /"Agents"/);
+});
+
+test("dashboard agent copy contains no overclaiming language", () => {
+  const page = read("src/app/dashboard/agents/page.tsx").toLowerCase();
+  for (const phrase of FORBIDDEN_PROOF_PHRASES) {
+    assert.ok(!page.includes(phrase), `dashboard must not contain overclaim: "${phrase}"`);
+  }
+  // Honest disclaimer present.
+  assert.match(read("src/app/dashboard/agents/page.tsx"), /does not guarantee improvement/i);
+});
+
+// ---------------------------------------------------------------------------
+// Run API auth model
+// ---------------------------------------------------------------------------
+
+test("run start requires a valid Bearer token and the session:submit scope", () => {
+  const route = read("src/app/api/agent/run/start/route.ts");
+  assert.match(route, /authenticateAgent\(bearerFrom\(req\.headers\.get\("authorization"\)\)\)/);
+  assert.match(route, /Invalid or missing agent token/);
+  assert.match(route, /session:submit/);
+});
+
+test("run status requires a Bearer token and a run_id", () => {
+  const route = read("src/app/api/agent/run/status/route.ts");
+  assert.match(route, /authenticateAgent/);
+  assert.match(route, /run_id is required/);
+});
+
+test("GET /api/agent/runs is cookie-scoped to the signed-in user (not token)", () => {
+  const route = read("src/app/api/agent/runs/route.ts");
+  assert.match(route, /listAgentRunsForUser/);
+  // It must NOT authenticate by agent token — dashboard reads are the human's.
+  assert.ok(!/authenticateAgent/.test(route));
+});
+
+// ---------------------------------------------------------------------------
+// Run service: scoping, last_seen_at, redaction
+// ---------------------------------------------------------------------------
+
+test("a token can only update a run started by its own connection", () => {
+  const svc = read("src/lib/agent-run-service.ts");
+  // requireOwnRun compares the run's connection_id to the authed agent's.
+  assert.match(svc, /connection_id !== agent\.connectionId/);
+  assert.match(svc, /belongs to another connection/);
+});
+
+test("updateAgentRunStatus bumps last_seen_at and sets the phase", () => {
+  const svc = read("src/lib/agent-run-service.ts");
+  assert.match(svc, /last_seen_at: now/);
+  assert.match(svc, /current_phase: phase/);
+});
+
+test("run events are stored only through the redactor", () => {
+  const svc = read("src/lib/agent-run-service.ts");
+  // The only insert into agent_run_events runs the message through redactRunEvent.
+  assert.match(svc, /agent_run_events/);
+  // The insert wraps the message in redactRunEvent (never a raw message field).
+  assert.match(svc, /message: message \? redactRunEvent\(message\) : null/);
+});
+
+// ---------------------------------------------------------------------------
+// Owner-scoped reads via RLS (a user cannot see another user's runs)
+// ---------------------------------------------------------------------------
+
+test("agent_runs RLS scopes reads to workspaces the user owns", () => {
+  const sql = read("supabase-agent-runs.sql");
+  assert.match(sql, /CREATE TABLE IF NOT EXISTS agent_runs/);
+  assert.match(sql, /CREATE TABLE IF NOT EXISTS agent_run_events/);
+  assert.match(sql, /ALTER TABLE agent_runs ENABLE ROW LEVEL SECURITY/);
+  assert.match(sql, /Users read own agent runs/);
+  assert.match(sql, /owner_id = auth\.uid\(\)/);
+});
+
+test("agent_runs migration stores no secret columns", () => {
+  // Check column definitions only — strip SQL comment lines (which legitimately
+  // describe what is NOT stored: tokens, local.json, claim URLs, setup codes).
+  const sql = read("supabase-agent-runs.sql")
+    .split("\n")
+    .filter((line) => !line.trim().startsWith("--"))
+    .join("\n")
+    // Drop single-quoted string literals (COMMENT bodies legitimately mention
+    // tokens/local.json/etc. as things that are NOT stored).
+    .replace(/'[^']*'/g, "''")
+    .toLowerCase();
+  for (const banned of ["token", "setup_code", "claim_url", "local.json", "session_text", "source_code"]) {
+    assert.ok(!sql.includes(banned), `migration must not define a "${banned}" column`);
+  }
+});
+
+// ---------------------------------------------------------------------------
+// Promotion: recommended (needs_review) → active, and provenance
+// ---------------------------------------------------------------------------
+
+test("agent-session recommendations are stored as needs_review, never auto-active", () => {
+  const svc = read("src/lib/agent-join-service.ts");
+  // Forced needs_review on insert.
+  assert.match(svc, /status:\s*"needs_review"/);
+  // Provenance preserved.
+  assert.match(svc, /source_session_name/);
+  assert.match(svc, /source_finding_id/);
+  assert.match(svc, /evidence_summary/);
+});
+
+test("promote route promotes a recommended rule to active (human action only)", () => {
+  const route = read("src/app/api/agent/rules/promote/route.ts");
+  assert.match(route, /updateWorkspaceRuleStatus\(ruleId, "active"\)/);
+  assert.match(route, /rule_id is required/);
+});
+
+test("the agent rules response returns only active rules — so a promoted rule appears", () => {
+  const svc = read("src/lib/agent-join-service.ts");
+  // listActiveRulesForAgent filters status = active.
+  assert.match(svc, /\.eq\("status", "active"\)/);
+});
+
+// ---------------------------------------------------------------------------
+// Session route wires recommendations + run link + rule health
+// ---------------------------------------------------------------------------
+
+test("session submit records recommendations, links the run, and stores Rule Health", () => {
+  const route = read("src/app/api/agent/session/route.ts");
+  assert.match(route, /recordRecommendedRulesForAgent/);
+  assert.match(route, /linkSessionToRun/);
+  assert.match(route, /rule_health/);
+  // human approval gate is untouched.
+  assert.match(route, /human_approved_submission !== true/);
+});

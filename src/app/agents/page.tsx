@@ -86,13 +86,24 @@ export default function AgentsPage() {
           <CopyBlock text={`npx oathlock init`} />
 
           <div className="mb-2 mt-6 font-mono text-[11px] uppercase tracking-wider text-muted">
-            Returning workspace (already connected)
+            Every agent run (already connected)
           </div>
           <CopyBlock
             text={`npx oathlock doctor
+npx oathlock run start --task "Fix the build"
 npx oathlock rules
+# ...agent does the work...
+npx oathlock run status --phase "editing files"
 npx oathlock submit-session <file> --approved`}
           />
+          <p className="mt-3 text-sm leading-relaxed text-muted">
+            <span className="text-[#f5f0e8]">run start</span> and{" "}
+            <span className="text-[#f5f0e8]">run status</span> make the agent visible in your
+            dashboard (status telemetry only — never source or secrets). Recommended rules become
+            active only after you <span className="text-[#f5f0e8]">promote</span> them, and{" "}
+            <span className="text-[#f5f0e8]">Rule Health</span> appears only after a later run loads
+            those active rules. OathLock evaluates evidence; it does not guarantee improvement.
+          </p>
 
           <p className="mt-4 text-sm leading-relaxed text-muted">
             Don&apos;t re-run <span className="font-mono">init</span> every session. If the workspace

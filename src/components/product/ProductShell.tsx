@@ -13,7 +13,7 @@ import type { ProjectItem } from "@/lib/projects-service";
 // it's the quick action on the Dashboard — so the spine is four clear items.
 // (Projects stays reachable via the workspace switcher above the nav.)
 const items = [
-  ["/dashboard", "Dashboard", "grid"],
+  ["/dashboard/agents", "Agents", "grid"],
   ["/dashboard/traces", "Reports", "trace"],
   ["/dashboard/rules", "Report Rules", "rule"],
   ["/dashboard/workspace-rules", "Workspace Rules", "rule"],
@@ -37,7 +37,7 @@ export default function ProductShell({
   const router = useRouter();
   const [signingOut, setSigningOut] = useState(false);
   const activeItem =
-    items.find(([href]) => (href === "/dashboard" ? pathname === href : pathname.startsWith(href))) ??
+    items.find(([href]) => (pathname === href || pathname.startsWith(href + "/"))) ??
     items[0];
   const initial = email.trim().charAt(0).toUpperCase() || "O";
   const activeWorkspaceName =
@@ -68,7 +68,7 @@ export default function ProductShell({
         <div className="product-nav-label">Workspace</div>
         <nav className="product-nav" aria-label="Workspace navigation">
           {items.map(([href, label, icon]) => {
-            const active = href === "/dashboard" ? pathname === href : pathname.startsWith(href);
+            const active = pathname === href || pathname.startsWith(href + "/");
             return (
               <Link
                 key={href}
@@ -129,7 +129,7 @@ export default function ProductShell({
 
       <nav className="product-mobile-nav" aria-label="Mobile workspace navigation">
         {items.map(([href, label, icon]) => {
-          const active = href === "/dashboard" ? pathname === href : pathname.startsWith(href);
+          const active = pathname === href || pathname.startsWith(href + "/");
           return (
             <Link
               key={href}

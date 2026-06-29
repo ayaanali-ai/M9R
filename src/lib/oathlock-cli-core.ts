@@ -69,6 +69,9 @@ export function configPath(cwd: string): string {
 export function rulesPath(cwd: string): string {
   return join(cwd, OATHLOCK_DIR, "rules.json");
 }
+export function runPath(cwd: string): string {
+  return join(cwd, OATHLOCK_DIR, "run.json");
+}
 
 /** Map a session file extension to the API's session_format value. */
 export function inferSessionFormat(filename: string): string {
@@ -139,6 +142,23 @@ async function readLocal(deps: CliDeps): Promise<LocalState | null> {
 async function writeJson(deps: CliDeps, path: string, value: unknown): Promise<void> {
   await deps.mkdir(join(deps.cwd, OATHLOCK_DIR));
   await deps.writeFile(path, JSON.stringify(value, null, 2) + "\n");
+}
+
+interface RunState {
+  run_id?: string;
+  task_title?: string;
+  started_at?: string;
+}
+
+/** Read the active run id from `.oathlock/run.json`. Missing/invalid → null. */
+async function readRun(deps: CliDeps): Promise<RunState | null> {
+  try {
+    if (!(await deps.fileExists(runPath(deps.cwd)))) return null;
+    const raw = await deps.readFile(runPath(deps.cwd));
+    return parseLocalJson(raw) as RunState | null;
+  } catch {
+    return null;
+  }
 }
 
 /**
@@ -229,6 +249,8 @@ interface ParsedArgs {
   force: boolean;
   repo?: string;
   agentKind?: string;
+  task?: string;
+  phase?: string;
 }
 
 function parseArgs(args: string[]): ParsedArgs {
@@ -237,6 +259,8 @@ function parseArgs(args: string[]): ParsedArgs {
   let force = false;
   let repo: string | undefined;
   let agentKind: string | undefined;
+  let task: string | undefined;
+  let phase: string | undefined;
 
   for (let i = 0; i < args.length; i++) {
     const a = args[i];
@@ -248,12 +272,16 @@ function parseArgs(args: string[]): ParsedArgs {
       repo = a.includes("=") ? a.split("=").slice(1).join("=") : args[++i];
     } else if (a === "--agent-kind" || a.startsWith("--agent-kind=")) {
       agentKind = a.includes("=") ? a.split("=").slice(1).join("=") : args[++i];
+    } else if (a === "--task" || a.startsWith("--task=")) {
+      task = a.includes("=") ? a.split("=").slice(1).join("=") : args[++i];
+    } else if (a === "--phase" || a.startsWith("--phase=")) {
+      phase = a.includes("=") ? a.split("=").slice(1).join("=") : args[++i];
     } else if (!a.startsWith("--")) {
       positionals.push(a);
     }
     // Unknown --flags are ignored on purpose (forward-compatible).
   }
-  return { positionals, approved, force, repo, agentKind };
+  return { positionals, approved, force, repo, agentKind, task, phase };
 }
 
 // ---------------------------------------------------------------------------
@@ -428,7 +456,114 @@ async function cmdRules(deps: CliDeps): Promise<number> {
 
   await writeJson(deps, rulesPath(deps.cwd), body);
   deps.out(`Saved full response to ${OATHLOCK_DIR}/rules.json`);
+
+  // If a run is active, report how many rules were loaded so the dashboard shows
+  // it. Best-effort and telemetry-only — never sends rule contents or the token.
+  const run = await readRun(deps);
+  if (run?.run_id && local.token) {
+    await apiFetch(deps, `${base}/api/agent/run/status`, {
+      method: "POST",
+      headers: { authorization: `Bearer ${local.token}`, "content-type": "application/json" },
+      body: JSON.stringify({
+        run_id: run.run_id,
+        current_phase: "rules loaded",
+        rules_loaded_count: rules.length,
+      }),
+    });
+    deps.out(`Updated active run with rules_loaded_count: ${rules.length}`);
+  }
   return 0;
+}
+
+async function cmdRunStart(deps: CliDeps, parsed: ParsedArgs): Promise<number> {
+  const base = apiBase(deps.env);
+  const local = await readLocal(deps);
+  if (!local?.token) {
+    deps.err("No token found. Run: oathlock init");
+    return 1;
+  }
+
+  const agentKind = parsed.agentKind || deps.env.OATHLOCK_AGENT_KIND || DEFAULT_AGENT_KIND;
+  const repoHint = parsed.repo || deps.env.OATHLOCK_REPO_HINT || basename(deps.cwd) || "workspace";
+
+  const res = await apiFetch(deps, `${base}/api/agent/run/start`, {
+    method: "POST",
+    headers: { authorization: `Bearer ${local.token}`, "content-type": "application/json" },
+    body: JSON.stringify({
+      task_title: parsed.task ?? null,
+      repo_hint: repoHint,
+      agent_kind: agentKind,
+    }),
+  });
+  if (!res.ok || !res.json) {
+    deps.err(`run start failed: ${describeFailure(res, local.token)}`);
+    return 1;
+  }
+
+  const runId = typeof res.json.run_id === "string" ? res.json.run_id : "";
+  if (!runId) {
+    deps.err("run start failed: response missing run_id.");
+    return 1;
+  }
+
+  await writeJson(deps, runPath(deps.cwd), {
+    run_id: runId,
+    task_title: parsed.task ?? null,
+    started_at: new Date().toISOString(),
+  });
+
+  deps.out(`Run started — your agent is now visible in the OathLock dashboard.`);
+  if (parsed.task) deps.out(`  task: ${parsed.task}`);
+  deps.out(`  run id saved to ${OATHLOCK_DIR}/run.json`);
+  return 0;
+}
+
+async function cmdRunStatus(deps: CliDeps, parsed: ParsedArgs): Promise<number> {
+  const base = apiBase(deps.env);
+  const local = await readLocal(deps);
+  if (!local?.token) {
+    deps.err("No token found. Run: oathlock init");
+    return 1;
+  }
+
+  const run = await readRun(deps);
+  if (!run?.run_id) {
+    deps.err("No active run. Start one first: oathlock run start --task \"...\"");
+    return 1;
+  }
+
+  const phase = parsed.phase;
+  if (!phase) {
+    deps.err('Usage: oathlock run status --phase "reading files"');
+    return 1;
+  }
+
+  const res = await apiFetch(deps, `${base}/api/agent/run/status`, {
+    method: "POST",
+    headers: { authorization: `Bearer ${local.token}`, "content-type": "application/json" },
+    body: JSON.stringify({ run_id: run.run_id, current_phase: phase }),
+  });
+  if (!res.ok || !res.json) {
+    deps.err(`run status failed: ${describeFailure(res, local.token)}`);
+    return 1;
+  }
+
+  deps.out(`phase: ${phase}`);
+  deps.out(`status: ${String(res.json.status ?? "working")}`);
+  return 0;
+}
+
+async function cmdRun(deps: CliDeps, parsed: ParsedArgs): Promise<number> {
+  const sub = parsed.positionals[0];
+  switch (sub) {
+    case "start":
+      return cmdRunStart(deps, parsed);
+    case "status":
+      return cmdRunStatus(deps, parsed);
+    default:
+      deps.err('Usage: oathlock run start --task "..."  |  oathlock run status --phase "..."');
+      return 1;
+  }
 }
 
 /** Print the rule_health section of a session result, if present and evaluated. */
@@ -508,6 +643,10 @@ async function cmdSubmitSession(deps: CliDeps, parsed: ParsedArgs): Promise<numb
   // only a count — never tokens, never file/session contents.
   deps.out(`loaded rules: ${rulesLoaded.length}`);
 
+  // Link to the active run (if any) so the dashboard can attach the session and
+  // mark the run completed. We send only the run id — never run/session content.
+  const run = await readRun(deps);
+
   const sessionFormat = inferSessionFormat(file);
   const res = await apiFetch(deps, `${base}/api/agent/session`, {
     method: "POST",
@@ -524,6 +663,7 @@ async function cmdSubmitSession(deps: CliDeps, parsed: ParsedArgs): Promise<numb
       rules_loaded: rulesLoaded,
       rules_followed: [],
       rules_violated: [],
+      ...(run?.run_id ? { run_id: run.run_id } : {}),
     }),
   });
   if (!res.ok || !res.json) {
@@ -613,12 +753,17 @@ const USAGE = `oathlock — local CLI for OathLock Agent Join (v0)
 Usage:
   oathlock init                              Connect this workspace (one-time, human-approved)
   oathlock init --force                      Force a new claim even if already connected
-  oathlock rules                             Fetch active workspace rules
-  oathlock submit-session <file> --approved  Submit an approved, redacted session
   oathlock doctor                            Check local setup + API reachability
+  oathlock run start --task "..."            Start a visible run (shows in the dashboard)
+  oathlock rules                             Fetch active workspace rules
+  oathlock run status --phase "..."          Report the current phase to the dashboard
+  oathlock submit-session <file> --approved  Submit an approved, redacted session
 
 First-time setup runs init once. A returning workspace (where
 .oathlock/local.json already has a token) should use doctor then rules.
+
+Every agent run: doctor → run start → rules → (work) → run status → submit-session.
+run telemetry is status-only; it never uploads source code or secrets.
 
 Environment:
   OATHLOCK_API_URL   API base (default ${DEFAULT_API_URL}; use http://localhost:3000 for local dev)
@@ -635,6 +780,8 @@ export async function run(argv: string[], deps: CliDeps): Promise<number> {
       return cmdInit(deps, parsed);
     case "rules":
       return cmdRules(deps);
+    case "run":
+      return cmdRun(deps, parsed);
     case "submit-session":
       return cmdSubmitSession(deps, parsed);
     case "doctor":

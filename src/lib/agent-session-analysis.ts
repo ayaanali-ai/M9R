@@ -20,7 +20,7 @@ import { normalizeRawSession } from "@/lib/raw-session-normalizer";
 import { normalizeToTrace } from "@/lib/normalize-trace";
 import { computeTraceMetrics } from "@/lib/trace-metrics";
 import { generateBlackboxReport } from "@/lib/blackbox-report";
-import { generateRulesFromReport, summarizeRuleGeneration } from "@/lib/generated-rules";
+import { generateRulesFromReport, summarizeRuleGeneration, type GeneratedRule } from "@/lib/generated-rules";
 import { dedupeRules } from "@/lib/rule-deduplication";
 import { evaluateRuleHealth, type RuleHealthReport } from "@/lib/rule-health";
 import type { SourceQuality } from "@/lib/session-input-detection";
@@ -38,6 +38,8 @@ export interface AgentSessionAnalysis {
   };
   findings: Array<{ type: string; title: string; severity: string; evidenceLevel: string }>;
   findingsCount: number;
+  /** Structured rules generated from the session (active/needs_review only). */
+  generatedRules: GeneratedRule[];
   rules: {
     recommended: boolean;
     message: string;
@@ -95,6 +97,7 @@ export async function analyzeAgentSession(
       evidenceLevel: f.evidenceLevel,
     })),
     findingsCount: report.findings.length,
+    generatedRules: meaningful,
     rules: {
       recommended: summary.recommended,
       message: summary.message,
