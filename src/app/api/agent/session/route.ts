@@ -5,8 +5,7 @@ import {
   bearerFrom,
   recordAgentSession,
 } from "@/lib/agent-join-service";
-import { analyzeAgentSession } from "@/lib/agent-session-analysis";
-import { evaluateRuleHealth } from "@/lib/rule-health";
+import { analyzeAgentSession, buildAgentSessionResponse } from "@/lib/agent-session-analysis";
 import { handleAgentError } from "../_shared";
 
 // ---------------------------------------------------------------------------
@@ -79,23 +78,6 @@ export async function POST(req: NextRequest) {
     // Run the existing pipeline (re-redacts defensively; never logs raw content).
     const analysis = await analyzeAgentSession(sessionText, sessionFormat ? `session.${sessionFormat}` : undefined);
 
-    // Rule Health — compare this session against the rules the agent loaded.
-    // Evidence-based and conservative; agent self-reports never override findings.
-    const ruleHealth = evaluateRuleHealth({
-      rulesLoaded: body.rules_loaded,
-      findings: analysis.findings,
-      signals: {
-        filesEdited: analysis.parserConfidence.filesEdited,
-        commandsDetected: analysis.parserConfidence.commandsDetected,
-        turnsDetected: analysis.parserConfidence.turnsDetected,
-        parserConfidence: analysis.parserConfidence.confidence,
-      },
-      agentReported: {
-        followed: body.rules_followed,
-        violated: body.rules_violated,
-      },
-    });
-
     // Persist honest metadata only (no raw content). Best-effort.
     await recordAgentSession(agent, {
       agentKind,
@@ -107,24 +89,16 @@ export async function POST(req: NextRequest) {
       summary: analysis.rules.message,
     });
 
-    return NextResponse.json({
-      ok: true,
-      redaction_status: redactionStatus,
-      source_quality: analysis.sourceQuality,
-      source_quality_label: analysis.sourceLabel,
-      parser_confidence: analysis.parserConfidence,
-      findings: analysis.findings,
-      findings_count: analysis.findingsCount,
-      rules: analysis.rules,
-      rule_health: ruleHealth,
-      no_new_rule_reason: analysis.noNewRuleReason,
-      server_redaction: analysis.redaction,
-      note: analysis.note,
-      next_step:
-        analysis.rules.recommended
-          ? "Review the generated rules in your OathLock dashboard; promote the ones you trust so future runs can fetch them."
-          : "No evidence-backed rules were generated from this session. Run again and submit a session with clearer execution evidence.",
-    });
+    // Shape the response (always includes rule_health; evaluated when rules_loaded
+    // is non-empty). Evidence-based + conservative; self-reports never override.
+    return NextResponse.json(
+      buildAgentSessionResponse(analysis, {
+        rulesLoaded: body.rules_loaded,
+        rulesFollowed: body.rules_followed,
+        rulesViolated: body.rules_violated,
+        redactionStatus,
+      }),
+    );
   } catch (err) {
     return handleAgentError(err);
   }

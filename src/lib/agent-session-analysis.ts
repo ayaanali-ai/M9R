@@ -22,6 +22,7 @@ import { computeTraceMetrics } from "@/lib/trace-metrics";
 import { generateBlackboxReport } from "@/lib/blackbox-report";
 import { generateRulesFromReport, summarizeRuleGeneration } from "@/lib/generated-rules";
 import { dedupeRules } from "@/lib/rule-deduplication";
+import { evaluateRuleHealth, type RuleHealthReport } from "@/lib/rule-health";
 import type { SourceQuality } from "@/lib/session-input-detection";
 
 export interface AgentSessionAnalysis {
@@ -108,5 +109,77 @@ export async function analyzeAgentSession(
       countsByType: redaction.countsByType,
     },
     note: normalized.note,
+  };
+}
+
+/**
+ * Build the public /api/agent/session response body from an analysis result.
+ *
+ * Extracted as a pure function so the exact response shape — crucially that
+ * `rule_health` is always present and is evaluated whenever rules were loaded —
+ * is unit-testable without a DB, auth, or network. The route stays responsible
+ * for auth, the approval gate, validation, and persistence; this only shapes the
+ * JSON it returns. Behavior is identical to the previous inline construction.
+ */
+export interface SessionResponseInput {
+  rulesLoaded?: unknown;
+  rulesFollowed?: unknown;
+  rulesViolated?: unknown;
+  redactionStatus?: string | null;
+}
+
+export interface AgentSessionResponseBody {
+  ok: true;
+  redaction_status: string | null;
+  source_quality: SourceQuality;
+  source_quality_label: string;
+  parser_confidence: AgentSessionAnalysis["parserConfidence"];
+  findings: AgentSessionAnalysis["findings"];
+  findings_count: number;
+  rules: AgentSessionAnalysis["rules"];
+  rule_health: RuleHealthReport;
+  no_new_rule_reason: string | null;
+  server_redaction: AgentSessionAnalysis["redaction"];
+  note: string;
+  next_step: string;
+}
+
+export function buildAgentSessionResponse(
+  analysis: AgentSessionAnalysis,
+  input: SessionResponseInput = {},
+): AgentSessionResponseBody {
+  // Rule Health — compare this session against the rules the agent loaded.
+  // Evidence-based and conservative; agent self-reports never override findings.
+  const rule_health = evaluateRuleHealth({
+    rulesLoaded: input.rulesLoaded,
+    findings: analysis.findings,
+    signals: {
+      filesEdited: analysis.parserConfidence.filesEdited,
+      commandsDetected: analysis.parserConfidence.commandsDetected,
+      turnsDetected: analysis.parserConfidence.turnsDetected,
+      parserConfidence: analysis.parserConfidence.confidence,
+    },
+    agentReported: {
+      followed: input.rulesFollowed,
+      violated: input.rulesViolated,
+    },
+  });
+
+  return {
+    ok: true,
+    redaction_status: input.redactionStatus ?? null,
+    source_quality: analysis.sourceQuality,
+    source_quality_label: analysis.sourceLabel,
+    parser_confidence: analysis.parserConfidence,
+    findings: analysis.findings,
+    findings_count: analysis.findingsCount,
+    rules: analysis.rules,
+    rule_health,
+    no_new_rule_reason: analysis.noNewRuleReason,
+    server_redaction: analysis.redaction,
+    note: analysis.note,
+    next_step: analysis.rules.recommended
+      ? "Review the generated rules in your OathLock dashboard; promote the ones you trust so future runs can fetch them."
+      : "No evidence-backed rules were generated from this session. Run again and submit a session with clearer execution evidence.",
   };
 }
