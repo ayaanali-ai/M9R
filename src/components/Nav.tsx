@@ -11,9 +11,10 @@ import { createClient } from "@/lib/supabase/browser";
 /* -------------------------------------------------------------------------- */
 
 const links = [
-  // "Blackbox Reports" is the flagship artifact — keep it visually featured.
-  { href: "/report/sample", label: "Blackbox Reports" },
+  // "Agents" is the flagship surface — the rule-quality loop starts here, so it
+  // gets the featured chip treatment below.
   { href: "/agents", label: "Agents" },
+  { href: "/report/sample", label: "Sample report" },
   { href: "/detectors", label: "Detectors" },
   { href: "/evidence", label: "Evidence" },
   { href: "/security", label: "Security" },
@@ -120,7 +121,7 @@ export default function Nav() {
         <div className="flex items-center gap-1.5 text-sm">
           {links.map((link) => {
             const active = pathname === link.href;
-            if (link.href === "/report/sample") {
+            if (link.href === "/agents") {
               return (
                 <Link
                   key={link.href}

@@ -19,7 +19,8 @@ import HomeDemo from "@/components/HomeDemo";
  */
 
 const PRIMARY_CTA = { href: "/analyze", label: "Analyze agent session" };
-const SECONDARY_CTA = { href: "/report/sample", label: "View sample Blackbox Report" };
+const SECONDARY_CTA = { href: "/agents", label: "Connect your coding agent" };
+const SAMPLE_CTA = { href: "/report/sample", label: "View a sample report" };
 
 export default function Home() {
   return (
@@ -65,18 +66,21 @@ function Hero() {
       <div className="mx-auto grid max-w-6xl items-center gap-12 lg:grid-cols-[1.05fr_0.95fr]">
         <div>
           <div className="mb-5 inline-flex rounded-full border border-[#24201f] bg-[#0d0d0d] px-3 py-1 font-mono text-[11px] uppercase tracking-wider text-muted">
-            Rule-quality layer for AI coding agents
+            The rule-quality & provenance layer for AI coding agents
           </div>
 
-          {/* Core homepage sentence — understandable in ~10 seconds. */}
+          {/* Core homepage sentence — the loop in one line. */}
           <h1 className="text-4xl font-bold leading-[1.05] tracking-tight text-[#f5f0e8] sm:text-5xl lg:text-6xl">
-            Make your AI coding agent learn from every run.
+            First run creates evidence.
+            <br />
+            <span className="text-lime">Future runs get rules.</span>
           </h1>
 
           <p className="mt-6 max-w-xl text-base leading-relaxed text-muted">
-            OathLock analyzes Claude, Cursor, and Codex sessions, finds costly repeat patterns, and
-            turns them into <span className="text-[#f5f0e8]">portable rules</span> your next agent run
-            can use.
+            OathLock is the rule-quality layer for AI coding agents. It turns an observed Claude,
+            Cursor, or Codex session into an <span className="text-[#f5f0e8]">evidence report</span>,
+            generates <span className="text-[#f5f0e8]">portable workspace rules</span>, and hands them
+            back so your next run starts smarter.
           </p>
 
           <div className="mt-8 flex flex-col gap-3 sm:flex-row">
@@ -95,8 +99,15 @@ function Hero() {
           </div>
 
           <p className="mt-4 font-mono text-xs text-muted">
-            Paste or upload a Claude, Cursor, Codex, or other coding-agent session. OathLock finds
-            repeat patterns, creates workspace rules, and checks whether future runs improve.
+            Paste or upload a Claude, Cursor, Codex, or other coding-agent session — or{" "}
+            <Link href="/agents" className="text-lime hover:underline">
+              connect your agent directly
+            </Link>
+            . OathLock finds repeat patterns, generates workspace rules, and checks whether future
+            runs improve.{" "}
+            <Link href={SAMPLE_CTA.href} className="text-lime hover:underline">
+              See a sample report →
+            </Link>
           </p>
         </div>
 
@@ -201,8 +212,8 @@ function Problem() {
 const capabilities = [
   {
     label: "01",
-    title: "Forensic Blackbox Reports",
-    body: "Every session becomes a structured report: repeat patterns, evidence, and what each one likely cost — not a wall of logs.",
+    title: "Evidence report from each session",
+    body: "Every session becomes a structured evidence report — repeat patterns, what was observed, and what each one likely cost. It's one artifact inside the loop, not the whole product.",
   },
   {
     label: "02",
@@ -267,23 +278,23 @@ function Solution() {
 const steps = [
   {
     n: "1",
-    title: "Analyze a session",
-    body: "Paste or upload a Claude, Cursor, or Codex session. OathLock parses it into a structured run.",
+    title: "Agent session",
+    body: "Paste or upload a Claude, Cursor, or Codex session — or connect your agent so it submits an approved, redacted session after work.",
   },
   {
     n: "2",
-    title: "Get rules with evidence",
-    body: "The Blackbox Report surfaces repeat patterns and generates specific rules, each tied to what was observed.",
+    title: "Evidence report",
+    body: "OathLock parses the run into a structured evidence report: the repeat patterns it observed and what each one likely cost.",
   },
   {
     n: "3",
-    title: "Export into your workflow",
-    body: "Drop the rules into AGENTS.md, CLAUDE.md, a Cursor rule, or paste them at the top of your next prompt.",
+    title: "Generated rules",
+    body: "Findings become specific, checkable workspace rules — each one tied back to what was actually observed in the session.",
   },
   {
     n: "4",
-    title: "Run again, then compare",
-    body: "Upload the follow-up session. OathLock shows whether the behavior improved — and which rules to keep, rewrite, or retire.",
+    title: "Export to your workflow",
+    body: "Send the rules to CLAUDE.md, AGENTS.md, a Cursor rule, or your prompt — so the next run starts with them and you can compare whether behavior improved.",
   },
 ];
 

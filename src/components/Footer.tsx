@@ -7,11 +7,12 @@ const sections = [
     title: "Product",
     links: [
       { href: "/", label: "Overview" },
+      { href: "/agents", label: "Connect your agent" },
       { href: "/dashboard#quick-upload", label: "Upload a trace" },
       { href: "/rules", label: "Rules" },
       { href: "/improvement", label: "Improvement" },
       { href: "/detectors", label: "Detectors" },
-      { href: "/report/sample", label: "Blackbox report" },
+      { href: "/report/sample", label: "Sample report" },
       { href: "/bench", label: "Benchmarks" },
       { href: "/normalize", label: "Normalize trace" },
       { href: "/import", label: "Import log" },
@@ -66,7 +67,7 @@ export default function Footer() {
         <div className="border-t border-[#1a1a1a] pt-6 flex flex-col sm:flex-row items-center justify-between gap-3">
           <Logo size={20} />
           <p className="text-xs text-muted text-center sm:text-left">
-            Chain-of-custody reports for autonomous AI actions. Evidence levels distinguish claims from proof.
+            The rule-quality &amp; provenance layer for AI coding agents. First run creates evidence; future runs get rules.
           </p>
         </div>
       </div>
