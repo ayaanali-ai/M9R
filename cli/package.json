@@ -30,5 +30,6 @@
   "scripts": {
     "build": "node ../scripts/build-cli.mjs",
     "prepack": "node ../scripts/build-cli.mjs"
-  }
+  },
+  "private": true
 }
