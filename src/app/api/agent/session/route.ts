@@ -6,6 +6,7 @@ import {
   recordAgentSession,
 } from "@/lib/agent-join-service";
 import { analyzeAgentSession } from "@/lib/agent-session-analysis";
+import { evaluateRuleHealth } from "@/lib/rule-health";
 import { handleAgentError } from "../_shared";
 
 // ---------------------------------------------------------------------------
@@ -78,6 +79,23 @@ export async function POST(req: NextRequest) {
     // Run the existing pipeline (re-redacts defensively; never logs raw content).
     const analysis = await analyzeAgentSession(sessionText, sessionFormat ? `session.${sessionFormat}` : undefined);
 
+    // Rule Health — compare this session against the rules the agent loaded.
+    // Evidence-based and conservative; agent self-reports never override findings.
+    const ruleHealth = evaluateRuleHealth({
+      rulesLoaded: body.rules_loaded,
+      findings: analysis.findings,
+      signals: {
+        filesEdited: analysis.parserConfidence.filesEdited,
+        commandsDetected: analysis.parserConfidence.commandsDetected,
+        turnsDetected: analysis.parserConfidence.turnsDetected,
+        parserConfidence: analysis.parserConfidence.confidence,
+      },
+      agentReported: {
+        followed: body.rules_followed,
+        violated: body.rules_violated,
+      },
+    });
+
     // Persist honest metadata only (no raw content). Best-effort.
     await recordAgentSession(agent, {
       agentKind,
@@ -98,6 +116,7 @@ export async function POST(req: NextRequest) {
       findings: analysis.findings,
       findings_count: analysis.findingsCount,
       rules: analysis.rules,
+      rule_health: ruleHealth,
       no_new_rule_reason: analysis.noNewRuleReason,
       server_redaction: analysis.redaction,
       note: analysis.note,

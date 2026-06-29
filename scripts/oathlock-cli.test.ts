@@ -18,6 +18,8 @@ import {
   maskToken,
   localPath,
   configPath,
+  rulesPath,
+  extractLoadedRules,
   type CliDeps,
 } from "../src/lib/oathlock-cli-core.ts";
 
@@ -158,6 +160,167 @@ test("submit-session with --approved sends approval + human_reviewed redaction",
   assert.match(text, /files_edited: 3/);
   assert.match(text, /usage_fields_detected: true/);
   assert.match(text, /findings_count: 2/);
+});
+
+test("extractLoadedRules handles both saved response shapes", () => {
+  assert.equal(extractLoadedRules({ rules: [{ id: "a" }, { id: "b" }] }).length, 2);
+  assert.equal(extractLoadedRules({ rules: { items: [{ id: "c" }] } }).length, 1);
+  assert.equal(extractLoadedRules([{ id: "d" }]).length, 1);
+  assert.deepEqual(extractLoadedRules({ rules: [] }), []);
+  assert.deepEqual(extractLoadedRules(null), []);
+  assert.deepEqual(extractLoadedRules({ mode: "baseline" }), []);
+});
+
+test("submit-session reads .oathlock/rules.json and sends rules_loaded", async () => {
+  const sessionPath = join(CWD, "oathlock-session.md");
+  const savedRules = {
+    mode: "active",
+    rules: [
+      { id: "r1", title: "Inspect root cause before re-editing", rule_type: "edit_thrash_prevention" },
+      { id: "r2", title: "Read each file once", rule_type: "context_control" },
+    ],
+  };
+  const { deps, requests } = makeDeps({
+    files: {
+      [localPath(CWD)]: JSON.stringify({ token: "oak_tok_rl" }),
+      [rulesPath(CWD)]: JSON.stringify(savedRules),
+      [sessionPath]: "# session",
+    },
+    router: () => jsonResponse(200, { ok: true, rules: { recommended: false } }),
+  });
+
+  const code = await run(["submit-session", "oathlock-session.md", "--approved"], deps);
+  assert.equal(code, 0);
+
+  const body = JSON.parse(String(requests[0].init!.body));
+  assert.equal(body.rules_loaded.length, 2);
+  assert.equal(body.rules_loaded[0].id, "r1");
+  assert.equal(body.rules_loaded[1].rule_type, "context_control");
+  assert.deepEqual(body.rules_followed, []);
+  assert.deepEqual(body.rules_violated, []);
+});
+
+test("submit-session sends rules_loaded:[] when rules.json is missing", async () => {
+  const sessionPath = join(CWD, "oathlock-session.md");
+  const { deps, requests } = makeDeps({
+    files: {
+      [localPath(CWD)]: JSON.stringify({ token: "oak_tok_nofile" }),
+      [sessionPath]: "# session",
+    },
+    router: () => jsonResponse(200, { ok: true, rules: {} }),
+  });
+
+  const code = await run(["submit-session", "oathlock-session.md", "--approved"], deps);
+  assert.equal(code, 0);
+
+  const body = JSON.parse(String(requests[0].init!.body));
+  assert.deepEqual(body.rules_loaded, []);
+});
+
+test("submit-session falls back to rules_loaded:[] on invalid rules.json without leaking token", async () => {
+  const TOKEN = "oak_tok_INVALID_5555";
+  const sessionPath = join(CWD, "oathlock-session.md");
+  const { deps, requests, out, err } = makeDeps({
+    files: {
+      [localPath(CWD)]: JSON.stringify({ token: TOKEN }),
+      [rulesPath(CWD)]: "{ this is not valid json",
+      [sessionPath]: "# session",
+    },
+    router: () => jsonResponse(200, { ok: true, rules: {} }),
+  });
+
+  const code = await run(["submit-session", "oathlock-session.md", "--approved"], deps);
+  assert.equal(code, 0);
+
+  const body = JSON.parse(String(requests[0].init!.body));
+  assert.deepEqual(body.rules_loaded, []);
+  assert.ok(!out.join("\n").includes(TOKEN), "token must not leak to stdout");
+  assert.ok(!err.join("\n").includes(TOKEN), "token must not leak to stderr");
+});
+
+test("submit-session refuses without --approved and never reads rules.json or sends a request", async () => {
+  const sessionPath = join(CWD, "oathlock-session.md");
+  const { deps, requests, err } = makeDeps({
+    files: {
+      [localPath(CWD)]: JSON.stringify({ token: "oak_x" }),
+      [rulesPath(CWD)]: JSON.stringify({ rules: [{ id: "r1" }] }),
+      [sessionPath]: "# session",
+    },
+  });
+
+  const code = await run(["submit-session", "oathlock-session.md"], deps);
+  assert.equal(code, 1);
+  assert.equal(requests.length, 0, "must not contact the API without approval");
+  assert.match(err.join("\n"), /Refusing to submit without explicit approval/);
+});
+
+test("submit-session prints rule_health summary and per-rule lines when present", async () => {
+  const sessionPath = join(CWD, "oathlock-session.md");
+  const { deps, out } = makeDeps({
+    files: {
+      [localPath(CWD)]: JSON.stringify({ token: "oak_tok_rh" }),
+      [sessionPath]: "# session",
+    },
+    router: () =>
+      jsonResponse(200, {
+        ok: true,
+        source_quality: "good",
+        parser_confidence: { confidence: "high", reason: "ok" },
+        findings_count: 1,
+        rules: { recommended: false, message: "no new rules" },
+        rule_health: {
+          evaluated: true,
+          summary: {
+            followed: 1,
+            violated: 1,
+            not_applicable: 0,
+            too_vague: 0,
+            needs_review: 1,
+            obsolete: 0,
+          },
+          items: [
+            { rule_id: "r1", title: "Inspect root cause before re-editing", status: "violated", evidenceLevel: "Observed", reason: "edit-thrash recurred" },
+            { rule_id: "r2", title: "Read each file once", status: "followed", evidenceLevel: "Inferred", reason: "no recurrence" },
+          ],
+        },
+        next_step: "Review in dashboard.",
+      }),
+  });
+
+  const code = await run(["submit-session", "oathlock-session.md", "--approved"], deps);
+  assert.equal(code, 0);
+
+  const text = out.join("\n");
+  assert.ok(!text.includes("[object Object]"), "rule_health must be rendered, not stringified");
+  assert.match(text, /rule health:/);
+  assert.match(text, /followed: 1/);
+  assert.match(text, /violated: 1/);
+  assert.match(text, /needs_review: 1/);
+  assert.match(text, /- violated: Inspect root cause before re-editing — edit-thrash recurred/);
+  assert.match(text, /- followed: Read each file once — no recurrence/);
+});
+
+test("submit-session omits rule health when not evaluated", async () => {
+  const sessionPath = join(CWD, "oathlock-session.md");
+  const { deps, out } = makeDeps({
+    files: {
+      [localPath(CWD)]: JSON.stringify({ token: "oak_tok_rh2" }),
+      [sessionPath]: "# session",
+    },
+    router: () =>
+      jsonResponse(200, {
+        ok: true,
+        source_quality: "good",
+        parser_confidence: { confidence: "high" },
+        findings_count: 0,
+        rules: { recommended: false },
+        rule_health: { evaluated: false, items: [], summary: {} },
+      }),
+  });
+
+  const code = await run(["submit-session", "oathlock-session.md", "--approved"], deps);
+  assert.equal(code, 0);
+  assert.ok(!out.join("\n").includes("rule health:"), "no rule health block when not evaluated");
 });
 
 // ---------------------------------------------------------------------------

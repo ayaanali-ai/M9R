@@ -126,6 +126,38 @@ async function writeJson(deps: CliDeps, path: string, value: unknown): Promise<v
   await deps.writeFile(path, JSON.stringify(value, null, 2) + "\n");
 }
 
+/**
+ * Pull the rule array out of a saved `/api/agent/rules` response, tolerating
+ * both `{ rules: [...] }` and `{ rules: { items: [...] } }` (and a bare array).
+ * Returns [] for anything unrecognized.
+ */
+export function extractLoadedRules(saved: unknown): Array<Record<string, unknown>> {
+  if (Array.isArray(saved)) return saved.filter((r) => r && typeof r === "object");
+  if (!saved || typeof saved !== "object") return [];
+  const obj = saved as Record<string, unknown>;
+  const rules = obj.rules;
+  if (Array.isArray(rules)) return rules.filter((r) => r && typeof r === "object");
+  if (rules && typeof rules === "object") {
+    const items = (rules as Record<string, unknown>).items;
+    if (Array.isArray(items)) return items.filter((r) => r && typeof r === "object");
+  }
+  return [];
+}
+
+/**
+ * Read `.oathlock/rules.json` (written by `oathlock rules`) and return the saved
+ * rules. Missing/invalid/empty file → []. Never throws.
+ */
+async function readSavedRules(deps: CliDeps): Promise<Array<Record<string, unknown>>> {
+  try {
+    if (!(await deps.fileExists(rulesPath(deps.cwd)))) return [];
+    const raw = await deps.readFile(rulesPath(deps.cwd));
+    return extractLoadedRules(JSON.parse(raw));
+  } catch {
+    return [];
+  }
+}
+
 interface ApiResult {
   ok: boolean;
   status: number;
@@ -363,6 +395,39 @@ async function cmdRules(deps: CliDeps): Promise<number> {
   return 0;
 }
 
+/** Print the rule_health section of a session result, if present and evaluated. */
+function printRuleHealth(deps: CliDeps, raw: unknown): void {
+  if (!raw || typeof raw !== "object") return;
+  const rh = raw as Record<string, unknown>;
+  if (rh.evaluated !== true) return;
+
+  const summary = (rh.summary && typeof rh.summary === "object" ? rh.summary : {}) as Record<
+    string,
+    unknown
+  >;
+  deps.out("rule health:");
+  // Only print non-zero buckets to keep output focused; order is stable.
+  for (const key of [
+    "followed",
+    "violated",
+    "needs_review",
+    "not_applicable",
+    "too_vague",
+    "obsolete",
+  ]) {
+    const n = Number(summary[key] ?? 0);
+    if (n > 0) deps.out(`  ${key}: ${n}`);
+  }
+
+  const items = Array.isArray(rh.items) ? (rh.items as Array<Record<string, unknown>>) : [];
+  for (const it of items) {
+    const status = String(it.status ?? "needs_review");
+    const title = String(it.title ?? it.rule_id ?? "(untitled rule)");
+    const reason = String(it.reason ?? "");
+    deps.out(`  - ${status}: ${title}${reason ? ` — ${reason}` : ""}`);
+  }
+}
+
 async function cmdSubmitSession(deps: CliDeps, parsed: ParsedArgs): Promise<number> {
   const file = parsed.positionals[0];
   if (!file) {
@@ -398,6 +463,11 @@ async function cmdSubmitSession(deps: CliDeps, parsed: ParsedArgs): Promise<numb
     }
   }
 
+  // Send the rules this workspace currently has loaded (from `oathlock rules`)
+  // so the server can evaluate rule health. We do NOT self-report followed/
+  // violated — observed evidence is the source of truth, not the agent's claim.
+  const rulesLoaded = await readSavedRules(deps);
+
   const sessionFormat = inferSessionFormat(file);
   const res = await apiFetch(deps, `${base}/api/agent/session`, {
     method: "POST",
@@ -411,6 +481,9 @@ async function cmdSubmitSession(deps: CliDeps, parsed: ParsedArgs): Promise<numb
       redaction_status: "human_reviewed",
       human_approved_submission: true,
       session_text: sessionText,
+      rules_loaded: rulesLoaded,
+      rules_followed: [],
+      rules_violated: [],
     }),
   });
   if (!res.ok || !res.json) {
@@ -448,6 +521,9 @@ async function cmdSubmitSession(deps: CliDeps, parsed: ParsedArgs): Promise<numb
   deps.out(`findings_count: ${String(body.findings_count ?? 0)}`);
   deps.out(`rule recommendation: ${rules.recommended ? "recommended" : "none"}`);
   if (rules.message) deps.out(`rules message: ${String(rules.message)}`);
+
+  printRuleHealth(deps, body.rule_health);
+
   if (body.next_step) deps.out(`next_step: ${String(body.next_step)}`);
   return 0;
 }
