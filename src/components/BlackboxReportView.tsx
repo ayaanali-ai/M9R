@@ -16,6 +16,8 @@ import {
   recommendationInstruction,
   type ExpectedImpact,
 } from "@/lib/agent-instructions";
+import type { RuleHealthReport } from "@/lib/rule-health";
+import { RuleHealthPanel } from "@/components/report/RuleHealthPanel";
 
 export const evidenceMeta: Record<
   EvidenceLevel,
@@ -350,6 +352,12 @@ export interface BlackboxReportViewProps {
    * stay (as the evidence basis); sections render underneath.
    */
   secondary?: boolean;
+  /**
+   * Optional Rule Health result from /api/agent/session. When provided, a
+   * RuleHealthPanel is shown so a human can see how the rules this session
+   * loaded fared. Omitted in the plain analyze flow (no rules loaded).
+   */
+  ruleHealth?: RuleHealthReport | null;
 }
 
 export function BlackboxReportView({
@@ -361,6 +369,7 @@ export function BlackboxReportView({
   metrics,
   compact = false,
   secondary = false,
+  ruleHealth,
 }: BlackboxReportViewProps) {
   const reportId = useId().replace(/:/g, "");
   const [creatingId, setCreatingId] = useState<string | null>(null);
@@ -491,6 +500,13 @@ export function BlackboxReportView({
           {/* The headline "this actually helps" CTA — copy rules into the next run. */}
           {!compact && <AgentInstructionPanel report={report} />}
         </header>
+      )}
+
+      {/* Rule health — only when this session evaluated loaded workspace rules. */}
+      {ruleHealth && !compact && (
+        <div className="mt-6">
+          <RuleHealthPanel ruleHealth={ruleHealth} />
+        </div>
       )}
 
       <div className={`report-layout ${compact ? "report-layout-compact" : ""}`}>

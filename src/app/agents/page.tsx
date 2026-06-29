@@ -134,6 +134,13 @@ export default function AgentsPage() {
               /skill.md
             </Link>
           </div>
+          <p className="mt-4 text-sm text-muted">
+            Got a session result back?{" "}
+            <Link href="/report/session" className="text-lime hover:underline">
+              View it in the session result viewer
+            </Link>{" "}
+            to see findings and rule health.
+          </p>
         </section>
       </main>
       <Footer />
