@@ -62,3 +62,6 @@ dev-server.log
 # OathLock CLI build output + packed tarballs
 cli/dist/
 oathlock-*.tgz
+
+# OathLock local CLI state
+.oathlock/
