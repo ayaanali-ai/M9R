@@ -425,7 +425,26 @@ async function cmdSubmitSession(deps: CliDeps, parsed: ParsedArgs): Promise<numb
   >;
   deps.out(`ok: ${String(body.ok ?? false)}`);
   deps.out(`source_quality: ${String(body.source_quality ?? "(unknown)")}`);
-  deps.out(`parser_confidence: ${String(body.parser_confidence ?? "(unknown)")}`);
+
+  // parser_confidence is an object from the API; print its fields, not [object Object].
+  const pc =
+    body.parser_confidence && typeof body.parser_confidence === "object"
+      ? (body.parser_confidence as Record<string, unknown>)
+      : null;
+  if (pc) {
+    deps.out(`parser_confidence: ${String(pc.confidence ?? "(unknown)")}`);
+    if (pc.reason !== undefined) deps.out(`parser_reason: ${String(pc.reason)}`);
+    if (pc.turnsDetected !== undefined) deps.out(`turns_detected: ${String(pc.turnsDetected)}`);
+    if (pc.commandsDetected !== undefined)
+      deps.out(`commands_detected: ${String(pc.commandsDetected)}`);
+    if (pc.filesEdited !== undefined) deps.out(`files_edited: ${String(pc.filesEdited)}`);
+    if (pc.usageFieldsDetected !== undefined)
+      deps.out(`usage_fields_detected: ${String(pc.usageFieldsDetected)}`);
+  } else {
+    // Fallback for a scalar confidence value.
+    deps.out(`parser_confidence: ${String(body.parser_confidence ?? "(unknown)")}`);
+  }
+
   deps.out(`findings_count: ${String(body.findings_count ?? 0)}`);
   deps.out(`rule recommendation: ${rules.recommended ? "recommended" : "none"}`);
   if (rules.message) deps.out(`rules message: ${String(rules.message)}`);

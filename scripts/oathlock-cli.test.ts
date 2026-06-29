@@ -126,7 +126,14 @@ test("submit-session with --approved sends approval + human_reviewed redaction",
       jsonResponse(200, {
         ok: true,
         source_quality: "good",
-        parser_confidence: 0.9,
+        parser_confidence: {
+          confidence: "high",
+          reason: "Structured turns and commands detected.",
+          turnsDetected: 12,
+          commandsDetected: 5,
+          filesEdited: 3,
+          usageFieldsDetected: true,
+        },
         findings_count: 2,
         rules: { recommended: true, message: "2 rules generated" },
         next_step: "Review in dashboard.",
@@ -141,7 +148,16 @@ test("submit-session with --approved sends approval + human_reviewed redaction",
   assert.equal(body.human_approved_submission, true);
   assert.equal(body.redaction_status, "human_reviewed");
   assert.equal(body.session_format, "markdown_export");
-  assert.match(out.join("\n"), /findings_count: 2/);
+
+  const text = out.join("\n");
+  assert.ok(!text.includes("[object Object]"), "parser_confidence must be rendered, not stringified");
+  assert.match(text, /parser_confidence: high/);
+  assert.match(text, /parser_reason: Structured turns and commands detected\./);
+  assert.match(text, /turns_detected: 12/);
+  assert.match(text, /commands_detected: 5/);
+  assert.match(text, /files_edited: 3/);
+  assert.match(text, /usage_fields_detected: true/);
+  assert.match(text, /findings_count: 2/);
 });
 
 // ---------------------------------------------------------------------------
