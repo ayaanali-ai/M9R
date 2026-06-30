@@ -89,6 +89,49 @@ test("rule_health.evaluated === true when rules_loaded is sent (smoke payload)",
   assert.match(body.next_step, /Review rule candidates in the dashboard and promote the ones you trust\./);
 });
 
+// Structured evidence summary: lists a changed file and command-tied test
+// results as plain markdown (no agent-native tool calls).
+const STRUCTURED_EVIDENCE_SESSION = `# Session
+
+Changed file:
+- scripts/oathlock-cli.test.ts
+
+Focused test:
+Command:
+node --import ./scripts/register-alias.mjs --test ./scripts/oathlock-cli.test.ts
+
+Result:
+passed, 28/28
+
+Full test:
+Command:
+npm test
+
+Result:
+passed, 455/455
+
+No commit or push was performed.
+No secrets exposed.
+`;
+
+test("structured markdown evidence yields files_edited 1 and a measurability block", async () => {
+  const analysis = await analyzeAgentSession(STRUCTURED_EVIDENCE_SESSION, "session.markdown_export");
+  const body = buildAgentSessionResponse(analysis, { rulesLoaded: [], redactionStatus: "human_reviewed" });
+
+  // files_edited reflects the explicitly listed changed file (was 0 before).
+  assert.equal(body.parser_confidence.filesEdited, 1);
+
+  // The measurability block carries the objective signals OathLock extracted.
+  assert.equal(body.measurable_signals.hasObjectiveSignals, true);
+  assert.equal(body.measurable_signals.changedFiles, 1);
+  assert.equal(body.measurable_signals.tests, "focused passed, full passed");
+  assert.equal(body.measurable_signals.build, "not supplied");
+  assert.equal(body.measurable_signals.lint, "not supplied");
+
+  // Derived compare-layer signals are populated (later run will carry these).
+  assert.equal(analysis.qualitySignals.testsPassed, true);
+});
+
 test("route delegates response shaping to buildAgentSessionResponse", () => {
   const routeSrc = readFileSync(
     resolve(process.cwd(), "src/app/api/agent/session/route.ts"),

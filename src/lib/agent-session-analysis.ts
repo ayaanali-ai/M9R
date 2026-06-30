@@ -25,6 +25,13 @@ import { summarizeRun, type RunStats } from "@/lib/run-comparison";
 import { dedupeRules } from "@/lib/rule-deduplication";
 import { evaluateRuleHealth, type RuleHealthReport } from "@/lib/rule-health";
 import type { SourceQuality } from "@/lib/session-input-detection";
+import {
+  extractQualitySignals,
+  deriveQualitySignals,
+  buildMeasurabilitySummary,
+  type DerivedQualitySignals,
+  type MeasurabilitySummary,
+} from "@/lib/quality-signal-extraction";
 
 export interface AgentSessionAnalysis {
   sourceQuality: SourceQuality;
@@ -53,6 +60,14 @@ export interface AgentSessionAnalysis {
     totalTokens: number | null;
     cost: number | null;
   };
+  /**
+   * Objective output-quality signals extracted from the redacted session text
+   * (tests/build/lint/human review). Null fields when the evidence didn't state
+   * them. These are never agent self-claims — only command-tied results.
+   */
+  qualitySignals: DerivedQualitySignals;
+  /** Compact, display-ready measurability block for `submit-session`. */
+  measurableSignals: MeasurabilitySummary;
   /** Structured rules generated from the session (active/needs_review only). */
   generatedRules: GeneratedRule[];
   rules: {
@@ -94,6 +109,20 @@ export async function analyzeAgentSession(
     (r) => r.status === "active" || r.status === "needs_review",
   );
 
+  // Extract objective signals from the (already redacted) text. A structured
+  // evidence summary often lists "Changed file: - path" and command-tied test
+  // results that the trace parser does not turn into edit steps; we use those to
+  // honestly raise filesEdited and to feed the measurability block + compare.
+  const extracted = extractQualitySignals(redaction.redactedText);
+  const qualitySignals = deriveQualitySignals(extracted);
+  const measurableSignals = buildMeasurabilitySummary(extracted);
+  const filesEdited = Math.max(report.parserConfidence.filesEdited, extracted.changedFiles.length);
+
+  const behavior = summarizeRun(trace, metrics);
+  // Honestly reflect explicitly-listed changed files when the trace parser saw
+  // none (a structured evidence summary lists them as bullets, not edit steps).
+  behavior.changedFiles = Math.max(behavior.changedFiles, extracted.changedFiles.length);
+
   return {
     sourceQuality: normalized.detection.sourceQuality,
     sourceLabel: normalized.detection.sourceLabel ?? normalized.detection.source,
@@ -102,7 +131,7 @@ export async function analyzeAgentSession(
       reason: report.parserConfidence.reason,
       turnsDetected: report.parserConfidence.turnsDetected,
       commandsDetected: report.parserConfidence.commandsDetected,
-      filesEdited: report.parserConfidence.filesEdited,
+      filesEdited,
       usageFieldsDetected: report.parserConfidence.usageFieldsDetected,
     },
     findings: report.findings.map((f) => ({
@@ -112,7 +141,9 @@ export async function analyzeAgentSession(
       evidenceLevel: f.evidenceLevel,
     })),
     findingsCount: report.findings.length,
-    behavior: summarizeRun(trace, metrics),
+    behavior,
+    qualitySignals,
+    measurableSignals,
     usage: {
       inputTokens: metrics.inputTokens,
       outputTokens: metrics.outputTokens,
@@ -162,6 +193,8 @@ export interface AgentSessionResponseBody {
   findings: AgentSessionAnalysis["findings"];
   findings_count: number;
   rules: AgentSessionAnalysis["rules"];
+  /** Compact measurability block — objective signals extracted from the session. */
+  measurable_signals: MeasurabilitySummary;
   rule_health: RuleHealthReport;
   no_new_rule_reason: string | null;
   server_redaction: AgentSessionAnalysis["redaction"];
@@ -203,6 +236,7 @@ export function buildAgentSessionResponse(
     findings: analysis.findings,
     findings_count: analysis.findingsCount,
     rules: analysis.rules,
+    measurable_signals: analysis.measurableSignals,
     rule_health,
     no_new_rule_reason: analysis.noNewRuleReason,
     server_redaction: analysis.redaction,

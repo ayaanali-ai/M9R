@@ -16,6 +16,8 @@ import {
   buildProductTrialComparison,
   USAGE_UNAVAILABLE_MESSAGE,
   QUALITY_UNJUDGEABLE_MESSAGE,
+  QUALITY_BASELINE_LACKS_MESSAGE,
+  QUALITY_BOTH_PRESENT_MESSAGE,
   QUALITY_MEASURABLE_HINT,
   RULE_HEALTH_SNAPSHOT_UNAVAILABLE_MESSAGE,
   BEHAVIOR_SNAPSHOT_UNAVAILABLE_MESSAGE,
@@ -246,6 +248,51 @@ test("partial usage metadata (only one run) does not produce a usage comparison"
   );
   assert.equal(c.usage_delta.available, false);
   assert.equal(c.usage_delta.message, USAGE_UNAVAILABLE_MESSAGE);
+});
+
+test("compare does NOT say 'no signals were supplied' when the later run has test evidence", () => {
+  const c = buildProductTrialComparison(
+    input({
+      qualityBefore: null,
+      qualityAfter: { testsPassed: true },
+    }),
+  );
+  // Asymmetric: not judgeable, but the honest reason is "baseline lacks
+  // comparable signals" — never the false "no signals were supplied".
+  assert.equal(c.output_quality_delta.judgeable, false);
+  assert.equal(c.output_quality_delta.message, QUALITY_BASELINE_LACKS_MESSAGE);
+  assert.ok(c.honest_verdict.includes(QUALITY_BASELINE_LACKS_MESSAGE));
+  assert.ok(
+    !c.limitations.some((l) => /No tests\/build\/lint\/acceptance\/human-review signals were supplied/.test(l)),
+  );
+  assert.ok(!c.honest_verdict.includes(QUALITY_UNJUDGEABLE_MESSAGE));
+  assertNoOverclaim(c.honest_verdict);
+  for (const l of c.limitations) assertNoOverclaim(l);
+});
+
+test("compare says baseline lacks comparable signals when only the later run has tests", () => {
+  const c = buildProductTrialComparison(
+    input({ qualityBefore: null, qualityAfter: { testsPassed: true, buildPassed: true } }),
+  );
+  assert.ok(c.limitations.includes(QUALITY_BASELINE_LACKS_MESSAGE));
+  // Signals we DO have are surfaced even though quality is not compared.
+  const tests = c.output_quality_delta.signals.find((s) => s.key === "testsPassed");
+  assert.equal(tests!.after, true);
+});
+
+test("compare says both runs include objective signals without claiming improvement", () => {
+  const c = buildProductTrialComparison(
+    input({
+      qualityBefore: { testsPassed: true },
+      qualityAfter: { testsPassed: true, humanApproval: true },
+    }),
+  );
+  assert.equal(c.output_quality_delta.judgeable, true);
+  assert.equal(c.output_quality_delta.message, QUALITY_BOTH_PRESENT_MESSAGE);
+  assert.ok(c.honest_verdict.includes(QUALITY_BOTH_PRESENT_MESSAGE));
+  // Must not claim the rule improved/proved/guaranteed/caused anything.
+  assertNoOverclaim(c.honest_verdict);
+  assert.ok(!/improved quality|the rule improved|proved|guaranteed|caused/i.test(c.honest_verdict));
 });
 
 test("compare reports output quality evidence only from objective checks", () => {

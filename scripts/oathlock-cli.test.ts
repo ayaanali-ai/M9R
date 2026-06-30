@@ -164,7 +164,10 @@ test("submit-session with --approved sends approval + human_reviewed redaction",
   assert.match(text, /usage_fields_detected: true/);
   assert.match(text, /findings_count: 2/);
   assert.match(text, /rule candidates: 2 for review/);
-  assert.match(text, /new auto-recommended active rules: 0/);
+  assert.match(text, /new recommended rules for review: 0/);
+  // Rules are never auto-activated; the dangerous "auto-recommended active" copy
+  // must not reappear.
+  assert.ok(!/auto-recommended active/.test(text));
   assert.ok(!/rule recommendation: recommended/.test(text));
 });
 

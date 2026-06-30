@@ -27,7 +27,7 @@ import {
   redactRunEvent,
   type RunStatus,
 } from "@/lib/agent-run-core";
-import { buildProductTrialComparison, type ProductTrialComparison } from "@/lib/product-trial-compare";
+import { buildProductTrialComparison, type ProductTrialComparison, type QualitySignals } from "@/lib/product-trial-compare";
 import { selectRunsResilient, isMissingColumnError } from "@/lib/agent-runs-read";
 import type { RunStats } from "@/lib/run-comparison";
 import { dominantRuleHealthStatus, type RuleHealthStatus } from "@/lib/rule-health";
@@ -197,6 +197,15 @@ export interface RunBehavior {
   costUsd?: number | null;
   inputTokens?: number | null;
   outputTokens?: number | null;
+  /**
+   * Objective output-quality signals extracted from the redacted session
+   * (command-tied test/build/lint results + human review). Null when the
+   * evidence did not state them. Never agent self-claims.
+   */
+  testsPassed?: boolean | null;
+  buildPassed?: boolean | null;
+  lintPassed?: boolean | null;
+  humanApproval?: boolean | null;
 }
 
 /**
@@ -447,6 +456,26 @@ function behaviorToRunStats(b: RunBehavior | null | undefined): RunStats {
   };
 }
 
+/**
+ * Map a stored behavioral snapshot's quality fields to the compare-layer
+ * QualitySignals. Returns null when the snapshot recorded no objective signal,
+ * so an empty run never looks like it supplied verification.
+ */
+function qualityFromBehavior(b: RunBehavior | null | undefined): QualitySignals | null {
+  if (!b) return null;
+  const tests = b.testsPassed ?? null;
+  const build = b.buildPassed ?? null;
+  const lint = b.lintPassed ?? null;
+  const human = b.humanApproval ?? null;
+  if (tests == null && build == null && lint == null && human == null) return null;
+  return {
+    testsPassed: tests,
+    buildPassed: build,
+    lintPassed: lint,
+    humanApproval: human,
+  };
+}
+
 /** Build the conservative product-trial comparison from two run rows. */
 export function comparisonFromRuns(runA: DashboardRun, runB: DashboardRun): ProductTrialComparison {
   const rh = runB.rule_health;
@@ -488,10 +517,12 @@ export function comparisonFromRuns(runA: DashboardRun, runB: DashboardRun): Prod
       totalTokens: runB.behavior?.totalTokens ?? null,
       cost: runB.behavior?.costUsd ?? null,
     },
-    // OathLock cannot observe the agent's tests/build/lint/acceptance — quality is
-    // intentionally left unjudged unless a human supplies signals out of band.
-    qualityBefore: null,
-    qualityAfter: null,
+    // Objective quality signals extracted from each run's redacted session (only
+    // command-tied test/build/lint results + explicit human review). Null fields
+    // when the evidence did not state them — compare treats a one-sided set as
+    // not comparable rather than claiming an improvement.
+    qualityBefore: qualityFromBehavior(runA.behavior),
+    qualityAfter: qualityFromBehavior(runB.behavior),
   });
 }
 

@@ -87,6 +87,24 @@ export const QUALITY_UNJUDGEABLE_MESSAGE =
   "Output quality comparison requires objective signals such as build result, test result, lint result, acceptance criteria, or human approval.";
 
 /**
+ * Shown when only the LATER run carried objective signals. We refuse to call this
+ * an improvement — there is no comparable baseline — but we do NOT claim "no
+ * signals were supplied", because that would be false.
+ */
+export const QUALITY_BASELINE_LACKS_MESSAGE =
+  "Output quality signals were present for the later run, but the baseline lacks comparable objective signals, so output quality was not compared.";
+
+/** Shown when only the BASELINE run carried objective signals. */
+export const QUALITY_LATER_LACKS_MESSAGE =
+  "Output quality signals were present for the baseline run, but the later run lacks comparable objective signals, so output quality was not compared.";
+
+/**
+ * Shown when BOTH runs carried objective signals. Deliberately presence-only —
+ * it states that verification existed, never that the rule improved quality.
+ */
+export const QUALITY_BOTH_PRESENT_MESSAGE = "Both runs include objective verification signals.";
+
+/**
  * Shown when the later run loaded rules and submitted a session, but its Rule
  * Health snapshot cannot be recovered. This is NOT the same as "the rule was never
  * loaded" — it means the snapshot was never persisted (old run) or the migration
@@ -199,26 +217,43 @@ const QUALITY_KEYS: Array<[keyof QualitySignals, string]> = [
   ["finalDiffScope", "final diff scope"],
 ];
 
-/** True only when at least one objective quality signal is present in either run. */
-function anyQualitySignal(a?: QualitySignals | null, b?: QualitySignals | null): boolean {
+/** True when at least one objective quality signal is present in this run. */
+function hasQualitySignal(s?: QualitySignals | null): boolean {
+  if (!s) return false;
   for (const [key] of QUALITY_KEYS) {
-    if (a && a[key] != null) return true;
-    if (b && b[key] != null) return true;
+    if (s[key] != null) return true;
   }
   return false;
 }
 
 function buildQualityDelta(before?: QualitySignals | null, after?: QualitySignals | null): OutputQualityDelta {
-  const judgeable = anyQualitySignal(before, after);
-  if (!judgeable) {
+  const beforeHas = hasQualitySignal(before);
+  const afterHas = hasQualitySignal(after);
+
+  // Neither run carried objective signals — honestly unjudgeable, with a hint.
+  if (!beforeHas && !afterHas) {
     return { judgeable: false, message: QUALITY_UNJUDGEABLE_MESSAGE, hint: QUALITY_MEASURABLE_HINT, signals: [] };
   }
+
   const signals: QualitySignalDelta[] = QUALITY_KEYS.map(([key]) => ({
     key,
     before: (before?.[key] ?? null) as boolean | string | null,
     after: (after?.[key] ?? null) as boolean | string | null,
   }));
-  return { judgeable: true, signals };
+
+  // Both runs carried comparable signals — judgeable, but presence-only (never
+  // a causal/quality-improvement claim; see the verdict + limitations).
+  if (beforeHas && afterHas) {
+    return { judgeable: true, message: QUALITY_BOTH_PRESENT_MESSAGE, signals };
+  }
+
+  // Asymmetric: one run has signals, the other does not. We report the signals we
+  // have but refuse to compare quality, because there is no comparable baseline.
+  return {
+    judgeable: false,
+    message: afterHas ? QUALITY_BASELINE_LACKS_MESSAGE : QUALITY_LATER_LACKS_MESSAGE,
+    signals,
+  };
 }
 
 /** Headline copy from Rule Health, reusing the conservative two-run wording. */
@@ -258,7 +293,10 @@ function buildVerdict(
       : USAGE_UNAVAILABLE_MESSAGE,
   );
 
-  parts.push(quality.judgeable ? "Output quality is described only from the objective signals below." : QUALITY_UNJUDGEABLE_MESSAGE);
+  // Quality is reported from its own message: presence-only when both runs have
+  // signals, an honest "not compared" when asymmetric, and the unjudgeable copy
+  // when neither does. It NEVER asserts the rule improved quality.
+  parts.push(quality.message ?? QUALITY_UNJUDGEABLE_MESSAGE);
 
   const verdict = parts.join(" ");
   assertNoOverclaim(verdict);
@@ -277,7 +315,16 @@ function buildLimitations(
     "Behavioral counts are conservative proxies derived from the redacted session, not a full audit.",
   ];
   if (!usage.available) limits.push("No token/cost metadata was recorded, so usage was not compared.");
-  if (!quality.judgeable) limits.push("No tests/build/lint/acceptance/human-review signals were supplied, so output quality was not judged.");
+  // Only claim "no signals were supplied" when NEITHER run had any. When signals
+  // exist (both runs, or asymmetric) we surface the accurate quality message and
+  // reinforce that presence of signals is not proof the rule changed quality.
+  if (quality.signals.length === 0) {
+    limits.push("No tests/build/lint/acceptance/human-review signals were supplied, so output quality was not judged.");
+  } else if (!quality.judgeable) {
+    limits.push(quality.message ?? QUALITY_UNJUDGEABLE_MESSAGE);
+  } else {
+    limits.push("Objective signals are reported as presence only; this is not evidence that a rule changed output quality.");
+  }
   if (behaviorSnapshotUnavailable) limits.push(BEHAVIOR_SNAPSHOT_UNAVAILABLE_MESSAGE);
   if (!rh || !rh.evaluated) {
     // Snapshot missing → say so explicitly; only claim "may not have loaded the

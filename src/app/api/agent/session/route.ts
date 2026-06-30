@@ -108,6 +108,10 @@ export async function POST(req: NextRequest) {
         costUsd: analysis.usage.cost,
         inputTokens: analysis.usage.inputTokens,
         outputTokens: analysis.usage.outputTokens,
+        testsPassed: analysis.qualitySignals.testsPassed,
+        buildPassed: analysis.qualitySignals.buildPassed,
+        lintPassed: analysis.qualitySignals.lintPassed,
+        humanApproval: analysis.qualitySignals.humanApproval,
       },
     });
 
@@ -156,6 +160,10 @@ export async function POST(req: NextRequest) {
             costUsd: analysis.usage.cost,
             inputTokens: analysis.usage.inputTokens,
             outputTokens: analysis.usage.outputTokens,
+            testsPassed: analysis.qualitySignals.testsPassed,
+            buildPassed: analysis.qualitySignals.buildPassed,
+            lintPassed: analysis.qualitySignals.lintPassed,
+            humanApproval: analysis.qualitySignals.humanApproval,
           },
           ruleHealth: rh
             ? {

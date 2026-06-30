@@ -648,8 +648,11 @@ async function cmdCompare(deps: CliDeps, parsed: ParsedArgs): Promise<number> {
   }
 
   const quality = (c.output_quality_delta ?? {}) as Record<string, unknown>;
+  // Always surface the quality message: presence-only when both runs supplied
+  // signals, an honest "not compared" when asymmetric, and the unjudgeable copy
+  // (with a measurable hint) when neither did. Never a quality-improvement claim.
+  if (quality.message) deps.out(`output quality: ${String(quality.message)}`);
   if (!quality.judgeable) {
-    deps.out(`output quality: ${String(quality.message ?? "not judged")}`);
     const hint = Array.isArray(quality.hint) ? (quality.hint as string[]) : [];
     if (hint.length) {
       deps.out("  How to make this measurable:");
@@ -795,12 +798,29 @@ async function cmdSubmitSession(deps: CliDeps, parsed: ParsedArgs): Promise<numb
   }
 
   deps.out(`findings_count: ${String(body.findings_count ?? 0)}`);
+
+  // Measurability block — the objective signals OathLock could extract from the
+  // session. Printed only when at least one signal exists; never invents one.
+  const ms =
+    body.measurable_signals && typeof body.measurable_signals === "object"
+      ? (body.measurable_signals as Record<string, unknown>)
+      : null;
+  if (ms && ms.hasObjectiveSignals === true) {
+    deps.out("measurable signals:");
+    deps.out(`  changed files: ${String(ms.changedFiles ?? 0)}`);
+    deps.out(`  tests: ${String(ms.tests ?? "not supplied")}`);
+    deps.out(`  build: ${String(ms.build ?? "not supplied")}`);
+    deps.out(`  lint: ${String(ms.lint ?? "not supplied")}`);
+    deps.out(`  human approval: ${String(ms.humanApproval ?? "not supplied")}`);
+  }
+
   const needsReviewCount = Number.isFinite(Number(rules.needsReviewCount))
     ? Number(rules.needsReviewCount)
     : 0;
   const activeCount = Number.isFinite(Number(rules.activeCount)) ? Number(rules.activeCount) : 0;
   deps.out(`rule candidates: ${needsReviewCount} for review`);
-  deps.out(`new auto-recommended active rules: ${activeCount}`);
+  // Rules are NEVER auto-activated — every candidate requires human promotion.
+  deps.out(`new recommended rules for review: ${activeCount}`);
   if (rules.message) deps.out(`rules message: ${String(rules.message)}`);
 
   printRuleHealth(deps, body.rule_health);
