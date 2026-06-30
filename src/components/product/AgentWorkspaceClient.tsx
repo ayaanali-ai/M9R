@@ -86,9 +86,18 @@ export default function AgentWorkspaceClient({
   const allRuns = useMemo(() => agents.flatMap((a) => a.runs).sort(byLastSeen), [agents]);
   const allSessions = useMemo(() => agents.flatMap((a) => a.sessions).sort(byCreated), [agents]);
   const reviewRules = selectedAgent ? selectedAgent.reviewRules : agents.flatMap((a) => a.reviewRules);
+  const drawerUnassigned = selectedAgent ? selectedAgent.unassignedCandidates : [];
+  const drawerApprovalCount = reviewRules.length + drawerUnassigned.length;
   const visibleActiveRules = selectedAgent?.workspaceId
     ? activeRules.filter((r) => r.workspaceId === selectedAgent.workspaceId)
     : activeRules;
+  const tabBadge = (key: Tab): number | null => {
+    if (!selectedAgent) return null;
+    if (key === "runs") return selectedAgent.runs.length || null;
+    if (key === "evidence") return selectedAgent.sessions.length || null;
+    if (key === "rules") return selectedAgent.rulesForReviewCount || null;
+    return null;
+  };
 
   return (
     <div className="mt-5">
@@ -135,6 +144,11 @@ export default function AgentWorkspaceClient({
                 }`}
               >
                 {t.label}
+                {tabBadge(t.key) !== null && (
+                  <span className={`ml-1.5 rounded-full px-1.5 py-0.5 text-[9px] tabular-nums ${t.key === "rules" ? "bg-amber-400/15 text-amber-200" : "bg-white/[0.08] text-zinc-400"}`}>
+                    {tabBadge(t.key)}
+                  </span>
+                )}
               </button>
             ))}
           </div>
@@ -156,17 +170,43 @@ export default function AgentWorkspaceClient({
               Connections are approved in the browser when an agent runs <Cmd>npx oathlock init</Cmd>. Nothing to approve here.
             </p>
           </Drawer>
-          <Drawer title={`Rule approvals (${reviewRules.length})`}>
-            {reviewRules.length > 0 ? (
-              <div className="space-y-2">
-                {reviewRules.map((r) => (
-                  <ReviewRuleCard
-                    key={r.id}
-                    rule={r}
-                    targetConnectionId={selectedAgent?.connectionId ?? null}
-                    agentLabel={selectedAgent?.label}
-                  />
-                ))}
+          <Drawer title={`Rule approvals (${drawerApprovalCount})`}>
+            {drawerApprovalCount > 0 ? (
+              <div className="space-y-3">
+                {reviewRules.length > 0 && (
+                  <div className="space-y-2">
+                    {reviewRules.map((r) => (
+                      <ReviewRuleCard
+                        key={r.id}
+                        rule={r}
+                        source="run-linked"
+                        targetConnectionId={selectedAgent?.connectionId ?? null}
+                        agentLabel={selectedAgent?.label}
+                      />
+                    ))}
+                  </div>
+                )}
+                {drawerUnassigned.length > 0 && selectedAgent && (
+                  <div>
+                    <div className="mb-1 text-[10px] font-semibold uppercase tracking-wide text-zinc-500">
+                      Unassigned rule candidates
+                    </div>
+                    <p className="mb-2 text-[11px] leading-relaxed text-zinc-500">
+                      These came from older or unlinked evidence. You can promote one into the {selectedAgent.label} workspace.
+                    </p>
+                    <div className="space-y-2">
+                      {drawerUnassigned.map((r) => (
+                        <ReviewRuleCard
+                          key={r.id}
+                          rule={r}
+                          source="legacy / unlinked"
+                          targetConnectionId={selectedAgent.connectionId}
+                          agentLabel={selectedAgent.label}
+                        />
+                      ))}
+                    </div>
+                  </div>
+                )}
               </div>
             ) : (
               <p className="text-[11px] leading-relaxed text-zinc-500">
@@ -191,20 +231,19 @@ export default function AgentWorkspaceClient({
             Advanced / legacy data ({legacyRecommendations.length + legacySessions.length})
           </summary>
           <p className="mt-2 text-[11px] leading-relaxed text-zinc-600">
-            These older submissions are not attached to a visible agent run. They are hidden from the
-            main workspace so old tests are not mistaken for current activity.
+            Archived submissions and recommendations are shown here for debugging. Actionable rule
+            candidates appear in the selected agent&apos;s approval flow above (drawer and Rules tab).
           </p>
           {legacyRecommendations.length > 0 && (
             <div className="mt-3">
-              <div className="mb-1 text-[10px] uppercase tracking-wide text-zinc-600">Legacy recommendations</div>
+              <div className="mb-1 text-[10px] uppercase tracking-wide text-zinc-600">
+                Archived recommendations (promote from the selected agent above)
+              </div>
               <div className="space-y-2">
                 {legacyRecommendations.map((r) => (
-                  <div key={r.id} className="flex items-start justify-between gap-3 rounded-lg bg-white/[0.02] p-3">
-                    <div className="min-w-0">
-                      <div className="text-sm text-zinc-300">{r.title}</div>
-                      <div className="mt-1 font-mono text-[10px] text-zinc-600">{r.ruleType} · legacy / unlinked</div>
-                    </div>
-                    <PromoteRuleButton ruleId={r.id} />
+                  <div key={r.id} className="rounded-lg bg-white/[0.02] p-3">
+                    <div className="text-sm text-zinc-300">{r.title}</div>
+                    <div className="mt-1 font-mono text-[10px] text-zinc-600">{r.ruleType} · legacy / unlinked · candidate</div>
                   </div>
                 ))}
               </div>
@@ -380,17 +419,21 @@ function EvidenceList({ sessions }: { sessions: WsSession[] }) {
 }
 
 function RulesTab({ reviewRules, activeRules, agent }: { reviewRules: WsRule[]; activeRules: WsRule[]; agent?: AgentView }) {
+  const unassigned = agent?.unassignedCandidates ?? [];
   return (
     <div className="space-y-4">
       <div>
         <div className="mb-1 text-[12px] font-semibold text-zinc-200">Rules for review</div>
-        <p className="mb-2 text-[11px] text-zinc-500">Review these before making them active.</p>
+        <p className="mb-2 text-[11px] text-zinc-500">
+          Review these before making them active{agent ? " for this agent" : ""}.
+        </p>
         {reviewRules.length > 0
           ? <div className="space-y-2">
               {reviewRules.map((r) => (
                 <ReviewRuleCard
                   key={r.id}
                   rule={r}
+                  source="run-linked"
                   targetConnectionId={agent?.connectionId ?? null}
                   agentLabel={agent?.label}
                 />
@@ -398,9 +441,30 @@ function RulesTab({ reviewRules, activeRules, agent }: { reviewRules: WsRule[]; 
             </div>
           : <Empty>No run-linked rules to review yet.</Empty>}
       </div>
+      {unassigned.length > 0 && (
+        <div>
+          <div className="mb-1 text-[12px] font-semibold text-zinc-200">Unassigned candidates</div>
+          <p className="mb-2 text-[11px] text-zinc-500">
+            These came from older or unlinked evidence. Promote one for this agent only if you trust the rule.
+          </p>
+          <div className="space-y-2">
+            {unassigned.map((r) => (
+              <ReviewRuleCard
+                key={r.id}
+                rule={r}
+                source="legacy / unlinked"
+                targetConnectionId={agent?.connectionId ?? null}
+                agentLabel={agent?.label}
+              />
+            ))}
+          </div>
+        </div>
+      )}
       <div>
         <div className="mb-1 text-[12px] font-semibold text-zinc-200">Active rules</div>
-        <p className="mb-2 text-[11px] text-zinc-500">These are the rules returned by <Cmd>npx oathlock rules</Cmd>.</p>
+        <p className="mb-2 text-[11px] text-zinc-500">
+          These are the rules returned by <Cmd>npx oathlock rules</Cmd>{agent ? " for this agent workspace" : ""}.
+        </p>
         {activeRules.length > 0 ? (
           <div className="space-y-2">
             {activeRules.map((r) => (
@@ -552,25 +616,37 @@ function ReviewRuleCard({
   rule,
   targetConnectionId,
   agentLabel,
+  source = "run-linked",
 }: {
   rule: WsRule;
   targetConnectionId?: string | null;
   agentLabel?: string;
+  source?: "run-linked" | "legacy / unlinked";
 }) {
+  const unassigned = source === "legacy / unlinked";
+  // A target connection is required to promote (adopt) — disconnected agents do
+  // not receive promote actions.
+  const canPromote = Boolean(targetConnectionId);
   return (
     <div className="rounded-lg bg-white/[0.03] p-3 shadow-[inset_0_0_0_1px_rgba(255,255,255,0.06)]">
       <div className="flex items-start justify-between gap-3">
         <div className="min-w-0">
           <div className="text-sm font-medium text-zinc-100">{rule.title}</div>
           <div className="mt-1 flex flex-wrap items-center gap-1.5">
-            <Badge tone="warn">Needs review</Badge>
-            <Badge tone="neutral">{rule.sourceSessionName ? rule.sourceSessionName : "agent session"}</Badge>
-            {rule.sourceReportId && <Badge tone="sky">src {short(rule.sourceReportId)}</Badge>}
+            <Badge tone="warn">{unassigned ? "Candidate" : "Needs review"}</Badge>
+            <Badge tone="neutral">{unassigned ? "source: legacy / unlinked" : rule.sourceSessionName || "agent session"}</Badge>
+            {!unassigned && rule.sourceReportId && <Badge tone="sky">src {short(rule.sourceReportId)}</Badge>}
           </div>
           {rule.evidenceSummary && <p className="mt-1.5 text-[11px] leading-relaxed text-zinc-500">{rule.evidenceSummary}</p>}
           <p className="mt-1.5 text-[10px] text-zinc-600">Active rules are fetched by agents during npx oathlock rules.</p>
         </div>
-        <PromoteRuleButton ruleId={rule.id} targetConnectionId={targetConnectionId} agentLabel={agentLabel} />
+        {canPromote ? (
+          <PromoteRuleButton ruleId={rule.id} targetConnectionId={targetConnectionId} agentLabel={agentLabel} />
+        ) : (
+          <span className="shrink-0 text-right text-[10px] leading-snug text-zinc-600">
+            Connect this agent to promote
+          </span>
+        )}
       </div>
     </div>
   );

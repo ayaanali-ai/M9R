@@ -167,8 +167,15 @@ export default async function AgentsDashboardPage() {
     sessions: wsLinkedSessions,
     reviewRules,
     activeRules,
+    unassignedCandidates: legacyRules,
   });
-  const status = buildWorkspaceStatus({ agents, runs: wsRuns, reviewRules, activeRules });
+  const status = buildWorkspaceStatus({
+    agents,
+    runs: wsRuns,
+    reviewRules,
+    activeRules,
+    unassignedCandidates: legacyRules,
+  });
 
   // Conservative two-run proof (real if a later run evaluated Rule Health).
   const trial = await getTrialComparisonForUser();

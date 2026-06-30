@@ -109,7 +109,7 @@ test("disconnected agent shows the setup command for the correct agent kind", ()
 test("Rules for review is separate from Active rules", () => {
   const workspace = read(WORKSPACE);
   assert.match(workspace, /Rules for review/);
-  assert.match(workspace, /Review these before making them active\./);
+  assert.match(workspace, /Review these before making them active/);
   assert.match(workspace, /Active rules/);
 });
 
@@ -134,7 +134,9 @@ test("Active rules copy says these are returned by npx oathlock rules", () => {
 test("Run B readiness has blocked, ready, and mismatch states with the required copy", () => {
   const data = read(DATA);
   assert.match(data, /Run B blocked/);
-  assert.match(data, /No active rules are available for this agent\/workspace\. Promote a reviewed rule first\./);
+  assert.match(data, /No active rules are available\. Submit evidence or promote a trusted candidate first\./);
+  // Blocked-with-candidates copy names the candidate count and the agent.
+  assert.match(data, /rule candidate\$\{rulesForReviewCount === 1 \? "" : "s"\} need review\. Promote one for \$\{label\} before starting Run B\./);
   assert.match(data, /Ready for Run B/);
   assert.match(data, /This agent should load active rules with npx oathlock rules\./);
   assert.match(data, /Rules mismatch/);
@@ -147,7 +149,7 @@ test("Run B readiness has blocked, ready, and mismatch states with the required 
 test("legacy/unlinked data is collapsed by default and clearly labeled", () => {
   const workspace = read(WORKSPACE);
   assert.match(workspace, /<details[^>]*>[\s\S]*?Advanced \/ legacy data/);
-  assert.match(workspace, /old tests are not mistaken for current activity/);
+  assert.match(workspace, /Archived submissions and recommendations are shown here for debugging/);
 });
 
 test("the selected agent's main view is built from run-linked data only", () => {
@@ -183,6 +185,74 @@ test("no dashboard copy implies legacy/synthetic/unlinked data is live or curren
   const text = (read(PAGE) + read(WORKSPACE)).toLowerCase();
   assert.ok(text.includes("not real data"));
   assert.ok(!/real example|live example|actual rule held/.test(text));
+});
+
+// ---------------------------------------------------------------------------
+// Approval model — unassigned/legacy candidates are actionable in the agent flow
+// ---------------------------------------------------------------------------
+
+test("the page feeds unassigned candidates into the agent model and status counts", () => {
+  const page = read(PAGE);
+  assert.match(page, /unassignedCandidates: legacyRules/);
+  // Both buildAgentViews and buildWorkspaceStatus receive the candidates.
+  assert.match(page, /buildWorkspaceStatus\([\s\S]*?unassignedCandidates: legacyRules/);
+});
+
+test("the approval drawer shows an Unassigned rule candidates section with Promote for {Agent}", () => {
+  const workspace = read(WORKSPACE);
+  assert.match(workspace, /Unassigned rule candidates/);
+  assert.match(workspace, /You can promote one into the \{selectedAgent\.label\} workspace\./);
+  assert.match(workspace, /source="legacy \/ unlinked"/);
+  // The promote button uses the agent-specific label, not a generic one.
+  assert.match(read("src/components/product/PromoteRuleButton.tsx"), /Promote for \$\{agentLabel\}/);
+});
+
+test("the Rules tab splits run-linked review, unassigned candidates, and active rules", () => {
+  const workspace = read(WORKSPACE);
+  assert.match(workspace, /Unassigned candidates/);
+  assert.match(workspace, /Promote one for this agent only if you trust the rule\./);
+  assert.match(workspace, /These are the rules returned by <Cmd>npx oathlock rules<\/Cmd>\{agent \? " for this agent workspace" : ""\}/);
+});
+
+test("Advanced / legacy data is archive-only — no promote buttons there", () => {
+  const workspace = read(WORKSPACE);
+  const advIdx = workspace.indexOf("Advanced / legacy data");
+  assert.ok(advIdx > -1);
+  // Bound the slice to the main component's Advanced section (before the helper
+  // function definitions, which legitimately use PromoteRuleButton).
+  const advBlock = workspace.slice(advIdx, workspace.indexOf("Center detail"));
+  assert.ok(!/PromoteRuleButton/.test(advBlock), "Advanced section must not render promote buttons");
+  assert.match(workspace, /Archived submissions and recommendations are shown here for debugging\./);
+  assert.match(workspace, /candidates appear in the selected agent.{0,8}s approval flow above/);
+});
+
+test("promote request includes target_connection_id and disconnected agents get no promote action", () => {
+  const button = read("src/components/product/PromoteRuleButton.tsx");
+  assert.match(button, /target_connection_id: targetConnectionId/);
+  const workspace = read(WORKSPACE);
+  // The card only renders the promote button when a target connection exists.
+  assert.match(workspace, /const canPromote = Boolean\(targetConnectionId\)/);
+  assert.match(workspace, /Connect this agent to promote/);
+});
+
+test("the promote route adopts into the selected agent's workspace when targeted", () => {
+  const route = read("src/app/api/agent/rules/promote/route.ts");
+  assert.match(route, /target_connection_id/);
+  assert.match(route, /promoteWorkspaceRuleForAgentConnection\(ruleId, targetConnectionId\)/);
+});
+
+test("active rules shown are only the selected agent's fetchable workspace rules", () => {
+  const workspace = read(WORKSPACE);
+  assert.match(workspace, /activeRules\.filter\(\(r\) => r\.workspaceId === selectedAgent\.workspaceId\)/);
+});
+
+test("no legacy/unlinked item is labeled as current run-linked evidence", () => {
+  const workspace = read(WORKSPACE);
+  // Unassigned candidates are explicitly sourced as legacy/unlinked and tagged "Candidate".
+  assert.match(workspace, /source: legacy \/ unlinked/);
+  assert.match(workspace, /unassigned \? "Candidate" : "Needs review"/);
+  // The run-linked evidence list keys its run badge off a real runId.
+  assert.match(workspace, /s\.runId && <span[^>]*>run \{short\(s\.runId\)\}/);
 });
 
 // ---------------------------------------------------------------------------

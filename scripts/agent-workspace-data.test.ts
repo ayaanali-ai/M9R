@@ -145,6 +145,55 @@ test("Run B readiness is mismatch when active rules exist but the last run loade
   assert.match(codex.readiness.detail, /did not load|loaded 0/i);
 });
 
+test("unassigned/legacy candidates are counted as approvals and attributed by workspace", () => {
+  // Codex is connected to ws-codex; two legacy candidates from ws-codex are
+  // unlinked (no run-linked source session) but actionable for Codex.
+  const connections: WsConnection[] = [
+    { id: "conn-codex", workspace_id: "ws-codex", agent_kind: "codex", repo_hint: "runleak", last_seen_at: now, liveness: "active" },
+  ];
+  const unassigned = [
+    rule({ id: "u1", title: "Stop retrying unchanged failing commands", workspaceId: "ws-codex", sourceReportId: null }),
+    rule({ id: "u2", title: "Verify before the final response", workspaceId: "ws-codex", sourceReportId: null }),
+  ];
+  const views = buildAgentViews({
+    connections,
+    runs: [],
+    sessions: [],
+    reviewRules: [],
+    activeRules: [],
+    unassignedCandidates: unassigned,
+  });
+  const codex = views.find((v) => v.key === "codex")!;
+  assert.equal(codex.unassignedCandidates.length, 2, "two unassigned candidates attributed to Codex by workspace");
+  assert.equal(codex.rulesForReviewCount, 2);
+  assert.equal(codex.approvalCount, 2);
+  assert.equal(codex.pendingApprovals, 2, "rail badge reflects unassigned candidates");
+
+  // Claude Code (not connected, different workspace) has none.
+  const claude = views.find((v) => v.key === "claude-code")!;
+  assert.equal(claude.unassignedCandidates.length, 0);
+  assert.equal(claude.pendingApprovals, 0);
+});
+
+test("the top status strip is non-zero when unassigned candidates exist", () => {
+  const unassigned = [rule({ id: "u1", workspaceId: "ws-codex", sourceReportId: null }), rule({ id: "u2", workspaceId: "ws-codex", sourceReportId: null })];
+  const agents = buildAgentViews({ connections: [], runs: [], sessions: [], reviewRules: [], activeRules: [], unassignedCandidates: unassigned });
+  const status = buildWorkspaceStatus({ agents, runs: [], reviewRules: [], activeRules: [], unassignedCandidates: unassigned });
+  assert.equal(status.needsApproval, 2, "must not be 0 when promotable candidates exist");
+  assert.equal(status.rulesForReview, 2);
+  assert.equal(status.activeRules, 0);
+});
+
+test("Run B blocked copy names the candidate count when candidates exist but no active rules", () => {
+  const connections: WsConnection[] = [
+    { id: "conn-codex", workspace_id: "ws-codex", agent_kind: "codex", repo_hint: "r", last_seen_at: now, liveness: "active" },
+  ];
+  const unassigned = [rule({ id: "u1", workspaceId: "ws-codex", sourceReportId: null }), rule({ id: "u2", workspaceId: "ws-codex", sourceReportId: null })];
+  const codex = buildAgentViews({ connections, runs: [], sessions: [], reviewRules: [], activeRules: [], unassignedCandidates: unassigned }).find((v) => v.key === "codex")!;
+  assert.equal(codex.readiness.state, "blocked");
+  assert.match(codex.readiness.detail, /2 rule candidates need review\. Promote one for Codex before starting Run B\./);
+});
+
 test("buildWorkspaceStatus counts connected agents, active runs, and approvals", () => {
   const connections: WsConnection[] = [
     { id: "conn-codex", workspace_id: "ws-codex", agent_kind: "codex", repo_hint: "r", last_seen_at: now, liveness: "active" },

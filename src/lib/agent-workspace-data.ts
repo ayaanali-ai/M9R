@@ -122,20 +122,39 @@ export interface AgentView {
   runs: WsRun[];
   /** Run-linked sessions from this agent kind. */
   sessions: WsSession[];
-  /** Reviewable rules whose source session belongs to this agent. */
+  /** Run-linked reviewable rules (source session belongs to this agent). */
   reviewRules: WsRule[];
+  /**
+   * Legacy/unlinked rule candidates attributed to this agent (by their source
+   * workspace). Actionable — promotable into this agent's workspace — but NOT
+   * current run-linked evidence.
+   */
+  unassignedCandidates: WsRule[];
+  /** reviewRules + unassignedCandidates — everything reviewable for this agent. */
+  rulesForReviewCount: number;
+  /** All actionable approvals for this agent (rulesForReviewCount + others). */
+  approvalCount: number;
+  /** Back-compat alias for approvalCount (rail badge). */
   pendingApprovals: number;
   /** Active rules in this agent connection's fetchable workspace. */
   activeRulesCount: number;
   readiness: RunBReadinessView;
 }
 
-function readinessFor(activeRulesCount: number, runs: WsRun[]): RunBReadinessView {
+function readinessFor(
+  activeRulesCount: number,
+  runs: WsRun[],
+  rulesForReviewCount: number,
+  label: string,
+): RunBReadinessView {
   if (activeRulesCount === 0) {
     return {
       state: "blocked",
       title: "Run B blocked",
-      detail: "No active rules are available for this agent/workspace. Promote a reviewed rule first.",
+      detail:
+        rulesForReviewCount > 0
+          ? `${rulesForReviewCount} rule candidate${rulesForReviewCount === 1 ? "" : "s"} need review. Promote one for ${label} before starting Run B.`
+          : "No active rules are available. Submit evidence or promote a trusted candidate first.",
     };
   }
   // Active rules exist. If the agent's most recent run never loaded them, flag it.
@@ -166,13 +185,24 @@ export function buildAgentViews(input: {
   sessions: WsSession[];
   reviewRules: WsRule[];
   activeRules: WsRule[];
+  /** Legacy/unlinked needs_review rules, attributed by their source workspace. */
+  unassignedCandidates?: WsRule[];
 }): AgentView[] {
   // Newest connection per kind (inputs are expected pre-deduped, but be safe).
   const connByKind = new Map<AgentKindKey, WsConnection>();
+  const kindByWorkspace = new Map<string, AgentKindKey>();
   for (const c of input.connections) {
     const k = normalizeAgentKind(c.agent_kind);
-    const existing = connByKind.get(k);
-    if (!existing) connByKind.set(k, c);
+    if (!connByKind.get(k)) connByKind.set(k, c);
+    if (c.workspace_id && !kindByWorkspace.has(c.workspace_id)) kindByWorkspace.set(c.workspace_id, k);
+  }
+
+  // Attribute unassigned/legacy candidates to the agent kind of their source
+  // workspace (the workspace that produced the rule). Orphans → "other".
+  const unassignedByKind = new Map<AgentKindKey, WsRule[]>();
+  for (const rule of input.unassignedCandidates ?? []) {
+    const k = kindByWorkspace.get(rule.workspaceId) ?? "other";
+    (unassignedByKind.get(k) ?? unassignedByKind.set(k, []).get(k)!).push(rule);
   }
 
   // Index sessions by id to attribute review rules to an agent kind.
@@ -201,6 +231,10 @@ export function buildAgentViews(input: {
   return AGENT_KINDS.map(({ key, label, initial }) => {
     const conn = connByKind.get(key);
     const runs = runsByKind.get(key) ?? [];
+    const reviewRules = reviewByKind.get(key) ?? [];
+    const unassignedCandidates = unassignedByKind.get(key) ?? [];
+    const rulesForReviewCount = reviewRules.length + unassignedCandidates.length;
+    const approvalCount = rulesForReviewCount;
     const activeRulesCount = conn
       ? input.activeRules.filter((r) => r.workspaceId === conn.workspace_id && r.status === "active").length
       : 0;
@@ -217,10 +251,13 @@ export function buildAgentViews(input: {
       lastSeenAt: conn?.last_seen_at ?? null,
       runs,
       sessions: sessionsByKind.get(key) ?? [],
-      reviewRules: reviewByKind.get(key) ?? [],
-      pendingApprovals: (reviewByKind.get(key) ?? []).length,
+      reviewRules,
+      unassignedCandidates,
+      rulesForReviewCount,
+      approvalCount,
+      pendingApprovals: approvalCount,
       activeRulesCount,
-      readiness: readinessFor(activeRulesCount, runs),
+      readiness: readinessFor(activeRulesCount, runs, rulesForReviewCount, label),
     };
   });
 }
@@ -242,15 +279,20 @@ export function buildWorkspaceStatus(input: {
   runs: WsRun[];
   reviewRules: WsRule[];
   activeRules: WsRule[];
+  /** Legacy/unlinked candidates — actionable, so they count toward approvals. */
+  unassignedCandidates?: WsRule[];
 }): WorkspaceStatus {
   const activeRuns = input.runs.filter(
     (r) => r.status === "started" || r.status === "working" || r.status === "waiting_for_human",
   ).length;
+  // Reviewable = run-linked recommendations + actionable unassigned candidates.
+  // Never report 0 when promotable candidates exist anywhere on the page.
+  const reviewable = input.reviewRules.length + (input.unassignedCandidates?.length ?? 0);
   return {
     connectedAgents: input.agents.filter((a) => a.connected).length,
     activeRuns,
-    needsApproval: input.reviewRules.length,
-    rulesForReview: input.reviewRules.length,
+    needsApproval: reviewable,
+    rulesForReview: reviewable,
     activeRules: input.activeRules.filter((r) => r.status === "active").length,
   };
 }
