@@ -12,9 +12,11 @@ import { useRouter } from "next/navigation";
 export default function PromoteRuleButton({ ruleId }: { ruleId: string }) {
   const router = useRouter();
   const [state, setState] = useState<"idle" | "loading" | "done" | "error">("idle");
+  const [error, setError] = useState<string | null>(null);
 
   async function promote() {
     setState("loading");
+    setError(null);
     try {
       const res = await fetch("/api/agent/rules/promote", {
         method: "POST",
@@ -22,28 +24,38 @@ export default function PromoteRuleButton({ ruleId }: { ruleId: string }) {
         body: JSON.stringify({ rule_id: ruleId }),
       });
       if (!res.ok) {
+        const data = (await res.json().catch(() => null)) as { error?: string } | null;
+        setError(data?.error || "Could not promote this rule.");
         setState("error");
         return;
       }
       setState("done");
       router.refresh();
     } catch {
+      setError("Could not promote this rule. Check your connection and retry.");
       setState("error");
     }
   }
 
   if (state === "done") {
-    return <span className="text-[11px] text-emerald-300/80">Promoted → active</span>;
+    return <span className="text-[11px] text-emerald-300/80">Promoted to active. Refreshing...</span>;
   }
 
   return (
-    <button
-      type="button"
-      onClick={promote}
-      disabled={state === "loading"}
-      className="shrink-0 rounded-md bg-white/[0.055] px-2.5 py-1 text-[11px] font-medium text-zinc-200 shadow-[inset_0_0_0_1px_rgba(255,255,255,0.07)] transition-colors hover:bg-white/[0.1] hover:text-white disabled:opacity-50"
-    >
-      {state === "loading" ? "Promoting…" : state === "error" ? "Retry promote" : "Promote to active"}
-    </button>
+    <div className="flex shrink-0 flex-col items-end gap-1">
+      <button
+        type="button"
+        onClick={promote}
+        disabled={state === "loading"}
+        className="rounded-md bg-white/[0.055] px-2.5 py-1 text-[11px] font-medium text-zinc-200 shadow-[inset_0_0_0_1px_rgba(255,255,255,0.07)] transition-colors hover:bg-white/[0.1] hover:text-white disabled:opacity-50"
+      >
+        {state === "loading" ? "Promoting..." : state === "error" ? "Retry promote" : "Promote to active"}
+      </button>
+      {state === "error" && error && (
+        <span role="alert" className="max-w-44 text-right text-[10px] leading-snug text-red-300/85">
+          {error}
+        </span>
+      )}
+    </div>
   );
 }

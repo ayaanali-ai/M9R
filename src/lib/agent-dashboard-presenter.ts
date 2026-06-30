@@ -36,7 +36,7 @@ export function connectionLiveness(lastSeenAt: string | null, now = Date.now()):
 }
 
 export const LIVENESS_LABEL: Record<ConnectionLiveness, string> = {
-  active: "connected",
+  active: "active / recently seen",
   stale: "stale",
   not_seen: "connected, not seen yet",
 };
@@ -120,13 +120,14 @@ export function sessionRunLinks(
 ): Map<string, string> {
   const map = new Map<string, string>();
   for (const r of runs) {
-    if (r.latest_session_id) map.set(r.latest_session_id, r.id);
+    const sessionId = r.latest_session_id?.trim();
+    if (sessionId) map.set(sessionId, r.id);
   }
   return map;
 }
 
 export function sessionLink(sessionId: string, links: Map<string, string>): SessionLinkInfo {
-  const runId = links.get(sessionId) ?? null;
+  const runId = links.get(sessionId.trim()) ?? null;
   return { runId, linked: runId !== null };
 }
 

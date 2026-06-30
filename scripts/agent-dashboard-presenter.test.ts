@@ -62,6 +62,21 @@ test("connected agents are deduped/grouped by repo + agent kind", () => {
   assert.equal(hiddenCount, 2, "two older runleak connections hidden");
 });
 
+test("dedupe falls back to created_at when last_seen_at is null (most recently created wins)", () => {
+  // A repo whose connections were never seen: the most recently CREATED one
+  // should represent the group, so a stale never-seen row can't win.
+  const conns = [
+    conn({ repo_hint: "neverseen", last_seen_at: null, created_at: iso(90_000) }),
+    conn({ repo_hint: "neverseen", last_seen_at: null, created_at: iso(20_000) }), // newest creation
+    conn({ repo_hint: "neverseen", last_seen_at: null, created_at: iso(60_000) }),
+  ];
+  const { groups, hiddenCount } = dedupeConnections(conns, NOW);
+  assert.equal(groups.length, 1, "one group for the repo");
+  assert.equal(groups[0].latest.created_at, iso(20_000), "keeps the most recently created");
+  assert.equal(groups[0].liveness, "not_seen", "a never-seen connection is not shown as active");
+  assert.equal(hiddenCount, 2, "two older never-seen connections hidden");
+});
+
 test("stale and never-seen connections are not shown as active live agents", () => {
   assert.equal(connectionLiveness(null, NOW), "not_seen");
   assert.equal(connectionLiveness(iso(STALE_AFTER_MS + 1000), NOW), "stale");
@@ -94,6 +109,16 @@ test("recent sessions are classified run-linked vs unlinked", () => {
   assert.deepEqual(sessionLink("sess-a", links), { runId: "run-1", linked: true });
   assert.deepEqual(sessionLink("sess-orphan", links), { runId: null, linked: false });
   assert.equal(shortId("4f42addb-105b-4aaa-862e-3e094da14a4c"), "4f42addb");
+});
+
+test("session links ignore blank ids and trim padded run session ids", () => {
+  const links = sessionRunLinks([
+    { id: "run-blank", latest_session_id: "   " },
+    { id: "run-live", latest_session_id: " sess-live " },
+  ]);
+
+  assert.equal(links.has("   "), false, "blank session ids must not create fake links");
+  assert.deepEqual(sessionLink("sess-live", links), { runId: "run-live", linked: true });
 });
 
 test("partitionSessionsByLink keeps only run-linked sessions in the main set", () => {

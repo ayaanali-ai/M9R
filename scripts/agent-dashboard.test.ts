@@ -29,24 +29,49 @@ test("/dashboard routes to the agent command center", () => {
 
 test("/dashboard/agents exists and uses agent-centered copy + required empty states", () => {
   const page = read("src/app/dashboard/agents/page.tsx");
+  assert.match(page, /title="Agents"/);
+  assert.match(page, /Connect coding agents, review submitted sessions, promote rules, and compare later runs\./);
   assert.match(page, /Connected agents/);
   assert.match(page, /Current \/ recent runs/);
   assert.match(page, /Run-linked submitted sessions/);
-  assert.match(page, /Rules recommended from agent sessions/);
-  assert.match(page, /Active rules available to agents/);
-  assert.match(page, /Two-run rule proof/i);
+  assert.match(page, /Rules for review/);
+  assert.match(page, /Active rules/);
+  assert.match(page, /Two-run proof/i);
+  assert.match(page, /Connected agents count|Connected agents/);
+  assert.match(page, /Active rules count|Active rules/);
+  assert.match(page, /Run-linked sessions/);
+  assert.match(page, /Open review rules/);
   // Required empty states.
   assert.match(page, /No agents connected yet\. Run/);
   assert.match(page, /npx oathlock init/);
+  assert.match(read("src/components/product/AgentRunsLive.tsx"), /npx oathlock run start --task/);
   assert.match(page, /No run-linked sessions yet/);
   assert.match(page, /No run-linked recommendations yet\. Submit a session with enough evidence/);
-  assert.match(page, /Two-run proof appears after a real later run loads an active rule/);
+  assert.match(page, /Two-run proof appears after a later run loads an active rule and submits evidence/);
+});
+
+test("page structure follows the command-center order", () => {
+  const page = read("src/app/dashboard/agents/page.tsx");
+  const ordered = [
+    'title="Connected agents"',
+    'title="Current / recent runs"',
+    'title="Run-linked submitted sessions"',
+    'title="Rules for review"',
+    'title="Active rules"',
+    'title="Two-run proof"',
+  ];
+  let last = -1;
+  for (const needle of ordered) {
+    const idx = page.indexOf(needle);
+    assert.ok(idx > last, `${needle} should appear after the previous command-center section`);
+    last = idx;
+  }
 });
 
 test("dashboard does NOT render the synthetic two-run proof by default", () => {
   const page = read("src/app/dashboard/agents/page.tsx");
   // The honest default empty copy is present.
-  assert.match(page, /Two-run proof appears after a real later run loads an active rule/);
+  assert.match(page, /Two-run proof appears after a later run loads an active rule and submits evidence/);
   // The synthetic demo only renders inside an opt-in <details> labeled clearly.
   assert.match(page, /Show synthetic example/);
   assert.match(page, /not real data/);
@@ -60,9 +85,12 @@ test("dashboard does NOT render the synthetic two-run proof by default", () => {
 
 test("connected agents are deduped and older connections are summarized, not listed live", () => {
   const page = read("src/app/dashboard/agents/page.tsx");
+  const presenter = read("src/lib/agent-dashboard-presenter.ts");
   assert.match(page, /dedupeConnections/);
   assert.match(page, /older test connection/);
   assert.match(page, /LivenessBadge/);
+  assert.match(presenter, /active \/ recently seen/);
+  assert.match(presenter, /connected, not seen yet/);
   // No raw "map every connection row" rendering remains.
   assert.ok(!/connections\.map\(/.test(page), "must not render every connection row directly");
 });
@@ -104,10 +132,34 @@ test("rule recommendations distinguish run-linked from legacy/unlinked", () => {
   assert.match(read("src/app/api/agent/session/route.ts"), /sessionId,\s*\);/);
 });
 
+test("promote button/action appears for reviewable rules but not active rules", () => {
+  const page = read("src/app/dashboard/agents/page.tsx");
+  const reviewIdx = page.indexOf('title="Rules for review"');
+  const activeIdx = page.indexOf('title="Active rules"');
+  const proofIdx = page.indexOf('title="Two-run proof"');
+  assert.ok(reviewIdx > -1 && activeIdx > reviewIdx, "review panel should appear before active rules");
+
+  const reviewPanel = page.slice(reviewIdx, activeIdx);
+  const activePanel = page.slice(activeIdx, proofIdx);
+  assert.match(reviewPanel, /recommended\.map\(/);
+  assert.match(reviewPanel, /<PromoteRuleButton ruleId=\{r\.id\} \/>/);
+  assert.match(reviewPanel, /Review these before making them active\./);
+  assert.ok(!/<PromoteRuleButton/.test(activePanel), "active rules must not show a promote action");
+});
+
+test("promote button calls existing API route and shows clear failure", () => {
+  const button = read("src/components/product/PromoteRuleButton.tsx");
+  assert.match(button, /fetch\("\/api\/agent\/rules\/promote"/);
+  assert.match(button, /rule_id: ruleId/);
+  assert.match(button, /role="alert"/);
+  assert.match(button, /Could not promote this rule/);
+  assert.match(button, /Promoted to active/);
+});
+
 test("active rules panel shows only active rules and says so", () => {
   const page = read("src/app/dashboard/agents/page.tsx");
   assert.match(page, /const active = rules\.filter\(\(r\) => r\.status === "active"\)/);
-  assert.match(page, /Exactly what npx oathlock rules returns/);
+  assert.match(page, /These are the rules returned by `npx oathlock rules`\./);
 });
 
 test("no dashboard copy implies demo/synthetic data is real", () => {
@@ -122,6 +174,13 @@ test("the Agents view is in the dashboard nav", () => {
   const shell = read("src/components/product/ProductShell.tsx");
   assert.match(shell, /\/dashboard\/agents/);
   assert.match(shell, /"Agents"/);
+});
+
+test("dashboard nav/settings uses a gear icon or accessible settings label", () => {
+  const shell = read("src/components/product/ProductShell.tsx");
+  assert.match(shell, /\["\/dashboard\/settings", "Settings", "settings"\]/);
+  assert.match(shell, /settings:\s*<><circle cx="9" cy="9" r="2\.5"\/><path d="M9 2\.5v2/);
+  assert.match(shell, />\{label\}<\/span>/);
 });
 
 test("dashboard agent copy contains no overclaiming language", () => {

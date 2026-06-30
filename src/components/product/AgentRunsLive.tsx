@@ -77,7 +77,8 @@ export default function AgentRunsLive({ initialRuns }: { initialRuns: LiveRun[] 
     return (
       <p className="mt-3 text-[12px] leading-relaxed text-zinc-500">
         No runs yet. After <code className="text-zinc-300">npx oathlock run start</code>, your agent
-        appears here with its live phase.
+        appears here with its live phase. Run{" "}
+        <code className="text-zinc-300">npx oathlock run start --task &quot;...&quot;</code>.
       </p>
     );
   }

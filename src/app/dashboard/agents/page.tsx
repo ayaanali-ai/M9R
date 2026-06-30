@@ -42,6 +42,7 @@ type SessionRow = {
   id: string;
   agent_kind: string | null;
   source_quality: string | null;
+  parser_confidence?: string | null;
   findings_count: number | null;
   rules_generated: number | null;
   summary: string | null;
@@ -132,16 +133,23 @@ export default async function AgentsDashboardPage() {
 
   const liveRuns: LiveRun[] = runs.map(toLiveRun);
   const trial = await getTrialComparisonForUser();
+  const openReviewCount = recommended.length;
 
   return (
     <>
       <PageHeader
-        eyebrow="Agent command center"
         title="Agents"
-        description="See your connected coding agents working — runs, submitted sessions, recommended rules, and the two-run rule proof."
+        description="Connect coding agents, review submitted sessions, promote rules, and compare later runs."
       />
 
-      <div className="mt-6 grid gap-4 lg:grid-cols-2">
+      <div className="mt-5 grid gap-2 sm:grid-cols-2 xl:grid-cols-4">
+        <StatusTile label="Connected agents" value={connectionGroups.length} />
+        <StatusTile label="Active rules" value={active.length} />
+        <StatusTile label="Run-linked sessions" value={linkedSessions.length} />
+        <StatusTile label="Open review rules" value={openReviewCount} />
+      </div>
+
+      <div className="mt-6 space-y-4">
         {/* Connected agents — deduped by repo + agent kind, one card per group. */}
         <Panel title="Connected agents" subtitle="One card per repo + agent kind. Older duplicate connections are hidden.">
           {connectionGroups.length > 0 ? (
@@ -198,6 +206,7 @@ export default async function AgentsDashboardPage() {
                     <div className="mt-1 flex flex-wrap gap-x-3 font-mono text-[10px] text-zinc-600">
                       <span>{s.agent_kind || "agent"}</span>
                       <span>source: {s.source_quality || "unknown"}</span>
+                      {s.parser_confidence && <span>parser: {s.parser_confidence}</span>}
                       <span>{s.findings_count ?? 0} findings</span>
                       <span>{recCount > 0 ? `${recCount} rule rec.` : "no rule recommended"}</span>
                       <span title={new Date(s.created_at).toISOString()}>
@@ -253,19 +262,23 @@ export default async function AgentsDashboardPage() {
           )}
         </Panel>
 
-        {/* Rules recommended from agent sessions */}
-        <Panel title="Rules recommended from agent sessions" subtitle="Promote a recommendation to make it active. OathLock never auto-promotes.">
+        {/* Rules for review — human promotion gate. */}
+        <Panel title="Rules for review" subtitle="Review these before making them active.">
           {recommended.length > 0 ? (
             <div className="mt-3 space-y-2">
               {recommended.map((r) => (
                 <div key={r.id} className="rounded-lg bg-white/[0.025] p-3 shadow-[inset_0_0_0_1px_rgba(255,255,255,0.06)]">
                   <div className="flex items-start justify-between gap-3">
                     <div className="min-w-0">
-                      <div className="text-sm font-medium text-zinc-200">{r.title}</div>
+                      <div className="flex flex-wrap items-center gap-2">
+                        <div className="text-sm font-medium text-zinc-200">{r.title}</div>
+                        <Badge tone="review">needs review</Badge>
+                      </div>
                       <div className="mt-1 flex flex-wrap gap-x-3 font-mono text-[10px] text-zinc-600">
                         <span>{r.ruleType}</span>
                         <span>{r.confidence} confidence</span>
-                        {r.sourceSessionName && <span>from {r.sourceSessionName}</span>}
+                        {r.sourceReportId && <span>session {shortId(r.sourceReportId)}</span>}
+                        {r.sourceSessionName && <span>source {r.sourceSessionName}</span>}
                       </div>
                       {r.evidenceSummary && (
                         <p className="mt-1.5 text-[11px] leading-relaxed text-zinc-500">{r.evidenceSummary}</p>
@@ -291,17 +304,20 @@ export default async function AgentsDashboardPage() {
               </summary>
               <p className="mt-2 text-[11px] leading-relaxed text-zinc-600">
                 Older recommendations not attached to a visible agent run. Shown separately so old
-                tests are not mistaken for current activity. You can still promote them.
+                tests are not mistaken for current activity.
               </p>
               <div className="mt-2 space-y-2">
                 {legacyRecommended.map((r) => (
                   <div key={r.id} className="rounded-lg bg-white/[0.02] p-3 shadow-[inset_0_0_0_1px_rgba(255,255,255,0.05)]">
                     <div className="flex items-start justify-between gap-3">
                       <div className="min-w-0">
-                        <div className="text-sm font-medium text-zinc-300">{r.title}</div>
+                        <div className="flex flex-wrap items-center gap-2">
+                          <div className="text-sm font-medium text-zinc-300">{r.title}</div>
+                          <Badge tone="legacy">legacy / unlinked</Badge>
+                        </div>
                         <div className="mt-1 flex flex-wrap gap-x-3 font-mono text-[10px] text-zinc-600">
                           <span>{r.ruleType}</span>
-                          <span>legacy / unlinked</span>
+                          {r.sourceReportId && <span>session {shortId(r.sourceReportId)}</span>}
                         </div>
                       </div>
                       <PromoteRuleButton ruleId={r.id} />
@@ -314,17 +330,24 @@ export default async function AgentsDashboardPage() {
         </Panel>
 
         {/* Active rules — ONLY rules npx oathlock rules will actually return. */}
-        <Panel title="Active rules available to agents" subtitle="Exactly what npx oathlock rules returns on the next run. Recommendations above are not active until promoted.">
+        <Panel title="Active rules" subtitle="These are the rules returned by `npx oathlock rules`.">
           {active.length > 0 ? (
             <div className="mt-3 space-y-2">
               {active.map((r) => (
                 <div key={r.id} className="rounded-lg bg-white/[0.025] p-3 shadow-[inset_0_0_0_1px_rgba(255,255,255,0.06)]">
-                  <div className="text-sm font-medium text-zinc-200">{r.title}</div>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <div className="text-sm font-medium text-zinc-200">{r.title}</div>
+                    <Badge tone="active">active</Badge>
+                  </div>
                   <div className="mt-1 flex flex-wrap gap-x-3 font-mono text-[10px] text-zinc-600">
                     <span>{r.ruleType}</span>
-                    <span className="text-emerald-300/70">active</span>
+                    {r.sourceReportId && <span>session {shortId(r.sourceReportId)}</span>}
                     {r.promotedAt && <span>promoted {rel(r.promotedAt)}</span>}
+                    <span>updated {rel(r.updatedAt)}</span>
                   </div>
+                  {r.evidenceSummary && (
+                    <p className="mt-1.5 text-[11px] leading-relaxed text-zinc-500">{r.evidenceSummary}</p>
+                  )}
                 </div>
               ))}
             </div>
@@ -337,8 +360,8 @@ export default async function AgentsDashboardPage() {
 
         {/* Two-run proof / comparison */}
         <Panel
-          title="Two-run rule proof"
-          subtitle="Did the rule hold in a later run? Conservative — OathLock evaluates evidence, it does not guarantee improvement."
+          title="Two-run proof"
+          subtitle="Did an active rule hold in a later run? Conservative evidence only."
         >
           {realProofs.length > 0 ? (
             <div className="mt-3 space-y-3">
@@ -349,7 +372,7 @@ export default async function AgentsDashboardPage() {
           ) : (
             <>
               <EmptyHint>
-                Two-run proof appears after a real later run loads an active rule and submits evidence.
+                Two-run proof appears after a later run loads an active rule and submits evidence.
               </EmptyHint>
               {/* Synthetic example is OPT-IN only — never shown by default, never
                   mixed with live data. Collapsed behind an explicit toggle. */}
@@ -514,8 +537,33 @@ function Panel({ title, subtitle, children }: { title: string; subtitle: string;
   );
 }
 
+function StatusTile({ label, value }: { label: string; value: number }) {
+  return (
+    <div className="rounded-lg bg-white/[0.025] px-3 py-2 shadow-[inset_0_0_0_1px_rgba(255,255,255,0.06)]">
+      <div className="text-[10px] uppercase tracking-wide text-zinc-600">{label}</div>
+      <div className="mt-1 font-mono text-lg text-zinc-200">{value}</div>
+    </div>
+  );
+}
+
 function EmptyHint({ children }: { children: React.ReactNode }) {
   return <p className="mt-3 text-[12px] leading-relaxed text-zinc-500">{children}</p>;
+}
+
+const BADGE_TONE = {
+  active: "border-emerald-400/20 bg-emerald-400/[0.07] text-emerald-200",
+  review: "border-amber-400/20 bg-amber-400/[0.07] text-amber-200",
+  legacy: "border-white/[0.08] bg-white/[0.035] text-zinc-400",
+  stale: "border-amber-400/20 bg-amber-400/[0.07] text-amber-200",
+  none: "border-white/[0.08] bg-white/[0.035] text-zinc-500",
+} as const;
+
+function Badge({ tone, children }: { tone: keyof typeof BADGE_TONE; children: React.ReactNode }) {
+  return (
+    <span className={`shrink-0 rounded-full border px-2 py-0.5 text-[10px] ${BADGE_TONE[tone]}`}>
+      {children}
+    </span>
+  );
 }
 
 const LIVENESS_TONE: Record<ConnectionLiveness, string> = {
