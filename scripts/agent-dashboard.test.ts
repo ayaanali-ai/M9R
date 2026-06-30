@@ -39,8 +39,53 @@ test("/dashboard/agents exists and uses agent-centered copy + required empty sta
   assert.match(page, /No agents connected yet\. Run/);
   assert.match(page, /npx oathlock init/);
   assert.match(page, /No sessions submitted yet/);
-  assert.match(page, /No active rules yet\. Submit a session with enough evidence, then promote/);
-  assert.match(page, /Rule Health appears after a later run loads active rules/);
+  assert.match(page, /No recommended rules yet\. Submit a session with enough evidence/);
+  assert.match(page, /Two-run proof appears after a real later run loads an active rule/);
+});
+
+test("dashboard does NOT render the synthetic two-run proof by default", () => {
+  const page = read("src/app/dashboard/agents/page.tsx");
+  // The honest default empty copy is present.
+  assert.match(page, /Two-run proof appears after a real later run loads an active rule/);
+  // The synthetic demo only renders inside an opt-in <details> labeled clearly.
+  assert.match(page, /Show synthetic example/);
+  assert.match(page, /not real data/);
+  // The synthetic demo must RENDER only inside the opt-in <details> — check the
+  // JSX usage, not the import line at the top of the file.
+  const detailsIdx = page.indexOf("Show synthetic example");
+  const renderIdx = page.indexOf("proof={DEMO_TWO_RUN_PROOF}");
+  assert.ok(detailsIdx > -1, "synthetic proof must be behind a 'Show synthetic example' toggle");
+  assert.ok(renderIdx > detailsIdx, "synthetic proof must render inside the opt-in details, never by default");
+});
+
+test("connected agents are deduped and older connections are summarized, not listed live", () => {
+  const page = read("src/app/dashboard/agents/page.tsx");
+  assert.match(page, /dedupeConnections/);
+  assert.match(page, /older test connection/);
+  assert.match(page, /LivenessBadge/);
+  // No raw "map every connection row" rendering remains.
+  assert.ok(!/connections\.map\(/.test(page), "must not render every connection row directly");
+});
+
+test("recent sessions show run-linked vs unlinked status and a real timestamp", () => {
+  const page = read("src/app/dashboard/agents/page.tsx");
+  assert.match(page, /unlinked session/);
+  assert.match(page, /sessionLink\(/);
+  assert.match(page, /submitted \{fmtDateTime/);
+});
+
+test("active rules panel shows only active rules and says so", () => {
+  const page = read("src/app/dashboard/agents/page.tsx");
+  assert.match(page, /const active = rules\.filter\(\(r\) => r\.status === "active"\)/);
+  assert.match(page, /Exactly what npx oathlock rules returns/);
+});
+
+test("no dashboard copy implies demo/synthetic data is real", () => {
+  const page = read("src/app/dashboard/agents/page.tsx").toLowerCase();
+  // The synthetic example must always be labeled synthetic / not real.
+  assert.ok(page.includes("not real data"));
+  // No copy claims live/real status for the demo.
+  assert.ok(!/real example|live example|actual rule held/.test(page));
 });
 
 test("the Agents view is in the dashboard nav", () => {

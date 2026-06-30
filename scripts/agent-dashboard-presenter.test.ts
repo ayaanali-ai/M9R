@@ -1,0 +1,153 @@
+/**
+ * Agent dashboard presenter + resilient runs read — truthfulness tests
+ * ----------------------------------------------------------------------------
+ * Proves the dashboard does not make historical/stale test data look like live
+ * activity, and that a started run still renders even when the deployed schema is
+ * a migration step behind (the Run A "missing run" root cause).
+ */
+
+import test from "node:test";
+import assert from "node:assert/strict";
+
+import {
+  dedupeConnections,
+  connectionLiveness,
+  sessionRunLinks,
+  sessionLink,
+  shortId,
+  STALE_AFTER_MS,
+  type ConnectionRow,
+} from "../src/lib/agent-dashboard-presenter.ts";
+import {
+  selectRunsResilient,
+  isMissingColumnError,
+  CORE_RUN_COLUMNS,
+  OPTIONAL_RUN_COLUMNS,
+} from "../src/lib/agent-runs-read.ts";
+
+const NOW = Date.parse("2026-06-30T00:00:00Z");
+const iso = (msAgo: number) => new Date(NOW - msAgo).toISOString();
+
+function conn(p: Partial<ConnectionRow>): ConnectionRow {
+  return {
+    id: Math.random().toString(36).slice(2),
+    agent_kind: "claude-code",
+    repo_hint: "runleak",
+    status: "active",
+    created_at: iso(60_000),
+    last_seen_at: iso(60_000),
+    ...p,
+  };
+}
+
+// ---------------------------------------------------------------------------
+// Connected agents — dedupe + liveness
+// ---------------------------------------------------------------------------
+
+test("connected agents are deduped/grouped by repo + agent kind", () => {
+  const conns = [
+    conn({ repo_hint: "runleak", last_seen_at: iso(10_000) }),
+    conn({ repo_hint: "runleak", last_seen_at: iso(5_000) }), // most recent for runleak
+    conn({ repo_hint: "runleak", last_seen_at: iso(99_000) }),
+    conn({ repo_hint: "other-repo", last_seen_at: iso(1_000) }),
+  ];
+  const { groups, hiddenCount } = dedupeConnections(conns, NOW);
+  assert.equal(groups.length, 2, "one card per repo+kind");
+  const runleak = groups.find((g) => g.repo_hint === "runleak")!;
+  assert.equal(runleak.total, 3);
+  assert.equal(runleak.latest.last_seen_at, iso(5_000), "keeps the most recent in the group");
+  assert.equal(hiddenCount, 2, "two older runleak connections hidden");
+});
+
+test("stale and never-seen connections are not shown as active live agents", () => {
+  assert.equal(connectionLiveness(null, NOW), "not_seen");
+  assert.equal(connectionLiveness(iso(STALE_AFTER_MS + 1000), NOW), "stale");
+  assert.equal(connectionLiveness(iso(1000), NOW), "active");
+
+  const { groups } = dedupeConnections(
+    [
+      conn({ repo_hint: "fresh", last_seen_at: iso(1000) }),
+      conn({ repo_hint: "old", last_seen_at: iso(STALE_AFTER_MS + 5000) }),
+      conn({ repo_hint: "new-never", last_seen_at: null }),
+    ],
+    NOW,
+  );
+  const byRepo = Object.fromEntries(groups.map((g) => [g.repo_hint, g.liveness]));
+  assert.equal(byRepo.fresh, "active");
+  assert.equal(byRepo.old, "stale");
+  assert.equal(byRepo["new-never"], "not_seen");
+});
+
+// ---------------------------------------------------------------------------
+// Sessions — run-linked vs unlinked
+// ---------------------------------------------------------------------------
+
+test("recent sessions are classified run-linked vs unlinked", () => {
+  const runs = [
+    { id: "run-1", latest_session_id: "sess-a" },
+    { id: "run-2", latest_session_id: null },
+  ];
+  const links = sessionRunLinks(runs);
+  assert.deepEqual(sessionLink("sess-a", links), { runId: "run-1", linked: true });
+  assert.deepEqual(sessionLink("sess-orphan", links), { runId: null, linked: false });
+  assert.equal(shortId("4f42addb-105b-4aaa-862e-3e094da14a4c"), "4f42addb");
+});
+
+// ---------------------------------------------------------------------------
+// Current runs render from real agent_runs even when schema is behind
+// ---------------------------------------------------------------------------
+
+test("isMissingColumnError recognizes a Postgres undefined-column error", () => {
+  assert.equal(isMissingColumnError({ code: "42703" }), true);
+  assert.equal(isMissingColumnError({ message: 'column agent_runs.behavior does not exist' }), true);
+  assert.equal(isMissingColumnError({ code: "23505", message: "duplicate" }), false);
+  assert.equal(isMissingColumnError(null), false);
+});
+
+test("a started run still renders when optional columns are missing (Run A fix)", async () => {
+  // Simulate the deployed schema lacking rule_health/behavior: the full select
+  // errors with 42703, the core select succeeds. The run must still come back.
+  const coreRow = {
+    id: "4f42addb-105b-4aaa-862e-3e094da14a4c",
+    connection_id: "conn-1",
+    agent_kind: "claude-code",
+    repo_hint: "runleak",
+    task_title: "Run A: baseline OathLock product trial",
+    status: "completed",
+    current_phase: "completed",
+    rules_loaded_count: 0,
+    latest_session_id: "sess-a",
+    started_at: iso(60_000),
+    last_seen_at: iso(1000),
+    completed_at: iso(1000),
+    error_message: null,
+  };
+
+  const build = (cols: string) => {
+    if (cols.includes("behavior") || cols.includes("rule_health")) {
+      return Promise.resolve({ data: null, error: { code: "42703", message: "column agent_runs.behavior does not exist" } });
+    }
+    return Promise.resolve({ data: [coreRow], error: null });
+  };
+
+  const rows = await selectRunsResilient(build);
+  assert.equal(rows.length, 1);
+  assert.equal(rows[0].id, "4f42addb-105b-4aaa-862e-3e094da14a4c");
+  assert.equal(rows[0].task_title, "Run A: baseline OathLock product trial");
+  // Optional fields are nulled on fallback, never fabricated.
+  assert.equal(rows[0].rule_health, null);
+  assert.equal(rows[0].behavior, null);
+});
+
+test("the full select is used when optional columns exist", async () => {
+  const fullRow = { id: "r1", rule_health: { evaluated: true }, behavior: { retries: 0 } };
+  let usedCols = "";
+  const build = (cols: string) => {
+    usedCols = cols;
+    return Promise.resolve({ data: [fullRow], error: null });
+  };
+  const rows = await selectRunsResilient(build);
+  assert.ok(usedCols.includes(OPTIONAL_RUN_COLUMNS.split(",")[0].trim()));
+  assert.equal((rows[0] as unknown as { rule_health: { evaluated: boolean } }).rule_health.evaluated, true);
+  assert.ok(CORE_RUN_COLUMNS.includes("task_title"));
+});

@@ -28,6 +28,7 @@ import {
   type RunStatus,
 } from "@/lib/agent-run-core";
 import { buildProductTrialComparison, type ProductTrialComparison } from "@/lib/product-trial-compare";
+import { selectRunsResilient } from "@/lib/agent-runs-read";
 import type { RunStats } from "@/lib/run-comparison";
 import { dominantRuleHealthStatus, type RuleHealthStatus } from "@/lib/rule-health";
 
@@ -257,9 +258,6 @@ export interface DashboardRun {
   error_message: string | null;
 }
 
-const RUN_COLUMNS =
-  "id, connection_id, agent_kind, repo_hint, task_title, status, current_phase, rules_loaded_count, latest_session_id, rule_health, behavior, started_at, last_seen_at, completed_at, error_message";
-
 /**
  * List recent runs visible to the signed-in user. RLS limits rows to runs in
  * workspaces the user owns, so a user can never see another user's runs. Returns
@@ -273,16 +271,9 @@ export async function listAgentRunsForUser(limit = 25): Promise<DashboardRun[]> 
   } = await cookieDb.auth.getUser();
   if (!user) return [];
 
-  const { data, error } = await cookieDb
-    .from("agent_runs")
-    .select(RUN_COLUMNS)
-    .order("last_seen_at", { ascending: false })
-    .limit(limit);
-  if (error) {
-    console.error("listAgentRunsForUser failed:", error.message, error.code);
-    return [];
-  }
-  return (data ?? []) as unknown as DashboardRun[];
+  return selectRunsResilient<DashboardRun>((cols) =>
+    cookieDb.from("agent_runs").select(cols).order("last_seen_at", { ascending: false }).limit(limit),
+  );
 }
 
 // ---------------------------------------------------------------------------
@@ -353,15 +344,9 @@ export async function compareAgentRuns(
   laterRunId: string,
 ): Promise<ProductTrialComparison> {
   const db = requireService();
-  const { data, error } = await db
-    .from("agent_runs")
-    .select(RUN_COLUMNS)
-    .in("id", [baselineRunId, laterRunId]);
-  if (error) {
-    console.error("compareAgentRuns read failed:", error.message, error.code);
-    throw new AgentJoinError("Could not read the runs.", "COMPARE_FAILED", 500);
-  }
-  const rows = (data ?? []) as unknown as DashboardRun[];
+  const rows = await selectRunsResilient<DashboardRun>((cols) =>
+    db.from("agent_runs").select(cols).in("id", [baselineRunId, laterRunId]),
+  );
   const runA = rows.find((r) => r.id === baselineRunId);
   const runB = rows.find((r) => r.id === laterRunId);
   if (!runA || !runB) throw new AgentJoinError("One or both runs were not found.", "NOT_FOUND", 404);
@@ -398,11 +383,8 @@ export async function getAgentRunForUser(runId: string): Promise<DashboardRun | 
   } = await cookieDb.auth.getUser();
   if (!user) return null;
 
-  const { data, error } = await cookieDb
-    .from("agent_runs")
-    .select(RUN_COLUMNS)
-    .eq("id", runId)
-    .maybeSingle();
-  if (error || !data) return null;
-  return data as unknown as DashboardRun;
+  const rows = await selectRunsResilient<DashboardRun>((cols) =>
+    cookieDb.from("agent_runs").select(cols).eq("id", runId).limit(1),
+  );
+  return rows[0] ?? null;
 }

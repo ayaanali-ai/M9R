@@ -13,6 +13,15 @@ import {
   type ProofRunRef,
   type TwoRunProof,
 } from "@/lib/agent-run-core";
+import {
+  dedupeConnections,
+  sessionRunLinks,
+  sessionLink,
+  shortId,
+  LIVENESS_LABEL,
+  type ConnectionRow,
+  type ConnectionLiveness,
+} from "@/lib/agent-dashboard-presenter";
 import { DEMO_TWO_RUN_PROOF, DEMO_PROOF_LABEL } from "@/lib/fixtures/agent-loop-demo";
 
 /**
@@ -25,15 +34,6 @@ import { DEMO_TWO_RUN_PROOF, DEMO_PROOF_LABEL } from "@/lib/fixtures/agent-loop-
  */
 
 export const dynamic = "force-dynamic";
-
-type ConnRow = {
-  id: string;
-  agent_kind: string;
-  repo_hint: string;
-  status: string;
-  created_at: string;
-  last_seen_at: string | null;
-};
 
 type SessionRow = {
   id: string;
@@ -77,9 +77,16 @@ export default async function AgentsDashboardPage() {
         { data: [], error: null },
       ];
 
-  const connections = (connResult.data ?? []) as ConnRow[];
+  const connections = (connResult.data ?? []) as ConnectionRow[];
   const sessions = (sessionResult.data ?? []) as SessionRow[];
   const runs = await listAgentRunsForUser();
+
+  // Truthful connected-agents view: dedupe historical/test rows so they don't
+  // render as many separate live agents.
+  const { groups: connectionGroups, hiddenCount: hiddenConnections } = dedupeConnections(connections);
+
+  // Tell run-linked sessions from unlinked ones (via run.latest_session_id).
+  const sessionLinks = sessionRunLinks(runs);
 
   let rules: WorkspaceRule[] = [];
   try {
@@ -122,24 +129,28 @@ export default async function AgentsDashboardPage() {
       />
 
       <div className="mt-6 grid gap-4 lg:grid-cols-2">
-        {/* Connected agents */}
-        <Panel title="Connected agents" subtitle="Human-approved agent connections.">
-          {connections.length > 0 ? (
+        {/* Connected agents — deduped by repo + agent kind, one card per group. */}
+        <Panel title="Connected agents" subtitle="One card per repo + agent kind. Older duplicate connections are hidden.">
+          {connectionGroups.length > 0 ? (
             <div className="mt-3 space-y-2">
-              {connections.map((c) => (
-                <div key={c.id} className="rounded-lg bg-white/[0.025] p-3 shadow-[inset_0_0_0_1px_rgba(255,255,255,0.06)]">
-                  <div className="flex items-center justify-between">
-                    <span className="text-sm font-medium text-zinc-200">{c.repo_hint || "workspace"}</span>
-                    <span className="rounded-full border border-emerald-400/20 bg-emerald-400/[0.07] px-2 py-0.5 text-[10px] text-emerald-200">
-                      connected
-                    </span>
+              {connectionGroups.map((g) => (
+                <div key={g.key} className="rounded-lg bg-white/[0.025] p-3 shadow-[inset_0_0_0_1px_rgba(255,255,255,0.06)]">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="truncate text-sm font-medium text-zinc-200">{g.repo_hint}</span>
+                    <LivenessBadge liveness={g.liveness} />
                   </div>
-                  <div className="mt-1 flex gap-x-3 font-mono text-[10px] text-zinc-600">
-                    <span>{c.agent_kind}</span>
-                    <span>last seen {rel(c.last_seen_at)}</span>
+                  <div className="mt-1 flex flex-wrap gap-x-3 font-mono text-[10px] text-zinc-600">
+                    <span>{g.agent_kind}</span>
+                    <span>last seen {rel(g.latest.last_seen_at)}</span>
+                    {g.total > 1 && <span>{g.total - 1} older in this repo</span>}
                   </div>
                 </div>
               ))}
+              {hiddenConnections > 0 && (
+                <p className="pt-1 text-[10px] text-zinc-600">
+                  {hiddenConnections} older test connection{hiddenConnections === 1 ? "" : "s"} hidden.
+                </p>
+              )}
             </div>
           ) : (
             <EmptyHint>
@@ -153,21 +164,39 @@ export default async function AgentsDashboardPage() {
           <AgentRunsLive initialRuns={liveRuns} />
         </Panel>
 
-        {/* Recent submitted sessions */}
-        <Panel title="Recent submitted sessions" subtitle="Approved, redacted sessions analyzed by OathLock.">
+        {/* Recent submitted sessions — with clear time, source, and run linkage. */}
+        <Panel title="Recent submitted sessions" subtitle="Approved, redacted sessions analyzed by OathLock — newest first.">
           {sessions.length > 0 ? (
             <div className="mt-3 space-y-2">
-              {sessions.map((s) => (
-                <div key={s.id} className="rounded-lg bg-white/[0.025] p-3 shadow-[inset_0_0_0_1px_rgba(255,255,255,0.06)]">
-                  <div className="truncate text-sm text-zinc-300">{s.summary || "Session analyzed"}</div>
-                  <div className="mt-1 flex flex-wrap gap-x-3 font-mono text-[10px] text-zinc-600">
-                    <span>{s.agent_kind || "agent"}</span>
-                    <span>{s.source_quality || "source: unknown"}</span>
-                    <span>{s.findings_count ?? 0} findings</span>
-                    <span>{rel(s.created_at)}</span>
+              {sessions.map((s) => {
+                const link = sessionLink(s.id, sessionLinks);
+                const recCount = s.rules_generated ?? 0;
+                return (
+                  <div key={s.id} className="rounded-lg bg-white/[0.025] p-3 shadow-[inset_0_0_0_1px_rgba(255,255,255,0.06)]">
+                    <div className="flex items-start justify-between gap-2">
+                      <div className="truncate text-sm text-zinc-300">{s.summary || "Session analyzed"}</div>
+                      {link.linked ? (
+                        <span className="shrink-0 rounded-full border border-sky-400/20 bg-sky-400/[0.07] px-2 py-0.5 text-[10px] text-sky-200">
+                          run {shortId(link.runId!)}
+                        </span>
+                      ) : (
+                        <span className="shrink-0 rounded-full border border-white/[0.08] bg-white/[0.035] px-2 py-0.5 text-[10px] text-zinc-500">
+                          unlinked session
+                        </span>
+                      )}
+                    </div>
+                    <div className="mt-1 flex flex-wrap gap-x-3 font-mono text-[10px] text-zinc-600">
+                      <span>{s.agent_kind || "agent"}</span>
+                      <span>source: {s.source_quality || "unknown"}</span>
+                      <span>{s.findings_count ?? 0} findings</span>
+                      <span>{recCount > 0 ? `${recCount} rule rec.` : "no rule recommended"}</span>
+                      <span title={new Date(s.created_at).toISOString()}>
+                        submitted {fmtDateTime(s.created_at)} ({rel(s.created_at)})
+                      </span>
+                    </div>
                   </div>
-                </div>
-              ))}
+                );
+              })}
             </div>
           ) : (
             <EmptyHint>
@@ -201,13 +230,14 @@ export default async function AgentsDashboardPage() {
             </div>
           ) : (
             <EmptyHint>
-              No active rules yet. Submit a session with enough evidence, then promote a recommended rule.
+              No recommended rules yet. Submit a session with enough evidence (repeated edits, retries,
+              or missed verification), then promote a recommendation here.
             </EmptyHint>
           )}
         </Panel>
 
-        {/* Active rules available to agents */}
-        <Panel title="Active rules available to agents" subtitle="Returned by npx oathlock rules on the next run.">
+        {/* Active rules — ONLY rules npx oathlock rules will actually return. */}
+        <Panel title="Active rules available to agents" subtitle="Exactly what npx oathlock rules returns on the next run. Recommendations above are not active until promoted.">
           {active.length > 0 ? (
             <div className="mt-3 space-y-2">
               {active.map((r) => (
@@ -242,14 +272,19 @@ export default async function AgentsDashboardPage() {
           ) : (
             <>
               <EmptyHint>
-                Rule Health appears after a later run loads active rules and submits evidence.
+                Two-run proof appears after a real later run loads an active rule and submits evidence.
               </EmptyHint>
-              <div className="mt-3 rounded-lg border border-dashed border-white/10 p-3">
-                <div className="mb-2 inline-flex rounded-full border border-amber-400/20 bg-amber-400/[0.07] px-2 py-0.5 text-[10px] text-amber-200">
-                  {DEMO_PROOF_LABEL}
+              {/* Synthetic example is OPT-IN only — never shown by default, never
+                  mixed with live data. Collapsed behind an explicit toggle. */}
+              <details className="mt-3 rounded-lg border border-dashed border-white/10 p-3">
+                <summary className="cursor-pointer text-[11px] text-zinc-500">Show synthetic example</summary>
+                <div className="mt-2">
+                  <div className="mb-2 inline-flex rounded-full border border-amber-400/20 bg-amber-400/[0.07] px-2 py-0.5 text-[10px] text-amber-200">
+                    {DEMO_PROOF_LABEL} — not real data
+                  </div>
+                  <ProofCard proof={DEMO_TWO_RUN_PROOF} synthetic />
                 </div>
-                <ProofCard proof={DEMO_TWO_RUN_PROOF} synthetic />
-              </div>
+              </details>
             </>
           )}
         </Panel>
@@ -404,6 +439,27 @@ function Panel({ title, subtitle, children }: { title: string; subtitle: string;
 
 function EmptyHint({ children }: { children: React.ReactNode }) {
   return <p className="mt-3 text-[12px] leading-relaxed text-zinc-500">{children}</p>;
+}
+
+const LIVENESS_TONE: Record<ConnectionLiveness, string> = {
+  active: "border-emerald-400/20 bg-emerald-400/[0.07] text-emerald-200",
+  stale: "border-amber-400/20 bg-amber-400/[0.07] text-amber-200",
+  not_seen: "border-white/[0.08] bg-white/[0.035] text-zinc-400",
+};
+
+function LivenessBadge({ liveness }: { liveness: ConnectionLiveness }) {
+  return (
+    <span className={`shrink-0 rounded-full border px-2 py-0.5 text-[10px] ${LIVENESS_TONE[liveness]}`}>
+      {LIVENESS_LABEL[liveness]}
+    </span>
+  );
+}
+
+/** Absolute, locale-stable date-time for honest timestamps. */
+function fmtDateTime(value: string): string {
+  const d = new Date(value);
+  if (!Number.isFinite(d.getTime())) return "unknown time";
+  return d.toISOString().slice(0, 16).replace("T", " ") + " UTC";
 }
 
 function Code({ children }: { children: React.ReactNode }) {
