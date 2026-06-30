@@ -9,14 +9,13 @@ import WorkspaceSwitcher from "@/components/product/WorkspaceSwitcher";
 import AccountMenu from "@/components/product/AccountMenu";
 import type { ProjectItem } from "@/lib/projects-service";
 
-// Primary workspace navigation. Upload isn't a destination of its own anymore —
-// it's the quick action on the Dashboard — so the spine is four clear items.
-// (Projects stays reachable via the workspace switcher above the nav.)
+// Primary workspace navigation, organized by what the user does. Agent Workspace
+// is the flagship product area; the rest are clear destinations, not DB nouns.
 const items = [
-  ["/dashboard/agents", "Agents", "grid"],
-  ["/dashboard/traces", "Reports", "trace"],
-  ["/dashboard/rules", "Report Rules", "rule"],
-  ["/dashboard/workspace-rules", "Workspace Rules", "rule"],
+  ["/dashboard/agents", "Agent Workspace", "agent"],
+  ["/dashboard/workspace-rules", "Rules", "rule"],
+  ["/dashboard/traces", "Evidence", "evidence"],
+  ["/dashboard/projects", "Projects", "projects"],
   ["/dashboard/settings", "Settings", "settings"],
 ] as const;
 
@@ -150,9 +149,16 @@ export default function ProductShell({
 function NavIcon({ name }: { name: string }) {
   const paths: Record<string, React.ReactNode> = {
     grid: <><rect x="3" y="3" width="4" height="4" rx="1"/><rect x="11" y="3" width="4" height="4" rx="1"/><rect x="3" y="11" width="4" height="4" rx="1"/><rect x="11" y="11" width="4" height="4" rx="1"/></>,
+    // Agent Workspace: a robot/agent head.
+    agent: <><rect x="4" y="6" width="10" height="8" rx="2"/><path d="M9 3v3M6.5 9.5h.01M11.5 9.5h.01"/></>,
     trace: <><path d="M3 5h7M3 9h12M3 13h9"/><circle cx="13" cy="5" r="2"/></>,
     rule: <><path d="M4 4h10v10H4z"/><path d="m6.5 9 1.5 1.5 3.5-4"/></>,
+    // Evidence: a document with lines.
+    evidence: <><path d="M5 3h6l3 3v9H5z"/><path d="M10.5 3v3h3M7 9h4M7 12h4"/></>,
+    // Projects: stacked layers.
+    projects: <><path d="M9 3 2.5 6 9 9l6.5-3z"/><path d="M2.5 9.5 9 12.5l6.5-3M2.5 12.5 9 15.5l6.5-3"/></>,
     upload: <><path d="M9 12V3m0 0L5.5 6.5M9 3l3.5 3.5"/><path d="M3 11.5V15h12v-3.5"/></>,
+    // Settings: a gear.
     settings: <><circle cx="9" cy="9" r="2.5"/><path d="M9 2.5v2M9 13.5v2M2.5 9h2M13.5 9h2M4.4 4.4l1.4 1.4M12.2 12.2l1.4 1.4M13.6 4.4l-1.4 1.4M5.8 12.2l-1.4 1.4"/></>,
   };
   return (

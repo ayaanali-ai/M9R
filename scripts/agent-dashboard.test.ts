@@ -5,7 +5,8 @@
  * (Bearer auth, owner-scoping, run-event redaction, promotion) are verified
  * structurally: the routes/services/SQL provably enforce the invariant. Pure
  * logic (redaction, conservative copy, proof shaping) is executed directly in
- * agent-run-core.test.ts. These two layers together cover the requirements.
+ * agent-run-core.test.ts. The Agent Workspace IA is asserted against the page,
+ * the AgentWorkspaceClient, and the pure agent-workspace-data module.
  */
 
 import test from "node:test";
@@ -18,282 +19,195 @@ import { FORBIDDEN_PROOF_PHRASES } from "../src/lib/agent-run-core.ts";
 const root = process.cwd();
 const read = (p: string) => readFileSync(resolve(root, p), "utf8");
 
+const PAGE = "src/app/dashboard/agents/page.tsx";
+const WORKSPACE = "src/components/product/AgentWorkspaceClient.tsx";
+const DATA = "src/lib/agent-workspace-data.ts";
+const SHELL = "src/components/product/ProductShell.tsx";
+
 // ---------------------------------------------------------------------------
-// Dashboard routing + agent-centered copy
+// Routing
 // ---------------------------------------------------------------------------
 
 test("/dashboard routes to the agent command center", () => {
-  const page = read("src/app/dashboard/page.tsx");
-  assert.match(page, /redirect\(["']\/dashboard\/agents["']\)/);
+  assert.match(read("src/app/dashboard/page.tsx"), /redirect\(["']\/dashboard\/agents["']\)/);
 });
 
-test("/dashboard/agents exists and uses agent-centered copy + required empty states", () => {
-  const page = read("src/app/dashboard/agents/page.tsx");
-  const workspace = read("src/components/product/AgentWorkspaceClient.tsx");
+// ---------------------------------------------------------------------------
+// Agent Workspace — structure / IA
+// ---------------------------------------------------------------------------
+
+test("page title is Agent Workspace with the workflow subtitle", () => {
+  const page = read(PAGE);
   assert.match(page, /title="Agent Workspace"/);
-  assert.match(page, /Approve agent connections, review evidence, promote rules, and track later runs\./);
-  assert.match(workspace, /Connected agents/);
-  assert.match(page, /Current \/ recent runs/);
-  assert.match(page, /Run-linked submitted sessions/);
-  assert.match(page, /Rules for review/);
-  assert.match(page, /Active rules/);
-  assert.match(page, /Two-run proof/i);
-  assert.match(workspace, /Active runs/);
-  assert.match(workspace, /Pending approvals/);
-  assert.match(workspace, /Rules for review/);
-  assert.match(workspace, /Active rules/);
-  // Required empty states.
-  assert.match(workspace, /No data for this agent yet/);
-  assert.match(workspace, /\$env:OATHLOCK_AGENT_KIND="\$\{agent\.env\}"; npx oathlock init/);
-  assert.match(read("src/components/product/AgentRunsLive.tsx"), /npx oathlock run start --task/);
-  assert.match(page, /No run-linked sessions yet/);
-  assert.match(page, /No run-linked recommendations yet\. Submit a session with enough evidence/);
-  assert.match(page, /Two-run proof appears after a later run loads an active rule and submits evidence/);
+  assert.match(page, /Connect coding agents, approve evidence, promote rules, and track whether later runs follow them\./);
 });
 
-test("page structure follows the command-center order", () => {
-  const page = read("src/app/dashboard/agents/page.tsx");
-  assert.match(page, /<AgentWorkspaceClient data=\{workspaceData\} \/>/);
-  const ordered = [
-    '<AgentWorkspaceClient data={workspaceData} />',
-    'title="Current / recent runs"',
-    'title="Run-linked submitted sessions"',
-    'title="Rules for review"',
-    'title="Active rules"',
-    'title="Two-run proof"',
-  ];
-  let last = -1;
-  for (const needle of ordered) {
-    const idx = page.indexOf(needle);
-    assert.ok(idx > last, `${needle} should appear after the previous command-center section`);
-    last = idx;
+test("agent rail renders Claude Code, Codex, Cursor, OpenCode, Other (+ All agents)", () => {
+  const data = read(DATA);
+  for (const label of ["Claude Code", "Codex", "Cursor", "OpenCode", "Other"]) {
+    assert.match(data, new RegExp(label), `agent kind ${label} must exist`);
+  }
+  const workspace = read(WORKSPACE);
+  assert.match(workspace, /All agents/);
+  assert.match(workspace, /agents\.map\(/);
+});
+
+test("selection + tab architecture exists in the client component", () => {
+  const workspace = read(WORKSPACE);
+  assert.match(workspace, /setSelected/);
+  assert.match(workspace, /aria-pressed/);
+  assert.match(workspace, /setTab/);
+  assert.match(workspace, /role="tab"/);
+});
+
+test("selected agent detail includes Now, Runs, Evidence, Rules, Proof tabs", () => {
+  const workspace = read(WORKSPACE);
+  for (const t of ["Now", "Runs", "Evidence", "Rules", "Proof"]) {
+    assert.match(workspace, new RegExp(`label: "${t}"`), `tab ${t} must exist`);
   }
 });
 
-test("agent selector includes each supported lane", () => {
-  const workspace = read("src/components/product/AgentWorkspaceClient.tsx");
-  for (const label of ["All agents", "Claude Code", "Codex", "Cursor", "OpenCode", "Other"]) {
-    assert.match(workspace, new RegExp(label));
-  }
-});
-
-test("agent-specific lanes render with the loop state and setup commands", () => {
-  const workspace = read("src/components/product/AgentWorkspaceClient.tsx");
-  assert.match(workspace, /data-agent-lane=\{agent\.key\}/);
-  assert.match(workspace, /Claude Code/);
-  assert.match(workspace, /Codex/);
-  assert.match(workspace, /Cursor/);
-  assert.match(workspace, /OpenCode/);
-  assert.match(workspace, /Other/);
-  assert.match(workspace, /\$env:OATHLOCK_AGENT_KIND="\$\{agent\.env\}"; npx oathlock init/);
-  assert.match(workspace, /CopyButton/);
-});
-
-test("disconnected Cursor/OpenCode/Other lanes render Not connected instead of Connected as the first step", () => {
-  const workspace = read("src/components/product/AgentWorkspaceClient.tsx");
-  assert.match(workspace, /DISCONNECTED_FLOW_STEPS = \["Not connected", "Run started"/);
-  assert.match(workspace, /const flowSteps = scoped\.connection \? FLOW_STEPS : DISCONNECTED_FLOW_STEPS/);
-  assert.match(workspace, /if \(step === "Not connected"\) return "needs action"/);
-  assert.match(workspace, /not connected/);
-  assert.match(workspace, /no connected repo/);
-  assert.match(workspace, /last seen \{rel\(scoped\.connection\?\.lastSeenAt \?\? null\)\}/);
-});
-
-test("connected lanes still render Connected as the first workflow step", () => {
-  const workspace = read("src/components/product/AgentWorkspaceClient.tsx");
-  assert.match(workspace, /const FLOW_STEPS = \["Connected", "Run started"/);
-  assert.match(workspace, /if \(step === "Connected"\) return scoped\.connection \? "done" : "needs action"/);
-});
-
-test("disconnected setup command uses the selected agent kind", () => {
-  const workspace = read("src/components/product/AgentWorkspaceClient.tsx");
-  assert.match(workspace, /\{ key: "cursor", label: "Cursor", env: "cursor" \}/);
-  assert.match(workspace, /\{ key: "opencode", label: "OpenCode", env: "other" \}/);
-  assert.match(workspace, /\{ key: "other", label: "Other", env: "other" \}/);
-  assert.match(workspace, /`\$env:OATHLOCK_AGENT_KIND="\$\{agent\.env\}"; npx oathlock init`/);
-});
-
-test("no disconnected-agent copy implies the agent is connected", () => {
-  const workspace = read("src/components/product/AgentWorkspaceClient.tsx").toLowerCase();
-  const disconnectedIdx = workspace.indexOf("not connected");
-  const connectCopyIdx = workspace.indexOf("connect this agent to start collecting approved session evidence");
-  assert.ok(disconnectedIdx > -1, "disconnected state must be explicit");
-  assert.ok(connectCopyIdx > disconnectedIdx, "setup copy must belong to the disconnected state");
-  assert.ok(!/not connected[\s\S]{0,220}connected —/.test(workspace), "disconnected state must not imply connected");
-});
-
-test("Codex lane can show submitted evidence, rules needing review, and Run B blocked", () => {
-  const workspace = read("src/components/product/AgentWorkspaceClient.tsx");
-  assert.match(workspace, /agent\.key === "codex"/);
-  assert.match(workspace, /scoped\.sessions\.length > 0/);
-  assert.match(workspace, /scoped\.reviewRules\.length > 0/);
-  assert.match(workspace, /scoped\.activeRules\.length === 0/);
-  assert.match(workspace, /Run B blocked/);
-});
-
-test("approval center exists near the top and groups human actions", () => {
-  const workspace = read("src/components/product/AgentWorkspaceClient.tsx");
-  const approvalIdx = workspace.indexOf("Approval center");
-  const laneIdx = workspace.indexOf("<AgentLane");
-  assert.ok(approvalIdx > -1 && approvalIdx < laneIdx, "approval center should appear before agent lanes");
+test("a Needs approval drawer exists with the three approval groups", () => {
+  const workspace = read(WORKSPACE);
+  assert.match(workspace, /Needs approval/);
   assert.match(workspace, /Connection approvals/);
   assert.match(workspace, /Rule approvals/);
-  assert.match(workspace, /Evidence review/);
-  assert.match(workspace, /not workspace-bound until the human approves/);
+  assert.match(workspace, /Evidence needing review/);
 });
 
-test("per-agent flow includes the full OathLock loop", () => {
-  const workspace = read("src/components/product/AgentWorkspaceClient.tsx");
-  for (const step of ["Connected", "Run started", "Evidence submitted", "Rules reviewed", "Active rules", "Later proof"]) {
-    assert.match(workspace, new RegExp(step));
+test("per-agent workflow includes Connect agent, Start run, Submit evidence, Review rules, Active rules, Later proof", () => {
+  const workspace = read(WORKSPACE);
+  for (const step of ["Connect agent", "Start run", "Submit evidence", "Review rules", "Active rules", "Later proof"]) {
+    assert.match(workspace, new RegExp(step), `workflow step ${step} must exist`);
   }
-  for (const state of ["done", "current", "needs action", "empty"]) {
-    assert.match(workspace, new RegExp(state));
+  for (const state of ["done", "current", "needs", "blocked", "empty"]) {
+    assert.match(workspace, new RegExp(`"${state}"`), `step state ${state} must exist`);
   }
 });
 
-test("dashboard does NOT render the synthetic two-run proof by default", () => {
-  const page = read("src/app/dashboard/agents/page.tsx");
-  // The honest default empty copy is present.
-  assert.match(page, /Two-run proof appears after a later run loads an active rule and submits evidence/);
-  // The synthetic demo only renders inside an opt-in <details> labeled clearly.
-  assert.match(page, /Show synthetic example/);
-  assert.match(page, /not real data/);
-  // The synthetic demo must RENDER only inside the opt-in <details> — check the
-  // JSX usage, not the import line at the top of the file.
-  const detailsIdx = page.indexOf("Show synthetic example");
-  const renderIdx = page.indexOf("proof={DEMO_TWO_RUN_PROOF}");
-  assert.ok(detailsIdx > -1, "synthetic proof must be behind a 'Show synthetic example' toggle");
-  assert.ok(renderIdx > detailsIdx, "synthetic proof must render inside the opt-in details, never by default");
+test("a disconnected agent shows Not connected, never Connected", () => {
+  const workspace = read(WORKSPACE);
+  assert.match(workspace, /Not connected/);
+  assert.match(workspace, /Connect this agent to start collecting approved session evidence\./);
+  // The not-connected branch is keyed off real connection state, never forced "connected".
+  assert.match(workspace, /agent\.connected\b/);
+  assert.match(workspace, /\{!agent\.connected &&/);
 });
 
-test("connected agents are deduped and older connections are summarized, not listed live", () => {
-  const page = read("src/app/dashboard/agents/page.tsx");
-  const presenter = read("src/lib/agent-dashboard-presenter.ts");
-  assert.match(page, /dedupeConnections/);
-  assert.match(page, /connectionGroups\.map/);
-  assert.match(presenter, /active \/ recently seen/);
-  assert.match(presenter, /connected, not seen yet/);
-  // No raw "map every connection row" rendering remains.
-  assert.ok(!/connections\.map\(/.test(page), "must not render every connection row directly");
+test("disconnected agent shows the setup command for the correct agent kind", () => {
+  const data = read(DATA);
+  assert.match(data, /\$env:OATHLOCK_AGENT_KIND="\$\{kind\}"; npx oathlock init/);
+  const workspace = read(WORKSPACE);
+  assert.match(workspace, /setupCommand/);
+  assert.match(workspace, /Copy \$\{agentKey\} setup command/);
 });
 
-test("main sessions panel renders ONLY run-linked sessions; unlinked go to a collapsed legacy section", () => {
-  const page = read("src/app/dashboard/agents/page.tsx");
-  // The data is partitioned and the main panel maps the LINKED set only.
-  assert.match(page, /partitionSessionsByLink\(sessions, sessionLinks\)/);
-  assert.match(page, /linkedSessions\.map\(/);
-  // The main panel must NOT iterate the full sessions array directly.
-  assert.ok(!/\bsessions\.map\(/.test(page), "main panel must not render every session");
-  // Unlinked sessions render only inside a collapsed <details> legacy section.
-  assert.match(page, /Legacy \/ unlinked sessions/);
-  const legacyIdx = page.indexOf("Legacy / unlinked sessions");
-  const unlinkedRenderIdx = page.indexOf("unlinkedSessions.map(");
-  assert.ok(legacyIdx > -1 && unlinkedRenderIdx > legacyIdx, "unlinked sessions must render inside the legacy details");
-  assert.match(page, /old tests are not mistaken for current activity/);
-  // Real, absolute timestamps.
-  assert.match(page, /submitted \{fmtDateTime/);
+// ---------------------------------------------------------------------------
+// Rule clarity
+// ---------------------------------------------------------------------------
+
+test("Rules for review is separate from Active rules", () => {
+  const workspace = read(WORKSPACE);
+  assert.match(workspace, /Rules for review/);
+  assert.match(workspace, /Review these before making them active\./);
+  assert.match(workspace, /Active rules/);
 });
 
-test("section is titled 'Run-linked submitted sessions' with the attached-to-runs subtitle", () => {
-  const page = read("src/app/dashboard/agents/page.tsx");
-  assert.match(page, /title="Run-linked submitted sessions"/);
-  assert.match(page, /Approved, redacted sessions attached to visible agent runs\./);
-  // The old, misleading title must be gone.
-  assert.ok(!/title="Recent submitted sessions"/.test(page));
-});
-
-test("rule recommendations distinguish run-linked from legacy/unlinked", () => {
-  const page = read("src/app/dashboard/agents/page.tsx");
-  assert.match(page, /partitionRecommendationsByLink\(/);
-  // Main panel shows the run-linked recommendations; legacy ones are collapsed.
-  assert.match(page, /Legacy recommendations/);
-  assert.match(page, /legacyRecommended\.map\(/);
-  // The recommendation provenance link is stored on submit (source session id).
-  const svc = read("src/lib/agent-join-service.ts");
-  assert.match(svc, /source_report_id: sourceSessionId/);
-  assert.match(read("src/app/api/agent/session/route.ts"), /sessionId,\s*\);/);
-});
-
-test("promote button/action appears for reviewable rules but not active rules", () => {
-  const page = read("src/app/dashboard/agents/page.tsx");
-  const workspace = read("src/components/product/AgentWorkspaceClient.tsx");
-  const reviewIdx = page.indexOf('title="Rules for review"');
-  const activeIdx = page.indexOf('title="Active rules"');
-  const proofIdx = page.indexOf('title="Two-run proof"');
-  assert.ok(reviewIdx > -1 && activeIdx > reviewIdx, "review panel should appear before active rules");
-
-  const reviewPanel = page.slice(reviewIdx, activeIdx);
-  const activePanel = page.slice(activeIdx, proofIdx);
-  assert.match(reviewPanel, /recommended\.map\(/);
-  assert.match(reviewPanel, /<PromoteRuleButton ruleId=\{r\.id\} \/>/);
-  assert.match(reviewPanel, /Review these before making them active\./);
-  assert.ok(!/<PromoteRuleButton/.test(activePanel), "active rules must not show a promote action");
-  assert.match(workspace, /RuleReviewCard/);
+test("reviewable rules show Promote to active; active rules do not", () => {
+  const workspace = read(WORKSPACE);
+  // ReviewRuleCard promotes; the active-rules render does not.
+  assert.match(workspace, /function ReviewRuleCard/);
   assert.match(workspace, /<PromoteRuleButton ruleId=\{rule\.id\} \/>/);
+  const activeIdx = workspace.indexOf("activeRules.map(");
+  assert.ok(activeIdx > -1, "active rules must be rendered");
+  const activeSlice = workspace.slice(activeIdx, activeIdx + 600);
+  assert.ok(!/PromoteRuleButton/.test(activeSlice), "active rules must not show a promote action");
 });
 
-test("promote button calls existing API route and shows clear failure", () => {
-  const button = read("src/components/product/PromoteRuleButton.tsx");
-  assert.match(button, /fetch\("\/api\/agent\/rules\/promote"/);
-  assert.match(button, /rule_id: ruleId/);
-  assert.match(button, /role="alert"/);
-  assert.match(button, /Could not promote this rule/);
-  assert.match(button, /Promoted to active/);
+test("Active rules copy says these are returned by npx oathlock rules", () => {
+  const workspace = read(WORKSPACE);
+  assert.match(workspace, /These are the rules returned by <Cmd>npx oathlock rules<\/Cmd>/);
+  // Active rules shown are only status === active (built on the server).
+  assert.match(read(PAGE), /const active = rules\.filter\(\(r\) => r\.status === "active"\)/);
 });
 
-test("active rules panel shows only active rules and says so", () => {
-  const page = read("src/app/dashboard/agents/page.tsx");
-  assert.match(page, /const active = rules\.filter\(\(r\) => r\.status === "active"\)/);
-  assert.match(page, /These are the rules returned by `npx oathlock rules`\./);
+test("Run B readiness has blocked, ready, and mismatch states with the required copy", () => {
+  const data = read(DATA);
+  assert.match(data, /Run B blocked/);
+  assert.match(data, /No active rules are available for this agent\/workspace\. Promote a reviewed rule first\./);
+  assert.match(data, /Ready for Run B/);
+  assert.match(data, /This agent should load active rules with npx oathlock rules\./);
+  assert.match(data, /Rules mismatch/);
 });
 
-test("no dashboard copy implies demo/synthetic data is real", () => {
-  const page = (read("src/app/dashboard/agents/page.tsx") + read("src/components/product/AgentWorkspaceClient.tsx")).toLowerCase();
-  // The synthetic example must always be labeled synthetic / not real.
-  assert.ok(page.includes("not real data"));
-  // No copy claims live/real status for the demo.
-  assert.ok(!/real example|live example|actual rule held/.test(page));
+// ---------------------------------------------------------------------------
+// Legacy / synthetic safety
+// ---------------------------------------------------------------------------
+
+test("legacy/unlinked data is collapsed by default and clearly labeled", () => {
+  const workspace = read(WORKSPACE);
+  assert.match(workspace, /<details[^>]*>[\s\S]*?Advanced \/ legacy data/);
+  assert.match(workspace, /old tests are not mistaken for current activity/);
 });
 
-test("old sessions cannot appear in agent lanes unless linked to a visible run", () => {
-  const page = read("src/app/dashboard/agents/page.tsx");
-  const workspace = read("src/components/product/AgentWorkspaceClient.tsx");
-  assert.match(page, /linkedSessions: linkedSessions\.map/);
-  assert.match(workspace, /data\.linkedSessions\.filter/);
-  assert.ok(!/unlinkedSessions/.test(workspace), "agent lanes must not consume unlinked sessions");
+test("the selected agent's main view is built from run-linked data only", () => {
+  const page = read(PAGE);
+  // Agents are built from run-linked sessions; legacy/unlinked are passed separately.
+  assert.match(page, /partitionSessionsByLink\(sessions, sessionLinks\)/);
+  assert.match(page, /sessions: wsLinkedSessions/);
+  assert.match(page, /legacySessions=\{wsLegacySessions\}/);
+  // The page does not feed unlinked sessions into the agent views.
+  assert.ok(!/sessions: wsLegacySessions/.test(page), "agent views must not consume unlinked sessions");
 });
 
-test("dashboard structure is not one flat unordered stack of panels", () => {
-  const page = read("src/app/dashboard/agents/page.tsx");
-  const workspace = read("src/components/product/AgentWorkspaceClient.tsx");
-  assert.match(page, /<AgentWorkspaceClient data=\{workspaceData\} \/>/);
-  assert.match(workspace, /aria-pressed/);
-  assert.match(workspace, /Approval center/);
-  assert.match(workspace, /FLOW_STEPS/);
-  assert.match(workspace, /setSelected/);
+test("legacy recommendations are separated from current run-linked recommendations", () => {
+  const page = read(PAGE);
+  assert.match(page, /partitionRecommendationsByLink\(/);
+  assert.match(page, /legacyRecommendations=\{legacyRules\}/);
+  // Provenance link is stored on submit (source session id) so this split is real.
+  assert.match(read("src/lib/agent-join-service.ts"), /source_report_id: sourceSessionId/);
 });
 
-test("the Agents view is in the dashboard nav", () => {
-  const shell = read("src/components/product/ProductShell.tsx");
-  assert.match(shell, /\/dashboard\/agents/);
-  assert.match(shell, /"Agents"/);
+test("synthetic two-run proof is hidden by default and labeled not real data", () => {
+  const workspace = read(WORKSPACE);
+  assert.match(workspace, /Two-run proof appears after a later run loads an active rule and submits evidence\./);
+  assert.match(workspace, /Show synthetic example/);
+  assert.match(workspace, /not real data/);
+  // The demo only renders inside the opt-in <details> summary.
+  const summaryIdx = workspace.indexOf("Show synthetic example");
+  const demoIdx = workspace.indexOf("demoProof.rule");
+  assert.ok(summaryIdx > -1 && demoIdx > summaryIdx, "synthetic proof must render inside the opt-in details");
 });
 
-test("dashboard nav/settings uses a gear icon or accessible settings label", () => {
-  const shell = read("src/components/product/ProductShell.tsx");
+test("no dashboard copy implies legacy/synthetic/unlinked data is live or current", () => {
+  const text = (read(PAGE) + read(WORKSPACE)).toLowerCase();
+  assert.ok(text.includes("not real data"));
+  assert.ok(!/real example|live example|actual rule held/.test(text));
+});
+
+// ---------------------------------------------------------------------------
+// Navigation
+// ---------------------------------------------------------------------------
+
+test("dashboard nav includes Agent Workspace and an active-state indicator", () => {
+  const shell = read(SHELL);
+  assert.match(shell, /\["\/dashboard\/agents", "Agent Workspace", "agent"\]/);
+  assert.match(shell, /aria-current=\{active \? "page" : undefined\}/);
+});
+
+test("Settings uses a gear icon and an accessible Settings label", () => {
+  const shell = read(SHELL);
   assert.match(shell, /\["\/dashboard\/settings", "Settings", "settings"\]/);
-  assert.match(shell, /settings:\s*<><circle cx="9" cy="9" r="2\.5"\/><path d="M9 2\.5v2/);
+  assert.match(shell, /settings:\s*<><circle cx="9" cy="9" r="2\.5"\/>/);
   assert.match(shell, />\{label\}<\/span>/);
 });
 
 test("dashboard agent copy contains no overclaiming language", () => {
-  const page = read("src/app/dashboard/agents/page.tsx").toLowerCase();
+  const text = (read(PAGE) + read(WORKSPACE) + read(DATA)).toLowerCase();
   for (const phrase of FORBIDDEN_PROOF_PHRASES) {
-    assert.ok(!page.includes(phrase), `dashboard must not contain overclaim: "${phrase}"`);
+    assert.ok(!text.includes(phrase), `dashboard must not contain overclaim: "${phrase}"`);
   }
-  // Honest disclaimer present.
-  assert.match(read("src/app/dashboard/agents/page.tsx"), /does not guarantee improvement/i);
+  assert.match(read(PAGE), /does not guarantee improvement/i);
 });
 
 // ---------------------------------------------------------------------------
@@ -316,7 +230,6 @@ test("run status requires a Bearer token and a run_id", () => {
 test("GET /api/agent/runs is cookie-scoped to the signed-in user (not token)", () => {
   const route = read("src/app/api/agent/runs/route.ts");
   assert.match(route, /listAgentRunsForUser/);
-  // It must NOT authenticate by agent token — dashboard reads are the human's.
   assert.ok(!/authenticateAgent/.test(route));
 });
 
@@ -326,7 +239,6 @@ test("GET /api/agent/runs is cookie-scoped to the signed-in user (not token)", (
 
 test("a token can only update a run started by its own connection", () => {
   const svc = read("src/lib/agent-run-service.ts");
-  // requireOwnRun compares the run's connection_id to the authed agent's.
   assert.match(svc, /connection_id !== agent\.connectionId/);
   assert.match(svc, /belongs to another connection/);
 });
@@ -339,14 +251,12 @@ test("updateAgentRunStatus bumps last_seen_at and sets the phase", () => {
 
 test("run events are stored only through the redactor", () => {
   const svc = read("src/lib/agent-run-service.ts");
-  // The only insert into agent_run_events runs the message through redactRunEvent.
   assert.match(svc, /agent_run_events/);
-  // The insert wraps the message in redactRunEvent (never a raw message field).
   assert.match(svc, /message: message \? redactRunEvent\(message\) : null/);
 });
 
 // ---------------------------------------------------------------------------
-// Owner-scoped reads via RLS (a user cannot see another user's runs)
+// Owner-scoped reads via RLS
 // ---------------------------------------------------------------------------
 
 test("agent_runs RLS scopes reads to workspaces the user owns", () => {
@@ -359,14 +269,10 @@ test("agent_runs RLS scopes reads to workspaces the user owns", () => {
 });
 
 test("agent_runs migration stores no secret columns", () => {
-  // Check column definitions only — strip SQL comment lines (which legitimately
-  // describe what is NOT stored: tokens, local.json, claim URLs, setup codes).
   const sql = read("supabase-agent-runs.sql")
     .split("\n")
     .filter((line) => !line.trim().startsWith("--"))
     .join("\n")
-    // Drop single-quoted string literals (COMMENT bodies legitimately mention
-    // tokens/local.json/etc. as things that are NOT stored).
     .replace(/'[^']*'/g, "''")
     .toLowerCase();
   for (const banned of ["token", "setup_code", "claim_url", "local.json", "session_text", "source_code"]) {
@@ -380,9 +286,7 @@ test("agent_runs migration stores no secret columns", () => {
 
 test("agent-session recommendations are stored as needs_review, never auto-active", () => {
   const svc = read("src/lib/agent-join-service.ts");
-  // Forced needs_review on insert.
   assert.match(svc, /status:\s*"needs_review"/);
-  // Provenance preserved.
   assert.match(svc, /source_session_name/);
   assert.match(svc, /source_finding_id/);
   assert.match(svc, /evidence_summary/);
@@ -395,9 +299,16 @@ test("promote route promotes a recommended rule to active (human action only)", 
 });
 
 test("the agent rules response returns only active rules — so a promoted rule appears", () => {
-  const svc = read("src/lib/agent-join-service.ts");
-  // listActiveRulesForAgent filters status = active.
-  assert.match(svc, /\.eq\("status", "active"\)/);
+  assert.match(read("src/lib/agent-join-service.ts"), /\.eq\("status", "active"\)/);
+});
+
+test("promote button calls the existing API route and shows a clear failure", () => {
+  const button = read("src/components/product/PromoteRuleButton.tsx");
+  assert.match(button, /fetch\("\/api\/agent\/rules\/promote"/);
+  assert.match(button, /rule_id: ruleId/);
+  assert.match(button, /role="alert"/);
+  assert.match(button, /Could not promote this rule/);
+  assert.match(button, /Promote to active/);
 });
 
 // ---------------------------------------------------------------------------
@@ -409,6 +320,5 @@ test("session submit records recommendations, links the run, and stores Rule Hea
   assert.match(route, /recordRecommendedRulesForAgent/);
   assert.match(route, /linkSessionToRun/);
   assert.match(route, /rule_health/);
-  // human approval gate is untouched.
   assert.match(route, /human_approved_submission !== true/);
 });

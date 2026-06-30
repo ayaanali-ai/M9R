@@ -190,11 +190,18 @@ test("the honest verdict never contains overclaiming language across statuses", 
 });
 
 test("dashboard Product Trial copy contains no overclaiming", () => {
-  const page = read("src/app/dashboard/agents/page.tsx").toLowerCase();
+  // Proof now lives in the Agent Workspace client's Proof tab; scan both.
+  const text = (
+    read("src/app/dashboard/agents/page.tsx") + read("src/components/product/AgentWorkspaceClient.tsx")
+  ).toLowerCase();
   for (const phrase of FORBIDDEN_PROOF_PHRASES) {
-    assert.ok(!page.includes(phrase), `dashboard overclaim: "${phrase}"`);
+    assert.ok(!text.includes(phrase), `dashboard overclaim: "${phrase}"`);
   }
-  assert.match(read("src/app/dashboard/agents/page.tsx"), /Product Trial \/ Two-Run Feedback/);
+  // The conservative two-run proof empty-state copy is present in the client.
+  assert.match(
+    read("src/components/product/AgentWorkspaceClient.tsx"),
+    /Two-run proof appears after a later run loads an active rule and submits evidence\./,
+  );
 });
 
 test("CLI compare/proof prints server values and adds no overclaiming language", () => {

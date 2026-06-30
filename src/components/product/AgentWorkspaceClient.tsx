@@ -2,455 +2,47 @@
 
 import { useMemo, useState } from "react";
 import PromoteRuleButton from "@/components/product/PromoteRuleButton";
+import type { AgentView, WorkspaceStatus, WsRule, WsRun, WsSession, AgentKindKey } from "@/lib/agent-workspace-data";
 
-export type AgentKindKey = "all" | "claude-code" | "codex" | "cursor" | "opencode" | "other";
+/**
+ * AgentWorkspaceClient — the interactive command center.
+ * ----------------------------------------------------------------------------
+ * Organized by workflow, not DB nouns: pick an agent (left rail) → see its state
+ * via tabs (Now / Runs / Evidence / Rules / Proof) → approve evidence and promote
+ * rules from the right drawer → read Run B readiness. All data is real and
+ * owner-scoped (passed from the server). Legacy/unlinked/synthetic data is
+ * quarantined to an explicit, collapsed "Advanced / legacy data" section and a
+ * synthetic toggle — nothing here implies they are current activity.
+ */
 
-export type AgentLaneConnection = {
-  id: string;
-  agentKind: string;
-  repoHint: string;
-  liveness: "active" | "stale" | "not_seen";
-  livenessLabel: string;
-  lastSeenAt: string | null;
-};
+type Selected = AgentKindKey | "all";
+type Tab = "now" | "runs" | "evidence" | "rules" | "proof";
 
-export type AgentLaneRun = {
-  id: string;
-  agentKind: string | null;
-  repoHint: string | null;
-  taskTitle: string | null;
-  status: string;
-  currentPhase: string | null;
-  rulesLoadedCount: number;
-  latestSessionId: string | null;
-  lastSeenAt: string;
-};
-
-export type AgentLaneSession = {
-  id: string;
-  agentKind: string | null;
-  runId: string;
-  runTaskTitle: string | null;
-  sourceQuality: string | null;
-  parserConfidence: string | null;
-  findingsCount: number;
-  rulesGenerated: number;
-  summary: string | null;
-  createdAt: string;
-};
-
-export type AgentLaneRule = {
-  id: string;
-  sourceReportId: string | null;
-  sourceSessionName: string | null;
-  title: string;
-  ruleType: string;
-  confidence: string;
-  status: string;
-  evidenceSummary: string;
-  updatedAt: string;
-  promotedAt: string | null;
-};
-
-export type AgentWorkspaceData = {
-  connectedAgentsCount: number;
-  activeRunsCount: number;
-  pendingApprovalsCount: number;
-  rulesForReviewCount: number;
-  activeRulesCount: number;
-  connections: AgentLaneConnection[];
-  runs: AgentLaneRun[];
-  linkedSessions: AgentLaneSession[];
-  reviewRules: AgentLaneRule[];
-  legacyReviewRules: AgentLaneRule[];
-  activeRules: AgentLaneRule[];
-  legacySessionsCount: number;
-  legacyRecommendationsCount: number;
-};
-
-const AGENTS: Array<{ key: AgentKindKey; label: string; env: string }> = [
-  { key: "all", label: "All agents", env: "other" },
-  { key: "claude-code", label: "Claude Code", env: "claude-code" },
-  { key: "codex", label: "Codex", env: "codex" },
-  { key: "cursor", label: "Cursor", env: "cursor" },
-  { key: "opencode", label: "OpenCode", env: "other" },
-  { key: "other", label: "Other", env: "other" },
+const TABS: Array<{ key: Tab; label: string }> = [
+  { key: "now", label: "Now" },
+  { key: "runs", label: "Runs" },
+  { key: "evidence", label: "Evidence" },
+  { key: "rules", label: "Rules" },
+  { key: "proof", label: "Proof" },
 ];
 
-const FLOW_STEPS = ["Connected", "Run started", "Evidence submitted", "Rules reviewed", "Active rules", "Later proof"] as const;
-const DISCONNECTED_FLOW_STEPS = ["Not connected", "Run started", "Evidence submitted", "Rules reviewed", "Active rules", "Later proof"] as const;
-
-export default function AgentWorkspaceClient({ data }: { data: AgentWorkspaceData }) {
-  const [selected, setSelected] = useState<AgentKindKey>("all");
-  const visibleAgents = selected === "all" ? AGENTS.filter((a) => a.key !== "all") : AGENTS.filter((a) => a.key === selected);
-  const evidenceNoRule = data.linkedSessions.filter((s) => s.findingsCount > 0 && s.rulesGenerated === 0);
-
-  return (
-    <>
-      <div className="mt-5 grid gap-2 sm:grid-cols-2 xl:grid-cols-5">
-        <StatusTile label="Connected agents" value={data.connectedAgentsCount} />
-        <StatusTile label="Active runs" value={data.activeRunsCount} />
-        <StatusTile label="Pending approvals" value={data.pendingApprovalsCount} />
-        <StatusTile label="Rules for review" value={data.rulesForReviewCount} />
-        <StatusTile label="Active rules" value={data.activeRulesCount} />
-      </div>
-
-      <div className="mt-5 flex gap-1 overflow-x-auto rounded-lg bg-white/[0.025] p-1 shadow-[inset_0_0_0_1px_rgba(255,255,255,0.06)]">
-        {AGENTS.map((agent) => (
-          <button
-            key={agent.key}
-            type="button"
-            onClick={() => setSelected(agent.key)}
-            className={`shrink-0 rounded-md px-3 py-1.5 text-[12px] transition-colors ${
-              selected === agent.key ? "bg-white/[0.11] text-zinc-100" : "text-zinc-500 hover:bg-white/[0.05] hover:text-zinc-300"
-            }`}
-            aria-pressed={selected === agent.key}
-          >
-            {agent.label}
-          </button>
-        ))}
-      </div>
-
-      <section className="mt-5 rounded-xl bg-white/[0.025] p-4 shadow-[inset_0_0_0_1px_rgba(255,255,255,0.06)]">
-        <div className="flex flex-wrap items-end justify-between gap-3">
-          <div>
-            <h2 className="text-base font-semibold text-zinc-100">Approval center</h2>
-            <p className="mt-1 text-[12px] text-zinc-500">Human actions that unblock the agent loop.</p>
-          </div>
-          <Badge tone={data.rulesForReviewCount > 0 ? "review" : "none"}>
-            {data.rulesForReviewCount > 0 ? `${data.rulesForReviewCount} rule approval${data.rulesForReviewCount === 1 ? "" : "s"}` : "no rule approvals"}
-          </Badge>
-        </div>
-
-        <div className="mt-4 grid gap-3 lg:grid-cols-3">
-          <ApprovalColumn title="Connection approvals">
-            <p className="text-[12px] leading-relaxed text-zinc-500">
-              Pending agent claims are approved from their claim link. This workspace does not list
-              unapproved claims here because they are not workspace-bound until the human approves them.
-            </p>
-          </ApprovalColumn>
-
-          <ApprovalColumn title="Rule approvals">
-            {data.reviewRules.length > 0 ? (
-              <div className="space-y-2">
-                {data.reviewRules.slice(0, 4).map((rule) => (
-                  <RuleReviewCard key={rule.id} rule={rule} compact />
-                ))}
-              </div>
-            ) : (
-              <p className="text-[12px] text-zinc-500">No reviewed rule candidates are waiting.</p>
-            )}
-          </ApprovalColumn>
-
-          <ApprovalColumn title="Evidence review">
-            {evidenceNoRule.length > 0 ? (
-              <div className="space-y-2">
-                {evidenceNoRule.slice(0, 3).map((session) => (
-                  <div key={session.id} className="rounded-lg bg-white/[0.025] p-3">
-                    <div className="text-[12px] text-zinc-300">{session.runTaskTitle || session.summary || "Session evidence"}</div>
-                    <div className="mt-1 font-mono text-[10px] text-zinc-600">
-                      {session.findingsCount} findings · no rule promoted
-                    </div>
-                  </div>
-                ))}
-              </div>
-            ) : (
-              <p className="text-[12px] text-zinc-500">No run-linked evidence is waiting without a rule candidate.</p>
-            )}
-          </ApprovalColumn>
-        </div>
-      </section>
-
-      <section className="mt-5 space-y-3">
-        {visibleAgents.map((agent) => (
-          <AgentLane key={agent.key} agent={agent} data={data} />
-        ))}
-      </section>
-    </>
-  );
-}
-
-function AgentLane({
-  agent,
-  data,
-}: {
-  agent: { key: AgentKindKey; label: string; env: string };
-  data: AgentWorkspaceData;
-}) {
-  const [open, setOpen] = useState(agent.key === "codex" || agent.key === "claude-code");
-  const scoped = useMemo(() => scopeForAgent(agent.key, data), [agent.key, data]);
-  const latestRun = scoped.runs[0] ?? null;
-  const latestSession = scoped.sessions[0] ?? null;
-  const hasLaterProof = scoped.runs.some((r) => r.rulesLoadedCount > 0 && Boolean(r.latestSessionId));
-  const nextAction = nextRecommendedAction(scoped, hasLaterProof);
-  const command = `$env:OATHLOCK_AGENT_KIND="${agent.env}"; npx oathlock init`;
-  const flowSteps = scoped.connection ? FLOW_STEPS : DISCONNECTED_FLOW_STEPS;
-
-  return (
-    <article className="rounded-xl bg-white/[0.025] p-4 shadow-[inset_0_0_0_1px_rgba(255,255,255,0.06)]" data-agent-lane={agent.key}>
-      <button type="button" onClick={() => setOpen((v) => !v)} className="flex w-full items-start justify-between gap-4 text-left">
-        <div className="min-w-0">
-          <div className="flex flex-wrap items-center gap-2">
-            <h2 className="text-base font-semibold text-zinc-100">{agent.label}</h2>
-            <Badge tone={scoped.connection ? livenessTone(scoped.connection.liveness) : "none"}>
-              {scoped.connection?.livenessLabel ?? "not connected"}
-            </Badge>
-            {agent.key === "codex" && scoped.sessions.length > 0 && scoped.reviewRules.length > 0 && scoped.activeRules.length === 0 && (
-              <Badge tone="review">Run B blocked</Badge>
-            )}
-          </div>
-          <div className="mt-1 flex flex-wrap gap-x-3 font-mono text-[10px] text-zinc-600">
-            <span>{scoped.connection?.repoHint ?? "no connected repo"}</span>
-            <span>last seen {rel(scoped.connection?.lastSeenAt ?? null)}</span>
-            {latestRun && <span>run {shortId(latestRun.id)}</span>}
-          </div>
-        </div>
-        <span className="text-[11px] text-zinc-500">{open ? "Collapse" : "Expand"}</span>
-      </button>
-
-      <div className="mt-4 overflow-x-auto">
-        <div className="grid min-w-[760px] grid-cols-6 gap-2">
-          {flowSteps.map((step) => (
-            <FlowStep key={step} label={step} state={flowState(step, scoped, hasLaterProof)} />
-          ))}
-        </div>
-      </div>
-
-      {open && (
-        <div className="mt-4 grid gap-3 lg:grid-cols-[1.1fr_1fr_1fr]">
-          <div className="rounded-lg bg-black/10 p-3">
-            <div className="text-[10px] uppercase tracking-wide text-zinc-600">Current agent state</div>
-            {latestRun ? (
-              <div className="mt-2">
-                <div className="text-sm text-zinc-200">{latestRun.taskTitle || "Untitled run"}</div>
-                <div className="mt-1 flex flex-wrap gap-x-3 font-mono text-[10px] text-zinc-600">
-                  <span>{latestRun.status}</span>
-                  <span>{latestRun.currentPhase || "no phase"}</span>
-                  <span>{latestRun.rulesLoadedCount} rules loaded</span>
-                  <span>{rel(latestRun.lastSeenAt)}</span>
-                </div>
-              </div>
-            ) : scoped.connection ? (
-              <p className="mt-2 text-[12px] text-zinc-500">
-                No visible run yet. Run <Code>npx oathlock run start --task &quot;...&quot;</Code>.
-              </p>
-            ) : (
-              <div className="mt-2">
-                <p className="text-[12px] text-zinc-500">No data for this agent yet.</p>
-                <p className="mt-1 text-[12px] text-zinc-500">
-                  Connect this agent to start collecting approved session evidence.
-                </p>
-                <div className="mt-2 flex flex-wrap items-center gap-2">
-                  <Code>{command}</Code>
-                  <CopyButton text={command} />
-                </div>
-              </div>
-            )}
-          </div>
-
-          <div className="rounded-lg bg-black/10 p-3">
-            <div className="text-[10px] uppercase tracking-wide text-zinc-600">Latest evidence</div>
-            {latestSession ? (
-              <div className="mt-2">
-                <div className="text-sm text-zinc-200">{latestSession.runTaskTitle || latestSession.summary || "Submitted session"}</div>
-                <div className="mt-1 flex flex-wrap gap-x-3 font-mono text-[10px] text-zinc-600">
-                  <span>run {shortId(latestSession.runId)}</span>
-                  <span>{latestSession.sourceQuality || "unknown"} source</span>
-                  {latestSession.parserConfidence && <span>{latestSession.parserConfidence} parser</span>}
-                  <span>{latestSession.findingsCount} findings</span>
-                  <span>{latestSession.rulesGenerated > 0 ? `${latestSession.rulesGenerated} rule rec.` : "no rule recommended"}</span>
-                </div>
-              </div>
-            ) : (
-              <p className="mt-2 text-[12px] text-zinc-500">No run-linked submitted evidence yet.</p>
-            )}
-          </div>
-
-          <div className="rounded-lg bg-black/10 p-3">
-            <div className="text-[10px] uppercase tracking-wide text-zinc-600">Next action</div>
-            <p className="mt-2 text-sm text-zinc-300">{nextAction}</p>
-          </div>
-
-          {scoped.reviewRules.length > 0 && (
-            <div className="lg:col-span-3">
-              <div className="mb-2 text-[10px] uppercase tracking-wide text-zinc-600">Rules for review from this agent</div>
-              <div className="grid gap-2 lg:grid-cols-2">
-                {scoped.reviewRules.map((rule) => (
-                  <RuleReviewCard key={rule.id} rule={rule} />
-                ))}
-              </div>
-            </div>
-          )}
-
-          {scoped.activeRules.length > 0 && (
-            <div className="lg:col-span-3">
-              <div className="mb-2 text-[10px] uppercase tracking-wide text-zinc-600">Active rules for this workspace</div>
-              <div className="grid gap-2 lg:grid-cols-2">
-                {scoped.activeRules.slice(0, 4).map((rule) => (
-                  <RuleActiveCard key={rule.id} rule={rule} />
-                ))}
-              </div>
-            </div>
-          )}
-        </div>
-      )}
-    </article>
-  );
-}
-
-function scopeForAgent(kind: AgentKindKey, data: AgentWorkspaceData) {
-  const match = (value: string | null | undefined) => normalizeAgentKind(value) === kind;
-  const connection = data.connections.find((c) => match(c.agentKind)) ?? null;
-  const runs = data.runs.filter((r) => match(r.agentKind));
-  const sessions = data.linkedSessions.filter((s) => match(s.agentKind));
-  const sessionIds = new Set(sessions.map((s) => s.id));
-  const reviewRules = data.reviewRules.filter((r) => r.sourceReportId && sessionIds.has(r.sourceReportId));
-  const activeRules = data.activeRules;
-  return { connection, runs, sessions, reviewRules, activeRules };
-}
-
-function normalizeAgentKind(value: string | null | undefined): AgentKindKey {
-  const v = (value || "other").toLowerCase();
-  if (v === "claude-code" || v === "codex" || v === "cursor") return v;
-  if (v === "opencode" || v === "open-code") return "opencode";
-  return "other";
-}
-
-function flowState(
-  step: (typeof FLOW_STEPS)[number] | (typeof DISCONNECTED_FLOW_STEPS)[number],
-  scoped: ReturnType<typeof scopeForAgent>,
-  hasLaterProof: boolean,
-): "done" | "current" | "needs action" | "empty" {
-  if (step === "Not connected") return "needs action";
-  if (step === "Connected") return scoped.connection ? "done" : "needs action";
-  if (step === "Run started") return scoped.runs.length > 0 ? "done" : scoped.connection ? "needs action" : "empty";
-  if (step === "Evidence submitted") return scoped.sessions.length > 0 ? "done" : scoped.runs.length > 0 ? "current" : "empty";
-  if (step === "Rules reviewed") return scoped.reviewRules.length > 0 ? "needs action" : scoped.sessions.length > 0 ? "done" : "empty";
-  if (step === "Active rules") return scoped.activeRules.length > 0 ? "done" : scoped.reviewRules.length > 0 ? "needs action" : "empty";
-  return hasLaterProof ? "done" : scoped.activeRules.length > 0 ? "current" : "empty";
-}
-
-function nextRecommendedAction(scoped: ReturnType<typeof scopeForAgent>, hasLaterProof: boolean): string {
-  if (!scoped.connection) return "Connect this agent with the setup command.";
-  if (scoped.runs.length === 0) return "Start a visible run from the connected repo.";
-  if (scoped.sessions.length === 0) return "Submit approved, redacted evidence for the current run.";
-  if (scoped.reviewRules.length > 0) return "Review and promote a rule to active. Run B should wait.";
-  if (scoped.activeRules.length === 0) return "No active rule is available yet.";
-  if (!hasLaterProof) return "Start a later run after loading active rules, then submit evidence.";
-  return "Review the two-run proof.";
-}
-
-function RuleReviewCard({ rule, compact = false }: { rule: AgentLaneRule; compact?: boolean }) {
-  return (
-    <div className="rounded-lg bg-white/[0.025] p-3 shadow-[inset_0_0_0_1px_rgba(255,255,255,0.05)]">
-      <div className="flex items-start justify-between gap-3">
-        <div className="min-w-0">
-          <div className="flex flex-wrap items-center gap-2">
-            <div className="text-sm font-medium text-zinc-200">{rule.title}</div>
-            <Badge tone="review">needs review</Badge>
-          </div>
-          <div className="mt-1 flex flex-wrap gap-x-3 font-mono text-[10px] text-zinc-600">
-            <span>{rule.ruleType}</span>
-            <span>{rule.confidence} confidence</span>
-            {rule.sourceReportId && <span>session {shortId(rule.sourceReportId)}</span>}
-          </div>
-          {!compact && rule.evidenceSummary && <p className="mt-1.5 text-[11px] leading-relaxed text-zinc-500">{rule.evidenceSummary}</p>}
-        </div>
-        <PromoteRuleButton ruleId={rule.id} />
-      </div>
-    </div>
-  );
-}
-
-function RuleActiveCard({ rule }: { rule: AgentLaneRule }) {
-  return (
-    <div className="rounded-lg bg-white/[0.025] p-3 shadow-[inset_0_0_0_1px_rgba(255,255,255,0.05)]">
-      <div className="flex flex-wrap items-center gap-2">
-        <div className="text-sm font-medium text-zinc-200">{rule.title}</div>
-        <Badge tone="active">active</Badge>
-      </div>
-      <div className="mt-1 flex flex-wrap gap-x-3 font-mono text-[10px] text-zinc-600">
-        <span>{rule.ruleType}</span>
-        {rule.sourceReportId && <span>session {shortId(rule.sourceReportId)}</span>}
-        <span>updated {rel(rule.updatedAt)}</span>
-      </div>
-    </div>
-  );
-}
-
-function FlowStep({ label, state }: { label: string; state: "done" | "current" | "needs action" | "empty" }) {
-  const tone = {
-    done: "border-emerald-400/20 bg-emerald-400/[0.07] text-emerald-200",
-    current: "border-sky-400/20 bg-sky-400/[0.07] text-sky-200",
-    "needs action": "border-amber-400/20 bg-amber-400/[0.07] text-amber-200",
-    empty: "border-white/[0.08] bg-white/[0.02] text-zinc-500",
-  }[state];
-  return (
-    <div className={`rounded-lg border px-3 py-2 ${tone}`}>
-      <div className="text-[11px] font-medium">{label}</div>
-      <div className="mt-1 text-[10px] opacity-80">{state}</div>
-    </div>
-  );
-}
-
-function ApprovalColumn({ title, children }: { title: string; children: React.ReactNode }) {
-  return (
-    <div className="rounded-lg bg-black/10 p-3">
-      <div className="mb-2 text-[10px] uppercase tracking-wide text-zinc-600">{title}</div>
-      {children}
-    </div>
-  );
-}
-
-function StatusTile({ label, value }: { label: string; value: number }) {
-  return (
-    <div className="rounded-lg bg-white/[0.025] px-3 py-2 shadow-[inset_0_0_0_1px_rgba(255,255,255,0.06)]">
-      <div className="text-[10px] uppercase tracking-wide text-zinc-600">{label}</div>
-      <div className="mt-1 font-mono text-lg text-zinc-200">{value}</div>
-    </div>
-  );
-}
-
-const BADGE_TONE = {
+const LIVENESS_TONE: Record<string, string> = {
   active: "border-emerald-400/20 bg-emerald-400/[0.07] text-emerald-200",
-  review: "border-amber-400/20 bg-amber-400/[0.07] text-amber-200",
-  legacy: "border-white/[0.08] bg-white/[0.035] text-zinc-400",
   stale: "border-amber-400/20 bg-amber-400/[0.07] text-amber-200",
-  none: "border-white/[0.08] bg-white/[0.035] text-zinc-500",
-} as const;
-
-function Badge({ tone, children }: { tone: keyof typeof BADGE_TONE; children: React.ReactNode }) {
-  return <span className={`shrink-0 rounded-full border px-2 py-0.5 text-[10px] ${BADGE_TONE[tone]}`}>{children}</span>;
-}
-
-function livenessTone(liveness: AgentLaneConnection["liveness"]): keyof typeof BADGE_TONE {
-  return liveness === "active" ? "active" : liveness === "stale" ? "stale" : "none";
-}
-
-function Code({ children }: { children: React.ReactNode }) {
-  return <code className="rounded bg-white/[0.06] px-1.5 py-0.5 font-mono text-[11px] text-zinc-300">{children}</code>;
-}
-
-function CopyButton({ text }: { text: string }) {
-  const [copied, setCopied] = useState(false);
-  return (
-    <button
-      type="button"
-      onClick={async () => {
-        await navigator.clipboard?.writeText(text);
-        setCopied(true);
-        setTimeout(() => setCopied(false), 1200);
-      }}
-      className="rounded-md bg-white/[0.055] px-2 py-1 text-[10px] text-zinc-300 shadow-[inset_0_0_0_1px_rgba(255,255,255,0.07)] hover:bg-white/[0.1]"
-    >
-      {copied ? "Copied" : "Copy"}
-    </button>
-  );
-}
-
-function shortId(id: string): string {
-  return id.length > 8 ? id.slice(0, 8) : id;
-}
+  not_seen: "border-white/[0.08] bg-white/[0.04] text-zinc-400",
+  none: "border-white/[0.08] bg-white/[0.03] text-zinc-500",
+};
+const LIVENESS_LABEL: Record<string, string> = {
+  active: "Connected",
+  stale: "Stale",
+  not_seen: "Connected, not seen yet",
+  none: "Not connected",
+};
+const READINESS_TONE: Record<string, string> = {
+  ready: "border-emerald-400/25 bg-emerald-400/[0.08] text-emerald-200",
+  blocked: "border-red-400/25 bg-red-400/[0.08] text-red-200",
+  mismatch: "border-amber-400/25 bg-amber-400/[0.08] text-amber-200",
+};
 
 function rel(value: string | null): string {
   if (!value) return "never";
@@ -459,4 +51,547 @@ function rel(value: string | null): string {
   if (secs < 3600) return `${Math.floor(secs / 60)}m ago`;
   if (secs < 86400) return `${Math.floor(secs / 3600)}h ago`;
   return `${Math.floor(secs / 86400)}d ago`;
+}
+const short = (id: string) => (id.length > 8 ? id.slice(0, 8) : id);
+
+export interface DemoProofView {
+  rule: string;
+  health: string | null;
+  copy: string;
+}
+
+export default function AgentWorkspaceClient({
+  agents,
+  status,
+  activeRules,
+  legacyRecommendations,
+  legacySessions,
+  proof,
+  demoProof,
+  demoLabel,
+}: {
+  agents: AgentView[];
+  status: WorkspaceStatus;
+  activeRules: WsRule[];
+  legacyRecommendations: WsRule[];
+  legacySessions: WsSession[];
+  proof: { baseline_run_id: string; later_run_id: string; honest_verdict: string } | null;
+  demoProof: DemoProofView;
+  demoLabel: string;
+}) {
+  const [selected, setSelected] = useState<Selected>("all");
+  const [tab, setTab] = useState<Tab>("now");
+
+  const selectedAgent = selected === "all" ? null : agents.find((a) => a.key === selected) ?? null;
+  const allRuns = useMemo(() => agents.flatMap((a) => a.runs).sort(byLastSeen), [agents]);
+  const allSessions = useMemo(() => agents.flatMap((a) => a.sessions).sort(byCreated), [agents]);
+  const reviewRules = selectedAgent ? selectedAgent.reviewRules : agents.flatMap((a) => a.reviewRules);
+
+  return (
+    <div className="mt-5">
+      {/* Status strip — compact pills, not cards. */}
+      <div className="flex flex-wrap gap-2">
+        <StatusPill label="Connected agents" value={status.connectedAgents} />
+        <StatusPill label="Active runs" value={status.activeRuns} tone={status.activeRuns > 0 ? "live" : "neutral"} />
+        <StatusPill label="Needs approval" value={status.needsApproval} tone={status.needsApproval > 0 ? "warn" : "neutral"} />
+        <StatusPill label="Rules for review" value={status.rulesForReview} tone={status.rulesForReview > 0 ? "warn" : "neutral"} />
+        <StatusPill label="Active rules" value={status.activeRules} tone={status.activeRules > 0 ? "good" : "neutral"} />
+      </div>
+
+      <div className="mt-4 grid gap-4 lg:grid-cols-[200px_1fr_300px]">
+        {/* 1. Agent rail */}
+        <nav aria-label="Agents" className="space-y-1.5">
+          <AgentRailItem label="All agents" initial="◆" selected={selected === "all"} onClick={() => setSelected("all")} sub={`${status.connectedAgents} connected`} />
+          {agents.map((a) => (
+            <AgentRailItem
+              key={a.key}
+              label={a.label}
+              initial={a.initial}
+              selected={selected === a.key}
+              onClick={() => { setSelected(a.key); setTab("now"); }}
+              liveness={a.liveness}
+              pending={a.pendingApprovals}
+              activeRules={a.activeRulesCount}
+              sub={a.connected ? `seen ${rel(a.lastSeenAt)}` : "not connected"}
+            />
+          ))}
+        </nav>
+
+        {/* 2. Center detail */}
+        <section className="min-w-0">
+          <div className="flex gap-1 border-b border-white/[0.06]" role="tablist" aria-label="Agent detail">
+            {TABS.map((t) => (
+              <button
+                key={t.key}
+                type="button"
+                role="tab"
+                aria-selected={tab === t.key}
+                onClick={() => setTab(t.key)}
+                className={`-mb-px border-b-2 px-3 py-2 text-[12px] transition-colors ${
+                  tab === t.key ? "border-emerald-400/70 text-zinc-100" : "border-transparent text-zinc-500 hover:text-zinc-300"
+                }`}
+              >
+                {t.label}
+              </button>
+            ))}
+          </div>
+
+          <div className="mt-4">
+            {selectedAgent ? (
+              <AgentDetail agent={selectedAgent} tab={tab} activeRules={activeRules} proof={proof} demoProof={demoProof} demoLabel={demoLabel} />
+            ) : (
+              <AllAgentsDetail tab={tab} agents={agents} allRuns={allRuns} allSessions={allSessions} activeRules={activeRules} proof={proof} demoProof={demoProof} demoLabel={demoLabel} />
+            )}
+          </div>
+        </section>
+
+        {/* 3. Approval drawer */}
+        <aside aria-label="Needs approval" className="space-y-3">
+          <h2 className="text-sm font-semibold text-zinc-200">Needs approval</h2>
+          <Drawer title="Connection approvals">
+            <p className="text-[11px] leading-relaxed text-zinc-500">
+              Connections are approved in the browser when an agent runs <Cmd>npx oathlock init</Cmd>. Nothing to approve here.
+            </p>
+          </Drawer>
+          <Drawer title={`Rule approvals (${reviewRules.length})`}>
+            {reviewRules.length > 0 ? (
+              <div className="space-y-2">{reviewRules.map((r) => <ReviewRuleCard key={r.id} rule={r} />)}</div>
+            ) : (
+              <p className="text-[11px] leading-relaxed text-zinc-500">
+                No pending approvals{selectedAgent ? " for this agent" : ""}. Next action depends on the selected agent state.
+              </p>
+            )}
+          </Drawer>
+          <Drawer title="Evidence needing review">
+            {(selectedAgent?.sessions ?? allSessions).length > 0 ? (
+              <p className="text-[11px] leading-relaxed text-zinc-500">Open the Evidence tab to review source quality and findings before promoting a recommendation.</p>
+            ) : (
+              <p className="text-[11px] leading-relaxed text-zinc-500">No run-linked evidence yet.</p>
+            )}
+          </Drawer>
+        </aside>
+      </div>
+
+      {/* Advanced / legacy data — collapsed, at the bottom, clearly labeled. */}
+      {(legacyRecommendations.length > 0 || legacySessions.length > 0) && (
+        <details className="mt-6 rounded-xl border border-dashed border-white/10 p-4">
+          <summary className="cursor-pointer text-[12px] font-medium text-zinc-400">
+            Advanced / legacy data ({legacyRecommendations.length + legacySessions.length})
+          </summary>
+          <p className="mt-2 text-[11px] leading-relaxed text-zinc-600">
+            These older submissions are not attached to a visible agent run. They are hidden from the
+            main workspace so old tests are not mistaken for current activity.
+          </p>
+          {legacyRecommendations.length > 0 && (
+            <div className="mt-3">
+              <div className="mb-1 text-[10px] uppercase tracking-wide text-zinc-600">Legacy recommendations</div>
+              <div className="space-y-2">
+                {legacyRecommendations.map((r) => (
+                  <div key={r.id} className="flex items-start justify-between gap-3 rounded-lg bg-white/[0.02] p-3">
+                    <div className="min-w-0">
+                      <div className="text-sm text-zinc-300">{r.title}</div>
+                      <div className="mt-1 font-mono text-[10px] text-zinc-600">{r.ruleType} · legacy / unlinked</div>
+                    </div>
+                    <PromoteRuleButton ruleId={r.id} />
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+          {legacySessions.length > 0 && (
+            <div className="mt-3">
+              <div className="mb-1 text-[10px] uppercase tracking-wide text-zinc-600">Legacy / unlinked sessions</div>
+              <div className="space-y-2">
+                {legacySessions.map((s) => (
+                  <div key={s.id} className="rounded-lg bg-white/[0.02] p-3">
+                    <div className="truncate text-sm text-zinc-400">{s.summary || "Session"}</div>
+                    <div className="mt-1 font-mono text-[10px] text-zinc-600">
+                      id {short(s.id)} · source: {s.source_quality || "unknown"} · {s.findings_count ?? 0} findings · unlinked session
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+        </details>
+      )}
+    </div>
+  );
+}
+
+// ---------------------------------------------------------------------------
+// Center detail
+// ---------------------------------------------------------------------------
+
+function AgentDetail({ agent, tab, activeRules, proof, demoProof, demoLabel }: {
+  agent: AgentView; tab: Tab; activeRules: WsRule[];
+  proof: { baseline_run_id: string; later_run_id: string; honest_verdict: string } | null;
+  demoProof: DemoProofView; demoLabel: string;
+}) {
+  return (
+    <div>
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div>
+          <h2 className="text-lg font-semibold text-zinc-100">{agent.label}</h2>
+          <div className="mt-0.5 text-[12px] text-zinc-500">
+            {agent.connected
+              ? <span>{LIVENESS_LABEL[agent.liveness]} · {agent.repoHint || "workspace"} · last seen {rel(agent.lastSeenAt)}</span>
+              : <span>Not connected</span>}
+          </div>
+        </div>
+        <ReadinessBadge readiness={agent.readiness} />
+      </div>
+
+      {!agent.connected && <NotConnected agentKey={agent.key} setupCommand={agent.setupCommand} />}
+
+      <WorkflowSteps agent={agent} />
+
+      <div className="mt-5">
+        {tab === "now" && <NowTab agent={agent} />}
+        {tab === "runs" && <RunsList runs={agent.runs} emptyHint="No runs for this agent yet. Start one with npx oathlock run start." />}
+        {tab === "evidence" && <EvidenceList sessions={agent.sessions} />}
+        {tab === "rules" && <RulesTab reviewRules={agent.reviewRules} activeRules={activeRules} />}
+        {tab === "proof" && <ProofTab proof={proof} demoProof={demoProof} demoLabel={demoLabel} />}
+      </div>
+    </div>
+  );
+}
+
+function AllAgentsDetail({ tab, agents, allRuns, allSessions, activeRules, proof, demoProof, demoLabel }: {
+  tab: Tab; agents: AgentView[]; allRuns: WsRun[]; allSessions: WsSession[]; activeRules: WsRule[];
+  proof: { baseline_run_id: string; later_run_id: string; honest_verdict: string } | null;
+  demoProof: DemoProofView; demoLabel: string;
+}) {
+  return (
+    <div>
+      <h2 className="text-lg font-semibold text-zinc-100">All agents</h2>
+      <p className="mt-0.5 text-[12px] text-zinc-500">Pick an agent on the left to focus its workspace. Below is the workspace across all agents.</p>
+      <div className="mt-5">
+        {tab === "now" && (
+          <div className="grid gap-2 sm:grid-cols-2">
+            {agents.map((a) => (
+              <div key={a.key} className="rounded-lg bg-white/[0.025] p-3 shadow-[inset_0_0_0_1px_rgba(255,255,255,0.06)]">
+                <div className="flex items-center justify-between">
+                  <span className="text-sm font-medium text-zinc-200">{a.label}</span>
+                  <span className={`rounded-full border px-2 py-0.5 text-[10px] ${LIVENESS_TONE[a.liveness]}`}>{LIVENESS_LABEL[a.liveness]}</span>
+                </div>
+                <div className="mt-1 font-mono text-[10px] text-zinc-600">{a.runs.length} runs · {a.pendingApprovals} to review · {a.activeRulesCount} active rules</div>
+              </div>
+            ))}
+          </div>
+        )}
+        {tab === "runs" && <RunsList runs={allRuns} emptyHint="No runs yet. Start one with npx oathlock run start." />}
+        {tab === "evidence" && <EvidenceList sessions={allSessions} />}
+        {tab === "rules" && <RulesTab reviewRules={agents.flatMap((a) => a.reviewRules)} activeRules={activeRules} />}
+        {tab === "proof" && <ProofTab proof={proof} demoProof={demoProof} demoLabel={demoLabel} />}
+      </div>
+    </div>
+  );
+}
+
+// ---------------------------------------------------------------------------
+// Tabs
+// ---------------------------------------------------------------------------
+
+function NowTab({ agent }: { agent: AgentView }) {
+  const latest = agent.runs[0];
+  const latestSession = agent.sessions[0];
+  return (
+    <div className="grid gap-3 sm:grid-cols-2">
+      <MiniPanel title="Current run state">
+        {latest
+          ? <p className="text-[12px] text-zinc-400">{latest.task_title || "Run"} — <span className="text-zinc-300">{latest.status}</span>{latest.current_phase ? `, phase: ${latest.current_phase}` : ""}</p>
+          : <p className="text-[12px] text-zinc-500">No runs yet.</p>}
+      </MiniPanel>
+      <MiniPanel title="Next recommended action"><p className="text-[12px] text-zinc-400">{nextAction(agent)}</p></MiniPanel>
+      <MiniPanel title="Approval queue">
+        <p className="text-[12px] text-zinc-400">{agent.pendingApprovals > 0 ? `${agent.pendingApprovals} rule(s) to review (see the right drawer).` : "Nothing waiting on approval."}</p>
+      </MiniPanel>
+      <MiniPanel title="Active rules">
+        <p className="text-[12px] text-zinc-400">{agent.activeRulesCount} active workspace rule(s) returned by <Cmd>npx oathlock rules</Cmd>.</p>
+      </MiniPanel>
+      <MiniPanel title="Latest run-linked session">
+        {latestSession
+          ? <p className="text-[12px] text-zinc-400">{latestSession.summary || "Session"} · source: {latestSession.source_quality || "unknown"} · {latestSession.findings_count ?? 0} findings</p>
+          : <p className="text-[12px] text-zinc-500">No run-linked session yet.</p>}
+      </MiniPanel>
+      <MiniPanel title="Run B readiness">
+        <ReadinessBadge readiness={agent.readiness} />
+        <p className="mt-1 text-[11px] leading-relaxed text-zinc-500">{agent.readiness.detail}</p>
+      </MiniPanel>
+    </div>
+  );
+}
+
+function RunsList({ runs, emptyHint }: { runs: WsRun[]; emptyHint: string }) {
+  if (runs.length === 0) return <Empty>{emptyHint}</Empty>;
+  return (
+    <div className="space-y-2">
+      {runs.map((r) => (
+        <div key={r.id} className="rounded-lg bg-white/[0.025] p-3 shadow-[inset_0_0_0_1px_rgba(255,255,255,0.06)]">
+          <div className="flex items-start justify-between gap-2">
+            <div className="truncate text-sm text-zinc-200">{r.task_title || "Run"}</div>
+            <span className="shrink-0 rounded-full border border-white/[0.08] bg-white/[0.035] px-2 py-0.5 text-[10px] text-zinc-400">{r.status}</span>
+          </div>
+          <div className="mt-1 flex flex-wrap gap-x-3 font-mono text-[10px] text-zinc-600">
+            <span>run {short(r.id)}</span>
+            <span>{r.current_phase ? `phase: ${r.current_phase}` : "—"}</span>
+            <span>{r.rules_loaded_count} rules loaded</span>
+            <span>seen {rel(r.last_seen_at)}</span>
+          </div>
+        </div>
+      ))}
+    </div>
+  );
+}
+
+function EvidenceList({ sessions }: { sessions: WsSession[] }) {
+  if (sessions.length === 0)
+    return <Empty>No run-linked sessions yet. Approved submissions appear here after npx oathlock submit-session completes inside a visible run.</Empty>;
+  return (
+    <div className="space-y-2">
+      {sessions.map((s) => (
+        <div key={s.id} className="rounded-lg bg-white/[0.025] p-3 shadow-[inset_0_0_0_1px_rgba(255,255,255,0.06)]">
+          <div className="flex items-start justify-between gap-2">
+            <div className="truncate text-sm text-zinc-200">{s.summary || "Session analyzed"}</div>
+            {s.runId && <span className="shrink-0 rounded-full border border-sky-400/20 bg-sky-400/[0.07] px-2 py-0.5 text-[10px] text-sky-200">run {short(s.runId)}</span>}
+          </div>
+          <div className="mt-1 flex flex-wrap gap-x-3 font-mono text-[10px] text-zinc-600">
+            <span>source: {s.source_quality || "unknown"}</span>
+            <span>{s.findings_count ?? 0} findings</span>
+            <span>{(s.rules_generated ?? 0) > 0 ? `${s.rules_generated} rule rec.` : "no rule recommended"}</span>
+          </div>
+        </div>
+      ))}
+    </div>
+  );
+}
+
+function RulesTab({ reviewRules, activeRules }: { reviewRules: WsRule[]; activeRules: WsRule[] }) {
+  return (
+    <div className="space-y-4">
+      <div>
+        <div className="mb-1 text-[12px] font-semibold text-zinc-200">Rules for review</div>
+        <p className="mb-2 text-[11px] text-zinc-500">Review these before making them active.</p>
+        {reviewRules.length > 0
+          ? <div className="space-y-2">{reviewRules.map((r) => <ReviewRuleCard key={r.id} rule={r} />)}</div>
+          : <Empty>No run-linked rules to review yet.</Empty>}
+      </div>
+      <div>
+        <div className="mb-1 text-[12px] font-semibold text-zinc-200">Active rules</div>
+        <p className="mb-2 text-[11px] text-zinc-500">These are the rules returned by <Cmd>npx oathlock rules</Cmd>.</p>
+        {activeRules.length > 0 ? (
+          <div className="space-y-2">
+            {activeRules.map((r) => (
+              <div key={r.id} className="rounded-lg border border-emerald-400/15 bg-emerald-400/[0.04] p-3">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-sm font-medium text-zinc-100">{r.title}</span>
+                  <span className="shrink-0 rounded-full border border-emerald-400/25 bg-emerald-400/[0.08] px-2 py-0.5 text-[10px] text-emerald-200">Active</span>
+                </div>
+                <div className="mt-1 font-mono text-[10px] text-zinc-500">{r.ruleType}{r.promotedAt ? ` · promoted ${rel(r.promotedAt)}` : ""}</div>
+              </div>
+            ))}
+          </div>
+        ) : (
+          <Empty>No active rules yet. Promote a reviewed rule to make it available to agents.</Empty>
+        )}
+      </div>
+    </div>
+  );
+}
+
+function ProofTab({ proof, demoProof, demoLabel }: {
+  proof: { baseline_run_id: string; later_run_id: string; honest_verdict: string } | null;
+  demoProof: DemoProofView; demoLabel: string;
+}) {
+  if (proof) {
+    return (
+      <div className="rounded-lg bg-white/[0.025] p-3 text-[12px] text-zinc-400 shadow-[inset_0_0_0_1px_rgba(255,255,255,0.06)]">
+        <div className="text-zinc-300">Run A {short(proof.baseline_run_id)} → Run B {short(proof.later_run_id)}</div>
+        <p className="mt-1 leading-relaxed">{proof.honest_verdict}</p>
+      </div>
+    );
+  }
+  return (
+    <>
+      <Empty>Two-run proof appears after a later run loads an active rule and submits evidence.</Empty>
+      <details className="mt-3 rounded-lg border border-dashed border-white/10 p-3">
+        <summary className="cursor-pointer text-[11px] text-zinc-500">Show synthetic example</summary>
+        <div className="mt-2">
+          <span className="inline-flex rounded-full border border-amber-400/20 bg-amber-400/[0.07] px-2 py-0.5 text-[10px] text-amber-200">{demoLabel} — not real data</span>
+          <div className="mt-2 text-[12px] text-zinc-400">
+            <div className="text-zinc-300">{demoProof.rule}</div>
+            <p className="mt-1">{demoProof.copy}</p>
+          </div>
+        </div>
+      </details>
+    </>
+  );
+}
+
+// ---------------------------------------------------------------------------
+// Shared bits
+// ---------------------------------------------------------------------------
+
+function nextAction(agent: AgentView): string {
+  if (!agent.connected) return `Connect this agent: ${agent.setupCommand}`;
+  if (agent.pendingApprovals > 0) return "Review and promote a recommended rule in the right drawer.";
+  if (agent.readiness.state === "blocked") return "No active rules yet — submit an evidence run that produces a recommendation.";
+  if (agent.readiness.state === "mismatch") return "Run npx oathlock rules again so the agent loads the active rules.";
+  return "Ready for a later run: npx oathlock run start, then npx oathlock rules.";
+}
+
+function byLastSeen(a: WsRun, b: WsRun) { return new Date(b.last_seen_at).getTime() - new Date(a.last_seen_at).getTime(); }
+function byCreated(a: WsSession, b: WsSession) { return new Date(b.created_at).getTime() - new Date(a.created_at).getTime(); }
+
+function StatusPill({ label, value, tone = "neutral" }: { label: string; value: number; tone?: "neutral" | "good" | "warn" | "live" }) {
+  const toneCls = tone === "good" ? "text-emerald-300" : tone === "warn" ? "text-amber-300" : tone === "live" ? "text-sky-300" : "text-zinc-300";
+  return (
+    <div className="inline-flex items-center gap-2 rounded-full bg-white/[0.04] px-3 py-1 shadow-[inset_0_0_0_1px_rgba(255,255,255,0.06)]">
+      <span className="text-[10px] uppercase tracking-wide text-zinc-500">{label}</span>
+      <span className={`text-[12px] font-semibold tabular-nums ${toneCls}`}>{value}</span>
+    </div>
+  );
+}
+
+function AgentRailItem({ label, initial, selected, onClick, liveness, pending, activeRules, sub }: {
+  label: string; initial: string; selected: boolean; onClick: () => void;
+  liveness?: string; pending?: number; activeRules?: number; sub: string;
+}) {
+  return (
+    <button
+      type="button"
+      onClick={onClick}
+      aria-pressed={selected}
+      className={`w-full rounded-lg p-2.5 text-left transition-all hover:-translate-y-px hover:bg-white/[0.05] ${
+        selected ? "bg-white/[0.06] shadow-[inset_0_0_0_1px_rgba(110,231,183,0.25)]" : "shadow-[inset_0_0_0_1px_rgba(255,255,255,0.05)]"
+      }`}
+    >
+      <div className="flex items-center gap-2">
+        <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-md bg-white/[0.06] text-[10px] font-semibold text-zinc-300">{initial}</span>
+        <span className="truncate text-[13px] font-medium text-zinc-200">{label}</span>
+        {liveness && <span className={`ml-auto h-1.5 w-1.5 rounded-full ${liveness === "active" ? "bg-emerald-400" : liveness === "stale" ? "bg-amber-400" : "bg-zinc-600"}`} aria-hidden />}
+      </div>
+      <div className="mt-1 flex items-center gap-2 pl-8 font-mono text-[9px] text-zinc-600">
+        <span>{sub}</span>
+        {typeof pending === "number" && pending > 0 && <span className="text-amber-300/80">{pending} to review</span>}
+        {typeof activeRules === "number" && activeRules > 0 && <span className="text-emerald-300/70">{activeRules} active</span>}
+      </div>
+    </button>
+  );
+}
+
+function ReadinessBadge({ readiness }: { readiness: AgentView["readiness"] }) {
+  return <span className={`inline-flex rounded-full border px-2.5 py-1 text-[11px] font-medium ${READINESS_TONE[readiness.state]}`}>{readiness.title}</span>;
+}
+
+function NotConnected({ agentKey, setupCommand }: { agentKey: string; setupCommand: string }) {
+  return (
+    <div className="mt-3 rounded-lg border border-white/[0.08] bg-white/[0.02] p-3">
+      <div className="text-sm font-medium text-zinc-200">Not connected</div>
+      <p className="mt-1 text-[12px] text-zinc-500">Connect this agent to start collecting approved session evidence.</p>
+      <div className="mt-2 flex items-center gap-2">
+        <code className="flex-1 truncate rounded bg-black/30 px-2 py-1 font-mono text-[11px] text-zinc-300">{setupCommand}</code>
+        <CopyButton text={setupCommand} label={`Copy ${agentKey} setup command`} />
+      </div>
+    </div>
+  );
+}
+
+function WorkflowSteps({ agent }: { agent: AgentView }) {
+  const hasRun = agent.runs.length > 0;
+  const hasSession = agent.sessions.length > 0;
+  const hasReview = agent.reviewRules.length > 0;
+  const hasActive = agent.activeRulesCount > 0;
+  const steps: Array<{ label: string; state: "done" | "current" | "needs" | "blocked" | "empty" }> = [
+    { label: "Connect agent", state: agent.connected ? "done" : "needs" },
+    { label: "Start run", state: hasRun ? "done" : agent.connected ? "current" : "empty" },
+    { label: "Submit evidence", state: hasSession ? "done" : hasRun ? "current" : "empty" },
+    { label: "Review rules", state: hasReview ? "needs" : hasSession ? "current" : "empty" },
+    { label: "Active rules", state: hasActive ? "done" : hasReview ? "current" : "empty" },
+    { label: "Later proof", state: hasActive ? "current" : "blocked" },
+  ];
+  const tone: Record<string, string> = {
+    done: "text-emerald-300 border-emerald-400/25 bg-emerald-400/[0.06]",
+    current: "text-sky-300 border-sky-400/25 bg-sky-400/[0.06]",
+    needs: "text-amber-300 border-amber-400/25 bg-amber-400/[0.06]",
+    blocked: "text-red-300 border-red-400/20 bg-red-400/[0.05]",
+    empty: "text-zinc-500 border-white/[0.07] bg-white/[0.02]",
+  };
+  return (
+    <ol className="mt-4 flex flex-wrap gap-1.5">
+      {steps.map((s, i) => (
+        <li key={s.label} className={`rounded-full border px-2.5 py-1 text-[10px] ${tone[s.state]}`}>{i + 1}. {s.label}</li>
+      ))}
+    </ol>
+  );
+}
+
+function ReviewRuleCard({ rule }: { rule: WsRule }) {
+  return (
+    <div className="rounded-lg bg-white/[0.03] p-3 shadow-[inset_0_0_0_1px_rgba(255,255,255,0.06)]">
+      <div className="flex items-start justify-between gap-3">
+        <div className="min-w-0">
+          <div className="text-sm font-medium text-zinc-100">{rule.title}</div>
+          <div className="mt-1 flex flex-wrap items-center gap-1.5">
+            <Badge tone="warn">Needs review</Badge>
+            <Badge tone="neutral">{rule.sourceSessionName ? rule.sourceSessionName : "agent session"}</Badge>
+            {rule.sourceReportId && <Badge tone="sky">src {short(rule.sourceReportId)}</Badge>}
+          </div>
+          {rule.evidenceSummary && <p className="mt-1.5 text-[11px] leading-relaxed text-zinc-500">{rule.evidenceSummary}</p>}
+          <p className="mt-1.5 text-[10px] text-zinc-600">Active rules are fetched by agents during npx oathlock rules.</p>
+        </div>
+        <PromoteRuleButton ruleId={rule.id} />
+      </div>
+    </div>
+  );
+}
+
+function CopyButton({ text, label }: { text: string; label: string }) {
+  const [copied, setCopied] = useState(false);
+  return (
+    <button
+      type="button"
+      aria-label={label}
+      onClick={async () => {
+        try { await navigator.clipboard.writeText(text); setCopied(true); setTimeout(() => setCopied(false), 1500); } catch { /* clipboard unavailable */ }
+      }}
+      className="shrink-0 rounded-md bg-white/[0.06] px-2 py-1 text-[10px] text-zinc-300 transition-colors hover:bg-white/[0.12]"
+    >
+      {copied ? "Copied" : "Copy"}
+    </button>
+  );
+}
+
+function Drawer({ title, children }: { title: string; children: React.ReactNode }) {
+  return (
+    <div className="rounded-xl bg-white/[0.025] p-3 shadow-[inset_0_0_0_1px_rgba(255,255,255,0.06)]">
+      <div className="mb-2 text-[11px] font-semibold uppercase tracking-wide text-zinc-500">{title}</div>
+      {children}
+    </div>
+  );
+}
+
+function MiniPanel({ title, children }: { title: string; children: React.ReactNode }) {
+  return (
+    <div className="rounded-lg bg-white/[0.025] p-3 shadow-[inset_0_0_0_1px_rgba(255,255,255,0.06)]">
+      <div className="mb-1 text-[10px] uppercase tracking-wide text-zinc-600">{title}</div>
+      {children}
+    </div>
+  );
+}
+
+function Badge({ tone, children }: { tone: "warn" | "neutral" | "sky"; children: React.ReactNode }) {
+  const cls = tone === "warn" ? "border-amber-400/20 bg-amber-400/[0.07] text-amber-200"
+    : tone === "sky" ? "border-sky-400/20 bg-sky-400/[0.07] text-sky-200"
+    : "border-white/[0.08] bg-white/[0.04] text-zinc-400";
+  return <span className={`rounded-full border px-1.5 py-0.5 text-[9px] ${cls}`}>{children}</span>;
+}
+
+function Empty({ children }: { children: React.ReactNode }) {
+  return <p className="text-[12px] leading-relaxed text-zinc-500">{children}</p>;
+}
+
+function Cmd({ children }: { children: React.ReactNode }) {
+  return <code className="rounded bg-white/[0.06] px-1 py-0.5 font-mono text-[11px] text-zinc-300">{children}</code>;
 }
