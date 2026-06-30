@@ -243,6 +243,7 @@ export async function linkSessionToRun(
 export interface DashboardRun {
   id: string;
   connection_id: string;
+  workspace_id: string;
   agent_kind: string | null;
   repo_hint: string | null;
   task_title: string | null;
@@ -256,6 +257,52 @@ export interface DashboardRun {
   last_seen_at: string;
   completed_at: string | null;
   error_message: string | null;
+}
+
+async function sameOwnerWorkspaces(workspaceA: string, workspaceB: string): Promise<boolean> {
+  if (!workspaceA || !workspaceB) return false;
+  if (workspaceA === workspaceB) return true;
+  const db = requireService();
+  const { data, error } = await db
+    .from("projects")
+    .select("id, owner_id")
+    .in("id", [workspaceA, workspaceB])
+    .is("deleted_at", null);
+  if (error) {
+    console.error("compare workspace owner lookup failed:", error.message, error.code);
+    throw new AgentJoinError("Could not verify run workspace ownership.", "COMPARE_SCOPE_FAILED", 500);
+  }
+  const rows = (data ?? []) as Array<{ id: string; owner_id: string | null }>;
+  const owners = rows.map((r) => r.owner_id).filter(Boolean);
+  return rows.length === 2 && owners.length === 2 && new Set(owners).size === 1;
+}
+
+async function hasRuleLineageFromBaselineToLater(runA: DashboardRun, runB: DashboardRun): Promise<boolean> {
+  const sourceSessionId = runA.latest_session_id?.trim();
+  if (!sourceSessionId || !runB.rule_health?.evaluated) return false;
+  const evaluatedTitles = new Set(
+    (runB.rule_health.items ?? [])
+      .map((it) => (it.title ?? "").trim().toLowerCase())
+      .filter(Boolean),
+  );
+  if (evaluatedTitles.size === 0) return false;
+
+  const db = requireService();
+  const { data, error } = await db
+    .from("workspace_rules")
+    .select("id, title, workspace_id, source_report_id, status")
+    .eq("workspace_id", runB.workspace_id)
+    .eq("source_report_id", sourceSessionId)
+    .eq("status", "active")
+    .is("deleted_at", null);
+  if (error) {
+    console.error("compare rule lineage lookup failed:", error.message, error.code);
+    throw new AgentJoinError("Could not verify rule lineage for these runs.", "COMPARE_LINEAGE_FAILED", 500);
+  }
+
+  return ((data ?? []) as Array<{ title: string | null }>).some((r) =>
+    evaluatedTitles.has((r.title ?? "").trim().toLowerCase()),
+  );
 }
 
 /**
@@ -336,7 +383,10 @@ export function comparisonFromRuns(runA: DashboardRun, runB: DashboardRun): Prod
 
 /**
  * Compare two runs for a Bearer-authenticated agent (the `oathlock compare`
- * command). Both runs must belong to the token's own workspace.
+ * command). Same-connection remains valid, but reconnecting an agent should not
+ * break proof: same-workspace runs are allowed across connections. Different
+ * workspaces require same-owner rule lineage from the baseline session to an
+ * active rule evaluated by the later run.
  */
 export async function compareAgentRuns(
   agent: AuthedAgent,
@@ -350,9 +400,21 @@ export async function compareAgentRuns(
   const runA = rows.find((r) => r.id === baselineRunId);
   const runB = rows.find((r) => r.id === laterRunId);
   if (!runA || !runB) throw new AgentJoinError("One or both runs were not found.", "NOT_FOUND", 404);
-  // Scope: the token can only compare runs started by its OWN connection.
-  if (runA.connection_id !== agent.connectionId || runB.connection_id !== agent.connectionId) {
-    throw new AgentJoinError("These runs belong to another connection.", "FORBIDDEN", 403);
+  const sameConnection = runA.connection_id === agent.connectionId && runB.connection_id === agent.connectionId;
+  const sameWorkspace = runA.workspace_id === agent.workspaceId && runB.workspace_id === agent.workspaceId;
+  if (!sameConnection && !sameWorkspace) {
+    const laterInAgentWorkspace = runB.workspace_id === agent.workspaceId;
+    const lineageAllowed =
+      laterInAgentWorkspace &&
+      (await sameOwnerWorkspaces(runA.workspace_id, runB.workspace_id)) &&
+      (await hasRuleLineageFromBaselineToLater(runA, runB));
+    if (!lineageAllowed) {
+      throw new AgentJoinError(
+        "These runs are not in the same workspace or approved rule lineage.",
+        "FORBIDDEN",
+        403,
+      );
+    }
   }
   return comparisonFromRuns(runA, runB);
 }

@@ -313,6 +313,28 @@ test("a token can only update a run started by its own connection", () => {
   assert.match(svc, /belongs to another connection/);
 });
 
+test("compare allows same-connection and same-workspace different-connection runs", () => {
+  const svc = read("src/lib/agent-run-service.ts");
+  assert.match(svc, /const sameConnection = runA\.connection_id === agent\.connectionId && runB\.connection_id === agent\.connectionId/);
+  assert.match(svc, /const sameWorkspace = runA\.workspace_id === agent\.workspaceId && runB\.workspace_id === agent\.workspaceId/);
+  assert.match(read("src/lib/agent-runs-read.ts"), /id, connection_id, workspace_id, agent_kind/);
+});
+
+test("compare allows different workspaces only with same-owner approved rule lineage", () => {
+  const svc = read("src/lib/agent-run-service.ts");
+  assert.match(svc, /sameOwnerWorkspaces\(runA\.workspace_id, runB\.workspace_id\)/);
+  assert.match(svc, /hasRuleLineageFromBaselineToLater\(runA, runB\)/);
+  assert.match(svc, /\.from\("workspace_rules"\)[\s\S]*\.eq\("workspace_id", runB\.workspace_id\)[\s\S]*\.eq\("source_report_id", sourceSessionId\)[\s\S]*\.eq\("status", "active"\)/);
+  assert.match(svc, /runB\.rule_health\?\.evaluated/);
+});
+
+test("compare denies unrelated cross-workspace runs without another-connection copy", () => {
+  const svc = read("src/lib/agent-run-service.ts");
+  assert.match(svc, /These runs are not in the same workspace or approved rule lineage\./);
+  const compareFn = svc.slice(svc.indexOf("export async function compareAgentRuns"));
+  assert.ok(!/another connection/.test(compareFn), "compare denial should explain workspace/lineage, not connection");
+});
+
 test("updateAgentRunStatus bumps last_seen_at and sets the phase", () => {
   const svc = read("src/lib/agent-run-service.ts");
   assert.match(svc, /last_seen_at: now/);

@@ -208,7 +208,7 @@ export function buildAgentSessionResponse(
     server_redaction: analysis.redaction,
     note: analysis.note,
     next_step: analysis.rules.recommended
-      ? "Review the generated rules in your OathLock dashboard; promote the ones you trust so future runs can fetch them."
+      ? "Review rule candidates in the dashboard and promote the ones you trust."
       : "No evidence-backed rules were generated from this session. Run again and submit a session with clearer execution evidence.",
   };
 }

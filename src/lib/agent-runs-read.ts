@@ -14,7 +14,7 @@
 
 // Columns guaranteed by the base agent_runs migration.
 export const CORE_RUN_COLUMNS =
-  "id, connection_id, agent_kind, repo_hint, task_title, status, current_phase, rules_loaded_count, latest_session_id, started_at, last_seen_at, completed_at, error_message";
+  "id, connection_id, workspace_id, agent_kind, repo_hint, task_title, status, current_phase, rules_loaded_count, latest_session_id, started_at, last_seen_at, completed_at, error_message";
 // Analytics columns added later; queried when present.
 export const OPTIONAL_RUN_COLUMNS = "rule_health, behavior";
 export const RUN_COLUMNS = `${CORE_RUN_COLUMNS}, ${OPTIONAL_RUN_COLUMNS}`;

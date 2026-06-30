@@ -6,10 +6,11 @@ import { handleAgentError } from "../_shared";
 // ---------------------------------------------------------------------------
 // GET /api/agent/compare?baseline=<id>&later=<id> — conservative two-run proof.
 //
-// Bearer-token only. Both runs must belong to the token's own connection. The
-// comparison never fabricates token/cost or quality gains: usage is compared
-// only when both runs recorded metadata, and output quality is left unjudged
-// unless objective signals exist.
+// Bearer-token only. Runs must be in the token workspace, or linked by approved
+// same-owner rule lineage from baseline evidence to a later evaluated active
+// rule. The comparison never fabricates token/cost or quality gains: usage is
+// compared only when both runs recorded metadata, and output quality is left
+// unjudged unless objective signals exist.
 // ---------------------------------------------------------------------------
 
 export const dynamic = "force-dynamic";

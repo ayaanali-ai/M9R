@@ -774,7 +774,12 @@ async function cmdSubmitSession(deps: CliDeps, parsed: ParsedArgs): Promise<numb
   }
 
   deps.out(`findings_count: ${String(body.findings_count ?? 0)}`);
-  deps.out(`rule recommendation: ${rules.recommended ? "recommended" : "none"}`);
+  const needsReviewCount = Number.isFinite(Number(rules.needsReviewCount))
+    ? Number(rules.needsReviewCount)
+    : 0;
+  const activeCount = Number.isFinite(Number(rules.activeCount)) ? Number(rules.activeCount) : 0;
+  deps.out(`rule candidates: ${needsReviewCount} for review`);
+  deps.out(`new auto-recommended active rules: ${activeCount}`);
   if (rules.message) deps.out(`rules message: ${String(rules.message)}`);
 
   printRuleHealth(deps, body.rule_health);

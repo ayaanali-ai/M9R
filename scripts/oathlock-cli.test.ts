@@ -140,7 +140,7 @@ test("submit-session with --approved sends approval + human_reviewed redaction",
           usageFieldsDetected: true,
         },
         findings_count: 2,
-        rules: { recommended: true, message: "2 rules generated" },
+        rules: { recommended: true, activeCount: 0, needsReviewCount: 2, message: "0 rule(s) recommended, 2 for review." },
         next_step: "Review in dashboard.",
       }),
   });
@@ -163,6 +163,9 @@ test("submit-session with --approved sends approval + human_reviewed redaction",
   assert.match(text, /files_edited: 3/);
   assert.match(text, /usage_fields_detected: true/);
   assert.match(text, /findings_count: 2/);
+  assert.match(text, /rule candidates: 2 for review/);
+  assert.match(text, /new auto-recommended active rules: 0/);
+  assert.ok(!/rule recommendation: recommended/.test(text));
 });
 
 test("extractLoadedRules handles both saved response shapes", () => {
