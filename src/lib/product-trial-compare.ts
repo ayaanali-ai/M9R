@@ -52,6 +52,19 @@ export interface TrialCompareInput {
   loadedRules: string[];
   promotedRuleIds: string[];
   ruleHealth?: RuleHealthResult | null;
+  /**
+   * How many rules the later run reported loading. Used to distinguish "the later
+   * run never loaded a rule" from "rules were loaded but the Rule Health snapshot
+   * could not be hydrated" — those must NOT produce the same message.
+   */
+  laterRulesLoadedCount?: number | null;
+  /**
+   * True when the later run submitted a session but its Rule Health snapshot could
+   * not be recovered (submitted before snapshot persistence / before the migration).
+   */
+  ruleHealthSnapshotUnavailable?: boolean;
+  /** True when a behavioral snapshot for either run could not be recovered. */
+  behaviorSnapshotUnavailable?: boolean;
   /** Behavioral stats for each run (from summarizeRun). */
   before: RunStats;
   after: RunStats;
@@ -72,6 +85,19 @@ export const USAGE_UNAVAILABLE_MESSAGE =
 
 export const QUALITY_UNJUDGEABLE_MESSAGE =
   "Output quality comparison requires objective signals such as build result, test result, lint result, acceptance criteria, or human approval.";
+
+/**
+ * Shown when the later run loaded rules and submitted a session, but its Rule
+ * Health snapshot cannot be recovered. This is NOT the same as "the rule was never
+ * loaded" — it means the snapshot was never persisted (old run) or the migration
+ * had not been applied at submit time.
+ */
+export const RULE_HEALTH_SNAPSHOT_UNAVAILABLE_MESSAGE =
+  "Rule Health snapshot unavailable for this run. This run was submitted before snapshot persistence or before the migration was applied. Run a fresh later run after deployment.";
+
+/** Shown when behavioral counts cannot be trusted because a snapshot is missing. */
+export const BEHAVIOR_SNAPSHOT_UNAVAILABLE_MESSAGE =
+  "Behavioral counts are unavailable for this comparison because a run's behavior snapshot was not recovered; zeroed counts are not meaningful here. Run a fresh later run after deployment.";
 
 /** Short, actionable guidance shown when output quality cannot be judged. */
 export const QUALITY_MEASURABLE_HINT = [
@@ -121,6 +147,10 @@ export interface ProductTrialComparison {
   loaded_rules: string[];
   promoted_rule_ids: string[];
   rule_health_result: RuleHealthResult | null;
+  /** False when Rule Health could not be hydrated (snapshot missing/unrecoverable). */
+  rule_health_snapshot_available: boolean;
+  /** False when behavioral counts are not trustworthy (snapshot missing). */
+  behavior_snapshot_available: boolean;
   behavioral_delta: MetricDelta[];
   verification_delta: VerificationDelta;
   usage_delta: UsageDelta;
@@ -192,8 +222,11 @@ function buildQualityDelta(before?: QualitySignals | null, after?: QualitySignal
 }
 
 /** Headline copy from Rule Health, reusing the conservative two-run wording. */
-function ruleHealthHeadline(rh?: RuleHealthResult | null): string {
+function ruleHealthHeadline(rh?: RuleHealthResult | null, snapshotUnavailable = false): string {
   if (!rh || !rh.evaluated) {
+    // Snapshot missing (rules WERE loaded) is a distinct, honest message — never
+    // claim the later run "may not have loaded the rule".
+    if (snapshotUnavailable) return RULE_HEALTH_SNAPSHOT_UNAVAILABLE_MESSAGE;
     return "Rule Health was not evaluated, so it is unknown whether the loaded rule held.";
   }
   // Deterministic severity/decisiveness ranking — never "first item wins".
@@ -210,11 +243,14 @@ function buildVerdict(
   behavioral: ReturnType<typeof compareRuns>,
   usage: UsageDelta,
   quality: OutputQualityDelta,
-  rh?: RuleHealthResult | null,
+  rh: RuleHealthResult | null | undefined,
+  ruleHealthSnapshotUnavailable: boolean,
+  behaviorSnapshotUnavailable: boolean,
 ): string {
-  const parts: string[] = [ruleHealthHeadline(rh)];
+  const parts: string[] = [ruleHealthHeadline(rh, ruleHealthSnapshotUnavailable)];
 
-  parts.push(behavioral.summary);
+  // Behavioral counts are only meaningful when both snapshots were recovered.
+  parts.push(behaviorSnapshotUnavailable ? BEHAVIOR_SNAPSHOT_UNAVAILABLE_MESSAGE : behavioral.summary);
 
   parts.push(
     usage.available
@@ -229,14 +265,29 @@ function buildVerdict(
   return verdict;
 }
 
-function buildLimitations(usage: UsageDelta, quality: OutputQualityDelta, rh?: RuleHealthResult | null): string[] {
+function buildLimitations(
+  usage: UsageDelta,
+  quality: OutputQualityDelta,
+  rh: RuleHealthResult | null | undefined,
+  ruleHealthSnapshotUnavailable: boolean,
+  behaviorSnapshotUnavailable: boolean,
+): string[] {
   const limits = [
     "This compares two sessions; an observed change is not proof that a rule caused it.",
     "Behavioral counts are conservative proxies derived from the redacted session, not a full audit.",
   ];
   if (!usage.available) limits.push("No token/cost metadata was recorded, so usage was not compared.");
   if (!quality.judgeable) limits.push("No tests/build/lint/acceptance/human-review signals were supplied, so output quality was not judged.");
-  if (!rh || !rh.evaluated) limits.push("Rule Health was not evaluated (the later run may not have loaded the rule).");
+  if (behaviorSnapshotUnavailable) limits.push(BEHAVIOR_SNAPSHOT_UNAVAILABLE_MESSAGE);
+  if (!rh || !rh.evaluated) {
+    // Snapshot missing → say so explicitly; only claim "may not have loaded the
+    // rule" when there was genuinely no evidence the later run loaded one.
+    limits.push(
+      ruleHealthSnapshotUnavailable
+        ? RULE_HEALTH_SNAPSHOT_UNAVAILABLE_MESSAGE
+        : "Rule Health was not evaluated (the later run may not have loaded the rule).",
+    );
+  }
   return limits;
 }
 
@@ -269,8 +320,29 @@ export function buildProductTrialComparison(input: TrialCompareInput): ProductTr
   // Behavioral delta excludes usage rows (those live in usage_delta).
   const behavioral_delta = behavioral.metrics.filter((m) => m.key !== "totalTokens" && m.key !== "costUsd");
 
-  const honest_verdict = buildVerdict(behavioral, usage_delta, output_quality_delta, input.ruleHealth);
-  const limitations = buildLimitations(usage_delta, output_quality_delta, input.ruleHealth);
+  // Rule Health is "unavailable" (not "never loaded") when it's missing yet the
+  // later run reported loading rules, or the caller proved the snapshot is gone.
+  const ruleHealthMissing = !input.ruleHealth || !input.ruleHealth.evaluated;
+  const rulesWereLoaded = (input.laterRulesLoadedCount ?? 0) >= 1;
+  const ruleHealthSnapshotUnavailable =
+    ruleHealthMissing && (input.ruleHealthSnapshotUnavailable === true || rulesWereLoaded);
+  const behaviorSnapshotUnavailable = input.behaviorSnapshotUnavailable === true;
+
+  const honest_verdict = buildVerdict(
+    behavioral,
+    usage_delta,
+    output_quality_delta,
+    input.ruleHealth,
+    ruleHealthSnapshotUnavailable,
+    behaviorSnapshotUnavailable,
+  );
+  const limitations = buildLimitations(
+    usage_delta,
+    output_quality_delta,
+    input.ruleHealth,
+    ruleHealthSnapshotUnavailable,
+    behaviorSnapshotUnavailable,
+  );
 
   return {
     baseline_run_id: input.baselineRunId,
@@ -278,6 +350,8 @@ export function buildProductTrialComparison(input: TrialCompareInput): ProductTr
     loaded_rules: input.loadedRules,
     promoted_rule_ids: input.promotedRuleIds,
     rule_health_result: input.ruleHealth ?? null,
+    rule_health_snapshot_available: !ruleHealthSnapshotUnavailable,
+    behavior_snapshot_available: !behaviorSnapshotUnavailable,
     behavioral_delta,
     verification_delta,
     usage_delta,

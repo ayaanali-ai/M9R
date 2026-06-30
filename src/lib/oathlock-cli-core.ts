@@ -604,13 +604,20 @@ async function cmdCompare(deps: CliDeps, parsed: ParsedArgs): Promise<number> {
   deps.out(`Two-run comparison: ${baseline} → ${later}`);
 
   const rh = c.rule_health_result as { evaluated?: boolean; dominant?: string | null } | null;
+  const ruleHealthAvailable = c.rule_health_snapshot_available !== false;
   if (rh?.evaluated) deps.out(`rule health: ${String(rh.dominant ?? "(evaluated)")}`);
+  else if (!ruleHealthAvailable) deps.out("rule health: snapshot unavailable (see limitations)");
   else deps.out("rule health: not evaluated");
 
+  // Zeroed behavior counts are misleading when a snapshot could not be recovered;
+  // show an honest note instead of "0 → 0".
+  const behaviorAvailable = c.behavior_snapshot_available !== false;
   const behavioral = Array.isArray(c.behavioral_delta)
     ? (c.behavioral_delta as Array<Record<string, unknown>>)
     : [];
-  if (behavioral.length) {
+  if (!behaviorAvailable) {
+    deps.out("behavior: snapshot unavailable — counts not shown (see limitations)");
+  } else if (behavioral.length) {
     deps.out("behavior (before → after):");
     for (const m of behavioral) {
       deps.out(`  ${String(m.label)}: ${String(m.before)} → ${String(m.after)} (${String(m.change)})`);

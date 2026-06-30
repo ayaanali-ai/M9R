@@ -340,8 +340,11 @@ test("compare hydrates later-run Rule Health and behavior from the linked sessio
   assert.match(svc, /hydrateRunSnapshot/);
   assert.match(svc, /loadSessionSnapshot/);
   assert.match(svc, /\.from\("agent_sessions"\)[\s\S]*\.select\("rule_health, behavior"\)/);
-  assert.match(svc, /Rule Health snapshot was unavailable for the later run/);
-  assert.match(svc, /Later-run behavior snapshot was unavailable/);
+  // Snapshot-availability is derived from the hydrated rows and threaded into the
+  // conservative comparison so the verdict/limitations never disagree.
+  assert.match(svc, /const ruleHealthSnapshotUnavailable =/);
+  assert.match(svc, /const behaviorSnapshotUnavailable =/);
+  assert.match(svc, /laterRulesLoadedCount: runB\.rules_loaded_count/);
 });
 
 test("updateAgentRunStatus bumps last_seen_at and sets the phase", () => {

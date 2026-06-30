@@ -17,6 +17,8 @@ import {
   USAGE_UNAVAILABLE_MESSAGE,
   QUALITY_UNJUDGEABLE_MESSAGE,
   QUALITY_MEASURABLE_HINT,
+  RULE_HEALTH_SNAPSHOT_UNAVAILABLE_MESSAGE,
+  BEHAVIOR_SNAPSHOT_UNAVAILABLE_MESSAGE,
   type TrialCompareInput,
 } from "../src/lib/product-trial-compare.ts";
 import { FORBIDDEN_PROOF_PHRASES } from "../src/lib/agent-run-core.ts";
@@ -130,6 +132,88 @@ test("compare detects violation when the pattern recurs (Rule Health violated)",
   assert.equal(edits!.change, "worsened");
   assert.match(c.honest_verdict, /pattern recurred while this rule was loaded/i);
   assertNoOverclaim(c.honest_verdict);
+});
+
+// ---------------------------------------------------------------------------
+// Rule Health snapshot availability (missing snapshot ≠ "rule never loaded")
+// ---------------------------------------------------------------------------
+
+test("later run loaded a rule but lost its snapshot → reports snapshot unavailable, not 'may not have loaded the rule'", () => {
+  const c = buildProductTrialComparison(
+    input({
+      ruleHealth: null,
+      laterRulesLoadedCount: 1,
+    }),
+  );
+  assert.equal(c.rule_health_snapshot_available, false);
+  // Honest, specific message — and never the misleading "may not have loaded" copy.
+  assert.ok(c.honest_verdict.includes(RULE_HEALTH_SNAPSHOT_UNAVAILABLE_MESSAGE));
+  assert.ok(!/may not have loaded the rule/i.test(c.honest_verdict));
+  for (const l of c.limitations) {
+    if (/Rule Health/i.test(l)) assert.ok(!/may not have loaded the rule/i.test(l));
+  }
+  assertNoOverclaim(c.honest_verdict);
+});
+
+test("missing snapshot adds a visible 'fresh later run required' limitation", () => {
+  const c = buildProductTrialComparison(
+    input({ ruleHealth: null, ruleHealthSnapshotUnavailable: true }),
+  );
+  assert.equal(c.rule_health_snapshot_available, false);
+  assert.ok(c.limitations.includes(RULE_HEALTH_SNAPSHOT_UNAVAILABLE_MESSAGE));
+  assert.ok(c.limitations.some((l) => /fresh later run/i.test(l)));
+});
+
+test("genuinely no rules loaded still reports 'may not have loaded the rule' (not snapshot copy)", () => {
+  const c = buildProductTrialComparison(input({ ruleHealth: null, laterRulesLoadedCount: 0 }));
+  assert.equal(c.rule_health_snapshot_available, true);
+  assert.ok(c.limitations.some((l) => /may not have loaded the rule/i.test(l)));
+  assert.ok(!c.honest_verdict.includes(RULE_HEALTH_SNAPSHOT_UNAVAILABLE_MESSAGE));
+});
+
+test("hydrated session snapshot produces rule health: needs_review", () => {
+  const c = buildProductTrialComparison(
+    input({
+      laterRulesLoadedCount: 1,
+      ruleHealth: {
+        evaluated: true,
+        dominant: "needs_review",
+        items: [{ status: "needs_review", title: "Stop retrying unchanged failing commands" }],
+      },
+    }),
+  );
+  assert.equal(c.rule_health_snapshot_available, true);
+  assert.equal(c.rule_health_result?.dominant, "needs_review");
+  // Snapshot-unavailable copy must NOT appear when Rule Health was hydrated.
+  assert.ok(!c.honest_verdict.includes(RULE_HEALTH_SNAPSHOT_UNAVAILABLE_MESSAGE));
+});
+
+// ---------------------------------------------------------------------------
+// Behavior snapshot availability (zeros are not meaningful when missing)
+// ---------------------------------------------------------------------------
+
+test("missing behavior snapshot does not present 0 → 0 counts as meaningful", () => {
+  const c = buildProductTrialComparison(
+    input({ before: stats({ toolCalls: 0 }), after: stats({ toolCalls: 0 }), behaviorSnapshotUnavailable: true }),
+  );
+  assert.equal(c.behavior_snapshot_available, false);
+  assert.ok(c.honest_verdict.includes(BEHAVIOR_SNAPSHOT_UNAVAILABLE_MESSAGE));
+  assert.ok(c.limitations.includes(BEHAVIOR_SNAPSHOT_UNAVAILABLE_MESSAGE));
+  assertNoOverclaim(c.honest_verdict);
+});
+
+test("CLI compare surfaces snapshot-unavailable rule health and suppresses meaningless behavior zeros", () => {
+  const cli = read("src/lib/oathlock-cli-core.ts");
+  assert.match(cli, /rule health: snapshot unavailable/);
+  assert.match(cli, /behavior: snapshot unavailable/);
+  assert.match(cli, /rule_health_snapshot_available !== false/);
+  assert.match(cli, /behavior_snapshot_available !== false/);
+});
+
+test("no secrets or tokens are referenced by the compare layer messages", () => {
+  for (const msg of [RULE_HEALTH_SNAPSHOT_UNAVAILABLE_MESSAGE, BEHAVIOR_SNAPSHOT_UNAVAILABLE_MESSAGE]) {
+    assert.ok(!/oak_|token|setup_code|local\.json|service[_ ]?key|secret/i.test(msg), `secret-shaped text in: ${msg}`);
+  }
 });
 
 // ---------------------------------------------------------------------------

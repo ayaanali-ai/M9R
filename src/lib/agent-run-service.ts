@@ -397,12 +397,23 @@ export function comparisonFromRuns(runA: DashboardRun, runB: DashboardRun): Prod
     status: it.status as RuleHealthStatus,
     title: it.title,
   }));
+  // A run that submitted a session but carries no recoverable snapshot was
+  // submitted before snapshot persistence / migration. Distinguish that from a
+  // run that genuinely never loaded a rule, so the verdict stays honest.
+  const ruleHealthSnapshotUnavailable =
+    Boolean(runB.latest_session_id) && (rh == null || rh.evaluated !== true);
+  const behaviorSnapshotUnavailable =
+    (Boolean(runB.latest_session_id) && runB.behavior == null) ||
+    (Boolean(runA.latest_session_id) && runA.behavior == null);
   return buildProductTrialComparison({
     baselineRunId: runA.id,
     laterRunId: runB.id,
     // The rules "loaded" into Run B are the ones Rule Health actually evaluated.
     loadedRules: items.map((it) => it.title ?? "(rule)").filter(Boolean),
     promotedRuleIds: [],
+    laterRulesLoadedCount: runB.rules_loaded_count ?? 0,
+    ruleHealthSnapshotUnavailable,
+    behaviorSnapshotUnavailable,
     ruleHealth: rh
       ? { evaluated: Boolean(rh.evaluated), items, dominant: dominantRuleHealthStatus(items) }
       : null,
@@ -464,26 +475,10 @@ export async function compareAgentRuns(
       );
     }
   }
-  const comparison = comparisonFromRuns(hydratedRunA, hydratedRunB);
-  if (hydratedRunB.latest_session_id && hydratedRunB.rule_health === null) {
-    comparison.limitations = [
-      ...comparison.limitations,
-      "Rule Health snapshot was unavailable for the later run; apply the agent_runs/session snapshot migration so later comparisons can read it.",
-    ];
-  }
-  if (hydratedRunA.latest_session_id && hydratedRunA.behavior === null) {
-    comparison.limitations = [
-      ...comparison.limitations,
-      "Baseline behavior snapshot was unavailable; compare may show zeroed counts until the agent_runs/session snapshot migration is applied.",
-    ];
-  }
-  if (hydratedRunB.latest_session_id && hydratedRunB.behavior === null) {
-    comparison.limitations = [
-      ...comparison.limitations,
-      "Later-run behavior snapshot was unavailable; compare may show zeroed counts until the agent_runs/session snapshot migration is applied.",
-    ];
-  }
-  return comparison;
+  // Snapshot-availability limitations (Rule Health + behavior) are computed
+  // canonically inside comparisonFromRuns from the hydrated rows, so the verdict,
+  // limitations, and snapshot-availability flags never disagree.
+  return comparisonFromRuns(hydratedRunA, hydratedRunB);
 }
 
 /**
