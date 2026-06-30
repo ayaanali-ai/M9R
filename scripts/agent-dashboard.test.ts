@@ -31,15 +31,15 @@ test("/dashboard/agents exists and uses agent-centered copy + required empty sta
   const page = read("src/app/dashboard/agents/page.tsx");
   assert.match(page, /Connected agents/);
   assert.match(page, /Current \/ recent runs/);
-  assert.match(page, /Recent submitted sessions/);
+  assert.match(page, /Run-linked submitted sessions/);
   assert.match(page, /Rules recommended from agent sessions/);
   assert.match(page, /Active rules available to agents/);
   assert.match(page, /Two-run rule proof/i);
   // Required empty states.
   assert.match(page, /No agents connected yet\. Run/);
   assert.match(page, /npx oathlock init/);
-  assert.match(page, /No sessions submitted yet/);
-  assert.match(page, /No recommended rules yet\. Submit a session with enough evidence/);
+  assert.match(page, /No run-linked sessions yet/);
+  assert.match(page, /No run-linked recommendations yet\. Submit a session with enough evidence/);
   assert.match(page, /Two-run proof appears after a real later run loads an active rule/);
 });
 
@@ -67,11 +67,41 @@ test("connected agents are deduped and older connections are summarized, not lis
   assert.ok(!/connections\.map\(/.test(page), "must not render every connection row directly");
 });
 
-test("recent sessions show run-linked vs unlinked status and a real timestamp", () => {
+test("main sessions panel renders ONLY run-linked sessions; unlinked go to a collapsed legacy section", () => {
   const page = read("src/app/dashboard/agents/page.tsx");
-  assert.match(page, /unlinked session/);
-  assert.match(page, /sessionLink\(/);
+  // The data is partitioned and the main panel maps the LINKED set only.
+  assert.match(page, /partitionSessionsByLink\(sessions, sessionLinks\)/);
+  assert.match(page, /linkedSessions\.map\(/);
+  // The main panel must NOT iterate the full sessions array directly.
+  assert.ok(!/\bsessions\.map\(/.test(page), "main panel must not render every session");
+  // Unlinked sessions render only inside a collapsed <details> legacy section.
+  assert.match(page, /Legacy \/ unlinked sessions/);
+  const legacyIdx = page.indexOf("Legacy / unlinked sessions");
+  const unlinkedRenderIdx = page.indexOf("unlinkedSessions.map(");
+  assert.ok(legacyIdx > -1 && unlinkedRenderIdx > legacyIdx, "unlinked sessions must render inside the legacy details");
+  assert.match(page, /old tests are not mistaken for current activity/);
+  // Real, absolute timestamps.
   assert.match(page, /submitted \{fmtDateTime/);
+});
+
+test("section is titled 'Run-linked submitted sessions' with the attached-to-runs subtitle", () => {
+  const page = read("src/app/dashboard/agents/page.tsx");
+  assert.match(page, /title="Run-linked submitted sessions"/);
+  assert.match(page, /Approved, redacted sessions attached to visible agent runs\./);
+  // The old, misleading title must be gone.
+  assert.ok(!/title="Recent submitted sessions"/.test(page));
+});
+
+test("rule recommendations distinguish run-linked from legacy/unlinked", () => {
+  const page = read("src/app/dashboard/agents/page.tsx");
+  assert.match(page, /partitionRecommendationsByLink\(/);
+  // Main panel shows the run-linked recommendations; legacy ones are collapsed.
+  assert.match(page, /Legacy recommendations/);
+  assert.match(page, /legacyRecommended\.map\(/);
+  // The recommendation provenance link is stored on submit (source session id).
+  const svc = read("src/lib/agent-join-service.ts");
+  assert.match(svc, /source_report_id: sourceSessionId/);
+  assert.match(read("src/app/api/agent/session/route.ts"), /sessionId,\s*\);/);
 });
 
 test("active rules panel shows only active rules and says so", () => {

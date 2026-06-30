@@ -453,6 +453,7 @@ export async function recordRecommendedRulesForAgent(
   agent: AuthedAgent,
   rules: RecommendedRuleInput[],
   sourceSessionName: string,
+  sourceSessionId: string | null = null,
 ): Promise<number> {
   if (rules.length === 0) return 0;
   try {
@@ -471,6 +472,9 @@ export async function recordRecommendedRulesForAgent(
       .filter((r) => r.title.trim() && !seen.has(r.title.trim().toLowerCase()))
       .map((r) => ({
         workspace_id: agent.workspaceId,
+        // Store the source session id so the dashboard can tell run-linked
+        // recommendations from legacy/unlinked ones. (TEXT column; safe.)
+        source_report_id: sourceSessionId,
         source_session_name: sourceSessionName.slice(0, 200),
         title: r.title,
         body: r.body,

@@ -106,6 +106,7 @@ export async function POST(req: NextRequest) {
           expectedPrevention: r.expectedPrevention,
         })),
         sessionFormat ? `agent session (${sessionFormat})` : "agent session",
+        sessionId,
       );
     }
 

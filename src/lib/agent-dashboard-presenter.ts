@@ -134,3 +134,49 @@ export function sessionLink(sessionId: string, links: Map<string, string>): Sess
 export function shortId(id: string): string {
   return id.length > 8 ? id.slice(0, 8) : id;
 }
+
+/**
+ * Split sessions into those attached to a visible agent run (latest_session_id)
+ * and "legacy/unlinked" ones. The main dashboard shows only the linked set so
+ * old test rows can't masquerade as current activity.
+ */
+export function partitionSessionsByLink<S extends { id: string }>(
+  sessions: S[],
+  links: Map<string, string>,
+): { linked: S[]; unlinked: S[] } {
+  const linked: S[] = [];
+  const unlinked: S[] = [];
+  for (const s of sessions) {
+    (links.has(s.id) ? linked : unlinked).push(s);
+  }
+  return { linked, unlinked };
+}
+
+/**
+ * The set of session ids that are attached to a run. A recommendation is
+ * "run-linked" when its source session id is in this set.
+ */
+export function linkedSessionIdSet(
+  runs: Array<{ latest_session_id: string | null }>,
+): Set<string> {
+  const set = new Set<string>();
+  for (const r of runs) if (r.latest_session_id) set.add(r.latest_session_id);
+  return set;
+}
+
+/**
+ * Split recommendations into run-linked vs legacy/unlinked using the source
+ * session id stored on each recommendation (source_report_id). Recommendations
+ * with no source session id, or one not attached to a visible run, are legacy.
+ */
+export function partitionRecommendationsByLink<R extends { sourceReportId: string | null }>(
+  recommendations: R[],
+  linkedSessionIds: Set<string>,
+): { linked: R[]; legacy: R[] } {
+  const linked: R[] = [];
+  const legacy: R[] = [];
+  for (const r of recommendations) {
+    (r.sourceReportId && linkedSessionIds.has(r.sourceReportId) ? linked : legacy).push(r);
+  }
+  return { linked, legacy };
+}

@@ -17,6 +17,9 @@ import {
   dedupeConnections,
   sessionRunLinks,
   sessionLink,
+  partitionSessionsByLink,
+  partitionRecommendationsByLink,
+  linkedSessionIdSet,
   shortId,
   LIVENESS_LABEL,
   type ConnectionRow,
@@ -87,6 +90,10 @@ export default async function AgentsDashboardPage() {
 
   // Tell run-linked sessions from unlinked ones (via run.latest_session_id).
   const sessionLinks = sessionRunLinks(runs);
+  const { linked: linkedSessions, unlinked: unlinkedSessions } = partitionSessionsByLink(sessions, sessionLinks);
+  // Map a linked session id → its run (for task title display).
+  const runBySessionId = new Map<string, DashboardRun>();
+  for (const r of runs) if (r.latest_session_id) runBySessionId.set(r.latest_session_id, r);
 
   let rules: WorkspaceRule[] = [];
   try {
@@ -94,8 +101,14 @@ export default async function AgentsDashboardPage() {
   } catch {
     rules = [];
   }
-  const recommended = rules.filter((r) => r.status === "needs_review");
+  const allRecommended = rules.filter((r) => r.status === "needs_review");
   const active = rules.filter((r) => r.status === "active");
+  // Recommendations from sessions attached to a visible run vs legacy/unlinked.
+  const linkedSessionIds = linkedSessionIdSet(runs);
+  const { linked: recommended, legacy: legacyRecommended } = partitionRecommendationsByLink(
+    allRecommended,
+    linkedSessionIds,
+  );
 
   // --- Two-run proof: from a real later run that evaluated Rule Health, else
   //     fall back to a clearly-labeled synthetic example so the loop is visible.
@@ -164,26 +177,23 @@ export default async function AgentsDashboardPage() {
           <AgentRunsLive initialRuns={liveRuns} />
         </Panel>
 
-        {/* Recent submitted sessions — with clear time, source, and run linkage. */}
-        <Panel title="Recent submitted sessions" subtitle="Approved, redacted sessions analyzed by OathLock — newest first.">
-          {sessions.length > 0 ? (
+        {/* Run-linked submitted sessions — ONLY sessions attached to a visible run. */}
+        <Panel title="Run-linked submitted sessions" subtitle="Approved, redacted sessions attached to visible agent runs.">
+          {linkedSessions.length > 0 ? (
             <div className="mt-3 space-y-2">
-              {sessions.map((s) => {
+              {linkedSessions.map((s) => {
                 const link = sessionLink(s.id, sessionLinks);
+                const run = runBySessionId.get(s.id);
                 const recCount = s.rules_generated ?? 0;
                 return (
                   <div key={s.id} className="rounded-lg bg-white/[0.025] p-3 shadow-[inset_0_0_0_1px_rgba(255,255,255,0.06)]">
                     <div className="flex items-start justify-between gap-2">
-                      <div className="truncate text-sm text-zinc-300">{s.summary || "Session analyzed"}</div>
-                      {link.linked ? (
-                        <span className="shrink-0 rounded-full border border-sky-400/20 bg-sky-400/[0.07] px-2 py-0.5 text-[10px] text-sky-200">
-                          run {shortId(link.runId!)}
-                        </span>
-                      ) : (
-                        <span className="shrink-0 rounded-full border border-white/[0.08] bg-white/[0.035] px-2 py-0.5 text-[10px] text-zinc-500">
-                          unlinked session
-                        </span>
-                      )}
+                      <div className="min-w-0">
+                        <div className="truncate text-sm text-zinc-300">{run?.task_title || s.summary || "Session analyzed"}</div>
+                      </div>
+                      <span className="shrink-0 rounded-full border border-sky-400/20 bg-sky-400/[0.07] px-2 py-0.5 text-[10px] text-sky-200">
+                        run {shortId(link.runId!)}
+                      </span>
                     </div>
                     <div className="mt-1 flex flex-wrap gap-x-3 font-mono text-[10px] text-zinc-600">
                       <span>{s.agent_kind || "agent"}</span>
@@ -200,8 +210,46 @@ export default async function AgentsDashboardPage() {
             </div>
           ) : (
             <EmptyHint>
-              No sessions submitted yet. After an approved agent session, results will appear here.
+              No run-linked sessions yet. Approved agent submissions will appear here after{" "}
+              <Code>npx oathlock submit-session</Code> completes inside a visible run.
             </EmptyHint>
+          )}
+
+          {/* Legacy / unlinked sessions — collapsed, clearly separated. */}
+          {unlinkedSessions.length > 0 && (
+            <details className="mt-3 rounded-lg border border-dashed border-white/10 p-3">
+              <summary className="cursor-pointer text-[11px] text-zinc-500">
+                Legacy / unlinked sessions ({unlinkedSessions.length})
+              </summary>
+              <p className="mt-2 text-[11px] leading-relaxed text-zinc-600">
+                These are older submissions that were not attached to a visible agent run. They are
+                hidden from the main dashboard so old tests are not mistaken for current activity.
+              </p>
+              <div className="mt-2 space-y-2">
+                {unlinkedSessions.map((s) => {
+                  const recCount = s.rules_generated ?? 0;
+                  return (
+                    <div key={s.id} className="rounded-lg bg-white/[0.02] p-3 shadow-[inset_0_0_0_1px_rgba(255,255,255,0.05)]">
+                      <div className="flex items-start justify-between gap-2">
+                        <div className="truncate text-sm text-zinc-400">{s.summary || "Session analyzed"}</div>
+                        <span className="shrink-0 rounded-full border border-white/[0.08] bg-white/[0.035] px-2 py-0.5 text-[10px] text-zinc-500">
+                          unlinked session
+                        </span>
+                      </div>
+                      <div className="mt-1 flex flex-wrap gap-x-3 font-mono text-[10px] text-zinc-600">
+                        <span>id {shortId(s.id)}</span>
+                        <span>source: {s.source_quality || "unknown"}</span>
+                        <span>{s.findings_count ?? 0} findings</span>
+                        <span>{recCount > 0 ? `${recCount} rule rec.` : "no rule recommended"}</span>
+                        <span title={new Date(s.created_at).toISOString()}>
+                          submitted {fmtDateTime(s.created_at)} ({rel(s.created_at)})
+                        </span>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            </details>
           )}
         </Panel>
 
@@ -230,9 +278,38 @@ export default async function AgentsDashboardPage() {
             </div>
           ) : (
             <EmptyHint>
-              No recommended rules yet. Submit a session with enough evidence (repeated edits, retries,
-              or missed verification), then promote a recommendation here.
+              No run-linked recommendations yet. Submit a session with enough evidence (repeated edits,
+              retries, or missed verification) inside a visible run, then promote a recommendation here.
             </EmptyHint>
+          )}
+
+          {/* Legacy recommendations — from sessions not attached to a visible run. */}
+          {legacyRecommended.length > 0 && (
+            <details className="mt-3 rounded-lg border border-dashed border-white/10 p-3">
+              <summary className="cursor-pointer text-[11px] text-zinc-500">
+                Legacy recommendations ({legacyRecommended.length})
+              </summary>
+              <p className="mt-2 text-[11px] leading-relaxed text-zinc-600">
+                Older recommendations not attached to a visible agent run. Shown separately so old
+                tests are not mistaken for current activity. You can still promote them.
+              </p>
+              <div className="mt-2 space-y-2">
+                {legacyRecommended.map((r) => (
+                  <div key={r.id} className="rounded-lg bg-white/[0.02] p-3 shadow-[inset_0_0_0_1px_rgba(255,255,255,0.05)]">
+                    <div className="flex items-start justify-between gap-3">
+                      <div className="min-w-0">
+                        <div className="text-sm font-medium text-zinc-300">{r.title}</div>
+                        <div className="mt-1 flex flex-wrap gap-x-3 font-mono text-[10px] text-zinc-600">
+                          <span>{r.ruleType}</span>
+                          <span>legacy / unlinked</span>
+                        </div>
+                      </div>
+                      <PromoteRuleButton ruleId={r.id} />
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </details>
           )}
         </Panel>
 

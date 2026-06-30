@@ -14,6 +14,9 @@ import {
   connectionLiveness,
   sessionRunLinks,
   sessionLink,
+  partitionSessionsByLink,
+  partitionRecommendationsByLink,
+  linkedSessionIdSet,
   shortId,
   STALE_AFTER_MS,
   type ConnectionRow,
@@ -91,6 +94,35 @@ test("recent sessions are classified run-linked vs unlinked", () => {
   assert.deepEqual(sessionLink("sess-a", links), { runId: "run-1", linked: true });
   assert.deepEqual(sessionLink("sess-orphan", links), { runId: null, linked: false });
   assert.equal(shortId("4f42addb-105b-4aaa-862e-3e094da14a4c"), "4f42addb");
+});
+
+test("partitionSessionsByLink keeps only run-linked sessions in the main set", () => {
+  const runs = [{ id: "run-1", latest_session_id: "sess-live" }];
+  const links = sessionRunLinks(runs);
+  const sessions = [
+    { id: "sess-live", summary: "current run" },
+    { id: "sess-old-1", summary: "old test 1" },
+    { id: "sess-old-2", summary: "old test 2" },
+  ];
+  const { linked, unlinked } = partitionSessionsByLink(sessions, links);
+  assert.deepEqual(linked.map((s) => s.id), ["sess-live"]);
+  assert.deepEqual(unlinked.map((s) => s.id), ["sess-old-1", "sess-old-2"]);
+  // Old unlinked sessions must NOT appear in the main (linked) set.
+  assert.ok(!linked.some((s) => s.id.startsWith("sess-old")));
+});
+
+test("recommendations are split into run-linked vs legacy by source session id", () => {
+  const runs = [{ latest_session_id: "sess-live" }, { latest_session_id: null }];
+  const linkedIds = linkedSessionIdSet(runs);
+  assert.deepEqual([...linkedIds], ["sess-live"]);
+  const recs = [
+    { id: "rec-live", sourceReportId: "sess-live" }, // from a run-linked session
+    { id: "rec-old", sourceReportId: "sess-old" }, // from an unlinked session
+    { id: "rec-null", sourceReportId: null }, // legacy with no provenance
+  ];
+  const { linked, legacy } = partitionRecommendationsByLink(recs, linkedIds);
+  assert.deepEqual(linked.map((r) => r.id), ["rec-live"]);
+  assert.deepEqual(legacy.map((r) => r.id), ["rec-old", "rec-null"]);
 });
 
 // ---------------------------------------------------------------------------
