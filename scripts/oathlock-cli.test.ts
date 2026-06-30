@@ -683,6 +683,7 @@ test("compare prints 'snapshot unavailable' (not 'not evaluated') when snapshot 
   assert.match(text, /^rule health: snapshot unavailable \(see limitations\)$/m);
   assert.ok(!/rule health: not evaluated/.test(text));
   assert.match(text, /^behavior: snapshot unavailable$/m);
+  assert.ok(!/behavior \(before → after\):/.test(text), "must not print the behavior table header");
   assert.ok(!/0 → 0/.test(text), "must not print fake-looking zero behavior counts");
   assert.ok(!/Retry spirals/.test(text));
   assert.match(text, /Run a fresh later run after deployment\./);
@@ -733,9 +734,11 @@ test("compare treats behavior as unavailable when ONLY the Rule Health limitatio
   assert.equal(code, 0);
   assert.match(text, /^rule health: snapshot unavailable \(see limitations\)$/m);
   assert.match(text, /^behavior: snapshot unavailable$/m);
+  assert.ok(!/behavior \(before → after\):/.test(text), "must not print the behavior table header");
   assert.ok(!/0 → 0/.test(text), "must not print fake-looking zero behavior counts");
-  assert.ok(!/Retry spirals/.test(text));
-  assert.ok(!/Repeated commands/.test(text));
+  for (const metric of ZERO_BEHAVIOR_DELTA) {
+    assert.ok(!text.includes(String(metric.label)), `must not print zero row: ${metric.label}`);
+  }
 });
 
 test("compare prints normal rule health and behavior table when snapshots exist", async () => {
