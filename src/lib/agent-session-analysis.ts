@@ -23,6 +23,7 @@ import { generateBlackboxReport } from "@/lib/blackbox-report";
 import { generateRulesFromReport, summarizeRuleGeneration, type GeneratedRule } from "@/lib/generated-rules";
 import { summarizeRun, type RunStats } from "@/lib/run-comparison";
 import { dedupeRules } from "@/lib/rule-deduplication";
+import { behaviorBucket } from "@/lib/rule-deduplication";
 import { evaluateRuleHealth, type RuleHealthReport } from "@/lib/rule-health";
 import type { SourceQuality } from "@/lib/session-input-detection";
 import {
@@ -93,7 +94,7 @@ export interface AgentSessionAnalysis {
 export async function analyzeAgentSession(
   sessionText: string,
   fileNameHint?: string,
-  opts: { humanApprovedSubmission?: boolean } = {},
+  opts: { humanApprovedSubmission?: boolean; rulesLoaded?: unknown } = {},
 ): Promise<AgentSessionAnalysis> {
   const redaction = redactSession(sessionText);
 
@@ -107,11 +108,9 @@ export async function analyzeAgentSession(
   const generated = dedupeRules(generateRulesFromReport(report, metrics)).rules;
   const summary = summarizeRuleGeneration(generated);
 
-  const meaningful = generated.filter(
+  const candidateSourceRules = generated.filter(
     (r) => r.status === "active" || r.status === "needs_review",
   );
-  const reviewableCandidateCount = meaningful.length;
-  const ruleLikeFindingsCount = reviewableCandidateCount === 0 ? report.findings.length : 0;
 
   // Extract objective signals from the (already redacted) text. A structured
   // evidence summary often lists "Changed file: - path" and command-tied test
@@ -129,6 +128,16 @@ export async function analyzeAgentSession(
   // Honestly reflect explicitly-listed changed files when the trace parser saw
   // none (a structured evidence summary lists them as bullets, not edit steps).
   behavior.changedFiles = Math.max(behavior.changedFiles, extracted.changedFiles.length);
+
+  const meaningful = filterReviewableRuleCandidates({
+    rules: candidateSourceRules,
+    sourceQuality: normalized.detection.sourceQuality,
+    parserConfidence: report.parserConfidence.confidence,
+    behavior,
+    rulesLoaded: opts.rulesLoaded,
+  });
+  const reviewableCandidateCount = meaningful.length;
+  const ruleLikeFindingsCount = Math.max(0, candidateSourceRules.length - reviewableCandidateCount);
 
   return {
     sourceQuality: normalized.detection.sourceQuality,
@@ -177,6 +186,76 @@ export async function analyzeAgentSession(
     },
     note: normalized.note,
   };
+}
+
+function filterReviewableRuleCandidates(input: {
+  rules: GeneratedRule[];
+  sourceQuality: SourceQuality;
+  parserConfidence: string;
+  behavior: RunStats;
+  rulesLoaded?: unknown;
+}): GeneratedRule[] {
+  const strongEnoughSource = input.sourceQuality === "medium" || input.sourceQuality === "strong";
+  const strongEnoughParser = input.parserConfidence === "medium" || input.parserConfidence === "high";
+  if (!strongEnoughSource || !strongEnoughParser) return [];
+
+  return input.rules.filter((rule) => {
+    if (isCoveredByLoadedRule(rule, input.rulesLoaded)) return false;
+    switch (rule.ruleType) {
+      case "retry_prevention":
+        return hasRepeatedRetryEvidence(rule, input.behavior);
+      case "edit_thrash_prevention":
+        return hasRepeatedEditEvidence(rule, input.behavior);
+      case "context_control":
+        return hasRepeatedContextEvidence(rule);
+      default:
+        return false;
+    }
+  });
+}
+
+function hasRepeatedRetryEvidence(rule: GeneratedRule, behavior: RunStats): boolean {
+  if (behavior.repeatedCommands > 0) return true;
+  return /failed\s+\d+\s*(?:times|x|×)|\b[2-9]\d*\s+steps contained errors|total retries across the run/i.test(
+    rule.evidenceSummary,
+  );
+}
+
+function hasRepeatedEditEvidence(rule: GeneratedRule, behavior: RunStats): boolean {
+  if (behavior.repeatedFileEdits > 0) return true;
+  return /edited\s+[3-9]\d*\s+times/i.test(rule.evidenceSummary);
+}
+
+function hasRepeatedContextEvidence(rule: GeneratedRule): boolean {
+  return /read\s+[2-9]\d*\s+times/i.test(rule.evidenceSummary);
+}
+
+function isCoveredByLoadedRule(rule: GeneratedRule, rulesLoaded: unknown): boolean {
+  const loaded = extractLoadedRuleObjects(rulesLoaded);
+  const bucket = behaviorBucket(rule.ruleType);
+  return loaded.some((item) => {
+    const rawType = item.rule_type ?? item.ruleType ?? item.leakType ?? item.type;
+    if (typeof rawType === "string" && behaviorBucket(rawType as GeneratedRule["ruleType"]) === bucket) {
+      return true;
+    }
+    const haystack = `${String(item.title ?? "")} ${String(item.body ?? "")}`.toLowerCase();
+    if (rule.ruleType === "retry_prevention") return /\bretry|failing command|failed command/.test(haystack);
+    if (rule.ruleType === "edit_thrash_prevention") return /\bedit|re-edit|same file/.test(haystack);
+    if (rule.ruleType === "context_control") return /\bread|context|same file/.test(haystack);
+    return false;
+  });
+}
+
+function extractLoadedRuleObjects(raw: unknown): Array<Record<string, unknown>> {
+  if (Array.isArray(raw)) return raw.filter((r): r is Record<string, unknown> => Boolean(r) && typeof r === "object");
+  if (!raw || typeof raw !== "object") return [];
+  const rules = (raw as Record<string, unknown>).rules;
+  if (Array.isArray(rules)) return rules.filter((r): r is Record<string, unknown> => Boolean(r) && typeof r === "object");
+  if (rules && typeof rules === "object") {
+    const items = (rules as Record<string, unknown>).items;
+    if (Array.isArray(items)) return items.filter((r): r is Record<string, unknown> => Boolean(r) && typeof r === "object");
+  }
+  return [];
 }
 
 /**

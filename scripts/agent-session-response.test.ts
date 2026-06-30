@@ -114,6 +114,44 @@ No commit or push was performed.
 No secrets exposed.
 `;
 
+const PROOF_RUN_ONE_SANDBOX_FAILURE = `${STRUCTURED_EVIDENCE_SESSION}
+
+Focused test first attempt:
+Command:
+node --disable-warning=ExperimentalWarning --import ./scripts/register-alias.mjs --test ./scripts/quality-signal-extraction.test.ts
+
+Result:
+failed to launch: CreateProcessAsUserW failed: 1312
+
+Focused test after changing execution context:
+Command:
+node --disable-warning=ExperimentalWarning --import ./scripts/register-alias.mjs --test ./scripts/quality-signal-extraction.test.ts
+
+Result:
+passed, 13/13
+`;
+
+const ONE_FAILED_COMMAND_SESSION = `# Session
+
+Command:
+npm test
+
+Result:
+failed, 1/10
+`;
+
+const REPEATED_FAILED_COMMAND_SESSION = `# Session
+
+$ npm test
+Error: src/auth.test.ts failed
+
+$ npm test
+Error: src/auth.test.ts failed
+
+$ npm test
+Error: src/auth.test.ts failed
+`;
+
 test("structured markdown evidence yields files_edited 1 and a measurability block", async () => {
   const analysis = await analyzeAgentSession(STRUCTURED_EVIDENCE_SESSION, "session.markdown_export", {
     humanApprovedSubmission: true,
@@ -154,6 +192,71 @@ test("markdown Human approval pending does not count without CLI approval", asyn
 
   assert.equal(analysis.measurableSignals.humanApproval, "not supplied");
   assert.equal(analysis.qualitySignals.humanApproval, false);
+});
+
+test("proof-run style session with one sandbox launch failure creates no rule candidates", async () => {
+  const analysis = await analyzeAgentSession(PROOF_RUN_ONE_SANDBOX_FAILURE, "session.markdown_export", {
+    humanApprovedSubmission: true,
+  });
+  const body = buildAgentSessionResponse(analysis, { rulesLoaded: [], redactionStatus: "human_reviewed" });
+
+  assert.equal(body.rules.needsReviewCount, 0);
+  assert.equal(body.rules.activeCount, 0);
+  assert.equal(body.rules.recommended, false);
+  assert.ok(body.rules.ruleLikeFindingsCount === 0 || body.rules.ruleLikeFindingsCount === 1);
+  assert.equal(body.measurable_signals.tests, "focused passed, full passed");
+  assert.equal(body.measurable_signals.humanApproval, "supplied");
+});
+
+test("one failed command alone creates no retry-prevention candidate", async () => {
+  const analysis = await analyzeAgentSession(ONE_FAILED_COMMAND_SESSION, "session.markdown_export");
+
+  assert.equal(analysis.rules.needsReviewCount, 0);
+  assert.ok(!analysis.generatedRules.some((r) => r.ruleType === "retry_prevention"));
+});
+
+test("repeated unchanged failed commands can create a retry-prevention candidate", async () => {
+  const analysis = await analyzeAgentSession(REPEATED_FAILED_COMMAND_SESSION, "session.markdown_export");
+
+  assert.ok(analysis.generatedRules.some((r) => r.ruleType === "retry_prevention"));
+  assert.equal(analysis.rules.needsReviewCount, analysis.generatedRules.length);
+  assert.equal(analysis.rules.activeCount, 0);
+});
+
+test("repeated file edit thrash can create an edit-thrash candidate", async () => {
+  const analysis = await analyzeAgentSession(EDIT_THRASH_SESSION, "session.markdown_export");
+
+  assert.ok(analysis.generatedRules.some((r) => r.ruleType === "edit_thrash_prevention"));
+  assert.equal(analysis.rules.needsReviewCount, analysis.generatedRules.length);
+  assert.equal(analysis.rules.activeCount, 0);
+});
+
+test("loaded active rule coverage suppresses duplicate candidate creation", async () => {
+  const analysis = await analyzeAgentSession(REPEATED_FAILED_COMMAND_SESSION, "session.markdown_export", {
+    rulesLoaded: [
+      {
+        id: "retry-loaded",
+        title: "Stop retrying unchanged failing commands",
+        rule_type: "retry_prevention",
+      },
+    ],
+  });
+
+  assert.equal(analysis.rules.needsReviewCount, 0);
+  assert.equal(analysis.rules.activeCount, 0);
+  assert.equal(analysis.generatedRules.length, 0);
+  assert.ok(analysis.rules.ruleLikeFindingsCount >= 1);
+});
+
+test("submit-session candidate copy stays consistent and never says generated candidates are active", async () => {
+  const analysis = await analyzeAgentSession(REPEATED_FAILED_COMMAND_SESSION, "session.markdown_export");
+  const body = buildAgentSessionResponse(analysis, { rulesLoaded: [], redactionStatus: "human_reviewed" });
+
+  assert.equal(body.rules.needsReviewCount, analysis.generatedRules.length);
+  assert.equal(body.rules.activeCount, 0);
+  assert.match(body.rules.message, /rule candidate\(s\) for review/);
+  assert.ok(!/\bactive\b/i.test(body.rules.message));
+  assert.ok(!/proved|guaranteed|caused|worked/i.test(body.rules.message));
 });
 
 test("route delegates response shaping to buildAgentSessionResponse", () => {
