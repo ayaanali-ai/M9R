@@ -712,6 +712,32 @@ test("compare derives snapshot-unavailable from limitation text even when flags 
   assert.ok(!/0 → 0/.test(text));
 });
 
+test("compare treats behavior as unavailable when ONLY the Rule Health limitation is present (real old-server skew)", async () => {
+  const { deps, out } = makeDeps({
+    files: { [localPath(CWD)]: JSON.stringify({ token: "oak_tok" }) },
+    // The currently-deployed server: no flags, no behavior limitation — only the
+    // Rule Health snapshot limitation and a zeroed behavior table.
+    router: compareRouter({
+      rule_health_result: null,
+      behavioral_delta: ZERO_BEHAVIOR_DELTA,
+      usage_delta: { available: false, message: "Usage comparison unavailable because one or both sessions did not include token/cost metadata." },
+      output_quality_delta: { judgeable: false, message: "not judged" },
+      honest_verdict: SNAPSHOT_RH_LIMIT,
+      limitations: [SNAPSHOT_RH_LIMIT],
+    }),
+  });
+
+  const code = await run(["compare", "--baseline-run", "A", "--later-run", "B"], deps);
+  const text = out.join("\n");
+
+  assert.equal(code, 0);
+  assert.match(text, /^rule health: snapshot unavailable \(see limitations\)$/m);
+  assert.match(text, /^behavior: snapshot unavailable$/m);
+  assert.ok(!/0 → 0/.test(text), "must not print fake-looking zero behavior counts");
+  assert.ok(!/Retry spirals/.test(text));
+  assert.ok(!/Repeated commands/.test(text));
+});
+
 test("compare prints normal rule health and behavior table when snapshots exist", async () => {
   const { deps, out } = makeDeps({
     files: { [localPath(CWD)]: JSON.stringify({ token: "oak_tok" }) },

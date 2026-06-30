@@ -608,12 +608,17 @@ async function cmdCompare(deps: CliDeps, parsed: ParsedArgs): Promise<number> {
   // but not the flags) still renders honestly instead of "not evaluated"/"0 → 0".
   const limitations = Array.isArray(c.limitations) ? (c.limitations as string[]) : [];
   const limitationsText = limitations.join("\n");
+  const verdictText = typeof c.honest_verdict === "string" ? c.honest_verdict : "";
   const ruleHealthSnapshotUnavailable =
     c.rule_health_snapshot_available === false ||
-    /Rule Health snapshot unavailable for this run/i.test(limitationsText);
+    /Rule Health snapshot unavailable for this run/i.test(`${limitationsText}\n${verdictText}`);
   const behaviorSnapshotUnavailable =
     c.behavior_snapshot_available === false ||
-    /behavior snapshot was not recovered/i.test(limitationsText);
+    /Behavioral counts are unavailable|behavior snapshot was not recovered/i.test(limitationsText) ||
+    // Deployment skew: an older server may emit only the Rule Health limitation.
+    // For an unrecoverable old run the behavior snapshot is gone too, so its
+    // zeroed counts are equally meaningless — never present them as real.
+    ruleHealthSnapshotUnavailable;
 
   const rh = c.rule_health_result as { evaluated?: boolean; dominant?: string | null } | null;
   if (rh?.evaluated) deps.out(`rule health: ${String(rh.dominant ?? "(evaluated)")}`);
