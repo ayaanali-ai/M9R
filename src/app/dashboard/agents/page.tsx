@@ -47,6 +47,7 @@ type SessionRow = {
 function toWsRule(r: WorkspaceRule): WsRule {
   return {
     id: r.id,
+    workspaceId: r.workspaceId,
     title: r.title,
     ruleType: r.ruleType,
     status: r.status,
@@ -66,7 +67,7 @@ export default async function AgentsDashboardPage() {
     ? await Promise.all([
         supabase
           .from("agent_connections")
-          .select("id, agent_kind, repo_hint, status, created_at, last_seen_at")
+          .select("id, workspace_id, agent_kind, repo_hint, status, created_at, last_seen_at")
           .eq("status", "active")
           .order("last_seen_at", { ascending: false })
           .limit(50),
@@ -92,9 +93,18 @@ export default async function AgentsDashboardPage() {
   const sessionLinks = sessionRunLinks(runs);
   const { linked: linkedSessions, unlinked: unlinkedSessions } = partitionSessionsByLink(sessions, sessionLinks);
 
+  const workspaceIds = Array.from(
+    new Set(connectionGroups.map((g) => g.latest.workspace_id).filter((id): id is string => Boolean(id))),
+  );
   let rules: WorkspaceRule[] = [];
   try {
-    rules = await listWorkspaceRules();
+    const ruleLists = await Promise.all([
+      listWorkspaceRules(),
+      ...workspaceIds.map((workspaceId) => listWorkspaceRules(workspaceId)),
+    ]);
+    const byId = new Map<string, WorkspaceRule>();
+    for (const rule of ruleLists.flat()) byId.set(rule.id, rule);
+    rules = [...byId.values()];
   } catch {
     rules = [];
   }
@@ -109,6 +119,8 @@ export default async function AgentsDashboardPage() {
 
   // --- Shape inputs for the agent-first workspace model ---------------------
   const wsConnections: WsConnection[] = connectionGroups.map((g) => ({
+    id: g.latest.id,
+    workspace_id: g.latest.workspace_id,
     agent_kind: g.agent_kind,
     repo_hint: g.repo_hint,
     last_seen_at: g.latest.last_seen_at,
@@ -154,9 +166,9 @@ export default async function AgentsDashboardPage() {
     runs: wsRuns,
     sessions: wsLinkedSessions,
     reviewRules,
-    activeRulesCount: activeRules.length,
+    activeRules,
   });
-  const status = buildWorkspaceStatus({ agents, runs: wsRuns, reviewRules, activeRulesCount: activeRules.length });
+  const status = buildWorkspaceStatus({ agents, runs: wsRuns, reviewRules, activeRules });
 
   // Conservative two-run proof (real if a later run evaluated Rule Health).
   const trial = await getTrialComparisonForUser();

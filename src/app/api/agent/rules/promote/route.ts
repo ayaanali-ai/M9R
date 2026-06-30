@@ -1,5 +1,9 @@
 import { NextRequest, NextResponse } from "next/server";
-import { updateWorkspaceRuleStatus, WorkspaceRulesError } from "@/lib/workspace-rules-service";
+import {
+  promoteWorkspaceRuleForAgentConnection,
+  updateWorkspaceRuleStatus,
+  WorkspaceRulesError,
+} from "@/lib/workspace-rules-service";
 
 // ---------------------------------------------------------------------------
 // POST /api/agent/rules/promote — promote a recommended rule to active.
@@ -26,7 +30,10 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ error: "rule_id is required." }, { status: 400 });
     }
 
-    const rule = await updateWorkspaceRuleStatus(ruleId, "active");
+    const targetConnectionId = typeof body.target_connection_id === "string" ? body.target_connection_id.trim() : "";
+    const rule = targetConnectionId
+      ? await promoteWorkspaceRuleForAgentConnection(ruleId, targetConnectionId)
+      : await updateWorkspaceRuleStatus(ruleId, "active");
     return NextResponse.json({ ok: true, rule });
   } catch (err) {
     if (err instanceof WorkspaceRulesError) {

@@ -51,6 +51,8 @@ export function agentLabel(kind: AgentKindKey): string {
 // ---------------------------------------------------------------------------
 
 export interface WsConnection {
+  id: string;
+  workspace_id: string;
   agent_kind: string;
   repo_hint: string | null;
   last_seen_at: string | null;
@@ -83,6 +85,7 @@ export interface WsSession {
 
 export interface WsRule {
   id: string;
+  workspaceId: string;
   title: string;
   ruleType: string;
   status: string;
@@ -109,6 +112,8 @@ export interface AgentView {
   key: AgentKindKey;
   label: string;
   initial: string;
+  connectionId: string | null;
+  workspaceId: string | null;
   setupCommand: string;
   connected: boolean;
   liveness: ConnectionLiveness | "none";
@@ -120,7 +125,7 @@ export interface AgentView {
   /** Reviewable rules whose source session belongs to this agent. */
   reviewRules: WsRule[];
   pendingApprovals: number;
-  /** Workspace-level active rule count (shared across agents). */
+  /** Active rules in this agent connection's fetchable workspace. */
   activeRulesCount: number;
   readiness: RunBReadinessView;
 }
@@ -160,7 +165,7 @@ export function buildAgentViews(input: {
   runs: WsRun[];
   sessions: WsSession[];
   reviewRules: WsRule[];
-  activeRulesCount: number;
+  activeRules: WsRule[];
 }): AgentView[] {
   // Newest connection per kind (inputs are expected pre-deduped, but be safe).
   const connByKind = new Map<AgentKindKey, WsConnection>();
@@ -196,10 +201,15 @@ export function buildAgentViews(input: {
   return AGENT_KINDS.map(({ key, label, initial }) => {
     const conn = connByKind.get(key);
     const runs = runsByKind.get(key) ?? [];
+    const activeRulesCount = conn
+      ? input.activeRules.filter((r) => r.workspaceId === conn.workspace_id && r.status === "active").length
+      : 0;
     return {
       key,
       label,
       initial,
+      connectionId: conn?.id ?? null,
+      workspaceId: conn?.workspace_id ?? null,
       setupCommand: setupCommandFor(key),
       connected: Boolean(conn),
       liveness: conn ? conn.liveness : "none",
@@ -209,8 +219,8 @@ export function buildAgentViews(input: {
       sessions: sessionsByKind.get(key) ?? [],
       reviewRules: reviewByKind.get(key) ?? [],
       pendingApprovals: (reviewByKind.get(key) ?? []).length,
-      activeRulesCount: input.activeRulesCount,
-      readiness: readinessFor(input.activeRulesCount, runs),
+      activeRulesCount,
+      readiness: readinessFor(activeRulesCount, runs),
     };
   });
 }
@@ -231,7 +241,7 @@ export function buildWorkspaceStatus(input: {
   agents: AgentView[];
   runs: WsRun[];
   reviewRules: WsRule[];
-  activeRulesCount: number;
+  activeRules: WsRule[];
 }): WorkspaceStatus {
   const activeRuns = input.runs.filter(
     (r) => r.status === "started" || r.status === "working" || r.status === "waiting_for_human",
@@ -241,6 +251,6 @@ export function buildWorkspaceStatus(input: {
     activeRuns,
     needsApproval: input.reviewRules.length,
     rulesForReview: input.reviewRules.length,
-    activeRules: input.activeRulesCount,
+    activeRules: input.activeRules.filter((r) => r.status === "active").length,
   };
 }

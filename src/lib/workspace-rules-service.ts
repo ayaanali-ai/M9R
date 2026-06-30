@@ -260,6 +260,125 @@ export async function updateWorkspaceRuleStatus(ruleId: string, status: RuleStat
   return mapRow(data as unknown as Row);
 }
 
+/**
+ * Promote a reviewed rule for a specific approved agent connection. The target
+ * connection's workspace is the source of truth for what `npx oathlock rules`
+ * can fetch. If the reviewed rule came from another workspace owned by the
+ * same signed-in user, copy it into the target workspace as active while
+ * preserving source session provenance.
+ */
+export async function promoteWorkspaceRuleForAgentConnection(
+  ruleId: string,
+  targetConnectionId: string,
+): Promise<WorkspaceRule> {
+  if (!targetConnectionId?.trim()) {
+    throw new WorkspaceRulesError("Select a connected agent workspace before promoting this rule.", "TARGET_REQUIRED", 400);
+  }
+
+  const { db, user } = await requireUser();
+  const { data: target, error: targetError } = await db
+    .from("agent_connections")
+    .select("id, workspace_id, agent_kind, status")
+    .eq("id", targetConnectionId.trim())
+    .eq("status", "active")
+    .maybeSingle();
+
+  if (targetError) throw new WorkspaceRulesError("Failed to resolve target agent workspace.", "TARGET_LOOKUP_FAILED", 500);
+  if (!target) throw new WorkspaceRulesError("Target agent workspace was not found.", "TARGET_NOT_FOUND", 404);
+
+  const targetWorkspaceId = (target as { workspace_id?: string | null }).workspace_id;
+  if (!targetWorkspaceId) {
+    throw new WorkspaceRulesError("Target agent connection has no workspace.", "TARGET_WORKSPACE_MISSING", 400);
+  }
+
+  const { data: source, error: sourceError } = await db
+    .from("workspace_rules")
+    .select(COLUMNS)
+    .eq("id", ruleId)
+    .is("deleted_at", null)
+    .maybeSingle();
+
+  if (sourceError) throw new WorkspaceRulesError("Failed to read the reviewed rule.", "RULE_LOOKUP_FAILED", 500);
+  if (!source) throw new WorkspaceRulesError("Rule not found.", "NOT_FOUND", 404);
+
+  const sourceRule = source as unknown as Row;
+  const now = new Date().toISOString();
+
+  if (sourceRule.workspace_id === targetWorkspaceId) {
+    const { data, error } = await db
+      .from("workspace_rules")
+      .update({ status: "active", promoted_at: now, retired_at: null, updated_at: now })
+      .eq("id", ruleId)
+      .is("deleted_at", null)
+      .select(COLUMNS)
+      .maybeSingle();
+    if (error) throw new WorkspaceRulesError("Failed to promote rule for this agent workspace.", "PROMOTE_FAILED", 500);
+    if (!data) throw new WorkspaceRulesError("Rule not found.", "NOT_FOUND", 404);
+    return mapRow(data as unknown as Row);
+  }
+
+  const { data: existing, error: existingError } = await db
+    .from("workspace_rules")
+    .select(COLUMNS)
+    .eq("workspace_id", targetWorkspaceId)
+    .eq("title", sourceRule.title)
+    .is("deleted_at", null)
+    .maybeSingle();
+
+  if (existingError) throw new WorkspaceRulesError("Failed to check target workspace rules.", "TARGET_RULE_LOOKUP_FAILED", 500);
+  if (existing) {
+    const existingRule = existing as unknown as Row;
+    const { data, error } = await db
+      .from("workspace_rules")
+      .update({
+        status: "active",
+        body: sourceRule.body,
+        rule_type: sourceRule.rule_type,
+        confidence: sourceRule.confidence,
+        evidence_summary: sourceRule.evidence_summary,
+        source_report_id: sourceRule.source_report_id,
+        source_session_name: sourceRule.source_session_name,
+        source_finding_id: sourceRule.source_finding_id,
+        expected_prevention: sourceRule.expected_prevention,
+        promoted_at: existingRule.promoted_at ?? now,
+        retired_at: null,
+        updated_at: now,
+      })
+      .eq("id", existingRule.id)
+      .select(COLUMNS)
+      .maybeSingle();
+    if (error) throw new WorkspaceRulesError("Failed to update target workspace rule.", "PROMOTE_FAILED", 500);
+    if (!data) throw new WorkspaceRulesError("Rule not found.", "NOT_FOUND", 404);
+    return mapRow(data as unknown as Row);
+  }
+
+  const { data: inserted, error: insertError } = await db
+    .from("workspace_rules")
+    .insert({
+      workspace_id: targetWorkspaceId,
+      created_by: user.id,
+      source_report_id: sourceRule.source_report_id,
+      source_session_name: sourceRule.source_session_name,
+      title: sourceRule.title,
+      body: sourceRule.body,
+      rule_type: sourceRule.rule_type,
+      confidence: sourceRule.confidence,
+      status: "active",
+      evidence_summary: sourceRule.evidence_summary,
+      source_finding_id: sourceRule.source_finding_id,
+      expected_prevention: sourceRule.expected_prevention,
+      promoted_at: now,
+      last_seen_at: now,
+      times_seen: Math.max(1, sourceRule.times_seen ?? 0),
+      notes: sourceRule.workspace_id === targetWorkspaceId ? sourceRule.notes : `Adopted from reviewed rule ${sourceRule.id}.`,
+    })
+    .select(COLUMNS)
+    .single();
+
+  if (insertError) throw new WorkspaceRulesError("Failed to promote rule into the selected agent workspace.", "PROMOTE_FAILED", 500);
+  return mapRow(inserted as unknown as Row);
+}
+
 export const retireWorkspaceRule = (ruleId: string) => updateWorkspaceRuleStatus(ruleId, "retired");
 export const markRuleNeedsReview = (ruleId: string) => updateWorkspaceRuleStatus(ruleId, "needs_review");
 

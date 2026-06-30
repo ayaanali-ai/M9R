@@ -12,6 +12,7 @@
 
 export interface ConnectionRow {
   id: string;
+  workspace_id: string;
   agent_kind: string;
   repo_hint: string;
   status: string;

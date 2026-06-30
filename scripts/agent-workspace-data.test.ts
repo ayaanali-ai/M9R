@@ -54,6 +54,7 @@ function session(p: Partial<WsSession>): WsSession {
 function rule(p: Partial<WsRule>): WsRule {
   return {
     id: "rule-1",
+    workspaceId: "ws-codex",
     title: "Inspect root cause",
     ruleType: "edit_thrash_prevention",
     status: "needs_review",
@@ -84,14 +85,14 @@ test("setupCommandFor uses the agent kind in the PowerShell env form", () => {
 
 test("buildAgentViews attributes runs/sessions/recommendations to the right agent", () => {
   const connections: WsConnection[] = [
-    { agent_kind: "codex", repo_hint: "runleak", last_seen_at: now, liveness: "active" },
+    { id: "conn-codex", workspace_id: "ws-codex", agent_kind: "codex", repo_hint: "runleak", last_seen_at: now, liveness: "active" },
   ];
   const views = buildAgentViews({
     connections,
     runs: [run({ id: "rA", agent_kind: "codex", latest_session_id: "sess-codex" })],
     sessions: [session({ id: "sess-codex", agent_kind: "codex" })],
     reviewRules: [rule({ id: "rec-codex", sourceReportId: "sess-codex" })],
-    activeRulesCount: 0,
+    activeRules: [],
   });
   const codex = views.find((v) => v.key === "codex")!;
   assert.equal(codex.connected, true);
@@ -109,7 +110,7 @@ test("buildAgentViews attributes runs/sessions/recommendations to the right agen
 });
 
 test("Run B readiness is blocked with no active rules", () => {
-  const views = buildAgentViews({ connections: [], runs: [], sessions: [], reviewRules: [], activeRulesCount: 0 });
+  const views = buildAgentViews({ connections: [], runs: [], sessions: [], reviewRules: [], activeRules: [] });
   const v = views[0];
   assert.equal(v.readiness.state, "blocked");
   assert.match(v.readiness.title, /Run B blocked/);
@@ -117,11 +118,11 @@ test("Run B readiness is blocked with no active rules", () => {
 
 test("Run B readiness is ready when active rules exist and the last run loaded them", () => {
   const views = buildAgentViews({
-    connections: [{ agent_kind: "codex", repo_hint: "r", last_seen_at: now, liveness: "active" }],
+    connections: [{ id: "conn-codex", workspace_id: "ws-codex", agent_kind: "codex", repo_hint: "r", last_seen_at: now, liveness: "active" }],
     runs: [run({ agent_kind: "codex", rules_loaded_count: 1 })],
     sessions: [],
     reviewRules: [],
-    activeRulesCount: 1,
+    activeRules: [rule({ status: "active", workspaceId: "ws-codex" })],
   });
   const codex = views.find((v) => v.key === "codex")!;
   assert.equal(codex.readiness.state, "ready");
@@ -130,11 +131,14 @@ test("Run B readiness is ready when active rules exist and the last run loaded t
 
 test("Run B readiness is mismatch when active rules exist but the last run loaded 0", () => {
   const views = buildAgentViews({
-    connections: [{ agent_kind: "codex", repo_hint: "r", last_seen_at: now, liveness: "active" }],
+    connections: [{ id: "conn-codex", workspace_id: "ws-codex", agent_kind: "codex", repo_hint: "r", last_seen_at: now, liveness: "active" }],
     runs: [run({ agent_kind: "codex", rules_loaded_count: 0 })],
     sessions: [],
     reviewRules: [],
-    activeRulesCount: 2,
+    activeRules: [
+      rule({ status: "active", workspaceId: "ws-codex" }),
+      rule({ id: "rule-other", status: "active", workspaceId: "ws-other" }),
+    ],
   });
   const codex = views.find((v) => v.key === "codex")!;
   assert.equal(codex.readiness.state, "mismatch");
@@ -143,13 +147,18 @@ test("Run B readiness is mismatch when active rules exist but the last run loade
 
 test("buildWorkspaceStatus counts connected agents, active runs, and approvals", () => {
   const connections: WsConnection[] = [
-    { agent_kind: "codex", repo_hint: "r", last_seen_at: now, liveness: "active" },
-    { agent_kind: "claude-code", repo_hint: "r", last_seen_at: now, liveness: "stale" },
+    { id: "conn-codex", workspace_id: "ws-codex", agent_kind: "codex", repo_hint: "r", last_seen_at: now, liveness: "active" },
+    { id: "conn-claude", workspace_id: "ws-claude", agent_kind: "claude-code", repo_hint: "r", last_seen_at: now, liveness: "stale" },
   ];
   const runs = [run({ status: "working" }), run({ id: "r2", status: "completed" })];
   const reviewRules = [rule({}), rule({ id: "rec2" })];
-  const agents = buildAgentViews({ connections, runs, sessions: [session({})], reviewRules, activeRulesCount: 3 });
-  const status = buildWorkspaceStatus({ agents, runs, reviewRules, activeRulesCount: 3 });
+  const activeRules = [
+    rule({ id: "active-codex", status: "active", workspaceId: "ws-codex" }),
+    rule({ id: "active-claude", status: "active", workspaceId: "ws-claude" }),
+    rule({ id: "active-other", status: "active", workspaceId: "ws-other" }),
+  ];
+  const agents = buildAgentViews({ connections, runs, sessions: [session({})], reviewRules, activeRules });
+  const status = buildWorkspaceStatus({ agents, runs, reviewRules, activeRules });
   assert.equal(status.connectedAgents, 2);
   assert.equal(status.activeRuns, 1, "only started/working/waiting runs are active");
   assert.equal(status.needsApproval, 2);

@@ -86,6 +86,9 @@ export default function AgentWorkspaceClient({
   const allRuns = useMemo(() => agents.flatMap((a) => a.runs).sort(byLastSeen), [agents]);
   const allSessions = useMemo(() => agents.flatMap((a) => a.sessions).sort(byCreated), [agents]);
   const reviewRules = selectedAgent ? selectedAgent.reviewRules : agents.flatMap((a) => a.reviewRules);
+  const visibleActiveRules = selectedAgent?.workspaceId
+    ? activeRules.filter((r) => r.workspaceId === selectedAgent.workspaceId)
+    : activeRules;
 
   return (
     <div className="mt-5">
@@ -138,7 +141,7 @@ export default function AgentWorkspaceClient({
 
           <div className="mt-4">
             {selectedAgent ? (
-              <AgentDetail agent={selectedAgent} tab={tab} activeRules={activeRules} proof={proof} demoProof={demoProof} demoLabel={demoLabel} />
+              <AgentDetail agent={selectedAgent} tab={tab} activeRules={visibleActiveRules} proof={proof} demoProof={demoProof} demoLabel={demoLabel} />
             ) : (
               <AllAgentsDetail tab={tab} agents={agents} allRuns={allRuns} allSessions={allSessions} activeRules={activeRules} proof={proof} demoProof={demoProof} demoLabel={demoLabel} />
             )}
@@ -155,7 +158,16 @@ export default function AgentWorkspaceClient({
           </Drawer>
           <Drawer title={`Rule approvals (${reviewRules.length})`}>
             {reviewRules.length > 0 ? (
-              <div className="space-y-2">{reviewRules.map((r) => <ReviewRuleCard key={r.id} rule={r} />)}</div>
+              <div className="space-y-2">
+                {reviewRules.map((r) => (
+                  <ReviewRuleCard
+                    key={r.id}
+                    rule={r}
+                    targetConnectionId={selectedAgent?.connectionId ?? null}
+                    agentLabel={selectedAgent?.label}
+                  />
+                ))}
+              </div>
             ) : (
               <p className="text-[11px] leading-relaxed text-zinc-500">
                 No pending approvals{selectedAgent ? " for this agent" : ""}. Next action depends on the selected agent state.
@@ -250,7 +262,7 @@ function AgentDetail({ agent, tab, activeRules, proof, demoProof, demoLabel }: {
         {tab === "now" && <NowTab agent={agent} />}
         {tab === "runs" && <RunsList runs={agent.runs} emptyHint="No runs for this agent yet. Start one with npx oathlock run start." />}
         {tab === "evidence" && <EvidenceList sessions={agent.sessions} />}
-        {tab === "rules" && <RulesTab reviewRules={agent.reviewRules} activeRules={activeRules} />}
+        {tab === "rules" && <RulesTab reviewRules={agent.reviewRules} activeRules={activeRules} agent={agent} />}
         {tab === "proof" && <ProofTab proof={proof} demoProof={demoProof} demoLabel={demoLabel} />}
       </div>
     </div>
@@ -367,14 +379,23 @@ function EvidenceList({ sessions }: { sessions: WsSession[] }) {
   );
 }
 
-function RulesTab({ reviewRules, activeRules }: { reviewRules: WsRule[]; activeRules: WsRule[] }) {
+function RulesTab({ reviewRules, activeRules, agent }: { reviewRules: WsRule[]; activeRules: WsRule[]; agent?: AgentView }) {
   return (
     <div className="space-y-4">
       <div>
         <div className="mb-1 text-[12px] font-semibold text-zinc-200">Rules for review</div>
         <p className="mb-2 text-[11px] text-zinc-500">Review these before making them active.</p>
         {reviewRules.length > 0
-          ? <div className="space-y-2">{reviewRules.map((r) => <ReviewRuleCard key={r.id} rule={r} />)}</div>
+          ? <div className="space-y-2">
+              {reviewRules.map((r) => (
+                <ReviewRuleCard
+                  key={r.id}
+                  rule={r}
+                  targetConnectionId={agent?.connectionId ?? null}
+                  agentLabel={agent?.label}
+                />
+              ))}
+            </div>
           : <Empty>No run-linked rules to review yet.</Empty>}
       </div>
       <div>
@@ -527,7 +548,15 @@ function WorkflowSteps({ agent }: { agent: AgentView }) {
   );
 }
 
-function ReviewRuleCard({ rule }: { rule: WsRule }) {
+function ReviewRuleCard({
+  rule,
+  targetConnectionId,
+  agentLabel,
+}: {
+  rule: WsRule;
+  targetConnectionId?: string | null;
+  agentLabel?: string;
+}) {
   return (
     <div className="rounded-lg bg-white/[0.03] p-3 shadow-[inset_0_0_0_1px_rgba(255,255,255,0.06)]">
       <div className="flex items-start justify-between gap-3">
@@ -541,7 +570,7 @@ function ReviewRuleCard({ rule }: { rule: WsRule }) {
           {rule.evidenceSummary && <p className="mt-1.5 text-[11px] leading-relaxed text-zinc-500">{rule.evidenceSummary}</p>}
           <p className="mt-1.5 text-[10px] text-zinc-600">Active rules are fetched by agents during npx oathlock rules.</p>
         </div>
-        <PromoteRuleButton ruleId={rule.id} />
+        <PromoteRuleButton ruleId={rule.id} targetConnectionId={targetConnectionId} agentLabel={agentLabel} />
       </div>
     </div>
   );

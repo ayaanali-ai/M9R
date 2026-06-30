@@ -428,76 +428,9 @@ async function listActiveRulesForWorkspace(workspaceId: string): Promise<AgentRu
   return mapAgentRuleRows((data ?? []) as Array<Record<string, unknown>>);
 }
 
-/**
- * If a freshly approved agent landed in an empty workspace while this same user
- * has exactly one other workspace with active rules, repair the connection to
- * that active-rule workspace. This preserves the invariant that the CLI reads
- * only the agent connection's workspace; it does not broaden reads across all
- * user workspaces.
- */
-async function repairAgentWorkspaceToOnlyActiveRulesWorkspace(agent: AuthedAgent): Promise<AgentRule[]> {
-  const db = requireService();
-
-  const { data: project, error: projectErr } = await db
-    .from("projects")
-    .select("owner_id")
-    .eq("id", agent.workspaceId)
-    .maybeSingle();
-  if (projectErr || !project?.owner_id) {
-    if (projectErr) console.error("agent rules workspace owner read failed:", projectErr.message, projectErr.code);
-    return [];
-  }
-
-  const { data: projects, error: projectsErr } = await db
-    .from("projects")
-    .select("id")
-    .eq("owner_id", project.owner_id)
-    .is("deleted_at", null);
-  if (projectsErr) {
-    console.error("agent rules owner workspace read failed:", projectsErr.message, projectsErr.code);
-    return [];
-  }
-
-  const workspaceIds = ((projects ?? []) as Array<{ id: string }>).map((p) => p.id).filter(Boolean);
-  if (workspaceIds.length <= 1) return [];
-
-  const { data: activeRows, error: rulesErr } = await db
-    .from("workspace_rules")
-    .select("id, workspace_id, title, body, rule_type, confidence, evidence_summary, status, deleted_at")
-    .in("workspace_id", workspaceIds)
-    .eq("status", "active")
-    .is("deleted_at", null)
-    .order("updated_at", { ascending: false });
-  if (rulesErr) {
-    console.error("agent rules owner active-rule read failed:", rulesErr.message, rulesErr.code);
-    return [];
-  }
-
-  const rows = (activeRows ?? []) as Array<Record<string, unknown>>;
-  const activeWorkspaceIds = [...new Set(rows.map((r) => String(r.workspace_id)))];
-  if (activeWorkspaceIds.length !== 1) return [];
-
-  const targetWorkspaceId = activeWorkspaceIds[0];
-  if (!targetWorkspaceId || targetWorkspaceId === agent.workspaceId) return [];
-
-  await db.from("agent_connections").update({ workspace_id: targetWorkspaceId }).eq("id", agent.connectionId);
-  await db.from("agent_tokens").update({ workspace_id: targetWorkspaceId }).eq("connection_id", agent.connectionId);
-
-  console.info("agent rules workspace repaired", {
-    connection_id: agent.connectionId,
-    from_workspace_id: agent.workspaceId,
-    to_workspace_id: targetWorkspaceId,
-    active_rules_count: rows.length,
-  });
-
-  return mapAgentRuleRows(rows.filter((r) => String(r.workspace_id) === targetWorkspaceId));
-}
-
 /** List ACTIVE evidence-backed rules for the authenticated agent's workspace. */
 export async function listActiveRulesForAgent(agent: AuthedAgent): Promise<AgentRule[]> {
-  const rules = await listActiveRulesForWorkspace(agent.workspaceId);
-  if (rules.length > 0) return rules;
-  return repairAgentWorkspaceToOnlyActiveRulesWorkspace(agent);
+  return listActiveRulesForWorkspace(agent.workspaceId);
 }
 
 // ---------------------------------------------------------------------------
