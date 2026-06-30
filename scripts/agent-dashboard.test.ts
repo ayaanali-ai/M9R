@@ -533,3 +533,28 @@ test("session submit records recommendations, links the run, and stores Rule Hea
   assert.match(route, /rule_health/);
   assert.match(route, /human_approved_submission !== true/);
 });
+
+test("session submit surfaces run linkage status instead of swallowing failures", () => {
+  const route = read("src/app/api/agent/session/route.ts");
+  // The response exposes linkage + persistence facts when a run_id was supplied.
+  assert.match(route, /run_linked:/);
+  assert.match(route, /snapshots_persisted:/);
+  assert.match(route, /linked_run_id:/);
+  assert.match(route, /migration_required:/);
+  assert.match(route, /warnings/);
+  // A failed link is reported, not silently turned into ok:true with broken proof.
+  assert.match(route, /NOT linked to a run/);
+});
+
+test("linkSessionToRun returns a structured result and never silently swallows a link failure", () => {
+  const svc = read("src/lib/agent-run-service.ts");
+  assert.match(svc, /export interface LinkSessionResult/);
+  assert.match(svc, /runLinked: boolean/);
+  assert.match(svc, /snapshotsPersisted: boolean/);
+  assert.match(svc, /migrationRequired: boolean/);
+  // Ownership failure → reported (runLinked:false), not thrown/swallowed.
+  assert.match(svc, /Run could not be linked to this session/);
+  // Missing optional columns → explicit migration-required signal.
+  assert.match(svc, /isMissingColumnError\(snapshotError\)/);
+  assert.match(svc, /migration required: apply supabase-agent-runs\.sql/);
+});

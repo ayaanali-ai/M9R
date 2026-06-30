@@ -805,6 +805,24 @@ async function cmdSubmitSession(deps: CliDeps, parsed: ParsedArgs): Promise<numb
 
   printRuleHealth(deps, body.rule_health);
 
+  // Run linkage status — surfaced so a submission is never treated as proof-ready
+  // when the run could not be linked or its snapshot was not persisted.
+  if (run?.run_id) {
+    const linked = body.run_linked === true;
+    deps.out(`run linked: ${linked ? "true" : "false"}`);
+    if (typeof body.linked_run_id === "string" && body.linked_run_id) {
+      deps.out(`linked run id: ${String(body.linked_run_id)}`);
+    }
+    deps.out(`snapshots persisted: ${body.snapshots_persisted === true ? "true" : "false"}`);
+    const warnings = Array.isArray(body.warnings) ? (body.warnings as string[]) : [];
+    for (const w of warnings) deps.err(`warning: ${redactToken(w, local.token)}`);
+    if (!linked) {
+      deps.err(
+        "Two-run proof will not be available for this run because the submission was not linked. Ensure the run was started by this connected workspace, then resubmit.",
+      );
+    }
+  }
+
   if (body.next_step) deps.out(`next_step: ${String(body.next_step)}`);
   return 0;
 }

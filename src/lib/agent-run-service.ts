@@ -28,7 +28,7 @@ import {
   type RunStatus,
 } from "@/lib/agent-run-core";
 import { buildProductTrialComparison, type ProductTrialComparison } from "@/lib/product-trial-compare";
-import { selectRunsResilient } from "@/lib/agent-runs-read";
+import { selectRunsResilient, isMissingColumnError } from "@/lib/agent-runs-read";
 import type { RunStats } from "@/lib/run-comparison";
 import { dominantRuleHealthStatus, type RuleHealthStatus } from "@/lib/rule-health";
 
@@ -199,15 +199,50 @@ export interface RunBehavior {
   outputTokens?: number | null;
 }
 
+/**
+ * Outcome of linking a submitted session to a run. The session itself is recorded
+ * independently, so a linkage/persistence failure must be REPORTED (not swallowed)
+ * — otherwise the API returns ok:true while the two-run proof silently breaks.
+ */
+export interface LinkSessionResult {
+  /** True when the run row was updated with latest_session_id. */
+  runLinked: boolean;
+  /** True when the Rule Health / behavior snapshot was persisted on the run row. */
+  snapshotsPersisted: boolean;
+  /** The run id that was actually linked, or null when linkage failed. */
+  linkedRunId: string | null;
+  /** True when the deployed schema is missing the optional snapshot columns. */
+  migrationRequired: boolean;
+  /** A short, token-safe explanation when something went wrong. */
+  warning?: string;
+}
+
 /** Link a submitted session to a run and mark it submitted/completed. */
 export async function linkSessionToRun(
   agent: AuthedAgent,
   runId: string,
   sessionId: string | null,
   opts: { complete?: boolean; ruleHealth?: RunRuleHealth | null; behavior?: RunBehavior | null } = {},
-): Promise<void> {
+): Promise<LinkSessionResult> {
   const db = requireService();
-  await requireOwnRun(agent, runId);
+
+  // Ownership: a token can only link a run started by its own connection. If this
+  // fails (e.g. the run was started under a different connection), we do NOT throw
+  // — the session is already saved; we report that the run could not be linked so
+  // the caller can warn instead of claiming the run is proof-ready.
+  try {
+    await requireOwnRun(agent, runId);
+  } catch (err) {
+    const code = err instanceof AgentJoinError ? err.code : "RUN_LINK_FAILED";
+    return {
+      runLinked: false,
+      snapshotsPersisted: false,
+      linkedRunId: null,
+      migrationRequired: false,
+      warning: `Run could not be linked to this session (${code}). Two-run proof will not be available for this run; start the later run with the same connected workspace and resubmit.`,
+    };
+  }
+
   const now = new Date().toISOString();
   const corePatch: Record<string, unknown> = {
     latest_session_id: sessionId,
@@ -233,17 +268,39 @@ export async function linkSessionToRun(
       })),
     };
   }
+
   const { error: coreError } = await db.from("agent_runs").update(corePatch).eq("id", runId);
   if (coreError) {
-    throw new AgentJoinError("Could not update the run.", "RUN_UPDATE_FAILED", 500);
+    return {
+      runLinked: false,
+      snapshotsPersisted: false,
+      linkedRunId: null,
+      migrationRequired: false,
+      warning: `Run linkage update failed (${coreError.code ?? "db_error"}). Two-run proof will not be available for this run.`,
+    };
   }
-  if (Object.keys(snapshotPatch).length > 0) {
+
+  const wantSnapshots = Object.keys(snapshotPatch).length > 0;
+  let snapshotsPersisted = false;
+  let migrationRequired = false;
+  let warning: string | undefined;
+  if (wantSnapshots) {
     const { error: snapshotError } = await db.from("agent_runs").update(snapshotPatch).eq("id", runId);
-    if (snapshotError) {
+    if (!snapshotError) {
+      snapshotsPersisted = true;
+    } else if (isMissingColumnError(snapshotError)) {
+      migrationRequired = true;
+      warning =
+        "Run snapshot columns are missing in the deployed schema (migration required: apply supabase-agent-runs.sql). The session snapshot was still saved, so compare can hydrate from it.";
+      console.warn("linkSessionToRun: snapshot columns missing — migration required.", snapshotError.code);
+    } else {
+      warning = `Run snapshot persistence failed (${snapshotError.code ?? "db_error"}). The session snapshot was still saved, so compare can hydrate from it.`;
       console.warn("linkSessionToRun snapshot update failed:", snapshotError.message, snapshotError.code);
     }
   }
+
   await recordRunEvent(runId, "session_submitted", "approved session submitted");
+  return { runLinked: true, snapshotsPersisted, linkedRunId: runId, migrationRequired, warning };
 }
 
 // ---------------------------------------------------------------------------

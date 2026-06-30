@@ -135,11 +135,14 @@ export async function POST(req: NextRequest) {
 
     // If linked to a run, store the conservative Rule Health snapshot on it so the
     // dashboard two-run proof can show whether the loaded rule held. Counts +
-    // per-rule status only — never session content.
+    // per-rule status only — never session content. The linkage RESULT is surfaced
+    // so the CLI never claims a run is proof-ready when linkage/persistence failed.
+    let runLinkage: { run_linked: boolean; snapshots_persisted: boolean; linked_run_id: string | null; migration_required: boolean; warnings: string[] } | null = null;
     if (runId) {
       const rh = responseBody.rule_health;
+      const warnings: string[] = [];
       try {
-        await linkSessionToRun(agent, runId, sessionId, {
+        const result = await linkSessionToRun(agent, runId, sessionId, {
           complete: true,
           behavior: {
             retries: analysis.behavior.retries,
@@ -168,12 +171,34 @@ export async function POST(req: NextRequest) {
               }
             : null,
         });
+        if (result.warning) warnings.push(result.warning);
+        // Rule Health was evaluated but neither the run row nor (implicitly) the
+        // session snapshot could persist it → say so rather than pretend.
+        if (!result.runLinked) {
+          warnings.push("This submission is NOT linked to a run, so two-run proof/compare will not be available for it.");
+        }
+        runLinkage = {
+          run_linked: result.runLinked,
+          snapshots_persisted: result.snapshotsPersisted,
+          linked_run_id: result.linkedRunId,
+          migration_required: result.migrationRequired,
+          warnings,
+        };
       } catch (err) {
+        // Defensive: linkSessionToRun reports failures via its result, but never
+        // let an unexpected throw turn into a silent ok:true with broken proof.
         console.error("linkSessionToRun failed:", err instanceof Error ? err.message : err);
+        runLinkage = {
+          run_linked: false,
+          snapshots_persisted: false,
+          linked_run_id: null,
+          migration_required: false,
+          warnings: ["Run linkage failed unexpectedly; two-run proof will not be available for this run."],
+        };
       }
     }
 
-    return NextResponse.json(responseBody);
+    return NextResponse.json(runLinkage ? { ...responseBody, ...runLinkage } : responseBody);
   } catch (err) {
     return handleAgentError(err);
   }

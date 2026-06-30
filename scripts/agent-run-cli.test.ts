@@ -176,6 +176,90 @@ test("submit-session links to the active run via run_id when run.json exists", a
   assert.equal(body.run_id, "run-link");
 });
 
+test("submit-session surfaces run linkage + snapshot persistence status", async () => {
+  const sessionPath = join(CWD, "oathlock-session.md");
+  const { deps, out } = makeDeps({
+    files: {
+      ...TOKEN_FILE(),
+      [runPath(CWD)]: JSON.stringify({ run_id: "run-ok" }),
+      [sessionPath]: "# session",
+    },
+    router: () =>
+      jsonResponse(200, {
+        ok: true,
+        rules: {},
+        rule_health: { evaluated: true, summary: { needs_review: 1 }, items: [{ status: "needs_review", title: "Stop retrying" }] },
+        run_linked: true,
+        linked_run_id: "run-ok",
+        snapshots_persisted: true,
+        warnings: [],
+      }),
+  });
+
+  const code = await run(["submit-session", "oathlock-session.md", "--approved"], deps);
+  assert.equal(code, 0);
+  const text = out.join("\n");
+  assert.match(text, /run linked: true/);
+  assert.match(text, /linked run id: run-ok/);
+  assert.match(text, /snapshots persisted: true/);
+});
+
+test("submit-session warns (does not silently pass) when the run could not be linked", async () => {
+  const sessionPath = join(CWD, "oathlock-session.md");
+  const { deps, out, err } = makeDeps({
+    files: {
+      ...TOKEN_FILE(),
+      [runPath(CWD)]: JSON.stringify({ run_id: "run-foreign" }),
+      [sessionPath]: "# session",
+    },
+    // Server evaluated Rule Health but could not link the run (e.g. FORBIDDEN).
+    router: () =>
+      jsonResponse(200, {
+        ok: true,
+        rules: {},
+        rule_health: { evaluated: true, summary: { needs_review: 1 }, items: [] },
+        run_linked: false,
+        linked_run_id: null,
+        snapshots_persisted: false,
+        warnings: ["Run could not be linked to this session (FORBIDDEN). Two-run proof will not be available for this run; start the later run with the same connected workspace and resubmit."],
+      }),
+  });
+
+  const code = await run(["submit-session", "oathlock-session.md", "--approved"], deps);
+  assert.equal(code, 0);
+  assert.match(out.join("\n"), /run linked: false/);
+  const errText = err.join("\n");
+  assert.match(errText, /Two-run proof will not be available/);
+  assert.match(errText, /not linked/);
+});
+
+test("submit-session reports migration-required without faking proof readiness", async () => {
+  const sessionPath = join(CWD, "oathlock-session.md");
+  const { deps, out, err } = makeDeps({
+    files: {
+      ...TOKEN_FILE(),
+      [runPath(CWD)]: JSON.stringify({ run_id: "run-nomig" }),
+      [sessionPath]: "# session",
+    },
+    router: () =>
+      jsonResponse(200, {
+        ok: true,
+        rules: {},
+        rule_health: { evaluated: true, summary: { needs_review: 1 }, items: [] },
+        run_linked: true,
+        linked_run_id: "run-nomig",
+        snapshots_persisted: false,
+        migration_required: true,
+        warnings: ["Run snapshot columns are missing in the deployed schema (migration required: apply supabase-agent-runs.sql). The session snapshot was still saved, so compare can hydrate from it."],
+      }),
+  });
+
+  const code = await run(["submit-session", "oathlock-session.md", "--approved"], deps);
+  assert.equal(code, 0);
+  assert.match(out.join("\n"), /snapshots persisted: false/);
+  assert.match(err.join("\n"), /migration required/i);
+});
+
 // ---------------------------------------------------------------------------
 // compare / proof
 // ---------------------------------------------------------------------------
