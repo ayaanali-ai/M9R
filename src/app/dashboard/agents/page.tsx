@@ -1,5 +1,6 @@
 import { PageHeader } from "@/components/product/WorkspaceUI";
 import AgentRunsLive, { type LiveRun } from "@/components/product/AgentRunsLive";
+import AgentWorkspaceClient, { type AgentWorkspaceData } from "@/components/product/AgentWorkspaceClient";
 import PromoteRuleButton from "@/components/product/PromoteRuleButton";
 import { createClient } from "@/lib/supabase/server";
 import { listAgentRunsForUser, getTrialComparisonForUser, type DashboardRun } from "@/lib/agent-run-service";
@@ -23,7 +24,6 @@ import {
   shortId,
   LIVENESS_LABEL,
   type ConnectionRow,
-  type ConnectionLiveness,
 } from "@/lib/agent-dashboard-presenter";
 import { DEMO_TWO_RUN_PROOF, DEMO_PROOF_LABEL } from "@/lib/fixtures/agent-loop-demo";
 
@@ -87,7 +87,7 @@ export default async function AgentsDashboardPage() {
 
   // Truthful connected-agents view: dedupe historical/test rows so they don't
   // render as many separate live agents.
-  const { groups: connectionGroups, hiddenCount: hiddenConnections } = dedupeConnections(connections);
+  const { groups: connectionGroups } = dedupeConnections(connections);
 
   // Tell run-linked sessions from unlinked ones (via run.latest_session_id).
   const sessionLinks = sessionRunLinks(runs);
@@ -133,53 +133,64 @@ export default async function AgentsDashboardPage() {
 
   const liveRuns: LiveRun[] = runs.map(toLiveRun);
   const trial = await getTrialComparisonForUser();
-  const openReviewCount = recommended.length;
+  const workspaceData: AgentWorkspaceData = {
+    connectedAgentsCount: connectionGroups.length,
+    activeRunsCount: runs.filter((r) => r.status === "started" || r.status === "working").length,
+    pendingApprovalsCount: 0,
+    rulesForReviewCount: recommended.length,
+    activeRulesCount: active.length,
+    connections: connectionGroups.map((g) => ({
+      id: g.latest.id,
+      agentKind: g.agent_kind,
+      repoHint: g.repo_hint,
+      liveness: g.liveness,
+      livenessLabel: LIVENESS_LABEL[g.liveness],
+      lastSeenAt: g.latest.last_seen_at,
+    })),
+    runs: runs.map((r) => ({
+      id: r.id,
+      agentKind: r.agent_kind,
+      repoHint: r.repo_hint,
+      taskTitle: r.task_title,
+      status: r.status,
+      currentPhase: r.current_phase,
+      rulesLoadedCount: r.rules_loaded_count,
+      latestSessionId: r.latest_session_id,
+      lastSeenAt: r.last_seen_at,
+    })),
+    linkedSessions: linkedSessions.map((s) => {
+      const link = sessionLink(s.id, sessionLinks);
+      const run = runBySessionId.get(s.id);
+      return {
+        id: s.id,
+        agentKind: s.agent_kind,
+        runId: link.runId ?? "",
+        runTaskTitle: run?.task_title ?? null,
+        sourceQuality: s.source_quality,
+        parserConfidence: s.parser_confidence ?? null,
+        findingsCount: s.findings_count ?? 0,
+        rulesGenerated: s.rules_generated ?? 0,
+        summary: s.summary,
+        createdAt: s.created_at,
+      };
+    }),
+    reviewRules: recommended.map(toAgentRule),
+    legacyReviewRules: legacyRecommended.map(toAgentRule),
+    activeRules: active.map(toAgentRule),
+    legacySessionsCount: unlinkedSessions.length,
+    legacyRecommendationsCount: legacyRecommended.length,
+  };
 
   return (
     <>
       <PageHeader
-        title="Agents"
-        description="Connect coding agents, review submitted sessions, promote rules, and compare later runs."
+        title="Agent Workspace"
+        description="Approve agent connections, review evidence, promote rules, and track later runs."
       />
 
-      <div className="mt-5 grid gap-2 sm:grid-cols-2 xl:grid-cols-4">
-        <StatusTile label="Connected agents" value={connectionGroups.length} />
-        <StatusTile label="Active rules" value={active.length} />
-        <StatusTile label="Run-linked sessions" value={linkedSessions.length} />
-        <StatusTile label="Open review rules" value={openReviewCount} />
-      </div>
+      <AgentWorkspaceClient data={workspaceData} />
 
       <div className="mt-6 space-y-4">
-        {/* Connected agents — deduped by repo + agent kind, one card per group. */}
-        <Panel title="Connected agents" subtitle="One card per repo + agent kind. Older duplicate connections are hidden.">
-          {connectionGroups.length > 0 ? (
-            <div className="mt-3 space-y-2">
-              {connectionGroups.map((g) => (
-                <div key={g.key} className="rounded-lg bg-white/[0.025] p-3 shadow-[inset_0_0_0_1px_rgba(255,255,255,0.06)]">
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="truncate text-sm font-medium text-zinc-200">{g.repo_hint}</span>
-                    <LivenessBadge liveness={g.liveness} />
-                  </div>
-                  <div className="mt-1 flex flex-wrap gap-x-3 font-mono text-[10px] text-zinc-600">
-                    <span>{g.agent_kind}</span>
-                    <span>last seen {rel(g.latest.last_seen_at)}</span>
-                    {g.total > 1 && <span>{g.total - 1} older in this repo</span>}
-                  </div>
-                </div>
-              ))}
-              {hiddenConnections > 0 && (
-                <p className="pt-1 text-[10px] text-zinc-600">
-                  {hiddenConnections} older test connection{hiddenConnections === 1 ? "" : "s"} hidden.
-                </p>
-              )}
-            </div>
-          ) : (
-            <EmptyHint>
-              No agents connected yet. Run <Code>npx oathlock init</Code> from a repo.
-            </EmptyHint>
-          )}
-        </Panel>
-
         {/* Current / recent runs (live-polled) */}
         <Panel title="Current / recent runs" subtitle="Live phase from each agent run.">
           <AgentRunsLive initialRuns={liveRuns} />
@@ -523,6 +534,21 @@ function toLiveRun(r: DashboardRun): LiveRun {
   };
 }
 
+function toAgentRule(r: WorkspaceRule) {
+  return {
+    id: r.id,
+    sourceReportId: r.sourceReportId,
+    sourceSessionName: r.sourceSessionName,
+    title: r.title,
+    ruleType: r.ruleType,
+    confidence: r.confidence,
+    status: r.status,
+    evidenceSummary: r.evidenceSummary,
+    updatedAt: r.updatedAt,
+    promotedAt: r.promotedAt,
+  };
+}
+
 function Panel({ title, subtitle, children }: { title: string; subtitle: string; children: React.ReactNode }) {
   return (
     <article className="workspace-panel min-w-0">
@@ -534,15 +560,6 @@ function Panel({ title, subtitle, children }: { title: string; subtitle: string;
       </div>
       {children}
     </article>
-  );
-}
-
-function StatusTile({ label, value }: { label: string; value: number }) {
-  return (
-    <div className="rounded-lg bg-white/[0.025] px-3 py-2 shadow-[inset_0_0_0_1px_rgba(255,255,255,0.06)]">
-      <div className="text-[10px] uppercase tracking-wide text-zinc-600">{label}</div>
-      <div className="mt-1 font-mono text-lg text-zinc-200">{value}</div>
-    </div>
   );
 }
 
@@ -562,20 +579,6 @@ function Badge({ tone, children }: { tone: keyof typeof BADGE_TONE; children: Re
   return (
     <span className={`shrink-0 rounded-full border px-2 py-0.5 text-[10px] ${BADGE_TONE[tone]}`}>
       {children}
-    </span>
-  );
-}
-
-const LIVENESS_TONE: Record<ConnectionLiveness, string> = {
-  active: "border-emerald-400/20 bg-emerald-400/[0.07] text-emerald-200",
-  stale: "border-amber-400/20 bg-amber-400/[0.07] text-amber-200",
-  not_seen: "border-white/[0.08] bg-white/[0.035] text-zinc-400",
-};
-
-function LivenessBadge({ liveness }: { liveness: ConnectionLiveness }) {
-  return (
-    <span className={`shrink-0 rounded-full border px-2 py-0.5 text-[10px] ${LIVENESS_TONE[liveness]}`}>
-      {LIVENESS_LABEL[liveness]}
     </span>
   );
 }
