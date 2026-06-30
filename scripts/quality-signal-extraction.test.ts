@@ -67,6 +67,7 @@ test("derived signals + measurability summary reflect the structured evidence", 
   assert.equal(derived.testsPassed, true);
   assert.equal(derived.buildPassed, null);
   assert.equal(derived.lintPassed, null);
+  assert.equal(derived.humanApproval, null);
 
   const ms = buildMeasurabilitySummary(s);
   assert.equal(ms.hasObjectiveSignals, true);
@@ -121,10 +122,30 @@ Human approval: supplied`;
   assert.equal(buildMeasurabilitySummary(s).humanApproval, "supplied");
 });
 
+test("multiline 'Human approval: supplied' is extracted", () => {
+  const s = extractQualitySignals("Human approval:\nsupplied");
+  assert.equal(s.humanReviewed, true);
+  assert.equal(deriveQualitySignals(s).humanApproval, true);
+  assert.equal(buildMeasurabilitySummary(s).humanApproval, "supplied");
+});
+
 test("'Human approval: pending' is not treated as supplied", () => {
   const s = extractQualitySignals("Human approval requested before submission: pending");
   assert.equal(s.humanReviewed, false);
   assert.equal(buildMeasurabilitySummary(s).humanApproval, "not supplied");
+});
+
+test("approval is not objective proof of agent-reported followed", () => {
+  const s = extractQualitySignals(`Human approval:
+supplied
+
+Loaded rule status reported by agent: followed
+The promoted rule appears followed.`);
+  assert.equal(deriveQualitySignals(s).humanApproval, true);
+  assert.equal(s.focusedTestResult, null);
+  assert.equal(s.fullTestResult, null);
+  assert.equal(s.lintResult, null);
+  assert.equal(s.buildResult, null);
 });
 
 test("extractor never echoes secret-shaped tokens it was given", () => {

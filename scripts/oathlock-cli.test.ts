@@ -140,7 +140,7 @@ test("submit-session with --approved sends approval + human_reviewed redaction",
           usageFieldsDetected: true,
         },
         findings_count: 2,
-        rules: { recommended: true, activeCount: 0, needsReviewCount: 2, message: "0 rule(s) recommended, 2 for review." },
+        rules: { recommended: true, activeCount: 0, needsReviewCount: 2, message: "2 rule candidate(s) for review." },
         next_step: "Review in dashboard.",
       }),
   });
@@ -164,11 +164,45 @@ test("submit-session with --approved sends approval + human_reviewed redaction",
   assert.match(text, /usage_fields_detected: true/);
   assert.match(text, /findings_count: 2/);
   assert.match(text, /rule candidates: 2 for review/);
-  assert.match(text, /new recommended rules for review: 0/);
+  assert.match(text, /new recommended rules for review: 2/);
   // Rules are never auto-activated; the dangerous "auto-recommended active" copy
   // must not reappear.
   assert.ok(!/auto-recommended active/.test(text));
   assert.ok(!/rule recommendation: recommended/.test(text));
+});
+
+test("submit-session cannot print conflicting candidate and recommended counts", async () => {
+  const sessionPath = join(CWD, "oathlock-session.md");
+  const { deps, out } = makeDeps({
+    files: {
+      [localPath(CWD)]: JSON.stringify({ token: "oak_tok_counts" }),
+      [sessionPath]: "# session",
+    },
+    router: () =>
+      jsonResponse(200, {
+        ok: true,
+        source_quality: "good",
+        parser_confidence: { confidence: "high" },
+        findings_count: 2,
+        rules: {
+          recommended: true,
+          activeCount: 2,
+          needsReviewCount: 0,
+          ruleLikeFindingsCount: 2,
+          message: "2 rule-like finding(s), no dashboard candidates.",
+        },
+      }),
+  });
+
+  const code = await run(["submit-session", "--approved", "--file", "oathlock-session.md"], deps);
+  const text = out.join("\n");
+
+  assert.equal(code, 0);
+  assert.match(text, /rule candidates: 0 for review/);
+  assert.match(text, /rule-like findings: 2/);
+  assert.match(text, /new recommended rules for review: 0/);
+  assert.ok(!/new recommended rules for review: 2/.test(text));
+  assert.ok(!/auto-recommended active/.test(text));
 });
 
 test("extractLoadedRules handles both saved response shapes", () => {

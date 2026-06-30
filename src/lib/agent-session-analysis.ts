@@ -75,6 +75,7 @@ export interface AgentSessionAnalysis {
     message: string;
     activeCount: number;
     needsReviewCount: number;
+    ruleLikeFindingsCount: number;
     titles: string[];
   };
   /** Honest reason when no rules were generated (clean/weak evidence). */
@@ -92,6 +93,7 @@ export interface AgentSessionAnalysis {
 export async function analyzeAgentSession(
   sessionText: string,
   fileNameHint?: string,
+  opts: { humanApprovedSubmission?: boolean } = {},
 ): Promise<AgentSessionAnalysis> {
   const redaction = redactSession(sessionText);
 
@@ -108,12 +110,17 @@ export async function analyzeAgentSession(
   const meaningful = generated.filter(
     (r) => r.status === "active" || r.status === "needs_review",
   );
+  const reviewableCandidateCount = meaningful.length;
+  const ruleLikeFindingsCount = reviewableCandidateCount === 0 ? report.findings.length : 0;
 
   // Extract objective signals from the (already redacted) text. A structured
   // evidence summary often lists "Changed file: - path" and command-tied test
   // results that the trace parser does not turn into edit steps; we use those to
   // honestly raise filesEdited and to feed the measurability block + compare.
   const extracted = extractQualitySignals(redaction.redactedText);
+  if (opts.humanApprovedSubmission === true) {
+    extracted.humanReviewed = true;
+  }
   const qualitySignals = deriveQualitySignals(extracted);
   const measurableSignals = buildMeasurabilitySummary(extracted);
   const filesEdited = Math.max(report.parserConfidence.filesEdited, extracted.changedFiles.length);
@@ -152,10 +159,14 @@ export async function analyzeAgentSession(
     },
     generatedRules: meaningful,
     rules: {
-      recommended: summary.recommended,
-      message: summary.message,
-      activeCount: summary.activeCount,
-      needsReviewCount: summary.needsReviewCount,
+      recommended: reviewableCandidateCount > 0,
+      message:
+        reviewableCandidateCount > 0
+          ? `${reviewableCandidateCount} rule candidate(s) for review.`
+          : summary.message,
+      activeCount: 0,
+      needsReviewCount: reviewableCandidateCount,
+      ruleLikeFindingsCount,
       titles: meaningful.map((r) => r.title),
     },
     noNewRuleReason: report.noNewRuleRecommended ? report.noNewRuleReason ?? null : null,

@@ -125,6 +125,7 @@ export function extractQualitySignals(sessionText: string): ExtractedQualitySign
   // next non-empty line; remember which section it belongs to.
   let pendingCommand: Section = null;
   let pendingResult: Section = null;
+  let pendingHumanApproval = false;
   let collectingChangedFiles = false;
   // Whether a command was seen in the current section (gates objective results).
   const sawCommand: Record<Exclude<Section, null>, boolean> = {
@@ -224,6 +225,16 @@ export function extractQualitySignals(sessionText: string): ExtractedQualitySign
 
     // --- Pending value resolution (label was on its own line) ----------------
     if (line === "") continue;
+    if (pendingHumanApproval) {
+      const value = line.toLowerCase();
+      if (/\b(?:yes|true|supplied|approved|accepted|granted|met|done|confirmed)\b/.test(value)) {
+        out.humanReviewed = true;
+      } else if (/\b(?:no|false|pending|awaiting|not\b)\b/.test(value)) {
+        out.humanReviewed = false;
+      }
+      pendingHumanApproval = false;
+      continue;
+    }
     if (pendingCommand) {
       recordCommand(pendingCommand, clean(line));
       pendingCommand = null;
@@ -268,6 +279,8 @@ export function extractQualitySignals(sessionText: string): ExtractedQualitySign
         out.humanReviewed = true;
       } else if (/\b(?:no|false|pending|awaiting|not\b)\b/.test(rest)) {
         out.humanReviewed = false;
+      } else if (!rest.trim()) {
+        pendingHumanApproval = true;
       }
       // Ambiguous ("Human approval:") leaves it unset rather than guessing.
     }

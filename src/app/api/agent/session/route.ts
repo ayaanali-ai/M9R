@@ -78,7 +78,9 @@ export async function POST(req: NextRequest) {
     }
 
     // Run the existing pipeline (re-redacts defensively; never logs raw content).
-    const analysis = await analyzeAgentSession(sessionText, sessionFormat ? `session.${sessionFormat}` : undefined);
+    const analysis = await analyzeAgentSession(sessionText, sessionFormat ? `session.${sessionFormat}` : undefined, {
+      humanApprovedSubmission: true,
+    });
     const responseBody = buildAgentSessionResponse(analysis, {
       rulesLoaded: body.rules_loaded,
       rulesFollowed: body.rules_followed,

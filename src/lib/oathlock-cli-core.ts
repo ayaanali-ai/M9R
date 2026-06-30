@@ -247,6 +247,7 @@ interface ParsedArgs {
   positionals: string[];
   approved: boolean;
   force: boolean;
+  file?: string;
   repo?: string;
   agentKind?: string;
   task?: string;
@@ -259,6 +260,7 @@ function parseArgs(args: string[]): ParsedArgs {
   const positionals: string[] = [];
   let approved = false;
   let force = false;
+  let file: string | undefined;
   let repo: string | undefined;
   let agentKind: string | undefined;
   let task: string | undefined;
@@ -272,6 +274,8 @@ function parseArgs(args: string[]): ParsedArgs {
       approved = true;
     } else if (a === "--force") {
       force = true;
+    } else if (a === "--file" || a.startsWith("--file=")) {
+      file = a.includes("=") ? a.split("=").slice(1).join("=") : args[++i];
     } else if (a === "--repo" || a.startsWith("--repo=")) {
       repo = a.includes("=") ? a.split("=").slice(1).join("=") : args[++i];
     } else if (a === "--agent-kind" || a.startsWith("--agent-kind=")) {
@@ -289,7 +293,7 @@ function parseArgs(args: string[]): ParsedArgs {
     }
     // Unknown --flags are ignored on purpose (forward-compatible).
   }
-  return { positionals, approved, force, repo, agentKind, task, phase, baselineRun, laterRun };
+  return { positionals, approved, force, file, repo, agentKind, task, phase, baselineRun, laterRun };
 }
 
 // ---------------------------------------------------------------------------
@@ -699,7 +703,7 @@ function printRuleHealth(deps: CliDeps, raw: unknown): void {
 }
 
 async function cmdSubmitSession(deps: CliDeps, parsed: ParsedArgs): Promise<number> {
-  const file = parsed.positionals[0];
+  const file = parsed.file || parsed.positionals[0];
   if (!file) {
     deps.err("Usage: oathlock submit-session <file> --approved");
     return 1;
@@ -817,10 +821,15 @@ async function cmdSubmitSession(deps: CliDeps, parsed: ParsedArgs): Promise<numb
   const needsReviewCount = Number.isFinite(Number(rules.needsReviewCount))
     ? Number(rules.needsReviewCount)
     : 0;
-  const activeCount = Number.isFinite(Number(rules.activeCount)) ? Number(rules.activeCount) : 0;
+  const ruleLikeFindingsCount = Number.isFinite(Number(rules.ruleLikeFindingsCount))
+    ? Number(rules.ruleLikeFindingsCount)
+    : 0;
   deps.out(`rule candidates: ${needsReviewCount} for review`);
+  if (ruleLikeFindingsCount > 0 && needsReviewCount === 0) {
+    deps.out(`rule-like findings: ${ruleLikeFindingsCount}`);
+  }
   // Rules are NEVER auto-activated — every candidate requires human promotion.
-  deps.out(`new recommended rules for review: ${activeCount}`);
+  deps.out(`new recommended rules for review: ${needsReviewCount}`);
   if (rules.message) deps.out(`rules message: ${String(rules.message)}`);
 
   printRuleHealth(deps, body.rule_health);

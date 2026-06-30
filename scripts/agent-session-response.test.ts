@@ -115,7 +115,9 @@ No secrets exposed.
 `;
 
 test("structured markdown evidence yields files_edited 1 and a measurability block", async () => {
-  const analysis = await analyzeAgentSession(STRUCTURED_EVIDENCE_SESSION, "session.markdown_export");
+  const analysis = await analyzeAgentSession(STRUCTURED_EVIDENCE_SESSION, "session.markdown_export", {
+    humanApprovedSubmission: true,
+  });
   const body = buildAgentSessionResponse(analysis, { rulesLoaded: [], redactionStatus: "human_reviewed" });
 
   // files_edited reflects the explicitly listed changed file (was 0 before).
@@ -127,9 +129,31 @@ test("structured markdown evidence yields files_edited 1 and a measurability blo
   assert.equal(body.measurable_signals.tests, "focused passed, full passed");
   assert.equal(body.measurable_signals.build, "not supplied");
   assert.equal(body.measurable_signals.lint, "not supplied");
+  assert.equal(body.measurable_signals.humanApproval, "supplied");
 
   // Derived compare-layer signals are populated (later run will carry these).
   assert.equal(analysis.qualitySignals.testsPassed, true);
+  assert.equal(analysis.qualitySignals.humanApproval, true);
+});
+
+test("markdown Human approval supplied yields measurable approval without CLI flag", async () => {
+  const analysis = await analyzeAgentSession(
+    `${STRUCTURED_EVIDENCE_SESSION}\nHuman approval:\nsupplied\n`,
+    "session.markdown_export",
+  );
+
+  assert.equal(analysis.measurableSignals.humanApproval, "supplied");
+  assert.equal(analysis.qualitySignals.humanApproval, true);
+});
+
+test("markdown Human approval pending does not count without CLI approval", async () => {
+  const analysis = await analyzeAgentSession(
+    `${STRUCTURED_EVIDENCE_SESSION}\nHuman approval: pending\n`,
+    "session.markdown_export",
+  );
+
+  assert.equal(analysis.measurableSignals.humanApproval, "not supplied");
+  assert.equal(analysis.qualitySignals.humanApproval, false);
 });
 
 test("route delegates response shaping to buildAgentSessionResponse", () => {
