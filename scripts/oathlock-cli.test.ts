@@ -634,3 +634,129 @@ test("API errors are shown without leaking the token", async () => {
   assert.ok(!text.includes(TOKEN), "token must not appear in error output");
   assert.match(text, /REDACTED/);
 });
+
+// ---------------------------------------------------------------------------
+// compare: snapshot-unavailable rendering (no misleading "not evaluated"/0 → 0)
+// ---------------------------------------------------------------------------
+
+const SNAPSHOT_RH_LIMIT =
+  "Rule Health snapshot unavailable for this run. This run was submitted before snapshot persistence or before the migration was applied. Run a fresh later run after deployment.";
+const SNAPSHOT_BEHAVIOR_LIMIT =
+  "Behavioral counts are unavailable for this comparison because a run's behavior snapshot was not recovered; zeroed counts are not meaningful here. Run a fresh later run after deployment.";
+
+const ZERO_BEHAVIOR_DELTA = [
+  { key: "retries", label: "Retry spirals", before: 0, after: 0, change: "unchanged" },
+  { key: "repeatedCommands", label: "Repeated commands", before: 0, after: 0, change: "unchanged" },
+  { key: "repeatedFileEdits", label: "Repeated file edits", before: 0, after: 0, change: "unchanged" },
+  { key: "failedCommands", label: "Failed commands", before: 0, after: 0, change: "unchanged" },
+  { key: "toolCalls", label: "Tool calls", before: 0, after: 0, change: "unchanged" },
+  { key: "changedFiles", label: "Changed files", before: 0, after: 0, change: "unchanged" },
+  { key: "verification", label: "Verification present", before: 0, after: 0, change: "unchanged" },
+];
+
+function compareRouter(comparison: Record<string, unknown>): Router {
+  return (url) =>
+    url.includes("/api/agent/compare")
+      ? jsonResponse(200, { comparison })
+      : jsonResponse(500, { error: "unexpected route" });
+}
+
+test("compare prints 'snapshot unavailable' (not 'not evaluated') when snapshot flags are present", async () => {
+  const { deps, out } = makeDeps({
+    files: { [localPath(CWD)]: JSON.stringify({ token: "oak_tok" }) },
+    router: compareRouter({
+      rule_health_result: null,
+      rule_health_snapshot_available: false,
+      behavior_snapshot_available: false,
+      behavioral_delta: ZERO_BEHAVIOR_DELTA,
+      usage_delta: { available: false, message: "Usage comparison unavailable because one or both sessions did not include token/cost metadata." },
+      output_quality_delta: { judgeable: false, message: "Output quality comparison requires objective signals such as build result, test result, lint result, acceptance criteria, or human approval." },
+      honest_verdict: `${SNAPSHOT_RH_LIMIT} ${SNAPSHOT_BEHAVIOR_LIMIT}`,
+      limitations: [SNAPSHOT_RH_LIMIT, SNAPSHOT_BEHAVIOR_LIMIT],
+    }),
+  });
+
+  const code = await run(["compare", "--baseline-run", "A", "--later-run", "B"], deps);
+  const text = out.join("\n");
+
+  assert.equal(code, 0);
+  assert.match(text, /^rule health: snapshot unavailable \(see limitations\)$/m);
+  assert.ok(!/rule health: not evaluated/.test(text));
+  assert.match(text, /^behavior: snapshot unavailable$/m);
+  assert.ok(!/0 → 0/.test(text), "must not print fake-looking zero behavior counts");
+  assert.ok(!/Retry spirals/.test(text));
+  assert.match(text, /Run a fresh later run after deployment\./);
+});
+
+test("compare derives snapshot-unavailable from limitation text even when flags are absent (old deployment)", async () => {
+  const { deps, out } = makeDeps({
+    files: { [localPath(CWD)]: JSON.stringify({ token: "oak_tok" }) },
+    // Mirrors an older deployed server: no flags, but the limitation IS present.
+    router: compareRouter({
+      rule_health_result: null,
+      behavioral_delta: ZERO_BEHAVIOR_DELTA,
+      usage_delta: { available: false, message: "Usage comparison unavailable because one or both sessions did not include token/cost metadata." },
+      output_quality_delta: { judgeable: false, message: "Output quality comparison requires objective signals such as build result, test result, lint result, acceptance criteria, or human approval." },
+      honest_verdict: SNAPSHOT_RH_LIMIT,
+      limitations: [SNAPSHOT_RH_LIMIT, SNAPSHOT_BEHAVIOR_LIMIT],
+    }),
+  });
+
+  const code = await run(["compare", "--baseline-run", "A", "--later-run", "B"], deps);
+  const text = out.join("\n");
+
+  assert.equal(code, 0);
+  assert.match(text, /rule health: snapshot unavailable/);
+  assert.ok(!/rule health: not evaluated/.test(text));
+  assert.match(text, /behavior: snapshot unavailable/);
+  assert.ok(!/0 → 0/.test(text));
+});
+
+test("compare prints normal rule health and behavior table when snapshots exist", async () => {
+  const { deps, out } = makeDeps({
+    files: { [localPath(CWD)]: JSON.stringify({ token: "oak_tok" }) },
+    router: compareRouter({
+      rule_health_result: { evaluated: true, dominant: "needs_review" },
+      rule_health_snapshot_available: true,
+      behavior_snapshot_available: true,
+      behavioral_delta: [
+        { key: "repeatedFileEdits", label: "Repeated file edits", before: 4, after: 1, change: "improved" },
+        { key: "toolCalls", label: "Tool calls", before: 10, after: 8, change: "improved" },
+      ],
+      usage_delta: { available: false, message: "Usage comparison unavailable because one or both sessions did not include token/cost metadata." },
+      output_quality_delta: { judgeable: false, message: "not judged" },
+      honest_verdict: "Evidence is mixed or insufficient.",
+      limitations: [],
+    }),
+  });
+
+  const code = await run(["compare", "--baseline-run", "A", "--later-run", "B"], deps);
+  const text = out.join("\n");
+
+  assert.equal(code, 0);
+  assert.match(text, /rule health: needs_review/);
+  assert.ok(!/snapshot unavailable/.test(text));
+  assert.match(text, /behavior \(before → after\):/);
+  assert.match(text, /Repeated file edits: 4 → 1 \(improved\)/);
+});
+
+test("compare output never leaks the token", async () => {
+  const TOKEN = "oak_compare_secret_4242";
+  const { deps, out, err } = makeDeps({
+    files: { [localPath(CWD)]: JSON.stringify({ token: TOKEN }) },
+    router: compareRouter({
+      rule_health_result: null,
+      rule_health_snapshot_available: false,
+      behavior_snapshot_available: false,
+      behavioral_delta: ZERO_BEHAVIOR_DELTA,
+      usage_delta: { available: false, message: "unavailable" },
+      output_quality_delta: { judgeable: false, message: "not judged" },
+      honest_verdict: SNAPSHOT_RH_LIMIT,
+      limitations: [SNAPSHOT_RH_LIMIT],
+    }),
+  });
+
+  await run(["compare", "--baseline-run", "A", "--later-run", "B"], deps);
+  assert.ok(!out.join("\n").includes(TOKEN));
+  assert.ok(!err.join("\n").includes(TOKEN));
+});

@@ -603,20 +603,30 @@ async function cmdCompare(deps: CliDeps, parsed: ParsedArgs): Promise<number> {
   const c = (res.json.comparison ?? {}) as Record<string, unknown>;
   deps.out(`Two-run comparison: ${baseline} → ${later}`);
 
+  // Snapshot-availability is derived robustly: prefer the explicit flags, but fall
+  // back to the limitation text so an older deployment (that emits the limitation
+  // but not the flags) still renders honestly instead of "not evaluated"/"0 → 0".
+  const limitations = Array.isArray(c.limitations) ? (c.limitations as string[]) : [];
+  const limitationsText = limitations.join("\n");
+  const ruleHealthSnapshotUnavailable =
+    c.rule_health_snapshot_available === false ||
+    /Rule Health snapshot unavailable for this run/i.test(limitationsText);
+  const behaviorSnapshotUnavailable =
+    c.behavior_snapshot_available === false ||
+    /behavior snapshot was not recovered/i.test(limitationsText);
+
   const rh = c.rule_health_result as { evaluated?: boolean; dominant?: string | null } | null;
-  const ruleHealthAvailable = c.rule_health_snapshot_available !== false;
   if (rh?.evaluated) deps.out(`rule health: ${String(rh.dominant ?? "(evaluated)")}`);
-  else if (!ruleHealthAvailable) deps.out("rule health: snapshot unavailable (see limitations)");
+  else if (ruleHealthSnapshotUnavailable) deps.out("rule health: snapshot unavailable (see limitations)");
   else deps.out("rule health: not evaluated");
 
   // Zeroed behavior counts are misleading when a snapshot could not be recovered;
   // show an honest note instead of "0 → 0".
-  const behaviorAvailable = c.behavior_snapshot_available !== false;
   const behavioral = Array.isArray(c.behavioral_delta)
     ? (c.behavioral_delta as Array<Record<string, unknown>>)
     : [];
-  if (!behaviorAvailable) {
-    deps.out("behavior: snapshot unavailable — counts not shown (see limitations)");
+  if (behaviorSnapshotUnavailable) {
+    deps.out("behavior: snapshot unavailable");
   } else if (behavioral.length) {
     deps.out("behavior (before → after):");
     for (const m of behavioral) {
@@ -643,7 +653,6 @@ async function cmdCompare(deps: CliDeps, parsed: ParsedArgs): Promise<number> {
   }
 
   if (c.honest_verdict) deps.out(`verdict: ${String(c.honest_verdict)}`);
-  const limitations = Array.isArray(c.limitations) ? (c.limitations as string[]) : [];
   for (const l of limitations) deps.out(`  - ${l}`);
   return 0;
 }

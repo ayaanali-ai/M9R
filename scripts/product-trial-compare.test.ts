@@ -206,8 +206,8 @@ test("CLI compare surfaces snapshot-unavailable rule health and suppresses meani
   const cli = read("src/lib/oathlock-cli-core.ts");
   assert.match(cli, /rule health: snapshot unavailable/);
   assert.match(cli, /behavior: snapshot unavailable/);
-  assert.match(cli, /rule_health_snapshot_available !== false/);
-  assert.match(cli, /behavior_snapshot_available !== false/);
+  assert.match(cli, /rule_health_snapshot_available === false/);
+  assert.match(cli, /behavior_snapshot_available === false/);
 });
 
 test("no secrets or tokens are referenced by the compare layer messages", () => {
