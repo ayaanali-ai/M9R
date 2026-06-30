@@ -27,7 +27,7 @@ export async function GET(req: NextRequest) {
       return NextResponse.json({ error: "Token lacks rules:read scope." }, { status: 403 });
     }
 
-    const rules = await listActiveRulesForAgent(agent.workspaceId);
+    const rules = await listActiveRulesForAgent(agent);
 
     if (rules.length === 0) {
       return NextResponse.json(baselineRulesResponse());

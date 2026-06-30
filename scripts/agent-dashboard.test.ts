@@ -299,7 +299,57 @@ test("promote route promotes a recommended rule to active (human action only)", 
 });
 
 test("the agent rules response returns only active rules — so a promoted rule appears", () => {
-  assert.match(read("src/lib/agent-join-service.ts"), /\.eq\("status", "active"\)/);
+  const route = read("src/app/api/agent/rules/route.ts");
+  const svc = read("src/lib/agent-join-service.ts");
+  assert.match(route, /listActiveRulesForAgent\(agent\)/);
+  assert.match(svc, /\.from\("workspace_rules"\)/);
+  assert.match(svc, /\.eq\("status", "active"\)/);
+  assert.match(route, /mode: "active"/);
+});
+
+test("agent rules baseline is used only when no active workspace rules are returned", () => {
+  const route = read("src/app/api/agent/rules/route.ts");
+  assert.match(route, /const rules = await listActiveRulesForAgent\(agent\)/);
+  assert.match(route, /if \(rules\.length === 0\) \{\s*return NextResponse\.json\(baselineRulesResponse\(\)\);/);
+  assert.match(route, /message: "Evidence-backed workspace rules are active for this workspace\."/);
+});
+
+test("agent rules can repair a same-owner workspace mismatch before returning promoted rules", () => {
+  const svc = read("src/lib/agent-join-service.ts");
+  assert.match(svc, /repairAgentWorkspaceToOnlyActiveRulesWorkspace/);
+  assert.match(svc, /\.from\("projects"\)[\s\S]*\.select\("owner_id"\)[\s\S]*\.eq\("id", agent\.workspaceId\)/);
+  assert.match(svc, /\.from\("projects"\)[\s\S]*\.eq\("owner_id", project\.owner_id\)/);
+  assert.match(svc, /activeWorkspaceIds\.length !== 1/);
+  assert.match(svc, /\.from\("agent_connections"\)\.update\(\{ workspace_id: targetWorkspaceId \}\)\.eq\("id", agent\.connectionId\)/);
+  assert.match(svc, /\.from\("agent_tokens"\)\.update\(\{ workspace_id: targetWorkspaceId \}\)\.eq\("connection_id", agent\.connectionId\)/);
+});
+
+test("agent rules repair does not broaden reads across another owner's workspace", () => {
+  const svc = read("src/lib/agent-join-service.ts");
+  assert.match(svc, /\.eq\("owner_id", project\.owner_id\)/);
+  assert.match(svc, /\.in\("workspace_id", workspaceIds\)/);
+  assert.ok(!/workspace_rules"\)[\s\S]*\.neq\("workspace_id", agent\.workspaceId\)/.test(svc));
+});
+
+test("promoted rule remains workspace_rules data, not a parallel recommendation system", () => {
+  const submit = read("src/app/api/agent/session/route.ts");
+  const join = read("src/lib/agent-join-service.ts");
+  const promote = read("src/app/api/agent/rules/promote/route.ts");
+  assert.match(submit, /recordRecommendedRulesForAgent/);
+  assert.match(join, /status:\s*"needs_review"/);
+  assert.match(join, /source_report_id: sourceSessionId/);
+  assert.match(promote, /updateWorkspaceRuleStatus\(ruleId, "active"\)/);
+  assert.match(read("src/lib/workspace-rules-service.ts"), /\.from\("workspace_rules"\)[\s\S]*\.update\(patch\)[\s\S]*\.eq\("id", ruleId\)/);
+});
+
+test("agent rules response shape exposes exact promoted rule title without secrets", () => {
+  const svc = read("src/lib/agent-join-service.ts");
+  const route = read("src/app/api/agent/rules/route.ts");
+  assert.match(svc, /title: r\.title as string/);
+  assert.match(svc, /body: r\.body as string/);
+  assert.match(svc, /evidence_summary/);
+  assert.match(route, /rules,/);
+  assert.ok(!/setup_code|claim_url|one_time_token|token_hash/.test(route));
 });
 
 test("promote button calls the existing API route and shows a clear failure", () => {
