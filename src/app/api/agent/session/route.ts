@@ -129,6 +129,19 @@ export async function POST(req: NextRequest) {
       try {
         await linkSessionToRun(agent, runId, sessionId, {
           complete: true,
+          behavior: {
+            retries: analysis.behavior.retries,
+            repeatedCommands: analysis.behavior.repeatedCommands,
+            repeatedFileEdits: analysis.behavior.repeatedFileEdits,
+            failedCommands: analysis.behavior.failedCommands,
+            toolCalls: analysis.behavior.toolCalls,
+            changedFiles: analysis.behavior.changedFiles,
+            verificationPresent: analysis.behavior.verificationPresent,
+            totalTokens: analysis.usage.totalTokens,
+            costUsd: analysis.usage.cost,
+            inputTokens: analysis.usage.inputTokens,
+            outputTokens: analysis.usage.outputTokens,
+          },
           ruleHealth: rh
             ? {
                 evaluated: rh.evaluated,

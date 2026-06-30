@@ -176,6 +176,42 @@ test("submit-session links to the active run via run_id when run.json exists", a
   assert.equal(body.run_id, "run-link");
 });
 
+// ---------------------------------------------------------------------------
+// compare / proof
+// ---------------------------------------------------------------------------
+
+test("compare requires both run ids and prints the server's conservative report", async () => {
+  const { deps: noArgs, err } = makeDeps({ files: TOKEN_FILE() });
+  assert.equal(await run(["compare"], noArgs), 1);
+  assert.match(err.join("\n"), /--baseline-run <id> --later-run <id>/);
+
+  const { deps, out, requests } = makeDeps({
+    files: TOKEN_FILE(),
+    router: () =>
+      jsonResponse(200, {
+        comparison: {
+          baseline_run_id: "a",
+          later_run_id: "b",
+          rule_health_result: { evaluated: true, dominant: "followed" },
+          behavioral_delta: [{ key: "repeatedFileEdits", label: "Repeated file edits", before: 3, after: 0, change: "improved" }],
+          usage_delta: { available: false, message: "Usage comparison unavailable because one or both sessions did not include token/cost metadata." },
+          output_quality_delta: { judgeable: false, message: "Output quality comparison requires external acceptance criteria or human review." },
+          honest_verdict: "Evidence suggests this rule held in the later run.",
+          limitations: ["This compares two sessions; an observed change is not proof that a rule caused it."],
+        },
+      }),
+  });
+  const code = await run(["compare", "--baseline-run", "a", "--later-run", "b"], deps);
+  assert.equal(code, 0);
+  assert.match(requests[0].url, /\/api\/agent\/compare\?baseline=a&later=b/);
+  const text = out.join("\n");
+  assert.match(text, /rule health: followed/);
+  assert.match(text, /Repeated file edits: 3 → 0 \(improved\)/);
+  assert.match(text, /Usage comparison unavailable/);
+  // proof is an alias for compare.
+  void rulesPath;
+});
+
 test("submit-session omits run_id when there is no active run", async () => {
   const sessionPath = join(CWD, "oathlock-session.md");
   const { deps, requests } = makeDeps({

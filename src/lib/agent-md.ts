@@ -60,12 +60,22 @@ npx oathlock init                                  # connect this workspace (one
 npx oathlock doctor                                # verify setup + API reachability
 npx oathlock run start --task "Fix the build"      # makes this run visible in the dashboard
 npx oathlock rules                                 # fetch active workspace rules
-# ...do the work, reporting phases as you go...
+# Plan your work USING the loaded rules, then do the work, reporting phases:
 npx oathlock run status --phase "editing files"
 npx oathlock run status --phase "waiting for human approval"
 # After the work, only with human review + redaction:
 npx oathlock submit-session <file> --approved
+
+# After a later run (Run B) that loaded a promoted rule:
+npx oathlock compare --baseline-run <run-a-id> --later-run <run-b-id>
 \`\`\`
+
+\`compare\` prints a conservative two-run report. It evaluates **evidence, not
+vibes**: token/cost is compared only when both runs recorded usage metadata,
+output quality is reported only from objective signals (tests, build, lint,
+acceptance criteria, or human review), and Rule Health says whether a specific
+loaded rule **held**, was **violated**, or **could not be judged** — never that a
+rule "worked".
 
 \`run start\` / \`run status\` send **status telemetry only** (phase, rules-loaded
 count) so the human can watch the run in the OathLock dashboard. They never
