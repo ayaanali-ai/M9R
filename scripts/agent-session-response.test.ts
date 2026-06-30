@@ -86,6 +86,7 @@ test("rule_health.evaluated === true when rules_loaded is sent (smoke payload)",
   // The summary buckets must add up to the loaded rule count.
   const total = Object.values(body.rule_health.summary).reduce((a, b) => a + b, 0);
   assert.equal(total, 1);
+  assert.match(body.next_step, /Review rule candidates in the dashboard and promote the ones you trust\./);
 });
 
 test("route delegates response shaping to buildAgentSessionResponse", () => {

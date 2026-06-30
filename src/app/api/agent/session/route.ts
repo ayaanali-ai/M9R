@@ -79,6 +79,12 @@ export async function POST(req: NextRequest) {
 
     // Run the existing pipeline (re-redacts defensively; never logs raw content).
     const analysis = await analyzeAgentSession(sessionText, sessionFormat ? `session.${sessionFormat}` : undefined);
+    const responseBody = buildAgentSessionResponse(analysis, {
+      rulesLoaded: body.rules_loaded,
+      rulesFollowed: body.rules_followed,
+      rulesViolated: body.rules_violated,
+      redactionStatus,
+    });
 
     // Persist honest metadata only (no raw content). Best-effort.
     const sessionId = await recordAgentSession(agent, {
@@ -89,6 +95,20 @@ export async function POST(req: NextRequest) {
       findingsCount: analysis.findingsCount,
       rulesGenerated: analysis.rules.activeCount + analysis.rules.needsReviewCount,
       summary: analysis.rules.message,
+      ruleHealth: responseBody.rule_health,
+      behavior: {
+        retries: analysis.behavior.retries,
+        repeatedCommands: analysis.behavior.repeatedCommands,
+        repeatedFileEdits: analysis.behavior.repeatedFileEdits,
+        failedCommands: analysis.behavior.failedCommands,
+        toolCalls: analysis.behavior.toolCalls,
+        changedFiles: analysis.behavior.changedFiles,
+        verificationPresent: analysis.behavior.verificationPresent,
+        totalTokens: analysis.usage.totalTokens,
+        costUsd: analysis.usage.cost,
+        inputTokens: analysis.usage.inputTokens,
+        outputTokens: analysis.usage.outputTokens,
+      },
     });
 
     // Persist any generated rules as RECOMMENDED (needs_review) so the human can
@@ -112,15 +132,6 @@ export async function POST(req: NextRequest) {
 
     // The CLI links a submission to its active run by run_id (telemetry only).
     const runId = sanitizeString(body.run_id, 64);
-
-    // Shape the response (always includes rule_health; evaluated when rules_loaded
-    // is non-empty). Evidence-based + conservative; self-reports never override.
-    const responseBody = buildAgentSessionResponse(analysis, {
-      rulesLoaded: body.rules_loaded,
-      rulesFollowed: body.rules_followed,
-      rulesViolated: body.rules_violated,
-      redactionStatus,
-    });
 
     // If linked to a run, store the conservative Rule Health snapshot on it so the
     // dashboard two-run proof can show whether the loaded rule held. Counts +

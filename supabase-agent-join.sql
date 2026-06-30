@@ -115,7 +115,7 @@ CREATE INDEX IF NOT EXISTS idx_agent_tokens_connection ON agent_tokens(connectio
 -- ---------------------------------------------------------------------------
 -- agent_sessions — metadata for sessions an agent submitted for analysis.
 --   We never store raw session content here; only honest, non-sensitive
---   metadata + a short generated summary. Report persistence is future work.
+--   metadata, a short generated summary, and derived compare snapshots.
 -- ---------------------------------------------------------------------------
 CREATE TABLE IF NOT EXISTS agent_sessions (
   id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
@@ -130,6 +130,11 @@ CREATE TABLE IF NOT EXISTS agent_sessions (
   findings_count INTEGER NOT NULL DEFAULT 0,
   rules_generated INTEGER NOT NULL DEFAULT 0,
   summary TEXT,
+
+  -- Snapshot for later compare/proof. Mirrors the run-level Rule Health and
+  -- behavioral summary so comparisons can recover if the run snapshot is behind.
+  rule_health JSONB,
+  behavior JSONB,
 
   created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );

@@ -522,6 +522,9 @@ export interface RecordSessionMeta {
   findingsCount: number;
   rulesGenerated: number;
   summary: string;
+  // Derived compare snapshots. Content-free; never raw session text.
+  ruleHealth?: unknown | null;
+  behavior?: unknown | null;
 }
 
 /**
@@ -532,21 +535,33 @@ export interface RecordSessionMeta {
 export async function recordAgentSession(agent: AuthedAgent, meta: RecordSessionMeta): Promise<string | null> {
   try {
     const db = requireService();
-    const { data } = await db
-      .from("agent_sessions")
-      .insert({
-        connection_id: agent.connectionId,
-        workspace_id: agent.workspaceId,
-        agent_kind: meta.agentKind ?? null,
-        session_format: meta.sessionFormat ?? null,
-        source_quality: meta.sourceQuality ?? null,
-        human_approved_submission: meta.humanApproved,
-        findings_count: meta.findingsCount,
-        rules_generated: meta.rulesGenerated,
-        summary: meta.summary.slice(0, 500),
-      })
-      .select("id")
-      .single();
+    const coreInsert = {
+      connection_id: agent.connectionId,
+      workspace_id: agent.workspaceId,
+      agent_kind: meta.agentKind ?? null,
+      session_format: meta.sessionFormat ?? null,
+      source_quality: meta.sourceQuality ?? null,
+      human_approved_submission: meta.humanApproved,
+      findings_count: meta.findingsCount,
+      rules_generated: meta.rulesGenerated,
+      summary: meta.summary.slice(0, 500),
+    };
+    const snapshotInsert = {
+      ...coreInsert,
+      rule_health: meta.ruleHealth ?? null,
+      behavior: meta.behavior ?? null,
+    };
+
+    let insertResult = await db.from("agent_sessions").insert(snapshotInsert).select("id").single();
+    if (insertResult.error && (insertResult.error.code === "42703" || /column .* does not exist/i.test(insertResult.error.message ?? ""))) {
+      console.warn("agent_sessions snapshot columns missing; retrying session insert without compare snapshots.");
+      insertResult = await db.from("agent_sessions").insert(coreInsert).select("id").single();
+    }
+    if (insertResult.error) {
+      console.error("recordAgentSession insert failed:", insertResult.error.message, insertResult.error.code);
+      return null;
+    }
+    const { data } = insertResult;
     return (data?.id as string) ?? null;
   } catch (err) {
     console.error("recordAgentSession failed:", err instanceof Error ? err.message : err);

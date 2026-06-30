@@ -323,7 +323,7 @@ test("compare allows same-connection and same-workspace different-connection run
 test("compare allows different workspaces only with same-owner approved rule lineage", () => {
   const svc = read("src/lib/agent-run-service.ts");
   assert.match(svc, /sameOwnerWorkspaces\(runA\.workspace_id, runB\.workspace_id\)/);
-  assert.match(svc, /hasRuleLineageFromBaselineToLater\(runA, runB\)/);
+  assert.match(svc, /hasRuleLineageFromBaselineToLater/);
   assert.match(svc, /\.from\("workspace_rules"\)[\s\S]*\.eq\("workspace_id", runB\.workspace_id\)[\s\S]*\.eq\("source_report_id", sourceSessionId\)[\s\S]*\.eq\("status", "active"\)/);
   assert.match(svc, /runB\.rule_health\?\.evaluated/);
 });
@@ -333,6 +333,15 @@ test("compare denies unrelated cross-workspace runs without another-connection c
   assert.match(svc, /These runs are not in the same workspace or approved rule lineage\./);
   const compareFn = svc.slice(svc.indexOf("export async function compareAgentRuns"));
   assert.ok(!/another connection/.test(compareFn), "compare denial should explain workspace/lineage, not connection");
+});
+
+test("compare hydrates later-run Rule Health and behavior from the linked session when needed", () => {
+  const svc = read("src/lib/agent-run-service.ts");
+  assert.match(svc, /hydrateRunSnapshot/);
+  assert.match(svc, /loadSessionSnapshot/);
+  assert.match(svc, /\.from\("agent_sessions"\)[\s\S]*\.select\("rule_health, behavior"\)/);
+  assert.match(svc, /Rule Health snapshot was unavailable for the later run/);
+  assert.match(svc, /Later-run behavior snapshot was unavailable/);
 });
 
 test("updateAgentRunStatus bumps last_seen_at and sets the phase", () => {
@@ -458,6 +467,19 @@ test("promoted rule remains workspace_rules data, not a parallel recommendation 
   assert.match(promote, /promoteWorkspaceRuleForAgentConnection/);
   assert.match(promote, /updateWorkspaceRuleStatus\(ruleId, "active"\)/);
   assert.match(read("src/lib/workspace-rules-service.ts"), /\.from\("workspace_rules"\)[\s\S]*\.update\(patch\)[\s\S]*\.eq\("id", ruleId\)/);
+});
+
+test("submit-session persists the later-run Rule Health and behavior snapshots on agent_sessions and agent_runs", () => {
+  const route = read("src/app/api/agent/session/route.ts");
+  const join = read("src/lib/agent-join-service.ts");
+  assert.match(route, /ruleHealth: responseBody\.rule_health/);
+  assert.match(route, /behavior: \{/);
+  assert.match(join, /rule_health: meta\.ruleHealth \?\? null/);
+  assert.match(join, /behavior: meta\.behavior \?\? null/);
+  assert.match(join, /agent_sessions snapshot columns missing; retrying session insert without compare snapshots\./);
+  assert.match(read("src/lib/agent-run-service.ts"), /const corePatch: Record<string, unknown> = \{/);
+  assert.match(read("src/lib/agent-run-service.ts"), /const snapshotPatch: Record<string, unknown> = \{\}/);
+  assert.match(read("src/lib/agent-run-service.ts"), /snapshot update failed/);
 });
 
 test("agent rules response shape exposes exact promoted rule title without secrets", () => {

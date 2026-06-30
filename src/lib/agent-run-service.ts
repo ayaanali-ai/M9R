@@ -209,20 +209,21 @@ export async function linkSessionToRun(
   const db = requireService();
   await requireOwnRun(agent, runId);
   const now = new Date().toISOString();
-  const patch: Record<string, unknown> = {
+  const corePatch: Record<string, unknown> = {
     latest_session_id: sessionId,
     status: opts.complete ? "completed" : "submitted",
     current_phase: opts.complete ? "completed" : "submitting evidence",
     last_seen_at: now,
     completed_at: now,
   };
+  const snapshotPatch: Record<string, unknown> = {};
   // Conservative behavioral snapshot (counts only — never content).
   if (opts.behavior) {
-    patch.behavior = opts.behavior;
+    snapshotPatch.behavior = opts.behavior;
   }
   // Store only when Rule Health was actually evaluated (a later run loaded rules).
   if (opts.ruleHealth && opts.ruleHealth.evaluated) {
-    patch.rule_health = {
+    snapshotPatch.rule_health = {
       evaluated: true,
       summary: opts.ruleHealth.summary ?? {},
       items: (opts.ruleHealth.items ?? []).map((it) => ({
@@ -232,7 +233,16 @@ export async function linkSessionToRun(
       })),
     };
   }
-  await db.from("agent_runs").update(patch).eq("id", runId);
+  const { error: coreError } = await db.from("agent_runs").update(corePatch).eq("id", runId);
+  if (coreError) {
+    throw new AgentJoinError("Could not update the run.", "RUN_UPDATE_FAILED", 500);
+  }
+  if (Object.keys(snapshotPatch).length > 0) {
+    const { error: snapshotError } = await db.from("agent_runs").update(snapshotPatch).eq("id", runId);
+    if (snapshotError) {
+      console.warn("linkSessionToRun snapshot update failed:", snapshotError.message, snapshotError.code);
+    }
+  }
   await recordRunEvent(runId, "session_submitted", "approved session submitted");
 }
 
@@ -275,6 +285,42 @@ async function sameOwnerWorkspaces(workspaceA: string, workspaceB: string): Prom
   const rows = (data ?? []) as Array<{ id: string; owner_id: string | null }>;
   const owners = rows.map((r) => r.owner_id).filter(Boolean);
   return rows.length === 2 && owners.length === 2 && new Set(owners).size === 1;
+}
+
+type SessionSnapshot = Pick<DashboardRun, "rule_health" | "behavior">;
+
+async function loadSessionSnapshot(sessionId: string | null): Promise<SessionSnapshot | null> {
+  if (!sessionId) return null;
+  const db = requireService();
+  const { data, error } = await db
+    .from("agent_sessions")
+    .select("rule_health, behavior")
+    .eq("id", sessionId)
+    .maybeSingle();
+  if (error) {
+    if (error.code === "42703" || /column .* does not exist/i.test(error.message ?? "")) {
+      console.warn("agent_sessions snapshot columns missing in deployed schema; compare fallback unavailable.");
+      return null;
+    }
+    console.error("compare session snapshot lookup failed:", error.message, error.code);
+    throw new AgentJoinError("Could not read submitted session snapshot.", "COMPARE_SESSION_FAILED", 500);
+  }
+  if (!data) return null;
+  return {
+    rule_health: (data as { rule_health?: DashboardRun["rule_health"] | null }).rule_health ?? null,
+    behavior: (data as { behavior?: DashboardRun["behavior"] | null }).behavior ?? null,
+  };
+}
+
+async function hydrateRunSnapshot(run: DashboardRun): Promise<DashboardRun> {
+  if (run.rule_health && run.behavior) return run;
+  const snapshot = await loadSessionSnapshot(run.latest_session_id);
+  if (!snapshot) return run;
+  return {
+    ...run,
+    rule_health: run.rule_health ?? snapshot.rule_health ?? null,
+    behavior: run.behavior ?? snapshot.behavior ?? null,
+  };
 }
 
 async function hasRuleLineageFromBaselineToLater(runA: DashboardRun, runB: DashboardRun): Promise<boolean> {
@@ -400,6 +446,8 @@ export async function compareAgentRuns(
   const runA = rows.find((r) => r.id === baselineRunId);
   const runB = rows.find((r) => r.id === laterRunId);
   if (!runA || !runB) throw new AgentJoinError("One or both runs were not found.", "NOT_FOUND", 404);
+  const hydratedRunA = await hydrateRunSnapshot(runA);
+  const hydratedRunB = await hydrateRunSnapshot(runB);
   const sameConnection = runA.connection_id === agent.connectionId && runB.connection_id === agent.connectionId;
   const sameWorkspace = runA.workspace_id === agent.workspaceId && runB.workspace_id === agent.workspaceId;
   if (!sameConnection && !sameWorkspace) {
@@ -407,7 +455,7 @@ export async function compareAgentRuns(
     const lineageAllowed =
       laterInAgentWorkspace &&
       (await sameOwnerWorkspaces(runA.workspace_id, runB.workspace_id)) &&
-      (await hasRuleLineageFromBaselineToLater(runA, runB));
+      (await hasRuleLineageFromBaselineToLater(hydratedRunA, hydratedRunB));
     if (!lineageAllowed) {
       throw new AgentJoinError(
         "These runs are not in the same workspace or approved rule lineage.",
@@ -416,7 +464,26 @@ export async function compareAgentRuns(
       );
     }
   }
-  return comparisonFromRuns(runA, runB);
+  const comparison = comparisonFromRuns(hydratedRunA, hydratedRunB);
+  if (hydratedRunB.latest_session_id && hydratedRunB.rule_health === null) {
+    comparison.limitations = [
+      ...comparison.limitations,
+      "Rule Health snapshot was unavailable for the later run; apply the agent_runs/session snapshot migration so later comparisons can read it.",
+    ];
+  }
+  if (hydratedRunA.latest_session_id && hydratedRunA.behavior === null) {
+    comparison.limitations = [
+      ...comparison.limitations,
+      "Baseline behavior snapshot was unavailable; compare may show zeroed counts until the agent_runs/session snapshot migration is applied.",
+    ];
+  }
+  if (hydratedRunB.latest_session_id && hydratedRunB.behavior === null) {
+    comparison.limitations = [
+      ...comparison.limitations,
+      "Later-run behavior snapshot was unavailable; compare may show zeroed counts until the agent_runs/session snapshot migration is applied.",
+    ];
+  }
+  return comparison;
 }
 
 /**
@@ -427,10 +494,11 @@ export async function compareAgentRuns(
 export async function getTrialComparisonForUser(): Promise<ProductTrialComparison | null> {
   const runs = await listAgentRunsForUser(50);
   const submitted = runs.filter((r) => r.latest_session_id);
-  const laterB = submitted.find((r) => r.rule_health?.evaluated);
+  const hydratedSubmitted = await Promise.all(submitted.map((r) => hydrateRunSnapshot(r)));
+  const laterB = hydratedSubmitted.find((r) => r.rule_health?.evaluated);
   if (!laterB) return null;
   // Baseline = the earliest submitted run that is not Run B.
-  const candidates = submitted.filter((r) => r.id !== laterB.id);
+  const candidates = hydratedSubmitted.filter((r) => r.id !== laterB.id);
   const runA = candidates[candidates.length - 1] ?? null;
   if (!runA) return null;
   return comparisonFromRuns(runA, laterB);
