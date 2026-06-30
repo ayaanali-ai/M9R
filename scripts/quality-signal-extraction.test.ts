@@ -142,6 +142,7 @@ supplied
 Loaded rule status reported by agent: followed
 The promoted rule appears followed.`);
   assert.equal(deriveQualitySignals(s).humanApproval, true);
+  assert.equal(buildMeasurabilitySummary(s).humanApproval, "supplied");
   assert.equal(s.focusedTestResult, null);
   assert.equal(s.fullTestResult, null);
   assert.equal(s.lintResult, null);
