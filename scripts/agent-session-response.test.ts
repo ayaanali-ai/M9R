@@ -87,7 +87,7 @@ test("rule_health.evaluated === true when rules_loaded is sent (smoke payload)",
   // The summary buckets must add up to the loaded rule count.
   const total = Object.values(body.rule_health.summary).reduce((a, b) => a + b, 0);
   assert.equal(total, 1);
-  assert.match(body.next_step, /Review rule candidates in the dashboard and promote the ones you trust\./);
+  assert.equal(body.next_step, "Review the rule candidate(s) in the dashboard before promoting anything.");
 });
 
 // Structured evidence summary: lists a changed file and command-tied test
@@ -204,7 +204,8 @@ test("proof-run style session with one sandbox launch failure creates no rule ca
   assert.equal(body.rules.needsReviewCount, 0);
   assert.equal(body.rules.activeCount, 0);
   assert.equal(body.rules.recommended, false);
-  assert.equal(body.rules.message, "No evidence-backed rules were generated from this session.");
+  assert.equal(body.rules.message, "No new rule candidates were created from this session.");
+  assert.equal(body.next_step, "No new rule candidates were created from this session.");
   assert.ok(body.rules.ruleLikeFindingsCount === 0 || body.rules.ruleLikeFindingsCount === 1);
   assert.equal(body.measurable_signals.tests, "focused passed, full passed");
   assert.equal(body.measurable_signals.humanApproval, "supplied");
@@ -250,7 +251,7 @@ test("loaded active rule coverage suppresses duplicate candidate creation", asyn
   assert.ok(analysis.rules.ruleLikeFindingsCount >= 1);
   assert.equal(
     analysis.rules.message,
-    "No evidence-backed rules were generated from this session. Rule-like findings were kept as findings only.",
+    "No new rule candidates were created. Rule-like findings were kept as findings only; review the active rule health before promoting anything.",
   );
 });
 
@@ -268,11 +269,11 @@ test("submit-session candidate copy stays consistent and never says generated ca
 test("rule candidate messages are based only on reviewable candidate count", () => {
   assert.equal(
     buildRuleCandidateMessage(0, 0),
-    "No evidence-backed rules were generated from this session.",
+    "No new rule candidates were created from this session.",
   );
   assert.equal(
     buildRuleCandidateMessage(0, 2),
-    "No evidence-backed rules were generated from this session. Rule-like findings were kept as findings only.",
+    "No new rule candidates were created. Rule-like findings were kept as findings only; review the active rule health before promoting anything.",
   );
   assert.equal(buildRuleCandidateMessage(1, 0), "1 rule candidate for review.");
   assert.equal(buildRuleCandidateMessage(2, 0), "2 rule candidates for review.");

@@ -129,9 +129,9 @@ export interface MetricDelta {
    * Direction relative to "better": "down_is_good" metrics improve when after <
    * before; "up_is_good" (verification) improve when after > before.
    */
-  direction: "down_is_good" | "up_is_good";
-  /** "improved" | "worsened" | "unchanged" | "unknown" (missing data). */
-  change: "improved" | "worsened" | "unchanged" | "unknown";
+  direction: "down_is_good" | "up_is_good" | "neutral";
+  /** Conservative grade/display state for the observed movement. */
+  change: "improved" | "worsened" | "unchanged" | "unknown" | "increased" | "decreased" | "changed" | "needs_review";
   /** Careful human phrase, e.g. "reduced in the follow-up run". */
   note: string;
 }
@@ -173,6 +173,76 @@ function numberDelta(
   return { key, label, before, after, direction, change, note: upNote };
 }
 
+function neutralNumberDelta(key: string, label: string, before: number, after: number): MetricDelta {
+  const change: MetricDelta["change"] =
+    after === before ? "unchanged" : after > before ? "increased" : "decreased";
+  return {
+    key,
+    label,
+    before,
+    after,
+    direction: "neutral",
+    change,
+    note:
+      change === "unchanged"
+        ? "unchanged between runs"
+        : change === "increased"
+          ? "increased in the follow-up run"
+          : "decreased in the follow-up run",
+  };
+}
+
+function changedFilesDelta(before: number, after: number): MetricDelta {
+  return {
+    key: "changedFiles",
+    label: "Changed files",
+    before,
+    after,
+    direction: "neutral",
+    change: before === after ? "unchanged" : "changed",
+    note: before === after ? "unchanged between runs" : "changed between runs",
+  };
+}
+
+function failedCommandsDelta(before: RunStats, after: RunStats): MetricDelta {
+  if (after.failedCommands === before.failedCommands) {
+    return {
+      key: "failedCommands",
+      label: "Failed commands",
+      before: before.failedCommands,
+      after: after.failedCommands,
+      direction: "neutral",
+      change: "unchanged",
+      note: "unchanged between runs",
+    };
+  }
+
+  if (after.failedCommands < before.failedCommands) {
+    return {
+      key: "failedCommands",
+      label: "Failed commands",
+      before: before.failedCommands,
+      after: after.failedCommands,
+      direction: "down_is_good",
+      change: "improved",
+      note: "reduced in the follow-up run",
+    };
+  }
+
+  const repeatedHarmfulPattern = after.repeatedCommands > before.repeatedCommands;
+  return {
+    key: "failedCommands",
+    label: "Failed commands",
+    before: before.failedCommands,
+    after: after.failedCommands,
+    direction: repeatedHarmfulPattern ? "down_is_good" : "neutral",
+    change: repeatedHarmfulPattern ? "worsened" : "increased",
+    note: repeatedHarmfulPattern
+      ? "increased with repeated failing-command evidence in the follow-up run"
+      : "increased in the follow-up run; review manually",
+  };
+}
+
 /**
  * Compare two runs. Conservative by construction: a verdict of "improved"
  * requires net movement in the right direction across the behavioral metrics,
@@ -183,9 +253,9 @@ export function compareRuns(before: RunStats, after: RunStats): RunComparison {
     numberDelta("retries", "Retry spirals", before.retries, after.retries, "down_is_good"),
     numberDelta("repeatedCommands", "Repeated commands", before.repeatedCommands, after.repeatedCommands, "down_is_good"),
     numberDelta("repeatedFileEdits", "Repeated file edits", before.repeatedFileEdits, after.repeatedFileEdits, "down_is_good"),
-    numberDelta("failedCommands", "Failed commands", before.failedCommands, after.failedCommands, "down_is_good"),
-    numberDelta("toolCalls", "Tool calls", before.toolCalls, after.toolCalls, "down_is_good"),
-    numberDelta("changedFiles", "Changed files", before.changedFiles, after.changedFiles, "down_is_good"),
+    failedCommandsDelta(before, after),
+    neutralNumberDelta("toolCalls", "Tool calls", before.toolCalls, after.toolCalls),
+    changedFilesDelta(before.changedFiles, after.changedFiles),
     numberDelta(
       "verification",
       "Verification present",

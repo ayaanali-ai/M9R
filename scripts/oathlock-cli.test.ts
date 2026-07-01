@@ -204,7 +204,7 @@ test("submit-session cannot print conflicting candidate and recommended counts",
   assert.match(text, /new recommended rules for review: 0/);
   assert.match(
     text,
-    /rules message: No evidence-backed rules were generated from this session\. Rule-like findings were kept as findings only\./,
+    /rules message: No new rule candidates were created\. Rule-like findings were kept as findings only; review the active rule health before promoting anything\./,
   );
   assert.ok(!/rules message: 2 rule\(s\) recommended\./.test(text));
   assert.ok(!/new recommended rules for review: 2/.test(text));
@@ -240,7 +240,7 @@ test("submit-session prints zero-candidate no-generated-rules message", async ()
   assert.equal(code, 0);
   assert.match(text, /rule candidates: 0 for review/);
   assert.match(text, /new recommended rules for review: 0/);
-  assert.match(text, /rules message: No evidence-backed rules were generated from this session\./);
+  assert.match(text, /rules message: No new rule candidates were created from this session\./);
   assert.ok(!/recommended|active|auto|generated active|proved|guaranteed|caused|worked/i.test(text.match(/^rules message:.*$/m)?.[0] ?? ""));
 });
 
@@ -859,7 +859,7 @@ test("compare prints normal rule health and behavior table when snapshots exist"
       behavior_snapshot_available: true,
       behavioral_delta: [
         { key: "repeatedFileEdits", label: "Repeated file edits", before: 4, after: 1, change: "improved" },
-        { key: "toolCalls", label: "Tool calls", before: 10, after: 8, change: "improved" },
+        { key: "toolCalls", label: "Tool calls", before: 10, after: 8, change: "decreased" },
       ],
       usage_delta: { available: false, message: "Usage comparison unavailable because one or both sessions did not include token/cost metadata." },
       output_quality_delta: { judgeable: false, message: "not judged" },
@@ -876,6 +876,43 @@ test("compare prints normal rule health and behavior table when snapshots exist"
   assert.ok(!/snapshot unavailable/.test(text));
   assert.match(text, /behavior \(before → after\):/);
   assert.match(text, /Repeated file edits: 4 → 1 \(improved\)/);
+  assert.match(text, /Tool calls: 10 → 8 \(decreased\)/);
+});
+
+test("compare renders neutral activity increases without regression labels", async () => {
+  const { deps, out } = makeDeps({
+    files: { [localPath(CWD)]: JSON.stringify({ token: "oak_tok" }) },
+    router: compareRouter({
+      rule_health_result: { evaluated: true, dominant: "needs_review" },
+      rule_health_snapshot_available: true,
+      behavior_snapshot_available: true,
+      behavioral_delta: [
+        { key: "retries", label: "Retry spirals", before: 0, after: 0, change: "unchanged" },
+        { key: "repeatedCommands", label: "Repeated commands", before: 0, after: 0, change: "unchanged" },
+        { key: "repeatedFileEdits", label: "Repeated file edits", before: 0, after: 0, change: "unchanged" },
+        { key: "failedCommands", label: "Failed commands", before: 0, after: 2, change: "increased" },
+        { key: "toolCalls", label: "Tool calls", before: 0, after: 4, change: "increased" },
+        { key: "changedFiles", label: "Changed files", before: 0, after: 1, change: "changed" },
+        { key: "verification", label: "Verification present", before: 0, after: 1, change: "improved" },
+      ],
+      usage_delta: { available: false, message: "Usage comparison unavailable because one or both sessions did not include token/cost metadata." },
+      output_quality_delta: { judgeable: true, message: "Both runs include objective verification signals." },
+      honest_verdict: "Results are mixed: some patterns reduced while others increased. Insufficient evidence to attribute the change to the rules.",
+      limitations: [],
+    }),
+  });
+
+  const code = await run(["compare", "--baseline-run", "A", "--later-run", "B"], deps);
+  const text = out.join("\n");
+
+  assert.equal(code, 0);
+  assert.match(text, /Failed commands: 0 → 2 \(increased; review manually\)/);
+  assert.match(text, /Tool calls: 0 → 4 \(increased\)/);
+  assert.match(text, /Changed files: 0 → 1 \(changed\)/);
+  assert.match(text, /Verification present: 0 → 1 \(present in later run\)/);
+  assert.ok(!/Failed commands: 0 → 2 \(worsened\)/.test(text));
+  assert.ok(!/Tool calls: 0 → 4 \(worsened\)/.test(text));
+  assert.ok(!/Changed files: 0 → 1 \(worsened\)/.test(text));
 });
 
 test("compare output never leaks the token", async () => {

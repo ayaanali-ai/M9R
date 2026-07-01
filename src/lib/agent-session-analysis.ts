@@ -187,12 +187,21 @@ export async function analyzeAgentSession(
 export function buildRuleCandidateMessage(candidateCount: number, ruleLikeFindingsCount: number): string {
   if (candidateCount <= 0) {
     return ruleLikeFindingsCount > 0
-      ? "No evidence-backed rules were generated from this session. Rule-like findings were kept as findings only."
-      : "No evidence-backed rules were generated from this session.";
+      ? "No new rule candidates were created. Rule-like findings were kept as findings only; review the active rule health before promoting anything."
+      : "No new rule candidates were created from this session.";
   }
   return candidateCount === 1
     ? "1 rule candidate for review."
     : `${candidateCount} rule candidates for review.`;
+}
+
+export function buildAgentSessionNextStep(candidateCount: number, ruleLikeFindingsCount: number): string {
+  if (candidateCount <= 0) {
+    return ruleLikeFindingsCount > 0
+      ? "No new rule candidates were created. Rule-like findings were kept as findings only; review the active rule health before promoting anything."
+      : "No new rule candidates were created from this session.";
+  }
+  return "Review the rule candidate(s) in the dashboard before promoting anything.";
 }
 
 function filterReviewableRuleCandidates(input: {
@@ -338,8 +347,9 @@ export function buildAgentSessionResponse(
     no_new_rule_reason: analysis.noNewRuleReason,
     server_redaction: analysis.redaction,
     note: analysis.note,
-    next_step: analysis.rules.recommended
-      ? "Review rule candidates in the dashboard and promote the ones you trust."
-      : "No evidence-backed rules were generated from this session. Run again and submit a session with clearer execution evidence.",
+    next_step: buildAgentSessionNextStep(
+      analysis.rules.needsReviewCount,
+      analysis.rules.ruleLikeFindingsCount,
+    ),
   };
 }

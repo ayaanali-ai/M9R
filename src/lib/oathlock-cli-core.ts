@@ -639,7 +639,7 @@ async function cmdCompare(deps: CliDeps, parsed: ParsedArgs): Promise<number> {
   } else if (behavioral.length) {
     deps.out("behavior (before → after):");
     for (const m of behavioral) {
-      deps.out(`  ${String(m.label)}: ${String(m.before)} → ${String(m.after)} (${String(m.change)})`);
+      deps.out(`  ${String(m.label)}: ${String(m.before)} → ${String(m.after)} (${formatBehaviorChange(m)})`);
     }
   }
 
@@ -705,12 +705,29 @@ function printRuleHealth(deps: CliDeps, raw: unknown): void {
 function rulesMessageForCli(candidateCount: number, ruleLikeFindingsCount: number): string {
   if (candidateCount <= 0) {
     return ruleLikeFindingsCount > 0
-      ? "No evidence-backed rules were generated from this session. Rule-like findings were kept as findings only."
-      : "No evidence-backed rules were generated from this session.";
+      ? "No new rule candidates were created. Rule-like findings were kept as findings only; review the active rule health before promoting anything."
+      : "No new rule candidates were created from this session.";
   }
   return candidateCount === 1
     ? "1 rule candidate for review."
     : `${candidateCount} rule candidates for review.`;
+}
+
+function formatBehaviorChange(m: Record<string, unknown>): string {
+  const key = String(m.key ?? "");
+  const before = Number(m.before);
+  const after = Number(m.after);
+  const change = String(m.change ?? "unchanged");
+  if (key === "failedCommands" && after > before && change !== "worsened") {
+    return `${change}; review manually`;
+  }
+  if (key === "verification") {
+    if (before === 0 && after === 1) return "present in later run";
+    if (before === 1 && after === 0) return "missing in later run; review manually";
+    if (before === 1 && after === 1) return "present in both";
+    if (before === 0 && after === 0) return "absent in both";
+  }
+  return change;
 }
 
 async function cmdSubmitSession(deps: CliDeps, parsed: ParsedArgs): Promise<number> {

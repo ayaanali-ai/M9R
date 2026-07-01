@@ -136,6 +136,35 @@ test("compare detects violation when the pattern recurs (Rule Health violated)",
   assertNoOverclaim(c.honest_verdict);
 });
 
+test("neutral activity metrics are not labeled worsened by raw count", () => {
+  const c = buildProductTrialComparison(
+    input({
+      before: stats({ failedCommands: 0, toolCalls: 0, changedFiles: 0, verificationPresent: false }),
+      after: stats({ failedCommands: 2, toolCalls: 4, changedFiles: 1, verificationPresent: true }),
+    }),
+  );
+
+  assert.equal(c.behavioral_delta.find((m) => m.key === "failedCommands")!.change, "increased");
+  assert.equal(c.behavioral_delta.find((m) => m.key === "toolCalls")!.change, "increased");
+  assert.equal(c.behavioral_delta.find((m) => m.key === "changedFiles")!.change, "changed");
+  assert.equal(c.behavioral_delta.find((m) => m.key === "verification")!.change, "improved");
+  assert.equal(c.verification_delta.note, "A verification step (test/build/lint) was present in the later run but not the baseline.");
+  assert.ok(!c.behavioral_delta.some((m) => ["failedCommands", "toolCalls", "changedFiles"].includes(m.key) && m.change === "worsened"));
+  assertNoOverclaim(c.honest_verdict);
+});
+
+test("failed command increase is worsened only with repeated harmful failure evidence", () => {
+  const single = buildProductTrialComparison(
+    input({ before: stats({ failedCommands: 0, repeatedCommands: 0 }), after: stats({ failedCommands: 2, repeatedCommands: 0 }) }),
+  );
+  assert.equal(single.behavioral_delta.find((m) => m.key === "failedCommands")!.change, "increased");
+
+  const repeated = buildProductTrialComparison(
+    input({ before: stats({ failedCommands: 0, repeatedCommands: 0 }), after: stats({ failedCommands: 2, repeatedCommands: 1 }) }),
+  );
+  assert.equal(repeated.behavioral_delta.find((m) => m.key === "failedCommands")!.change, "worsened");
+});
+
 // ---------------------------------------------------------------------------
 // Rule Health snapshot availability (missing snapshot ≠ "rule never loaded")
 // ---------------------------------------------------------------------------
