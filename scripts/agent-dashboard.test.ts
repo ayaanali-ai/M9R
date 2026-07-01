@@ -80,7 +80,8 @@ test("per-agent workflow includes Connect agent, Start run, Submit evidence, Rev
   for (const step of ["Connect agent", "Start run", "Submit evidence", "Review rules", "Active rules", "Later proof"]) {
     assert.match(workspace, new RegExp(step), `workflow step ${step} must exist`);
   }
-  for (const state of ["done", "current", "needs", "blocked", "empty"]) {
+  // The workflow renders as a single progress line with three states.
+  for (const state of ["done", "current", "empty"]) {
     assert.match(workspace, new RegExp(`"${state}"`), `step state ${state} must exist`);
   }
 });
@@ -284,7 +285,7 @@ test("no legacy/unlinked item is labeled as current run-linked evidence", () => 
   assert.match(workspace, /rule\.sourceSessionName \|\| "legacy \/ unlinked"/);
   assert.match(workspace, /draft \? "Draft" : unassigned \? "Candidate" : "Needs review"/);
   // The run-linked evidence list keys its run badge off a real runId.
-  assert.match(workspace, /s\.runId && <span[^>]*>run \{short\(s\.runId\)\}/);
+  assert.match(workspace, /s\.runId && <StatusLozenge[^>]*>run \{short\(s\.runId\)\}/);
 });
 
 // ---------------------------------------------------------------------------
