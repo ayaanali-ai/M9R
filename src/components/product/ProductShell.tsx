@@ -3,7 +3,7 @@
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
 import { useState } from "react";
-import Logo from "@/components/Logo";
+import SwornSeal from "@/components/SwornSeal";
 import { createClient } from "@/lib/supabase/browser";
 import WorkspaceSwitcher from "@/components/product/WorkspaceSwitcher";
 import AccountMenu from "@/components/product/AccountMenu";
@@ -57,7 +57,7 @@ export default function ProductShell({
 
       <aside className="product-sidebar">
         <Link href="/dashboard" className="product-brand">
-          <Logo size={23} withWordmark={false} />
+          <SwornSeal className="h-[23px] w-[23px] shrink-0" />
           <span>OathLock</span>
         </Link>
 
@@ -103,7 +103,13 @@ export default function ProductShell({
       </aside>
 
       <div className="product-main-frame">
-        <header className="product-topbar">
+        <header
+          className="product-topbar"
+          style={{
+            backgroundImage:
+              "linear-gradient(to right, rgb(143 29 44 / 0.07), transparent 38%)",
+          }}
+        >
           <div className="flex min-w-0 items-center gap-2">
             <span className="hidden truncate text-[10px] text-zinc-700 sm:inline">{activeWorkspaceName}</span>
             <span className="hidden text-zinc-800 sm:inline">/</span>

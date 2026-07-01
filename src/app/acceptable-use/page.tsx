@@ -1,26 +1,35 @@
+import type { Metadata } from "next";
 import Nav from "@/components/Nav";
 import Footer from "@/components/Footer";
 import { CONTACT_EMAIL, CONTACT_MAILTO } from "@/lib/contact";
 
+export const metadata: Metadata = {
+  title: "Acceptable Use Policy — OathLock",
+  description:
+    "What you may and may not submit to OathLock, the activities we prohibit, and how we enforce this policy.",
+};
+
 export default function AcceptableUsePage() {
   return (
-    <div className="min-h-screen bg-black text-white">
+    <div className="lp lp-page">
+      <div className="lp-atmos" aria-hidden />
       <Nav />
-      <main className="mx-auto max-w-3xl px-6 pt-28 pb-20">
-        <div className="mb-10">
-          <div className="flex items-center gap-2 text-xs text-muted font-mono mb-2">
-            <span className="w-2 h-2 rounded-full bg-lime" />
-            Legal
+      <main className="lp-page-main lp-page-main--narrow">
+        <header className="lp-page-head">
+          <div className="lp-ph-eyebrow lp-ph-eyebrow--steel">
+            <span className="lp-tick" aria-hidden />
+            Legal record
           </div>
-          <h1 className="text-3xl sm:text-4xl font-bold mb-3">Acceptable Use Policy</h1>
-          <p className="text-xs text-muted">Last updated: June 2026</p>
-        </div>
+          <h1 className="lp-h-page">Acceptable use policy</h1>
+          <p className="lp-updated">Last updated · June 2026</p>
+        </header>
 
-        <div className="space-y-6 text-sm text-muted leading-relaxed">
-          <section>
-            <h2 className="text-white font-semibold mb-2">Prohibited Content</h2>
+        <div className="lp-letter" style={{ paddingBottom: 72 }}>
+          <section className="lp-clause">
+            <div className="lp-clause-no">§ 01</div>
+            <h2>Prohibited content</h2>
             <p>You must not upload or submit to OathLock:</p>
-            <ul className="list-disc list-inside mt-2 space-y-1">
+            <ul className="lp-list">
               <li>Data you do not have the legal right to process</li>
               <li>Secrets, private keys, passwords, or authentication tokens</li>
               <li>Payment card data or financial account numbers</li>
@@ -31,10 +40,11 @@ export default function AcceptableUsePage() {
             </ul>
           </section>
 
-          <section>
-            <h2 className="text-white font-semibold mb-2">Prohibited Activities</h2>
+          <section className="lp-clause">
+            <div className="lp-clause-no">§ 02</div>
+            <h2>Prohibited activities</h2>
             <p>You must not use OathLock to:</p>
-            <ul className="list-disc list-inside mt-2 space-y-1">
+            <ul className="lp-list">
               <li>Attack, reverse engineer, exfiltrate, or abuse third-party systems</li>
               <li>Attempt to bypass rate limits, security controls, or access restrictions</li>
               <li>Upload malware or executable payloads</li>
@@ -43,23 +53,22 @@ export default function AcceptableUsePage() {
             </ul>
           </section>
 
-          <section>
-            <h2 className="text-white font-semibold mb-2">Enforcement</h2>
+          <section className="lp-clause">
+            <div className="lp-clause-no">§ 03</div>
+            <h2>Enforcement</h2>
             <p>
-              We reserve the right to review, reject, delete, or refuse analysis of any content
-              that violates this policy. Repeated or severe violations may result in account
-              suspension or termination without notice.
+              We reserve the right to review, reject, delete, or refuse analysis of any content that
+              violates this policy. Repeated or severe violations may result in account suspension or
+              termination without notice.
             </p>
           </section>
 
-          <section>
-            <h2 className="text-white font-semibold mb-2">Reporting Violations</h2>
+          <section className="lp-clause">
+            <div className="lp-clause-no">§ 04</div>
+            <h2>Reporting violations</h2>
             <p>
               If you believe someone is violating this policy, contact{" "}
-              <a href={CONTACT_MAILTO} className="text-lime hover:underline">
-                {CONTACT_EMAIL}
-              </a>
-              .
+              <a href={CONTACT_MAILTO}>{CONTACT_EMAIL}</a>.
             </p>
           </section>
         </div>
@@ -68,4 +77,3 @@ export default function AcceptableUsePage() {
     </div>
   );
 }
-
