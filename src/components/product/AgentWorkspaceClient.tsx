@@ -3,6 +3,7 @@
 import { type FormEvent, useMemo, useState } from "react";
 import { useRouter } from "next/navigation";
 import PromoteRuleButton from "@/components/product/PromoteRuleButton";
+import { Button, StatusLozenge, Surface, Meta, type LozengeTone } from "@/components/product/WorkspaceUI";
 import type { AgentView, WorkspaceStatus, WsRule, WsRun, WsSession, AgentKindKey } from "@/lib/agent-workspace-data";
 
 /**
@@ -27,11 +28,11 @@ const TABS: Array<{ key: Tab; label: string }> = [
   { key: "proof", label: "Proof" },
 ];
 
-const LIVENESS_TONE: Record<string, string> = {
-  active: "border-emerald-400/20 bg-emerald-400/[0.07] text-emerald-200",
-  stale: "border-amber-400/20 bg-amber-400/[0.07] text-amber-200",
-  not_seen: "border-white/[0.08] bg-white/[0.04] text-zinc-400",
-  none: "border-white/[0.08] bg-white/[0.03] text-zinc-500",
+const LIVENESS_LOZ: Record<string, LozengeTone> = {
+  active: "ok",
+  stale: "warn",
+  not_seen: "info",
+  none: "neutral",
 };
 const LIVENESS_LABEL: Record<string, string> = {
   active: "Connected",
@@ -39,10 +40,10 @@ const LIVENESS_LABEL: Record<string, string> = {
   not_seen: "Connected, not seen yet",
   none: "Not connected",
 };
-const READINESS_TONE: Record<string, string> = {
-  ready: "border-emerald-400/25 bg-emerald-400/[0.08] text-emerald-200",
-  blocked: "border-red-400/25 bg-red-400/[0.08] text-red-200",
-  mismatch: "border-amber-400/25 bg-amber-400/[0.08] text-amber-200",
+const READINESS_LOZ: Record<string, LozengeTone> = {
+  ready: "ok",
+  blocked: "danger",
+  mismatch: "warn",
 };
 
 function rel(value: string | null): string {
@@ -102,14 +103,14 @@ export default function AgentWorkspaceClient({
 
   return (
     <div className="mt-5">
-      {/* Status strip — compact pills, not cards. */}
-      <div className="flex flex-wrap gap-2">
-        <StatusPill label="Connected agents" value={status.connectedAgents} />
-        <StatusPill label="Active runs" value={status.activeRuns} tone={status.activeRuns > 0 ? "live" : "neutral"} />
-        <StatusPill label="Needs approval" value={status.needsApproval} tone={status.needsApproval > 0 ? "warn" : "neutral"} />
-        <StatusPill label="Rules for review" value={status.rulesForReview} tone={status.rulesForReview > 0 ? "warn" : "neutral"} />
-        <StatusPill label="Active rules" value={status.activeRules} tone={status.activeRules > 0 ? "good" : "neutral"} />
-      </div>
+      {/* Status row — quiet stat cells with tabular numbers, not pill soup. */}
+      <Surface className="grid grid-cols-2 divide-x divide-y divide-[color:var(--ol-border-subtle)] sm:grid-cols-3 lg:grid-cols-5 lg:divide-y-0 overflow-hidden p-0">
+        <Stat label="Connected agents" value={status.connectedAgents} />
+        <Stat label="Active runs" value={status.activeRuns} tone={status.activeRuns > 0 ? "info" : "neutral"} />
+        <Stat label="Needs approval" value={status.needsApproval} tone={status.needsApproval > 0 ? "warn" : "neutral"} />
+        <Stat label="Rules for review" value={status.rulesForReview} tone={status.rulesForReview > 0 ? "warn" : "neutral"} />
+        <Stat label="Active rules" value={status.activeRules} tone={status.activeRules > 0 ? "active" : "neutral"} />
+      </Surface>
 
       <div className="mt-4 grid gap-4 lg:grid-cols-[200px_1fr_300px]">
         {/* 1. Agent rail */}
@@ -132,7 +133,7 @@ export default function AgentWorkspaceClient({
 
         {/* 2. Center detail */}
         <section className="min-w-0">
-          <div className="flex gap-1 border-b border-white/[0.06]" role="tablist" aria-label="Agent detail">
+          <div className="flex gap-1 border-b border-[color:var(--ol-border-subtle)]" role="tablist" aria-label="Agent detail">
             {TABS.map((t) => (
               <button
                 key={t.key}
@@ -140,13 +141,22 @@ export default function AgentWorkspaceClient({
                 role="tab"
                 aria-selected={tab === t.key}
                 onClick={() => setTab(t.key)}
-                className={`-mb-px border-b-2 px-3 py-2 text-[12px] transition-colors ${
-                  tab === t.key ? "border-emerald-400/70 text-zinc-100" : "border-transparent text-zinc-500 hover:text-zinc-300"
-                }`}
+                className="-mb-px border-b-2 px-3 py-2 text-[12px] transition-colors"
+                style={{
+                  borderColor: tab === t.key ? "var(--ol-accent)" : "transparent",
+                  color: tab === t.key ? "var(--ol-text-primary)" : "var(--ol-text-muted)",
+                }}
               >
                 {t.label}
                 {tabBadge(t.key) !== null && (
-                  <span className={`ml-1.5 rounded-full px-1.5 py-0.5 text-[9px] tabular-nums ${t.key === "rules" ? "bg-amber-400/15 text-amber-200" : "bg-white/[0.08] text-zinc-400"}`}>
+                  <span
+                    className="ol-num ml-1.5 rounded-full px-1.5 py-0.5 text-[9px]"
+                    style={
+                      t.key === "rules"
+                        ? { background: "var(--ol-warn-soft)", color: "var(--ol-warn)" }
+                        : { background: "var(--ol-surface-3)", color: "var(--ol-text-muted)" }
+                    }
+                  >
                     {tabBadge(t.key)}
                   </span>
                 )}
@@ -322,13 +332,19 @@ function AllAgentsDetail({ tab, agents, allRuns, allSessions, activeRules, proof
         {tab === "now" && (
           <div className="grid gap-2 sm:grid-cols-2">
             {agents.map((a) => (
-              <div key={a.key} className="rounded-lg bg-white/[0.025] p-3 shadow-[inset_0_0_0_1px_rgba(255,255,255,0.06)]">
-                <div className="flex items-center justify-between">
-                  <span className="text-sm font-medium text-zinc-200">{a.label}</span>
-                  <span className={`rounded-full border px-2 py-0.5 text-[10px] ${LIVENESS_TONE[a.liveness]}`}>{LIVENESS_LABEL[a.liveness]}</span>
+              <Surface key={a.key} variant="row" className="p-3">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-sm font-medium text-[color:var(--ol-text-primary)]">{a.label}</span>
+                  <StatusLozenge tone={LIVENESS_LOZ[a.liveness] ?? "neutral"} dot>
+                    {LIVENESS_LABEL[a.liveness]}
+                  </StatusLozenge>
                 </div>
-                <div className="mt-1 font-mono text-[10px] text-zinc-600">{a.runs.length} runs · {a.pendingApprovals} to review · {a.activeRulesCount} active rules</div>
-              </div>
+                <Meta className="mt-1.5">
+                  <span>{a.runs.length} runs</span>
+                  <span>{a.pendingApprovals} to review</span>
+                  <span>{a.activeRulesCount} active rules</span>
+                </Meta>
+              </Surface>
             ))}
           </div>
         )}
@@ -380,21 +396,30 @@ function RunsList({ runs, emptyHint }: { runs: WsRun[]; emptyHint: string }) {
   return (
     <div className="space-y-2">
       {runs.map((r) => (
-        <div key={r.id} className="rounded-lg bg-white/[0.025] p-3 shadow-[inset_0_0_0_1px_rgba(255,255,255,0.06)]">
+        <Surface key={r.id} variant="row" className="p-3">
           <div className="flex items-start justify-between gap-2">
-            <div className="truncate text-sm text-zinc-200">{r.task_title || "Run"}</div>
-            <span className="shrink-0 rounded-full border border-white/[0.08] bg-white/[0.035] px-2 py-0.5 text-[10px] text-zinc-400">{r.status}</span>
+            <div className="truncate text-sm text-[color:var(--ol-text-primary)]">{r.task_title || "Run"}</div>
+            <StatusLozenge tone={runTone(r.status)}>{r.status}</StatusLozenge>
           </div>
-          <div className="mt-1 flex flex-wrap gap-x-3 font-mono text-[10px] text-zinc-600">
+          <Meta className="mt-1.5">
             <span>run {short(r.id)}</span>
             <span>{r.current_phase ? `phase: ${r.current_phase}` : "—"}</span>
             <span>{r.rules_loaded_count} rules loaded</span>
             <span>seen {rel(r.last_seen_at)}</span>
-          </div>
-        </div>
+          </Meta>
+        </Surface>
       ))}
     </div>
   );
+}
+
+/** Map a run status to a lozenge tone — semantic only where it means something. */
+function runTone(status: string): LozengeTone {
+  if (/complete|done/i.test(status)) return "ok";
+  if (/fail|error/i.test(status)) return "danger";
+  if (/wait|review/i.test(status)) return "warn";
+  if (/work|run|submit/i.test(status)) return "info";
+  return "neutral";
 }
 
 function EvidenceList({ sessions }: { sessions: WsSession[] }) {
@@ -403,17 +428,17 @@ function EvidenceList({ sessions }: { sessions: WsSession[] }) {
   return (
     <div className="space-y-2">
       {sessions.map((s) => (
-        <div key={s.id} className="rounded-lg bg-white/[0.025] p-3 shadow-[inset_0_0_0_1px_rgba(255,255,255,0.06)]">
+        <Surface key={s.id} variant="row" className="p-3">
           <div className="flex items-start justify-between gap-2">
-            <div className="truncate text-sm text-zinc-200">{s.summary || "Session analyzed"}</div>
-            {s.runId && <span className="shrink-0 rounded-full border border-sky-400/20 bg-sky-400/[0.07] px-2 py-0.5 text-[10px] text-sky-200">run {short(s.runId)}</span>}
+            <div className="truncate text-sm text-[color:var(--ol-text-primary)]">{s.summary || "Session analyzed"}</div>
+            {s.runId && <StatusLozenge tone="info">run {short(s.runId)}</StatusLozenge>}
           </div>
-          <div className="mt-1 flex flex-wrap gap-x-3 font-mono text-[10px] text-zinc-600">
+          <Meta className="mt-1.5">
             <span>source: {s.source_quality || "unknown"}</span>
             <span>{s.findings_count ?? 0} findings</span>
             <span>{(s.rules_generated ?? 0) > 0 ? `${s.rules_generated} rule rec.` : "no rule recommended"}</span>
-          </div>
-        </div>
+          </Meta>
+        </Surface>
       ))}
     </div>
   );
@@ -471,13 +496,16 @@ function RulesTab({ reviewRules, activeRules, agent }: { reviewRules: WsRule[]; 
         {activeRules.length > 0 ? (
           <div className="space-y-2">
             {activeRules.map((r) => (
-              <div key={r.id} className="rounded-lg border border-emerald-400/15 bg-emerald-400/[0.04] p-3">
+              <Surface key={r.id} variant="row" className="p-3">
                 <div className="flex items-center justify-between gap-2">
-                  <span className="text-sm font-medium text-zinc-100">{r.title}</span>
-                  <span className="shrink-0 rounded-full border border-emerald-400/25 bg-emerald-400/[0.08] px-2 py-0.5 text-[10px] text-emerald-200">Active</span>
+                  <span className="text-sm font-medium text-[color:var(--ol-text-primary)]">{r.title}</span>
+                  <StatusLozenge tone="active" dot>Active</StatusLozenge>
                 </div>
-                <div className="mt-1 font-mono text-[10px] text-zinc-500">{r.ruleType}{r.promotedAt ? ` · promoted ${rel(r.promotedAt)}` : ""}</div>
-              </div>
+                <Meta className="mt-1.5">
+                  <span>{r.ruleType}</span>
+                  {r.promotedAt && <span>promoted {rel(r.promotedAt)}</span>}
+                </Meta>
+              </Surface>
             ))}
           </div>
         ) : (
@@ -608,13 +636,9 @@ function RuleDraftTools({ onChanged }: { onChanged: () => void }) {
             </select>
           </label>
         </div>
-        <button
-          type="submit"
-          disabled={busy !== null}
-          className="mt-3 rounded-md border border-emerald-400/25 bg-emerald-400/[0.08] px-3 py-1.5 text-[11px] font-medium text-emerald-200 disabled:cursor-not-allowed disabled:opacity-60"
-        >
-          {busy === "manual" ? "Creating..." : "Create draft"}
-        </button>
+        <Button type="submit" variant="primary" size="sm" disabled={busy !== null} className="mt-3">
+          {busy === "manual" ? "Creating…" : "Create draft"}
+        </Button>
       </form>
 
       <form onSubmit={submitImport} className="rounded-lg bg-white/[0.025] p-3 shadow-[inset_0_0_0_1px_rgba(255,255,255,0.06)]">
@@ -663,13 +687,9 @@ function RuleDraftTools({ onChanged }: { onChanged: () => void }) {
             </select>
           </label>
         </div>
-        <button
-          type="submit"
-          disabled={busy !== null}
-          className="mt-3 rounded-md border border-sky-400/25 bg-sky-400/[0.08] px-3 py-1.5 text-[11px] font-medium text-sky-200 disabled:cursor-not-allowed disabled:opacity-60"
-        >
-          {busy === "import" ? "Importing..." : "Import drafts"}
-        </button>
+        <Button type="submit" variant="secondary" size="sm" disabled={busy !== null} className="mt-3">
+          {busy === "import" ? "Importing…" : "Import drafts"}
+        </Button>
       </form>
       {status && (
         <div
@@ -731,12 +751,23 @@ function nextAction(agent: AgentView): string {
 function byLastSeen(a: WsRun, b: WsRun) { return new Date(b.last_seen_at).getTime() - new Date(a.last_seen_at).getTime(); }
 function byCreated(a: WsSession, b: WsSession) { return new Date(b.created_at).getTime() - new Date(a.created_at).getTime(); }
 
-function StatusPill({ label, value, tone = "neutral" }: { label: string; value: number; tone?: "neutral" | "good" | "warn" | "live" }) {
-  const toneCls = tone === "good" ? "text-emerald-300" : tone === "warn" ? "text-amber-300" : tone === "live" ? "text-sky-300" : "text-zinc-300";
+function Stat({ label, value, tone = "neutral" }: { label: string; value: number; tone?: LozengeTone }) {
+  const valueColor =
+    tone === "active"
+      ? "var(--ol-accent-text)"
+      : tone === "warn"
+        ? "var(--ol-warn)"
+        : tone === "info"
+          ? "var(--ol-info)"
+          : tone === "ok"
+            ? "var(--ol-ok)"
+            : "var(--ol-text-primary)";
   return (
-    <div className="inline-flex items-center gap-2 rounded-full bg-white/[0.04] px-3 py-1 shadow-[inset_0_0_0_1px_rgba(255,255,255,0.06)]">
-      <span className="text-[10px] uppercase tracking-wide text-zinc-500">{label}</span>
-      <span className={`text-[12px] font-semibold tabular-nums ${toneCls}`}>{value}</span>
+    <div className="px-3.5 py-3">
+      <div className="text-[10px] uppercase tracking-wide text-[color:var(--ol-text-muted)]">{label}</div>
+      <div className="ol-num mt-0.5 text-[20px] font-semibold leading-none" style={{ color: valueColor }}>
+        {value}
+      </div>
     </div>
   );
 }
@@ -750,26 +781,45 @@ function AgentRailItem({ label, initial, selected, onClick, liveness, pending, a
       type="button"
       onClick={onClick}
       aria-pressed={selected}
-      className={`w-full rounded-lg p-2.5 text-left transition-all hover:-translate-y-px hover:bg-white/[0.05] ${
-        selected ? "bg-white/[0.06] shadow-[inset_0_0_0_1px_rgba(110,231,183,0.25)]" : "shadow-[inset_0_0_0_1px_rgba(255,255,255,0.05)]"
-      }`}
+      className="relative w-full rounded-lg border p-2.5 text-left transition-colors"
+      style={{
+        background: selected ? "var(--ol-surface-2)" : "transparent",
+        borderColor: selected ? "var(--ol-border-default)" : "transparent",
+      }}
     >
+      {selected && (
+        <span
+          className="absolute left-0 top-1/2 h-4 w-0.5 -translate-y-1/2 rounded-full"
+          style={{ background: "var(--ol-accent)", boxShadow: "0 0 8px color-mix(in srgb, var(--accent) 55%, transparent)" }}
+          aria-hidden
+        />
+      )}
       <div className="flex items-center gap-2">
-        <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-md bg-white/[0.06] text-[10px] font-semibold text-zinc-300">{initial}</span>
-        <span className="truncate text-[13px] font-medium text-zinc-200">{label}</span>
-        {liveness && <span className={`ml-auto h-1.5 w-1.5 rounded-full ${liveness === "active" ? "bg-emerald-400" : liveness === "stale" ? "bg-amber-400" : "bg-zinc-600"}`} aria-hidden />}
+        <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-md text-[10px] font-semibold" style={{ background: "var(--ol-surface-3)", color: "var(--ol-text-secondary)" }}>{initial}</span>
+        <span className="truncate text-[13px] font-medium text-[color:var(--ol-text-primary)]">{label}</span>
+        {liveness && (
+          <span
+            className="ml-auto h-1.5 w-1.5 rounded-full"
+            style={{ background: liveness === "active" ? "var(--ol-ok)" : liveness === "stale" ? "var(--ol-warn)" : "var(--ol-border-strong)" }}
+            aria-hidden
+          />
+        )}
       </div>
-      <div className="mt-1 flex items-center gap-2 pl-8 font-mono text-[9px] text-zinc-600">
+      <Meta className="mt-1 pl-8">
         <span>{sub}</span>
-        {typeof pending === "number" && pending > 0 && <span className="text-amber-300/80">{pending} to review</span>}
-        {typeof activeRules === "number" && activeRules > 0 && <span className="text-emerald-300/70">{activeRules} active</span>}
-      </div>
+        {typeof pending === "number" && pending > 0 && <span style={{ color: "var(--ol-warn)" }}>{pending} to review</span>}
+        {typeof activeRules === "number" && activeRules > 0 && <span style={{ color: "var(--ol-accent-text)" }}>{activeRules} active</span>}
+      </Meta>
     </button>
   );
 }
 
 function ReadinessBadge({ readiness }: { readiness: AgentView["readiness"] }) {
-  return <span className={`inline-flex rounded-full border px-2.5 py-1 text-[11px] font-medium ${READINESS_TONE[readiness.state]}`}>{readiness.title}</span>;
+  return (
+    <StatusLozenge tone={READINESS_LOZ[readiness.state] ?? "neutral"} dot>
+      {readiness.title}
+    </StatusLozenge>
+  );
 }
 
 function NotConnected({ agentKey, setupCommand }: { agentKey: string; setupCommand: string }) {
@@ -790,25 +840,37 @@ function WorkflowSteps({ agent }: { agent: AgentView }) {
   const hasSession = agent.sessions.length > 0;
   const hasReview = agent.reviewRules.length > 0;
   const hasActive = agent.activeRulesCount > 0;
-  const steps: Array<{ label: string; state: "done" | "current" | "needs" | "blocked" | "empty" }> = [
-    { label: "Connect agent", state: agent.connected ? "done" : "needs" },
+  const steps: Array<{ label: string; state: "done" | "current" | "empty" }> = [
+    { label: "Connect agent", state: agent.connected ? "done" : "current" },
     { label: "Start run", state: hasRun ? "done" : agent.connected ? "current" : "empty" },
     { label: "Submit evidence", state: hasSession ? "done" : hasRun ? "current" : "empty" },
-    { label: "Review rules", state: hasReview ? "needs" : hasSession ? "current" : "empty" },
+    { label: "Review rules", state: hasReview ? "current" : hasSession ? "current" : "empty" },
     { label: "Active rules", state: hasActive ? "done" : hasReview ? "current" : "empty" },
-    { label: "Later proof", state: hasActive ? "current" : "blocked" },
+    { label: "Later proof", state: hasActive ? "current" : "empty" },
   ];
-  const tone: Record<string, string> = {
-    done: "text-emerald-300 border-emerald-400/25 bg-emerald-400/[0.06]",
-    current: "text-sky-300 border-sky-400/25 bg-sky-400/[0.06]",
-    needs: "text-amber-300 border-amber-400/25 bg-amber-400/[0.06]",
-    blocked: "text-red-300 border-red-400/20 bg-red-400/[0.05]",
-    empty: "text-zinc-500 border-white/[0.07] bg-white/[0.02]",
-  };
+  const dot = (state: string) =>
+    state === "done"
+      ? "var(--ol-accent)"
+      : state === "current"
+        ? "var(--ol-text-secondary)"
+        : "var(--ol-border-strong)";
   return (
-    <ol className="mt-4 flex flex-wrap gap-1.5">
+    <ol className="mt-4 flex items-center gap-0 overflow-x-auto pb-1">
       {steps.map((s, i) => (
-        <li key={s.label} className={`rounded-full border px-2.5 py-1 text-[10px] ${tone[s.state]}`}>{i + 1}. {s.label}</li>
+        <li key={s.label} className="flex items-center">
+          <span className="flex items-center gap-1.5 whitespace-nowrap">
+            <span className="h-1.5 w-1.5 shrink-0 rounded-full" style={{ background: dot(s.state) }} aria-hidden />
+            <span
+              className="text-[11px]"
+              style={{ color: s.state === "empty" ? "var(--ol-text-faint)" : "var(--ol-text-secondary)" }}
+            >
+              {s.label}
+            </span>
+          </span>
+          {i < steps.length - 1 && (
+            <span className="mx-2 h-px w-5 shrink-0" style={{ background: "var(--ol-border-subtle)" }} aria-hidden />
+          )}
+        </li>
       ))}
     </ol>
   );
@@ -832,27 +894,29 @@ function ReviewRuleCard({
   // not receive promote actions.
   const canPromote = Boolean(targetConnectionId);
   return (
-    <div className="rounded-lg bg-white/[0.03] p-3 shadow-[inset_0_0_0_1px_rgba(255,255,255,0.06)]">
+    <Surface variant="row" className="p-3">
       <div className="flex items-start justify-between gap-3">
         <div className="min-w-0">
-          <div className="text-sm font-medium text-zinc-100">{rule.title}</div>
-          <div className="mt-1 flex flex-wrap items-center gap-1.5">
-            <Badge tone="warn">{draft ? "Draft" : unassigned ? "Candidate" : "Needs review"}</Badge>
-            <Badge tone="neutral">source: {sourceLabel}</Badge>
-            {!unassigned && rule.sourceReportId && <Badge tone="sky">src {short(rule.sourceReportId)}</Badge>}
+          <div className="text-sm font-medium text-[color:var(--ol-text-primary)]">{rule.title}</div>
+          <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
+            <StatusLozenge tone={draft ? "draft" : "review"} dot={!draft}>
+              {draft ? "Draft" : unassigned ? "Candidate" : "Needs review"}
+            </StatusLozenge>
+            <StatusLozenge>source: {sourceLabel}</StatusLozenge>
+            {!unassigned && rule.sourceReportId && <StatusLozenge tone="info">src {short(rule.sourceReportId)}</StatusLozenge>}
           </div>
-          {rule.evidenceSummary && <p className="mt-1.5 text-[11px] leading-relaxed text-zinc-500">{rule.evidenceSummary}</p>}
-          <p className="mt-1.5 text-[10px] text-zinc-600">Active rules are fetched by agents during npx oathlock rules.</p>
+          {rule.evidenceSummary && <p className="mt-2 text-[11px] leading-relaxed text-[color:var(--ol-text-muted)]">{rule.evidenceSummary}</p>}
+          <p className="mt-1.5 text-[10px] text-[color:var(--ol-text-faint)]">Active rules are fetched by agents during npx oathlock rules.</p>
         </div>
         {canPromote ? (
           <PromoteRuleButton ruleId={rule.id} targetConnectionId={targetConnectionId} agentLabel={agentLabel} />
         ) : (
-          <span className="shrink-0 text-right text-[10px] leading-snug text-zinc-600">
+          <span className="shrink-0 text-right text-[10px] leading-snug text-[color:var(--ol-text-faint)]">
             Connect this agent to promote
           </span>
         )}
       </div>
-    </div>
+    </Surface>
   );
 }
 
@@ -874,31 +938,24 @@ function CopyButton({ text, label }: { text: string; label: string }) {
 
 function Drawer({ title, children }: { title: string; children: React.ReactNode }) {
   return (
-    <div className="rounded-xl bg-white/[0.025] p-3 shadow-[inset_0_0_0_1px_rgba(255,255,255,0.06)]">
-      <div className="mb-2 text-[11px] font-semibold uppercase tracking-wide text-zinc-500">{title}</div>
+    <Surface className="p-3">
+      <div className="mb-2 text-[11px] font-semibold uppercase tracking-wide text-[color:var(--ol-text-muted)]">{title}</div>
       {children}
-    </div>
+    </Surface>
   );
 }
 
 function MiniPanel({ title, children }: { title: string; children: React.ReactNode }) {
   return (
-    <div className="rounded-lg bg-white/[0.025] p-3 shadow-[inset_0_0_0_1px_rgba(255,255,255,0.06)]">
-      <div className="mb-1 text-[10px] uppercase tracking-wide text-zinc-600">{title}</div>
+    <Surface variant="row" className="p-3">
+      <div className="mb-1 text-[10px] uppercase tracking-wide text-[color:var(--ol-text-faint)]">{title}</div>
       {children}
-    </div>
+    </Surface>
   );
 }
 
-function Badge({ tone, children }: { tone: "warn" | "neutral" | "sky"; children: React.ReactNode }) {
-  const cls = tone === "warn" ? "border-amber-400/20 bg-amber-400/[0.07] text-amber-200"
-    : tone === "sky" ? "border-sky-400/20 bg-sky-400/[0.07] text-sky-200"
-    : "border-white/[0.08] bg-white/[0.04] text-zinc-400";
-  return <span className={`rounded-full border px-1.5 py-0.5 text-[9px] ${cls}`}>{children}</span>;
-}
-
 function Empty({ children }: { children: React.ReactNode }) {
-  return <p className="text-[12px] leading-relaxed text-zinc-500">{children}</p>;
+  return <p className="text-[12px] leading-relaxed text-[color:var(--ol-text-muted)]">{children}</p>;
 }
 
 function Cmd({ children }: { children: React.ReactNode }) {
