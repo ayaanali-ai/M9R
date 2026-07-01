@@ -3,8 +3,9 @@
 :root {
   /* Single source of truth for the OathLock accent — the semantic --ol-accent
      layer below derives from this, and shell CSS uses var(--accent) rather than
-     re-typing the hex. */
-  --accent: var(--accent);
+     re-typing the hex. This MUST hold a literal color: a `var(--accent)`
+     self-reference resolves to nothing and blanks every maroon accent app-wide. */
+  --accent: #8f1d2c;
   --accent-dim: #64131f;
   --foreground: #ededed;
   /* App background is the base surface tier (see --ol-surface-0). */
@@ -257,6 +258,29 @@
   letter-spacing: 0.08em;
   text-transform: uppercase;
   color: var(--ol-danger);
+}
+
+/* Empty state — the ONE cohesive "nothing here yet" primitive. A dashed
+   hairline (not another solid card) keeps empty regions quieter than real
+   content, and the glyph slot centers an inline SVG. Reused across Settings,
+   Rules, and Evidence so every empty region reads the same. */
+.ol-empty {
+  border: 1px dashed var(--ol-border-default);
+  border-radius: 0.75rem;
+  background: rgb(255 255 255 / 0.012);
+  padding: 2rem 1.25rem;
+  text-align: center;
+}
+.ol-empty__glyph {
+  display: inline-flex;
+  height: 2.25rem;
+  width: 2.25rem;
+  align-items: center;
+  justify-content: center;
+  border-radius: 0.625rem;
+  background: var(--ol-surface-2);
+  border: 1px solid var(--ol-border-subtle);
+  color: var(--ol-text-muted);
 }
 
 /* ---------------------------------------------------------------------------

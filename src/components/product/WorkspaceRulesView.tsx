@@ -22,16 +22,18 @@ import {
 } from "@/lib/generated-rules";
 import type { RulesFileFormat } from "@/lib/rules-file-generator";
 
+// Badge tones come from the shared lozenge system so a status reads the same
+// tone here, in the Agent Workspace, and on the Evidence page.
 const statusChip: Record<RuleStatus, string> = {
-  active: "border-emerald-400/20 bg-emerald-400/[0.07] text-emerald-200",
-  needs_review: "border-amber-400/20 bg-amber-400/[0.07] text-amber-200",
-  low_confidence: "border-white/[0.08] bg-white/[0.035] text-zinc-400",
-  retired: "border-white/[0.06] bg-white/[0.02] text-zinc-600",
+  active: "ol-lozenge--ok",
+  needs_review: "ol-lozenge--warn",
+  low_confidence: "ol-lozenge--muted",
+  retired: "ol-lozenge--muted",
 };
 const confidenceChip: Record<RuleConfidence, string> = {
-  high: "border-emerald-400/20 bg-emerald-400/[0.07] text-emerald-200",
-  medium: "border-sky-400/20 bg-sky-400/[0.07] text-sky-200",
-  low: "border-white/[0.08] bg-white/[0.035] text-zinc-400",
+  high: "ol-lozenge--ok",
+  medium: "ol-lozenge--info",
+  low: "ol-lozenge--muted",
 };
 
 const SECTIONS: Array<{ status: RuleStatus; title: string; blurb: string }> = [
@@ -130,13 +132,13 @@ export default function WorkspaceRulesView() {
   }
 
   if (state.kind === "loading") {
-    return <div className="h-40 animate-pulse rounded-xl border border-white/[0.06] bg-white/[0.02]" />;
+    return <div className="ol-panel h-40 animate-pulse" />;
   }
   if (state.kind === "unavailable") {
     return (
-      <div className="rounded-xl border border-white/[0.07] bg-[#0d0d0d] p-6">
-        <h2 className="text-base font-semibold text-zinc-100">Workspace rules</h2>
-        <p className="mt-1.5 text-sm text-zinc-500">{state.message}</p>
+      <div className="ol-panel p-6">
+        <h2 className="text-base font-semibold text-[color:var(--ol-text-primary)]">Workspace rules</h2>
+        <p className="mt-1.5 text-[13px] text-[color:var(--ol-text-muted)]">{state.message}</p>
       </div>
     );
   }
@@ -147,9 +149,9 @@ export default function WorkspaceRulesView() {
   return (
     <div className="space-y-4">
       {/* Header + export bar. */}
-      <section className="rounded-xl border border-white/[0.07] bg-[#0d0d0d] p-5">
-        <h2 className="text-base font-semibold tracking-[-0.01em] text-zinc-100">Workspace Rules</h2>
-        <p className="mt-1 max-w-2xl text-xs leading-relaxed text-zinc-500">
+      <section className="ol-panel p-5">
+        <h2 className="text-base font-semibold tracking-[-0.01em] text-[color:var(--ol-text-primary)]">Workspace Rules</h2>
+        <p className="mt-1 max-w-2xl text-[12px] leading-relaxed text-[color:var(--ol-text-muted)]">
           OathLock recommends carrying only active workspace rules into future agent runs. Retired
           rules are preserved for history but excluded from exports.
         </p>
@@ -178,9 +180,9 @@ export default function WorkspaceRulesView() {
       </section>
 
       {rules.length === 0 && (
-        <div className="rounded-xl border border-dashed border-white/[0.1] bg-black/20 px-5 py-8 text-center">
-          <p className="text-sm text-zinc-300">No workspace rules yet</p>
-          <p className="mx-auto mt-1 max-w-sm text-[11px] leading-relaxed text-zinc-600">
+        <div className="ol-empty">
+          <p className="text-[13px] text-[color:var(--ol-text-secondary)]">No workspace rules yet</p>
+          <p className="mx-auto mt-1 max-w-sm text-[12px] leading-relaxed text-[color:var(--ol-text-muted)]">
             Generate a Blackbox Report and promote rules into your workspace to start building a living
             ruleset.
           </p>
@@ -191,11 +193,11 @@ export default function WorkspaceRulesView() {
         const group = rules.filter((r) => r.status === status);
         if (group.length === 0) return null;
         return (
-          <section key={status} className="rounded-xl border border-white/[0.07] bg-[#0d0d0d] p-5">
+          <section key={status} className="ol-panel p-5">
             <header className="mb-3 flex items-center gap-2">
-              <h3 className="text-sm font-semibold text-zinc-100">{title}</h3>
-              <span className="rounded bg-white/[0.04] px-1.5 py-0.5 font-mono text-[10px] text-zinc-500">{group.length}</span>
-              <span className="text-[11px] text-zinc-600">— {blurb}</span>
+              <h3 className="text-[13px] font-semibold text-[color:var(--ol-text-primary)]">{title}</h3>
+              <span className="ol-mono rounded bg-white/[0.04] px-1.5 py-0.5 text-[10px] text-[color:var(--ol-text-muted)]">{group.length}</span>
+              <span className="text-[11px] text-[color:var(--ol-text-muted)]">— {blurb}</span>
             </header>
             <div className="space-y-2.5">
               {group.map((rule) => (
@@ -241,10 +243,10 @@ function RuleCard({ rule, onPatch }: { rule: WorkspaceRule; onPatch: (id: string
         <span className="rounded border border-white/[0.08] bg-white/[0.03] px-1.5 py-0.5 font-mono text-[9px] uppercase tracking-wide text-zinc-400">
           {RULE_TYPE_LABELS[rule.ruleType]}
         </span>
-        <span className={`rounded-md border px-1.5 py-0.5 text-[9px] font-medium ${confidenceChip[rule.confidence]}`}>
+        <span className={`ol-lozenge ${confidenceChip[rule.confidence]}`}>
           {CONFIDENCE_LABELS[rule.confidence]}
         </span>
-        <span className={`rounded-md border px-1.5 py-0.5 text-[9px] font-medium ${statusChip[rule.status]}`}>
+        <span className={`ol-lozenge ${statusChip[rule.status]}`}>
           {rule.status.replace("_", " ")}
         </span>
         {rule.timesSeen > 1 && (
