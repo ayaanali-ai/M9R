@@ -113,6 +113,38 @@ test("Rules for review is separate from Active rules", () => {
   assert.match(workspace, /Active rules/);
 });
 
+test("Rules tab includes manual creation and import as review draft paths", () => {
+  const workspace = read(WORKSPACE);
+  assert.match(workspace, /Create rule/);
+  assert.match(workspace, /Human-written rules are saved as review drafts\./);
+  assert.match(workspace, /Promote a draft to make it available through <Cmd>npx oathlock rules<\/Cmd>\./);
+  assert.match(workspace, /Import rules/);
+  assert.match(workspace, /Paste AGENTS\.md, CLAUDE\.md, Cursor rules, or repo instructions\./);
+  assert.match(workspace, /Imports create review drafts only\./);
+});
+
+test("manual and imported rule UI posts to the new draft routes", () => {
+  const workspace = read(WORKSPACE);
+  const manualRoute = read("src/app/api/agent/rules/manual/route.ts");
+  const importRoute = read("src/app/api/agent/rules/import/route.ts");
+  assert.match(workspace, /fetch\("\/api\/agent\/rules\/manual"/);
+  assert.match(workspace, /fetch\("\/api\/agent\/rules\/import"/);
+  assert.match(workspace, /path_patterns: manualScope/);
+  assert.match(workspace, /path_patterns: importScope/);
+  assert.match(workspace, /risk_level: manualRisk \|\| null/);
+  assert.match(workspace, /risk_level: importRisk \|\| null/);
+  assert.ok(!/activate/.test(workspace + manualRoute + importRoute), "manual/import dashboard and routes must not support activate input");
+  assert.ok(!/create active|created active|auto-activate|automatically active/i.test(workspace + manualRoute + importRoute));
+});
+
+test("manual/imported review cards surface draft source metadata", () => {
+  const workspace = read(WORKSPACE);
+  assert.match(workspace, /const sourceLabel = unassigned \? rule\.sourceSessionName \|\| "legacy \/ unlinked" : rule\.sourceSessionName \|\| "agent session"/);
+  assert.match(workspace, /const draft = \/\^manual\$\|\^import:\/i\.test\(sourceLabel\)/);
+  assert.match(workspace, /\{draft \? "Draft" : unassigned \? "Candidate" : "Needs review"\}/);
+  assert.match(workspace, /source: \{sourceLabel\}/);
+});
+
 test("reviewable rules show Promote to active; active rules do not", () => {
   const workspace = read(WORKSPACE);
   // ReviewRuleCard promotes; the active-rules render does not.
@@ -249,8 +281,8 @@ test("active rules shown are only the selected agent's fetchable workspace rules
 test("no legacy/unlinked item is labeled as current run-linked evidence", () => {
   const workspace = read(WORKSPACE);
   // Unassigned candidates are explicitly sourced as legacy/unlinked and tagged "Candidate".
-  assert.match(workspace, /source: legacy \/ unlinked/);
-  assert.match(workspace, /unassigned \? "Candidate" : "Needs review"/);
+  assert.match(workspace, /rule\.sourceSessionName \|\| "legacy \/ unlinked"/);
+  assert.match(workspace, /draft \? "Draft" : unassigned \? "Candidate" : "Needs review"/);
   // The run-linked evidence list keys its run badge off a real runId.
   assert.match(workspace, /s\.runId && <span[^>]*>run \{short\(s\.runId\)\}/);
 });

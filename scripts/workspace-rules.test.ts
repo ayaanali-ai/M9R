@@ -178,6 +178,76 @@ test("workspace rule API routes comparison actions through named service helpers
   assert.match(route, /updateWorkspaceRuleBody/);
 });
 
+// --- Manual / import creation ----------------------------------------------
+
+test("manual rule creation always stores a needs_review draft", () => {
+  const svc = readFileSync(resolve(process.cwd(), "src/lib/workspace-rules-service.ts"), "utf8");
+  const manualFn = svc.slice(svc.indexOf("export async function createManualWorkspaceRule"), svc.indexOf("export async function importWorkspaceRuleDrafts"));
+  assert.match(manualFn, /\.from\("workspace_rules"\)/);
+  assert.match(manualFn, /source_session_name: "manual"/);
+  assert.match(manualFn, /status: "needs_review"/);
+  assert.match(manualFn, /promoted_at: null/);
+  assert.match(manualFn, /approvedBy: null/);
+  assert.match(manualFn, /approvedAt: null/);
+  assert.ok(!/status: active/.test(manualFn), "manual create must not branch into active");
+  assert.ok(!/promoted_at: active/.test(manualFn), "manual create must not stamp promoted_at during creation");
+});
+
+test("imported AGENTS-style text creates reviewable workspace rule drafts", () => {
+  const svc = readFileSync(resolve(process.cwd(), "src/lib/workspace-rules-service.ts"), "utf8");
+  const parserFn = svc.slice(svc.indexOf("export function parseImportedRuleDrafts"), svc.indexOf("// ---------------------------------------------------------------------------\n// Manual / imported drafts"));
+  const importFn = svc.slice(svc.indexOf("export async function importWorkspaceRuleDrafts"), svc.indexOf("// ---------------------------------------------------------------------------\n// Read"));
+  assert.ok(parserFn.includes("parseImportedRuleDrafts"));
+  assert.ok(parserFn.includes("replace(/^\\s*(?:[-*+]|\\d+[.)])\\s+/"));
+  assert.match(importFn, /\.from\("workspace_rules"\)\.insert\(inserts\)\.select\(COLUMNS\)/);
+  assert.match(importFn, /source_session_name: `import: \$\{sourceLabel\}`/);
+  assert.match(importFn, /status: "needs_review"/);
+  assert.match(importFn, /promoted_at: null/);
+  assert.match(importFn, /approvedBy: null/);
+  assert.match(importFn, /approvedAt: null/);
+});
+
+test("manual and imported rule drafts are redacted before storage", () => {
+  const svc = readFileSync(resolve(process.cwd(), "src/lib/workspace-rules-service.ts"), "utf8");
+  assert.match(svc, /import \{ redactSession/);
+  assert.match(svc, /function redactForRuleStorage/);
+  assert.match(svc, /const titleRedaction = redactForRuleStorage\(title\)/);
+  assert.match(svc, /const bodyRedaction = redactForRuleStorage\(body\)/);
+  assert.match(svc, /const redacted = redactForRuleStorage\(input\.text\)/);
+  assert.match(svc, /redaction_summary/);
+});
+
+test("manual/import source metadata is stored with scope, risk, and approval fields", () => {
+  const svc = readFileSync(resolve(process.cwd(), "src/lib/workspace-rules-service.ts"), "utf8");
+  assert.match(svc, /source: ManualSource/);
+  assert.match(svc, /approved_by: string \| null/);
+  assert.match(svc, /approved_at: string \| null/);
+  assert.match(svc, /risk_level: string \| null/);
+  assert.match(svc, /path_patterns: string\[\]/);
+  assert.match(svc, /notes: buildManualRuleNotes\(metadata\)/);
+});
+
+test("manual/import route handlers call the shared workspace rules service without active creation", () => {
+  const manualRoute = readFileSync(resolve(process.cwd(), "src/app/api/agent/rules/manual/route.ts"), "utf8");
+  const importRoute = readFileSync(resolve(process.cwd(), "src/app/api/agent/rules/import/route.ts"), "utf8");
+  assert.match(manualRoute, /createManualWorkspaceRule/);
+  assert.match(importRoute, /importWorkspaceRuleDrafts/);
+  assert.match(importRoute, /source_label/);
+  assert.ok(!/activate/.test(manualRoute), "manual route must ignore activate:true input");
+  assert.ok(!/status:\s*"active"|promoted_at:\s*now/.test(`${manualRoute}\n${importRoute}`), "create/import routes must not support active creation");
+  assert.ok(!/service_role|admin client|bypass/i.test(`${manualRoute}\n${importRoute}`));
+});
+
+test("manual/imported drafts are not returned by agent rules until promoted active", () => {
+  const agentRules = readFileSync(resolve(process.cwd(), "src/lib/agent-join-service.ts"), "utf8");
+  const promoteSvc = readFileSync(resolve(process.cwd(), "src/lib/workspace-rules-service.ts"), "utf8");
+  assert.match(agentRules, /\.from\("workspace_rules"\)[\s\S]*\.eq\("status", "active"\)/);
+  assert.match(promoteSvc, /if \(sourceRule\.workspace_id === targetWorkspaceId\)/);
+  assert.match(promoteSvc, /\.update\(\{ status: "active", promoted_at: now, retired_at: null, updated_at: now \}\)/);
+  assert.match(promoteSvc, /source_session_name: sourceRule\.source_session_name/);
+  assert.match(promoteSvc, /notes: sourceRule\.workspace_id === targetWorkspaceId \? sourceRule\.notes : `Adopted from reviewed rule \$\{sourceRule\.id\}\.`/);
+});
+
 // --- Workspace export -------------------------------------------------------
 
 const MIXED: GeneratedRule[] = [

@@ -1,6 +1,7 @@
 "use client";
 
-import { useMemo, useState } from "react";
+import { type FormEvent, useMemo, useState } from "react";
+import { useRouter } from "next/navigation";
 import PromoteRuleButton from "@/components/product/PromoteRuleButton";
 import type { AgentView, WorkspaceStatus, WsRule, WsRun, WsSession, AgentKindKey } from "@/lib/agent-workspace-data";
 
@@ -419,9 +420,11 @@ function EvidenceList({ sessions }: { sessions: WsSession[] }) {
 }
 
 function RulesTab({ reviewRules, activeRules, agent }: { reviewRules: WsRule[]; activeRules: WsRule[]; agent?: AgentView }) {
+  const router = useRouter();
   const unassigned = agent?.unassignedCandidates ?? [];
   return (
     <div className="space-y-4">
+      <RuleDraftTools onChanged={() => router.refresh()} />
       <div>
         <div className="mb-1 text-[12px] font-semibold text-zinc-200">Rules for review</div>
         <p className="mb-2 text-[11px] text-zinc-500">
@@ -481,6 +484,205 @@ function RulesTab({ reviewRules, activeRules, agent }: { reviewRules: WsRule[]; 
           <Empty>No active rules yet. Promote a reviewed rule to make it available to agents.</Empty>
         )}
       </div>
+    </div>
+  );
+}
+
+function RuleDraftTools({ onChanged }: { onChanged: () => void }) {
+  const [manualTitle, setManualTitle] = useState("");
+  const [manualBody, setManualBody] = useState("");
+  const [manualScope, setManualScope] = useState("");
+  const [manualRisk, setManualRisk] = useState("");
+  const [importText, setImportText] = useState("");
+  const [importSource, setImportSource] = useState("AGENTS.md");
+  const [importScope, setImportScope] = useState("");
+  const [importRisk, setImportRisk] = useState("");
+  const [status, setStatus] = useState<{ tone: "ok" | "error"; text: string } | null>(null);
+  const [busy, setBusy] = useState<"manual" | "import" | null>(null);
+
+  async function submitManual(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    setBusy("manual");
+    setStatus(null);
+    try {
+      const res = await fetch("/api/agent/rules/manual", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          title: manualTitle,
+          body: manualBody,
+          risk_level: manualRisk || null,
+          path_patterns: manualScope,
+        }),
+      });
+      const json = (await res.json().catch(() => ({}))) as { error?: string };
+      if (!res.ok) throw new Error(json.error || "Could not create the rule draft.");
+      setManualTitle("");
+      setManualBody("");
+      setManualScope("");
+      setManualRisk("");
+      setStatus({ tone: "ok", text: "Manual rule draft created for review." });
+      onChanged();
+    } catch (err) {
+      setStatus({ tone: "error", text: err instanceof Error ? err.message : "Could not create the rule draft." });
+    } finally {
+      setBusy(null);
+    }
+  }
+
+  async function submitImport(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    setBusy("import");
+    setStatus(null);
+    try {
+      const res = await fetch("/api/agent/rules/import", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          text: importText,
+          source_label: importSource || "repo instructions",
+          risk_level: importRisk || null,
+          path_patterns: importScope,
+        }),
+      });
+      const json = (await res.json().catch(() => ({}))) as { created?: number; error?: string };
+      if (!res.ok) throw new Error(json.error || "Could not import rule drafts.");
+      setImportText("");
+      setImportScope("");
+      setImportRisk("");
+      setStatus({ tone: "ok", text: `${json.created ?? 0} imported rule draft(s) created for review.` });
+      onChanged();
+    } catch (err) {
+      setStatus({ tone: "error", text: err instanceof Error ? err.message : "Could not import rule drafts." });
+    } finally {
+      setBusy(null);
+    }
+  }
+
+  return (
+    <div className="grid gap-3 lg:grid-cols-2">
+      <form onSubmit={submitManual} className="rounded-lg bg-white/[0.025] p-3 shadow-[inset_0_0_0_1px_rgba(255,255,255,0.06)]">
+        <div className="text-[12px] font-semibold text-zinc-200">Create rule</div>
+        <p className="mt-1 text-[11px] leading-relaxed text-zinc-500">
+          Human-written rules are saved as review drafts. Promote a draft to make it available through <Cmd>npx oathlock rules</Cmd>.
+        </p>
+        <label className="mt-3 block text-[10px] uppercase tracking-wide text-zinc-600">
+          Title
+          <input
+            value={manualTitle}
+            onChange={(e) => setManualTitle(e.target.value)}
+            className="mt-1 w-full rounded-md border border-white/[0.08] bg-black/25 px-2 py-1.5 text-[12px] normal-case tracking-normal text-zinc-200 outline-none focus:border-emerald-400/45"
+            required
+          />
+        </label>
+        <label className="mt-2 block text-[10px] uppercase tracking-wide text-zinc-600">
+          Rule text
+          <textarea
+            value={manualBody}
+            onChange={(e) => setManualBody(e.target.value)}
+            className="mt-1 min-h-24 w-full resize-y rounded-md border border-white/[0.08] bg-black/25 px-2 py-1.5 text-[12px] normal-case tracking-normal text-zinc-200 outline-none focus:border-emerald-400/45"
+            required
+          />
+        </label>
+        <div className="mt-2 grid gap-2 sm:grid-cols-2">
+          <label className="block text-[10px] uppercase tracking-wide text-zinc-600">
+            Scope/path patterns
+            <input
+              value={manualScope}
+              onChange={(e) => setManualScope(e.target.value)}
+              placeholder="src/**, scripts/**"
+              className="mt-1 w-full rounded-md border border-white/[0.08] bg-black/25 px-2 py-1.5 text-[12px] normal-case tracking-normal text-zinc-200 outline-none focus:border-emerald-400/45"
+            />
+          </label>
+          <label className="block text-[10px] uppercase tracking-wide text-zinc-600">
+            Risk level
+            <select
+              value={manualRisk}
+              onChange={(e) => setManualRisk(e.target.value)}
+              className="mt-1 w-full rounded-md border border-white/[0.08] bg-black/25 px-2 py-1.5 text-[12px] normal-case tracking-normal text-zinc-200 outline-none focus:border-emerald-400/45"
+            >
+              <option value="">Not set</option>
+              <option value="low">Low</option>
+              <option value="medium">Medium</option>
+              <option value="high">High</option>
+            </select>
+          </label>
+        </div>
+        <button
+          type="submit"
+          disabled={busy !== null}
+          className="mt-3 rounded-md border border-emerald-400/25 bg-emerald-400/[0.08] px-3 py-1.5 text-[11px] font-medium text-emerald-200 disabled:cursor-not-allowed disabled:opacity-60"
+        >
+          {busy === "manual" ? "Creating..." : "Create draft"}
+        </button>
+      </form>
+
+      <form onSubmit={submitImport} className="rounded-lg bg-white/[0.025] p-3 shadow-[inset_0_0_0_1px_rgba(255,255,255,0.06)]">
+        <div className="text-[12px] font-semibold text-zinc-200">Import rules</div>
+        <p className="mt-1 text-[11px] leading-relaxed text-zinc-500">
+          Paste AGENTS.md, CLAUDE.md, Cursor rules, or repo instructions. Imports create review drafts only.
+        </p>
+        <label className="mt-3 block text-[10px] uppercase tracking-wide text-zinc-600">
+          Source label
+          <input
+            value={importSource}
+            onChange={(e) => setImportSource(e.target.value)}
+            className="mt-1 w-full rounded-md border border-white/[0.08] bg-black/25 px-2 py-1.5 text-[12px] normal-case tracking-normal text-zinc-200 outline-none focus:border-emerald-400/45"
+          />
+        </label>
+        <label className="mt-2 block text-[10px] uppercase tracking-wide text-zinc-600">
+          Pasted instructions
+          <textarea
+            value={importText}
+            onChange={(e) => setImportText(e.target.value)}
+            className="mt-1 min-h-32 w-full resize-y rounded-md border border-white/[0.08] bg-black/25 px-2 py-1.5 text-[12px] normal-case tracking-normal text-zinc-200 outline-none focus:border-emerald-400/45"
+            required
+          />
+        </label>
+        <div className="mt-2 grid gap-2 sm:grid-cols-2">
+          <label className="block text-[10px] uppercase tracking-wide text-zinc-600">
+            Scope/path patterns
+            <input
+              value={importScope}
+              onChange={(e) => setImportScope(e.target.value)}
+              placeholder="app/**, api/**"
+              className="mt-1 w-full rounded-md border border-white/[0.08] bg-black/25 px-2 py-1.5 text-[12px] normal-case tracking-normal text-zinc-200 outline-none focus:border-emerald-400/45"
+            />
+          </label>
+          <label className="block text-[10px] uppercase tracking-wide text-zinc-600">
+            Risk level
+            <select
+              value={importRisk}
+              onChange={(e) => setImportRisk(e.target.value)}
+              className="mt-1 w-full rounded-md border border-white/[0.08] bg-black/25 px-2 py-1.5 text-[12px] normal-case tracking-normal text-zinc-200 outline-none focus:border-emerald-400/45"
+            >
+              <option value="">Not set</option>
+              <option value="low">Low</option>
+              <option value="medium">Medium</option>
+              <option value="high">High</option>
+            </select>
+          </label>
+        </div>
+        <button
+          type="submit"
+          disabled={busy !== null}
+          className="mt-3 rounded-md border border-sky-400/25 bg-sky-400/[0.08] px-3 py-1.5 text-[11px] font-medium text-sky-200 disabled:cursor-not-allowed disabled:opacity-60"
+        >
+          {busy === "import" ? "Importing..." : "Import drafts"}
+        </button>
+      </form>
+      {status && (
+        <div
+          role={status.tone === "error" ? "alert" : "status"}
+          className={`lg:col-span-2 rounded-md border px-3 py-2 text-[11px] ${
+            status.tone === "ok"
+              ? "border-emerald-400/25 bg-emerald-400/[0.07] text-emerald-200"
+              : "border-red-400/25 bg-red-400/[0.07] text-red-200"
+          }`}
+        >
+          {status.text}
+        </div>
+      )}
     </div>
   );
 }
@@ -624,6 +826,8 @@ function ReviewRuleCard({
   source?: "run-linked" | "legacy / unlinked";
 }) {
   const unassigned = source === "legacy / unlinked";
+  const sourceLabel = unassigned ? rule.sourceSessionName || "legacy / unlinked" : rule.sourceSessionName || "agent session";
+  const draft = /^manual$|^import:/i.test(sourceLabel);
   // A target connection is required to promote (adopt) — disconnected agents do
   // not receive promote actions.
   const canPromote = Boolean(targetConnectionId);
@@ -633,8 +837,8 @@ function ReviewRuleCard({
         <div className="min-w-0">
           <div className="text-sm font-medium text-zinc-100">{rule.title}</div>
           <div className="mt-1 flex flex-wrap items-center gap-1.5">
-            <Badge tone="warn">{unassigned ? "Candidate" : "Needs review"}</Badge>
-            <Badge tone="neutral">{unassigned ? "source: legacy / unlinked" : rule.sourceSessionName || "agent session"}</Badge>
+            <Badge tone="warn">{draft ? "Draft" : unassigned ? "Candidate" : "Needs review"}</Badge>
+            <Badge tone="neutral">source: {sourceLabel}</Badge>
             {!unassigned && rule.sourceReportId && <Badge tone="sky">src {short(rule.sourceReportId)}</Badge>}
           </div>
           {rule.evidenceSummary && <p className="mt-1.5 text-[11px] leading-relaxed text-zinc-500">{rule.evidenceSummary}</p>}

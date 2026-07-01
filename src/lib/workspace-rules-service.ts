@@ -18,6 +18,7 @@ import { resolveActiveOrDefaultProjectId } from "@/lib/projects-service";
 import type { GeneratedRule, RuleStatus } from "@/lib/generated-rules";
 import { planPromotion, type WorkspaceRule } from "@/lib/workspace-rule-matching";
 import { generateRulesFile, type RulesFileFormat, type RulesFile } from "@/lib/rules-file-generator";
+import { redactSession, type RedactionResult } from "@/lib/session-redaction";
 
 export class WorkspaceRulesError extends Error {
   readonly status: number;
@@ -104,6 +105,224 @@ async function requireUser(): Promise<{ db: Db; user: { id: string; email?: stri
 async function resolveWorkspace(db: Db, user: { id: string; email?: string | null; name?: string | null }, workspaceId?: string): Promise<string> {
   if (workspaceId) return workspaceId;
   return resolveActiveOrDefaultProjectId(db, user);
+}
+
+type ManualSource = "manual" | "import";
+
+export interface ManualWorkspaceRuleInput {
+  title: string;
+  body: string;
+  workspaceId?: string;
+  riskLevel?: string | null;
+  pathPatterns?: string[] | string | null;
+}
+
+export interface ImportWorkspaceRulesInput {
+  text: string;
+  workspaceId?: string;
+  sourceLabel?: string | null;
+  riskLevel?: string | null;
+  pathPatterns?: string[] | string | null;
+}
+
+export interface ImportRuleDraft {
+  title: string;
+  body: string;
+}
+
+export interface ManualRuleStorageMetadata {
+  source: ManualSource;
+  approved_by: string | null;
+  approved_at: string | null;
+  risk_level: string | null;
+  path_patterns: string[];
+  import_source?: string | null;
+  redaction_summary: string;
+  redaction_confidence: RedactionResult["confidence"];
+}
+
+const MAX_IMPORT_DRAFTS = 12;
+
+function trimTo(value: string, max: number): string {
+  const trimmed = value.trim().replace(/\s+/g, " ");
+  return trimmed.length > max ? `${trimmed.slice(0, max - 3).trimEnd()}...` : trimmed;
+}
+
+function normalizeOptionalText(value: unknown, max = 80): string | null {
+  if (typeof value !== "string") return null;
+  const trimmed = value.trim();
+  return trimmed ? trimTo(trimmed, max) : null;
+}
+
+function normalizePathPatterns(value: string[] | string | null | undefined): string[] {
+  const raw = Array.isArray(value) ? value : typeof value === "string" ? value.split(/[\n,]/) : [];
+  return raw.map((item) => trimTo(String(item), 160)).filter(Boolean).slice(0, 20);
+}
+
+function redactForRuleStorage(value: string): { text: string; redaction: RedactionResult } {
+  const redaction = redactSession(value);
+  return { text: redaction.redactedText.trim(), redaction };
+}
+
+export function buildManualRuleNotes(meta: ManualRuleStorageMetadata): string {
+  return JSON.stringify(meta);
+}
+
+function buildSourceMetadata(args: {
+  source: ManualSource;
+  approvedBy: string | null;
+  approvedAt: string | null;
+  riskLevel?: string | null;
+  pathPatterns?: string[] | string | null;
+  importSource?: string | null;
+  redaction: RedactionResult;
+}): ManualRuleStorageMetadata {
+  return {
+    source: args.source,
+    approved_by: args.approvedBy,
+    approved_at: args.approvedAt,
+    risk_level: normalizeOptionalText(args.riskLevel, 40),
+    path_patterns: normalizePathPatterns(args.pathPatterns),
+    import_source: args.importSource ? normalizeOptionalText(args.importSource, 100) : undefined,
+    redaction_summary: args.redaction.redactionSummary,
+    redaction_confidence: args.redaction.confidence,
+  };
+}
+
+export function parseImportedRuleDrafts(text: string): ImportRuleDraft[] {
+  const source = text.trim();
+  if (!source) return [];
+
+  const candidates = source
+    .split(/\r?\n/)
+    .map((line) =>
+      line
+        .replace(/^\s{0,3}#{1,6}\s+/, "")
+        .replace(/^\s*(?:[-*+]|\d+[.)])\s+/, "")
+        .replace(/^\s*>\s?/, "")
+        .trim(),
+    )
+    .filter((line) => line.length >= 16)
+    .filter((line) => !/^(available skills|mcp servers|model recommendations|key differences|steps)$/i.test(line));
+
+  const unique = new Set<string>();
+  const drafts: ImportRuleDraft[] = [];
+  for (const line of candidates) {
+    const normalized = line.replace(/\s+/g, " ");
+    const key = normalized.toLowerCase();
+    if (unique.has(key)) continue;
+    unique.add(key);
+    drafts.push({
+      title: trimTo(normalized.replace(/[:.]\s*$/, ""), 72),
+      body: normalized,
+    });
+    if (drafts.length >= MAX_IMPORT_DRAFTS) break;
+  }
+
+  if (drafts.length === 0) {
+    const fallback = trimTo(source.replace(/\s+/g, " "), 1200);
+    drafts.push({
+      title: trimTo(fallback, 72),
+      body: fallback,
+    });
+  }
+
+  return drafts;
+}
+
+// ---------------------------------------------------------------------------
+// Manual / imported drafts
+// ---------------------------------------------------------------------------
+
+export async function createManualWorkspaceRule(input: ManualWorkspaceRuleInput): Promise<{ rule: WorkspaceRule; redaction: RedactionResult }> {
+  const title = input.title?.trim();
+  const body = input.body?.trim();
+  if (!title) throw new WorkspaceRulesError("Rule title is required.", "BAD_INPUT", 400);
+  if (!body) throw new WorkspaceRulesError("Rule body is required.", "BAD_INPUT", 400);
+
+  const { db, user } = await requireUser();
+  const wsId = await resolveWorkspace(db, user, input.workspaceId);
+  const titleRedaction = redactForRuleStorage(title);
+  const bodyRedaction = redactForRuleStorage(body);
+
+  const metadata = buildSourceMetadata({
+    source: "manual",
+    approvedBy: null,
+    approvedAt: null,
+    riskLevel: input.riskLevel,
+    pathPatterns: input.pathPatterns,
+    redaction: bodyRedaction.redaction,
+  });
+
+  const { data, error } = await db
+    .from("workspace_rules")
+    .insert({
+      workspace_id: wsId,
+      created_by: user.id,
+      source_report_id: null,
+      source_session_name: "manual",
+      title: trimTo(titleRedaction.text || "Manual workspace rule", 120),
+      body: bodyRedaction.text,
+      rule_type: "manual",
+      confidence: "medium",
+      status: "needs_review",
+      evidence_summary: "Human-written workspace rule draft. Review before activating.",
+      source_finding_id: null,
+      expected_prevention: "Human-written workspace guidance; future impact depends on later runs.",
+      promoted_at: null,
+      last_seen_at: null,
+      times_seen: 1,
+      notes: buildManualRuleNotes(metadata),
+    })
+    .select(COLUMNS)
+    .single();
+
+  if (error) throw new WorkspaceRulesError("Failed to create manual rule draft.", "CREATE_FAILED", 500);
+  return { rule: mapRow(data as unknown as Row), redaction: bodyRedaction.redaction };
+}
+
+export async function importWorkspaceRuleDrafts(input: ImportWorkspaceRulesInput): Promise<{ created: number; rules: WorkspaceRule[]; redaction: RedactionResult }> {
+  if (!input.text?.trim()) throw new WorkspaceRulesError("Import text is required.", "BAD_INPUT", 400);
+
+  const { db, user } = await requireUser();
+  const wsId = await resolveWorkspace(db, user, input.workspaceId);
+  const redacted = redactForRuleStorage(input.text);
+  const drafts = parseImportedRuleDrafts(redacted.text);
+  const now = new Date().toISOString();
+  const sourceLabel = normalizeOptionalText(input.sourceLabel, 100) ?? "repo instructions";
+  const metadata = buildSourceMetadata({
+    source: "import",
+    approvedBy: null,
+    approvedAt: null,
+    riskLevel: input.riskLevel,
+    pathPatterns: input.pathPatterns,
+    importSource: sourceLabel,
+    redaction: redacted.redaction,
+  });
+
+  const inserts = drafts.map((draft) => ({
+    workspace_id: wsId,
+    created_by: user.id,
+    source_report_id: null,
+    source_session_name: `import: ${sourceLabel}`,
+    title: draft.title,
+    body: draft.body,
+    rule_type: "manual",
+    confidence: "medium",
+    status: "needs_review",
+    evidence_summary: "Imported repo instruction draft. Review before activating.",
+    source_finding_id: null,
+    expected_prevention: "Imported workspace guidance; future impact depends on later runs.",
+    promoted_at: null,
+    last_seen_at: now,
+    times_seen: 1,
+    notes: buildManualRuleNotes(metadata),
+  }));
+
+  const { data, error } = await db.from("workspace_rules").insert(inserts).select(COLUMNS);
+  if (error) throw new WorkspaceRulesError("Failed to import rule drafts.", "IMPORT_FAILED", 500);
+
+  return { created: ((data ?? []) as unknown[]).length, rules: ((data ?? []) as unknown as Row[]).map(mapRow), redaction: redacted.redaction };
 }
 
 // ---------------------------------------------------------------------------
