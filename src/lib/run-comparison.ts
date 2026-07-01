@@ -6,8 +6,8 @@
  * foundation of the repeat-use loop: apply rules → run again → see if it helped.
  *
  * Honesty discipline (critical — this is where overclaiming is tempting):
- *  - We describe direction ("reduced in the follow-up run", "appears improved"),
- *    never causation ("OathLock caused this", "guaranteed", "prevented forever").
+ *  - We describe direction ("reduced in the follow-up run"), never certainty or
+ *    attribution.
  *  - We never claim dollar savings unless both runs carry real cost metadata.
  *  - When the data can't support a conclusion, the verdict is `insufficient_data`.
  *
@@ -245,8 +245,8 @@ function failedCommandsDelta(before: RunStats, after: RunStats): MetricDelta {
 
 /**
  * Compare two runs. Conservative by construction: a verdict of "improved"
- * requires net movement in the right direction across the behavioral metrics,
- * and we fall back to "insufficient_data" when neither run carried enough signal.
+ * requires at least one harmful behavior pattern to decrease. Verification and
+ * neutral activity counts are reported, but they do not make behavior improved.
  */
 export function compareRuns(before: RunStats, after: RunStats): RunComparison {
   const metrics: MetricDelta[] = [
@@ -276,10 +276,14 @@ export function compareRuns(before: RunStats, after: RunStats): RunComparison {
     metrics.push(numberDelta("costUsd", "Cost (USD)", before.costUsd, after.costUsd, "down_is_good"));
   }
 
-  // Verdict from the behavioral metrics that actually moved.
-  const moved = metrics.filter((m) => m.change === "improved" || m.change === "worsened");
-  const improved = moved.filter((m) => m.change === "improved").length;
-  const worsened = moved.filter((m) => m.change === "worsened").length;
+  // Verdict from harmful behavior metrics only. Neutral activity and objective
+  // verification are useful signals, but not behavior-improvement evidence.
+  const harmfulKeys = new Set(["retries", "repeatedCommands", "repeatedFileEdits", "failedCommands"]);
+  const harmfulMoved = metrics.filter(
+    (m) => harmfulKeys.has(m.key) && (m.change === "improved" || m.change === "worsened"),
+  );
+  const improved = harmfulMoved.filter((m) => m.change === "improved").length;
+  const worsened = harmfulMoved.filter((m) => m.change === "worsened").length;
 
   // Insufficient: both runs essentially featureless, or nothing moved at all.
   const featureless =
@@ -287,19 +291,19 @@ export function compareRuns(before: RunStats, after: RunStats): RunComparison {
     after.toolCalls + after.retries + after.failedCommands + after.repeatedFileEdits === 0;
 
   let verdict: ComparisonVerdict;
-  if (featureless || moved.length === 0) verdict = "insufficient_data";
+  if (featureless || harmfulMoved.length === 0) verdict = "insufficient_data";
   else if (improved > 0 && worsened === 0) verdict = "improved";
   else if (worsened > 0 && improved === 0) verdict = "worsened";
   else verdict = "mixed";
 
   const summary =
     verdict === "improved"
-      ? "Behavior appears improved in the follow-up run. This is an observed change between two sessions, not proof that the rules caused it."
+      ? "Harmful behavior patterns decreased in the follow-up run. This is an observed change between two sessions, not proof that a rule changed the outcome."
       : verdict === "worsened"
         ? "Behavior appears to have regressed in the follow-up run. Review whether the rules were applied and whether the task was comparable."
         : verdict === "mixed"
           ? "Results are mixed: some patterns reduced while others increased. Insufficient evidence to attribute the change to the rules."
-          : "Insufficient evidence to compare these runs. Provide two sessions of comparable scope with detectable activity.";
+          : "Evidence is mixed or insufficient. No harmful behavior pattern decreased enough to call behavior improved.";
 
   return { metrics, verdict, summary, costComparable };
 }

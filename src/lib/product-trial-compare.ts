@@ -285,7 +285,11 @@ function buildVerdict(
   const parts: string[] = [ruleHealthHeadline(rh, ruleHealthSnapshotUnavailable)];
 
   // Behavioral counts are only meaningful when both snapshots were recovered.
-  parts.push(behaviorSnapshotUnavailable ? BEHAVIOR_SNAPSHOT_UNAVAILABLE_MESSAGE : behavioral.summary);
+  parts.push(
+    behaviorSnapshotUnavailable
+      ? BEHAVIOR_SNAPSHOT_UNAVAILABLE_MESSAGE
+      : buildBehaviorVerdictSummary(behavioral, quality),
+  );
 
   parts.push(
     usage.available
@@ -303,6 +307,30 @@ function buildVerdict(
   return verdict;
 }
 
+function buildBehaviorVerdictSummary(
+  behavioral: ReturnType<typeof compareRuns>,
+  quality: OutputQualityDelta,
+): string {
+  const verification = behavioral.metrics.find((m) => m.key === "verification");
+  const retry = behavioral.metrics.find((m) => m.key === "retries");
+  const repeatedCommands = behavioral.metrics.find((m) => m.key === "repeatedCommands");
+  const repeatedFileEdits = behavioral.metrics.find((m) => m.key === "repeatedFileEdits");
+  const noRetryOrEditRegression = [retry, repeatedCommands, repeatedFileEdits].every(
+    (m) => m?.change !== "worsened",
+  );
+
+  if (
+    behavioral.verdict === "insufficient_data" &&
+    verification?.change === "improved" &&
+    noRetryOrEditRegression &&
+    quality.message === QUALITY_BASELINE_LACKS_MESSAGE
+  ) {
+    return "Evidence is mixed or insufficient. The later run includes objective verification signals and no observed retry/edit-thrash regression, but the baseline lacks comparable output-quality signals. This is an observed difference between two sessions, not proof that rules changed the outcome.";
+  }
+
+  return behavioral.summary;
+}
+
 function buildLimitations(
   usage: UsageDelta,
   quality: OutputQualityDelta,
@@ -311,7 +339,7 @@ function buildLimitations(
   behaviorSnapshotUnavailable: boolean,
 ): string[] {
   const limits = [
-    "This compares two sessions; an observed change is not proof that a rule caused it.",
+    "This compares two sessions; an observed change is not proof that a rule changed the outcome.",
     "Behavioral counts are conservative proxies derived from the redacted session, not a full audit.",
   ];
   if (!usage.available) limits.push("No token/cost metadata was recorded, so usage was not compared.");
@@ -368,7 +396,7 @@ export function buildProductTrialComparison(input: TrialCompareInput): ProductTr
   const behavioral_delta = behavioral.metrics.filter((m) => m.key !== "totalTokens" && m.key !== "costUsd");
 
   // Rule Health is "unavailable" (not "never loaded") when it's missing yet the
-  // later run reported loading rules, or the caller proved the snapshot is gone.
+  // later run reported loading rules, or the caller flagged the snapshot as gone.
   const ruleHealthMissing = !input.ruleHealth || !input.ruleHealth.evaluated;
   const rulesWereLoaded = (input.laterRulesLoadedCount ?? 0) >= 1;
   const ruleHealthSnapshotUnavailable =

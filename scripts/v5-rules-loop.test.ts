@@ -140,7 +140,7 @@ test("before/after comparison reports improvement conservatively", async () => {
   // The follow-up has fewer failures/edits → should read as improved, but the
   // summary must NOT claim causation.
   assert.equal(cmp.verdict, "improved");
-  assert.match(cmp.summary, /not proof that the rules caused it/i);
+  assert.match(cmp.summary, /not proof that a rule changed the outcome/i);
   const retries = cmp.metrics.find((m) => m.key === "retries");
   assert.ok(retries);
 });

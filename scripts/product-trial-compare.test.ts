@@ -59,7 +59,7 @@ function input(overrides: Partial<TrialCompareInput> = {}): TrialCompareInput {
 
 function assertNoOverclaim(text: string) {
   const lower = text.toLowerCase();
-  for (const phrase of FORBIDDEN_PROOF_PHRASES) {
+  for (const phrase of [...FORBIDDEN_PROOF_PHRASES, "caused", "worked", "fixed", "prevented"]) {
     assert.ok(!lower.includes(phrase), `overclaim found: "${phrase}" in: ${text}`);
   }
 }
@@ -141,6 +141,8 @@ test("neutral activity metrics are not labeled worsened by raw count", () => {
     input({
       before: stats({ failedCommands: 0, toolCalls: 0, changedFiles: 0, verificationPresent: false }),
       after: stats({ failedCommands: 2, toolCalls: 4, changedFiles: 1, verificationPresent: true }),
+      qualityBefore: null,
+      qualityAfter: { testsPassed: true },
     }),
   );
 
@@ -150,6 +152,40 @@ test("neutral activity metrics are not labeled worsened by raw count", () => {
   assert.equal(c.behavioral_delta.find((m) => m.key === "verification")!.change, "improved");
   assert.equal(c.verification_delta.note, "A verification step (test/build/lint) was present in the later run but not the baseline.");
   assert.ok(!c.behavioral_delta.some((m) => ["failedCommands", "toolCalls", "changedFiles"].includes(m.key) && m.change === "worsened"));
+  assert.ok(!c.honest_verdict.includes("Behavior appears improved"));
+  assert.ok(c.honest_verdict.includes("Evidence is mixed or insufficient."));
+  assert.ok(c.honest_verdict.includes("The later run includes objective verification signals and no observed retry/edit-thrash regression"));
+  assert.ok(c.honest_verdict.includes(QUALITY_BASELINE_LACKS_MESSAGE));
+  assertNoOverclaim(c.honest_verdict);
+});
+
+test("verification alone does not produce behavior-improved verdict", () => {
+  const c = buildProductTrialComparison(
+    input({
+      before: stats({ retries: 0, repeatedCommands: 0, repeatedFileEdits: 0, failedCommands: 0, verificationPresent: false }),
+      after: stats({ retries: 0, repeatedCommands: 0, repeatedFileEdits: 0, failedCommands: 0, verificationPresent: true }),
+      qualityBefore: null,
+      qualityAfter: { testsPassed: true },
+    }),
+  );
+
+  assert.equal(c.behavioral_delta.find((m) => m.key === "verification")!.change, "improved");
+  assert.ok(!c.honest_verdict.includes("Behavior appears improved"));
+  assert.ok(c.honest_verdict.includes("Evidence is mixed or insufficient."));
+  assertNoOverclaim(c.honest_verdict);
+});
+
+test("harmful metric decrease still produces conservative behavior improvement wording", () => {
+  const c = buildProductTrialComparison(
+    input({
+      before: stats({ repeatedFileEdits: 3, verificationPresent: false }),
+      after: stats({ repeatedFileEdits: 0, verificationPresent: false }),
+    }),
+  );
+
+  assert.equal(c.behavioral_delta.find((m) => m.key === "repeatedFileEdits")!.change, "improved");
+  assert.ok(c.honest_verdict.includes("Harmful behavior patterns decreased in the follow-up run."));
+  assert.ok(!c.honest_verdict.includes("Behavior appears improved"));
   assertNoOverclaim(c.honest_verdict);
 });
 
@@ -319,9 +355,9 @@ test("compare says both runs include objective signals without claiming improvem
   assert.equal(c.output_quality_delta.judgeable, true);
   assert.equal(c.output_quality_delta.message, QUALITY_BOTH_PRESENT_MESSAGE);
   assert.ok(c.honest_verdict.includes(QUALITY_BOTH_PRESENT_MESSAGE));
-  // Must not claim the rule improved/proved/guaranteed/caused anything.
+  // Must not claim the rule improved quality or make certainty/attribution claims.
   assertNoOverclaim(c.honest_verdict);
-  assert.ok(!/improved quality|the rule improved|proved|guaranteed|caused/i.test(c.honest_verdict));
+  assert.ok(!/improved quality|the rule improved|\bproved\b|guaranteed|caused/i.test(c.honest_verdict));
 });
 
 test("compare reports output quality evidence only from objective checks", () => {
