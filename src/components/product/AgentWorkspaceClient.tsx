@@ -173,11 +173,35 @@ export default function AgentWorkspaceClient({
           </div>
         </section>
 
-        {/* 3. Approval drawer */}
-        <aside aria-label="Needs approval" className="space-y-3">
-          <h2 className="text-sm font-semibold text-zinc-200">Needs approval</h2>
+        {/* 3. Inspector — selection-aware context + approval queue. Sticky on
+            desktop so the queue stays in view while the center scrolls. */}
+        <aside aria-label="Needs approval" className="space-y-3 lg:sticky lg:top-4 lg:self-start">
+          <Surface variant="elevated" className="p-3">
+            <div className="flex items-center gap-2">
+              <span
+                className="flex h-6 w-6 shrink-0 items-center justify-center rounded-md text-[10px] font-semibold"
+                style={{ background: "var(--ol-accent-soft)", color: "var(--ol-accent-text)" }}
+              >
+                {selectedAgent ? selectedAgent.initial : "◆"}
+              </span>
+              <div className="min-w-0">
+                <div className="truncate text-[13px] font-semibold text-[color:var(--ol-text-primary)]">
+                  {selectedAgent ? selectedAgent.label : "All agents"}
+                </div>
+                <div className="text-[10px] text-[color:var(--ol-text-faint)]">
+                  {selectedAgent ? "Inspector" : `${status.connectedAgents} connected`}
+                </div>
+              </div>
+              {selectedAgent && (
+                <span className="ml-auto">
+                  <ReadinessBadge readiness={selectedAgent.readiness} />
+                </span>
+              )}
+            </div>
+          </Surface>
+          <h2 className="px-1 text-[11px] font-semibold uppercase tracking-wide text-[color:var(--ol-text-muted)]">Needs approval</h2>
           <Drawer title="Connection approvals">
-            <p className="text-[11px] leading-relaxed text-zinc-500">
+            <p className="text-[11px] leading-relaxed text-[color:var(--ol-text-muted)]">
               Connections are approved in the browser when an agent runs <Cmd>npx oathlock init</Cmd>. Nothing to approve here.
             </p>
           </Drawer>
@@ -199,10 +223,10 @@ export default function AgentWorkspaceClient({
                 )}
                 {drawerUnassigned.length > 0 && selectedAgent && (
                   <div>
-                    <div className="mb-1 text-[10px] font-semibold uppercase tracking-wide text-zinc-500">
+                    <div className="mb-1 text-[10px] font-semibold uppercase tracking-wide text-[color:var(--ol-text-muted)]">
                       Unassigned rule candidates
                     </div>
-                    <p className="mb-2 text-[11px] leading-relaxed text-zinc-500">
+                    <p className="mb-2 text-[11px] leading-relaxed text-[color:var(--ol-text-muted)]">
                       These came from older or unlinked evidence. You can promote one into the {selectedAgent.label} workspace.
                     </p>
                     <div className="space-y-2">
@@ -220,16 +244,16 @@ export default function AgentWorkspaceClient({
                 )}
               </div>
             ) : (
-              <p className="text-[11px] leading-relaxed text-zinc-500">
+              <p className="text-[11px] leading-relaxed text-[color:var(--ol-text-muted)]">
                 No pending approvals{selectedAgent ? " for this agent" : ""}. Next action depends on the selected agent state.
               </p>
             )}
           </Drawer>
           <Drawer title="Evidence needing review">
             {(selectedAgent?.sessions ?? allSessions).length > 0 ? (
-              <p className="text-[11px] leading-relaxed text-zinc-500">Open the Evidence tab to review source quality and findings before promoting a recommendation.</p>
+              <p className="text-[11px] leading-relaxed text-[color:var(--ol-text-muted)]">Open the Evidence tab to review source quality and findings before promoting a recommendation.</p>
             ) : (
-              <p className="text-[11px] leading-relaxed text-zinc-500">No run-linked evidence yet.</p>
+              <p className="text-[11px] leading-relaxed text-[color:var(--ol-text-muted)]">No run-linked evidence yet.</p>
             )}
           </Drawer>
         </aside>
@@ -237,24 +261,24 @@ export default function AgentWorkspaceClient({
 
       {/* Advanced / legacy data — collapsed, at the bottom, clearly labeled. */}
       {(legacyRecommendations.length > 0 || legacySessions.length > 0) && (
-        <details className="mt-6 rounded-xl border border-dashed border-white/10 p-4">
-          <summary className="cursor-pointer text-[12px] font-medium text-zinc-400">
+        <details className="mt-6 rounded-xl border border-dashed border-[color:var(--ol-border-subtle)] p-4">
+          <summary className="cursor-pointer text-[12px] font-medium text-[color:var(--ol-text-secondary)]">
             Advanced / legacy data ({legacyRecommendations.length + legacySessions.length})
           </summary>
-          <p className="mt-2 text-[11px] leading-relaxed text-zinc-600">
+          <p className="mt-2 text-[11px] leading-relaxed text-[color:var(--ol-text-faint)]">
             Archived submissions and recommendations are shown here for debugging. Actionable rule
             candidates appear in the selected agent&apos;s approval flow above (drawer and Rules tab).
           </p>
           {legacyRecommendations.length > 0 && (
             <div className="mt-3">
-              <div className="mb-1 text-[10px] uppercase tracking-wide text-zinc-600">
+              <div className="mb-1 text-[10px] uppercase tracking-wide text-[color:var(--ol-text-faint)]">
                 Archived recommendations (promote from the selected agent above)
               </div>
               <div className="space-y-2">
                 {legacyRecommendations.map((r) => (
-                  <div key={r.id} className="rounded-lg bg-white/[0.02] p-3">
-                    <div className="text-sm text-zinc-300">{r.title}</div>
-                    <div className="mt-1 font-mono text-[10px] text-zinc-600">{r.ruleType} · legacy / unlinked · candidate</div>
+                  <div key={r.id} className="rounded-lg bg-[color:var(--ol-surface-2)] p-3">
+                    <div className="text-sm text-[color:var(--ol-text-secondary)]">{r.title}</div>
+                    <div className="mt-1 font-mono text-[10px] text-[color:var(--ol-text-faint)]">{r.ruleType} · legacy / unlinked · candidate</div>
                   </div>
                 ))}
               </div>
@@ -262,12 +286,12 @@ export default function AgentWorkspaceClient({
           )}
           {legacySessions.length > 0 && (
             <div className="mt-3">
-              <div className="mb-1 text-[10px] uppercase tracking-wide text-zinc-600">Legacy / unlinked sessions</div>
+              <div className="mb-1 text-[10px] uppercase tracking-wide text-[color:var(--ol-text-faint)]">Legacy / unlinked sessions</div>
               <div className="space-y-2">
                 {legacySessions.map((s) => (
-                  <div key={s.id} className="rounded-lg bg-white/[0.02] p-3">
-                    <div className="truncate text-sm text-zinc-400">{s.summary || "Session"}</div>
-                    <div className="mt-1 font-mono text-[10px] text-zinc-600">
+                  <div key={s.id} className="rounded-lg bg-[color:var(--ol-surface-2)] p-3">
+                    <div className="truncate text-sm text-[color:var(--ol-text-secondary)]">{s.summary || "Session"}</div>
+                    <div className="mt-1 font-mono text-[10px] text-[color:var(--ol-text-faint)]">
                       id {short(s.id)} · source: {s.source_quality || "unknown"} · {s.findings_count ?? 0} findings · unlinked session
                     </div>
                   </div>
@@ -294,8 +318,8 @@ function AgentDetail({ agent, tab, activeRules, proof, demoProof, demoLabel }: {
     <div>
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div>
-          <h2 className="text-lg font-semibold text-zinc-100">{agent.label}</h2>
-          <div className="mt-0.5 text-[12px] text-zinc-500">
+          <h2 className="text-lg font-semibold text-[color:var(--ol-text-primary)]">{agent.label}</h2>
+          <div className="mt-0.5 text-[12px] text-[color:var(--ol-text-muted)]">
             {agent.connected
               ? <span>{LIVENESS_LABEL[agent.liveness]} · {agent.repoHint || "workspace"} · last seen {rel(agent.lastSeenAt)}</span>
               : <span>Not connected</span>}
@@ -326,8 +350,8 @@ function AllAgentsDetail({ tab, agents, allRuns, allSessions, activeRules, proof
 }) {
   return (
     <div>
-      <h2 className="text-lg font-semibold text-zinc-100">All agents</h2>
-      <p className="mt-0.5 text-[12px] text-zinc-500">Pick an agent on the left to focus its workspace. Below is the workspace across all agents.</p>
+      <h2 className="text-lg font-semibold text-[color:var(--ol-text-primary)]">All agents</h2>
+      <p className="mt-0.5 text-[12px] text-[color:var(--ol-text-muted)]">Pick an agent on the left to focus its workspace. Below is the workspace across all agents.</p>
       <div className="mt-5">
         {tab === "now" && (
           <div className="grid gap-2 sm:grid-cols-2">
@@ -368,24 +392,24 @@ function NowTab({ agent }: { agent: AgentView }) {
     <div className="grid gap-3 sm:grid-cols-2">
       <MiniPanel title="Current run state">
         {latest
-          ? <p className="text-[12px] text-zinc-400">{latest.task_title || "Run"} — <span className="text-zinc-300">{latest.status}</span>{latest.current_phase ? `, phase: ${latest.current_phase}` : ""}</p>
-          : <p className="text-[12px] text-zinc-500">No runs yet.</p>}
+          ? <p className="text-[12px] text-[color:var(--ol-text-secondary)]">{latest.task_title || "Run"} — <span className="text-[color:var(--ol-text-secondary)]">{latest.status}</span>{latest.current_phase ? `, phase: ${latest.current_phase}` : ""}</p>
+          : <p className="text-[12px] text-[color:var(--ol-text-muted)]">No runs yet.</p>}
       </MiniPanel>
-      <MiniPanel title="Next recommended action"><p className="text-[12px] text-zinc-400">{nextAction(agent)}</p></MiniPanel>
+      <MiniPanel title="Next recommended action"><p className="text-[12px] text-[color:var(--ol-text-secondary)]">{nextAction(agent)}</p></MiniPanel>
       <MiniPanel title="Approval queue">
-        <p className="text-[12px] text-zinc-400">{agent.pendingApprovals > 0 ? `${agent.pendingApprovals} rule(s) to review (see the right drawer).` : "Nothing waiting on approval."}</p>
+        <p className="text-[12px] text-[color:var(--ol-text-secondary)]">{agent.pendingApprovals > 0 ? `${agent.pendingApprovals} rule(s) to review (see the inspector).` : "Nothing waiting on approval."}</p>
       </MiniPanel>
       <MiniPanel title="Active rules">
-        <p className="text-[12px] text-zinc-400">{agent.activeRulesCount} active workspace rule(s) returned by <Cmd>npx oathlock rules</Cmd>.</p>
+        <p className="text-[12px] text-[color:var(--ol-text-secondary)]">{agent.activeRulesCount} active workspace rule(s) returned by <Cmd>npx oathlock rules</Cmd>.</p>
       </MiniPanel>
       <MiniPanel title="Latest run-linked session">
         {latestSession
-          ? <p className="text-[12px] text-zinc-400">{latestSession.summary || "Session"} · source: {latestSession.source_quality || "unknown"} · {latestSession.findings_count ?? 0} findings</p>
-          : <p className="text-[12px] text-zinc-500">No run-linked session yet.</p>}
+          ? <p className="text-[12px] text-[color:var(--ol-text-secondary)]">{latestSession.summary || "Session"} · source: {latestSession.source_quality || "unknown"} · {latestSession.findings_count ?? 0} findings</p>
+          : <p className="text-[12px] text-[color:var(--ol-text-muted)]">No run-linked session yet.</p>}
       </MiniPanel>
       <MiniPanel title="Run B readiness">
         <ReadinessBadge readiness={agent.readiness} />
-        <p className="mt-1 text-[11px] leading-relaxed text-zinc-500">{agent.readiness.detail}</p>
+        <p className="mt-1 text-[11px] leading-relaxed text-[color:var(--ol-text-muted)]">{agent.readiness.detail}</p>
       </MiniPanel>
     </div>
   );
@@ -451,8 +475,8 @@ function RulesTab({ reviewRules, activeRules, agent }: { reviewRules: WsRule[]; 
     <div className="space-y-4">
       <RuleDraftTools onChanged={() => router.refresh()} />
       <div>
-        <div className="mb-1 text-[12px] font-semibold text-zinc-200">Rules for review</div>
-        <p className="mb-2 text-[11px] text-zinc-500">
+        <div className="mb-1 text-[12px] font-semibold text-[color:var(--ol-text-primary)]">Rules for review</div>
+        <p className="mb-2 text-[11px] text-[color:var(--ol-text-muted)]">
           Review these before making them active{agent ? " for this agent" : ""}.
         </p>
         {reviewRules.length > 0
@@ -471,8 +495,8 @@ function RulesTab({ reviewRules, activeRules, agent }: { reviewRules: WsRule[]; 
       </div>
       {unassigned.length > 0 && (
         <div>
-          <div className="mb-1 text-[12px] font-semibold text-zinc-200">Unassigned candidates</div>
-          <p className="mb-2 text-[11px] text-zinc-500">
+          <div className="mb-1 text-[12px] font-semibold text-[color:var(--ol-text-primary)]">Unassigned candidates</div>
+          <p className="mb-2 text-[11px] text-[color:var(--ol-text-muted)]">
             These came from older or unlinked evidence. Promote one for this agent only if you trust the rule.
           </p>
           <div className="space-y-2">
@@ -489,8 +513,8 @@ function RulesTab({ reviewRules, activeRules, agent }: { reviewRules: WsRule[]; 
         </div>
       )}
       <div>
-        <div className="mb-1 text-[12px] font-semibold text-zinc-200">Active rules</div>
-        <p className="mb-2 text-[11px] text-zinc-500">
+        <div className="mb-1 text-[12px] font-semibold text-[color:var(--ol-text-primary)]">Active rules</div>
+        <p className="mb-2 text-[11px] text-[color:var(--ol-text-muted)]">
           These are the rules returned by <Cmd>npx oathlock rules</Cmd>{agent ? " for this agent workspace" : ""}.
         </p>
         {activeRules.length > 0 ? (
@@ -589,45 +613,45 @@ function RuleDraftTools({ onChanged }: { onChanged: () => void }) {
 
   return (
     <div className="grid gap-3 lg:grid-cols-2">
-      <form onSubmit={submitManual} className="rounded-lg bg-white/[0.025] p-3 shadow-[inset_0_0_0_1px_rgba(255,255,255,0.06)]">
-        <div className="text-[12px] font-semibold text-zinc-200">Create rule</div>
-        <p className="mt-1 text-[11px] leading-relaxed text-zinc-500">
+      <form onSubmit={submitManual} className="rounded-lg bg-[color:var(--ol-surface-2)] p-3 border border-[color:var(--ol-border-subtle)]">
+        <div className="text-[12px] font-semibold text-[color:var(--ol-text-primary)]">Create rule</div>
+        <p className="mt-1 text-[11px] leading-relaxed text-[color:var(--ol-text-muted)]">
           Human-written rules are saved as review drafts. Promote a draft to make it available through <Cmd>npx oathlock rules</Cmd>.
         </p>
-        <label className="mt-3 block text-[10px] uppercase tracking-wide text-zinc-600">
+        <label className="mt-3 block text-[10px] uppercase tracking-wide text-[color:var(--ol-text-faint)]">
           Title
           <input
             value={manualTitle}
             onChange={(e) => setManualTitle(e.target.value)}
-            className="mt-1 w-full rounded-md border border-white/[0.08] bg-black/25 px-2 py-1.5 text-[12px] normal-case tracking-normal text-zinc-200 outline-none focus:border-emerald-400/45"
+            className="mt-1 w-full rounded-md border border-[color:var(--ol-border-default)] bg-[color:var(--ol-surface-0)] px-2 py-1.5 text-[12px] normal-case tracking-normal text-[color:var(--ol-text-primary)] outline-none focus:border-[color:var(--ol-accent-border)]"
             required
           />
         </label>
-        <label className="mt-2 block text-[10px] uppercase tracking-wide text-zinc-600">
+        <label className="mt-2 block text-[10px] uppercase tracking-wide text-[color:var(--ol-text-faint)]">
           Rule text
           <textarea
             value={manualBody}
             onChange={(e) => setManualBody(e.target.value)}
-            className="mt-1 min-h-24 w-full resize-y rounded-md border border-white/[0.08] bg-black/25 px-2 py-1.5 text-[12px] normal-case tracking-normal text-zinc-200 outline-none focus:border-emerald-400/45"
+            className="mt-1 min-h-24 w-full resize-y rounded-md border border-[color:var(--ol-border-default)] bg-[color:var(--ol-surface-0)] px-2 py-1.5 text-[12px] normal-case tracking-normal text-[color:var(--ol-text-primary)] outline-none focus:border-[color:var(--ol-accent-border)]"
             required
           />
         </label>
         <div className="mt-2 grid gap-2 sm:grid-cols-2">
-          <label className="block text-[10px] uppercase tracking-wide text-zinc-600">
+          <label className="block text-[10px] uppercase tracking-wide text-[color:var(--ol-text-faint)]">
             Scope/path patterns
             <input
               value={manualScope}
               onChange={(e) => setManualScope(e.target.value)}
               placeholder="src/**, scripts/**"
-              className="mt-1 w-full rounded-md border border-white/[0.08] bg-black/25 px-2 py-1.5 text-[12px] normal-case tracking-normal text-zinc-200 outline-none focus:border-emerald-400/45"
+              className="mt-1 w-full rounded-md border border-[color:var(--ol-border-default)] bg-[color:var(--ol-surface-0)] px-2 py-1.5 text-[12px] normal-case tracking-normal text-[color:var(--ol-text-primary)] outline-none focus:border-[color:var(--ol-accent-border)]"
             />
           </label>
-          <label className="block text-[10px] uppercase tracking-wide text-zinc-600">
+          <label className="block text-[10px] uppercase tracking-wide text-[color:var(--ol-text-faint)]">
             Risk level
             <select
               value={manualRisk}
               onChange={(e) => setManualRisk(e.target.value)}
-              className="mt-1 w-full rounded-md border border-white/[0.08] bg-black/25 px-2 py-1.5 text-[12px] normal-case tracking-normal text-zinc-200 outline-none focus:border-emerald-400/45"
+              className="mt-1 w-full rounded-md border border-[color:var(--ol-border-default)] bg-[color:var(--ol-surface-0)] px-2 py-1.5 text-[12px] normal-case tracking-normal text-[color:var(--ol-text-primary)] outline-none focus:border-[color:var(--ol-accent-border)]"
             >
               <option value="">Not set</option>
               <option value="low">Low</option>
@@ -641,44 +665,44 @@ function RuleDraftTools({ onChanged }: { onChanged: () => void }) {
         </Button>
       </form>
 
-      <form onSubmit={submitImport} className="rounded-lg bg-white/[0.025] p-3 shadow-[inset_0_0_0_1px_rgba(255,255,255,0.06)]">
-        <div className="text-[12px] font-semibold text-zinc-200">Import rules</div>
-        <p className="mt-1 text-[11px] leading-relaxed text-zinc-500">
+      <form onSubmit={submitImport} className="rounded-lg bg-[color:var(--ol-surface-2)] p-3 border border-[color:var(--ol-border-subtle)]">
+        <div className="text-[12px] font-semibold text-[color:var(--ol-text-primary)]">Import rules</div>
+        <p className="mt-1 text-[11px] leading-relaxed text-[color:var(--ol-text-muted)]">
           Paste AGENTS.md, CLAUDE.md, Cursor rules, or repo instructions. Imports create review drafts only.
         </p>
-        <label className="mt-3 block text-[10px] uppercase tracking-wide text-zinc-600">
+        <label className="mt-3 block text-[10px] uppercase tracking-wide text-[color:var(--ol-text-faint)]">
           Source label
           <input
             value={importSource}
             onChange={(e) => setImportSource(e.target.value)}
-            className="mt-1 w-full rounded-md border border-white/[0.08] bg-black/25 px-2 py-1.5 text-[12px] normal-case tracking-normal text-zinc-200 outline-none focus:border-emerald-400/45"
+            className="mt-1 w-full rounded-md border border-[color:var(--ol-border-default)] bg-[color:var(--ol-surface-0)] px-2 py-1.5 text-[12px] normal-case tracking-normal text-[color:var(--ol-text-primary)] outline-none focus:border-[color:var(--ol-accent-border)]"
           />
         </label>
-        <label className="mt-2 block text-[10px] uppercase tracking-wide text-zinc-600">
+        <label className="mt-2 block text-[10px] uppercase tracking-wide text-[color:var(--ol-text-faint)]">
           Pasted instructions
           <textarea
             value={importText}
             onChange={(e) => setImportText(e.target.value)}
-            className="mt-1 min-h-32 w-full resize-y rounded-md border border-white/[0.08] bg-black/25 px-2 py-1.5 text-[12px] normal-case tracking-normal text-zinc-200 outline-none focus:border-emerald-400/45"
+            className="mt-1 min-h-32 w-full resize-y rounded-md border border-[color:var(--ol-border-default)] bg-[color:var(--ol-surface-0)] px-2 py-1.5 text-[12px] normal-case tracking-normal text-[color:var(--ol-text-primary)] outline-none focus:border-[color:var(--ol-accent-border)]"
             required
           />
         </label>
         <div className="mt-2 grid gap-2 sm:grid-cols-2">
-          <label className="block text-[10px] uppercase tracking-wide text-zinc-600">
+          <label className="block text-[10px] uppercase tracking-wide text-[color:var(--ol-text-faint)]">
             Scope/path patterns
             <input
               value={importScope}
               onChange={(e) => setImportScope(e.target.value)}
               placeholder="app/**, api/**"
-              className="mt-1 w-full rounded-md border border-white/[0.08] bg-black/25 px-2 py-1.5 text-[12px] normal-case tracking-normal text-zinc-200 outline-none focus:border-emerald-400/45"
+              className="mt-1 w-full rounded-md border border-[color:var(--ol-border-default)] bg-[color:var(--ol-surface-0)] px-2 py-1.5 text-[12px] normal-case tracking-normal text-[color:var(--ol-text-primary)] outline-none focus:border-[color:var(--ol-accent-border)]"
             />
           </label>
-          <label className="block text-[10px] uppercase tracking-wide text-zinc-600">
+          <label className="block text-[10px] uppercase tracking-wide text-[color:var(--ol-text-faint)]">
             Risk level
             <select
               value={importRisk}
               onChange={(e) => setImportRisk(e.target.value)}
-              className="mt-1 w-full rounded-md border border-white/[0.08] bg-black/25 px-2 py-1.5 text-[12px] normal-case tracking-normal text-zinc-200 outline-none focus:border-emerald-400/45"
+              className="mt-1 w-full rounded-md border border-[color:var(--ol-border-default)] bg-[color:var(--ol-surface-0)] px-2 py-1.5 text-[12px] normal-case tracking-normal text-[color:var(--ol-text-primary)] outline-none focus:border-[color:var(--ol-accent-border)]"
             >
               <option value="">Not set</option>
               <option value="low">Low</option>
@@ -694,11 +718,12 @@ function RuleDraftTools({ onChanged }: { onChanged: () => void }) {
       {status && (
         <div
           role={status.tone === "error" ? "alert" : "status"}
-          className={`lg:col-span-2 rounded-md border px-3 py-2 text-[11px] ${
+          className="lg:col-span-2 rounded-md border px-3 py-2 text-[11px]"
+          style={
             status.tone === "ok"
-              ? "border-emerald-400/25 bg-emerald-400/[0.07] text-emerald-200"
-              : "border-red-400/25 bg-red-400/[0.07] text-red-200"
-          }`}
+              ? { borderColor: "var(--ol-ok-border)", background: "var(--ol-ok-soft)", color: "var(--ol-ok)" }
+              : { borderColor: "var(--ol-danger-border)", background: "var(--ol-danger-soft)", color: "var(--ol-danger)" }
+          }
         >
           {status.text}
         </div>
@@ -713,8 +738,8 @@ function ProofTab({ proof, demoProof, demoLabel }: {
 }) {
   if (proof) {
     return (
-      <div className="rounded-lg bg-white/[0.025] p-3 text-[12px] text-zinc-400 shadow-[inset_0_0_0_1px_rgba(255,255,255,0.06)]">
-        <div className="text-zinc-300">Run A {short(proof.baseline_run_id)} → Run B {short(proof.later_run_id)}</div>
+      <div className="rounded-lg bg-[color:var(--ol-surface-2)] p-3 text-[12px] text-[color:var(--ol-text-secondary)] border border-[color:var(--ol-border-subtle)]">
+        <div className="text-[color:var(--ol-text-secondary)]">Run A {short(proof.baseline_run_id)} → Run B {short(proof.later_run_id)}</div>
         <p className="mt-1 leading-relaxed">{proof.honest_verdict}</p>
       </div>
     );
@@ -722,12 +747,12 @@ function ProofTab({ proof, demoProof, demoLabel }: {
   return (
     <>
       <Empty>Two-run proof appears after a later run loads an active rule and submits evidence.</Empty>
-      <details className="mt-3 rounded-lg border border-dashed border-white/10 p-3">
-        <summary className="cursor-pointer text-[11px] text-zinc-500">Show synthetic example</summary>
+      <details className="mt-3 rounded-lg border border-dashed border-[color:var(--ol-border-subtle)] p-3">
+        <summary className="cursor-pointer text-[11px] text-[color:var(--ol-text-muted)]">Show synthetic example</summary>
         <div className="mt-2">
           <span className="inline-flex rounded-full border border-amber-400/20 bg-amber-400/[0.07] px-2 py-0.5 text-[10px] text-amber-200">{demoLabel} — not real data</span>
-          <div className="mt-2 text-[12px] text-zinc-400">
-            <div className="text-zinc-300">{demoProof.rule}</div>
+          <div className="mt-2 text-[12px] text-[color:var(--ol-text-secondary)]">
+            <div className="text-[color:var(--ol-text-secondary)]">{demoProof.rule}</div>
             <p className="mt-1">{demoProof.copy}</p>
           </div>
         </div>
@@ -824,11 +849,11 @@ function ReadinessBadge({ readiness }: { readiness: AgentView["readiness"] }) {
 
 function NotConnected({ agentKey, setupCommand }: { agentKey: string; setupCommand: string }) {
   return (
-    <div className="mt-3 rounded-lg border border-white/[0.08] bg-white/[0.02] p-3">
-      <div className="text-sm font-medium text-zinc-200">Not connected</div>
-      <p className="mt-1 text-[12px] text-zinc-500">Connect this agent to start collecting approved session evidence.</p>
+    <div className="mt-3 rounded-lg border border-[color:var(--ol-border-default)] bg-[color:var(--ol-surface-2)] p-3">
+      <div className="text-sm font-medium text-[color:var(--ol-text-primary)]">Not connected</div>
+      <p className="mt-1 text-[12px] text-[color:var(--ol-text-muted)]">Connect this agent to start collecting approved session evidence.</p>
       <div className="mt-2 flex items-center gap-2">
-        <code className="flex-1 truncate rounded bg-black/30 px-2 py-1 font-mono text-[11px] text-zinc-300">{setupCommand}</code>
+        <code className="flex-1 truncate rounded bg-black/30 px-2 py-1 font-mono text-[11px] text-[color:var(--ol-text-secondary)]">{setupCommand}</code>
         <CopyButton text={setupCommand} label={`Copy ${agentKey} setup command`} />
       </div>
     </div>
@@ -929,7 +954,7 @@ function CopyButton({ text, label }: { text: string; label: string }) {
       onClick={async () => {
         try { await navigator.clipboard.writeText(text); setCopied(true); setTimeout(() => setCopied(false), 1500); } catch { /* clipboard unavailable */ }
       }}
-      className="shrink-0 rounded-md bg-white/[0.06] px-2 py-1 text-[10px] text-zinc-300 transition-colors hover:bg-white/[0.12]"
+      className="shrink-0 rounded-md bg-[color:var(--ol-surface-2)] px-2 py-1 text-[10px] text-[color:var(--ol-text-secondary)] transition-colors hover:bg-[color:var(--ol-surface-3)]"
     >
       {copied ? "Copied" : "Copy"}
     </button>
@@ -959,5 +984,5 @@ function Empty({ children }: { children: React.ReactNode }) {
 }
 
 function Cmd({ children }: { children: React.ReactNode }) {
-  return <code className="rounded bg-white/[0.06] px-1 py-0.5 font-mono text-[11px] text-zinc-300">{children}</code>;
+  return <code className="rounded bg-[color:var(--ol-surface-2)] px-1 py-0.5 font-mono text-[11px] text-[color:var(--ol-text-secondary)]">{children}</code>;
 }
