@@ -12,12 +12,27 @@
 
 import styles from "./OathMark.module.css";
 
+const TICKS = Array.from({ length: 60 }, (_, i) => {
+  const a = (i * 6 * Math.PI) / 180;
+  const long = i % 5 === 0;
+  const r1 = long ? 134 : 139;
+  return {
+    x1: 170 + Math.cos(a) * r1,
+    y1: 170 + Math.sin(a) * r1,
+    x2: 170 + Math.cos(a) * 146,
+    y2: 170 + Math.sin(a) * 146,
+    w: long ? 1.8 : 1.2,
+  };
+});
+
 export default function SwornSeal({
   className = "lp-seal",
   animated = true,
+  withRing = false,
 }: {
   className?: string;
   animated?: boolean;
+  withRing?: boolean;
 }) {
   return (
     <svg
@@ -26,6 +41,17 @@ export default function SwornSeal({
       role="img"
       aria-label="OathLock logo"
     >
+      {withRing && (
+        <>
+          <circle cx="170" cy="170" r="164" fill="none" stroke="var(--lp-brass-dim, #7c6743)" strokeWidth="1" opacity="0.5" />
+          <circle cx="170" cy="170" r="126" fill="none" stroke="var(--lp-hair-strong, rgb(233 225 210 / 0.14))" strokeWidth="1" />
+          <g className="lp-spin" stroke="var(--lp-ink, #f2ede4)" opacity="0.4">
+            {TICKS.map((t, i) => (
+              <line key={i} x1={t.x1} y1={t.y1} x2={t.x2} y2={t.y2} strokeWidth={t.w} />
+            ))}
+          </g>
+        </>
+      )}
       {/* Left bracket half */}
       <path
         className={animated ? styles.halfLeft : undefined}

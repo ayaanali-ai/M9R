@@ -1,6 +1,7 @@
 "use client";
 
 import Link from "next/link";
+import SwornSeal from "@/components/SwornSeal";
 import { usePathname } from "next/navigation";
 import { useEffect, useRef, useState } from "react";
 import { createClient } from "@/lib/supabase/browser";
@@ -114,7 +115,7 @@ export default function Nav() {
     <nav className="lp-header">
       <div className="lp-wrap lp-header-in">
         <Link href="/" className="lp-brand">
-          <span className="lp-brand-seal" aria-hidden />
+          <SwornSeal animated={false} className="lp-brand-mark" />
           OathLock
         </Link>
 

@@ -35,7 +35,7 @@ export default async function AuthPage({
       <section className="auth-story" aria-label="About OathLock">
         <div className="auth-story-top">
           <div className="auth-story-brand">
-            <span className="lp-brand-seal" aria-hidden />
+            <SwornSeal animated={false} className="lp-brand-mark" />
             <span>OathLock</span>
           </div>
           <span>Repo control plane</span>
@@ -68,7 +68,7 @@ export default async function AuthPage({
 
       <section className="auth-form-side" aria-label="Account access">
         <div className="auth-mobile-brand">
-          <span className="lp-brand-seal" aria-hidden />
+          <SwornSeal animated={false} className="lp-brand-mark" />
           <span>OathLock</span>
         </div>
         {/* Always-visible way back to the marketing site (top-right). */}

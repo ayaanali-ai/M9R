@@ -3382,6 +3382,8 @@ html {
   box-shadow: inset 0 1px 1px rgb(255 255 255 / 0.18), inset 0 -2px 4px rgb(0 0 0 / 0.5);
 }
 .lp-brand-seal::after { content: ""; position: absolute; inset: 6px; border-radius: 50%; border: 1px solid rgb(242 237 228 / 0.4); }
+/* The vector OathLock logomark used as the brand mark in chrome (nav/footer/auth). */
+.lp-brand-mark { width: 22px; height: 22px; flex: none; display: block; }
 .lp-nav { display: none; gap: 28px; }
 @media (min-width: 860px) { .lp-nav { display: flex; } }
 .lp-nav a { color: var(--lp-muted); text-decoration: none; font-size: 13.5px; transition: color 0.18s; }

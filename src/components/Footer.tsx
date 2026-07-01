@@ -1,4 +1,5 @@
 import Link from "next/link";
+import SwornSeal from "@/components/SwornSeal";
 import { CONTACT_MAILTO } from "@/lib/contact";
 
 const sections = [
@@ -58,7 +59,7 @@ export default function Footer() {
         </div>
         <div className="lp-foot-in lp-foot-bottom">
           <div className="lp-foot-brandline">
-            <span className="lp-brand-seal" aria-hidden />
+            <SwornSeal animated={false} className="lp-brand-mark" />
             <span className="lp-copy">
               © {new Date().getFullYear()} OathLock — repo control plane for AI coding agents
             </span>

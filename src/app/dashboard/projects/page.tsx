@@ -15,7 +15,7 @@ export default async function ProjectsPage() {
     <>
       <PageHeader
         eyebrow="Workspace"
-        title="Workspaces"
+        title="Projects"
         description="Create, switch, and manage the projects your traces and rules live in."
       />
       <div className="mt-7">
