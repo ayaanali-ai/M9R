@@ -1,23 +1,14 @@
 @import "tailwindcss";
 
 :root {
-  --background: #0a0a0a;
-  --foreground: #ededed;
-  /* OathLock accent. Historical utility names are kept as aliases to avoid a
-     sitewide class rename while rendering the current brand system. */
-  --accent: #8f1d2c;
+  /* Single source of truth for the OathLock accent — the semantic --ol-accent
+     layer below derives from this, and shell CSS uses var(--accent) rather than
+     re-typing the hex. */
+  --accent: var(--accent);
   --accent-dim: #64131f;
-  --lime: var(--accent);
-  --lime-dim: var(--accent-dim);
-  --red: #ef4444;
-  --red-dim: #b91c1c;
-  --green: #22c55e;
-  --green-dim: #15803d;
-  --charcoal: #121212;
-  --card: #1a1a1a;
-  --border: #2a2a2a;
-  --muted: #888888;
-  --surface: #0d0d0d;
+  --foreground: #ededed;
+  /* App background is the base surface tier (see --ol-surface-0). */
+  --background: var(--ol-surface-0);
   --ease-out-ui: cubic-bezier(0.23, 1, 0.32, 1);
   --ease-in-out-ui: cubic-bezier(0.77, 0, 0.175, 1);
 }
@@ -64,8 +55,9 @@
   --ol-text-muted: #71717a;
   --ol-text-faint: #52525b;
 
-  /* Accent — single jewel accent (brand / active / promote). */
-  --ol-accent: #8f1d2c;
+  /* Accent — single jewel accent (brand / active / promote), sourced from
+     --accent so there is exactly one place the brand color is defined. */
+  --ol-accent: var(--accent);
   --ol-accent-hover: #a62b3b;
   --ol-accent-text: #f3b7be; /* accent-tinted text legible on dark */
   --ol-accent-soft: rgb(143 29 44 / 0.16);
@@ -182,6 +174,91 @@
   background: transparent;
 }
 
+/* Button — four roles, one accent. `primary` is maroon and reserved for
+   promote/brand (at most one per view); everything else is quiet. `danger` is
+   only ever placed inside `.ol-destructive-zone`. Press-scale + token motion
+   give every button the same deliberate feel across the product. */
+.ol-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.4375rem;
+  height: 2rem;
+  padding: 0 0.8125rem;
+  border-radius: 0.5rem;
+  border: 1px solid transparent;
+  font-size: var(--ol-text-sm);
+  font-weight: 500;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background-color var(--ol-dur) var(--ease-out-ui), color var(--ol-dur) ease,
+    border-color var(--ol-dur) ease, transform var(--ol-dur-fast) var(--ease-out-ui);
+}
+.ol-btn:active:not(:disabled) {
+  transform: scale(0.97);
+}
+.ol-btn:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+.ol-btn:focus-visible {
+  outline: 2px solid var(--ol-accent-border);
+  outline-offset: 1px;
+}
+.ol-btn--sm {
+  height: 1.75rem;
+  padding: 0 0.625rem;
+  font-size: var(--ol-text-xs);
+}
+.ol-btn--primary {
+  background: var(--ol-accent);
+  color: #fff;
+}
+.ol-btn--primary:hover:not(:disabled) {
+  background: var(--ol-accent-hover);
+}
+.ol-btn--secondary {
+  background: var(--ol-surface-2);
+  border-color: var(--ol-border-default);
+  color: var(--ol-text-secondary);
+}
+.ol-btn--secondary:hover:not(:disabled) {
+  background: var(--ol-surface-3);
+  color: var(--ol-text-primary);
+}
+.ol-btn--ghost {
+  background: transparent;
+  color: var(--ol-text-muted);
+}
+.ol-btn--ghost:hover:not(:disabled) {
+  background: var(--ol-surface-2);
+  color: var(--ol-text-secondary);
+}
+.ol-btn--danger {
+  background: var(--ol-danger-soft);
+  border-color: var(--ol-danger-border);
+  color: var(--ol-danger);
+}
+.ol-btn--danger:hover:not(:disabled) {
+  background: rgb(248 113 113 / 0.16);
+}
+
+/* Destructive zone — the ONLY place a hard-delete lives, gating delete to draft
+   rules (Option C). A bordered, labelled region so the action reads as weighty. */
+.ol-destructive-zone {
+  border: 1px solid var(--ol-danger-border);
+  border-radius: 0.625rem;
+  padding: 0.625rem 0.75rem;
+}
+.ol-destructive-zone__label {
+  margin: 0 0 0.5rem;
+  font-family: var(--font-geist-mono), monospace;
+  font-size: var(--ol-text-2xs);
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--ol-danger);
+}
+
 /* ---------------------------------------------------------------------------
  * Light "audit" theme — STUB ONLY (Phase 3+). Nothing sets data-theme yet, so
  * this is inert; it exists to prove components can theme without edits. Values
@@ -199,7 +276,7 @@
   --ol-text-secondary: #3f3f46;
   --ol-text-muted: #71717a;
   --ol-text-faint: #a1a1aa;
-  --ol-accent-text: #8f1d2c;
+  --ol-accent-text: var(--accent);
   --ol-accent-soft: rgb(143 29 44 / 0.08);
 }
 
@@ -820,7 +897,7 @@ html {
       box-shadow 140ms ease;
   }
   .product-primary {
-    background: #8f1d2c;
+    background: var(--accent);
     color: white;
   }
   .product-primary:hover { background: #a62b3b; }
@@ -864,7 +941,7 @@ html {
     transition: background-color 140ms ease, color 140ms ease, border-color 140ms ease, transform 130ms var(--ease-out-ui);
   }
   .guided-primary {
-    background: #8f1d2c;
+    background: var(--accent);
     color: white;
     padding: 0.5rem 0.9rem;
     font-size: 0.8125rem;
@@ -1032,7 +1109,7 @@ html {
   border-radius: 999px;
   background: rgb(143 29 44 / 0.13);
   font-size: 0.625rem;
-  color: #d78691;
+  color: var(--ol-accent-text);
   box-shadow: inset 0 0 0 1px rgb(183 91 103 / 0.2);
 }
 
@@ -1168,7 +1245,7 @@ html {
   align-items: center;
   gap: 0.4rem;
   border-radius: 0.5rem;
-  background: #8f1d2c;
+  background: var(--accent);
   padding: 0.5rem 0.95rem;
   font-size: 0.8125rem;
   font-weight: 600;
@@ -1188,7 +1265,7 @@ html {
   display: block;
   height: 100%;
   border-radius: inherit;
-  background: linear-gradient(90deg, #8f1d2c, #b75b67);
+  background: linear-gradient(90deg, var(--accent), #b75b67);
   transition: width 460ms var(--ease-out-ui);
 }
 
@@ -1197,7 +1274,7 @@ html {
   width: 1rem;
   border-radius: 999px;
   border: 2px solid rgb(255 255 255 / 0.2);
-  border-top-color: #d78691;
+  border-top-color: var(--ol-accent-text);
   animation: mini-spin 0.6s linear infinite;
 }
 
@@ -1221,7 +1298,7 @@ html {
   font-size: 0.5rem;
   font-weight: 600;
   letter-spacing: 0.06em;
-  color: #d78691;
+  color: var(--ol-accent-text);
 }
 
 /* Social sign-in buttons + the "or continue with email" divider. */
@@ -1424,7 +1501,7 @@ html {
   justify-content: center;
   gap: 0.625rem;
   border-radius: 0.6875rem;
-  background: #8f1d2c;
+  background: var(--accent);
   padding: 0.75rem 1rem;
   font-size: 0.8125rem;
   font-weight: 600;
@@ -1518,8 +1595,8 @@ html {
 
 .product-shell {
   background:
-    radial-gradient(circle at 55% -10%, rgb(143 29 44 / 0.045), transparent 28rem),
-    #09090a;
+    radial-gradient(circle at 55% -10%, color-mix(in srgb, var(--accent) 5%, transparent), transparent 28rem),
+    var(--ol-surface-0);
 }
 
 .product-skip-link {
@@ -1548,8 +1625,8 @@ html {
   display: none;
   width: 14rem;
   flex-direction: column;
-  border-right: 1px solid rgb(255 255 255 / 0.055);
-  background: rgb(11 11 12 / 0.97);
+  border-right: 1px solid var(--ol-border-subtle);
+  background: var(--ol-surface-1);
   padding: 0.75rem;
 }
 
@@ -1559,10 +1636,10 @@ html {
   align-items: center;
   gap: 0.625rem;
   padding-inline: 0.5rem;
-  font-size: 0.8125rem;
+  font-size: var(--ol-text-sm);
   font-weight: 600;
   letter-spacing: -0.015em;
-  color: #e4e4e7;
+  color: var(--ol-text-primary);
 }
 
 .workspace-switcher-wrap,
@@ -1576,14 +1653,14 @@ html {
   align-items: center;
   gap: 0.625rem;
   border-radius: 0.625rem;
-  background: rgb(255 255 255 / 0.025);
+  background: var(--ol-surface-2);
   padding: 0.5625rem;
-  box-shadow: inset 0 0 0 1px rgb(255 255 255 / 0.055);
-  transition: background-color 140ms ease, box-shadow 140ms ease;
+  border: 1px solid var(--ol-border-subtle);
+  transition: background-color var(--ol-dur) ease, border-color var(--ol-dur) ease;
 }
 .workspace-switcher:hover {
-  background: rgb(255 255 255 / 0.045);
-  box-shadow: inset 0 0 0 1px rgb(255 255 255 / 0.08);
+  background: var(--ol-surface-3);
+  border-color: var(--ol-border-default);
 }
 
 /* ---- Shared popover menu (workspace switcher + account menu) ------------- */
@@ -1592,11 +1669,10 @@ html {
   z-index: 60;
   min-width: 13.5rem;
   border-radius: 0.75rem;
-  background: #141416;
+  background: var(--ol-surface-3);
   padding: 0.3125rem;
-  box-shadow:
-    inset 0 0 0 1px rgb(255 255 255 / 0.08),
-    0 16px 40px rgb(0 0 0 / 0.45);
+  border: 1px solid var(--ol-border-default);
+  box-shadow: var(--ol-elevation-2);
   animation: popover-enter 130ms var(--ease-out-ui) both;
 }
 @keyframes popover-enter {
@@ -1624,7 +1700,7 @@ html {
   font-weight: 500;
   letter-spacing: 0.16em;
   text-transform: uppercase;
-  color: #52525b;
+  color: var(--ol-text-faint);
 }
 
 .popover-item {
@@ -1634,14 +1710,14 @@ html {
   gap: 0.5rem;
   border-radius: 0.5rem;
   padding: 0.4375rem 0.5rem;
-  font-size: 0.75rem;
-  color: #a1a1aa;
+  font-size: var(--ol-text-xs);
+  color: var(--ol-text-secondary);
   text-align: left;
   transition: background-color 130ms ease, color 130ms ease;
 }
 .popover-item:hover:not(:disabled) {
-  background: rgb(255 255 255 / 0.05);
-  color: #f4f4f5;
+  background: var(--ol-surface-2);
+  color: var(--ol-text-primary);
 }
 .popover-item:disabled {
   cursor: default;
@@ -1655,7 +1731,7 @@ html {
   flex: none;
   align-items: center;
   justify-content: center;
-  color: #71717a;
+  color: var(--ol-text-muted);
 }
 .popover-item-glyph svg {
   height: 0.9rem;
@@ -1665,7 +1741,7 @@ html {
 .popover-divider {
   margin: 0.3125rem 0.25rem;
   height: 1px;
-  background: rgb(255 255 255 / 0.07);
+  background: var(--ol-border-subtle);
 }
 
 .account-popover-avatar {
@@ -1680,7 +1756,7 @@ html {
   font-family: var(--font-geist-mono), monospace;
   font-size: 0.75rem;
   font-weight: 600;
-  color: #d78691;
+  color: var(--ol-accent-text);
   box-shadow: inset 0 0 0 1px rgb(183 91 103 / 0.2);
 }
 
@@ -1739,7 +1815,7 @@ html {
   font-family: var(--font-geist-mono), monospace;
   font-size: 0.9rem;
   font-weight: 600;
-  color: #d78691;
+  color: var(--ol-accent-text);
   box-shadow: inset 0 0 0 1px rgb(183 91 103 / 0.2);
 }
 
@@ -1825,7 +1901,7 @@ html {
   transition: background-color 160ms ease;
 }
 .settings-toggle-on {
-  background: #8f1d2c;
+  background: var(--accent);
   box-shadow: inset 0 0 0 1px rgb(183 91 103 / 0.5);
 }
 .settings-toggle-knob {
@@ -1854,7 +1930,7 @@ html {
   font-family: var(--font-geist-mono), monospace;
   font-size: 0.625rem;
   font-weight: 600;
-  color: #d78691;
+  color: var(--ol-accent-text);
   box-shadow: inset 0 0 0 1px rgb(183 91 103 / 0.18);
 }
 
@@ -1865,7 +1941,7 @@ html {
   font-weight: 500;
   letter-spacing: 0.16em;
   text-transform: uppercase;
-  color: #3f3f46;
+  color: var(--ol-text-faint);
 }
 
 .product-nav {
@@ -1877,18 +1953,18 @@ html {
 .product-nav a {
   position: relative;
   display: flex;
-  height: 2rem;
+  height: 2.125rem;
   align-items: center;
   gap: 0.625rem;
   border-radius: 0.5rem;
   padding-inline: 0.625rem;
-  font-size: 0.75rem;
-  color: #71717a;
-  transition: background-color 140ms ease, color 140ms ease;
+  font-size: var(--ol-text-sm);
+  color: var(--ol-text-muted);
+  transition: background-color var(--ol-dur) ease, color var(--ol-dur) ease;
 }
 .product-nav a:not(.product-nav-active):hover {
-  background: rgb(255 255 255 / 0.035);
-  color: #a1a1aa;
+  background: var(--ol-surface-2);
+  color: var(--ol-text-secondary);
 }
 
 .product-nav a:focus-visible,
@@ -1901,23 +1977,27 @@ html {
 }
 
 .product-nav a.product-nav-active {
-  background: rgb(255 255 255 / 0.055);
-  color: #e4e4e7;
+  background: var(--ol-surface-2);
+  color: var(--ol-text-primary);
 }
 
+/* Premium infra-console signature: a left accent bar marks the active
+   destination instead of a small right-hand dot. */
 .product-nav-indicator {
   position: absolute;
-  right: 0.4375rem;
-  height: 0.25rem;
-  width: 0.25rem;
+  left: -0.75rem;
+  top: 50%;
+  height: 1rem;
+  width: 2px;
+  transform: translateY(-50%);
   border-radius: 999px;
-  background: #b75b67;
-  box-shadow: 0 0 0 3px rgb(183 91 103 / 0.09);
+  background: var(--accent);
+  box-shadow: 0 0 8px color-mix(in srgb, var(--accent) 55%, transparent);
 }
 
 .product-sidebar-footer {
   margin-top: auto;
-  border-top: 1px solid rgb(255 255 255 / 0.055);
+  border-top: 1px solid var(--ol-border-subtle);
   padding-top: 0.625rem;
 }
 
@@ -1929,7 +2009,7 @@ html {
   border-radius: 0.5rem;
   padding-inline: 0.625rem;
   font-size: 0.6875rem;
-  color: #a1a1aa;
+  color: var(--ol-text-secondary);
   transition: background-color 140ms ease, color 140ms ease;
 }
 
@@ -1948,11 +2028,11 @@ html {
   align-items: center;
   justify-content: center;
   border-radius: 0.4375rem;
-  background: rgb(255 255 255 / 0.055);
+  background: var(--ol-accent-soft);
   font-family: var(--font-geist-mono), monospace;
   font-size: 0.625rem;
-  color: #a1a1aa;
-  box-shadow: inset 0 0 0 1px rgb(255 255 255 / 0.07);
+  color: var(--ol-accent-text);
+  box-shadow: inset 0 0 0 1px var(--ol-accent-border);
 }
 
 .product-avatar {
@@ -1967,7 +2047,7 @@ html {
   align-items: center;
   justify-content: center;
   border-radius: 0.375rem;
-  color: #52525b;
+  color: var(--ol-text-faint);
   transition: background-color 140ms ease, color 140ms ease;
 }
 
@@ -1980,8 +2060,8 @@ html {
   height: 0.75rem;
   width: 0.75rem;
   border-radius: 999px;
-  border: 1px solid rgb(255 255 255 / 0.14);
-  border-top-color: #d4d4d8;
+  border: 1px solid var(--ol-border-strong);
+  border-top-color: var(--ol-text-secondary);
   animation: mini-spin 650ms linear infinite;
 }
 
@@ -1997,8 +2077,8 @@ html {
   height: 3rem;
   align-items: center;
   justify-content: space-between;
-  border-bottom: 1px solid rgb(255 255 255 / 0.05);
-  background: rgb(9 9 10 / 0.82);
+  border-bottom: 1px solid var(--ol-border-subtle);
+  background: color-mix(in srgb, var(--ol-surface-0) 82%, transparent);
   padding-inline: 1rem;
   backdrop-filter: blur(14px);
 }
@@ -2009,12 +2089,12 @@ html {
   align-items: center;
   gap: 0.375rem;
   border-radius: 0.4375rem;
-  background: rgb(255 255 255 / 0.045);
+  background: var(--ol-surface-2);
   padding-inline: 0.625rem;
-  font-size: 0.625rem;
-  color: #a1a1aa;
-  box-shadow: inset 0 0 0 1px rgb(255 255 255 / 0.065);
-  transition: background-color 140ms ease, color 140ms ease, transform 120ms var(--ease-out-ui);
+  font-size: var(--ol-text-2xs);
+  color: var(--ol-text-secondary);
+  border: 1px solid var(--ol-border-subtle);
+  transition: background-color var(--ol-dur) ease, color var(--ol-dur) ease, transform var(--ol-dur-fast) var(--ease-out-ui);
 }
 
 .topbar-action:active {
@@ -2041,8 +2121,8 @@ html {
   z-index: 40;
   display: grid;
   grid-template-columns: repeat(5, minmax(0, 1fr));
-  border-top: 1px solid rgb(255 255 255 / 0.07);
-  background: rgb(11 11 12 / 0.94);
+  border-top: 1px solid var(--ol-border-subtle);
+  background: color-mix(in srgb, var(--ol-surface-1) 94%, transparent);
   padding: 0.35rem 0.25rem max(0.35rem, env(safe-area-inset-bottom));
   backdrop-filter: blur(16px);
 }
@@ -2056,11 +2136,11 @@ html {
   gap: 0.2rem;
   border-radius: 0.5rem;
   font-size: 0.5rem;
-  color: #52525b;
+  color: var(--ol-text-faint);
 }
 
 .product-mobile-nav a.product-mobile-active {
-  color: #e4e4e7;
+  color: var(--ol-text-primary);
 }
 
 .workspace-page-header {
@@ -2073,15 +2153,15 @@ html {
   font-size: 1.65rem;
   font-weight: 600;
   letter-spacing: -0.035em;
-  color: #f4f4f5;
+  color: var(--ol-text-primary);
 }
 
 .workspace-page-header p {
   margin-top: 0.45rem;
   max-width: 42rem;
-  font-size: 0.8125rem;
+  font-size: var(--ol-text-sm);
   line-height: 1.55;
-  color: #71717a;
+  color: var(--ol-text-muted);
 }
 
 .workspace-eyebrow {
@@ -2091,7 +2171,7 @@ html {
   font-weight: 500;
   letter-spacing: 0.16em;
   text-transform: uppercase;
-  color: #a64b58;
+  color: var(--ol-accent-text);
 }
 
 .dashboard-command-row {
@@ -2263,7 +2343,7 @@ html {
   align-items: center;
   gap: 0.4rem;
   border-radius: 0.5rem;
-  background: #8f1d2c;
+  background: var(--accent);
   padding: 0.45rem 0.85rem;
   font-size: 0.75rem;
   font-weight: 600;
@@ -2316,7 +2396,7 @@ html {
   display: block;
   height: 100%;
   border-radius: inherit;
-  background: linear-gradient(90deg, #8f1d2c, #b75b67);
+  background: linear-gradient(90deg, var(--accent), #b75b67);
   transition: width 420ms var(--ease-out-ui);
 }
 
@@ -2394,7 +2474,7 @@ html {
   align-items: center;
   gap: 0.4rem;
   border-radius: 0.625rem;
-  background: #8f1d2c;
+  background: var(--accent);
   padding: 0.5rem 0.95rem;
   font-size: 0.8125rem;
   font-weight: 600;
@@ -2744,7 +2824,7 @@ html {
   font-size: 0.6875rem;
   letter-spacing: 0.22em;
   text-transform: uppercase;
-  color: #d78691;
+  color: var(--ol-accent-text);
 }
 .roadmap-scroll-hint {
   display: inline-flex;
@@ -2789,7 +2869,7 @@ html {
   inset: 0 0 auto 0;
   height: var(--progress);
   border-radius: inherit;
-  background: linear-gradient(180deg, #8f1d2c, #d78691 55%, rgb(183 91 103 / 0.08));
+  background: linear-gradient(180deg, var(--accent), #d78691 55%, rgb(183 91 103 / 0.08));
   box-shadow: 0 0 24px rgb(183 91 103 / 0.45);
   transition: height 120ms linear;
 }
@@ -2931,7 +3011,7 @@ html {
   font-size: 0.625rem;
   letter-spacing: 0.16em;
   text-transform: uppercase;
-  color: #d78691;
+  color: var(--ol-accent-text);
 }
 .roadmap-solution p {
   margin-top: 0.35rem;
