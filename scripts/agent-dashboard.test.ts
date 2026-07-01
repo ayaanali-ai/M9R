@@ -28,8 +28,28 @@ const SHELL = "src/components/product/ProductShell.tsx";
 // Routing
 // ---------------------------------------------------------------------------
 
-test("/dashboard routes to the agent command center", () => {
-  assert.match(read("src/app/dashboard/page.tsx"), /redirect\(["']\/dashboard\/agents["']\)/);
+test("/dashboard renders the cross-agent Overview command center", () => {
+  const page = read("src/app/dashboard/page.tsx");
+  // Phase 4: the bare redirect was replaced by a real Overview built from the
+  // shared owner-scoped loader (status strip + live runs + needs-approval).
+  assert.match(page, /loadWorkspaceOverview\(\)/);
+  assert.match(page, /<DashboardOverview\b/);
+  assert.ok(!/redirect\(/.test(page), "the dashboard root is now an Overview, not a redirect");
+});
+
+test("dashboard nav includes an Overview entry at the dashboard root", () => {
+  const shell = read(SHELL);
+  assert.match(shell, /\["\/dashboard", "Overview", "grid"\]/);
+  // The root Overview must match exactly, not on every /dashboard/* subpage.
+  assert.match(shell, /href === "\/dashboard" \? pathname === "\/dashboard"/);
+});
+
+test("the Overview live-runs panel is status-only and never shows secrets", () => {
+  const panel = read("src/components/product/LiveRunsPanel.tsx");
+  assert.match(panel, /\/api\/agent\/runs/);
+  for (const banned of ["token_hash", "setup_code", "claim_url", "one_time_token", "source_code", "session_text"]) {
+    assert.ok(!panel.includes(banned), `live panel must not reference "${banned}"`);
+  }
 });
 
 // ---------------------------------------------------------------------------

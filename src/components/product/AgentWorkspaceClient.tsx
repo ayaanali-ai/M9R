@@ -3,6 +3,7 @@
 import { type FormEvent, useMemo, useState } from "react";
 import { useRouter } from "next/navigation";
 import PromoteRuleButton from "@/components/product/PromoteRuleButton";
+import LiveRunsPanel from "@/components/product/LiveRunsPanel";
 import { Button, StatusLozenge, Surface, Meta, type LozengeTone } from "@/components/product/WorkspaceUI";
 import type { AgentView, WorkspaceStatus, WsRule, WsRun, WsSession, AgentKindKey } from "@/lib/agent-workspace-data";
 
@@ -334,7 +335,7 @@ function AgentDetail({ agent, tab, activeRules, proof, demoProof, demoLabel }: {
 
       <div className="mt-5">
         {tab === "now" && <NowTab agent={agent} />}
-        {tab === "runs" && <RunsList runs={agent.runs} emptyHint="No runs for this agent yet. Start one with npx oathlock run start." />}
+        {tab === "runs" && <LiveRunsPanel initialRuns={agent.runs} agentKind={agent.key} emptyHint="No runs for this agent yet. Start one with npx oathlock run start." />}
         {tab === "evidence" && <EvidenceList sessions={agent.sessions} />}
         {tab === "rules" && <RulesTab reviewRules={agent.reviewRules} activeRules={activeRules} agent={agent} />}
         {tab === "proof" && <ProofTab proof={proof} demoProof={demoProof} demoLabel={demoLabel} />}
@@ -372,7 +373,7 @@ function AllAgentsDetail({ tab, agents, allRuns, allSessions, activeRules, proof
             ))}
           </div>
         )}
-        {tab === "runs" && <RunsList runs={allRuns} emptyHint="No runs yet. Start one with npx oathlock run start." />}
+        {tab === "runs" && <LiveRunsPanel initialRuns={allRuns} emptyHint="No runs yet. Start one with npx oathlock run start." />}
         {tab === "evidence" && <EvidenceList sessions={allSessions} />}
         {tab === "rules" && <RulesTab reviewRules={agents.flatMap((a) => a.reviewRules)} activeRules={activeRules} />}
         {tab === "proof" && <ProofTab proof={proof} demoProof={demoProof} demoLabel={demoLabel} />}
@@ -413,37 +414,6 @@ function NowTab({ agent }: { agent: AgentView }) {
       </MiniPanel>
     </div>
   );
-}
-
-function RunsList({ runs, emptyHint }: { runs: WsRun[]; emptyHint: string }) {
-  if (runs.length === 0) return <Empty>{emptyHint}</Empty>;
-  return (
-    <div className="space-y-2">
-      {runs.map((r) => (
-        <Surface key={r.id} variant="row" className="p-3">
-          <div className="flex items-start justify-between gap-2">
-            <div className="truncate text-sm text-[color:var(--ol-text-primary)]">{r.task_title || "Run"}</div>
-            <StatusLozenge tone={runTone(r.status)}>{r.status}</StatusLozenge>
-          </div>
-          <Meta className="mt-1.5">
-            <span>run {short(r.id)}</span>
-            <span>{r.current_phase ? `phase: ${r.current_phase}` : "—"}</span>
-            <span>{r.rules_loaded_count} rules loaded</span>
-            <span>seen {rel(r.last_seen_at)}</span>
-          </Meta>
-        </Surface>
-      ))}
-    </div>
-  );
-}
-
-/** Map a run status to a lozenge tone — semantic only where it means something. */
-function runTone(status: string): LozengeTone {
-  if (/complete|done/i.test(status)) return "ok";
-  if (/fail|error/i.test(status)) return "danger";
-  if (/wait|review/i.test(status)) return "warn";
-  if (/work|run|submit/i.test(status)) return "info";
-  return "neutral";
 }
 
 function EvidenceList({ sessions }: { sessions: WsSession[] }) {

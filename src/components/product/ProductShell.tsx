@@ -12,12 +12,19 @@ import type { ProjectItem } from "@/lib/projects-service";
 // Primary workspace navigation, organized by what the user does. Agent Workspace
 // is the flagship product area; the rest are clear destinations, not DB nouns.
 const items = [
+  ["/dashboard", "Overview", "grid"],
   ["/dashboard/agents", "Agent Workspace", "agent"],
   ["/dashboard/workspace-rules", "Rules", "rule"],
   ["/dashboard/traces", "Evidence", "evidence"],
   ["/dashboard/projects", "Projects", "projects"],
   ["/dashboard/settings", "Settings", "settings"],
 ] as const;
+
+// The Overview lives at the dashboard root, so it must match EXACTLY — a
+// startsWith("/dashboard/") check would light it up on every subpage.
+function isNavActive(href: string, pathname: string): boolean {
+  return href === "/dashboard" ? pathname === "/dashboard" : pathname === href || pathname.startsWith(href + "/");
+}
 
 export default function ProductShell({
   email,
@@ -35,9 +42,7 @@ export default function ProductShell({
   const pathname = usePathname();
   const router = useRouter();
   const [signingOut, setSigningOut] = useState(false);
-  const activeItem =
-    items.find(([href]) => (pathname === href || pathname.startsWith(href + "/"))) ??
-    items[0];
+  const activeItem = items.find(([href]) => isNavActive(href, pathname)) ?? items[0];
   const initial = email.trim().charAt(0).toUpperCase() || "O";
   const activeWorkspaceName =
     projects.find((p) => p.id === activeProjectId)?.name ?? projects[0]?.name ?? "Default workspace";
@@ -67,7 +72,7 @@ export default function ProductShell({
         <div className="product-nav-label">Workspace</div>
         <nav className="product-nav" aria-label="Workspace navigation">
           {items.map(([href, label, icon]) => {
-            const active = pathname === href || pathname.startsWith(href + "/");
+            const active = isNavActive(href, pathname);
             return (
               <Link
                 key={href}
@@ -128,7 +133,7 @@ export default function ProductShell({
 
       <nav className="product-mobile-nav" aria-label="Mobile workspace navigation">
         {items.map(([href, label, icon]) => {
-          const active = pathname === href || pathname.startsWith(href + "/");
+          const active = isNavActive(href, pathname);
           return (
             <Link
               key={href}

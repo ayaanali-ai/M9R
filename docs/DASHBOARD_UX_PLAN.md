@@ -48,13 +48,10 @@ agent-first operating workspace. Organized by user workflow:
 - Tests: `agent-workspace-data.test.ts` (pure attribution/readiness) and an
   updated `agent-dashboard.test.ts` (structure + legacy/synthetic safety + nav).
 
-### Deferred from Phase 1 (follow-ups)
+### Deferred from Phase 1 (follow-ups) — DELIVERED in Phase 4
 
-- Live polling inside the Runs tab (the previous `AgentRunsLive` 7s poll). The
-  workspace currently server-renders and `router.refresh()`es after promotion.
-  Re-introduce per-agent live phase polling as an enhancement.
-- A dedicated `/dashboard` Overview page (today `/dashboard` redirects to the
-  Agent Workspace).
+- ~~Live polling inside the Runs tab~~ — done (see Phase 4).
+- ~~A dedicated `/dashboard` Overview page~~ — done (see Phase 4).
 
 ## Phase 2 — Rules & Evidence pages
 
@@ -92,6 +89,28 @@ Original Phase 3 checklist (all addressed):
 - Subtle hover/press/disabled/loading states; collapsible sections everywhere.
 - Cohesive empty states and spacing; reduce bordered-box density.
 - Audit `/dashboard/projects` and `/dashboard/settings` bodies for clutter.
+
+## Phase 4 — Live runs & Overview (DONE in this pass)
+
+The operational heartbeat layer, closing the two Phase 1 follow-ups.
+
+- **Live runs in the Runs tab**: `LiveRunsPanel` (new) polls `/api/agent/runs`
+  every 7s and renders on the `ol-*` system (`ol-row`, `StatusLozenge`, `Meta`).
+  It replaces the orphaned, un-tokenized `AgentRunsLive` (deleted) and is wired
+  into the Agent Workspace Runs tab — all-agents (unfiltered) and per-agent
+  (filtered by normalized `agent_kind`). Server-rendered runs seed it so there's
+  no empty flash before the first poll.
+- **`/dashboard` Overview** (new): the bare `redirect("/dashboard/agents")` is
+  replaced by a real cross-agent command center — status strip, live runs, a
+  "Needs approval" roll-up, and Run B readiness per agent, each deep-linking into
+  the Agent Workspace. Built from `loadWorkspaceOverview()`, a lean loader that
+  reuses the SAME pure model (`buildAgentViews` / `buildWorkspaceStatus`) and
+  owner-scoped rows; `dashboard/agents/page.tsx` is left untouched.
+- **Nav**: an "Overview" entry is added at the dashboard root, with exact-match
+  active state (`/dashboard` no longer lights up on every `/dashboard/*` page).
+
+Telemetry stays status-only (phase, rules-loaded count, session-submitted) and
+never renders source or secrets — the API never returns them.
 
 ## Non-negotiables (unchanged by UX work)
 
