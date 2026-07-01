@@ -282,16 +282,19 @@ function buildVerdict(
   ruleHealthSnapshotUnavailable: boolean,
   behaviorSnapshotUnavailable: boolean,
 ): string {
-  const parts: string[] = [ruleHealthHeadline(rh, ruleHealthSnapshotUnavailable)];
+  const parts: string[] = [];
+  appendVerdictPart(parts, ruleHealthHeadline(rh, ruleHealthSnapshotUnavailable));
 
   // Behavioral counts are only meaningful when both snapshots were recovered.
-  parts.push(
+  appendVerdictPart(
+    parts,
     behaviorSnapshotUnavailable
       ? BEHAVIOR_SNAPSHOT_UNAVAILABLE_MESSAGE
       : buildBehaviorVerdictSummary(behavioral, quality),
   );
 
-  parts.push(
+  appendVerdictPart(
+    parts,
     usage.available
       ? "Token/cost figures are compared from recorded usage metadata below."
       : USAGE_UNAVAILABLE_MESSAGE,
@@ -300,11 +303,28 @@ function buildVerdict(
   // Quality is reported from its own message: presence-only when both runs have
   // signals, an honest "not compared" when asymmetric, and the unjudgeable copy
   // when neither does. It NEVER asserts the rule improved quality.
-  parts.push(quality.message ?? QUALITY_UNJUDGEABLE_MESSAGE);
+  appendVerdictPart(parts, quality.message ?? QUALITY_UNJUDGEABLE_MESSAGE);
 
   const verdict = parts.join(" ");
   assertNoOverclaim(verdict);
   return verdict;
+}
+
+function appendVerdictPart(parts: string[], part: string): void {
+  const clean = part.trim();
+  if (!clean) return;
+  const previous = parts[parts.length - 1];
+  if (previous && firstSentence(previous) === firstSentence(clean)) {
+    parts[parts.length - 1] = clean;
+    return;
+  }
+  parts.push(clean);
+}
+
+function firstSentence(text: string): string {
+  const trimmed = text.trim();
+  const match = trimmed.match(/^[^.!?]+[.!?]/);
+  return (match ? match[0] : trimmed).trim();
 }
 
 function buildBehaviorVerdictSummary(

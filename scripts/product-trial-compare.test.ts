@@ -64,6 +64,10 @@ function assertNoOverclaim(text: string) {
   }
 }
 
+function countOccurrences(text: string, needle: string): number {
+  return text.split(needle).length - 1;
+}
+
 // ---------------------------------------------------------------------------
 // Usage
 // ---------------------------------------------------------------------------
@@ -172,6 +176,44 @@ test("verification alone does not produce behavior-improved verdict", () => {
   assert.equal(c.behavioral_delta.find((m) => m.key === "verification")!.change, "improved");
   assert.ok(!c.honest_verdict.includes("Behavior appears improved"));
   assert.ok(c.honest_verdict.includes("Evidence is mixed or insufficient."));
+  assertNoOverclaim(c.honest_verdict);
+});
+
+test("needs-review rule health does not duplicate the mixed/insufficient verdict lead", () => {
+  const c = buildProductTrialComparison(
+    input({
+      ruleHealth: { evaluated: true, dominant: "needs_review", items: [{ status: "needs_review", title: "Review manually" }] },
+      before: stats({ failedCommands: 0, toolCalls: 0, changedFiles: 0, verificationPresent: false }),
+      after: stats({ failedCommands: 2, toolCalls: 4, changedFiles: 1, verificationPresent: true }),
+      qualityBefore: null,
+      qualityAfter: { testsPassed: true },
+    }),
+  );
+
+  assert.ok(
+    !c.honest_verdict.includes("Evidence is mixed or insufficient. Evidence is mixed or insufficient."),
+  );
+  assert.equal(countOccurrences(c.honest_verdict, "Evidence is mixed or insufficient."), 1);
+  assert.equal(
+    c.honest_verdict,
+    "Evidence is mixed or insufficient. The later run includes objective verification signals and no observed retry/edit-thrash regression, but the baseline lacks comparable output-quality signals. This is an observed difference between two sessions, not proof that rules changed the outcome. Usage comparison unavailable because one or both sessions did not include token/cost metadata. Output quality signals were present for the later run, but the baseline lacks comparable objective signals, so output quality was not compared.",
+  );
+  assertNoOverclaim(c.honest_verdict);
+});
+
+test("repeated verdict lead phrases are not duplicated", () => {
+  const c = buildProductTrialComparison(
+    input({
+      ruleHealth: { evaluated: true, dominant: "needs_review", items: [{ status: "needs_review" }] },
+      before: stats({ verificationPresent: false }),
+      after: stats({ verificationPresent: true }),
+      qualityBefore: null,
+      qualityAfter: { buildPassed: true },
+    }),
+  );
+
+  const firstSentence = c.honest_verdict.match(/^[^.!?]+[.!?]/)?.[0] ?? "";
+  assert.equal(countOccurrences(c.honest_verdict, firstSentence), 1);
   assertNoOverclaim(c.honest_verdict);
 });
 
