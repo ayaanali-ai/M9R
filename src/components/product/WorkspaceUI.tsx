@@ -9,6 +9,66 @@
  */
 
 /**
+ * Button — the single button primitive. Four roles, one accent:
+ *  - `primary`   maroon; reserved for promote / brand (at most one per view)
+ *  - `secondary` quiet surface + hairline (the default action)
+ *  - `ghost`     text-only (cancel / dismiss)
+ *  - `danger`    destructive; only ever rendered inside <DestructiveZone/>
+ * Press-scale and motion are token-driven so every button feels the same.
+ * `icon` / `iconRight` take a ReactNode (the app uses inline SVGs, not a
+ * webfont). Behaviorally a plain <button>, so it drops into existing handlers.
+ */
+export type ButtonVariant = "primary" | "secondary" | "ghost" | "danger";
+
+export function Button({
+  variant = "secondary",
+  size,
+  icon,
+  iconRight,
+  className = "",
+  children,
+  type = "button",
+  ...rest
+}: {
+  variant?: ButtonVariant;
+  size?: "sm";
+  icon?: React.ReactNode;
+  iconRight?: React.ReactNode;
+} & React.ButtonHTMLAttributes<HTMLButtonElement>) {
+  const cls = ["ol-btn", `ol-btn--${variant}`, size === "sm" ? "ol-btn--sm" : "", className]
+    .filter(Boolean)
+    .join(" ");
+  return (
+    <button type={type} className={cls} {...rest}>
+      {icon}
+      {children}
+      {iconRight}
+    </button>
+  );
+}
+
+/**
+ * DestructiveZone — a bordered, labelled region that is the ONLY place a
+ * hard-delete action is allowed to live (Option C: delete is gated to draft
+ * rules). Wrapping the delete button here makes the consequence read as weighty
+ * and keeps destructive actions out of the normal action row.
+ */
+export function DestructiveZone({
+  label = "Destructive — drafts only",
+  children,
+}: {
+  label?: string;
+  children: React.ReactNode;
+}) {
+  return (
+    <div className="ol-destructive-zone">
+      <p className="ol-destructive-zone__label">{label}</p>
+      {children}
+    </div>
+  );
+}
+
+/**
  * StatusLozenge — the single pill primitive. `tone` maps to the rule lifecycle
  * (active / draft / review / archived) and to genuine semantic states
  * (ok / warn / danger / info); `neutral` is the quiet default. A `dot` is opt-in
