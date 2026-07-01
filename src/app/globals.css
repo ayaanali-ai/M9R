@@ -29,6 +29,180 @@
   --font-mono: var(--font-geist-mono);
 }
 
+/* ===========================================================================
+ * OathLock design tokens — Phase 1 ("Instrument")
+ * ---------------------------------------------------------------------------
+ * A SEMANTIC token layer so components never hardcode hex. This is the single
+ * foundation the Agent Workspace, Rule Registry, and provenance views build on.
+ *
+ * Discipline encoded here:
+ *  - Elevation reads through SURFACE LIGHTNESS + hairline borders, not the old
+ *    "inset glow on every card". Real shadow is reserved for genuinely raised
+ *    things (inspector, menus).
+ *  - ONE accent (maroon) for brand / active / promote. Semantic colors
+ *    (ok/warn/danger/info) exist but are used ONLY where the meaning is real.
+ *  - Nothing meaningful renders below 12px; 13–14px is the calm base.
+ *
+ * Dark-first. A future audit/light theme overrides the SAME names under
+ * [data-theme="light"] (stub at the bottom) — no component edits required.
+ * ======================================================================== */
+:root {
+  /* Surface tiers — elevation by lightness, low → high. */
+  --ol-surface-0: #09090a; /* app background */
+  --ol-surface-1: #0d0d0f; /* panels / sections */
+  --ol-surface-2: #131316; /* raised rows / cards */
+  --ol-surface-3: #17171b; /* inspector / menus (elevated) */
+
+  /* Hairline borders — the default separator (replaces inset-glow cards). */
+  --ol-border-subtle: rgb(255 255 255 / 0.06);
+  --ol-border-default: rgb(255 255 255 / 0.09);
+  --ol-border-strong: rgb(255 255 255 / 0.14);
+
+  /* Text tiers — hierarchy through weight + tier, not color. */
+  --ol-text-primary: #f4f4f5;
+  --ol-text-secondary: #a1a1aa;
+  --ol-text-muted: #71717a;
+  --ol-text-faint: #52525b;
+
+  /* Accent — single jewel accent (brand / active / promote). */
+  --ol-accent: #8f1d2c;
+  --ol-accent-hover: #a62b3b;
+  --ol-accent-text: #f3b7be; /* accent-tinted text legible on dark */
+  --ol-accent-soft: rgb(143 29 44 / 0.16);
+  --ol-accent-border: rgb(143 29 44 / 0.42);
+
+  /* Semantic states — meaning only (e.g. Rule Health followed/violated). */
+  --ol-ok: #34d399;
+  --ol-ok-soft: rgb(52 211 153 / 0.10);
+  --ol-ok-border: rgb(52 211 153 / 0.22);
+  --ol-warn: #fbbf24;
+  --ol-warn-soft: rgb(251 191 36 / 0.10);
+  --ol-warn-border: rgb(251 191 36 / 0.22);
+  --ol-danger: #f87171;
+  --ol-danger-soft: rgb(248 113 113 / 0.10);
+  --ol-danger-border: rgb(248 113 113 / 0.24);
+  --ol-info: #60a5fa;
+  --ol-info-soft: rgb(96 165 250 / 0.10);
+  --ol-info-border: rgb(96 165 250 / 0.22);
+
+  /* Elevation — reserved for genuinely raised surfaces. */
+  --ol-elevation-1: 0 1px 2px rgb(0 0 0 / 0.40);
+  --ol-elevation-2: 0 16px 40px rgb(0 0 0 / 0.45);
+
+  /* Type scale — calm base; 11px is metadata/receipts only. */
+  --ol-text-2xs: 0.6875rem; /* 11px */
+  --ol-text-xs: 0.75rem; /* 12px */
+  --ol-text-sm: 0.8125rem; /* 13px — base UI text */
+  --ol-text-base: 0.875rem; /* 14px — reading text */
+  --ol-text-md: 1rem; /* 16px */
+  --ol-text-lg: 1.25rem; /* 20px */
+
+  /* Motion durations (eases are defined above as --ease-*-ui). */
+  --ol-dur-fast: 120ms;
+  --ol-dur: 160ms;
+  --ol-dur-slow: 240ms;
+}
+
+/* ---------------------------------------------------------------------------
+ * Phase 1 primitives — plain classes consumed by the WorkspaceUI components.
+ * Additive: existing screens are untouched until Phases 2–4 adopt these.
+ * ------------------------------------------------------------------------- */
+.ol-panel {
+  background: var(--ol-surface-1);
+  border: 1px solid var(--ol-border-subtle);
+  border-radius: 0.75rem;
+}
+.ol-row {
+  background: var(--ol-surface-2);
+  border: 1px solid var(--ol-border-subtle);
+  border-radius: 0.625rem;
+}
+.ol-elevated {
+  background: var(--ol-surface-3);
+  border: 1px solid var(--ol-border-default);
+  box-shadow: var(--ol-elevation-2);
+  border-radius: 0.75rem;
+}
+.ol-num {
+  font-variant-numeric: tabular-nums;
+}
+.ol-mono {
+  font-family: var(--font-geist-mono), monospace;
+}
+
+/* Status lozenge — the ONE pill primitive replacing scattered ad-hoc pills. */
+.ol-lozenge {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.375rem;
+  border-radius: 0.375rem;
+  border: 1px solid var(--ol-border-subtle);
+  background: var(--ol-surface-2);
+  padding: 0.125rem 0.5rem;
+  font-size: var(--ol-text-2xs);
+  font-weight: 500;
+  line-height: 1.45;
+  color: var(--ol-text-secondary);
+  white-space: nowrap;
+}
+.ol-lozenge__dot {
+  width: 0.375rem;
+  height: 0.375rem;
+  border-radius: 9999px;
+  background: currentColor;
+  flex: none;
+}
+.ol-lozenge--active {
+  color: var(--ol-accent-text);
+  border-color: var(--ol-accent-border);
+  background: var(--ol-accent-soft);
+}
+.ol-lozenge--ok {
+  color: var(--ol-ok);
+  border-color: var(--ol-ok-border);
+  background: var(--ol-ok-soft);
+}
+.ol-lozenge--warn {
+  color: var(--ol-warn);
+  border-color: var(--ol-warn-border);
+  background: var(--ol-warn-soft);
+}
+.ol-lozenge--danger {
+  color: var(--ol-danger);
+  border-color: var(--ol-danger-border);
+  background: var(--ol-danger-soft);
+}
+.ol-lozenge--info {
+  color: var(--ol-info);
+  border-color: var(--ol-info-border);
+  background: var(--ol-info-soft);
+}
+.ol-lozenge--muted {
+  color: var(--ol-text-muted);
+  background: transparent;
+}
+
+/* ---------------------------------------------------------------------------
+ * Light "audit" theme — STUB ONLY (Phase 3+). Nothing sets data-theme yet, so
+ * this is inert; it exists to prove components can theme without edits. Values
+ * are provisional and will be tuned when the audit theme actually ships.
+ * ------------------------------------------------------------------------- */
+[data-theme="light"] {
+  --ol-surface-0: #ffffff;
+  --ol-surface-1: #fafafa;
+  --ol-surface-2: #f4f4f5;
+  --ol-surface-3: #ffffff;
+  --ol-border-subtle: rgb(0 0 0 / 0.08);
+  --ol-border-default: rgb(0 0 0 / 0.12);
+  --ol-border-strong: rgb(0 0 0 / 0.18);
+  --ol-text-primary: #18181b;
+  --ol-text-secondary: #3f3f46;
+  --ol-text-muted: #71717a;
+  --ol-text-faint: #a1a1aa;
+  --ol-accent-text: #8f1d2c;
+  --ol-accent-soft: rgb(143 29 44 / 0.08);
+}
+
 body {
   background: var(--background);
   color: var(--foreground);
