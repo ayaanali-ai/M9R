@@ -94,19 +94,19 @@ function AccountSection({ email, userId, initial }: { email: string; userId: str
       <div className="flex items-center gap-3.5">
         <span className="settings-avatar">{initial}</span>
         <div className="min-w-0">
-          <div className="truncate text-sm font-medium text-zinc-200">{email}</div>
-          <div className="text-[11px] text-zinc-600">Personal account</div>
+          <div className="truncate text-[13px] font-medium text-[color:var(--ol-text-primary)]">{email}</div>
+          <div className="text-[12px] text-[color:var(--ol-text-muted)]">Personal account</div>
         </div>
       </div>
 
-      <dl className="mt-5 space-y-3.5 border-t border-white/[0.06] pt-5 text-sm">
+      <dl className="mt-5 space-y-3.5 border-t border-[color:var(--ol-border-subtle)] pt-5 text-[13px]">
         <Row label="Email">
-          <span className="text-zinc-300">{email}</span>
+          <span className="text-[color:var(--ol-text-secondary)]">{email}</span>
         </Row>
         <Row label="User ID">
           <div className="flex items-center gap-2">
-            <span className="break-all font-mono text-xs text-zinc-500">{userId}</span>
-            <button onClick={copyId} className="settings-mini-btn">
+            <span className="ol-mono break-all text-[12px] text-[color:var(--ol-text-muted)]">{userId}</span>
+            <button onClick={copyId} className="ol-btn ol-btn--secondary ol-btn--sm">
               {copied ? "Copied" : "Copy"}
             </button>
           </div>
@@ -114,18 +114,18 @@ function AccountSection({ email, userId, initial }: { email: string; userId: str
       </dl>
 
       {/* Workspace repair — idempotent guarantee that a Default workspace exists. */}
-      <div className="mt-5 flex flex-wrap items-center justify-between gap-3 border-t border-white/[0.06] pt-5">
+      <div className="mt-5 flex flex-wrap items-center justify-between gap-3 border-t border-[color:var(--ol-border-subtle)] pt-5">
         <div>
-          <div className="text-sm text-zinc-200">Default workspace</div>
-          <p className="mt-0.5 text-[11px] text-zinc-600">
+          <div className="text-[13px] text-[color:var(--ol-text-primary)]">Default workspace</div>
+          <p className="mt-0.5 text-[12px] text-[color:var(--ol-text-muted)]">
             Ensure your account has a workspace for traces and rules. Safe to run anytime.
           </p>
         </div>
-        <button onClick={ensureDefaultWorkspace} disabled={ensuring} className="settings-btn">
-          {ensuring ? "Checking…" : "Ensure Default Workspace"}
+        <button onClick={ensureDefaultWorkspace} disabled={ensuring} className="ol-btn ol-btn--secondary">
+          {ensuring ? "Checking…" : "Ensure default workspace"}
         </button>
       </div>
-      {ensureNotice && <p className="mt-2.5 text-[11px] text-zinc-400">{ensureNotice}</p>}
+      {ensureNotice && <p className="mt-2.5 text-[12px] text-[color:var(--ol-text-secondary)]">{ensureNotice}</p>}
     </Section>
   );
 }
@@ -137,21 +137,21 @@ function AccountSection({ email, userId, initial }: { email: string; userId: str
 function SubscriptionSection() {
   return (
     <Section id="subscription" title="Subscription" description="Your plan and billing.">
-      <div className="flex flex-wrap items-center justify-between gap-4 rounded-xl bg-white/[0.02] p-4 shadow-[inset_0_0_0_1px_rgba(255,255,255,0.05)]">
+      <div className="ol-row flex flex-wrap items-center justify-between gap-4 p-4">
         <div>
           <div className="flex items-center gap-2">
-            <span className="text-sm font-medium text-zinc-100">Free</span>
-            <span className="settings-chip">Current plan</span>
+            <span className="text-[13px] font-medium text-[color:var(--ol-text-primary)]">Free</span>
+            <span className="ol-lozenge ol-lozenge--ok">Current plan</span>
           </div>
-          <p className="mt-1 text-xs text-zinc-500">
+          <p className="mt-1 text-[12px] text-[color:var(--ol-text-muted)]">
             Unlimited local analysis. Upload, generate reports, and create rules — no card required.
           </p>
         </div>
-        <button className="settings-btn" disabled title="Paid plans open in a later release">
+        <button className="ol-btn ol-btn--secondary" disabled title="Paid plans open in a later release">
           Manage billing
         </button>
       </div>
-      <p className="mt-3 text-[11px] text-zinc-600">
+      <p className="mt-3 text-[12px] text-[color:var(--ol-text-muted)]">
         Usage-based team plans are on the way. You&apos;ll be able to manage payment methods and
         invoices here.
       </p>
@@ -171,19 +171,19 @@ function ApiKeysSection() {
       description="Programmatic access to upload traces and pull reports."
       badge="Roadmap"
     >
-      <div className="rounded-xl border border-dashed border-white/[0.1] bg-black/20 px-5 py-8 text-center">
-        <div className="mx-auto flex h-9 w-9 items-center justify-center rounded-lg bg-white/[0.04] text-zinc-500 shadow-[inset_0_0_0_1px_rgba(255,255,255,0.06)]">
+      <div className="ol-empty">
+        <div className="ol-empty__glyph">
           <svg className="h-4 w-4" viewBox="0 0 16 16" fill="none" aria-hidden>
             <circle cx="5.5" cy="8" r="3" stroke="currentColor" strokeWidth="1.3" />
             <path d="M8.5 8H14M12 8v2.5M14 8v2" stroke="currentColor" strokeWidth="1.3" strokeLinecap="round" />
           </svg>
         </div>
-        <p className="mt-3 text-sm text-zinc-300">No API keys yet</p>
-        <p className="mx-auto mt-1 max-w-xs text-[11px] leading-relaxed text-zinc-600">
+        <p className="mt-3 text-[13px] text-[color:var(--ol-text-secondary)]">No API keys yet</p>
+        <p className="mx-auto mt-1 max-w-xs text-[12px] leading-relaxed text-[color:var(--ol-text-muted)]">
           A CLI and REST API for piping traces straight from your agents are coming. Keys you create
           will live here, shown once at creation.
         </p>
-        <button className="settings-btn mt-4" disabled>
+        <button className="ol-btn ol-btn--secondary mt-4" disabled>
           Create key
         </button>
       </div>
@@ -248,55 +248,55 @@ function DataPrivacySection() {
       {/* Export */}
       <div className="flex flex-wrap items-center justify-between gap-3 py-1">
         <div>
-          <div className="text-sm text-zinc-200">Export your data</div>
-          <p className="mt-0.5 text-[11px] text-zinc-600">Download projects, traces, and rules as JSON.</p>
+          <div className="text-[13px] text-[color:var(--ol-text-primary)]">Export your data</div>
+          <p className="mt-0.5 text-[12px] text-[color:var(--ol-text-muted)]">Download projects, traces, and rules as JSON.</p>
         </div>
-        <button onClick={exportData} disabled={exporting} className="settings-btn">
+        <button onClick={exportData} disabled={exporting} className="ol-btn ol-btn--secondary">
           {exporting ? "Preparing…" : "Export"}
         </button>
       </div>
 
-      <div className="my-4 border-t border-white/[0.06]" />
+      <div className="my-4 border-t border-[color:var(--ol-border-subtle)]" />
 
-      {/* Danger zone */}
-      <div className="rounded-xl bg-red-500/[0.04] p-4 shadow-[inset_0_0_0_1px_rgba(239,68,68,0.16)]">
-        <div className="text-xs font-medium text-red-200">Danger zone</div>
-        <p className="mt-1 text-[11px] leading-relaxed text-red-200/55">
+      {/* Danger zone — the one gated hard-delete lives inside the destructive zone. */}
+      <div className="ol-destructive-zone">
+        <p className="ol-destructive-zone__label">Danger zone</p>
+        <p className="text-[12px] leading-relaxed text-[color:var(--ol-text-muted)]">
           Clearing data soft-deletes every trace and rule in your account. This can&apos;t be undone
           from the app.
         </p>
 
         {confirming ? (
           <div className="mt-3">
-            <p className="text-[11px] text-zinc-400">
-              Type <span className="font-mono text-zinc-200">DELETE</span> to confirm:
+            <p className="text-[12px] text-[color:var(--ol-text-secondary)]">
+              Type <span className="ol-mono text-[color:var(--ol-text-primary)]">DELETE</span> to confirm:
             </p>
             <div className="mt-2 flex items-center gap-2">
               <input
                 value={confirmText}
                 onChange={(e) => setConfirmText(e.target.value)}
-                className="w-32 rounded-md border border-zinc-800 bg-black/40 px-2.5 py-1.5 text-xs text-zinc-200 outline-none focus:border-red-500/40"
+                className="product-input w-32"
                 placeholder="DELETE"
               />
               <button
                 onClick={clearData}
                 disabled={confirmText !== "DELETE" || clearing}
-                className="settings-btn-danger"
+                className="ol-btn ol-btn--danger"
               >
                 {clearing ? "Clearing…" : "Clear all data"}
               </button>
-              <button onClick={() => setConfirming(false)} className="px-2 text-[11px] text-zinc-500 hover:text-zinc-300">
+              <button onClick={() => setConfirming(false)} className="ol-btn ol-btn--ghost ol-btn--sm">
                 Cancel
               </button>
             </div>
           </div>
         ) : (
-          <button onClick={() => setConfirming(true)} className="settings-btn-danger mt-3">
+          <button onClick={() => setConfirming(true)} className="ol-btn ol-btn--danger mt-3">
             Clear all data
           </button>
         )}
 
-        {notice && <p className="mt-2.5 text-[11px] text-zinc-400">{notice}</p>}
+        {notice && <p className="mt-2.5 text-[12px] text-[color:var(--ol-text-secondary)]" role="status">{notice}</p>}
       </div>
     </Section>
   );
@@ -354,12 +354,12 @@ function PreferencesSection() {
 
   return (
     <Section id="preferences" title="Preferences" description="Personal tweaks, saved on this device.">
-      <div className="divide-y divide-white/[0.05]">
+      <div className="divide-y divide-[color:var(--ol-border-subtle)]">
         {PREFS.map(([key, label, desc]) => (
           <div key={key} className="flex items-center justify-between gap-4 py-3.5">
             <div className="min-w-0">
-              <div className="text-sm text-zinc-200">{label}</div>
-              <p className="mt-0.5 text-[11px] leading-relaxed text-zinc-600">{desc}</p>
+              <div className="text-[13px] text-[color:var(--ol-text-primary)]">{label}</div>
+              <p className="mt-0.5 text-[12px] leading-relaxed text-[color:var(--ol-text-muted)]">{desc}</p>
             </div>
             <button
               role="switch"
@@ -396,13 +396,13 @@ function Section({
   children: React.ReactNode;
 }) {
   return (
-    <section id={id} className="product-panel scroll-mt-24">
+    <section id={id} className="ol-panel scroll-mt-24 p-4">
       <div className="flex items-start justify-between gap-3">
         <div>
           <h2 className="product-section-title">{title}</h2>
-          <p className="mt-1 text-[11px] text-zinc-600">{description}</p>
+          <p className="mt-1 text-[12px] text-[color:var(--ol-text-muted)]">{description}</p>
         </div>
-        {badge && <span className="settings-chip settings-chip-roadmap">{badge}</span>}
+        {badge && <span className="ol-lozenge ol-lozenge--muted">{badge}</span>}
       </div>
       <div className="mt-5">{children}</div>
     </section>
@@ -412,7 +412,7 @@ function Section({
 function Row({ label, children }: { label: string; children: React.ReactNode }) {
   return (
     <div className="grid gap-1 sm:grid-cols-[9rem_1fr]">
-      <dt className="text-zinc-600">{label}</dt>
+      <dt className="text-[color:var(--ol-text-muted)]">{label}</dt>
       <dd>{children}</dd>
     </div>
   );

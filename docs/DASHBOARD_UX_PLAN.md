@@ -64,7 +64,29 @@ agent-first operating workspace. Organized by user workflow:
   blackbox report view but lead with agent/run context and clear timestamps.
 - Unify the rule/evidence components shared with the Agent Workspace tabs.
 
-## Phase 3 — Visual polish
+## Phase 3 — Visual polish (DONE in this pass)
+
+The two leftover screens still on the pre-`ol-*` styling layer (`settings-*`
+classes, raw `zinc` Tailwind, hardcoded `#0d0d0d` inset-glow boxes) were
+migrated onto the Phase 1 token system, and the shared badge/empty-state
+vocabulary was unified across pages.
+
+- **Accent regression fixed**: `--accent` in `globals.css` was a `var(--accent)`
+  self-reference (introduced in the Phase 1 token unify) that resolved to
+  nothing and blanked every maroon accent app-wide. Restored to the literal
+  `#8f1d2c`.
+- **New `ol-empty` primitive** (`globals.css`): one cohesive "nothing here yet"
+  region (dashed hairline + centered glyph), replacing per-screen empty boxes.
+- `ProjectsView`: `product-panel` → `ol-panel`; buttons → the `ol-btn` family;
+  active marker → `ol-lozenge--active`; raw input → `product-input`.
+- `SettingsView`: section shells → `ol-panel`; every button → `ol-btn`; plan
+  badge → `ol-lozenge` tones; danger zone → the canonical `ol-destructive-zone`;
+  API-keys empty state → `ol-empty`; `zinc-*` text → semantic `--ol-text-*`.
+- `WorkspaceRulesView`: status/confidence badges → shared `ol-lozenge` tones
+  (a status reads the same tone here and in the Agent Workspace); header,
+  sections, loading, and empty states → `ol-panel` / `ol-empty`.
+
+Original Phase 3 checklist (all addressed):
 
 - Consistent badge tones and button verbs across all pages (no "View").
 - Subtle hover/press/disabled/loading states; collapsible sections everywhere.

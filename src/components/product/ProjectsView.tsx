@@ -73,9 +73,9 @@ export default function ProjectsView({
   return (
     <div>
       {/* Create */}
-      <div className="product-panel">
+      <div className="ol-panel p-4">
         <h2 className="product-section-title">Create a workspace</h2>
-        <p className="mt-1 text-[11px] text-zinc-600">
+        <p className="mt-1 text-[color:var(--ol-text-muted)] text-[12px]">
           Group traces and rules by product, environment, or team.
         </p>
         <div className="mt-4 flex flex-col gap-2 sm:flex-row">
@@ -86,17 +86,21 @@ export default function ProjectsView({
               if (e.key === "Enter") void createWorkspace();
             }}
             placeholder="e.g. Production agents"
-            className="w-full rounded-lg border border-zinc-800 bg-black/30 px-3 py-2 text-sm text-zinc-200 outline-none transition-colors focus:border-zinc-600 sm:max-w-xs"
+            className="product-input sm:max-w-xs"
           />
           <button
             onClick={() => void createWorkspace()}
             disabled={busy || !name.trim()}
-            className="product-primary shrink-0 disabled:opacity-40"
+            className="ol-btn ol-btn--primary shrink-0"
           >
             Create workspace
           </button>
         </div>
-        {error && <p className="mt-2 text-[11px] text-red-300/80">{error}</p>}
+        {error && (
+          <p className="mt-2 text-[12px] text-[color:var(--ol-danger)]" role="alert">
+            {error}
+          </p>
+        )}
       </div>
 
       {/* List */}
@@ -106,27 +110,37 @@ export default function ProjectsView({
           return (
             <article
               key={project.id}
-              className={`product-panel transition-colors ${isActive ? "ring-1 ring-[#8f1d2c]/40" : ""}`}
+              className="ol-panel p-4 transition-colors"
+              style={isActive ? { borderColor: "var(--ol-accent-border)" } : undefined}
             >
               <div className="flex items-start justify-between gap-3">
                 <div className="flex items-center gap-2.5">
                   <span className="workspace-switcher-mark">{project.name.charAt(0).toUpperCase()}</span>
                   <div className="min-w-0">
-                    <div className="truncate text-sm font-medium text-zinc-200">{project.name}</div>
-                    <div className="text-[10px] text-zinc-600">
+                    <div className="truncate text-[13px] font-medium text-[color:var(--ol-text-primary)]">
+                      {project.name}
+                    </div>
+                    <div className="text-[11px] text-[color:var(--ol-text-muted)]">
                       {project.createdAt ? `Created ${new Date(project.createdAt).toLocaleDateString()}` : "Personal workspace"}
                     </div>
                   </div>
                 </div>
                 {isActive ? (
-                  <span className="settings-chip">Active</span>
+                  <span className="ol-lozenge ol-lozenge--active">
+                    <span className="ol-lozenge__dot" />
+                    Active
+                  </span>
                 ) : (
-                  <button onClick={() => void switchTo(project.id)} className="settings-mini-btn" disabled={busy}>
+                  <button
+                    onClick={() => void switchTo(project.id)}
+                    className="ol-btn ol-btn--secondary ol-btn--sm"
+                    disabled={busy}
+                  >
                     Switch
                   </button>
                 )}
               </div>
-              <p className="mt-3 text-xs leading-relaxed text-zinc-500">
+              <p className="mt-3 text-[12px] leading-relaxed text-[color:var(--ol-text-muted)]">
                 {project.description || "Private OathLock workspace."}
               </p>
             </article>
