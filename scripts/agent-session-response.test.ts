@@ -17,6 +17,7 @@ import { resolve } from "node:path";
 
 import {
   analyzeAgentSession,
+  buildRuleCandidateMessage,
   buildAgentSessionResponse,
 } from "../src/lib/agent-session-analysis.ts";
 
@@ -203,6 +204,7 @@ test("proof-run style session with one sandbox launch failure creates no rule ca
   assert.equal(body.rules.needsReviewCount, 0);
   assert.equal(body.rules.activeCount, 0);
   assert.equal(body.rules.recommended, false);
+  assert.equal(body.rules.message, "No evidence-backed rules were generated from this session.");
   assert.ok(body.rules.ruleLikeFindingsCount === 0 || body.rules.ruleLikeFindingsCount === 1);
   assert.equal(body.measurable_signals.tests, "focused passed, full passed");
   assert.equal(body.measurable_signals.humanApproval, "supplied");
@@ -246,6 +248,10 @@ test("loaded active rule coverage suppresses duplicate candidate creation", asyn
   assert.equal(analysis.rules.activeCount, 0);
   assert.equal(analysis.generatedRules.length, 0);
   assert.ok(analysis.rules.ruleLikeFindingsCount >= 1);
+  assert.equal(
+    analysis.rules.message,
+    "No evidence-backed rules were generated from this session. Rule-like findings were kept as findings only.",
+  );
 });
 
 test("submit-session candidate copy stays consistent and never says generated candidates are active", async () => {
@@ -254,9 +260,30 @@ test("submit-session candidate copy stays consistent and never says generated ca
 
   assert.equal(body.rules.needsReviewCount, analysis.generatedRules.length);
   assert.equal(body.rules.activeCount, 0);
-  assert.match(body.rules.message, /rule candidate\(s\) for review/);
+  assert.match(body.rules.message, /rule candidate(?:s)? for review/);
   assert.ok(!/\bactive\b/i.test(body.rules.message));
-  assert.ok(!/proved|guaranteed|caused|worked/i.test(body.rules.message));
+  assert.ok(!/recommended|auto|generated active|proved|guaranteed|caused|worked/i.test(body.rules.message));
+});
+
+test("rule candidate messages are based only on reviewable candidate count", () => {
+  assert.equal(
+    buildRuleCandidateMessage(0, 0),
+    "No evidence-backed rules were generated from this session.",
+  );
+  assert.equal(
+    buildRuleCandidateMessage(0, 2),
+    "No evidence-backed rules were generated from this session. Rule-like findings were kept as findings only.",
+  );
+  assert.equal(buildRuleCandidateMessage(1, 0), "1 rule candidate for review.");
+  assert.equal(buildRuleCandidateMessage(2, 0), "2 rule candidates for review.");
+
+  for (const message of [
+    buildRuleCandidateMessage(0, 2),
+    buildRuleCandidateMessage(1, 0),
+    buildRuleCandidateMessage(2, 0),
+  ]) {
+    assert.ok(!/recommended|auto|generated active|proved|guaranteed|caused|worked/i.test(message));
+  }
 });
 
 test("route delegates response shaping to buildAgentSessionResponse", () => {

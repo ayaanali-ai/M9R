@@ -702,6 +702,17 @@ function printRuleHealth(deps: CliDeps, raw: unknown): void {
   }
 }
 
+function rulesMessageForCli(candidateCount: number, ruleLikeFindingsCount: number): string {
+  if (candidateCount <= 0) {
+    return ruleLikeFindingsCount > 0
+      ? "No evidence-backed rules were generated from this session. Rule-like findings were kept as findings only."
+      : "No evidence-backed rules were generated from this session.";
+  }
+  return candidateCount === 1
+    ? "1 rule candidate for review."
+    : `${candidateCount} rule candidates for review.`;
+}
+
 async function cmdSubmitSession(deps: CliDeps, parsed: ParsedArgs): Promise<number> {
   const file = parsed.file || parsed.positionals[0];
   if (!file) {
@@ -830,7 +841,7 @@ async function cmdSubmitSession(deps: CliDeps, parsed: ParsedArgs): Promise<numb
   }
   // Rules are NEVER auto-activated — every candidate requires human promotion.
   deps.out(`new recommended rules for review: ${needsReviewCount}`);
-  if (rules.message) deps.out(`rules message: ${String(rules.message)}`);
+  deps.out(`rules message: ${rulesMessageForCli(needsReviewCount, ruleLikeFindingsCount)}`);
 
   printRuleHealth(deps, body.rule_health);
 

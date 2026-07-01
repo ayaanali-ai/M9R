@@ -20,7 +20,7 @@ import { normalizeRawSession } from "@/lib/raw-session-normalizer";
 import { normalizeToTrace } from "@/lib/normalize-trace";
 import { computeTraceMetrics } from "@/lib/trace-metrics";
 import { generateBlackboxReport } from "@/lib/blackbox-report";
-import { generateRulesFromReport, summarizeRuleGeneration, type GeneratedRule } from "@/lib/generated-rules";
+import { generateRulesFromReport, type GeneratedRule } from "@/lib/generated-rules";
 import { summarizeRun, type RunStats } from "@/lib/run-comparison";
 import { dedupeRules } from "@/lib/rule-deduplication";
 import { behaviorBucket } from "@/lib/rule-deduplication";
@@ -106,7 +106,6 @@ export async function analyzeAgentSession(
   const metrics = computeTraceMetrics(trace);
   const report = await generateBlackboxReport(trace);
   const generated = dedupeRules(generateRulesFromReport(report, metrics)).rules;
-  const summary = summarizeRuleGeneration(generated);
 
   const candidateSourceRules = generated.filter(
     (r) => r.status === "active" || r.status === "needs_review",
@@ -169,10 +168,7 @@ export async function analyzeAgentSession(
     generatedRules: meaningful,
     rules: {
       recommended: reviewableCandidateCount > 0,
-      message:
-        reviewableCandidateCount > 0
-          ? `${reviewableCandidateCount} rule candidate(s) for review.`
-          : summary.message,
+      message: buildRuleCandidateMessage(reviewableCandidateCount, ruleLikeFindingsCount),
       activeCount: 0,
       needsReviewCount: reviewableCandidateCount,
       ruleLikeFindingsCount,
@@ -186,6 +182,17 @@ export async function analyzeAgentSession(
     },
     note: normalized.note,
   };
+}
+
+export function buildRuleCandidateMessage(candidateCount: number, ruleLikeFindingsCount: number): string {
+  if (candidateCount <= 0) {
+    return ruleLikeFindingsCount > 0
+      ? "No evidence-backed rules were generated from this session. Rule-like findings were kept as findings only."
+      : "No evidence-backed rules were generated from this session.";
+  }
+  return candidateCount === 1
+    ? "1 rule candidate for review."
+    : `${candidateCount} rule candidates for review.`;
 }
 
 function filterReviewableRuleCandidates(input: {

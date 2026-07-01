@@ -140,7 +140,7 @@ test("submit-session with --approved sends approval + human_reviewed redaction",
           usageFieldsDetected: true,
         },
         findings_count: 2,
-        rules: { recommended: true, activeCount: 0, needsReviewCount: 2, message: "2 rule candidate(s) for review." },
+        rules: { recommended: true, activeCount: 0, needsReviewCount: 2, message: "2 rule candidates for review." },
         next_step: "Review in dashboard.",
       }),
   });
@@ -165,6 +165,7 @@ test("submit-session with --approved sends approval + human_reviewed redaction",
   assert.match(text, /findings_count: 2/);
   assert.match(text, /rule candidates: 2 for review/);
   assert.match(text, /new recommended rules for review: 2/);
+  assert.match(text, /rules message: 2 rule candidates for review\./);
   // Rules are never auto-activated; the dangerous "auto-recommended active" copy
   // must not reappear.
   assert.ok(!/auto-recommended active/.test(text));
@@ -189,7 +190,7 @@ test("submit-session cannot print conflicting candidate and recommended counts",
           activeCount: 2,
           needsReviewCount: 0,
           ruleLikeFindingsCount: 2,
-          message: "2 rule-like finding(s), no dashboard candidates.",
+          message: "2 rule(s) recommended.",
         },
       }),
   });
@@ -201,8 +202,79 @@ test("submit-session cannot print conflicting candidate and recommended counts",
   assert.match(text, /rule candidates: 0 for review/);
   assert.match(text, /rule-like findings: 2/);
   assert.match(text, /new recommended rules for review: 0/);
+  assert.match(
+    text,
+    /rules message: No evidence-backed rules were generated from this session\. Rule-like findings were kept as findings only\./,
+  );
+  assert.ok(!/rules message: 2 rule\(s\) recommended\./.test(text));
   assert.ok(!/new recommended rules for review: 2/.test(text));
   assert.ok(!/auto-recommended active/.test(text));
+});
+
+test("submit-session prints zero-candidate no-generated-rules message", async () => {
+  const sessionPath = join(CWD, "oathlock-session.md");
+  const { deps, out } = makeDeps({
+    files: {
+      [localPath(CWD)]: JSON.stringify({ token: "oak_tok_zero_msg" }),
+      [sessionPath]: "# session",
+    },
+    router: () =>
+      jsonResponse(200, {
+        ok: true,
+        source_quality: "good",
+        parser_confidence: { confidence: "high" },
+        findings_count: 0,
+        rules: {
+          recommended: false,
+          activeCount: 0,
+          needsReviewCount: 0,
+          ruleLikeFindingsCount: 0,
+          message: "No new workspace rule recommended from this session.",
+        },
+      }),
+  });
+
+  const code = await run(["submit-session", "--approved", "--file", "oathlock-session.md"], deps);
+  const text = out.join("\n");
+
+  assert.equal(code, 0);
+  assert.match(text, /rule candidates: 0 for review/);
+  assert.match(text, /new recommended rules for review: 0/);
+  assert.match(text, /rules message: No evidence-backed rules were generated from this session\./);
+  assert.ok(!/recommended|active|auto|generated active|proved|guaranteed|caused|worked/i.test(text.match(/^rules message:.*$/m)?.[0] ?? ""));
+});
+
+test("submit-session prints singular candidate message", async () => {
+  const sessionPath = join(CWD, "oathlock-session.md");
+  const { deps, out } = makeDeps({
+    files: {
+      [localPath(CWD)]: JSON.stringify({ token: "oak_tok_one_msg" }),
+      [sessionPath]: "# session",
+    },
+    router: () =>
+      jsonResponse(200, {
+        ok: true,
+        source_quality: "good",
+        parser_confidence: { confidence: "high" },
+        findings_count: 1,
+        rules: {
+          recommended: true,
+          activeCount: 0,
+          needsReviewCount: 1,
+          ruleLikeFindingsCount: 0,
+          message: "1 rule(s) recommended.",
+        },
+      }),
+  });
+
+  const code = await run(["submit-session", "--approved", "--file", "oathlock-session.md"], deps);
+  const text = out.join("\n");
+
+  assert.equal(code, 0);
+  assert.match(text, /rule candidates: 1 for review/);
+  assert.match(text, /rules message: 1 rule candidate for review\./);
+  assert.ok(!/rules message: 1 rule\(s\) recommended\./.test(text));
+  assert.ok(!/active|auto|generated active|proved|guaranteed|caused|worked/i.test(text.match(/^rules message:.*$/m)?.[0] ?? ""));
 });
 
 test("extractLoadedRules handles both saved response shapes", () => {
