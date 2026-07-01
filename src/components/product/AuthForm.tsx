@@ -48,11 +48,13 @@ export default function AuthForm({
   // Re-validate on the client so a tampered prop can never become an open redirect.
   const destination = safeRelativePath(next);
   const emailId = useId();
-  const nameId = useId();
+  const firstNameId = useId();
+  const lastNameId = useId();
   const passwordId = useId();
   const passwordHelpId = useId();
   const [mode, setMode] = useState<AuthMode>("login");
-  const [name, setName] = useState("");
+  const [firstName, setFirstName] = useState("");
+  const [lastName, setLastName] = useState("");
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [busy, setBusy] = useState(false);
@@ -61,12 +63,14 @@ export default function AuthForm({
   const [notice, setNotice] = useState<Notice | null>(null);
 
   const passwordIsValid = passwordChecks.every(({ test }) => test(password));
+  const namesProvided = firstName.trim().length > 0 && lastName.trim().length > 0;
 
   function changeMode(nextMode: AuthMode) {
     setMode(nextMode);
     setPassword("");
     setNotice(null);
-    // Don't clear name — user may have already typed it before switching tabs
+    // Don't clear the name fields — the user may have already typed them before
+    // switching tabs.
   }
 
   /**
@@ -100,6 +104,11 @@ export default function AuthForm({
     event.preventDefault();
     if (busy) return;
 
+    if (mode === "signup" && !namesProvided) {
+      setNotice({ tone: "error", text: "Enter your first and last name to continue." });
+      return;
+    }
+
     if (mode === "signup" && !passwordIsValid) {
       setNotice({ tone: "error", text: "Complete all password requirements to continue." });
       return;
@@ -126,7 +135,14 @@ export default function AuthForm({
               password,
               options: {
                 emailRedirectTo: `${window.location.origin}/auth/confirm?next=${encodeURIComponent(destination)}`,
-                data: { full_name: name.trim() || undefined },
+                // Store the parts plus a composed full name. `name` is what the
+                // workspace/account services read, so we set it too.
+                data: {
+                  first_name: firstName.trim(),
+                  last_name: lastName.trim(),
+                  full_name: `${firstName.trim()} ${lastName.trim()}`.trim(),
+                  name: `${firstName.trim()} ${lastName.trim()}`.trim(),
+                },
               },
             });
 
@@ -243,20 +259,38 @@ export default function AuthForm({
       </div>
 
       <form onSubmit={submit} className="auth-form">
-        {/* Name field — signup only. Stored as full_name in user metadata. */}
+        {/* Name fields — signup only. Stored as first_name / last_name (plus a
+            composed full_name / name) in user metadata. */}
         {mode === "signup" && (
-          <div className="auth-field">
-            <label htmlFor={nameId}>Your name</label>
-            <input
-              id={nameId}
-              type="text"
-              autoComplete="name"
-              value={name}
-              onChange={(e) => setName(e.target.value)}
-              className="product-input auth-input"
-              placeholder="Ada Lovelace"
-              disabled={busy}
-            />
+          <div className="auth-field" style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "0.75rem" }}>
+            <div className="auth-field" style={{ margin: 0 }}>
+              <label htmlFor={firstNameId}>First name</label>
+              <input
+                id={firstNameId}
+                type="text"
+                autoComplete="given-name"
+                required
+                value={firstName}
+                onChange={(e) => setFirstName(e.target.value)}
+                className="product-input auth-input"
+                placeholder="Ada"
+                disabled={busy}
+              />
+            </div>
+            <div className="auth-field" style={{ margin: 0 }}>
+              <label htmlFor={lastNameId}>Last name</label>
+              <input
+                id={lastNameId}
+                type="text"
+                autoComplete="family-name"
+                required
+                value={lastName}
+                onChange={(e) => setLastName(e.target.value)}
+                className="product-input auth-input"
+                placeholder="Lovelace"
+                disabled={busy}
+              />
+            </div>
           </div>
         )}
 
@@ -322,7 +356,7 @@ export default function AuthForm({
 
         <button
           type="submit"
-          disabled={busy || !email || !password}
+          disabled={busy || !email || !password || (mode === "signup" && !namesProvided)}
           className="auth-submit"
         >
           {busy && <span className="auth-spinner" aria-hidden="true" />}
