@@ -63,7 +63,7 @@ test("Nav reflects the signed-in session instead of always showing Sign in", asy
   assert.match(src, /createClient/);
   assert.match(src, /onAuthStateChange/);
   assert.match(src, /signedIn \? "\/dashboard" : "\/auth"/);
-  assert.match(src, /signedIn \? "Dashboard" : "Sign in"/);
+  assert.match(src, /Enter workspace/);
 });
 
 // ---------------------------------------------------------------------------

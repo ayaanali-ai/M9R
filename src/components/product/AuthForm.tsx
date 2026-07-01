@@ -199,11 +199,11 @@ export default function AuthForm({
 
       <header className="auth-heading">
         <p className="auth-eyebrow">{mode === "login" ? "Welcome back" : "Private by default"}</p>
-        <h1>{mode === "login" ? "Sign in to OathLock" : "Create your workspace"}</h1>
+        <h1>{mode === "login" ? "Enter your workspace" : "Create your workspace"}</h1>
         <p>
           {mode === "login"
-            ? "Access your traces, reports, and prevention rules."
-            : "Start a secure workspace for your AI execution evidence."}
+            ? "Access your records, reports, and workspace rules."
+            : "Start a secure workspace for your AI coding agents."}
         </p>
       </header>
 
@@ -351,7 +351,7 @@ export default function AuthForm({
 
       <div className="auth-trust-note">
         <span aria-hidden="true">◇</span>
-        Your evidence remains isolated to your workspace.
+        Your evidence and rules remain isolated to your workspace.
       </div>
     </div>
   );

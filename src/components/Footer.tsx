@@ -1,5 +1,4 @@
 import Link from "next/link";
-import Logo from "@/components/Logo";
 import { CONTACT_MAILTO } from "@/lib/contact";
 
 const sections = [
@@ -41,33 +40,31 @@ const sections = [
 
 export default function Footer() {
   return (
-    <footer className="border-t border-[#1a1a1a] py-12 px-6">
-      <div className="mx-auto max-w-6xl">
-        <div className="grid sm:grid-cols-3 gap-8 mb-8">
+    <footer className="lp-foot">
+      <div className="lp-wrap">
+        <div className="lp-foot-grid">
           {sections.map((section) => (
             <div key={section.title}>
-              <h4 className="text-xs font-semibold uppercase tracking-wider text-muted mb-3">
-                {section.title}
-              </h4>
-              <ul className="space-y-2">
+              <h4 className="lp-foot-col-title">{section.title}</h4>
+              <ul className="lp-links lp-foot-links">
                 {section.links.map((link) => (
                   <li key={link.href}>
-                    <Link
-                      href={link.href}
-                      className="text-sm text-muted hover:text-white transition-colors"
-                    >
-                      {link.label}
-                    </Link>
+                    <Link href={link.href}>{link.label}</Link>
                   </li>
                 ))}
               </ul>
             </div>
           ))}
         </div>
-        <div className="border-t border-[#1a1a1a] pt-6 flex flex-col sm:flex-row items-center justify-between gap-3">
-          <Logo size={20} />
-          <p className="text-xs text-muted text-center sm:text-left">
-            The rule-quality &amp; provenance layer for AI coding agents. First run creates evidence; future runs get rules.
+        <div className="lp-foot-in lp-foot-bottom">
+          <div className="lp-foot-brandline">
+            <span className="lp-brand-seal" aria-hidden />
+            <span className="lp-copy">
+              © {new Date().getFullYear()} OathLock — repo control plane for AI coding agents
+            </span>
+          </div>
+          <p className="lp-copy lp-foot-note">
+            Records, workspace rules, and agent access stay in one control surface.
           </p>
         </div>
       </div>
