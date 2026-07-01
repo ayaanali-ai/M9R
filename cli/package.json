@@ -1,6 +1,6 @@
 {
   "name": "oathlock",
-  "version": "0.1.7",
+  "version": "0.1.8",
   "description": "OathLock CLI — connect a workspace, fetch evidence-backed rules, and submit an approved/redacted coding-agent session for Rule Health.",
   "type": "module",
   "bin": {
