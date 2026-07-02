@@ -22,6 +22,29 @@ import {
   matchActiveRules,
   type PreflightRule,
 } from "../src/lib/agent-preflight-service.ts";
+import {
+  buildPassportReview,
+  buildRunPassport,
+  derivePassportStatus,
+  extractVerificationSummary,
+  summarizeRuleHealth,
+  type RunPassportInput,
+} from "../src/lib/run-passport-service.ts";
+import {
+  OATHLOCK_RULES_COMMAND,
+  buildControlledRunPrompt,
+  buildEvidenceTemplate,
+  buildRunHandoff,
+} from "../src/lib/run-handoff-service.ts";
+import {
+  MAX_REVIEW_NOTE_LENGTH,
+  REVIEW_DECISION_EVENT_TYPE,
+  buildRunReviewEventPayload,
+  containsActiveReviewNotePayload,
+  humanReviewFromEvents,
+  isRunReviewDecision,
+  parseRunReviewEventMessage,
+} from "../src/lib/run-review-decision-service.ts";
 
 const root = process.cwd();
 const read = (p: string) => readFileSync(resolve(root, p), "utf8");
@@ -37,6 +60,25 @@ const ACTIVE_PREFLIGHT_RULE: PreflightRule = {
   body: "Before changing login, session, or token handling, list target files and approval context.",
   status: "active",
   deleted_at: null,
+};
+
+const PASSPORT_RUN: RunPassportInput["run"] = {
+  id: "run-passport-1",
+  connection_id: "conn-1",
+  workspace_id: "workspace-1",
+  agent_kind: "codex",
+  repo_hint: "oathlock",
+  task_title: "Update dashboard docs",
+  status: "completed",
+  current_phase: "submitted",
+  rules_loaded_count: 2,
+  latest_session_id: "session-1",
+  rule_health: null,
+  behavior: null,
+  started_at: "2026-07-02T12:00:00.000Z",
+  last_seen_at: "2026-07-02T12:06:00.000Z",
+  completed_at: "2026-07-02T12:07:00.000Z",
+  error_message: null,
 };
 
 // ---------------------------------------------------------------------------
@@ -360,6 +402,65 @@ test("preflight API route validates input, authorizes context, and reads active 
   assert.match(route, /buildPreflightDecision/);
 });
 
+test("Agent Workspace renders a selected-agent Preflight panel", () => {
+  const workspace = read(WORKSPACE);
+  assert.match(workspace, /<PreflightPanel key=\{agent\.connectionId \?\? agent\.key\} agent=\{agent\} \/>/);
+  assert.match(workspace, /function PreflightPanel/);
+  assert.match(workspace, /Task description/);
+  assert.match(workspace, /Path hints/);
+  assert.match(workspace, /Run preflight/);
+});
+
+test("Agent Workspace preflight posts task, parsed path hints, and selected connection id", () => {
+  const workspace = read(WORKSPACE);
+  assert.match(workspace, /fetch\("\/api\/agent\/preflight"/);
+  assert.match(workspace, /method: "POST"/);
+  assert.match(workspace, /task: taskDescription/);
+  assert.match(workspace, /path_hints: parsePathHints\(pathHints\)/);
+  assert.match(workspace, /connection_id: agent\.connectionId/);
+});
+
+test("Agent Workspace preflight displays conservative status labels and result fields", () => {
+  const workspace = read(WORKSPACE);
+  for (const label of ["Allowed to start", "Start with caution", "Human approval required", "Blocked by policy"]) {
+    assert.match(workspace, new RegExp(label), `preflight label ${label} must render`);
+  }
+  for (const field of ["sensitive_areas", "matched_rules", "missing_requirements", "recommended_requirements", "next_step"]) {
+    assert.match(workspace, new RegExp(field), `preflight field ${field} must render`);
+  }
+  assert.ok(!/guarantee|guaranteed|guarantees/.test(workspace.slice(workspace.indexOf("function PreflightPanel"))));
+});
+
+test("Agent Workspace preflight starts controlled runs with the required status policy", () => {
+  const workspace = read(WORKSPACE);
+  assert.match(workspace, /Start controlled run/);
+  assert.match(workspace, /Start controlled run with caution/);
+  assert.match(workspace, /Start approved run/);
+  assert.match(workspace, /Blocked by policy/);
+  assert.match(workspace, /const startDisabled =/);
+  assert.match(workspace, /preflightDecision\.status === "blocked"/);
+  assert.match(workspace, /preflightDecision\.status === "needs_approval" && !approvalConfirmed/);
+  assert.match(workspace, /I approve starting this high-risk agent run\./);
+});
+
+test("Agent Workspace dashboard start posts selected connection, task, approval, and preflight summary", () => {
+  const workspace = read(WORKSPACE);
+  assert.match(workspace, /function startControlledRun/);
+  assert.match(workspace, /fetch\("\/api\/agent\/run\/start"/);
+  assert.match(workspace, /method: "POST"/);
+  assert.match(workspace, /connection_id: agent\.connectionId/);
+  assert.match(workspace, /task: taskDescription/);
+  assert.match(workspace, /path_hints: parsePathHints\(pathHints\)/);
+  assert.match(workspace, /approved_by_human: approvalConfirmed/);
+  assert.match(workspace, /approval_note: approvalNote/);
+  assert.match(workspace, /matched_rule_count: preflightDecision\.matched_rules\.length/);
+  assert.match(workspace, /router\.refresh\(\)/);
+  assert.match(workspace, /buildRunHandoff\(\{[\s\S]*runId: json\.run_id/);
+  assert.match(workspace, /task: taskDescription/);
+  assert.match(workspace, /preflightStatus: json\.preflight\?\.status/);
+  assert.match(workspace, /preflightRisk: json\.preflight\?\.risk_level/);
+});
+
 test("preflight route does not start runs, mutate rules, or log task content", () => {
   const route = read("src/app/api/agent/preflight/route.ts");
   assert.ok(!/startAgentRun|recordAgentSession|promoteWorkspaceRule|updateWorkspaceRuleStatus/.test(route));
@@ -372,6 +473,470 @@ test("preflight copy contains no overclaiming language", () => {
   for (const phrase of FORBIDDEN_PROOF_PHRASES) {
     assert.ok(!text.includes(phrase), `preflight must not contain overclaim: "${phrase}"`);
   }
+});
+
+// ---------------------------------------------------------------------------
+// Controlled Run Handoff
+// ---------------------------------------------------------------------------
+
+test("controlled run handoff builds the rules command prompt and evidence template", () => {
+  const handoff = buildRunHandoff({
+    runId: "run-handoff-1",
+    agentName: "Codex",
+    agentKind: "codex",
+    task: "Update dashboard docs",
+    startedAt: "2026-07-02T12:00:00.000Z",
+    preflightStatus: "allowed",
+    preflightRisk: "low",
+    hasEvidence: false,
+  });
+
+  assert.equal(handoff.rulesCommand, OATHLOCK_RULES_COMMAND);
+  assert.equal(handoff.rulesCommand, "npx oathlock@latest rules");
+  assert.equal(handoff.identity.runId, "run-handoff-1");
+  assert.equal(handoff.identity.task, "Update dashboard docs");
+  assert.equal(handoff.identity.agent, "Codex (codex)");
+  assert.equal(handoff.identity.startedAt, "2026-07-02T12:00:00.000Z");
+  assert.equal(handoff.identity.preflight, "allowed / low");
+  assert.match(handoff.agentPrompt, /You are working under OathLock-controlled repo rules\./);
+  assert.match(handoff.agentPrompt, /Task:\nUpdate dashboard docs/);
+  assert.match(handoff.agentPrompt, /Do not claim success without evidence\./);
+  assert.match(handoff.evidenceTemplate, /Task:\nUpdate dashboard docs/);
+  for (const label of [
+    "Changed files:",
+    "Verification commands:",
+    "Results:",
+    "Failed commands:",
+    "Sensitive areas touched:",
+    "Rule conflicts or uncertainty:",
+    "Human review notes:",
+  ]) {
+    assert.match(handoff.evidenceTemplate, new RegExp(label));
+  }
+});
+
+test("controlled run handoff redacts obvious secrets and does not carry raw evidence or rule bodies", () => {
+  const prompt = buildControlledRunPrompt({
+    task: "Fix token=oak_super_secret and C:\\Users\\kaina\\repo\\secret.ts",
+  });
+  const evidence = buildEvidenceTemplate({
+    task: "Use Bearer abc123 and password=hunter2",
+  });
+  const handoff = buildRunHandoff({
+    runId: "run-secret",
+    task: "Use sk-test-secret in /Users/kaina/private/repo/file.ts",
+    hasEvidence: false,
+    rawSessionEvidence: "RAW_SESSION_EVIDENCE_SHOULD_NOT_RENDER",
+    ruleBodies: ["PRIVATE_RULE_BODY_SHOULD_NOT_RENDER"],
+  } as never);
+
+  const serialized = [prompt, evidence, JSON.stringify(handoff)].join("\n");
+  for (const forbidden of [
+    "oak_super_secret",
+    "C:\\Users\\kaina",
+    "Bearer abc123",
+    "hunter2",
+    "sk-test-secret",
+    "/Users/kaina",
+    "RAW_SESSION_EVIDENCE_SHOULD_NOT_RENDER",
+    "PRIVATE_RULE_BODY_SHOULD_NOT_RENDER",
+  ]) {
+    assert.ok(!serialized.includes(forbidden), `handoff must not expose ${forbidden}`);
+  }
+});
+
+test("controlled run handoff states waiting or submitted evidence status", () => {
+  const waiting = buildRunHandoff({ runId: "run-waiting", task: "Docs task", hasEvidence: false });
+  const submitted = buildRunHandoff({ runId: "run-submitted", task: "Docs task", hasEvidence: true });
+
+  assert.equal(waiting.evidenceState, "waiting");
+  assert.equal(waiting.evidenceStatusLabel, "Waiting for approved evidence");
+  assert.equal(submitted.evidenceState, "submitted");
+  assert.equal(submitted.evidenceStatusLabel, "Evidence submitted");
+  assert.equal(submitted.passportActionLabel, "View Run Passport");
+});
+
+test("Agent Workspace renders Controlled Run Handoff with copy buttons and evidence state", () => {
+  const workspace = read(WORKSPACE);
+  const service = read("src/lib/run-handoff-service.ts");
+  assert.match(workspace, /Controlled Run Handoff/);
+  assert.match(service, /npx oathlock@latest rules/);
+  assert.match(service, /Run this in the same repo before asking your AI coding agent to work\. It returns only active OathLock rules\./);
+  assert.match(workspace, /handoff\.rulesCommand/);
+  assert.match(workspace, /handoff\.rulesCommandHelp/);
+  assert.match(workspace, /Copy rules command/);
+  assert.match(workspace, /Copy agent instruction prompt/);
+  assert.match(workspace, /Copy evidence template/);
+  assert.match(service, /Waiting for approved evidence/);
+  assert.match(service, /Evidence submitted/);
+  assert.match(workspace, /handoff\.evidenceStatusLabel/);
+  assert.match(workspace, /View Run Passport/);
+  assert.match(workspace, /Submit session evidence/);
+});
+
+test("Controlled Run Handoff dashboard copy avoids raw session evidence private rule bodies and overclaims", () => {
+  const workspace = read(WORKSPACE);
+  const handoffStart = workspace.indexOf("function ControlledRunHandoffPanel");
+  assert.ok(handoffStart > -1, "ControlledRunHandoffPanel must exist");
+  const handoffEnd = workspace.indexOf("function SubmitEvidenceCard", handoffStart);
+  const text = (read("src/lib/run-handoff-service.ts") + workspace.slice(handoffStart, handoffEnd)).toLowerCase();
+  assert.ok(!/raw_session_content|session_text|private_rule_body|rule_bodies|rule\.body/.test(text));
+  for (const phrase of ["guaranteed", "verified correct", "proof"]) {
+    assert.ok(!text.includes(phrase), `handoff copy must not contain "${phrase}"`);
+  }
+});
+
+// ---------------------------------------------------------------------------
+// Run Passport
+// ---------------------------------------------------------------------------
+
+test("run passport with no submitted session returns incomplete", () => {
+  const passport = buildRunPassport({
+    run: { ...PASSPORT_RUN, latest_session_id: null, completed_at: null },
+    activeRules: [{ id: "active-1", title: "Active rule", status: "active", deleted_at: null }],
+  });
+
+  assert.equal(passport.passport_status, "incomplete");
+  assert.equal(derivePassportStatus({ run: { ...PASSPORT_RUN, latest_session_id: null } }), "incomplete");
+  assert.match(passport.summary, /No submitted session evidence yet/);
+  assert.match(passport.review.next_step, /Submit approved session evidence/);
+});
+
+test("run passport with verification and no violated rules returns review_ready", () => {
+  const passport = buildRunPassport({
+    run: {
+      ...PASSPORT_RUN,
+      rule_health: {
+        evaluated: true,
+        summary: { followed: 2 },
+        items: [
+          { id: "rule-1", title: "Run lint", status: "followed", evidence_count: 1 },
+          { id: "rule-2", title: "Keep scope", status: "not_applicable", evidence_count: 0 },
+        ],
+      },
+      behavior: {
+        verificationPresent: true,
+        testsPassed: true,
+        lintPassed: true,
+        buildPassed: true,
+        failedCommands: 0,
+        changedFiles: 2,
+        humanApproval: true,
+      },
+    },
+    activeRules: [{ id: "active-1", title: "Active rule", status: "active", deleted_at: null }],
+  });
+
+  assert.equal(passport.passport_status, "review_ready");
+  assert.equal(passport.rules.active_rule_count, 1);
+  assert.equal(passport.rules.health_counts.followed, 1);
+  assert.equal(passport.rules.health_counts.not_applicable, 1);
+  assert.deepEqual(passport.evidence.verification.tests, ["Tests passed"]);
+  assert.deepEqual(passport.review.missing_requirements, []);
+});
+
+test("run passport with no verification returns missing_evidence", () => {
+  const passport = buildRunPassport({
+    run: {
+      ...PASSPORT_RUN,
+      rule_health: { evaluated: true, summary: { followed: 1 }, items: [{ title: "Rule", status: "followed" }] },
+      behavior: { verificationPresent: false, failedCommands: 0, changedFiles: 1 },
+    },
+  });
+
+  assert.equal(passport.passport_status, "missing_evidence");
+  assert.match(passport.summary, /Missing evidence/);
+  assert.ok(passport.review.missing_requirements.includes("Meaningful test, lint, build, or verification evidence is missing."));
+});
+
+test("run passport with a violated rule returns blocked_or_failed", () => {
+  const passport = buildRunPassport({
+    run: {
+      ...PASSPORT_RUN,
+      rule_health: { evaluated: true, items: [{ id: "rule-1", title: "No prod deletion", status: "violated" }] },
+      behavior: { verificationPresent: true, testsPassed: true, failedCommands: 0 },
+    },
+  });
+
+  assert.equal(passport.passport_status, "blocked_or_failed");
+  assert.ok(passport.review.required_attention.some((item) => /violated/i.test(item)));
+});
+
+test("run passport treats failed commands and failed verification conservatively", () => {
+  const clearlyFailed = buildRunPassport({
+    run: {
+      ...PASSPORT_RUN,
+      rule_health: { evaluated: true, items: [{ title: "Rule", status: "followed" }] },
+      behavior: { verificationPresent: true, testsPassed: false, failedCommands: 1 },
+    },
+  });
+  const commandFailuresOnly = buildRunPassport({
+    run: {
+      ...PASSPORT_RUN,
+      rule_health: { evaluated: true, items: [{ title: "Rule", status: "followed" }] },
+      behavior: { verificationPresent: true, failedCommands: 2 },
+    },
+  });
+
+  assert.equal(clearlyFailed.passport_status, "blocked_or_failed");
+  assert.equal(commandFailuresOnly.passport_status, "needs_review");
+  assert.deepEqual(commandFailuresOnly.evidence.verification.failed_commands, ["2 failed commands recorded"]);
+});
+
+test("run passport with needs_review or too_vague Rule Health returns needs_review", () => {
+  const needsReview = buildRunPassport({
+    run: {
+      ...PASSPORT_RUN,
+      rule_health: { evaluated: true, items: [{ title: "Scope rule", status: "too_vague" }] },
+      behavior: { verificationPresent: true, lintPassed: true, failedCommands: 0 },
+    },
+  });
+
+  assert.equal(needsReview.passport_status, "needs_review");
+  assert.equal(needsReview.rules.health_counts.too_vague, 1);
+  assert.ok(buildPassportReview(needsReview).required_attention.some((item) => /Rule Health needs review/i.test(item)));
+});
+
+test("run review decision helpers validate decisions and store only compact redacted note metadata", () => {
+  assert.equal(isRunReviewDecision("reviewed"), true);
+  assert.equal(isRunReviewDecision("needs_follow_up"), true);
+  assert.equal(isRunReviewDecision("not_accepted"), true);
+  assert.equal(isRunReviewDecision("approved"), false);
+  assert.equal(containsActiveReviewNotePayload("<script>alert(1)</script>"), true);
+  assert.equal(containsActiveReviewNotePayload("Please add a clearer test summary."), false);
+
+  const payload = buildRunReviewEventPayload({
+    decision: "needs_follow_up",
+    note: "Please re-run tests. Bearer secret-token-123, token=oak_secret_token, password=hunter2, and C:\\Users\\kaina\\repo\\secret.ts should not persist.",
+    createdAt: "2026-07-02T13:00:00.000Z",
+  });
+
+  assert.equal(payload.decision, "needs_follow_up");
+  assert.equal(payload.note_present, true);
+  assert.equal(payload.created_at, "2026-07-02T13:00:00.000Z");
+  assert.ok(payload.note_preview);
+  assert.ok(!payload.note_preview.includes("secret-token-123"));
+  assert.ok(!payload.note_preview.includes("oak_secret_token"));
+  assert.ok(!payload.note_preview.includes("hunter2"));
+  assert.ok(!payload.note_preview.includes("C:\\Users\\kaina"));
+  assert.ok(payload.note_preview.length <= 160);
+  assert.throws(
+    () => buildRunReviewEventPayload({ decision: "reviewed", note: "x".repeat(MAX_REVIEW_NOTE_LENGTH + 1) }),
+    /Reviewer note is too large/,
+  );
+  assert.throws(
+    () => buildRunReviewEventPayload({ decision: "reviewed", note: "<img src=x onerror=alert(1)>" }),
+    /Active HTML or script content is not allowed/,
+  );
+});
+
+test("run review decision event parser returns human_review without raw note preview", () => {
+  const payload = buildRunReviewEventPayload({
+    decision: "reviewed",
+    note: "Looks ready for reviewer records.",
+    createdAt: "2026-07-02T13:05:00.000Z",
+  });
+  const parsed = parseRunReviewEventMessage(JSON.stringify(payload), "2026-07-02T13:06:00.000Z");
+  const latest = humanReviewFromEvents([
+    { event_type: "status", message: "working", created_at: "2026-07-02T12:59:00.000Z" },
+    { event_type: REVIEW_DECISION_EVENT_TYPE, message: JSON.stringify(payload), created_at: "2026-07-02T13:06:00.000Z" },
+  ]);
+
+  assert.deepEqual(parsed, {
+    decision: "reviewed",
+    reviewed_at: "2026-07-02T13:05:00.000Z",
+    note_present: true,
+  });
+  assert.deepEqual(latest, parsed);
+  assert.ok(!JSON.stringify(parsed).includes("Looks ready"));
+});
+
+test("run passport includes human_review decision and conservative review next steps", () => {
+  const reviewed = buildRunPassport({
+    run: {
+      ...PASSPORT_RUN,
+      rule_health: { evaluated: true, items: [{ title: "Rule", status: "followed" }] },
+      behavior: { verificationPresent: true, testsPassed: true, failedCommands: 0 },
+    },
+    humanReview: { decision: "reviewed", reviewed_at: "2026-07-02T13:00:00.000Z", note_present: false },
+  });
+  const followUp = buildRunPassport({
+    run: {
+      ...PASSPORT_RUN,
+      rule_health: { evaluated: true, items: [{ title: "Rule", status: "followed" }] },
+      behavior: { verificationPresent: true, testsPassed: true, failedCommands: 0 },
+    },
+    humanReview: { decision: "needs_follow_up", reviewed_at: "2026-07-02T13:01:00.000Z", note_present: true },
+  });
+  const notAccepted = buildRunPassport({
+    run: {
+      ...PASSPORT_RUN,
+      rule_health: { evaluated: true, items: [{ title: "Rule", status: "followed" }] },
+      behavior: { verificationPresent: true, testsPassed: true, failedCommands: 0 },
+    },
+    humanReview: { decision: "not_accepted", reviewed_at: "2026-07-02T13:02:00.000Z", note_present: true },
+  });
+
+  assert.equal(reviewed.human_review.decision, "reviewed");
+  assert.equal(reviewed.review.next_step, "Human review decision recorded.");
+  assert.equal(followUp.human_review.note_present, true);
+  assert.equal(followUp.review.next_step, "Address reviewer follow-up before relying on this run.");
+  assert.ok(notAccepted.review.required_attention.some((item) => /not accepted/i.test(item)));
+  assert.match(JSON.stringify(notAccepted), /not_accepted/);
+});
+
+test("run passport does not expose raw session content or private rule bodies", () => {
+  const passport = buildRunPassport({
+    run: {
+      ...PASSPORT_RUN,
+      rule_health: { evaluated: true, items: [{ title: "Rule", status: "followed" }] },
+      behavior: { verificationPresent: true, testsPassed: true, failedCommands: 0 },
+    },
+    session: {
+      id: "session-1",
+      created_at: "2026-07-02T12:08:00.000Z",
+      source_quality: "approved",
+      human_approved_submission: true,
+      summary: "content-free summary",
+      raw_session_content: "SECRET_TOKEN_FROM_SESSION",
+      rule_health: null,
+      behavior: null,
+    },
+    activeRules: [
+      { id: "rule-active", title: "Active title", body: "PRIVATE_RULE_BODY", status: "active", deleted_at: null },
+    ],
+  } as RunPassportInput);
+
+  const serialized = JSON.stringify(passport);
+  assert.ok(!serialized.includes("SECRET_TOKEN_FROM_SESSION"));
+  assert.ok(!serialized.includes("PRIVATE_RULE_BODY"));
+  assert.ok(!("body" in passport.rules.items[0]));
+});
+
+test("run passport active-rule count excludes draft retired and deleted rules", () => {
+  const passport = buildRunPassport({
+    run: { ...PASSPORT_RUN, behavior: { verificationPresent: true, testsPassed: true, failedCommands: 0 } },
+    activeRules: [
+      { id: "active", title: "Active", status: "active", deleted_at: null },
+      { id: "draft", title: "Draft", status: "needs_review", deleted_at: null },
+      { id: "retired", title: "Retired", status: "retired", deleted_at: null },
+      { id: "deleted", title: "Deleted", status: "active", deleted_at: "2026-07-02T00:00:00.000Z" },
+    ],
+  });
+
+  assert.equal(passport.rules.active_rule_count, 1);
+});
+
+test("run passport pure helpers summarize Rule Health and verification signals", () => {
+  const health = summarizeRuleHealth({
+    evaluated: true,
+    items: [
+      { title: "Follow", status: "followed", evidenceLevel: "specific" },
+      { title: "Obsolete", status: "obsolete" },
+    ],
+  });
+  const verification = extractVerificationSummary({
+    run: {
+      ...PASSPORT_RUN,
+      behavior: { testsPassed: true, lintPassed: false, buildPassed: true, failedCommands: 1, humanApproval: true },
+    },
+  });
+
+  assert.equal(health.evaluated_rule_count, 2);
+  assert.equal(health.health_counts.followed, 1);
+  assert.equal(health.health_counts.obsolete, 1);
+  assert.deepEqual(verification.lint, ["Lint failed"]);
+  assert.equal(verification.human_review_present, true);
+});
+
+test("run passport route is cookie-scoped, read-only, and uses active rules only", () => {
+  const route = read("src/app/api/agent/runs/[id]/passport/route.ts");
+  assert.match(route, /export async function GET/);
+  assert.match(route, /getAgentRunForUser\(id\)/);
+  assert.match(route, /buildRunPassport/);
+  assert.match(route, /humanReviewFromEvents/);
+  assert.match(route, /\.from\("agent_run_events"\)/);
+  assert.match(route, /\.eq\("event_type", REVIEW_DECISION_EVENT_TYPE\)/);
+  assert.match(route, /\.from\("workspace_rules"\)/);
+  assert.match(route, /\.select\("id, title, status, deleted_at"\)/);
+  assert.match(route, /\.eq\("status", "active"\)/);
+  assert.match(route, /\.is\("deleted_at", null\)/);
+  assert.ok(!/authenticateAgent/.test(route), "dashboard passport read must use signed-in human auth");
+  assert.ok(!/\.insert\(|\.update\(|\.delete\(|\.upsert\(|promoteWorkspaceRule|updateWorkspaceRuleStatus/.test(route));
+});
+
+test("Run Passport dashboard action renders from the existing runs list", () => {
+  const workspace = read(WORKSPACE);
+  assert.match(workspace, /View Run Passport/);
+  assert.match(workspace, /fetch\(`\/api\/agent\/runs\/\$\{run\.id\}\/passport`\)/);
+  assert.match(workspace, /function RunPassportCard/);
+  assert.match(workspace, /This is a review aid, not proof of correctness\./);
+  for (const field of ["passport_status", "health_counts", "changed_files", "failed_commands", "missing_requirements", "next_step"]) {
+    assert.match(workspace, new RegExp(field), `passport field ${field} must render`);
+  }
+});
+
+test("review decision route is dashboard-authenticated, owner-scoped, and stores compact event metadata only", () => {
+  const route = read("src/app/api/agent/runs/[id]/review/route.ts");
+  const service = read("src/lib/agent-run-service.ts");
+  assert.match(route, /export async function POST/);
+  assert.match(route, /createClient\(\)/);
+  assert.match(route, /auth\.getUser\(\)/);
+  assert.match(route, /Sign in to review this run\./);
+  assert.match(route, /getAgentRunForUser\(id\)/);
+  assert.match(route, /Run not found\./);
+  assert.match(route, /Review decision is required\./);
+  assert.match(route, /Reviewer note is too large\./);
+  assert.match(route, /Active HTML or script content is not allowed\./);
+  assert.match(route, /recordRunReviewDecision\(run\.id/);
+  assert.match(service, /event_type: REVIEW_DECISION_EVENT_TYPE/);
+  assert.match(service, /message: JSON\.stringify\(payload\)/);
+  assert.match(service, /\.from\("agent_run_events"\)\.insert/);
+  assert.ok(!/console\.(log|warn|error|info|debug)\([^)]*note/i.test(route + service), "note content must not be logged");
+  assert.ok(!/workspace_rules|promoteWorkspaceRule|updateWorkspaceRuleStatus/.test(route), "review route must not mutate rules");
+  assert.ok(!/agent_sessions"\)\.update|session_text/.test(route), "review route must not alter or expose submitted evidence");
+});
+
+test("Review Decision panel appears only for submitted-evidence passports and posts the decision", () => {
+  const workspace = read(WORKSPACE);
+  assert.match(workspace, /function ReviewDecisionPanel/);
+  assert.match(workspace, /passport\.latest_session_id && <ReviewDecisionPanel/);
+  assert.match(workspace, /Review Decision/);
+  assert.match(workspace, /I reviewed the Run Passport and evidence summary\./);
+  assert.match(workspace, /This run needs more work or clearer evidence before it should be trusted\./);
+  assert.match(workspace, /This run should not be accepted as-is\./);
+  assert.match(workspace, /Do not paste secrets/);
+  assert.match(workspace, /Save review decision/);
+  assert.match(workspace, /fetch\(`\/api\/agent\/runs\/\$\{passport\.run_id\}\/review`/);
+  assert.match(workspace, /method: "POST"/);
+  assert.match(workspace, /decision: selectedDecision/);
+  assert.match(workspace, /note: reviewerNote/);
+  assert.match(workspace, /await onReviewSaved\?\.\(\)/);
+});
+
+test("Review Decision dashboard copy avoids private content and overclaims", () => {
+  const workspace = read(WORKSPACE);
+  const reviewStart = workspace.indexOf("function ReviewDecisionPanel");
+  assert.ok(reviewStart > -1, "ReviewDecisionPanel must exist");
+  const reviewEnd = workspace.indexOf("/** Map a run status", reviewStart);
+  const text = workspace.slice(reviewStart, reviewEnd).toLowerCase();
+  assert.ok(!/session_text|raw_session|private_rule_body|rule_bodies|rule\.body/.test(text));
+  for (const phrase of ["approved as correct", "safe", "verified"]) {
+    assert.ok(!text.includes(phrase), `review decision copy must not contain "${phrase}"`);
+  }
+});
+
+test("dashboard submit evidence form appears for a run without evidence", () => {
+  const workspace = read(WORKSPACE);
+  assert.match(workspace, /Submit session evidence/);
+  assert.match(workspace, /Do not paste secrets, tokens, private keys, customer data, or raw \.env values\./);
+  assert.match(workspace, /I confirm this evidence is approved for OathLock review\./);
+  assert.match(workspace, /Submit evidence/);
+});
+
+test("submit button stays disabled until evidence exists and approval checkbox is checked", () => {
+  const workspace = read(WORKSPACE);
+  assert.match(workspace, /const submitDisabled = !evidenceText\.trim\(\) \|\| !evidenceApproved \|\| submitBusy;/);
 });
 
 test("workspace rule PATCH still cannot directly activate rules", () => {
@@ -546,11 +1111,78 @@ test("dashboard agent copy contains no overclaiming language", () => {
 // Run API auth model
 // ---------------------------------------------------------------------------
 
-test("run start requires a valid Bearer token and the session:submit scope", () => {
+test("run start keeps the Bearer-token CLI path and adds a cookie-scoped dashboard path", () => {
   const route = read("src/app/api/agent/run/start/route.ts");
-  assert.match(route, /authenticateAgent\(bearerFrom\(req\.headers\.get\("authorization"\)\)\)/);
+  assert.match(route, /const token = bearerFrom\(req\.headers\.get\("authorization"\)\)/);
+  assert.match(route, /authenticateAgent\(token\)/);
   assert.match(route, /Invalid or missing agent token/);
   assert.match(route, /session:submit/);
+  assert.match(route, /dashboardRunStart/);
+  assert.match(route, /createClient\(\)/);
+  assert.match(route, /\.from\("agent_connections"\)/);
+  assert.match(route, /\.eq\("id", connectionId\)/);
+  assert.match(route, /\.eq\("status", "active"\)/);
+  assert.match(route, /startAgentRun\(\{\s*connectionId:/);
+});
+
+test("dashboard run start reruns preflight server-side and rejects blocked tasks", () => {
+  const route = read("src/app/api/agent/run/start/route.ts");
+  assert.match(route, /buildPreflightDecision/);
+  assert.match(route, /listActiveRulesForDashboardStart/);
+  assert.match(route, /decision\.status === "blocked"/);
+  assert.match(route, /Blocked by policy\./);
+  const blockedIdx = route.indexOf('decision.status === "blocked"');
+  const startIdx = route.indexOf("startAgentRun({", blockedIdx);
+  assert.ok(blockedIdx > -1 && startIdx > blockedIdx, "blocked preflight must be checked before run creation");
+});
+
+test("dashboard run start rejects needs_approval without explicit approval", () => {
+  const route = read("src/app/api/agent/run/start/route.ts");
+  assert.match(route, /decision\.status === "needs_approval" && approvedByHuman !== true/);
+  assert.match(route, /Human approval is required before starting this run\./);
+  assert.match(route, /approved_by_human/);
+});
+
+test("dashboard run start returns compact preflight metadata without storing raw task, path hints, or rule bodies", () => {
+  const route = read("src/app/api/agent/run/start/route.ts");
+  const service = read("src/lib/agent-run-service.ts");
+  assert.match(route, /PREFLIGHT_PERSISTENCE_SUPPORTED = false/);
+  assert.match(route, /preflight_persistence: PREFLIGHT_PERSISTENCE_SUPPORTED \? "stored" : "skipped_no_safe_field"/);
+  assert.match(route, /compactPreflightSnapshot/);
+  assert.match(route, /matched_rule_count: decision\.matched_rules\.length/);
+  assert.ok(!/approval_note: approvalNote/.test(route), "start route must not echo approval note body");
+  assert.ok(!/path_hints: pathHints/.test(route), "start route must not echo raw path hints in metadata");
+  const compactBlock = route.slice(route.indexOf("function compactPreflightSnapshot"), route.indexOf("async function listActiveRulesForDashboardStart"));
+  const persistenceIdx = route.indexOf("preflight_persistence:");
+  const responseBlock = route.slice(Math.max(0, persistenceIdx - 400), persistenceIdx + 200);
+  assert.ok(!/rule_bodies|rawRuleBodies|rule\.body|body: rule/.test(compactBlock + responseBlock), "start route must not return rule bodies");
+  assert.ok(!/preflight[\s\S]*(agent_runs"\)\.update|agent_run_events"\)\.insert)/.test(route), "preflight snapshot must not be persisted without a safe field");
+  assert.ok(!/preflight[\s\S]*(agent_runs"\)\.update|agent_run_events"\)\.insert)/.test(service), "agent run service must not persist preflight metadata without a safe field");
+});
+
+test("dashboard evidence submission requires authenticated user and rejects wrong-user or wrong-connection runs", () => {
+  const route = read("src/app/api/agent/session/route.ts");
+  assert.match(route, /Sign in to submit evidence\./);
+  assert.match(route, /run_id is required\./);
+  assert.match(route, /human_approved_submission must be true\./);
+  assert.match(route, /Provide session_text or session_summary\./);
+  assert.match(route, /Session is too large\./);
+  assert.match(route, /Prohibited content detected\./);
+  assert.match(route, /Run not found\./);
+  assert.match(route, /Run does not belong to that connection\./);
+  assert.match(route, /connection_id/);
+  assert.match(route, /listActiveRulesForWorkspace/);
+});
+
+test("successful dashboard evidence submission links evidence to run and refreshes the passport view", () => {
+  const route = read("src/app/api/agent/session/route.ts");
+  const workspace = read(WORKSPACE);
+  assert.match(route, /linkSessionToRun\(agent, run\.id, submission\.sessionId/);
+  assert.match(route, /run_linked:/);
+  assert.match(route, /snapshots_persisted:/);
+  assert.match(workspace, /await loadPassport\(run, true\);/);
+  assert.match(workspace, /router\.refresh\(\);/);
+  assert.match(workspace, /Evidence submitted\. Run Passport updated\./);
 });
 
 test("run status requires a Bearer token and a run_id", () => {

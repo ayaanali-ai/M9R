@@ -34,6 +34,7 @@ function run(p: Partial<WsRun>): WsRun {
     current_phase: "completed",
     rules_loaded_count: 0,
     latest_session_id: "sess-1",
+    started_at: now,
     last_seen_at: now,
     ...p,
   };

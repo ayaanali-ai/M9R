@@ -1,3 +1,5 @@
+import type { HumanRunReview } from "@/lib/run-review-decision-service";
+
 export type PassportStatus = "incomplete" | "review_ready" | "needs_review" | "missing_evidence" | "blocked_or_failed";
 
 export type PassportRuleHealthStatus =
@@ -83,6 +85,7 @@ export interface RunPassportInput {
   agentName?: string | null;
   changedFiles?: string[] | null;
   commitPresent?: boolean | null;
+  humanReview?: HumanRunReview | null;
 }
 
 export interface RuleHealthSummary {
@@ -145,6 +148,7 @@ export interface RunPassport {
     changed_files: number | null;
     verification_present: boolean | null;
   };
+  human_review: HumanRunReview;
   review: PassportReview;
 }
 
@@ -202,6 +206,14 @@ function sanitizeDisplay(value: unknown, maxLength = 240): string {
     .replace(/\s+/g, " ")
     .trim()
     .slice(0, maxLength);
+}
+
+function normalizeHumanReview(review: HumanRunReview | null | undefined): HumanRunReview {
+  return {
+    decision: review?.decision ?? null,
+    reviewed_at: review?.reviewed_at ?? null,
+    note_present: review?.note_present === true,
+  };
 }
 
 function ruleHealthFrom(input: RunPassportInput): PassportRuleHealthInput | null {
@@ -335,6 +347,7 @@ function decisionLabel(status: PassportStatus): string {
 export function buildPassportReview(passport: Omit<RunPassport, "review"> | RunPassport): PassportReview {
   const requiredAttention: string[] = [];
   const missingRequirements: string[] = [];
+  const humanDecision = passport.human_review?.decision ?? null;
   const counts = passport.rules.health_counts;
   const failedVerification =
     passport.evidence.verification.tests.includes("Tests failed") ||
@@ -353,13 +366,28 @@ export function buildPassportReview(passport: Omit<RunPassport, "review"> | RunP
   }
   if (failedVerification) requiredAttention.push("Verification evidence includes a failed signal.");
   if ((passport.behavior.failed_commands ?? 0) > 0) requiredAttention.push("Failed commands were recorded.");
+  if (humanDecision === "needs_follow_up") requiredAttention.push("Reviewer marked this run as needs follow-up.");
+  if (humanDecision === "not_accepted") requiredAttention.push("Reviewer marked this run as not accepted.");
 
   return {
     decision: decisionLabel(passport.passport_status),
     required_attention: requiredAttention,
     missing_requirements: missingRequirements,
-    next_step: nextStepForStatus(passport.passport_status),
+    next_step: nextStepForHumanReview(humanDecision) ?? nextStepForStatus(passport.passport_status),
   };
+}
+
+function nextStepForHumanReview(decision: HumanRunReview["decision"]): string | null {
+  switch (decision) {
+    case "reviewed":
+      return "Human review decision recorded.";
+    case "needs_follow_up":
+      return "Address reviewer follow-up before relying on this run.";
+    case "not_accepted":
+      return "This run was not accepted as-is. Start a follow-up run or submit clearer evidence before relying on it.";
+    default:
+      return null;
+  }
 }
 
 function nextStepForStatus(status: PassportStatus): string {
@@ -423,6 +451,7 @@ export function buildRunPassport(input: RunPassportInput): RunPassport {
       changed_files: nonNegativeInteger(behavior?.changedFiles),
       verification_present: typeof behavior?.verificationPresent === "boolean" ? behavior.verificationPresent : null,
     },
+    human_review: normalizeHumanReview(input.humanReview),
   };
 
   return {

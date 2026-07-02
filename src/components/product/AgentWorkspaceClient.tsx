@@ -7,6 +7,7 @@ import { AgentMark, Button, StatusLozenge, Surface, Meta, type LozengeTone } fro
 import type { AgentView, WorkspaceStatus, WsRule, WsRun, WsSession, AgentKindKey } from "@/lib/agent-workspace-data";
 import type { PreflightDecision, PreflightStatus } from "@/lib/agent-preflight-service";
 import type { PassportStatus, RunPassport } from "@/lib/run-passport-service";
+import { buildRunHandoff, type RunHandoff } from "@/lib/run-handoff-service";
 
 /**
  * AgentWorkspaceClient — the interactive command center.
@@ -76,6 +77,37 @@ const PASSPORT_STATUS_TONE: Record<PassportStatus, LozengeTone> = {
   needs_review: "warn",
   missing_evidence: "warn",
   blocked_or_failed: "danger",
+};
+
+type HumanReviewChoice = Exclude<RunPassport["human_review"]["decision"], null>;
+
+const REVIEW_DECISION_LABEL: Record<HumanReviewChoice, string> = {
+  reviewed: "Reviewed",
+  needs_follow_up: "Needs follow-up",
+  not_accepted: "Not accepted",
+};
+
+const REVIEW_DECISION_COPY: Record<HumanReviewChoice, string> = {
+  reviewed: "I reviewed the Run Passport and evidence summary.",
+  needs_follow_up: "This run needs more work or clearer evidence before it should be trusted.",
+  not_accepted: "This run should not be accepted as-is.",
+};
+
+const REVIEW_DECISION_TONE: Record<HumanReviewChoice, LozengeTone> = {
+  reviewed: "ok",
+  needs_follow_up: "warn",
+  not_accepted: "danger",
+};
+
+type StartRunResponse = {
+  run_id?: string;
+  status?: string;
+  started_at?: string | null;
+  error?: string;
+  preflight?: {
+    status?: string | null;
+    risk_level?: string | null;
+  };
 };
 
 function rel(value: string | null): string {
@@ -461,7 +493,7 @@ function PreflightPanel({ agent }: { agent: AgentView }) {
   const [preflightDecision, setPreflightDecision] = useState<PreflightDecision | null>(null);
   const [approvalConfirmed, setApprovalConfirmed] = useState(false);
   const [approvalNote, setApprovalNote] = useState("");
-  const [startedRun, setStartedRun] = useState<{ run_id: string; status: string } | null>(null);
+  const [startedRunHandoff, setStartedRunHandoff] = useState<RunHandoff | null>(null);
   const [busy, setBusy] = useState(false);
   const [startBusy, setStartBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -483,7 +515,7 @@ function PreflightPanel({ agent }: { agent: AgentView }) {
     setPreflightDecision(null);
     setApprovalConfirmed(false);
     setApprovalNote("");
-    setStartedRun(null);
+    setStartedRunHandoff(null);
 
     try {
       const res = await fetch("/api/agent/preflight", {
@@ -511,7 +543,7 @@ function PreflightPanel({ agent }: { agent: AgentView }) {
     if (startDisabled || !preflightDecision || !agent.connectionId) return;
     setStartBusy(true);
     setError(null);
-    setStartedRun(null);
+    setStartedRunHandoff(null);
 
     try {
       const res = await fetch("/api/agent/run/start", {
@@ -533,9 +565,18 @@ function PreflightPanel({ agent }: { agent: AgentView }) {
           },
         }),
       });
-      const json = (await res.json().catch(() => ({}))) as { run_id?: string; status?: string; error?: string };
+      const json = (await res.json().catch(() => ({}))) as StartRunResponse;
       if (!res.ok || !json.run_id) throw new Error(json.error || "Could not start controlled run.");
-      setStartedRun({ run_id: json.run_id, status: json.status ?? "started" });
+      setStartedRunHandoff(buildRunHandoff({
+        runId: json.run_id,
+        agentName: agent.label,
+        agentKind: agent.key,
+        task: taskDescription,
+        startedAt: json.started_at ?? null,
+        preflightStatus: json.preflight?.status ?? preflightDecision.status,
+        preflightRisk: json.preflight?.risk_level ?? preflightDecision.risk_level,
+        hasEvidence: false,
+      }));
       router.refresh();
     } catch (err) {
       setError(err instanceof Error ? err.message : "Could not start controlled run.");
@@ -664,11 +705,7 @@ function PreflightPanel({ agent }: { agent: AgentView }) {
                     {startBusy ? "Starting" : startButtonLabel(preflightDecision.status, approvalConfirmed)}
                   </Button>
                 </div>
-                {startedRun && (
-                  <p className="mt-2 text-[11px] leading-relaxed text-[color:var(--ol-text-secondary)]">
-                    Run started. Use your agent with the active OathLock rules, then submit approved session evidence. Run {short(startedRun.run_id)} is {startedRun.status}.
-                  </p>
-                )}
+                {startedRunHandoff && <ControlledRunHandoffPanel handoff={startedRunHandoff} />}
               </>
             )}
           </div>
@@ -732,6 +769,7 @@ function PreflightMatchedRules({ rules }: { rules: PreflightDecision["matched_ru
 function RunsList({ runs, emptyHint, connectionId }: { runs: WsRun[]; emptyHint: string; connectionId: string | null }) {
   const router = useRouter();
   const [openPassportRunId, setOpenPassportRunId] = useState<string | null>(null);
+  const [openHandoffRunId, setOpenHandoffRunId] = useState<string | null>(null);
   const [passport, setPassport] = useState<RunPassport | null>(null);
   const [passportError, setPassportError] = useState<string | null>(null);
   const [loadingPassportRunId, setLoadingPassportRunId] = useState<string | null>(null);
@@ -746,6 +784,12 @@ function RunsList({ runs, emptyHint, connectionId }: { runs: WsRun[]; emptyHint:
     setEvidenceApproved(false);
     setSubmitError(null);
     setSubmitNote(null);
+  }
+
+  function toggleHandoff(run: WsRun) {
+    const nextRunId = openHandoffRunId === run.id ? null : run.id;
+    setOpenHandoffRunId(nextRunId);
+    if (nextRunId) resetEvidenceForm();
   }
 
   async function loadPassport(run: WsRun, force = false) {
@@ -820,48 +864,172 @@ function RunsList({ runs, emptyHint, connectionId }: { runs: WsRun[]; emptyHint:
   if (runs.length === 0) return <Empty>{emptyHint}</Empty>;
   return (
     <div className="space-y-2">
-      {runs.map((run) => (
-        <Surface key={run.id} variant="row" className="p-3">
-          <div className="flex items-start justify-between gap-2">
-            <div className="min-w-0">
-              <div className="truncate text-sm text-[color:var(--ol-text-primary)]">{run.task_title || "Run"}</div>
-              <Meta className="mt-1.5">
-                <span>run {short(run.id)}</span>
-                <span>{run.current_phase ? `phase: ${run.current_phase}` : "-"}</span>
-                <span>{run.rules_loaded_count} rules loaded</span>
-                <span>seen {rel(run.last_seen_at)}</span>
-              </Meta>
+      {runs.map((run) => {
+        const isHandoffOpen = openHandoffRunId === run.id;
+        const submitAnchorId = `submit-evidence-${run.id}`;
+        const handoff = buildRunHandoff({
+          runId: run.id,
+          agentKind: run.agent_kind,
+          task: run.task_title,
+          startedAt: run.started_at,
+          hasEvidence: Boolean(run.latest_session_id),
+        });
+
+        return (
+          <Surface key={run.id} variant="row" className="p-3">
+            <div className="flex items-start justify-between gap-2">
+              <div className="min-w-0">
+                <div className="truncate text-sm text-[color:var(--ol-text-primary)]">{run.task_title || "Run"}</div>
+                <Meta className="mt-1.5">
+                  <span>run {short(run.id)}</span>
+                  <span>{run.current_phase ? `phase: ${run.current_phase}` : "-"}</span>
+                  <span>{run.rules_loaded_count} rules loaded</span>
+                  <span>seen {rel(run.last_seen_at)}</span>
+                </Meta>
+              </div>
+              <div className="flex shrink-0 flex-wrap items-center justify-end gap-2">
+                <StatusLozenge tone={runTone(run.status)}>{run.status}</StatusLozenge>
+                <Button size="sm" variant="secondary" onClick={() => toggleHandoff(run)}>
+                  {isHandoffOpen ? "Hide Handoff" : "Handoff"}
+                </Button>
+                <Button size="sm" variant="secondary" onClick={() => void loadPassport(run)} disabled={loadingPassportRunId === run.id}>
+                  {loadingPassportRunId === run.id ? "Loading" : "View Run Passport"}
+                </Button>
+              </div>
             </div>
-            <div className="flex shrink-0 flex-wrap items-center justify-end gap-2">
-              <StatusLozenge tone={runTone(run.status)}>{run.status}</StatusLozenge>
-              <Button size="sm" variant="secondary" onClick={() => void loadPassport(run)} disabled={loadingPassportRunId === run.id}>
-                {loadingPassportRunId === run.id ? "Loading" : "View Run Passport"}
-              </Button>
-            </div>
+            {isHandoffOpen && (
+              <ControlledRunHandoffPanel
+                handoff={handoff}
+                submitAnchorId={!run.latest_session_id ? submitAnchorId : undefined}
+                onViewPassport={() => void loadPassport(run)}
+              />
+            )}
+            {openPassportRunId === run.id && passportError && (
+              <p role="alert" className="mt-3 text-[11px] text-[color:var(--ol-danger)]">{passportError}</p>
+            )}
+            {openPassportRunId === run.id && passport?.run_id === run.id && (
+              <RunPassportCard passport={passport} onReviewSaved={() => loadPassport(run, true)} />
+            )}
+            {(isHandoffOpen || openPassportRunId === run.id) && connectionId && !run.latest_session_id && (
+              <SubmitEvidenceCard
+                id={submitAnchorId}
+                evidenceText={evidenceText}
+                evidenceApproved={evidenceApproved}
+                submitBusy={submitBusy}
+                submitError={submitError}
+                submitNote={submitNote}
+                onEvidenceText={setEvidenceText}
+                onEvidenceApproved={setEvidenceApproved}
+                onSubmit={() => void submitEvidence(run)}
+              />
+            )}
+          </Surface>
+        );
+      })}
+    </div>
+  );
+}
+
+function ControlledRunHandoffPanel({
+  handoff,
+  submitAnchorId,
+  onViewPassport,
+}: {
+  handoff: RunHandoff;
+  submitAnchorId?: string;
+  onViewPassport?: () => void;
+}) {
+  const identityRows: Array<[string, string | null]> = [
+    ["Run ID", handoff.identity.runId],
+    ["Agent", handoff.identity.agent],
+    ["Task", handoff.identity.task],
+    ["Started", handoff.identity.startedAt],
+    ["Preflight", handoff.identity.preflight],
+  ].filter((row): row is [string, string] => Boolean(row[1]));
+
+  return (
+    <div className="mt-3 border-t border-[color:var(--ol-border-subtle)] pt-3">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div>
+          <div className="text-[12px] font-semibold text-[color:var(--ol-text-primary)]">Controlled Run Handoff</div>
+          <p className="mt-1 text-[11px] leading-relaxed text-[color:var(--ol-text-muted)]">
+            Use this packet to run the agent session under OathLock control and submit evidence afterward.
+          </p>
+        </div>
+        <StatusLozenge tone={handoff.evidenceState === "submitted" ? "ok" : "warn"}>
+          {handoff.evidenceStatusLabel}
+        </StatusLozenge>
+      </div>
+
+      <div className="mt-3 grid gap-2 md:grid-cols-2">
+        {identityRows.map(([label, value]) => (
+          <div key={label} className="rounded-md border border-[color:var(--ol-border-subtle)] bg-[color:var(--ol-surface-2)] p-2">
+            <div className="text-[10px] uppercase tracking-wide text-[color:var(--ol-text-faint)]">{label}</div>
+            <div className="mt-1 break-words text-[12px] text-[color:var(--ol-text-secondary)]">{value}</div>
           </div>
-          {openPassportRunId === run.id && passportError && (
-            <p role="alert" className="mt-3 text-[11px] text-[color:var(--ol-danger)]">{passportError}</p>
-          )}
-          {openPassportRunId === run.id && passport?.run_id === run.id && <RunPassportCard passport={passport} />}
-          {openPassportRunId === run.id && connectionId && !run.latest_session_id && (
-            <SubmitEvidenceCard
-              evidenceText={evidenceText}
-              evidenceApproved={evidenceApproved}
-              submitBusy={submitBusy}
-              submitError={submitError}
-              submitNote={submitNote}
-              onEvidenceText={setEvidenceText}
-              onEvidenceApproved={setEvidenceApproved}
-              onSubmit={() => void submitEvidence(run)}
-            />
-          )}
-        </Surface>
-      ))}
+        ))}
+      </div>
+
+      <div className="mt-3 rounded-md border border-[color:var(--ol-border-subtle)] bg-[color:var(--ol-surface-2)] p-2">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <div className="text-[10px] uppercase tracking-wide text-[color:var(--ol-text-faint)]">Agent setup command</div>
+            <p className="mt-1 text-[11px] leading-relaxed text-[color:var(--ol-text-muted)]">{handoff.rulesCommandHelp}</p>
+          </div>
+          <CopyButton text={handoff.rulesCommand} label="Copy rules command" />
+        </div>
+        <code className="mt-2 block overflow-x-auto rounded bg-black/30 px-2 py-1.5 font-mono text-[11px] text-[color:var(--ol-text-secondary)]">
+          {handoff.rulesCommand}
+        </code>
+      </div>
+
+      <HandoffCopyBlock title="Agent instruction prompt" text={handoff.agentPrompt} copyLabel="Copy agent instruction prompt" />
+      <HandoffCopyBlock title="Evidence template" text={handoff.evidenceTemplate} copyLabel="Copy evidence template" />
+
+      <div className="mt-3 rounded-md border border-[color:var(--ol-border-subtle)] bg-[color:var(--ol-surface-2)] p-2">
+        <div className="text-[10px] uppercase tracking-wide text-[color:var(--ol-text-faint)]">Handoff state</div>
+        <p className="mt-1 text-[12px] font-medium text-[color:var(--ol-text-primary)]">{handoff.evidenceStatusLabel}</p>
+        {handoff.evidenceState === "waiting" ? (
+          <div className="mt-1 flex flex-wrap items-center gap-2">
+            <p className="text-[11px] leading-relaxed text-[color:var(--ol-text-muted)]">
+              After the agent finishes, paste the completed evidence summary into the Submit Evidence form.
+            </p>
+            {submitAnchorId && (
+              <a href={`#${submitAnchorId}`} className="text-[11px] font-medium text-[color:var(--ol-accent-text)] hover:underline">
+                Submit Evidence
+              </a>
+            )}
+          </div>
+        ) : (
+          <div className="mt-2">
+            {onViewPassport && (
+              <Button type="button" size="sm" variant="secondary" onClick={onViewPassport}>
+                {handoff.passportActionLabel}
+              </Button>
+            )}
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}
+
+function HandoffCopyBlock({ title, text, copyLabel }: { title: string; text: string; copyLabel: string }) {
+  return (
+    <div className="mt-3 rounded-md border border-[color:var(--ol-border-subtle)] bg-[color:var(--ol-surface-2)] p-2">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="text-[10px] uppercase tracking-wide text-[color:var(--ol-text-faint)]">{title}</div>
+        <CopyButton text={text} label={copyLabel} />
+      </div>
+      <pre className="mt-2 max-h-72 overflow-auto whitespace-pre-wrap rounded bg-black/30 px-2 py-1.5 font-mono text-[11px] leading-relaxed text-[color:var(--ol-text-secondary)]">
+        {text}
+      </pre>
     </div>
   );
 }
 
 function SubmitEvidenceCard({
+  id,
   evidenceText,
   evidenceApproved,
   submitBusy,
@@ -871,6 +1039,7 @@ function SubmitEvidenceCard({
   onEvidenceApproved,
   onSubmit,
 }: {
+  id?: string;
   evidenceText: string;
   evidenceApproved: boolean;
   submitBusy: boolean;
@@ -883,7 +1052,7 @@ function SubmitEvidenceCard({
   const submitDisabled = !evidenceText.trim() || !evidenceApproved || submitBusy;
 
   return (
-    <div className="mt-3 border-t border-[color:var(--ol-border-subtle)] pt-3">
+    <div id={id} className="mt-3 border-t border-[color:var(--ol-border-subtle)] pt-3">
       <div className="text-[10px] uppercase tracking-wide text-[color:var(--ol-text-faint)]">Submit session evidence</div>
       <p className="mt-1 text-[11px] leading-relaxed text-[color:var(--ol-text-muted)]">
         Do not paste secrets, tokens, private keys, customer data, or raw .env values.
@@ -918,7 +1087,13 @@ function SubmitEvidenceCard({
   );
 }
 
-function RunPassportCard({ passport }: { passport: RunPassport }) {
+function RunPassportCard({
+  passport,
+  onReviewSaved,
+}: {
+  passport: RunPassport;
+  onReviewSaved?: () => Promise<void> | void;
+}) {
   const health_counts = passport.rules.health_counts;
   const changed_files = passport.evidence.changed_files;
   const failed_commands = passport.evidence.verification.failed_commands;
@@ -997,6 +1172,128 @@ function RunPassportCard({ passport }: { passport: RunPassport }) {
           <p className="mt-1 text-[11px] leading-relaxed text-[color:var(--ol-text-secondary)]">{next_step}</p>
         </div>
       </div>
+
+      {passport.latest_session_id && <ReviewDecisionPanel passport={passport} onReviewSaved={onReviewSaved} />}
+    </div>
+  );
+}
+
+function ReviewDecisionPanel({
+  passport,
+  onReviewSaved,
+}: {
+  passport: RunPassport;
+  onReviewSaved?: () => Promise<void> | void;
+}) {
+  const [selectedDecision, setSelectedDecision] = useState<HumanReviewChoice | null>(passport.human_review.decision);
+  const [reviewerNote, setReviewerNote] = useState("");
+  const [savedReview, setSavedReview] = useState(passport.human_review);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [savedMessage, setSavedMessage] = useState<string | null>(null);
+  const saveDisabled = !selectedDecision || busy;
+  const decisionOptions = Object.keys(REVIEW_DECISION_LABEL) as HumanReviewChoice[];
+
+  async function saveReviewDecision() {
+    if (!selectedDecision) {
+      setError("Choose a review decision.");
+      return;
+    }
+
+    setBusy(true);
+    setError(null);
+    setSavedMessage(null);
+
+    try {
+      const res = await fetch(`/api/agent/runs/${passport.run_id}/review`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ decision: selectedDecision, note: reviewerNote }),
+      });
+      const json = (await res.json().catch(() => ({}))) as { human_review?: RunPassport["human_review"]; error?: string };
+      if (!res.ok || !json.human_review) throw new Error(json.error || "Could not save review decision.");
+
+      setSavedReview(json.human_review);
+      setReviewerNote("");
+      setSavedMessage("Review decision saved.");
+      await onReviewSaved?.();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Could not save review decision.");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <div className="mt-4 border-t border-[color:var(--ol-border-subtle)] pt-3">
+      <div className="flex flex-wrap items-start justify-between gap-2">
+        <div>
+          <div className="text-[12px] font-semibold text-[color:var(--ol-text-primary)]">Review Decision</div>
+          <p className="mt-1 text-[11px] leading-relaxed text-[color:var(--ol-text-muted)]">
+            Record the final human decision for this completed run.
+          </p>
+        </div>
+        {savedReview.decision && (
+          <StatusLozenge tone={REVIEW_DECISION_TONE[savedReview.decision]}>
+            {REVIEW_DECISION_LABEL[savedReview.decision]}
+          </StatusLozenge>
+        )}
+      </div>
+
+      {savedReview.decision && (
+        <div className="mt-3 rounded-md border border-[color:var(--ol-border-subtle)] bg-[color:var(--ol-surface-2)] p-2">
+          <div className="text-[10px] uppercase tracking-wide text-[color:var(--ol-text-faint)]">Saved decision</div>
+          <p className="mt-1 text-[12px] font-medium text-[color:var(--ol-text-primary)]">
+            {REVIEW_DECISION_LABEL[savedReview.decision]}
+          </p>
+          {savedReview.reviewed_at && (
+            <p className="mt-1 text-[11px] text-[color:var(--ol-text-muted)]">Reviewed at {savedReview.reviewed_at}</p>
+          )}
+          {savedReview.note_present && (
+            <p className="mt-1 text-[11px] text-[color:var(--ol-text-muted)]">Reviewer note recorded. Note text is not shown here.</p>
+          )}
+        </div>
+      )}
+
+      <div className="mt-3 grid gap-2">
+        {decisionOptions.map((decision) => (
+          <button
+            key={decision}
+            type="button"
+            aria-pressed={selectedDecision === decision}
+            onClick={() => setSelectedDecision(decision)}
+            className="rounded-md border border-[color:var(--ol-border-subtle)] bg-[color:var(--ol-surface-2)] p-2 text-left transition-colors hover:border-[color:var(--ol-border-default)] aria-pressed:border-[color:var(--ol-accent)]"
+          >
+            <span className="block text-[12px] font-medium text-[color:var(--ol-text-primary)]">{REVIEW_DECISION_LABEL[decision]}</span>
+            <span className="mt-1 block text-[11px] leading-relaxed text-[color:var(--ol-text-muted)]">{REVIEW_DECISION_COPY[decision]}</span>
+          </button>
+        ))}
+      </div>
+
+      <label className="mt-3 block text-[11px] font-medium text-[color:var(--ol-text-secondary)]" htmlFor={`review-note-${passport.run_id}`}>
+        Reviewer note optional
+      </label>
+      <p className="mt-1 text-[11px] leading-relaxed text-[color:var(--ol-text-muted)]">
+        Do not paste secrets, tokens, private keys, customer data, or raw .env values.
+      </p>
+      <textarea
+        id={`review-note-${passport.run_id}`}
+        value={reviewerNote}
+        onChange={(e) => setReviewerNote(e.target.value)}
+        maxLength={1000}
+        className="mt-2 h-24 w-full resize-y rounded-md border border-[color:var(--ol-border-default)] bg-black/20 px-2 py-1.5 text-[12px] text-[color:var(--ol-text-secondary)] outline-none"
+      />
+
+      {error && <p role="alert" className="mt-2 text-[11px] text-[color:var(--ol-danger)]">{error}</p>}
+      {savedMessage && <p className="mt-2 text-[11px] text-[color:var(--ol-accent-text)]">{savedMessage}</p>}
+      <button
+        type="button"
+        onClick={() => void saveReviewDecision()}
+        disabled={saveDisabled}
+        className="mt-3 rounded-md bg-white/[0.055] px-3 py-1.5 text-[11px] font-medium text-zinc-200 shadow-[inset_0_0_0_1px_rgba(255,255,255,0.07)] hover:bg-white/[0.1] disabled:cursor-not-allowed disabled:opacity-50"
+      >
+        {busy ? "Saving" : "Save review decision"}
+      </button>
     </div>
   );
 }

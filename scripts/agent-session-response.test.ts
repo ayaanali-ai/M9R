@@ -293,5 +293,6 @@ test("route delegates response shaping to buildAgentSessionResponse", () => {
     "utf8",
   );
   assert.match(routeSrc, /buildAgentSessionResponse/, "route must call the response builder");
-  assert.match(routeSrc, /rulesLoaded:\s*body\.rules_loaded/, "route must pass rules_loaded through");
+  assert.match(routeSrc, /rules_loaded/, "route must pass rules_loaded through");
+  assert.match(routeSrc, /recordSubmission\(/, "route must reuse the shared submission helper");
 });

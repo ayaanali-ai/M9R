@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { getAgentRunForUser } from "@/lib/agent-run-service";
 import { buildRunPassport, type PassportActiveRuleInput, type PassportSessionInput } from "@/lib/run-passport-service";
+import { REVIEW_DECISION_EVENT_TYPE, humanReviewFromEvents, type HumanRunReview, type RunReviewEventRow } from "@/lib/run-review-decision-service";
 import { createClient } from "@/lib/supabase/server";
 import { handleAgentError } from "../../../_shared";
 
@@ -76,6 +77,19 @@ async function readSessionSnapshotMetadata(db: CookieDb, sessionId: string | nul
   };
 }
 
+async function readHumanReviewMetadata(db: CookieDb, runId: string): Promise<HumanRunReview> {
+  const { data, error } = await db
+    .from("agent_run_events")
+    .select("event_type, message, created_at")
+    .eq("run_id", runId)
+    .eq("event_type", REVIEW_DECISION_EVENT_TYPE)
+    .order("created_at", { ascending: false })
+    .limit(5);
+
+  if (error) throw error;
+  return humanReviewFromEvents((data ?? []) as RunReviewEventRow[]);
+}
+
 export async function GET(_req: Request, { params }: { params: Promise<{ id: string }> }) {
   try {
     const { id } = await params;
@@ -85,11 +99,12 @@ export async function GET(_req: Request, { params }: { params: Promise<{ id: str
     const db = await createClient();
     if (!db) return NextResponse.json({ error: "OathLock is not configured." }, { status: 503 });
 
-    const [activeRules, session] = await Promise.all([
+    const [activeRules, session, humanReview] = await Promise.all([
       readActiveRuleMetadata(db, run.workspace_id),
       readSessionSnapshotMetadata(db, run.latest_session_id),
+      readHumanReviewMetadata(db, run.id),
     ]);
-    const passport = buildRunPassport({ run, session, activeRules });
+    const passport = buildRunPassport({ run, session, activeRules, humanReview });
 
     return NextResponse.json({ ok: true, passport });
   } catch (err) {
