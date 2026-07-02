@@ -162,7 +162,7 @@ export default function PricingPlans() {
               <h2 className="text-sm font-semibold text-zinc-200">{tier.name}</h2>
 
               <div className="mt-4 flex items-baseline gap-1.5">
-                <span className="text-[2.75rem] font-semibold leading-none tracking-tight text-[#f5f0e8]">
+                <span className="ol-num text-[2.75rem] font-semibold leading-none tracking-tight text-[#f5f0e8]">
                   {tier.price(billing)}
                 </span>
                 {cadence && <span className="text-sm text-zinc-600">{cadence}</span>}

@@ -5,6 +5,7 @@ import { useRouter } from "next/navigation";
 import PromoteRuleButton from "@/components/product/PromoteRuleButton";
 import { AgentMark, Button, StatusLozenge, Surface, Meta, type LozengeTone } from "@/components/product/WorkspaceUI";
 import type { AgentView, WorkspaceStatus, WsRule, WsRun, WsSession, AgentKindKey } from "@/lib/agent-workspace-data";
+import type { PreflightDecision, PreflightStatus } from "@/lib/agent-preflight-service";
 
 /**
  * AgentWorkspaceClient — the interactive command center.
@@ -48,6 +49,18 @@ const READINESS_LOZ: Record<string, LozengeTone> = {
   ready: "ok",
   blocked: "danger",
   mismatch: "warn",
+};
+const PREFLIGHT_STATUS_LABEL: Record<PreflightStatus, string> = {
+  allowed: "Allowed to start",
+  warned: "Start with caution",
+  needs_approval: "Human approval required",
+  blocked: "Blocked by policy",
+};
+const PREFLIGHT_STATUS_TONE: Record<PreflightStatus, LozengeTone> = {
+  allowed: "ok",
+  warned: "warn",
+  needs_approval: "warn",
+  blocked: "danger",
 };
 
 function rel(value: string | null): string {
@@ -338,6 +351,7 @@ function AgentDetail({ agent, tab, activeRules, archivedRules, proof, demoProof,
       {!agent.connected && <NotConnected agentKey={agent.key} setupCommand={agent.setupCommand} />}
 
       <WorkflowSteps agent={agent} />
+      <PreflightPanel key={agent.connectionId ?? agent.key} agent={agent} />
 
       <div className="mt-5">
         {tab === "now" && <NowTab agent={agent} />}
@@ -418,6 +432,232 @@ function NowTab({ agent }: { agent: AgentView }) {
         <ReadinessBadge readiness={agent.readiness} />
         <p className="mt-1 text-[11px] leading-relaxed text-[color:var(--ol-text-muted)]">{agent.readiness.detail}</p>
       </MiniPanel>
+    </div>
+  );
+}
+
+function PreflightPanel({ agent }: { agent: AgentView }) {
+  const [taskDescription, setTaskDescription] = useState("");
+  const [pathHints, setPathHints] = useState("");
+  const [preflightDecision, setPreflightDecision] = useState<PreflightDecision | null>(null);
+  const [approvalConfirmed, setApprovalConfirmed] = useState(false);
+  const [copyState, setCopyState] = useState<"idle" | "copied" | "unavailable">("idle");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  const runStartCommand = useMemo(() => runStartCommandForTask(taskDescription), [taskDescription]);
+  const handoffDisabled =
+    !preflightDecision ||
+    preflightDecision.status === "blocked" ||
+    (preflightDecision.status === "needs_approval" && !approvalConfirmed);
+  const canRunPreflight = Boolean(agent.connectionId && taskDescription.trim() && !busy);
+
+  async function runPreflight(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (!agent.connectionId) return;
+    setBusy(true);
+    setError(null);
+    setPreflightDecision(null);
+    setApprovalConfirmed(false);
+    setCopyState("idle");
+
+    try {
+      const res = await fetch("/api/agent/preflight", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          connection_id: agent.connectionId,
+          task: taskDescription,
+          path_hints: parsePathHints(pathHints),
+        }),
+      });
+      const json = (await res.json().catch(() => ({}))) as PreflightDecision | { error?: string };
+      if (!res.ok || !("ok" in json)) {
+        throw new Error("error" in json && json.error ? json.error : "Preflight check failed.");
+      }
+      setPreflightDecision(json);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Preflight check failed.");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function copyRunStartCommand() {
+    if (handoffDisabled) return;
+    try {
+      await navigator.clipboard.writeText(runStartCommand);
+      setCopyState("copied");
+      setTimeout(() => setCopyState("idle"), 1500);
+    } catch {
+      setCopyState("unavailable");
+    }
+  }
+
+  return (
+    <Surface className="mt-4 p-3">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div>
+          <div className="text-[12px] font-semibold text-[color:var(--ol-text-primary)]">Preflight</div>
+          <p className="mt-1 text-[11px] leading-relaxed text-[color:var(--ol-text-muted)]">
+            Check a proposed agent task against active repo rules before a run starts.
+          </p>
+        </div>
+        {preflightDecision && (
+          <StatusLozenge tone={PREFLIGHT_STATUS_TONE[preflightDecision.status]}>{PREFLIGHT_STATUS_LABEL[preflightDecision.status]}</StatusLozenge>
+        )}
+      </div>
+
+      <form onSubmit={runPreflight} className="mt-3 grid gap-2">
+        <label className="block text-[10px] uppercase tracking-wide text-[color:var(--ol-text-faint)]">
+          Task description
+          <textarea
+            value={taskDescription}
+            onChange={(event) => setTaskDescription(event.target.value)}
+            className="mt-1 min-h-20 w-full resize-y rounded-md border border-[color:var(--ol-border-default)] bg-[color:var(--ol-surface-0)] px-2 py-1.5 text-[12px] normal-case tracking-normal text-[color:var(--ol-text-primary)] outline-none focus:border-[color:var(--ol-accent-border)]"
+            placeholder="Describe the agent task before it starts"
+            required
+          />
+        </label>
+        <label className="block text-[10px] uppercase tracking-wide text-[color:var(--ol-text-faint)]">
+          Path hints
+          <textarea
+            value={pathHints}
+            onChange={(event) => setPathHints(event.target.value)}
+            className="mt-1 min-h-16 w-full resize-y rounded-md border border-[color:var(--ol-border-default)] bg-[color:var(--ol-surface-0)] px-2 py-1.5 text-[12px] normal-case tracking-normal text-[color:var(--ol-text-primary)] outline-none focus:border-[color:var(--ol-accent-border)]"
+            placeholder="src/app/api/auth/route.ts, supabase/migrations"
+          />
+        </label>
+        <div className="flex flex-wrap items-center gap-2">
+          <Button type="submit" variant="secondary" size="sm" disabled={!canRunPreflight}>
+            {busy ? "Checking..." : "Run preflight"}
+          </Button>
+          {!agent.connectionId && (
+            <span className="text-[11px] text-[color:var(--ol-text-muted)]">Connect this agent before running preflight for its workspace.</span>
+          )}
+        </div>
+      </form>
+
+      {error && <p role="alert" className="mt-2 text-[11px] text-red-300/85">{error}</p>}
+
+      {preflightDecision && (
+        <div className="mt-3 space-y-3 rounded-lg border border-[color:var(--ol-border-subtle)] bg-[color:var(--ol-surface-2)] p-3">
+          <div className="flex flex-wrap items-center gap-1.5">
+            <StatusLozenge tone={PREFLIGHT_STATUS_TONE[preflightDecision.status]}>{PREFLIGHT_STATUS_LABEL[preflightDecision.status]}</StatusLozenge>
+            <StatusLozenge tone={preflightDecision.risk_level === "high" ? "danger" : preflightDecision.risk_level === "medium" ? "warn" : "ok"}>
+              risk: {preflightDecision.risk_level}
+            </StatusLozenge>
+            <StatusLozenge>{preflightDecision.active_rule_count} active rules checked</StatusLozenge>
+          </div>
+          <p className="text-[12px] leading-relaxed text-[color:var(--ol-text-secondary)]">{preflightDecision.summary}</p>
+
+          <PreflightList
+            title="Sensitive areas"
+            items={preflightDecision.sensitive_areas}
+            empty="None detected."
+          />
+          <PreflightMatchedRules rules={preflightDecision.matched_rules} />
+          <PreflightList
+            title="Missing requirements"
+            items={preflightDecision.missing_requirements}
+            empty="None."
+          />
+          <PreflightList
+            title="Recommended requirements"
+            items={preflightDecision.recommended_requirements}
+            empty="None."
+          />
+
+          <div>
+            <div className="text-[10px] uppercase tracking-wide text-[color:var(--ol-text-faint)]">Next step</div>
+            <p className="mt-1 text-[12px] leading-relaxed text-[color:var(--ol-text-secondary)]">{preflightDecision.next_step}</p>
+          </div>
+
+          <div className="rounded-md border border-[color:var(--ol-border-subtle)] bg-[color:var(--ol-surface-0)] p-2">
+            <div className="text-[10px] uppercase tracking-wide text-[color:var(--ol-text-faint)]">Run-start handoff</div>
+            {preflightDecision.status === "blocked" ? (
+              <p className="mt-1 text-[11px] leading-relaxed text-[color:var(--ol-danger)]">Blocked by policy. No run-start handoff is available for this task.</p>
+            ) : (
+              <>
+                {preflightDecision.status === "warned" && (
+                  <p className="mt-1 text-[11px] leading-relaxed text-[color:var(--ol-warn)]">Start with caution. Review the listed requirements before using the run-start command.</p>
+                )}
+                {preflightDecision.status === "needs_approval" && (
+                  <label className="mt-2 flex items-start gap-2 text-[11px] leading-relaxed text-[color:var(--ol-text-secondary)]">
+                    <input
+                      type="checkbox"
+                      checked={approvalConfirmed}
+                      onChange={(event) => setApprovalConfirmed(event.target.checked)}
+                      className="mt-0.5"
+                    />
+                    <span>I approve using this task in a run-start command.</span>
+                  </label>
+                )}
+                <div className="mt-2 flex flex-wrap items-center gap-2">
+                  <code className="min-w-0 flex-1 truncate rounded bg-black/30 px-2 py-1 font-mono text-[11px] text-[color:var(--ol-text-secondary)]">{runStartCommand}</code>
+                  <Button type="button" variant="secondary" size="sm" onClick={() => void copyRunStartCommand()} disabled={handoffDisabled}>
+                    {copyState === "copied" ? "Copied" : "Use this task for run start"}
+                  </Button>
+                </div>
+                {copyState === "unavailable" && (
+                  <p className="mt-1 text-[10px] text-[color:var(--ol-text-muted)]">Clipboard unavailable. Use the command text directly.</p>
+                )}
+              </>
+            )}
+            {/* TODO(preflight-persistence): when dashboard run start exists, attach a compact preflight snapshot there without storing task text, raw rule bodies, or path hints. */}
+          </div>
+        </div>
+      )}
+    </Surface>
+  );
+}
+
+function parsePathHints(value: string): string[] {
+  return value
+    .split(/[\n,]/)
+    .map((item) => item.trim())
+    .filter(Boolean);
+}
+
+function runStartCommandForTask(task: string): string {
+  const trimmed = task.trim().replace(/\s+/g, " ").slice(0, 160);
+  if (!trimmed) return 'npx oathlock run start --task "..."';
+  return `npx oathlock run start --task "${trimmed.replace(/"/g, "'")}"`;
+}
+
+function PreflightList({ title, items, empty }: { title: string; items: string[]; empty: string }) {
+  return (
+    <div>
+      <div className="text-[10px] uppercase tracking-wide text-[color:var(--ol-text-faint)]">{title}</div>
+      {items.length > 0 ? (
+        <ul className="mt-1 space-y-1">
+          {items.map((item) => (
+            <li key={item} className="text-[11px] leading-relaxed text-[color:var(--ol-text-secondary)]">{item}</li>
+          ))}
+        </ul>
+      ) : (
+        <p className="mt-1 text-[11px] text-[color:var(--ol-text-muted)]">{empty}</p>
+      )}
+    </div>
+  );
+}
+
+function PreflightMatchedRules({ rules }: { rules: PreflightDecision["matched_rules"] }) {
+  return (
+    <div>
+      <div className="text-[10px] uppercase tracking-wide text-[color:var(--ol-text-faint)]">Matched rules</div>
+      {rules.length > 0 ? (
+        <ul className="mt-1 space-y-1">
+          {rules.map((rule) => (
+            <li key={rule.id} className="text-[11px] leading-relaxed text-[color:var(--ol-text-secondary)]">
+              <span className="font-medium text-[color:var(--ol-text-primary)]">{rule.title}</span>
+              <span className="text-[color:var(--ol-text-muted)]"> — {rule.reason}</span>
+            </li>
+          ))}
+        </ul>
+      ) : (
+        <p className="mt-1 text-[11px] text-[color:var(--ol-text-muted)]">No active repo rules matched.</p>
+      )}
     </div>
   );
 }

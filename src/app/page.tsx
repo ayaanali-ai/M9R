@@ -32,6 +32,7 @@ export default function Home() {
         <TrustBand />
         <Problem />
         <Custody />
+        <Anatomy />
         <Capabilities />
         <Assurance />
         <FinalCTA />
@@ -273,6 +274,62 @@ function Custody() {
               <span className="lp-code">{s.code}</span>
             </div>
           ))}
+        </div>
+      </div>
+    </section>
+  );
+}
+
+/* -------------------------------------------------------------------------- */
+/* Anatomy — dissect one sworn record, clause by clause                        */
+/* -------------------------------------------------------------------------- */
+
+const anatomyClauses = [
+  { n: "01", title: "Identity", body: "Which run, which agent, which repo. A record answers for one run and nothing else." },
+  { n: "02", title: "Digest", body: "The sealed content is hashed. If anyone edits the record afterward, the digest stops matching." },
+  { n: "03", title: "Evidence level", body: "Every finding is labeled Observed, Correlated, Claimed, or Unprovable — the record never overstates." },
+  { n: "04", title: "Redaction", body: "Source and secrets are stripped before anything is stored. The evidence describes behavior, not code." },
+  { n: "05", title: "Human approval", body: "Nothing counts until a person reviews and approves it. The seal is an act, not a default." },
+  { n: "06", title: "Bound rule", body: "The finding becomes a specific, checkable rule the next run fetches before it starts." },
+];
+
+function Anatomy() {
+  return (
+    <section className="lp-section">
+      <div className="lp-wrap">
+        <div className="lp-section-head lp-reveal">
+          <div className="lp-eyebrow">
+            <span className="lp-tick" aria-hidden />
+            Anatomy of a record
+          </div>
+          <h2 className="lp-h2">Six clauses. Nothing on faith.</h2>
+          <p className="lp-sub">
+            A sworn record is small on purpose — every line either carries proof or names its own
+            uncertainty. Here is one, dissected.
+          </p>
+        </div>
+
+        <div className="lp-anatomy">
+          <div className="lp-anat-doc lp-reveal" aria-hidden>
+            <div className="lp-anat-row"><span className="lp-anat-n">01</span><span>sworn-record · RUN-A77F3 · claude-code</span></div>
+            <div className="lp-anat-row"><span className="lp-anat-n">02</span><span>sha256 a77f3e·9c21·b4d0 · sealed</span></div>
+            <div className="lp-anat-row"><span className="lp-anat-n">03</span><span>finding: retry-loop ×3 — OBSERVED</span></div>
+            <div className="lp-anat-row"><span className="lp-anat-n">04</span><span>source: <span className="lp-anat-redact">██████████</span> redacted</span></div>
+            <div className="lp-anat-row"><span className="lp-anat-n">05</span><span>approved · human review · admissible</span></div>
+            <div className="lp-anat-row"><span className="lp-anat-n">06</span><span>→ rule: no rerun unless inputs changed</span></div>
+          </div>
+
+          <ol className="lp-anat-clauses">
+            {anatomyClauses.map((c, i) => (
+              <li key={c.n} className="lp-reveal" style={{ transitionDelay: `${i * 60}ms` }}>
+                <span className="lp-anat-n">{c.n}</span>
+                <div>
+                  <h3>{c.title}</h3>
+                  <p>{c.body}</p>
+                </div>
+              </li>
+            ))}
+          </ol>
         </div>
       </div>
     </section>

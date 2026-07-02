@@ -3761,3 +3761,38 @@ html.lp-js .lp-reveal.lp-in { opacity: 1; transform: none; }
 @media (prefers-reduced-motion: reduce) {
   html.lp-js .lp-reveal { opacity: 1; transform: none; transition: none; }
 }
+
+/* ---- Anatomy of a record (landing) ---------------------------------------- */
+.lp-anatomy { display: grid; gap: 40px; margin-top: 44px; align-items: start; }
+@media (min-width: 900px) { .lp-anatomy { grid-template-columns: 1fr 1fr; gap: 56px; } }
+
+.lp-anat-doc {
+  font-family: var(--font-geist-mono), monospace;
+  font-size: 12.5px;
+  color: var(--lp-text);
+  background: var(--lp-panel);
+  border: 1px solid var(--lp-hair-strong);
+  border-radius: 10px;
+  padding: 26px 24px;
+  position: sticky;
+  top: 96px;
+}
+.lp-anat-row { display: flex; gap: 14px; align-items: baseline; padding: 9px 0; border-bottom: 1px solid var(--lp-hair); }
+.lp-anat-row:last-child { border-bottom: 0; }
+.lp-anat-row > span:last-child { color: var(--lp-ink); opacity: 0.85; letter-spacing: 0.01em; }
+.lp-anat-redact { color: var(--lp-faint); letter-spacing: -0.08em; }
+
+.lp-anat-n {
+  font-family: var(--font-geist-mono), monospace;
+  font-size: 10px;
+  letter-spacing: 0.08em;
+  color: var(--lp-brass);
+  flex: none;
+  width: 22px;
+}
+
+.lp-anat-clauses { display: flex; flex-direction: column; gap: 4px; margin: 0; padding: 0; list-style: none; }
+.lp-anat-clauses li { display: flex; gap: 16px; padding: 14px 4px; border-bottom: 1px solid var(--lp-hair); }
+.lp-anat-clauses li:last-child { border-bottom: 0; }
+.lp-anat-clauses h3 { font-family: var(--font-display), sans-serif; font-size: 15px; font-weight: 600; color: var(--lp-ink); margin: 0 0 4px; }
+.lp-anat-clauses p { font-size: 13.5px; line-height: 1.6; color: var(--lp-text); margin: 0; max-width: 46ch; }
