@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import {
+  promoteWorkspaceRule,
   promoteWorkspaceRuleForAgentConnection,
-  updateWorkspaceRuleStatus,
   WorkspaceRulesError,
 } from "@/lib/workspace-rules-service";
 
@@ -11,7 +11,7 @@ import {
 // Cookie-authenticated (the signed-in human). Flips a recommended (needs_review)
 // workspace rule to `active`, which makes it appear in `npx oathlock rules` on
 // the next run. This is the human-action gate: OathLock never auto-promotes.
-// RLS in updateWorkspaceRuleStatus scopes the rule to a workspace the user owns.
+// RLS in the promote helper scopes the rule to a workspace the user owns.
 // ---------------------------------------------------------------------------
 
 export const dynamic = "force-dynamic";
@@ -33,7 +33,7 @@ export async function POST(req: NextRequest) {
     const targetConnectionId = typeof body.target_connection_id === "string" ? body.target_connection_id.trim() : "";
     const rule = targetConnectionId
       ? await promoteWorkspaceRuleForAgentConnection(ruleId, targetConnectionId)
-      : await updateWorkspaceRuleStatus(ruleId, "active");
+      : await promoteWorkspaceRule(ruleId);
     return NextResponse.json({ ok: true, rule });
   } catch (err) {
     if (err instanceof WorkspaceRulesError) {

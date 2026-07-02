@@ -459,9 +459,25 @@ async function listWorkspaceRulesFor(db: Db, wsId: string): Promise<WorkspaceRul
 // Update (status / body / health)
 // ---------------------------------------------------------------------------
 
-/** Set a rule's status. Stamps retired_at when retiring. RLS enforces ownership. */
+async function readWorkspaceRuleForMutation(db: Db, ruleId: string): Promise<Row> {
+  const { data, error } = await db
+    .from("workspace_rules")
+    .select(COLUMNS)
+    .eq("id", ruleId)
+    .is("deleted_at", null)
+    .maybeSingle();
+
+  if (error) throw new WorkspaceRulesError("Failed to read the rule.", "RULE_LOOKUP_FAILED", 500);
+  if (!data) throw new WorkspaceRulesError("Rule not found.", "NOT_FOUND", 404);
+  return data as unknown as Row;
+}
+
+/** Set a rule's review/archive status. Activation must go through promoteWorkspaceRule(). */
 export async function updateWorkspaceRuleStatus(ruleId: string, status: RuleStatus): Promise<WorkspaceRule> {
   const { db } = await requireUser();
+  if (status === "active") {
+    throw new WorkspaceRulesError("Use the promote route to activate a rule.", "PROMOTE_REQUIRED", 400);
+  }
   const patch: Record<string, unknown> = { status, updated_at: new Date().toISOString() };
   if (status === "retired") patch.retired_at = new Date().toISOString();
   else patch.retired_at = null; // un-retiring clears the stamp
@@ -476,6 +492,98 @@ export async function updateWorkspaceRuleStatus(ruleId: string, status: RuleStat
 
   if (error) throw new WorkspaceRulesError("Failed to update rule status.", "UPDATE_FAILED", 500);
   if (!data) throw new WorkspaceRulesError("Rule not found.", "NOT_FOUND", 404);
+  return mapRow(data as unknown as Row);
+}
+
+export async function deleteWorkspaceRuleDraft(ruleId: string): Promise<{ id: string; deletedAt: string }> {
+  const { db } = await requireUser();
+  const sourceRule = await readWorkspaceRuleForMutation(db, ruleId);
+  if (sourceRule.status !== "needs_review") {
+    throw new WorkspaceRulesError("Only needs-review rule drafts can be deleted.", "DELETE_NOT_ALLOWED", 409);
+  }
+
+  const now = new Date().toISOString();
+  const { data, error } = await db
+    .from("workspace_rules")
+    .update({ deleted_at: now, updated_at: now })
+    .eq("id", ruleId)
+    .eq("status", "needs_review")
+    .is("deleted_at", null)
+    .select("id, deleted_at")
+    .maybeSingle();
+
+  if (error) throw new WorkspaceRulesError("Failed to delete the rule draft.", "DELETE_FAILED", 500);
+  if (!data) throw new WorkspaceRulesError("Rule draft was not available to delete.", "DELETE_NOT_ALLOWED", 409);
+  return { id: data.id as string, deletedAt: (data.deleted_at as string | null) ?? now };
+}
+
+export async function archiveWorkspaceRule(ruleId: string): Promise<WorkspaceRule> {
+  const { db } = await requireUser();
+  const sourceRule = await readWorkspaceRuleForMutation(db, ruleId);
+  if (sourceRule.status !== "active") {
+    throw new WorkspaceRulesError("Only active rules can be archived.", "ARCHIVE_NOT_ALLOWED", 409);
+  }
+
+  const now = new Date().toISOString();
+  const { data, error } = await db
+    .from("workspace_rules")
+    .update({ status: "retired", retired_at: now, updated_at: now })
+    .eq("id", ruleId)
+    .eq("status", "active")
+    .is("deleted_at", null)
+    .select(COLUMNS)
+    .maybeSingle();
+
+  if (error) throw new WorkspaceRulesError("Failed to archive the rule.", "ARCHIVE_FAILED", 500);
+  if (!data) throw new WorkspaceRulesError("Rule was not available to archive.", "ARCHIVE_NOT_ALLOWED", 409);
+  return mapRow(data as unknown as Row);
+}
+
+export async function restoreArchivedWorkspaceRule(ruleId: string): Promise<WorkspaceRule> {
+  const { db } = await requireUser();
+  const sourceRule = await readWorkspaceRuleForMutation(db, ruleId);
+  if (sourceRule.status !== "retired") {
+    throw new WorkspaceRulesError("Only archived rules can be restored.", "RESTORE_NOT_ALLOWED", 409);
+  }
+
+  const { data, error } = await db
+    .from("workspace_rules")
+    .update({
+      status: "needs_review",
+      promoted_at: null,
+      retired_at: null,
+      updated_at: new Date().toISOString(),
+    })
+    .eq("id", ruleId)
+    .eq("status", "retired")
+    .is("deleted_at", null)
+    .select(COLUMNS)
+    .maybeSingle();
+
+  if (error) throw new WorkspaceRulesError("Failed to restore the archived rule.", "RESTORE_FAILED", 500);
+  if (!data) throw new WorkspaceRulesError("Rule was not available to restore.", "RESTORE_NOT_ALLOWED", 409);
+  return mapRow(data as unknown as Row);
+}
+
+export async function promoteWorkspaceRule(ruleId: string): Promise<WorkspaceRule> {
+  const { db } = await requireUser();
+  const sourceRule = await readWorkspaceRuleForMutation(db, ruleId);
+  if (sourceRule.status !== "needs_review") {
+    throw new WorkspaceRulesError("Only needs-review rules can be promoted.", "PROMOTE_NOT_ALLOWED", 409);
+  }
+
+  const now = new Date().toISOString();
+  const { data, error } = await db
+    .from("workspace_rules")
+    .update({ status: "active", promoted_at: now, retired_at: null, updated_at: now })
+    .eq("id", ruleId)
+    .eq("status", "needs_review")
+    .is("deleted_at", null)
+    .select(COLUMNS)
+    .maybeSingle();
+
+  if (error) throw new WorkspaceRulesError("Failed to promote rule.", "PROMOTE_FAILED", 500);
+  if (!data) throw new WorkspaceRulesError("Rule was not available to promote.", "PROMOTE_NOT_ALLOWED", 409);
   return mapRow(data as unknown as Row);
 }
 
@@ -521,6 +629,9 @@ export async function promoteWorkspaceRuleForAgentConnection(
   if (!source) throw new WorkspaceRulesError("Rule not found.", "NOT_FOUND", 404);
 
   const sourceRule = source as unknown as Row;
+  if (sourceRule.status !== "needs_review") {
+    throw new WorkspaceRulesError("Only needs-review rules can be promoted.", "PROMOTE_NOT_ALLOWED", 409);
+  }
   const now = new Date().toISOString();
 
   if (sourceRule.workspace_id === targetWorkspaceId) {
@@ -601,13 +712,30 @@ export async function promoteWorkspaceRuleForAgentConnection(
 export const retireWorkspaceRule = (ruleId: string) => updateWorkspaceRuleStatus(ruleId, "retired");
 export const markRuleNeedsReview = (ruleId: string) => updateWorkspaceRuleStatus(ruleId, "needs_review");
 
-/** Rewrite a rule's body (curation: sharpen a vague rule). */
-export async function updateWorkspaceRuleBody(ruleId: string, body: string): Promise<WorkspaceRule> {
-  if (!body?.trim()) throw new WorkspaceRulesError("Rule body cannot be empty.", "BAD_INPUT", 400);
+/** Rewrite a rule's title and/or body (curation: sharpen a vague rule). */
+export async function updateWorkspaceRuleText(
+  ruleId: string,
+  input: { title?: string; body?: string },
+): Promise<WorkspaceRule> {
+  const title = input.title;
+  const body = input.body;
+  if (typeof title === "string" && !title.trim()) {
+    throw new WorkspaceRulesError("Rule title cannot be empty.", "BAD_INPUT", 400);
+  }
+  if (typeof body === "string" && !body.trim()) {
+    throw new WorkspaceRulesError("Rule body cannot be empty.", "BAD_INPUT", 400);
+  }
+  const patch: Record<string, unknown> = { updated_at: new Date().toISOString() };
+  if (typeof title === "string") patch.title = title.trim();
+  if (typeof body === "string") patch.body = body.trim();
+  if (!("title" in patch) && !("body" in patch)) {
+    throw new WorkspaceRulesError("Nothing to update.", "BAD_INPUT", 400);
+  }
+
   const { db } = await requireUser();
   const { data, error } = await db
     .from("workspace_rules")
-    .update({ body: body.trim(), updated_at: new Date().toISOString() })
+    .update(patch)
     .eq("id", ruleId)
     .is("deleted_at", null)
     .select(COLUMNS)
@@ -616,6 +744,9 @@ export async function updateWorkspaceRuleBody(ruleId: string, body: string): Pro
   if (!data) throw new WorkspaceRulesError("Rule not found.", "NOT_FOUND", 404);
   return mapRow(data as unknown as Row);
 }
+
+export const updateWorkspaceRuleBody = (ruleId: string, body: string) =>
+  updateWorkspaceRuleText(ruleId, { body });
 
 /** Mark a rule as having helped (used by before/after comparison curation). */
 export async function markRuleHelped(ruleId: string): Promise<void> {

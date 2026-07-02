@@ -20,6 +20,10 @@ import type { AgentView, WorkspaceStatus, WsRule, WsRun, WsSession, AgentKindKey
 type Selected = AgentKindKey | "all";
 type Tab = "now" | "runs" | "evidence" | "rules" | "proof";
 
+const DELETE_DRAFT_CONFIRM = "Delete this draft? The draft will be removed.";
+const ARCHIVE_RULE_CONFIRM = "Archive this active rule? It will stop being returned to agents.";
+const RESTORE_RULE_CONFIRM = "Restore this archived rule? It returns to review and must be promoted again before agents can load it.";
+
 const TABS: Array<{ key: Tab; label: string }> = [
   { key: "now", label: "Now" },
   { key: "runs", label: "Runs" },
@@ -66,6 +70,7 @@ export default function AgentWorkspaceClient({
   agents,
   status,
   activeRules,
+  archivedRules,
   legacyRecommendations,
   legacySessions,
   proof,
@@ -75,12 +80,14 @@ export default function AgentWorkspaceClient({
   agents: AgentView[];
   status: WorkspaceStatus;
   activeRules: WsRule[];
+  archivedRules: WsRule[];
   legacyRecommendations: WsRule[];
   legacySessions: WsSession[];
   proof: { baseline_run_id: string; later_run_id: string; honest_verdict: string } | null;
   demoProof: DemoProofView;
   demoLabel: string;
 }) {
+  const router = useRouter();
   const [selected, setSelected] = useState<Selected>("all");
   const [tab, setTab] = useState<Tab>("now");
 
@@ -93,6 +100,9 @@ export default function AgentWorkspaceClient({
   const visibleActiveRules = selectedAgent?.workspaceId
     ? activeRules.filter((r) => r.workspaceId === selectedAgent.workspaceId)
     : activeRules;
+  const visibleArchivedRules = selectedAgent?.workspaceId
+    ? archivedRules.filter((r) => r.workspaceId === selectedAgent.workspaceId)
+    : archivedRules;
   const tabBadge = (key: Tab): number | null => {
     if (!selectedAgent) return null;
     if (key === "runs") return selectedAgent.runs.length || null;
@@ -166,9 +176,9 @@ export default function AgentWorkspaceClient({
 
           <div className="mt-4">
             {selectedAgent ? (
-              <AgentDetail agent={selectedAgent} tab={tab} activeRules={visibleActiveRules} proof={proof} demoProof={demoProof} demoLabel={demoLabel} />
+              <AgentDetail agent={selectedAgent} tab={tab} activeRules={visibleActiveRules} archivedRules={visibleArchivedRules} proof={proof} demoProof={demoProof} demoLabel={demoLabel} />
             ) : (
-              <AllAgentsDetail tab={tab} agents={agents} allRuns={allRuns} allSessions={allSessions} activeRules={activeRules} proof={proof} demoProof={demoProof} demoLabel={demoLabel} />
+              <AllAgentsDetail tab={tab} agents={agents} allRuns={allRuns} allSessions={allSessions} activeRules={activeRules} archivedRules={archivedRules} proof={proof} demoProof={demoProof} demoLabel={demoLabel} />
             )}
           </div>
         </section>
@@ -217,6 +227,7 @@ export default function AgentWorkspaceClient({
                         source="run-linked"
                         targetConnectionId={selectedAgent?.connectionId ?? null}
                         agentLabel={selectedAgent?.label}
+                        onChanged={() => router.refresh()}
                       />
                     ))}
                   </div>
@@ -237,6 +248,7 @@ export default function AgentWorkspaceClient({
                           source="legacy / unlinked"
                           targetConnectionId={selectedAgent.connectionId}
                           agentLabel={selectedAgent.label}
+                          onChanged={() => router.refresh()}
                         />
                       ))}
                     </div>
@@ -309,8 +321,8 @@ export default function AgentWorkspaceClient({
 // Center detail
 // ---------------------------------------------------------------------------
 
-function AgentDetail({ agent, tab, activeRules, proof, demoProof, demoLabel }: {
-  agent: AgentView; tab: Tab; activeRules: WsRule[];
+function AgentDetail({ agent, tab, activeRules, archivedRules, proof, demoProof, demoLabel }: {
+  agent: AgentView; tab: Tab; activeRules: WsRule[]; archivedRules: WsRule[];
   proof: { baseline_run_id: string; later_run_id: string; honest_verdict: string } | null;
   demoProof: DemoProofView; demoLabel: string;
 }) {
@@ -336,15 +348,15 @@ function AgentDetail({ agent, tab, activeRules, proof, demoProof, demoLabel }: {
         {tab === "now" && <NowTab agent={agent} />}
         {tab === "runs" && <RunsList runs={agent.runs} emptyHint="No runs for this agent yet. Start one with npx oathlock run start." />}
         {tab === "evidence" && <EvidenceList sessions={agent.sessions} />}
-        {tab === "rules" && <RulesTab reviewRules={agent.reviewRules} activeRules={activeRules} agent={agent} />}
+        {tab === "rules" && <RulesTab reviewRules={agent.reviewRules} activeRules={activeRules} archivedRules={archivedRules} agent={agent} />}
         {tab === "proof" && <ProofTab proof={proof} demoProof={demoProof} demoLabel={demoLabel} />}
       </div>
     </div>
   );
 }
 
-function AllAgentsDetail({ tab, agents, allRuns, allSessions, activeRules, proof, demoProof, demoLabel }: {
-  tab: Tab; agents: AgentView[]; allRuns: WsRun[]; allSessions: WsSession[]; activeRules: WsRule[];
+function AllAgentsDetail({ tab, agents, allRuns, allSessions, activeRules, archivedRules, proof, demoProof, demoLabel }: {
+  tab: Tab; agents: AgentView[]; allRuns: WsRun[]; allSessions: WsSession[]; activeRules: WsRule[]; archivedRules: WsRule[];
   proof: { baseline_run_id: string; later_run_id: string; honest_verdict: string } | null;
   demoProof: DemoProofView; demoLabel: string;
 }) {
@@ -374,7 +386,7 @@ function AllAgentsDetail({ tab, agents, allRuns, allSessions, activeRules, proof
         )}
         {tab === "runs" && <RunsList runs={allRuns} emptyHint="No runs yet. Start one with npx oathlock run start." />}
         {tab === "evidence" && <EvidenceList sessions={allSessions} />}
-        {tab === "rules" && <RulesTab reviewRules={agents.flatMap((a) => a.reviewRules)} activeRules={activeRules} />}
+        {tab === "rules" && <RulesTab reviewRules={agents.flatMap((a) => a.reviewRules)} activeRules={activeRules} archivedRules={archivedRules} />}
         {tab === "proof" && <ProofTab proof={proof} demoProof={demoProof} demoLabel={demoLabel} />}
       </div>
     </div>
@@ -468,7 +480,7 @@ function EvidenceList({ sessions }: { sessions: WsSession[] }) {
   );
 }
 
-function RulesTab({ reviewRules, activeRules, agent }: { reviewRules: WsRule[]; activeRules: WsRule[]; agent?: AgentView }) {
+function RulesTab({ reviewRules, activeRules, archivedRules, agent }: { reviewRules: WsRule[]; activeRules: WsRule[]; archivedRules: WsRule[]; agent?: AgentView }) {
   const router = useRouter();
   const unassigned = agent?.unassignedCandidates ?? [];
   return (
@@ -488,6 +500,7 @@ function RulesTab({ reviewRules, activeRules, agent }: { reviewRules: WsRule[]; 
                   source="run-linked"
                   targetConnectionId={agent?.connectionId ?? null}
                   agentLabel={agent?.label}
+                  onChanged={() => router.refresh()}
                 />
               ))}
             </div>
@@ -507,6 +520,7 @@ function RulesTab({ reviewRules, activeRules, agent }: { reviewRules: WsRule[]; 
                 source="legacy / unlinked"
                 targetConnectionId={agent?.connectionId ?? null}
                 agentLabel={agent?.label}
+                onChanged={() => router.refresh()}
               />
             ))}
           </div>
@@ -520,22 +534,26 @@ function RulesTab({ reviewRules, activeRules, agent }: { reviewRules: WsRule[]; 
         {activeRules.length > 0 ? (
           <div className="space-y-2">
             {activeRules.map((r) => (
-              <Surface key={r.id} variant="row" className="p-3">
-                <div className="flex items-center justify-between gap-2">
-                  <span className="text-sm font-medium text-[color:var(--ol-text-primary)]">{r.title}</span>
-                  <StatusLozenge tone="active" dot>Active</StatusLozenge>
-                </div>
-                <Meta className="mt-1.5">
-                  <span>{r.ruleType}</span>
-                  {r.promotedAt && <span>promoted {rel(r.promotedAt)}</span>}
-                </Meta>
-              </Surface>
+              <ActiveRuleCard key={r.id} rule={r} onChanged={() => router.refresh()} />
             ))}
           </div>
         ) : (
           <Empty>No active rules yet. Promote a reviewed rule to make it available to agents.</Empty>
         )}
       </div>
+      {archivedRules.length > 0 && (
+        <div>
+          <div className="mb-1 text-[12px] font-semibold text-[color:var(--ol-text-primary)]">Archived rules</div>
+          <p className="mb-2 text-[11px] text-[color:var(--ol-text-muted)]">
+            Restore returns a rule to review. It must be promoted again before agents can load it.
+          </p>
+          <div className="space-y-2">
+            {archivedRules.map((r) => (
+              <ArchivedRuleCard key={r.id} rule={r} onChanged={() => router.refresh()} />
+            ))}
+          </div>
+        </div>
+      )}
     </div>
   );
 }
@@ -901,28 +919,83 @@ function WorkflowSteps({ agent }: { agent: AgentView }) {
   );
 }
 
+async function ruleAction(path: string, init: RequestInit): Promise<string | null> {
+  const res = await fetch(path, init);
+  if (res.ok) return null;
+  const json = (await res.json().catch(() => ({}))) as { error?: string };
+  return json.error || "Rule action failed.";
+}
+
 function ReviewRuleCard({
   rule,
   targetConnectionId,
   agentLabel,
   source = "run-linked",
+  onChanged,
 }: {
   rule: WsRule;
   targetConnectionId?: string | null;
   agentLabel?: string;
   source?: "run-linked" | "legacy / unlinked";
+  onChanged: () => void;
 }) {
+  const [editing, setEditing] = useState(false);
+  const [title, setTitle] = useState(rule.title);
+  const [body, setBody] = useState(rule.body ?? rule.title);
+  const [error, setError] = useState<string | null>(null);
   const unassigned = source === "legacy / unlinked";
   const sourceLabel = unassigned ? rule.sourceSessionName || "legacy / unlinked" : rule.sourceSessionName || "agent session";
   const draft = /^manual$|^import:/i.test(sourceLabel);
   // A target connection is required to promote (adopt) — disconnected agents do
   // not receive promote actions.
   const canPromote = Boolean(targetConnectionId);
+
+  async function saveEdit() {
+    setError(null);
+    const message = await ruleAction(`/api/workspace-rules/${rule.id}`, {
+      method: "PATCH",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ title, body }),
+    });
+    if (message) {
+      setError(message);
+      return;
+    }
+    setEditing(false);
+    onChanged();
+  }
+
+  async function deleteDraft() {
+    if (!window.confirm(DELETE_DRAFT_CONFIRM)) return;
+    setError(null);
+    const message = await ruleAction(`/api/workspace-rules/${rule.id}`, { method: "DELETE" });
+    if (message) setError(message);
+    else onChanged();
+  }
+
   return (
     <Surface variant="row" className="p-3">
       <div className="flex items-start justify-between gap-3">
-        <div className="min-w-0">
-          <div className="text-sm font-medium text-[color:var(--ol-text-primary)]">{rule.title}</div>
+        <div className="min-w-0 flex-1">
+          {editing ? (
+            <div className="space-y-2">
+              <input
+                value={title}
+                onChange={(e) => setTitle(e.target.value)}
+                className="w-full rounded-md border border-[color:var(--ol-border-default)] bg-black/20 px-2 py-1.5 text-sm text-[color:var(--ol-text-primary)] outline-none"
+              />
+              <textarea
+                value={body}
+                onChange={(e) => setBody(e.target.value)}
+                className="h-20 w-full resize-y rounded-md border border-[color:var(--ol-border-default)] bg-black/20 px-2 py-1.5 text-[12px] text-[color:var(--ol-text-secondary)] outline-none"
+              />
+            </div>
+          ) : (
+            <>
+              <div className="text-sm font-medium text-[color:var(--ol-text-primary)]">{rule.title}</div>
+              {rule.body && <p className="mt-1.5 text-[12px] leading-relaxed text-[color:var(--ol-text-secondary)]">{rule.body}</p>}
+            </>
+          )}
           <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
             <StatusLozenge tone={draft ? "draft" : "review"} dot={!draft}>
               {draft ? "Draft" : unassigned ? "Candidate" : "Needs review"}
@@ -932,14 +1005,152 @@ function ReviewRuleCard({
           </div>
           {rule.evidenceSummary && <p className="mt-2 text-[11px] leading-relaxed text-[color:var(--ol-text-muted)]">{rule.evidenceSummary}</p>}
           <p className="mt-1.5 text-[10px] text-[color:var(--ol-text-faint)]">Active rules are fetched by agents during npx oathlock rules.</p>
+          {error && <p role="alert" className="mt-2 text-[10px] text-red-300/85">{error}</p>}
         </div>
-        {canPromote ? (
-          <PromoteRuleButton ruleId={rule.id} targetConnectionId={targetConnectionId} agentLabel={agentLabel} />
-        ) : (
-          <span className="shrink-0 text-right text-[10px] leading-snug text-[color:var(--ol-text-faint)]">
-            Connect this agent to promote
-          </span>
-        )}
+        <div className="flex shrink-0 flex-col items-end gap-1">
+          {draft && editing ? (
+            <>
+              <button type="button" onClick={() => void saveEdit()} className="rounded-md bg-white/[0.055] px-2.5 py-1 text-[11px] font-medium text-zinc-200 shadow-[inset_0_0_0_1px_rgba(255,255,255,0.07)] hover:bg-white/[0.1]">
+                Save
+              </button>
+              <button type="button" onClick={() => { setTitle(rule.title); setBody(rule.body ?? rule.title); setEditing(false); }} className="px-2 py-1 text-[11px] text-[color:var(--ol-text-muted)] hover:text-[color:var(--ol-text-secondary)]">
+                Cancel
+              </button>
+            </>
+          ) : (
+            <>
+              {draft && (
+                <button type="button" onClick={() => setEditing(true)} className="rounded-md bg-white/[0.035] px-2.5 py-1 text-[11px] font-medium text-zinc-300 hover:bg-white/[0.08]">
+                  Edit
+                </button>
+              )}
+              {canPromote ? (
+                <PromoteRuleButton ruleId={rule.id} targetConnectionId={targetConnectionId} agentLabel={agentLabel} />
+              ) : (
+                <span className="text-right text-[10px] leading-snug text-[color:var(--ol-text-faint)]">
+                  Connect this agent to promote
+                </span>
+              )}
+              {draft && (
+                <button type="button" onClick={() => void deleteDraft()} className="rounded-md px-2.5 py-1 text-[11px] font-medium text-red-300/85 hover:bg-red-400/[0.08] hover:text-red-200">
+                  Delete
+                </button>
+              )}
+            </>
+          )}
+        </div>
+      </div>
+    </Surface>
+  );
+}
+
+function ActiveRuleCard({ rule, onChanged }: { rule: WsRule; onChanged: () => void }) {
+  const [editing, setEditing] = useState(false);
+  const [title, setTitle] = useState(rule.title);
+  const [body, setBody] = useState(rule.body ?? rule.title);
+  const [error, setError] = useState<string | null>(null);
+
+  async function saveEdit() {
+    setError(null);
+    const message = await ruleAction(`/api/workspace-rules/${rule.id}`, {
+      method: "PATCH",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ title, body }),
+    });
+    if (message) {
+      setError(message);
+      return;
+    }
+    setEditing(false);
+    onChanged();
+  }
+
+  async function archiveRule() {
+    if (!window.confirm(ARCHIVE_RULE_CONFIRM)) return;
+    setError(null);
+    const message = await ruleAction(`/api/workspace-rules/${rule.id}/archive`, { method: "POST" });
+    if (message) setError(message);
+    else onChanged();
+  }
+
+  return (
+    <Surface variant="row" className="p-3">
+      <div className="flex items-start justify-between gap-3">
+        <div className="min-w-0 flex-1">
+          {editing ? (
+            <div className="space-y-2">
+              <input value={title} onChange={(e) => setTitle(e.target.value)} className="w-full rounded-md border border-[color:var(--ol-border-default)] bg-black/20 px-2 py-1.5 text-sm text-[color:var(--ol-text-primary)] outline-none" />
+              <textarea value={body} onChange={(e) => setBody(e.target.value)} className="h-20 w-full resize-y rounded-md border border-[color:var(--ol-border-default)] bg-black/20 px-2 py-1.5 text-[12px] text-[color:var(--ol-text-secondary)] outline-none" />
+            </div>
+          ) : (
+            <>
+              <div className="flex items-center gap-2">
+                <span className="text-sm font-medium text-[color:var(--ol-text-primary)]">{rule.title}</span>
+                <StatusLozenge tone="active" dot>Active</StatusLozenge>
+              </div>
+              {rule.body && <p className="mt-1.5 text-[12px] leading-relaxed text-[color:var(--ol-text-secondary)]">{rule.body}</p>}
+            </>
+          )}
+          <Meta className="mt-1.5">
+            <span>{rule.ruleType}</span>
+            {rule.promotedAt && <span>promoted {rel(rule.promotedAt)}</span>}
+          </Meta>
+          {error && <p role="alert" className="mt-2 text-[10px] text-red-300/85">{error}</p>}
+        </div>
+        <div className="flex shrink-0 flex-col items-end gap-1">
+          {editing ? (
+            <>
+              <button type="button" onClick={() => void saveEdit()} className="rounded-md bg-white/[0.055] px-2.5 py-1 text-[11px] font-medium text-zinc-200 shadow-[inset_0_0_0_1px_rgba(255,255,255,0.07)] hover:bg-white/[0.1]">
+                Save
+              </button>
+              <button type="button" onClick={() => { setTitle(rule.title); setBody(rule.body ?? rule.title); setEditing(false); }} className="px-2 py-1 text-[11px] text-[color:var(--ol-text-muted)] hover:text-[color:var(--ol-text-secondary)]">
+                Cancel
+              </button>
+            </>
+          ) : (
+            <>
+              <button type="button" onClick={() => setEditing(true)} className="rounded-md bg-white/[0.035] px-2.5 py-1 text-[11px] font-medium text-zinc-300 hover:bg-white/[0.08]">
+                Edit
+              </button>
+              <button type="button" onClick={() => void archiveRule()} className="rounded-md px-2.5 py-1 text-[11px] font-medium text-zinc-400 hover:bg-white/[0.04] hover:text-zinc-200">
+                Archive
+              </button>
+            </>
+          )}
+        </div>
+      </div>
+    </Surface>
+  );
+}
+
+function ArchivedRuleCard({ rule, onChanged }: { rule: WsRule; onChanged: () => void }) {
+  const [error, setError] = useState<string | null>(null);
+
+  async function restoreRule() {
+    if (!window.confirm(RESTORE_RULE_CONFIRM)) return;
+    setError(null);
+    const message = await ruleAction(`/api/workspace-rules/${rule.id}/restore`, { method: "POST" });
+    if (message) setError(message);
+    else onChanged();
+  }
+
+  return (
+    <Surface variant="row" className="p-3">
+      <div className="flex items-start justify-between gap-3">
+        <div className="min-w-0">
+          <div className="flex items-center gap-2">
+            <span className="text-sm font-medium text-[color:var(--ol-text-primary)]">{rule.title}</span>
+            <StatusLozenge>Archived</StatusLozenge>
+          </div>
+          {rule.body && <p className="mt-1.5 text-[12px] leading-relaxed text-[color:var(--ol-text-secondary)]">{rule.body}</p>}
+          <p className="mt-1.5 text-[10px] text-[color:var(--ol-text-faint)]">
+            Restore returns this rule to review before agents can load it.
+          </p>
+          {error && <p role="alert" className="mt-2 text-[10px] text-red-300/85">{error}</p>}
+        </div>
+        <button type="button" onClick={() => void restoreRule()} className="shrink-0 rounded-md bg-white/[0.035] px-2.5 py-1 text-[11px] font-medium text-zinc-300 hover:bg-white/[0.08]">
+          Restore
+        </button>
       </div>
     </Surface>
   );

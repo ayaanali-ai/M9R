@@ -157,6 +157,47 @@ test("reviewable rules show Promote to active; active rules do not", () => {
   assert.ok(!/PromoteRuleButton/.test(activeSlice), "active rules must not show a promote action");
 });
 
+test("Agent Workspace rule cards show lifecycle actions by status", () => {
+  const workspace = read(WORKSPACE);
+  const page = read(PAGE);
+  assert.match(page, /const archived = rules\.filter\(\(r\) => r\.status === "retired"\)/);
+  assert.match(workspace, /archivedRules=\{archivedRules\}/);
+  assert.match(workspace, /<ReviewRuleCard[\s\S]*onChanged=\{\(\) => router\.refresh\(\)\}/);
+  assert.match(workspace, /<ActiveRuleCard[\s\S]*onChanged=\{\(\) => router\.refresh\(\)\}/);
+  assert.match(workspace, /<ArchivedRuleCard[\s\S]*onChanged=\{\(\) => router\.refresh\(\)\}/);
+});
+
+test("Agent Workspace shows Delete only for draft review cards", () => {
+  const workspace = read(WORKSPACE);
+  const reviewBlock = workspace.slice(workspace.indexOf("function ReviewRuleCard"), workspace.indexOf("function ActiveRuleCard"));
+  const activeBlock = workspace.slice(workspace.indexOf("function ActiveRuleCard"), workspace.indexOf("function ArchivedRuleCard"));
+  const archivedBlock = workspace.slice(workspace.indexOf("function ArchivedRuleCard"), workspace.indexOf("function CopyButton"));
+  assert.match(reviewBlock, /draft &&[\s\S]*Delete/);
+  assert.ok(!/Delete/.test(activeBlock), "active Agent Workspace cards must not show Delete");
+  assert.ok(!/Delete/.test(archivedBlock), "archived Agent Workspace cards must not show Delete");
+});
+
+test("Agent Workspace shows Archive only for active rules and Restore only for archived rules", () => {
+  const workspace = read(WORKSPACE);
+  const reviewBlock = workspace.slice(workspace.indexOf("function ReviewRuleCard"), workspace.indexOf("function ActiveRuleCard"));
+  const activeBlock = workspace.slice(workspace.indexOf("function ActiveRuleCard"), workspace.indexOf("function ArchivedRuleCard"));
+  const archivedBlock = workspace.slice(workspace.indexOf("function ArchivedRuleCard"), workspace.indexOf("function CopyButton"));
+  assert.match(activeBlock, /Archive/);
+  assert.match(archivedBlock, /Restore/);
+  assert.ok(!/Archive/.test(reviewBlock), "draft cards must not show Archive");
+  assert.ok(!/PromoteRuleButton/.test(archivedBlock), "archived cards must not directly promote");
+});
+
+test("Agent Workspace lifecycle actions require the same confirmation copy", () => {
+  const workspace = read(WORKSPACE);
+  assert.match(workspace, /window\.confirm\(DELETE_DRAFT_CONFIRM\)/);
+  assert.match(workspace, /window\.confirm\(ARCHIVE_RULE_CONFIRM\)/);
+  assert.match(workspace, /window\.confirm\(RESTORE_RULE_CONFIRM\)/);
+  assert.match(workspace, /The draft will be removed\./);
+  assert.match(workspace, /It will stop being returned to agents\./);
+  assert.match(workspace, /It returns to review and must be promoted again before agents can load it\./);
+});
+
 test("Active rules copy says these are returned by npx oathlock rules", () => {
   const workspace = read(WORKSPACE);
   assert.match(workspace, /These are the rules returned by <Cmd>npx oathlock rules<\/Cmd>/);
@@ -433,7 +474,7 @@ test("promote route promotes a recommended rule to active (human action only)", 
   const route = read("src/app/api/agent/rules/promote/route.ts");
   assert.match(route, /target_connection_id/);
   assert.match(route, /promoteWorkspaceRuleForAgentConnection\(ruleId, targetConnectionId\)/);
-  assert.match(route, /updateWorkspaceRuleStatus\(ruleId, "active"\)/);
+  assert.match(route, /promoteWorkspaceRule\(ruleId\)/);
   assert.match(route, /rule_id is required/);
 });
 
@@ -501,7 +542,7 @@ test("promoted rule remains workspace_rules data, not a parallel recommendation 
   assert.match(join, /status:\s*"needs_review"/);
   assert.match(join, /source_report_id: sourceSessionId/);
   assert.match(promote, /promoteWorkspaceRuleForAgentConnection/);
-  assert.match(promote, /updateWorkspaceRuleStatus\(ruleId, "active"\)/);
+  assert.match(promote, /promoteWorkspaceRule\(ruleId\)/);
   assert.match(read("src/lib/workspace-rules-service.ts"), /\.from\("workspace_rules"\)[\s\S]*\.update\(patch\)[\s\S]*\.eq\("id", ruleId\)/);
 });
 

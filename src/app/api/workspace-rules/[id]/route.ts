@@ -1,25 +1,27 @@
 import { NextRequest, NextResponse } from "next/server";
 import {
   updateWorkspaceRuleStatus,
-  updateWorkspaceRuleBody,
+  updateWorkspaceRuleText,
   markRuleHelped,
   markRuleNeedsReview,
   retireWorkspaceRule,
+  deleteWorkspaceRuleDraft,
   WorkspaceRulesError,
 } from "@/lib/workspace-rules-service";
 import type { RuleStatus } from "@/lib/generated-rules";
 
 // ---------------------------------------------------------------------------
-// PATCH /api/workspace-rules/[id] — update a rule.
-//   Body: { status? } | { body? } | { helped: true }
+// PATCH  /api/workspace-rules/[id] — edit rule text or limited review status.
+// DELETE /api/workspace-rules/[id] — remove a needs_review draft from the UI.
+//   PATCH Body: { status? } | { title?, body? } | { helped: true }
 // ---------------------------------------------------------------------------
 
-const STATUSES: RuleStatus[] = ["active", "needs_review", "low_confidence", "retired"];
+const STATUSES: RuleStatus[] = ["needs_review", "low_confidence", "retired"];
 
 export async function PATCH(req: NextRequest, ctx: { params: Promise<{ id: string }> }) {
   try {
     const { id } = await ctx.params;
-    let body: { status?: string; body?: string; helped?: boolean };
+    let body: { status?: string; title?: string; body?: string; helped?: boolean };
     try {
       body = (await req.json()) as typeof body;
     } catch {
@@ -30,11 +32,14 @@ export async function PATCH(req: NextRequest, ctx: { params: Promise<{ id: strin
       await markRuleHelped(id);
       return NextResponse.json({ ok: true });
     }
-    if (typeof body.body === "string") {
-      const rule = await updateWorkspaceRuleBody(id, body.body);
+    if (typeof body.title === "string" || typeof body.body === "string") {
+      const rule = await updateWorkspaceRuleText(id, { title: body.title, body: body.body });
       return NextResponse.json({ ok: true, rule });
     }
     if (typeof body.status === "string") {
+      if (body.status === "active") {
+        return NextResponse.json({ error: "Use the promote route to activate a rule." }, { status: 400 });
+      }
       if (!STATUSES.includes(body.status as RuleStatus)) {
         return NextResponse.json({ error: "Invalid status." }, { status: 400 });
       }
@@ -52,6 +57,20 @@ export async function PATCH(req: NextRequest, ctx: { params: Promise<{ id: strin
       return NextResponse.json({ error: err.message, code: err.code }, { status: err.status });
     }
     console.error("Update workspace rule error:", err instanceof Error ? err.message : err);
+    return NextResponse.json({ error: "Internal server error." }, { status: 500 });
+  }
+}
+
+export async function DELETE(_req: NextRequest, ctx: { params: Promise<{ id: string }> }) {
+  try {
+    const { id } = await ctx.params;
+    const deleted = await deleteWorkspaceRuleDraft(id);
+    return NextResponse.json({ ok: true, deleted });
+  } catch (err) {
+    if (err instanceof WorkspaceRulesError) {
+      return NextResponse.json({ error: err.message, code: err.code }, { status: err.status });
+    }
+    console.error("Delete workspace rule draft error:", err instanceof Error ? err.message : err);
     return NextResponse.json({ error: "Internal server error." }, { status: 500 });
   }
 }

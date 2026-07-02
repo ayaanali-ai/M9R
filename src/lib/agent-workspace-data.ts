@@ -87,6 +87,7 @@ export interface WsRule {
   id: string;
   workspaceId: string;
   title: string;
+  body?: string;
   ruleType: string;
   status: string;
   sourceReportId: string | null;

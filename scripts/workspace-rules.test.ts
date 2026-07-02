@@ -175,7 +175,109 @@ test("workspace rule API routes comparison actions through named service helpers
   assert.match(route, /markRuleHelped/);
   assert.match(route, /markRuleNeedsReview/);
   assert.match(route, /retireWorkspaceRule/);
-  assert.match(route, /updateWorkspaceRuleBody/);
+  assert.match(route, /updateWorkspaceRuleText/);
+});
+
+// --- Rule lifecycle actions -------------------------------------------------
+
+test("draft rule can be deleted through the workspace rule DELETE route", () => {
+  const route = readFileSync(resolve(process.cwd(), "src/app/api/workspace-rules/[id]/route.ts"), "utf8");
+  const svc = readFileSync(resolve(process.cwd(), "src/lib/workspace-rules-service.ts"), "utf8");
+  assert.match(route, /export async function DELETE/);
+  assert.match(route, /deleteWorkspaceRuleDraft\(id\)/);
+  assert.match(svc, /export async function deleteWorkspaceRuleDraft/);
+  assert.match(svc, /sourceRule\.status !== "needs_review"/);
+  assert.match(svc, /Only needs-review rule drafts can be deleted\./);
+  assert.match(svc, /deleted_at: now/);
+  assert.ok(!/\.delete\(\)/.test(svc), "draft delete should remove from the product view without hard-deleting active provenance");
+});
+
+test("active rule cannot be deleted by the draft delete helper", () => {
+  const svc = readFileSync(resolve(process.cwd(), "src/lib/workspace-rules-service.ts"), "utf8");
+  const deleteFn = svc.slice(svc.indexOf("export async function deleteWorkspaceRuleDraft"), svc.indexOf("export async function archiveWorkspaceRule"));
+  assert.match(deleteFn, /sourceRule\.status !== "needs_review"/);
+  assert.match(deleteFn, /DELETE_NOT_ALLOWED/);
+  assert.ok(!/status:\s*"active"[\s\S]*deleted_at/.test(deleteFn), "active rules must not have a delete branch");
+});
+
+test("active rule can be archived through a dedicated route", () => {
+  const route = readFileSync(resolve(process.cwd(), "src/app/api/workspace-rules/[id]/archive/route.ts"), "utf8");
+  const svc = readFileSync(resolve(process.cwd(), "src/lib/workspace-rules-service.ts"), "utf8");
+  assert.match(route, /archiveWorkspaceRule\(id\)/);
+  assert.match(svc, /export async function archiveWorkspaceRule/);
+  assert.match(svc, /sourceRule\.status !== "active"/);
+  assert.match(svc, /status: "retired"/);
+  assert.match(svc, /retired_at: now/);
+});
+
+test("archived rule is not returned by active rules fetch", () => {
+  const svc = readFileSync(resolve(process.cwd(), "src/lib/agent-join-service.ts"), "utf8");
+  assert.match(svc, /\.from\("workspace_rules"\)[\s\S]*\.eq\("status", "active"\)/);
+  assert.match(svc, /\.is\("deleted_at", null\)/);
+  assert.ok(!/status"\)[\s\S]*retired/.test(svc), "agent rules fetch must not include retired rules");
+});
+
+test("archived rule can be restored only to needs_review", () => {
+  const route = readFileSync(resolve(process.cwd(), "src/app/api/workspace-rules/[id]/restore/route.ts"), "utf8");
+  const svc = readFileSync(resolve(process.cwd(), "src/lib/workspace-rules-service.ts"), "utf8");
+  const restoreFn = svc.slice(svc.indexOf("export async function restoreArchivedWorkspaceRule"), svc.indexOf("export async function promoteWorkspaceRule"));
+  assert.match(route, /restoreArchivedWorkspaceRule\(id\)/);
+  assert.match(restoreFn, /export async function restoreArchivedWorkspaceRule/);
+  assert.match(restoreFn, /sourceRule\.status !== "retired"/);
+  assert.match(restoreFn, /status: "needs_review"/);
+  assert.ok(!/status:\s*"active"/.test(restoreFn), "restore must not activate a rule");
+});
+
+test("restored rule is not active until the existing promote path runs", () => {
+  const promoteRoute = readFileSync(resolve(process.cwd(), "src/app/api/agent/rules/promote/route.ts"), "utf8");
+  const svc = readFileSync(resolve(process.cwd(), "src/lib/workspace-rules-service.ts"), "utf8");
+  assert.match(promoteRoute, /promoteWorkspaceRule\(ruleId\)/);
+  assert.match(svc, /export async function promoteWorkspaceRule/);
+  assert.match(svc, /sourceRule\.status !== "needs_review"/);
+  assert.ok(!/updateWorkspaceRuleStatus\(ruleId, "active"\)/.test(promoteRoute), "promote route must not bypass review-state validation");
+});
+
+test("draft and archived rules are excluded from npx oathlock rules", () => {
+  const agentRules = readFileSync(resolve(process.cwd(), "src/lib/agent-join-service.ts"), "utf8");
+  const cli = readFileSync(resolve(process.cwd(), "src/lib/oathlock-cli-core.ts"), "utf8");
+  const activeFetch = agentRules.slice(
+    agentRules.indexOf("async function listActiveRulesForWorkspace"),
+    agentRules.indexOf("/** List ACTIVE evidence-backed rules"),
+  );
+  assert.match(agentRules, /\.eq\("status", "active"\)/);
+  assert.match(cli, /\/api\/agent\/rules/);
+  assert.ok(!/includeNeedsReview|needs_review|retired/.test(activeFetch));
+});
+
+test("rule lifecycle mutations stay owner-scoped through the cookie client and workspace_rules", () => {
+  const svc = readFileSync(resolve(process.cwd(), "src/lib/workspace-rules-service.ts"), "utf8");
+  for (const fn of [
+    "deleteWorkspaceRuleDraft",
+    "archiveWorkspaceRule",
+    "restoreArchivedWorkspaceRule",
+    "promoteWorkspaceRule",
+    "updateWorkspaceRuleText",
+  ]) {
+    const start = svc.indexOf(`export async function ${fn}`);
+    assert.ok(start > -1, `${fn} must exist`);
+    const next = svc.indexOf("\nexport ", start + 1);
+    const body = svc.slice(start, next === -1 ? undefined : next);
+    assert.match(body, /requireUser\(\)/, `${fn} must use the signed-in user client`);
+    assert.match(body, /\.from\("workspace_rules"\)/, `${fn} must use workspace_rules`);
+    assert.ok(!/service_role|admin client|bypass/i.test(body), `${fn} must not bypass RLS`);
+  }
+});
+
+test("PATCH edits title and body but cannot promote directly to active", () => {
+  const route = readFileSync(resolve(process.cwd(), "src/app/api/workspace-rules/[id]/route.ts"), "utf8");
+  const svc = readFileSync(resolve(process.cwd(), "src/lib/workspace-rules-service.ts"), "utf8");
+  assert.match(route, /title\?: string/);
+  assert.match(route, /updateWorkspaceRuleText\(id/);
+  assert.match(route, /body\.status === "active"/);
+  assert.match(route, /Use the promote route to activate a rule\./);
+  assert.match(svc, /export async function updateWorkspaceRuleText/);
+  assert.match(svc, /patch\.title = title\.trim\(\)/);
+  assert.match(svc, /patch\.body = body\.trim\(\)/);
 });
 
 // --- Manual / import creation ----------------------------------------------
@@ -292,6 +394,63 @@ test("workspace rules UI carries no banned legacy language", () => {
   for (const re of banned) assert.ok(!re.test(ui), `workspace rules UI must not contain ${re}`);
   // And it must carry the v5.1 positioning.
   assert.match(ui, /OathLock recommends carrying only active workspace rules into future agent runs/i);
+});
+
+test("workspace rules UI shows Delete only for drafts", () => {
+  const ui = readFileSync(resolve(process.cwd(), "src/components/product/WorkspaceRulesView.tsx"), "utf8");
+  const draftBlock = ui.slice(ui.indexOf('rule.status === "needs_review"'), ui.indexOf('rule.status === "active"'));
+  const activeBlock = ui.slice(ui.indexOf('rule.status === "active"'), ui.indexOf('rule.status === "retired"'));
+  const archivedBlock = ui.slice(ui.indexOf('rule.status === "retired"'), ui.indexOf('rule.status === "low_confidence"'));
+  assert.match(draftBlock, /Delete/);
+  assert.ok(!/Delete/.test(activeBlock), "active rule UI must not show Delete");
+  assert.ok(!/Delete/.test(archivedBlock), "archived rule UI must not show Delete");
+});
+
+test("workspace rules UI shows Archive only for active rules", () => {
+  const ui = readFileSync(resolve(process.cwd(), "src/components/product/WorkspaceRulesView.tsx"), "utf8");
+  const draftBlock = ui.slice(ui.indexOf('rule.status === "needs_review"'), ui.indexOf('rule.status === "active"'));
+  const activeBlock = ui.slice(ui.indexOf('rule.status === "active"'), ui.indexOf('rule.status === "retired"'));
+  const archivedBlock = ui.slice(ui.indexOf('rule.status === "retired"'), ui.indexOf('rule.status === "low_confidence"'));
+  assert.match(activeBlock, /Archive/);
+  assert.ok(!/Archive/.test(draftBlock), "draft UI must not show Archive");
+  assert.ok(!/Archive/.test(archivedBlock), "archived rule UI must not show Archive");
+});
+
+test("workspace rules UI shows Restore only for archived rules", () => {
+  const ui = readFileSync(resolve(process.cwd(), "src/components/product/WorkspaceRulesView.tsx"), "utf8");
+  const draftBlock = ui.slice(ui.indexOf('rule.status === "needs_review"'), ui.indexOf('rule.status === "active"'));
+  const activeBlock = ui.slice(ui.indexOf('rule.status === "active"'), ui.indexOf('rule.status === "retired"'));
+  const archivedBlock = ui.slice(ui.indexOf('rule.status === "retired"'), ui.indexOf('rule.status === "low_confidence"'));
+  assert.match(archivedBlock, /Restore/);
+  assert.ok(!/Restore/.test(activeBlock), "active rule UI must not show Restore");
+  assert.ok(!/Restore/.test(draftBlock), "draft UI must not show Restore");
+  assert.ok(!/Activate/.test(ui), "archived rules must not get a direct activate action");
+});
+
+test("workspace rules destructive actions require confirmation copy", () => {
+  const ui = readFileSync(resolve(process.cwd(), "src/components/product/WorkspaceRulesView.tsx"), "utf8");
+  assert.match(ui, /window\.confirm\(DELETE_DRAFT_CONFIRM\)/);
+  assert.match(ui, /window\.confirm\(ARCHIVE_RULE_CONFIRM\)/);
+  assert.match(ui, /window\.confirm\(RESTORE_RULE_CONFIRM\)/);
+  assert.match(ui, /The draft will be removed\./);
+  assert.match(ui, /It will stop being returned to agents\./);
+  assert.match(ui, /It returns to review and must be promoted again before agents can load it\./);
+});
+
+test("workspace lifecycle copy avoids banned overclaiming words", () => {
+  const ui = readFileSync(resolve(process.cwd(), "src/components/product/WorkspaceRulesView.tsx"), "utf8");
+  const lifecycleCopy = [
+    "DELETE_DRAFT_CONFIRM",
+    "ARCHIVE_RULE_CONFIRM",
+    "RESTORE_RULE_CONFIRM",
+    "Draft",
+    "Archive",
+    "Restore",
+    "Promote",
+  ]
+    .filter((needle) => ui.includes(needle))
+    .join("\n");
+  assert.ok(!/\b(proved|guaranteed|caused|fixed|prevented|worked)\b/i.test(lifecycleCopy));
 });
 
 test("export setup copy explains each supported rules artifact", () => {
