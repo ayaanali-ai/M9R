@@ -31,7 +31,7 @@ export default function NotFound() {
             <Link href="/" className="lp-btn lp-btn-primary">
               Back to homepage
             </Link>
-            <Link href="/report/sample" className="lp-btn lp-btn-ghost">
+            <Link href="/analyze" className="lp-btn lp-btn-ghost">
               Read a sworn report
             </Link>
           </div>

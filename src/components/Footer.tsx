@@ -12,7 +12,6 @@ const sections = [
       { href: "/rules", label: "Rules" },
       { href: "/improvement", label: "Improvement" },
       { href: "/detectors", label: "Detectors" },
-      { href: "/report/sample", label: "Sample report" },
       { href: "/bench", label: "Benchmarks" },
       { href: "/normalize", label: "Normalize trace" },
       { href: "/import", label: "Import log" },

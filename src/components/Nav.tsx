@@ -14,7 +14,6 @@ const links = [
   // "Agents" is the flagship surface — the rule-quality loop starts here, so it
   // gets the featured chip treatment below.
   { href: "/agents", label: "Agents" },
-  { href: "/report/sample", label: "Sample report" },
   { href: "/detectors", label: "Detectors" },
   { href: "/evidence", label: "Evidence" },
   { href: "/security", label: "Security" },

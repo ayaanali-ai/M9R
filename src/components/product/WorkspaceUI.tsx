@@ -99,9 +99,22 @@ const LOZENGE_CLASS: Record<LozengeTone, string> = {
   info: "ol-lozenge--info",
 };
 
+/* Icon-only glyphs: one character per state; the word moves to the tooltip
+   and screen-reader text so the UI stays quiet without losing meaning. */
+const LOZENGE_GLYPH: Record<LozengeTone, string> = {
+  neutral: "○",
+  active: "●",
+  draft: "◇",
+  review: "◐",
+  archived: "○",
+  ok: "●",
+  warn: "◐",
+  danger: "⚠",
+  info: "◍",
+};
+
 export function StatusLozenge({
   tone = "neutral",
-  dot = false,
   children,
   className = "",
 }: {
@@ -110,10 +123,34 @@ export function StatusLozenge({
   children: React.ReactNode;
   className?: string;
 }) {
+  const label = typeof children === "string" ? children : undefined;
   return (
-    <span className={`ol-lozenge ${LOZENGE_CLASS[tone]} ${className}`.trim()}>
-      {dot && <span className="ol-lozenge__dot" aria-hidden />}
-      {children}
+    <span className={`ol-lozenge ${LOZENGE_CLASS[tone]} ${className}`.trim()} title={label}>
+      <span aria-hidden>{LOZENGE_GLYPH[tone]}</span>
+      <span className="sr-only">{children}</span>
+    </span>
+  );
+}
+
+/**
+ * AgentMark — the real brand logo for an agent kind, in a small squircle tile.
+ * Marks live in /public/logos (mono-tinted to the workspace gray). "other"
+ * falls back to a neutral glyph.
+ */
+export function AgentMark({ agentKey, size = 24 }: { agentKey: string; size?: number }) {
+  const known = ["claude-code", "codex", "cursor", "opencode"].includes(agentKey);
+  return (
+    <span
+      className="flex shrink-0 items-center justify-center rounded-md"
+      style={{ width: size, height: size, background: "var(--ol-surface-3)", border: "1px solid var(--ol-border-subtle)" }}
+      aria-hidden
+    >
+      {known ? (
+        // eslint-disable-next-line @next/next/no-img-element
+        <img src={`/logos/${agentKey}.svg`} alt="" width={size - 10} height={size - 10} style={{ display: "block", opacity: 0.85 }} />
+      ) : (
+        <span style={{ color: "var(--ol-text-muted)", fontSize: size / 2.4, lineHeight: 1 }}>◆</span>
+      )}
     </span>
   );
 }

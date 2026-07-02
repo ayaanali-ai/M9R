@@ -77,7 +77,7 @@ export default function SampleTracesPage() {
             your own trace.
           </p>
           <p className="text-muted text-xs leading-relaxed max-w-2xl mt-2">
-            <Link href="/report/sample" className="text-lime hover:underline">
+            <Link href="/analyze" className="text-lime hover:underline">
               View the sample Blackbox Report
             </Link>{" "}
             to see the full OathLock output on a synthetic trace.

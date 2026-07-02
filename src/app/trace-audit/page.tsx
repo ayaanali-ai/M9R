@@ -104,7 +104,7 @@ export default function TraceAuditPage() {
               Upload a trace
             </a>
             <Link
-              href="/report/sample"
+              href="/analyze"
               className="inline-flex rounded-md border border-[#333] px-6 py-3 text-sm font-semibold text-white transition-colors hover:bg-[#111]"
             >
               View sample report
@@ -193,7 +193,7 @@ export default function TraceAuditPage() {
           <span className="text-sm text-muted">See a finished report</span>
           <div className="flex flex-wrap gap-3">
             <Link
-              href="/report/sample"
+              href="/analyze"
               className="inline-flex items-center gap-2 rounded-md border border-lime/35 bg-lime/5 px-4 py-2 text-sm font-semibold text-lime hover:bg-lime/10"
             >
               Sample Blackbox Report

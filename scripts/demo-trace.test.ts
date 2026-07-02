@@ -90,8 +90,8 @@ test("demo page links to /trace-audit", () => {
   assert.match(demoPageSource, /href="\/trace-audit"/);
 });
 
-test("demo page links to the sample report and detectors", () => {
-  assert.match(demoPageSource, /href="\/report\/sample"/);
+test("demo page links to analyze and detectors", () => {
+  assert.match(demoPageSource, /href="\/analyze"/);
   assert.match(demoPageSource, /href="\/detectors"/);
 });
 

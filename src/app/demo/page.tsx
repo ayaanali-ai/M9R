@@ -244,7 +244,7 @@ export default function DemoPage() {
 
         {/* Small links */}
         <div className="mt-6 flex flex-wrap gap-x-6 gap-y-2 font-mono text-[11px] text-muted">
-          <Link href="/report/sample" className="hover:text-lime hover:underline">
+          <Link href="/analyze" className="hover:text-lime hover:underline">
             View sample Blackbox Report →
           </Link>
           <Link href="/trace-audit" className="hover:text-lime hover:underline">

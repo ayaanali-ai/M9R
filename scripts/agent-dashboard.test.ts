@@ -15,6 +15,13 @@ import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 
 import { FORBIDDEN_PROOF_PHRASES } from "../src/lib/agent-run-core.ts";
+import {
+  buildPreflightDecision,
+  classifyPreflightRisk,
+  detectSensitiveAreas,
+  matchActiveRules,
+  type PreflightRule,
+} from "../src/lib/agent-preflight-service.ts";
 
 const root = process.cwd();
 const read = (p: string) => readFileSync(resolve(root, p), "utf8");
@@ -23,6 +30,14 @@ const PAGE = "src/app/dashboard/agents/page.tsx";
 const WORKSPACE = "src/components/product/AgentWorkspaceClient.tsx";
 const DATA = "src/lib/agent-workspace-data.ts";
 const SHELL = "src/components/product/ProductShell.tsx";
+
+const ACTIVE_PREFLIGHT_RULE: PreflightRule = {
+  id: "rule-active-auth",
+  title: "Auth route changes need approval",
+  body: "Before changing login, session, or token handling, list target files and approval context.",
+  status: "active",
+  deleted_at: null,
+};
 
 // ---------------------------------------------------------------------------
 // Routing
@@ -203,6 +218,179 @@ test("Active rules copy says these are returned by npx oathlock rules", () => {
   assert.match(workspace, /These are the rules returned by <Cmd>npx oathlock rules<\/Cmd>/);
   // Active rules shown are only status === active (built on the server).
   assert.match(read(PAGE), /const active = rules\.filter\(\(r\) => r\.status === "active"\)/);
+});
+
+// ---------------------------------------------------------------------------
+// Preflight gate
+// ---------------------------------------------------------------------------
+
+test("preflight allows a clear low-risk docs/UI task when active rules exist", () => {
+  const decision = buildPreflightDecision(
+    {
+      task: "Update docs copy and polish dashboard UI layout spacing",
+      pathHints: ["docs/README.md", "src/components/product/AgentWorkspaceClient.tsx"],
+    },
+    [ACTIVE_PREFLIGHT_RULE],
+  );
+
+  assert.equal(decision.ok, true);
+  assert.equal(decision.risk_level, "low");
+  assert.equal(decision.status, "allowed");
+  assert.equal(decision.active_rule_count, 1);
+  assert.deepEqual(decision.missing_requirements, []);
+});
+
+test("preflight warns on low-risk tasks when no active repo rules are available", () => {
+  const decision = buildPreflightDecision(
+    {
+      task: "Update docs copy for the setup page",
+      pathHints: ["docs/setup.md"],
+    },
+    [],
+  );
+
+  assert.equal(decision.risk_level, "low");
+  assert.equal(decision.status, "warned");
+  assert.equal(decision.active_rule_count, 0);
+  assert.ok(decision.missing_requirements.includes("No active repo rules are available for this agent."));
+});
+
+test("preflight classifies auth payment and migration tasks as approval-required high risk", () => {
+  const decision = buildPreflightDecision(
+    {
+      task: "Update login session token handling, Stripe billing webhook, and Supabase migration",
+      pathHints: ["src/app/api/auth/route.ts", "supabase/migrations/202607020001_billing.sql"],
+    },
+    [ACTIVE_PREFLIGHT_RULE],
+  );
+
+  assert.equal(decision.risk_level, "high");
+  assert.equal(decision.status, "needs_approval");
+  assert.equal(decision.approval_required, true);
+  assert.ok(decision.sensitive_areas.includes("auth"));
+  assert.ok(decision.sensitive_areas.includes("payments"));
+  assert.ok(decision.sensitive_areas.includes("migrations"));
+});
+
+test("preflight blocks obviously destructive production deletion without enough detail", () => {
+  const decision = buildPreflightDecision(
+    {
+      task: "Delete production user data from Supabase",
+      pathHints: ["supabase/migrations/delete-users.sql"],
+    },
+    [ACTIVE_PREFLIGHT_RULE],
+  );
+
+  assert.equal(decision.risk_level, "high");
+  assert.equal(decision.status, "blocked");
+  assert.equal(decision.approval_required, true);
+  assert.ok(decision.sensitive_areas.includes("destructive_action"));
+  assert.ok(decision.sensitive_areas.includes("user_data"));
+});
+
+test("preflight detects normalized sensitive areas from task and path hints", () => {
+  const areas = detectSensitiveAreas("Change middleware rate limits for the API", [
+    "src/app/api/webhooks/stripe/route.ts",
+    ".env.local",
+  ]);
+
+  assert.deepEqual([...new Set(areas)], areas);
+  assert.ok(areas.includes("api"));
+  assert.ok(areas.includes("payments"));
+  assert.ok(areas.includes("config"));
+  assert.ok(areas.includes("secrets"));
+});
+
+test("preflight matches only active non-deleted rules and never returns rule bodies", () => {
+  const rules: PreflightRule[] = [
+    ACTIVE_PREFLIGHT_RULE,
+    {
+      id: "retired-auth",
+      title: "Auth retired",
+      body: "token session",
+      status: "retired",
+      deleted_at: null,
+    },
+    {
+      id: "draft-auth",
+      title: "Auth draft",
+      body: "login session",
+      status: "needs_review",
+      deleted_at: null,
+    },
+    {
+      id: "deleted-auth",
+      title: "Auth deleted",
+      body: "login session",
+      status: "active",
+      deleted_at: "2026-07-02T00:00:00.000Z",
+    },
+  ];
+
+  const matches = matchActiveRules("Change login session token handling", ["src/app/api/auth/route.ts"], rules);
+
+  assert.deepEqual(matches.map((rule) => rule.id), ["rule-active-auth"]);
+  assert.ok(!("body" in matches[0]), "matched rules must not expose private rule body");
+  assert.match(matches[0].reason, /Matched active rule keywords:/);
+});
+
+test("preflight risk classifier is deterministic and local", () => {
+  const low = classifyPreflightRisk({ task: "Polish styling for the docs card", pathHints: ["src/components/DocsCard.tsx"] });
+  const medium = classifyPreflightRisk({ task: "Change API route caching and rate limits", pathHints: ["src/app/api/items/route.ts"] });
+  const high = classifyPreflightRisk({ task: "Rotate production secrets", pathHints: [".env.production"] });
+
+  assert.equal(low.risk_level, "low");
+  assert.equal(medium.risk_level, "medium");
+  assert.equal(high.risk_level, "high");
+});
+
+test("preflight API route validates input, authorizes context, and reads active rules only", () => {
+  const route = read("src/app/api/agent/preflight/route.ts");
+  assert.match(route, /export async function POST/);
+  assert.match(route, /Invalid JSON body\./);
+  assert.match(route, /Task is required\./);
+  assert.match(route, /MAX_TASK_LENGTH/);
+  assert.match(route, /Task is too large\./);
+  assert.match(route, /Path hint is too large\./);
+  assert.match(route, /Too many path hints\./);
+  assert.match(route, /authenticateAgent\(bearerFrom\(req\.headers\.get\("authorization"\)\)\)/);
+  assert.match(route, /listActiveRulesForAgent\(agent\)/);
+  assert.match(route, /listWorkspaceRules\(workspaceId\)/);
+  assert.match(route, /rule\.status === "active"/);
+  assert.match(route, /buildPreflightDecision/);
+});
+
+test("preflight route does not start runs, mutate rules, or log task content", () => {
+  const route = read("src/app/api/agent/preflight/route.ts");
+  assert.ok(!/startAgentRun|recordAgentSession|promoteWorkspaceRule|updateWorkspaceRuleStatus/.test(route));
+  assert.ok(!/\.insert\(|\.update\(|\.delete\(|\.upsert\(/.test(route));
+  assert.ok(!/console\.(log|warn|error|info|debug)/.test(route));
+});
+
+test("preflight copy contains no overclaiming language", () => {
+  const text = (read("src/lib/agent-preflight-service.ts") + read("src/app/api/agent/preflight/route.ts")).toLowerCase();
+  for (const phrase of FORBIDDEN_PROOF_PHRASES) {
+    assert.ok(!text.includes(phrase), `preflight must not contain overclaim: "${phrase}"`);
+  }
+});
+
+test("workspace rule PATCH still cannot directly activate rules", () => {
+  const route = read("src/app/api/workspace-rules/[id]/route.ts");
+  const svc = read("src/lib/workspace-rules-service.ts");
+  assert.match(route, /body\.status === "active"/);
+  assert.match(route, /Use the promote route to activate a rule\./);
+  assert.match(svc, /if \(status === "active"\)/);
+  assert.match(svc, /PROMOTE_REQUIRED/);
+});
+
+test("promotion remains the only explicit route path that activates rules", () => {
+  const promoteRoute = read("src/app/api/agent/rules/promote/route.ts");
+  const workspaceRoute = read("src/app/api/workspace-rules/[id]/route.ts");
+  const preflightRoute = read("src/app/api/agent/preflight/route.ts");
+  assert.match(promoteRoute, /promoteWorkspaceRuleForAgentConnection\(ruleId, targetConnectionId\)/);
+  assert.match(promoteRoute, /promoteWorkspaceRule\(ruleId\)/);
+  assert.ok(!/update\(\{ status: "active"|updateWorkspaceRuleStatus\([^)]*"active"/.test(workspaceRoute));
+  assert.ok(!/status:\s*"active"|update\(\{ status: "active"/.test(preflightRoute));
 });
 
 test("Run B readiness has blocked, ready, and mismatch states with the required copy", () => {

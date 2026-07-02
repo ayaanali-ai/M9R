@@ -209,7 +209,7 @@ function ReportView({ onRestart }: { onRestart: () => void }) {
             <path d="M3 7h8m0 0L7.5 3.5M11 7l-3.5 3.5" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" />
           </svg>
         </Link>
-        <Link href="/report/sample" className="text-xs text-zinc-500 transition-colors hover:text-zinc-300">
+        <Link href="/analyze" className="text-xs text-zinc-500 transition-colors hover:text-zinc-300">
           See the full report
         </Link>
         <button onClick={onRestart} className="ml-auto text-xs text-zinc-600 transition-colors hover:text-zinc-300">

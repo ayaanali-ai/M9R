@@ -3,7 +3,7 @@
 import { type FormEvent, useMemo, useState } from "react";
 import { useRouter } from "next/navigation";
 import PromoteRuleButton from "@/components/product/PromoteRuleButton";
-import { Button, StatusLozenge, Surface, Meta, type LozengeTone } from "@/components/product/WorkspaceUI";
+import { AgentMark, Button, StatusLozenge, Surface, Meta, type LozengeTone } from "@/components/product/WorkspaceUI";
 import type { AgentView, WorkspaceStatus, WsRule, WsRun, WsSession, AgentKindKey } from "@/lib/agent-workspace-data";
 
 /**
@@ -114,7 +114,7 @@ export default function AgentWorkspaceClient({
   return (
     <div className="mt-5">
       {/* Status row — quiet stat cells with tabular numbers, not pill soup. */}
-      <Surface className="grid grid-cols-2 divide-x divide-y divide-[color:var(--ol-border-subtle)] sm:grid-cols-3 lg:grid-cols-5 lg:divide-y-0 overflow-hidden p-0">
+      <Surface className="ol-plate grid grid-cols-2 divide-x divide-y divide-[color:var(--ol-border-subtle)] sm:grid-cols-3 lg:grid-cols-5 lg:divide-y-0 overflow-hidden p-0">
         <Stat label="Connected agents" value={status.connectedAgents} />
         <Stat label="Active runs" value={status.activeRuns} tone={status.activeRuns > 0 ? "info" : "neutral"} />
         <Stat label="Needs approval" value={status.needsApproval} tone={status.needsApproval > 0 ? "warn" : "neutral"} />
@@ -125,12 +125,12 @@ export default function AgentWorkspaceClient({
       <div className="mt-4 grid gap-4 lg:grid-cols-[200px_1fr_300px]">
         {/* 1. Agent rail */}
         <nav aria-label="Agents" className="space-y-1.5">
-          <AgentRailItem label="All agents" initial="◆" selected={selected === "all"} onClick={() => setSelected("all")} sub={`${status.connectedAgents} connected`} />
+          <AgentRailItem label="All agents" agentKey="all" selected={selected === "all"} onClick={() => setSelected("all")} sub={`${status.connectedAgents} connected`} />
           {agents.map((a) => (
             <AgentRailItem
               key={a.key}
               label={a.label}
-              initial={a.initial}
+              agentKey={a.key}
               selected={selected === a.key}
               onClick={() => { setSelected(a.key); setTab("now"); }}
               liveness={a.liveness}
@@ -188,12 +188,7 @@ export default function AgentWorkspaceClient({
         <aside aria-label="Needs approval" className="space-y-3 lg:sticky lg:top-4 lg:self-start">
           <Surface variant="elevated" className="p-3">
             <div className="flex items-center gap-2">
-              <span
-                className="flex h-6 w-6 shrink-0 items-center justify-center rounded-md text-[10px] font-semibold"
-                style={{ background: "var(--ol-accent-soft)", color: "var(--ol-accent-text)" }}
-              >
-                {selectedAgent ? selectedAgent.initial : "◆"}
-              </span>
+              <AgentMark agentKey={selectedAgent ? selectedAgent.key : "all"} size={24} />
               <div className="min-w-0">
                 <div className="truncate text-[13px] font-semibold text-[color:var(--ol-text-primary)]">
                   {selectedAgent ? selectedAgent.label : "All agents"}
@@ -366,21 +361,21 @@ function AllAgentsDetail({ tab, agents, allRuns, allSessions, activeRules, archi
       <p className="mt-0.5 text-[12px] text-[color:var(--ol-text-muted)]">Pick an agent on the left to focus its workspace. Below is the workspace across all agents.</p>
       <div className="mt-5">
         {tab === "now" && (
-          <div className="grid gap-2 sm:grid-cols-2">
-            {agents.map((a) => (
-              <Surface key={a.key} variant="row" className="p-3">
-                <div className="flex items-center justify-between gap-2">
-                  <span className="text-sm font-medium text-[color:var(--ol-text-primary)]">{a.label}</span>
-                  <StatusLozenge tone={LIVENESS_LOZ[a.liveness] ?? "neutral"} dot>
-                    {LIVENESS_LABEL[a.liveness]}
-                  </StatusLozenge>
-                </div>
-                <Meta className="mt-1.5">
+          <div className="ol-panel overflow-hidden">
+            {agents.map((a, i) => (
+              <div
+                key={a.key}
+                className={`flex items-center gap-3 px-3 py-2.5 transition-colors hover:bg-white/[0.02] ${i > 0 ? "border-t border-[color:var(--ol-border-subtle)]" : ""}`}
+              >
+                <AgentMark agentKey={a.key} size={24} />
+                <span className="min-w-0 truncate text-[13px] font-medium text-[color:var(--ol-text-primary)]">{a.label}</span>
+                <StatusLozenge tone={LIVENESS_LOZ[a.liveness] ?? "neutral"}>{LIVENESS_LABEL[a.liveness]}</StatusLozenge>
+                <Meta className="ml-auto shrink-0">
                   <span>{a.runs.length} runs</span>
                   <span>{a.pendingApprovals} to review</span>
-                  <span>{a.activeRulesCount} active rules</span>
+                  <span>{a.activeRulesCount} rules</span>
                 </Meta>
-              </Surface>
+              </div>
             ))}
           </div>
         )}
@@ -807,16 +802,16 @@ function Stat({ label, value, tone = "neutral" }: { label: string; value: number
             : "var(--ol-text-primary)";
   return (
     <div className="px-3.5 py-3">
-      <div className="text-[10px] uppercase tracking-wide text-[color:var(--ol-text-muted)]">{label}</div>
-      <div className="ol-num mt-0.5 text-[20px] font-semibold leading-none" style={{ color: valueColor }}>
+      <div className="ol-plate-label">{label}</div>
+      <div className="ol-num ol-mono mt-1 text-[22px] font-medium leading-none" style={{ color: valueColor }}>
         {value}
       </div>
     </div>
   );
 }
 
-function AgentRailItem({ label, initial, selected, onClick, liveness, pending, activeRules, sub }: {
-  label: string; initial: string; selected: boolean; onClick: () => void;
+function AgentRailItem({ label, agentKey, selected, onClick, liveness, pending, activeRules, sub }: {
+  label: string; agentKey: string; selected: boolean; onClick: () => void;
   liveness?: string; pending?: number; activeRules?: number; sub: string;
 }) {
   return (
@@ -838,7 +833,7 @@ function AgentRailItem({ label, initial, selected, onClick, liveness, pending, a
         />
       )}
       <div className="flex items-center gap-2">
-        <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-md text-[10px] font-semibold" style={{ background: "var(--ol-surface-3)", color: "var(--ol-text-secondary)" }}>{initial}</span>
+        <AgentMark agentKey={agentKey} size={24} />
         <span className="truncate text-[13px] font-medium text-[color:var(--ol-text-primary)]">{label}</span>
         {liveness && (
           <span

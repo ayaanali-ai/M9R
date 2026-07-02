@@ -17,7 +17,7 @@ import SwornSeal from "@/components/SwornSeal";
  */
 
 const CTA_PRIMARY = { href: "/analyze", label: "Seal a session" };
-const CTA_SECONDARY = { href: "/report/sample", label: "Read a sworn report" };
+const CTA_SECONDARY = { href: "/agents", label: "Connect your agent" };
 const CTA_CONNECT = { href: "/agents", label: "Connect your agent" };
 
 export default function Home() {
@@ -153,10 +153,18 @@ function TrustBand() {
       <div className="lp-wrap lp-band-in">
         <span className="lp-who">Admissible across your agents</span>
         <div className="lp-logos">
-          <span>Claude Code</span>
-          <span>Codex</span>
-          <span>Cursor</span>
-          <span>OpenCode</span>
+          {[
+            ["claude-code", "Claude Code"],
+            ["codex", "Codex"],
+            ["cursor", "Cursor"],
+            ["opencode", "OpenCode"],
+          ].map(([slug, name]) => (
+            <span key={slug} className="lp-logo-item">
+              {/* eslint-disable-next-line @next/next/no-img-element */}
+              <img src={`/logos/${slug}.svg`} alt="" width={16} height={16} />
+              {name}
+            </span>
+          ))}
         </div>
       </div>
     </div>

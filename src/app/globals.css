@@ -100,21 +100,39 @@
  * Phase 1 primitives — plain classes consumed by the WorkspaceUI components.
  * Additive: existing screens are untouched until Phases 2–4 adopt these.
  * ------------------------------------------------------------------------- */
+/* Flat + hairline: content sits on the panel; separation comes from 1px
+   dividers and spacing, not nested rounded boxes. */
 .ol-panel {
   background: var(--ol-surface-1);
   border: 1px solid var(--ol-border-subtle);
-  border-radius: 0.75rem;
+  border-radius: 0.375rem;
 }
 .ol-row {
-  background: var(--ol-surface-2);
+  background: transparent;
   border: 1px solid var(--ol-border-subtle);
-  border-radius: 0.625rem;
+  border-radius: 0.375rem;
 }
 .ol-elevated {
-  background: var(--ol-surface-3);
+  background: var(--ol-surface-2);
   border: 1px solid var(--ol-border-default);
-  box-shadow: var(--ol-elevation-2);
-  border-radius: 0.75rem;
+  box-shadow: none;
+  border-radius: 0.375rem;
+}
+
+/* Ledger data-plate — the workspace stat strip reads like an instrument
+   readout: mono uppercase micro-labels, big tabular figures, brass hairlines. */
+.ol-plate {
+  border-color: color-mix(in srgb, var(--lp-brass-dim, #7c6743) 38%, transparent) !important;
+}
+.ol-plate > * {
+  border-color: color-mix(in srgb, var(--lp-brass-dim, #7c6743) 26%, transparent) !important;
+}
+.ol-plate-label {
+  font-family: var(--font-geist-mono), monospace;
+  font-size: 9.5px;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  color: color-mix(in srgb, var(--lp-brass, #b9975b) 62%, var(--ol-text-muted));
 }
 .ol-num {
   font-variant-numeric: tabular-nums;
@@ -123,57 +141,26 @@
   font-family: var(--font-geist-mono), monospace;
 }
 
-/* Status lozenge — the ONE pill primitive replacing scattered ad-hoc pills. */
+/* Status glyph — icon-only status primitive. No pill chrome: a single colored
+   glyph carries the state; the word lives in the title tooltip + sr-only text. */
 .ol-lozenge {
   display: inline-flex;
   align-items: center;
-  gap: 0.375rem;
-  border-radius: 0.375rem;
-  border: 1px solid var(--ol-border-subtle);
-  background: var(--ol-surface-2);
-  padding: 0.125rem 0.5rem;
-  font-size: var(--ol-text-2xs);
-  font-weight: 500;
-  line-height: 1.45;
-  color: var(--ol-text-secondary);
+  font-size: 11px;
+  line-height: 1;
+  color: var(--ol-text-muted);
   white-space: nowrap;
+  cursor: default;
 }
 .ol-lozenge__dot {
-  width: 0.375rem;
-  height: 0.375rem;
-  border-radius: 9999px;
-  background: currentColor;
-  flex: none;
+  display: none;
 }
-.ol-lozenge--active {
-  color: var(--ol-accent-text);
-  border-color: var(--ol-accent-border);
-  background: var(--ol-accent-soft);
-}
-.ol-lozenge--ok {
-  color: var(--ol-ok);
-  border-color: var(--ol-ok-border);
-  background: var(--ol-ok-soft);
-}
-.ol-lozenge--warn {
-  color: var(--ol-warn);
-  border-color: var(--ol-warn-border);
-  background: var(--ol-warn-soft);
-}
-.ol-lozenge--danger {
-  color: var(--ol-danger);
-  border-color: var(--ol-danger-border);
-  background: var(--ol-danger-soft);
-}
-.ol-lozenge--info {
-  color: var(--ol-info);
-  border-color: var(--ol-info-border);
-  background: var(--ol-info-soft);
-}
-.ol-lozenge--muted {
-  color: var(--ol-text-muted);
-  background: transparent;
-}
+.ol-lozenge--active { color: var(--ol-accent-text); }
+.ol-lozenge--ok { color: var(--ol-ok); }
+.ol-lozenge--warn { color: var(--ol-warn); }
+.ol-lozenge--danger { color: var(--ol-danger); }
+.ol-lozenge--info { color: var(--ol-info); }
+.ol-lozenge--muted { color: var(--ol-text-faint); }
 
 /* Button — four roles, one accent. `primary` is maroon and reserved for
    promote/brand (at most one per view); everything else is quiet. `danger` is
@@ -3497,6 +3484,8 @@ html {
 .lp-band-in { display: flex; align-items: center; justify-content: space-between; gap: 22px; padding: 20px 0; flex-wrap: wrap; }
 .lp-band .lp-who { font-family: var(--font-geist-mono), monospace; font-size: 11px; letter-spacing: 0.1em; text-transform: uppercase; color: var(--lp-faint); }
 .lp-band .lp-logos { display: flex; gap: 26px; font-family: var(--font-display), sans-serif; font-weight: 600; font-size: 14px; color: var(--lp-muted); }
+.lp-logo-item { display: inline-flex; align-items: center; gap: 8px; }
+.lp-logo-item img { display: block; opacity: 0.75; }
 
 /* ---- Sections ------------------------------------------------------------- */
 .lp-section { padding: 84px 0; border-top: 1px solid var(--lp-hair); }

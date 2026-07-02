@@ -220,9 +220,12 @@ export default function WorkspaceRulesView() {
         <div className="ol-empty">
           <p className="text-[13px] text-[color:var(--ol-text-secondary)]">No workspace rules yet</p>
           <p className="mx-auto mt-1 max-w-sm text-[12px] leading-relaxed text-[color:var(--ol-text-muted)]">
-            Generate a Blackbox Report and promote rules into your workspace to start building a living
-            ruleset.
+            Rules are earned from evidence. Connect an agent and its sealed runs will surface rule
+            candidates you can approve into this registry.
           </p>
+          <code className="ol-mono mx-auto mt-3 block w-fit rounded border border-[color:var(--ol-border-subtle)] bg-[color:var(--ol-surface-2)] px-3 py-1.5 text-[12px] text-[color:var(--ol-text-secondary)]">
+            npx oathlock init
+          </code>
         </div>
       )}
 
