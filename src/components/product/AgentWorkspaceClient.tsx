@@ -6,6 +6,7 @@ import PromoteRuleButton from "@/components/product/PromoteRuleButton";
 import { AgentMark, Button, StatusLozenge, Surface, Meta, type LozengeTone } from "@/components/product/WorkspaceUI";
 import type { AgentView, WorkspaceStatus, WsRule, WsRun, WsSession, AgentKindKey } from "@/lib/agent-workspace-data";
 import type { PreflightDecision, PreflightStatus } from "@/lib/agent-preflight-service";
+import type { PassportStatus, RunPassport } from "@/lib/run-passport-service";
 
 /**
  * AgentWorkspaceClient — the interactive command center.
@@ -61,6 +62,20 @@ const PREFLIGHT_STATUS_TONE: Record<PreflightStatus, LozengeTone> = {
   warned: "warn",
   needs_approval: "warn",
   blocked: "danger",
+};
+const PASSPORT_STATUS_LABEL: Record<PassportStatus, string> = {
+  incomplete: "Incomplete",
+  review_ready: "Review ready",
+  needs_review: "Needs review",
+  missing_evidence: "Missing evidence",
+  blocked_or_failed: "Blocked or failed",
+};
+const PASSPORT_STATUS_TONE: Record<PassportStatus, LozengeTone> = {
+  incomplete: "neutral",
+  review_ready: "ok",
+  needs_review: "warn",
+  missing_evidence: "warn",
+  blocked_or_failed: "danger",
 };
 
 function rel(value: string | null): string {
@@ -355,7 +370,7 @@ function AgentDetail({ agent, tab, activeRules, archivedRules, proof, demoProof,
 
       <div className="mt-5">
         {tab === "now" && <NowTab agent={agent} />}
-        {tab === "runs" && <RunsList runs={agent.runs} emptyHint="No runs for this agent yet. Start one with npx oathlock run start." />}
+        {tab === "runs" && <RunsList runs={agent.runs} connectionId={agent.connectionId} emptyHint="No runs for this agent yet. Start one with npx oathlock run start." />}
         {tab === "evidence" && <EvidenceList sessions={agent.sessions} />}
         {tab === "rules" && <RulesTab reviewRules={agent.reviewRules} activeRules={activeRules} archivedRules={archivedRules} agent={agent} />}
         {tab === "proof" && <ProofTab proof={proof} demoProof={demoProof} demoLabel={demoLabel} />}
@@ -379,21 +394,24 @@ function AllAgentsDetail({ tab, agents, allRuns, allSessions, activeRules, archi
             {agents.map((a, i) => (
               <div
                 key={a.key}
-                className={`flex items-center gap-3 px-3 py-2.5 transition-colors hover:bg-white/[0.02] ${i > 0 ? "border-t border-[color:var(--ol-border-subtle)]" : ""}`}
+                className={`ol-hoverable flex flex-nowrap items-center gap-3 px-3 py-2.5 transition-colors hover:bg-white/[0.02] ${i > 0 ? "border-t border-[color:var(--ol-border-subtle)]" : ""}`}
               >
-                <AgentMark agentKey={a.key} size={24} />
+                <AgentMark agentKey={a.key} />
                 <span className="min-w-0 truncate text-[13px] font-medium text-[color:var(--ol-text-primary)]">{a.label}</span>
                 <StatusLozenge tone={LIVENESS_LOZ[a.liveness] ?? "neutral"}>{LIVENESS_LABEL[a.liveness]}</StatusLozenge>
-                <Meta className="ml-auto shrink-0">
+                <div
+                  className="ol-mono ol-num ml-auto flex flex-nowrap items-center gap-x-3 whitespace-nowrap text-[color:var(--ol-text-faint)]"
+                  style={{ fontSize: "var(--ol-text-2xs)" }}
+                >
                   <span>{a.runs.length} runs</span>
-                  <span>{a.pendingApprovals} to review</span>
-                  <span>{a.activeRulesCount} rules</span>
-                </Meta>
+                  <span className="hidden md:inline">{a.pendingApprovals} to review</span>
+                  <span className="hidden sm:inline">{a.activeRulesCount} rules</span>
+                </div>
               </div>
             ))}
           </div>
         )}
-        {tab === "runs" && <RunsList runs={allRuns} emptyHint="No runs yet. Start one with npx oathlock run start." />}
+        {tab === "runs" && <RunsList runs={allRuns} connectionId={null} emptyHint="No runs yet. Start one with npx oathlock run start." />}
         {tab === "evidence" && <EvidenceList sessions={allSessions} />}
         {tab === "rules" && <RulesTab reviewRules={agents.flatMap((a) => a.reviewRules)} activeRules={activeRules} archivedRules={archivedRules} />}
         {tab === "proof" && <ProofTab proof={proof} demoProof={demoProof} demoLabel={demoLabel} />}
@@ -437,20 +455,25 @@ function NowTab({ agent }: { agent: AgentView }) {
 }
 
 function PreflightPanel({ agent }: { agent: AgentView }) {
+  const router = useRouter();
   const [taskDescription, setTaskDescription] = useState("");
   const [pathHints, setPathHints] = useState("");
   const [preflightDecision, setPreflightDecision] = useState<PreflightDecision | null>(null);
   const [approvalConfirmed, setApprovalConfirmed] = useState(false);
-  const [copyState, setCopyState] = useState<"idle" | "copied" | "unavailable">("idle");
+  const [approvalNote, setApprovalNote] = useState("");
+  const [startedRun, setStartedRun] = useState<{ run_id: string; status: string } | null>(null);
   const [busy, setBusy] = useState(false);
+  const [startBusy, setStartBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  const runStartCommand = useMemo(() => runStartCommandForTask(taskDescription), [taskDescription]);
-  const handoffDisabled =
+  const startDisabled =
     !preflightDecision ||
     preflightDecision.status === "blocked" ||
-    (preflightDecision.status === "needs_approval" && !approvalConfirmed);
-  const canRunPreflight = Boolean(agent.connectionId && taskDescription.trim() && !busy);
+    (preflightDecision.status === "needs_approval" && !approvalConfirmed) ||
+    !agent.connectionId ||
+    !taskDescription.trim() ||
+    startBusy;
+  const canRunPreflight = Boolean(agent.connectionId && taskDescription.trim() && !busy && !startBusy);
 
   async function runPreflight(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -459,7 +482,8 @@ function PreflightPanel({ agent }: { agent: AgentView }) {
     setError(null);
     setPreflightDecision(null);
     setApprovalConfirmed(false);
-    setCopyState("idle");
+    setApprovalNote("");
+    setStartedRun(null);
 
     try {
       const res = await fetch("/api/agent/preflight", {
@@ -483,14 +507,40 @@ function PreflightPanel({ agent }: { agent: AgentView }) {
     }
   }
 
-  async function copyRunStartCommand() {
-    if (handoffDisabled) return;
+  async function startControlledRun() {
+    if (startDisabled || !preflightDecision || !agent.connectionId) return;
+    setStartBusy(true);
+    setError(null);
+    setStartedRun(null);
+
     try {
-      await navigator.clipboard.writeText(runStartCommand);
-      setCopyState("copied");
-      setTimeout(() => setCopyState("idle"), 1500);
-    } catch {
-      setCopyState("unavailable");
+      const res = await fetch("/api/agent/run/start", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          connection_id: agent.connectionId,
+          task: taskDescription,
+          task_title: taskDescription,
+          path_hints: parsePathHints(pathHints),
+          approved_by_human: approvalConfirmed,
+          approval_note: approvalNote,
+          preflight: {
+            status: preflightDecision.status,
+            risk_level: preflightDecision.risk_level,
+            sensitive_areas: preflightDecision.sensitive_areas,
+            matched_rule_count: preflightDecision.matched_rules.length,
+            approval_required: preflightDecision.approval_required,
+          },
+        }),
+      });
+      const json = (await res.json().catch(() => ({}))) as { run_id?: string; status?: string; error?: string };
+      if (!res.ok || !json.run_id) throw new Error(json.error || "Could not start controlled run.");
+      setStartedRun({ run_id: json.run_id, status: json.status ?? "started" });
+      router.refresh();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Could not start controlled run.");
+    } finally {
+      setStartBusy(false);
     }
   }
 
@@ -574,37 +624,53 @@ function PreflightPanel({ agent }: { agent: AgentView }) {
           </div>
 
           <div className="rounded-md border border-[color:var(--ol-border-subtle)] bg-[color:var(--ol-surface-0)] p-2">
-            <div className="text-[10px] uppercase tracking-wide text-[color:var(--ol-text-faint)]">Run-start handoff</div>
+            <div className="text-[10px] uppercase tracking-wide text-[color:var(--ol-text-faint)]">Dashboard run start</div>
             {preflightDecision.status === "blocked" ? (
-              <p className="mt-1 text-[11px] leading-relaxed text-[color:var(--ol-danger)]">Blocked by policy. No run-start handoff is available for this task.</p>
+              <div className="mt-2 flex flex-wrap items-center gap-2">
+                <p className="text-[11px] leading-relaxed text-[color:var(--ol-danger)]">Blocked by policy. This task cannot start from the dashboard.</p>
+                <Button type="button" variant="secondary" size="sm" disabled>
+                  Blocked by policy
+                </Button>
+              </div>
             ) : (
               <>
                 {preflightDecision.status === "warned" && (
-                  <p className="mt-1 text-[11px] leading-relaxed text-[color:var(--ol-warn)]">Start with caution. Review the listed requirements before using the run-start command.</p>
+                  <p className="mt-1 text-[11px] leading-relaxed text-[color:var(--ol-warn)]">Start with caution. Review the listed requirements before starting the controlled run.</p>
                 )}
                 {preflightDecision.status === "needs_approval" && (
-                  <label className="mt-2 flex items-start gap-2 text-[11px] leading-relaxed text-[color:var(--ol-text-secondary)]">
-                    <input
-                      type="checkbox"
-                      checked={approvalConfirmed}
-                      onChange={(event) => setApprovalConfirmed(event.target.checked)}
-                      className="mt-0.5"
-                    />
-                    <span>I approve using this task in a run-start command.</span>
-                  </label>
+                  <div className="mt-2 space-y-2">
+                    <label className="flex items-start gap-2 text-[11px] leading-relaxed text-[color:var(--ol-text-secondary)]">
+                      <input
+                        type="checkbox"
+                        checked={approvalConfirmed}
+                        onChange={(event) => setApprovalConfirmed(event.target.checked)}
+                        className="mt-0.5"
+                      />
+                      <span>I approve starting this high-risk agent run.</span>
+                    </label>
+                    <label className="block text-[10px] uppercase tracking-wide text-[color:var(--ol-text-faint)]">
+                      Approval note (optional)
+                      <input
+                        value={approvalNote}
+                        onChange={(event) => setApprovalNote(event.target.value)}
+                        className="mt-1 w-full rounded-md border border-[color:var(--ol-border-subtle)] bg-[color:var(--ol-surface-1)] px-2 py-1.5 text-[12px] normal-case tracking-normal text-[color:var(--ol-text-primary)] outline-none"
+                        placeholder="Short approval reference"
+                      />
+                    </label>
+                  </div>
                 )}
                 <div className="mt-2 flex flex-wrap items-center gap-2">
-                  <code className="min-w-0 flex-1 truncate rounded bg-black/30 px-2 py-1 font-mono text-[11px] text-[color:var(--ol-text-secondary)]">{runStartCommand}</code>
-                  <Button type="button" variant="secondary" size="sm" onClick={() => void copyRunStartCommand()} disabled={handoffDisabled}>
-                    {copyState === "copied" ? "Copied" : "Use this task for run start"}
+                  <Button type="button" variant="secondary" size="sm" onClick={() => void startControlledRun()} disabled={startDisabled}>
+                    {startBusy ? "Starting" : startButtonLabel(preflightDecision.status, approvalConfirmed)}
                   </Button>
                 </div>
-                {copyState === "unavailable" && (
-                  <p className="mt-1 text-[10px] text-[color:var(--ol-text-muted)]">Clipboard unavailable. Use the command text directly.</p>
+                {startedRun && (
+                  <p className="mt-2 text-[11px] leading-relaxed text-[color:var(--ol-text-secondary)]">
+                    Run started. Use your agent with the active OathLock rules, then submit approved session evidence. Run {short(startedRun.run_id)} is {startedRun.status}.
+                  </p>
                 )}
               </>
             )}
-            {/* TODO(preflight-persistence): when dashboard run start exists, attach a compact preflight snapshot there without storing task text, raw rule bodies, or path hints. */}
           </div>
         </div>
       )}
@@ -619,10 +685,11 @@ function parsePathHints(value: string): string[] {
     .filter(Boolean);
 }
 
-function runStartCommandForTask(task: string): string {
-  const trimmed = task.trim().replace(/\s+/g, " ").slice(0, 160);
-  if (!trimmed) return 'npx oathlock run start --task "..."';
-  return `npx oathlock run start --task "${trimmed.replace(/"/g, "'")}"`;
+function startButtonLabel(status: PreflightStatus, approved: boolean): string {
+  if (status === "allowed") return "Start controlled run";
+  if (status === "warned") return "Start controlled run with caution";
+  if (status === "needs_approval") return approved ? "Start approved run" : "Start approved run";
+  return "Blocked by policy";
 }
 
 function PreflightList({ title, items, empty }: { title: string; items: string[]; empty: string }) {
@@ -662,24 +729,274 @@ function PreflightMatchedRules({ rules }: { rules: PreflightDecision["matched_ru
   );
 }
 
-function RunsList({ runs, emptyHint }: { runs: WsRun[]; emptyHint: string }) {
+function RunsList({ runs, emptyHint, connectionId }: { runs: WsRun[]; emptyHint: string; connectionId: string | null }) {
+  const router = useRouter();
+  const [openPassportRunId, setOpenPassportRunId] = useState<string | null>(null);
+  const [passport, setPassport] = useState<RunPassport | null>(null);
+  const [passportError, setPassportError] = useState<string | null>(null);
+  const [loadingPassportRunId, setLoadingPassportRunId] = useState<string | null>(null);
+  const [evidenceText, setEvidenceText] = useState("");
+  const [evidenceApproved, setEvidenceApproved] = useState(false);
+  const [submitBusy, setSubmitBusy] = useState(false);
+  const [submitError, setSubmitError] = useState<string | null>(null);
+  const [submitNote, setSubmitNote] = useState<string | null>(null);
+
+  function resetEvidenceForm() {
+    setEvidenceText("");
+    setEvidenceApproved(false);
+    setSubmitError(null);
+    setSubmitNote(null);
+  }
+
+  async function loadPassport(run: WsRun, force = false) {
+    if (!force && openPassportRunId === run.id && passport?.run_id === run.id) {
+      setOpenPassportRunId(null);
+      return;
+    }
+
+    setOpenPassportRunId(run.id);
+    setPassport(null);
+    setPassportError(null);
+    setLoadingPassportRunId(run.id);
+    resetEvidenceForm();
+
+    try {
+      const res = await fetch(`/api/agent/runs/${run.id}/passport`);
+      const json = (await res.json().catch(() => ({}))) as { ok?: true; passport?: RunPassport; error?: string };
+      if (!res.ok || !json.passport) throw new Error(json.error || "Could not load run passport.");
+      setPassport(json.passport);
+    } catch (err) {
+      setPassportError(err instanceof Error ? err.message : "Could not load run passport.");
+    } finally {
+      setLoadingPassportRunId(null);
+    }
+  }
+
+  async function submitEvidence(run: WsRun) {
+    if (!connectionId) {
+      setSubmitError("Connect this agent before submitting evidence.");
+      return;
+    }
+    if (!evidenceText.trim()) {
+      setSubmitError("Evidence is required.");
+      return;
+    }
+    if (!evidenceApproved) {
+      setSubmitError("Approve the evidence before submitting.");
+      return;
+    }
+
+    setSubmitBusy(true);
+    setSubmitError(null);
+    setSubmitNote(null);
+
+    try {
+      const res = await fetch("/api/agent/session", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          run_id: run.id,
+          connection_id: connectionId,
+          human_approved_submission: true,
+          session_text: evidenceText,
+          agent_kind: run.agent_kind,
+          redaction_status: "human_reviewed",
+        }),
+      });
+      const json = (await res.json().catch(() => ({}))) as { error?: string };
+      if (!res.ok) throw new Error(json.error || "Could not submit evidence.");
+
+      resetEvidenceForm();
+      await loadPassport(run, true);
+      router.refresh();
+      setSubmitNote("Evidence submitted. Run Passport updated.");
+    } catch (err) {
+      setSubmitError(err instanceof Error ? err.message : "Could not submit evidence.");
+    } finally {
+      setSubmitBusy(false);
+    }
+  }
+
   if (runs.length === 0) return <Empty>{emptyHint}</Empty>;
   return (
     <div className="space-y-2">
-      {runs.map((r) => (
-        <Surface key={r.id} variant="row" className="p-3">
+      {runs.map((run) => (
+        <Surface key={run.id} variant="row" className="p-3">
           <div className="flex items-start justify-between gap-2">
-            <div className="truncate text-sm text-[color:var(--ol-text-primary)]">{r.task_title || "Run"}</div>
-            <StatusLozenge tone={runTone(r.status)}>{r.status}</StatusLozenge>
+            <div className="min-w-0">
+              <div className="truncate text-sm text-[color:var(--ol-text-primary)]">{run.task_title || "Run"}</div>
+              <Meta className="mt-1.5">
+                <span>run {short(run.id)}</span>
+                <span>{run.current_phase ? `phase: ${run.current_phase}` : "-"}</span>
+                <span>{run.rules_loaded_count} rules loaded</span>
+                <span>seen {rel(run.last_seen_at)}</span>
+              </Meta>
+            </div>
+            <div className="flex shrink-0 flex-wrap items-center justify-end gap-2">
+              <StatusLozenge tone={runTone(run.status)}>{run.status}</StatusLozenge>
+              <Button size="sm" variant="secondary" onClick={() => void loadPassport(run)} disabled={loadingPassportRunId === run.id}>
+                {loadingPassportRunId === run.id ? "Loading" : "View Run Passport"}
+              </Button>
+            </div>
           </div>
-          <Meta className="mt-1.5">
-            <span>run {short(r.id)}</span>
-            <span>{r.current_phase ? `phase: ${r.current_phase}` : "—"}</span>
-            <span>{r.rules_loaded_count} rules loaded</span>
-            <span>seen {rel(r.last_seen_at)}</span>
-          </Meta>
+          {openPassportRunId === run.id && passportError && (
+            <p role="alert" className="mt-3 text-[11px] text-[color:var(--ol-danger)]">{passportError}</p>
+          )}
+          {openPassportRunId === run.id && passport?.run_id === run.id && <RunPassportCard passport={passport} />}
+          {openPassportRunId === run.id && connectionId && !run.latest_session_id && (
+            <SubmitEvidenceCard
+              evidenceText={evidenceText}
+              evidenceApproved={evidenceApproved}
+              submitBusy={submitBusy}
+              submitError={submitError}
+              submitNote={submitNote}
+              onEvidenceText={setEvidenceText}
+              onEvidenceApproved={setEvidenceApproved}
+              onSubmit={() => void submitEvidence(run)}
+            />
+          )}
         </Surface>
       ))}
+    </div>
+  );
+}
+
+function SubmitEvidenceCard({
+  evidenceText,
+  evidenceApproved,
+  submitBusy,
+  submitError,
+  submitNote,
+  onEvidenceText,
+  onEvidenceApproved,
+  onSubmit,
+}: {
+  evidenceText: string;
+  evidenceApproved: boolean;
+  submitBusy: boolean;
+  submitError: string | null;
+  submitNote: string | null;
+  onEvidenceText: (value: string) => void;
+  onEvidenceApproved: (value: boolean) => void;
+  onSubmit: () => void;
+}) {
+  const submitDisabled = !evidenceText.trim() || !evidenceApproved || submitBusy;
+
+  return (
+    <div className="mt-3 border-t border-[color:var(--ol-border-subtle)] pt-3">
+      <div className="text-[10px] uppercase tracking-wide text-[color:var(--ol-text-faint)]">Submit session evidence</div>
+      <p className="mt-1 text-[11px] leading-relaxed text-[color:var(--ol-text-muted)]">
+        Do not paste secrets, tokens, private keys, customer data, or raw .env values.
+      </p>
+      <textarea
+        value={evidenceText}
+        onChange={(e) => onEvidenceText(e.target.value)}
+        placeholder="Paste approved, redacted session evidence here."
+        maxLength={500000}
+        className="mt-2 h-32 w-full resize-y rounded-md border border-[color:var(--ol-border-default)] bg-black/20 px-2 py-1.5 text-[12px] text-[color:var(--ol-text-secondary)] outline-none"
+      />
+      <label className="mt-2 flex items-start gap-2 text-[11px] leading-relaxed text-[color:var(--ol-text-secondary)]">
+        <input
+          type="checkbox"
+          checked={evidenceApproved}
+          onChange={(e) => onEvidenceApproved(e.target.checked)}
+          className="mt-0.5 shrink-0"
+        />
+        <span>I confirm this evidence is approved for OathLock review.</span>
+      </label>
+      {submitError && <p role="alert" className="mt-2 text-[11px] text-[color:var(--ol-danger)]">{submitError}</p>}
+      {submitNote && <p className="mt-2 text-[11px] text-[color:var(--ol-accent-text)]">{submitNote}</p>}
+      <button
+        type="button"
+        onClick={onSubmit}
+        disabled={submitDisabled}
+        className="mt-3 rounded-md bg-white/[0.055] px-3 py-1.5 text-[11px] font-medium text-zinc-200 shadow-[inset_0_0_0_1px_rgba(255,255,255,0.07)] hover:bg-white/[0.1] disabled:cursor-not-allowed disabled:opacity-50"
+      >
+        {submitBusy ? "Submitting" : "Submit evidence"}
+      </button>
+    </div>
+  );
+}
+
+function RunPassportCard({ passport }: { passport: RunPassport }) {
+  const health_counts = passport.rules.health_counts;
+  const changed_files = passport.evidence.changed_files;
+  const failed_commands = passport.evidence.verification.failed_commands;
+  const verificationSignals = [
+    ...passport.evidence.verification.tests,
+    ...passport.evidence.verification.lint,
+    ...passport.evidence.verification.build,
+    ...failed_commands,
+  ];
+  const missing_requirements = passport.review.missing_requirements;
+  const next_step = passport.review.next_step;
+  const counts = Object.entries(health_counts) as Array<[keyof typeof health_counts, number]>;
+
+  return (
+    <div className="mt-3 border-t border-[color:var(--ol-border-subtle)] pt-3">
+      <div className="flex flex-wrap items-center gap-2">
+        <StatusLozenge tone={PASSPORT_STATUS_TONE[passport.passport_status]}>
+          {PASSPORT_STATUS_LABEL[passport.passport_status]}
+        </StatusLozenge>
+        <span className="text-[11px] text-[color:var(--ol-text-muted)]">This is a review aid, not proof of correctness.</span>
+      </div>
+      <p className="mt-2 text-[12px] leading-relaxed text-[color:var(--ol-text-secondary)]">{passport.summary}</p>
+
+      <div className="mt-3 grid gap-3 md:grid-cols-2">
+        <div>
+          <div className="text-[10px] uppercase tracking-wide text-[color:var(--ol-text-faint)]">Rule Health</div>
+          <div className="mt-1 flex flex-wrap gap-1.5">
+            {counts.map(([status, count]) => (
+              <span key={status} className="rounded border border-[color:var(--ol-border-subtle)] px-2 py-1 text-[11px] text-[color:var(--ol-text-secondary)]">
+                {status.replace(/_/g, " ")}: {count}
+              </span>
+            ))}
+          </div>
+          <p className="mt-1 text-[11px] text-[color:var(--ol-text-muted)]">
+            {passport.rules.evaluated_rule_count} evaluated · {passport.rules.active_rule_count ?? "unknown"} active
+          </p>
+        </div>
+
+        <div>
+          <div className="text-[10px] uppercase tracking-wide text-[color:var(--ol-text-faint)]">Verification</div>
+          {verificationSignals.length > 0 ? (
+            <ul className="mt-1 space-y-1">
+              {verificationSignals.map((signal) => (
+                <li key={signal} className="text-[11px] text-[color:var(--ol-text-secondary)]">{signal}</li>
+              ))}
+            </ul>
+          ) : (
+            <p className="mt-1 text-[11px] text-[color:var(--ol-text-muted)]">No verification signals stored.</p>
+          )}
+        </div>
+
+        <div>
+          <div className="text-[10px] uppercase tracking-wide text-[color:var(--ol-text-faint)]">Changed files</div>
+          {changed_files.length > 0 ? (
+            <ul className="mt-1 space-y-1">
+              {changed_files.map((file) => (
+                <li key={file} className="font-mono text-[11px] text-[color:var(--ol-text-secondary)]">{file}</li>
+              ))}
+            </ul>
+          ) : (
+            <p className="mt-1 text-[11px] text-[color:var(--ol-text-muted)]">
+              No changed-file list stored. Count: {passport.behavior.changed_files ?? "unknown"}.
+            </p>
+          )}
+        </div>
+
+        <div>
+          <div className="text-[10px] uppercase tracking-wide text-[color:var(--ol-text-faint)]">Next step</div>
+          {missing_requirements.length > 0 && (
+            <ul className="mt-1 space-y-1">
+              {missing_requirements.map((item) => (
+                <li key={item} className="text-[11px] text-[color:var(--ol-text-secondary)]">{item}</li>
+              ))}
+            </ul>
+          )}
+          <p className="mt-1 text-[11px] leading-relaxed text-[color:var(--ol-text-secondary)]">{next_step}</p>
+        </div>
+      </div>
     </div>
   );
 }
@@ -1059,7 +1376,8 @@ function AgentRailItem({ label, agentKey, selected, onClick, liveness, pending, 
       type="button"
       onClick={onClick}
       aria-pressed={selected}
-      className="relative w-full rounded-lg border p-2.5 text-left transition-colors"
+      title={sub}
+      className="relative w-full rounded-md border px-2.5 py-2 text-left transition-colors"
       style={{
         background: selected ? "var(--ol-surface-2)" : "transparent",
         borderColor: selected ? "var(--ol-border-default)" : "transparent",
@@ -1072,22 +1390,31 @@ function AgentRailItem({ label, agentKey, selected, onClick, liveness, pending, 
           aria-hidden
         />
       )}
-      <div className="flex items-center gap-2">
-        <AgentMark agentKey={agentKey} size={24} />
-        <span className="truncate text-[13px] font-medium text-[color:var(--ol-text-primary)]">{label}</span>
+      <div className="flex flex-nowrap items-center gap-2.5">
+        <AgentMark agentKey={agentKey} />
+        <span className="min-w-0 truncate text-[13px] font-medium text-[color:var(--ol-text-primary)]">{label}</span>
         {liveness && (
           <span
-            className="ml-auto h-1.5 w-1.5 rounded-full"
+            className="h-1.5 w-1.5 shrink-0 rounded-full"
             style={{ background: liveness === "active" ? "var(--ol-ok)" : liveness === "stale" ? "var(--ol-warn)" : "var(--ol-border-strong)" }}
             aria-hidden
           />
         )}
+        {typeof pending === "number" && pending > 0 && (
+          <span
+            className="ol-num ml-auto shrink-0 rounded px-1.5 py-0.5 text-[10px] font-semibold"
+            style={{ background: "var(--ol-warn-soft)", color: "var(--ol-warn)" }}
+            title={`${pending} to review`}
+          >
+            {pending}
+          </span>
+        )}
+        {(typeof pending !== "number" || pending === 0) && typeof activeRules === "number" && activeRules > 0 && (
+          <span className="ol-num ml-auto shrink-0 text-[10px]" style={{ color: "var(--ol-text-faint)" }} title={`${activeRules} active rules`}>
+            {activeRules}
+          </span>
+        )}
       </div>
-      <Meta className="mt-1 pl-8">
-        <span>{sub}</span>
-        {typeof pending === "number" && pending > 0 && <span style={{ color: "var(--ol-warn)" }}>{pending} to review</span>}
-        {typeof activeRules === "number" && activeRules > 0 && <span style={{ color: "var(--ol-accent-text)" }}>{activeRules} active</span>}
-      </Meta>
     </button>
   );
 }

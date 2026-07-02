@@ -136,17 +136,22 @@ export function StatusLozenge({
  * Marks live in /public/logos (mono-tinted to the workspace gray). "other"
  * falls back to a neutral glyph.
  */
-export function AgentMark({ agentKey, size = 24 }: { agentKey: string; size?: number }) {
+export function AgentMark({ agentKey, size = 28 }: { agentKey: string; size?: number }) {
   const known = ["claude-code", "codex", "cursor", "opencode"].includes(agentKey);
+  const mark = size - 10;
   return (
     <span
-      className="flex shrink-0 items-center justify-center rounded-md"
+      className="ol-agentmark flex shrink-0 items-center justify-center rounded-md"
       style={{ width: size, height: size, background: "var(--ol-surface-3)", border: "1px solid var(--ol-border-subtle)" }}
       aria-hidden
     >
       {known ? (
-        // eslint-disable-next-line @next/next/no-img-element
-        <img src={`/logos/${agentKey}.svg`} alt="" width={size - 10} height={size - 10} style={{ display: "block", opacity: 0.85 }} />
+        <span className="relative flex" style={{ width: mark, height: mark }}>
+          {/* eslint-disable-next-line @next/next/no-img-element */}
+          <img className="ol-agentmark-mono" src={`/logos/${agentKey}.svg`} alt="" width={mark} height={mark} />
+          {/* eslint-disable-next-line @next/next/no-img-element */}
+          <img className="ol-agentmark-color absolute inset-0" src={`/logos/${agentKey}-color.svg`} alt="" width={mark} height={mark} />
+        </span>
       ) : (
         <span style={{ color: "var(--ol-text-muted)", fontSize: size / 2.4, lineHeight: 1 }}>◆</span>
       )}

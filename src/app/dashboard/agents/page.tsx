@@ -130,6 +130,7 @@ export default async function AgentsDashboardPage() {
   }));
   const wsRuns: WsRun[] = runs.map((r: DashboardRun) => ({
     id: r.id,
+    connection_id: r.connection_id,
     agent_kind: r.agent_kind,
     repo_hint: r.repo_hint,
     task_title: r.task_title,
