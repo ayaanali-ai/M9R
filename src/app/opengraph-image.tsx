@@ -1,9 +1,27 @@
 import { ImageResponse } from "next/og";
 
 export const runtime = "edge";
-export const alt = "OathLock — Forensic accountability for AI agents";
+export const alt = "OathLock — Every agent run, sworn to the record";
 export const size = { width: 1200, height: 630 };
 export const contentType = "image/png";
+
+/** The OathLock logomark (vector twin of public/oathlock-logo.png). */
+function Mark({ scale = 1 }: { scale?: number }) {
+  const s = 340 * scale;
+  return (
+    <svg width={s} height={s} viewBox="0 0 340 340">
+      <path
+        d="M163,75 L125,75 L95,105 L95,235 L125,265 L163,265 L163,231 L143,231 L129,217 L129,123 L143,109 L163,109 Z"
+        fill="#f2ede4"
+      />
+      <path
+        d="M177,75 L215,75 L245,105 L245,235 L215,265 L177,265 L177,231 L197,231 L211,217 L211,123 L197,109 L177,109 Z"
+        fill="#f2ede4"
+      />
+      <rect x="166" y="135" width="8" height="70" fill="#c23a50" />
+    </svg>
+  );
+}
 
 export default function OG() {
   return new ImageResponse(
@@ -17,37 +35,36 @@ export default function OG() {
           alignItems: "flex-start",
           justifyContent: "flex-end",
           padding: "64px 72px",
-          background: "#0a0a0a",
+          background: "#09090b",
           fontFamily: "sans-serif",
           position: "relative",
           overflow: "hidden",
         }}
       >
-        {/* Accent glow */}
+        {/* Oxblood bloom */}
         <div
           style={{
             position: "absolute",
-            top: "-120px",
-            right: "-80px",
-            width: "600px",
-            height: "600px",
+            top: "-160px",
+            right: "-100px",
+            width: "700px",
+            height: "700px",
             borderRadius: "50%",
-            background: "radial-gradient(circle, rgba(143,29,44,0.18) 0%, transparent 70%)",
+            background: "radial-gradient(circle, rgba(143,29,44,0.22) 0%, transparent 70%)",
           }}
         />
-
-        {/* Grid lines for depth */}
+        {/* Guilloché grid */}
         <div
           style={{
             position: "absolute",
             inset: 0,
             backgroundImage:
-              "linear-gradient(rgba(255,255,255,0.025) 1px, transparent 1px), linear-gradient(90deg, rgba(255,255,255,0.025) 1px, transparent 1px)",
+              "linear-gradient(rgba(233,225,210,0.03) 1px, transparent 1px), linear-gradient(90deg, rgba(233,225,210,0.03) 1px, transparent 1px)",
             backgroundSize: "64px 64px",
           }}
         />
 
-        {/* Lock icon mark */}
+        {/* Brand row */}
         <div
           style={{
             position: "absolute",
@@ -55,29 +72,15 @@ export default function OG() {
             left: "72px",
             display: "flex",
             alignItems: "center",
-            gap: "12px",
+            gap: "14px",
           }}
         >
-          <div
-            style={{
-              width: "36px",
-              height: "36px",
-              borderRadius: "10px",
-              background: "rgba(143,29,44,0.25)",
-              border: "1px solid rgba(183,91,103,0.4)",
-              display: "flex",
-              alignItems: "center",
-              justifyContent: "center",
-            }}
-          >
-            {/* Lock SVG path approximation via text */}
-            <span style={{ color: "#d78691", fontSize: "18px" }}>&#x1F512;</span>
-          </div>
+          <Mark scale={0.13} />
           <span
             style={{
-              color: "#e4e4e7",
-              fontSize: "16px",
-              fontWeight: 600,
+              color: "#f2ede4",
+              fontSize: "20px",
+              fontWeight: 700,
               letterSpacing: "-0.02em",
             }}
           >
@@ -85,68 +88,51 @@ export default function OG() {
           </span>
         </div>
 
+        {/* Large watermark mark */}
+        <div style={{ position: "absolute", right: "56px", bottom: "44px", display: "flex", opacity: 0.9 }}>
+          <Mark scale={0.62} />
+        </div>
+
         {/* Eyebrow */}
         <div
           style={{
-            fontSize: "12px",
-            fontWeight: 500,
-            letterSpacing: "0.14em",
+            fontSize: "13px",
+            fontWeight: 600,
+            letterSpacing: "0.16em",
             textTransform: "uppercase",
-            color: "#8f1d2c",
+            color: "#c23a50",
             marginBottom: "20px",
           }}
         >
-          Forensic accountability layer
+          Chain-of-custody for AI coding agents
         </div>
 
         {/* Headline */}
         <div
           style={{
-            fontSize: "58px",
+            fontSize: "60px",
             fontWeight: 700,
-            letterSpacing: "-0.04em",
-            lineHeight: 1.0,
-            color: "#f5f0e8",
-            maxWidth: "860px",
-            marginBottom: "28px",
+            letterSpacing: "-0.035em",
+            lineHeight: 1.02,
+            color: "#f2ede4",
+            maxWidth: "800px",
+            marginBottom: "26px",
           }}
         >
-          Know exactly what your AI agents did.
+          Every agent run, sworn to the record.
         </div>
 
         {/* Sub */}
         <div
           style={{
             fontSize: "22px",
-            color: "#888888",
+            color: "#a7a09a",
             lineHeight: 1.5,
-            maxWidth: "740px",
-            marginBottom: "40px",
+            maxWidth: "700px",
           }}
         >
-          Upload a trace. Get a Blackbox Report with findings, cost waste, and security signals. Turn lessons into persistent rules.
-        </div>
-
-        {/* Badges */}
-        <div style={{ display: "flex", gap: "12px" }}>
-          {["Blackbox Reports", "Cost & Waste Detection", "MTM Security Signals", "Prevention Rules"].map(
-            (label) => (
-              <div
-                key={label}
-                style={{
-                  padding: "6px 14px",
-                  borderRadius: "999px",
-                  background: "rgba(255,255,255,0.04)",
-                  border: "1px solid rgba(255,255,255,0.09)",
-                  color: "#a1a1aa",
-                  fontSize: "13px",
-                  fontWeight: 500,
-                }}
-              >
-                {label}
-              </div>
-            ),
-          )}
+          Seal what your agent did into tamper-evident, human-approved evidence — then bind the next
+          run to the rules it earns.
         </div>
       </div>
     ),

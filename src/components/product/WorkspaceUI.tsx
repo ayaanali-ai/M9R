@@ -123,11 +123,10 @@ export function StatusLozenge({
   children: React.ReactNode;
   className?: string;
 }) {
-  const label = typeof children === "string" ? children : undefined;
   return (
-    <span className={`ol-lozenge ${LOZENGE_CLASS[tone]} ${className}`.trim()} title={label}>
+    <span className={`ol-lozenge ${LOZENGE_CLASS[tone]} ${className}`.trim()}>
       <span aria-hidden>{LOZENGE_GLYPH[tone]}</span>
-      <span className="sr-only">{children}</span>
+      <span className="ol-lozenge__text">{children}</span>
     </span>
   );
 }

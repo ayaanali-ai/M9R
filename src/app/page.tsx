@@ -2,6 +2,7 @@ import Link from "next/link";
 import Nav from "@/components/Nav";
 import Footer from "@/components/Footer";
 import SwornSeal from "@/components/SwornSeal";
+import ScrollReveal from "@/components/ScrollReveal";
 
 /**
  * OathLock — public homepage. "Instrument of Record" (Linear/Cursor register).
@@ -23,6 +24,7 @@ const CTA_CONNECT = { href: "/agents", label: "Connect your agent" };
 export default function Home() {
   return (
     <div className="lp">
+      <ScrollReveal />
       <div className="lp-atmos" aria-hidden />
       <Nav />
       <main>
@@ -198,7 +200,7 @@ function Problem() {
   return (
     <section className="lp-section">
       <div className="lp-wrap">
-        <div className="lp-section-head">
+        <div className="lp-section-head lp-reveal">
           <div className="lp-eyebrow" style={{ color: "var(--lp-oxblood-lit)" }}>
             <span className="lp-tick" style={{ background: "linear-gradient(90deg,var(--lp-oxblood-lit),transparent)" }} aria-hidden />
             The problem
@@ -210,8 +212,8 @@ function Problem() {
           </p>
         </div>
         <div className="lp-caps">
-          {problems.map((p) => (
-            <div key={p.title} className="lp-cap">
+          {problems.map((p, i) => (
+            <div key={p.title} className="lp-cap lp-reveal" style={{ transitionDelay: `${i * 70}ms` }}>
               <h3>{p.title}</h3>
               <p>{p.body}</p>
             </div>
@@ -251,7 +253,7 @@ function Custody() {
   return (
     <section className="lp-section">
       <div className="lp-wrap">
-        <div className="lp-section-head">
+        <div className="lp-section-head lp-reveal">
           <div className="lp-eyebrow">
             <span className="lp-tick" aria-hidden />
             How custody works
@@ -263,8 +265,8 @@ function Custody() {
           </p>
         </div>
         <div className="lp-steps">
-          {custody.map((s) => (
-            <div key={s.idx} className="lp-step">
+          {custody.map((s, i) => (
+            <div key={s.idx} className="lp-step lp-reveal" style={{ transitionDelay: `${i * 90}ms` }}>
               <div className="lp-idx">{s.idx}</div>
               <h3>{s.title}</h3>
               <p>{s.body}</p>
@@ -318,7 +320,7 @@ function Capabilities() {
   return (
     <section className="lp-section">
       <div className="lp-wrap">
-        <div className="lp-section-head">
+        <div className="lp-section-head lp-reveal">
           <div className="lp-eyebrow">
             <span className="lp-tick" aria-hidden />
             The instrument
@@ -330,8 +332,8 @@ function Capabilities() {
           </p>
         </div>
         <div className="lp-caps">
-          {capabilities.map((c) => (
-            <div key={c.title} className="lp-cap">
+          {capabilities.map((c, i) => (
+            <div key={c.title} className="lp-cap lp-reveal" style={{ transitionDelay: `${(i % 3) * 70}ms` }}>
               <div className="lp-cico" aria-hidden>
                 <CapIcon name={c.icon} />
               </div>
@@ -368,7 +370,7 @@ function CapIcon({ name }: { name: string }) {
 function Assurance() {
   return (
     <section className="lp-section">
-      <div className="lp-wrap lp-quote">
+      <div className="lp-wrap lp-quote lp-reveal">
         <div className="lp-eyebrow" style={{ justifyContent: "center", marginBottom: 22 }}>
           <span className="lp-tick" aria-hidden />
           The standard of proof
@@ -390,7 +392,7 @@ function Assurance() {
 function FinalCTA() {
   return (
     <section className="lp-final">
-      <div className="lp-wrap">
+      <div className="lp-wrap lp-reveal">
         <div className="lp-eyebrow" style={{ justifyContent: "center", marginBottom: 20 }}>
           <span className="lp-tick" aria-hidden />
           Enter the record

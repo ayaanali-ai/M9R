@@ -146,11 +146,18 @@
 .ol-lozenge {
   display: inline-flex;
   align-items: center;
+  gap: 0.3rem;
   font-size: 11px;
   line-height: 1;
   color: var(--ol-text-muted);
   white-space: nowrap;
   cursor: default;
+}
+/* The word next to the glyph: quiet, no pill chrome. */
+.ol-lozenge__text {
+  font-size: var(--ol-text-2xs);
+  font-weight: 500;
+  line-height: 1.2;
 }
 .ol-lozenge__dot {
   display: none;

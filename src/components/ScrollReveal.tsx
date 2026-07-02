@@ -47,7 +47,9 @@ export default function ScrollReveal() {
           }
         }
       },
-      { threshold: 0.12, rootMargin: "0px 0px -8% 0px" }
+      // Huge top margin: anything at or above the viewport counts as seen, so
+      // instant jumps (anchors, back-button restore) never leave content hidden.
+      { threshold: 0.12, rootMargin: "10000px 0px -8% 0px" }
     );
 
     // Reveal anything already in view (or above the fold) on first paint so the
