@@ -37,6 +37,11 @@ import {
   buildRunHandoff,
 } from "../src/lib/run-handoff-service.ts";
 import {
+  deriveQualitySignals,
+  extractQualitySignals,
+  hasCommandTiedVerificationSignal,
+} from "../src/lib/quality-signal-extraction.ts";
+import {
   MAX_REVIEW_NOTE_LENGTH,
   REVIEW_DECISION_EVENT_TYPE,
   buildRunReviewEventPayload,
@@ -811,6 +816,47 @@ test("run passport does not expose raw session content or private rule bodies", 
   assert.ok(!serialized.includes("SECRET_TOKEN_FROM_SESSION"));
   assert.ok(!serialized.includes("PRIVATE_RULE_BODY"));
   assert.ok(!("body" in passport.rules.items[0]));
+});
+
+test("run passport surfaces smoke-template verification without raw evidence", () => {
+  const smokeEvidence = `## Verification commands
+- npm run lint: passed, 0 errors, 3 warnings
+- npm test: passed, 568 passed, 0 failed
+- npm run build: passed, with existing warning categories
+
+## Failed commands
+- None.
+`;
+  const extracted = extractQualitySignals(smokeEvidence);
+  const quality = deriveQualitySignals(extracted);
+  const passport = buildRunPassport({
+    run: {
+      ...PASSPORT_RUN,
+      rule_health: { evaluated: true, items: [{ title: "Rule", status: "followed" }] },
+      behavior: {
+        verificationPresent: hasCommandTiedVerificationSignal(extracted),
+        testsPassed: quality.testsPassed,
+        lintPassed: quality.lintPassed,
+        buildPassed: quality.buildPassed,
+        failedCommands: extracted.failedCommandsExplicitNone ? 0 : extracted.failedCommandCount,
+      },
+    },
+    session: {
+      id: "session-smoke",
+      human_approved_submission: true,
+      summary: "content-free summary",
+      raw_session_content: smokeEvidence,
+    },
+    activeRules: [{ id: "rule-active", title: "Active title", body: "PRIVATE_RULE_BODY", status: "active" }],
+  } as RunPassportInput);
+
+  assert.deepEqual(passport.evidence.verification.tests, ["Tests passed"]);
+  assert.deepEqual(passport.evidence.verification.lint, ["Lint passed"]);
+  assert.deepEqual(passport.evidence.verification.build, ["Build passed"]);
+  assert.deepEqual(passport.evidence.verification.failed_commands, []);
+  const serialized = JSON.stringify(passport);
+  assert.ok(!serialized.includes("npm run lint"));
+  assert.ok(!serialized.includes("PRIVATE_RULE_BODY"));
 });
 
 test("run passport active-rule count excludes draft retired and deleted rules", () => {

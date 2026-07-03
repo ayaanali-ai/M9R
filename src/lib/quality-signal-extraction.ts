@@ -32,6 +32,10 @@ export interface ExtractedQualitySignals {
   fullTestResult: PassFail | null;
   lintResult: PassFail | null;
   buildResult: PassFail | null;
+  /** Count of explicit non-empty entries under "Failed commands". Raw command text is not exposed. */
+  failedCommandCount: number;
+  /** True only when the evidence explicitly says the failed-command list is empty. */
+  failedCommandsExplicitNone: boolean;
   /** True only when the text states a human reviewed/approved the diff. */
   humanReviewed: boolean | null;
   /** True/false only when the text explicitly states whether a commit happened. */
@@ -61,6 +65,10 @@ const FOCUSED_HEADER_RE = /focused\s+(?:test|verification)/i;
 const FULL_HEADER_RE = /\b(?:full\s+test|final\s+verification|full\s+verification|whole\s+suite)\b/i;
 const LINT_HEADER_RE = /^\s*#{0,6}\s*lint\b/i;
 const BUILD_HEADER_RE = /^\s*#{0,6}\s*build\b/i;
+const VERIFICATION_HEADER_RE = /^\s*#{0,6}\s*verification\s+(?:commands?|results?)\b\s*:?\s*$/i;
+const RESULTS_HEADER_RE = /^\s*#{0,6}\s*results\b\s*:?\s*$/i;
+const FAILED_COMMANDS_HEADER_RE = /^\s*#{0,6}\s*failed\s+commands?\b\s*:?\s*$/i;
+const FAILED_COMMANDS_INLINE_RE = /^\s*#{0,6}\s*failed\s+commands?\s*:\s*(\S.*)$/i;
 
 // "Changed file(s):" / "Files Touched" / "Files changed/edited" headers.
 const CHANGED_FILES_HEADER_RE =
@@ -75,15 +83,30 @@ const FOCUSED_TEST_CMD_RE = /--test\b|\b(?:vitest|jest|mocha|pytest)\b.*\b[\w./-
 const TEST_CMD_RE = /\b(?:test|tests|vitest|jest|mocha|pytest|--test)\b/i;
 const LINT_CMD_RE = /\b(?:lint|eslint|prettier|biome)\b/i;
 const BUILD_CMD_RE = /\b(?:build|tsc|next\s+build|webpack|vite\s+build)\b/i;
+const COMMAND_START_RE =
+  /^(?:npm|npx|pnpm|yarn|bun|deno|node|tsc|eslint|next|vitest|jest|pytest|mocha)\b/i;
 
 /** Classify a "passed"/"failed"-style result phrase. Null when unclear. */
 function classifyResult(value: string): PassFail | null {
   const v = value.toLowerCase();
   // A nonzero failure count, a leading "failed", or a failure glyph → failed.
-  if (/^[\s.\-:]*fail/.test(v) || /[1-9]\d*\s*(?:tests?\s*)?failed/.test(v) || /[✗✖❌]/.test(value)) {
+  if (
+    /^[\s.\-:]*fail/.test(v) ||
+    /[1-9]\d*\s*(?:tests?\s*)?failed/.test(v) ||
+    /\b(?:exited?|exit)\s+(?:with\s+)?(?:code\s+)?[1-9]\d*\b/.test(v) ||
+    /\bnon[-\s]?zero\b/.test(v) ||
+    /\b[1-9]\d*\s+errors?\b/.test(v) ||
+    /\berror\b/.test(v) ||
+    /[✗✖❌]/.test(value)
+  ) {
     return "failed";
   }
-  if (/\bpass(?:ed)?\b/.test(v) || /\b0\s*failed\b/.test(v) || /\ball\s+(?:tests?\s+)?pass/.test(v)) {
+  if (
+    /\bpass(?:ed)?\b/.test(v) ||
+    /\b(?:exited?|exit)\s+(?:with\s+)?(?:code\s+)?0\b/.test(v) ||
+    /\b0\s*(?:failed|errors?)\b/.test(v) ||
+    /\ball\s+(?:tests?\s+)?pass/.test(v)
+  ) {
     return "passed";
   }
   return null;
@@ -113,6 +136,8 @@ export function extractQualitySignals(sessionText: string): ExtractedQualitySign
     fullTestResult: null,
     lintResult: null,
     buildResult: null,
+    failedCommandCount: 0,
+    failedCommandsExplicitNone: false,
     humanReviewed: null,
     commitPerformed: null,
   };
@@ -127,6 +152,7 @@ export function extractQualitySignals(sessionText: string): ExtractedQualitySign
   let pendingResult: Section = null;
   let pendingHumanApproval = false;
   let collectingChangedFiles = false;
+  let collectingFailedCommands = false;
   // Whether a command was seen in the current section (gates objective results).
   const sawCommand: Record<Exclude<Section, null>, boolean> = {
     focused: false,
@@ -150,6 +176,61 @@ export function extractQualitySignals(sessionText: string): ExtractedQualitySign
     if (sec === "full" && out.fullTestResult == null) out.fullTestResult = verdict;
     if (sec === "lint" && out.lintResult == null) out.lintResult = verdict;
     if (sec === "build" && out.buildResult == null) out.buildResult = verdict;
+  };
+
+  const sectionsForCommand = (cmd: string): Array<Exclude<Section, null>> => {
+    const sections: Array<Exclude<Section, null>> = [];
+    if (LINT_CMD_RE.test(cmd)) sections.push("lint");
+    if (BUILD_CMD_RE.test(cmd)) sections.push("build");
+    if (TEST_CMD_RE.test(cmd)) {
+      sections.push(FULL_TEST_CMD_RE.test(cmd) ? "full" : "focused");
+    }
+    return sections;
+  };
+
+  const recordCommandOutcome = (cmd: string, resultText: string, forceFailed = false): boolean => {
+    const command = clean(cmd).replace(/`/g, "");
+    if (!COMMAND_START_RE.test(command)) return false;
+    const sections = sectionsForCommand(command);
+    if (sections.length === 0) return false;
+    const result = forceFailed ? "failed" : classifyResult(resultText);
+    if (!result) return false;
+    for (const sec of sections) {
+      recordCommand(sec, command);
+      recordResult(sec, result);
+    }
+    return true;
+  };
+
+  const isNoFailedCommandsValue = (value: string): boolean =>
+    /^(?:none|none\.|no\s+failed\s+commands?|no\s+failures?)$/i.test(clean(value).replace(/[.!]+$/, ""));
+
+  const handleFailedCommandValue = (value: string): void => {
+    const cleaned = clean(value).replace(/`/g, "");
+    if (!cleaned) return;
+    if (isNoFailedCommandsValue(cleaned)) {
+      out.failedCommandsExplicitNone = true;
+      return;
+    }
+    out.failedCommandCount += 1;
+    recordCommandOutcome(cleaned, cleaned, true);
+  };
+
+  const parseInlineCommandOutcome = (value: string): boolean => {
+    const item = clean(value).replace(/`/g, "");
+    if (!COMMAND_START_RE.test(item)) return false;
+
+    const exitMatch = item.match(/^(.+?)\s+(?:exited?|exit)\s+(?:with\s+)?(?:code\s+)?([0-9]+)\b/i);
+    if (exitMatch) {
+      return recordCommandOutcome(exitMatch[1], `exited ${exitMatch[2]}`);
+    }
+
+    const colonMatch = item.match(/^([^:]+?)\s*:\s*(\S.*)$/);
+    if (colonMatch) {
+      return recordCommandOutcome(colonMatch[1], colonMatch[2]);
+    }
+
+    return false;
   };
 
   for (const raw of lines) {
@@ -177,6 +258,27 @@ export function extractQualitySignals(sessionText: string): ExtractedQualitySign
       collectingChangedFiles = false; // any other content ends the block
     }
 
+    // --- Failed-command block ----------------------------------------------
+    const failedInline = line.match(FAILED_COMMANDS_INLINE_RE);
+    if (failedInline) {
+      collectingFailedCommands = true;
+      handleFailedCommandValue(failedInline[1]);
+      continue;
+    }
+    if (FAILED_COMMANDS_HEADER_RE.test(line)) {
+      collectingFailedCommands = true;
+      continue;
+    }
+    if (collectingFailedCommands) {
+      const bullet = line.match(/^[-*+]\s+(.+)$/);
+      if (bullet) {
+        handleFailedCommandValue(bullet[1]);
+        continue;
+      }
+      if (line === "") continue;
+      collectingFailedCommands = false;
+    }
+
     // --- Inline lint / build results (checked before headers so a line like
     // "Lint result: passed" is read as a result, not a bare section header) ----
     const lintInlineEarly = line.match(/\blint(?:\s+result)?\s*:\s*(\S.*)$/i);
@@ -193,6 +295,11 @@ export function extractQualitySignals(sessionText: string): ExtractedQualitySign
         const verdict = classifyResult(clean(buildInlineEarly[1]));
         if (verdict) out.buildResult = verdict;
       }
+      continue;
+    }
+
+    // --- Inline command outcomes -------------------------------------------
+    if (parseInlineCommandOutcome(line)) {
       continue;
     }
 
@@ -214,6 +321,11 @@ export function extractQualitySignals(sessionText: string): ExtractedQualitySign
     }
     if (BUILD_HEADER_RE.test(line)) {
       section = "build";
+      pendingCommand = pendingResult = null;
+      continue;
+    }
+    if (VERIFICATION_HEADER_RE.test(line) || RESULTS_HEADER_RE.test(line)) {
+      section = null;
       pendingCommand = pendingResult = null;
       continue;
     }
@@ -333,6 +445,11 @@ export function deriveQualitySignals(s: ExtractedQualitySignals): DerivedQuality
     lintPassed: pfToBool(s.lintResult),
     humanApproval: s.humanReviewed === true ? true : s.humanReviewed === false ? false : null,
   };
+}
+
+/** True when test/build/lint evidence was tied to an actual command. */
+export function hasCommandTiedVerificationSignal(s: ExtractedQualitySignals): boolean {
+  return testsObjectiveVerdict(s) != null || s.buildResult != null || s.lintResult != null;
 }
 
 /** Build the compact measurability block for `submit-session` output. */

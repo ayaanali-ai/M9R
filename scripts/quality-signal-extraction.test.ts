@@ -13,6 +13,7 @@ import {
   extractQualitySignals,
   deriveQualitySignals,
   buildMeasurabilitySummary,
+  hasCommandTiedVerificationSignal,
 } from "../src/lib/quality-signal-extraction.ts";
 
 // The exact structured evidence shape OathLock must now read.
@@ -37,6 +38,27 @@ passed, 455/455
 
 No commit or push was performed.
 No secrets exposed.
+`;
+
+const SMOKE_EVIDENCE_STYLE = `# OathLock Agent Smoke Test - Run 2
+
+## Verification commands
+
+- npm run lint: passed, 0 errors, 3 warnings
+- npm test: passed, 568 passed, 0 failed
+- npm run build: passed, with existing warning categories
+
+## Results
+
+- npm run lint exited 0
+- npm test exited 0
+- npm run build exited 0
+
+## Failed commands
+
+- None.
+
+Everything worked.
 `;
 
 test("extracts one changed file from a 'Changed file:' bullet block", () => {
@@ -75,6 +97,54 @@ test("derived signals + measurability summary reflect the structured evidence", 
   assert.equal(ms.tests, "focused passed, full passed");
   assert.equal(ms.build, "not supplied");
   assert.equal(ms.lint, "not supplied");
+});
+
+test("smoke evidence style extracts lint passed line", () => {
+  const s = extractQualitySignals(SMOKE_EVIDENCE_STYLE);
+  assert.equal(s.lintResult, "passed");
+  assert.equal(deriveQualitySignals(s).lintPassed, true);
+});
+
+test("smoke evidence style extracts npm test passed line", () => {
+  const s = extractQualitySignals(SMOKE_EVIDENCE_STYLE);
+  assert.ok(/npm\s+test/.test(s.fullTestCommand ?? ""));
+  assert.equal(s.fullTestResult, "passed");
+  assert.equal(deriveQualitySignals(s).testsPassed, true);
+});
+
+test("smoke evidence style extracts npm run build passed line", () => {
+  const s = extractQualitySignals(SMOKE_EVIDENCE_STYLE);
+  assert.equal(s.buildResult, "passed");
+  assert.equal(deriveQualitySignals(s).buildPassed, true);
+  assert.equal(hasCommandTiedVerificationSignal(s), true);
+});
+
+test("'Failed commands: None' does not create a failed command", () => {
+  const s = extractQualitySignals(SMOKE_EVIDENCE_STYLE);
+  assert.equal(s.failedCommandCount, 0);
+  assert.equal(s.failedCommandsExplicitNone, true);
+});
+
+test("a real failed command line creates a failed verification signal", () => {
+  const text = `## Verification commands
+- npm run lint: passed, 0 errors
+
+## Failed commands
+- npm test exited 1`;
+  const s = extractQualitySignals(text);
+  assert.equal(s.failedCommandCount, 1);
+  assert.equal(s.fullTestResult, "failed");
+  assert.equal(deriveQualitySignals(s).testsPassed, false);
+  assert.equal(hasCommandTiedVerificationSignal(s), true);
+});
+
+test("vague self-claims are ignored even near verification sections", () => {
+  const s = extractQualitySignals("## Verification\nEverything worked and the app looks good.");
+  assert.equal(s.focusedTestResult, null);
+  assert.equal(s.fullTestResult, null);
+  assert.equal(s.lintResult, null);
+  assert.equal(s.buildResult, null);
+  assert.equal(hasCommandTiedVerificationSignal(s), false);
 });
 
 test("agent-reported 'followed' is NOT treated as an objective signal", () => {
