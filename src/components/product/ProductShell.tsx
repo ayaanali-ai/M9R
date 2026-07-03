@@ -8,6 +8,7 @@ import { createClient } from "@/lib/supabase/browser";
 import WorkspaceSwitcher from "@/components/product/WorkspaceSwitcher";
 import AccountMenu from "@/components/product/AccountMenu";
 import type { ProjectItem } from "@/lib/projects-service";
+import type { WorkspacePlanUsage } from "@/lib/plan-limits-service";
 
 // Primary workspace navigation, organized by what the user does. Agent Workspace
 // is the flagship product area; the rest are clear destinations, not DB nouns.
@@ -24,12 +25,14 @@ export default function ProductShell({
   userId,
   projects = [],
   activeProjectId = null,
+  workspaceUsage = null,
   children,
 }: {
   email: string;
   userId: string;
   projects?: ProjectItem[];
   activeProjectId?: string | null;
+  workspaceUsage?: WorkspacePlanUsage | null;
   children: React.ReactNode;
 }) {
   const pathname = usePathname();
@@ -62,7 +65,11 @@ export default function ProductShell({
         </Link>
 
         {/* Interactive workspace switcher (create / switch). */}
-        <WorkspaceSwitcher projects={projects} activeProjectId={activeProjectId} />
+        <WorkspaceSwitcher
+          projects={projects}
+          activeProjectId={activeProjectId}
+          workspaceUsage={workspaceUsage}
+        />
 
         <div className="product-nav-label">Workspace</div>
         <nav className="product-nav" aria-label="Workspace navigation">

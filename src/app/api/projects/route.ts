@@ -1,5 +1,11 @@
 import { NextRequest, NextResponse } from "next/server";
-import { listProjects, createProject, ProjectsServiceError } from "@/lib/projects-service";
+import {
+  listProjects,
+  createProject,
+  getCurrentWorkspacePlanUsage,
+  ProjectsServiceError,
+} from "@/lib/projects-service";
+import { PlanLimitError } from "@/lib/plan-limits-service";
 
 // ---------------------------------------------------------------------------
 // GET  /api/projects — list the signed-in user's workspaces.
@@ -8,8 +14,11 @@ import { listProjects, createProject, ProjectsServiceError } from "@/lib/project
 
 export async function GET() {
   try {
-    const projects = await listProjects();
-    return NextResponse.json({ ok: true, projects });
+    const [projects, usage] = await Promise.all([
+      listProjects(),
+      getCurrentWorkspacePlanUsage(),
+    ]);
+    return NextResponse.json({ ok: true, projects, usage });
   } catch (err) {
     if (err instanceof ProjectsServiceError) {
       return NextResponse.json({ error: err.message, code: err.code }, { status: err.status });
@@ -28,8 +37,12 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ error: "Invalid JSON body." }, { status: 400 });
     }
     const project = await createProject(String(body.name ?? ""), body.description);
-    return NextResponse.json({ ok: true, project }, { status: 201 });
+    const usage = await getCurrentWorkspacePlanUsage();
+    return NextResponse.json({ ok: true, project, usage }, { status: 201 });
   } catch (err) {
+    if (err instanceof PlanLimitError) {
+      return NextResponse.json({ error: err.message, code: err.code, usage: err.usage }, { status: err.status });
+    }
     if (err instanceof ProjectsServiceError) {
       return NextResponse.json({ error: err.message, code: err.code }, { status: err.status });
     }

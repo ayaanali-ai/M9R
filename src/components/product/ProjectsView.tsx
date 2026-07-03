@@ -12,13 +12,16 @@
 import { useState } from "react";
 import { useRouter } from "next/navigation";
 import type { ProjectItem } from "@/lib/projects-service";
+import type { WorkspacePlanUsage } from "@/lib/plan-limits-service";
 
 export default function ProjectsView({
   projects,
   activeProjectId,
+  workspaceUsage,
 }: {
   projects: ProjectItem[];
   activeProjectId: string | null;
+  workspaceUsage?: WorkspacePlanUsage | null;
 }) {
   const router = useRouter();
   const [name, setName] = useState("");
@@ -31,10 +34,16 @@ export default function ProjectsView({
       ? projects
       : [{ id: "_default", name: "Default workspace", description: "Your personal workspace", createdAt: "" }];
   const active = activeProjectId ?? list[0]?.id ?? null;
+  const createLimitReached = workspaceUsage?.limitReached === true;
+  const usageLabel = workspaceUsage
+    ? workspaceUsage.maxWorkspaces === null
+      ? `${workspaceUsage.plan === "paid" ? "Paid" : "Plan"} plan - ${workspaceUsage.workspaceCount} workspace${workspaceUsage.workspaceCount === 1 ? "" : "s"}`
+      : `${workspaceUsage.plan === "paid" ? "Paid" : "Free"} plan - ${workspaceUsage.workspaceCount}/${workspaceUsage.maxWorkspaces} workspaces`
+    : null;
 
   async function createWorkspace() {
     const trimmed = name.trim();
-    if (!trimmed) return;
+    if (!trimmed || createLimitReached) return;
     setBusy(true);
     setError(null);
     try {
@@ -78,6 +87,9 @@ export default function ProjectsView({
         <p className="mt-1 text-[color:var(--ol-text-muted)] text-[12px]">
           Group traces and rules by product, environment, or team.
         </p>
+        {usageLabel && (
+          <p className="mt-2 text-[12px] text-[color:var(--ol-text-secondary)]">{usageLabel}</p>
+        )}
         <div className="mt-4 flex flex-col gap-2 sm:flex-row">
           <input
             value={name}
@@ -87,15 +99,21 @@ export default function ProjectsView({
             }}
             placeholder="e.g. Production agents"
             className="product-input sm:max-w-xs"
+            disabled={createLimitReached}
           />
           <button
             onClick={() => void createWorkspace()}
-            disabled={busy || !name.trim()}
+            disabled={busy || !name.trim() || createLimitReached}
             className="ol-btn ol-btn--primary shrink-0"
           >
             Create workspace
           </button>
         </div>
+        {createLimitReached && (
+          <p className="mt-2 text-[12px] text-[color:var(--ol-danger)]" role="alert">
+            {workspaceUsage?.message}
+          </p>
+        )}
         {error && (
           <p className="mt-2 text-[12px] text-[color:var(--ol-danger)]" role="alert">
             {error}

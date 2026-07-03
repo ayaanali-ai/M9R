@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { AgentJoinError } from "@/lib/agent-join-service";
+import { PlanLimitError } from "@/lib/plan-limits-service";
 
 /**
  * Shared helpers for the /api/agent/* routes: base-URL resolution for claim
@@ -26,6 +27,9 @@ export function resolveBaseUrl(req: NextRequest): string {
 export function handleAgentError(err: unknown): NextResponse {
   if (err instanceof AgentJoinError) {
     return NextResponse.json({ error: err.message, code: err.code }, { status: err.status });
+  }
+  if (err instanceof PlanLimitError) {
+    return NextResponse.json({ error: err.message, code: err.code, usage: err.usage }, { status: err.status });
   }
   console.error("Agent route error:", err instanceof Error ? err.message : err);
   return NextResponse.json({ error: "Internal server error." }, { status: 500 });

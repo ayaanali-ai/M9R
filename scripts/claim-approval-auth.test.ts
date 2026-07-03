@@ -52,13 +52,12 @@ test("claim page resolves auth server-side via getUser (like the dashboard)", as
   assert.match(src, /returnTo=\{`\/claim\/\$\{claim\.claim_id\}`\}/);
 });
 
-test("claim page logs dev-only diagnostics without leaking secrets", async () => {
+test("claim page does not emit server diagnostics or secret-bearing logs", async () => {
   const src = await readFile("src/app/claim/[claimId]/page.tsx", "utf8");
-  assert.match(src, /NODE_ENV !== "production"/);
-  assert.match(src, /server session missing/);
-  assert.match(src, /auth cookie missing/);
-  assert.match(src, /expired claim/);
-  // Never logs the token or setup_code.
+  assert.doesNotMatch(src, /console\.(log|debug|info|warn|error)\(/);
+  assert.doesNotMatch(src, /cookies\(\)/);
+  assert.doesNotMatch(src, /hasAuthCookie/);
+  assert.doesNotMatch(src, /server session missing|auth cookie missing/);
   assert.doesNotMatch(src, /one_time_token|setup_code|token_hash/);
 });
 
