@@ -13,13 +13,16 @@ import { useState } from "react";
 import { useRouter } from "next/navigation";
 import { usePopover } from "@/components/product/usePopover";
 import type { ProjectItem } from "@/lib/projects-service";
+import type { WorkspacePlanUsage } from "@/lib/plan-limits-service";
 
 export default function WorkspaceSwitcher({
   projects,
   activeProjectId,
+  workspaceUsage,
 }: {
   projects: ProjectItem[];
   activeProjectId: string | null;
+  workspaceUsage?: WorkspacePlanUsage | null;
 }) {
   const router = useRouter();
   const { open, setOpen, ref } = usePopover<HTMLDivElement>();
@@ -31,6 +34,12 @@ export default function WorkspaceSwitcher({
   const active = projects.find((p) => p.id === activeProjectId) ?? projects[0] ?? null;
   const activeName = active?.name ?? "Default workspace";
   const mark = activeName.trim().charAt(0).toUpperCase() || "D";
+  const createLimitReached = workspaceUsage?.limitReached === true;
+  const usageLabel = workspaceUsage
+    ? workspaceUsage.maxWorkspaces === null
+      ? `${workspaceUsage.plan === "paid" ? "Paid" : "Plan"} · ${workspaceUsage.workspaceCount} workspace${workspaceUsage.workspaceCount === 1 ? "" : "s"}`
+      : `${workspaceUsage.plan === "paid" ? "Paid" : "Free"} · ${workspaceUsage.workspaceCount}/${workspaceUsage.maxWorkspaces} workspaces`
+    : `Personal · ${projects.length || 1} workspace${projects.length === 1 ? "" : "s"}`;
 
   async function switchTo(projectId: string) {
     if (projectId === active?.id) return setOpen(false);
@@ -55,7 +64,7 @@ export default function WorkspaceSwitcher({
 
   async function createWorkspace() {
     const name = newName.trim();
-    if (!name) return;
+    if (!name || createLimitReached) return;
     setBusy(true);
     setError(null);
     try {
@@ -96,7 +105,7 @@ export default function WorkspaceSwitcher({
         <span className="workspace-switcher-mark">{mark}</span>
         <span className="min-w-0 flex-1 text-left">
           <span className="block truncate text-xs font-medium text-zinc-300">{activeName}</span>
-          <span className="mt-0.5 block text-[9px] text-zinc-600">Personal · {projects.length || 1} workspace{projects.length === 1 ? "" : "s"}</span>
+          <span className="mt-0.5 block text-[9px] text-zinc-600">{usageLabel}</span>
         </span>
         <svg className={`h-3 w-3 text-zinc-600 transition-transform ${open ? "rotate-180" : ""}`} viewBox="0 0 12 12" fill="none" aria-hidden>
           <path d="m3.5 5 2.5 2 2.5-2" stroke="currentColor" strokeWidth="1.2" strokeLinecap="round" strokeLinejoin="round" />
@@ -154,7 +163,7 @@ export default function WorkspaceSwitcher({
                 <button
                   type="button"
                   onClick={() => void createWorkspace()}
-                  disabled={busy || !newName.trim()}
+                  disabled={busy || !newName.trim() || createLimitReached}
                   className="rounded-md bg-[#8f1d2c] px-2.5 py-1 text-[11px] font-medium text-white transition-colors hover:bg-[#a62b3b] disabled:opacity-40"
                 >
                   Create
@@ -167,9 +176,21 @@ export default function WorkspaceSwitcher({
                   Cancel
                 </button>
               </div>
+              {createLimitReached && (
+                <p className="mt-1.5 text-[10px] leading-snug text-red-300/80" role="alert">
+                  {workspaceUsage?.message}
+                </p>
+              )}
             </div>
           ) : (
-            <button type="button" className="popover-item text-zinc-300" onClick={() => setCreating(true)}>
+            <button
+              type="button"
+              className="popover-item text-zinc-300 disabled:cursor-not-allowed disabled:opacity-50"
+              disabled={createLimitReached}
+              onClick={() => {
+                if (!createLimitReached) setCreating(true);
+              }}
+            >
               <span className="popover-item-glyph" aria-hidden>
                 <svg viewBox="0 0 14 14" fill="none">
                   <path d="M7 3v8M3 7h8" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" />
@@ -179,6 +200,11 @@ export default function WorkspaceSwitcher({
             </button>
           )}
 
+          {createLimitReached && !creating && (
+            <div className="px-3 pb-2 pt-1 text-[10px] leading-snug text-red-300/80" role="alert">
+              {workspaceUsage?.message}
+            </div>
+          )}
           {error && <div className="px-3 pb-2 pt-1 text-[10px] text-red-300/80">{error}</div>}
         </div>
       )}

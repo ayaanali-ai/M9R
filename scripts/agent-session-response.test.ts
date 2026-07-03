@@ -115,6 +115,34 @@ No commit or push was performed.
 No secrets exposed.
 `;
 
+const SMOKE_EVIDENCE_TEMPLATE_SESSION = `# OathLock Agent Smoke Test - Run 2
+
+## Changed files
+
+- docs/proof/oathlock-agent-smoke-test.md
+
+## Verification commands
+
+- npm run lint: passed, 0 errors, 3 warnings
+- npm test: passed, 568 passed, 0 failed
+- npm run build: passed, with existing warning categories
+
+## Results
+
+- npm run lint exited 0
+- npm test exited 0
+- npm run build exited 0
+
+## Failed commands
+
+- None.
+
+## Human review notes
+
+- This evidence is approved for OathLock review.
+- This is a review aid, not proof of correctness.
+`;
+
 const PROOF_RUN_ONE_SANDBOX_FAILURE = `${STRUCTURED_EVIDENCE_SESSION}
 
 Focused test first attempt:
@@ -173,6 +201,26 @@ test("structured markdown evidence yields files_edited 1 and a measurability blo
   // Derived compare-layer signals are populated (later run will carry these).
   assert.equal(analysis.qualitySignals.testsPassed, true);
   assert.equal(analysis.qualitySignals.humanApproval, true);
+});
+
+test("smoke evidence template yields verification behavior and no false failed command", async () => {
+  const analysis = await analyzeAgentSession(SMOKE_EVIDENCE_TEMPLATE_SESSION, "session.markdown_export", {
+    humanApprovedSubmission: true,
+    rulesLoaded: SMOKE_RULES_LOADED,
+  });
+  const body = buildAgentSessionResponse(analysis, { rulesLoaded: SMOKE_RULES_LOADED, redactionStatus: "human_reviewed" });
+
+  assert.equal(body.parser_confidence.filesEdited, 1);
+  assert.equal(body.measurable_signals.tests, "full passed");
+  assert.equal(body.measurable_signals.build, "passed");
+  assert.equal(body.measurable_signals.lint, "passed");
+  assert.equal(analysis.behavior.verificationPresent, true);
+  assert.equal(analysis.behavior.failedCommands, 0);
+  assert.equal(analysis.qualitySignals.testsPassed, true);
+  assert.equal(analysis.qualitySignals.buildPassed, true);
+  assert.equal(analysis.qualitySignals.lintPassed, true);
+  assert.ok(!JSON.stringify(body).includes("docs/proof/oathlock-agent-smoke-test.md"));
+  assert.ok(!JSON.stringify(body).includes("This evidence is approved"));
 });
 
 test("markdown Human approval supplied yields measurable approval without CLI flag", async () => {
@@ -293,5 +341,6 @@ test("route delegates response shaping to buildAgentSessionResponse", () => {
     "utf8",
   );
   assert.match(routeSrc, /buildAgentSessionResponse/, "route must call the response builder");
-  assert.match(routeSrc, /rulesLoaded:\s*body\.rules_loaded/, "route must pass rules_loaded through");
+  assert.match(routeSrc, /rules_loaded/, "route must pass rules_loaded through");
+  assert.match(routeSrc, /recordSubmission\(/, "route must reuse the shared submission helper");
 });

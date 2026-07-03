@@ -34,6 +34,7 @@ function run(p: Partial<WsRun>): WsRun {
     current_phase: "completed",
     rules_loaded_count: 0,
     latest_session_id: "sess-1",
+    started_at: now,
     last_seen_at: now,
     ...p,
   };
@@ -127,6 +128,20 @@ test("Run B readiness is ready when active rules exist and the last run loaded t
   const codex = views.find((v) => v.key === "codex")!;
   assert.equal(codex.readiness.state, "ready");
   assert.match(codex.readiness.title, /Ready for Run B/);
+});
+
+test("Codex is not ready when the active rule belongs to another workspace", () => {
+  const views = buildAgentViews({
+    connections: [{ id: "conn-codex", workspace_id: "ws-codex", agent_kind: "codex", repo_hint: "r", last_seen_at: now, liveness: "active" }],
+    runs: [run({ agent_kind: "codex", rules_loaded_count: 1 })],
+    sessions: [],
+    reviewRules: [],
+    activeRules: [rule({ status: "active", workspaceId: "ws-claude" })],
+  });
+  const codex = views.find((v) => v.key === "codex")!;
+  assert.equal(codex.activeRulesCount, 0);
+  assert.equal(codex.readiness.state, "blocked");
+  assert.match(codex.readiness.detail, /No active rules are available/);
 });
 
 test("Run B readiness is mismatch when active rules exist but the last run loaded 0", () => {

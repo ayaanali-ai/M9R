@@ -37,11 +37,15 @@ const confidenceChip: Record<RuleConfidence, string> = {
 };
 
 const SECTIONS: Array<{ status: RuleStatus; title: string; blurb: string }> = [
-  { status: "active", title: "Active rules", blurb: "Carried into future runs and included in exports." },
+  { status: "active", title: "Active rules", blurb: "Returned to agents and included in exports." },
   { status: "needs_review", title: "Needs review", blurb: "Conflicting, reappeared, or unverified — decide before relying on them." },
   { status: "low_confidence", title: "Low confidence", blurb: "Generated from weak evidence. Not exported until promoted." },
-  { status: "retired", title: "Retired", blurb: "Preserved for history but excluded from exports." },
+  { status: "retired", title: "Archived", blurb: "Preserved for history but excluded from exports." },
 ];
+
+const DELETE_DRAFT_CONFIRM = "Delete this draft? The draft will be removed.";
+const ARCHIVE_RULE_CONFIRM = "Archive this active rule? It will stop being returned to agents.";
+const RESTORE_RULE_CONFIRM = "Restore this archived rule? It returns to review and must be promoted again before agents can load it.";
 
 type State =
   | { kind: "loading" }
@@ -96,13 +100,46 @@ export default function WorkspaceRulesView() {
     queueMicrotask(() => void load());
   }, []);
 
+  async function mutate(path: string, init: RequestInit): Promise<boolean> {
+    const res = await fetch(path, init);
+    if (res.ok) {
+      await load();
+      return true;
+    }
+    const json = (await res.json().catch(() => ({}))) as { error?: string };
+    setExportNote(json.error || "Rule action failed.");
+    return false;
+  }
+
   async function patch(id: string, body: Record<string, unknown>) {
-    const res = await fetch(`/api/workspace-rules/${id}`, {
+    return mutate(`/api/workspace-rules/${id}`, {
       method: "PATCH",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(body),
     });
-    if (res.ok) await load();
+  }
+
+  async function promote(id: string) {
+    return mutate("/api/agent/rules/promote", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ rule_id: id }),
+    });
+  }
+
+  async function deleteDraft(id: string) {
+    if (!window.confirm(DELETE_DRAFT_CONFIRM)) return false;
+    return mutate(`/api/workspace-rules/${id}`, { method: "DELETE" });
+  }
+
+  async function archive(id: string) {
+    if (!window.confirm(ARCHIVE_RULE_CONFIRM)) return false;
+    return mutate(`/api/workspace-rules/${id}/archive`, { method: "POST" });
+  }
+
+  async function restore(id: string) {
+    if (!window.confirm(RESTORE_RULE_CONFIRM)) return false;
+    return mutate(`/api/workspace-rules/${id}/restore`, { method: "POST" });
   }
 
   async function exportRules(format: RulesFileFormat, copy = false) {
@@ -183,9 +220,12 @@ export default function WorkspaceRulesView() {
         <div className="ol-empty">
           <p className="text-[13px] text-[color:var(--ol-text-secondary)]">No workspace rules yet</p>
           <p className="mx-auto mt-1 max-w-sm text-[12px] leading-relaxed text-[color:var(--ol-text-muted)]">
-            Generate a Blackbox Report and promote rules into your workspace to start building a living
-            ruleset.
+            Rules are earned from evidence. Connect an agent and its sealed runs will surface rule
+            candidates you can approve into this registry.
           </p>
+          <code className="ol-mono mx-auto mt-3 block w-fit rounded border border-[color:var(--ol-border-subtle)] bg-[color:var(--ol-surface-2)] px-3 py-1.5 text-[12px] text-[color:var(--ol-text-secondary)]">
+            npx oathlock init
+          </code>
         </div>
       )}
 
@@ -201,7 +241,15 @@ export default function WorkspaceRulesView() {
             </header>
             <div className="space-y-2.5">
               {group.map((rule) => (
-                <RuleCard key={rule.id} rule={rule} onPatch={patch} />
+                <RuleCard
+                  key={rule.id}
+                  rule={rule}
+                  onPatch={patch}
+                  onPromote={promote}
+                  onDeleteDraft={deleteDraft}
+                  onArchive={archive}
+                  onRestore={restore}
+                />
               ))}
             </div>
           </section>
@@ -224,8 +272,23 @@ function ExportBtn({ label, onClick, disabled }: { label: string; onClick: () =>
   );
 }
 
-function RuleCard({ rule, onPatch }: { rule: WorkspaceRule; onPatch: (id: string, body: Record<string, unknown>) => void }) {
+function RuleCard({
+  rule,
+  onPatch,
+  onPromote,
+  onDeleteDraft,
+  onArchive,
+  onRestore,
+}: {
+  rule: WorkspaceRule;
+  onPatch: (id: string, body: Record<string, unknown>) => Promise<boolean>;
+  onPromote: (id: string) => Promise<boolean>;
+  onDeleteDraft: (id: string) => Promise<boolean>;
+  onArchive: (id: string) => Promise<boolean>;
+  onRestore: (id: string) => Promise<boolean>;
+}) {
   const [editing, setEditing] = useState(false);
+  const [draftTitle, setDraftTitle] = useState(rule.title);
   const [draft, setDraft] = useState(rule.body);
   const [copied, setCopied] = useState(false);
 
@@ -261,7 +324,12 @@ function RuleCard({ rule, onPatch }: { rule: WorkspaceRule; onPatch: (id: string
       )}
 
       {editing ? (
-        <div className="mt-2">
+        <div className="mt-2 space-y-2">
+          <input
+            value={draftTitle}
+            onChange={(e) => setDraftTitle(e.target.value)}
+            className="w-full rounded-md border border-white/[0.1] bg-black/40 px-2.5 py-2 text-xs font-medium text-zinc-200 outline-none focus:border-zinc-600"
+          />
           <textarea
             value={draft}
             onChange={(e) => setDraft(e.target.value)}
@@ -270,21 +338,24 @@ function RuleCard({ rule, onPatch }: { rule: WorkspaceRule; onPatch: (id: string
           <div className="mt-1.5 flex items-center gap-1.5">
             <button
               type="button"
-              onClick={() => {
-                onPatch(rule.id, { body: draft });
-                setEditing(false);
+              onClick={async () => {
+                const ok = await onPatch(rule.id, { title: draftTitle, body: draft });
+                if (ok) setEditing(false);
               }}
               className="rounded-md bg-[#8f1d2c] px-2.5 py-1 text-[11px] font-medium text-white hover:bg-[#a62b3b]"
             >
               Save
             </button>
-            <button type="button" onClick={() => { setDraft(rule.body); setEditing(false); }} className="px-1.5 py-1 text-[11px] text-zinc-500 hover:text-zinc-300">
+            <button type="button" onClick={() => { setDraftTitle(rule.title); setDraft(rule.body); setEditing(false); }} className="px-1.5 py-1 text-[11px] text-zinc-500 hover:text-zinc-300">
               Cancel
             </button>
           </div>
         </div>
       ) : (
-        <p className="mt-2 text-sm leading-relaxed text-zinc-100">{rule.body}</p>
+        <>
+          <h4 className="mt-2 text-sm font-semibold text-zinc-100">{rule.title}</h4>
+          <p className="mt-1 text-sm leading-relaxed text-zinc-100">{rule.body}</p>
+        </>
       )}
 
       <dl className="mt-2.5 space-y-1.5 border-t border-white/[0.05] pt-2.5 text-[11px] leading-relaxed">
@@ -297,9 +368,21 @@ function RuleCard({ rule, onPatch }: { rule: WorkspaceRule; onPatch: (id: string
       </dl>
 
       <div className="mt-3 flex flex-wrap items-center gap-1.5">
-        <Action onClick={() => onPatch(rule.id, { status: "active" })} active={rule.status === "active"}>Keep active</Action>
-        <Action onClick={() => onPatch(rule.id, { status: "needs_review" })} active={rule.status === "needs_review"}>Needs review</Action>
-        <Action onClick={() => onPatch(rule.id, { status: "retired" })} active={rule.status === "retired"}>Retire</Action>
+        {rule.status === "needs_review" && (
+          <>
+            <Action onClick={() => void onPromote(rule.id)}>Promote</Action>
+            <Action onClick={() => void onDeleteDraft(rule.id)} danger>Delete</Action>
+          </>
+        )}
+        {rule.status === "active" && (
+          <Action onClick={() => void onArchive(rule.id)}>Archive</Action>
+        )}
+        {rule.status === "retired" && (
+          <Action onClick={() => void onRestore(rule.id)}>Restore</Action>
+        )}
+        {rule.status === "low_confidence" && (
+          <Action onClick={() => void onPatch(rule.id, { status: "needs_review" })}>Move to review</Action>
+        )}
         <button type="button" onClick={() => setEditing((v) => !v)} className="rounded-md px-2 py-1 text-[11px] font-medium text-zinc-500 hover:bg-white/[0.04] hover:text-zinc-300">
           Edit
         </button>
@@ -324,14 +407,18 @@ function Row({ label, children }: { label: string; children: React.ReactNode }) 
   );
 }
 
-function Action({ onClick, active, children }: { onClick: () => void; active: boolean; children: React.ReactNode }) {
+function Action({ onClick, active = false, danger = false, children }: { onClick: () => void; active?: boolean; danger?: boolean; children: React.ReactNode }) {
   return (
     <button
       type="button"
       onClick={onClick}
       aria-pressed={active}
       className={`rounded-md px-2 py-1 text-[11px] font-medium transition-colors ${
-        active ? "bg-white/[0.09] text-zinc-100" : "text-zinc-500 hover:bg-white/[0.04] hover:text-zinc-300"
+        active
+          ? "bg-white/[0.09] text-zinc-100"
+          : danger
+            ? "text-red-300/80 hover:bg-red-400/[0.08] hover:text-red-200"
+            : "text-zinc-500 hover:bg-white/[0.04] hover:text-zinc-300"
       }`}
     >
       {children}

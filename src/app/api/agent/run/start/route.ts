@@ -1,40 +1,233 @@
 import { NextRequest, NextResponse } from "next/server";
 import { authenticateAgent, bearerFrom } from "@/lib/agent-join-service";
 import { startAgentRun } from "@/lib/agent-run-service";
+import { buildPreflightDecision, sanitizePreflightText, type PreflightDecision, type PreflightRule } from "@/lib/agent-preflight-service";
+import { createClient } from "@/lib/supabase/server";
 import { handleAgentError } from "../../_shared";
 
 // ---------------------------------------------------------------------------
 // POST /api/agent/run/start — begin a run for the authenticated agent.
 //
-// Bearer-token only (session:submit scope). Accepts task_title, repo_hint,
-// agent_kind. The run is bound to the token's OWN connection/workspace — a
-// client-supplied workspace id is never trusted. Telemetry only: no content.
+// Bearer-token path (CLI): session:submit scope, bound to the token's own
+// connection/workspace.
+//
+// Dashboard path (cookie): validates the selected connection through user RLS,
+// reruns deterministic preflight server-side, then reuses the same run start
+// service. Preflight metadata is returned compactly but not persisted because
+// the current schema has no safe JSON/details field for it.
 // ---------------------------------------------------------------------------
+
+const MAX_TASK_LENGTH = 4000;
+const MAX_PATH_HINTS = 40;
+const MAX_PATH_HINT_LENGTH = 240;
+const MAX_PATH_HINT_TOTAL_LENGTH = 4000;
+const MAX_APPROVAL_NOTE_LENGTH = 1000;
+const PREFLIGHT_PERSISTENCE_SUPPORTED = false;
+
+type StartBody = {
+  connection_id?: unknown;
+  task?: unknown;
+  task_title?: unknown;
+  repo_hint?: unknown;
+  agent_kind?: unknown;
+  path_hints?: unknown;
+  approved_by_human?: unknown;
+  approval_note?: unknown;
+};
+
+type CookieDb = NonNullable<Awaited<ReturnType<typeof createClient>>>;
+
+function jsonError(error: string, status: number, extra: Record<string, unknown> = {}): NextResponse {
+  return NextResponse.json({ error, ...extra }, { status });
+}
+
+function cleanOptionalString(value: unknown, maxLength: number): string | null {
+  if (typeof value !== "string") return null;
+  return sanitizePreflightText(value).slice(0, maxLength) || null;
+}
+
+function parsePathHints(value: unknown): { hints?: string[]; response?: NextResponse } {
+  if (value == null) return { hints: [] };
+  if (!Array.isArray(value)) return { response: jsonError("path_hints must be an array of strings.", 400) };
+  if (value.length > MAX_PATH_HINTS) return { response: jsonError("Too many path hints.", 413) };
+
+  const hints: string[] = [];
+  let totalLength = 0;
+  for (const item of value) {
+    if (typeof item !== "string") return { response: jsonError("path_hints must be an array of strings.", 400) };
+    if (item.length > MAX_PATH_HINT_LENGTH) return { response: jsonError("Path hint is too large.", 413) };
+    totalLength += item.length;
+    if (totalLength > MAX_PATH_HINT_TOTAL_LENGTH) return { response: jsonError("Path hints are too large.", 413) };
+    const clean = sanitizePreflightText(item);
+    if (clean) hints.push(clean);
+  }
+  return { hints };
+}
+
+async function readJsonBody(req: NextRequest, allowEmpty = false): Promise<StartBody | NextResponse> {
+  try {
+    return (await req.json()) as StartBody;
+  } catch {
+    return allowEmpty ? {} : jsonError("Invalid JSON body.", 400);
+  }
+}
+
+function taskFromBody(body: StartBody): { task?: string; response?: NextResponse } {
+  const raw = typeof body.task === "string" ? body.task : typeof body.task_title === "string" ? body.task_title : "";
+  if (!raw) return { response: jsonError("Task is required.", 400) };
+  if (raw.length > MAX_TASK_LENGTH) return { response: jsonError("Task is too large.", 413) };
+  const task = sanitizePreflightText(raw);
+  if (!task) return { response: jsonError("Task is required.", 400) };
+  return { task };
+}
+
+function compactPreflightSnapshot(
+  decision: PreflightDecision,
+  approvedByHuman: boolean,
+  approvalNotePresent: boolean,
+) {
+  return {
+    type: "preflight",
+    status: decision.status,
+    risk_level: decision.risk_level,
+    sensitive_areas: decision.sensitive_areas,
+    matched_rule_count: decision.matched_rules.length,
+    approval_required: decision.approval_required,
+    approved_by_human: approvedByHuman,
+    approval_note_present: approvalNotePresent,
+    checked_at: new Date().toISOString(),
+  };
+}
+
+async function listActiveRulesForDashboardStart(db: CookieDb, workspaceId: string): Promise<PreflightRule[]> {
+  const { data, error } = await db
+    .from("workspace_rules")
+    .select("id, title, body, status, deleted_at")
+    .eq("workspace_id", workspaceId)
+    .eq("status", "active")
+    .is("deleted_at", null);
+
+  if (error) throw error;
+  return ((data ?? []) as Array<{ id: string; title: string | null; body: string | null; status: string | null; deleted_at: string | null }>).map(
+    (rule) => ({
+      id: rule.id,
+      title: rule.title ?? "Untitled rule",
+      body: rule.body,
+      status: rule.status,
+      deleted_at: rule.deleted_at,
+    }),
+  );
+}
+
+async function dashboardRunStart(req: NextRequest): Promise<NextResponse> {
+  const body = await readJsonBody(req, false);
+  if (body instanceof NextResponse) return body;
+
+  const connectionId = cleanOptionalString(body.connection_id, 80);
+  if (!connectionId) return jsonError("connection_id is required.", 400);
+
+  const parsedTask = taskFromBody(body);
+  if (parsedTask.response) return parsedTask.response;
+  const task = parsedTask.task!;
+
+  const parsedPathHints = parsePathHints(body.path_hints);
+  if (parsedPathHints.response) return parsedPathHints.response;
+
+  if (typeof body.approval_note === "string" && body.approval_note.length > MAX_APPROVAL_NOTE_LENGTH) {
+    return jsonError("Approval note is too large.", 413);
+  }
+  const approvalNote = cleanOptionalString(body.approval_note, MAX_APPROVAL_NOTE_LENGTH);
+  const approvedByHuman = body.approved_by_human === true;
+
+  const db = await createClient();
+  if (!db) return jsonError("OathLock is not configured.", 503);
+  const {
+    data: { user },
+  } = await db.auth.getUser();
+  if (!user) return jsonError("Sign in to start a controlled run.", 401);
+
+  const { data: connection, error: connectionError } = await db
+    .from("agent_connections")
+    .select("id, workspace_id, agent_kind, repo_hint, status")
+    .eq("id", connectionId)
+    .eq("status", "active")
+    .maybeSingle();
+
+  if (connectionError) return jsonError("Failed to resolve agent connection.", 500);
+  if (!connection) return jsonError("Agent connection was not found.", 404);
+
+  const row = connection as {
+    id: string;
+    workspace_id: string | null;
+    agent_kind: string | null;
+    repo_hint: string | null;
+  };
+  if (!row.workspace_id) return jsonError("Agent connection has no workspace.", 400);
+
+  const activeRules = await listActiveRulesForDashboardStart(db, row.workspace_id);
+  const decision = buildPreflightDecision(
+    {
+      task,
+      pathHints: parsedPathHints.hints ?? [],
+      approvalNote,
+    },
+    activeRules,
+  );
+  const preflight = compactPreflightSnapshot(decision, approvedByHuman, Boolean(approvalNote));
+
+  if (decision.status === "blocked") {
+    return jsonError("Blocked by policy.", 403, { preflight });
+  }
+  if (decision.status === "needs_approval" && approvedByHuman !== true) {
+    return jsonError("Human approval is required before starting this run.", 403, { preflight });
+  }
+
+  const result = await startAgentRun({
+    connectionId: row.id,
+    workspaceId: row.workspace_id,
+    scopes: ["session:submit"],
+  }, {
+    taskTitle: task,
+    repoHint: cleanOptionalString(body.repo_hint, 200) ?? row.repo_hint,
+    agentKind: cleanOptionalString(body.agent_kind, 32) ?? row.agent_kind,
+  });
+
+  return NextResponse.json(
+    {
+      ...result,
+      preflight,
+      preflight_persistence: PREFLIGHT_PERSISTENCE_SUPPORTED ? "stored" : "skipped_no_safe_field",
+    },
+    { status: 201 },
+  );
+}
+
+async function bearerRunStart(req: NextRequest, token: string): Promise<NextResponse> {
+  const agent = await authenticateAgent(token);
+  if (!agent) {
+    return NextResponse.json({ error: "Invalid or missing agent token." }, { status: 401 });
+  }
+  if (!agent.scopes.includes("session:submit")) {
+    return NextResponse.json({ error: "Token lacks session:submit scope." }, { status: 403 });
+  }
+
+  const body = await readJsonBody(req, true);
+  if (body instanceof NextResponse) return body;
+
+  const result = await startAgentRun(agent, {
+    taskTitle: typeof body.task_title === "string" ? body.task_title : null,
+    repoHint: typeof body.repo_hint === "string" ? body.repo_hint : null,
+    agentKind: typeof body.agent_kind === "string" ? body.agent_kind : null,
+  });
+
+  return NextResponse.json(result, { status: 201 });
+}
 
 export async function POST(req: NextRequest) {
   try {
-    const agent = await authenticateAgent(bearerFrom(req.headers.get("authorization")));
-    if (!agent) {
-      return NextResponse.json({ error: "Invalid or missing agent token." }, { status: 401 });
-    }
-    if (!agent.scopes.includes("session:submit")) {
-      return NextResponse.json({ error: "Token lacks session:submit scope." }, { status: 403 });
-    }
-
-    let body: Record<string, unknown> = {};
-    try {
-      body = (await req.json()) as Record<string, unknown>;
-    } catch {
-      // An empty/invalid body is fine — all fields are optional.
-    }
-
-    const result = await startAgentRun(agent, {
-      taskTitle: typeof body.task_title === "string" ? body.task_title : null,
-      repoHint: typeof body.repo_hint === "string" ? body.repo_hint : null,
-      agentKind: typeof body.agent_kind === "string" ? body.agent_kind : null,
-    });
-
-    return NextResponse.json(result, { status: 201 });
+    const token = bearerFrom(req.headers.get("authorization"));
+    if (token) return bearerRunStart(req, token);
+    return dashboardRunStart(req);
   } catch (err) {
     return handleAgentError(err);
   }

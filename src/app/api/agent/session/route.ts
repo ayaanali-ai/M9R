@@ -1,14 +1,16 @@
 import { NextRequest, NextResponse } from "next/server";
-import { sanitizeString, containsActiveContent } from "@/lib/agent-join";
+import { containsActiveContent, sanitizeString } from "@/lib/agent-join";
 import {
   authenticateAgent,
   bearerFrom,
   recordAgentSession,
   recordRecommendedRulesForAgent,
+  type AuthedAgent,
 } from "@/lib/agent-join-service";
 import { linkSessionToRun } from "@/lib/agent-run-service";
 import { analyzeAgentSession, buildAgentSessionResponse } from "@/lib/agent-session-analysis";
 import { handleAgentError } from "../_shared";
+import { createClient } from "@/lib/supabase/server";
 
 // ---------------------------------------------------------------------------
 // POST /api/agent/session — submit an approved, redacted session for analysis.
@@ -17,199 +19,306 @@ import { handleAgentError } from "../_shared";
 // Reuses the EXISTING redaction → normalize → report → rules pipeline (via
 // analyzeAgentSession) — it does not duplicate report logic. Raw session content
 // is never logged or persisted; only honest metadata is stored.
+//
+// Dashboard cookie-auth submissions are accepted for the selected run so the
+// Runs tab can submit approved evidence without a separate pipeline.
 // ---------------------------------------------------------------------------
 
 export const maxDuration = 60;
 
-const MAX_SESSION_CHARS = 500_000; // generous, but bounded.
+const MAX_SESSION_CHARS = 500_000; // matches the existing CLI cap.
+
+type SessionBody = {
+  run_id?: unknown;
+  connection_id?: unknown;
+  agent_kind?: unknown;
+  session_text?: unknown;
+  session_summary?: unknown;
+  session_format?: unknown;
+  redaction_status?: unknown;
+  human_approved_submission?: unknown;
+  rules_loaded?: unknown;
+  rules_followed?: unknown;
+  rules_violated?: unknown;
+};
+
+type CookieDb = NonNullable<Awaited<ReturnType<typeof createClient>>>;
+
+function jsonError(error: string, status: number, extra: Record<string, unknown> = {}): NextResponse {
+  return NextResponse.json({ error, ...extra }, { status });
+}
+
+async function readJsonBody(req: NextRequest): Promise<SessionBody | NextResponse> {
+  try {
+    return (await req.json()) as SessionBody;
+  } catch {
+    return jsonError("Invalid JSON body.", 400);
+  }
+}
+
+function sessionTextFromBody(body: SessionBody): string {
+  return typeof body.session_text === "string"
+    ? body.session_text
+    : typeof body.session_summary === "string"
+      ? body.session_summary
+      : "";
+}
+
+function buildAgentContext(run: { connection_id: string; workspace_id: string }): AuthedAgent {
+  return {
+    connectionId: run.connection_id,
+    workspaceId: run.workspace_id,
+    scopes: ["session:submit"],
+  };
+}
+
+async function listActiveRulesForWorkspace(db: CookieDb, workspaceId: string) {
+  const { data, error } = await db
+    .from("workspace_rules")
+    .select("id, title, body, status, deleted_at")
+    .eq("workspace_id", workspaceId)
+    .eq("status", "active")
+    .is("deleted_at", null);
+
+  if (error) throw error;
+  return (data ?? []) as Array<{
+    id: string;
+    title: string | null;
+    body: string | null;
+    status: string | null;
+    deleted_at: string | null;
+  }>;
+}
+
+async function recordSubmission(
+  agent: AuthedAgent,
+  body: SessionBody,
+  sessionText: string,
+  rulesLoaded: unknown,
+): Promise<{
+  response: NextResponse;
+  responseBody: Awaited<ReturnType<typeof buildAgentSessionResponse>>;
+  sessionId: string | null;
+  analysis: Awaited<ReturnType<typeof analyzeAgentSession>>;
+}> {
+  const agentKind = sanitizeString(body.agent_kind, 32) || null;
+  const sessionFormat = sanitizeString(body.session_format, 32) || null;
+  const redactionStatus = sanitizeString(body.redaction_status, 32) || null;
+
+  const analysis = await analyzeAgentSession(sessionText, sessionFormat ? `session.${sessionFormat}` : undefined, {
+    humanApprovedSubmission: true,
+    rulesLoaded,
+  });
+  const responseBody = buildAgentSessionResponse(analysis, {
+    rulesLoaded,
+    rulesFollowed: body.rules_followed,
+    rulesViolated: body.rules_violated,
+    redactionStatus,
+  });
+
+  const sessionId = await recordAgentSession(agent, {
+    agentKind,
+    sessionFormat,
+    sourceQuality: analysis.sourceQuality,
+    humanApproved: true,
+    findingsCount: analysis.findingsCount,
+    rulesGenerated: analysis.rules.activeCount + analysis.rules.needsReviewCount,
+    summary: analysis.rules.message,
+    ruleHealth: responseBody.rule_health,
+    behavior: {
+      retries: analysis.behavior.retries,
+      repeatedCommands: analysis.behavior.repeatedCommands,
+      repeatedFileEdits: analysis.behavior.repeatedFileEdits,
+      failedCommands: analysis.behavior.failedCommands,
+      toolCalls: analysis.behavior.toolCalls,
+      changedFiles: analysis.behavior.changedFiles,
+      verificationPresent: analysis.behavior.verificationPresent,
+      totalTokens: analysis.usage.totalTokens,
+      costUsd: analysis.usage.cost,
+      inputTokens: analysis.usage.inputTokens,
+      outputTokens: analysis.usage.outputTokens,
+      testsPassed: analysis.qualitySignals.testsPassed,
+      buildPassed: analysis.qualitySignals.buildPassed,
+      lintPassed: analysis.qualitySignals.lintPassed,
+      humanApproval: analysis.qualitySignals.humanApproval,
+    },
+  });
+
+  if (analysis.generatedRules.length > 0) {
+    await recordRecommendedRulesForAgent(
+      agent,
+      analysis.generatedRules.map((r) => ({
+        title: r.title,
+        body: r.body,
+        ruleType: r.ruleType,
+        confidence: r.confidence,
+        evidenceSummary: r.evidenceSummary,
+        sourceFindingId: r.sourceFindingId,
+        expectedPrevention: r.expectedPrevention,
+      })),
+      sessionFormat ? `agent session (${sessionFormat})` : "agent session",
+      sessionId,
+    );
+  }
+
+  return { response: NextResponse.json(responseBody), responseBody, sessionId, analysis };
+}
+
+// ---------------------------------------------------------------------------
+// Dashboard path
+// ---------------------------------------------------------------------------
+
+async function dashboardSessionSubmit(req: NextRequest): Promise<NextResponse> {
+  const db = await createClient();
+  if (!db) return jsonError("OathLock is not configured.", 503);
+
+  const {
+    data: { user },
+  } = await db.auth.getUser();
+  if (!user) return jsonError("Sign in to submit evidence.", 401);
+
+  const body = await readJsonBody(req);
+  if (body instanceof NextResponse) return body;
+
+  const runId = sanitizeString(body.run_id, 64);
+  if (!runId) return jsonError("run_id is required.", 400);
+  if (body.human_approved_submission !== true) {
+    return jsonError("human_approved_submission must be true.", 403);
+  }
+
+  const sessionText = sessionTextFromBody(body);
+  if (!sessionText.trim()) return jsonError("Provide session_text or session_summary.", 400);
+  if (sessionText.length > MAX_SESSION_CHARS) return jsonError("Session is too large.", 413);
+  if (containsActiveContent(sessionText)) return jsonError("Prohibited content detected.", 400);
+
+  const connectionId = typeof body.connection_id === "string" ? sanitizeString(body.connection_id, 80) : "";
+  const { data: run, error: runError } = await db
+    .from("agent_runs")
+    .select("id, connection_id, workspace_id, agent_kind, repo_hint, task_title, latest_session_id")
+    .eq("id", runId)
+    .maybeSingle();
+  if (runError) return jsonError("Could not read the run.", 500);
+  if (!run) return jsonError("Run not found.", 404);
+  if (connectionId && connectionId !== run.connection_id) {
+    return jsonError("Run does not belong to that connection.", 403);
+  }
+  if (!run.workspace_id) return jsonError("Run has no workspace.", 400);
+
+  const activeRules = await listActiveRulesForWorkspace(db, run.workspace_id);
+  const agent = buildAgentContext({ connection_id: run.connection_id, workspace_id: run.workspace_id });
+
+  const submission = await recordSubmission(agent, body, sessionText, activeRules);
+  const runLinkage = await linkSessionToRun(agent, run.id, submission.sessionId, {
+    complete: true,
+    behavior: submission.analysis.behavior,
+    ruleHealth: submission.responseBody.rule_health
+      ? {
+          evaluated: Boolean(submission.responseBody.rule_health.evaluated),
+          summary: (submission.responseBody.rule_health.summary ?? {}) as unknown as Record<string, number>,
+          items: Array.isArray(submission.responseBody.rule_health.items)
+            ? submission.responseBody.rule_health.items.map((item) => ({
+                status: String(item.status),
+                title: typeof item.title === "string" ? item.title : undefined,
+                evidenceLevel: typeof item.evidenceLevel === "string" ? item.evidenceLevel : undefined,
+              }))
+            : [],
+        }
+      : null,
+  });
+
+  const payload: Record<string, unknown> = { ...submission.responseBody };
+  if (runLinkage) {
+    payload.run_linked = runLinkage.runLinked;
+    payload.snapshots_persisted = runLinkage.snapshotsPersisted;
+    payload.linked_run_id = runLinkage.linkedRunId;
+    payload.migration_required = runLinkage.migrationRequired;
+    payload.warnings = [
+      ...(runLinkage.warning ? [runLinkage.warning] : []),
+      ...(!runLinkage.runLinked
+        ? ["This submission is NOT linked to a run, so two-run proof/compare will not be available for this run."]
+        : []),
+    ];
+  }
+  return NextResponse.json(payload);
+}
+
+// ---------------------------------------------------------------------------
+// Bearer path
+// ---------------------------------------------------------------------------
+
+async function bearerSessionSubmit(req: NextRequest, token: string): Promise<NextResponse> {
+  const agent = await authenticateAgent(token);
+  if (!agent) {
+    return NextResponse.json({ error: "Invalid or missing agent token." }, { status: 401 });
+  }
+  if (!agent.scopes.includes("session:submit")) {
+    return NextResponse.json({ error: "Token lacks session:submit scope." }, { status: 403 });
+  }
+
+  const body = await readJsonBody(req);
+  if (body instanceof NextResponse) return body;
+  if (body.human_approved_submission !== true) {
+    return NextResponse.json(
+      { error: "human_approved_submission must be true. Ask the human before submitting." },
+      { status: 403 },
+    );
+  }
+
+  const sessionText = sessionTextFromBody(body);
+  if (!sessionText.trim()) {
+    return NextResponse.json({ error: "Provide session_text or session_summary." }, { status: 400 });
+  }
+  if (sessionText.length > MAX_SESSION_CHARS) {
+    return NextResponse.json({ error: "Session is too large." }, { status: 413 });
+  }
+  if (containsActiveContent(sessionText)) {
+    return NextResponse.json({ error: "Prohibited content detected." }, { status: 400 });
+  }
+
+  const submission = await recordSubmission(agent, body, sessionText, body.rules_loaded);
+
+  const runId = sanitizeString(body.run_id, 64);
+  if (!runId) return submission.response;
+
+  const runLinkage = await linkSessionToRun(agent, runId, submission.sessionId, {
+    complete: true,
+    behavior: submission.analysis.behavior,
+    ruleHealth: submission.responseBody.rule_health
+      ? {
+          evaluated: Boolean(submission.responseBody.rule_health.evaluated),
+          summary: (submission.responseBody.rule_health.summary ?? {}) as unknown as Record<string, number>,
+          items: Array.isArray(submission.responseBody.rule_health.items)
+            ? submission.responseBody.rule_health.items.map((item) => ({
+                status: String(item.status),
+                title: typeof item.title === "string" ? item.title : undefined,
+                evidenceLevel: typeof item.evidenceLevel === "string" ? item.evidenceLevel : undefined,
+              }))
+            : [],
+        }
+      : null,
+  });
+
+  const payload = { ...submission.responseBody } as Record<string, unknown>;
+  return NextResponse.json({
+    ...payload,
+    run_linked: runLinkage.runLinked,
+    snapshots_persisted: runLinkage.snapshotsPersisted,
+    linked_run_id: runLinkage.linkedRunId,
+    migration_required: runLinkage.migrationRequired,
+    warnings: [
+      ...(runLinkage.warning ? [runLinkage.warning] : []),
+      ...(!runLinkage.runLinked
+        ? ["This submission is NOT linked to a run, so two-run proof/compare will not be available for this run."]
+        : []),
+    ],
+  });
+}
 
 export async function POST(req: NextRequest) {
   try {
-    const agent = await authenticateAgent(bearerFrom(req.headers.get("authorization")));
-    if (!agent) {
-      return NextResponse.json({ error: "Invalid or missing agent token." }, { status: 401 });
-    }
-    if (!agent.scopes.includes("session:submit")) {
-      return NextResponse.json({ error: "Token lacks session:submit scope." }, { status: 403 });
-    }
-
-    const contentType = req.headers.get("content-type") || "";
-    if (!contentType.includes("application/json")) {
-      return NextResponse.json({ error: "Content-Type must be application/json" }, { status: 415 });
-    }
-
-    let body: Record<string, unknown>;
-    try {
-      body = (await req.json()) as Record<string, unknown>;
-    } catch {
-      return NextResponse.json({ error: "Invalid JSON body." }, { status: 400 });
-    }
-
-    // Consent gate — without explicit human approval we never analyze content.
-    if (body.human_approved_submission !== true) {
-      return NextResponse.json(
-        { error: "human_approved_submission must be true. Ask the human before submitting." },
-        { status: 403 },
-      );
-    }
-
-    const agentKind = sanitizeString(body.agent_kind, 32) || null;
-    const sessionFormat = sanitizeString(body.session_format, 32) || null;
-    const redactionStatus = sanitizeString(body.redaction_status, 32) || null;
-
-    const sessionText =
-      typeof body.session_text === "string"
-        ? body.session_text
-        : typeof body.session_summary === "string"
-          ? body.session_summary
-          : "";
-
-    if (!sessionText.trim()) {
-      return NextResponse.json(
-        { error: "Provide session_text or session_summary." },
-        { status: 400 },
-      );
-    }
-    if (sessionText.length > MAX_SESSION_CHARS) {
-      return NextResponse.json({ error: "Session is too large." }, { status: 413 });
-    }
-    if (containsActiveContent(sessionText)) {
-      return NextResponse.json({ error: "Prohibited content detected." }, { status: 400 });
-    }
-
-    // Run the existing pipeline (re-redacts defensively; never logs raw content).
-    const analysis = await analyzeAgentSession(sessionText, sessionFormat ? `session.${sessionFormat}` : undefined, {
-      humanApprovedSubmission: true,
-      rulesLoaded: body.rules_loaded,
-    });
-    const responseBody = buildAgentSessionResponse(analysis, {
-      rulesLoaded: body.rules_loaded,
-      rulesFollowed: body.rules_followed,
-      rulesViolated: body.rules_violated,
-      redactionStatus,
-    });
-
-    // Persist honest metadata only (no raw content). Best-effort.
-    const sessionId = await recordAgentSession(agent, {
-      agentKind,
-      sessionFormat,
-      sourceQuality: analysis.sourceQuality,
-      humanApproved: true,
-      findingsCount: analysis.findingsCount,
-      rulesGenerated: analysis.rules.activeCount + analysis.rules.needsReviewCount,
-      summary: analysis.rules.message,
-      ruleHealth: responseBody.rule_health,
-      behavior: {
-        retries: analysis.behavior.retries,
-        repeatedCommands: analysis.behavior.repeatedCommands,
-        repeatedFileEdits: analysis.behavior.repeatedFileEdits,
-        failedCommands: analysis.behavior.failedCommands,
-        toolCalls: analysis.behavior.toolCalls,
-        changedFiles: analysis.behavior.changedFiles,
-        verificationPresent: analysis.behavior.verificationPresent,
-        totalTokens: analysis.usage.totalTokens,
-        costUsd: analysis.usage.cost,
-        inputTokens: analysis.usage.inputTokens,
-        outputTokens: analysis.usage.outputTokens,
-        testsPassed: analysis.qualitySignals.testsPassed,
-        buildPassed: analysis.qualitySignals.buildPassed,
-        lintPassed: analysis.qualitySignals.lintPassed,
-        humanApproval: analysis.qualitySignals.humanApproval,
-      },
-    });
-
-    // Persist any generated rules as RECOMMENDED (needs_review) so the human can
-    // promote them in the dashboard. Never auto-activated. Best-effort.
-    if (analysis.generatedRules.length > 0) {
-      await recordRecommendedRulesForAgent(
-        agent,
-        analysis.generatedRules.map((r) => ({
-          title: r.title,
-          body: r.body,
-          ruleType: r.ruleType,
-          confidence: r.confidence,
-          evidenceSummary: r.evidenceSummary,
-          sourceFindingId: r.sourceFindingId,
-          expectedPrevention: r.expectedPrevention,
-        })),
-        sessionFormat ? `agent session (${sessionFormat})` : "agent session",
-        sessionId,
-      );
-    }
-
-    // The CLI links a submission to its active run by run_id (telemetry only).
-    const runId = sanitizeString(body.run_id, 64);
-
-    // If linked to a run, store the conservative Rule Health snapshot on it so the
-    // dashboard two-run proof can show whether the loaded rule held. Counts +
-    // per-rule status only — never session content. The linkage RESULT is surfaced
-    // so the CLI never claims a run is proof-ready when linkage/persistence failed.
-    let runLinkage: { run_linked: boolean; snapshots_persisted: boolean; linked_run_id: string | null; migration_required: boolean; warnings: string[] } | null = null;
-    if (runId) {
-      const rh = responseBody.rule_health;
-      const warnings: string[] = [];
-      try {
-        const result = await linkSessionToRun(agent, runId, sessionId, {
-          complete: true,
-          behavior: {
-            retries: analysis.behavior.retries,
-            repeatedCommands: analysis.behavior.repeatedCommands,
-            repeatedFileEdits: analysis.behavior.repeatedFileEdits,
-            failedCommands: analysis.behavior.failedCommands,
-            toolCalls: analysis.behavior.toolCalls,
-            changedFiles: analysis.behavior.changedFiles,
-            verificationPresent: analysis.behavior.verificationPresent,
-            totalTokens: analysis.usage.totalTokens,
-            costUsd: analysis.usage.cost,
-            inputTokens: analysis.usage.inputTokens,
-            outputTokens: analysis.usage.outputTokens,
-            testsPassed: analysis.qualitySignals.testsPassed,
-            buildPassed: analysis.qualitySignals.buildPassed,
-            lintPassed: analysis.qualitySignals.lintPassed,
-            humanApproval: analysis.qualitySignals.humanApproval,
-          },
-          ruleHealth: rh
-            ? {
-                evaluated: rh.evaluated,
-                summary: rh.summary as unknown as Record<string, number>,
-                items: Array.isArray(rh.items)
-                  ? rh.items.map((it) => ({
-                      status: String(it.status),
-                      title: typeof it.title === "string" ? it.title : undefined,
-                      evidenceLevel: typeof it.evidenceLevel === "string" ? it.evidenceLevel : undefined,
-                    }))
-                  : [],
-              }
-            : null,
-        });
-        if (result.warning) warnings.push(result.warning);
-        // Rule Health was evaluated but neither the run row nor (implicitly) the
-        // session snapshot could persist it → say so rather than pretend.
-        if (!result.runLinked) {
-          warnings.push("This submission is NOT linked to a run, so two-run proof/compare will not be available for it.");
-        }
-        runLinkage = {
-          run_linked: result.runLinked,
-          snapshots_persisted: result.snapshotsPersisted,
-          linked_run_id: result.linkedRunId,
-          migration_required: result.migrationRequired,
-          warnings,
-        };
-      } catch (err) {
-        // Defensive: linkSessionToRun reports failures via its result, but never
-        // let an unexpected throw turn into a silent ok:true with broken proof.
-        console.error("linkSessionToRun failed:", err instanceof Error ? err.message : err);
-        runLinkage = {
-          run_linked: false,
-          snapshots_persisted: false,
-          linked_run_id: null,
-          migration_required: false,
-          warnings: ["Run linkage failed unexpectedly; two-run proof will not be available for this run."],
-        };
-      }
-    }
-
-    return NextResponse.json(runLinkage ? { ...responseBody, ...runLinkage } : responseBody);
+    const token = bearerFrom(req.headers.get("authorization"));
+    if (token) return bearerSessionSubmit(req, token);
+    return dashboardSessionSubmit(req);
   } catch (err) {
     return handleAgentError(err);
   }

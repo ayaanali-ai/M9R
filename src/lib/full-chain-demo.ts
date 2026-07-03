@@ -1,7 +1,7 @@
 import type { ChainNode, CustodyControl, ProofLevel } from "@/lib/chain-of-custody";
 
 export const FULL_CHAIN_DEMO_HONESTY_NOTICE =
-  "This is a synthetic demo showing the full OathLock data model. The canonical sample report uses current detector evidence and remains at /report/sample.";
+  "This is a synthetic demo showing the full OathLock data model. The canonical sample report uses current detector evidence and remains at /analyze.";
 
 export const FULL_CHAIN_DEMO_EVIDENCE_LEVEL = 2 as const;
 
@@ -37,7 +37,7 @@ export const FULL_CHAIN_DEMO = {
   title: "OathLock Full Chain Demo",
   subtitle: "Synthetic demonstration of a complete autonomous AI action chain.",
   synthetic: true,
-  canonicalEvidenceRoute: "/report/sample",
+  canonicalEvidenceRoute: "/analyze",
   scenario:
     "A sales research agent is asked by a human owner to summarize customer contract history and update a CRM note.",
   human:

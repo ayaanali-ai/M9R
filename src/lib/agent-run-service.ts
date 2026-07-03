@@ -31,6 +31,12 @@ import { buildProductTrialComparison, type ProductTrialComparison, type QualityS
 import { selectRunsResilient, isMissingColumnError } from "@/lib/agent-runs-read";
 import type { RunStats } from "@/lib/run-comparison";
 import { dominantRuleHealthStatus, type RuleHealthStatus } from "@/lib/rule-health";
+import {
+  REVIEW_DECISION_EVENT_TYPE,
+  buildRunReviewEventPayload,
+  type HumanRunReview,
+  type RunReviewDecision,
+} from "@/lib/run-review-decision-service";
 
 function requireService() {
   if (!supabase) {
@@ -66,6 +72,7 @@ export interface StartRunInput {
 export interface StartRunResult {
   run_id: string;
   status: RunStatus;
+  started_at: string | null;
 }
 
 /** Start a run for the authenticated agent's connection. */
@@ -86,7 +93,7 @@ export async function startAgentRun(agent: AuthedAgent, input: StartRunInput): P
       status: "started",
       current_phase: "started",
     })
-    .select("id")
+    .select("id, started_at")
     .single();
 
   if (error || !data) {
@@ -96,7 +103,7 @@ export async function startAgentRun(agent: AuthedAgent, input: StartRunInput): P
 
   const runId = data.id as string;
   await recordRunEvent(runId, "started", taskTitle ? `task: ${taskTitle}` : "run started");
-  return { run_id: runId, status: "started" };
+  return { run_id: runId, status: "started", started_at: (data as { started_at?: string | null }).started_at ?? null };
 }
 
 // ---------------------------------------------------------------------------
@@ -600,4 +607,28 @@ export async function getAgentRunForUser(runId: string): Promise<DashboardRun | 
     cookieDb.from("agent_runs").select(cols).eq("id", runId).limit(1),
   );
   return rows[0] ?? null;
+}
+
+export async function recordRunReviewDecision(
+  runId: string,
+  input: { decision: RunReviewDecision; note?: string | null },
+): Promise<HumanRunReview> {
+  const db = requireService();
+  const payload = buildRunReviewEventPayload({ decision: input.decision, note: input.note });
+  const { error } = await db.from("agent_run_events").insert({
+    run_id: runId,
+    event_type: REVIEW_DECISION_EVENT_TYPE,
+    message: JSON.stringify(payload),
+  });
+
+  if (error) {
+    console.error("recordRunReviewDecision failed:", error.message, error.code);
+    throw new AgentJoinError("Could not save the review decision.", "REVIEW_DECISION_FAILED", 500);
+  }
+
+  return {
+    decision: payload.decision,
+    reviewed_at: payload.created_at,
+    note_present: payload.note_present,
+  };
 }

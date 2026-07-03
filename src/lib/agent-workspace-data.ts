@@ -68,6 +68,7 @@ export interface WsRun {
   current_phase: string | null;
   rules_loaded_count: number;
   latest_session_id: string | null;
+  started_at: string | null;
   last_seen_at: string;
 }
 
@@ -87,6 +88,7 @@ export interface WsRule {
   id: string;
   workspaceId: string;
   title: string;
+  body?: string;
   ruleType: string;
   status: string;
   sourceReportId: string | null;

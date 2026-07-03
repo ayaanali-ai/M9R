@@ -25,6 +25,11 @@ import {
 } from "../src/lib/product-trial-compare.ts";
 import { FORBIDDEN_PROOF_PHRASES } from "../src/lib/agent-run-core.ts";
 import type { RunStats } from "../src/lib/run-comparison.ts";
+import {
+  deriveQualitySignals,
+  extractQualitySignals,
+  hasCommandTiedVerificationSignal,
+} from "../src/lib/quality-signal-extraction.ts";
 
 const read = (p: string) => readFileSync(resolve(process.cwd(), p), "utf8");
 
@@ -63,6 +68,15 @@ function assertNoOverclaim(text: string) {
     assert.ok(!lower.includes(phrase), `overclaim found: "${phrase}" in: ${text}`);
   }
 }
+
+const SMOKE_EVIDENCE_STYLE = `## Verification commands
+- npm run lint: passed, 0 errors, 3 warnings
+- npm test: passed, 568 passed, 0 failed
+- npm run build: passed, with existing warning categories
+
+## Failed commands
+- None.
+`;
 
 function countOccurrences(text: string, needle: string): number {
   return text.split(needle).length - 1;
@@ -400,6 +414,29 @@ test("compare says both runs include objective signals without claiming improvem
   // Must not claim the rule improved quality or make certainty/attribution claims.
   assertNoOverclaim(c.honest_verdict);
   assert.ok(!/improved quality|the rule improved|\bproved\b|guaranteed|caused/i.test(c.honest_verdict));
+});
+
+test("compare marks verification present when smoke evidence yields objective signals", () => {
+  const extracted = extractQualitySignals(SMOKE_EVIDENCE_STYLE);
+  const quality = deriveQualitySignals(extracted);
+  assert.equal(hasCommandTiedVerificationSignal(extracted), true);
+
+  const c = buildProductTrialComparison(
+    input({
+      before: stats({ verificationPresent: true, failedCommands: 0 }),
+      after: stats({ verificationPresent: true, failedCommands: 0 }),
+      qualityBefore: quality,
+      qualityAfter: quality,
+    }),
+  );
+
+  const verification = c.behavioral_delta.find((m) => m.key === "verification");
+  assert.equal(verification?.before, 1);
+  assert.equal(verification?.after, 1);
+  assert.equal(verification?.change, "unchanged");
+  assert.equal(c.output_quality_delta.judgeable, true);
+  assert.equal(c.output_quality_delta.message, QUALITY_BOTH_PRESENT_MESSAGE);
+  assertNoOverclaim(c.honest_verdict);
 });
 
 test("compare reports output quality evidence only from objective checks", () => {

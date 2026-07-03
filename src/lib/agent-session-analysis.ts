@@ -30,6 +30,7 @@ import {
   extractQualitySignals,
   deriveQualitySignals,
   buildMeasurabilitySummary,
+  hasCommandTiedVerificationSignal,
   type DerivedQualitySignals,
   type MeasurabilitySummary,
 } from "@/lib/quality-signal-extraction";
@@ -127,6 +128,14 @@ export async function analyzeAgentSession(
   // Honestly reflect explicitly-listed changed files when the trace parser saw
   // none (a structured evidence summary lists them as bullets, not edit steps).
   behavior.changedFiles = Math.max(behavior.changedFiles, extracted.changedFiles.length);
+  if (hasCommandTiedVerificationSignal(extracted)) {
+    behavior.verificationPresent = true;
+  }
+  if (extracted.failedCommandsExplicitNone) {
+    behavior.failedCommands = 0;
+  } else if (extracted.failedCommandCount > 0) {
+    behavior.failedCommands = Math.max(behavior.failedCommands, extracted.failedCommandCount);
+  }
 
   const meaningful = filterReviewableRuleCandidates({
     rules: candidateSourceRules,

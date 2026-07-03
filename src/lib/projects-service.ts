@@ -13,6 +13,11 @@
 import { createClient } from "@/lib/supabase/server";
 import { supabase as admin } from "@/lib/supabase";
 import { getActiveProjectId } from "@/lib/active-project";
+import {
+  assertCanCreateWorkspace,
+  getWorkspacePlanUsage,
+  type WorkspacePlanUsage,
+} from "@/lib/plan-limits-service";
 
 export class ProjectsServiceError extends Error {
   readonly status: number;
@@ -119,6 +124,7 @@ export async function ensureUserRow(db: UserDb, user: AuthedUser): Promise<void>
  * the Settings "Ensure Default Workspace" action all behave identically.
  */
 async function createDefaultWorkspace(db: UserDb, userId: string): Promise<string> {
+  await assertCanCreateWorkspace(db, userId);
   const insert = { owner_id: userId, name: "Default workspace" };
 
   if (admin) {
@@ -161,19 +167,22 @@ export async function resolveActiveOrDefaultProjectId(
   // 1. Honour the active-workspace cookie when it points at a workspace we own.
   const activeId = await getActiveProjectId();
   if (activeId) {
-    const { data: owned } = await db
+    const { data: owned, error: activeError } = await db
       .from("projects")
       .select("id")
       .eq("id", activeId)
       .eq("owner_id", user.id)
       .is("deleted_at", null)
       .maybeSingle();
+    if (activeError) {
+      throw new ProjectsServiceError("Failed to verify the active workspace.", "ACTIVE_PROJECT_LOOKUP_FAILED", 500);
+    }
     if (owned?.id) return owned.id as string;
     // Active id is stale (deleted/never owned) — fall through to default logic.
   }
 
   // 2. Fall back to the oldest workspace (the implicit default).
-  const { data: existing } = await db
+  const { data: existing, error: existingError } = await db
     .from("projects")
     .select("id")
     .eq("owner_id", user.id)
@@ -181,6 +190,9 @@ export async function resolveActiveOrDefaultProjectId(
     .order("created_at", { ascending: true })
     .limit(1)
     .maybeSingle();
+  if (existingError) {
+    throw new ProjectsServiceError("Failed to resolve an existing workspace.", "PROJECT_LOOKUP_FAILED", 500);
+  }
   if (existing?.id) return existing.id as string;
 
   // 3. Nothing yet — create the default workspace on first use.
@@ -198,7 +210,7 @@ export async function ensureDefaultWorkspace(): Promise<ProjectItem> {
   const { db, userId, user } = await requireUserDb();
   await ensureUserRow(db, user);
 
-  const { data: existing } = await db
+  const { data: existing, error: existingError } = await db
     .from("projects")
     .select(COLUMNS)
     .eq("owner_id", userId)
@@ -206,6 +218,9 @@ export async function ensureDefaultWorkspace(): Promise<ProjectItem> {
     .order("created_at", { ascending: true })
     .limit(1)
     .maybeSingle();
+  if (existingError) {
+    throw new ProjectsServiceError("Failed to resolve an existing workspace.", "PROJECT_LOOKUP_FAILED", 500);
+  }
   if (existing) return mapRow(existing as ProjectRow);
 
   const id = await createDefaultWorkspace(db, userId);
@@ -234,6 +249,12 @@ export async function listProjects(): Promise<ProjectItem[]> {
   return (data ?? []).map((r) => mapRow(r as ProjectRow));
 }
 
+/** Current signed-in user's plan and active workspace usage. */
+export async function getCurrentWorkspacePlanUsage(): Promise<WorkspacePlanUsage> {
+  const { db, userId } = await requireUserDb();
+  return getWorkspacePlanUsage(db, userId);
+}
+
 /** Create a new workspace owned by the signed-in user. */
 export async function createProject(name: string, description?: string): Promise<ProjectItem> {
   if (!name?.trim()) throw new ProjectsServiceError("Workspace name is required.", "BAD_INPUT", 400);
@@ -242,6 +263,7 @@ export async function createProject(name: string, description?: string): Promise
   // Guarantee the FK target (public.users row) exists before inserting, so the
   // workspace insert can't fail with a foreign-key violation.
   await ensureUserRow(db, user);
+  await assertCanCreateWorkspace(db, userId);
 
   const insert = { owner_id: userId, name: name.trim(), description: description?.trim() || null };
 

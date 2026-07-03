@@ -82,10 +82,10 @@ test("full-chain demo is explicitly synthetic and points to the canonical eviden
   );
   assert.equal(
     FULL_CHAIN_DEMO_HONESTY_NOTICE,
-    "This is a synthetic demo showing the full OathLock data model. The canonical sample report uses current detector evidence and remains at /report/sample.",
+    "This is a synthetic demo showing the full OathLock data model. The canonical sample report uses current detector evidence and remains at /analyze.",
   );
   assert.equal(FULL_CHAIN_DEMO.synthetic, true);
-  assert.equal(FULL_CHAIN_DEMO.canonicalEvidenceRoute, "/report/sample");
+  assert.equal(FULL_CHAIN_DEMO.canonicalEvidenceRoute, "/analyze");
 });
 
 test("full-chain demo has all eleven custody links and remains L2 only", () => {

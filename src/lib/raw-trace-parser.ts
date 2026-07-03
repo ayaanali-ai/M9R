@@ -63,6 +63,8 @@ const MODEL_RE =
 
 // Task/objective hints in prose.
 const TASK_RE = /^\s*(?:task|objective|goal|prompt|request)[:\s]+(.+)$/i;
+const FAILED_COMMANDS_EMPTY_RE =
+  /^\s*(?:#{1,6}\s*)?(?:[-*+]\s*)?failed\s+commands?\s*:?\s*(?:none\.?)?\s*$/i;
 
 // Conversation role headers across Claude Code / Cursor / generic md exports.
 // Matches "## User", "**Assistant**", "### Human:", "🧑 User", "Cursor", etc.
@@ -196,6 +198,7 @@ export function parseRawOutput(raw: string): RawParseResult {
   for (const rawLine of lines) {
     const line = rawLine.trimEnd();
     if (!line.trim()) continue;
+    if (FAILED_COMMANDS_EMPTY_RE.test(line)) continue;
 
     // --- Fenced code blocks ------------------------------------------------
     const fence = line.match(/^\s*```+\s*([A-Za-z0-9_-]*)/);

@@ -3,16 +3,16 @@
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
 import { useState } from "react";
-import Logo from "@/components/Logo";
+import SwornSeal from "@/components/SwornSeal";
 import { createClient } from "@/lib/supabase/browser";
 import WorkspaceSwitcher from "@/components/product/WorkspaceSwitcher";
 import AccountMenu from "@/components/product/AccountMenu";
 import type { ProjectItem } from "@/lib/projects-service";
+import type { WorkspacePlanUsage } from "@/lib/plan-limits-service";
 
 // Primary workspace navigation, organized by what the user does. Agent Workspace
 // is the flagship product area; the rest are clear destinations, not DB nouns.
 const items = [
-  ["/dashboard", "Overview", "grid"],
   ["/dashboard/agents", "Agent Workspace", "agent"],
   ["/dashboard/workspace-rules", "Rules", "rule"],
   ["/dashboard/traces", "Evidence", "evidence"],
@@ -20,29 +20,27 @@ const items = [
   ["/dashboard/settings", "Settings", "settings"],
 ] as const;
 
-// The Overview lives at the dashboard root, so it must match EXACTLY — a
-// startsWith("/dashboard/") check would light it up on every subpage.
-function isNavActive(href: string, pathname: string): boolean {
-  return href === "/dashboard" ? pathname === "/dashboard" : pathname === href || pathname.startsWith(href + "/");
-}
-
 export default function ProductShell({
   email,
   userId,
   projects = [],
   activeProjectId = null,
+  workspaceUsage = null,
   children,
 }: {
   email: string;
   userId: string;
   projects?: ProjectItem[];
   activeProjectId?: string | null;
+  workspaceUsage?: WorkspacePlanUsage | null;
   children: React.ReactNode;
 }) {
   const pathname = usePathname();
   const router = useRouter();
   const [signingOut, setSigningOut] = useState(false);
-  const activeItem = items.find(([href]) => isNavActive(href, pathname)) ?? items[0];
+  const activeItem =
+    items.find(([href]) => (pathname === href || pathname.startsWith(href + "/"))) ??
+    items[0];
   const initial = email.trim().charAt(0).toUpperCase() || "O";
   const activeWorkspaceName =
     projects.find((p) => p.id === activeProjectId)?.name ?? projects[0]?.name ?? "Default workspace";
@@ -62,17 +60,21 @@ export default function ProductShell({
 
       <aside className="product-sidebar">
         <Link href="/dashboard" className="product-brand">
-          <Logo size={23} withWordmark={false} />
+          <SwornSeal className="h-[23px] w-[23px] shrink-0" />
           <span>OathLock</span>
         </Link>
 
         {/* Interactive workspace switcher (create / switch). */}
-        <WorkspaceSwitcher projects={projects} activeProjectId={activeProjectId} />
+        <WorkspaceSwitcher
+          projects={projects}
+          activeProjectId={activeProjectId}
+          workspaceUsage={workspaceUsage}
+        />
 
         <div className="product-nav-label">Workspace</div>
         <nav className="product-nav" aria-label="Workspace navigation">
           {items.map(([href, label, icon]) => {
-            const active = isNavActive(href, pathname);
+            const active = pathname === href || pathname.startsWith(href + "/");
             return (
               <Link
                 key={href}
@@ -108,7 +110,13 @@ export default function ProductShell({
       </aside>
 
       <div className="product-main-frame">
-        <header className="product-topbar">
+        <header
+          className="product-topbar"
+          style={{
+            backgroundImage:
+              "linear-gradient(to right, rgb(143 29 44 / 0.07), transparent 38%)",
+          }}
+        >
           <div className="flex min-w-0 items-center gap-2">
             <span className="hidden truncate text-[10px] text-zinc-700 sm:inline">{activeWorkspaceName}</span>
             <span className="hidden text-zinc-800 sm:inline">/</span>
@@ -133,7 +141,7 @@ export default function ProductShell({
 
       <nav className="product-mobile-nav" aria-label="Mobile workspace navigation">
         {items.map(([href, label, icon]) => {
-          const active = isNavActive(href, pathname);
+          const active = pathname === href || pathname.startsWith(href + "/");
           return (
             <Link
               key={href}

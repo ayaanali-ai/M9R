@@ -1,6 +1,7 @@
 "use client";
 
 import Link from "next/link";
+import SwornSeal from "@/components/SwornSeal";
 import { usePathname } from "next/navigation";
 import { useEffect, useRef, useState } from "react";
 import { createClient } from "@/lib/supabase/browser";
@@ -13,7 +14,6 @@ const links = [
   // "Agents" is the flagship surface — the rule-quality loop starts here, so it
   // gets the featured chip treatment below.
   { href: "/agents", label: "Agents" },
-  { href: "/report/sample", label: "Sample report" },
   { href: "/detectors", label: "Detectors" },
   { href: "/evidence", label: "Evidence" },
   { href: "/security", label: "Security" },
@@ -114,7 +114,7 @@ export default function Nav() {
     <nav className="lp-header">
       <div className="lp-wrap lp-header-in">
         <Link href="/" className="lp-brand">
-          <span className="lp-brand-seal" aria-hidden />
+          <SwornSeal animated={false} className="lp-brand-mark" />
           OathLock
         </Link>
 

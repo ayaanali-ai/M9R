@@ -49,6 +49,7 @@ function toWsRule(r: WorkspaceRule): WsRule {
     id: r.id,
     workspaceId: r.workspaceId,
     title: r.title,
+    body: r.body,
     ruleType: r.ruleType,
     status: r.status,
     sourceReportId: r.sourceReportId,
@@ -110,6 +111,7 @@ export default async function AgentsDashboardPage() {
   }
   const allRecommended = rules.filter((r) => r.status === "needs_review");
   const active = rules.filter((r) => r.status === "active");
+  const archived = rules.filter((r) => r.status === "retired");
   // Run-linked recommendations vs legacy (by stored source session id).
   const linkedSessionIds = linkedSessionIdSet(runs);
   const { linked: recommended, legacy: legacyRecommended } = partitionRecommendationsByLink(
@@ -128,6 +130,7 @@ export default async function AgentsDashboardPage() {
   }));
   const wsRuns: WsRun[] = runs.map((r: DashboardRun) => ({
     id: r.id,
+    connection_id: r.connection_id,
     agent_kind: r.agent_kind,
     repo_hint: r.repo_hint,
     task_title: r.task_title,
@@ -135,6 +138,7 @@ export default async function AgentsDashboardPage() {
     current_phase: r.current_phase,
     rules_loaded_count: r.rules_loaded_count,
     latest_session_id: r.latest_session_id,
+    started_at: r.started_at,
     last_seen_at: r.last_seen_at,
   }));
   const wsLinkedSessions: WsSession[] = linkedSessions.map((s) => ({
@@ -159,6 +163,7 @@ export default async function AgentsDashboardPage() {
   }));
   const reviewRules = recommended.map(toWsRule);
   const activeRules = active.map(toWsRule);
+  const archivedRules = archived.map(toWsRule);
   const legacyRules = legacyRecommended.map(toWsRule);
 
   const agents = buildAgentViews({
@@ -199,6 +204,7 @@ export default async function AgentsDashboardPage() {
         agents={agents}
         status={status}
         activeRules={activeRules}
+        archivedRules={archivedRules}
         legacyRecommendations={legacyRules}
         legacySessions={wsLegacySessions}
         proof={proof}

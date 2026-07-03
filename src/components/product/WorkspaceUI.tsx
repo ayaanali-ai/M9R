@@ -99,9 +99,22 @@ const LOZENGE_CLASS: Record<LozengeTone, string> = {
   info: "ol-lozenge--info",
 };
 
+/* Icon-only glyphs: one character per state; the word moves to the tooltip
+   and screen-reader text so the UI stays quiet without losing meaning. */
+const LOZENGE_GLYPH: Record<LozengeTone, string> = {
+  neutral: "○",
+  active: "●",
+  draft: "◇",
+  review: "◐",
+  archived: "○",
+  ok: "●",
+  warn: "◐",
+  danger: "⚠",
+  info: "◍",
+};
+
 export function StatusLozenge({
   tone = "neutral",
-  dot = false,
   children,
   className = "",
 }: {
@@ -112,8 +125,36 @@ export function StatusLozenge({
 }) {
   return (
     <span className={`ol-lozenge ${LOZENGE_CLASS[tone]} ${className}`.trim()}>
-      {dot && <span className="ol-lozenge__dot" aria-hidden />}
-      {children}
+      <span aria-hidden>{LOZENGE_GLYPH[tone]}</span>
+      <span className="ol-lozenge__text">{children}</span>
+    </span>
+  );
+}
+
+/**
+ * AgentMark — the real brand logo for an agent kind, in a small squircle tile.
+ * Marks live in /public/logos (mono-tinted to the workspace gray). "other"
+ * falls back to a neutral glyph.
+ */
+export function AgentMark({ agentKey, size = 28 }: { agentKey: string; size?: number }) {
+  const known = ["claude-code", "codex", "cursor", "opencode"].includes(agentKey);
+  const mark = size - 10;
+  return (
+    <span
+      className="ol-agentmark flex shrink-0 items-center justify-center rounded-md"
+      style={{ width: size, height: size, background: "var(--ol-surface-3)", border: "1px solid var(--ol-border-subtle)" }}
+      aria-hidden
+    >
+      {known ? (
+        <span className="relative flex" style={{ width: mark, height: mark }}>
+          {/* eslint-disable-next-line @next/next/no-img-element */}
+          <img className="ol-agentmark-mono" src={`/logos/${agentKey}.svg`} alt="" width={mark} height={mark} />
+          {/* eslint-disable-next-line @next/next/no-img-element */}
+          <img className="ol-agentmark-color absolute inset-0" src={`/logos/${agentKey}-color.svg`} alt="" width={mark} height={mark} />
+        </span>
+      ) : (
+        <span style={{ color: "var(--ol-text-muted)", fontSize: size / 2.4, lineHeight: 1 }}>◆</span>
+      )}
     </span>
   );
 }

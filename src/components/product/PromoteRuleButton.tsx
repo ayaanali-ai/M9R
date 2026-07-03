@@ -2,6 +2,7 @@
 
 import { useState } from "react";
 import { useRouter } from "next/navigation";
+import SwornSeal from "@/components/SwornSeal";
 
 /**
  * PromoteRuleButton — human action that promotes a recommended (needs_review)
@@ -48,7 +49,14 @@ export default function PromoteRuleButton({
   const idleLabel = agentLabel ? `Promote for ${agentLabel}` : "Promote to active";
 
   if (state === "done") {
-    return <span className="text-[11px] text-emerald-300/80">Promoted{agentLabel ? ` for ${agentLabel}` : " to active"}. Refreshing...</span>;
+    // The sealing moment: the mark stamps in (lock-in animation plays on mount,
+    // disabled under prefers-reduced-motion) as the rule becomes binding.
+    return (
+      <span className="flex items-center gap-2 text-[11px] text-emerald-300/80">
+        <SwornSeal className="h-[18px] w-[18px] shrink-0" />
+        Sealed{agentLabel ? ` for ${agentLabel}` : ""} — active on the next run.
+      </span>
+    );
   }
 
   return (

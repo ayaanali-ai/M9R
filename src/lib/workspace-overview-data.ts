@@ -52,6 +52,7 @@ function toWsRule(r: WorkspaceRule): WsRule {
     id: r.id,
     workspaceId: r.workspaceId,
     title: r.title,
+    body: r.body,
     ruleType: r.ruleType,
     status: r.status,
     sourceReportId: r.sourceReportId,
@@ -139,6 +140,7 @@ export async function loadWorkspaceOverview(): Promise<WorkspaceOverview> {
     current_phase: r.current_phase,
     rules_loaded_count: r.rules_loaded_count,
     latest_session_id: r.latest_session_id,
+    started_at: r.started_at,
     last_seen_at: r.last_seen_at,
   }));
   const wsLinkedSessions: WsSession[] = linkedSessions.map((s) => ({
