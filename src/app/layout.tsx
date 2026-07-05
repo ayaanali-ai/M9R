@@ -6,7 +6,7 @@ import AmbientBackground from "@/components/AmbientBackground";
 const siteUrl = "https://oathlock.vercel.app";
 const title = "OathLock — Repo control for AI coding agents";
 const description = "Rules before the run. Evidence after the run. Review record before trust.";
-const ogImage = `${siteUrl}/og.png`;
+const ogImage = `${siteUrl}/og-v2.png`;
 
 const geistSans = Geist({
   variable: "--font-geist-sans",
