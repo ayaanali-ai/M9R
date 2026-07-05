@@ -26,7 +26,7 @@ const bricolage = Bricolage_Grotesque({
 });
 
 export const metadata: Metadata = {
-  metadataBase: new URL("https://oathlock.dev"),
+  metadataBase: new URL("https://oathlock.vercel.app"),
   title: "OathLock — Know exactly what your AI agents did",
   description:
     "Turn any agent run into a forensic Blackbox Report. Find cost waste, catch retry spirals, and capture fixes as persistent prevention rules.",
@@ -35,7 +35,7 @@ export const metadata: Metadata = {
     description:
       "Turn any agent run into a forensic Blackbox Report. Find cost waste, catch retry spirals, and capture fixes as persistent prevention rules.",
     type: "website",
-    url: "https://oathlock.dev",
+    url: "https://oathlock.vercel.app",
     siteName: "OathLock",
   },
   twitter: {
