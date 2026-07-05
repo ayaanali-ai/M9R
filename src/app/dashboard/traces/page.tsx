@@ -17,7 +17,7 @@ export default async function TracesPage() {
     <>
       <PageHeader
         eyebrow="Workspace"
-        title="Traces & reports"
+        title="Evidence"
         description="Execution history and the Blackbox Reports generated from it."
         action={
           <Link href="/dashboard#quick-upload" className="product-primary">
@@ -60,7 +60,7 @@ export default async function TracesPage() {
             title="No runs here yet"
             body="Upload an agent run and OathLock builds an evidence-backed report you can come back to. Every trace you analyze lands here."
             action={
-              <Link href="/dashboard#quick-upload" className="product-secondary">
+              <Link href="/dashboard#quick-upload" className="product-primary">
                 Analyze your first trace
               </Link>
             }

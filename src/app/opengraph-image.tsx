@@ -26,124 +26,124 @@ function Mark({ scale = 1 }: { scale?: number }) {
 export default function OG() {
   return new ImageResponse(
     (
+      <div
+        style={{
+          width: "100%",
+          height: "100%",
+          display: "flex",
+          flexDirection: "column",
+          alignItems: "flex-start",
+          justifyContent: "flex-end",
+          padding: "64px 72px",
+          background: "#09090b",
+          fontFamily: "sans-serif",
+          position: "relative",
+          overflow: "hidden",
+        }}
+      >
+        {/* Oxblood bloom */}
         <div
           style={{
-            width: "100%",
-            height: "100%",
+            position: "absolute",
+            top: "-160px",
+            right: "-100px",
+            width: "700px",
+            height: "700px",
+            borderRadius: "50%",
+            background:
+              "radial-gradient(circle, rgba(143,29,44,0.22) 0%, transparent 70%)",
+          }}
+        />
+        {/* Guilloché grid */}
+        <div
+          style={{
+            position: "absolute",
+            inset: 0,
+            backgroundImage:
+              "linear-gradient(rgba(233,225,210,0.03) 1px, transparent 1px), linear-gradient(90deg, rgba(233,225,210,0.03) 1px, transparent 1px)",
+            backgroundSize: "64px 64px",
+          }}
+        />
+
+        {/* Brand row */}
+        <div
+          style={{
+            position: "absolute",
+            top: "52px",
+            left: "72px",
             display: "flex",
-            flexDirection: "column",
-            alignItems: "flex-start",
-            justifyContent: "flex-end",
-            padding: "64px 72px",
-            background: "#09090b",
-            fontFamily: "sans-serif",
-            position: "relative",
-            overflow: "hidden",
+            alignItems: "center",
+            gap: "14px",
           }}
         >
-          {/* Oxblood bloom */}
-          <div
+          <Mark scale={0.13} />
+          <span
             style={{
-              position: "absolute",
-              top: "-160px",
-              right: "-100px",
-              width: "700px",
-              height: "700px",
-              borderRadius: "50%",
-              background:
-                "radial-gradient(circle, rgba(143,29,44,0.22) 0%, transparent 70%)",
-            }}
-          />
-          {/* Guilloché grid */}
-          <div
-            style={{
-              position: "absolute",
-              inset: 0,
-              backgroundImage:
-                "linear-gradient(rgba(233,225,210,0.03) 1px, transparent 1px), linear-gradient(90deg, rgba(233,225,210,0.03) 1px, transparent 1px)",
-              backgroundSize: "64px 64px",
-            }}
-          />
-
-          {/* Brand row */}
-          <div
-            style={{
-              position: "absolute",
-              top: "52px",
-              left: "72px",
-              display: "flex",
-              alignItems: "center",
-              gap: "14px",
-            }}
-          >
-            <Mark scale={0.13} />
-            <span
-              style={{
-                color: "#f2ede4",
-                fontSize: "20px",
-                fontWeight: 700,
-                letterSpacing: "-0.02em",
-              }}
-            >
-              OathLock
-            </span>
-          </div>
-
-          {/* Large watermark mark */}
-          <div
-            style={{
-              position: "absolute",
-              right: "56px",
-              bottom: "44px",
-              display: "flex",
-              opacity: 0.9,
-            }}
-          >
-            <Mark scale={0.62} />
-          </div>
-
-          {/* Eyebrow */}
-          <div
-            style={{
-              fontSize: "13px",
-              fontWeight: 600,
-              letterSpacing: "0.16em",
-              textTransform: "uppercase",
-              color: "#c23a50",
-              marginBottom: "20px",
-            }}
-          >
-            Chain-of-custody for AI coding agents
-          </div>
-
-          {/* Headline */}
-          <div
-            style={{
-              fontSize: "60px",
-              fontWeight: 700,
-              letterSpacing: "-0.035em",
-              lineHeight: 1.02,
               color: "#f2ede4",
-              maxWidth: "800px",
-              marginBottom: "26px",
+              fontSize: "20px",
+              fontWeight: 700,
+              letterSpacing: "-0.02em",
             }}
           >
-            Every agent run, sworn to the record.
-          </div>
-
-          <div
-            style={{
-              fontSize: "22px",
-              color: "#a7a09a",
-              lineHeight: 1.5,
-              maxWidth: "700px",
-            }}
-          >
-            Seal what your agent did into tamper-evident, human-approved evidence
-            — then bind the next run to the rules it earns.
-          </div>
+            OathLock
+          </span>
         </div>
-      ),
-      size,
+
+        {/* Large watermark mark */}
+        <div
+          style={{
+            position: "absolute",
+            right: "56px",
+            bottom: "44px",
+            display: "flex",
+            opacity: 0.9,
+          }}
+        >
+          <Mark scale={0.62} />
+        </div>
+
+        {/* Eyebrow */}
+        <div
+          style={{
+            fontSize: "13px",
+            fontWeight: 600,
+            letterSpacing: "0.16em",
+            textTransform: "uppercase",
+            color: "#c23a50",
+            marginBottom: "20px",
+          }}
+        >
+          Chain-of-custody for AI coding agents
+        </div>
+
+        {/* Headline */}
+        <div
+          style={{
+            fontSize: "60px",
+            fontWeight: 700,
+            letterSpacing: "-0.035em",
+            lineHeight: 1.02,
+            color: "#f2ede4",
+            maxWidth: "800px",
+            marginBottom: "26px",
+          }}
+        >
+          Every agent run, sworn to the record.
+        </div>
+
+        <div
+          style={{
+            fontSize: "22px",
+            color: "#a7a09a",
+            lineHeight: 1.5,
+            maxWidth: "700px",
+          }}
+        >
+          Seal what your agent did into tamper-evident, human-approved evidence
+          — then bind the next run to the rules it earns.
+        </div>
+      </div>
+    ),
+    size,
   );
 }

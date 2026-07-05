@@ -151,7 +151,7 @@ export default function DetectorsPage() {
             forensic audit of AI-agent traces/logs.
           </p>
           <Link
-            href="/report/sample"
+            href="/analyze"
             className="mt-5 inline-flex rounded-md border border-[#333] px-5 py-3 text-sm font-semibold hover:bg-[#111]"
           >
             View sample Blackbox Report

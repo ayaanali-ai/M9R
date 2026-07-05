@@ -59,7 +59,7 @@ export default function EvidencePage() {
             missing, or cryptographically proven.
           </p>
           <Link
-            href="/report/sample"
+            href="/analyze"
             className="mt-5 inline-flex rounded-md bg-lime px-5 py-3 text-sm font-bold text-white transition-colors hover:bg-[#64131f]"
           >
             View evidence levels in the sample Blackbox Report
@@ -132,7 +132,7 @@ export default function EvidencePage() {
             specific chain status and caveat.
           </p>
           <div className="mt-5 flex flex-wrap gap-3">
-            <Link href="/report/sample" className="rounded-md border border-[#333] px-4 py-2 text-sm font-semibold hover:bg-[#111]">
+            <Link href="/analyze" className="rounded-md border border-[#333] px-4 py-2 text-sm font-semibold hover:bg-[#111]">
               Sample Blackbox Report
             </Link>
             <Link href="/report/live-gemini" className="rounded-md border border-[#333] px-4 py-2 text-sm font-semibold hover:bg-[#111]">

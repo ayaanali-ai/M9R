@@ -377,7 +377,7 @@ function Report({
             Request an audit
           </a>
           <Link
-            href="/report/sample"
+            href="/analyze"
             className="inline-flex rounded-md border border-[#333] px-5 py-2.5 text-sm font-semibold text-white transition-colors hover:bg-[#111]"
           >
             View sample Blackbox Report

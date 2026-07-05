@@ -1,203 +1,222 @@
 import Link from "next/link";
 import Nav from "@/components/Nav";
 import Footer from "@/components/Footer";
-import HomeDemo from "@/components/HomeDemo";
+import SwornSeal from "@/components/SwornSeal";
+import ScrollReveal from "@/components/ScrollReveal";
 
 /**
- * OathLock — public homepage (v5).
+ * OathLock — public homepage. "Instrument of Record" (Linear/Cursor register).
+ * ----------------------------------------------------------------------------
+ * OathLock is the chain-of-custody layer for AI coding agents: it seals what an
+ * agent did into tamper-evident, human-approved evidence, then turns that
+ * evidence into rules the next run is bound by. The page is built around one
+ * signature object — the sworn seal — with an oxblood-wax + steel ledger
+ * voice and restrained motion. All landing styles are scoped under `.lp-*`.
  *
- * Positioning: OathLock is the rule-quality and provenance layer for AI coding
- * agents. It analyzes Claude, Cursor, and Codex sessions, finds costly repeat
- * patterns, and turns them into portable, evidence-backed rules that make future
- * runs better. The page sells the *repeatable loop*, not a one-time postmortem.
- *
- * Copy rules: no "failed run" as the primary phrase, no guaranteed savings/
- * prevention, no cryptographic/real-time-supervision claims. Plain English.
- *
- * Reuses the existing dark theme tokens (bg #0a0a0a, accent via bg-lime/text-lime,
- * text-muted, mono eyebrows, #1a1a1a dividers).
+ * Copy rules (unchanged): no "failed run" as the primary phrase, no guaranteed
+ * savings/prevention, no cryptographic/real-time-supervision overclaims.
  */
 
-const PRIMARY_CTA = { href: "/analyze", label: "Analyze agent session" };
-const SECONDARY_CTA = { href: "/agents", label: "Connect your coding agent" };
-const SAMPLE_CTA = { href: "/report/sample", label: "View a sample report" };
+const CTA_PRIMARY = { href: "/analyze", label: "Seal a session" };
+const CTA_SECONDARY = { href: "/agents", label: "Connect your agent" };
+const CTA_CONNECT = { href: "/agents", label: "Connect your agent" };
 
 export default function Home() {
   return (
-    <>
+    <div className="lp">
+      <ScrollReveal />
+      <div className="lp-atmos" aria-hidden />
       <Nav />
       <main>
         <Hero />
-        <AgentCTA />
+        <TrustBand />
         <Problem />
-        <Solution />
-        <HowItWorks />
-        <Benefits />
+        <Custody />
+        <Anatomy />
+        <Capabilities />
+        <Assurance />
         <FinalCTA />
       </main>
       <Footer />
-    </>
-  );
-}
-
-/* -------------------------------------------------------------------------- */
-/* Small shared building blocks                                               */
-/* -------------------------------------------------------------------------- */
-
-function Eyebrow({ children, tone = "accent" }: { children: React.ReactNode; tone?: "accent" | "warn" }) {
-  return (
-    <div
-      className={`mb-2 font-mono text-[11px] uppercase tracking-wider ${
-        tone === "warn" ? "text-red" : "text-lime"
-      }`}
-    >
-      {children}
     </div>
   );
 }
 
 /* -------------------------------------------------------------------------- */
-/* 1. Hero                                                                     */
+/* Hero                                                                       */
 /* -------------------------------------------------------------------------- */
 
 function Hero() {
   return (
-    <section className="px-6 pb-20 pt-32">
-      <div className="mx-auto grid max-w-6xl items-center gap-12 lg:grid-cols-[1.05fr_0.95fr]">
-        <div>
-          <div className="mb-5 inline-flex rounded-full border border-[#24201f] bg-[#0d0d0d] px-3 py-1 font-mono text-[11px] uppercase tracking-wider text-muted">
-            The rule-quality & provenance layer for AI coding agents
-          </div>
-
-          {/* Core homepage sentence — the loop in one line. */}
-          <h1 className="text-4xl font-bold leading-[1.05] tracking-tight text-[#f5f0e8] sm:text-5xl lg:text-6xl">
-            First run creates evidence.
-            <br />
-            <span className="text-lime">Future runs get rules.</span>
-          </h1>
-
-          <p className="mt-6 max-w-xl text-base leading-relaxed text-muted">
-            OathLock is the rule-quality layer for AI coding agents. It turns an observed Claude,
-            Cursor, or Codex session into an <span className="text-[#f5f0e8]">evidence report</span>,
-            generates <span className="text-[#f5f0e8]">portable workspace rules</span>, and hands them
-            back so your next run starts smarter.
-          </p>
-
-          <div className="mt-8 flex flex-col gap-3 sm:flex-row">
-            <Link
-              href={PRIMARY_CTA.href}
-              className="inline-flex items-center justify-center rounded-xl bg-lime px-6 py-3 text-sm font-bold text-white shadow-[0_8px_24px_rgb(80_10_22/0.28)] transition-all hover:bg-[#64131f] active:scale-[0.98]"
-            >
-              {PRIMARY_CTA.label}
-            </Link>
-            <Link
-              href={SECONDARY_CTA.href}
-              className="inline-flex items-center justify-center rounded-xl border border-[#333] px-6 py-3 text-sm font-semibold text-white transition-all hover:border-[#444] hover:bg-[#111] active:scale-[0.98]"
-            >
-              {SECONDARY_CTA.label}
-            </Link>
-          </div>
-
-          <p className="mt-4 font-mono text-xs text-muted">
-            Paste or upload a Claude, Cursor, Codex, or other coding-agent session — or{" "}
-            <Link href="/agents" className="text-lime hover:underline">
-              connect your agent directly
-            </Link>
-            . OathLock finds repeat patterns, generates workspace rules, and checks whether future
-            runs improve.{" "}
-            <Link href={SAMPLE_CTA.href} className="text-lime hover:underline">
-              See a sample report →
-            </Link>
-          </p>
-        </div>
-
-        <div>
-          <p className="mb-3 text-center font-mono text-[11px] uppercase tracking-wider text-muted lg:text-left">
-            Try it — no signup
-          </p>
-          <HomeDemo />
-        </div>
+    <section className="lp-wrap lp-hero">
+      <div className="lp-chip animate-fade-in">
+        <span className="lp-dot" aria-hidden />
+        Chain-of-custody for AI coding agents
       </div>
-    </section>
-  );
-}
 
-/* -------------------------------------------------------------------------- */
-/* 1b. Agent CTA — send your coding agent to OathLock                          */
-/* -------------------------------------------------------------------------- */
+      <h1 className="lp-h1 animate-fade-in">
+        Every agent run,
+        <br />
+        <span className="lp-sworn">sworn</span> to the record.
+      </h1>
 
-function AgentCTA() {
-  return (
-    <section className="border-t border-[#1a1a1a] px-6 py-16">
-      <div className="mx-auto flex max-w-6xl flex-col items-start justify-between gap-6 rounded-2xl border border-lime/20 bg-gradient-to-br from-lime/[0.06] to-transparent p-8 sm:flex-row sm:items-center">
-        <div>
-          <div className="mb-2 font-mono text-[11px] uppercase tracking-wider text-lime">
-            Human-owned. Agent-operated.
-          </div>
-          <h2 className="text-2xl font-bold tracking-tight text-[#f5f0e8]">
-            Send your agent to OathLock
-          </h2>
-          <p className="mt-2 max-w-xl text-sm leading-relaxed text-muted">
-            First run creates evidence. Future runs get rules. Connect this repo with{" "}
-            <span className="font-mono text-[#f5f0e8]">npx oathlock init</span>, fetch workspace rules
-            before work, and submit an approved, redacted session after — with your approval.
-          </p>
-        </div>
-        <Link
-          href="/agents"
-          className="inline-flex shrink-0 items-center justify-center rounded-xl bg-lime px-6 py-3 text-sm font-bold text-white transition-all hover:bg-[#64131f] active:scale-[0.98]"
-        >
-          Send your agent →
+      <p className="lp-lede animate-fade-in">
+        OathLock takes what Claude, Cursor, or Codex actually did and <b>seals it into evidence</b> —
+        redacted, human-approved, tamper-evident. Then it turns that evidence into <b>rules your next
+        run is bound by</b>. Not a postmortem. A chain of custody.
+      </p>
+
+      <div className="lp-cta-row animate-fade-in">
+        <Link href={CTA_PRIMARY.href} className="lp-btn lp-btn-primary">
+          {CTA_PRIMARY.label} <span className="lp-kbd">⌘S</span>
+        </Link>
+        <Link href={CTA_SECONDARY.href} className="lp-btn lp-btn-ghost">
+          {CTA_SECONDARY.label}
         </Link>
       </div>
+
+      <p className="lp-microcopy animate-fade-in">
+        No signup to analyze. Paste a session, or{" "}
+        <Link href={CTA_CONNECT.href} style={{ color: "var(--lp-steel)" }}>
+          connect your agent with <code>npx oathlock init</code>
+        </Link>
+        .
+      </p>
+
+      <SwornRecord />
     </section>
   );
 }
 
+/** The framed "Sworn Record" product visual — the hero's thesis object. */
+function SwornRecord() {
+  return (
+    <div className="lp-record animate-fade-in">
+      <div className="lp-record-bar">
+        <span className="lp-tl" aria-hidden />
+        <span className="lp-tl" aria-hidden />
+        <span className="lp-tl" aria-hidden />
+        <span className="lp-file">sworn-record · RUN-A77F3 · claude-code</span>
+      </div>
+      <div className="lp-record-body">
+        <div className="lp-record-main">
+          <div className="lp-eyebrow">
+            <span className="lp-tick" aria-hidden />
+            Chain of custody
+          </div>
+
+          <div className="lp-chain" style={{ marginTop: 18 }}>
+            <ChainNode label="Run" step="observed" state="on" />
+            <span className="lp-lk" aria-hidden />
+            <ChainNode label="Evidence" step="redacted" state="on" />
+            <span className="lp-lk" aria-hidden />
+            <ChainNode label="Seal" step="approved" state="sealed" />
+            <span className="lp-lk" aria-hidden />
+            <ChainNode label="Rules" step="bound" state="on" />
+          </div>
+
+          <div className="lp-rule">
+            <div className="lp-rt">
+              Bound rule <span className="lp-rbadge">ACTIVE</span>
+            </div>
+            <p>After a command fails twice, don&apos;t rerun it unless the inputs changed.</p>
+            <div className="lp-rmeta">evidence · 3 retries observed · promoted from RUN-A77F3</div>
+          </div>
+        </div>
+
+        <div className="lp-record-side">
+          <SwornSeal withRing />
+          <div className="lp-plate">
+            <span className="lp-stamp">SEALED</span>
+            <div className="lp-phash">sha256 · a77f3e·9c21·b4d0 · 2 rules bound</div>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function ChainNode({ label, step, state }: { label: string; step: string; state: "on" | "sealed" }) {
+  return (
+    <div className={`lp-node ${state}`}>
+      <span className="lp-nd" aria-hidden />
+      <span className="lp-nl">{label}</span>
+      <span className="lp-ns">{step}</span>
+    </div>
+  );
+}
+
 /* -------------------------------------------------------------------------- */
-/* 2. Problem — repeat patterns across runs                                    */
+/* Trust band                                                                 */
+/* -------------------------------------------------------------------------- */
+
+function TrustBand() {
+  return (
+    <div className="lp-band">
+      <div className="lp-wrap lp-band-in">
+        <span className="lp-who">Admissible across your agents</span>
+        <div className="lp-logos">
+          {[
+            ["claude-code", "Claude Code"],
+            ["codex", "Codex"],
+            ["cursor", "Cursor"],
+            ["opencode", "OpenCode"],
+          ].map(([slug, name]) => (
+            <span key={slug} className="lp-logo-item">
+              {/* eslint-disable-next-line @next/next/no-img-element */}
+              <img src={`/logos/${slug}.svg`} alt="" width={16} height={16} />
+              {name}
+            </span>
+          ))}
+        </div>
+      </div>
+    </div>
+  );
+}
+
+/* -------------------------------------------------------------------------- */
+/* Problem                                                                    */
 /* -------------------------------------------------------------------------- */
 
 const problems = [
   {
-    title: "The same mistakes, every run",
-    body: "Agents loop on the same failing command, re-edit the same file, and re-read the same context — run after run — because nothing carries the lesson forward.",
+    title: "No record survives the run",
+    body: "The session ends and the reasoning evaporates. Nothing carries forward, so the same expensive habits recur run after run.",
   },
   {
-    title: "Long runs hide expensive habits",
-    body: "On a messy or long session it's hard to see which behaviors actually cost you time and tokens, and which were one-offs worth ignoring.",
+    title: "Long runs hide the costly parts",
+    body: "On a messy session it's hard to tell which behaviors actually burned time and tokens, and which were one-offs worth ignoring.",
   },
   {
-    title: "Generic advice doesn't change behavior",
-    body: "\"Be careful\" and \"write clean code\" train nothing. Agents need specific, checkable rules tied to what actually went wrong.",
+    title: "Advice trains nothing",
+    body: "\"Be careful\" and \"write clean code\" are not enforceable. Agents need specific, checkable rules tied to what actually went wrong.",
   },
   {
-    title: "Rules drift and pile up",
-    body: "Hand-written AGENTS.md and Cursor rules grow stale and contradictory. Without evidence, you can't tell which rules still earn their place.",
+    title: "Hand-written rules drift",
+    body: "AGENTS.md and Cursor rules grow stale and contradictory. Without evidence, you can't tell which rules still earn their place.",
   },
 ];
 
 function Problem() {
   return (
-    <section className="border-t border-[#1a1a1a] px-6 py-20">
-      <div className="mx-auto max-w-6xl">
-        <div className="mb-10 max-w-3xl">
-          <Eyebrow tone="warn">The problem</Eyebrow>
-          <h2 className="text-3xl font-bold tracking-tight sm:text-4xl">
-            Your agent doesn&apos;t remember what it learned last run.
-          </h2>
-          <p className="mt-4 text-sm leading-relaxed text-muted sm:text-base">
+    <section className="lp-section">
+      <div className="lp-wrap">
+        <div className="lp-section-head lp-reveal">
+          <div className="lp-eyebrow" style={{ color: "var(--lp-oxblood-lit)" }}>
+            <span className="lp-tick" style={{ background: "linear-gradient(90deg,var(--lp-oxblood-lit),transparent)" }} aria-hidden />
+            The problem
+          </div>
+          <h2 className="lp-h2">Your agent forgets everything it just learned.</h2>
+          <p className="lp-sub">
             Every session starts from zero. The repeat patterns that waste the most time and budget are
-            exactly the ones a good set of rules could prevent — if you could see them clearly and carry
-            them forward.
+            exactly the ones a good rule could prevent — if the run left a record you could trust.
           </p>
         </div>
-
-        <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
-          {problems.map((p) => (
-            <div key={p.title} className="home-card rounded-xl border border-[#24201f] bg-[#0d0d0d] p-5">
-              <h3 className="text-sm font-semibold text-[#f5f0e8]">{p.title}</h3>
-              <p className="mt-2 text-sm leading-relaxed text-muted">{p.body}</p>
+        <div className="lp-caps">
+          {problems.map((p, i) => (
+            <div key={p.title} className="lp-cap lp-reveal" style={{ transitionDelay: `${i * 70}ms` }}>
+              <h3>{p.title}</h3>
+              <p>{p.body}</p>
             </div>
           ))}
         </div>
@@ -207,208 +226,247 @@ function Problem() {
 }
 
 /* -------------------------------------------------------------------------- */
-/* 3. Solution — the rule-quality layer                                        */
+/* Custody — how it works (a real 3-step sequence)                            */
+/* -------------------------------------------------------------------------- */
+
+const custody = [
+  {
+    idx: "01 — Observe",
+    title: "Capture the run as evidence",
+    body: "Paste a session or connect your agent. OathLock parses the run into a structured, redacted record of what was actually observed — no source, no secrets.",
+    code: "npx oathlock init",
+  },
+  {
+    idx: "02 — Seal",
+    title: "Approve and seal it",
+    body: "You review the evidence and approve it. Once sealed, the record is tamper-evident and admissible — the sworn account of that run.",
+    code: "npx oathlock submit-session",
+  },
+  {
+    idx: "03 — Bind",
+    title: "Bind the next run to rules",
+    body: "Findings become specific, checkable rules. Your next run fetches them before it starts, and OathLock tracks whether it actually followed them.",
+    code: "npx oathlock rules",
+  },
+];
+
+function Custody() {
+  return (
+    <section className="lp-section">
+      <div className="lp-wrap">
+        <div className="lp-section-head lp-reveal">
+          <div className="lp-eyebrow">
+            <span className="lp-tick" aria-hidden />
+            How custody works
+          </div>
+          <h2 className="lp-h2">Observe, seal, bind — one loop that compounds.</h2>
+          <p className="lp-sub">
+            Each run leaves a sworn record. Each record produces rules. Each later run is measured
+            against them. The chain of custody is the product.
+          </p>
+        </div>
+        <div className="lp-steps">
+          {custody.map((s, i) => (
+            <div key={s.idx} className="lp-step lp-reveal" style={{ transitionDelay: `${i * 90}ms` }}>
+              <div className="lp-idx">{s.idx}</div>
+              <h3>{s.title}</h3>
+              <p>{s.body}</p>
+              <span className="lp-code">{s.code}</span>
+            </div>
+          ))}
+        </div>
+      </div>
+    </section>
+  );
+}
+
+/* -------------------------------------------------------------------------- */
+/* Anatomy — dissect one sworn record, clause by clause                        */
+/* -------------------------------------------------------------------------- */
+
+const anatomyClauses = [
+  { n: "01", title: "Identity", body: "Which run, which agent, which repo. A record answers for one run and nothing else." },
+  { n: "02", title: "Digest", body: "The sealed content is hashed. If anyone edits the record afterward, the digest stops matching." },
+  { n: "03", title: "Evidence level", body: "Every finding is labeled Observed, Correlated, Claimed, or Unprovable — the record never overstates." },
+  { n: "04", title: "Redaction", body: "Source and secrets are stripped before anything is stored. The evidence describes behavior, not code." },
+  { n: "05", title: "Human approval", body: "Nothing counts until a person reviews and approves it. The seal is an act, not a default." },
+  { n: "06", title: "Bound rule", body: "The finding becomes a specific, checkable rule the next run fetches before it starts." },
+];
+
+function Anatomy() {
+  return (
+    <section className="lp-section">
+      <div className="lp-wrap">
+        <div className="lp-section-head lp-reveal">
+          <div className="lp-eyebrow">
+            <span className="lp-tick" aria-hidden />
+            Anatomy of a record
+          </div>
+          <h2 className="lp-h2">Six clauses. Nothing on faith.</h2>
+          <p className="lp-sub">
+            A sworn record is small on purpose — every line either carries proof or names its own
+            uncertainty. Here is one, dissected.
+          </p>
+        </div>
+
+        <div className="lp-anatomy">
+          <div className="lp-anat-doc lp-reveal" aria-hidden>
+            <div className="lp-anat-row"><span className="lp-anat-n">01</span><span>sworn-record · RUN-A77F3 · claude-code</span></div>
+            <div className="lp-anat-row"><span className="lp-anat-n">02</span><span>sha256 a77f3e·9c21·b4d0 · sealed</span></div>
+            <div className="lp-anat-row"><span className="lp-anat-n">03</span><span>finding: retry-loop ×3 — OBSERVED</span></div>
+            <div className="lp-anat-row"><span className="lp-anat-n">04</span><span>source: <span className="lp-anat-redact">██████████</span> redacted</span></div>
+            <div className="lp-anat-row"><span className="lp-anat-n">05</span><span>approved · human review · admissible</span></div>
+            <div className="lp-anat-row"><span className="lp-anat-n">06</span><span>→ rule: no rerun unless inputs changed</span></div>
+          </div>
+
+          <ol className="lp-anat-clauses">
+            {anatomyClauses.map((c, i) => (
+              <li key={c.n} className="lp-reveal" style={{ transitionDelay: `${i * 60}ms` }}>
+                <span className="lp-anat-n">{c.n}</span>
+                <div>
+                  <h3>{c.title}</h3>
+                  <p>{c.body}</p>
+                </div>
+              </li>
+            ))}
+          </ol>
+        </div>
+      </div>
+    </section>
+  );
+}
+
+/* -------------------------------------------------------------------------- */
+/* Capabilities                                                               */
 /* -------------------------------------------------------------------------- */
 
 const capabilities = [
   {
-    label: "01",
-    title: "Evidence report from each session",
-    body: "Every session becomes a structured evidence report — repeat patterns, what was observed, and what each one likely cost. It's one artifact inside the loop, not the whole product.",
+    icon: "shield",
+    title: "Tamper-evident by design",
+    body: "Every sealed record is redacted and human-approved before it counts. Source and secrets never enter the evidence.",
   },
   {
-    label: "02",
+    icon: "scale",
     title: "Honest evidence levels",
-    body: "Each finding is labeled Observed, Correlated, Claimed, or Unprovable. If the session can't support a claim, OathLock says so.",
+    body: "Findings are labeled Observed, Correlated, Claimed, or Unprovable. If the run can't support a claim, OathLock says so.",
   },
   {
-    label: "03",
-    title: "Specific, behavioral rules",
-    body: "Findings become checkable rules — \"after a command fails twice, don't rerun it unless inputs changed\" — never vague platitudes.",
+    icon: "rule",
+    title: "Behavioral, checkable rules",
+    body: "\"After a command fails twice, don't rerun it unless inputs changed\" — specific and enforceable, never vague platitudes.",
   },
   {
-    label: "04",
-    title: "Portable export formats",
-    body: "Export to AGENTS.md, CLAUDE.md, a Cursor project rule, or a copy/paste instruction block for your next prompt.",
+    icon: "export",
+    title: "Portable to your workflow",
+    body: "Export the bound set to AGENTS.md, CLAUDE.md, a Cursor rule, or a copy-paste block for the next prompt.",
   },
   {
-    label: "05",
-    title: "Before / after comparison",
-    body: "Upload a later session and see whether retries, edit-thrash, and repetition actually went down — described conservatively, never overclaimed.",
+    icon: "compare",
+    title: "Run A vs Run B, honestly",
+    body: "Compare a later run against the sealed baseline and see whether retries and thrash actually fell — described conservatively.",
   },
   {
-    label: "06",
+    icon: "health",
     title: "Rule health & curation",
-    body: "Keep, rewrite, or retire rules based on evidence. OathLock prioritizes fewer, higher-signal rules over a sprawling list.",
+    body: "Keep, rewrite, or retire rules on evidence. OathLock favors fewer, higher-signal rules over a sprawling list.",
   },
 ];
 
-function Solution() {
+function Capabilities() {
   return (
-    <section className="border-t border-[#1a1a1a] px-6 py-20">
-      <div className="mx-auto max-w-6xl">
-        <div className="mb-10 max-w-3xl">
-          <Eyebrow>The solution</Eyebrow>
-          <h2 className="text-3xl font-bold tracking-tight sm:text-4xl">
-            A living rules system for your coding agents.
-          </h2>
-          <p className="mt-4 text-sm leading-relaxed text-muted sm:text-base">
-            OathLock reads a session, identifies the repeat patterns with evidence, and turns them into
-            portable rules. Apply them, run again, and compare — so each session improves the next.
+    <section className="lp-section">
+      <div className="lp-wrap">
+        <div className="lp-section-head lp-reveal">
+          <div className="lp-eyebrow">
+            <span className="lp-tick" aria-hidden />
+            The instrument
+          </div>
+          <h2 className="lp-h2">A living rules system, backed by evidence.</h2>
+          <p className="lp-sub">
+            OathLock reads a run, identifies the repeat patterns with proof, and turns them into
+            portable rules. Apply, run again, compare — so each session binds the next.
           </p>
         </div>
-
-        <div className="grid gap-4 md:grid-cols-2 lg:grid-cols-3">
-          {capabilities.map((c) => (
-            <div key={c.title} className="home-card rounded-xl border border-[#222] bg-[#0d0d0d] p-6">
-              <div className="mb-3 font-mono text-[11px] text-lime">{c.label}</div>
-              <h3 className="text-base font-semibold text-[#f5f0e8]">{c.title}</h3>
-              <p className="mt-2 text-sm leading-relaxed text-muted">{c.body}</p>
-            </div>
-          ))}
-        </div>
-      </div>
-    </section>
-  );
-}
-
-/* -------------------------------------------------------------------------- */
-/* 4. How It Works — the repeatable loop                                       */
-/* -------------------------------------------------------------------------- */
-
-const steps = [
-  {
-    n: "1",
-    title: "Agent session",
-    body: "Paste or upload a Claude, Cursor, or Codex session — or connect your agent so it submits an approved, redacted session after work.",
-  },
-  {
-    n: "2",
-    title: "Evidence report",
-    body: "OathLock parses the run into a structured evidence report: the repeat patterns it observed and what each one likely cost.",
-  },
-  {
-    n: "3",
-    title: "Generated rules",
-    body: "Findings become specific, checkable workspace rules — each one tied back to what was actually observed in the session.",
-  },
-  {
-    n: "4",
-    title: "Export to your workflow",
-    body: "Send the rules to CLAUDE.md, AGENTS.md, a Cursor rule, or your prompt — so the next run starts with them and you can compare whether behavior improved.",
-  },
-];
-
-function HowItWorks() {
-  return (
-    <section className="border-t border-[#1a1a1a] px-6 py-20">
-      <div className="mx-auto max-w-6xl">
-        <div className="mb-10 max-w-3xl">
-          <Eyebrow>How it works</Eyebrow>
-          <h2 className="text-3xl font-bold tracking-tight sm:text-4xl">
-            One loop that makes each run better than the last.
-          </h2>
-        </div>
-
-        <div className="grid gap-px overflow-hidden rounded-xl border border-[#222] bg-[#222] md:grid-cols-2 lg:grid-cols-4">
-          {steps.map((s) => (
-            <div key={s.n} className="flex flex-col bg-[#0d0d0d] p-6 transition-colors duration-150 hover:bg-[#111]">
-              <div className="flex h-9 w-9 items-center justify-center rounded-md border border-lime/40 bg-lime/5 font-mono text-sm font-bold text-lime">
-                {s.n}
+        <div className="lp-caps">
+          {capabilities.map((c, i) => (
+            <div key={c.title} className="lp-cap lp-reveal" style={{ transitionDelay: `${(i % 3) * 70}ms` }}>
+              <div className="lp-cico" aria-hidden>
+                <CapIcon name={c.icon} />
               </div>
-              <h3 className="mt-4 text-base font-semibold text-[#f5f0e8]">{s.title}</h3>
-              <p className="mt-2 text-sm leading-relaxed text-muted">{s.body}</p>
+              <h3>{c.title}</h3>
+              <p>{c.body}</p>
             </div>
           ))}
         </div>
-
-        <Link
-          href={PRIMARY_CTA.href}
-          className="mt-6 inline-flex rounded-xl bg-lime px-5 py-3 text-sm font-bold text-white transition-all hover:bg-[#64131f] active:scale-[0.98]"
-        >
-          {PRIMARY_CTA.label}
-        </Link>
       </div>
     </section>
   );
 }
 
-/* -------------------------------------------------------------------------- */
-/* 5. Benefits / Outcomes                                                      */
-/* -------------------------------------------------------------------------- */
-
-const benefits = [
-  {
-    title: "Catch repeat patterns early",
-    body: "See the retry loops, edit-thrash, and context bloat that quietly recur across your agent runs.",
-  },
-  {
-    title: "Turn lessons into portable rules",
-    body: "Specific, evidence-backed rules that travel with your project — not advice that gets forgotten next session.",
-  },
-  {
-    title: "Prove whether rules helped",
-    body: "Compare a follow-up run against the original and watch the behavioral metrics move, described honestly.",
-  },
-  {
-    title: "Keep your rule set clean",
-    body: "Fewer, sharper rules. Promote what works, retire what doesn't, and avoid the stale-rules pile-up.",
-  },
-];
-
-function Benefits() {
+function CapIcon({ name }: { name: string }) {
+  const paths: Record<string, React.ReactNode> = {
+    shield: <path d="M9 2.5 4 4.2v4.3c0 3 2.1 5.2 5 6.5 2.9-1.3 5-3.5 5-6.5V4.2z" />,
+    scale: <><path d="M9 3v12M4 15h10" /><path d="M9 4 4.5 9h9zM4.5 9a2.5 2.5 0 0 0 5 0M13.5 9 9 4M9 4l4.5 5a2.5 2.5 0 0 1-5 0" /></>,
+    rule: <><rect x="3.5" y="3.5" width="11" height="11" rx="2" /><path d="m6 9 1.6 1.6L12 6.5" /></>,
+    export: <><path d="M9 11V3m0 0L6 6m3-3 3 3" /><path d="M3.5 11.5V14h11v-2.5" /></>,
+    compare: <><path d="M9 3v12" /><rect x="3" y="6" width="4" height="6" rx="1" /><rect x="11" y="4.5" width="4" height="9" rx="1" /></>,
+    health: <path d="M2.5 9h3l1.5-4 2.5 8 1.5-4h4" />,
+  };
   return (
-    <section className="border-t border-[#1a1a1a] px-6 py-20">
-      <div className="mx-auto max-w-6xl">
-        <div className="mb-10 max-w-3xl">
-          <Eyebrow>Outcomes</Eyebrow>
-          <h2 className="text-3xl font-bold tracking-tight sm:text-4xl">What you get out of it.</h2>
-        </div>
+    <svg width="18" height="18" viewBox="0 0 18 18" fill="none" stroke="currentColor" strokeWidth="1.35" strokeLinecap="round" strokeLinejoin="round">
+      {paths[name]}
+    </svg>
+  );
+}
 
-        <div className="grid gap-4 sm:grid-cols-2">
-          {benefits.map((b) => (
-            <div key={b.title} className="home-card flex gap-4 rounded-xl border border-[#222] bg-[#0d0d0d] p-6">
-              <div className="mt-1 h-2 w-2 shrink-0 rounded-full bg-lime" aria-hidden />
-              <div>
-                <h3 className="text-base font-semibold text-[#f5f0e8]">{b.title}</h3>
-                <p className="mt-1 text-sm leading-relaxed text-muted">{b.body}</p>
-              </div>
-            </div>
-          ))}
+/* -------------------------------------------------------------------------- */
+/* Assurance                                                                  */
+/* -------------------------------------------------------------------------- */
+
+function Assurance() {
+  return (
+    <section className="lp-section">
+      <div className="lp-wrap lp-quote lp-reveal">
+        <div className="lp-eyebrow" style={{ justifyContent: "center", marginBottom: 22 }}>
+          <span className="lp-tick" aria-hidden />
+          The standard of proof
         </div>
+        <blockquote>
+          OathLock evaluates evidence. It never guarantees improvement or claims a rule is proven —
+          usage and quality are only reported when the run carries real metadata and objective signals.
+        </blockquote>
+        <div className="lp-cite">Auth · RLS · redaction · human approval — never bypassed</div>
       </div>
     </section>
   );
 }
 
 /* -------------------------------------------------------------------------- */
-/* 6. Final CTA                                                                */
+/* Final CTA                                                                  */
 /* -------------------------------------------------------------------------- */
 
 function FinalCTA() {
   return (
-    <section className="border-t border-[#1a1a1a] px-6 py-24">
-      <div className="mx-auto max-w-3xl text-center">
-        <Eyebrow>Get started</Eyebrow>
-        <h2 className="text-3xl font-bold tracking-tight sm:text-4xl">
-          Make every coding session improve the next one.
+    <section className="lp-final">
+      <div className="lp-wrap lp-reveal">
+        <div className="lp-eyebrow" style={{ justifyContent: "center", marginBottom: 20 }}>
+          <span className="lp-tick" aria-hidden />
+          Enter the record
+        </div>
+        <h2 className="lp-h2" style={{ marginInline: "auto", maxWidth: "20ch" }}>
+          Make every run answer for itself.
         </h2>
-        <p className="mx-auto mt-4 max-w-xl text-sm leading-relaxed text-muted sm:text-base">
-          Analyze a session, generate evidence-backed rules, export them into your workflow, and compare
-          your next run. No instrumentation, no setup.
+        <p className="lp-sub" style={{ marginInline: "auto", maxWidth: "40rem" }}>
+          Seal a session, bind the rules it earns, and hold your next run to them. No instrumentation,
+          no setup — just a record you can trust.
         </p>
-        <div className="mt-8 flex flex-col items-center justify-center gap-3 sm:flex-row">
-          <Link
-            href={PRIMARY_CTA.href}
-            className="inline-flex items-center justify-center rounded-xl bg-lime px-6 py-3 text-sm font-bold text-white shadow-[0_8px_24px_rgb(80_10_22/0.28)] transition-all hover:bg-[#64131f] active:scale-[0.98]"
-          >
-            {PRIMARY_CTA.label}
+        <div className="lp-cta-row" style={{ marginTop: 30 }}>
+          <Link href={CTA_PRIMARY.href} className="lp-btn lp-btn-primary">
+            {CTA_PRIMARY.label} <span className="lp-kbd">⌘S</span>
           </Link>
-          <Link
-            href={SECONDARY_CTA.href}
-            className="inline-flex items-center justify-center rounded-xl border border-[#333] px-6 py-3 text-sm font-semibold text-white transition-all hover:border-[#444] hover:bg-[#111] active:scale-[0.98]"
-          >
-            {SECONDARY_CTA.label}
+          <Link href={CTA_CONNECT.href} className="lp-btn lp-btn-ghost">
+            {CTA_CONNECT.label}
           </Link>
         </div>
       </div>

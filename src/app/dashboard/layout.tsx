@@ -1,7 +1,7 @@
 import { redirect } from "next/navigation";
 import ProductShell from "@/components/product/ProductShell";
 import { createClient } from "@/lib/supabase/server";
-import { listProjects } from "@/lib/projects-service";
+import { getCurrentWorkspacePlanUsage, listProjects } from "@/lib/projects-service";
 import { getActiveProjectId } from "@/lib/active-project";
 
 export const dynamic = "force-dynamic";
@@ -16,7 +16,10 @@ export default async function DashboardLayout({ children }: { children: React.Re
 
   // Workspaces for the switcher. Best-effort: a failure here must not block the
   // app, so we fall back to an empty list and let the shell show a default.
-  const projects = await listProjects().catch(() => []);
+  const [projects, workspaceUsage] = await Promise.all([
+    listProjects().catch(() => []),
+    getCurrentWorkspacePlanUsage().catch(() => null),
+  ]);
   const activeCookie = await getActiveProjectId();
   // Resolve the active workspace: the cookie if still valid, else the first project.
   const activeProjectId =
@@ -29,6 +32,7 @@ export default async function DashboardLayout({ children }: { children: React.Re
       userId={user.id}
       projects={projects}
       activeProjectId={activeProjectId}
+      workspaceUsage={workspaceUsage}
     >
       {children}
     </ProductShell>

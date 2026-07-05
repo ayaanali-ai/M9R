@@ -191,7 +191,7 @@ export default function FullChainDemoPage() {
               <p className="mt-2 max-w-2xl text-sm leading-relaxed text-muted">
                 Request a Chain-of-Custody Audit. The current evidence-backed canonical sample
                 remains available at{" "}
-                <Link href="/report/sample" className="text-lime hover:underline">
+                <Link href="/analyze" className="text-lime hover:underline">
                   /report/sample
                 </Link>
                 .
