@@ -3,6 +3,11 @@ import { Geist, Geist_Mono, Bricolage_Grotesque } from "next/font/google";
 import "./globals.css";
 import AmbientBackground from "@/components/AmbientBackground";
 
+const siteUrl = "https://oathlock.vercel.app";
+const title = "OathLock — Repo control for AI coding agents";
+const description = "Rules before the run. Evidence after the run. Review record before trust.";
+const ogImage = `${siteUrl}/og.png`;
+
 const geistSans = Geist({
   variable: "--font-geist-sans",
   subsets: ["latin"],
@@ -26,23 +31,29 @@ const bricolage = Bricolage_Grotesque({
 });
 
 export const metadata: Metadata = {
-  metadataBase: new URL("https://oathlock.vercel.app"),
-  title: "OathLock — Know exactly what your AI agents did",
-  description:
-    "Turn any agent run into a forensic Blackbox Report. Find cost waste, catch retry spirals, and capture fixes as persistent prevention rules.",
+  metadataBase: new URL(siteUrl),
+  title,
+  description,
   openGraph: {
-    title: "OathLock — Know exactly what your AI agents did",
-    description:
-      "Turn any agent run into a forensic Blackbox Report. Find cost waste, catch retry spirals, and capture fixes as persistent prevention rules.",
+    title,
+    description,
     type: "website",
-    url: "https://oathlock.vercel.app",
+    url: siteUrl,
     siteName: "OathLock",
+    images: [
+      {
+        url: ogImage,
+        width: 1200,
+        height: 630,
+        alt: "OathLock — Repo control for AI coding agents",
+      },
+    ],
   },
   twitter: {
     card: "summary_large_image",
-    title: "OathLock — Know exactly what your AI agents did",
-    description:
-      "Turn any agent run into a forensic Blackbox Report. Find cost waste, catch retry spirals, and capture fixes as persistent prevention rules.",
+    title,
+    description,
+    images: [ogImage],
     creator: "@oathlockdev",
   },
 };
