@@ -29,6 +29,7 @@ import {
   generateAgentToken,
   generateSetupCode,
   hashSecret,
+  sanitizeString,
   setupCodeMatches,
   buildClaimUrl,
   claimExpiry,
@@ -337,6 +338,95 @@ export interface AuthedAgent {
   connectionId: string;
   workspaceId: string;
   scopes: string[];
+}
+
+export interface DisconnectAgentConnectionResult {
+  ok: true;
+  connection_id: string;
+  status: "revoked";
+  already_disconnected: boolean;
+  tokens_revoked: number;
+}
+
+async function revokeAgentConnection(
+  connectionId: string,
+  alreadyDisconnected: boolean,
+): Promise<DisconnectAgentConnectionResult> {
+  const now = new Date().toISOString();
+  const db = requireService();
+
+  if (!alreadyDisconnected) {
+    const { error: connectionError } = await db
+      .from("agent_connections")
+      .update({ status: "revoked", revoked_at: now })
+      .eq("id", connectionId);
+    if (connectionError) {
+      console.error("disconnectAgentConnection connection update failed:", connectionError.message, connectionError.code);
+      throw new AgentJoinError("Could not disconnect this agent.", "DISCONNECT_FAILED", 500);
+    }
+  }
+
+  const { data: revokedTokens, error: tokenError } = await db
+    .from("agent_tokens")
+    .update({ revoked_at: now })
+    .eq("connection_id", connectionId)
+    .select("id");
+  if (tokenError) {
+    console.error("disconnectAgentConnection token update failed:", tokenError.message, tokenError.code);
+    throw new AgentJoinError("Agent was disconnected, but token revocation could not be confirmed.", "TOKEN_REVOKE_FAILED", 500);
+  }
+
+  return {
+    ok: true,
+    connection_id: connectionId,
+    status: "revoked",
+    already_disconnected: alreadyDisconnected,
+    tokens_revoked: revokedTokens?.length ?? 0,
+  };
+}
+
+/**
+ * Disconnect a coding agent from the dashboard. This is a server-side
+ * revocation: the connection stops being active and all tokens for that
+ * connection are marked revoked. Historical runs/sessions/review records remain.
+ */
+export async function disconnectAgentConnection(rawConnectionId: string): Promise<DisconnectAgentConnectionResult> {
+  const connectionId = sanitizeString(rawConnectionId, 80);
+  if (!connectionId) {
+    throw new AgentJoinError("Connection id is required.", "BAD_REQUEST", 400);
+  }
+
+  const cookieDb = await createClient();
+  if (!cookieDb) throw new AgentJoinError("OathLock is not configured.", "DB_NOT_CONFIGURED", 503);
+  const {
+    data: { user },
+  } = await cookieDb.auth.getUser();
+  if (!user) throw new AgentJoinError("Sign in to disconnect this agent.", "UNAUTHENTICATED", 401);
+
+  const { data: connection, error: lookupError } = await cookieDb
+    .from("agent_connections")
+    .select("id, workspace_id, status")
+    .eq("id", connectionId)
+    .maybeSingle();
+
+  if (lookupError) {
+    console.error("disconnectAgentConnection lookup failed:", lookupError.message, lookupError.code);
+    throw new AgentJoinError("Could not resolve agent connection.", "CONNECTION_LOOKUP_FAILED", 500);
+  }
+  if (!connection) {
+    throw new AgentJoinError("Agent connection was not found.", "NOT_FOUND", 404);
+  }
+
+  return revokeAgentConnection(connectionId, connection.status === "revoked");
+}
+
+/** Disconnect the current Bearer-token connection from the CLI. */
+export async function disconnectAuthenticatedAgent(agent: AuthedAgent): Promise<DisconnectAgentConnectionResult> {
+  const connectionId = sanitizeString(agent.connectionId, 80);
+  if (!connectionId) {
+    throw new AgentJoinError("Connection id is required.", "BAD_REQUEST", 400);
+  }
+  return revokeAgentConnection(connectionId, false);
 }
 
 /** Extract a Bearer token from an Authorization header value. */

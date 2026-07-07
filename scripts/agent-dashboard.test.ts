@@ -58,6 +58,9 @@ const PAGE = "src/app/dashboard/agents/page.tsx";
 const WORKSPACE = "src/components/product/AgentWorkspaceClient.tsx";
 const DATA = "src/lib/agent-workspace-data.ts";
 const SHELL = "src/components/product/ProductShell.tsx";
+const JOIN_SERVICE = "src/lib/agent-join-service.ts";
+const DISCONNECT_ROUTE = "src/app/api/agent/connections/[id]/disconnect/route.ts";
+const CLI_DISCONNECT_ROUTE = "src/app/api/agent/disconnect/route.ts";
 
 const ACTIVE_PREFLIGHT_RULE: PreflightRule = {
   id: "rule-active-auth",
@@ -1169,6 +1172,65 @@ test("run start keeps the Bearer-token CLI path and adds a cookie-scoped dashboa
   assert.match(route, /\.eq\("id", connectionId\)/);
   assert.match(route, /\.eq\("status", "active"\)/);
   assert.match(route, /startAgentRun\(\{\s*connectionId:/);
+});
+
+test("disconnect route revokes a coding agent server-side without deleting audit history", () => {
+  const route = read(DISCONNECT_ROUTE);
+  const svc = read(JOIN_SERVICE);
+  assert.match(route, /POST\(_req: Request, \{ params \}: \{ params: Promise<\{ id: string \}> \}\)/);
+  assert.match(route, /disconnectAgentConnection\(id\)/);
+  assert.match(svc, /export async function disconnectAgentConnection/);
+  assert.match(svc, /createClient\(\)/, "human dashboard path must authenticate through the cookie client");
+  assert.match(svc, /auth\.getUser\(\)/);
+  assert.match(svc, /\.from\("agent_connections"\)[\s\S]*\.select\("id, workspace_id, status"\)[\s\S]*\.eq\("id", connectionId\)/);
+  assert.match(svc, /\.from\("agent_connections"\)[\s\S]*\.update\(\{ status: "revoked", revoked_at: now \}\)[\s\S]*\.eq\("id", connectionId\)/);
+  assert.match(svc, /\.from\("agent_tokens"\)[\s\S]*\.update\(\{ revoked_at: now \}\)[\s\S]*\.eq\("connection_id", connectionId\)/);
+  assert.ok(!/from\("agent_runs"\)[\s\S]*\.delete\(/.test(svc), "disconnect must preserve historical runs");
+  assert.ok(!/from\("agent_sessions"\)[\s\S]*\.delete\(/.test(svc), "disconnect must preserve submitted evidence metadata");
+  assert.ok(!/from\("agent_run_events"\)[\s\S]*\.delete\(/.test(svc), "disconnect must preserve run events and review records");
+});
+
+test("revoked connections and tokens cannot use existing Bearer token paths", () => {
+  const svc = read(JOIN_SERVICE);
+  assert.match(svc, /\.select\("id, connection_id, workspace_id, scopes, expires_at, revoked_at"\)/);
+  assert.match(svc, /if \(data\.revoked_at\) return null/);
+  assert.match(svc, /\.from\("agent_connections"\)[\s\S]*\.select\("status"\)[\s\S]*\.eq\("id", data\.connection_id\)/);
+  assert.match(svc, /if \(!conn \|\| conn\.status !== "active"\) return null/);
+  for (const routePath of [
+    "src/app/api/agent/rules/route.ts",
+    "src/app/api/agent/run/start/route.ts",
+    "src/app/api/agent/run/status/route.ts",
+    "src/app/api/agent/session/route.ts",
+  ]) {
+    assert.match(read(routePath), /authenticateAgent/, `${routePath} must use server-side token authentication`);
+  }
+});
+
+test("CLI disconnect route revokes the current bearer-token connection without deleting history", () => {
+  const route = read(CLI_DISCONNECT_ROUTE);
+  const svc = read(JOIN_SERVICE);
+  assert.match(route, /bearerFrom\(req\.headers\.get\("authorization"\)\)/);
+  assert.match(route, /authenticateAgent\(token\)/);
+  assert.match(route, /Invalid or missing agent token/);
+  assert.match(route, /disconnectAuthenticatedAgent\(agent\)/);
+  assert.match(svc, /export async function disconnectAuthenticatedAgent\(agent: AuthedAgent\)/);
+  assert.match(svc, /revokeAgentConnection\(connectionId/);
+  assert.ok(!/from\("agent_runs"\)[\s\S]*\.delete\(/.test(route + svc), "CLI disconnect must preserve historical runs");
+  assert.ok(!/from\("agent_sessions"\)[\s\S]*\.delete\(/.test(route + svc), "CLI disconnect must preserve submitted evidence metadata");
+  assert.ok(!/from\("agent_run_events"\)[\s\S]*\.delete\(/.test(route + svc), "CLI disconnect must preserve run events and review records");
+});
+
+test("dashboard exposes a confirmed Disconnect coding agent action without leaking token fields", () => {
+  const workspace = read(WORKSPACE);
+  const page = read(PAGE);
+  const route = read(DISCONNECT_ROUTE);
+  assert.match(workspace, /Disconnect coding agent/);
+  assert.match(workspace, /disconnectAgent/);
+  assert.match(workspace, /confirm\(DISCONNECT_AGENT_CONFIRM\)/);
+  assert.match(workspace, /fetch\(`\/api\/agent\/connections\/\$\{agent\.connectionId\}\/disconnect`/);
+  assert.match(workspace, /router\.refresh\(\)/);
+  assert.match(page, /\.eq\("status", "active"\)/, "revoked connections must not appear as connected agents");
+  assert.ok(!/token_hash|one_time_token|setup_code|claim_url|Bearer/.test(workspace + route), "disconnect UI/route must not expose token or claim fields");
 });
 
 test("dashboard run start reruns preflight server-side and rejects blocked tasks", () => {

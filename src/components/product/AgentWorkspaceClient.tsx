@@ -26,6 +26,7 @@ type Tab = "now" | "runs" | "evidence" | "rules" | "proof";
 const DELETE_DRAFT_CONFIRM = "Delete this draft? The draft will be removed.";
 const ARCHIVE_RULE_CONFIRM = "Archive this active rule? It will stop being returned to agents.";
 const RESTORE_RULE_CONFIRM = "Restore this archived rule? It returns to review and must be promoted again before agents can load it.";
+const DISCONNECT_AGENT_CONFIRM = "Disconnect this coding agent? Existing local tokens for this agent will be revoked. Historical runs, evidence, Run Passports, and review decisions will be preserved.";
 
 const TABS: Array<{ key: Tab; label: string }> = [
   { key: "now", label: "Now" },
@@ -381,6 +382,29 @@ function AgentDetail({ agent, tab, activeRules, archivedRules, proof, demoProof,
   proof: { baseline_run_id: string; later_run_id: string; honest_verdict: string } | null;
   demoProof: DemoProofView; demoLabel: string;
 }) {
+  const router = useRouter();
+  const [disconnectBusy, setDisconnectBusy] = useState(false);
+  const [disconnectError, setDisconnectError] = useState<string | null>(null);
+
+  async function disconnectAgent() {
+    if (!agent.connectionId || disconnectBusy) return;
+    if (!confirm(DISCONNECT_AGENT_CONFIRM)) return;
+    setDisconnectBusy(true);
+    setDisconnectError(null);
+    try {
+      const res = await fetch(`/api/agent/connections/${agent.connectionId}/disconnect`, {
+        method: "POST",
+      });
+      const json = (await res.json().catch(() => ({}))) as { error?: string };
+      if (!res.ok) throw new Error(json.error || "Could not disconnect this coding agent.");
+      router.refresh();
+    } catch (err) {
+      setDisconnectError(err instanceof Error ? err.message : "Could not disconnect this coding agent.");
+    } finally {
+      setDisconnectBusy(false);
+    }
+  }
+
   return (
     <div>
       <div className="flex flex-wrap items-center justify-between gap-2">
@@ -392,9 +416,17 @@ function AgentDetail({ agent, tab, activeRules, archivedRules, proof, demoProof,
               : <span>Not connected</span>}
           </div>
         </div>
-        <ReadinessBadge readiness={agent.readiness} />
+        <div className="flex flex-wrap items-center gap-2">
+          <ReadinessBadge readiness={agent.readiness} />
+          {agent.connected && (
+            <Button type="button" variant="secondary" size="sm" onClick={() => void disconnectAgent()} disabled={disconnectBusy}>
+              {disconnectBusy ? "Disconnecting" : "Disconnect coding agent"}
+            </Button>
+          )}
+        </div>
       </div>
 
+      {disconnectError && <p role="alert" className="mt-2 text-[11px] text-red-300/85">{disconnectError}</p>}
       {!agent.connected && <NotConnected agentKey={agent.key} setupCommand={agent.setupCommand} />}
 
       <WorkflowSteps agent={agent} />

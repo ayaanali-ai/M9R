@@ -3,6 +3,7 @@
  * ----------------------------------------------------------------------------
  * A small, repo-local CLI that lets a developer or coding agent:
  *   - `oathlock init`                       connect a workspace (human-approved)
+ *   - `oathlock disconnect`                 revoke connection + clear local volatile files
  *   - `oathlock rules`                      fetch active workspace rules
  *   - `oathlock submit-session <f> --approved`  submit an approved/redacted session
  *   - `oathlock doctor`                     check local setup + API reachability
@@ -38,6 +39,7 @@ export interface CliDeps {
   fetch: typeof fetch;
   readFile(path: string): Promise<string>;
   writeFile(path: string, data: string): Promise<void>;
+  removeFile?(path: string): Promise<void>;
   mkdir(path: string): Promise<void>;
   fileExists(path: string): Promise<boolean>;
   out(line: string): void;
@@ -142,6 +144,17 @@ async function readLocal(deps: CliDeps): Promise<LocalState | null> {
 async function writeJson(deps: CliDeps, path: string, value: unknown): Promise<void> {
   await deps.mkdir(join(deps.cwd, OATHLOCK_DIR));
   await deps.writeFile(path, JSON.stringify(value, null, 2) + "\n");
+}
+
+async function removeExistingFile(deps: CliDeps, path: string): Promise<boolean> {
+  try {
+    if (!(await deps.fileExists(path))) return false;
+    if (!deps.removeFile) return false;
+    await deps.removeFile(path);
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 interface RunState {
@@ -920,6 +933,35 @@ async function cmdDoctor(deps: CliDeps): Promise<number> {
   return failed ? 1 : 0;
 }
 
+async function cmdDisconnect(deps: CliDeps): Promise<number> {
+  const base = apiBase(deps.env);
+  const local = await readLocal(deps);
+  if (!local?.token) {
+    deps.err("No local OathLock connection found.");
+    return 1;
+  }
+
+  const res = await apiFetch(deps, `${base}/api/agent/disconnect`, {
+    method: "POST",
+    headers: { authorization: `Bearer ${local.token}` },
+  });
+  const serverDisconnected = res.ok;
+  deps.out(`server disconnected: ${serverDisconnected ? "yes" : "no"}`);
+  if (!serverDisconnected) {
+    deps.err(`server error: ${describeFailure(res, local.token)}`);
+  }
+
+  const localTokenRemoved = await removeExistingFile(deps, localPath(deps.cwd));
+  const runCacheRemoved = await removeExistingFile(deps, runPath(deps.cwd));
+  const rulesCacheRemoved = await removeExistingFile(deps, rulesPath(deps.cwd));
+
+  deps.out(`local token removed: ${localTokenRemoved ? "yes" : "no"}`);
+  deps.out(`run cache removed: ${runCacheRemoved ? "yes" : "no"}`);
+  deps.out(`rules cache removed: ${rulesCacheRemoved ? "yes" : "no"}`);
+
+  return serverDisconnected && localTokenRemoved ? 0 : 1;
+}
+
 // ---------------------------------------------------------------------------
 // Entry
 // ---------------------------------------------------------------------------
@@ -930,6 +972,7 @@ Usage:
   oathlock init                              Connect this workspace (one-time, human-approved)
   oathlock init --force                      Force a new claim even if already connected
   oathlock doctor                            Check local setup + API reachability
+  oathlock disconnect                        Revoke this connection and remove local volatile files
   oathlock run start --task "..."            Start a visible run (shows in the dashboard)
   oathlock rules                             Fetch active workspace rules
   oathlock run status --phase "..."          Report the current phase to the dashboard
@@ -966,6 +1009,8 @@ export async function run(argv: string[], deps: CliDeps): Promise<number> {
       return cmdSubmitSession(deps, parsed);
     case "doctor":
       return cmdDoctor(deps);
+    case "disconnect":
+      return cmdDisconnect(deps);
     case undefined:
     case "help":
     case "--help":

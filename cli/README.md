@@ -41,6 +41,13 @@ If a workspace is already connected, `npx oathlock init` won't create a new clai
 it tells you the workspace is connected and points you to `doctor`/`rules`. Use
 `npx oathlock init --force` only to deliberately start a brand-new connection.
 
+To revoke this workspace's local agent connection and remove transient local
+state:
+
+```bash
+npx --yes oathlock@latest disconnect
+```
+
 Requires Node.js >= 18.
 
 ## Commands
@@ -75,6 +82,36 @@ Checks local setup and API reachability without changing anything: confirms
 
 ```bash
 npx oathlock doctor
+```
+
+### `disconnect`
+
+Revokes the current Bearer-token connection when the server can authenticate the
+saved local token, then removes local volatile files:
+`.oathlock/local.json`, `.oathlock/run.json`, and `.oathlock/rules.json`.
+
+If there is no local token, it exits non-zero with:
+
+```text
+No local OathLock connection found.
+```
+
+The command never prints the token. It reports server and local cleanup
+separately:
+
+```text
+server disconnected: yes
+local token removed: yes
+run cache removed: yes
+rules cache removed: yes
+```
+
+If server revocation fails, it prints `server disconnected: no` plus a redacted
+error message. It does not claim server disconnection unless the server call
+succeeds.
+
+```bash
+npx --yes oathlock@latest disconnect
 ```
 
 ### `run start` / `run status`

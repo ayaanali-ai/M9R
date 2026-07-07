@@ -67,6 +67,10 @@ function makeDeps(opts: {
     writeFile: async (p, data) => {
       files.set(p, data);
     },
+    removeFile: async (p) => {
+      if (!files.has(p)) throw new Error(`ENOENT: ${p}`);
+      files.delete(p);
+    },
     mkdir: async () => {},
     fileExists: async (p) => files.has(p),
     out: (l) => out.push(l),
@@ -722,6 +726,111 @@ test("doctor fails cleanly when there is no token", async () => {
   assert.match(text, /\[FAIL\] .*local\.json exists/);
   assert.match(text, /\[FAIL\] token present/);
   assert.equal(requests.length, 0, "doctor must not call the API without a token");
+});
+
+// ---------------------------------------------------------------------------
+// disconnect: server revocation + local cleanup
+// ---------------------------------------------------------------------------
+
+test("disconnect refuses cleanly without a local token", async () => {
+  const { deps, err, requests } = makeDeps({});
+
+  const code = await run(["disconnect"], deps);
+
+  assert.equal(code, 1);
+  assert.equal(err.join("\n"), "No local OathLock connection found.");
+  assert.equal(requests.length, 0, "disconnect must not contact the API without a token");
+});
+
+test("disconnect revokes the current server connection and removes local volatile files", async () => {
+  const TOKEN = "oak_disconnect_TOKEN_1234";
+  const { deps, files, requests, out, err } = makeDeps({
+    files: {
+      [localPath(CWD)]: JSON.stringify({ token: TOKEN, scopes: ["rules:read"] }),
+      [rulesPath(CWD)]: JSON.stringify({ rules: [{ id: "r1" }] }),
+      [join(CWD, ".oathlock", "run.json")]: JSON.stringify({ run_id: "run-1" }),
+      [configPath(CWD)]: JSON.stringify({ api_url: "https://example.test" }),
+    },
+    router: (url) =>
+      url.includes("/api/agent/disconnect")
+        ? jsonResponse(200, { ok: true, status: "revoked", connection_id: "conn-1" })
+        : jsonResponse(404, { error: "unexpected route" }),
+  });
+
+  const code = await run(["disconnect"], deps);
+
+  assert.equal(code, 0);
+  assert.equal(requests.length, 1);
+  assert.match(requests[0].url, /\/api\/agent\/disconnect$/);
+  assert.equal((requests[0].init!.headers as Record<string, string>).authorization, `Bearer ${TOKEN}`);
+  assert.equal(files.has(localPath(CWD)), false, "local token file must be removed");
+  assert.equal(files.has(join(CWD, ".oathlock", "run.json")), false, "run cache must be removed");
+  assert.equal(files.has(rulesPath(CWD)), false, "rules cache must be removed");
+  assert.equal(files.has(configPath(CWD)), true, "non-secret config metadata is not volatile cleanup");
+
+  const text = out.join("\n");
+  assert.match(text, /server disconnected: yes/);
+  assert.match(text, /local token removed: yes/);
+  assert.match(text, /run cache removed: yes/);
+  assert.match(text, /rules cache removed: yes/);
+  assert.ok(!text.includes(TOKEN), "disconnect must not print the token");
+  assert.ok(!err.join("\n").includes(TOKEN), "disconnect errors must not print the token");
+});
+
+test("disconnect reports server failure honestly while still removing local files", async () => {
+  const TOKEN = "oak_disconnect_FAIL_5678";
+  const { deps, files, out, err } = makeDeps({
+    files: {
+      [localPath(CWD)]: JSON.stringify({ token: TOKEN }),
+      [rulesPath(CWD)]: JSON.stringify({ rules: [] }),
+      [join(CWD, ".oathlock", "run.json")]: JSON.stringify({ run_id: "run-fail" }),
+    },
+    router: () => jsonResponse(500, { error: `server could not revoke ${TOKEN}` }),
+  });
+
+  const code = await run(["disconnect"], deps);
+
+  assert.equal(code, 1);
+  assert.equal(files.has(localPath(CWD)), false, "local token file should still be removed");
+  assert.equal(files.has(join(CWD, ".oathlock", "run.json")), false, "run cache should still be removed");
+  assert.equal(files.has(rulesPath(CWD)), false, "rules cache should still be removed");
+
+  const output = out.join("\n");
+  const errors = err.join("\n");
+  assert.match(output, /server disconnected: no/);
+  assert.doesNotMatch(output, /server disconnected: yes/);
+  assert.match(output, /local token removed: yes/);
+  assert.match(output, /run cache removed: yes/);
+  assert.match(output, /rules cache removed: yes/);
+  assert.match(errors, /server error: HTTP 500: server could not revoke oak_\*\*\*REDACTED\*\*\*/);
+  assert.ok(!`${output}\n${errors}`.includes(TOKEN), "token must be redacted from all disconnect output");
+});
+
+test("CLI bearer commands fail safely when a revoked token is rejected by the server", async () => {
+  const TOKEN = "oak_revoked_TOKEN_9999";
+  const sessionPath = join(CWD, "session.md");
+  const files = {
+    [localPath(CWD)]: JSON.stringify({ token: TOKEN }),
+    [join(CWD, ".oathlock", "run.json")]: JSON.stringify({ run_id: "run-revoked" }),
+    [sessionPath]: "# redacted session",
+  };
+
+  const rejected: Router = () => jsonResponse(401, { error: "Invalid or missing agent token." });
+  const cases: Array<{ argv: string[]; label: string }> = [
+    { argv: ["rules"], label: "rules failed" },
+    { argv: ["run", "start", "--task", "x"], label: "run start failed" },
+    { argv: ["run", "status", "--phase", "reading"], label: "run status failed" },
+    { argv: ["submit-session", "session.md", "--approved"], label: "submit-session failed" },
+  ];
+
+  for (const c of cases) {
+    const { deps, err, out } = makeDeps({ files, router: rejected });
+    const code = await run(c.argv, deps);
+    const combined = `${out.join("\n")}\n${err.join("\n")}`;
+    assert.equal(code, 1, `${c.argv.join(" ")} must fail when the server rejects the token`);
+    assert.match(combined, new RegExp(`${c.label}: HTTP 401: Invalid or missing agent token\\.`));
+    assert.ok(!combined.includes(TOKEN), `${c.argv.join(" ")} must not print the token`);
+  }
 });
 
 // ---------------------------------------------------------------------------

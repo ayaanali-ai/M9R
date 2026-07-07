@@ -9,11 +9,12 @@
  * Run it via the package script:
  *   npm run oathlock -- doctor
  *   npm run oathlock -- init
+ *   npm run oathlock -- disconnect
  *   npm run oathlock -- rules
  *   npm run oathlock -- submit-session oathlock-session.md --approved
  */
 
-import { mkdir, readFile, writeFile, access } from "node:fs/promises";
+import { mkdir, readFile, writeFile, access, unlink } from "node:fs/promises";
 import { spawn } from "node:child_process";
 import { platform } from "node:os";
 
@@ -39,6 +40,7 @@ const deps: CliDeps = {
   fetch: globalThis.fetch,
   readFile: (p) => readFile(p, "utf8"),
   writeFile: (p, data) => writeFile(p, data, "utf8"),
+  removeFile: (p) => unlink(p),
   mkdir: async (p) => {
     await mkdir(p, { recursive: true });
   },
