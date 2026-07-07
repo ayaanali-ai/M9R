@@ -40,10 +40,13 @@ function getFriendlyError(message: string) {
 export default function AuthForm({
   configured,
   next = "/dashboard",
+  initialNotice = null,
 }: {
   configured: boolean;
   /** Safe, same-origin relative path to land on after auth (e.g. a claim URL). */
   next?: string;
+  /** Message to show on first render, e.g. after a failed email confirmation. */
+  initialNotice?: Notice | null;
 }) {
   // Re-validate on the client so a tampered prop can never become an open redirect.
   const destination = safeRelativePath(next);
@@ -60,7 +63,7 @@ export default function AuthForm({
   const [busy, setBusy] = useState(false);
   // Which OAuth provider is mid-redirect (null = none), so we can show a spinner.
   const [oauthBusy, setOauthBusy] = useState<OAuthProvider | null>(null);
-  const [notice, setNotice] = useState<Notice | null>(null);
+  const [notice, setNotice] = useState<Notice | null>(initialNotice);
 
   const passwordIsValid = passwordChecks.every(({ test }) => test(password));
   const namesProvided = firstName.trim().length > 0 && lastName.trim().length > 0;

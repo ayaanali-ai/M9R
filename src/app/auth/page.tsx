@@ -14,13 +14,35 @@ const workspaceFeatures = [
   "Keep evidence scoped to your workspace",
 ];
 
+// Maps the ?error= code set by /auth/confirm to a friendly message. Without
+// this the user gets silently dropped on the login page after a failed or
+// expired email-confirmation link, with no explanation.
+function noticeForError(code: string | undefined) {
+  if (!code) return null;
+  if (code === "confirmation") {
+    return {
+      tone: "error" as const,
+      text: "That confirmation link is invalid or has expired. Sign in below, or create your account again to get a fresh link.",
+    };
+  }
+  if (code === "configuration") {
+    return {
+      tone: "error" as const,
+      text: "Sign-in is temporarily unavailable. Please try again shortly.",
+    };
+  }
+  return null;
+}
+
 export default async function AuthPage({
   searchParams,
 }: {
-  searchParams: Promise<{ next?: string | string[] }>;
+  searchParams: Promise<{ next?: string | string[]; error?: string | string[] }>;
 }) {
-  const { next } = await searchParams;
+  const { next, error } = await searchParams;
   const nextParam = Array.isArray(next) ? next[0] : next;
+  const errorParam = Array.isArray(error) ? error[0] : error;
+  const initialNotice = noticeForError(errorParam);
   // Where to land after auth — a safe, same-origin relative path (e.g. a claim
   // URL the human opened while signed out), falling back to /dashboard.
   const destination = safeRelativePath(nextParam);
@@ -73,7 +95,7 @@ export default async function AuthPage({
         </div>
         {/* Always-visible way back to the marketing site (top-right). */}
         <BackLink href="/" label="Back to home" className="auth-back" />
-        <AuthForm configured={Boolean(supabase)} next={destination} />
+        <AuthForm configured={Boolean(supabase)} next={destination} initialNotice={initialNotice} />
       </section>
     </main>
   );
