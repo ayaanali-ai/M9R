@@ -488,32 +488,123 @@ function AllAgentsDetail({ tab, agents, allRuns, allSessions, activeRules, archi
 // Tabs
 // ---------------------------------------------------------------------------
 
+// Tile status → LED color. Kept local so the "Now" console reads as one system.
+type TileTone = "red" | "ok" | "warn" | "steel" | "muted";
+const TILE_LED: Record<TileTone, string> = {
+  red: "var(--ol-accent)",
+  ok: "var(--ol-ok)",
+  warn: "var(--ol-warn)",
+  steel: "var(--ol-text-secondary)",
+  muted: "var(--ol-border-strong)",
+};
+
+function StatusTile({
+  label,
+  value,
+  sub,
+  tone = "muted",
+}: {
+  label: string;
+  value: React.ReactNode;
+  sub?: string;
+  tone?: TileTone;
+}) {
+  const led = TILE_LED[tone];
+  const lit = tone !== "muted" && tone !== "steel";
+  return (
+    <div className="ol-elevated" style={{ padding: "12px 14px" }}>
+      <div className="flex items-center gap-2">
+        <span
+          aria-hidden
+          style={{ width: 7, height: 7, borderRadius: "50%", background: led, boxShadow: lit ? `0 0 8px ${led}` : "none", flex: "none" }}
+        />
+        <span className="ol-plate-label">{label}</span>
+      </div>
+      <div
+        className="mt-2 text-[15px] font-medium leading-tight text-[color:var(--ol-text-primary)]"
+        style={{ letterSpacing: "-0.01em", display: "-webkit-box", WebkitLineClamp: 2, WebkitBoxOrient: "vertical", overflow: "hidden" }}
+      >
+        {value}
+      </div>
+      {sub && <div className="mt-1 text-[11px] leading-relaxed text-[color:var(--ol-text-muted)]">{sub}</div>}
+    </div>
+  );
+}
+
+function readinessTone(state: string): TileTone {
+  if (state === "ready") return "ok";
+  if (state === "mismatch") return "warn";
+  if (state === "blocked") return "red";
+  return "steel";
+}
+
+/** The one always-actionable callout — pulled out of the tile grid so the next
+ *  step reads as a directive, not another info box. */
+function NextActionBanner({ agent }: { agent: AgentView }) {
+  return (
+    <div
+      style={{
+        border: "1px solid var(--ol-accent-border)",
+        borderLeft: "2px solid var(--ol-accent)",
+        borderRadius: 6,
+        background: "var(--ol-accent-soft)",
+        padding: "12px 14px",
+      }}
+    >
+      <div className="flex items-center gap-2">
+        <span aria-hidden style={{ width: 7, height: 7, borderRadius: "50%", background: "var(--ol-accent)", boxShadow: "0 0 8px var(--ol-accent)", flex: "none" }} />
+        <span className="ol-plate-label" style={{ color: "var(--ol-accent-text)" }}>Next recommended action</span>
+      </div>
+      <p className="mt-2 text-[13px] leading-relaxed text-[color:var(--ol-text-primary)]">{nextAction(agent)}</p>
+    </div>
+  );
+}
+
 function NowTab({ agent }: { agent: AgentView }) {
   const latest = agent.runs[0];
   const latestSession = agent.sessions[0];
+  const runTone: TileTone = latest
+    ? latest.status === "completed"
+      ? "ok"
+      : latest.status === "running" || latest.status === "active"
+        ? "warn"
+        : "steel"
+    : "muted";
   return (
-    <div className="grid gap-3 sm:grid-cols-2">
-      <MiniPanel title="Current run state">
-        {latest
-          ? <p className="text-[12px] text-[color:var(--ol-text-secondary)]">{latest.task_title || "Run"} — <span className="text-[color:var(--ol-text-secondary)]">{latest.status}</span>{latest.current_phase ? `, phase: ${latest.current_phase}` : ""}</p>
-          : <p className="text-[12px] text-[color:var(--ol-text-muted)]">No runs yet.</p>}
-      </MiniPanel>
-      <MiniPanel title="Next recommended action"><p className="text-[12px] text-[color:var(--ol-text-secondary)]">{nextAction(agent)}</p></MiniPanel>
-      <MiniPanel title="Approval queue">
-        <p className="text-[12px] text-[color:var(--ol-text-secondary)]">{agent.pendingApprovals > 0 ? `${agent.pendingApprovals} rule(s) to review (see the inspector).` : "Nothing waiting on approval."}</p>
-      </MiniPanel>
-      <MiniPanel title="Active rules">
-        <p className="text-[12px] text-[color:var(--ol-text-secondary)]">{agent.activeRulesCount} active workspace rule(s) returned by <Cmd>npx oathlock rules</Cmd>.</p>
-      </MiniPanel>
-      <MiniPanel title="Latest run-linked session">
-        {latestSession
-          ? <p className="text-[12px] text-[color:var(--ol-text-secondary)]">{latestSession.summary || "Session"} · source: {latestSession.source_quality || "unknown"} · {latestSession.findings_count ?? 0} findings</p>
-          : <p className="text-[12px] text-[color:var(--ol-text-muted)]">No run-linked session yet.</p>}
-      </MiniPanel>
-      <MiniPanel title="Run B readiness">
-        <ReadinessBadge readiness={agent.readiness} />
-        <p className="mt-1 text-[11px] leading-relaxed text-[color:var(--ol-text-muted)]">{agent.readiness.detail}</p>
-      </MiniPanel>
+    <div className="grid gap-3">
+      <NextActionBanner agent={agent} />
+      <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
+        <StatusTile
+          label="Current run"
+          tone={runTone}
+          value={latest ? latest.task_title || "Run" : "No runs yet"}
+          sub={latest ? `${latest.status}${latest.current_phase ? ` · ${latest.current_phase}` : ""}` : "Start one with npx oathlock run start"}
+        />
+        <StatusTile
+          label="Approval queue"
+          tone={agent.pendingApprovals > 0 ? "warn" : "ok"}
+          value={agent.pendingApprovals > 0 ? `${agent.pendingApprovals} to review` : "Clear"}
+          sub={agent.pendingApprovals > 0 ? "Rules waiting in the inspector" : "Nothing waiting on approval"}
+        />
+        <StatusTile
+          label="Active rules"
+          tone={agent.activeRulesCount > 0 ? "red" : "muted"}
+          value={agent.activeRulesCount}
+          sub="returned by npx oathlock rules"
+        />
+        <StatusTile
+          label="Run B readiness"
+          tone={readinessTone(agent.readiness.state)}
+          value={agent.readiness.title}
+          sub={agent.readiness.detail}
+        />
+        <StatusTile
+          label="Latest session"
+          tone={latestSession ? "steel" : "muted"}
+          value={latestSession ? latestSession.summary || "Session" : "None yet"}
+          sub={latestSession ? `source: ${latestSession.source_quality || "unknown"} · ${latestSession.findings_count ?? 0} findings` : "No run-linked session yet"}
+        />
+      </div>
     </div>
   );
 }
@@ -1364,9 +1455,19 @@ function EvidenceList({ sessions }: { sessions: WsSession[] }) {
 function RulesTab({ reviewRules, activeRules, archivedRules, agent }: { reviewRules: WsRule[]; activeRules: WsRule[]; archivedRules: WsRule[]; agent?: AgentView }) {
   const router = useRouter();
   const unassigned = agent?.unassignedCandidates ?? [];
+  const [showForms, setShowForms] = useState(false);
   return (
     <div className="space-y-4">
-      <RuleDraftTools onChanged={() => router.refresh()} />
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div>
+          <div className="text-[13px] font-semibold text-[color:var(--ol-text-primary)]">Rule registry</div>
+          <p className="mt-0.5 text-[11px] text-[color:var(--ol-text-muted)]">Review, promote, and retire the rules agents load.</p>
+        </div>
+        <Button variant={showForms ? "secondary" : "primary"} size="sm" onClick={() => setShowForms((v) => !v)}>
+          {showForms ? "Close" : "New / import rules"}
+        </Button>
+      </div>
+      {showForms && <RuleDraftTools onChanged={() => router.refresh()} />}
       <div>
         <div className="mb-1 text-[12px] font-semibold text-[color:var(--ol-text-primary)]">Rules for review</div>
         <p className="mb-2 text-[11px] text-[color:var(--ol-text-muted)]">
@@ -2067,15 +2168,6 @@ function Drawer({ title, children }: { title: string; children: React.ReactNode 
   return (
     <Surface className="p-3">
       <div className="mb-2 text-[11px] font-semibold uppercase tracking-wide text-[color:var(--ol-text-muted)]">{title}</div>
-      {children}
-    </Surface>
-  );
-}
-
-function MiniPanel({ title, children }: { title: string; children: React.ReactNode }) {
-  return (
-    <Surface variant="row" className="p-3">
-      <div className="mb-1 text-[10px] uppercase tracking-wide text-[color:var(--ol-text-faint)]">{title}</div>
       {children}
     </Surface>
   );
