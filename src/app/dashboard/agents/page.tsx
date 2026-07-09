@@ -20,18 +20,15 @@ import {
   type WsSession,
   type WsRule,
 } from "@/lib/agent-workspace-data";
-import { DEMO_TWO_RUN_PROOF, DEMO_PROOF_LABEL } from "@/lib/fixtures/agent-loop-demo";
 import ReviewerDemoWorkspace from "@/components/product/ReviewerDemoWorkspace";
 import { isReviewerDemoAppMetadata } from "@/lib/reviewer-demo-access";
 
 /**
  * /dashboard/agents — the Agent Workspace command center.
  * ----------------------------------------------------------------------------
- * Organized by user workflow (agent → state → approval → rules → evidence →
- * proof → next action), not by database nouns. All data is real and owner-scoped
- * (RLS). Legacy/unlinked/synthetic data is quarantined inside the client's
- * collapsed "Advanced / legacy data" section and the synthetic toggle — never
- * shown as current activity.
+ * Organized around current and historical run records, not database nouns.
+ * Displayed data is run-linked and owner-scoped (RLS). Unlinked historical
+ * records remain stored for audit, but are omitted from the normal workspace.
  */
 
 export const dynamic = "force-dynamic";
@@ -204,12 +201,6 @@ export default async function AgentsDashboardPage() {
   const proof = trial
     ? { baseline_run_id: trial.baseline_run_id, later_run_id: trial.later_run_id, honest_verdict: trial.honest_verdict }
     : null;
-  const demoProof = {
-    rule: DEMO_TWO_RUN_PROOF.rule.title,
-    health: DEMO_TWO_RUN_PROOF.health,
-    copy: DEMO_TWO_RUN_PROOF.copy,
-  };
-
   return (
     <>
       <PageHeader
@@ -225,8 +216,6 @@ export default async function AgentsDashboardPage() {
         legacyRecommendations={legacyRules}
         legacySessions={wsLegacySessions}
         proof={proof}
-        demoProof={demoProof}
-        demoLabel={DEMO_PROOF_LABEL}
       />
 
       <p className="mt-6 text-[11px] leading-relaxed text-zinc-600">

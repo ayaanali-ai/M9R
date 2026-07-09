@@ -13,6 +13,7 @@
  */
 
 import { useEffect, useState } from "react";
+import ProductConfirmDialog from "@/components/product/ProductConfirmDialog";
 import type { WorkspaceRule } from "@/lib/workspace-rule-matching";
 import {
   RULE_TYPE_LABELS,
@@ -44,6 +45,7 @@ const SECTIONS: Array<{ status: RuleStatus; title: string; blurb: string }> = [
 ];
 
 const DELETE_DRAFT_CONFIRM = "Delete this draft? The draft will be removed.";
+const DELETE_ARCHIVED_CONFIRM = "Delete this archived rule? The archived rule will be removed from product views. Its audit history remains stored.";
 const ARCHIVE_RULE_CONFIRM = "Archive this active rule? It will stop being returned to agents.";
 const RESTORE_RULE_CONFIRM = "Restore this archived rule? It returns to review and must be promoted again before agents can load it.";
 
@@ -51,6 +53,12 @@ type State =
   | { kind: "loading" }
   | { kind: "unavailable"; message: string }
   | { kind: "ready"; rules: WorkspaceRule[] };
+
+type PendingLifecycleAction = {
+  kind: "delete" | "delete_archived" | "archive" | "restore";
+  id: string;
+  title: string;
+} | null;
 
 async function copyText(text: string) {
   try {
@@ -74,6 +82,8 @@ export default function WorkspaceRulesView() {
   const [includeReview, setIncludeReview] = useState(false);
   const [exporting, setExporting] = useState(false);
   const [exportNote, setExportNote] = useState<string | null>(null);
+  const [pendingAction, setPendingAction] = useState<PendingLifecycleAction>(null);
+  const [actionBusy, setActionBusy] = useState(false);
 
   async function load() {
     try {
@@ -128,18 +138,27 @@ export default function WorkspaceRulesView() {
   }
 
   async function deleteDraft(id: string) {
-    if (!window.confirm(DELETE_DRAFT_CONFIRM)) return false;
     return mutate(`/api/workspace-rules/${id}`, { method: "DELETE" });
   }
 
   async function archive(id: string) {
-    if (!window.confirm(ARCHIVE_RULE_CONFIRM)) return false;
     return mutate(`/api/workspace-rules/${id}/archive`, { method: "POST" });
   }
 
   async function restore(id: string) {
-    if (!window.confirm(RESTORE_RULE_CONFIRM)) return false;
     return mutate(`/api/workspace-rules/${id}/restore`, { method: "POST" });
+  }
+
+  async function confirmLifecycleAction() {
+    if (!pendingAction || actionBusy) return;
+    setActionBusy(true);
+    const completed = pendingAction.kind === "delete" || pendingAction.kind === "delete_archived"
+      ? await deleteDraft(pendingAction.id)
+      : pendingAction.kind === "archive"
+        ? await archive(pendingAction.id)
+        : await restore(pendingAction.id);
+    setActionBusy(false);
+    if (completed) setPendingAction(null);
   }
 
   async function exportRules(format: RulesFileFormat, copy = false) {
@@ -246,15 +265,42 @@ export default function WorkspaceRulesView() {
                   rule={rule}
                   onPatch={patch}
                   onPromote={promote}
-                  onDeleteDraft={deleteDraft}
-                  onArchive={archive}
-                  onRestore={restore}
+                  onDeleteDraft={(id, title) => setPendingAction({ kind: "delete", id, title })}
+                  onDeleteArchived={(id, title) => setPendingAction({ kind: "delete_archived", id, title })}
+                  onArchive={(id, title) => setPendingAction({ kind: "archive", id, title })}
+                  onRestore={(id, title) => setPendingAction({ kind: "restore", id, title })}
                 />
               ))}
             </div>
           </section>
-        );
+          );
       })}
+      <ProductConfirmDialog
+        open={pendingAction !== null}
+        title={pendingAction?.title ?? "Confirm rule action"}
+        description={
+          pendingAction?.kind === "delete"
+            ? DELETE_DRAFT_CONFIRM
+            : pendingAction?.kind === "delete_archived"
+              ? DELETE_ARCHIVED_CONFIRM
+            : pendingAction?.kind === "archive"
+              ? ARCHIVE_RULE_CONFIRM
+              : RESTORE_RULE_CONFIRM
+        }
+        confirmLabel={
+          pendingAction?.kind === "delete"
+            ? "Delete draft"
+            : pendingAction?.kind === "delete_archived"
+              ? "Delete archived rule"
+            : pendingAction?.kind === "archive"
+              ? "Archive rule"
+              : "Restore to review"
+        }
+        tone={pendingAction?.kind === "delete" || pendingAction?.kind === "delete_archived" ? "danger" : "secondary"}
+        busy={actionBusy}
+        onCancel={() => setPendingAction(null)}
+        onConfirm={() => void confirmLifecycleAction()}
+      />
     </div>
   );
 }
@@ -277,15 +323,17 @@ function RuleCard({
   onPatch,
   onPromote,
   onDeleteDraft,
+  onDeleteArchived,
   onArchive,
   onRestore,
 }: {
   rule: WorkspaceRule;
   onPatch: (id: string, body: Record<string, unknown>) => Promise<boolean>;
   onPromote: (id: string) => Promise<boolean>;
-  onDeleteDraft: (id: string) => Promise<boolean>;
-  onArchive: (id: string) => Promise<boolean>;
-  onRestore: (id: string) => Promise<boolean>;
+  onDeleteDraft: (id: string, title: string) => void;
+  onDeleteArchived: (id: string, title: string) => void;
+  onArchive: (id: string, title: string) => void;
+  onRestore: (id: string, title: string) => void;
 }) {
   const [editing, setEditing] = useState(false);
   const [draftTitle, setDraftTitle] = useState(rule.title);
@@ -371,14 +419,17 @@ function RuleCard({
         {rule.status === "needs_review" && (
           <>
             <Action onClick={() => void onPromote(rule.id)}>Promote</Action>
-            <Action onClick={() => void onDeleteDraft(rule.id)} danger>Delete</Action>
+            <Action onClick={() => onDeleteDraft(rule.id, `Delete ${rule.title}?`)} danger>Delete</Action>
           </>
         )}
         {rule.status === "active" && (
-          <Action onClick={() => void onArchive(rule.id)}>Archive</Action>
+          <Action onClick={() => onArchive(rule.id, `Archive ${rule.title}?`)}>Archive</Action>
         )}
         {rule.status === "retired" && (
-          <Action onClick={() => void onRestore(rule.id)}>Restore</Action>
+          <>
+            <Action onClick={() => onRestore(rule.id, `Restore ${rule.title}?`)}>Restore</Action>
+            <Action onClick={() => onDeleteArchived(rule.id, `Delete archived ${rule.title}?`)} danger>Delete archived rule</Action>
+          </>
         )}
         {rule.status === "low_confidence" && (
           <Action onClick={() => void onPatch(rule.id, { status: "needs_review" })}>Move to review</Action>

@@ -72,6 +72,59 @@ export interface WsRun {
   last_seen_at: string;
 }
 
+export const CURRENT_RUN_STALE_AFTER_MS = 6 * 60 * 60 * 1000;
+
+const LIVE_RUN_STATUSES = new Set(["started", "working", "waiting_for_human", "waiting"]);
+
+function runActivityMs(run: WsRun): number {
+  return Math.max(Date.parse(run.last_seen_at) || 0, Date.parse(run.started_at ?? "") || 0);
+}
+
+function runIsFresh(run: WsRun, nowMs: number): boolean {
+  const activityMs = runActivityMs(run);
+  return activityMs > 0 && nowMs - activityMs <= CURRENT_RUN_STALE_AFTER_MS;
+}
+
+export function selectCurrentRun(
+  runs: WsRun[],
+  options: { nowMs?: number; agentConnected: boolean },
+): WsRun | null {
+  if (!options.agentConnected) return null;
+  const nowMs = options.nowMs ?? Date.now();
+  return [...runs]
+    .filter((run) => LIVE_RUN_STATUSES.has(run.status) && !run.latest_session_id && runIsFresh(run, nowMs))
+    .sort((a, b) => runActivityMs(b) - runActivityMs(a))[0] ?? null;
+}
+
+export interface RunDisplayStatus {
+  label: "Active" | "Waiting" | "Stale" | "Previous" | "Review ready" | "Completed" | "Failed" | "Cancelled" | "Disconnected";
+  tone: "ok" | "warn" | "neutral" | "danger";
+}
+
+export function runDisplayStatus(
+  run: WsRun,
+  options: { currentRunId: string | null; agentConnected: boolean; nowMs?: number },
+): RunDisplayStatus {
+  const status = run.status.toLowerCase();
+  const nowMs = options.nowMs ?? Date.now();
+  if (run.latest_session_id) return { label: "Review ready", tone: "ok" };
+  if (status === "failed" || status === "error") return { label: "Failed", tone: "danger" };
+  if (status === "cancelled") return { label: "Cancelled", tone: "neutral" };
+  if (!options.agentConnected || status === "disconnected" || status === "stopped") {
+    return { label: "Disconnected", tone: "neutral" };
+  }
+  if (status === "completed" || status === "submitted" || status === "done") {
+    return { label: "Completed", tone: "neutral" };
+  }
+  if (LIVE_RUN_STATUSES.has(status) && !runIsFresh(run, nowMs)) return { label: "Stale", tone: "warn" };
+  if (run.id === options.currentRunId) {
+    return status === "waiting_for_human" || status === "waiting"
+      ? { label: "Waiting", tone: "warn" }
+      : { label: "Active", tone: "ok" };
+  }
+  return { label: "Previous", tone: "neutral" };
+}
+
 export interface WsSession {
   id: string;
   agent_kind: string | null;
@@ -132,7 +185,7 @@ export interface AgentView {
    * current run-linked evidence.
    */
   unassignedCandidates: WsRule[];
-  /** reviewRules + unassignedCandidates — everything reviewable for this agent. */
+  /** Run-linked review rules visible in the normal Agent Workspace. */
   rulesForReviewCount: number;
   /** All actionable approvals for this agent (rulesForReviewCount + others). */
   approvalCount: number;
@@ -235,7 +288,7 @@ export function buildAgentViews(input: {
     const runs = runsByKind.get(key) ?? [];
     const reviewRules = reviewByKind.get(key) ?? [];
     const unassignedCandidates = unassignedByKind.get(key) ?? [];
-    const rulesForReviewCount = reviewRules.length + unassignedCandidates.length;
+    const rulesForReviewCount = reviewRules.length;
     const approvalCount = rulesForReviewCount;
     const activeRulesCount = conn
       ? input.activeRules.filter((r) => r.workspaceId === conn.workspace_id && r.status === "active").length
@@ -283,13 +336,13 @@ export function buildWorkspaceStatus(input: {
   activeRules: WsRule[];
   /** Legacy/unlinked candidates — actionable, so they count toward approvals. */
   unassignedCandidates?: WsRule[];
+  nowMs?: number;
 }): WorkspaceStatus {
-  const activeRuns = input.runs.filter(
-    (r) => r.status === "started" || r.status === "working" || r.status === "waiting_for_human",
+  const nowMs = input.nowMs ?? Date.now();
+  const activeRuns = input.agents.filter(
+    (agent) => selectCurrentRun(agent.runs, { nowMs, agentConnected: agent.connected }) !== null,
   ).length;
-  // Reviewable = run-linked recommendations + actionable unassigned candidates.
-  // Never report 0 when promotable candidates exist anywhere on the page.
-  const reviewable = input.reviewRules.length + (input.unassignedCandidates?.length ?? 0);
+  const reviewable = input.reviewRules.length;
   return {
     connectedAgents: input.agents.filter((a) => a.connected).length,
     activeRuns,

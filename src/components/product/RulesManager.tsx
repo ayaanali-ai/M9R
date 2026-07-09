@@ -18,9 +18,11 @@
 
 import React, { useCallback, useEffect, useMemo, useState } from "react";
 import Link from "next/link";
+import ProductConfirmDialog from "@/components/product/ProductConfirmDialog";
 import type { RuleListItem } from "@/lib/rules-service";
 
 type StatusFilter = "active" | "inactive" | "all";
+const DELETE_RULE_CONFIRM = "Delete this rule? It will be removed from the workspace.";
 
 // Severity → subtle chip (mirrors the report view's restraint).
 const severityChip: Record<"low" | "medium" | "high", string> = {
@@ -41,6 +43,7 @@ export default function RulesManager() {
   // Per-row action state
   const [busyId, setBusyId] = useState<string | null>(null);
   const [editingId, setEditingId] = useState<string | null>(null);
+  const [pendingDelete, setPendingDelete] = useState<RuleListItem | null>(null);
 
   // --- Data loading --------------------------------------------------------
 
@@ -101,7 +104,6 @@ export default function RulesManager() {
   }
 
   async function removeRule(id: string) {
-    if (!confirm("Delete this rule? It will be removed from the workspace.")) return;
     setBusyId(id);
     try {
       const res = await fetch(`/api/rules/${id}`, { method: "DELETE" });
@@ -111,6 +113,7 @@ export default function RulesManager() {
         return;
       }
       setRules((prev) => prev.filter((r) => r.id !== id));
+      setPendingDelete(null);
     } finally {
       setBusyId(null);
     }
@@ -199,11 +202,22 @@ export default function RulesManager() {
                 busy={busyId === rule.id}
                 onEdit={() => setEditingId(rule.id)}
                 onToggleActive={() => patchRule(rule.id, { isActive: !rule.isActive })}
-                onDelete={() => removeRule(rule.id)}
+                onDelete={() => setPendingDelete(rule)}
               />
             ),
           )}
       </div>
+      <ProductConfirmDialog
+        open={pendingDelete !== null}
+        title={pendingDelete ? `Delete ${pendingDelete.title}?` : "Delete this rule?"}
+        description={DELETE_RULE_CONFIRM}
+        confirmLabel="Delete rule"
+        busy={pendingDelete !== null && busyId === pendingDelete.id}
+        onCancel={() => setPendingDelete(null)}
+        onConfirm={() => {
+          if (pendingDelete) void removeRule(pendingDelete.id);
+        }}
+      />
     </div>
   );
 }

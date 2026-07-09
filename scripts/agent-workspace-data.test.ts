@@ -16,6 +16,9 @@ import {
   setupCommandFor,
   buildAgentViews,
   buildWorkspaceStatus,
+  CURRENT_RUN_STALE_AFTER_MS,
+  selectCurrentRun,
+  runDisplayStatus,
   type WsConnection,
   type WsRun,
   type WsSession,
@@ -82,6 +85,69 @@ test("normalizeAgentKind maps unknowns to other", () => {
 
 test("setupCommandFor uses the agent kind in the PowerShell env form", () => {
   assert.equal(setupCommandFor("cursor"), '$env:OATHLOCK_AGENT_KIND="cursor"; npx oathlock init');
+});
+
+test("only the latest fresh eligible run is Current", () => {
+  const nowMs = Date.parse("2026-07-09T12:00:00Z");
+  const runs = [
+    run({ id: "older-working", status: "working", latest_session_id: null, last_seen_at: "2026-07-09T11:15:00Z" }),
+    run({ id: "newest-started", status: "started", latest_session_id: null, last_seen_at: "2026-07-09T11:50:00Z" }),
+    run({ id: "newest-completed", status: "completed", latest_session_id: "sess-complete", last_seen_at: "2026-07-09T11:59:00Z" }),
+  ];
+  assert.equal(selectCurrentRun(runs, { nowMs, agentConnected: true })?.id, "newest-started");
+});
+
+test("old active-looking runs become Stale or Previous, never Current", () => {
+  const nowMs = Date.parse("2026-07-09T12:00:00Z");
+  const nineDaysOld = run({
+    id: "nine-days-old",
+    status: "working",
+    latest_session_id: null,
+    started_at: "2026-06-30T12:00:00Z",
+    last_seen_at: "2026-06-30T12:00:00Z",
+  });
+  const fresh = run({
+    id: "fresh",
+    status: "working",
+    latest_session_id: null,
+    last_seen_at: "2026-07-09T11:30:00Z",
+  });
+  const current = selectCurrentRun([nineDaysOld, fresh], { nowMs, agentConnected: true });
+  assert.equal(current?.id, "fresh");
+  assert.equal(
+    runDisplayStatus(nineDaysOld, { currentRunId: current?.id ?? null, agentConnected: true, nowMs }).label,
+    "Stale",
+  );
+  assert.equal(CURRENT_RUN_STALE_AFTER_MS, 6 * 60 * 60 * 1000);
+});
+
+test("evidence-submitted runs are Review ready, not Active", () => {
+  const nowMs = Date.parse("2026-07-09T12:00:00Z");
+  const submitted = run({
+    status: "working",
+    latest_session_id: "session-present",
+    last_seen_at: "2026-07-09T11:55:00Z",
+  });
+  assert.equal(selectCurrentRun([submitted], { nowMs, agentConnected: true }), null);
+  assert.equal(
+    runDisplayStatus(submitted, { currentRunId: null, agentConnected: true, nowMs }).label,
+    "Review ready",
+  );
+});
+
+test("disconnected and cancelled runs never appear Active", () => {
+  const nowMs = Date.parse("2026-07-09T12:00:00Z");
+  const disconnected = run({ status: "working", latest_session_id: null, last_seen_at: "2026-07-09T11:55:00Z" });
+  const cancelled = run({ id: "cancelled", status: "cancelled", latest_session_id: null, last_seen_at: "2026-07-09T11:56:00Z" });
+  assert.equal(selectCurrentRun([disconnected], { nowMs, agentConnected: false }), null);
+  assert.equal(
+    runDisplayStatus(disconnected, { currentRunId: null, agentConnected: false, nowMs }).label,
+    "Disconnected",
+  );
+  assert.equal(
+    runDisplayStatus(cancelled, { currentRunId: null, agentConnected: true, nowMs }).label,
+    "Cancelled",
+  );
 });
 
 test("buildAgentViews attributes runs/sessions/recommendations to the right agent", () => {
@@ -160,7 +226,7 @@ test("Run B readiness is mismatch when active rules exist but the last run loade
   assert.match(codex.readiness.detail, /did not load|loaded 0/i);
 });
 
-test("unassigned/legacy candidates are counted as approvals and attributed by workspace", () => {
+test("unassigned candidates remain attributed for audit but are excluded from normal approval counts", () => {
   // Codex is connected to ws-codex; two legacy candidates from ws-codex are
   // unlinked (no run-linked source session) but actionable for Codex.
   const connections: WsConnection[] = [
@@ -180,9 +246,9 @@ test("unassigned/legacy candidates are counted as approvals and attributed by wo
   });
   const codex = views.find((v) => v.key === "codex")!;
   assert.equal(codex.unassignedCandidates.length, 2, "two unassigned candidates attributed to Codex by workspace");
-  assert.equal(codex.rulesForReviewCount, 2);
-  assert.equal(codex.approvalCount, 2);
-  assert.equal(codex.pendingApprovals, 2, "rail badge reflects unassigned candidates");
+  assert.equal(codex.rulesForReviewCount, 0);
+  assert.equal(codex.approvalCount, 0);
+  assert.equal(codex.pendingApprovals, 0, "hidden unassigned candidates must not create an unreachable rail badge");
 
   // Claude Code (not connected, different workspace) has none.
   const claude = views.find((v) => v.key === "claude-code")!;
@@ -190,23 +256,23 @@ test("unassigned/legacy candidates are counted as approvals and attributed by wo
   assert.equal(claude.pendingApprovals, 0);
 });
 
-test("the top status strip is non-zero when unassigned candidates exist", () => {
+test("the top status strip excludes hidden unassigned candidates", () => {
   const unassigned = [rule({ id: "u1", workspaceId: "ws-codex", sourceReportId: null }), rule({ id: "u2", workspaceId: "ws-codex", sourceReportId: null })];
   const agents = buildAgentViews({ connections: [], runs: [], sessions: [], reviewRules: [], activeRules: [], unassignedCandidates: unassigned });
   const status = buildWorkspaceStatus({ agents, runs: [], reviewRules: [], activeRules: [], unassignedCandidates: unassigned });
-  assert.equal(status.needsApproval, 2, "must not be 0 when promotable candidates exist");
-  assert.equal(status.rulesForReview, 2);
+  assert.equal(status.needsApproval, 0);
+  assert.equal(status.rulesForReview, 0);
   assert.equal(status.activeRules, 0);
 });
 
-test("Run B blocked copy names the candidate count when candidates exist but no active rules", () => {
+test("Run B blocked copy does not surface hidden unassigned candidate counts", () => {
   const connections: WsConnection[] = [
     { id: "conn-codex", workspace_id: "ws-codex", agent_kind: "codex", repo_hint: "r", last_seen_at: now, liveness: "active" },
   ];
   const unassigned = [rule({ id: "u1", workspaceId: "ws-codex", sourceReportId: null }), rule({ id: "u2", workspaceId: "ws-codex", sourceReportId: null })];
   const codex = buildAgentViews({ connections, runs: [], sessions: [], reviewRules: [], activeRules: [], unassignedCandidates: unassigned }).find((v) => v.key === "codex")!;
   assert.equal(codex.readiness.state, "blocked");
-  assert.match(codex.readiness.detail, /2 rule candidates need review\. Promote one for Codex before starting Run B\./);
+  assert.match(codex.readiness.detail, /No active rules are available/);
 });
 
 test("buildWorkspaceStatus counts connected agents, active runs, and approvals", () => {
@@ -214,7 +280,10 @@ test("buildWorkspaceStatus counts connected agents, active runs, and approvals",
     { id: "conn-codex", workspace_id: "ws-codex", agent_kind: "codex", repo_hint: "r", last_seen_at: now, liveness: "active" },
     { id: "conn-claude", workspace_id: "ws-claude", agent_kind: "claude-code", repo_hint: "r", last_seen_at: now, liveness: "stale" },
   ];
-  const runs = [run({ status: "working" }), run({ id: "r2", status: "completed" })];
+  const runs = [
+    run({ status: "working", latest_session_id: null }),
+    run({ id: "r2", status: "completed" }),
+  ];
   const reviewRules = [rule({}), rule({ id: "rec2" })];
   const activeRules = [
     rule({ id: "active-codex", status: "active", workspaceId: "ws-codex" }),
@@ -222,7 +291,7 @@ test("buildWorkspaceStatus counts connected agents, active runs, and approvals",
     rule({ id: "active-other", status: "active", workspaceId: "ws-other" }),
   ];
   const agents = buildAgentViews({ connections, runs, sessions: [session({})], reviewRules, activeRules });
-  const status = buildWorkspaceStatus({ agents, runs, reviewRules, activeRules });
+  const status = buildWorkspaceStatus({ agents, runs, reviewRules, activeRules, nowMs: Date.parse(now) });
   assert.equal(status.connectedAgents, 2);
   assert.equal(status.activeRuns, 1, "only started/working/waiting runs are active");
   assert.equal(status.needsApproval, 2);

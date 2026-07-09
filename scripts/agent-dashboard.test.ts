@@ -56,6 +56,9 @@ const read = (p: string) => readFileSync(resolve(root, p), "utf8");
 
 const PAGE = "src/app/dashboard/agents/page.tsx";
 const WORKSPACE = "src/components/product/AgentWorkspaceClient.tsx";
+const WORKSPACE_UI = "src/components/product/WorkspaceUI.tsx";
+const CONFIRM_DIALOG = "src/components/product/ProductConfirmDialog.tsx";
+const RULES_MANAGER = "src/components/product/RulesManager.tsx";
 const DATA = "src/lib/agent-workspace-data.ts";
 const SHELL = "src/components/product/ProductShell.tsx";
 const JOIN_SERVICE = "src/lib/agent-join-service.ts";
@@ -117,38 +120,60 @@ test("agent rail renders Claude Code, Codex, Cursor, OpenCode, Other (+ All agen
   assert.match(workspace, /agents\.map\(/);
 });
 
-test("selection + tab architecture exists in the client component", () => {
+test("agent filters render as a horizontal rail above the run workspace", () => {
   const workspace = read(WORKSPACE);
+  const workspaceUi = read(WORKSPACE_UI);
   assert.match(workspace, /setSelected/);
   assert.match(workspace, /aria-pressed/);
-  assert.match(workspace, /setTab/);
-  assert.match(workspace, /role="tab"/);
+  assert.match(workspace, /aria-label="Agent filters"/);
+  assert.match(workspace, /overflow-x-auto/);
+  assert.ok(
+    workspace.indexOf('aria-label="Agent filters"') < workspace.indexOf("Current Run"),
+    "agent rail must appear above Current Run",
+  );
+  assert.match(workspaceUi, /export function AgentMark/);
+  assert.match(workspaceUi, /\/logos\/\$\{agentKey\}-color\.svg/);
 });
 
-test("selected agent detail includes Now, Runs, Evidence, Rules, Proof tabs", () => {
+test("Agent Workspace uses a run-centric hierarchy instead of primary detail tabs", () => {
   const workspace = read(WORKSPACE);
-  for (const t of ["Now", "Runs", "Evidence", "Rules", "Proof"]) {
-    assert.match(workspace, new RegExp(`label: "${t}"`), `tab ${t} must exist`);
+  for (const section of ["Current Run", "Runs needing attention", "Recent Runs", "Run record"]) {
+    assert.match(workspace, new RegExp(section), `run-centric section ${section} must exist`);
   }
+  assert.match(workspace, /selectedRunId/);
+  assert.match(workspace, /setSelectedRunId/);
+  assert.ok(!/type Tab =|const TABS|role="tab"/.test(workspace), "primary Now/Runs/Evidence/Rules/Proof tabs must be removed");
 });
 
-test("a Needs approval drawer exists with the three approval groups", () => {
+test("selected run record consolidates the review workflow", () => {
   const workspace = read(WORKSPACE);
-  assert.match(workspace, /Needs approval/);
-  assert.match(workspace, /Connection approvals/);
-  assert.match(workspace, /Rule approvals/);
-  assert.match(workspace, /Evidence needing review/);
+  for (const section of ["Rules snapshot", "Instruction Channel", "Evidence", "Run Passport", "Human Review Decision"]) {
+    assert.match(workspace, new RegExp(section), `selected-run section ${section} must exist`);
+  }
+  assert.match(workspace, /Manage workspace rules/);
 });
 
-test("per-agent workflow includes Connect agent, Start run, Submit evidence, Review rules, Active rules, Later proof", () => {
+test("old horizontal workflow bar and Later proof wording are removed", () => {
   const workspace = read(WORKSPACE);
-  for (const step of ["Connect agent", "Start run", "Submit evidence", "Review rules", "Active rules", "Later proof"]) {
-    assert.match(workspace, new RegExp(step), `workflow step ${step} must exist`);
-  }
-  // The workflow renders as a single progress line with three states.
-  for (const state of ["done", "current", "empty"]) {
-    assert.match(workspace, new RegExp(`"${state}"`), `step state ${state} must exist`);
-  }
+  assert.ok(!/function WorkflowSteps|<WorkflowSteps|Later proof/.test(workspace));
+  assert.match(workspace, /Run Passport/);
+});
+
+test("Recent Runs is compact, defaults to five rows, and can expand", () => {
+  const workspace = read(WORKSPACE);
+  assert.match(workspace, /const RECENT_RUN_LIMIT = 5/);
+  assert.match(workspace, /showAllRuns/);
+  assert.match(workspace, /Show more runs/);
+  assert.match(workspace, /Show fewer runs/);
+});
+
+test("Current Run makes Run Passport status and next action obvious", () => {
+  const workspace = read(WORKSPACE);
+  assert.match(workspace, /Run Passport incomplete/);
+  assert.match(workspace, /Run Passport ready/);
+  assert.match(workspace, /Submit approved evidence/);
+  assert.match(workspace, /View Run Passport/);
+  assert.match(workspace, /Next:/);
 });
 
 test("a disconnected agent shows Not connected, never Connected", () => {
@@ -179,7 +204,7 @@ test("Rules for review is separate from Active rules", () => {
   assert.match(workspace, /Active rules/);
 });
 
-test("Rules tab includes manual creation and import as review draft paths", () => {
+test("Rules maintenance includes manual creation and import as review draft paths", () => {
   const workspace = read(WORKSPACE);
   assert.match(workspace, /Create rule/);
   assert.match(workspace, /Human-written rules are saved as review drafts\./);
@@ -205,9 +230,9 @@ test("manual and imported rule UI posts to the new draft routes", () => {
 
 test("manual/imported review cards surface draft source metadata", () => {
   const workspace = read(WORKSPACE);
-  assert.match(workspace, /const sourceLabel = unassigned \? rule\.sourceSessionName \|\| "legacy \/ unlinked" : rule\.sourceSessionName \|\| "agent session"/);
+  assert.match(workspace, /const sourceLabel = rule\.sourceSessionName \|\| "agent session"/);
   assert.match(workspace, /const draft = \/\^manual\$\|\^import:\/i\.test\(sourceLabel\)/);
-  assert.match(workspace, /\{draft \? "Draft" : unassigned \? "Candidate" : "Needs review"\}/);
+  assert.match(workspace, /\{draft \? "Draft" : "Needs review"\}/);
   assert.match(workspace, /source: \{sourceLabel\}/);
 });
 
@@ -226,20 +251,20 @@ test("Agent Workspace rule cards show lifecycle actions by status", () => {
   const workspace = read(WORKSPACE);
   const page = read(PAGE);
   assert.match(page, /const archived = rules\.filter\(\(r\) => r\.status === "retired"\)/);
-  assert.match(workspace, /archivedRules=\{archivedRules\}/);
+  assert.match(workspace, /archivedRules=\{visibleArchivedRules\}/);
   assert.match(workspace, /<ReviewRuleCard[\s\S]*onChanged=\{\(\) => router\.refresh\(\)\}/);
   assert.match(workspace, /<ActiveRuleCard[\s\S]*onChanged=\{\(\) => router\.refresh\(\)\}/);
   assert.match(workspace, /<ArchivedRuleCard[\s\S]*onChanged=\{\(\) => router\.refresh\(\)\}/);
 });
 
-test("Agent Workspace shows Delete only for draft review cards", () => {
+test("Agent Workspace shows Delete for drafts and archived rules, never active rules", () => {
   const workspace = read(WORKSPACE);
   const reviewBlock = workspace.slice(workspace.indexOf("function ReviewRuleCard"), workspace.indexOf("function ActiveRuleCard"));
   const activeBlock = workspace.slice(workspace.indexOf("function ActiveRuleCard"), workspace.indexOf("function ArchivedRuleCard"));
   const archivedBlock = workspace.slice(workspace.indexOf("function ArchivedRuleCard"), workspace.indexOf("function CopyButton"));
   assert.match(reviewBlock, /draft &&[\s\S]*Delete/);
   assert.ok(!/Delete/.test(activeBlock), "active Agent Workspace cards must not show Delete");
-  assert.ok(!/Delete/.test(archivedBlock), "archived Agent Workspace cards must not show Delete");
+  assert.match(archivedBlock, /Delete archived rule/);
 });
 
 test("Agent Workspace shows Archive only for active rules and Restore only for archived rules", () => {
@@ -253,14 +278,18 @@ test("Agent Workspace shows Archive only for active rules and Restore only for a
   assert.ok(!/PromoteRuleButton/.test(archivedBlock), "archived cards must not directly promote");
 });
 
-test("Agent Workspace lifecycle actions require the same confirmation copy", () => {
+test("Agent Workspace lifecycle actions use the product confirmation dialog with the same copy", () => {
   const workspace = read(WORKSPACE);
-  assert.match(workspace, /window\.confirm\(DELETE_DRAFT_CONFIRM\)/);
-  assert.match(workspace, /window\.confirm\(ARCHIVE_RULE_CONFIRM\)/);
-  assert.match(workspace, /window\.confirm\(RESTORE_RULE_CONFIRM\)/);
+  const dialog = read(CONFIRM_DIALOG);
+  assert.match(workspace, /ProductConfirmDialog/);
+  assert.ok(!/window\.confirm\(|\bconfirm\(/.test(workspace), "Agent Workspace must not use native confirm dialogs");
+  assert.match(dialog, /role="dialog"/);
+  assert.match(dialog, /aria-modal="true"/);
+  assert.match(dialog, /onCancel/);
   assert.match(workspace, /The draft will be removed\./);
   assert.match(workspace, /It will stop being returned to agents\./);
   assert.match(workspace, /It returns to review and must be promoted again before agents can load it\./);
+  assert.match(workspace, /The archived rule will be removed from product views\. Its audit history remains stored\./);
 });
 
 test("Active rules copy says these are returned by npx oathlock rules", () => {
@@ -914,7 +943,7 @@ test("run passport route is cookie-scoped, read-only, and uses active rules only
   assert.ok(!/\.insert\(|\.update\(|\.delete\(|\.upsert\(|promoteWorkspaceRule|updateWorkspaceRuleStatus/.test(route));
 });
 
-test("Run Passport dashboard action renders from the existing runs list", () => {
+test("Run Passport dashboard action renders from the selected run record", () => {
   const workspace = read(WORKSPACE);
   assert.match(workspace, /View Run Passport/);
   assert.match(workspace, /fetch\(`\/api\/agent\/runs\/\$\{run\.id\}\/passport`\)/);
@@ -949,7 +978,7 @@ test("review decision route is dashboard-authenticated, owner-scoped, and stores
 test("Review Decision panel appears only for submitted-evidence passports and posts the decision", () => {
   const workspace = read(WORKSPACE);
   assert.match(workspace, /function ReviewDecisionPanel/);
-  assert.match(workspace, /passport\.latest_session_id && <ReviewDecisionPanel/);
+  assert.match(workspace, /passport\.latest_session_id \?/);
   assert.match(workspace, /Review Decision/);
   assert.match(workspace, /I reviewed the Run Passport and evidence summary\./);
   assert.match(workspace, /This run needs more work or clearer evidence before it should be trusted\./);
@@ -967,7 +996,7 @@ test("Review Decision dashboard copy avoids private content and overclaims", () 
   const workspace = read(WORKSPACE);
   const reviewStart = workspace.indexOf("function ReviewDecisionPanel");
   assert.ok(reviewStart > -1, "ReviewDecisionPanel must exist");
-  const reviewEnd = workspace.indexOf("/** Map a run status", reviewStart);
+  const reviewEnd = workspace.indexOf("function agentForRun", reviewStart);
   const text = workspace.slice(reviewStart, reviewEnd).toLowerCase();
   assert.ok(!/session_text|raw_session|private_rule_body|rule_bodies|rule\.body/.test(text));
   for (const phrase of ["approved as correct", "safe", "verified"]) {
@@ -1022,10 +1051,10 @@ test("Run B readiness has blocked, ready, and mismatch states with the required 
 // Legacy / synthetic safety
 // ---------------------------------------------------------------------------
 
-test("legacy/unlinked data is collapsed by default and clearly labeled", () => {
+test("legacy, unlinked, and synthetic records are absent from the normal dashboard UI", () => {
   const workspace = read(WORKSPACE);
-  assert.match(workspace, /<details[^>]*>[\s\S]*?Advanced \/ legacy data/);
-  assert.match(workspace, /Archived submissions and recommendations are shown here for debugging/);
+  assert.ok(!/Advanced \/ legacy data|legacy \/ unlinked|Show synthetic example|not real data/.test(workspace));
+  assert.ok(!/legacyRecommendations\.map|legacySessions\.map|unassignedCandidates/.test(workspace));
 });
 
 test("the selected agent's main view is built from run-linked data only", () => {
@@ -1046,60 +1075,36 @@ test("legacy recommendations are separated from current run-linked recommendatio
   assert.match(read("src/lib/agent-join-service.ts"), /source_report_id: sourceSessionId/);
 });
 
-test("synthetic two-run proof is hidden by default and labeled not real data", () => {
+test("synthetic two-run proof is omitted from the normal dashboard", () => {
   const workspace = read(WORKSPACE);
-  assert.match(workspace, /Two-run proof appears after a later run loads an active rule and submits evidence\./);
-  assert.match(workspace, /Show synthetic example/);
-  assert.match(workspace, /not real data/);
-  // The demo only renders inside the opt-in <details> summary.
-  const summaryIdx = workspace.indexOf("Show synthetic example");
-  const demoIdx = workspace.indexOf("demoProof.rule");
-  assert.ok(summaryIdx > -1 && demoIdx > summaryIdx, "synthetic proof must render inside the opt-in details");
-});
-
-test("no dashboard copy implies legacy/synthetic/unlinked data is live or current", () => {
-  const text = (read(PAGE) + read(WORKSPACE)).toLowerCase();
-  assert.ok(text.includes("not real data"));
-  assert.ok(!/real example|live example|actual rule held/.test(text));
+  assert.ok(!/demoProof|Show synthetic example|not real data/.test(workspace));
 });
 
 // ---------------------------------------------------------------------------
-// Approval model — unassigned/legacy candidates are actionable in the agent flow
+// Approval model — unassigned/legacy candidates stay stored but hidden
 // ---------------------------------------------------------------------------
 
-test("the page feeds unassigned candidates into the agent model and status counts", () => {
+test("the page preserves unassigned candidates in server data without rendering them", () => {
   const page = read(PAGE);
   assert.match(page, /unassignedCandidates: legacyRules/);
-  // Both buildAgentViews and buildWorkspaceStatus receive the candidates.
-  assert.match(page, /buildWorkspaceStatus\([\s\S]*?unassignedCandidates: legacyRules/);
+  assert.match(page, /legacyRecommendations=\{legacyRules\}/);
+  assert.ok(!/unassignedCandidates/.test(read(WORKSPACE)));
 });
 
-test("the approval drawer shows an Unassigned rule candidates section with Promote for {Agent}", () => {
+test("Rules maintenance exposes only run-linked review and active rules", () => {
   const workspace = read(WORKSPACE);
-  assert.match(workspace, /Unassigned rule candidates/);
-  assert.match(workspace, /You can promote one into the \{selectedAgent\.label\} workspace\./);
-  assert.match(workspace, /source="legacy \/ unlinked"/);
-  // The promote button uses the agent-specific label, not a generic one.
-  assert.match(read("src/components/product/PromoteRuleButton.tsx"), /Promote for \$\{agentLabel\}/);
-});
-
-test("the Rules tab splits run-linked review, unassigned candidates, and active rules", () => {
-  const workspace = read(WORKSPACE);
-  assert.match(workspace, /Unassigned candidates/);
-  assert.match(workspace, /Promote one for this agent only if you trust the rule\./);
+  assert.match(workspace, /Rules maintenance/);
+  assert.ok(!/Unassigned candidates|legacy \/ unlinked/.test(workspace));
+  assert.match(workspace, /Rules for review/);
   assert.match(workspace, /These are the rules returned by <Cmd>npx oathlock rules<\/Cmd>\{agent \? " for this agent workspace" : ""\}/);
 });
 
-test("Advanced / legacy data is archive-only — no promote buttons there", () => {
+test("legacy records remain page props but have no normal dashboard controls", () => {
   const workspace = read(WORKSPACE);
-  const advIdx = workspace.indexOf("Advanced / legacy data");
-  assert.ok(advIdx > -1);
-  // Bound the slice to the main component's Advanced section (before the helper
-  // function definitions, which legitimately use PromoteRuleButton).
-  const advBlock = workspace.slice(advIdx, workspace.indexOf("Center detail"));
-  assert.ok(!/PromoteRuleButton/.test(advBlock), "Advanced section must not render promote buttons");
-  assert.match(workspace, /Archived submissions and recommendations are shown here for debugging\./);
-  assert.match(workspace, /candidates appear in the selected agent.{0,8}s approval flow above/);
+  const page = read(PAGE);
+  assert.match(page, /legacySessions=\{wsLegacySessions\}/);
+  assert.match(page, /legacyRecommendations=\{legacyRules\}/);
+  assert.ok(!/legacySessions\.|legacyRecommendations\.|legacy \/ unlinked/.test(workspace));
 });
 
 test("promote request includes target_connection_id and disconnected agents get no promote action", () => {
@@ -1124,9 +1129,7 @@ test("active rules shown are only the selected agent's fetchable workspace rules
 
 test("no legacy/unlinked item is labeled as current run-linked evidence", () => {
   const workspace = read(WORKSPACE);
-  // Unassigned candidates are explicitly sourced as legacy/unlinked and tagged "Candidate".
-  assert.match(workspace, /rule\.sourceSessionName \|\| "legacy \/ unlinked"/);
-  assert.match(workspace, /draft \? "Draft" : unassigned \? "Candidate" : "Needs review"/);
+  assert.ok(!/legacy \/ unlinked|unassignedCandidates/.test(workspace));
   // The run-linked evidence list keys its run badge off a real runId.
   assert.match(workspace, /s\.runId && <StatusLozenge[^>]*>run \{short\(s\.runId\)\}/);
 });
@@ -1138,6 +1141,10 @@ test("no legacy/unlinked item is labeled as current run-linked evidence", () => 
 test("dashboard nav includes Agent Workspace and an active-state indicator", () => {
   const shell = read(SHELL);
   assert.match(shell, /\["\/dashboard\/agents", "Agent Workspace", "agent"\]/);
+  for (const label of ["Rules", "Projects", "Settings", "Help"]) {
+    assert.match(shell, new RegExp(`"${label}"`));
+  }
+  assert.ok(!/\["\/dashboard\/traces", "Evidence"/.test(shell), "Evidence must not remain a primary navigation item");
   assert.match(shell, /aria-current=\{active \? "page" : undefined\}/);
 });
 
@@ -1220,17 +1227,24 @@ test("CLI disconnect route revokes the current bearer-token connection without d
   assert.ok(!/from\("agent_run_events"\)[\s\S]*\.delete\(/.test(route + svc), "CLI disconnect must preserve run events and review records");
 });
 
-test("dashboard exposes a confirmed Disconnect coding agent action without leaking token fields", () => {
+test("dashboard exposes a product-confirmed Disconnect coding agent action without leaking token fields", () => {
   const workspace = read(WORKSPACE);
   const page = read(PAGE);
   const route = read(DISCONNECT_ROUTE);
   assert.match(workspace, /Disconnect coding agent/);
   assert.match(workspace, /disconnectAgent/);
-  assert.match(workspace, /confirm\(DISCONNECT_AGENT_CONFIRM\)/);
+  assert.match(workspace, /ProductConfirmDialog/);
+  assert.ok(!/window\.confirm\(|\bconfirm\(/.test(workspace), "disconnect must not use a native confirm dialog");
   assert.match(workspace, /fetch\(`\/api\/agent\/connections\/\$\{agent\.connectionId\}\/disconnect`/);
   assert.match(workspace, /router\.refresh\(\)/);
   assert.match(page, /\.eq\("status", "active"\)/, "revoked connections must not appear as connected agents");
   assert.ok(!/token_hash|one_time_token|setup_code|claim_url|Bearer/.test(workspace + route), "disconnect UI/route must not expose token or claim fields");
+});
+
+test("key dashboard rule actions do not use native browser confirmations", () => {
+  const sources = [read(WORKSPACE), read("src/components/product/WorkspaceRulesView.tsx"), read(RULES_MANAGER)].join("\n");
+  assert.ok(!/window\.confirm\(|\bconfirm\(/.test(sources), "key dashboard product actions must use ProductConfirmDialog");
+  assert.match(sources, /ProductConfirmDialog/);
 });
 
 test("dashboard run start reruns preflight server-side and rejects blocked tasks", () => {
@@ -1518,8 +1532,7 @@ test("dashboard Codex active rules are scoped to the selected connection workspa
 
 test("selected agent promotion sends the selected connection id and label", () => {
   const workspace = read("src/components/product/AgentWorkspaceClient.tsx");
-  assert.match(workspace, /targetConnectionId=\{selectedAgent\?\.connectionId \?\? null\}/);
-  assert.match(workspace, /agentLabel=\{selectedAgent\?\.label\}/);
+  assert.match(workspace, /agent=\{selectedAgent \?\? undefined\}/);
   assert.match(workspace, /targetConnectionId=\{agent\?\.connectionId \?\? null\}/);
   assert.match(workspace, /agentLabel=\{agent\?\.label\}/);
 });

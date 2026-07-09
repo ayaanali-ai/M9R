@@ -5,14 +5,14 @@ import {
   markRuleHelped,
   markRuleNeedsReview,
   retireWorkspaceRule,
-  deleteWorkspaceRuleDraft,
+  softDeleteWorkspaceRule,
   WorkspaceRulesError,
 } from "@/lib/workspace-rules-service";
 import type { RuleStatus } from "@/lib/generated-rules";
 
 // ---------------------------------------------------------------------------
 // PATCH  /api/workspace-rules/[id] — edit rule text or limited review status.
-// DELETE /api/workspace-rules/[id] — remove a needs_review draft from the UI.
+// DELETE /api/workspace-rules/[id] — soft-delete a draft or archived rule from product views.
 //   PATCH Body: { status? } | { title?, body? } | { helped: true }
 // ---------------------------------------------------------------------------
 
@@ -64,13 +64,13 @@ export async function PATCH(req: NextRequest, ctx: { params: Promise<{ id: strin
 export async function DELETE(_req: NextRequest, ctx: { params: Promise<{ id: string }> }) {
   try {
     const { id } = await ctx.params;
-    const deleted = await deleteWorkspaceRuleDraft(id);
+    const deleted = await softDeleteWorkspaceRule(id);
     return NextResponse.json({ ok: true, deleted });
   } catch (err) {
     if (err instanceof WorkspaceRulesError) {
       return NextResponse.json({ error: err.message, code: err.code }, { status: err.status });
     }
-    console.error("Delete workspace rule draft error:", err instanceof Error ? err.message : err);
+    console.error("Delete workspace rule error:", err instanceof Error ? err.message : err);
     return NextResponse.json({ error: "Internal server error." }, { status: 500 });
   }
 }

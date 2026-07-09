@@ -495,11 +495,11 @@ export async function updateWorkspaceRuleStatus(ruleId: string, status: RuleStat
   return mapRow(data as unknown as Row);
 }
 
-export async function deleteWorkspaceRuleDraft(ruleId: string): Promise<{ id: string; deletedAt: string }> {
+export async function softDeleteWorkspaceRule(ruleId: string): Promise<{ id: string; deletedAt: string }> {
   const { db } = await requireUser();
   const sourceRule = await readWorkspaceRuleForMutation(db, ruleId);
-  if (sourceRule.status !== "needs_review") {
-    throw new WorkspaceRulesError("Only needs-review rule drafts can be deleted.", "DELETE_NOT_ALLOWED", 409);
+  if (!["needs_review", "retired"].includes(sourceRule.status)) {
+    throw new WorkspaceRulesError("Only needs-review drafts and archived rules can be deleted.", "DELETE_NOT_ALLOWED", 409);
   }
 
   const now = new Date().toISOString();
@@ -507,13 +507,13 @@ export async function deleteWorkspaceRuleDraft(ruleId: string): Promise<{ id: st
     .from("workspace_rules")
     .update({ deleted_at: now, updated_at: now })
     .eq("id", ruleId)
-    .eq("status", "needs_review")
+    .in("status", ["needs_review", "retired"])
     .is("deleted_at", null)
     .select("id, deleted_at")
     .maybeSingle();
 
-  if (error) throw new WorkspaceRulesError("Failed to delete the rule draft.", "DELETE_FAILED", 500);
-  if (!data) throw new WorkspaceRulesError("Rule draft was not available to delete.", "DELETE_NOT_ALLOWED", 409);
+  if (error) throw new WorkspaceRulesError("Failed to delete the rule.", "DELETE_FAILED", 500);
+  if (!data) throw new WorkspaceRulesError("Rule was not available to delete.", "DELETE_NOT_ALLOWED", 409);
   return { id: data.id as string, deletedAt: (data.deleted_at as string | null) ?? now };
 }
 

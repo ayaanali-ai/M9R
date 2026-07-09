@@ -472,10 +472,10 @@ test("dashboard Product Trial copy contains no overclaiming", () => {
   for (const phrase of FORBIDDEN_PROOF_PHRASES) {
     assert.ok(!text.includes(phrase), `dashboard overclaim: "${phrase}"`);
   }
-  // The conservative two-run proof empty-state copy is present in the client.
+  // The conservative comparison empty state is present without synthetic data.
   assert.match(
     read("src/components/product/AgentWorkspaceClient.tsx"),
-    /Two-run proof appears after a later run loads an active rule and submits evidence\./,
+    /Compare runs after a later run loads an active rule and submits evidence\./,
   );
 });
 

@@ -18,12 +18,11 @@ import type { WorkspacePlanUsage } from "@/lib/plan-limits-service";
 const items = [
   ["/dashboard/agents", "Agent Workspace", "agent"],
   ["/dashboard/workspace-rules", "Rules", "rule"],
-  ["/dashboard/traces", "Evidence", "evidence"],
   ["/dashboard/projects", "Projects", "projects"],
   ["/dashboard/settings", "Settings", "settings"],
   ["/dashboard/help", "Help", "help"],
 ] as const;
-const reviewerItems = [items[0], items[5]] as const;
+const reviewerItems = [items[0], items[4]] as const;
 
 export default function ProductShell({
   email,
