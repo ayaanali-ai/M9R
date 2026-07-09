@@ -141,12 +141,15 @@ CREATE TABLE IF NOT EXISTS user_settings (
   retention_days INTEGER DEFAULT 90,
   auto_redact BOOLEAN DEFAULT TRUE,
   walkthrough_completed BOOLEAN NOT NULL DEFAULT FALSE,
+  walkthrough_completed_at TIMESTAMPTZ,
   created_at TIMESTAMPTZ DEFAULT NOW(),
   updated_at TIMESTAMPTZ DEFAULT NOW()
 );
 
 ALTER TABLE user_settings
   ADD COLUMN IF NOT EXISTS walkthrough_completed BOOLEAN NOT NULL DEFAULT FALSE;
+ALTER TABLE user_settings
+  ADD COLUMN IF NOT EXISTS walkthrough_completed_at TIMESTAMPTZ;
 
 -- Enable Row Level Security
 ALTER TABLE waitlist_leads ENABLE ROW LEVEL SECURITY;

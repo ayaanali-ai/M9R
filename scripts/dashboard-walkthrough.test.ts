@@ -4,9 +4,13 @@ import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 
 import {
+  DEMO_DECISIONS,
   DEMO_CHECKLIST,
   WALKTHROUGH_STORAGE_KEY,
   WALKTHROUGH_STEPS,
+  applyWalkthroughAction,
+  createWalkthroughProgress,
+  shouldAutoStartWalkthrough,
 } from "../src/lib/dashboard-walkthrough.ts";
 import {
   isReviewerDemoAppMetadata,
@@ -24,16 +28,27 @@ test("walkthrough uses the requested completion key and six-step product loop", 
     WALKTHROUGH_STEPS.map((step) => step.title),
     [
       "Start with repo rules",
-      "Run through controlled handoff",
-      "Submit approved evidence",
-      "Create a Run Passport",
-      "Compare runs",
+      "Controlled agent handoff",
+      "Approved evidence",
+      "Run Passport",
+      "Compare agent work",
       "Human review before trust",
     ],
   );
   assert.equal(WALKTHROUGH_STEPS.length, 6);
   assert.match(WALKTHROUGH_STEPS[2].body, /approved\/redacted evidence/);
   assert.match(WALKTHROUGH_STEPS[5].body, /does not replace code review/);
+  assert.deepEqual(
+    WALKTHROUGH_STEPS.map((step) => step.actionLabel),
+    [
+      "View Rules",
+      "Inspect Run",
+      "Review Evidence",
+      "Open Run Passport",
+      "Compare Runs",
+      "Choose a review decision",
+    ],
+  );
 });
 
 test("demo checklist links every required task to an explicitly seeded workspace target", () => {
@@ -41,15 +56,47 @@ test("demo checklist links every required task to an explicitly seeded workspace
     DEMO_CHECKLIST.map((item) => item.label),
     [
       "View active repo rules",
-      "Start or inspect a controlled run",
+      "Inspect controlled run",
       "Review submitted evidence",
       "Open a Run Passport",
-      "Compare two runs",
-      "Make a human review decision",
+      "Compare runs",
+      "Make review decision",
     ],
   );
   assert.ok(DEMO_CHECKLIST.every((item) => item.href.startsWith("/dashboard/agents#demo-")));
   assert.ok(DEMO_CHECKLIST.every((item) => item.seeded));
+});
+
+test("first-time walkthrough auto-starts only when completion is false", () => {
+  assert.equal(shouldAutoStartWalkthrough(false), true);
+  assert.equal(shouldAutoStartWalkthrough(true), false);
+});
+
+test("guided actions complete in order and check off the demo checklist", () => {
+  let progress = createWalkthroughProgress();
+  assert.equal(progress.stepIndex, 0);
+  assert.deepEqual(progress.completedActionIds, []);
+
+  for (const step of WALKTHROUGH_STEPS.slice(0, 5)) {
+    progress = applyWalkthroughAction(progress, step.actionId);
+  }
+  assert.equal(progress.stepIndex, 5);
+  assert.deepEqual(progress.completedActionIds, WALKTHROUGH_STEPS.slice(0, 5).map((step) => step.actionId));
+
+  const skipped = applyWalkthroughAction(createWalkthroughProgress(), "review_decision", "Approve");
+  assert.equal(skipped.stepIndex, 0, "users cannot skip directly to the final decision");
+});
+
+test("human review decision is local-only state and completes the sixth task", () => {
+  assert.deepEqual(DEMO_DECISIONS, ["Approve", "Needs changes", "Reject"]);
+  let progress = createWalkthroughProgress();
+  for (const step of WALKTHROUGH_STEPS.slice(0, 5)) {
+    progress = applyWalkthroughAction(progress, step.actionId);
+  }
+  progress = applyWalkthroughAction(progress, "review_decision", "Needs changes");
+  assert.equal(progress.stepIndex, 6);
+  assert.equal(progress.decision, "Needs changes");
+  assert.equal(progress.complete, true);
 });
 
 test("reviewer_demo authorization accepts server-owned app metadata only", () => {
@@ -66,6 +113,7 @@ test("reviewer_demo authorization accepts server-owned app metadata only", () =>
 test("reviewer_demo page access is limited to the seeded dashboard and public marketing", () => {
   assert.equal(reviewerDemoPageDestination("/dashboard"), null);
   assert.equal(reviewerDemoPageDestination("/dashboard/agents"), null);
+  assert.equal(reviewerDemoPageDestination("/dashboard/help"), null);
   assert.equal(
     reviewerDemoPageDestination("/dashboard/settings"),
     "/dashboard/agents",
@@ -105,9 +153,22 @@ test("dashboard shell hosts the walkthrough and hides real workspace controls fo
   assert.match(shell, /How OathLock works/);
   assert.match(shell, /reviewerDemo \? "YC demo workspace"/);
   assert.match(shell, /reviewerDemo \? reviewerItems : items/);
+  assert.match(shell, /\["\/dashboard\/help", "Help", "help"\]/);
+  assert.match(shell, /WalkthroughTrigger mode="reopened"/);
 });
 
-test("walkthrough persists to user settings with an explicit local fallback", () => {
+test("walkthrough has distinct first-time and reopened modes", () => {
+  const component = read("src/components/product/DashboardWalkthrough.tsx");
+  assert.match(component, /type WalkthroughMode = "first_time" \| "reopened"/);
+  assert.match(component, /setMode\("first_time"\)/);
+  assert.match(component, /mode === "reopened"/);
+  assert.match(component, /aria-label="Close walkthrough"/);
+  assert.match(component, /WALKTHROUGH_STEPS\[progress\.stepIndex\]\.actionLabel/);
+  assert.match(component, /You completed the OathLock demo flow: rules, controlled run, evidence, Run Passport, comparison, and review decision\./);
+  assert.match(component, /Go to Dashboard/);
+});
+
+test("walkthrough persists boolean and completion timestamp with an explicit local fallback", () => {
   const component = read("src/components/product/DashboardWalkthrough.tsx");
   const route = read("src/app/api/walkthrough/route.ts");
   const schema = read("supabase-schema.sql");
@@ -116,12 +177,14 @@ test("walkthrough persists to user settings with an explicit local fallback", ()
   assert.match(component, /fetch\("\/api\/walkthrough"/);
   assert.match(route, /\.from\("user_settings"\)/);
   assert.match(route, /walkthrough_completed: true/);
+  assert.match(route, /walkthrough_completed_at: completedAt/);
   assert.match(route, /persistence: "local"/);
   assert.match(schema, /walkthrough_completed BOOLEAN NOT NULL DEFAULT FALSE/);
+  assert.match(schema, /walkthrough_completed_at TIMESTAMPTZ/);
   assert.match(schema, /Users can insert own settings/);
 });
 
-test("reviewer dashboard is seeded, redacted, and explicit about review-aid limits", () => {
+test("reviewer dashboard is interactive, seeded, redacted, and local-only", () => {
   const page = read("src/app/dashboard/agents/page.tsx");
   const demo = read("src/components/product/ReviewerDemoWorkspace.tsx");
   assert.match(page, /isReviewerDemoAppMetadata/);
@@ -133,7 +196,23 @@ test("reviewer dashboard is seeded, redacted, and explicit about review-aid limi
     /OathLock records rules, evidence, and review decisions\. It does not prove code correctness\./,
   );
   assert.match(demo, /Demo choice — stored only in this page state/);
+  assert.match(demo, /completedActionIds/);
+  assert.match(demo, /WALKTHROUGH_DEMO_ACTION_EVENT/);
+  assert.match(demo, /DEMO_DECISIONS\.map/);
   assert.doesNotMatch(demo, /fetch\(/);
+});
+
+test("Help page explains the product and relaunches in reopened mode", () => {
+  const help = read("src/app/dashboard/help/page.tsx");
+  assert.match(help, /How OathLock works/);
+  assert.match(help, /Restart guided walkthrough/);
+  assert.match(help, /mode="reopened"/);
+  assert.match(help, /What is a Run Passport\?/);
+  assert.match(help, /What evidence should I submit\?/);
+  assert.match(help, /What rules should I create\?/);
+  assert.match(help, /What does OathLock not prove\?/);
+  assert.match(help, /A Run Passport is a review record for an AI coding-agent session/);
+  assert.match(help, /OathLock does not prove code correctness, replace code review, or guarantee safety/);
 });
 
 test("proxy enforces reviewer_demo route and API restrictions server-side", () => {

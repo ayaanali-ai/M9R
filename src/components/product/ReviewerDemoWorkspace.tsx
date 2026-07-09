@@ -1,17 +1,52 @@
 "use client";
 
 import Link from "next/link";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { WalkthroughTrigger } from "@/components/product/DashboardWalkthrough";
-import { DEMO_CHECKLIST } from "@/lib/dashboard-walkthrough";
-
-type DemoDecision = "Approve for review" | "Request rerun" | "Reject";
+import {
+  DEMO_CHECKLIST,
+  DEMO_DECISIONS,
+  WALKTHROUGH_DEMO_ACTION_EVENT,
+  WALKTHROUGH_PROGRESS_EVENT,
+  WALKTHROUGH_STEPS,
+  type DemoDecision,
+  type WalkthroughActionId,
+  type WalkthroughProgress,
+} from "@/lib/dashboard-walkthrough";
 
 const cardClass =
-  "scroll-mt-20 rounded-lg border border-[color:var(--ol-border-subtle)] bg-[color:var(--ol-surface-2)] p-5";
+  "scroll-mt-20 rounded-lg border border-[color:var(--ol-border-subtle)] bg-[color:var(--ol-surface-2)] p-5 transition-[outline,box-shadow] duration-200";
+
+function actionLabel(actionId: WalkthroughActionId) {
+  return WALKTHROUGH_STEPS.find((step) => step.actionId === actionId)?.actionLabel ?? "Continue";
+}
 
 export default function ReviewerDemoWorkspace() {
-  const [decision, setDecision] = useState<DemoDecision>("Request rerun");
+  const [decision, setDecision] = useState<DemoDecision | null>(null);
+  const [completedActionIds, setCompletedActionIds] = useState<WalkthroughActionId[]>([]);
+
+  useEffect(() => {
+    const updateProgress = (event: Event) => {
+      const progress = (event as CustomEvent<WalkthroughProgress>).detail;
+      if (!progress) return;
+      setCompletedActionIds(progress.completedActionIds);
+      setDecision(progress.decision);
+    };
+    window.addEventListener(WALKTHROUGH_PROGRESS_EVENT, updateProgress);
+    return () => window.removeEventListener(WALKTHROUGH_PROGRESS_EVENT, updateProgress);
+  }, []);
+
+  function performDemoAction(actionId: WalkthroughActionId, nextDecision?: DemoDecision) {
+    setCompletedActionIds((current) =>
+      current.includes(actionId) ? current : [...current, actionId],
+    );
+    if (nextDecision) setDecision(nextDecision);
+    window.dispatchEvent(
+      new CustomEvent(WALKTHROUGH_DEMO_ACTION_EVENT, {
+        detail: { actionId, decision: nextDecision },
+      }),
+    );
+  }
 
   return (
     <div className="space-y-5">
@@ -32,6 +67,7 @@ export default function ReviewerDemoWorkspace() {
             </p>
           </div>
           <WalkthroughTrigger
+            mode="reopened"
             className="inline-flex shrink-0 items-center justify-center rounded-md bg-[color:var(--ol-accent)] px-4 py-2.5 text-xs font-semibold text-white transition hover:brightness-110"
           >
             Start demo walkthrough
@@ -54,51 +90,102 @@ export default function ReviewerDemoWorkspace() {
           </span>
         </div>
         <ol className="mt-4 grid gap-2 md:grid-cols-2">
-          {DEMO_CHECKLIST.map((item, index) => (
-            <li key={item.label}>
-              <Link
-                href={item.href}
-                className="flex h-full items-center gap-3 rounded-md border border-[color:var(--ol-border-subtle)] bg-black/10 px-3 py-3 text-xs text-zinc-400 transition hover:border-zinc-700 hover:text-zinc-200"
-              >
-                <span className="font-mono text-[10px] text-[color:var(--ol-accent)]">
-                  {String(index + 1).padStart(2, "0")}
-                </span>
-                <span className="flex-1">{item.label}</span>
-                <span className="text-[9px] uppercase tracking-wider text-zinc-700">Demo/seeded</span>
-              </Link>
-            </li>
-          ))}
+          {DEMO_CHECKLIST.map((item, index) => {
+            const complete = completedActionIds.includes(item.actionId);
+            return (
+              <li key={item.label}>
+                <Link
+                  href={item.href}
+                  className={`flex h-full items-center gap-3 rounded-md border px-3 py-3 text-xs transition ${
+                    complete
+                      ? "border-[color:var(--ol-accent-border)] bg-[color:var(--ol-accent-soft)] text-zinc-200"
+                      : "border-[color:var(--ol-border-subtle)] bg-black/10 text-zinc-400 hover:border-zinc-700 hover:text-zinc-200"
+                  }`}
+                >
+                  <span
+                    className={`flex h-5 w-5 items-center justify-center rounded border font-mono text-[9px] ${
+                      complete
+                        ? "border-[color:var(--ol-accent)] text-[color:var(--ol-accent-text)]"
+                        : "border-zinc-800 text-zinc-600"
+                    }`}
+                    aria-hidden
+                  >
+                    {complete ? "✓" : String(index + 1).padStart(2, "0")}
+                  </span>
+                  <span className="flex-1">{item.label}</span>
+                  <span className="text-[9px] uppercase tracking-wider text-zinc-700">
+                    {complete ? "Complete" : "Demo/seeded"}
+                  </span>
+                </Link>
+              </li>
+            );
+          })}
         </ol>
       </section>
 
       <div className="grid gap-5 xl:grid-cols-2">
-        <DemoCard id="demo-rules" eyebrow="Before the run" title="Active repo rules">
+        <DemoCard
+          id="demo-rules"
+          eyebrow="Before the run"
+          title="Active repo rules"
+          actionId="view_rules"
+          complete={completedActionIds.includes("view_rules")}
+          onAction={performDemoAction}
+        >
           <DemoRow label="Scope" value="Dashboard walkthrough and reviewer demo only" />
           <DemoRow label="Evidence" value="Lint, typecheck, build, tests, diff review" />
           <DemoRow label="Do not" value="Change auth, billing, secrets, or production data" />
         </DemoCard>
 
-        <DemoCard id="demo-run" eyebrow="Controlled handoff" title="Run OL-DEMO-002">
+        <DemoCard
+          id="demo-run"
+          eyebrow="Controlled handoff"
+          title="Run OL-DEMO-002"
+          actionId="inspect_run"
+          complete={completedActionIds.includes("inspect_run")}
+          onAction={performDemoAction}
+        >
           <DemoRow label="Agent" value="Codex CLI · connected" />
           <DemoRow label="Rules loaded" value="3 active rules" />
           <DemoRow label="State" value="Evidence submitted · awaiting human review" />
         </DemoCard>
 
-        <DemoCard id="demo-evidence" eyebrow="After the run" title="Approved evidence">
+        <DemoCard
+          id="demo-evidence"
+          eyebrow="After the run"
+          title="Approved evidence"
+          actionId="review_evidence"
+          complete={completedActionIds.includes("review_evidence")}
+          onAction={performDemoAction}
+        >
           <DemoRow label="Lint" value="Passed · output redacted" />
           <DemoRow label="Typecheck" value="Passed · 0 errors" />
           <DemoRow label="Tests" value="Targeted walkthrough checks passed" />
           <DemoRow label="Diff" value="7 scoped files · secrets excluded" />
         </DemoCard>
 
-        <DemoCard id="demo-passport" eyebrow="Review record" title="Run Passport">
+        <DemoCard
+          id="demo-passport"
+          eyebrow="Review record"
+          title="Run Passport"
+          actionId="open_passport"
+          complete={completedActionIds.includes("open_passport")}
+          onAction={performDemoAction}
+        >
           <DemoRow label="Rule state" value="3 loaded · 3 followed" />
           <DemoRow label="Verification" value="Lint, typecheck, build, test signals present" />
           <DemoRow label="Redactions" value="2 values removed before submission" />
           <DemoRow label="Review status" value="Needs human decision" />
         </DemoCard>
 
-        <DemoCard id="demo-compare" eyebrow="Two-run comparison" title="Baseline vs controlled run">
+        <DemoCard
+          id="demo-compare"
+          eyebrow="Two-run comparison"
+          title="Baseline vs controlled run"
+          actionId="compare_runs"
+          complete={completedActionIds.includes("compare_runs")}
+          onAction={performDemoAction}
+        >
           <div className="grid grid-cols-3 gap-2 border-b border-[color:var(--ol-border-subtle)] pb-2 font-mono text-[9px] uppercase tracking-wider text-zinc-700">
             <span>Signal</span><span>Run A</span><span>Run B</span>
           </div>
@@ -110,13 +197,24 @@ export default function ReviewerDemoWorkspace() {
           </p>
         </DemoCard>
 
-        <DemoCard id="demo-review" eyebrow="Human decision" title="Review before trust">
-          <div className="grid grid-cols-3 gap-2">
-            {(["Approve for review", "Request rerun", "Reject"] as DemoDecision[]).map((option) => (
+        <section
+          id="demo-review"
+          className={`${cardClass} ${
+            completedActionIds.includes("review_decision")
+              ? "border-[color:var(--ol-accent-border)]"
+              : ""
+          }`}
+        >
+          <p className="text-[9px] font-semibold uppercase tracking-[0.16em] text-[color:var(--ol-accent)]">
+            Human decision
+          </p>
+          <h3 className="mt-1.5 text-sm font-semibold text-zinc-200">Review before trust</h3>
+          <div className="mt-4 grid grid-cols-3 gap-2">
+            {DEMO_DECISIONS.map((option) => (
               <button
                 key={option}
                 type="button"
-                onClick={() => setDecision(option)}
+                onClick={() => performDemoAction("review_decision", option)}
                 aria-pressed={decision === option}
                 className={`rounded border px-2 py-2 text-[10px] transition ${
                   decision === option
@@ -129,12 +227,12 @@ export default function ReviewerDemoWorkspace() {
             ))}
           </div>
           <p className="mt-4 text-xs text-zinc-400">
-            Selected: <span className="font-medium text-zinc-200">{decision}</span>
+            Selected: <span className="font-medium text-zinc-200">{decision ?? "No decision"}</span>
           </p>
           <p className="mt-1 text-[10px] text-zinc-600">
             Demo choice — stored only in this page state. No production record is changed.
           </p>
-        </DemoCard>
+        </section>
       </div>
     </div>
   );
@@ -144,20 +242,36 @@ function DemoCard({
   id,
   eyebrow,
   title,
+  actionId,
+  complete,
+  onAction,
   children,
 }: {
   id: string;
   eyebrow: string;
   title: string;
+  actionId: WalkthroughActionId;
+  complete: boolean;
+  onAction: (actionId: WalkthroughActionId) => void;
   children: React.ReactNode;
 }) {
   return (
-    <section id={id} className={cardClass}>
+    <section
+      id={id}
+      className={`${cardClass} ${complete ? "border-[color:var(--ol-accent-border)]" : ""}`}
+    >
       <p className="text-[9px] font-semibold uppercase tracking-[0.16em] text-[color:var(--ol-accent)]">
         {eyebrow}
       </p>
       <h3 className="mt-1.5 text-sm font-semibold text-zinc-200">{title}</h3>
       <div className="mt-4 space-y-2">{children}</div>
+      <button
+        type="button"
+        onClick={() => onAction(actionId)}
+        className="mt-4 w-full rounded border border-[color:var(--ol-border-default)] px-3 py-2 text-[10px] font-medium text-zinc-300 transition hover:border-[color:var(--ol-accent)] hover:bg-[color:var(--ol-accent-soft)]"
+      >
+        {complete ? "Viewed" : actionLabel(actionId)}
+      </button>
     </section>
   );
 }

@@ -14,11 +14,13 @@ export async function PATCH() {
     return NextResponse.json({ error: "Sign in required." }, { status: 401 });
   }
 
+  const completedAt = new Date().toISOString();
   const { error } = await supabase.from("user_settings").upsert(
     {
       user_id: user.id,
       walkthrough_completed: true,
-      updated_at: new Date().toISOString(),
+      walkthrough_completed_at: completedAt,
+      updated_at: completedAt,
     },
     { onConflict: "user_id" },
   );

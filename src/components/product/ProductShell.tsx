@@ -21,8 +21,9 @@ const items = [
   ["/dashboard/traces", "Evidence", "evidence"],
   ["/dashboard/projects", "Projects", "projects"],
   ["/dashboard/settings", "Settings", "settings"],
+  ["/dashboard/help", "Help", "help"],
 ] as const;
-const reviewerItems = [items[0]] as const;
+const reviewerItems = [items[0], items[5]] as const;
 
 export default function ProductShell({
   email,
@@ -143,7 +144,7 @@ export default function ProductShell({
             <span className="truncate text-xs font-medium text-zinc-400">{activeItem[1]}</span>
           </div>
           <div className="flex items-center gap-2">
-            <WalkthroughTrigger>How OathLock works</WalkthroughTrigger>
+            <WalkthroughTrigger mode="reopened">How OathLock works</WalkthroughTrigger>
             {!reviewerDemo && (
               <>
                 <Link href="/dashboard#quick-upload" className="topbar-action">
@@ -203,6 +204,7 @@ function NavIcon({ name }: { name: string }) {
     upload: <><path d="M9 12V3m0 0L5.5 6.5M9 3l3.5 3.5"/><path d="M3 11.5V15h12v-3.5"/></>,
     // Settings: a gear.
     settings: <><circle cx="9" cy="9" r="2.5"/><path d="M9 2.5v2M9 13.5v2M2.5 9h2M13.5 9h2M4.4 4.4l1.4 1.4M12.2 12.2l1.4 1.4M13.6 4.4l-1.4 1.4M5.8 12.2l-1.4 1.4"/></>,
+    help: <><circle cx="9" cy="9" r="6"/><path d="M7.4 7a1.7 1.7 0 1 1 2.4 1.55c-.55.26-.8.65-.8 1.2M9 12.5h.01"/></>,
   };
   return (
     <svg

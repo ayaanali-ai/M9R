@@ -2134,6 +2134,12 @@ html {
   animation: mini-spin 650ms linear infinite;
 }
 
+.walkthrough-target-active {
+  outline: 2px solid var(--ol-accent-border);
+  outline-offset: 3px;
+  box-shadow: 0 0 0 6px var(--ol-accent-soft);
+}
+
 .product-main-frame {
   min-width: 0;
 }
