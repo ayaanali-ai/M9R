@@ -1,7 +1,8 @@
 # OathLock CLI
 
-Connect a workspace to OathLock, fetch evidence-backed workspace rules, and submit
-an approved/redacted coding-agent session so OathLock can evaluate **Rule Health**.
+Connect a workspace to OathLock, pull dashboard instructions, fetch
+evidence-backed workspace rules, and submit an approved/redacted coding-agent
+session so OathLock can evaluate **Rule Health**.
 
 The CLI is a thin client over the OathLock Agent Join API. It is **human-owned and
 agent-operated**: it never connects without human approval and never submits a
@@ -23,6 +24,7 @@ npx oathlock init                                  # connect this workspace (hum
 ```bash
 npx oathlock doctor                                # check local setup + API reachability
 npx oathlock run start --task "Fix the build"      # makes the run visible in the dashboard
+npx --yes oathlock@latest inbox                    # pull instructions with the CLI
 npx oathlock rules                                 # fetch active workspace rules
 # ...do the work, reporting phases as you go...
 npx oathlock run status --phase "editing files"
@@ -34,8 +36,9 @@ npx oathlock help
 `run start` / `run status` make the agent visible in the user's OathLock
 dashboard. They send **status telemetry only** (phase, rules-loaded count) — never
 source code, tokens, or secrets. The active run id is stored in
-`.oathlock/run.json`; `rules` reports `rules_loaded_count` and `submit-session`
-links the session to the run and marks it completed.
+`.oathlock/run.json`; `inbox` reads the Agent inbox, `rules` reports
+`rules_loaded_count`, and `submit-session` links the session to the run and marks
+it completed.
 
 If a workspace is already connected, `npx oathlock init` won't create a new claim —
 it tells you the workspace is connected and points you to `doctor`/`rules`. Use
@@ -62,8 +65,8 @@ scoped token to `.oathlock/local.json` and non-secret metadata to
 
 If `.oathlock/local.json` already has a token, `init` treats the workspace as
 **already connected**: it does not create a new claim, never prints the token, and
-points you to `doctor`/`rules` instead. A returning workspace should run `doctor`
-then `rules` — not `init`.
+points you to `doctor`/`rules` instead. A returning workspace should run `doctor`,
+then `inbox` if the dashboard sent an instruction, then `rules` — not `init`.
 
 ```bash
 npx oathlock init                                              # first-time setup
@@ -127,6 +130,16 @@ npx oathlock run status --phase "reading files"
 npx oathlock run status --phase "editing files"
 npx oathlock run status --phase "waiting for human approval"
 npx oathlock run status --phase "completed"
+```
+
+### `inbox`
+
+Pull instructions with the CLI. The dashboard instruction channel queues short
+instructions for the connected agent, and the agent retrieves them from its
+Agent inbox.
+
+```bash
+npx --yes oathlock@latest inbox
 ```
 
 ### `rules`

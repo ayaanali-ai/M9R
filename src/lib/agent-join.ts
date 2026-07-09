@@ -32,6 +32,7 @@ export const CLAIM_TTL_MS = 30 * 60 * 1000; // 30 minutes
 export const DEFAULT_AGENT_SCOPES = [
   "rules:read",
   "session:submit",
+  "instructions:read",
   "rule_result:submit",
   "export:generate",
 ] as const;

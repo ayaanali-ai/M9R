@@ -7,7 +7,7 @@ import { AgentMark, Button, StatusLozenge, Surface, Meta, type LozengeTone } fro
 import type { AgentView, WorkspaceStatus, WsRule, WsRun, WsSession, AgentKindKey } from "@/lib/agent-workspace-data";
 import type { PreflightDecision, PreflightStatus } from "@/lib/agent-preflight-service";
 import type { PassportStatus, RunPassport } from "@/lib/run-passport-service";
-import { buildRunHandoff, type RunHandoff } from "@/lib/run-handoff-service";
+import { buildRunHandoff, OATHLOCK_INBOX_COMMAND, type RunHandoff } from "@/lib/run-handoff-service";
 
 /**
  * AgentWorkspaceClient — the interactive command center.
@@ -108,6 +108,19 @@ type StartRunResponse = {
   preflight?: {
     status?: string | null;
     risk_level?: string | null;
+  };
+};
+
+type CreateInstructionResponse = {
+  ok?: true;
+  message?: string;
+  error?: string;
+  instruction?: {
+    id: string;
+    instruction: string;
+    status: "queued" | "pulled";
+    created_at: string;
+    pulled_at: string | null;
   };
 };
 
@@ -431,6 +444,7 @@ function AgentDetail({ agent, tab, activeRules, archivedRules, proof, demoProof,
 
       <WorkflowSteps agent={agent} />
       <PreflightPanel key={agent.connectionId ?? agent.key} agent={agent} />
+      <InstructionChannelPanel key={`instruction-${agent.connectionId ?? agent.key}`} agent={agent} />
 
       <div className="mt-5">
         {tab === "now" && <NowTab agent={agent} />}
@@ -838,6 +852,102 @@ function PreflightPanel({ agent }: { agent: AgentView }) {
   );
 }
 
+function InstructionChannelPanel({ agent }: { agent: AgentView }) {
+  const router = useRouter();
+  const [instruction, setInstruction] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [note, setNote] = useState<string | null>(null);
+
+  const disabled = !agent.connectionId || !instruction.trim() || busy;
+
+  async function sendInstruction(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (disabled || !agent.connectionId) return;
+
+    setBusy(true);
+    setError(null);
+    setNote(null);
+
+    try {
+      const res = await fetch("/api/agent/inbox", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          connection_id: agent.connectionId,
+          instruction,
+        }),
+      });
+      const json = (await res.json().catch(() => ({}))) as CreateInstructionResponse;
+      if (!res.ok || !json.instruction) {
+        throw new Error(json.error || "Could not send instruction.");
+      }
+
+      setInstruction("");
+      setNote("Instruction queued for the Agent inbox.");
+      router.refresh();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Could not send instruction.");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <Surface className="mt-4 p-3">
+      <div className="flex flex-wrap items-start justify-between gap-2">
+        <div className="min-w-0">
+          <div className="text-[12px] font-semibold text-[color:var(--ol-text-primary)]">Instruction channel</div>
+          <p className="mt-1 text-[11px] leading-relaxed text-[color:var(--ol-text-muted)]">
+            Send instruction to agent. The connected agent reads it from the Agent inbox.
+          </p>
+        </div>
+        <StatusLozenge tone={agent.connectionId ? "info" : "neutral"}>Agent inbox</StatusLozenge>
+      </div>
+
+      <div className="mt-3 rounded-md border border-[color:var(--ol-border-subtle)] bg-[color:var(--ol-surface-2)] p-2">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <div className="text-[10px] uppercase tracking-wide text-[color:var(--ol-text-faint)]">Pull instructions with the CLI</div>
+            <p className="mt-1 text-[11px] leading-relaxed text-[color:var(--ol-text-muted)]">
+              Run this in the same repo when the agent should check its inbox.
+            </p>
+          </div>
+          <CopyButton text={OATHLOCK_INBOX_COMMAND} label="Copy Agent inbox command" />
+        </div>
+        <code className="mt-2 block overflow-x-auto rounded bg-black/30 px-2 py-1.5 font-mono text-[11px] text-[color:var(--ol-text-secondary)]">
+          {OATHLOCK_INBOX_COMMAND}
+        </code>
+      </div>
+
+      <form onSubmit={sendInstruction} className="mt-3 grid gap-2">
+        <label className="block text-[10px] uppercase tracking-wide text-[color:var(--ol-text-faint)]">
+          Instruction
+          <textarea
+            value={instruction}
+            onChange={(event) => setInstruction(event.target.value)}
+            maxLength={1000}
+            className="mt-1 min-h-20 w-full resize-y rounded-md border border-[color:var(--ol-border-default)] bg-[color:var(--ol-surface-0)] px-2 py-1.5 text-[12px] normal-case tracking-normal text-[color:var(--ol-text-primary)] outline-none focus:border-[color:var(--ol-accent-border)]"
+            placeholder="Short instruction for the connected coding agent"
+            disabled={!agent.connectionId || busy}
+          />
+        </label>
+        <div className="flex flex-wrap items-center gap-2">
+          <Button type="submit" variant="secondary" size="sm" disabled={disabled}>
+            {busy ? "Sending" : "Send instruction to agent"}
+          </Button>
+          {!agent.connectionId && (
+            <span className="text-[11px] text-[color:var(--ol-text-muted)]">Connect this agent before using the instruction channel.</span>
+          )}
+        </div>
+      </form>
+
+      {note && <p className="mt-2 text-[11px] text-[color:var(--ol-ok)]">{note}</p>}
+      {error && <p role="alert" className="mt-2 text-[11px] text-red-300/85">{error}</p>}
+    </Surface>
+  );
+}
+
 function parsePathHints(value: string): string[] {
   return value
     .split(/[\n,]/)
@@ -1106,6 +1216,19 @@ function ControlledRunHandoffPanel({
         </code>
       </div>
 
+      <div className="mt-3 rounded-md border border-[color:var(--ol-border-subtle)] bg-[color:var(--ol-surface-2)] p-2">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <div className="text-[10px] uppercase tracking-wide text-[color:var(--ol-text-faint)]">Pull instructions with the CLI</div>
+            <p className="mt-1 text-[11px] leading-relaxed text-[color:var(--ol-text-muted)]">{handoff.inboxCommandHelp}</p>
+          </div>
+          <CopyButton text={handoff.inboxCommand} label="Copy Agent inbox command" />
+        </div>
+        <code className="mt-2 block overflow-x-auto rounded bg-black/30 px-2 py-1.5 font-mono text-[11px] text-[color:var(--ol-text-secondary)]">
+          {handoff.inboxCommand}
+        </code>
+      </div>
+
       <HandoffCopyBlock title="Agent instruction prompt" text={handoff.agentPrompt} copyLabel="Copy agent instruction prompt" />
       <HandoffCopyBlock title="Evidence template" text={handoff.evidenceTemplate} copyLabel="Copy evidence template" />
 
@@ -1236,7 +1359,7 @@ function RunPassportCard({
         <StatusLozenge tone={PASSPORT_STATUS_TONE[passport.passport_status]}>
           {PASSPORT_STATUS_LABEL[passport.passport_status]}
         </StatusLozenge>
-        <span className="text-[11px] text-[color:var(--ol-text-muted)]">This is a review aid, not proof of correctness.</span>
+        <span className="text-[11px] text-[color:var(--ol-text-muted)]">This is a review aid, not a correctness verdict.</span>
       </div>
       <p className="mt-2 text-[12px] leading-relaxed text-[color:var(--ol-text-secondary)]">{passport.summary}</p>
 

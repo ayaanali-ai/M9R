@@ -919,7 +919,7 @@ test("Run Passport dashboard action renders from the existing runs list", () => 
   assert.match(workspace, /View Run Passport/);
   assert.match(workspace, /fetch\(`\/api\/agent\/runs\/\$\{run\.id\}\/passport`\)/);
   assert.match(workspace, /function RunPassportCard/);
-  assert.match(workspace, /This is a review aid, not proof of correctness\./);
+  assert.match(workspace, /This is a review aid, not a correctness verdict\./);
   for (const field of ["passport_status", "health_counts", "changed_files", "failed_commands", "missing_requirements", "next_step"]) {
     assert.match(workspace, new RegExp(field), `passport field ${field} must render`);
   }

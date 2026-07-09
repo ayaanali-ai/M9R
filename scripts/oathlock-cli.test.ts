@@ -712,6 +712,55 @@ test("rules sends the Bearer token and writes rules.json", async () => {
   assert.ok(files.has(join(CWD, ".oathlock", "rules.json")));
 });
 
+test("inbox pulls Agent inbox instructions without writing local files", async () => {
+  const TOKEN = "oak_inbox_TOKEN_1234";
+  const { deps, requests, files, out } = makeDeps({
+    files: { [localPath(CWD)]: JSON.stringify({ token: TOKEN }) },
+    router: (url) =>
+      url.includes("/api/agent/inbox")
+        ? jsonResponse(200, {
+            ok: true,
+            channel: "Agent inbox",
+            message: "1 instruction(s) pulled from the Agent inbox.",
+            instructions: [
+              {
+                id: "instruction-123456",
+                instruction: "Read the failing test first. token=oak_should_not_print",
+                status: "pulled",
+                created_at: "2030-01-01T00:00:00Z",
+                pulled_at: "2030-01-01T00:00:01Z",
+              },
+            ],
+          })
+        : jsonResponse(404, { error: "unexpected route" }),
+  });
+
+  const code = await run(["inbox"], deps);
+
+  assert.equal(code, 0);
+  assert.equal(requests.length, 1);
+  assert.match(requests[0].url, /\/api\/agent\/inbox$/);
+  assert.equal((requests[0].init!.headers as Record<string, string>).authorization, `Bearer ${TOKEN}`);
+  assert.equal(files.size, 1, "inbox should not write local cache files");
+
+  const text = out.join("\n");
+  assert.match(text, /Agent inbox/);
+  assert.match(text, /instructions: 1/);
+  assert.match(text, /Read the failing test first/);
+  assert.ok(!text.includes(TOKEN), "inbox must not print the local token");
+  assert.ok(!text.includes("oak_should_not_print"), "inbox must redact token-like instruction text");
+});
+
+test("inbox refuses without a local token and makes no request", async () => {
+  const { deps, requests, err } = makeDeps({});
+
+  const code = await run(["inbox"], deps);
+
+  assert.equal(code, 1);
+  assert.equal(requests.length, 0);
+  assert.match(err.join("\n"), /No token found/);
+});
+
 // ---------------------------------------------------------------------------
 // doctor: clean failure without a token
 // ---------------------------------------------------------------------------

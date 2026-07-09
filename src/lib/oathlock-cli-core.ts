@@ -5,6 +5,7 @@
  *   - `oathlock init`                       connect a workspace (human-approved)
  *   - `oathlock disconnect`                 revoke connection + clear local volatile files
  *   - `oathlock rules`                      fetch active workspace rules
+ *   - `oathlock inbox`                      pull dashboard instructions
  *   - `oathlock submit-session <f> --approved`  submit an approved/redacted session
  *   - `oathlock doctor`                     check local setup + API reachability
  *
@@ -26,7 +27,7 @@ export const OATHLOCK_DIR = ".oathlock";
 
 /** Non-secret defaults used when registering a workspace connection. */
 const DEFAULT_RULE_TARGETS = ["CLAUDE.md", "AGENTS.md", ".cursor/rules"];
-const DEFAULT_CAPABILITIES = ["rules:read", "session:submit"];
+const DEFAULT_CAPABILITIES = ["rules:read", "session:submit", "instructions:read"];
 const DEFAULT_AGENT_KIND = "claude-code";
 
 // ---------------------------------------------------------------------------
@@ -103,6 +104,22 @@ export function maskToken(token: string | undefined | null): string {
 export function redactToken(text: string, token: string | undefined | null): string {
   if (!token) return text;
   return text.split(token).join("oak_***REDACTED***");
+}
+
+function redactCliText(text: string, token: string | undefined | null): string {
+  return redactToken(text, token)
+    .replace(/\bBearer\s+[A-Za-z0-9._~+/=-]+/gi, "Bearer [redacted]")
+    .replace(/\b(?:sk-[A-Za-z0-9_-]{6,}|oak_[A-Za-z0-9_-]{6,}|ghp_[A-Za-z0-9_-]{6,}|github_pat_[A-Za-z0-9_-]{6,})\b/g, "[redacted]")
+    .replace(/\b(api[_-]?key|authorization|credential|password|secret|token)\s*[:=]\s*("[^"]+"|'[^']+'|[^\s,;]+)/gi, "$1=[redacted]");
+}
+
+function safeCliLine(value: unknown, token: string | undefined | null, maxLength = 1000): string {
+  if (value == null) return "";
+  return redactCliText(String(value), token)
+    .replace(/[\u0000-\u001f\u007f]/g, " ")
+    .replace(/\s+/g, " ")
+    .slice(0, maxLength)
+    .trim();
 }
 
 interface LocalState {
@@ -497,6 +514,39 @@ async function cmdRules(deps: CliDeps): Promise<number> {
     });
     deps.out(`Updated active run with rules_loaded_count: ${rules.length}`);
   }
+  return 0;
+}
+
+async function cmdInbox(deps: CliDeps): Promise<number> {
+  const base = apiBase(deps.env);
+  const local = await readLocal(deps);
+  if (!local?.token) {
+    deps.err("No token found. Run: oathlock init");
+    return 1;
+  }
+
+  const res = await apiFetch(deps, `${base}/api/agent/inbox`, {
+    headers: { authorization: `Bearer ${local.token}` },
+  });
+  if (!res.ok || !res.json) {
+    deps.err(`inbox failed: ${describeFailure(res, local.token)}`);
+    return 1;
+  }
+
+  const body = res.json;
+  const instructions = Array.isArray(body.instructions)
+    ? (body.instructions as Array<Record<string, unknown>>)
+    : [];
+
+  deps.out("Agent inbox");
+  if (body.message) deps.out(`message: ${safeCliLine(body.message, local.token)}`);
+  deps.out(`instructions: ${instructions.length}`);
+  for (const item of instructions) {
+    const id = safeCliLine(item.id, local.token, 80);
+    const instruction = safeCliLine(item.instruction ?? item.message, local.token);
+    deps.out(`  - ${id ? `${id.slice(0, 8)}: ` : ""}${instruction || "(empty instruction)"}`);
+  }
+
   return 0;
 }
 
@@ -974,6 +1024,7 @@ Usage:
   oathlock doctor                            Check local setup + API reachability
   oathlock disconnect                        Revoke this connection and remove local volatile files
   oathlock run start --task "..."            Start a visible run (shows in the dashboard)
+  oathlock inbox                             Pull instructions with the CLI
   oathlock rules                             Fetch active workspace rules
   oathlock run status --phase "..."          Report the current phase to the dashboard
   oathlock submit-session <file> --approved  Submit an approved, redacted session
@@ -982,7 +1033,7 @@ Usage:
 First-time setup runs init once. A returning workspace (where
 .oathlock/local.json already has a token) should use doctor then rules.
 
-Every agent run: doctor → run start → rules → (work) → run status → submit-session.
+Every agent run: doctor → run start → inbox → rules → (work) → run status → submit-session.
 run telemetry is status-only; it never uploads source code or secrets.
 
 Environment:
@@ -1000,6 +1051,8 @@ export async function run(argv: string[], deps: CliDeps): Promise<number> {
       return cmdInit(deps, parsed);
     case "rules":
       return cmdRules(deps);
+    case "inbox":
+      return cmdInbox(deps);
     case "run":
       return cmdRun(deps, parsed);
     case "compare":

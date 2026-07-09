@@ -77,6 +77,7 @@ test("agent.md is CLI-first and keeps curl as a fallback", () => {
   // The published CLI is the primary, supported path — as real steps.
   assert.match(md, /npx oathlock init/);
   assert.match(md, /npx oathlock doctor/);
+  assert.match(md, /npx --yes oathlock@latest inbox/);
   assert.match(md, /npx oathlock rules/);
   assert.match(md, /npx oathlock submit-session <file> --approved/);
   // The CLI is no longer described as fictional / not-yet-existing.
@@ -120,6 +121,7 @@ test("agent.md explains first-time setup vs returning workspace", () => {
   assert.match(md, /returning workspace/i);
   // Returning path: doctor then rules, not init.
   assert.match(md, /npx oathlock doctor/);
+  assert.match(md, /npx --yes oathlock@latest inbox/);
   assert.match(md, /npx oathlock rules/);
 });
 

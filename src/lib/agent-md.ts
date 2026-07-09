@@ -46,7 +46,8 @@ workspace is already connected, reuse the existing connection.
 1. Check whether \`.oathlock/local.json\` exists in the repo.
 2. **If it exists**, run \`npx oathlock doctor\`.
    - If doctor passes, the workspace is already connected — **do not run init**.
-     Go straight to \`npx oathlock rules\`.
+     Pull dashboard instructions with \`npx --yes oathlock@latest inbox\`, then
+     run \`npx oathlock rules\`.
    - If doctor fails (no token / unauthorized), run \`npx oathlock init\` to
      reconnect.
 3. **If \`.oathlock/local.json\` does not exist**, this is first-time setup — run
@@ -59,6 +60,7 @@ npx oathlock init                                  # connect this workspace (one
 # Every agent run (returning workspace — already connected):
 npx oathlock doctor                                # verify setup + API reachability
 npx oathlock run start --task "Fix the build"      # makes this run visible in the dashboard
+npx --yes oathlock@latest inbox                    # pull instructions with the CLI
 npx oathlock rules                                 # fetch active workspace rules
 # Plan your work USING the loaded rules, then do the work, reporting phases:
 npx oathlock run status --phase "editing files"
@@ -166,7 +168,7 @@ curl -sS -X POST ${base}/api/agent/register \\
     "agent_kind": "claude-code",
     "repo_hint": "my-org/my-repo",
     "rule_targets": ["CLAUDE.md", "AGENTS.md", ".cursor/rules"],
-    "capabilities": ["rules:read", "session:submit"],
+    "capabilities": ["rules:read", "session:submit", "instructions:read"],
     "consent_mode": "human_required"
   }'
 \`\`\`
