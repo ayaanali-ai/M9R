@@ -1,4 +1,5 @@
 export const OATHLOCK_RULES_COMMAND = "npx oathlock@latest rules";
+export const OATHLOCK_INBOX_COMMAND = "npx --yes oathlock@latest inbox";
 
 export type HandoffEvidenceState = "waiting" | "submitted";
 
@@ -23,6 +24,8 @@ export interface RunHandoff {
   };
   rulesCommand: string;
   rulesCommandHelp: string;
+  inboxCommand: string;
+  inboxCommandHelp: string;
   agentPrompt: string;
   evidenceTemplate: string;
   evidenceState: HandoffEvidenceState;
@@ -33,6 +36,8 @@ export interface RunHandoff {
 const DEFAULT_TASK = "Describe the task here.";
 const RULES_COMMAND_HELP =
   "Run this in the same repo before asking your AI coding agent to work. It returns only active OathLock rules.";
+const INBOX_COMMAND_HELP =
+  "Pull instructions with the CLI. The connected agent reads dashboard instructions from its Agent inbox.";
 
 function compactWhitespace(value: string): string {
   return value.replace(/[\u0000-\u001f\u007f]/g, " ").replace(/\s+/g, " ").trim();
@@ -82,12 +87,13 @@ export function buildControlledRunPrompt(input: Pick<RunHandoffInput, "task">): 
     task,
     "",
     "Before editing:",
-    "1. Load and follow the active OathLock repo rules.",
-    "2. Keep the change focused to the task.",
-    "3. Avoid touching auth, payments, migrations, secrets, deployment, dependencies, or user-data flows unless required by the task.",
-    "4. If you must touch a sensitive area, explain why before making the change.",
-    "5. Run the most relevant verification command available.",
-    "6. At the end, provide a concise evidence summary with:",
+    "1. Pull instructions with the CLI if an OathLock dashboard instruction was sent.",
+    "2. Load and follow the active OathLock repo rules.",
+    "3. Keep the change focused to the task.",
+    "4. Avoid touching auth, payments, migrations, secrets, deployment, dependencies, or user-data flows unless required by the task.",
+    "5. If you must touch a sensitive area, explain why before making the change.",
+    "6. Run the most relevant verification command available.",
+    "7. At the end, provide a concise evidence summary with:",
     "   - changed files",
     "   - verification commands run",
     "   - pass/fail result",
@@ -127,6 +133,8 @@ export function buildRunHandoff(input: RunHandoffInput): RunHandoff {
     },
     rulesCommand: OATHLOCK_RULES_COMMAND,
     rulesCommandHelp: RULES_COMMAND_HELP,
+    inboxCommand: OATHLOCK_INBOX_COMMAND,
+    inboxCommandHelp: INBOX_COMMAND_HELP,
     agentPrompt: buildControlledRunPrompt({ task }),
     evidenceTemplate: buildEvidenceTemplate({ task }),
     evidenceState,
