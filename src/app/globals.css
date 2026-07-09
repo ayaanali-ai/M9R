@@ -5,9 +5,9 @@
      layer below derives from this, and shell CSS uses var(--accent) rather than
      re-typing the hex. This MUST hold a literal color: a `var(--accent)`
      self-reference resolves to nothing and blanks every maroon accent app-wide. */
-  --accent: #8f1d2c;
-  --accent-dim: #64131f;
-  --foreground: #ededed;
+  --accent: #9c2130;
+  --accent-dim: #6f1622;
+  --foreground: #e9eef4;
   /* App background is the base surface tier (see --ol-surface-0). */
   --background: var(--ol-surface-0);
   --ease-out-ui: cubic-bezier(0.23, 1, 0.32, 1);
@@ -40,10 +40,10 @@
  * ======================================================================== */
 :root {
   /* Surface tiers — elevation by lightness, low → high. */
-  --ol-surface-0: #09090a; /* app background */
-  --ol-surface-1: #0d0d0f; /* panels / sections */
-  --ol-surface-2: #131316; /* raised rows / cards */
-  --ol-surface-3: #17171b; /* inspector / menus (elevated) */
+  --ol-surface-0: #0a0b0d; /* app background — cool gunmetal */
+  --ol-surface-1: #0f1114; /* panels / sections */
+  --ol-surface-2: #14171c; /* raised rows / cards */
+  --ol-surface-3: #191d23; /* inspector / menus (elevated) */
 
   /* Hairline borders — the default separator (replaces inset-glow cards). */
   --ol-border-subtle: rgb(255 255 255 / 0.06);
@@ -59,10 +59,10 @@
   /* Accent — single jewel accent (brand / active / promote), sourced from
      --accent so there is exactly one place the brand color is defined. */
   --ol-accent: var(--accent);
-  --ol-accent-hover: #a62b3b;
-  --ol-accent-text: #f3b7be; /* accent-tinted text legible on dark */
-  --ol-accent-soft: rgb(143 29 44 / 0.16);
-  --ol-accent-border: rgb(143 29 44 / 0.42);
+  --ol-accent-hover: #c53a4d;
+  --ol-accent-text: #e7a6af; /* accent-tinted text legible on dark */
+  --ol-accent-soft: rgb(156 33 48 / 0.16);
+  --ol-accent-border: rgb(197 58 77 / 0.42);
 
   /* Semantic states — meaning only (e.g. Rule Health followed/violated). */
   --ol-ok: #34d399;
@@ -122,17 +122,27 @@
 /* Ledger data-plate — the workspace stat strip reads like an instrument
    readout: mono uppercase micro-labels, big tabular figures, brass hairlines. */
 .ol-plate {
-  border-color: color-mix(in srgb, var(--lp-brass-dim, #7c6743) 38%, transparent) !important;
+  position: relative;
+  border-color: var(--ol-border-default) !important;
+}
+/* Instrument-readout signature: a thin red rule across the top of the strip. */
+.ol-plate::before {
+  content: "";
+  position: absolute;
+  inset: 0 0 auto 0;
+  height: 1px;
+  z-index: 1;
+  background: linear-gradient(90deg, var(--accent), color-mix(in srgb, var(--accent) 20%, transparent) 40%, transparent 75%);
 }
 .ol-plate > * {
-  border-color: color-mix(in srgb, var(--lp-brass-dim, #7c6743) 26%, transparent) !important;
+  border-color: var(--ol-border-subtle) !important;
 }
 .ol-plate-label {
   font-family: var(--font-geist-mono), monospace;
   font-size: 9.5px;
-  letter-spacing: 0.12em;
+  letter-spacing: 0.14em;
   text-transform: uppercase;
-  color: color-mix(in srgb, var(--lp-brass, #b9975b) 62%, var(--ol-text-muted));
+  color: var(--ol-text-muted);
 }
 .ol-num {
   font-variant-numeric: tabular-nums;
@@ -180,7 +190,7 @@
   gap: 0.4375rem;
   height: 2rem;
   padding: 0 0.8125rem;
-  border-radius: 0.5rem;
+  border-radius: 0.375rem;
   border: 1px solid transparent;
   font-size: var(--ol-text-sm);
   font-weight: 500;
@@ -2228,9 +2238,9 @@ html {
   font-family: var(--font-geist-mono), monospace;
   font-size: 0.5625rem;
   font-weight: 500;
-  letter-spacing: 0.16em;
+  letter-spacing: 0.18em;
   text-transform: uppercase;
-  color: var(--ol-accent-text);
+  color: var(--lp-steel, #8ea3bb);
 }
 
 .dashboard-command-row {
@@ -3222,20 +3232,28 @@ html {
 }
 
 /* 1) Fine technical grid, drifting almost imperceptibly and masked to fade. */
+/* Atmospheric depth (replaces the technical grid): layered soft blooms that
+   give the near-black real dimension, plus a faint film grain for texture. */
 .ambient-grid {
   position: absolute;
-  inset: -120px;
-  background-image:
-    linear-gradient(to right, rgb(255 255 255 / 0.022) 1px, transparent 1px),
-    linear-gradient(to bottom, rgb(255 255 255 / 0.022) 1px, transparent 1px);
-  background-size: 56px 56px;
-  -webkit-mask-image: radial-gradient(ellipse 90% 70% at 50% 32%, #000 35%, transparent 100%);
-  mask-image: radial-gradient(ellipse 90% 70% at 50% 32%, #000 35%, transparent 100%);
-  animation: ambient-grid-drift 80s linear infinite;
+  inset: -10%;
+  background:
+    radial-gradient(120% 85% at 50% -12%, rgb(142 163 187 / 0.07), transparent 55%),
+    radial-gradient(75% 60% at 88% 6%, rgb(156 33 48 / 0.055), transparent 58%),
+    radial-gradient(85% 75% at 8% 108%, rgb(120 140 165 / 0.04), transparent 62%);
+  animation: ambient-drift 90s ease-in-out infinite alternate;
 }
-@keyframes ambient-grid-drift {
-  from { transform: translate3d(0, 0, 0); }
-  to   { transform: translate3d(56px, 56px, 0); }
+.ambient-grid::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='160' height='160'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.85' numOctaves='2' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)'/%3E%3C/svg%3E");
+  opacity: 0.028;
+  mix-blend-mode: soft-light;
+}
+@keyframes ambient-drift {
+  from { transform: translate3d(0, 0, 0) scale(1); }
+  to   { transform: translate3d(2%, 1%, 0) scale(1.06); }
 }
 
 /* 2) Two large, blurred accent fields that breathe — never a hard glow. */
@@ -3251,7 +3269,7 @@ html {
   left: 8%;
   width: 46vw;
   height: 46vw;
-  background: radial-gradient(circle, rgb(143 29 44 / 0.16), transparent 68%);
+  background: radial-gradient(circle, rgb(142 163 187 / 0.12), transparent 68%);
   animation: ambient-breathe-a 34s ease-in-out infinite;
 }
 .ambient-field-b {
@@ -3259,7 +3277,7 @@ html {
   right: 4%;
   width: 52vw;
   height: 52vw;
-  background: radial-gradient(circle, rgb(90 30 40 / 0.12), transparent 70%);
+  background: radial-gradient(circle, rgb(156 33 48 / 0.10), transparent 70%);
   animation: ambient-breathe-b 46s ease-in-out infinite;
 }
 @keyframes ambient-breathe-a {
@@ -3281,8 +3299,8 @@ html {
   background: linear-gradient(
     to right,
     transparent,
-    rgb(215 134 145 / 0.28) 30%,
-    rgb(215 134 145 / 0.28) 70%,
+    rgb(142 163 187 / 0.30) 30%,
+    rgb(142 163 187 / 0.30) 70%,
     transparent
   );
   opacity: 0.5;
@@ -3310,22 +3328,33 @@ html {
  * under .lp-* so it never touches the product shell or the ol-* system.
  * ======================================================================== */
 :root {
-  --lp-bg: #09090b;
-  --lp-panel: #0e0d10;
-  --lp-panel-2: #131217;
-  --lp-hair: rgb(233 225 210 / 0.08);
-  --lp-hair-strong: rgb(233 225 210 / 0.14);
-  --lp-ink: #f2ede4; /* warm bone — primary heading ink */
-  --lp-text: #a7a09a; /* body */
-  --lp-muted: #6f6862;
-  --lp-faint: #4c4640;
-  --lp-oxblood: #8f1d2c;
-  --lp-oxblood-lit: #c23a50;
-  --lp-oxblood-border: rgb(143 29 44 / 0.42);
-  --lp-brass: #b9975b; /* aged brass — ledger/data-plate voice */
-  --lp-brass-dim: #7c6743;
-  --lp-steel: #8b949e;
-  --lp-steel-dim: #64748b;
+  /* DoD-hardened palette — layered gunmetal near-blacks + cool steel, with a
+     single muted SIGNAL AMBER accent (defense-console standard). The accent is
+     still exposed under the historical --lp-oxblood* names so every existing
+     .lp-* reference inherits the new accent with no per-rule edits. */
+  --lp-bg: #0a0b0d;      /* app background — cool near-black */
+  --lp-panel: #0f1114;   /* panels / sections */
+  --lp-panel-2: #14171c; /* raised rows / cards */
+  --lp-hair: rgb(180 200 224 / 0.07);        /* cool hairline */
+  --lp-hair-strong: rgb(180 200 224 / 0.13);
+  --lp-ink: #e9eef4;     /* cool steel-white — primary heading ink */
+  --lp-text: #97a2ae;    /* steel-gray body */
+  --lp-muted: #5f6975;
+  --lp-faint: #3a424c;
+  /* Brand red accent — matches the red oath bar in the OathLock mark. Hardened
+     alert-crimson, not brown-oxblood, not gold. The single accent. */
+  --lp-oxblood: #9c2130;         /* accent base — deep hardened crimson */
+  --lp-oxblood-lit: #c53a4d;     /* accent lit — LEDs, active, sealed, links */
+  --lp-oxblood-border: rgb(197 58 77 / 0.36);
+  --lp-brass: #8ea3bb;  /* steel-toned (no gold) — data-plate/ledger labels */
+  --lp-brass-dim: #4a5a6e;
+  --lp-steel: #8ea3bb;  /* cool tactical steel — labels/eyebrows */
+  --lp-steel-dim: #4a5a6e;
+  /* Defense signal states used by the homepage console. */
+  --lp-signal: #c53a4d;
+  --lp-signal-dim: #9c2130;
+  --lp-live: #55c08a;   /* "online / observed" LED */
+  --lp-grid: rgb(142 163 187 / 0.05);
 }
 
 .lp {
@@ -3344,17 +3373,15 @@ html {
   z-index: 0;
   pointer-events: none;
   background:
-    radial-gradient(120% 70% at 82% -6%, rgb(178 48 70 / 0.16), transparent 46%),
-    radial-gradient(90% 60% at 6% 4%, rgb(139 148 158 / 0.05), transparent 55%);
+    radial-gradient(120% 70% at 82% -6%, rgb(142 163 187 / 0.13), transparent 46%),
+    radial-gradient(90% 60% at 6% 4%, rgb(197 58 77 / 0.06), transparent 55%);
 }
 .lp-atmos::after {
   content: "";
   position: absolute;
   inset: 0;
-  background-image:
-    repeating-linear-gradient(0deg, rgb(233 225 210 / 0.022) 0 1px, transparent 1px 52px),
-    repeating-linear-gradient(90deg, rgb(233 225 210 / 0.022) 0 1px, transparent 1px 52px);
-  mask-image: radial-gradient(120% 90% at 60% 0%, #000 26%, transparent 74%);
+  /* soft top sheen instead of a grid — adds light without graph paper */
+  background: radial-gradient(90% 60% at 50% -10%, rgb(180 200 224 / 0.05), transparent 60%);
 }
 .lp-wrap { position: relative; z-index: 1; margin-inline: auto; max-width: 1160px; padding-inline: 32px; }
 @media (max-width: 720px) { .lp-wrap { padding-inline: 20px; } }
@@ -3411,16 +3438,17 @@ html {
 /* ---- Buttons -------------------------------------------------------------- */
 .lp-btn {
   display: inline-flex; align-items: center; justify-content: center; gap: 8px;
-  font-size: 14px; font-weight: 600; text-decoration: none; border-radius: 10px;
-  padding: 11px 18px; border: 1px solid transparent; white-space: nowrap;
-  transition: transform 0.12s cubic-bezier(0.2,0.9,0.3,1), background 0.18s, border-color 0.18s, box-shadow 0.18s, color 0.18s;
+  font-size: 13.5px; font-weight: 600; text-decoration: none; border-radius: 4px;
+  padding: 11px 18px; border: 1px solid transparent; white-space: nowrap; letter-spacing: 0.005em;
+  transition: transform 0.1s cubic-bezier(0.2,0.9,0.3,1), background 0.16s, border-color 0.16s, color 0.16s;
 }
-.lp-btn:active { transform: scale(0.975); }
-.lp-btn-primary { color: #fff; background: linear-gradient(180deg, var(--lp-oxblood-lit), var(--lp-oxblood)); box-shadow: inset 0 1px 0 rgb(255 255 255 / 0.22), 0 10px 30px rgb(143 29 44 / 0.32); }
-.lp-btn-primary:hover { box-shadow: inset 0 1px 0 rgb(255 255 255 / 0.28), 0 14px 40px rgb(143 29 44 / 0.44); }
-.lp-btn-ghost { color: var(--lp-ink); border-color: var(--lp-hair-strong); background: rgb(233 225 210 / 0.015); }
-.lp-btn-ghost:hover { border-color: var(--lp-steel-dim); background: rgb(139 148 158 / 0.06); }
-.lp-btn-sm { padding: 8px 13px; font-size: 12.5px; border-radius: 8px; }
+.lp-btn:active { transform: translateY(1px); }
+/* Flat brand-red — no gradient, no glow. Sharp and adult. */
+.lp-btn-primary { color: #fff; background: var(--lp-oxblood); border-color: var(--lp-oxblood-lit); }
+.lp-btn-primary:hover { background: var(--lp-oxblood-lit); }
+.lp-btn-ghost { color: var(--lp-ink); border-color: var(--lp-hair-strong); background: transparent; }
+.lp-btn-ghost:hover { border-color: var(--lp-steel); background: rgb(142 163 187 / 0.06); }
+.lp-btn-sm { padding: 8px 13px; font-size: 12.5px; border-radius: 4px; }
 .lp-kbd { font-family: var(--font-geist-mono), monospace; font-size: 12px; opacity: 0.7; }
 
 /* ---- Eyebrow / mono labels ------------------------------------------------ */
@@ -3816,3 +3844,206 @@ html.lp-js .lp-reveal.lp-in { opacity: 1; transform: none; }
 .rmap-receipt { flex: none; align-self: center; font-family: var(--font-geist-mono), monospace; font-size: 11.5px; color: var(--lp-brass); text-decoration: none; white-space: nowrap; transition: color 0.15s; }
 .rmap-receipt:hover { color: var(--lp-ink); }
 @media (max-width: 640px) { .rmap-receipt { display: none; } }
+
+/* ===========================================================================
+ * DoD-HARDENED HOMEPAGE — defense-console layer
+ * ---------------------------------------------------------------------------
+ * Adds the "military instrument" chrome the homepage rebuild uses: a
+ * classification masthead, stencil signal type, a live chain-of-custody
+ * console with status LEDs + scan telemetry, an engraved custody stamp, and
+ * ranged section headers. Scoped under .lp so nothing leaks into the product
+ * shell. Reuses the retuned --lp-* tokens (gunmetal + signal amber).
+ * ======================================================================== */
+
+.lp-stencil { font-family: var(--font-stencil), var(--font-display), sans-serif; letter-spacing: 0.02em; }
+
+/* ---- Classification masthead ---------------------------------------------- */
+.lp-classbar {
+  position: relative; z-index: 2;
+  border-bottom: 1px solid var(--lp-hair);
+  background:
+    repeating-linear-gradient(90deg, rgb(197 58 77 / 0.05) 0 2px, transparent 2px 8px),
+    rgb(197 58 77 / 0.018);
+}
+.lp-classbar-in {
+  display: flex; align-items: center; justify-content: center; gap: 12px;
+  min-height: 26px; padding: 4px 20px;
+  font-family: var(--font-stencil), monospace; font-size: 10.5px; letter-spacing: 0.22em;
+  text-transform: uppercase; color: var(--lp-steel); text-align: center;
+}
+.lp-classbar-in b { color: var(--lp-signal); font-weight: 400; }
+.lp-classbar .lp-cbar-tick { color: var(--lp-faint); }
+@media (max-width: 640px) { .lp-classbar-in { font-size: 9px; letter-spacing: 0.16em; gap: 8px; } }
+
+/* ---- Status LEDs (used in console + hero chip) ---------------------------- */
+.lp-led { display: inline-flex; align-items: center; gap: 7px; font-family: var(--font-geist-mono), monospace; font-size: 10px; letter-spacing: 0.1em; text-transform: uppercase; color: var(--lp-muted); white-space: nowrap; }
+.lp-led i { width: 6px; height: 6px; border-radius: 50%; flex: none; background: var(--lp-faint); }
+.lp-led--live i { background: var(--lp-live); box-shadow: 0 0 8px rgb(85 192 138 / 0.7); animation: lp-blip 2.4s ease-in-out infinite; }
+.lp-led--signal i { background: var(--lp-signal); box-shadow: 0 0 8px rgb(197 58 77 / 0.7); }
+.lp-led--live { color: var(--lp-text); }
+@keyframes lp-blip { 0%,100% { opacity: 1; } 50% { opacity: 0.35; } }
+
+/* ---- Ranged section header (01 // THREAT MODEL) --------------------------- */
+.lp-range { display: inline-flex; align-items: center; gap: 10px; font-family: var(--font-geist-mono), monospace; font-size: 11px; letter-spacing: 0.18em; text-transform: uppercase; color: var(--lp-steel); }
+.lp-range .lp-range-no { color: var(--lp-signal); }
+.lp-range .lp-range-bar { width: 26px; height: 1px; background: linear-gradient(90deg, var(--lp-steel), transparent); }
+
+/* ---- Hero console (replaces the wax-seal record) -------------------------- */
+.lp-con {
+  position: relative; margin: 56px auto 0; max-width: 980px; text-align: left;
+  border: 1px solid var(--lp-hair-strong); border-radius: 6px; overflow: hidden;
+  background: linear-gradient(180deg, var(--lp-panel), #090a0c);
+  box-shadow: 0 40px 130px rgb(0 0 0 / 0.6), inset 0 1px 0 rgb(180 200 224 / 0.05);
+}
+/* corner registration marks */
+.lp-con::before, .lp-con::after {
+  content: ""; position: absolute; width: 12px; height: 12px; z-index: 3; pointer-events: none;
+  border-color: var(--lp-signal-dim); opacity: 0.55;
+}
+.lp-con::before { top: 8px; left: 8px; border-top: 1px solid; border-left: 1px solid; }
+.lp-con::after { bottom: 8px; right: 8px; border-bottom: 1px solid; border-right: 1px solid; }
+.lp-con-head {
+  display: flex; align-items: center; justify-content: space-between; gap: 14px; flex-wrap: wrap;
+  padding: 11px 16px; border-bottom: 1px solid var(--lp-hair);
+  background: repeating-linear-gradient(90deg, rgb(142 163 187 / 0.018) 0 3px, transparent 3px 9px), rgb(180 200 224 / 0.012);
+}
+.lp-con-id { font-family: var(--font-geist-mono), monospace; font-size: 11px; letter-spacing: 0.06em; color: var(--lp-muted); }
+.lp-con-id b { color: var(--lp-steel); font-weight: 500; }
+.lp-con-leds { display: flex; align-items: center; gap: 16px; }
+.lp-con-body { position: relative; display: grid; grid-template-columns: 1fr 288px; }
+@media (max-width: 800px) { .lp-con-body { grid-template-columns: 1fr; } }
+.lp-con-main { padding: 24px 26px; position: relative; overflow: hidden; }
+.lp-con-side { border-left: 1px solid var(--lp-hair); background: #08090b; padding: 24px 22px; display: flex; flex-direction: column; align-items: center; gap: 18px; }
+@media (max-width: 800px) { .lp-con-side { border-left: 0; border-top: 1px solid var(--lp-hair); } }
+
+/* console scan sweep — the single "alive" telemetry moment */
+.lp-con-scan { position: absolute; left: 0; right: 0; top: 0; height: 60px; z-index: 1; pointer-events: none;
+  background: linear-gradient(180deg, rgb(197 58 77 / 0.07), transparent);
+  border-top: 1px solid rgb(197 58 77 / 0.32);
+  animation: lp-consweep 6.5s cubic-bezier(0.5,0,0.5,1) infinite; }
+@keyframes lp-consweep { 0% { transform: translateY(-70px); opacity: 0; } 12% { opacity: 1; } 88% { opacity: 1; } 100% { transform: translateY(360px); opacity: 0; } }
+
+/* vertical chain-of-custody ladder inside the console */
+.lp-cc { position: relative; z-index: 2; display: flex; flex-direction: column; margin-top: 4px; }
+.lp-cc-stage { display: grid; grid-template-columns: 20px 1fr auto; align-items: center; gap: 12px; padding: 13px 0; }
+.lp-cc-stage + .lp-cc-stage { border-top: 1px solid var(--lp-hair); }
+.lp-cc-node { position: relative; width: 9px; height: 9px; border-radius: 50%; background: var(--lp-faint); justify-self: center; }
+.lp-cc-stage.on .lp-cc-node { background: var(--lp-steel); box-shadow: 0 0 0 4px rgb(142 163 187 / 0.1); }
+.lp-cc-stage.sealed .lp-cc-node { background: var(--lp-signal); box-shadow: 0 0 10px rgb(197 58 77 / 0.6), 0 0 0 4px rgb(197 58 77 / 0.12); }
+.lp-cc-label { font-family: var(--font-geist-mono), monospace; font-size: 12px; letter-spacing: 0.08em; text-transform: uppercase; color: var(--lp-ink); }
+.lp-cc-sub { display: block; margin-top: 2px; font-family: var(--font-geist-mono), monospace; font-size: 9.5px; letter-spacing: 0.04em; color: var(--lp-faint); text-transform: uppercase; }
+.lp-cc-state { font-family: var(--font-geist-mono), monospace; font-size: 9.5px; letter-spacing: 0.1em; text-transform: uppercase; color: var(--lp-muted); border: 1px solid var(--lp-hair-strong); border-radius: 3px; padding: 3px 7px; }
+.lp-cc-stage.sealed .lp-cc-state { color: var(--lp-signal); border-color: var(--lp-oxblood-border); }
+
+/* bound-rule readout under the ladder */
+.lp-con-rule { position: relative; z-index: 2; margin-top: 18px; border: 1px solid var(--lp-hair); border-left: 2px solid var(--lp-signal-dim); border-radius: 4px; background: rgb(180 200 224 / 0.012); padding: 13px 15px; }
+.lp-con-rule .lp-crt { display: flex; align-items: center; gap: 9px; font-family: var(--font-geist-mono), monospace; font-size: 9.5px; letter-spacing: 0.12em; text-transform: uppercase; color: var(--lp-steel); }
+.lp-con-rule .lp-crt b { color: var(--lp-signal); font-weight: 400; border: 1px solid var(--lp-oxblood-border); border-radius: 3px; padding: 1px 6px; }
+.lp-con-rule p { margin-top: 9px; font-size: 13px; line-height: 1.5; color: var(--lp-ink); }
+.lp-con-rule .lp-crm { margin-top: 8px; font-family: var(--font-geist-mono), monospace; font-size: 10px; color: var(--lp-muted); }
+
+/* custody seal — the real OathLock mark on a steel plate, ringed + stamped */
+.lp-estamp { position: relative; width: 140px; height: 140px; border-radius: 50%; display: grid; place-items: center; flex: none;
+  background: radial-gradient(circle at 40% 30%, #1a1d22, #101216 60%, #0a0c0f 100%);
+  border: 1px solid var(--lp-steel-dim);
+  box-shadow: inset 0 2px 3px rgb(180 200 224 / 0.12), inset 0 -6px 14px rgb(0 0 0 / 0.7), 0 20px 44px rgb(0 0 0 / 0.5); }
+.lp-estamp::before { content: ""; position: absolute; inset: 9px; border-radius: 50%; border: 1px solid rgb(142 163 187 / 0.18); }
+.lp-estamp::after { content: ""; position: absolute; inset: -1px; border-radius: 50%; border: 1px solid rgb(197 58 77 / 0.22); }
+.lp-estamp-logo { position: relative; width: 74px; height: 74px; object-fit: contain; display: block; filter: drop-shadow(0 2px 6px rgb(0 0 0 / 0.5)); }
+.lp-estamp-tag { position: absolute; bottom: -9px; left: 50%; transform: translateX(-50%); font-family: var(--font-stencil), sans-serif; font-size: 11px; letter-spacing: 0.16em; color: #fff; background: var(--lp-oxblood); border: 1px solid var(--lp-oxblood-lit); border-radius: 3px; padding: 2px 9px; white-space: nowrap; }
+.lp-estamp-meta { text-align: center; }
+.lp-estamp-meta .lp-em1 { font-family: var(--font-geist-mono), monospace; font-size: 10px; color: var(--lp-faint); }
+.lp-estamp-meta .lp-em2 { margin-top: 5px; font-family: var(--font-geist-mono), monospace; font-size: 9px; letter-spacing: 0.06em; text-transform: uppercase; color: var(--lp-steel); }
+
+/* ---- Telemetry stat strip (under trust band / capabilities) --------------- */
+.lp-tele { display: grid; grid-template-columns: repeat(4, 1fr); border: 1px solid var(--lp-hair); border-radius: 6px; overflow: hidden; background: var(--lp-panel); }
+@media (max-width: 640px) { .lp-tele { grid-template-columns: repeat(2, 1fr); } }
+.lp-tele-cell { padding: 18px 20px; border-right: 1px solid var(--lp-hair); border-bottom: 1px solid var(--lp-hair); }
+.lp-tele-cell:nth-child(4n) { border-right: 0; }
+@media (max-width: 640px) { .lp-tele-cell:nth-child(2n) { border-right: 0; } }
+.lp-tele-v { font-family: var(--font-geist-mono), monospace; font-size: 26px; font-weight: 500; font-variant-numeric: tabular-nums; letter-spacing: -0.01em; color: var(--lp-ink); }
+.lp-tele-v span { color: var(--lp-signal); }
+.lp-tele-l { margin-top: 6px; font-family: var(--font-geist-mono), monospace; font-size: 10px; letter-spacing: 0.1em; text-transform: uppercase; color: var(--lp-muted); }
+
+/* ---- Capability icon tile → squared, steel (defense, not soft pill) ------- */
+.lp .lp-cap .lp-cico { border-radius: 4px; border-color: var(--lp-steel-dim); background: rgb(142 163 187 / 0.06); color: var(--lp-steel); }
+.lp .lp-cap:hover .lp-cico { color: var(--lp-signal); border-color: var(--lp-oxblood-border); }
+.lp .lp-cap, .lp .lp-step, .lp .lp-tier, .lp .lp-value, .lp .lp-doc { border-radius: 6px; }
+
+/* hardened hero headline accent (square, not italic) */
+.lp-h1 .lp-hot { color: var(--lp-signal); font-style: normal; font-weight: 700; }
+
+@media (prefers-reduced-motion: reduce) {
+  .lp-con-scan { display: none; }
+  .lp-led--live i { animation: none; }
+}
+
+/* ---- Agents page: CLI command groups (clear separation) ------------------- */
+/* Each command group is a distinct, bordered station so the stacked commands
+   never blur together. Generous rhythm + a mono station label per block. */
+.lp-cmdgroup { position: relative; border: 1px solid var(--lp-hair-strong); border-left: 2px solid var(--lp-steel-dim); border-radius: 6px; background: var(--lp-panel-2); padding: 16px 20px 22px; }
+.lp-cmdgroup + .lp-cmdgroup { margin-top: 24px; }
+.lp-cmdgroup-label { display: inline-flex; align-items: center; gap: 9px; margin: -16px -20px 16px; padding: 11px 20px; border-bottom: 1px solid var(--lp-hair); background: rgb(142 163 187 / 0.03); font-family: var(--font-geist-mono), monospace; font-size: 10.5px; letter-spacing: 0.14em; text-transform: uppercase; color: var(--lp-steel); border-top-right-radius: 5px; }
+.lp-cmdgroup-label i { width: 7px; height: 7px; border-radius: 50%; background: var(--lp-signal); box-shadow: 0 0 8px rgb(197 58 77 / 0.5); flex: none; }
+.lp-cmdgroup-label i.muted { background: var(--lp-faint); box-shadow: none; }
+.lp-cmdgroup-note { margin-top: 12px; font-size: 13.5px; line-height: 1.62; color: var(--lp-text); }
+.lp-cmdgroup-note b { color: var(--lp-ink); font-weight: 600; }
+
+/* ---- Detectors page ------------------------------------------------------- */
+/* 3-up telemetry variant of the homepage console strip. */
+.lp-tele-3col { grid-template-columns: repeat(3, 1fr); }
+@media (max-width: 640px) { .lp-tele-3col { grid-template-columns: 1fr; } }
+.lp-tele-3col .lp-tele-cell:nth-child(4n) { border-right: 1px solid var(--lp-hair); }
+.lp-tele-3col .lp-tele-cell:nth-child(3n) { border-right: 0; }
+@media (max-width: 640px) { .lp-tele-3col .lp-tele-cell { border-right: 0; } }
+.lp-tele-note { margin-top: 8px; font-size: 12px; line-height: 1.5; color: var(--lp-muted); }
+
+/* Status badge — mono, bordered, colored by meaning (shared: detectors/evidence). */
+.lp-badge { display: inline-flex; align-items: center; gap: 6px; border: 1px solid transparent; border-radius: 4px; padding: 3px 8px; font-family: var(--font-geist-mono), monospace; font-size: 10.5px; letter-spacing: 0.1em; text-transform: uppercase; white-space: nowrap; }
+.lp-badge--live { color: var(--lp-signal); border-color: var(--lp-oxblood-border); background: rgb(197 58 77 / 0.08); }
+.lp-badge--danger { color: var(--lp-signal); border-color: var(--lp-oxblood-border); background: rgb(197 58 77 / 0.08); }
+.lp-badge--neutral { color: var(--lp-ink); border-color: var(--lp-hair-strong); background: rgb(180 200 224 / 0.05); }
+.lp-badge--planned { color: var(--lp-muted); border-color: var(--lp-hair-strong); background: rgb(180 200 224 / 0.02); }
+.lp-badge--claimed { color: var(--lp-muted); border-color: var(--lp-hair); background: transparent; }
+
+/* Detector card (built on .lp-cap). */
+.lp-detector-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; margin-bottom: 10px; }
+.lp-detector-cat { font-family: var(--font-geist-mono), monospace; font-size: 10px; letter-spacing: 0.12em; text-transform: uppercase; color: var(--lp-faint); margin-bottom: 5px; }
+
+/* Group divider — mono category with a status dot (live=red, roadmap=muted). */
+.lp-group-div { display: flex; align-items: center; gap: 10px; margin: 0 0 18px; padding-bottom: 11px; border-bottom: 1px solid var(--lp-hair); }
+.lp-group-div .lp-gd-dot { width: 7px; height: 7px; border-radius: 50%; flex: none; }
+.lp-group-div .lp-gd-dot.live { background: var(--lp-signal); box-shadow: 0 0 8px rgb(197 58 77 / 0.55); }
+.lp-group-div .lp-gd-dot.plan { background: var(--lp-faint); }
+.lp-group-div h2 { font-family: var(--font-geist-mono), monospace; font-size: 11px; letter-spacing: 0.14em; text-transform: uppercase; color: var(--lp-steel); margin: 0; }
+
+/* Reference list: one command + its explanation per row, divided, roomy. */
+.lp-cmdref { margin-top: 4px; list-style: none; padding: 0; }
+.lp-cmdref li { padding: 16px 0; border-top: 1px solid var(--lp-hair); }
+.lp-cmdref li:first-child { border-top: 0; }
+.lp-cmdref .lp-cmdref-cmd { display: inline-block; font-family: var(--font-geist-mono), monospace; font-size: 12.5px; color: var(--lp-ink); background: rgb(142 163 187 / 0.07); border: 1px solid var(--lp-hair-strong); border-radius: 5px; padding: 3px 8px; }
+.lp-cmdref .lp-cmdref-body { margin-top: 9px; font-size: 13.5px; line-height: 1.62; color: var(--lp-text); }
+.lp-cmdref .lp-cmdref-body b { color: var(--lp-ink); font-weight: 600; }
+
+/* ---- Roadmap: custody timeline ledger ------------------------------------- */
+/* A connected vertical rail with status-LED nodes — reads like a chain-of-
+   custody log. Node color carries state: red=shipped/live, steel=in progress,
+   muted=planned. */
+.lp-ledger { position: relative; list-style: none; margin: 26px 0 0; padding: 0; }
+.lp-ledger-item { position: relative; display: grid; grid-template-columns: 26px 1fr auto; align-items: start; gap: 18px; padding: 15px 0; }
+/* the connecting rail — one continuous line down the node column */
+.lp-ledger-item::before { content: ""; position: absolute; left: 13px; top: 0; bottom: 0; width: 1px; background: var(--lp-hair); z-index: 0; }
+.lp-ledger-item:first-child::before { top: 23px; }
+.lp-ledger-item:last-child::before { bottom: auto; height: 23px; }
+.lp-ledger-node { position: relative; z-index: 1; justify-self: center; margin-top: 17px; width: 11px; height: 11px; border-radius: 50%; background: var(--lp-faint); }
+.lp-ledger-node::after { content: ""; position: absolute; inset: -4px; border-radius: 50%; border: 1px solid transparent; }
+.lp-ledger-node.shipped { background: var(--lp-signal); box-shadow: 0 0 10px rgb(197 58 77 / 0.55); }
+.lp-ledger-node.shipped::after { border-color: rgb(197 58 77 / 0.25); }
+.lp-ledger-node.now { background: var(--lp-steel); box-shadow: 0 0 8px rgb(142 163 187 / 0.4); }
+.lp-ledger-node.planned { background: var(--lp-faint); }
+.lp-ledger-body { min-width: 0; padding-top: 2px; }
+.lp-ledger-body h3 { font-family: var(--font-display), sans-serif; font-size: 16px; font-weight: 600; letter-spacing: -0.01em; color: var(--lp-ink); margin: 0 0 5px; }
+.lp-ledger-body p { font-size: 13.5px; line-height: 1.62; color: var(--lp-text); margin: 0; max-width: 64ch; }
+.lp-ledger-receipt { align-self: center; display: inline-flex; align-items: center; gap: 6px; font-family: var(--font-geist-mono), monospace; font-size: 11.5px; color: var(--lp-steel); border: 1px solid var(--lp-hair-strong); border-radius: 5px; padding: 6px 11px; text-decoration: none; white-space: nowrap; transition: color 0.16s, border-color 0.16s, background 0.16s; }
+.lp-ledger-receipt:hover { color: var(--lp-ink); border-color: var(--lp-steel); background: rgb(142 163 187 / 0.06); }
+@media (max-width: 620px) { .lp-ledger-receipt { display: none; } }

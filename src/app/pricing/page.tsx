@@ -2,15 +2,16 @@ import Link from "next/link";
 import Nav from "@/components/Nav";
 import Footer from "@/components/Footer";
 import PricingPlans from "@/components/pricing/PricingPlans";
+import ScrollReveal from "@/components/ScrollReveal";
 import type { Metadata } from "next";
 
 /**
- * Pricing — proof-focused, Linear-grade.
+ * Pricing — proof-focused, DoD-hardened.
  *
  * The interactive tiers + comparison live in <PricingPlans /> (client, for the
  * billing toggle). This server shell carries the metadata, the value strip,
  * an FAQ, and the closing CTA. Tone: confident, no dark patterns — the Free
- * tier is genuinely useful and billing is flagged as honest.
+ * tier is genuinely useful and billing is flagged as honest. Copy is verbatim.
  */
 
 export const metadata: Metadata = {
@@ -56,91 +57,100 @@ const FAQ = [
   },
 ];
 
+/** Ranged defense-style section header (01 // LABEL). */
+function Range({ no, label }: { no: string; label: string }) {
+  return (
+    <div className="lp-range" style={{ justifyContent: "center" }}>
+      <span className="lp-range-no">{no}</span>
+      <span className="lp-range-bar" aria-hidden />
+      {label}
+    </div>
+  );
+}
+
 export default function PricingPage() {
   return (
-    <>
+    <div className="lp lp-page">
+      <ScrollReveal />
+      <div className="lp-atmos" aria-hidden />
       <Nav />
-      <main className="mx-auto max-w-6xl px-6 pb-28 pt-32">
+      <main className="lp-page-main lp-page-main--wide">
         {/* Header */}
-        <div className="mx-auto max-w-2xl text-center">
-          <div className="mb-3 font-mono text-[11px] uppercase tracking-[0.16em] text-lime">
+        <header className="lp-page-head lp-page-head--center">
+          <div className="lp-ph-eyebrow lp-ph-eyebrow--steel" style={{ justifyContent: "center" }}>
+            <span className="lp-tick" aria-hidden />
             Pricing
           </div>
-          <h1 className="text-4xl font-semibold tracking-tight text-[#f5f0e8] sm:text-[3.25rem] sm:leading-[1.05]">
-            Pay for proof, not for seats.
-          </h1>
-          <p className="mt-5 text-base leading-relaxed text-muted">
+          <h1 className="lp-h-page">Pay for proof, not for seats.</h1>
+          <p className="lp-lede-page">
             Start free — unlimited Blackbox Reports, no card, no expiry. Upgrade
             only when you need persistent history, improvement trends, or
             team-grade auditability.
           </p>
-        </div>
+        </header>
 
         {/* Interactive tiers + comparison */}
         <PricingPlans />
 
         {/* Value strip */}
-        <section className="mt-24 grid gap-4 sm:grid-cols-3">
-          {VALUE_PROPS.map((item) => (
-            <div key={item.title} className="rounded-2xl border border-white/[0.06] bg-[#0c0c0d] p-6">
-              <span className="mb-4 inline-flex h-9 w-9 items-center justify-center rounded-lg border border-lime/25 bg-gradient-to-br from-lime/15 to-transparent text-[#d4445a]">
-                {item.icon}
-              </span>
-              <h3 className="text-sm font-semibold text-zinc-100">{item.title}</h3>
-              <p className="mt-2 text-[13px] leading-relaxed text-muted">{item.body}</p>
-            </div>
-          ))}
+        <section className="lp-doc-section lp-reveal" style={{ borderTop: 0 }}>
+          <Range no="01" label="Why teams choose OathLock" />
+          <div
+            className="lp-doc-grid lp-doc-grid--2"
+            style={{ marginTop: 32, gridTemplateColumns: "repeat(auto-fit, minmax(min(100%, 240px), 1fr))" }}
+          >
+            {VALUE_PROPS.map((item) => (
+              <div key={item.title} className="lp-value">
+                <span className="lp-cico" aria-hidden>{item.icon}</span>
+                <h3>{item.title}</h3>
+                <p>{item.body}</p>
+              </div>
+            ))}
+          </div>
         </section>
 
         {/* FAQ */}
-        <section className="mx-auto mt-24 max-w-3xl">
-          <h2 className="text-center text-xl font-semibold tracking-tight text-zinc-100">
-            Questions, answered
-          </h2>
-          <dl className="mt-9 divide-y divide-white/[0.06] overflow-hidden rounded-2xl shadow-[inset_0_0_0_1px_rgba(255,255,255,0.07)]">
+        <section className="lp-doc-section lp-reveal">
+          <Range no="02" label="Questions, answered" />
+          <div className="lp-faq" style={{ marginTop: 32, marginInline: "auto", maxWidth: "48rem" }}>
             {FAQ.map((item) => (
-              <div key={item.q} className="px-6 py-5">
-                <dt className="text-[15px] font-medium text-zinc-100">{item.q}</dt>
-                <dd className="mt-2 text-sm leading-relaxed text-muted">{item.a}</dd>
+              <div key={item.q} className="lp-faq-item">
+                <div className="lp-faq-q">{item.q}</div>
+                <p className="lp-faq-a">{item.a}</p>
               </div>
             ))}
-          </dl>
+          </div>
         </section>
 
         {/* Closing CTA */}
-        <section className="mt-24 overflow-hidden rounded-3xl bg-[#0c0c0d] p-12 text-center shadow-[inset_0_0_0_1px_rgba(255,255,255,0.07)]">
-          <div className="mb-3 font-mono text-[11px] uppercase tracking-[0.16em] text-lime">
-            Get started
-          </div>
-          <h2 className="text-2xl font-semibold tracking-tight text-[#f5f0e8] sm:text-3xl">
-            Turn your next run into evidence.
-          </h2>
-          <p className="mx-auto mt-4 max-w-md text-sm leading-relaxed text-muted">
-            Drop in a trace you already have and get a Blackbox Report in
-            seconds. No card. No setup. No commitment.
-          </p>
-          <div className="mt-8 flex flex-col items-center justify-center gap-3 sm:flex-row">
-            <Link
-              href="/dashboard"
-              className="inline-flex items-center justify-center rounded-xl bg-lime px-6 py-3 text-sm font-bold text-white shadow-[0_8px_24px_rgba(80,10,22,0.3)] transition-all hover:bg-[#64131f] active:scale-[0.98]"
-            >
-              Open the dashboard
-            </Link>
-            <Link
-              href="/analyze"
-              className="inline-flex items-center justify-center rounded-xl border border-[#333] px-6 py-3 text-sm font-semibold text-white transition-all hover:border-[#444] hover:bg-[#111] active:scale-[0.98]"
-            >
-              Analyze a session
-            </Link>
+        <section className="lp-doc-section lp-reveal" style={{ borderTop: 0, paddingBottom: 96 }}>
+          <div className="lp-cta-panel" style={{ marginInline: "auto", maxWidth: "52rem" }}>
+            <div className="lp-ph-eyebrow" style={{ justifyContent: "center", marginBottom: 16 }}>
+              <span className="lp-tick" aria-hidden />
+              Get started
+            </div>
+            <h2>Turn your next run into evidence.</h2>
+            <p>
+              Drop in a trace you already have and get a Blackbox Report in
+              seconds. No card. No setup. No commitment.
+            </p>
+            <div className="lp-cta-row" style={{ marginTop: 28, justifyContent: "center" }}>
+              <Link href="/dashboard" className="lp-btn lp-btn-primary">
+                Open the dashboard
+              </Link>
+              <Link href="/analyze" className="lp-btn lp-btn-ghost">
+                Analyze a session
+              </Link>
+            </div>
           </div>
         </section>
       </main>
       <Footer />
-    </>
+    </div>
   );
 }
 
-/* Value-strip icons — clean line work, no emoji. */
+/* Value-strip icons — clean line work, no emoji. Color inherits from .lp-cico. */
 function IconGauge() {
   return (
     <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden>

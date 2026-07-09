@@ -7,6 +7,9 @@ import SwornSeal from "@/components/SwornSeal";
 import { createClient } from "@/lib/supabase/browser";
 import WorkspaceSwitcher from "@/components/product/WorkspaceSwitcher";
 import AccountMenu from "@/components/product/AccountMenu";
+import DashboardWalkthrough, {
+  WalkthroughTrigger,
+} from "@/components/product/DashboardWalkthrough";
 import type { ProjectItem } from "@/lib/projects-service";
 import type { WorkspacePlanUsage } from "@/lib/plan-limits-service";
 
@@ -19,6 +22,7 @@ const items = [
   ["/dashboard/projects", "Projects", "projects"],
   ["/dashboard/settings", "Settings", "settings"],
 ] as const;
+const reviewerItems = [items[0]] as const;
 
 export default function ProductShell({
   email,
@@ -26,6 +30,9 @@ export default function ProductShell({
   projects = [],
   activeProjectId = null,
   workspaceUsage = null,
+  reviewerDemo = false,
+  walkthroughCompleted = false,
+  walkthroughPersistence = "local",
   children,
 }: {
   email: string;
@@ -33,16 +40,21 @@ export default function ProductShell({
   projects?: ProjectItem[];
   activeProjectId?: string | null;
   workspaceUsage?: WorkspacePlanUsage | null;
+  reviewerDemo?: boolean;
+  walkthroughCompleted?: boolean;
+  walkthroughPersistence?: "settings" | "local";
   children: React.ReactNode;
 }) {
   const pathname = usePathname();
   const router = useRouter();
   const [signingOut, setSigningOut] = useState(false);
+  const visibleItems = reviewerDemo ? reviewerItems : items;
   const activeItem =
-    items.find(([href]) => (pathname === href || pathname.startsWith(href + "/"))) ??
-    items[0];
+    visibleItems.find(([href]) => (pathname === href || pathname.startsWith(href + "/"))) ??
+    visibleItems[0];
   const initial = email.trim().charAt(0).toUpperCase() || "O";
   const activeWorkspaceName =
+    reviewerDemo ? "YC demo workspace" :
     projects.find((p) => p.id === activeProjectId)?.name ?? projects[0]?.name ?? "Default workspace";
 
   async function signOut() {
@@ -64,16 +76,24 @@ export default function ProductShell({
           <span>OathLock</span>
         </Link>
 
-        {/* Interactive workspace switcher (create / switch). */}
-        <WorkspaceSwitcher
-          projects={projects}
-          activeProjectId={activeProjectId}
-          workspaceUsage={workspaceUsage}
-        />
+        {reviewerDemo ? (
+          <div className="mx-3 mt-3 rounded border border-[color:var(--ol-border-default)] bg-black/15 px-3 py-2.5">
+            <p className="text-[10px] font-medium text-zinc-300">YC demo workspace</p>
+            <p className="mt-0.5 text-[9px] uppercase tracking-wider text-zinc-600">
+              Seeded · read-only data
+            </p>
+          </div>
+        ) : (
+          <WorkspaceSwitcher
+            projects={projects}
+            activeProjectId={activeProjectId}
+            workspaceUsage={workspaceUsage}
+          />
+        )}
 
         <div className="product-nav-label">Workspace</div>
         <nav className="product-nav" aria-label="Workspace navigation">
-          {items.map(([href, label, icon]) => {
+          {visibleItems.map(([href, label, icon]) => {
             const active = pathname === href || pathname.startsWith(href + "/");
             return (
               <Link
@@ -114,7 +134,7 @@ export default function ProductShell({
           className="product-topbar"
           style={{
             backgroundImage:
-              "linear-gradient(to right, rgb(143 29 44 / 0.07), transparent 38%)",
+              "linear-gradient(to right, rgb(156 33 48 / 0.08), transparent 38%)",
           }}
         >
           <div className="flex min-w-0 items-center gap-2">
@@ -123,14 +143,18 @@ export default function ProductShell({
             <span className="truncate text-xs font-medium text-zinc-400">{activeItem[1]}</span>
           </div>
           <div className="flex items-center gap-2">
-            <Link href="/dashboard#quick-upload" className="topbar-action">
-              <svg className="h-3 w-3" viewBox="0 0 14 14" fill="none" aria-hidden>
-                <path d="M7 10V2.5m0 0L4.5 5M7 2.5 9.5 5M2.5 10.5v1h9v-1" stroke="currentColor" strokeWidth="1.2" strokeLinecap="round" strokeLinejoin="round" />
-              </svg>
-              <span>Upload trace</span>
-            </Link>
-            {/* Grok/Linear-style avatar popup menu. */}
-            <AccountMenu email={email} userId={userId} />
+            <WalkthroughTrigger>How OathLock works</WalkthroughTrigger>
+            {!reviewerDemo && (
+              <>
+                <Link href="/dashboard#quick-upload" className="topbar-action">
+                  <svg className="h-3 w-3" viewBox="0 0 14 14" fill="none" aria-hidden>
+                    <path d="M7 10V2.5m0 0L4.5 5M7 2.5 9.5 5M2.5 10.5v1h9v-1" stroke="currentColor" strokeWidth="1.2" strokeLinecap="round" strokeLinejoin="round" />
+                  </svg>
+                  <span>Upload trace</span>
+                </Link>
+                <AccountMenu email={email} userId={userId} />
+              </>
+            )}
           </div>
         </header>
 
@@ -140,7 +164,7 @@ export default function ProductShell({
       </div>
 
       <nav className="product-mobile-nav" aria-label="Mobile workspace navigation">
-        {items.map(([href, label, icon]) => {
+        {visibleItems.map(([href, label, icon]) => {
           const active = pathname === href || pathname.startsWith(href + "/");
           return (
             <Link
@@ -155,6 +179,12 @@ export default function ProductShell({
           );
         })}
       </nav>
+
+      <DashboardWalkthrough
+        initialCompleted={walkthroughCompleted}
+        persistence={walkthroughPersistence}
+        reviewerDemo={reviewerDemo}
+      />
     </div>
   );
 }

@@ -2,7 +2,22 @@ import type { Metadata } from "next";
 import Link from "next/link";
 import Nav from "@/components/Nav";
 import Footer from "@/components/Footer";
+import ScrollReveal from "@/components/ScrollReveal";
 import { AuditCTA, EvidenceBadge } from "@/components/CustodyUI";
+
+/**
+ * Evidence — the classification ladder for what OathLock can prove.
+ * Built on the DoD-hardened .lp-* system. Status color: red = available today,
+ * steel = partial, muted = planned. Copy is preserved verbatim.
+ */
+
+// Map a human status string to an EvidenceBadge level (red / steel / muted).
+type BadgeLevel = "observed" | "correlated" | "planned";
+function statusLevel(status: string): BadgeLevel {
+  if (status.includes("Planned")) return "planned";
+  if (status.includes("Partial")) return "correlated";
+  return "observed";
+}
 
 export const metadata: Metadata = {
   title: "Evidence — OathLock",
@@ -43,108 +58,127 @@ const levels = [
   },
 ];
 
+/** Ranged defense-style section header (01 // LABEL). */
+function Range({ no, label }: { no: string; label: string }) {
+  return (
+    <div className="lp-range">
+      <span className="lp-range-no">{no}</span>
+      <span className="lp-range-bar" aria-hidden />
+      {label}
+    </div>
+  );
+}
+
 export default function EvidencePage() {
   return (
-    <div className="min-h-screen bg-black text-white">
+    <div className="lp lp-page">
+      <ScrollReveal />
+      <div className="lp-atmos" aria-hidden />
       <Nav />
-      <main className="mx-auto max-w-6xl px-6 pb-20 pt-28">
-        <div className="mb-10 max-w-3xl">
-          <div className="mb-2 flex items-center gap-2 font-mono text-xs text-muted">
-            <span className="h-2 w-2 bg-lime" />
+      <main className="lp-page-main lp-page-main--wide">
+        <header className="lp-page-head">
+          <div className="lp-ph-eyebrow lp-ph-eyebrow--steel">
+            <span className="lp-tick" aria-hidden />
             Evidence
           </div>
-          <h1 className="text-4xl font-bold">Evidence levels for autonomous AI custody</h1>
-          <p className="mt-3 text-sm leading-relaxed text-muted">
+          <h1 className="lp-h-page">Evidence levels for autonomous AI custody</h1>
+          <p className="lp-lede-page">
             OathLock does not invent proof. It labels what is claimed, observed, correlated,
             missing, or cryptographically proven.
           </p>
-          <Link
-            href="/analyze"
-            className="mt-5 inline-flex rounded-md bg-lime px-5 py-3 text-sm font-bold text-white transition-colors hover:bg-[#64131f]"
-          >
-            View evidence levels in the sample Blackbox Report
-          </Link>
-        </div>
+          <div style={{ marginTop: 22 }}>
+            <Link href="/analyze" className="lp-btn lp-btn-primary">
+              View evidence levels in the sample Blackbox Report
+            </Link>
+          </div>
+        </header>
 
-        <section className="mb-10 grid gap-4 md:grid-cols-2 lg:grid-cols-3">
-          {levels.map((level, index) => (
-            <div key={level.title} className="border border-[#24201f] bg-[#0d0d0d] p-5">
-              <div className="mb-3 flex items-start justify-between gap-3">
-                <div>
-                  <div className="font-mono text-[11px] uppercase tracking-wider text-muted">
-                    Level {index + 1}
+        {/* Evidence levels */}
+        <section className="lp-doc-section lp-reveal" style={{ borderTop: 0, paddingBottom: 8 }}>
+          <Range no="01" label="Evidence levels" />
+          <div className="lp-caps" style={{ marginTop: 26 }}>
+            {levels.map((level, index) => (
+              <div key={level.title} className="lp-cap">
+                <div className="lp-detector-head">
+                  <div>
+                    <div className="lp-detector-cat">Level {index + 1}</div>
+                    <h3>{level.title}</h3>
                   </div>
-                  <h2 className="mt-1 text-lg font-semibold">{level.title}</h2>
+                  <EvidenceBadge level={statusLevel(level.status)}>{level.status}</EvidenceBadge>
                 </div>
-                <EvidenceBadge level={level.status.includes("Planned") ? "planned" : "observed"}>
-                  {level.status}
-                </EvidenceBadge>
+                <p>{level.body}</p>
               </div>
-              <p className="text-sm leading-relaxed text-muted">{level.body}</p>
+            ))}
+          </div>
+        </section>
+
+        {/* Proof boundaries */}
+        <section className="lp-doc-section lp-reveal" style={{ borderTop: 0, paddingBottom: 8 }}>
+          <Range no="02" label="Proof boundaries" />
+          <div
+            className="lp-doc-grid"
+            style={{ marginTop: 26, gridTemplateColumns: "repeat(auto-fit, minmax(min(100%, 260px), 1fr))" }}
+          >
+            <ProofColumn
+              title="Can prove today from traces"
+              badge="Observed"
+              rows={[
+                "Repeated-context evidence when prompt blocks are present",
+                "Explicit token counts and model calls when source metadata includes them",
+                "Measured-vs-unknown ledger fields",
+                "Advisory prevention rules mapped from supported findings",
+              ]}
+            />
+            <ProofColumn
+              title="Requires provider metadata"
+              badge="Partial"
+              rows={[
+                "Exact model identity",
+                "Provider token accounting",
+                "Provider-returned cost fields",
+                "Stronger tool-call timing and usage attribution",
+              ]}
+            />
+            <ProofColumn
+              title="Requires signed receipts or attestation"
+              badge="Planned"
+              rows={[
+                "Full model verification",
+                "Credential owner proof",
+                "Tamper-evident custody chain",
+                "Runtime policy enforcement proof",
+              ]}
+            />
+          </div>
+        </section>
+
+        {/* Current artifacts */}
+        <section className="lp-doc-section lp-reveal" style={{ borderTop: 0, paddingBottom: 8 }}>
+          <Range no="03" label="Current artifacts" />
+          <div className="lp-doc" style={{ marginTop: 26 }}>
+            <div style={{ display: "flex", gap: 8, marginBottom: 14, flexWrap: "wrap" }}>
+              <EvidenceBadge level="observed">current artifacts</EvidenceBadge>
+              <EvidenceBadge level="planned">stronger proof planned</EvidenceBadge>
             </div>
-          ))}
-        </section>
-
-        <section className="mb-10 grid gap-4 lg:grid-cols-3">
-          <ProofColumn
-            title="Can prove today from traces"
-            badge="Observed"
-            rows={[
-              "Repeated-context evidence when prompt blocks are present",
-              "Explicit token counts and model calls when source metadata includes them",
-              "Measured-vs-unknown ledger fields",
-              "Advisory prevention rules mapped from supported findings",
-            ]}
-          />
-          <ProofColumn
-            title="Requires provider metadata"
-            badge="Partial"
-            rows={[
-              "Exact model identity",
-              "Provider token accounting",
-              "Provider-returned cost fields",
-              "Stronger tool-call timing and usage attribution",
-            ]}
-          />
-          <ProofColumn
-            title="Requires signed receipts or attestation"
-            badge="Planned"
-            rows={[
-              "Full model verification",
-              "Credential owner proof",
-              "Tamper-evident custody chain",
-              "Runtime policy enforcement proof",
-            ]}
-          />
-        </section>
-
-        <section className="mb-10 border border-[#24201f] bg-[#0d0d0d] p-6">
-          <div className="mb-4 flex items-center gap-2">
-            <EvidenceBadge level="observed">current artifacts</EvidenceBadge>
-            <EvidenceBadge level="planned">stronger proof planned</EvidenceBadge>
-          </div>
-          <h2 className="text-2xl font-bold">Current proof artifacts</h2>
-          <p className="mt-3 max-w-3xl text-sm leading-relaxed text-muted">
-            Existing sample reports, normalized traces, proof packages, advisory policy reports,
-            and CI dry-run outputs remain useful evidence. They are now presented as OathLock
-            custody artifacts, with old engine schema names retained internally for compatibility.
-            The canonical example is the Blackbox Report, where each evidence level is tied to a
-            specific chain status and caveat.
-          </p>
-          <div className="mt-5 flex flex-wrap gap-3">
-            <Link href="/analyze" className="rounded-md border border-[#333] px-4 py-2 text-sm font-semibold hover:bg-[#111]">
-              Sample Blackbox Report
-            </Link>
-            <Link href="/report/live-gemini" className="rounded-md border border-[#333] px-4 py-2 text-sm font-semibold hover:bg-[#111]">
-              Live Gemini proof
-            </Link>
-            <Link href="/sample-traces" className="rounded-md border border-[#333] px-4 py-2 text-sm font-semibold hover:bg-[#111]">
-              Sample traces
-            </Link>
+            <h2 style={{ fontSize: 18 }}>Current proof artifacts</h2>
+            <p style={{ maxWidth: "70ch" }}>
+              Existing sample reports, normalized traces, proof packages, advisory policy reports,
+              and CI dry-run outputs remain useful evidence. They are now presented as OathLock
+              custody artifacts, with old engine schema names retained internally for compatibility.
+              The canonical example is the Blackbox Report, where each evidence level is tied to a
+              specific chain status and caveat.
+            </p>
+            <div style={{ marginTop: 20, display: "flex", flexWrap: "wrap", gap: 12 }}>
+              <Link href="/analyze" className="lp-chip-link">Sample Blackbox Report</Link>
+              <Link href="/report/live-gemini" className="lp-chip-link">Live Gemini proof</Link>
+              <Link href="/sample-traces" className="lp-chip-link">Sample traces</Link>
+            </div>
           </div>
         </section>
 
-        <AuditCTA />
+        <section className="lp-doc-section lp-reveal" style={{ borderTop: 0, paddingBottom: 96 }}>
+          <AuditCTA />
+        </section>
       </main>
       <Footer />
     </div>
@@ -160,18 +194,17 @@ function ProofColumn({
   badge: string;
   rows: string[];
 }) {
+  const level: BadgeLevel =
+    badge === "Planned" ? "planned" : badge === "Partial" ? "correlated" : "observed";
   return (
-    <div className="border border-[#24201f] bg-[#0d0d0d] p-5">
-      <div className="mb-3 flex items-start justify-between gap-3">
-        <h2 className="text-lg font-semibold">{title}</h2>
-        <EvidenceBadge level={badge === "Planned" ? "planned" : "observed"}>{badge}</EvidenceBadge>
+    <div className="lp-doc">
+      <div style={{ display: "flex", alignItems: "flex-start", justifyContent: "space-between", gap: 12 }}>
+        <h2 style={{ fontSize: 15 }}>{title}</h2>
+        <EvidenceBadge level={level}>{badge}</EvidenceBadge>
       </div>
-      <ul className="space-y-2 text-sm leading-relaxed text-muted">
+      <ul className="lp-list" style={{ marginTop: 14 }}>
         {rows.map((row) => (
-          <li key={row} className="flex gap-2">
-            <span className="mt-1 text-red">-</span>
-            <span>{row}</span>
-          </li>
+          <li key={row}>{row}</li>
         ))}
       </ul>
     </div>

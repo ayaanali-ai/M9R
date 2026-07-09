@@ -1,17 +1,17 @@
 import Link from "next/link";
 import Nav from "@/components/Nav";
 import Footer from "@/components/Footer";
-import SwornSeal from "@/components/SwornSeal";
 import ScrollReveal from "@/components/ScrollReveal";
 
 /**
- * OathLock — public homepage. "Instrument of Record" (Linear/Cursor register).
+ * OathLock — public homepage. DoD-hardened register.
  * ----------------------------------------------------------------------------
  * OathLock is the chain-of-custody layer for AI coding agents: it seals what an
  * agent did into tamper-evident, human-approved evidence, then turns that
- * evidence into rules the next run is bound by. The page is built around one
- * signature object — the sworn seal — with an oxblood-wax + steel ledger
- * voice and restrained motion. All landing styles are scoped under `.lp-*`.
+ * evidence into rules the next run is bound by. The page is built as a defense
+ * instrument — a classification masthead, a live custody console (status LEDs +
+ * scan telemetry), an engraved custody stamp, and ranged section headers.
+ * Gunmetal near-black + steel with a single signal-amber accent. Scoped .lp-*.
  *
  * Copy rules (unchanged): no "failed run" as the primary phrase, no guaranteed
  * savings/prevention, no cryptographic/real-time-supervision overclaims.
@@ -26,6 +26,7 @@ export default function Home() {
     <div className="lp">
       <ScrollReveal />
       <div className="lp-atmos" aria-hidden />
+      <ClassificationBar />
       <Nav />
       <main>
         <Hero />
@@ -38,6 +39,26 @@ export default function Home() {
         <FinalCTA />
       </main>
       <Footer />
+    </div>
+  );
+}
+
+/* -------------------------------------------------------------------------- */
+/* Classification masthead                                                    */
+/* -------------------------------------------------------------------------- */
+
+function ClassificationBar() {
+  return (
+    <div className="lp-classbar" role="presentation">
+      <div className="lp-classbar-in">
+        <span className="lp-cbar-tick">{"//"}</span>
+        <span>Chain-of-Custody Control System</span>
+        <span className="lp-cbar-tick">·</span>
+        <b>Evidence Grade</b>
+        <span className="lp-cbar-tick">·</span>
+        <span>Human-Approved</span>
+        <span className="lp-cbar-tick">{"//"}</span>
+      </div>
     </div>
   );
 }
@@ -57,7 +78,7 @@ function Hero() {
       <h1 className="lp-h1 animate-fade-in">
         Every agent run,
         <br />
-        <span className="lp-sworn">sworn</span> to the record.
+        held to the <span className="lp-hot">record</span>.
       </h1>
 
       <p className="lp-lede animate-fade-in">
@@ -83,52 +104,60 @@ function Hero() {
         .
       </p>
 
-      <SwornRecord />
+      <CustodyConsole />
     </section>
   );
 }
 
-/** The framed "Sworn Record" product visual — the hero's thesis object. */
-function SwornRecord() {
+/** The live chain-of-custody console — the hero's thesis object. */
+function CustodyConsole() {
   return (
-    <div className="lp-record animate-fade-in">
-      <div className="lp-record-bar">
-        <span className="lp-tl" aria-hidden />
-        <span className="lp-tl" aria-hidden />
-        <span className="lp-tl" aria-hidden />
-        <span className="lp-file">sworn-record · RUN-A77F3 · claude-code</span>
+    <div className="lp-con animate-fade-in">
+      <div className="lp-con-head">
+        <span className="lp-con-id">
+          <b>RUN-A77F3</b> · claude-code · sworn-record.v1
+        </span>
+        <div className="lp-con-leds">
+          <span className="lp-led lp-led--live">
+            <i aria-hidden />
+            System online
+          </span>
+          <span className="lp-led lp-led--signal">
+            <i aria-hidden />
+            Sealed
+          </span>
+        </div>
       </div>
-      <div className="lp-record-body">
-        <div className="lp-record-main">
-          <div className="lp-eyebrow">
-            <span className="lp-tick" aria-hidden />
-            Chain of custody
+
+      <div className="lp-con-body">
+        <div className="lp-con-main">
+          <div className="lp-con-scan" aria-hidden />
+
+          <div className="lp-cc">
+            <ChainStage label="Observe" sub="run captured" state="on" tag="OK" />
+            <ChainStage label="Redact" sub="source · secrets stripped" state="on" tag="OK" />
+            <ChainStage label="Seal" sub="human-approved" state="sealed" tag="Sealed" />
+            <ChainStage label="Bind" sub="rules issued to next run" state="on" tag="Active" />
           </div>
 
-          <div className="lp-chain" style={{ marginTop: 18 }}>
-            <ChainNode label="Run" step="observed" state="on" />
-            <span className="lp-lk" aria-hidden />
-            <ChainNode label="Evidence" step="redacted" state="on" />
-            <span className="lp-lk" aria-hidden />
-            <ChainNode label="Seal" step="approved" state="sealed" />
-            <span className="lp-lk" aria-hidden />
-            <ChainNode label="Rules" step="bound" state="on" />
-          </div>
-
-          <div className="lp-rule">
-            <div className="lp-rt">
-              Bound rule <span className="lp-rbadge">ACTIVE</span>
+          <div className="lp-con-rule">
+            <div className="lp-crt">
+              Bound rule <b>Active</b>
             </div>
             <p>After a command fails twice, don&apos;t rerun it unless the inputs changed.</p>
-            <div className="lp-rmeta">evidence · 3 retries observed · promoted from RUN-A77F3</div>
+            <div className="lp-crm">evidence · 3 retries observed · promoted from RUN-A77F3</div>
           </div>
         </div>
 
-        <div className="lp-record-side">
-          <SwornSeal withRing />
-          <div className="lp-plate">
-            <span className="lp-stamp">SEALED</span>
-            <div className="lp-phash">sha256 · a77f3e·9c21·b4d0 · 2 rules bound</div>
+        <div className="lp-con-side">
+          <div className="lp-estamp">
+            {/* eslint-disable-next-line @next/next/no-img-element */}
+            <img src="/oathlock-logo-transparent.png" alt="OathLock" className="lp-estamp-logo" />
+            <span className="lp-estamp-tag">SEALED</span>
+          </div>
+          <div className="lp-estamp-meta">
+            <div className="lp-em1">sha256 · a77f3e·9c21·b4d0</div>
+            <div className="lp-em2">2 rules bound</div>
           </div>
         </div>
       </div>
@@ -136,12 +165,39 @@ function SwornRecord() {
   );
 }
 
-function ChainNode({ label, step, state }: { label: string; step: string; state: "on" | "sealed" }) {
+function ChainStage({
+  label,
+  sub,
+  state,
+  tag,
+}: {
+  label: string;
+  sub: string;
+  state: "on" | "sealed";
+  tag: string;
+}) {
   return (
-    <div className={`lp-node ${state}`}>
-      <span className="lp-nd" aria-hidden />
-      <span className="lp-nl">{label}</span>
-      <span className="lp-ns">{step}</span>
+    <div className={`lp-cc-stage ${state}`}>
+      <span className="lp-cc-node" aria-hidden />
+      <span className="lp-cc-label">
+        {label}
+        <span className="lp-cc-sub">{sub}</span>
+      </span>
+      <span className="lp-cc-state">{tag}</span>
+    </div>
+  );
+}
+
+/* -------------------------------------------------------------------------- */
+/* Ranged section header                                                      */
+/* -------------------------------------------------------------------------- */
+
+function Range({ no, label }: { no: string; label: string }) {
+  return (
+    <div className="lp-range">
+      <span className="lp-range-no">{no}</span>
+      <span className="lp-range-bar" aria-hidden />
+      {label}
     </div>
   );
 }
@@ -154,7 +210,7 @@ function TrustBand() {
   return (
     <div className="lp-band">
       <div className="lp-wrap lp-band-in">
-        <span className="lp-who">Admissible across your agents</span>
+        <span className="lp-who">Cleared across your agents</span>
         <div className="lp-logos">
           {[
             ["claude-code", "Claude Code"],
@@ -175,7 +231,7 @@ function TrustBand() {
 }
 
 /* -------------------------------------------------------------------------- */
-/* Problem                                                                    */
+/* Problem — threat model                                                     */
 /* -------------------------------------------------------------------------- */
 
 const problems = [
@@ -202,10 +258,7 @@ function Problem() {
     <section className="lp-section">
       <div className="lp-wrap">
         <div className="lp-section-head lp-reveal">
-          <div className="lp-eyebrow" style={{ color: "var(--lp-oxblood-lit)" }}>
-            <span className="lp-tick" style={{ background: "linear-gradient(90deg,var(--lp-oxblood-lit),transparent)" }} aria-hidden />
-            The problem
-          </div>
+          <Range no="01" label="Threat model" />
           <h2 className="lp-h2">Your agent forgets everything it just learned.</h2>
           <p className="lp-sub">
             Every session starts from zero. The repeat patterns that waste the most time and budget are
@@ -226,24 +279,24 @@ function Problem() {
 }
 
 /* -------------------------------------------------------------------------- */
-/* Custody — how it works (a real 3-step sequence)                            */
+/* Custody — operating procedure                                              */
 /* -------------------------------------------------------------------------- */
 
 const custody = [
   {
-    idx: "01 — Observe",
+    idx: "OP-01 · Observe",
     title: "Capture the run as evidence",
     body: "Paste a session or connect your agent. OathLock parses the run into a structured, redacted record of what was actually observed — no source, no secrets.",
     code: "npx oathlock init",
   },
   {
-    idx: "02 — Seal",
+    idx: "OP-02 · Seal",
     title: "Approve and seal it",
     body: "You review the evidence and approve it. Once sealed, the record is tamper-evident and admissible — the sworn account of that run.",
     code: "npx oathlock submit-session",
   },
   {
-    idx: "03 — Bind",
+    idx: "OP-03 · Bind",
     title: "Bind the next run to rules",
     body: "Findings become specific, checkable rules. Your next run fetches them before it starts, and OathLock tracks whether it actually followed them.",
     code: "npx oathlock rules",
@@ -255,10 +308,7 @@ function Custody() {
     <section className="lp-section">
       <div className="lp-wrap">
         <div className="lp-section-head lp-reveal">
-          <div className="lp-eyebrow">
-            <span className="lp-tick" aria-hidden />
-            How custody works
-          </div>
+          <Range no="02" label="Operating procedure" />
           <h2 className="lp-h2">Observe, seal, bind — one loop that compounds.</h2>
           <p className="lp-sub">
             Each run leaves a sworn record. Each record produces rules. Each later run is measured
@@ -281,7 +331,7 @@ function Custody() {
 }
 
 /* -------------------------------------------------------------------------- */
-/* Anatomy — dissect one sworn record, clause by clause                        */
+/* Anatomy — record specification                                             */
 /* -------------------------------------------------------------------------- */
 
 const anatomyClauses = [
@@ -298,10 +348,7 @@ function Anatomy() {
     <section className="lp-section">
       <div className="lp-wrap">
         <div className="lp-section-head lp-reveal">
-          <div className="lp-eyebrow">
-            <span className="lp-tick" aria-hidden />
-            Anatomy of a record
-          </div>
+          <Range no="03" label="Record specification" />
           <h2 className="lp-h2">Six clauses. Nothing on faith.</h2>
           <p className="lp-sub">
             A sworn record is small on purpose — every line either carries proof or names its own
@@ -337,7 +384,7 @@ function Anatomy() {
 }
 
 /* -------------------------------------------------------------------------- */
-/* Capabilities                                                               */
+/* Capabilities — system capabilities                                         */
 /* -------------------------------------------------------------------------- */
 
 const capabilities = [
@@ -378,10 +425,7 @@ function Capabilities() {
     <section className="lp-section">
       <div className="lp-wrap">
         <div className="lp-section-head lp-reveal">
-          <div className="lp-eyebrow">
-            <span className="lp-tick" aria-hidden />
-            The instrument
-          </div>
+          <Range no="04" label="System capabilities" />
           <h2 className="lp-h2">A living rules system, backed by evidence.</h2>
           <p className="lp-sub">
             OathLock reads a run, identifies the repeat patterns with proof, and turns them into
@@ -421,16 +465,15 @@ function CapIcon({ name }: { name: string }) {
 }
 
 /* -------------------------------------------------------------------------- */
-/* Assurance                                                                  */
+/* Assurance — standard of proof                                              */
 /* -------------------------------------------------------------------------- */
 
 function Assurance() {
   return (
     <section className="lp-section">
       <div className="lp-wrap lp-quote lp-reveal">
-        <div className="lp-eyebrow" style={{ justifyContent: "center", marginBottom: 22 }}>
-          <span className="lp-tick" aria-hidden />
-          The standard of proof
+        <div style={{ display: "flex", justifyContent: "center", marginBottom: 22 }}>
+          <Range no="05" label="Standard of proof" />
         </div>
         <blockquote>
           OathLock evaluates evidence. It never guarantees improvement or claims a rule is proven —
@@ -450,9 +493,8 @@ function FinalCTA() {
   return (
     <section className="lp-final">
       <div className="lp-wrap lp-reveal">
-        <div className="lp-eyebrow" style={{ justifyContent: "center", marginBottom: 20 }}>
-          <span className="lp-tick" aria-hidden />
-          Enter the record
+        <div style={{ display: "flex", justifyContent: "center", marginBottom: 20 }}>
+          <Range no="06" label="Enter the record" />
         </div>
         <h2 className="lp-h2" style={{ marginInline: "auto", maxWidth: "20ch" }}>
           Make every run answer for itself.

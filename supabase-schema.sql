@@ -140,9 +140,13 @@ CREATE TABLE IF NOT EXISTS user_settings (
   user_id UUID UNIQUE REFERENCES profiles(id) ON DELETE CASCADE,
   retention_days INTEGER DEFAULT 90,
   auto_redact BOOLEAN DEFAULT TRUE,
+  walkthrough_completed BOOLEAN NOT NULL DEFAULT FALSE,
   created_at TIMESTAMPTZ DEFAULT NOW(),
   updated_at TIMESTAMPTZ DEFAULT NOW()
 );
+
+ALTER TABLE user_settings
+  ADD COLUMN IF NOT EXISTS walkthrough_completed BOOLEAN NOT NULL DEFAULT FALSE;
 
 -- Enable Row Level Security
 ALTER TABLE waitlist_leads ENABLE ROW LEVEL SECURITY;
@@ -157,69 +161,94 @@ ALTER TABLE audit_logs ENABLE ROW LEVEL SECURITY;
 ALTER TABLE user_settings ENABLE ROW LEVEL SECURITY;
 
 -- Policies: anon can insert into public-facing tables
+DROP POLICY IF EXISTS "Allow anon insert on waitlist_leads" ON public.waitlist_leads;
 CREATE POLICY "Allow anon insert on waitlist_leads" ON waitlist_leads
   FOR INSERT TO anon WITH CHECK (true);
 
+DROP POLICY IF EXISTS "Allow anon insert on trace_submissions" ON public.trace_submissions;
 CREATE POLICY "Allow anon insert on trace_submissions" ON trace_submissions
   FOR INSERT TO anon WITH CHECK (true);
 
+DROP POLICY IF EXISTS "Allow anon insert on demo_reports" ON public.demo_reports;
 CREATE POLICY "Allow anon insert on demo_reports" ON demo_reports
   FOR INSERT TO anon WITH CHECK (true);
 
 -- Policies: authenticated users can select/update trace_submissions (admin)
+DROP POLICY IF EXISTS "Allow authenticated select on trace_submissions" ON public.trace_submissions;
 CREATE POLICY "Allow authenticated select on trace_submissions" ON trace_submissions
   FOR SELECT TO authenticated USING (true);
 
+DROP POLICY IF EXISTS "Allow authenticated update on trace_submissions" ON public.trace_submissions;
 CREATE POLICY "Allow authenticated update on trace_submissions" ON trace_submissions
   FOR UPDATE TO authenticated USING (true) WITH CHECK (true);
 
 -- Policies: owner-only access for user-owned tables
+DROP POLICY IF EXISTS "Users can read own profile" ON public.profiles;
 CREATE POLICY "Users can read own profile" ON profiles
   FOR SELECT TO authenticated USING (id = auth.uid());
 
+DROP POLICY IF EXISTS "Users can update own profile" ON public.profiles;
 CREATE POLICY "Users can update own profile" ON profiles
   FOR UPDATE TO authenticated USING (id = auth.uid()) WITH CHECK (id = auth.uid());
 
+DROP POLICY IF EXISTS "Users can read own runs" ON public.runs;
 CREATE POLICY "Users can read own runs" ON runs
   FOR SELECT TO authenticated USING (user_id = auth.uid());
 
+DROP POLICY IF EXISTS "Users can insert own runs" ON public.runs;
 CREATE POLICY "Users can insert own runs" ON runs
   FOR INSERT TO authenticated WITH CHECK (user_id = auth.uid());
 
+DROP POLICY IF EXISTS "Users can update own runs" ON public.runs;
 CREATE POLICY "Users can update own runs" ON runs
   FOR UPDATE TO authenticated USING (user_id = auth.uid()) WITH CHECK (user_id = auth.uid());
 
+DROP POLICY IF EXISTS "Users can delete own runs" ON public.runs;
 CREATE POLICY "Users can delete own runs" ON runs
   FOR DELETE TO authenticated USING (user_id = auth.uid());
 
+DROP POLICY IF EXISTS "Users can read own run steps" ON public.run_steps;
 CREATE POLICY "Users can read own run steps" ON run_steps
   FOR SELECT TO authenticated USING (run_id IN (SELECT id FROM runs WHERE user_id = auth.uid()));
 
+DROP POLICY IF EXISTS "Users can insert own run steps" ON public.run_steps;
 CREATE POLICY "Users can insert own run steps" ON run_steps
   FOR INSERT TO authenticated WITH CHECK (run_id IN (SELECT id FROM runs WHERE user_id = auth.uid()));
 
+DROP POLICY IF EXISTS "Users can read own findings" ON public.leak_findings;
 CREATE POLICY "Users can read own findings" ON leak_findings
   FOR SELECT TO authenticated USING (user_id = auth.uid());
 
+DROP POLICY IF EXISTS "Users can read own reports" ON public.reports;
 CREATE POLICY "Users can read own reports" ON reports
   FOR SELECT TO authenticated USING (user_id = auth.uid());
 
+DROP POLICY IF EXISTS "Users can read own settings" ON public.user_settings;
 CREATE POLICY "Users can read own settings" ON user_settings
   FOR SELECT TO authenticated USING (user_id = auth.uid());
 
+DROP POLICY IF EXISTS "Users can insert own settings" ON public.user_settings;
+CREATE POLICY "Users can insert own settings" ON user_settings
+  FOR INSERT TO authenticated WITH CHECK (user_id = auth.uid());
+
+DROP POLICY IF EXISTS "Users can update own settings" ON public.user_settings;
 CREATE POLICY "Users can update own settings" ON user_settings
   FOR UPDATE TO authenticated USING (user_id = auth.uid()) WITH CHECK (user_id = auth.uid());
 
 -- Service role policies (server-side operations)
+DROP POLICY IF EXISTS "Service role full access on runs" ON public.runs;
 CREATE POLICY "Service role full access on runs" ON runs
   FOR ALL TO service_role USING (true) WITH CHECK (true);
 
+DROP POLICY IF EXISTS "Service role full access on run_steps" ON public.run_steps;
 CREATE POLICY "Service role full access on run_steps" ON run_steps
   FOR ALL TO service_role USING (true) WITH CHECK (true);
 
+DROP POLICY IF EXISTS "Service role full access on leak_findings" ON public.leak_findings;
 CREATE POLICY "Service role full access on leak_findings" ON leak_findings
   FOR ALL TO service_role USING (true) WITH CHECK (true);
 
+DROP POLICY IF EXISTS "Service role full access on reports" ON public.reports;
 CREATE POLICY "Service role full access on reports" ON reports
   FOR ALL TO service_role USING (true) WITH CHECK (true);
 

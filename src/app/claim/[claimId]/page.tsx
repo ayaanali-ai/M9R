@@ -20,6 +20,7 @@ export const dynamic = "force-dynamic";
 const SCOPE_LABELS: Record<string, string> = {
   "rules:read": "Read this workspace's active rules",
   "session:submit": "Submit approved, redacted sessions for analysis",
+  "instructions:read": "Read dashboard instructions from the Agent inbox",
   "rule_result:submit": "Report which rules were followed/violated",
   "export:generate": "Generate rule exports (CLAUDE.md / AGENTS.md / Cursor)",
 };

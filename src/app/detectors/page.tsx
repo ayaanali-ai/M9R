@@ -2,6 +2,7 @@ import type { Metadata } from "next";
 import Link from "next/link";
 import Nav from "@/components/Nav";
 import Footer from "@/components/Footer";
+import ScrollReveal from "@/components/ScrollReveal";
 import { DetectorCard, EvidenceBadge } from "@/components/CustodyUI";
 
 export const metadata: Metadata = {
@@ -95,80 +96,88 @@ const detectorGroups = [
 
 export default function DetectorsPage() {
   return (
-    <div className="min-h-screen bg-black text-white">
+    <div className="lp lp-page">
+      <ScrollReveal />
+      <div className="lp-atmos" aria-hidden />
       <Nav />
-      <main className="mx-auto max-w-6xl px-6 pb-20 pt-28">
-        <div className="mb-10 max-w-3xl">
-          <div className="mb-2 flex items-center gap-2 font-mono text-xs text-muted">
-            <span className="h-2 w-2 bg-lime" />
+      <main className="lp-page-main lp-page-main--wide">
+        <header className="lp-page-head">
+          <div className="lp-ph-eyebrow lp-ph-eyebrow--steel">
+            <span className="lp-tick" aria-hidden />
             Detectors
           </div>
-          <h1 className="text-4xl font-bold">Detector coverage</h1>
-          <p className="mt-3 text-sm leading-relaxed text-muted">
+          <h1 className="lp-h-page">Detector coverage</h1>
+          <p className="lp-lede-page">
             OathLock starts with forensic AI-agent audits: cost/context leaks and evidence gaps in
             traces/logs. Roadmap modules are deliberately separated from live detectors.
           </p>
-        </div>
+        </header>
 
-        <section className="mb-10 grid gap-3 sm:grid-cols-3">
-          <StatusPanel label="Live" value="5" detail="Day-one forensic audit detectors" />
-          <StatusPanel label="Roadmap" value="7" detail="Future chain-of-custody modules" />
-          <StatusPanel label="Mode" value="Audit" detail="After-the-fact report, not live enforcement" />
-        </section>
-
-        <section className="space-y-8">
-          {detectorGroups.map((group) => (
-            <div key={group.category}>
-              <div className="mb-3 border-b border-[#1a1a1a] pb-2">
-                <h2 className="font-mono text-[11px] uppercase tracking-wider text-lime">
-                  {group.category}
-                </h2>
-              </div>
-              <div className="grid gap-4 md:grid-cols-2 lg:grid-cols-3">
-                {group.detectors.map((detector) => (
-                  <DetectorCard
-                    key={detector.title}
-                    title={detector.title}
-                    category={group.category}
-                    status={detector.status}
-                  >
-                    {detector.body}
-                  </DetectorCard>
-                ))}
-              </div>
+        {/* Telemetry readout */}
+        <section className="lp-reveal" style={{ marginTop: 8 }}>
+          <div className="lp-tele lp-tele-3col">
+            <div className="lp-tele-cell">
+              <div className="lp-tele-v"><span>5</span></div>
+              <div className="lp-tele-l">Live detectors</div>
+              <p className="lp-tele-note">Day-one forensic audit detectors</p>
             </div>
-          ))}
+            <div className="lp-tele-cell">
+              <div className="lp-tele-v">7</div>
+              <div className="lp-tele-l">Roadmap modules</div>
+              <p className="lp-tele-note">Future chain-of-custody modules</p>
+            </div>
+            <div className="lp-tele-cell">
+              <div className="lp-tele-v">Audit</div>
+              <div className="lp-tele-l">Mode</div>
+              <p className="lp-tele-note">After-the-fact report, not live enforcement</p>
+            </div>
+          </div>
         </section>
 
-        <section className="mt-10 border border-[#24201f] bg-[#0d0d0d] p-6">
-          <div className="mb-3 flex items-center gap-2">
-            <EvidenceBadge level="observed">Live engine</EvidenceBadge>
-            <EvidenceBadge level="planned">Custody modules planned</EvidenceBadge>
+        <section className="lp-doc-section" style={{ borderTop: 0, paddingBottom: 0 }}>
+          {detectorGroups.map((group) => {
+            const live = !group.category.startsWith("Roadmap");
+            return (
+              <div key={group.category} className="lp-reveal" style={{ marginBottom: 40 }}>
+                <div className="lp-group-div">
+                  <span className={`lp-gd-dot ${live ? "live" : "plan"}`} aria-hidden />
+                  <h2>{group.category}</h2>
+                </div>
+                <div className="lp-caps">
+                  {group.detectors.map((detector) => (
+                    <DetectorCard
+                      key={detector.title}
+                      title={detector.title}
+                      category={group.category}
+                      status={detector.status}
+                    >
+                      {detector.body}
+                    </DetectorCard>
+                  ))}
+                </div>
+              </div>
+            );
+          })}
+        </section>
+
+        <section className="lp-doc-section lp-reveal" style={{ borderTop: 0, paddingBottom: 96 }}>
+          <div className="lp-doc">
+            <div style={{ display: "flex", gap: 8, marginBottom: 14, flexWrap: "wrap" }}>
+              <EvidenceBadge level="observed">Live engine</EvidenceBadge>
+              <EvidenceBadge level="planned">Custody modules planned</EvidenceBadge>
+            </div>
+            <p style={{ maxWidth: "62ch" }}>
+              OathLock does not currently provide full identity proof, signed receipts, live
+              enforcement, or complete chain of custody. Those are roadmap modules. The first wedge is
+              forensic audit of AI-agent traces/logs.
+            </p>
+            <Link href="/analyze" className="lp-btn lp-btn-ghost" style={{ marginTop: 20 }}>
+              View sample Blackbox Report
+            </Link>
           </div>
-          <p className="max-w-3xl text-sm leading-relaxed text-muted">
-            OathLock does not currently provide full identity proof, signed receipts, live
-            enforcement, or complete chain of custody. Those are roadmap modules. The first wedge is
-            forensic audit of AI-agent traces/logs.
-          </p>
-          <Link
-            href="/analyze"
-            className="mt-5 inline-flex rounded-md border border-[#333] px-5 py-3 text-sm font-semibold hover:bg-[#111]"
-          >
-            View sample Blackbox Report
-          </Link>
         </section>
       </main>
       <Footer />
-    </div>
-  );
-}
-
-function StatusPanel({ label, value, detail }: { label: string; value: string; detail: string }) {
-  return (
-    <div className="border border-[#24201f] bg-[#0d0d0d] p-5">
-      <div className="font-mono text-[11px] uppercase tracking-wider text-muted">{label}</div>
-      <div className="mt-2 text-3xl font-bold">{value}</div>
-      <p className="mt-2 text-xs leading-relaxed text-muted">{detail}</p>
     </div>
   );
 }

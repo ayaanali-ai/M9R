@@ -97,114 +97,129 @@ const PLANNED: Entry[] = [
 
 const SECTIONS: Array<{
   key: string;
+  no: string;
   eyebrow: string;
-  glyph: string;
-  glyphColor: string;
+  status: "shipped" | "now" | "planned";
   heading: string;
   sub: string;
   entries: Entry[];
 }> = [
   {
     key: "shipped",
+    no: "01",
     eyebrow: "Shipped — live today",
-    glyph: "●",
-    glyphColor: "#3fb27f",
+    status: "shipped",
     heading: "What already holds up in court.",
     sub: "Every line below links to the real thing. No mockups, no waitlists.",
     entries: SHIPPED,
   },
   {
     key: "now",
+    no: "02",
     eyebrow: "In progress",
-    glyph: "◐",
-    glyphColor: "var(--lp-brass)",
+    status: "now",
     heading: "On the bench right now.",
     sub: "Actively being built. Close enough to name, not close enough to link.",
     entries: IN_PROGRESS,
   },
   {
     key: "next",
+    no: "03",
     eyebrow: "Planned",
-    glyph: "○",
-    glyphColor: "var(--lp-muted)",
+    status: "planned",
     heading: "Next in the chain.",
     sub: "Committed direction, honest about sequence — no dates we'd have to walk back.",
     entries: PLANNED,
   },
 ];
 
+/** Ranged defense-style section header (01 // LABEL). */
+function Range({ no, label }: { no: string; label: string }) {
+  return (
+    <div className="lp-range">
+      <span className="lp-range-no">{no}</span>
+      <span className="lp-range-bar" aria-hidden />
+      {label}
+    </div>
+  );
+}
+
 export default function RoadmapPage() {
   return (
-    <div className="lp">
+    <div className="lp lp-page">
       <ScrollReveal />
       <div className="lp-atmos" aria-hidden />
       <Nav />
-      <main>
-        <section className="lp-wrap" style={{ paddingTop: 140, paddingBottom: 20 }}>
-          <div className="lp-section-head lp-reveal" style={{ maxWidth: 560 }}>
-            <div className="lp-eyebrow">
-              <span className="lp-tick" aria-hidden />
-              Roadmap
+      <main className="lp-page-main lp-page-main--wide">
+        <header className="lp-page-head">
+          <div className="lp-ph-eyebrow lp-ph-eyebrow--steel">
+            <span className="lp-tick" aria-hidden />
+            Roadmap
+          </div>
+          <h1 className="lp-h-page">What&apos;s real, what&apos;s next.</h1>
+          <p className="lp-lede-page">
+            A ledger, not a promise reel: what&apos;s live in OathLock today, what&apos;s being
+            built, and what comes after — in the order it will actually happen.
+          </p>
+        </header>
+
+        {/* Status telemetry */}
+        <section className="lp-reveal" style={{ marginTop: 8 }}>
+          <div className="lp-tele lp-tele-3col">
+            <div className="lp-tele-cell">
+              <div className="lp-tele-v"><span>{SHIPPED.length}</span></div>
+              <div className="lp-tele-l">Shipped</div>
+              <p className="lp-tele-note">Live today — linked to the real thing</p>
             </div>
-            <h1 className="lp-h1" style={{ fontSize: "clamp(2.2rem, 5vw, 3.4rem)" }}>
-              What&apos;s real, what&apos;s next.
-            </h1>
-            <p className="lp-sub">
-              A ledger, not a promise reel: what&apos;s live in OathLock today, what&apos;s being
-              built, and what comes after — in the order it will actually happen.
-            </p>
+            <div className="lp-tele-cell">
+              <div className="lp-tele-v">{IN_PROGRESS.length}</div>
+              <div className="lp-tele-l">In progress</div>
+              <p className="lp-tele-note">On the bench, actively being built</p>
+            </div>
+            <div className="lp-tele-cell">
+              <div className="lp-tele-v">{PLANNED.length}</div>
+              <div className="lp-tele-l">Planned</div>
+              <p className="lp-tele-note">Committed direction, honest sequence</p>
+            </div>
           </div>
         </section>
 
         {SECTIONS.map((section) => (
-          <section key={section.key} className="lp-section">
-            <div className="lp-wrap">
-              <div className="lp-section-head lp-reveal">
-                <div className="lp-eyebrow">
-                  <span style={{ color: section.glyphColor, fontSize: 11 }} aria-hidden>
-                    {section.glyph}
-                  </span>
-                  {section.eyebrow}
-                </div>
-                <h2 className="lp-h2">{section.heading}</h2>
-                <p className="lp-sub">{section.sub}</p>
-              </div>
-              <ul className="rmap-list">
-                {section.entries.map((entry, i) => (
-                  <li key={entry.title} className="lp-reveal" style={{ transitionDelay: `${i * 40}ms` }}>
-                    <span className="rmap-glyph" style={{ color: section.glyphColor }} aria-hidden>
-                      {section.glyph}
-                    </span>
-                    <div className="rmap-body">
-                      <h3>{entry.title}</h3>
-                      <p>{entry.body}</p>
-                    </div>
-                    {entry.receipt && (
-                      <Link href={entry.receipt.href} className="rmap-receipt">
-                        {entry.receipt.label} →
-                      </Link>
-                    )}
-                  </li>
-                ))}
-              </ul>
-            </div>
+          <section key={section.key} className="lp-doc-section lp-reveal" style={{ borderTop: 0, paddingBottom: 8 }}>
+            <Range no={section.no} label={section.eyebrow} />
+            <h2 className="lp-doc-h" style={{ marginTop: 14 }}>{section.heading}</h2>
+            <p className="lp-doc-lede">{section.sub}</p>
+            <ul className="lp-ledger">
+              {section.entries.map((entry) => (
+                <li key={entry.title} className="lp-ledger-item">
+                  <span className={`lp-ledger-node ${section.status}`} aria-hidden />
+                  <div className="lp-ledger-body">
+                    <h3>{entry.title}</h3>
+                    <p>{entry.body}</p>
+                  </div>
+                  {entry.receipt && (
+                    <Link href={entry.receipt.href} className="lp-ledger-receipt">
+                      {entry.receipt.label} →
+                    </Link>
+                  )}
+                </li>
+              ))}
+            </ul>
           </section>
         ))}
 
-        <section className="lp-final">
-          <div className="lp-wrap lp-reveal">
-            <div className="lp-eyebrow" style={{ justifyContent: "center", marginBottom: 20 }}>
+        <section className="lp-doc-section lp-reveal" style={{ borderTop: 0, paddingBottom: 96 }}>
+          <div className="lp-cta-panel" style={{ marginInline: "auto", maxWidth: "52rem" }}>
+            <div className="lp-ph-eyebrow" style={{ justifyContent: "center", marginBottom: 16 }}>
               <span className="lp-tick" aria-hidden />
               Hold us to it
             </div>
-            <h2 className="lp-h2" style={{ marginInline: "auto", maxWidth: "22ch" }}>
-              The shipped column only grows.
-            </h2>
-            <p className="lp-sub" style={{ marginInline: "auto", maxWidth: "40rem" }}>
+            <h2>The shipped column only grows.</h2>
+            <p>
               Try what&apos;s live today — a sealed record takes minutes and doesn&apos;t need a
               signup.
             </p>
-            <div className="lp-cta-row" style={{ marginTop: 30 }}>
+            <div className="lp-cta-row" style={{ marginTop: 28, justifyContent: "center" }}>
               <Link href="/analyze" className="lp-btn lp-btn-primary">
                 Seal a session
               </Link>

@@ -21,6 +21,8 @@ import {
   type WsRule,
 } from "@/lib/agent-workspace-data";
 import { DEMO_TWO_RUN_PROOF, DEMO_PROOF_LABEL } from "@/lib/fixtures/agent-loop-demo";
+import ReviewerDemoWorkspace from "@/components/product/ReviewerDemoWorkspace";
+import { isReviewerDemoAppMetadata } from "@/lib/reviewer-demo-access";
 
 /**
  * /dashboard/agents — the Agent Workspace command center.
@@ -62,6 +64,21 @@ function toWsRule(r: WorkspaceRule): WsRule {
 
 export default async function AgentsDashboardPage() {
   const supabase = await createClient();
+  const {
+    data: { user },
+  } = supabase ? await supabase.auth.getUser() : { data: { user: null } };
+
+  if (isReviewerDemoAppMetadata(user?.app_metadata)) {
+    return (
+      <>
+        <PageHeader
+          title="Agent Workspace"
+          description="Seeded walkthrough of rules, controlled handoff, evidence, Run Passports, comparison, and human review."
+        />
+        <ReviewerDemoWorkspace />
+      </>
+    );
+  }
 
   // Fetch connections + sessions via the cookie client (RLS → owner-scoped).
   const [connResult, sessionResult] = supabase

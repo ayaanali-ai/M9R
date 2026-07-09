@@ -21,21 +21,19 @@ export function EvidenceBadge({
   children: React.ReactNode;
   level?: "claimed" | "observed" | "correlated" | "tamper" | "signed" | "attested" | "planned";
 }) {
-  const tones = {
-    claimed: "border-zinc-700 text-muted bg-zinc-950",
-    observed: "border-lime/40 text-lime bg-lime/5",
-    correlated: "border-white/25 text-white bg-white/5",
-    tamper: "border-red/35 text-red bg-red/5",
-    signed: "border-red/35 text-red bg-red/5",
-    attested: "border-red/35 text-red bg-red/5",
-    planned: "border-zinc-700 text-muted bg-zinc-900/60",
+  // Hardened status palette: live/active states in brand red, correlated in
+  // steel, planned/claimed in muted gray. Classes live in globals.css (.lp-badge).
+  const tones: Record<string, string> = {
+    claimed: "lp-badge--claimed",
+    observed: "lp-badge--live",
+    correlated: "lp-badge--neutral",
+    tamper: "lp-badge--danger",
+    signed: "lp-badge--danger",
+    attested: "lp-badge--danger",
+    planned: "lp-badge--planned",
   };
 
-  return (
-    <span className={`inline-flex rounded border px-2 py-1 text-[11px] font-mono uppercase tracking-wider ${tones[level]}`}>
-      {children}
-    </span>
-  );
+  return <span className={`lp-badge ${tones[level]}`}>{children}</span>;
 }
 
 export function ChainStep({ index, label }: { index: number; label: string }) {
@@ -72,15 +70,15 @@ export function DetectorCard({
 }) {
   const level = status === "Live" ? "observed" : status === "Planned" ? "planned" : "claimed";
   return (
-    <section className="border border-[#24201f] bg-[#0d0d0d] p-5">
-      <div className="mb-4 flex items-start justify-between gap-3">
+    <section className="lp-cap">
+      <div className="lp-detector-head">
         <div>
-          <div className="mb-1 font-mono text-[11px] uppercase tracking-wider text-muted">{category}</div>
-          <h3 className="text-base font-semibold">{title}</h3>
+          <div className="lp-detector-cat">{category}</div>
+          <h3>{title}</h3>
         </div>
         <EvidenceBadge level={level}>{status}</EvidenceBadge>
       </div>
-      <div className="text-sm leading-relaxed text-muted">{children}</div>
+      <p>{children}</p>
     </section>
   );
 }
@@ -109,23 +107,42 @@ export function RiskFinding({
 
 export function AuditCTA() {
   return (
-    <section className="border border-red/25 bg-red/5 p-6">
-      <div className="grid gap-5 md:grid-cols-[1fr_auto] md:items-center">
-        <div>
-          <div className="mb-2 font-mono text-[11px] uppercase tracking-wider text-red">Audit offer</div>
-          <h2 className="text-2xl font-bold">Request a forensic AI-agent audit</h2>
-          <p className="mt-2 max-w-2xl text-sm leading-relaxed text-muted">
-            Send one anonymized trace/log. OathLock returns a Blackbox Report showing cost leaks,
-            retry loops, model overkill, missing metadata, and what cannot be proven.
-          </p>
+    <section
+      className="lp-doc"
+      style={{
+        borderColor: "var(--lp-oxblood-border)",
+        background: "rgb(197 58 77 / 0.05)",
+        display: "flex",
+        flexWrap: "wrap",
+        gap: 24,
+        alignItems: "center",
+        justifyContent: "space-between",
+      }}
+    >
+      <div style={{ flex: "1 1 24rem", minWidth: 0 }}>
+        <div className="lp-ph-eyebrow" style={{ marginBottom: 10 }}>
+          <span className="lp-tick" aria-hidden />
+          Audit offer
         </div>
-        <Link
-          href="/trace-audit"
-          className="inline-flex items-center justify-center rounded-md bg-lime px-5 py-3 text-sm font-bold text-white transition-colors hover:bg-[#64131f]"
+        <h2
+          style={{
+            fontFamily: "var(--font-display), sans-serif",
+            fontWeight: 600,
+            fontSize: "clamp(20px, 3vw, 26px)",
+            letterSpacing: "-0.02em",
+            color: "var(--lp-ink)",
+          }}
         >
-          Upload trace/log
-        </Link>
+          Request a forensic AI-agent audit
+        </h2>
+        <p style={{ marginTop: 10, maxWidth: "48ch", fontSize: 14, lineHeight: 1.6, color: "var(--lp-text)" }}>
+          Send one anonymized trace/log. OathLock returns a Blackbox Report showing cost leaks,
+          retry loops, model overkill, missing metadata, and what cannot be proven.
+        </p>
       </div>
+      <Link href="/trace-audit" className="lp-btn lp-btn-primary">
+        Upload trace/log
+      </Link>
     </section>
   );
 }

@@ -1,6 +1,11 @@
 import { createServerClient } from "@supabase/ssr";
 import { NextResponse, type NextRequest } from "next/server";
 import { getSupabasePublicConfig } from "@/lib/supabase/config";
+import {
+  isReviewerDemoClaims,
+  reviewerDemoApiBlocked,
+  reviewerDemoPageDestination,
+} from "@/lib/reviewer-demo-access";
 
 const PROTECTED_ROUTE_PREFIXES = ["/dashboard"] as const;
 
@@ -58,6 +63,25 @@ export async function updateSession(
 
   if (isProtectedRoute(request.nextUrl.pathname) && !isAuthenticated) {
     return copyCookies(response, createLoginRedirect(request));
+  }
+
+  if (isAuthenticated && isReviewerDemoClaims(data?.claims)) {
+    if (reviewerDemoApiBlocked(request.nextUrl.pathname)) {
+      return copyCookies(
+        response,
+        NextResponse.json(
+          { error: "Reviewer demo accounts cannot access this resource." },
+          { status: 403 },
+        ),
+      );
+    }
+    const destination = reviewerDemoPageDestination(request.nextUrl.pathname);
+    if (destination) {
+      const redirectUrl = request.nextUrl.clone();
+      redirectUrl.pathname = destination;
+      redirectUrl.search = "";
+      return copyCookies(response, NextResponse.redirect(redirectUrl));
+    }
   }
 
   return response;

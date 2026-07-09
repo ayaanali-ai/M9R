@@ -34,6 +34,7 @@ const iso = (msAgo: number) => new Date(NOW - msAgo).toISOString();
 function conn(p: Partial<ConnectionRow>): ConnectionRow {
   return {
     id: Math.random().toString(36).slice(2),
+    workspace_id: "workspace-1",
     agent_kind: "claude-code",
     repo_hint: "runleak",
     status: "active",
@@ -187,7 +188,7 @@ test("a started run still renders when optional columns are missing (Run A fix)"
     return Promise.resolve({ data: [coreRow], error: null });
   };
 
-  const rows = await selectRunsResilient(build);
+  const rows = await selectRunsResilient<typeof coreRow & { rule_health: null; behavior: null }>(build);
   assert.equal(rows.length, 1);
   assert.equal(rows[0].id, "4f42addb-105b-4aaa-862e-3e094da14a4c");
   assert.equal(rows[0].task_title, "Run A: baseline OathLock product trial");
@@ -203,8 +204,8 @@ test("the full select is used when optional columns exist", async () => {
     usedCols = cols;
     return Promise.resolve({ data: [fullRow], error: null });
   };
-  const rows = await selectRunsResilient(build);
+  const rows = await selectRunsResilient<{ id: string; rule_health: { evaluated: boolean }; behavior: { retries: number } }>(build);
   assert.ok(usedCols.includes(OPTIONAL_RUN_COLUMNS.split(",")[0].trim()));
-  assert.equal((rows[0] as unknown as { rule_health: { evaluated: boolean } }).rule_health.evaluated, true);
+  assert.equal(rows[0].rule_health.evaluated, true);
   assert.ok(CORE_RUN_COLUMNS.includes("task_title"));
 });

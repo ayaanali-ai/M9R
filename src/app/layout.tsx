@@ -1,5 +1,5 @@
 import type { Metadata } from "next";
-import { Geist, Geist_Mono, Bricolage_Grotesque } from "next/font/google";
+import { Geist, Geist_Mono, Saira, Saira_Stencil_One } from "next/font/google";
 import "./globals.css";
 import AmbientBackground from "@/components/AmbientBackground";
 
@@ -19,15 +19,25 @@ const geistMono = Geist_Mono({
 });
 
 /**
- * Display face for headings. Bricolage Grotesque is a contemporary, optically
- * sized grotesque with real character — it reads as deliberate and editorial
- * rather than the default-Inter look that signals "AI-generated". Used only
+ * Display face for headings. Saira is a technical, slightly-condensed grotesque
+ * with an engineered, instrument-panel skeleton — the sibling of the stencil
+ * face below, so headings and classification chrome read as one system. Used
  * for large headings (see globals.css); body copy stays on Geist for clarity.
  */
-const bricolage = Bricolage_Grotesque({
+const saira = Saira({
   variable: "--font-display",
   subsets: ["latin"],
   weight: ["500", "600", "700"],
+});
+
+/**
+ * Stencil face reserved for defense signal chrome only — classification
+ * banners and the custody stamp. Never used for reading text.
+ */
+const sairaStencil = Saira_Stencil_One({
+  variable: "--font-stencil",
+  subsets: ["latin"],
+  weight: ["400"],
 });
 
 export const metadata: Metadata = {
@@ -66,9 +76,9 @@ export default function RootLayout({
   return (
     <html
       lang="en"
-      className={`${geistSans.variable} ${geistMono.variable} ${bricolage.variable} h-full antialiased`}
+      className={`${geistSans.variable} ${geistMono.variable} ${saira.variable} ${sairaStencil.variable} h-full antialiased`}
     >
-      <body className="relative min-h-full flex flex-col bg-[#0a0a0a] text-[#ededed]">
+      <body className="relative min-h-full flex flex-col bg-[#0a0b0d] text-[#e8edf2]">
         {/* Quiet, serious motion behind everything. */}
         <AmbientBackground />
         {children}
