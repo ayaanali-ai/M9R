@@ -1,7 +1,7 @@
 import { PageHeader } from "@/components/product/WorkspaceUI";
 import AgentWorkspaceClient from "@/components/product/AgentWorkspaceClient";
 import { createClient } from "@/lib/supabase/server";
-import { listAgentRunsForUser, getTrialComparisonForUser, type DashboardRun } from "@/lib/agent-run-service";
+import { listAgentRunsForUser, type DashboardRun } from "@/lib/agent-run-service";
 import { listWorkspaceRules } from "@/lib/workspace-rules-service";
 import type { WorkspaceRule } from "@/lib/workspace-rule-matching";
 import {
@@ -20,6 +20,8 @@ import {
   type WsSession,
   type WsRule,
 } from "@/lib/agent-workspace-data";
+import { buildAgentApprovalCenter } from "@/lib/agent-approval-center";
+import { loadAgentApprovalData } from "@/lib/agent-approval-center-data";
 import ReviewerDemoWorkspace from "@/components/product/ReviewerDemoWorkspace";
 import { isReviewerDemoAppMetadata } from "@/lib/reviewer-demo-access";
 
@@ -56,6 +58,7 @@ function toWsRule(r: WorkspaceRule): WsRule {
     evidenceSummary: r.evidenceSummary ?? "",
     confidence: r.confidence,
     promotedAt: r.promotedAt,
+    createdAt: r.createdAt,
   };
 }
 
@@ -105,8 +108,10 @@ export default async function AgentsDashboardPage() {
   const { groups: connectionGroups } = dedupeConnections(connections);
 
   // Run-linked vs legacy/unlinked sessions (via run.latest_session_id).
+  // Unlinked sessions remain stored for audit; the Watchfloor shows only
+  // run-linked evidence.
   const sessionLinks = sessionRunLinks(runs);
-  const { linked: linkedSessions, unlinked: unlinkedSessions } = partitionSessionsByLink(sessions, sessionLinks);
+  const { linked: linkedSessions } = partitionSessionsByLink(sessions, sessionLinks);
 
   const workspaceIds = Array.from(
     new Set(connectionGroups.map((g) => g.latest.workspace_id).filter((id): id is string => Boolean(id))),
@@ -125,7 +130,6 @@ export default async function AgentsDashboardPage() {
   }
   const allRecommended = rules.filter((r) => r.status === "needs_review");
   const active = rules.filter((r) => r.status === "active");
-  const archived = rules.filter((r) => r.status === "retired");
   // Run-linked recommendations vs legacy (by stored source session id).
   const linkedSessionIds = linkedSessionIdSet(runs);
   const { linked: recommended, legacy: legacyRecommended } = partitionRecommendationsByLink(
@@ -165,22 +169,11 @@ export default async function AgentsDashboardPage() {
     created_at: s.created_at,
     runId: sessionLinks.get(s.id) ?? null,
   }));
-  const wsLegacySessions: WsSession[] = unlinkedSessions.map((s) => ({
-    id: s.id,
-    agent_kind: s.agent_kind,
-    source_quality: s.source_quality,
-    findings_count: s.findings_count,
-    rules_generated: s.rules_generated,
-    summary: s.summary,
-    created_at: s.created_at,
-    runId: null,
-  }));
   const reviewRules = recommended.map(toWsRule);
   const activeRules = active.map(toWsRule);
-  const archivedRules = archived.map(toWsRule);
   const legacyRules = legacyRecommended.map(toWsRule);
 
-  const agents = buildAgentViews({
+  const baseAgents = buildAgentViews({
     connections: wsConnections,
     runs: wsRuns,
     sessions: wsLinkedSessions,
@@ -188,41 +181,53 @@ export default async function AgentsDashboardPage() {
     activeRules,
     unassignedCandidates: legacyRules,
   });
-  const status = buildWorkspaceStatus({
+  const approvalData = await loadAgentApprovalData({
+    runs,
+    activeRules: active,
+    connectionIds: wsConnections.map((connection) => connection.id),
+  });
+  const approvalCenter = buildAgentApprovalCenter({
+    agents: baseAgents,
+    passports: approvalData.passports,
+    instructions: approvalData.instructions,
+  });
+  const agents = baseAgents.map((agent) => ({
+    ...agent,
+    approvalCount: approvalCenter.by_agent[agent.key],
+    pendingApprovals: approvalCenter.by_agent[agent.key],
+  }));
+  const baseStatus = buildWorkspaceStatus({
     agents,
     runs: wsRuns,
     reviewRules,
     activeRules,
     unassignedCandidates: legacyRules,
   });
+  const status = {
+    ...baseStatus,
+    needsApproval: approvalCenter.counts.total,
+    rulesForReview: approvalCenter.counts.rules,
+  };
 
-  // Conservative two-run proof (real if a later run evaluated Rule Health).
-  const trial = await getTrialComparisonForUser();
-  const proof = trial
-    ? { baseline_run_id: trial.baseline_run_id, later_run_id: trial.later_run_id, honest_verdict: trial.honest_verdict }
-    : null;
   return (
     <>
-      <PageHeader
-        title="Agent Workspace"
-        description="Connect coding agents, approve evidence, promote rules, and track whether later runs follow them."
-      />
+      {/* Hero-first: one slim masthead line; the live run owns the viewport. */}
+      <header className="wf-masthead">
+        <h1 className="wf-masthead-title">The Watchfloor</h1>
+        <span className="wf-masthead-tag ol-mono">Agents work. Humans approve. OathLock records.</span>
+      </header>
 
       <AgentWorkspaceClient
         agents={agents}
         status={status}
         activeRules={activeRules}
-        archivedRules={archivedRules}
-        legacyRecommendations={legacyRules}
-        legacySessions={wsLegacySessions}
-        proof={proof}
+        approvalRules={[...reviewRules, ...legacyRules]}
+        approvalCenter={approvalCenter}
+        passports={approvalData.passports}
       />
 
       <p className="mt-6 text-[11px] leading-relaxed text-zinc-600">
-        OathLock evaluates evidence; it does not guarantee improvement or assert a rule is proven.
-        Token/cost comparisons require explicit usage metadata; output quality requires tests, build
-        results, acceptance criteria, or human review. Rule Health only appears once a later run loads
-        active rules and submits evidence.
+        Audit history is preserved for review.
       </p>
     </>
   );

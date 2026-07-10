@@ -14,6 +14,7 @@
 
 import { useEffect, useState } from "react";
 import ProductConfirmDialog from "@/components/product/ProductConfirmDialog";
+import RuleDraftTools from "@/components/product/RuleDraftTools";
 import type { WorkspaceRule } from "@/lib/workspace-rule-matching";
 import {
   RULE_TYPE_LABELS,
@@ -84,6 +85,7 @@ export default function WorkspaceRulesView() {
   const [exportNote, setExportNote] = useState<string | null>(null);
   const [pendingAction, setPendingAction] = useState<PendingLifecycleAction>(null);
   const [actionBusy, setActionBusy] = useState(false);
+  const [showDraftTools, setShowDraftTools] = useState(false);
 
   async function load() {
     try {
@@ -233,6 +235,22 @@ export default function WorkspaceRulesView() {
           Cursor rule: Cursor project rules. Copy block: paste directly into the next session.
         </p>
         {exportNote && <p className="mt-2 text-[11px] text-zinc-400">{exportNote}</p>}
+
+        <div className="mt-4 border-t border-[color:var(--ol-border-subtle)] pt-3">
+          <button
+            type="button"
+            onClick={() => setShowDraftTools((v) => !v)}
+            aria-expanded={showDraftTools}
+            className="text-[12px] font-medium text-[color:var(--ol-accent-text)] hover:underline"
+          >
+            {showDraftTools ? "Close rule authoring" : "New / import rules"}
+          </button>
+          {showDraftTools && (
+            <div className="mt-3">
+              <RuleDraftTools onChanged={() => void load()} />
+            </div>
+          )}
+        </div>
       </section>
 
       {rules.length === 0 && (

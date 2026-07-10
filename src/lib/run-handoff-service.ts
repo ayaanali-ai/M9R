@@ -1,3 +1,5 @@
+import { buildRunContract, type RunContract } from "@/lib/run-contract-service";
+
 export const OATHLOCK_RULES_COMMAND = "npx oathlock@latest rules";
 export const OATHLOCK_INBOX_COMMAND = "npx --yes oathlock@latest inbox";
 
@@ -11,6 +13,7 @@ export interface RunHandoffInput {
   startedAt?: string | null;
   preflightStatus?: string | null;
   preflightRisk?: string | null;
+  activeRuleCount?: number | null;
   hasEvidence?: boolean | null;
 }
 
@@ -27,6 +30,7 @@ export interface RunHandoff {
   inboxCommand: string;
   inboxCommandHelp: string;
   agentPrompt: string;
+  runContract: RunContract;
   evidenceTemplate: string;
   evidenceState: HandoffEvidenceState;
   evidenceStatusLabel: string;
@@ -93,14 +97,14 @@ export function buildControlledRunPrompt(input: Pick<RunHandoffInput, "task">): 
     "4. Avoid touching auth, payments, migrations, secrets, deployment, dependencies, or user-data flows unless required by the task.",
     "5. If you must touch a sensitive area, explain why before making the change.",
     "6. Run the most relevant verification command available.",
-    "7. At the end, provide a concise evidence summary with:",
+    "7. At the end, prepare a concise redacted evidence summary with:",
     "   - changed files",
     "   - verification commands run",
     "   - pass/fail result",
     "   - any failed commands",
     "   - anything requiring human review",
     "",
-    "Do not claim success without evidence.",
+    "Do not claim success without agent evidence for human approval.",
   ].join("\n");
 }
 
@@ -123,6 +127,12 @@ export function buildRunHandoff(input: RunHandoffInput): RunHandoff {
   const runId = cleanDisplayText(input.runId, "unknown run", 120);
   const task = cleanDisplayText(input.task, DEFAULT_TASK, 1000);
   const evidenceState: HandoffEvidenceState = input.hasEvidence ? "submitted" : "waiting";
+  const runContract = buildRunContract({
+    task,
+    preflightStatus: input.preflightStatus,
+    preflightRisk: input.preflightRisk,
+    activeRuleCount: input.activeRuleCount,
+  });
   return {
     identity: {
       runId,
@@ -136,9 +146,10 @@ export function buildRunHandoff(input: RunHandoffInput): RunHandoff {
     inboxCommand: OATHLOCK_INBOX_COMMAND,
     inboxCommandHelp: INBOX_COMMAND_HELP,
     agentPrompt: buildControlledRunPrompt({ task }),
+    runContract,
     evidenceTemplate: buildEvidenceTemplate({ task }),
     evidenceState,
-    evidenceStatusLabel: evidenceState === "submitted" ? "Evidence submitted" : "Waiting for approved evidence",
+    evidenceStatusLabel: evidenceState === "submitted" ? "Approved evidence submitted" : "Waiting for approved evidence",
     passportActionLabel: "View Run Passport",
   };
 }

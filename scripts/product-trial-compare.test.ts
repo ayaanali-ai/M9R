@@ -465,18 +465,18 @@ test("the honest verdict never contains overclaiming language across statuses", 
 });
 
 test("dashboard Product Trial copy contains no overclaiming", () => {
-  // Proof now lives in the Agent Workspace client's Proof tab; scan both.
+  // Product-trial comparison stays out of the normal Run Control Board; scan both
+  // surfaces for overclaiming while asserting the new agent-native framing.
   const text = (
     read("src/app/dashboard/agents/page.tsx") + read("src/components/product/AgentWorkspaceClient.tsx")
   ).toLowerCase();
   for (const phrase of FORBIDDEN_PROOF_PHRASES) {
     assert.ok(!text.includes(phrase), `dashboard overclaim: "${phrase}"`);
   }
-  // The conservative comparison empty state is present without synthetic data.
-  assert.match(
-    read("src/components/product/AgentWorkspaceClient.tsx"),
-    /Compare runs after a later run loads an active rule and submits evidence\./,
-  );
+  assert.match(read("src/app/dashboard/agents/page.tsx"), /The Watchfloor/);
+  assert.match(read("src/app/dashboard/agents/page.tsx"), /Agents work\. Humans approve\. OathLock records\./);
+  assert.match(read("src/components/product/AgentWorkspaceClient.tsx"), /Run Ledger/);
+  assert.match(read("src/components/product/AgentWorkspaceClient.tsx"), /Run Passport/);
 });
 
 test("CLI compare/proof prints server values and adds no overclaiming language", () => {

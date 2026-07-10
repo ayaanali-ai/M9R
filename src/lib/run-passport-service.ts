@@ -317,15 +317,15 @@ export function derivePassportStatus(input: RunPassportInput): PassportStatus {
 function summaryForStatus(status: PassportStatus): string {
   switch (status) {
     case "incomplete":
-      return "No submitted session evidence yet. This is a review aid, not proof of correctness.";
+      return "No approved agent evidence recorded yet. Ask the agent to prepare a redacted evidence summary, then approve what OathLock records.";
     case "review_ready":
-      return "Review ready. Verification evidence is present and no violated rules were found. This is a review aid, not proof of correctness.";
+      return "Approved agent evidence recorded. Run Passport is ready for review.";
     case "missing_evidence":
-      return "Missing evidence. Submit test, lint, build, or verification evidence before review. This is a review aid, not proof of correctness.";
+      return "Verification signals are missing. Review them alongside changed files, rules loaded, and agent evidence.";
     case "needs_review":
-      return "Needs review. The run has mixed or weak evidence that needs human attention. This is a review aid, not proof of correctness.";
+      return "Needs follow-up. Ask the agent for clearer evidence or start a follow-up run.";
     case "blocked_or_failed":
-      return "Blocked or failed. Rule Health or verification evidence shows a clear problem. This is a review aid, not proof of correctness.";
+      return "Blocked or failed. Audit history preserved. Start a follow-up run when ready.";
   }
 }
 
@@ -355,7 +355,7 @@ export function buildPassportReview(passport: Omit<RunPassport, "review"> | RunP
     passport.evidence.verification.build.includes("Build failed");
 
   if (passport.passport_status === "incomplete") {
-    missingRequirements.push("Submitted session evidence is missing.");
+    missingRequirements.push("Approved agent evidence is missing.");
   }
   if (passport.passport_status === "missing_evidence") {
     missingRequirements.push("Meaningful test, lint, build, or verification evidence is missing.");
@@ -393,11 +393,11 @@ function nextStepForHumanReview(decision: HumanRunReview["decision"]): string | 
 function nextStepForStatus(status: PassportStatus): string {
   switch (status) {
     case "incomplete":
-      return "Submit approved session evidence for this run before review.";
+      return "Ask the agent to prepare a redacted evidence summary, then approve what OathLock records.";
     case "review_ready":
       return "Review the evidence, changed-file count, and Rule Health before deciding what to do next.";
     case "missing_evidence":
-      return "Add test, lint, build, or other verification evidence, then submit the session again.";
+      return "Ask the agent for clearer verification notes, then approve the updated evidence.";
     case "needs_review":
       return "Review the mixed signals and decide whether more evidence or a follow-up run is needed.";
     case "blocked_or_failed":

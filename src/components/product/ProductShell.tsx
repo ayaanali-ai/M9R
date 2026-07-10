@@ -1,9 +1,10 @@
 "use client";
 
 import Link from "next/link";
-import { usePathname, useRouter } from "next/navigation";
+import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import { useState } from "react";
 import SwornSeal from "@/components/SwornSeal";
+import { AgentMark } from "@/components/product/WorkspaceUI";
 import { createClient } from "@/lib/supabase/browser";
 import WorkspaceSwitcher from "@/components/product/WorkspaceSwitcher";
 import AccountMenu from "@/components/product/AccountMenu";
@@ -13,16 +14,27 @@ import DashboardWalkthrough, {
 import type { ProjectItem } from "@/lib/projects-service";
 import type { WorkspacePlanUsage } from "@/lib/plan-limits-service";
 
-// Primary workspace navigation, organized by what the user does. Agent Workspace
+// Primary workspace navigation, organized by what the user does. The Watchfloor
 // is the flagship product area; the rest are clear destinations, not DB nouns.
 const items = [
-  ["/dashboard/agents", "Agent Workspace", "agent"],
+  ["/dashboard/agents", "The Watchfloor", "agent"],
   ["/dashboard/workspace-rules", "Rules", "rule"],
   ["/dashboard/projects", "Projects", "projects"],
   ["/dashboard/settings", "Settings", "settings"],
   ["/dashboard/help", "Help", "help"],
 ] as const;
 const reviewerItems = [items[0], items[4]] as const;
+
+// Agent picker nested under The Watchfloor: selecting an agent filters the
+// board via the ?agent= search param (shareable, no client-state coupling).
+const AGENT_LINKS = [
+  ["all", "All agents"],
+  ["claude-code", "Claude Code"],
+  ["codex", "Codex"],
+  ["cursor", "Cursor"],
+  ["opencode", "OpenCode"],
+  ["other", "Other"],
+] as const;
 
 export default function ProductShell({
   email,
@@ -96,16 +108,18 @@ export default function ProductShell({
           {visibleItems.map(([href, label, icon]) => {
             const active = pathname === href || pathname.startsWith(href + "/");
             return (
-              <Link
-                key={href}
-                href={href}
-                aria-current={active ? "page" : undefined}
-                className={active ? "product-nav-active" : ""}
-              >
-                <NavIcon name={icon} />
-                <span>{label}</span>
-                {active && <span className="product-nav-indicator" aria-hidden />}
-              </Link>
+              <div key={href}>
+                <Link
+                  href={href}
+                  aria-current={active ? "page" : undefined}
+                  className={active ? "product-nav-active" : ""}
+                >
+                  <NavIcon name={icon} />
+                  <span>{label}</span>
+                  {active && <span className="product-nav-indicator" aria-hidden />}
+                </Link>
+                {href === "/dashboard/agents" && <SidebarAgentPicker watchfloorActive={active} />}
+              </div>
             );
           })}
         </nav>

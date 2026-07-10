@@ -213,6 +213,11 @@ export default function DashboardWalkthrough({
     router.push("/dashboard/agents");
   }
 
+  async function dismissWalkthrough() {
+    await persistCompletion();
+    setOpen(false);
+  }
+
   if (!open) return null;
 
   return (
@@ -239,16 +244,14 @@ export default function DashboardWalkthrough({
                 Review record before trust.
               </p>
             </div>
-            {mode === "reopened" && (
-              <button
-                type="button"
-                onClick={() => setOpen(false)}
-                className="rounded border border-[color:var(--ol-border-default)] px-2 py-1 text-xs text-zinc-500 transition hover:text-zinc-200"
-                aria-label="Close walkthrough"
-              >
-                Close
-              </button>
-            )}
+            <button
+              type="button"
+              onClick={() => void dismissWalkthrough()}
+              className="rounded border border-[color:var(--ol-border-default)] px-2 py-1 text-xs text-zinc-500 transition hover:text-zinc-200"
+              aria-label="Close walkthrough"
+            >
+              Close walkthrough
+            </button>
           </div>
         </header>
 

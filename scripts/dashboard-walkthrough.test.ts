@@ -161,8 +161,9 @@ test("walkthrough has distinct first-time and reopened modes", () => {
   const component = read("src/components/product/DashboardWalkthrough.tsx");
   assert.match(component, /type WalkthroughMode = "first_time" \| "reopened"/);
   assert.match(component, /setMode\("first_time"\)/);
-  assert.match(component, /mode === "reopened"/);
   assert.match(component, /aria-label="Close walkthrough"/);
+  assert.match(component, /dismissWalkthrough/);
+  assert.match(component, /onClick=\{\(\) => void dismissWalkthrough\(\)\}/);
   assert.match(component, /WALKTHROUGH_STEPS\[progress\.stepIndex\]\.actionLabel/);
   assert.match(component, /You completed the OathLock demo flow: rules, controlled run, evidence, Run Passport, comparison, and review decision\./);
   assert.match(component, /Go to Dashboard/);

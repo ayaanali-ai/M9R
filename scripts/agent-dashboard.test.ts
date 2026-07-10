@@ -56,10 +56,16 @@ const read = (p: string) => readFileSync(resolve(root, p), "utf8");
 
 const PAGE = "src/app/dashboard/agents/page.tsx";
 const WORKSPACE = "src/components/product/AgentWorkspaceClient.tsx";
+const PASSPORT_DOC = "src/components/product/RunPassportDocument.tsx";
+const PASSPORT_LOADER = "src/lib/run-passport-loader.ts";
+const RUN_PAGE = "src/app/dashboard/runs/[id]/page.tsx";
+const RULES_VIEW = "src/components/product/WorkspaceRulesView.tsx";
+const DRAFT_TOOLS = "src/components/product/RuleDraftTools.tsx";
 const WORKSPACE_UI = "src/components/product/WorkspaceUI.tsx";
 const CONFIRM_DIALOG = "src/components/product/ProductConfirmDialog.tsx";
 const RULES_MANAGER = "src/components/product/RulesManager.tsx";
 const DATA = "src/lib/agent-workspace-data.ts";
+const APPROVAL_CENTER = "src/lib/agent-approval-center.ts";
 const SHELL = "src/components/product/ProductShell.tsx";
 const JOIN_SERVICE = "src/lib/agent-join-service.ts";
 const DISCONNECT_ROUTE = "src/app/api/agent/connections/[id]/disconnect/route.ts";
@@ -104,10 +110,13 @@ test("/dashboard routes to the agent command center", () => {
 // Agent Workspace — structure / IA
 // ---------------------------------------------------------------------------
 
-test("page title is Agent Workspace with the workflow subtitle", () => {
+test("the masthead is one slim line: The Watchfloor plus the product tagline", () => {
   const page = read(PAGE);
-  assert.match(page, /title="Agent Workspace"/);
-  assert.match(page, /Connect coding agents, approve evidence, promote rules, and track whether later runs follow them\./);
+  assert.match(page, /wf-masthead/);
+  assert.match(page, /The Watchfloor/);
+  assert.match(page, /Agents work\. Humans approve\. OathLock records\./);
+  // Hero-first: no full-height PageHeader block on the Watchfloor itself.
+  assert.ok(!/<PageHeader\s[^>]*title="The Watchfloor"/.test(page), "the Watchfloor must not spend the first viewport on a static page header");
 });
 
 test("agent rail renders Claude Code, Codex, Cursor, OpenCode, Other (+ All agents)", () => {
@@ -120,37 +129,81 @@ test("agent rail renders Claude Code, Codex, Cursor, OpenCode, Other (+ All agen
   assert.match(workspace, /agents\.map\(/);
 });
 
-test("agent filters render as a horizontal rail above the run workspace", () => {
+test("agent dock renders vertically on desktop and as a hidden-scrollbar rail on mobile", () => {
   const workspace = read(WORKSPACE);
   const workspaceUi = read(WORKSPACE_UI);
   assert.match(workspace, /setSelected/);
   assert.match(workspace, /aria-pressed/);
   assert.match(workspace, /aria-label="Agent filters"/);
+  assert.match(workspace, /lg:flex-col/);
   assert.match(workspace, /overflow-x-auto/);
+  assert.match(workspace, /\[scrollbar-width:none\]/);
+  assert.match(workspace, /\[&::-webkit-scrollbar\]:hidden/);
+  assert.match(workspace, /bg-gradient-to-l/);
   assert.ok(
-    workspace.indexOf('aria-label="Agent filters"') < workspace.indexOf("Current Run"),
-    "agent rail must appear above Current Run",
+    workspace.indexOf("<AgentDock") < workspace.indexOf('aria-label="Agent Activity"'),
+    "agent dock must render before Agent Activity",
   );
   assert.match(workspaceUi, /export function AgentMark/);
   assert.match(workspaceUi, /\/logos\/\$\{agentKey\}-color\.svg/);
 });
 
-test("Agent Workspace uses a run-centric hierarchy instead of primary detail tabs", () => {
+test("the Watchfloor hierarchy replaces primary detail tabs", () => {
   const workspace = read(WORKSPACE);
-  for (const section of ["Current Run", "Runs needing attention", "Recent Runs", "Run record"]) {
-    assert.match(workspace, new RegExp(section), `run-centric section ${section} must exist`);
+  for (const section of ["Agent Activity", "Review Record", "Run Passport", "Run Ledger", "Rules loaded"]) {
+    assert.match(workspace, new RegExp(section), `Watchfloor zone ${section} must exist`);
   }
   assert.match(workspace, /selectedRunId/);
   assert.match(workspace, /setSelectedRunId/);
-  assert.ok(!/type Tab =|const TABS|role="tab"/.test(workspace), "primary Now/Runs/Evidence/Rules/Proof tabs must be removed");
+  assert.ok(!/type Tab =|const TABS|role="tab"/.test(workspace), "primary detail tabs must stay removed");
+  assert.ok(!/<ApprovalSummaryCard|function ApprovalSummaryCard/.test(workspace), "Approval Center must not render as a main dashboard card");
 });
 
-test("selected run record consolidates the review workflow", () => {
+test("the Watchfloor pipeline embodies the loop structurally: Working, Evidence, Approval, Record", () => {
   const workspace = read(WORKSPACE);
-  for (const section of ["Rules snapshot", "Instruction Channel", "Evidence", "Run Passport", "Human Review Decision"]) {
-    assert.match(workspace, new RegExp(section), `selected-run section ${section} must exist`);
+  assert.match(workspace, /function Pipeline/);
+  for (const stage of ["working", "evidence", "approval", "record"]) {
+    assert.match(workspace, new RegExp(`id: "${stage}"`), `pipeline stage ${stage} must exist`);
   }
-  assert.match(workspace, /Manage workspace rules/);
+  assert.match(workspace, /wf-stage--\$\{phase\}/);
+  assert.match(workspace, /aria-label="Run pipeline"/);
+});
+
+test("the hero primary action follows run state", () => {
+  const workspace = read(WORKSPACE);
+  assert.match(workspace, /Start controlled run/);
+  assert.match(workspace, /Approve agent evidence/);
+  assert.match(workspace, /Record review decision/);
+  assert.match(workspace, /Open Run Passport/);
+  assert.match(workspace, /No current run/);
+});
+
+test("Run Passport states carry the exact review-record copy", () => {
+  const doc = read(PASSPORT_DOC);
+  assert.match(doc, /Passport incomplete\. Agent evidence has not been approved yet\./);
+  assert.match(doc, /Ready for review\. Approved agent evidence recorded\./);
+  assert.match(doc, /Reviewed\. This run is part of the review record\./);
+  assert.match(doc, /Needs follow-up\. Ask the agent for clearer evidence or start a follow-up run\./);
+  assert.match(doc, /Not accepted\. Audit history preserved\./);
+});
+
+test("the Watchfloor never implies remote control, forced compliance, or human-made proof", () => {
+  const text = (read(WORKSPACE) + read(PASSPORT_DOC) + read(RUN_PAGE)).toLowerCase();
+  for (const banned of ["remote control", "forced compliance", "submit your evidence", "upload proof", "later proof", "proof of correctness", "guaranteed safety"]) {
+    assert.ok(!text.includes(banned), `Watchfloor copy must not contain "${banned}"`);
+  }
+});
+
+test("the hero run consolidates agent activity; the passport document holds the record", () => {
+  const workspace = read(WORKSPACE);
+  const doc = read(PASSPORT_DOC);
+  for (const zone of ["wf-evidence", "Instruction channel", "Agent Evidence"]) {
+    assert.match(workspace, new RegExp(zone), `hero zone ${zone} must exist`);
+  }
+  assert.match(doc, /id="wf-passport"/);
+  assert.match(doc, /id="wf-review"/);
+  assert.match(doc, /Human Decision/);
+  assert.match(workspace, /Manage rules/);
 });
 
 test("old horizontal workflow bar and Later proof wording are removed", () => {
@@ -159,30 +212,39 @@ test("old horizontal workflow bar and Later proof wording are removed", () => {
   assert.match(workspace, /Run Passport/);
 });
 
-test("Recent Runs is compact, defaults to five rows, and can expand", () => {
+test("Run Ledger is the historical run surface and defaults to five rows", () => {
   const workspace = read(WORKSPACE);
-  assert.match(workspace, /const RECENT_RUN_LIMIT = 5/);
+  assert.match(workspace, /const RUN_LEDGER_LIMIT = 5/);
+  assert.match(workspace, /function RunLedgerPanel/);
+  assert.match(workspace, /Historical record of agent runs\./);
   assert.match(workspace, /showAllRuns/);
   assert.match(workspace, /Show more runs/);
   assert.match(workspace, /Show fewer runs/);
+  assert.ok(!/Recent Runs/.test(workspace), "Recent Runs language should be replaced by Run Ledger");
 });
 
-test("Current Run makes Run Passport status and next action obvious", () => {
+test("the hero run makes Run Passport status and the next human action obvious", () => {
   const workspace = read(WORKSPACE);
-  assert.match(workspace, /Run Passport incomplete/);
-  assert.match(workspace, /Run Passport ready/);
-  assert.match(workspace, /Submit approved evidence/);
-  assert.match(workspace, /View Run Passport/);
-  assert.match(workspace, /Next:/);
+  const approvalCenter = read(APPROVAL_CENTER);
+  assert.match(workspace, /Waiting for agent evidence/);
+  assert.match(workspace, /Evidence ready/);
+  assert.match(workspace, /Review needed/);
+  assert.match(workspace, /Passport incomplete/);
+  assert.match(workspace, /Passport ready/);
+  assert.match(workspace + approvalCenter, /Approve agent evidence/);
+  assert.match(workspace + approvalCenter, /View Run Passport/);
+  assert.match(workspace, /Human Decision/);
+  assert.match(workspace, /Record review decision/);
+  assert.match(workspace, /Ask the agent to prepare a redacted evidence summary/);
 });
 
 test("a disconnected agent shows Not connected, never Connected", () => {
   const workspace = read(WORKSPACE);
   assert.match(workspace, /Not connected/);
-  assert.match(workspace, /Connect this agent to start collecting approved session evidence\./);
+  assert.match(workspace, /Connect this agent to start collecting approved agent evidence\./);
   // The not-connected branch is keyed off real connection state, never forced "connected".
   assert.match(workspace, /agent\.connected\b/);
-  assert.match(workspace, /\{!agent\.connected &&/);
+  assert.match(workspace, /\{selectedAgent && !selectedAgent\.connected &&/);
 });
 
 test("disconnected agent shows the setup command for the correct agent kind", () => {
@@ -197,104 +259,83 @@ test("disconnected agent shows the setup command for the correct agent kind", ()
 // Rule clarity
 // ---------------------------------------------------------------------------
 
-test("Rules for review is separate from Active rules", () => {
+test("rules stay a compact strip on the Watchfloor; lifecycle lives on the Rules page", () => {
   const workspace = read(WORKSPACE);
-  assert.match(workspace, /Rules for review/);
-  assert.match(workspace, /Review these before making them active/);
-  assert.match(workspace, /Active rules/);
+  assert.match(workspace, /Rules loaded:/);
+  assert.match(workspace, /activeRules\.slice\(0, 3\)/);
+  assert.match(workspace, /\/dashboard\/workspace-rules/);
+  assert.match(workspace, /Manage rules/);
+  const rulesView = read(RULES_VIEW);
+  assert.match(rulesView, /Active rules/);
+  assert.match(rulesView, /Needs review/);
 });
 
 test("Rules maintenance includes manual creation and import as review draft paths", () => {
-  const workspace = read(WORKSPACE);
-  assert.match(workspace, /Create rule/);
-  assert.match(workspace, /Human-written rules are saved as review drafts\./);
-  assert.match(workspace, /Promote a draft to make it available through <Cmd>npx oathlock rules<\/Cmd>\./);
-  assert.match(workspace, /Import rules/);
-  assert.match(workspace, /Paste AGENTS\.md, CLAUDE\.md, Cursor rules, or repo instructions\./);
-  assert.match(workspace, /Imports create review drafts only\./);
+  const tools = read(DRAFT_TOOLS);
+  assert.match(tools, /Create rule/);
+  assert.match(tools, /Human-written rules are saved as review drafts\./);
+  assert.match(tools, /Promote a draft to make it available through <Cmd>npx oathlock rules<\/Cmd>\./);
+  assert.match(tools, /Import rules/);
+  assert.match(tools, /Paste AGENTS\.md, CLAUDE\.md, Cursor rules, or repo instructions\./);
+  assert.match(tools, /Imports create review drafts only\./);
+  // Authoring is reachable from the Rules page, not the Watchfloor.
+  assert.match(read(RULES_VIEW), /RuleDraftTools/);
+  assert.ok(!/RuleDraftTools/.test(read(WORKSPACE)), "rule authoring must not live on the Watchfloor");
 });
 
 test("manual and imported rule UI posts to the new draft routes", () => {
-  const workspace = read(WORKSPACE);
+  const tools = read(DRAFT_TOOLS);
   const manualRoute = read("src/app/api/agent/rules/manual/route.ts");
   const importRoute = read("src/app/api/agent/rules/import/route.ts");
-  assert.match(workspace, /fetch\("\/api\/agent\/rules\/manual"/);
-  assert.match(workspace, /fetch\("\/api\/agent\/rules\/import"/);
-  assert.match(workspace, /path_patterns: manualScope/);
-  assert.match(workspace, /path_patterns: importScope/);
-  assert.match(workspace, /risk_level: manualRisk \|\| null/);
-  assert.match(workspace, /risk_level: importRisk \|\| null/);
-  assert.ok(!/activate/.test(workspace + manualRoute + importRoute), "manual/import dashboard and routes must not support activate input");
-  assert.ok(!/create active|created active|auto-activate|automatically active/i.test(workspace + manualRoute + importRoute));
+  assert.match(tools, /fetch\("\/api\/agent\/rules\/manual"/);
+  assert.match(tools, /fetch\("\/api\/agent\/rules\/import"/);
+  assert.match(tools, /path_patterns: manualScope/);
+  assert.match(tools, /path_patterns: importScope/);
+  assert.match(tools, /risk_level: manualRisk \|\| null/);
+  assert.match(tools, /risk_level: importRisk \|\| null/);
+  assert.ok(!/activate/.test(tools + manualRoute + importRoute), "manual/import UI and routes must not support activate input");
+  assert.ok(!/create active|created active|auto-activate|automatically active/i.test(tools + manualRoute + importRoute));
 });
 
-test("manual/imported review cards surface draft source metadata", () => {
+test("rule approvals in the drawer surface source context without leaking elsewhere", () => {
   const workspace = read(WORKSPACE);
-  assert.match(workspace, /const sourceLabel = rule\.sourceSessionName \|\| "agent session"/);
-  assert.match(workspace, /const draft = \/\^manual\$\|\^import:\/i\.test\(sourceLabel\)/);
-  assert.match(workspace, /\{draft \? "Draft" : "Needs review"\}/);
-  assert.match(workspace, /source: \{sourceLabel\}/);
+  assert.match(workspace, /rule\.body \|\| rule\.title/);
+  assert.match(workspace, /rule\.evidenceSummary &&/);
 });
 
-test("reviewable rules show Promote to active; active rules do not", () => {
+test("the drawer promotes rules only when a connected target agent exists", () => {
   const workspace = read(WORKSPACE);
-  // ReviewRuleCard promotes; the active-rules render does not.
-  assert.match(workspace, /function ReviewRuleCard/);
-  assert.match(workspace, /<PromoteRuleButton ruleId=\{rule\.id\} targetConnectionId=\{targetConnectionId\} agentLabel=\{agentLabel\} \/>/);
-  const activeIdx = workspace.indexOf("activeRules.map(");
-  assert.ok(activeIdx > -1, "active rules must be rendered");
-  const activeSlice = workspace.slice(activeIdx, activeIdx + 600);
-  assert.ok(!/PromoteRuleButton/.test(activeSlice), "active rules must not show a promote action");
+  assert.match(workspace, /<PromoteRuleButton/);
+  assert.match(workspace, /targetConnectionId=\{agent\.connectionId\}/);
+  assert.match(workspace, /Connect this agent to promote/);
+  // The Watchfloor has no active-rule promote path — promotion targets review drafts.
+  assert.ok(!/ActiveRuleCard/.test(workspace));
 });
 
-test("Agent Workspace rule cards show lifecycle actions by status", () => {
+test("rule lifecycle CRUD stays off the Watchfloor and on the Rules page", () => {
   const workspace = read(WORKSPACE);
-  const page = read(PAGE);
-  assert.match(page, /const archived = rules\.filter\(\(r\) => r\.status === "retired"\)/);
-  assert.match(workspace, /archivedRules=\{visibleArchivedRules\}/);
-  assert.match(workspace, /<ReviewRuleCard[\s\S]*onChanged=\{\(\) => router\.refresh\(\)\}/);
-  assert.match(workspace, /<ActiveRuleCard[\s\S]*onChanged=\{\(\) => router\.refresh\(\)\}/);
-  assert.match(workspace, /<ArchivedRuleCard[\s\S]*onChanged=\{\(\) => router\.refresh\(\)\}/);
+  assert.ok(!/ActiveRuleCard|ArchivedRuleCard|ReviewRuleCard|Delete archived rule|Archive this active rule/.test(workspace));
+  const rulesView = read(RULES_VIEW);
+  assert.match(rulesView, /Archive this active rule\? It will stop being returned to agents\./);
+  assert.match(rulesView, /It returns to review and must be promoted again before agents can load it\./);
+  assert.match(rulesView, /The archived rule will be removed from product views\. Its audit history remains stored\./);
 });
 
-test("Agent Workspace shows Delete for drafts and archived rules, never active rules", () => {
-  const workspace = read(WORKSPACE);
-  const reviewBlock = workspace.slice(workspace.indexOf("function ReviewRuleCard"), workspace.indexOf("function ActiveRuleCard"));
-  const activeBlock = workspace.slice(workspace.indexOf("function ActiveRuleCard"), workspace.indexOf("function ArchivedRuleCard"));
-  const archivedBlock = workspace.slice(workspace.indexOf("function ArchivedRuleCard"), workspace.indexOf("function CopyButton"));
-  assert.match(reviewBlock, /draft &&[\s\S]*Delete/);
-  assert.ok(!/Delete/.test(activeBlock), "active Agent Workspace cards must not show Delete");
-  assert.match(archivedBlock, /Delete archived rule/);
-});
-
-test("Agent Workspace shows Archive only for active rules and Restore only for archived rules", () => {
-  const workspace = read(WORKSPACE);
-  const reviewBlock = workspace.slice(workspace.indexOf("function ReviewRuleCard"), workspace.indexOf("function ActiveRuleCard"));
-  const activeBlock = workspace.slice(workspace.indexOf("function ActiveRuleCard"), workspace.indexOf("function ArchivedRuleCard"));
-  const archivedBlock = workspace.slice(workspace.indexOf("function ArchivedRuleCard"), workspace.indexOf("function CopyButton"));
-  assert.match(activeBlock, /Archive/);
-  assert.match(archivedBlock, /Restore/);
-  assert.ok(!/Archive/.test(reviewBlock), "draft cards must not show Archive");
-  assert.ok(!/PromoteRuleButton/.test(archivedBlock), "archived cards must not directly promote");
-});
-
-test("Agent Workspace lifecycle actions use the product confirmation dialog with the same copy", () => {
+test("Watchfloor destructive actions use the product confirmation dialog with the same copy", () => {
   const workspace = read(WORKSPACE);
   const dialog = read(CONFIRM_DIALOG);
   assert.match(workspace, /ProductConfirmDialog/);
-  assert.ok(!/window\.confirm\(|\bconfirm\(/.test(workspace), "Agent Workspace must not use native confirm dialogs");
+  assert.ok(!/window\.confirm\(|\bconfirm\(/.test(workspace), "the Watchfloor must not use native confirm dialogs");
   assert.match(dialog, /role="dialog"/);
   assert.match(dialog, /aria-modal="true"/);
   assert.match(dialog, /onCancel/);
   assert.match(workspace, /The draft will be removed\./);
-  assert.match(workspace, /It will stop being returned to agents\./);
-  assert.match(workspace, /It returns to review and must be promoted again before agents can load it\./);
-  assert.match(workspace, /The archived rule will be removed from product views\. Its audit history remains stored\./);
+  assert.match(workspace, /Historical runs, evidence, Run Passports, and review decisions will be preserved\./);
 });
 
 test("Active rules copy says these are returned by npx oathlock rules", () => {
-  const workspace = read(WORKSPACE);
-  assert.match(workspace, /These are the rules returned by <Cmd>npx oathlock rules<\/Cmd>/);
+  const tools = read(DRAFT_TOOLS);
+  assert.match(tools, /npx oathlock rules/);
   // Active rules shown are only status === active (built on the server).
   assert.match(read(PAGE), /const active = rules\.filter\(\(r\) => r\.status === "active"\)/);
 });
@@ -537,7 +578,7 @@ test("controlled run handoff builds the rules command prompt and evidence templa
   assert.equal(handoff.identity.preflight, "allowed / low");
   assert.match(handoff.agentPrompt, /You are working under OathLock-controlled repo rules\./);
   assert.match(handoff.agentPrompt, /Task:\nUpdate dashboard docs/);
-  assert.match(handoff.agentPrompt, /Do not claim success without evidence\./);
+  assert.match(handoff.agentPrompt, /Do not claim success without agent evidence for human approval\./);
   assert.match(handoff.evidenceTemplate, /Task:\nUpdate dashboard docs/);
   for (const label of [
     "Changed files:",
@@ -589,7 +630,7 @@ test("controlled run handoff states waiting or submitted evidence status", () =>
   assert.equal(waiting.evidenceState, "waiting");
   assert.equal(waiting.evidenceStatusLabel, "Waiting for approved evidence");
   assert.equal(submitted.evidenceState, "submitted");
-  assert.equal(submitted.evidenceStatusLabel, "Evidence submitted");
+  assert.equal(submitted.evidenceStatusLabel, "Approved evidence submitted");
   assert.equal(submitted.passportActionLabel, "View Run Passport");
 });
 
@@ -605,13 +646,13 @@ test("Agent Workspace renders Controlled Run Handoff with copy buttons and evide
   assert.match(workspace, /Copy agent instruction prompt/);
   assert.match(workspace, /Copy evidence template/);
   assert.match(service, /Waiting for approved evidence/);
-  assert.match(service, /Evidence submitted/);
+  assert.match(service, /Approved evidence submitted/);
   assert.match(workspace, /handoff\.evidenceStatusLabel/);
   assert.match(workspace, /View Run Passport/);
-  assert.match(workspace, /Submit session evidence/);
+  assert.match(workspace, /Approve agent evidence/);
 });
 
-test("Controlled Run Handoff dashboard copy avoids raw session evidence private rule bodies and overclaims", () => {
+test("Controlled Run Handoff dashboard copy avoids raw evidence private rule bodies and overclaims", () => {
   const workspace = read(WORKSPACE);
   const handoffStart = workspace.indexOf("function ControlledRunHandoffPanel");
   assert.ok(handoffStart > -1, "ControlledRunHandoffPanel must exist");
@@ -627,7 +668,7 @@ test("Controlled Run Handoff dashboard copy avoids raw session evidence private 
 // Run Passport
 // ---------------------------------------------------------------------------
 
-test("run passport with no submitted session returns incomplete", () => {
+test("run passport with no approved agent evidence returns incomplete", () => {
   const passport = buildRunPassport({
     run: { ...PASSPORT_RUN, latest_session_id: null, completed_at: null },
     activeRules: [{ id: "active-1", title: "Active rule", status: "active", deleted_at: null }],
@@ -635,8 +676,8 @@ test("run passport with no submitted session returns incomplete", () => {
 
   assert.equal(passport.passport_status, "incomplete");
   assert.equal(derivePassportStatus({ run: { ...PASSPORT_RUN, latest_session_id: null } }), "incomplete");
-  assert.match(passport.summary, /No submitted session evidence yet/);
-  assert.match(passport.review.next_step, /Submit approved session evidence/);
+  assert.match(passport.summary, /No approved agent evidence recorded yet/);
+  assert.match(passport.review.next_step, /Ask the agent to prepare a redacted evidence summary/);
 });
 
 test("run passport with verification and no violated rules returns review_ready", () => {
@@ -682,7 +723,7 @@ test("run passport with no verification returns missing_evidence", () => {
   });
 
   assert.equal(passport.passport_status, "missing_evidence");
-  assert.match(passport.summary, /Missing evidence/);
+  assert.match(passport.summary, /Verification signals are missing/);
   assert.ok(passport.review.missing_requirements.includes("Meaningful test, lint, build, or verification evidence is missing."));
 });
 
@@ -927,31 +968,41 @@ test("run passport pure helpers summarize Rule Health and verification signals",
   assert.equal(verification.human_review_present, true);
 });
 
-test("run passport route is cookie-scoped, read-only, and uses active rules only", () => {
+test("run passport reads are cookie-scoped, read-only, and use active rules only", () => {
   const route = read("src/app/api/agent/runs/[id]/passport/route.ts");
+  const loader = read(PASSPORT_LOADER);
   assert.match(route, /export async function GET/);
-  assert.match(route, /getAgentRunForUser\(id\)/);
-  assert.match(route, /buildRunPassport/);
-  assert.match(route, /humanReviewFromEvents/);
-  assert.match(route, /\.from\("agent_run_events"\)/);
-  assert.match(route, /\.eq\("event_type", REVIEW_DECISION_EVENT_TYPE\)/);
-  assert.match(route, /\.from\("workspace_rules"\)/);
-  assert.match(route, /\.select\("id, title, status, deleted_at"\)/);
-  assert.match(route, /\.eq\("status", "active"\)/);
-  assert.match(route, /\.is\("deleted_at", null\)/);
-  assert.ok(!/authenticateAgent/.test(route), "dashboard passport read must use signed-in human auth");
-  assert.ok(!/\.insert\(|\.update\(|\.delete\(|\.upsert\(|promoteWorkspaceRule|updateWorkspaceRuleStatus/.test(route));
+  assert.match(route, /loadRunPassportForUser\(id\)/);
+  assert.match(loader, /getAgentRunForUser\(runId\)/);
+  assert.match(loader, /buildRunPassport/);
+  assert.match(loader, /humanReviewFromEvents/);
+  assert.match(loader, /\.from\("agent_run_events"\)/);
+  assert.match(loader, /\.eq\("event_type", REVIEW_DECISION_EVENT_TYPE\)/);
+  assert.match(loader, /\.from\("workspace_rules"\)/);
+  assert.match(loader, /\.select\("id, title, status, deleted_at"\)/);
+  assert.match(loader, /\.eq\("status", "active"\)/);
+  assert.match(loader, /\.is\("deleted_at", null\)/);
+  assert.ok(!/authenticateAgent/.test(route + loader), "dashboard passport read must use signed-in human auth");
+  assert.ok(!/\.insert\(|\.update\(|\.delete\(|\.upsert\(|promoteWorkspaceRule|updateWorkspaceRuleStatus/.test(route + loader));
 });
 
-test("Run Passport dashboard action renders from the selected run record", () => {
+test("the Run Passport document renders the record on the floor and as its own page", () => {
   const workspace = read(WORKSPACE);
+  const doc = read(PASSPORT_DOC);
+  const runPage = read(RUN_PAGE);
+  assert.match(workspace, /<RunPassportDocument/);
   assert.match(workspace, /View Run Passport/);
-  assert.match(workspace, /fetch\(`\/api\/agent\/runs\/\$\{run\.id\}\/passport`\)/);
-  assert.match(workspace, /function RunPassportCard/);
-  assert.match(workspace, /This is a review aid, not a correctness verdict\./);
-  for (const field of ["passport_status", "health_counts", "changed_files", "failed_commands", "missing_requirements", "next_step"]) {
-    assert.match(workspace, new RegExp(field), `passport field ${field} must render`);
+  assert.match(workspace, /\/dashboard\/runs\/\$\{/);
+  assert.match(doc, /id="wf-passport"/);
+  assert.match(doc, /sworn-record\.v1/);
+  assert.match(doc, /Audit history preserved\./);
+  for (const field of ["passport_status", "verification", "changed_files", "human_review", "latest_session_id"]) {
+    assert.match(doc, new RegExp(field), `passport field ${field} must render`);
   }
+  // The full record page is owner-scoped and 404s outside the user's runs.
+  assert.match(runPage, /loadRunPassportForUser/);
+  assert.match(runPage, /notFound\(\)/);
+  assert.match(runPage, /variant="page"/);
 });
 
 test("review decision route is dashboard-authenticated, owner-scoped, and stores compact event metadata only", () => {
@@ -975,41 +1026,35 @@ test("review decision route is dashboard-authenticated, owner-scoped, and stores
   assert.ok(!/agent_sessions"\)\.update|session_text/.test(route), "review route must not alter or expose submitted evidence");
 });
 
-test("Review Decision panel appears only for submitted-evidence passports and posts the decision", () => {
-  const workspace = read(WORKSPACE);
-  assert.match(workspace, /function ReviewDecisionPanel/);
-  assert.match(workspace, /passport\.latest_session_id \?/);
-  assert.match(workspace, /Review Decision/);
-  assert.match(workspace, /I reviewed the Run Passport and evidence summary\./);
-  assert.match(workspace, /This run needs more work or clearer evidence before it should be trusted\./);
-  assert.match(workspace, /This run should not be accepted as-is\./);
-  assert.match(workspace, /Do not paste secrets/);
-  assert.match(workspace, /Save review decision/);
-  assert.match(workspace, /fetch\(`\/api\/agent\/runs\/\$\{passport\.run_id\}\/review`/);
-  assert.match(workspace, /method: "POST"/);
-  assert.match(workspace, /decision: selectedDecision/);
-  assert.match(workspace, /note: reviewerNote/);
-  assert.match(workspace, /await onReviewSaved\?\.\(\)/);
+test("review decisions post from the passport document only with approved evidence", () => {
+  const doc = read(PASSPORT_DOC);
+  assert.match(doc, /passport\?\.latest_session_id/);
+  assert.match(doc, /Human Decision/);
+  assert.match(doc, /Mark reviewed/);
+  assert.match(doc, /Needs follow-up/);
+  assert.match(doc, /Not accepted/);
+  assert.match(doc, /Human approval required before this becomes part of the review record/);
+  assert.match(doc, /fetch\(`\/api\/agent\/runs\/\$\{runId\}\/review`/);
+  assert.match(doc, /method: "POST"/);
+  assert.match(doc, /JSON\.stringify\(\{ decision, note: "" \}\)/);
+  assert.match(doc, /router\.refresh\(\)/);
 });
 
-test("Review Decision dashboard copy avoids private content and overclaims", () => {
-  const workspace = read(WORKSPACE);
-  const reviewStart = workspace.indexOf("function ReviewDecisionPanel");
-  assert.ok(reviewStart > -1, "ReviewDecisionPanel must exist");
-  const reviewEnd = workspace.indexOf("function agentForRun", reviewStart);
-  const text = workspace.slice(reviewStart, reviewEnd).toLowerCase();
+test("Review Record copy avoids private content and overclaims", () => {
+  const text = read(PASSPORT_DOC).toLowerCase();
   assert.ok(!/session_text|raw_session|private_rule_body|rule_bodies|rule\.body/.test(text));
-  for (const phrase of ["approved as correct", "safe", "verified"]) {
-    assert.ok(!text.includes(phrase), `review decision copy must not contain "${phrase}"`);
+  for (const phrase of ["approved as correct", "proof of correctness", "guaranteed", "verified safe"]) {
+    assert.ok(!text.includes(phrase), `review record copy must not contain "${phrase}"`);
   }
 });
 
 test("dashboard submit evidence form appears for a run without evidence", () => {
   const workspace = read(WORKSPACE);
-  assert.match(workspace, /Submit session evidence/);
-  assert.match(workspace, /Do not paste secrets, tokens, private keys, customer data, or raw \.env values\./);
-  assert.match(workspace, /I confirm this evidence is approved for OathLock review\./);
-  assert.match(workspace, /Submit evidence/);
+  assert.match(workspace, /agent prepares evidence\. You approve it\./);
+  assert.match(workspace, /Evidence is a review aid; do not paste secrets, private keys, customer data, or raw \.env values\./);
+  assert.match(workspace, /I approve this agent evidence for OathLock to record\./);
+  assert.match(workspace, /Record approved evidence/);
+  assert.match(workspace, /!run\.latest_session_id/);
 });
 
 test("submit button stays disabled until evidence exists and approval checkbox is checked", () => {
@@ -1039,7 +1084,7 @@ test("promotion remains the only explicit route path that activates rules", () =
 test("Run B readiness has blocked, ready, and mismatch states with the required copy", () => {
   const data = read(DATA);
   assert.match(data, /Run B blocked/);
-  assert.match(data, /No active rules are available\. Submit evidence or promote a trusted candidate first\./);
+  assert.match(data, /No active rules are available\. Record approved agent evidence or promote a trusted candidate first\./);
   // Blocked-with-candidates copy names the candidate count and the agent.
   assert.match(data, /rule candidate\$\{rulesForReviewCount === 1 \? "" : "s"\} need review\. Promote one for \$\{label\} before starting Run B\./);
   assert.match(data, /Ready for Run B/);
@@ -1051,7 +1096,7 @@ test("Run B readiness has blocked, ready, and mismatch states with the required 
 // Legacy / synthetic safety
 // ---------------------------------------------------------------------------
 
-test("legacy, unlinked, and synthetic records are absent from the normal dashboard UI", () => {
+test("unlinked session and synthetic labels stay out of the normal dashboard UI", () => {
   const workspace = read(WORKSPACE);
   assert.ok(!/Advanced \/ legacy data|legacy \/ unlinked|Show synthetic example|not real data/.test(workspace));
   assert.ok(!/legacyRecommendations\.map|legacySessions\.map|unassignedCandidates/.test(workspace));
@@ -1059,18 +1104,16 @@ test("legacy, unlinked, and synthetic records are absent from the normal dashboa
 
 test("the selected agent's main view is built from run-linked data only", () => {
   const page = read(PAGE);
-  // Agents are built from run-linked sessions; legacy/unlinked are passed separately.
+  // Agents are built from run-linked sessions; unlinked history never reaches the floor.
   assert.match(page, /partitionSessionsByLink\(sessions, sessionLinks\)/);
   assert.match(page, /sessions: wsLinkedSessions/);
-  assert.match(page, /legacySessions=\{wsLegacySessions\}/);
-  // The page does not feed unlinked sessions into the agent views.
-  assert.ok(!/sessions: wsLegacySessions/.test(page), "agent views must not consume unlinked sessions");
+  assert.ok(!/wsLegacySessions/.test(page), "unlinked sessions must not reach the Watchfloor");
 });
 
 test("legacy recommendations are separated from current run-linked recommendations", () => {
   const page = read(PAGE);
   assert.match(page, /partitionRecommendationsByLink\(/);
-  assert.match(page, /legacyRecommendations=\{legacyRules\}/);
+  assert.match(page, /unassignedCandidates: legacyRules/);
   // Provenance link is stored on submit (source session id) so this split is real.
   assert.match(read("src/lib/agent-join-service.ts"), /source_report_id: sourceSessionId/);
 });
@@ -1081,38 +1124,38 @@ test("synthetic two-run proof is omitted from the normal dashboard", () => {
 });
 
 // ---------------------------------------------------------------------------
-// Approval model — unassigned/legacy candidates stay stored but hidden
+// Approval model — reviewable legacy drafts can enter the decision queue
 // ---------------------------------------------------------------------------
 
-test("the page preserves unassigned candidates in server data without rendering them", () => {
+test("the page sends reviewable legacy drafts to Approval Center without treating them as run evidence", () => {
   const page = read(PAGE);
+  const approvalCenter = read(APPROVAL_CENTER);
   assert.match(page, /unassignedCandidates: legacyRules/);
-  assert.match(page, /legacyRecommendations=\{legacyRules\}/);
+  assert.match(page, /approvalRules=\{\[\.\.\.reviewRules, \.\.\.legacyRules\]\}/);
+  assert.match(approvalCenter, /\[\.\.\.agent\.reviewRules, \.\.\.agent\.unassignedCandidates\]/);
   assert.ok(!/unassignedCandidates/.test(read(WORKSPACE)));
 });
 
-test("Rules maintenance exposes only run-linked review and active rules", () => {
+test("the rules strip exposes only run-linked active rules", () => {
   const workspace = read(WORKSPACE);
-  assert.match(workspace, /Rules maintenance/);
   assert.ok(!/Unassigned candidates|legacy \/ unlinked/.test(workspace));
-  assert.match(workspace, /Rules for review/);
-  assert.match(workspace, /These are the rules returned by <Cmd>npx oathlock rules<\/Cmd>\{agent \? " for this agent workspace" : ""\}/);
+  assert.match(workspace, /Rules loaded:/);
+  assert.match(workspace, /activeRules\.slice\(0, 3\)/);
 });
 
-test("legacy records remain page props but have no normal dashboard controls", () => {
+test("unlinked sessions remain non-actionable while legacy rule drafts use only Approval Center actions", () => {
   const workspace = read(WORKSPACE);
   const page = read(PAGE);
-  assert.match(page, /legacySessions=\{wsLegacySessions\}/);
-  assert.match(page, /legacyRecommendations=\{legacyRules\}/);
-  assert.ok(!/legacySessions\.|legacyRecommendations\.|legacy \/ unlinked/.test(workspace));
+  assert.match(page, /approvalRules=\{\[\.\.\.reviewRules, \.\.\.legacyRules\]\}/);
+  assert.ok(!/legacySessions|legacyRecommendations|legacy \/ unlinked/.test(workspace));
 });
 
 test("promote request includes target_connection_id and disconnected agents get no promote action", () => {
   const button = read("src/components/product/PromoteRuleButton.tsx");
   assert.match(button, /target_connection_id: targetConnectionId/);
   const workspace = read(WORKSPACE);
-  // The card only renders the promote button when a target connection exists.
-  assert.match(workspace, /const canPromote = Boolean\(targetConnectionId\)/);
+  // The drawer only renders the promote button when a target connection exists.
+  assert.match(workspace, /agent\?\.connectionId \?/);
   assert.match(workspace, /Connect this agent to promote/);
 });
 
@@ -1138,9 +1181,9 @@ test("no legacy/unlinked item is labeled as current run-linked evidence", () => 
 // Navigation
 // ---------------------------------------------------------------------------
 
-test("dashboard nav includes Agent Workspace and an active-state indicator", () => {
+test("dashboard nav includes The Watchfloor and an active-state indicator", () => {
   const shell = read(SHELL);
-  assert.match(shell, /\["\/dashboard\/agents", "Agent Workspace", "agent"\]/);
+  assert.match(shell, /\["\/dashboard\/agents", "The Watchfloor", "agent"\]/);
   for (const label of ["Rules", "Projects", "Settings", "Help"]) {
     assert.match(shell, new RegExp(`"${label}"`));
   }
@@ -1160,7 +1203,7 @@ test("dashboard agent copy contains no overclaiming language", () => {
   for (const phrase of FORBIDDEN_PROOF_PHRASES) {
     assert.ok(!text.includes(phrase), `dashboard must not contain overclaim: "${phrase}"`);
   }
-  assert.match(read(PAGE), /does not guarantee improvement/i);
+  assert.match(read(PAGE), /Agents work\. Humans approve\. OathLock records\./);
 });
 
 // ---------------------------------------------------------------------------
@@ -1227,11 +1270,12 @@ test("CLI disconnect route revokes the current bearer-token connection without d
   assert.ok(!/from\("agent_run_events"\)[\s\S]*\.delete\(/.test(route + svc), "CLI disconnect must preserve run events and review records");
 });
 
-test("dashboard exposes a product-confirmed Disconnect coding agent action without leaking token fields", () => {
+test("dashboard exposes a product-confirmed Disconnect / revoke action without leaking private fields", () => {
   const workspace = read(WORKSPACE);
   const page = read(PAGE);
   const route = read(DISCONNECT_ROUTE);
-  assert.match(workspace, /Disconnect coding agent/);
+  assert.match(workspace, /Disconnect \/ revoke/);
+  assert.match(workspace, /Agent Identity/);
   assert.match(workspace, /disconnectAgent/);
   assert.match(workspace, /ProductConfirmDialog/);
   assert.ok(!/window\.confirm\(|\bconfirm\(/.test(workspace), "disconnect must not use a native confirm dialog");
@@ -1302,9 +1346,8 @@ test("successful dashboard evidence submission links evidence to run and refresh
   assert.match(route, /linkSessionToRun\(agent, run\.id, submission\.sessionId/);
   assert.match(route, /run_linked:/);
   assert.match(route, /snapshots_persisted:/);
-  assert.match(workspace, /await loadPassport\(run, true\);/);
   assert.match(workspace, /router\.refresh\(\);/);
-  assert.match(workspace, /Evidence submitted\. Run Passport updated\./);
+  assert.match(workspace, /Approved agent evidence recorded\. Run Passport is ready for review\./);
 });
 
 test("run status requires a Bearer token and a run_id", () => {
@@ -1532,9 +1575,8 @@ test("dashboard Codex active rules are scoped to the selected connection workspa
 
 test("selected agent promotion sends the selected connection id and label", () => {
   const workspace = read("src/components/product/AgentWorkspaceClient.tsx");
-  assert.match(workspace, /agent=\{selectedAgent \?\? undefined\}/);
-  assert.match(workspace, /targetConnectionId=\{agent\?\.connectionId \?\? null\}/);
-  assert.match(workspace, /agentLabel=\{agent\?\.label\}/);
+  assert.match(workspace, /targetConnectionId=\{agent\.connectionId\}/);
+  assert.match(workspace, /agentLabel=\{agent\.label\}/);
 });
 
 // ---------------------------------------------------------------------------

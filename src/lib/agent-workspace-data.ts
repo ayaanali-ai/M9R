@@ -61,6 +61,7 @@ export interface WsConnection {
 
 export interface WsRun {
   id: string;
+  connection_id?: string;
   agent_kind: string | null;
   repo_hint: string | null;
   task_title: string | null;
@@ -149,6 +150,7 @@ export interface WsRule {
   evidenceSummary: string;
   confidence: string;
   promotedAt: string | null;
+  createdAt?: string;
 }
 
 // ---------------------------------------------------------------------------
@@ -209,7 +211,7 @@ function readinessFor(
       detail:
         rulesForReviewCount > 0
           ? `${rulesForReviewCount} rule candidate${rulesForReviewCount === 1 ? "" : "s"} need review. Promote one for ${label} before starting Run B.`
-          : "No active rules are available. Submit evidence or promote a trusted candidate first.",
+          : "No active rules are available. Record approved agent evidence or promote a trusted candidate first.",
     };
   }
   // Active rules exist. If the agent's most recent run never loaded them, flag it.
