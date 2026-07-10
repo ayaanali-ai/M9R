@@ -8,6 +8,7 @@ import {
   DEMO_CHECKLIST,
   WALKTHROUGH_STORAGE_KEY,
   WALKTHROUGH_STEPS,
+  advanceWalkthroughStep,
   applyWalkthroughAction,
   createWalkthroughProgress,
   shouldAutoStartWalkthrough,
@@ -22,48 +23,41 @@ import {
 const root = process.cwd();
 const read = (path: string) => readFileSync(resolve(root, path), "utf8");
 
-test("walkthrough uses the requested completion key and six-step product loop", () => {
+test("walkthrough uses the requested completion key and a click-gated product loop", () => {
   assert.equal(WALKTHROUGH_STORAGE_KEY, "oathlock_walkthrough_completed");
   assert.deepEqual(
-    WALKTHROUGH_STEPS.map((step) => step.title),
+    WALKTHROUGH_STEPS.filter((step) => step.kind === "navigation").map((step) => step.title),
     [
-      "Start with repo rules",
-      "Controlled agent handoff",
-      "Approved evidence",
-      "Run Passport",
-      "Compare agent work",
-      "Human review before trust",
-    ],
-  );
-  assert.equal(WALKTHROUGH_STEPS.length, 6);
-  assert.match(WALKTHROUGH_STEPS[2].body, /approved\/redacted evidence/);
-  assert.match(WALKTHROUGH_STEPS[5].body, /does not replace code review/);
-  assert.deepEqual(
-    WALKTHROUGH_STEPS.map((step) => step.actionLabel),
-    [
-      "View Rules",
-      "Inspect Run",
-      "Review Evidence",
+      "Open Rules",
+      "Open Runs",
+      "Open Evidence",
       "Open Run Passport",
-      "Compare Runs",
-      "Choose a review decision",
+      "Open Compare",
+      "Open Review",
     ],
   );
+  assert.equal(WALKTHROUGH_STEPS.length, 13);
+  assert.deepEqual(WALKTHROUGH_STEPS.map((step) => step.target), [
+    "nav-rules", "rules-panel", "nav-runs", "controlled-run-panel", "nav-evidence", "evidence-panel",
+    "nav-passport", "run-passport-panel", "nav-compare", "comparison-panel", "nav-review",
+    "review-decision-panel", "review-decision-panel",
+  ]);
+  assert.match(WALKTHROUGH_STEPS[5].body, /lint, test, build, diff/);
+  assert.match(WALKTHROUGH_STEPS[11].body, /does not replace code review/);
 });
 
-test("demo checklist links every required task to an explicitly seeded workspace target", () => {
+test("demo checklist tracks every required task as an explicitly seeded action", () => {
   assert.deepEqual(
     DEMO_CHECKLIST.map((item) => item.label),
     [
-      "View active repo rules",
-      "Inspect controlled run",
-      "Review submitted evidence",
-      "Open a Run Passport",
-      "Compare runs",
-      "Make review decision",
+      "Rules tab viewed",
+      "Runs tab viewed",
+      "Evidence tab viewed",
+      "Run Passport tab viewed",
+      "Compare tab viewed",
+      "Review decision selected",
     ],
   );
-  assert.ok(DEMO_CHECKLIST.every((item) => item.href.startsWith("/dashboard/agents#demo-")));
   assert.ok(DEMO_CHECKLIST.every((item) => item.seeded));
 });
 
@@ -72,29 +66,37 @@ test("first-time walkthrough auto-starts only when completion is false", () => {
   assert.equal(shouldAutoStartWalkthrough(true), false);
 });
 
-test("guided actions complete in order and check off the demo checklist", () => {
+test("navigation steps require the matching tab click and content steps advance only with Next", () => {
   let progress = createWalkthroughProgress();
   assert.equal(progress.stepIndex, 0);
   assert.deepEqual(progress.completedActionIds, []);
 
-  for (const step of WALKTHROUGH_STEPS.slice(0, 5)) {
-    progress = applyWalkthroughAction(progress, step.actionId);
-  }
-  assert.equal(progress.stepIndex, 5);
-  assert.deepEqual(progress.completedActionIds, WALKTHROUGH_STEPS.slice(0, 5).map((step) => step.actionId));
-
-  const skipped = applyWalkthroughAction(createWalkthroughProgress(), "review_decision", "Approve");
+  const skipped = applyWalkthroughAction(progress, "inspect_run");
   assert.equal(skipped.stepIndex, 0, "users cannot skip directly to the final decision");
+
+  progress = applyWalkthroughAction(progress, "view_rules");
+  assert.equal(progress.stepIndex, 1);
+  assert.deepEqual(progress.completedActionIds, ["view_rules"]);
+  assert.deepEqual(
+    applyWalkthroughAction(progress, "inspect_run"),
+    progress,
+    "content panels do not advance from unrelated clicks",
+  );
+  progress = advanceWalkthroughStep(progress);
+  assert.equal(progress.stepIndex, 2);
 });
 
 test("human review decision is local-only state and completes the sixth task", () => {
   assert.deepEqual(DEMO_DECISIONS, ["Approve", "Needs changes", "Reject"]);
   let progress = createWalkthroughProgress();
-  for (const step of WALKTHROUGH_STEPS.slice(0, 5)) {
-    progress = applyWalkthroughAction(progress, step.actionId);
+  for (const actionId of ["view_rules", "inspect_run", "review_evidence", "open_passport", "compare_runs"] as const) {
+    progress = applyWalkthroughAction(progress, actionId);
+    progress = advanceWalkthroughStep(progress);
   }
+  progress = applyWalkthroughAction(progress, "review_decision");
+  assert.equal(progress.stepIndex, WALKTHROUGH_STEPS.length - 2);
   progress = applyWalkthroughAction(progress, "review_decision", "Needs changes");
-  assert.equal(progress.stepIndex, 6);
+  assert.equal(progress.stepIndex, WALKTHROUGH_STEPS.length - 1);
   assert.equal(progress.decision, "Needs changes");
   assert.equal(progress.complete, true);
 });
@@ -159,12 +161,12 @@ test("dashboard shell hosts the walkthrough and hides real workspace controls fo
 
 test("walkthrough has distinct first-time and reopened modes", () => {
   const component = read("src/components/product/DashboardWalkthrough.tsx");
-  assert.match(component, /type WalkthroughMode = "first_time" \| "reopened"/);
+  assert.match(component, /type WalkthroughMode/);
   assert.match(component, /setMode\("first_time"\)/);
+  assert.match(component, /mode === "reopened"/);
   assert.match(component, /aria-label="Close walkthrough"/);
-  assert.match(component, /dismissWalkthrough/);
-  assert.match(component, /onClick=\{\(\) => void dismissWalkthrough\(\)\}/);
-  assert.match(component, /WALKTHROUGH_STEPS\[progress\.stepIndex\]\.actionLabel/);
+  assert.match(component, /data-tour/);
+  assert.match(component, /scrollIntoView/);
   assert.match(component, /You completed the OathLock demo flow: rules, controlled run, evidence, Run Passport, comparison, and review decision\./);
   assert.match(component, /Go to Dashboard/);
 });
@@ -200,6 +202,13 @@ test("reviewer dashboard is interactive, seeded, redacted, and local-only", () =
   assert.match(demo, /completedActionIds/);
   assert.match(demo, /WALKTHROUGH_DEMO_ACTION_EVENT/);
   assert.match(demo, /DEMO_DECISIONS\.map/);
+  for (const selector of [
+    "nav-rules", "rules-panel", "nav-runs", "controlled-run-panel", "nav-evidence", "evidence-panel",
+    "nav-passport", "run-passport-panel", "nav-compare", "comparison-panel", "nav-review",
+    "review-decision-panel", "review-approve", "review-needs-changes", "review-reject",
+  ]) {
+    assert.match(demo, new RegExp(`"${selector}"`));
+  }
   assert.doesNotMatch(demo, /fetch\(/);
 });
 
@@ -207,6 +216,7 @@ test("Help page explains the product and relaunches in reopened mode", () => {
   const help = read("src/app/dashboard/help/page.tsx");
   assert.match(help, /How OathLock works/);
   assert.match(help, /Restart guided walkthrough/);
+  assert.match(help, /tour="help-restart-walkthrough"/);
   assert.match(help, /mode="reopened"/);
   assert.match(help, /What is a Run Passport\?/);
   assert.match(help, /What evidence should I submit\?/);

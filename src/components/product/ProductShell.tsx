@@ -111,6 +111,7 @@ export default function ProductShell({
               <div key={href}>
                 <Link
                   href={href}
+                  data-tour={href === "/dashboard/workspace-rules" ? "nav-rules" : undefined}
                   aria-current={active ? "page" : undefined}
                   className={active ? "product-nav-active" : ""}
                 >
@@ -199,6 +200,30 @@ export default function ProductShell({
         persistence={walkthroughPersistence}
         reviewerDemo={reviewerDemo}
       />
+    </div>
+  );
+}
+
+function SidebarAgentPicker({ watchfloorActive }: { watchfloorActive: boolean }) {
+  const searchParams = useSearchParams();
+  const selectedAgent = searchParams.get("agent") ?? "all";
+
+  return (
+    <div className={`mx-3 mt-1 space-y-0.5 border-l border-[color:var(--ol-border-subtle)] pl-2 ${watchfloorActive ? "" : "opacity-70"}`} aria-label="Watchfloor agent filter">
+      {AGENT_LINKS.map(([key, label]) => {
+        const selected = selectedAgent === key;
+        return (
+          <Link
+            key={key}
+            href={key === "all" ? "/dashboard/agents" : `/dashboard/agents?agent=${key}`}
+            className={`flex items-center gap-2 rounded px-2 py-1.5 text-[10px] transition ${selected ? "bg-[color:var(--ol-accent-soft)] text-zinc-200" : "text-zinc-600 hover:text-zinc-300"}`}
+            aria-current={selected ? "true" : undefined}
+          >
+            <AgentMark agentKey={key} size={16} />
+            <span>{label}</span>
+          </Link>
+        );
+      })}
     </div>
   );
 }

@@ -1,5 +1,14 @@
 @import "tailwindcss";
 
+/* Anchored walkthrough targets stay above the dimmer while retaining their normal controls. */
+.walkthrough-target-active {
+  position: relative;
+  z-index: 130;
+  outline: 2px solid var(--ol-accent);
+  outline-offset: 4px;
+  box-shadow: 0 0 0 6px rgb(0 0 0 / 45%), 0 0 28px rgb(156 33 48 / 35%);
+}
+
 :root {
   /* Single source of truth for the OathLock accent — the semantic --ol-accent
      layer below derives from this, and shell CSS uses var(--accent) rather than
