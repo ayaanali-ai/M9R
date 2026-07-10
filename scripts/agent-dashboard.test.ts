@@ -114,7 +114,7 @@ test("the masthead is one slim line: The Watchfloor plus the product tagline", (
   const page = read(PAGE);
   assert.match(page, /wf-masthead/);
   assert.match(page, /The Watchfloor/);
-  assert.match(page, /Agents work\. Humans approve\. OathLock records\./);
+  assert.match(page, /Agents work under rules\. Humans approve the record\. OathLock preserves it\./);
   // Hero-first: no full-height PageHeader block on the Watchfloor itself.
   assert.ok(!/<PageHeader\s[^>]*title="The Watchfloor"/.test(page), "the Watchfloor must not spend the first viewport on a static page header");
 });
@@ -1203,7 +1203,7 @@ test("dashboard agent copy contains no overclaiming language", () => {
   for (const phrase of FORBIDDEN_PROOF_PHRASES) {
     assert.ok(!text.includes(phrase), `dashboard must not contain overclaim: "${phrase}"`);
   }
-  assert.match(read(PAGE), /Agents work\. Humans approve\. OathLock records\./);
+  assert.match(read(PAGE), /Agents work under rules\. Humans approve the record\. OathLock preserves it\./);
 });
 
 // ---------------------------------------------------------------------------

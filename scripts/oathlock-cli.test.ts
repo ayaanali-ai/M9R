@@ -21,6 +21,7 @@ import {
   rulesPath,
   extractLoadedRules,
   parseLocalJson,
+  resolveAgentKind,
   type CliDeps,
 } from "../src/lib/oathlock-cli-core.ts";
 
@@ -174,6 +175,13 @@ test("submit-session with --approved sends approval + human_reviewed redaction",
   // must not reappear.
   assert.ok(!/auto-recommended active/.test(text));
   assert.ok(!/rule recommendation: recommended/.test(text));
+});
+
+test("explicit agent kind overrides detection and rejects unknown kinds", () => {
+  assert.deepEqual(resolveAgentKind("codex", { CODEX_HOME: "1" }), { kind: "codex" });
+  assert.deepEqual(resolveAgentKind("claude-code", { CODEX_HOME: "1" }), { kind: "claude-code" });
+  assert.match(resolveAgentKind("skynet", {}).error ?? "", /agent kind must be one of/i);
+  assert.match(resolveAgentKind(undefined, {}).error ?? "", /--agent-kind/i);
 });
 
 test("submit-session cannot print conflicting candidate and recommended counts", async () => {
@@ -621,7 +629,7 @@ test("init writes token to local.json and non-secret metadata to config.json", a
     },
   });
 
-  const code = await run(["init", "--repo", "me/demo"], deps);
+  const code = await run(["init", "--repo", "me/demo", "--agent-kind", "codex"], deps);
 
   assert.equal(code, 0);
 
@@ -676,7 +684,7 @@ test("init --force starts a fresh claim even when a token already exists", async
     },
   });
 
-  const code = await run(["init", "--force"], deps);
+  const code = await run(["init", "--force", "--agent-kind", "claude-code"], deps);
 
   assert.equal(code, 0);
   assert.ok(

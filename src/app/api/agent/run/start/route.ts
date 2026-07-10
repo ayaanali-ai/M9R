@@ -185,11 +185,11 @@ async function dashboardRunStart(req: NextRequest): Promise<NextResponse> {
   const result = await startAgentRun({
     connectionId: row.id,
     workspaceId: row.workspace_id,
+    agentKind: row.agent_kind as import("@/lib/agent-join").AgentKind,
     scopes: ["session:submit"],
   }, {
     taskTitle: task,
     repoHint: cleanOptionalString(body.repo_hint, 200) ?? row.repo_hint,
-    agentKind: cleanOptionalString(body.agent_kind, 32) ?? row.agent_kind,
   });
 
   return NextResponse.json(
@@ -214,10 +214,11 @@ async function bearerRunStart(req: NextRequest, token: string): Promise<NextResp
   const body = await readJsonBody(req, true);
   if (body instanceof NextResponse) return body;
 
+  // Note: body.agent_kind is intentionally ignored — the run is attributed to
+  // the authenticated connection's stored agent kind, never caller input.
   const result = await startAgentRun(agent, {
     taskTitle: typeof body.task_title === "string" ? body.task_title : null,
     repoHint: typeof body.repo_hint === "string" ? body.repo_hint : null,
-    agentKind: typeof body.agent_kind === "string" ? body.agent_kind : null,
   });
 
   return NextResponse.json(result, { status: 201 });

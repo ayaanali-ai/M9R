@@ -20,7 +20,14 @@
  *  - Any token value is redacted from error output before it is shown.
  */
 
-import { join, extname, basename } from "node:path";
+import { join, extname, basename, dirname } from "node:path";
+import {
+  AGENT_KIND_LABEL,
+  applyWorkflowBlock,
+  bootstrapTargetFor,
+  inspectWorkflowBlock,
+  removeWorkflowBlock,
+} from "@/lib/oathlock-bootstrap-core";
 
 export const DEFAULT_API_URL = "https://oathlock.vercel.app";
 export const OATHLOCK_DIR = ".oathlock";
@@ -28,7 +35,8 @@ export const OATHLOCK_DIR = ".oathlock";
 /** Non-secret defaults used when registering a workspace connection. */
 const DEFAULT_RULE_TARGETS = ["CLAUDE.md", "AGENTS.md", ".cursor/rules"];
 const DEFAULT_CAPABILITIES = ["rules:read", "session:submit", "instructions:read"];
-const DEFAULT_AGENT_KIND = "claude-code";
+export const SUPPORTED_AGENT_KINDS = ["codex", "claude-code", "cursor", "opencode", "other"] as const;
+export type SupportedAgentKind = (typeof SUPPORTED_AGENT_KINDS)[number];
 
 // ---------------------------------------------------------------------------
 // Injected dependencies
@@ -104,6 +112,17 @@ export function maskToken(token: string | undefined | null): string {
 export function redactToken(text: string, token: string | undefined | null): string {
   if (!token) return text;
   return text.split(token).join("oak_***REDACTED***");
+}
+
+export function resolveAgentKind(
+  explicit: string | undefined,
+  env: Record<string, string | undefined>,
+): { kind?: SupportedAgentKind; error?: string } {
+  const detected = env.CODEX_HOME || env.CODEX_THREAD_ID ? "codex" : env.CLAUDE_CODE || env.CLAUDECODE ? "claude-code" : env.CURSOR_AGENT ? "cursor" : env.OPENCODE ? "opencode" : undefined;
+  const value = (explicit ?? env.OATHLOCK_AGENT_KIND ?? detected)?.trim().toLowerCase();
+  if (!value) return { error: "Could not determine agent kind. Re-run with --agent-kind codex, claude-code, cursor, opencode, or other." };
+  if (!(SUPPORTED_AGENT_KINDS as readonly string[]).includes(value)) return { error: `agent kind must be one of: ${SUPPORTED_AGENT_KINDS.join(", ")}.` };
+  return { kind: value as SupportedAgentKind };
 }
 
 function redactCliText(text: string, token: string | undefined | null): string {
@@ -277,6 +296,7 @@ interface ParsedArgs {
   positionals: string[];
   approved: boolean;
   force: boolean;
+  skipBootstrap: boolean;
   file?: string;
   repo?: string;
   agentKind?: string;
@@ -290,6 +310,7 @@ function parseArgs(args: string[]): ParsedArgs {
   const positionals: string[] = [];
   let approved = false;
   let force = false;
+  let skipBootstrap = false;
   let file: string | undefined;
   let repo: string | undefined;
   let agentKind: string | undefined;
@@ -304,6 +325,8 @@ function parseArgs(args: string[]): ParsedArgs {
       approved = true;
     } else if (a === "--force") {
       force = true;
+    } else if (a === "--skip-bootstrap") {
+      skipBootstrap = true;
     } else if (a === "--file" || a.startsWith("--file=")) {
       file = a.includes("=") ? a.split("=").slice(1).join("=") : args[++i];
     } else if (a === "--repo" || a.startsWith("--repo=")) {
@@ -323,7 +346,152 @@ function parseArgs(args: string[]): ParsedArgs {
     }
     // Unknown --flags are ignored on purpose (forward-compatible).
   }
-  return { positionals, approved, force, file, repo, agentKind, task, phase, baselineRun, laterRun };
+  return { positionals, approved, force, skipBootstrap, file, repo, agentKind, task, phase, baselineRun, laterRun };
+}
+
+// ---------------------------------------------------------------------------
+// Bootstrap — install the automatic agent workflow into repo instructions
+// ---------------------------------------------------------------------------
+
+interface WorkspaceConfig {
+  agent_kind?: string;
+}
+
+/** Read non-secret workspace metadata written by init. Missing/invalid → null. */
+async function readConfig(deps: CliDeps): Promise<WorkspaceConfig | null> {
+  try {
+    if (!(await deps.fileExists(configPath(deps.cwd)))) return null;
+    return parseLocalJson(await deps.readFile(configPath(deps.cwd))) as WorkspaceConfig | null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Resolve the agent kind bootstrap should install for. The approved
+ * connection's stored kind (config.json, written at init) is authoritative;
+ * an explicit --agent-kind may only confirm it, never override it.
+ */
+async function resolveBootstrapKind(
+  deps: CliDeps,
+  requested: string | undefined,
+): Promise<{ kind?: SupportedAgentKind; error?: string }> {
+  const config = await readConfig(deps);
+  const stored = (config?.agent_kind ?? "").trim().toLowerCase();
+  const asked = (requested ?? "").trim().toLowerCase();
+
+  if (asked && !(SUPPORTED_AGENT_KINDS as readonly string[]).includes(asked)) {
+    return { error: `agent kind must be one of: ${SUPPORTED_AGENT_KINDS.join(", ")}.` };
+  }
+  if (stored && !(SUPPORTED_AGENT_KINDS as readonly string[]).includes(stored)) {
+    return { error: `stored connection has an unsupported agent kind. Reconnect with: npx oathlock init --force --agent-kind <kind>` };
+  }
+  if (stored && asked && stored !== asked) {
+    return {
+      error: `this workspace's approved connection is ${AGENT_KIND_LABEL[stored as SupportedAgentKind]} (${stored}), not ${asked}. The approved connection identity is authoritative — run without --agent-kind, or reconnect with: npx oathlock init --force --agent-kind ${asked}`,
+    };
+  }
+  const kind = (stored || asked) as SupportedAgentKind | "";
+  if (!kind) {
+    return { error: "could not determine the connected agent kind. Pass --agent-kind codex | claude-code | cursor | opencode | other." };
+  }
+  return { kind };
+}
+
+/** Install/update the managed workflow block. Shared by bootstrap and init. */
+async function installWorkflow(deps: CliDeps, kind: SupportedAgentKind): Promise<{ ok: boolean; file: string; action: string }> {
+  const target = bootstrapTargetFor(kind);
+  const path = join(deps.cwd, target.file);
+  const existing = (await deps.fileExists(path)) ? await deps.readFile(path) : null;
+  const result = applyWorkflowBlock(existing, kind);
+  if (!result.changed) return { ok: true, file: target.file, action: "unchanged" };
+  const dir = dirname(path);
+  if (dir && dir !== deps.cwd) await deps.mkdir(dir);
+  await deps.writeFile(path, result.content);
+  return { ok: true, file: target.file, action: result.action };
+}
+
+async function cmdBootstrap(deps: CliDeps, parsed: ParsedArgs): Promise<number> {
+  const sub = parsed.positionals[0];
+  const local = await readLocal(deps);
+  const connected = Boolean(local?.token);
+
+  if (sub === "status") {
+    const identity = await resolveBootstrapKind(deps, parsed.agentKind);
+    if (!identity.kind) {
+      deps.err(`bootstrap status: ${identity.error}`);
+      return 1;
+    }
+    const target = bootstrapTargetFor(identity.kind);
+    const path = join(deps.cwd, target.file);
+    const content = (await deps.fileExists(path)) ? await deps.readFile(path) : null;
+    const status = inspectWorkflowBlock(content, identity.kind);
+    deps.out(`agent kind: ${AGENT_KIND_LABEL[identity.kind]} (${identity.kind})`);
+    deps.out(`integration file: ${target.file}`);
+    deps.out(`workflow: ${!status.present ? "missing" : status.current ? "installed" : "outdated"}`);
+    deps.out(`managed block version: ${status.version ?? "(none)"}`);
+    deps.out(`automatic loading: ${target.automatic ? "supported for this agent" : "not assured — manual integration required"}`);
+    deps.out(`connection: ${connected ? "active token present" : "inactive (no local token) — the workflow file may exist, but OathLock commands will fail until a human reconnects"}`);
+    if (!status.present) {
+      deps.out(`Install it with: npx oathlock bootstrap${parsed.agentKind ? ` --agent-kind ${identity.kind}` : ""}`);
+    } else if (!status.current) {
+      deps.out("Update it with: npx oathlock bootstrap");
+    }
+    return status.present && status.current ? 0 : 1;
+  }
+
+  if (sub === "remove") {
+    const identity = await resolveBootstrapKind(deps, parsed.agentKind);
+    if (!identity.kind) {
+      deps.err(`bootstrap remove: ${identity.error}`);
+      return 1;
+    }
+    const target = bootstrapTargetFor(identity.kind);
+    const path = join(deps.cwd, target.file);
+    if (!(await deps.fileExists(path))) {
+      deps.out(`No changes: ${target.file} does not exist.`);
+      return 0;
+    }
+    const existing = await deps.readFile(path);
+    const result = removeWorkflowBlock(existing);
+    if (!result.changed) {
+      deps.out(`No changes: no OathLock-managed block found in ${target.file}.`);
+      return 0;
+    }
+    await deps.writeFile(path, result.content);
+    deps.out(`Removed the OathLock-managed workflow block from ${target.file}.`);
+    deps.out("User-authored content was preserved.");
+    return 0;
+  }
+
+  if (sub !== undefined && sub !== "install") {
+    deps.err("Usage: oathlock bootstrap [--agent-kind <kind>] | oathlock bootstrap status | oathlock bootstrap remove");
+    return 1;
+  }
+
+  if (!connected) {
+    deps.err("bootstrap failed: no approved connection found. Run: npx oathlock init");
+    return 1;
+  }
+  const identity = await resolveBootstrapKind(deps, parsed.agentKind);
+  if (!identity.kind) {
+    deps.err(`bootstrap failed: ${identity.error}`);
+    return 1;
+  }
+
+  const target = bootstrapTargetFor(identity.kind);
+  const installed = await installWorkflow(deps, identity.kind);
+  if (installed.action === "unchanged") {
+    deps.out(`No changes needed: ${installed.file} already has the current OathLock workflow block.`);
+  } else {
+    deps.out(`Automatic OathLock workflow ${installed.action === "updated" ? "updated" : "installed"} in ${installed.file}`);
+  }
+  if (!target.automatic) {
+    deps.out("Note: automatic loading is not assured for this agent kind. Point the agent at the file manually.");
+  } else {
+    deps.out(`${AGENT_KIND_LABEL[identity.kind]} reads ${installed.file} automatically — agents can now use OathLock during normal repo tasks.`);
+  }
+  return 0;
 }
 
 // ---------------------------------------------------------------------------
@@ -349,7 +517,12 @@ async function cmdInit(deps: CliDeps, parsed: ParsedArgs): Promise<number> {
   }
 
   const base = apiBase(deps.env);
-  const agentKind = parsed.agentKind || deps.env.OATHLOCK_AGENT_KIND || DEFAULT_AGENT_KIND;
+  const identity = resolveAgentKind(parsed.agentKind, deps.env);
+  if (!identity.kind) {
+    deps.err(`init failed: ${identity.error}`);
+    return 1;
+  }
+  const agentKind = identity.kind;
   const repoHint = parsed.repo || deps.env.OATHLOCK_REPO_HINT || basename(deps.cwd) || "workspace";
 
   deps.out(`OathLock init — API ${base}`);
@@ -450,6 +623,28 @@ async function cmdInit(deps: CliDeps, parsed: ParsedArgs): Promise<number> {
       deps.out("Connection approved.");
       deps.out(`  token  ${maskToken(token)} (saved to ${OATHLOCK_DIR}/local.json)`);
       deps.out(`  scopes ${scopes.join(", ") || "(none)"}`);
+      deps.out(`Connected agent: ${AGENT_KIND_LABEL[agentKind]}`);
+
+      // Install the repo-native automatic workflow so the connected agent uses
+      // OathLock during normal tasks. Opt out with --skip-bootstrap. A bootstrap
+      // failure never invalidates the approved connection.
+      if (parsed.skipBootstrap) {
+        deps.out("Skipped automatic workflow install (--skip-bootstrap).");
+        deps.out(`Install it later with: npx oathlock bootstrap --agent-kind ${agentKind}`);
+      } else {
+        try {
+          const installed = await installWorkflow(deps, agentKind);
+          if (installed.action === "unchanged") {
+            deps.out(`Automatic OathLock workflow already current in ${installed.file}`);
+          } else {
+            deps.out(`Automatic OathLock workflow installed in ${installed.file}`);
+          }
+          deps.out("Agents can now use OathLock during normal repo tasks.");
+        } catch {
+          deps.out("The connection is approved, but the automatic workflow could not be installed.");
+          deps.out(`Install it manually with: npx oathlock bootstrap --agent-kind ${agentKind}`);
+        }
+      }
       deps.out("Next: oathlock rules");
       return 0;
     }
@@ -558,7 +753,6 @@ async function cmdRunStart(deps: CliDeps, parsed: ParsedArgs): Promise<number> {
     return 1;
   }
 
-  const agentKind = parsed.agentKind || deps.env.OATHLOCK_AGENT_KIND || DEFAULT_AGENT_KIND;
   const repoHint = parsed.repo || deps.env.OATHLOCK_REPO_HINT || basename(deps.cwd) || "workspace";
 
   const res = await apiFetch(deps, `${base}/api/agent/run/start`, {
@@ -567,7 +761,6 @@ async function cmdRunStart(deps: CliDeps, parsed: ParsedArgs): Promise<number> {
     body: JSON.stringify({
       task_title: parsed.task ?? null,
       repo_hint: repoHint,
-      agent_kind: agentKind,
     }),
   });
   if (!res.ok || !res.json) {
@@ -849,7 +1042,6 @@ async function cmdSubmitSession(deps: CliDeps, parsed: ParsedArgs): Promise<numb
       "content-type": "application/json",
     },
     body: JSON.stringify({
-      agent_kind: deps.env.OATHLOCK_AGENT_KIND || DEFAULT_AGENT_KIND,
       session_format: sessionFormat,
       redaction_status: "human_reviewed",
       human_approved_submission: true,
@@ -1021,6 +1213,10 @@ const USAGE = `oathlock — local CLI for OathLock Agent Join (v0)
 Usage:
   oathlock init                              Connect this workspace (one-time, human-approved)
   oathlock init --force                      Force a new claim even if already connected
+  oathlock init --skip-bootstrap             Connect without installing the automatic workflow
+  oathlock bootstrap [--agent-kind <kind>]   Install/update the automatic agent workflow in repo instructions
+  oathlock bootstrap status                  Report integration file, installed/missing/outdated, block version
+  oathlock bootstrap remove                  Remove only the OathLock-managed block (user content preserved)
   oathlock doctor                            Check local setup + API reachability
   oathlock disconnect                        Revoke this connection and remove local volatile files
   oathlock run start --task "..."            Start a visible run (shows in the dashboard)
@@ -1030,15 +1226,21 @@ Usage:
   oathlock submit-session <file> --approved  Submit an approved, redacted session
   oathlock compare --baseline-run <id> --later-run <id>   Conservative two-run proof
 
-First-time setup runs init once. A returning workspace (where
-.oathlock/local.json already has a token) should use doctor then rules.
+First-time setup runs init once; after approval it installs a repo-native
+workflow (AGENTS.md for Codex/OpenCode, CLAUDE.md for Claude Code, a Cursor
+rule for Cursor) so supported agents use OathLock during normal tasks without
+"use OathLock" in every prompt. OathLock does not intercept arbitrary external
+agent sessions — automatic behavior depends on the agent reading those repo
+instructions. A returning workspace (where .oathlock/local.json already has a
+token) should use doctor then rules.
 
 Every agent run: doctor → run start → inbox → rules → (work) → run status → submit-session.
 run telemetry is status-only; it never uploads source code or secrets.
 
 Environment:
   OATHLOCK_API_URL   API base (default ${DEFAULT_API_URL}; use http://localhost:3000 for local dev)
-  OATHLOCK_AGENT_KIND  Override agent kind (default ${DEFAULT_AGENT_KIND})
+  --agent-kind <kind>  Claim identity: codex | claude-code | cursor | opencode | other
+  OATHLOCK_AGENT_KIND  Agent-kind fallback when --agent-kind is omitted
   OATHLOCK_REPO_HINT   Override repo hint for init`;
 
 /** Run the CLI. Returns a process exit code. */
@@ -1049,6 +1251,8 @@ export async function run(argv: string[], deps: CliDeps): Promise<number> {
   switch (command) {
     case "init":
       return cmdInit(deps, parsed);
+    case "bootstrap":
+      return cmdBootstrap(deps, parsed);
     case "rules":
       return cmdRules(deps);
     case "inbox":

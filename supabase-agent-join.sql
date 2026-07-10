@@ -29,7 +29,7 @@ CREATE TABLE IF NOT EXISTS agent_claims (
   setup_code_hash TEXT NOT NULL,
 
   agent_kind TEXT NOT NULL
-    CHECK (agent_kind IN ('claude-code', 'codex', 'cursor', 'other')),
+    CHECK (agent_kind IN ('claude-code', 'codex', 'cursor', 'opencode', 'other')),
   repo_hint TEXT NOT NULL,
   rule_targets TEXT[] NOT NULL DEFAULT '{}',
   capabilities TEXT[] NOT NULL DEFAULT '{}',
@@ -70,7 +70,7 @@ CREATE TABLE IF NOT EXISTS agent_connections (
   claim_id UUID REFERENCES agent_claims(id) ON DELETE SET NULL,
 
   agent_kind TEXT NOT NULL
-    CHECK (agent_kind IN ('claude-code', 'codex', 'cursor', 'other')),
+    CHECK (agent_kind IN ('claude-code', 'codex', 'cursor', 'opencode', 'other')),
   repo_hint TEXT NOT NULL,
   rule_targets TEXT[] NOT NULL DEFAULT '{}',
 

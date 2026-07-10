@@ -73,7 +73,7 @@ export default async function AgentsDashboardPage() {
       <>
         <PageHeader
           title="Agent Workspace"
-          description="Seeded walkthrough of rules, controlled handoff, evidence, Run Passports, comparison, and human review."
+          description="Seeded run-control record with rules, controlled handoff, evidence, Run Passports, comparison, and human review."
         />
         <ReviewerDemoWorkspace />
       </>
@@ -214,7 +214,7 @@ export default async function AgentsDashboardPage() {
       {/* Hero-first: one slim masthead line; the live run owns the viewport. */}
       <header className="wf-masthead">
         <h1 className="wf-masthead-title">The Watchfloor</h1>
-        <span className="wf-masthead-tag ol-mono">Agents work. Humans approve. OathLock records.</span>
+        <span className="wf-masthead-tag ol-mono">Agents work under rules. Humans approve the record. OathLock preserves it.</span>
       </header>
 
       <AgentWorkspaceClient

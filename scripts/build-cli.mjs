@@ -31,11 +31,20 @@ function transpile(tsSource) {
 function build() {
   mkdirSync(outDir, { recursive: true });
 
-  // 1. Core — node-only imports, no alias to rewrite.
-  const coreTs = readFileSync(resolve(repoRoot, "src/lib/oathlock-cli-core.ts"), "utf8");
-  writeFileSync(resolve(outDir, "oathlock-cli-core.js"), transpile(coreTs));
+  // 1. Bootstrap core — pure string/path logic; its only "@/" import is
+  //    type-only and is erased by transpilation.
+  const bootstrapTs = readFileSync(resolve(repoRoot, "src/lib/oathlock-bootstrap-core.ts"), "utf8");
+  writeFileSync(resolve(outDir, "oathlock-bootstrap-core.js"), transpile(bootstrapTs));
 
-  // 2. Entry — rewrite the "@/lib/oathlock-cli-core" alias to a relative import,
+  // 2. Core — node-only imports plus the bootstrap-core alias to rewrite.
+  const coreTs = readFileSync(resolve(repoRoot, "src/lib/oathlock-cli-core.ts"), "utf8");
+  const coreJs = transpile(coreTs).replace(
+    /["']@\/lib\/oathlock-bootstrap-core["']/g,
+    '"./oathlock-bootstrap-core.js"',
+  );
+  writeFileSync(resolve(outDir, "oathlock-cli-core.js"), coreJs);
+
+  // 3. Entry — rewrite the "@/lib/oathlock-cli-core" alias to a relative import,
   //    then prepend the shebang so it runs as a bin.
   const entryTs = readFileSync(resolve(repoRoot, "scripts/oathlock-cli.ts"), "utf8");
   let entryJs = transpile(entryTs).replace(

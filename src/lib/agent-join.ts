@@ -22,7 +22,7 @@ import { createHash, randomBytes } from "node:crypto";
 // Constants
 // ---------------------------------------------------------------------------
 
-export const AGENT_KINDS = ["claude-code", "codex", "cursor", "other"] as const;
+export const AGENT_KINDS = ["claude-code", "codex", "cursor", "opencode", "other"] as const;
 export type AgentKind = (typeof AGENT_KINDS)[number];
 
 /** A claim is single-use and must be approved within this window. */

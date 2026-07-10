@@ -40,11 +40,9 @@ test("the Watchfloor stays opinionated: no layout preferences, no bulk review", 
   assert.ok(!/watchfloor_preferences/.test(read("supabase-schema.sql")));
 });
 
-test("the first-run walkthrough stays open while reopened mode can close", () => {
-  const walkthrough = read("src/components/product/DashboardWalkthrough.tsx");
-  assert.match(walkthrough, /aria-label="Close walkthrough"/);
-  assert.match(walkthrough, /mode === "reopened"/);
-  assert.match(walkthrough, /onClick=\{\(\) => setOpen\(false\)\}/);
+test("the Watchfloor has no blocking walkthrough overlay", () => {
+  assert.ok(!existsSync(resolve(root, "src/components/product/DashboardWalkthrough.tsx")));
+  assert.doesNotMatch(read("src/components/product/ProductShell.tsx"), /walkthrough|data-tour/i);
 });
 
 test("the Watchfloor is live: self-refresh, tab badge, ticking clocks, opt-in notifications", () => {

@@ -114,7 +114,7 @@ while they are loaded. The baseline run itself has no rules to score yet.
 ## Flow
 
 1. Identify the repo/workspace name.
-2. Detect your agent kind if possible: \`claude-code\`, \`codex\`, \`cursor\`, or \`other\`.
+2. Detect your agent kind if possible. If uncertain, connect explicitly: \`npx oathlock init --agent-kind codex\` or \`npx oathlock init --agent-kind claude-code\`. Supported values are \`codex\`, \`claude-code\`, \`cursor\`, \`opencode\`, and \`other\`.
 3. Check for existing rule targets in the repo:
    - \`CLAUDE.md\`
    - \`AGENTS.md\`

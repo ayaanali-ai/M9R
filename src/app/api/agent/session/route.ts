@@ -64,10 +64,11 @@ function sessionTextFromBody(body: SessionBody): string {
       : "";
 }
 
-function buildAgentContext(run: { connection_id: string; workspace_id: string }): AuthedAgent {
+function buildAgentContext(run: { connection_id: string; workspace_id: string; agent_kind: string | null }): AuthedAgent {
   return {
     connectionId: run.connection_id,
     workspaceId: run.workspace_id,
+    agentKind: run.agent_kind as AuthedAgent["agentKind"],
     scopes: ["session:submit"],
   };
 }
@@ -101,7 +102,6 @@ async function recordSubmission(
   sessionId: string | null;
   analysis: Awaited<ReturnType<typeof analyzeAgentSession>>;
 }> {
-  const agentKind = sanitizeString(body.agent_kind, 32) || null;
   const sessionFormat = sanitizeString(body.session_format, 32) || null;
   const redactionStatus = sanitizeString(body.redaction_status, 32) || null;
 
@@ -117,7 +117,7 @@ async function recordSubmission(
   });
 
   const sessionId = await recordAgentSession(agent, {
-    agentKind,
+    agentKind: agent.agentKind,
     sessionFormat,
     sourceQuality: analysis.sourceQuality,
     humanApproved: true,
@@ -205,7 +205,7 @@ async function dashboardSessionSubmit(req: NextRequest): Promise<NextResponse> {
   if (!run.workspace_id) return jsonError("Run has no workspace.", 400);
 
   const activeRules = await listActiveRulesForWorkspace(db, run.workspace_id);
-  const agent = buildAgentContext({ connection_id: run.connection_id, workspace_id: run.workspace_id });
+  const agent = buildAgentContext({ connection_id: run.connection_id, workspace_id: run.workspace_id, agent_kind: run.agent_kind });
 
   const submission = await recordSubmission(agent, body, sessionText, activeRules);
   const runLinkage = await linkSessionToRun(agent, run.id, submission.sessionId, {

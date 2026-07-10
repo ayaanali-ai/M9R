@@ -5,6 +5,7 @@ import ClaimActions from "@/components/ClaimActions";
 import AuthDebugBadge from "@/components/AuthDebugBadge";
 import { getClaimPublic } from "@/lib/agent-join-service";
 import { createClient } from "@/lib/supabase/server";
+import { agentLabel, normalizeAgentKind } from "@/lib/agent-workspace-data";
 
 /**
  * /claim/[claimId] — the human approval page.
@@ -81,7 +82,7 @@ export default async function ClaimPage({
               {/* Request details */}
               <dl className="mt-8 divide-y divide-[#1a1a1a] rounded-xl border border-[#222] bg-[#0d0d0d]">
                 <Row label="Repository / workspace" value={claim.repo_hint} mono />
-                <Row label="Agent kind" value={claim.agent_kind} mono />
+                <Row label="Agent kind" value={agentLabel(normalizeAgentKind(claim.agent_kind))} />
                 <Row
                   label="Expires"
                   value={fmtExpiry(claim.expires_at)}

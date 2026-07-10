@@ -8,9 +8,6 @@ import { AgentMark } from "@/components/product/WorkspaceUI";
 import { createClient } from "@/lib/supabase/browser";
 import WorkspaceSwitcher from "@/components/product/WorkspaceSwitcher";
 import AccountMenu from "@/components/product/AccountMenu";
-import DashboardWalkthrough, {
-  WalkthroughTrigger,
-} from "@/components/product/DashboardWalkthrough";
 import type { ProjectItem } from "@/lib/projects-service";
 import type { WorkspacePlanUsage } from "@/lib/plan-limits-service";
 
@@ -43,8 +40,6 @@ export default function ProductShell({
   activeProjectId = null,
   workspaceUsage = null,
   reviewerDemo = false,
-  walkthroughCompleted = false,
-  walkthroughPersistence = "local",
   children,
 }: {
   email: string;
@@ -53,8 +48,6 @@ export default function ProductShell({
   activeProjectId?: string | null;
   workspaceUsage?: WorkspacePlanUsage | null;
   reviewerDemo?: boolean;
-  walkthroughCompleted?: boolean;
-  walkthroughPersistence?: "settings" | "local";
   children: React.ReactNode;
 }) {
   const pathname = usePathname();
@@ -111,7 +104,6 @@ export default function ProductShell({
               <div key={href}>
                 <Link
                   href={href}
-                  data-tour={href === "/dashboard/workspace-rules" ? "nav-rules" : undefined}
                   aria-current={active ? "page" : undefined}
                   className={active ? "product-nav-active" : ""}
                 >
@@ -158,7 +150,7 @@ export default function ProductShell({
             <span className="truncate text-xs font-medium text-zinc-400">{activeItem[1]}</span>
           </div>
           <div className="flex items-center gap-2">
-            <WalkthroughTrigger mode="reopened">How OathLock works</WalkthroughTrigger>
+            <Link href="/dashboard/help" className="topbar-action">How OathLock works</Link>
             {!reviewerDemo && (
               <>
                 <Link href="/dashboard#quick-upload" className="topbar-action">
@@ -195,11 +187,6 @@ export default function ProductShell({
         })}
       </nav>
 
-      <DashboardWalkthrough
-        initialCompleted={walkthroughCompleted}
-        persistence={walkthroughPersistence}
-        reviewerDemo={reviewerDemo}
-      />
     </div>
   );
 }

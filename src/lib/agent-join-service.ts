@@ -337,6 +337,7 @@ export async function pollClaimStatus(claimId: string, setupCode: string): Promi
 export interface AuthedAgent {
   connectionId: string;
   workspaceId: string;
+  agentKind: AgentKind;
   scopes: string[];
 }
 
@@ -461,7 +462,7 @@ export async function authenticateAgent(rawToken: string | null): Promise<Authed
   // Connection must still be active.
   const { data: conn } = await db
     .from("agent_connections")
-    .select("status")
+    .select("status, agent_kind")
     .eq("id", data.connection_id)
     .maybeSingle();
   if (!conn || conn.status !== "active") return null;
@@ -473,6 +474,7 @@ export async function authenticateAgent(rawToken: string | null): Promise<Authed
   return {
     connectionId: data.connection_id as string,
     workspaceId: data.workspace_id as string,
+    agentKind: conn.agent_kind as AgentKind,
     scopes: (data.scopes as string[]) ?? [],
   };
 }

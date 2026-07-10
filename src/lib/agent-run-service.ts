@@ -66,7 +66,6 @@ async function recordRunEvent(runId: string, eventType: string, message?: string
 export interface StartRunInput {
   taskTitle?: string | null;
   repoHint?: string | null;
-  agentKind?: string | null;
 }
 
 export interface StartRunResult {
@@ -80,7 +79,9 @@ export async function startAgentRun(agent: AuthedAgent, input: StartRunInput): P
   const db = requireService();
   const taskTitle = sanitizeString(input.taskTitle, 200) || null;
   const repoHint = sanitizeString(input.repoHint, 200) || null;
-  const agentKind = sanitizeString(input.agentKind, 32) || null;
+  // Identity comes from the approved connection — caller input can never change
+  // run attribution, and existing historical rows are not relabeled.
+  const agentKind = agent.agentKind ?? null;
 
   const { data, error } = await db
     .from("agent_runs")

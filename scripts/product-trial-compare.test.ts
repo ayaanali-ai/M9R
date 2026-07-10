@@ -474,7 +474,7 @@ test("dashboard Product Trial copy contains no overclaiming", () => {
     assert.ok(!text.includes(phrase), `dashboard overclaim: "${phrase}"`);
   }
   assert.match(read("src/app/dashboard/agents/page.tsx"), /The Watchfloor/);
-  assert.match(read("src/app/dashboard/agents/page.tsx"), /Agents work\. Humans approve\. OathLock records\./);
+  assert.match(read("src/app/dashboard/agents/page.tsx"), /Agents work under rules\. Humans approve the record\. OathLock preserves it\./);
   assert.match(read("src/components/product/AgentWorkspaceClient.tsx"), /Run Ledger/);
   assert.match(read("src/components/product/AgentWorkspaceClient.tsx"), /Run Passport/);
 });

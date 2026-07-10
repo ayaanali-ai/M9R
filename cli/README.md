@@ -71,11 +71,57 @@ then `inbox` if the dashboard sent an instruction, then `rules` — not `init`.
 ```bash
 npx oathlock init                                              # first-time setup
 npx oathlock init --force                                      # force a new claim even if connected
-npx oathlock init --repo my-service --agent-kind claude-code   # override the hints sent on register
+npx oathlock init --repo my-service --agent-kind codex         # connect Codex explicitly
+npx oathlock init --repo my-service --agent-kind claude-code   # connect Claude Code explicitly
 ```
 
 If the claim is rejected, expires, or times out, `init` exits non-zero — just run
 it again.
+
+After approval, `init` automatically installs the **automatic OathLock workflow**
+into the repo instruction file the connected agent already reads (see
+`bootstrap`). Skip that with `--skip-bootstrap`.
+
+```bash
+npx --yes oathlock@latest init --force --agent-kind codex         # connect Codex
+npx --yes oathlock@latest init --force --agent-kind claude-code   # connect Claude Code
+```
+
+### `bootstrap`
+
+Installs a managed instruction block so the **connected agent uses OathLock
+during normal repo tasks** — you don't have to say "use OathLock" in every
+prompt. The block tells the agent to verify the connection (`doctor`), load
+rules, start or attach to a controlled run, check the inbox, prepare a redacted
+evidence summary, and set the run to waiting for human review. It never contains
+tokens or local config.
+
+The approved connection's stored agent kind is authoritative — a conflicting
+`--agent-kind` fails instead of changing attribution.
+
+| Agent kind | Integration file | Automatic loading |
+| --- | --- | --- |
+| `codex` | `AGENTS.md` | yes |
+| `opencode` | `AGENTS.md` | yes |
+| `claude-code` | `CLAUDE.md` | yes |
+| `cursor` | `.cursor/rules/oathlock.mdc` | yes |
+| `other` | `OATHLOCK.md` | **not assured** — manual integration |
+
+```bash
+npx --yes oathlock@latest bootstrap --agent-kind codex   # manual install/update
+npx --yes oathlock@latest bootstrap status               # installed / missing / outdated
+npx --yes oathlock@latest bootstrap remove               # remove only the managed block
+```
+
+`bootstrap` is idempotent: it updates its own managed block in place, never
+duplicates it, and preserves user-authored content around it byte-for-byte.
+
+**Honest limitation:** OathLock does not intercept arbitrary external agent
+sessions. Automatic behavior depends on the supported agent reading the
+installed repo instructions (or a future runtime/MCP integration). Roadmap,
+not implemented today: Phase 2 — OathLock MCP tools for rules, run start, inbox,
+evidence preparation, and status; Phase 3 — a deterministic agent launch
+wrapper/runtime.
 
 ### `doctor`
 
@@ -200,7 +246,9 @@ contents) so the server can score them.
 | Env var               | Default                       | Notes                                       |
 | --------------------- | ----------------------------- | ------------------------------------------- |
 | `OATHLOCK_API_URL`    | `https://oathlock.vercel.app` | Use `http://localhost:3000` for local dev   |
-| `OATHLOCK_AGENT_KIND` | `claude-code`                 | Override the reported agent kind            |
+| `OATHLOCK_AGENT_KIND` | _none_                        | Fallback when `--agent-kind` is omitted     |
+
+Agent kind is recorded on the approved connection and is used consistently in the Run Passport, Run Ledger, Approval Center, evidence attribution, and disconnect/revoke identity. Use `--agent-kind` for a new or forced claim; existing connections keep their historical identity.
 | `OATHLOCK_REPO_HINT`  | current directory name        | Override the repo hint sent on `init`       |
 
 `OATHLOCK_API_URL` controls which OathLock instance every command talks to — set it

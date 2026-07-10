@@ -16,21 +16,6 @@ export default async function DashboardLayout({ children }: { children: React.Re
   if (!user) redirect("/auth");
 
   const reviewerDemo = isReviewerDemoAppMetadata(user.app_metadata);
-  let walkthroughCompleted = false;
-  let walkthroughPersistence: "settings" | "local" = "local";
-
-  if (!reviewerDemo) {
-    const { data: settings, error: settingsError } = await supabase
-      .from("user_settings")
-      .select("walkthrough_completed")
-      .eq("user_id", user.id)
-      .maybeSingle();
-    if (!settingsError) {
-      walkthroughPersistence = "settings";
-      walkthroughCompleted = settings?.walkthrough_completed === true;
-    }
-  }
-
   // Workspaces for the switcher. Best-effort: a failure here must not block the
   // app, so we fall back to an empty list and let the shell show a default.
   const [projects, workspaceUsage] = reviewerDemo
@@ -53,8 +38,6 @@ export default async function DashboardLayout({ children }: { children: React.Re
       activeProjectId={activeProjectId}
       workspaceUsage={workspaceUsage}
       reviewerDemo={reviewerDemo}
-      walkthroughCompleted={walkthroughCompleted}
-      walkthroughPersistence={walkthroughPersistence}
     >
       {children}
     </ProductShell>

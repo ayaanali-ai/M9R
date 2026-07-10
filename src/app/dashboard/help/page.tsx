@@ -1,4 +1,3 @@
-import { WalkthroughTrigger } from "@/components/product/DashboardWalkthrough";
 import { PageHeader } from "@/components/product/WorkspaceUI";
 
 const helpItems = [
@@ -44,13 +43,9 @@ export default function HelpPage() {
           Follow the seeded flow from active repo rules through controlled handoff, approved evidence,
           a Run Passport, run comparison, and a human review decision.
         </p>
-        <WalkthroughTrigger
-          mode="reopened"
-          tour="help-restart-walkthrough"
-          className="mt-5 inline-flex items-center justify-center rounded-md bg-[color:var(--ol-accent)] px-4 py-2.5 text-xs font-semibold text-white transition hover:brightness-110"
-        >
-          Restart guided walkthrough
-        </WalkthroughTrigger>
+        <p className="mt-5 border-l-2 border-[color:var(--ol-accent)] bg-black/10 px-4 py-3 text-xs leading-6 text-zinc-500">
+          Start with Rules, inspect the controlled run, review submitted evidence and the Run Passport, then make a human review decision.
+        </p>
       </section>
 
       <div className="mt-5 grid gap-4 lg:grid-cols-2">

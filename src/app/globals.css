@@ -1,13 +1,5 @@
 @import "tailwindcss";
 
-/* Anchored walkthrough targets stay above the dimmer while retaining their normal controls. */
-.walkthrough-target-active {
-  position: relative;
-  z-index: 130;
-  outline: 2px solid var(--ol-accent);
-  outline-offset: 4px;
-  box-shadow: 0 0 0 6px rgb(0 0 0 / 45%), 0 0 28px rgb(156 33 48 / 35%);
-}
 
 :root {
   /* Single source of truth for the OathLock accent — the semantic --ol-accent
@@ -2141,12 +2133,6 @@ html {
   border: 1px solid var(--ol-border-strong);
   border-top-color: var(--ol-text-secondary);
   animation: mini-spin 650ms linear infinite;
-}
-
-.walkthrough-target-active {
-  outline: 2px solid var(--ol-accent-border);
-  outline-offset: 3px;
-  box-shadow: 0 0 0 6px var(--ol-accent-soft);
 }
 
 .product-main-frame {

@@ -136,7 +136,7 @@ test("compiled CLI: init writes local files under the EXTERNAL cwd, not the repo
     return jsonResponse(200, { status: "approved", token: TOKEN, scopes: ["rules:read"] });
   }) as unknown as typeof deps.fetch;
 
-  const code = await core.run(["init"], deps);
+  const code = await core.run(["init", "--agent-kind", "codex"], deps);
   assert.equal(code, 0);
   assert.ok(calls >= 2);
 
