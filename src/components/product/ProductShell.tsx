@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import SwornSeal from "@/components/SwornSeal";
 import { AgentMark } from "@/components/product/WorkspaceUI";
 import { createClient } from "@/lib/supabase/browser";
@@ -53,6 +53,61 @@ export default function ProductShell({
   const pathname = usePathname();
   const router = useRouter();
   const [signingOut, setSigningOut] = useState(false);
+  const [collapsed, setCollapsed] = useState(false);
+  const [mode, setMode] = useState<"day" | "night">("night");
+  const [paletteOpen, setPaletteOpen] = useState(false);
+
+  useEffect(() => {
+    function onKeyDown(event: KeyboardEvent) {
+      if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "k") {
+        event.preventDefault();
+        setPaletteOpen((open) => !open);
+      }
+    }
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, []);
+
+  useEffect(() => {
+    // The pre-paint script in the dashboard layout already applied the persisted
+    // mode; here we only sync React state to what is on the DOM.
+    const root = document.querySelector(".wf-root");
+    const current = root?.getAttribute("data-bs-mode");
+    if (current === "day") setMode("day");
+  }, []);
+
+  function toggleMode() {
+    const next = mode === "day" ? "night" : "day";
+    setMode(next);
+    document.querySelector(".wf-root")?.setAttribute("data-bs-mode", next);
+    try {
+      window.localStorage.setItem("oathlock_mode", next);
+    } catch {
+      /* no persistence available */
+    }
+  }
+
+  useEffect(() => {
+    // Restore the collapse preference off the synchronous effect body.
+    queueMicrotask(() => {
+      try {
+        setCollapsed(window.localStorage.getItem("oathlock_sidebar_collapsed") === "1");
+      } catch {
+        /* no persistence available */
+      }
+    });
+  }, []);
+
+  function toggleCollapsed() {
+    setCollapsed((value) => {
+      try {
+        window.localStorage.setItem("oathlock_sidebar_collapsed", value ? "0" : "1");
+      } catch {
+        /* no persistence available */
+      }
+      return !value;
+    });
+  }
   const visibleItems = reviewerDemo ? reviewerItems : items;
   const activeItem =
     visibleItems.find(([href]) => (pathname === href || pathname.startsWith(href + "/"))) ??
@@ -70,30 +125,47 @@ export default function ProductShell({
   }
 
   return (
-    <div className="product-shell min-h-screen text-zinc-100">
+    <div className={`product-shell min-h-screen text-[color:var(--ol-text-primary)] ${collapsed ? "product-shell--collapsed" : ""}`.trim()}>
       <a href="#workspace-content" className="product-skip-link">
         Skip to workspace
       </a>
 
       <aside className="product-sidebar">
-        <Link href="/dashboard" className="product-brand">
-          <SwornSeal className="h-[23px] w-[23px] shrink-0" />
-          <span>OathLock</span>
-        </Link>
+        <div className="flex items-center">
+          <Link href="/dashboard" className="product-brand min-w-0 flex-1">
+            <SwornSeal className="h-[23px] w-[23px] shrink-0" />
+            <span>OathLock</span>
+          </Link>
+          <button
+            type="button"
+            className="product-collapse-btn"
+            onClick={toggleCollapsed}
+            aria-label={collapsed ? "Expand sidebar" : "Collapse sidebar"}
+            aria-expanded={!collapsed}
+          >
+            <svg viewBox="0 0 16 16" fill="none" className="h-3.5 w-3.5" aria-hidden>
+              {collapsed
+                ? <path d="M6 4l4 4-4 4" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" />
+                : <path d="M10 4L6 8l4 4" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" />}
+            </svg>
+          </button>
+        </div>
 
         {reviewerDemo ? (
           <div className="mx-3 mt-3 rounded border border-[color:var(--ol-border-default)] bg-black/15 px-3 py-2.5">
-            <p className="text-[10px] font-medium text-zinc-300">YC demo workspace</p>
-            <p className="mt-0.5 text-[9px] uppercase tracking-wider text-zinc-600">
+            <p className="text-[10px] font-medium text-[color:var(--ol-text-secondary)]">YC demo workspace</p>
+            <p className="mt-0.5 text-[9px] uppercase tracking-wider text-[color:var(--ol-text-faint)]">
               Seeded · read-only data
             </p>
           </div>
         ) : (
-          <WorkspaceSwitcher
-            projects={projects}
-            activeProjectId={activeProjectId}
-            workspaceUsage={workspaceUsage}
-          />
+          <div className="product-workspace-switcher">
+            <WorkspaceSwitcher
+              projects={projects}
+              activeProjectId={activeProjectId}
+              workspaceUsage={workspaceUsage}
+            />
+          </div>
         )}
 
         <div className="product-nav-label">Workspace</div>
@@ -122,15 +194,14 @@ export default function ProductShell({
               on the account row. */}
           <div className="product-account">
             <span className="product-avatar">{initial}</span>
-            <span className="min-w-0 flex-1 truncate text-[11px] text-zinc-500">{email}</span>
-            <button type="button" onClick={signOut} disabled={signingOut} aria-label="Sign out">
-              {signingOut ? (
-                <span className="product-mini-loader" />
-              ) : (
-                <svg viewBox="0 0 16 16" fill="none" aria-hidden>
-                  <path d="M6 3H3.5v10H6M9 5l3 3-3 3M5 8h7" stroke="currentColor" strokeWidth="1.2" strokeLinecap="round" strokeLinejoin="round" />
-                </svg>
-              )}
+            <span className="min-w-0 flex-1 truncate text-[11px] text-[color:var(--ol-text-muted)]">{email}</span>
+            <button
+              type="button"
+              className="product-signout"
+              onClick={signOut}
+              disabled={signingOut}
+            >
+              {signingOut ? <span className="product-mini-loader" /> : "Sign out"}
             </button>
           </div>
         </div>
@@ -145,20 +216,43 @@ export default function ProductShell({
           }}
         >
           <div className="flex min-w-0 items-center gap-2">
-            <span className="hidden truncate text-[10px] text-zinc-700 sm:inline">{activeWorkspaceName}</span>
-            <span className="hidden text-zinc-800 sm:inline">/</span>
-            <span className="truncate text-xs font-medium text-zinc-400">{activeItem[1]}</span>
+            <span className="hidden truncate text-[10px] text-[color:var(--ol-text-faint)] sm:inline">{activeWorkspaceName}</span>
+            <span className="hidden text-[color:var(--ol-text-faint)] sm:inline">/</span>
+            <span className="truncate text-xs font-medium text-[color:var(--ol-text-secondary)]">{activeItem[1]}</span>
           </div>
           <div className="flex items-center gap-2">
+            <button
+              type="button"
+              className="bs-mode-toggle"
+              onClick={toggleMode}
+              aria-pressed={mode === "night"}
+              aria-label={mode === "day" ? "Switch to Night Watch" : "Switch to Day mode"}
+              title={mode === "day" ? "Switch to Night Watch" : "Switch to Day mode"}
+            >
+              {mode === "day" ? (
+                <svg viewBox="0 0 16 16" fill="none" aria-hidden>
+                  <path d="M13.5 9.1A5.5 5.5 0 0 1 6.9 2.5 5.5 5.5 0 1 0 13.5 9.1Z" stroke="currentColor" strokeWidth="1.3" strokeLinejoin="round" />
+                </svg>
+              ) : (
+                <svg viewBox="0 0 16 16" fill="none" aria-hidden>
+                  <circle cx="8" cy="8" r="3.1" stroke="currentColor" strokeWidth="1.3" />
+                  <path d="M8 1.5v1.6M8 12.9v1.6M1.5 8h1.6M12.9 8h1.6M3.5 3.5l1.15 1.15M11.35 11.35 12.5 12.5M12.5 3.5l-1.15 1.15M4.65 11.35 3.5 12.5" stroke="currentColor" strokeWidth="1.3" strokeLinecap="round" />
+                </svg>
+              )}
+            </button>
+            <button
+              type="button"
+              className="bs-btn bs-mono"
+              onClick={() => setPaletteOpen(true)}
+              aria-haspopup="dialog"
+              aria-label="Open command palette"
+              style={{ fontSize: 10, letterSpacing: "0.08em" }}
+            >
+              ⌘K
+            </button>
             <Link href="/dashboard/help" className="topbar-action">How OathLock works</Link>
             {!reviewerDemo && (
               <>
-                <Link href="/dashboard#quick-upload" className="topbar-action">
-                  <svg className="h-3 w-3" viewBox="0 0 14 14" fill="none" aria-hidden>
-                    <path d="M7 10V2.5m0 0L4.5 5M7 2.5 9.5 5M2.5 10.5v1h9v-1" stroke="currentColor" strokeWidth="1.2" strokeLinecap="round" strokeLinejoin="round" />
-                  </svg>
-                  <span>Upload trace</span>
-                </Link>
                 <AccountMenu email={email} userId={userId} />
               </>
             )}
@@ -169,6 +263,16 @@ export default function ProductShell({
           {children}
         </main>
       </div>
+
+      {paletteOpen && (
+        <CommandPalette
+          reviewerDemo={reviewerDemo}
+          mode={mode}
+          onToggleMode={toggleMode}
+          onSignOut={() => void signOut()}
+          onClose={() => setPaletteOpen(false)}
+        />
+      )}
 
       <nav className="product-mobile-nav" aria-label="Mobile workspace navigation">
         {visibleItems.map(([href, label, icon]) => {
@@ -191,23 +295,156 @@ export default function ProductShell({
   );
 }
 
+// ---------------------------------------------------------------------------
+// ⌘K operator palette — jump anywhere, filter agents, flip the mode, sign out.
+// Review decisions deliberately do NOT live here; those stay explicit clicks
+// on the Watchfloor (a recorded decision is never one blind keystroke).
+// ---------------------------------------------------------------------------
+
+type PaletteCommand = { id: string; label: string; hint: string; run: () => void };
+
+function CommandPalette({
+  reviewerDemo,
+  mode,
+  onToggleMode,
+  onSignOut,
+  onClose,
+}: {
+  reviewerDemo: boolean;
+  mode: "day" | "night";
+  onToggleMode: () => void;
+  onSignOut: () => void;
+  onClose: () => void;
+}) {
+  const router = useRouter();
+  const [query, setQuery] = useState("");
+  const [index, setIndex] = useState(0);
+  const inputRef = useRef<HTMLInputElement>(null);
+
+  useEffect(() => {
+    inputRef.current?.focus();
+  }, []);
+
+  const go = (href: string) => {
+    router.push(href);
+    onClose();
+  };
+
+  const commands: PaletteCommand[] = [
+    { id: "floor", label: "Go to The Watchfloor", hint: "Floor", run: () => go("/dashboard/agents") },
+    ...AGENT_LINKS.filter(([key]) => key !== "all").map(([key, label]): PaletteCommand => ({
+      id: `agent-${key}`,
+      label: `Watchfloor: ${label}`,
+      hint: "Agent",
+      run: () => go(`/dashboard/agents?agent=${key}`),
+    })),
+    ...(reviewerDemo
+      ? []
+      : [
+          { id: "rules", label: "Go to Rules", hint: "Registry", run: () => go("/dashboard/workspace-rules") },
+          { id: "projects", label: "Go to Projects", hint: "Registry", run: () => go("/dashboard/projects") },
+          { id: "settings", label: "Go to Settings", hint: "Registry", run: () => go("/dashboard/settings") },
+        ]),
+    { id: "help", label: "Go to Help", hint: "Registry", run: () => go("/dashboard/help") },
+    {
+      id: "mode",
+      label: mode === "day" ? "Switch to Night Watch" : "Switch to Day mode",
+      hint: "Mode",
+      run: () => {
+        onToggleMode();
+        onClose();
+      },
+    },
+    { id: "signout", label: "Sign out", hint: "Account", run: () => onSignOut() },
+  ];
+
+  const q = query.trim().toLowerCase();
+  const matches = q ? commands.filter((cmd) => cmd.label.toLowerCase().includes(q)) : commands;
+  const active = Math.min(index, Math.max(0, matches.length - 1));
+
+  // Window-level so palette keys work no matter which element holds focus.
+  const keyStateRef = useRef({ matches, active });
+  keyStateRef.current = { matches, active };
+  useEffect(() => {
+    function onKeyDown(event: KeyboardEvent) {
+      const { matches: current, active: activeIndex } = keyStateRef.current;
+      if (event.key === "Escape") {
+        event.preventDefault();
+        onClose();
+      } else if (event.key === "ArrowDown") {
+        event.preventDefault();
+        setIndex(Math.min(current.length - 1, activeIndex + 1));
+      } else if (event.key === "ArrowUp") {
+        event.preventDefault();
+        setIndex(Math.max(0, activeIndex - 1));
+      } else if (event.key === "Enter" && current[activeIndex]) {
+        event.preventDefault();
+        current[activeIndex].run();
+      }
+    }
+    window.addEventListener("keydown", onKeyDown, true);
+    return () => window.removeEventListener("keydown", onKeyDown, true);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  return (
+    <div className="bs-palette-overlay" role="dialog" aria-modal="true" aria-label="Command palette">
+      <button type="button" className="bs-palette-scrim" aria-label="Close command palette" onClick={onClose} />
+      <div className="bs-palette">
+        <div className="bs-palette-inputrow">
+          <span className="bs-micro" aria-hidden>⌘K</span>
+          <input
+            ref={inputRef}
+            className="bs-palette-input"
+            placeholder="Jump to a page, agent, or action…"
+            value={query}
+            onChange={(event) => {
+              setQuery(event.target.value);
+              setIndex(0);
+            }}
+            aria-label="Search commands"
+          />
+        </div>
+        <ul className="bs-palette-list" role="listbox" aria-label="Commands">
+          {matches.length === 0 && <li className="bs-palette-empty bs-mono">No matching command</li>}
+          {matches.map((cmd, i) => (
+            <li key={cmd.id} role="option" aria-selected={i === active}>
+              <button
+                type="button"
+                className="bs-palette-item"
+                data-active={i === active}
+                onMouseEnter={() => setIndex(i)}
+                onClick={() => cmd.run()}
+              >
+                <span className="min-w-0 flex-1 truncate">{cmd.label}</span>
+                <span className="bs-micro">{cmd.hint}</span>
+              </button>
+            </li>
+          ))}
+        </ul>
+        <div className="bs-palette-foot bs-micro">↑↓ move · Enter run · Esc close</div>
+      </div>
+    </div>
+  );
+}
+
 function SidebarAgentPicker({ watchfloorActive }: { watchfloorActive: boolean }) {
   const searchParams = useSearchParams();
   const selectedAgent = searchParams.get("agent") ?? "all";
 
   return (
-    <div className={`mx-3 mt-1 space-y-0.5 border-l border-[color:var(--ol-border-subtle)] pl-2 ${watchfloorActive ? "" : "opacity-70"}`} aria-label="Watchfloor agent filter">
+    <div className={`wf-agent-picker ${watchfloorActive ? "" : "opacity-70"}`.trim()} aria-label="Watchfloor agent filter">
+      <div className="wf-micro mb-1 mt-1 text-[color:var(--ol-text-faint)]">Agents</div>
       {AGENT_LINKS.map(([key, label]) => {
         const selected = selectedAgent === key;
         return (
           <Link
             key={key}
             href={key === "all" ? "/dashboard/agents" : `/dashboard/agents?agent=${key}`}
-            className={`flex items-center gap-2 rounded px-2 py-1.5 text-[10px] transition ${selected ? "bg-[color:var(--ol-accent-soft)] text-zinc-200" : "text-zinc-600 hover:text-zinc-300"}`}
             aria-current={selected ? "true" : undefined}
           >
-            <AgentMark agentKey={key} size={16} />
-            <span>{label}</span>
+            <AgentMark agentKey={key} size={17} />
+            <span className="min-w-0 truncate">{label}</span>
           </Link>
         );
       })}

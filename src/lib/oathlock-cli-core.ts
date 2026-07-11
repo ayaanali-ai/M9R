@@ -1234,7 +1234,9 @@ agent sessions — automatic behavior depends on the agent reading those repo
 instructions. A returning workspace (where .oathlock/local.json already has a
 token) should use doctor then rules.
 
-Every agent run: doctor → run start → inbox → rules → (work) → run status → submit-session.
+In every governed task, agents prepare a redacted OathLock Evidence Draft automatically;
+humans approve that exact draft; OathLock records it only after approval.
+Every agent run: doctor → run start → inbox → rules → (work) → evidence draft → waiting status.
 run telemetry is status-only; it never uploads source code or secrets.
 
 Environment:

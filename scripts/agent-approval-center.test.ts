@@ -399,8 +399,8 @@ test("Approval Center opens in a drawer, defaults to five rows, and exposes safe
   assert.match(workspace, /Not accepted/);
   assert.match(workspace, /Copy inbox command/);
   assert.ok(
-    workspace.indexOf('aria-label="Agent Activity"') < workspace.indexOf("<RunPassportDocument"),
-    "Agent Activity must stay before the persistent Run Passport document",
+    workspace.indexOf("<StripBoard") < workspace.indexOf("<RunPassportDocument"),
+    "the strip board (Agent Activity) must render before the persistent Run Passport document",
   );
   assert.ok(!/<ApprovalSummaryCard|function ApprovalSummaryCard/.test(workspace), "Approval Center must remain drawer-only by default");
   assert.ok(!/window\.confirm\(|\bconfirm\(/.test(workspace), "Approval Center must not use native confirm");
@@ -432,7 +432,7 @@ test("agent rail badges, selected-agent filtering, and run-record focus use the 
   const workspace = read("src/components/product/AgentWorkspaceClient.tsx");
 
   assert.match(workspace, /filterApprovalsForAgent\(approvalCenter\.approvals, selected\)/);
-  assert.match(workspace, /\$\{pending\} decision\$\{pending === 1 \? "" : "s"\} waiting/);
+  assert.match(workspace, /wf-decisions-btn/);
   assert.match(workspace, /id="wf-evidence"/);
   assert.match(workspace, /scrollIntoView/);
   assert.match(workspace, /target\?\.focus/);

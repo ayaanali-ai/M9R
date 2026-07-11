@@ -1,5 +1,6 @@
 import { PageHeader } from "@/components/product/WorkspaceUI";
 import AgentWorkspaceClient from "@/components/product/AgentWorkspaceClient";
+import CountUp from "@/components/product/CountUp";
 import { createClient } from "@/lib/supabase/server";
 import { listAgentRunsForUser, type DashboardRun } from "@/lib/agent-run-service";
 import { listWorkspaceRules } from "@/lib/workspace-rules-service";
@@ -210,25 +211,30 @@ export default async function AgentsDashboardPage() {
   };
 
   return (
-    <>
-      {/* Hero-first: one slim masthead line; the live run owns the viewport. */}
-      <header className="wf-masthead">
-        <h1 className="wf-masthead-title">The Watchfloor</h1>
-        <span className="wf-masthead-tag ol-mono">Agents work under rules. Humans approve the record. OathLock preserves it.</span>
-      </header>
+    <div className="wf-atmosphere -m-6 p-6">
+      <div className="mx-auto w-full max-w-[1400px]">
+        {/* Hero-first: one slim masthead status line; the live run owns the viewport. */}
+        <header className="wf-masthead">
+          <h1 className="wf-masthead-title">The Watchfloor</h1>
+          <span className="wf-masthead-status wf-micro">
+            <CountUp value={status.connectedAgents} /> agent{status.connectedAgents === 1 ? "" : "s"} connected · <CountUp value={status.activeRuns} /> live run{status.activeRuns === 1 ? "" : "s"} · <CountUp value={approvalCenter.counts.total} /> decision{approvalCenter.counts.total === 1 ? "" : "s"} waiting
+          </span>
+          <span className="wf-masthead-tag ol-mono">Agents work under rules. Humans approve the record. OathLock preserves it.</span>
+        </header>
 
-      <AgentWorkspaceClient
-        agents={agents}
-        status={status}
-        activeRules={activeRules}
-        approvalRules={[...reviewRules, ...legacyRules]}
-        approvalCenter={approvalCenter}
-        passports={approvalData.passports}
-      />
+        <AgentWorkspaceClient
+          agents={agents}
+          status={status}
+          activeRules={activeRules}
+          approvalRules={[...reviewRules, ...legacyRules]}
+          approvalCenter={approvalCenter}
+          passports={approvalData.passports}
+        />
 
-      <p className="mt-6 text-[11px] leading-relaxed text-zinc-600">
-        Audit history is preserved for review.
-      </p>
-    </>
+        <p className="wf-micro mt-8 text-[color:var(--ol-text-faint)]">
+          Audit history is preserved for review.
+        </p>
+      </div>
+    </div>
   );
 }

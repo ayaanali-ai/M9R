@@ -61,10 +61,19 @@ test("the Watchfloor is live: self-refresh, tab badge, ticking clocks, opt-in no
   assert.match(workspace, /pendingDecisions > prevPendingRef\.current/);
 });
 
-test("the Decision Queue surfaces waiting human decisions without duplicating the drawer", () => {
+test("the strip board places every run in the bay matching its real state", () => {
   const workspace = read("src/components/product/AgentWorkspaceClient.tsx");
-  assert.match(workspace, /function DecisionQueue/);
-  assert.match(workspace, /if \(visible\.length === 0\) return null;/);
-  assert.match(workspace, /Human Decision · \{approvals\.length\} waiting/);
-  assert.match(workspace, /Open Approval Center/);
+  assert.match(workspace, /function StripBoard/);
+  // Bays mirror the shared state machine; strips never claim a fake stage.
+  assert.match(workspace, /\{ id: "working", label: "Working" \}/);
+  assert.match(workspace, /\{ id: "evidence", label: "Evidence" \}/);
+  assert.match(workspace, /\{ id: "approval", label: "Decision" \}/);
+  assert.match(workspace, /item\.state\.stage === bay\.id/);
+  // The DECISION bay is the human queue; the single Approval Center trigger
+  // lives in the control strip, not duplicated per-bay.
+  assert.match(workspace, /wf-decisions-btn/);
+  assert.ok(!/wf-queue-open/.test(workspace), "the bay head must not duplicate the Approval Center button");
+  // The RECORDED bay is the Run Ledger, fed only runs that left the floor.
+  assert.match(workspace, /const recordedRuns = /);
+  assert.match(workspace, /stage === "record"/);
 });

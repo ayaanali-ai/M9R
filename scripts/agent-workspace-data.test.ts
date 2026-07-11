@@ -17,8 +17,9 @@ import {
   buildAgentViews,
   buildWorkspaceStatus,
   CURRENT_RUN_STALE_AFTER_MS,
+  deriveRunDisplayState,
   selectCurrentRun,
-  runDisplayStatus,
+  type RunDisplayStateInput,
   type WsConnection,
   type WsRun,
   type WsSession,
@@ -71,6 +72,19 @@ function rule(p: Partial<WsRule>): WsRule {
   };
 }
 
+function displayState(overrides: Partial<RunDisplayStateInput> = {}) {
+  return deriveRunDisplayState({
+    run: run({ status: "working", latest_session_id: null, last_seen_at: "2026-07-09T11:55:00Z" }),
+    evidence: { sessionId: null, approved: false },
+    passport: { status: null },
+    review: { decision: null },
+    connection: { status: "active" },
+    isCurrentRun: true,
+    nowMs: Date.parse("2026-07-09T12:00:00Z"),
+    ...overrides,
+  });
+}
+
 test("the five agent kinds are the supported set", () => {
   assert.deepEqual(AGENT_KINDS.map((a) => a.key), ["claude-code", "codex", "cursor", "opencode", "other"]);
   assert.deepEqual(AGENT_KINDS.map((a) => a.label), ["Claude Code", "Codex", "Cursor", "OpenCode", "Other"]);
@@ -97,7 +111,7 @@ test("only the latest fresh eligible run is Current", () => {
   assert.equal(selectCurrentRun(runs, { nowMs, agentConnected: true })?.id, "newest-started");
 });
 
-test("old active-looking runs become Stale or Previous, never Current", () => {
+test("old active-looking runs become Stale, never Current", () => {
   const nowMs = Date.parse("2026-07-09T12:00:00Z");
   const nineDaysOld = run({
     id: "nine-days-old",
@@ -114,39 +128,35 @@ test("old active-looking runs become Stale or Previous, never Current", () => {
   });
   const current = selectCurrentRun([nineDaysOld, fresh], { nowMs, agentConnected: true });
   assert.equal(current?.id, "fresh");
-  assert.equal(
-    runDisplayStatus(nineDaysOld, { currentRunId: current?.id ?? null, agentConnected: true, nowMs }).label,
-    "Stale",
-  );
+  assert.equal(displayState({ run: nineDaysOld, isCurrentRun: Boolean(current?.id === nineDaysOld.id), nowMs }).label, "Stale");
   assert.equal(CURRENT_RUN_STALE_AFTER_MS, 6 * 60 * 60 * 1000);
 });
 
-test("evidence-submitted runs are Review ready, not Active", () => {
-  const nowMs = Date.parse("2026-07-09T12:00:00Z");
-  const submitted = run({
-    status: "working",
-    latest_session_id: "session-present",
-    last_seen_at: "2026-07-09T11:55:00Z",
-  });
-  assert.equal(selectCurrentRun([submitted], { nowMs, agentConnected: true }), null);
+test("shared run-state helper covers every supported display state", () => {
+  assert.equal(displayState().label, "Active");
+  assert.equal(displayState({ isCurrentRun: false }).label, "Waiting for agent evidence");
+  assert.equal(displayState({ evidence: { sessionId: "evidence", approved: false } }).label, "Evidence ready");
+  assert.equal(displayState({ evidence: { sessionId: "evidence", approved: true } }).label, "Review needed");
+  assert.equal(displayState({ review: { decision: "reviewed" } }).label, "Reviewed");
+  assert.equal(displayState({ review: { decision: "needs_follow_up" } }).label, "Needs follow-up");
+  assert.equal(displayState({ review: { decision: "not_accepted" } }).label, "Not accepted");
   assert.equal(
-    runDisplayStatus(submitted, { currentRunId: null, agentConnected: true, nowMs }).label,
-    "Review ready",
+    displayState({ run: run({ status: "working", latest_session_id: null, last_seen_at: "2026-07-09T05:59:59Z" }) }).label,
+    "Stale",
   );
+  assert.equal(displayState({ connection: { status: "revoked" } }).label, "Revoked");
 });
 
-test("disconnected and cancelled runs never appear Active", () => {
-  const nowMs = Date.parse("2026-07-09T12:00:00Z");
-  const disconnected = run({ status: "working", latest_session_id: null, last_seen_at: "2026-07-09T11:55:00Z" });
-  const cancelled = run({ id: "cancelled", status: "cancelled", latest_session_id: null, last_seen_at: "2026-07-09T11:56:00Z" });
-  assert.equal(selectCurrentRun([disconnected], { nowMs, agentConnected: false }), null);
+test("shared run-state precedence protects review records and never leaves old runs Active", () => {
+  const staleRun = run({ status: "working", latest_session_id: null, last_seen_at: "2026-07-09T05:59:59Z" });
+  assert.equal(displayState({ run: staleRun }).label, "Stale");
   assert.equal(
-    runDisplayStatus(disconnected, { currentRunId: null, agentConnected: false, nowMs }).label,
-    "Disconnected",
+    displayState({ evidence: { sessionId: "approved-evidence", approved: true }, connection: { status: "revoked" } }).label,
+    "Review needed",
   );
   assert.equal(
-    runDisplayStatus(cancelled, { currentRunId: null, agentConnected: true, nowMs }).label,
-    "Cancelled",
+    displayState({ run: staleRun, connection: { status: "revoked" }, review: { decision: "reviewed" } }).label,
+    "Reviewed",
   );
 });
 

@@ -20,7 +20,7 @@
 
 import type { SupportedAgentKind } from "@/lib/oathlock-cli-core";
 
-export const OATHLOCK_WORKFLOW_BLOCK_VERSION = 1;
+export const OATHLOCK_WORKFLOW_BLOCK_VERSION = 2;
 
 export const WORKFLOW_START_MARKER = "<!-- OATHLOCK:AUTOMATIC-WORKFLOW:START";
 export const WORKFLOW_END_MARKER = "<!-- OATHLOCK:AUTOMATIC-WORKFLOW:END -->";
@@ -136,16 +136,22 @@ export function buildWorkflowBlock(kind: SupportedAgentKind): string {
     "### Before finishing",
     "1. Check `npx oathlock inbox` one final time.",
     "2. Run the smallest relevant verification commands for the change.",
-    "3. Prepare a redacted evidence summary: agent identity, task, active rules",
-    "   loaded, inbox status, files changed, verification commands with pass/fail",
-    "   results, and limitations or unresolved issues.",
-    "4. Set the run to waiting for human review:",
+    "3. Prepare and include at the end of the final response a redacted `OathLock Evidence Draft`:",
+    "   `Agent:`, `Task:`, `Controlled run:`, `Active rules loaded:`, `Inbox status:`,",
+    "   `Files changed:`, `Verification performed:`, `Pass/fail results:`,",
+    "   `Limitations or unresolved issues:`, `Sensitive data check:`, and",
+    "   `Status: Awaiting human approval`. Use actual verification commands and actual pass/fail results.",
+    "   Never claim a command passed unless it was run. State limitations or `None identified`.",
+    "   Redact tokens, cookies, claim URLs, environment values, private keys,",
+    "   raw local configuration or `.oathlock` config contents.",
+    "4. After preparing the draft, set the run to waiting for human review:",
     "   `npx oathlock run status --phase \"waiting for human review\"`.",
-    "5. Evidence becomes part of the review record only after a human reviews it.",
-    "   Submit only with `npx oathlock submit-session <file> --approved`, and only",
-    "   after a human has approved that exact redacted content. Never mark your",
-    "   own work reviewed or accepted, never record a human review decision, and",
-    "   never claim human approval.",
+    "5. Do not submit, approve, or record the draft until a human explicitly approves that exact draft.",
+    "   You may create a temporary submission artifact and run only after a human has approved that exact draft:",
+    "   `npx oathlock submit-session <file> --approved`; the artifact must not be committed or staged",
+    "   and the recorded evidence must materially match the approved draft.",
+    "   Never mark your own work reviewed or accepted, never record a human review decision,",
+    "   and never claim human approval.",
     "6. Do not commit, push, deploy, publish, stage files, or run migrations",
     "   unless the task explicitly authorizes it.",
     "",

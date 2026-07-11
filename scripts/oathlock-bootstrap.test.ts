@@ -361,8 +361,52 @@ test("managed instructions cover the full workflow with the real CLI commands", 
   assert.match(block, /npx oathlock inbox/);
   assert.match(block, /npx oathlock run status --phase/);
   assert.match(block, /waiting for human review/);
-  assert.match(block, /redacted evidence summary/);
+  assert.match(block, /OathLock Evidence Draft/);
   assert.match(block, /submit-session <file> --approved/);
+});
+
+test("every integration requires the structured redacted evidence draft", () => {
+  const fields = [
+    "Agent:",
+    "Task:",
+    "Controlled run:",
+    "Active rules loaded:",
+    "Inbox status:",
+    "Files changed:",
+    "Verification performed:",
+    "Pass/fail results:",
+    "Limitations or unresolved issues:",
+    "Sensitive data check:",
+    "Status: Awaiting human approval",
+  ];
+
+  for (const kind of ["codex", "claude-code", "cursor", "opencode", "other"] as const) {
+    const block = buildWorkflowBlock(kind);
+    assert.match(block, /redacted `OathLock Evidence Draft`/);
+    for (const field of fields) {
+      assert.ok(block.includes(field), `${kind} block must require ${field}`);
+    }
+    assert.match(block, /actual verification commands and actual pass\/fail results/);
+    assert.match(block, /Never claim a command passed unless it was run/);
+    assert.match(block, /limitations or `None identified`/);
+    assert.match(block, /tokens, cookies, claim URLs, environment values, private keys/);
+    assert.match(block, /raw local configuration or `\.oathlock` config contents/);
+  }
+});
+
+test("evidence draft is prepared before waiting status and cannot be self-approved or auto-submitted", () => {
+  const block = buildWorkflowBlock("codex");
+  assert.ok(
+    block.indexOf("OathLock Evidence Draft") < block.indexOf("waiting for human review"),
+    "the draft must be prepared before the run moves to waiting",
+  );
+  assert.match(block, /Do not submit, approve, or record the draft/);
+  assert.match(block, /human explicitly approves that exact draft/);
+  assert.match(block, /temporary submission artifact/);
+  assert.match(block, /must not be committed or staged/);
+  assert.match(block, /must materially match the approved draft/);
+  assert.match(block, /Never mark your own work reviewed or accepted/);
+  assert.ok(!block.includes("approved evidence"), "the unreviewed draft must not call itself approved evidence");
 });
 
 test("managed instructions enforce the human approval boundary", () => {
@@ -457,5 +501,8 @@ test("help documents the bootstrap commands and the honest limitation", async ()
   assert.match(text, /oathlock bootstrap status/);
   assert.match(text, /oathlock bootstrap remove/);
   assert.match(text, /--skip-bootstrap/);
+  assert.match(text, /agents prepare a redacted OathLock Evidence Draft automatically/);
+  assert.match(text, /humans approve that exact draft/);
+  assert.match(text, /OathLock records it only after approval/);
   assert.match(text, /does not intercept arbitrary external\s*\n?agent sessions/);
 });

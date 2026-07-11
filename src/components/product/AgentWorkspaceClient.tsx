@@ -2,13 +2,13 @@
 
 import { type FormEvent, useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
-import { useRouter } from "next/navigation";
+import { useRouter, useSearchParams } from "next/navigation";
 import PromoteRuleButton from "@/components/product/PromoteRuleButton";
 import ProductConfirmDialog from "@/components/product/ProductConfirmDialog";
 import RunPassportDocument from "@/components/product/RunPassportDocument";
 import { AgentMark, Button, StatusLozenge, Meta, type LozengeTone } from "@/components/product/WorkspaceUI";
 import {
-  runDisplayStatus,
+  deriveRunDisplayState,
   selectCurrentRun,
   type AgentView,
   type WorkspaceStatus,
@@ -106,6 +106,21 @@ function rel(value: string | null): string {
 }
 const short = (id: string) => (id.length > 8 ? id.slice(0, 8) : id);
 
+/** Adapts dashboard records to the one shared run-state classifier. */
+function workspaceRunState(run: WsRun, agent: AgentView | null, passport: RunPassport | null, isCurrentRun: boolean) {
+  return deriveRunDisplayState({
+    run,
+    evidence: {
+      sessionId: passport?.latest_session_id ?? run.latest_session_id,
+      approved: passport?.evidence.human_review_present === true,
+    },
+    passport: { status: passport?.passport_status ?? null },
+    review: { decision: passport?.human_review.decision ?? null },
+    connection: { status: agent?.connectionStatus ?? "unavailable" },
+    isCurrentRun,
+  });
+}
+
 export default function AgentWorkspaceClient({
   agents,
   status,
@@ -121,7 +136,13 @@ export default function AgentWorkspaceClient({
   approvalCenter: AgentApprovalCenter;
   passports: RunPassport[];
 }) {
-  const [selected, setSelected] = useState<Selected>("all");
+  // Agent selection is URL state (?agent=) so the sidebar picker, the floor
+  // dock, and shared links are one system (see DESIGN.md).
+  const searchParams = useSearchParams();
+  const rawAgent = (searchParams.get("agent") ?? "all").trim().toLowerCase();
+  const selected: Selected = agents.some((agent) => agent.key === rawAgent)
+    ? (rawAgent as Selected)
+    : "all";
   const [focusedPassportRunId, setFocusedPassportRunId] = useState<string | null>(null);
   const [focusRequest, setFocusRequest] = useState<{ runId: string; zone: RunZone; nonce: number } | null>(null);
   const [approvalDrawerOpen, setApprovalDrawerOpen] = useState(false);
@@ -186,18 +207,84 @@ export default function AgentWorkspaceClient({
   const currentRun = selectedAgent
     ? selectCurrentRun(selectedAgent.runs, { agentConnected: selectedAgent.connected })
     : null;
-  // Other live processes: each agent's current run, excluding the hero.
-  const otherLiveRuns = agents
-    .map((agent) => selectCurrentRun(agent.runs, { agentConnected: agent.connected }))
-    .filter((run): run is WsRun => Boolean(run && run.id !== resolvedSelectedRunId))
-    .slice(0, 4);
+  // Every agent's live run counts as "current" for strip-bay placement.
+  const currentRunIds = useMemo(() => new Set(
+    agents
+      .map((agent) => selectCurrentRun(agent.runs, { agentConnected: agent.connected })?.id)
+      .filter((id): id is string => Boolean(id)),
+  ), [agents]);
+  const passportsByRunId = useMemo(() => new Map(passports.map((p) => [p.run_id, p])), [passports]);
+  // The Run Ledger is the RECORDED bay: reviewed/closed runs plus stale ones —
+  // anything no longer on the active floor. History stays quiet.
+  const runStateFor = (run: WsRun) =>
+    workspaceRunState(run, agentForRun(agents, run), passportsByRunId.get(run.id) ?? null, currentRunIds.has(run.id));
+  const isArchived = (state: ReturnType<typeof workspaceRunState>) =>
+    state.stage === "record" || state.label === "Stale";
+  const recordedRuns = visibleRuns.filter((run) => isArchived(runStateFor(run)));
+  const floorRuns = visibleRuns.filter((run) => !isArchived(runStateFor(run)));
   function selectAgent(next: Selected) {
-    setSelected(next);
+    router.replace(next === "all" ? "/dashboard/agents" : `/dashboard/agents?agent=${next}`, { scroll: false });
     const nextRuns = next === "all"
       ? allRuns
       : agents.find((agent) => agent.key === next)?.runs ?? [];
     setSelectedRunId(nextRuns[0]?.id ?? null);
   }
+
+  // Sidebar-driven selection changes arrive via the URL; reset the run focus so
+  // the hero/passport always show the newly selected agent's latest run.
+  useEffect(() => {
+    setSelectedRunId((current) => {
+      const runs = selected === "all"
+        ? agents.flatMap((agent) => agent.runs).sort(byLastSeen)
+        : agents.find((agent) => agent.key === selected)?.runs ?? [];
+      return runs.some((run) => run.id === current) ? current : runs[0]?.id ?? null;
+    });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [selected]);
+
+  // The drill: a spotlight walkthrough of one full loop, on the real UI.
+  // Offered when there is anything on the floor; replayable from the strip.
+  const [drillOpen, setDrillOpen] = useState(false);
+
+  // Operator keys: j/k walk the ledger, Enter opens the record, a opens the
+  // Approval Center, r focuses the review block (decisions stay deliberate
+  // clicks — no single-key review recording), ? shows the map.
+  const [keyMapOpen, setKeyMapOpen] = useState(false);
+  const keyStateRef = useRef({ runs: visibleRuns, selectedRunId: resolvedSelectedRunId, drawerOpen: approvalDrawerOpen });
+  keyStateRef.current = { runs: visibleRuns, selectedRunId: resolvedSelectedRunId, drawerOpen: approvalDrawerOpen };
+
+  useEffect(() => {
+    function onKeyDown(event: KeyboardEvent) {
+      const target = event.target as HTMLElement | null;
+      if (target && (target.tagName === "INPUT" || target.tagName === "TEXTAREA" || target.isContentEditable)) return;
+      if (event.metaKey || event.ctrlKey || event.altKey) return;
+      const { runs, selectedRunId: current, drawerOpen } = keyStateRef.current;
+      if (event.key === "?" ) {
+        setKeyMapOpen((open) => !open);
+        return;
+      }
+      if (event.key === "Escape") {
+        setKeyMapOpen(false);
+        return;
+      }
+      if (drawerOpen) return;
+      if (event.key === "a") {
+        setApprovalDrawerOpen(true);
+      } else if (event.key === "j" || event.key === "k") {
+        if (runs.length === 0) return;
+        const index = Math.max(0, runs.findIndex((run) => run.id === current));
+        const next = runs[Math.min(runs.length - 1, Math.max(0, index + (event.key === "j" ? 1 : -1)))];
+        if (next) setSelectedRunId(next.id);
+      } else if (event.key === "Enter" && current) {
+        router.push(`/dashboard/runs/${current}`);
+      } else if (event.key === "r" && current) {
+        focusRun(current, "review");
+      }
+    }
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [router]);
 
   /** Select a run and visibly focus one zone — passport, evidence, or review. */
   function focusRun(runId: string, zone: RunZone) {
@@ -217,13 +304,9 @@ export default function AgentWorkspaceClient({
 
   return (
     <div className="wf-board mt-2">
-      <AgentDock
-        agents={agents}
-        selected={selected}
-        connectedCount={status.connectedAgents}
-        totalPending={approvalCenter.counts.total}
-        onSelect={selectAgent}
-      />
+      {/* Agent selection lives in the sidebar (?agent= URL state); a compact
+          mobile rail keeps it reachable when the sidebar is off-screen. */}
+      <MobileAgentRail agents={agents} selected={selected} onSelect={selectAgent} />
 
       <div className="wf-main min-w-0">
         <ControlStrip
@@ -235,19 +318,21 @@ export default function AgentWorkspaceClient({
         />
 
         {selectedAgent && !selectedAgent.connected && (
-          <NotConnected agentKey={selectedAgent.key} setupCommand={selectedAgent.setupCommand} />
+          <ConnectCeremony agent={selectedAgent} />
         )}
 
-        <DecisionQueue
-          approvals={visibleApprovals}
+        <StripBoard
+          runs={floorRuns}
+          agents={agents}
+          passports={passports}
+          currentRunIds={currentRunIds}
           selectedRunId={resolvedSelectedRunId}
-          onFocusRun={focusRun}
-          onOpenDecisions={() => setApprovalDrawerOpen(true)}
+          onSelect={(runId) => focusRun(runId, "passport")}
         />
 
         <div className="wf-workspace-grid mt-4">
-          <section className="wf-section-activity min-w-0" aria-label="Agent Activity">
-            <div className="wf-zone-label">Agent Activity</div>
+          <section className="wf-section-activity min-w-0" aria-label="Run detail">
+            <div className="wf-zone-label">Run Detail</div>
             <HeroRun
               key={`${resolvedSelectedRunId ?? "no-run"}:${focusRequest?.runId === resolvedSelectedRunId ? focusRequest.nonce : 0}`}
               run={selectedRun}
@@ -259,19 +344,6 @@ export default function AgentWorkspaceClient({
               initialZone={focusRequest?.runId === resolvedSelectedRunId ? focusRequest.zone : null}
               onFocusRun={focusRun}
             />
-            {otherLiveRuns.length > 0 && (
-              <div className="mt-3 space-y-2" aria-label="Other live runs">
-                {otherLiveRuns.map((run) => (
-                  <ProcessRow
-                    key={run.id}
-                    run={run}
-                    agent={agentForRun(agents, run)}
-                    passport={passports.find((p) => p.run_id === run.id) ?? null}
-                    onSelect={() => focusRun(run.id, "passport")}
-                  />
-                ))}
-              </div>
-            )}
           </section>
 
           <aside className="wf-section-record min-w-0">
@@ -281,6 +353,7 @@ export default function AgentWorkspaceClient({
               taskTitle={selectedRun?.task_title ?? null}
               agentLabel={selectedRunAgent?.label ?? selectedRun?.agent_kind ?? "Agent"}
               passport={selectedPassport}
+              displayState={selectedRun ? workspaceRunState(selectedRun, selectedRunAgent, selectedPassport, Boolean(currentRun && selectedRun.id === currentRun.id)) : null}
               rulesLoadedFallback={selectedRunAgent?.activeRulesCount ?? visibleActiveRules.length}
               variant="panel"
               highlighted={Boolean(focusedPassportRunId && selectedRun?.id === focusedPassportRunId)}
@@ -291,13 +364,13 @@ export default function AgentWorkspaceClient({
 
           <div className="wf-section-history">
             <RunLedgerPanel
-              runs={visibleRuns}
+              runs={recordedRuns}
               agents={agents}
               passports={passports}
               currentRunId={currentRun?.id ?? null}
               selectedRunId={resolvedSelectedRunId}
               onOpenRun={focusRun}
-              emptyHint={selectedAgent ? "No runs for this agent yet." : "No runs yet."}
+              emptyHint={selectedAgent ? "No recorded runs for this agent yet." : "No recorded runs yet."}
             />
           </div>
         </div>
@@ -311,10 +384,153 @@ export default function AgentWorkspaceClient({
           agents={agents}
           approvalRules={approvalRules}
           passports={passports}
+          runs={allRuns}
           onOpenRun={focusRun}
           onClose={() => setApprovalDrawerOpen(false)}
         />
       )}
+
+      {keyMapOpen && <KeyMap onClose={() => setKeyMapOpen(false)} />}
+      {drillOpen && <WatchfloorDrill onDone={() => setDrillOpen(false)} />}
+
+      {visibleRuns.length > 0 && !drillOpen && (
+        <button type="button" className="wf-drill-launch wf-micro" onClick={() => setDrillOpen(true)}>
+          Run the drill
+        </button>
+      )}
+    </div>
+  );
+}
+
+// ---------------------------------------------------------------------------
+// The drill — learn by doing, on the real UI. A spotlight walks the operator
+// through one full loop: strip → passport → Approval Center → rules. Every
+// step advances on a real click of the real control; skippable at any time.
+// ---------------------------------------------------------------------------
+
+const DRILL_STEPS: Array<{ selector: string; title: string; body: string }> = [
+  {
+    selector: ".wf-strip",
+    title: "The floor",
+    body: "Every run is a strip sitting in the bay that matches its real state — Working, Evidence, or Decision. Click a strip to select it.",
+  },
+  {
+    selector: "#wf-passport",
+    title: "The Run Passport",
+    body: "The record forming for that run: rules loaded, agent evidence, verification, and the human decision. Click the sheet to continue.",
+  },
+  {
+    selector: ".wf-decisions-btn",
+    title: "The Decision bay",
+    body: "Strips in Decision are waiting on you. Open the Approval Center — every waiting human decision lives there.",
+  },
+  {
+    selector: '[aria-labelledby="approval-center-heading"]',
+    title: "Human decisions",
+    body: "Mark reviewed, Needs follow-up, and Not accepted are real recorded actions — each one becomes part of the review record. Click anywhere in the drawer to continue.",
+  },
+  {
+    selector: ".wf-rules-popover",
+    title: "Operating memory",
+    body: "Rules loaded is what the agent was bound by. Reviewed runs earn new rules — the loop compounds. That's the whole ritual.",
+  },
+];
+
+function WatchfloorDrill({ onDone }: { onDone: () => void }) {
+  const [stepIndex, setStepIndex] = useState(0);
+  const [rect, setRect] = useState<DOMRect | null>(null);
+  const step = DRILL_STEPS[stepIndex];
+
+  useEffect(() => {
+    function measure() {
+      const el = document.querySelector(step.selector);
+      setRect(el ? el.getBoundingClientRect() : null);
+      if (el) el.scrollIntoView({ behavior: "smooth", block: "center" });
+    }
+    measure();
+    const id = window.setInterval(measure, 400);
+    window.addEventListener("resize", measure);
+    return () => {
+      window.clearInterval(id);
+      window.removeEventListener("resize", measure);
+    };
+  }, [step.selector]);
+
+  useEffect(() => {
+    function onClick(event: MouseEvent) {
+      const target = event.target as HTMLElement | null;
+      if (!target) return;
+      if (target.closest(step.selector)) {
+        window.setTimeout(() => {
+          setStepIndex((index) => {
+            if (index + 1 >= DRILL_STEPS.length) {
+              onDone();
+              return index;
+            }
+            return index + 1;
+          });
+        }, 250);
+      }
+    }
+    window.addEventListener("click", onClick, true);
+    return () => window.removeEventListener("click", onClick, true);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [step.selector]);
+
+  return (
+    <div className="wf-drill" aria-live="polite">
+      {rect && (
+        <div
+          className="wf-drill-spotlight"
+          style={{ top: rect.top - 6, left: rect.left - 6, width: rect.width + 12, height: rect.height + 12 }}
+          aria-hidden
+        />
+      )}
+      <div className="wf-drill-card" role="dialog" aria-label="Watchfloor drill">
+        <div className="wf-micro text-[color:var(--ol-text-faint)]">
+          Drill · step {stepIndex + 1} of {DRILL_STEPS.length}
+        </div>
+        <div className="wf-drill-title">{step.title}</div>
+        <p className="wf-drill-body">{step.body}</p>
+        <div className="mt-2 flex items-center justify-between gap-2">
+          <button type="button" className="text-[11px] text-[color:var(--ol-text-faint)] hover:text-[color:var(--ol-text-primary)]" onClick={onDone}>
+            Exit drill
+          </button>
+          <button
+            type="button"
+            className="text-[11px] font-medium text-[color:var(--ol-text-secondary)] hover:text-[color:var(--ol-text-primary)]"
+            onClick={() => (stepIndex + 1 >= DRILL_STEPS.length ? onDone() : setStepIndex(stepIndex + 1))}
+          >
+            {stepIndex + 1 >= DRILL_STEPS.length ? "Finish" : "Skip step →"}
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function KeyMap({ onClose }: { onClose: () => void }) {
+  const keys: Array<[string, string]> = [
+    ["j / k", "Next / previous run"],
+    ["Enter", "Open the selected Run Passport"],
+    ["r", "Focus the review decision block"],
+    ["a", "Open the Approval Center"],
+    ["?", "Toggle this map"],
+  ];
+  return (
+    <div className="fixed inset-0 z-[90] flex items-end justify-end p-4" role="dialog" aria-label="Keyboard map">
+      <button type="button" className="absolute inset-0" aria-label="Close keyboard map" onClick={onClose} />
+      <div className="relative w-72 rounded-lg border border-[color:var(--ol-border-strong)] bg-[#0b0b0d] p-4 shadow-2xl">
+        <div className="wf-micro text-[color:var(--ol-text-faint)]">Operator keys</div>
+        <dl className="mt-2 space-y-1.5">
+          {keys.map(([key, action]) => (
+            <div key={key} className="flex items-center justify-between gap-3">
+              <dt className="ol-mono rounded border border-[color:var(--ol-border-subtle)] bg-[color:var(--ol-surface-2)] px-1.5 py-0.5 text-[11px] text-[color:var(--ol-text-secondary)]">{key}</dt>
+              <dd className="text-[12px] text-[color:var(--ol-text-muted)]">{action}</dd>
+            </div>
+          ))}
+        </dl>
+      </div>
     </div>
   );
 }
@@ -323,98 +539,96 @@ export default function AgentWorkspaceClient({
 // Agent dock — vertical on desktop, horizontal rail on smaller screens.
 // ---------------------------------------------------------------------------
 
-function AgentDock({
+function MobileAgentRail({
   agents,
   selected,
-  connectedCount,
-  totalPending,
   onSelect,
 }: {
   agents: AgentView[];
   selected: Selected;
-  connectedCount: number;
-  totalPending: number;
   onSelect: (next: Selected) => void;
 }) {
+  const entries: Array<[string, string]> = [["all", "All agents"], ...agents.map((agent) => [agent.key, agent.label] as [string, string])];
   return (
-    <div className="wf-dock-wrap">
-      <nav
-        aria-label="Agent filters"
-        className="wf-dock flex gap-2 overflow-x-auto pb-2 [scrollbar-width:none] [-ms-overflow-style:none] [&::-webkit-scrollbar]:hidden lg:flex-col lg:overflow-x-visible lg:pb-0"
-      >
-        <DockItem
-          label="All agents"
-          agentKey="all"
-          selected={selected === "all"}
-          onClick={() => onSelect("all")}
-          pending={totalPending}
-          sub={`${connectedCount} connected`}
-        />
-        {agents.map((agent) => (
-          <DockItem
-            key={agent.key}
-            label={agent.label}
-            agentKey={agent.key}
-            selected={selected === agent.key}
-            onClick={() => onSelect(agent.key)}
-            liveness={agent.liveness}
-            pending={agent.pendingApprovals}
-            sub={agent.connected ? `seen ${rel(agent.lastSeenAt)}` : "not connected"}
-          />
-        ))}
-      </nav>
-      <div className="pointer-events-none absolute inset-y-0 right-0 w-8 bg-gradient-to-l from-[color:var(--ol-bg)] to-transparent lg:hidden" aria-hidden />
-    </div>
+    <nav
+      aria-label="Agent filters"
+      className="flex gap-1.5 overflow-x-auto pb-2 [scrollbar-width:none] [-ms-overflow-style:none] [&::-webkit-scrollbar]:hidden lg:hidden"
+    >
+      {entries.map(([key, label]) => (
+        <button
+          key={key}
+          type="button"
+          onClick={() => onSelect(key as Selected)}
+          aria-pressed={selected === key}
+          className="wf-micro flex flex-none items-center gap-1.5 rounded border px-2 py-1.5 text-[color:var(--ol-text-muted)] aria-pressed:text-[color:var(--ol-text-primary)]"
+          style={{ borderColor: selected === key ? "var(--ol-border-default)" : "var(--ol-border-subtle)" }}
+        >
+          <AgentMark agentKey={key} size={15} />
+          {label}
+        </button>
+      ))}
+    </nav>
   );
 }
 
-function DockItem({ label, agentKey, selected, onClick, liveness, pending, sub }: {
-  label: string; agentKey: string; selected: boolean; onClick: () => void;
-  liveness?: string; pending?: number; sub: string;
-}) {
+// ---------------------------------------------------------------------------
+// Connect ceremony — the guided first run. Every step is derived from real
+// server state and lights as init progresses; nothing is faked.
+// ---------------------------------------------------------------------------
+
+function ConnectCeremony({ agent }: { agent: AgentView }) {
+  // Step truth: 1–2 are done when a connection row exists (approval is what
+  // creates it); 3 when the connection has been seen (the agent checked in).
+  const approved = agent.connected;
+  const seen = approved && Boolean(agent.lastSeenAt);
+  const steps: Array<{ label: string; state: "done" | "active" | "pending"; detail: string }> = [
+    {
+      label: "Run the connect command",
+      state: approved ? "done" : "active",
+      detail: approved ? "Connection registered." : "Run this in the repo the agent works in.",
+    },
+    {
+      label: "Approve in the browser",
+      state: approved ? "done" : "pending",
+      detail: approved
+        ? "Approved. The automatic OathLock workflow was installed in the repo instructions."
+        : "The connect command opens a claim page — a human approves it there.",
+    },
+    {
+      label: "Agent verified on the floor",
+      state: seen ? "done" : approved ? "active" : "pending",
+      detail: seen
+        ? `Seen ${rel(agent.lastSeenAt)}. Give the agent a normal task — the floor takes over.`
+        : "Waiting for the agent's first check-in. This lights the moment it loads rules.",
+    },
+  ];
+
   return (
-    <button
-      type="button"
-      onClick={onClick}
-      aria-pressed={selected}
-      title={sub}
-      className="wf-dock-item relative min-w-[172px] flex-none rounded-md border px-2.5 py-2 text-left transition-colors lg:min-w-0"
-      style={{
-        background: selected ? "var(--ol-surface-2)" : "transparent",
-        borderColor: selected ? "var(--ol-border-default)" : "transparent",
-      }}
-    >
-      {selected && (
-        <span
-          className="absolute left-0 top-1/2 h-4 w-0.5 -translate-y-1/2 rounded-full"
-          style={{ background: "var(--ol-accent)", boxShadow: "0 0 8px color-mix(in srgb, var(--accent) 55%, transparent)" }}
-          aria-hidden
-        />
-      )}
-      <div className="flex flex-nowrap items-center gap-2.5">
-        <AgentMark agentKey={agentKey} />
-        <span className="min-w-0 flex-1 truncate">
-          <span className="block truncate text-[13px] font-medium text-[color:var(--ol-text-primary)]">{label}</span>
-          <span className="block truncate text-[11px] text-[color:var(--ol-text-faint)]">{sub}</span>
-        </span>
-        {liveness && (
-          <span
-            className="h-1.5 w-1.5 shrink-0 rounded-full"
-            style={{ background: liveness === "active" ? "var(--ol-ok)" : liveness === "stale" ? "var(--ol-warn)" : "var(--ol-border-strong)" }}
-            aria-hidden
-          />
-        )}
-        {typeof pending === "number" && pending > 0 && (
-          <span
-            className="ol-num shrink-0 rounded px-1.5 py-0.5 text-[10px] font-semibold"
-            style={{ background: "var(--ol-surface-2)", color: "var(--ol-text-muted)" }}
-            title={`${pending} decision${pending === 1 ? "" : "s"} waiting`}
-          >
-            {pending}
-          </span>
-        )}
-      </div>
-    </button>
+    <section className="wf-ceremony mt-4" aria-label="Connect this agent">
+      <div className="wf-micro text-[color:var(--ol-text-faint)]">Bring {agent.label} onto the floor</div>
+      <ol className="mt-3">
+        {steps.map((step, index) => (
+          <li key={step.label} className={`wf-ceremony-step wf-ceremony-step--${step.state}`}>
+            <span className="wf-ceremony-marker" aria-hidden>{step.state === "done" ? "✓" : index + 1}</span>
+            <div className="min-w-0 flex-1">
+              <div className="wf-ceremony-label">{step.label}</div>
+              <p className="wf-ceremony-detail">{step.detail}</p>
+              {index === 0 && !approved && (
+                <div className="mt-2 flex items-center gap-2">
+                  <code className="min-w-0 flex-1 truncate rounded border border-[color:var(--ol-border-subtle)] bg-black/40 px-2.5 py-1.5 font-mono text-[12px] text-[color:var(--ol-text-secondary)]">
+                    {agent.setupCommand}
+                  </code>
+                  <CopyButton text={agent.setupCommand} label={`Copy ${agent.key} setup command`} />
+                </div>
+              )}
+            </div>
+          </li>
+        ))}
+      </ol>
+      <p className="wf-micro mt-3 text-[color:var(--ol-text-faint)]">
+        This page refreshes itself — steps light as they complete. Nothing connects until a human approves.
+      </p>
+    </section>
   );
 }
 
@@ -475,9 +689,7 @@ function ControlStrip({
             </span>
           </>
         ) : (
-          <span className="ol-mono text-[11px] text-[color:var(--ol-text-muted)]">
-            {status.connectedAgents} agent{status.connectedAgents === 1 ? "" : "s"} connected · {status.activeRuns} live run{status.activeRuns === 1 ? "" : "s"}
-          </span>
+          <span className="wf-micro text-[color:var(--ol-text-faint)]">All agents</span>
         )}
 
         <details className="wf-rules-popover relative">
@@ -565,47 +777,110 @@ function NotifyOptIn() {
   );
 }
 
-function DecisionQueue({
-  approvals,
+// ---------------------------------------------------------------------------
+// Strip board — the floor itself. Each run is a strip sitting in the bay that
+// matches its real state; strips advance as the state machine advances. The
+// DECISION bay is the human's queue; the RECORDED bay is the Run Ledger below.
+// ---------------------------------------------------------------------------
+
+/**
+ * FLIP strip advance — when a run crosses a trust boundary (Working → Evidence
+ * → Decision) the strip physically travels to its new bay instead of teleporting.
+ * Positions are recorded per run id across renders (server refreshes included —
+ * run.id is the stable key); on re-parent, WAAPI plays the inverted delta.
+ * Skipped under prefers-reduced-motion.
+ */
+const stripRects = new Map<string, DOMRect>();
+
+function flipStrip(runId: string, el: HTMLElement | null) {
+  if (!el) return;
+  const prev = stripRects.get(runId);
+  const next = el.getBoundingClientRect();
+  stripRects.set(runId, next);
+  if (!prev) return;
+  const dx = prev.left - next.left;
+  const dy = prev.top - next.top;
+  if ((Math.abs(dx) < 1 && Math.abs(dy) < 1) || window.matchMedia("(prefers-reduced-motion: reduce)").matches) return;
+  el.animate(
+    [{ transform: `translate(${dx}px, ${dy}px)` }, { transform: "none" }],
+    { duration: 220, easing: "cubic-bezier(0.23, 1, 0.32, 1)" },
+  );
+}
+
+const STRIP_BAYS: Array<{ id: "working" | "evidence" | "approval"; label: string }> = [
+  { id: "working", label: "Working" },
+  { id: "evidence", label: "Evidence" },
+  { id: "approval", label: "Decision" },
+];
+
+function StripBoard({
+  runs,
+  agents,
+  passports,
+  currentRunIds,
   selectedRunId,
-  onFocusRun,
-  onOpenDecisions,
+  onSelect,
 }: {
-  approvals: ApprovalItem[];
+  runs: WsRun[];
+  agents: AgentView[];
+  passports: RunPassport[];
+  currentRunIds: Set<string>;
   selectedRunId: string | null;
-  onFocusRun: (runId: string, zone: RunZone) => void;
-  onOpenDecisions: () => void;
+  onSelect: (runId: string) => void;
 }) {
-  const visible = approvals.slice(0, 3);
-  if (visible.length === 0) return null;
-  const overflow = approvals.length - visible.length;
+  const passportsByRunId = new Map(passports.map((passport) => [passport.run_id, passport]));
+  const staged = runs.map((run) => {
+    const owner = agentForRun(agents, run);
+    return {
+      run,
+      owner,
+      state: workspaceRunState(run, owner, passportsByRunId.get(run.id) ?? null, currentRunIds.has(run.id)),
+    };
+  });
+
   return (
-    <section className="wf-decision-queue" aria-label="Decision Queue">
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div className="wf-zone-label wf-zone-label--attention">Human Decision · {approvals.length} waiting</div>
-        <button type="button" className="wf-queue-open" onClick={onOpenDecisions}>
-          {overflow > 0 ? `Open Approval Center (+${overflow})` : "Open Approval Center"}
-        </button>
-      </div>
-      <div className="mt-2 space-y-1">
-        {visible.map((approval) => {
-          const selected = approval.run_id === selectedRunId;
-          return (
-            <button
-              key={approval.approval_id}
-              type="button"
-              className="wf-queue-item flex w-full items-center gap-3 text-left"
-              data-selected={selected}
-              onClick={() => approval.run_id ? onFocusRun(approval.run_id, zoneForApproval(approval.primary_action.kind)) : onOpenDecisions()}
-            >
-              <StatusLozenge tone={approvalTone(approval)}>{approval.status.replaceAll("_", " ")}</StatusLozenge>
-              <span className="min-w-0 flex-1 truncate text-[12.5px] font-medium text-[color:var(--ol-text-primary)]">{approval.title}</span>
-              <span className="ol-mono ol-num shrink-0 text-[10px] text-[color:var(--ol-text-faint)]">{rel(approval.created_at)}</span>
-              <span className="shrink-0 text-[11px] font-medium text-[color:var(--ol-accent-text)]">{approval.primary_action.label} →</span>
-            </button>
-          );
-        })}
-      </div>
+    <section className="wf-lanes mt-4" aria-label="Agent Activity">
+      {STRIP_BAYS.map((bay) => {
+        const strips = staged.filter((item) => item.state.stage === bay.id);
+        const attention = bay.id === "approval" && strips.length > 0;
+        return (
+          <div key={bay.id} className="wf-bay" data-bay={bay.id} data-attention={attention}>
+            <div className="wf-bay-head">
+              <span className={`wf-micro ${attention ? "wf-zone-label--attention" : "text-[color:var(--ol-text-faint)]"}`}>
+                {bay.label}
+                <span className="ol-num ml-2">{strips.length}</span>
+              </span>
+            </div>
+            {strips.length === 0 ? (
+              <p className="wf-bay-empty ol-mono" aria-hidden>—</p>
+            ) : (
+              <div className="wf-bay-strips">
+                {strips.map(({ run, owner, state }) => (
+                  <button
+                    key={run.id}
+                    ref={(el) => flipStrip(run.id, el)}
+                    type="button"
+                    className="wf-strip"
+                    data-selected={run.id === selectedRunId}
+                    onClick={() => onSelect(run.id)}
+                  >
+                    <AgentMark agentKey={owner?.key ?? run.agent_kind ?? "other"} size={18} />
+                    <span className="min-w-0 flex-1 truncate text-[12.5px] font-medium text-[color:var(--ol-text-primary)]">
+                      {run.task_title || "Run"}
+                    </span>
+                    <span className="ol-mono shrink-0 text-[10px] text-[color:var(--ol-text-faint)]">
+                      {owner?.label ?? run.agent_kind ?? "agent"} · {rel(run.last_seen_at)} · {short(run.id)}
+                    </span>
+                    <StatusLozenge tone={bay.id === "approval" || state.tone === "danger" ? state.tone : "neutral"}>
+                      {state.label}
+                    </StatusLozenge>
+                  </button>
+                ))}
+              </div>
+            )}
+          </div>
+        );
+      })}
     </section>
   );
 }
@@ -634,44 +909,14 @@ function ElapsedTimer({ since }: { since: string | null }) {
   );
 }
 
-type PipelineStage = "working" | "evidence" | "approval" | "record";
-
-function heroPipeline(run: WsRun, passport: RunPassport | null, live: boolean): {
-  stage: PipelineStage;
-  state: { label: string; tone: LozengeTone };
-} {
-  const evidenceDone = Boolean(run.latest_session_id || passport?.latest_session_id);
-  const decision = passport?.human_review.decision ?? null;
-  if (decision) {
-    return {
-      stage: "record",
-      state: decision === "reviewed"
-        ? { label: "Reviewed", tone: "ok" }
-        : decision === "needs_follow_up"
-          ? { label: "Needs follow-up", tone: "warn" }
-          : { label: "Not accepted", tone: "danger" },
-    };
-  }
-  if (evidenceDone) {
-    return {
-      stage: "approval",
-      state: passport?.passport_status === "needs_review"
-        ? { label: "Review needed", tone: "warn" }
-        : { label: "Evidence ready", tone: "warn" },
-    };
-  }
-  if (!live) return { stage: "evidence", state: { label: "Waiting for agent evidence", tone: "warn" } };
-  return { stage: "working", state: { label: "Active", tone: "ok" } };
-}
-
-const PIPELINE_STAGES: Array<{ id: PipelineStage; label: string }> = [
+const PIPELINE_STAGES = [
   { id: "working", label: "Working" },
   { id: "evidence", label: "Evidence" },
   { id: "approval", label: "Approval" },
   { id: "record", label: "Record" },
 ];
 
-function Pipeline({ stage, tone }: { stage: PipelineStage; tone: LozengeTone }) {
+function Pipeline({ stage, tone }: { stage: (typeof PIPELINE_STAGES)[number]["id"]; tone: LozengeTone }) {
   const activeIndex = PIPELINE_STAGES.findIndex((s) => s.id === stage);
   return (
     <ol className="wf-pipeline" aria-label="Run pipeline">
@@ -708,6 +953,7 @@ function HeroRun({
   onFocusRun: (runId: string, zone: RunZone) => void;
 }) {
   const [evidenceOpen, setEvidenceOpen] = useState(initialZone === "evidence");
+  const [handoffOpen, setHandoffOpen] = useState(false);
   const startAgent = agent ?? fallbackAgent;
 
   if (!run) {
@@ -728,18 +974,8 @@ function HeroRun({
     );
   }
 
-  const operational = runDisplayStatus(run, {
-    currentRunId: isCurrentRun ? run.id : null,
-    agentConnected: agent?.connected ?? false,
-  });
-  const revoked = operational.label === "Disconnected";
-  const stale = operational.label === "Stale";
-  const live = isCurrentRun && !revoked && !stale;
-  const { stage, state } = revoked
-    ? { stage: "record" as PipelineStage, state: { label: "Revoked", tone: "neutral" as LozengeTone } }
-    : stale
-      ? { stage: "evidence" as PipelineStage, state: { label: "Stale", tone: "warn" as LozengeTone } }
-      : heroPipeline(run, passport, live);
+  const state = workspaceRunState(run, agent, passport, isCurrentRun);
+  const live = state.state === "active";
   const evidenceDone = Boolean(run.latest_session_id || passport?.latest_session_id);
   const decisionDone = Boolean(passport?.human_review.decision);
   const activity = decisionDone
@@ -785,14 +1021,27 @@ function HeroRun({
         </div>
       </div>
 
-      <Pipeline stage={stage} tone={state.tone} />
+      <Pipeline stage={state.stage} tone={state.tone} />
+
+      {live && (
+        <div className="bs-term mt-3" aria-label="Live agent phase">
+          <span className="bs-term-spin" aria-hidden />
+          <span className="min-w-0 truncate">
+            phase: {run.current_phase || "working"}
+            <span className="bs-term-cursor" aria-hidden />
+          </span>
+          <span className="ml-auto shrink-0" style={{ color: "var(--bs-t3)" }}>
+            seen {rel(run.last_seen_at)}
+          </span>
+        </div>
+      )}
 
       <p className="mt-3 max-w-xl text-[13px] leading-relaxed text-[color:var(--ol-text-secondary)]">{activity}</p>
 
       <div className="mt-4 flex flex-wrap items-center gap-2">
         <HeroPrimaryAction
           run={run}
-          state={state.label}
+        state={state.label}
           evidenceDone={evidenceDone}
           decisionDone={decisionDone}
           approval={approval}
@@ -819,13 +1068,47 @@ function HeroRun({
         <InstructionChannelPanel key={`instruction-${agent.connectionId ?? agent.key}`} agent={agent} />
       )}
 
-      <details className="wf-fold mt-3" open={false}>
-        <summary className="wf-fold-summary">Controlled handoff packet</summary>
-        <ControlledRunHandoffPanel
-          handoff={handoff}
-          onViewPassport={() => onFocusRun(run.id, "passport")}
-        />
-      </details>
+      <div className="wf-fold mt-3">
+        <button type="button" className="wf-fold-summary w-full text-left" onClick={() => setHandoffOpen(true)}>
+          Controlled handoff packet
+        </button>
+      </div>
+
+      {handoffOpen && (
+        <HandoffDialog handoff={handoff} onViewPassport={() => onFocusRun(run.id, "passport")} onClose={() => setHandoffOpen(false)} />
+      )}
+    </div>
+  );
+}
+
+function HandoffDialog({
+  handoff,
+  onViewPassport,
+  onClose,
+}: {
+  handoff: RunHandoff;
+  onViewPassport: () => void;
+  onClose: () => void;
+}) {
+  useEffect(() => {
+    function onKeyDown(event: KeyboardEvent) {
+      if (event.key === "Escape") onClose();
+    }
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [onClose]);
+
+  return (
+    <div className="wf-handoff-overlay" role="dialog" aria-modal="true" aria-label="Controlled handoff packet">
+      <button type="button" className="wf-handoff-scrim" aria-label="Close controlled handoff packet" onClick={onClose} />
+      <div className="wf-handoff-dialog">
+        <button type="button" className="wf-handoff-close" aria-label="Close" onClick={onClose}>
+          <svg viewBox="0 0 14 14" fill="none" aria-hidden>
+            <path d="M2 2l10 10M12 2 2 12" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" />
+          </svg>
+        </button>
+        <ControlledRunHandoffPanel handoff={handoff} onViewPassport={() => { onViewPassport(); onClose(); }} />
+      </div>
     </div>
   );
 }
@@ -978,36 +1261,6 @@ function EvidenceZone({
         </div>
       )}
     </section>
-  );
-}
-
-// ---------------------------------------------------------------------------
-// Other live processes — compact rows that promote to hero on click.
-// ---------------------------------------------------------------------------
-
-function ProcessRow({
-  run,
-  agent,
-  passport,
-  onSelect,
-}: {
-  run: WsRun;
-  agent: AgentView | null;
-  passport: RunPassport | null;
-  onSelect: () => void;
-}) {
-  const { state } = heroPipeline(run, passport, true);
-  return (
-    <button type="button" onClick={onSelect} className="wf-process w-full text-left">
-      <AgentMark agentKey={agent?.key ?? run.agent_kind ?? "other"} size={24} />
-      <span className="min-w-0 flex-1">
-        <span className="block truncate text-[13px] font-medium text-[color:var(--ol-text-primary)]">{run.task_title || "Run"}</span>
-        <span className="ol-mono block text-[11px] text-[color:var(--ol-text-faint)]">
-          {agent?.label ?? run.agent_kind ?? "Agent"} · {rel(run.last_seen_at)} · run {short(run.id)}
-        </span>
-      </span>
-      <StatusLozenge tone={state.tone}>{state.label}</StatusLozenge>
-    </button>
   );
 }
 
@@ -1452,17 +1705,12 @@ function RunLedgerPanel({
             <span>Agent</span>
             <span>Age</span>
             <span>Run</span>
-            <span>Passport</span>
             <span>State</span>
             <span />
           </div>
           {displayedRuns.map((run) => {
             const owner = agentForRun(agents, run);
-            const state = runDisplayStatus(run, {
-              currentRunId,
-              agentConnected: owner?.connected ?? false,
-            });
-            const passportState = passportStatusForRun(run, passportsByRunId.get(run.id) ?? null);
+            const state = workspaceRunState(run, owner, passportsByRunId.get(run.id) ?? null, run.id === currentRunId);
             const isSelected = run.id === selectedRunId;
             const isCurrent = run.id === currentRunId;
             // History stays quiet: only the current run and genuine failures carry color.
@@ -1476,9 +1724,8 @@ function RunLedgerPanel({
                 <span className="ol-mono truncate text-[11px] text-[color:var(--ol-text-muted)]">{owner?.label ?? run.agent_kind ?? "Agent"}</span>
                 <span className="ol-mono ol-num text-[11px] text-[color:var(--ol-text-muted)]">{rel(run.last_seen_at)}</span>
                 <span className="ol-mono text-[11px] text-[color:var(--ol-text-faint)]">{short(run.id)}</span>
-                <span className="ol-mono truncate text-[11px] text-[color:var(--ol-text-secondary)]">{passportState.label}</span>
                 <StatusLozenge tone={stateTone}>
-                  {isCurrent ? state.label : state.label === "Active" ? "Previous" : state.label}
+                  {state.label}
                 </StatusLozenge>
                 <Link
                   href={`/dashboard/runs/${run.id}`}
@@ -1502,16 +1749,6 @@ function RunLedgerPanel({
       )}
     </section>
   );
-}
-
-function passportStatusForRun(run: WsRun, passport: RunPassport | null): { label: string; tone: LozengeTone } {
-  if (passport?.human_review.decision === "reviewed") return { label: "Reviewed", tone: "ok" };
-  if (passport?.human_review.decision === "needs_follow_up") return { label: "Needs follow-up", tone: "warn" };
-  if (passport?.human_review.decision === "not_accepted") return { label: "Not accepted", tone: "danger" };
-  if (passport?.passport_status === "needs_review") return { label: "Needs follow-up", tone: "warn" };
-  if (passport?.passport_status === "blocked_or_failed") return { label: "Blocked / failed", tone: "danger" };
-  if (run.latest_session_id || passport?.latest_session_id) return { label: "Passport ready", tone: "ok" };
-  return { label: "Passport incomplete", tone: "warn" };
 }
 
 // ---------------------------------------------------------------------------
@@ -1539,6 +1776,7 @@ function ApprovalDrawer({
   agents,
   approvalRules,
   passports,
+  runs,
   onOpenRun,
   onClose,
 }: {
@@ -1548,6 +1786,7 @@ function ApprovalDrawer({
   agents: AgentView[];
   approvalRules: WsRule[];
   passports: RunPassport[];
+  runs: WsRun[];
   onOpenRun: (runId: string, zone: RunZone) => void;
   onClose: () => void;
 }) {
@@ -1587,6 +1826,7 @@ function ApprovalDrawer({
           agents={agents}
           approvalRules={approvalRules}
           passports={passports}
+          runs={runs}
           onOpenRun={(runId, zone) => {
             onClose();
             onOpenRun(runId, zone);
@@ -1606,6 +1846,7 @@ function ApprovalCenter({
   agents,
   approvalRules,
   passports,
+  runs,
   onOpenRun,
 }: {
   center: AgentApprovalCenter;
@@ -1614,6 +1855,7 @@ function ApprovalCenter({
   agents: AgentView[];
   approvalRules: WsRule[];
   passports: RunPassport[];
+  runs: WsRun[];
   onOpenRun: (runId: string, zone: RunZone) => void;
 }) {
   const router = useRouter();
@@ -1637,6 +1879,7 @@ function ApprovalCenter({
 
   const rulesById = new Map(approvalRules.map((rule) => [rule.id, rule]));
   const passportsByRunId = new Map(passports.map((passport) => [passport.run_id, passport]));
+  const runsById = new Map(runs.map((run) => [run.id, run]));
 
   function toggleDetails(approvalId: string) {
     setExpandedApprovalId((current) => current === approvalId ? null : approvalId);
@@ -1740,13 +1983,17 @@ function ApprovalCenter({
                       const passport = approval.run_id
                         ? passportsByRunId.get(approval.run_id)
                         : undefined;
+                      const linkedRun = approval.run_id ? runsById.get(approval.run_id) : undefined;
+                      const runState = linkedRun
+                        ? workspaceRunState(linkedRun, agentForRun(agents, linkedRun), passport ?? null, false)
+                        : null;
                       return (
                         <div key={approval.approval_id} className="px-3.5 py-2.5">
                           <div className="flex flex-wrap items-start gap-3">
                             <div className="min-w-0 flex-1">
                               <div className="flex flex-wrap items-center gap-1.5">
-                                <StatusLozenge tone={approvalTone(approval)}>
-                                  {approval.status.replaceAll("_", " ")}
+                                <StatusLozenge tone={runState?.tone ?? approvalTone(approval)}>
+                                  {runState?.label ?? approval.status.replaceAll("_", " ")}
                                 </StatusLozenge>
                                 {approval.run_id && <span className="ol-mono text-[10px] text-[color:var(--ol-text-faint)]">run {short(approval.run_id)}</span>}
                                 <span className="text-[10px] text-[color:var(--ol-text-faint)]">{rel(approval.created_at)}</span>
@@ -2097,19 +2344,6 @@ function EvidenceList({ sessions }: { sessions: WsSession[] }) {
           </Meta>
         </div>
       ))}
-    </div>
-  );
-}
-
-function NotConnected({ agentKey, setupCommand }: { agentKey: string; setupCommand: string }) {
-  return (
-    <div className="mt-3 rounded-lg border border-[color:var(--ol-border-default)] bg-[color:var(--ol-surface-2)] p-3">
-      <div className="text-sm font-medium text-[color:var(--ol-text-primary)]">Not connected</div>
-      <p className="mt-1 text-[12px] text-[color:var(--ol-text-muted)]">Connect this agent to start collecting approved agent evidence.</p>
-      <div className="mt-2 flex items-center gap-2">
-        <code className="flex-1 truncate rounded bg-black/30 px-2 py-1 font-mono text-[11px] text-[color:var(--ol-text-secondary)]">{setupCommand}</code>
-        <CopyButton text={setupCommand} label={`Copy ${agentKey} setup command`} />
-      </div>
     </div>
   );
 }

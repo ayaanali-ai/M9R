@@ -3,7 +3,7 @@ import { notFound } from "next/navigation";
 import { PageHeader } from "@/components/product/WorkspaceUI";
 import RunPassportDocument from "@/components/product/RunPassportDocument";
 import { loadRunPassportForUser } from "@/lib/run-passport-loader";
-import { agentLabel, normalizeAgentKind } from "@/lib/agent-workspace-data";
+import { agentLabel, deriveRunDisplayState, normalizeAgentKind } from "@/lib/agent-workspace-data";
 
 /**
  * /dashboard/runs/[id] — the full Run Passport record page.
@@ -23,6 +23,18 @@ export default async function RunPassportPage({ params }: { params: Promise<{ id
 
   const { run, passport } = loaded;
   const label = agentLabel(normalizeAgentKind(run.agent_kind));
+  const displayState = deriveRunDisplayState({
+    run,
+    evidence: {
+      sessionId: passport.latest_session_id ?? run.latest_session_id,
+      approved: passport.evidence.human_review_present,
+    },
+    passport: { status: passport.passport_status },
+    review: { decision: passport.human_review.decision },
+    // The record route loads one preserved run, not a live connection.
+    connection: { status: "unavailable" },
+    isCurrentRun: false,
+  });
 
   return (
     <>
@@ -46,6 +58,7 @@ export default async function RunPassportPage({ params }: { params: Promise<{ id
           taskTitle={run.task_title}
           agentLabel={label}
           passport={passport}
+          displayState={displayState}
           rulesLoadedFallback={run.rules_loaded_count}
           variant="page"
         />

@@ -11,7 +11,7 @@ export default async function SettingsPage() {
   return (
     <>
       <PageHeader
-        eyebrow="Workspace"
+        eyebrow="Registry"
         title="Settings"
         description="Account, billing, data, and preferences."
       />

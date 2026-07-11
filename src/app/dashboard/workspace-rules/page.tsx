@@ -13,7 +13,7 @@ export default function WorkspaceRulesPage() {
   return (
     <>
       <PageHeader
-        eyebrow="Workspace"
+        eyebrow="Registry"
         title="Workspace Rules"
         description="The active instructions OathLock recommends carrying into future AI coding-agent runs. Promote, curate, and export them as your agents keep working."
         action={

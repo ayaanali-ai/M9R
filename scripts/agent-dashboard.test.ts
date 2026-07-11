@@ -115,6 +115,7 @@ test("the masthead is one slim line: The Watchfloor plus the product tagline", (
   assert.match(page, /wf-masthead/);
   assert.match(page, /The Watchfloor/);
   assert.match(page, /Agents work under rules\. Humans approve the record\. OathLock preserves it\./);
+  assert.match(page, /OathLock preserves it\./);
   // Hero-first: no full-height PageHeader block on the Watchfloor itself.
   assert.ok(!/<PageHeader\s[^>]*title="The Watchfloor"/.test(page), "the Watchfloor must not spend the first viewport on a static page header");
 });
@@ -129,21 +130,22 @@ test("agent rail renders Claude Code, Codex, Cursor, OpenCode, Other (+ All agen
   assert.match(workspace, /agents\.map\(/);
 });
 
-test("agent dock renders vertically on desktop and as a hidden-scrollbar rail on mobile", () => {
+test("agent selection is URL state shared by the sidebar picker and the floor", () => {
   const workspace = read(WORKSPACE);
+  const shell = read(SHELL);
   const workspaceUi = read(WORKSPACE_UI);
-  assert.match(workspace, /setSelected/);
-  assert.match(workspace, /aria-pressed/);
+  // The floor derives selection from ?agent= and writes it back on select.
+  assert.match(workspace, /useSearchParams\(\)/);
+  assert.match(workspace, /searchParams\.get\("agent"\)/);
+  assert.match(workspace, /router\.replace\(next === "all" \? "\/dashboard\/agents" : `\/dashboard\/agents\?agent=\$\{next\}`/);
+  // The sidebar picker links to the same URLs and marks the current agent.
+  assert.match(shell, /function SidebarAgentPicker/);
+  assert.match(shell, /\/dashboard\/agents\?agent=\$\{key\}/);
+  assert.match(shell, /aria-current=\{selected \? "true" : undefined\}/);
+  // A compact mobile rail keeps selection reachable off-desktop.
+  assert.match(workspace, /function MobileAgentRail/);
   assert.match(workspace, /aria-label="Agent filters"/);
-  assert.match(workspace, /lg:flex-col/);
-  assert.match(workspace, /overflow-x-auto/);
   assert.match(workspace, /\[scrollbar-width:none\]/);
-  assert.match(workspace, /\[&::-webkit-scrollbar\]:hidden/);
-  assert.match(workspace, /bg-gradient-to-l/);
-  assert.ok(
-    workspace.indexOf("<AgentDock") < workspace.indexOf('aria-label="Agent Activity"'),
-    "agent dock must render before Agent Activity",
-  );
   assert.match(workspaceUi, /export function AgentMark/);
   assert.match(workspaceUi, /\/logos\/\$\{agentKey\}-color\.svg/);
 });
@@ -178,10 +180,11 @@ test("the hero primary action follows run state", () => {
   assert.match(workspace, /No current run/);
 });
 
-test("Run Passport states carry the exact review-record copy", () => {
+test("Run Passport receives the shared run state and carries conservative review-record copy", () => {
   const doc = read(PASSPORT_DOC);
+  assert.match(doc, /displayState\?: RunDisplayStateView/);
   assert.match(doc, /Passport incomplete\. Agent evidence has not been approved yet\./);
-  assert.match(doc, /Ready for review\. Approved agent evidence recorded\./);
+  assert.match(doc, /Review needed\. Approved agent evidence is ready for a human decision\./);
   assert.match(doc, /Reviewed\. This run is part of the review record\./);
   assert.match(doc, /Needs follow-up\. Ask the agent for clearer evidence or start a follow-up run\./);
   assert.match(doc, /Not accepted\. Audit history preserved\./);
@@ -226,11 +229,14 @@ test("Run Ledger is the historical run surface and defaults to five rows", () =>
 test("the hero run makes Run Passport status and the next human action obvious", () => {
   const workspace = read(WORKSPACE);
   const approvalCenter = read(APPROVAL_CENTER);
-  assert.match(workspace, /Waiting for agent evidence/);
-  assert.match(workspace, /Evidence ready/);
-  assert.match(workspace, /Review needed/);
-  assert.match(workspace, /Passport incomplete/);
-  assert.match(workspace, /Passport ready/);
+  assert.match(workspace, /deriveRunDisplayState/);
+  assert.match(workspace, /function workspaceRunState/);
+  const data = read(DATA);
+  assert.match(data, /Waiting for agent evidence/);
+  assert.match(data, /Evidence ready/);
+  assert.match(data, /Review needed/);
+  assert.match(workspace, /workspaceRunState\(run, owner,/);
+  assert.match(workspace, /function ApprovalCenter/);
   assert.match(workspace + approvalCenter, /Approve agent evidence/);
   assert.match(workspace + approvalCenter, /View Run Passport/);
   assert.match(workspace, /Human Decision/);
@@ -238,21 +244,37 @@ test("the hero run makes Run Passport status and the next human action obvious",
   assert.match(workspace, /Ask the agent to prepare a redacted evidence summary/);
 });
 
-test("a disconnected agent shows Not connected, never Connected", () => {
+test("Current Run, Run Passport, Approval Center, and Run Ledger share one derived run state", () => {
   const workspace = read(WORKSPACE);
-  assert.match(workspace, /Not connected/);
-  assert.match(workspace, /Connect this agent to start collecting approved agent evidence\./);
-  // The not-connected branch is keyed off real connection state, never forced "connected".
-  assert.match(workspace, /agent\.connected\b/);
+  const passport = read(PASSPORT_DOC);
+  assert.match(workspace, /function workspaceRunState/);
+  assert.match(workspace, /const state = workspaceRunState\(run, agent, passport, isCurrentRun\)/);
+  assert.match(workspace, /displayState=\{selectedRun \? workspaceRunState/);
+  assert.match(workspace, /workspaceRunState\(run, owner, passportsByRunId\.get\(run\.id\) \?\? null, run\.id === currentRunId\)/);
+  assert.match(workspace, /const runState = linkedRun[\s\S]*workspaceRunState\(linkedRun,/);
+  assert.match(passport, /displayState\?: RunDisplayStateView/);
+  assert.ok(!/function heroPipeline|function passportStatusForRun|runDisplayStatus/.test(workspace));
+});
+
+test("a disconnected agent gets the connect ceremony, keyed off real state", () => {
+  const workspace = read(WORKSPACE);
+  assert.match(workspace, /function ConnectCeremony/);
   assert.match(workspace, /\{selectedAgent && !selectedAgent\.connected &&/);
+  // Steps are derived from real server state — approval creates the connection,
+  // last_seen lights verification. Nothing pretends to be connected.
+  assert.match(workspace, /const approved = agent\.connected;/);
+  assert.match(workspace, /const seen = approved && Boolean\(agent\.lastSeenAt\);/);
+  assert.match(workspace, /Nothing connects until a human approves\./);
+  assert.match(workspace, /Approve in the browser/);
+  assert.match(workspace, /automatic OathLock workflow was installed/);
 });
 
 test("disconnected agent shows the setup command for the correct agent kind", () => {
   const data = read(DATA);
   assert.match(data, /\$env:OATHLOCK_AGENT_KIND="\$\{kind\}"; npx oathlock init/);
   const workspace = read(WORKSPACE);
-  assert.match(workspace, /setupCommand/);
-  assert.match(workspace, /Copy \$\{agentKey\} setup command/);
+  assert.match(workspace, /agent\.setupCommand/);
+  assert.match(workspace, /Copy \$\{agent\.key\} setup command/);
 });
 
 // ---------------------------------------------------------------------------
@@ -996,9 +1018,10 @@ test("the Run Passport document renders the record on the floor and as its own p
   assert.match(doc, /id="wf-passport"/);
   assert.match(doc, /sworn-record\.v1/);
   assert.match(doc, /Audit history preserved\./);
-  for (const field of ["passport_status", "verification", "changed_files", "human_review", "latest_session_id"]) {
+  for (const field of ["verification", "changed_files", "human_review", "latest_session_id"]) {
     assert.match(doc, new RegExp(field), `passport field ${field} must render`);
   }
+  assert.match(runPage, /passport\.passport_status/);
   // The full record page is owner-scoped and 404s outside the user's runs.
   assert.match(runPage, /loadRunPassportForUser/);
   assert.match(runPage, /notFound\(\)/);

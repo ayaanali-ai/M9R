@@ -93,8 +93,9 @@ Installs a managed instruction block so the **connected agent uses OathLock
 during normal repo tasks** — you don't have to say "use OathLock" in every
 prompt. The block tells the agent to verify the connection (`doctor`), load
 rules, start or attach to a controlled run, check the inbox, prepare a redacted
-evidence summary, and set the run to waiting for human review. It never contains
-tokens or local config.
+`OathLock Evidence Draft`, and set the run to waiting for human review. The
+draft includes the actual verification commands and results, changed files,
+limitations, and a sensitive-data check. It never contains tokens or local config.
 
 The approved connection's stored agent kind is authoritative — a conflicting
 `--agent-kind` fails instead of changing attribution.
@@ -115,6 +116,12 @@ npx --yes oathlock@latest bootstrap remove               # remove only the manag
 
 `bootstrap` is idempotent: it updates its own managed block in place, never
 duplicates it, and preserves user-authored content around it byte-for-byte.
+
+For every governed task, the agent displays the structured evidence draft in its
+final response automatically. A human reviews and approves that exact draft.
+Only after approval may the agent create an untracked temporary file and run
+`submit-session <file> --approved`; OathLock records the materially matching
+draft at that point. The agent cannot approve or record its own draft.
 
 **Honest limitation:** OathLock does not intercept arbitrary external agent
 sessions. Automatic behavior depends on the supported agent reading the

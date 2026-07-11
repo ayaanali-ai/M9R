@@ -27,41 +27,44 @@ export default function HelpPage() {
   return (
     <>
       <PageHeader
-        eyebrow="Workspace"
+        eyebrow="Registry"
         title="Help"
         description="How OathLock works, what to submit, and where the review boundary sits."
       />
 
-      <section className="mt-7 rounded-lg border border-[color:var(--ol-border-default)] bg-[color:var(--ol-surface-2)] p-5 sm:p-6">
-        <p className="text-[10px] font-semibold uppercase tracking-[0.18em] text-[color:var(--ol-accent)]">
-          How OathLock works
-        </p>
-        <h2 className="mt-2 text-lg font-semibold tracking-tight text-zinc-100">
+      {/* Lead frame — the loop, stated once. Hairline register, no card. */}
+      <section className="mt-7 border border-[color:var(--ol-border-default)] bg-[color:var(--ol-surface-1)] p-5 sm:p-6" style={{ borderRadius: 2 }}>
+        <p className="bs-micro">How OathLock works</p>
+        <h2 className="mt-2 font-display text-lg font-semibold tracking-tight text-[color:var(--ol-text-primary)]">
           Rules before the run. Evidence after the run.
         </h2>
-        <p className="mt-2 max-w-2xl text-sm leading-6 text-zinc-400">
+        <p className="mt-2 max-w-2xl text-sm leading-6 text-[color:var(--ol-text-secondary)]">
           Follow the seeded flow from active repo rules through controlled handoff, approved evidence,
           a Run Passport, run comparison, and a human review decision.
         </p>
-        <p className="mt-5 border-l-2 border-[color:var(--ol-accent)] bg-black/10 px-4 py-3 text-xs leading-6 text-zinc-500">
+        <p className="mt-5 border-l-2 border-[color:var(--accent)] bg-[color:var(--ol-surface-2)] px-4 py-3 text-xs leading-6 text-[color:var(--ol-text-muted)]">
           Start with Rules, inspect the controlled run, review submitted evidence and the Run Passport, then make a human review decision.
         </p>
       </section>
 
-      <div className="mt-5 grid gap-4 lg:grid-cols-2">
-        {helpItems.map((item) => (
+      {/* Q&A — a ruled ledger of rows, not a grid of cards. */}
+      <div className="mt-6 border border-[color:var(--ol-border-subtle)] bg-[color:var(--ol-surface-1)]" style={{ borderRadius: 2 }}>
+        {helpItems.map((item, i) => (
           <section
             key={item.question}
-            className="rounded-lg border border-[color:var(--ol-border-subtle)] bg-[color:var(--ol-surface-2)] p-5"
+            className="grid gap-1 px-5 py-4 sm:grid-cols-[1fr_1.4fr] sm:gap-6"
+            style={{ borderTop: i === 0 ? undefined : "1px solid var(--ol-border-subtle)" }}
           >
-            <h2 className="text-sm font-semibold text-zinc-200">{item.question}</h2>
-            <p className="mt-2 text-xs leading-6 text-zinc-500">{item.answer}</p>
+            <h2 className="text-sm font-semibold text-[color:var(--ol-text-primary)]">{item.question}</h2>
+            <p className="text-xs leading-6 text-[color:var(--ol-text-muted)]">{item.answer}</p>
           </section>
         ))}
       </div>
 
-      <p className="mt-5 border-l-2 border-[color:var(--ol-accent)] bg-black/10 px-4 py-3 text-xs leading-6 text-zinc-500">
-        OathLock records rules, evidence, and review decisions. It does not prove code correctness.
+      <p className="mt-6 flex items-center gap-3 border-t border-[color:var(--ol-border-subtle)] pt-4 font-mono text-[10px] uppercase tracking-[0.14em] text-[color:var(--ol-text-faint)]">
+        <span>OATHLOCK · SWORN-RECORD.V1</span>
+        <span aria-hidden>·</span>
+        <span>Records rules, evidence, and review decisions — not code correctness.</span>
       </p>
     </>
   );

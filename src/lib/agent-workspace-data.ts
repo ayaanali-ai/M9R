@@ -18,6 +18,7 @@
  */
 
 import type { ConnectionLiveness } from "@/lib/agent-dashboard-presenter";
+import type { PassportStatus, RunPassport } from "@/lib/run-passport-service";
 
 export const AGENT_KINDS = [
   { key: "claude-code", label: "Claude Code", initial: "C" },
@@ -57,6 +58,8 @@ export interface WsConnection {
   repo_hint: string | null;
   last_seen_at: string | null;
   liveness: ConnectionLiveness;
+  /** Active connections can start work; revoked rows remain readable for history. */
+  status?: string;
 }
 
 export interface WsRun {
@@ -86,6 +89,88 @@ function runIsFresh(run: WsRun, nowMs: number): boolean {
   return activityMs > 0 && nowMs - activityMs <= CURRENT_RUN_STALE_AFTER_MS;
 }
 
+export type RunDisplayState =
+  | "active"
+  | "waiting_for_agent_evidence"
+  | "evidence_ready"
+  | "review_needed"
+  | "reviewed"
+  | "needs_follow_up"
+  | "not_accepted"
+  | "stale"
+  | "revoked";
+
+export type RunPipelineStage = "working" | "evidence" | "approval" | "record";
+export type RunConnectionState = "active" | "revoked" | "unavailable";
+export type RunReviewDecision = Exclude<RunPassport["human_review"]["decision"], null>;
+
+export interface RunDisplayStateView {
+  state: RunDisplayState;
+  label: string;
+  tone: "ok" | "warn" | "neutral" | "danger";
+  stage: RunPipelineStage;
+}
+
+export interface RunDisplayStateInput {
+  run: WsRun;
+  evidence: {
+    /** The recorded agent-evidence session, if one exists. */
+    sessionId: string | null;
+    /** Whether the evidence has the existing human-approval marker. */
+    approved: boolean;
+  };
+  passport: { status: PassportStatus | null } | null;
+  review: { decision: RunReviewDecision | null } | null;
+  connection: { status: RunConnectionState };
+  /** True only when selectCurrentRun chose this run for its active connection. */
+  isCurrentRun: boolean;
+  nowMs?: number;
+}
+
+const RUN_DISPLAY_STATES: Record<RunDisplayState, Omit<RunDisplayStateView, "state">> = {
+  active: { label: "Active", tone: "ok", stage: "working" },
+  waiting_for_agent_evidence: { label: "Waiting for agent evidence", tone: "warn", stage: "evidence" },
+  evidence_ready: { label: "Evidence ready", tone: "warn", stage: "approval" },
+  review_needed: { label: "Review needed", tone: "warn", stage: "approval" },
+  reviewed: { label: "Reviewed", tone: "ok", stage: "record" },
+  needs_follow_up: { label: "Needs follow-up", tone: "warn", stage: "record" },
+  not_accepted: { label: "Not accepted", tone: "danger", stage: "record" },
+  stale: { label: "Stale", tone: "warn", stage: "evidence" },
+  revoked: { label: "Revoked", tone: "neutral", stage: "record" },
+};
+
+function runDisplayState(state: RunDisplayState): RunDisplayStateView {
+  return { state, ...RUN_DISPLAY_STATES[state] };
+}
+
+/**
+ * The single display-state classifier for Agent Workspace run records.
+ *
+ * Review records win over connection state so revoking a connection never
+ * erases the meaning of historical evidence or a saved human decision. Active
+ * is deliberately narrow: it requires the selected current run, an active
+ * connection, a live run status, and activity within the existing stale window.
+ */
+export function deriveRunDisplayState(input: RunDisplayStateInput): RunDisplayStateView {
+  const decision = input.review?.decision;
+  if (decision === "reviewed") return runDisplayState("reviewed");
+  if (decision === "needs_follow_up") return runDisplayState("needs_follow_up");
+  if (decision === "not_accepted") return runDisplayState("not_accepted");
+
+  const evidenceRecorded = Boolean(input.evidence.sessionId || input.run.latest_session_id);
+  const evidenceApproved = input.evidence.approved
+    || input.passport?.status === "review_ready"
+    || input.passport?.status === "needs_review";
+  if (evidenceApproved) return runDisplayState("review_needed");
+  if (evidenceRecorded) return runDisplayState("evidence_ready");
+
+  const live = LIVE_RUN_STATUSES.has(input.run.status.toLowerCase());
+  if (input.connection.status === "revoked" && live) return runDisplayState("revoked");
+  if (live && !runIsFresh(input.run, input.nowMs ?? Date.now())) return runDisplayState("stale");
+  if (input.isCurrentRun && input.connection.status === "active" && live) return runDisplayState("active");
+  return runDisplayState("waiting_for_agent_evidence");
+}
+
 export function selectCurrentRun(
   runs: WsRun[],
   options: { nowMs?: number; agentConnected: boolean },
@@ -95,35 +180,6 @@ export function selectCurrentRun(
   return [...runs]
     .filter((run) => LIVE_RUN_STATUSES.has(run.status) && !run.latest_session_id && runIsFresh(run, nowMs))
     .sort((a, b) => runActivityMs(b) - runActivityMs(a))[0] ?? null;
-}
-
-export interface RunDisplayStatus {
-  label: "Active" | "Waiting" | "Stale" | "Previous" | "Review ready" | "Completed" | "Failed" | "Cancelled" | "Disconnected";
-  tone: "ok" | "warn" | "neutral" | "danger";
-}
-
-export function runDisplayStatus(
-  run: WsRun,
-  options: { currentRunId: string | null; agentConnected: boolean; nowMs?: number },
-): RunDisplayStatus {
-  const status = run.status.toLowerCase();
-  const nowMs = options.nowMs ?? Date.now();
-  if (run.latest_session_id) return { label: "Review ready", tone: "ok" };
-  if (status === "failed" || status === "error") return { label: "Failed", tone: "danger" };
-  if (status === "cancelled") return { label: "Cancelled", tone: "neutral" };
-  if (!options.agentConnected || status === "disconnected" || status === "stopped") {
-    return { label: "Disconnected", tone: "neutral" };
-  }
-  if (status === "completed" || status === "submitted" || status === "done") {
-    return { label: "Completed", tone: "neutral" };
-  }
-  if (LIVE_RUN_STATUSES.has(status) && !runIsFresh(run, nowMs)) return { label: "Stale", tone: "warn" };
-  if (run.id === options.currentRunId) {
-    return status === "waiting_for_human" || status === "waiting"
-      ? { label: "Waiting", tone: "warn" }
-      : { label: "Active", tone: "ok" };
-  }
-  return { label: "Previous", tone: "neutral" };
 }
 
 export interface WsSession {
@@ -173,6 +229,7 @@ export interface AgentView {
   workspaceId: string | null;
   setupCommand: string;
   connected: boolean;
+  connectionStatus?: RunConnectionState;
   liveness: ConnectionLiveness | "none";
   repoHint: string | null;
   lastSeenAt: string | null;
@@ -295,14 +352,16 @@ export function buildAgentViews(input: {
     const activeRulesCount = conn
       ? input.activeRules.filter((r) => r.workspaceId === conn.workspace_id && r.status === "active").length
       : 0;
+    const connectionActive = conn ? (conn.status === "active" || !conn.status) : false;
     return {
       key,
       label,
       initial,
-      connectionId: conn?.id ?? null,
+      connectionId: connectionActive && conn ? conn.id : null,
       workspaceId: conn?.workspace_id ?? null,
       setupCommand: setupCommandFor(key),
-      connected: Boolean(conn),
+      connected: connectionActive,
+      connectionStatus: conn?.status === "revoked" ? "revoked" : conn ? "active" : "unavailable",
       liveness: conn ? conn.liveness : "none",
       repoHint: conn?.repo_hint ?? null,
       lastSeenAt: conn?.last_seen_at ?? null,

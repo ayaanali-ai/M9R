@@ -3,6 +3,7 @@
 import { useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
+import type { RunDisplayStateView } from "@/lib/agent-workspace-data";
 import type { RunPassport } from "@/lib/run-passport-service";
 
 /**
@@ -17,36 +18,17 @@ import type { RunPassport } from "@/lib/run-passport-service";
 
 export type PassportDecision = Exclude<RunPassport["human_review"]["decision"], null>;
 
-export const PASSPORT_DECISION_LABEL: Record<PassportDecision, string> = {
-  reviewed: "Reviewed",
-  needs_follow_up: "Needs follow-up",
-  not_accepted: "Not accepted",
-};
-
-export interface PassportDocState {
-  label: string;
-  tone: "neutral" | "ok" | "warn" | "danger";
-}
-
-export function passportDocState(passport: RunPassport | null): PassportDocState {
-  const decision = passport?.human_review.decision;
-  if (decision === "reviewed") return { label: "Reviewed", tone: "ok" };
-  if (decision === "needs_follow_up") return { label: "Needs follow-up", tone: "warn" };
-  if (decision === "not_accepted") return { label: "Not accepted", tone: "danger" };
-  if (!passport) return { label: "Passport incomplete", tone: "neutral" };
-  if (passport.passport_status === "blocked_or_failed") return { label: "Blocked / failed", tone: "danger" };
-  if (passport.passport_status === "needs_review") return { label: "Needs follow-up", tone: "warn" };
-  if (passport.passport_status === "review_ready") return { label: "Ready for review", tone: "ok" };
-  return { label: "Passport incomplete", tone: "neutral" };
-}
-
 const STATE_COPY: Record<string, string> = {
   "Passport incomplete": "Passport incomplete. Agent evidence has not been approved yet.",
-  "Ready for review": "Ready for review. Approved agent evidence recorded.",
+  Active: "Active. The current controlled run is within its freshness window.",
+  "Waiting for agent evidence": "Waiting for agent evidence. Ask the agent to prepare a redacted evidence summary.",
+  "Evidence ready": "Evidence ready. Human approval is still required before review.",
+  "Review needed": "Review needed. Approved agent evidence is ready for a human decision.",
   Reviewed: "Reviewed. This run is part of the review record.",
   "Needs follow-up": "Needs follow-up. Ask the agent for clearer evidence or start a follow-up run.",
   "Not accepted": "Not accepted. Audit history preserved.",
-  "Blocked / failed": "Blocked or failed. Review the verification signals before trusting this run.",
+  Stale: "Stale. This run is outside the current-run freshness window.",
+  Revoked: "Revoked. Historical evidence and review decisions remain preserved.",
 };
 
 function shortId(id: string) {
@@ -58,6 +40,7 @@ export default function RunPassportDocument({
   taskTitle,
   agentLabel,
   passport,
+  displayState,
   rulesLoadedFallback,
   variant,
   highlighted = false,
@@ -68,6 +51,8 @@ export default function RunPassportDocument({
   taskTitle: string | null;
   agentLabel: string;
   passport: RunPassport | null;
+  /** Shared Agent Workspace run state; no local status remapping. */
+  displayState?: RunDisplayStateView | null;
   rulesLoadedFallback: number;
   variant: "panel" | "page";
   highlighted?: boolean;
@@ -78,7 +63,7 @@ export default function RunPassportDocument({
   const [busyDecision, setBusyDecision] = useState<PassportDecision | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [justStamped, setJustStamped] = useState(false);
-  const state = passportDocState(passport);
+  const state = displayState ?? { label: "Passport incomplete", tone: "neutral" as const };
   const verificationSignals = passport
     ? [
         ...passport.evidence.verification.tests,
@@ -179,7 +164,7 @@ export default function RunPassportDocument({
               label="Human Review"
               value={
                 passport?.human_review.decision
-                  ? PASSPORT_DECISION_LABEL[passport.human_review.decision]
+                  ? state.label
                   : "Human approval required before this becomes part of the review record"
               }
               tone={passport?.human_review.decision === "reviewed" ? "ok" : passport?.human_review.decision ? "warn" : "pending"}
@@ -226,6 +211,21 @@ export default function RunPassportDocument({
               {error && <p role="alert" className="mt-2 text-[12px] text-[color:var(--ol-danger)]">{error}</p>}
             </div>
           )}
+
+          <div className="bs-titleblock" aria-label="Record title block">
+            <div>
+              <span className="bs-micro">Record</span>
+              <b>SWORN-RECORD.V1</b>
+            </div>
+            <div>
+              <span className="bs-micro">Sheet</span>
+              <b>1 / 1</b>
+            </div>
+            <div>
+              <span className="bs-micro">Rev</span>
+              <b>{passport?.human_review.decision ? "A" : "—"}</b>
+            </div>
+          </div>
 
           <footer className="wf-passport-foot">
             <span className="ol-mono">Audit history preserved.</span>

@@ -17,7 +17,7 @@ export default async function ProjectsPage() {
   return (
     <>
       <PageHeader
-        eyebrow="Workspace"
+        eyebrow="Registry"
         title="Projects"
         description="Create, switch, and manage the projects your traces and rules live in."
       />
