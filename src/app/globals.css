@@ -179,6 +179,8 @@
 .ol-lozenge--danger { color: var(--ol-danger); }
 .ol-lozenge--info { color: var(--ol-info); }
 .ol-lozenge--muted { color: var(--ol-text-faint); }
+/* Stale reads as gone dead, not as a warning — dead steel, not amber. */
+.ol-lozenge--stale { color: var(--ol-text-faint); }
 
 /* Button — four roles, one accent. `primary` is maroon and reserved for
    promote/brand (at most one per view); everything else is quiet. `danger` is
@@ -1370,7 +1372,7 @@ html {
 .auth-oauth-grid {
   margin-top: 1.1rem;
   display: grid;
-  grid-template-columns: repeat(3, 1fr);
+  grid-template-columns: repeat(2, 1fr);
   gap: 0.5rem;
 }
 
@@ -4077,9 +4079,9 @@ html.lp-js .lp-reveal.lp-in { opacity: 1; transform: none; }
   --wf-signal: #d6aa5d;   /* amber — exactly one focal use per screen */
   --wf-live: #4bbf7b;     /* green — live / reviewed */
   --wf-alarm: #e5484d;    /* red — failed / revoked */
-  --wf-paper: #ece9e2;    /* the Run Passport sheet */
-  --wf-paper-ink: #1c1b19;
-  --wf-paper-rule: rgba(28, 27, 25, 0.16);
+  --wf-paper: #191a17;    /* the Run Passport sheet */
+  --wf-paper-ink: #f4f4f2;
+  --wf-paper-rule: rgba(236, 233, 226, 0.16);
 }
 
 /* Atmosphere — one anchored glow, fine grain, vignette. No ambient motion. */
@@ -4210,6 +4212,9 @@ html.lp-js .lp-reveal.lp-in { opacity: 1; transform: none; }
 .wf-bay { border-top: 1px solid var(--wf-hairline, var(--ol-border-subtle)); }
 .wf-bay:first-child { border-top: 0; }
 .wf-bay[data-attention="true"] { background: color-mix(in srgb, var(--wf-signal, #d6aa5d) 4%, transparent); }
+/* Working bay glows green (live), never amber — amber is reserved for the
+   Decision bay's "waiting on a human" signal per the locked semantics. */
+.wf-bay[data-live="true"] { background: color-mix(in srgb, var(--wf-live, #4bbf7b) 4%, transparent); }
 .wf-bay-head {
   display: flex;
   align-items: center;
@@ -4259,6 +4264,9 @@ html.lp-js .lp-reveal.lp-in { opacity: 1; transform: none; }
   .wf-workspace-grid { grid-template-columns: minmax(0, 1fr) 400px; }
 }
 .wf-zone-label--attention { color: var(--ol-warn); }
+.wf-zone-label--live { display: inline-flex; align-items: center; color: var(--wf-live, var(--ol-ok)); }
+/* Elapsed clock inline in a strip's meta line (vs. block in the hero). */
+.wf-strip .wf-elapsed { display: inline; margin-top: 0; font-size: inherit; color: inherit; }
 
 /* Hero run — the active agent process. Elevated slab, not a card. */
 .wf-hero {
@@ -4274,6 +4282,7 @@ html.lp-js .lp-reveal.lp-in { opacity: 1; transform: none; }
 }
 .wf-hero[data-state="warn"] { border-color: color-mix(in srgb, var(--ol-warn) 32%, var(--ol-border-subtle)); }
 .wf-hero[data-state="danger"] { border-color: color-mix(in srgb, var(--ol-danger) 32%, var(--ol-border-subtle)); }
+.wf-hero[data-state="stale"] { border-color: var(--ol-border-default); }
 
 .wf-hero-state-label {
   display: inline-block;
@@ -4295,6 +4304,7 @@ html.lp-js .lp-reveal.lp-in { opacity: 1; transform: none; }
 .wf-hero-state-label--warn { color: var(--ol-warn); }
 .wf-hero-state-label--danger { color: var(--ol-danger); }
 .wf-hero-state-label--neutral { color: var(--ol-text-muted); }
+.wf-hero-state-label--stale { color: var(--ol-text-faint); }
 
 .wf-live { position: relative; padding-left: 0.9rem; }
 .wf-live::before {
@@ -4334,10 +4344,18 @@ html.lp-js .lp-reveal.lp-in { opacity: 1; transform: none; }
 .wf-stage + .wf-stage::before {
   content: "";
   flex: 1 1 1.25rem;
-  height: 1px;
+  height: 1.5px;
   min-width: 0.75rem;
   margin-right: 0.45rem;
   background: var(--ol-border-subtle);
+  transition: background 200ms ease;
+}
+/* The rail behind a reached stage (done or active) reads as traveled;
+   same selector shape as the base rule so it wins on source order, not a
+   specificity hack. */
+.wf-stage + .wf-stage--done::before,
+.wf-stage + .wf-stage--active::before {
+  background: var(--ol-text-secondary);
 }
 .wf-stage:not(:last-child) { padding-right: 0.45rem; }
 .wf-stage-marker {
@@ -4347,6 +4365,7 @@ html.lp-js .lp-reveal.lp-in { opacity: 1; transform: none; }
   border-radius: 999px;
   border: 2px solid var(--ol-border-strong);
   background: transparent;
+  transition: background 200ms ease, border-color 200ms ease, box-shadow 200ms ease;
 }
 .wf-stage--done .wf-stage-marker {
   background: var(--ol-text-faint);
@@ -4472,14 +4491,14 @@ details.wf-fold > div { padding: 0.25rem 0.8rem 0.8rem; }
   border-radius: 3px;
   background:
     linear-gradient(180deg, rgba(236, 233, 226, 0.05), transparent 110px),
-    #191a17;
-  color: var(--wf-steel-050, #f4f4f2);
+    var(--wf-paper, #191a17);
+  color: var(--wf-paper-ink, #f4f4f2);
   padding: 1rem 1.1rem 0.9rem;
   outline: none;
   box-shadow:
     inset 0 1px 0 rgba(255, 255, 255, 0.05),
     0 18px 44px rgba(0, 0, 0, 0.5);
-  transition: box-shadow 200ms ease;
+  transition: box-shadow 200ms ease, background 160ms ease, color 160ms ease;
 }
 /* Paper grain — a faint fibrous texture so the sheet reads as material. */
 .wf-passport::before {
@@ -4492,6 +4511,25 @@ details.wf-fold > div { padding: 0.25rem 0.8rem 0.8rem; }
   background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='140' height='140'%3E%3Cfilter id='p'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.8' numOctaves='2' stitchTiles='stitch'/%3E%3CfeColorMatrix type='matrix' values='0 0 0 0 1 0 0 0 0 1 0 0 0 0 0.9 0 0 0 0.045 0'/%3E%3C/filter%3E%3Crect width='140' height='140' filter='url(%23p)'/%3E%3C/svg%3E");
 }
 .wf-passport > * { position: relative; }
+/* Corner rivets — small hardware details so the sheet reads as a bound
+   report cover, not a plain rounded box. Tone derives from the ink so it
+   adapts correctly in both day and night. */
+.wf-passport::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  border-radius: 3px;
+  background-image:
+    radial-gradient(circle at 35% 35%, color-mix(in srgb, var(--wf-paper-ink, #f4f4f2) 60%, transparent) 0 42%, transparent 43%),
+    radial-gradient(circle at 35% 35%, color-mix(in srgb, var(--wf-paper-ink, #f4f4f2) 60%, transparent) 0 42%, transparent 43%),
+    radial-gradient(circle at 35% 35%, color-mix(in srgb, var(--wf-paper-ink, #f4f4f2) 60%, transparent) 0 42%, transparent 43%),
+    radial-gradient(circle at 35% 35%, color-mix(in srgb, var(--wf-paper-ink, #f4f4f2) 60%, transparent) 0 42%, transparent 43%);
+  background-size: 6px 6px;
+  background-repeat: no-repeat;
+  background-position: 8px 8px, calc(100% - 8px) 8px, 8px calc(100% - 8px), calc(100% - 8px) calc(100% - 8px);
+  opacity: 0.4;
+}
 .wf-passport--page { padding: 1.6rem 1.8rem 1.2rem; }
 .wf-passport--focus {
   box-shadow: 0 0 0 2px var(--wf-seal, var(--ol-accent)), 0 18px 44px rgba(0, 0, 0, 0.5);
@@ -4590,6 +4628,7 @@ details.wf-fold > div { padding: 0.25rem 0.8rem 0.8rem; }
 .wf-stamp--ok { border-color: color-mix(in srgb, var(--wf-live, #4bbf7b) 75%, transparent); color: var(--wf-live, #4bbf7b); }
 .wf-stamp--warn { border-color: color-mix(in srgb, var(--wf-signal, #d6aa5d) 75%, transparent); color: var(--wf-signal, #d6aa5d); }
 .wf-stamp--danger { border-color: color-mix(in srgb, var(--wf-alarm, #e5484d) 75%, transparent); color: var(--wf-alarm, #e5484d); }
+.wf-stamp--stale { border-color: color-mix(in srgb, var(--ol-text-faint) 75%, transparent); color: var(--ol-text-faint); }
 .wf-stamp--in { animation: wf-stamp-in 360ms cubic-bezier(0.2, 1.4, 0.4, 1); }
 @keyframes wf-stamp-in {
   0% { transform: rotate(1.5deg) scale(1.6); opacity: 0; }
@@ -4653,7 +4692,16 @@ details.wf-fold > div { padding: 0.25rem 0.8rem 0.8rem; }
   .wf-stamp--in { animation: none; }
 }
 
-/* Collapsible command sidebar — labels fold away, marks and dots remain. */
+/* Collapsible command sidebar — an explicit arrow collapses it; the seal
+   itself (shown alone once collapsed) is the one-click way back out. */
+.product-brand {
+  cursor: pointer;
+  border: 0;
+  background: transparent;
+  text-align: left;
+  transition: background-color 120ms ease;
+}
+.product-brand:hover { background: var(--ol-surface-2); }
 .product-collapse-btn {
   display: none;
   align-items: center;
@@ -4662,7 +4710,7 @@ details.wf-fold > div { padding: 0.25rem 0.8rem 0.8rem; }
   height: 1.6rem;
   margin-left: auto;
   border: 1px solid transparent;
-  border-radius: 5px;
+  border-radius: 2px;
   color: var(--ol-text-faint);
   transition: color 120ms ease, border-color 120ms ease;
 }
@@ -4671,23 +4719,41 @@ details.wf-fold > div { padding: 0.25rem 0.8rem 0.8rem; }
   .product-collapse-btn { display: inline-flex; }
   .product-shell--collapsed .product-sidebar { width: 3.6rem; padding-inline: 0.45rem; }
   .product-shell--collapsed .product-main-frame { padding-left: 3.6rem; }
+  .product-shell--collapsed .product-brand { justify-content: center; padding-inline: 0; }
   .product-shell--collapsed .product-brand span,
-  .product-shell--collapsed .product-nav a span:not(.product-nav-indicator),
+  .product-shell--collapsed .product-nav-item-label,
   .product-shell--collapsed .product-nav-label,
-  .product-shell--collapsed .product-account span,
+  .product-shell--collapsed .product-account-email,
+  .product-shell--collapsed .product-signout,
   .product-shell--collapsed .product-sidebar .product-workspace-switcher { display: none; }
+  .product-shell--collapsed .product-account { justify-content: center; padding-inline: 0; }
   .product-shell--collapsed .product-nav a { justify-content: center; padding-inline: 0; }
   .product-shell--collapsed .wf-agent-picker { margin-inline: 0; border-left: 0; padding-left: 0; }
-  .product-shell--collapsed .wf-agent-picker .wf-micro { display: none; }
+  .product-shell--collapsed .wf-agent-picker .wf-micro,
+  .product-shell--collapsed .wf-agent-picker-label,
+  .product-shell--collapsed .wf-agent-dot { display: none; }
   .product-shell--collapsed .wf-agent-picker a { justify-content: center; padding-inline: 0; }
-  .product-shell--collapsed .wf-agent-picker a > span:last-child { display: none; }
 }
 
 /* Sidebar agent picker — the live AGENTS section under The Watchfloor. */
 .wf-agent-picker {
+  position: relative;
   margin: 0.15rem 0.5rem 0.35rem 1.1rem;
   border-left: 1px solid var(--wf-hairline, var(--ol-border-subtle));
   padding-left: 0.55rem;
+}
+/* Raking scanlines — a faint directional hatch behind the agent dock,
+   fading toward the corner. Texture, not a device with a "target". */
+.wf-agent-picker::before {
+  content: "";
+  position: absolute;
+  z-index: -1;
+  inset: -0.6rem -0.75rem -0.35rem -1.1rem;
+  pointer-events: none;
+  background-image: repeating-linear-gradient(115deg, transparent 0 16px, var(--wf-hairline-strong, var(--ol-border-strong)) 16px 17px, transparent 17px 32px);
+  mask-image: linear-gradient(to bottom right, black, transparent 65%);
+  -webkit-mask-image: linear-gradient(to bottom right, black, transparent 65%);
+  opacity: 0.6;
 }
 .wf-agent-picker a {
   display: flex;
@@ -4842,6 +4908,9 @@ details.wf-fold > div { padding: 0.25rem 0.8rem 0.8rem; }
   --bs-mono: var(--wf-mono, var(--font-geist-mono));
 }
 .wf-root[data-bs-mode="day"] {
+  /* Pure Defense — bone day. No local --accent override: the dashboard
+     inherits the same hardened oxblood (#9c2130) the homepage already
+     uses, so the two never drift apart again. */
   --bs-bg: #f2efe8;
   --bs-p1: #ece8df;
   --bs-p2: #e6e1d6;
@@ -4899,6 +4968,9 @@ details.wf-fold > div { padding: 0.25rem 0.8rem 0.8rem; }
   --wf-signal: #9a6b00;
   --wf-live: #1f7a4d;
   --wf-alarm: #b3261e;
+  --wf-paper: #ece9e2;
+  --wf-paper-ink: #1c1b19;
+  --wf-paper-rule: rgba(28, 27, 25, 0.16);
 
   /* Tailwind v4 utilities resolve through --color-*; inverting the zinc scale
      here converts every hardcoded zinc/white text call site to ink on bone
@@ -4993,11 +5065,15 @@ details.wf-fold > div { padding: 0.25rem 0.8rem 0.8rem; }
 .wf-root[data-bs-mode="day"] .wf-stamp--ok { border-color: color-mix(in srgb, var(--wf-live) 75%, transparent); color: var(--wf-live); }
 .wf-root[data-bs-mode="day"] .wf-stamp--warn { border-color: color-mix(in srgb, var(--wf-signal) 75%, transparent); color: var(--wf-signal); }
 .wf-root[data-bs-mode="day"] .wf-stamp--danger { border-color: color-mix(in srgb, var(--wf-alarm) 75%, transparent); color: var(--wf-alarm); }
+.wf-root[data-bs-mode="day"] .wf-stamp--stale { border-color: color-mix(in srgb, var(--ol-text-faint) 75%, transparent); color: var(--ol-text-faint); }
 .wf-root[data-bs-mode="night"] {
-  --bs-bg: #050607;
-  --bs-p1: #0a0c0e;
-  --bs-p2: #0f1114;
-  --bs-p3: #14171b;
+  /* Pure Defense — blacksite, on the homepage's own tokens exactly
+     (#0a0b0d / #0f1114 / #14171c, #9c2130 oxblood). No local --accent
+     override here either. */
+  --bs-bg: #0a0b0d;
+  --bs-p1: #0f1114;
+  --bs-p2: #14171c;
+  --bs-p3: #1a1e24;
   --bs-line: #1b1f24;
   --bs-line-2: #262b31;
   --bs-t1: #e9ebed;
@@ -5008,13 +5084,13 @@ details.wf-fold > div { padding: 0.25rem 0.8rem 0.8rem; }
   --bs-green: #3fcf8e;
   --bs-red: #e5484d;
   --bs-invert: #e9ebed;
-  --bs-invert-t: #0a0c0e;
+  --bs-invert-t: #0a0b0d;
 
-  /* Legacy token remap — Night Watch. */
-  --ol-surface-0: #050607;
-  --ol-surface-1: #0a0c0e;
-  --ol-surface-2: #0f1114;
-  --ol-surface-3: #14171b;
+  /* Legacy token remap — blacksite night. */
+  --ol-surface-0: #0a0b0d;
+  --ol-surface-1: #0f1114;
+  --ol-surface-2: #14171c;
+  --ol-surface-3: #1a1e24;
   --ol-border-subtle: #1b1f24;
   --ol-border-default: #262b31;
   --ol-border-strong: #343a42;
@@ -5036,6 +5112,9 @@ details.wf-fold > div { padding: 0.25rem 0.8rem 0.8rem; }
   --wf-signal: #ffb224;
   --wf-live: #3fcf8e;
   --wf-alarm: #e5484d;
+  --wf-paper: #191a17;
+  --wf-paper-ink: #f4f4f2;
+  --wf-paper-rule: rgba(236, 233, 226, 0.05);
 }
 .wf-root .product-shell,
 .wf-root .product-sidebar,
@@ -5080,6 +5159,119 @@ details.wf-fold > div { padding: 0.25rem 0.8rem 0.8rem; }
 /* Section titles read as mono micro-labels + display line, kit-style. */
 .wf-root .workspace-eyebrow {
   font-family: var(--bs-mono, var(--font-geist-mono)), monospace;
+}
+
+/* ---------------------------------------------------------------------------
+ * Shell hard-edge pass — the sidebar/topbar chrome (nav items, avatars, the
+ * workspace switcher, popovers, badges) drops every soft/pill radius down to
+ * the kit's 2px instrument corner. Only literal circles that are circles by
+ * functional convention (the toggle switch, the mini spinner, agent-status
+ * dots) stay round.
+ * ------------------------------------------------------------------------- */
+.wf-root .product-nav a,
+.wf-root .product-mobile-nav a,
+.wf-root .product-account,
+.wf-root .product-brand,
+.wf-root .product-avatar,
+.wf-root .topbar-avatar,
+.wf-root .settings-avatar,
+.wf-root .account-popover-avatar,
+.wf-root .workspace-switcher,
+.wf-root .workspace-switcher-mark,
+.wf-root .workspace-switcher-mark-sm,
+.wf-root .popover-menu,
+.wf-root .popover-item,
+.wf-root .popover-item-glyph,
+.wf-root .settings-chip,
+.wf-root .settings-chip-roadmap,
+.wf-root .settings-nav-link,
+.wf-root .ol-destructive-zone,
+.wf-root .ol-empty,
+.wf-root .ol-empty__glyph,
+.wf-root .wf-agent-picker a,
+.wf-root .sidebar-upload {
+  border-radius: 2px;
+}
+.wf-root .product-nav-indicator { border-radius: 0; }
+
+/* --- Corner-tick reticle on the active nav item (replaces the accent bar) - */
+.wf-root .product-nav a.product-nav-active {
+  position: relative;
+}
+.wf-root .product-nav a.product-nav-active::before,
+.wf-root .product-nav a.product-nav-active::after {
+  content: "";
+  position: absolute;
+  width: 6px;
+  height: 6px;
+  pointer-events: none;
+}
+.wf-root .product-nav a.product-nav-active::before {
+  top: 2px;
+  left: 2px;
+  border-top: 1.5px solid var(--accent);
+  border-left: 1.5px solid var(--accent);
+}
+.wf-root .product-nav a.product-nav-active::after {
+  bottom: 2px;
+  right: 2px;
+  border-bottom: 1.5px solid var(--accent);
+  border-right: 1.5px solid var(--accent);
+}
+
+/* --- Dashed hairlines for secondary (non-structural) dividers -------------- */
+.wf-root .popover-divider { background: none; border-top: 1px dashed var(--ol-border-default); height: 0; }
+.wf-root .product-sidebar-footer { border-top-style: dashed; }
+.wf-root .wf-agent-picker { border-left-style: dashed; }
+
+/* --- Collapsed sidebar: icon rail + hover tooltips -------------------------
+   Only active once .product-shell--collapsed folds the labels away (>=1024px,
+   see the collapse block above); the tooltip reads the same label text via
+   data-tip so it never drifts out of sync with the visible nav. */
+.product-shell--collapsed [data-tip] { position: relative; }
+.product-shell--collapsed [data-tip]:hover::after,
+.product-shell--collapsed [data-tip]:focus-visible::after {
+  content: attr(data-tip);
+  position: absolute;
+  left: calc(100% + 0.6rem);
+  top: 50%;
+  transform: translateY(-50%);
+  z-index: 70;
+  white-space: nowrap;
+  pointer-events: none;
+  border: 1px solid var(--ol-border-strong);
+  border-radius: 2px;
+  background: var(--ol-surface-3);
+  color: var(--ol-text-primary);
+  padding: 0.25rem 0.55rem;
+  font-family: var(--bs-mono, var(--font-geist-mono)), monospace;
+  font-size: 11px;
+  box-shadow: var(--ol-elevation-2);
+  animation: bs-palette-enter 100ms var(--ease-out-ui) both;
+}
+@media (prefers-reduced-motion: reduce) {
+  .product-shell--collapsed [data-tip]:hover::after,
+  .product-shell--collapsed [data-tip]:focus-visible::after { animation: none; }
+}
+
+/* --- Agent connection-status LED on sidebar agent rows ---------------------- */
+.wf-agent-dot {
+  display: inline-block;
+  width: 5px;
+  height: 5px;
+  flex: none;
+  margin-left: auto;
+  border-radius: 50%;
+  background: var(--ol-text-faint);
+}
+.wf-agent-dot[data-connected="true"] { background: var(--ol-border-strong); }
+.wf-agent-dot[data-live="true"] {
+  background: var(--wf-live, var(--ol-ok));
+  box-shadow: 0 0 0 0 color-mix(in srgb, var(--wf-live, var(--ol-ok)) 55%, transparent);
+  animation: bs-pulse 2.2s ease-in-out infinite;
+}
+@media (prefers-reduced-motion: reduce) {
+  .wf-agent-dot[data-live="true"] { animation: none; }
 }
 
 /* --- Kit micro-typography ------------------------------------------------ */
@@ -5261,16 +5453,15 @@ details.wf-fold > div { padding: 0.25rem 0.8rem 0.8rem; }
   justify-content: center;
   width: 30px;
   height: 30px;
-  border: 1px solid var(--bs-line-2, var(--ol-border-strong));
+  border: 0;
   border-radius: 3px;
   background: transparent;
   color: var(--bs-t2, var(--ol-text-secondary));
   cursor: pointer;
-  transition: color 120ms ease, border-color 120ms ease, background 120ms ease;
+  transition: color 120ms ease, background 120ms ease;
 }
 .bs-mode-toggle:hover {
   color: var(--bs-t1, var(--ol-text-primary));
-  border-color: var(--bs-t3, var(--ol-border-strong));
   background: var(--bs-p2, var(--ol-surface-2));
 }
 .bs-mode-toggle svg { width: 15px; height: 15px; }
@@ -5296,12 +5487,15 @@ details.wf-fold > div { padding: 0.25rem 0.8rem 0.8rem; }
   width: min(38rem, 100%);
   max-height: 86vh;
   overflow-y: auto;
+  scrollbar-width: none;
+  -ms-overflow-style: none;
   border: 1px solid var(--bs-line-2, var(--ol-border-strong));
   background: var(--bs-p1, var(--ol-surface-1));
   padding: 1.1rem 1.25rem 1.25rem;
   box-shadow: var(--ol-elevation-2);
   animation: bs-palette-enter 140ms var(--ease-out-ui) both;
 }
+.wf-handoff-dialog::-webkit-scrollbar { display: none; }
 .wf-handoff-close {
   position: absolute;
   right: 0.75rem;

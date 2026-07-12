@@ -50,6 +50,10 @@ test("the Watchfloor is live: self-refresh, tab badge, ticking clocks, opt-in no
   // Poll-refresh only while the tab is visible.
   assert.match(workspace, /document\.visibilityState === "visible"/);
   assert.match(workspace, /router\.refresh\(\)/);
+  assert.match(workspace, /visibilitychange/);
+  assert.match(workspace, /window\.addEventListener\("focus"/);
+  assert.match(workspace, /LIVE_REFRESH_INTERVAL_MS/);
+  assert.match(workspace, /IDLE_REFRESH_INTERVAL_MS/);
   // Tab title carries the pending-decision count.
   assert.match(workspace, /\(\$\{pendingDecisions\}\) OathLock — The Watchfloor/);
   // Elapsed timer on the live run and a relative-time tick.

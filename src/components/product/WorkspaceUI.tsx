@@ -83,7 +83,8 @@ export type LozengeTone =
   | "ok"
   | "warn"
   | "danger"
-  | "info";
+  | "info"
+  | "stale";
 
 const LOZENGE_CLASS: Record<LozengeTone, string> = {
   neutral: "",
@@ -97,6 +98,9 @@ const LOZENGE_CLASS: Record<LozengeTone, string> = {
   warn: "ol-lozenge--warn",
   danger: "ol-lozenge--danger",
   info: "ol-lozenge--info",
+  // Stale is an absence of freshness, not a warning — it gets a dead, muted
+  // tone distinct from "warn" (which stays reserved for "needs your decision").
+  stale: "ol-lozenge--stale",
 };
 
 /* Icon-only glyphs: one character per state; the word moves to the tooltip
@@ -111,6 +115,7 @@ const LOZENGE_GLYPH: Record<LozengeTone, string> = {
   warn: "◐",
   danger: "⚠",
   info: "◍",
+  stale: "○",
 };
 
 export function StatusLozenge({

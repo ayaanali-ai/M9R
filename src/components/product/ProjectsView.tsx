@@ -83,8 +83,8 @@ export default function ProjectsView({
     <div>
       {/* Create */}
       <div className="ol-panel p-4">
-        <h2 className="product-section-title">Create a workspace</h2>
-        <p className="mt-1 text-[color:var(--ol-text-muted)] text-[12px]">
+        <div className="bs-micro">Create a workspace</div>
+        <p className="mt-1.5 text-[13px] font-medium text-[color:var(--ol-text-primary)]">
           Group traces and rules by product, environment, or team.
         </p>
         {usageLabel && (
@@ -138,7 +138,7 @@ export default function ProjectsView({
                     <div className="truncate text-[13px] font-medium text-[color:var(--ol-text-primary)]">
                       {project.name}
                     </div>
-                    <div className="text-[11px] text-[color:var(--ol-text-muted)]">
+                    <div className="ol-mono text-[10.5px] text-[color:var(--ol-text-faint)]">
                       {project.createdAt ? `Created ${new Date(project.createdAt).toLocaleDateString()}` : "Personal workspace"}
                     </div>
                   </div>

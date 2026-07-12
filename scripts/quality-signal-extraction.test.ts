@@ -186,10 +186,29 @@ Lint result: passed
 Build: passed
 Human approval: supplied`;
   const s = extractQualitySignals(text);
-  assert.equal(s.lintResult, "passed");
-  assert.equal(s.buildResult, "passed");
+  assert.equal(s.lintResult, null);
+  assert.equal(s.buildResult, null);
   assert.equal(s.humanReviewed, true);
   assert.equal(buildMeasurabilitySummary(s).humanApproval, "supplied");
+});
+
+test("verification provenance keeps executed commands tied to observed results", () => {
+  const s = extractQualitySignals(`## Verification commands
+- npm run lint: passed, 0 errors
+- npm test exited 0
+- npm run build: failed, exit code 1`);
+  assert.deepEqual(s.verification, [
+    { kind: "lint", command: "npm run lint", result: "passed", source: "command_tied" },
+    { kind: "test", command: "npm test", result: "passed", source: "command_tied" },
+    { kind: "build", command: "npm run build", result: "failed", source: "command_tied" },
+  ]);
+});
+
+test("bare success claims are retained only as claims, never executed verification", () => {
+  const s = extractQualitySignals("Lint result: passed\nBuild: passed\nTests passed");
+  assert.deepEqual(s.verification, []);
+  assert.equal(s.lintResult, null);
+  assert.equal(s.buildResult, null);
 });
 
 test("multiline 'Human approval: supplied' is extracted", () => {

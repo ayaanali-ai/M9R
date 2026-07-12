@@ -326,4 +326,132 @@ SUPABASE_SERVICE_ROLE_KEY=...
 - Retention/deletion policy for collected traces (align `/privacy` + Supabase
   `user_settings.retention_days`)?
 - Which detectors graduate Demo → Live next, based on collected real traces?
-```
+
+---
+
+## 12. Current Watchfloor and Run Passport priorities
+
+> Added from a current-code review of the agent-native controlled-run workflow.
+> These requirements describe real product gaps in the present Watchfloor and
+> full Run Passport experience. They do not authorize unrelated redesign work.
+
+### 12.1 Preserve agent and run context when opening a full record
+
+**Problem:** The Watchfloor stores the selected agent in the `?agent=` query
+parameter, but current `Open full record`, `Open Run Passport`, and Run Ledger
+links navigate to `/dashboard/runs/[id]` without carrying that agent context.
+The full-record page also links back to `/dashboard/agents` without an agent or
+run selection. As a result, opening a full record makes the left agent rail read
+`All agents`, and returning to the Watchfloor loses the operator's prior context.
+
+**Required behavior:**
+
+- Every full-record link must preserve the owning agent identity in navigation
+  state. Do not trust an arbitrary caller-supplied agent value; derive or
+  validate it against the owner-scoped run record.
+- The full-record route must keep the owning agent selected in the persistent
+  agent rail instead of falling back to `All agents`.
+- `Back to the Watchfloor` must return to the same agent and the same run where
+  possible.
+- Directly opening `/dashboard/runs/[id]` must still derive the correct owning
+  agent from the loaded run, even when no query string is supplied.
+- Invalid, stale, or unauthorized agent/run combinations must never expose
+  another workspace and must fall back safely within the signed-in owner's RLS
+  scope.
+- The selected agent must remain stable across refresh, full-record entry, human
+  review submission, and return navigation.
+
+**Acceptance criteria:**
+
+1. Select Codex on the Watchfloor and open one of its Run Passports.
+2. Confirm the left rail still shows Codex, not `All agents`.
+3. Record or skip a review decision and refresh the record page.
+4. Select `Back to the Watchfloor` and confirm Codex and the originating run are
+   still selected.
+5. Repeat for Claude Code, Cursor, OpenCode, and a direct full-record URL.
+6. Add focused tests for every Passport/ledger/detail link and for direct-route
+   owner-derived selection.
+
+### 12.2 Make the full Run Passport explain what changed and why
+
+**Current limitation:** The full Run Passport presently shows the task, agent
+identity, active-rule count, whether approved evidence exists, high-level
+verification signals, changed filenames/count, Passport status, and the human
+review decision. That is not yet a complete review record. A reviewer cannot
+answer, from the full record alone, what materially changed, why those changes
+were made, whether the change stayed within scope, exactly what was verified,
+or what remains unresolved.
+
+**Required full-record sections:**
+
+1. **Requested work** — the approved task and any material human instruction
+   that changed its scope.
+2. **What changed** — a concise, redacted, structured summary of the material
+   changes plus the affected file paths. Do not store or display raw source,
+   diffs, secrets, or private evidence bodies.
+3. **Why it changed** — the agent-prepared rationale tied to the task,
+   requirements, observed failure, or reviewer instruction. This is an agent
+   account for human review, not an automatically proven causal claim.
+4. **Scope check** — planned scope, material deviations, and the stated reason
+   for each deviation. If no scope evidence exists, say so explicitly.
+5. **Verification performed** — actual commands/checks, their pass/fail/unknown
+   results, and the difference between executed verification and agent claims.
+6. **Rules applied** — the active rules loaded into the run and their later
+   Rule Health result where evaluation is available. Private rule bodies remain
+   excluded from the public/display record unless the signed-in owner is already
+   authorized to read them on the dedicated Rules surface.
+7. **Limitations and unresolved issues** — missing evidence, skipped checks,
+   failed commands, known risks, and requested follow-up.
+8. **Human decision** — reviewed, needs follow-up, or not accepted, with compact
+   redacted review metadata and timestamp.
+9. **Record chronology** — connected identity, preflight result, run start,
+   rules loaded, relevant status checkpoints, evidence approval/recording, and
+   human decision. Status-only telemetry must remain redacted and compact.
+
+**Data and claim constraints:**
+
+- Extend the approved evidence template and normalized stored snapshot with
+  explicit structured fields instead of trying to reconstruct rationale from
+  filenames or counts.
+- Preserve the current rule that raw session text is not exposed in the Run
+  Passport.
+- Keep evidence human-approved before recording. The agent may prepare the
+  change summary and rationale but cannot approve its own account.
+- Never label the rationale as proven fact. Prefer `Agent account`, `Observed
+  evidence`, `Verification result`, and `Human decision` as separate concepts.
+- Unknown and missing fields must remain visibly unknown or missing rather than
+  being filled with generated prose.
+- Existing historical records must render safely with `Not recorded` or
+  equivalent copy for newly introduced fields.
+
+**Acceptance criteria:**
+
+1. A reviewer can answer `What changed?`, `Why?`, `Was it in scope?`, `What was
+   actually verified?`, and `What still needs attention?` without returning to
+   the raw agent conversation.
+2. Each displayed verification result can be traced to a command-tied or
+   explicitly recorded signal; unsupported agent success claims remain separate.
+3. Changed-file names and counts reconcile with the approved evidence snapshot.
+4. A missing rationale or missing verification is displayed as missing evidence,
+   not inferred.
+5. No raw evidence body, source code, token, environment value, private key, or
+   unauthorized rule body appears in the record payload or UI.
+6. Human review decisions append to the record without rewriting the
+   evidence-derived Passport status.
+7. Focused Run Passport, loader, session-response, dashboard, and RLS tests cover
+   the new fields and legacy-record fallback behavior.
+
+### 12.3 Delivery order
+
+1. Fix context-preserving full-record navigation first; it is a contained state
+   continuity bug and should not wait for the record expansion.
+2. Define the structured approved-evidence schema for change summary, rationale,
+   scope, verification, and limitations.
+3. Extend session normalization and the compact persisted run/session snapshot.
+4. Extend the owner-scoped Run Passport loader and service without exposing raw
+   session content.
+5. Render the expanded sections only on the full-record page; keep the Watchfloor
+   Passport panel concise.
+6. Add legacy fallbacks and focused security/claim-discipline tests.
+7. Validate the complete path: agent prepares evidence → human approves →
+   OathLock records → full Passport explains the run → human records a decision.

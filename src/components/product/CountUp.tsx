@@ -13,8 +13,8 @@ export default function CountUp({ value, duration = 600 }: { value: number; dura
 
   useEffect(() => {
     if (typeof window !== "undefined" && window.matchMedia("(prefers-reduced-motion: reduce)").matches) {
-      setShown(value);
-      return;
+      frame.current = requestAnimationFrame(() => setShown(value));
+      return () => cancelAnimationFrame(frame.current);
     }
     const start = performance.now();
     function tick(now: number) {

@@ -224,7 +224,6 @@ export default async function AgentsDashboardPage() {
 
         <AgentWorkspaceClient
           agents={agents}
-          status={status}
           activeRules={activeRules}
           approvalRules={[...reviewRules, ...legacyRules]}
           approvalCenter={approvalCenter}

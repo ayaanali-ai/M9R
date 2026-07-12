@@ -21,9 +21,16 @@
  */
 
 export type PassFail = "passed" | "failed";
+export interface VerificationProvenance {
+  kind: "test" | "lint" | "build";
+  command: string;
+  result: PassFail;
+  source: "command_tied";
+}
 
 /** Raw, literal signals extracted from the session text. */
 export interface ExtractedQualitySignals {
+  verification: VerificationProvenance[];
   /** Distinct changed/edited files explicitly listed in the evidence. */
   changedFiles: string[];
   focusedTestCommand: string | null;
@@ -129,6 +136,7 @@ type Section = "focused" | "full" | "lint" | "build" | null;
  */
 export function extractQualitySignals(sessionText: string): ExtractedQualitySignals {
   const out: ExtractedQualitySignals = {
+    verification: [],
     changedFiles: [],
     focusedTestCommand: null,
     focusedTestResult: null,
@@ -198,6 +206,10 @@ export function extractQualitySignals(sessionText: string): ExtractedQualitySign
     for (const sec of sections) {
       recordCommand(sec, command);
       recordResult(sec, result);
+      const kind = sec === "focused" || sec === "full" ? "test" : sec;
+      if (!out.verification.some((item) => item.kind === kind && item.command === command && item.result === result)) {
+        out.verification.push({ kind, command: command.slice(0, 500), result, source: "command_tied" });
+      }
     }
     return true;
   };
@@ -220,14 +232,14 @@ export function extractQualitySignals(sessionText: string): ExtractedQualitySign
     const item = clean(value).replace(/`/g, "");
     if (!COMMAND_START_RE.test(item)) return false;
 
-    const exitMatch = item.match(/^(.+?)\s+(?:exited?|exit)\s+(?:with\s+)?(?:code\s+)?([0-9]+)\b/i);
-    if (exitMatch) {
-      return recordCommandOutcome(exitMatch[1], `exited ${exitMatch[2]}`);
-    }
-
     const colonMatch = item.match(/^([^:]+?)\s*:\s*(\S.*)$/);
     if (colonMatch) {
       return recordCommandOutcome(colonMatch[1], colonMatch[2]);
+    }
+
+    const exitMatch = item.match(/^(.+?)\s+(?:exited?|exit)\s+(?:with\s+)?(?:code\s+)?([0-9]+)\b/i);
+    if (exitMatch) {
+      return recordCommandOutcome(exitMatch[1], `exited ${exitMatch[2]}`);
     }
 
     return false;
@@ -281,20 +293,12 @@ export function extractQualitySignals(sessionText: string): ExtractedQualitySign
 
     // --- Inline lint / build results (checked before headers so a line like
     // "Lint result: passed" is read as a result, not a bare section header) ----
-    const lintInlineEarly = line.match(/\blint(?:\s+result)?\s*:\s*(\S.*)$/i);
+    const lintInlineEarly = line.match(/^\s*lint(?:\s+result)?\s*:\s*(\S.*)$/i);
     if (lintInlineEarly) {
-      if (out.lintResult == null) {
-        const verdict = classifyResult(clean(lintInlineEarly[1]));
-        if (verdict) out.lintResult = verdict;
-      }
       continue;
     }
-    const buildInlineEarly = line.match(/\bbuild(?:\s+result)?\s*:\s*(\S.*)$/i);
+    const buildInlineEarly = line.match(/^\s*build(?:\s+result)?\s*:\s*(\S.*)$/i);
     if (buildInlineEarly) {
-      if (out.buildResult == null) {
-        const verdict = classifyResult(clean(buildInlineEarly[1]));
-        if (verdict) out.buildResult = verdict;
-      }
       continue;
     }
 

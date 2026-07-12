@@ -1,4 +1,6 @@
 import type { HumanRunReview } from "@/lib/run-review-decision-service";
+import { normalizeApprovedEvidenceRecord, type ApprovedEvidenceRecord } from "@/lib/approved-evidence-record";
+import type { VerificationProvenance } from "@/lib/quality-signal-extraction";
 
 export type PassportStatus = "incomplete" | "review_ready" | "needs_review" | "missing_evidence" | "blocked_or_failed";
 
@@ -11,6 +13,8 @@ export type PassportRuleHealthStatus =
   | "not_applicable";
 
 export interface PassportBehavior {
+  recordSummary?: ApprovedEvidenceRecord | null;
+  verificationProvenance?: VerificationProvenance[] | null;
   retries?: number | null;
   repeatedCommands?: number | null;
   repeatedFileEdits?: number | null;
@@ -129,6 +133,8 @@ export interface RunPassport {
     items: RuleHealthSummary["items"];
   };
   evidence: {
+    record: ApprovedEvidenceRecord;
+    verification_provenance: VerificationProvenance[];
     changed_files: string[];
     verification: {
       tests: string[];
@@ -222,6 +228,17 @@ function ruleHealthFrom(input: RunPassportInput): PassportRuleHealthInput | null
 
 function behaviorFrom(input: RunPassportInput): PassportBehavior | null {
   return input.run.behavior ?? input.session?.behavior ?? null;
+}
+
+function verificationProvenanceFrom(input: RunPassportInput): VerificationProvenance[] {
+  const entries = behaviorFrom(input)?.verificationProvenance;
+  if (!Array.isArray(entries)) return [];
+  return entries.flatMap((entry) => {
+    if (!entry || !["test", "lint", "build"].includes(entry.kind)) return [];
+    if (!['passed', 'failed'].includes(entry.result) || entry.source !== "command_tied") return [];
+    const command = sanitizeDisplay(entry.command, 500);
+    return command ? [{ ...entry, command }] : [];
+  }).slice(0, 30);
 }
 
 function activeRuleCount(rules: RunPassportInput["activeRules"]): number | null {
@@ -432,6 +449,8 @@ export function buildRunPassport(input: RunPassportInput): RunPassport {
       items: health.items,
     },
     evidence: {
+      record: normalizeApprovedEvidenceRecord(behavior?.recordSummary),
+      verification_provenance: verificationProvenanceFrom(input),
       changed_files: changedFiles,
       verification: {
         tests: verification.tests,

@@ -5,6 +5,7 @@ import { createClient } from "@/lib/supabase/server";
 import { getCurrentWorkspacePlanUsage, listProjects } from "@/lib/projects-service";
 import { getActiveProjectId } from "@/lib/active-project";
 import { isReviewerDemoAppMetadata } from "@/lib/reviewer-demo-access";
+import { loadAgentStatusSummary } from "@/lib/agent-status-summary";
 
 export const dynamic = "force-dynamic";
 
@@ -36,11 +37,12 @@ export default async function DashboardLayout({ children }: { children: React.Re
   const reviewerDemo = isReviewerDemoAppMetadata(user.app_metadata);
   // Workspaces for the switcher. Best-effort: a failure here must not block the
   // app, so we fall back to an empty list and let the shell show a default.
-  const [projects, workspaceUsage] = reviewerDemo
-    ? [[], null]
+  const [projects, workspaceUsage, agentStatus] = reviewerDemo
+    ? [[], null, {}]
     : await Promise.all([
         listProjects().catch(() => []),
         getCurrentWorkspacePlanUsage().catch(() => null),
+        loadAgentStatusSummary().catch(() => ({})),
       ]);
   const activeCookie = reviewerDemo ? null : await getActiveProjectId();
   // Resolve the active workspace: the cookie if still valid, else the first project.
@@ -64,6 +66,7 @@ export default async function DashboardLayout({ children }: { children: React.Re
         projects={projects}
         activeProjectId={activeProjectId}
         workspaceUsage={workspaceUsage}
+        agentStatus={agentStatus}
         reviewerDemo={reviewerDemo}
       >
         {children}

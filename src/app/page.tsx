@@ -6,9 +6,9 @@ import ScrollReveal from "@/components/ScrollReveal";
 /**
  * OathLock — public homepage. DoD-hardened register.
  * ----------------------------------------------------------------------------
- * OathLock is the chain-of-custody layer for AI coding agents: it seals what an
- * agent did into tamper-evident, human-approved evidence, then turns that
- * evidence into rules the next run is bound by. The page is built as a defense
+ * OathLock is the agent-native control and review layer for AI coding agents:
+ * agents load active workspace rules, prepare redacted evidence, and carry
+ * human-reviewed rules into later runs. The page is built as a defense
  * instrument — a classification masthead, a live custody console (status LEDs +
  * scan telemetry), an engraved custody stamp, and ranged section headers.
  * Gunmetal near-black + steel with a single signal-amber accent. Scoped .lp-*.
@@ -72,7 +72,7 @@ function Hero() {
     <section className="lp-wrap lp-hero">
       <div className="lp-chip animate-fade-in">
         <span className="lp-dot" aria-hidden />
-        Chain-of-custody for AI coding agents
+        Agent-native control and review for AI coding agents
       </div>
 
       <h1 className="lp-h1 animate-fade-in">
@@ -82,9 +82,9 @@ function Hero() {
       </h1>
 
       <p className="lp-lede animate-fade-in">
-        OathLock takes what Claude, Cursor, or Codex actually did and <b>seals it into evidence</b> —
-        redacted, human-approved, tamper-evident. Then it turns that evidence into <b>rules your next
-        run is bound by</b>. Not a postmortem. A chain of custody.
+        OathLock connects to Claude Code, Cursor, Codex, and OpenCode workflows. Agents load
+        <b> active workspace rules</b>, prepare redacted evidence, and wait for a human to approve
+        what OathLock records. Reviewed rules carry into later runs for Rule Health evaluation.
       </p>
 
       <div className="lp-cta-row animate-fade-in">
@@ -109,7 +109,7 @@ function Hero() {
   );
 }
 
-/** The live chain-of-custody console — the hero's thesis object. */
+/** The live controlled-run console — the hero's thesis object. */
 function CustodyConsole() {
   return (
     <div className="lp-con animate-fade-in">
@@ -142,7 +142,7 @@ function CustodyConsole() {
 
           <div className="lp-con-rule">
             <div className="lp-crt">
-              Bound rule <b>Active</b>
+              Active rule <b>Loaded</b>
             </div>
             <p>After a command fails twice, don&apos;t rerun it unless the inputs changed.</p>
             <div className="lp-crm">evidence · 3 retries observed · promoted from RUN-A77F3</div>
@@ -157,7 +157,7 @@ function CustodyConsole() {
           </div>
           <div className="lp-estamp-meta">
             <div className="lp-em1">sha256 · a77f3e·9c21·b4d0</div>
-            <div className="lp-em2">2 rules bound</div>
+            <div className="lp-em2">2 active rules loaded</div>
           </div>
         </div>
       </div>
@@ -291,8 +291,8 @@ const custody = [
   },
   {
     idx: "OP-02 · Seal",
-    title: "Approve and seal it",
-    body: "You review the evidence and approve it. Once sealed, the record is tamper-evident and admissible — the sworn account of that run.",
+    title: "Approve and record it",
+    body: "You review the agent-prepared evidence and approve what OathLock records. The Run Passport remains a review aid, not automatic proof of correctness.",
     code: "npx oathlock submit-session",
   },
   {
@@ -336,11 +336,11 @@ function Custody() {
 
 const anatomyClauses = [
   { n: "01", title: "Identity", body: "Which run, which agent, which repo. A record answers for one run and nothing else." },
-  { n: "02", title: "Digest", body: "The sealed content is hashed. If anyone edits the record afterward, the digest stops matching." },
+  { n: "02", title: "Run context", body: "The record keeps the connected agent, workspace, task, rules loaded, and run timestamps together." },
   { n: "03", title: "Evidence level", body: "Every finding is labeled Observed, Correlated, Claimed, or Unprovable — the record never overstates." },
   { n: "04", title: "Redaction", body: "Source and secrets are stripped before anything is stored. The evidence describes behavior, not code." },
   { n: "05", title: "Human approval", body: "Nothing counts until a person reviews and approves it. The seal is an act, not a default." },
-  { n: "06", title: "Bound rule", body: "The finding becomes a specific, checkable rule the next run fetches before it starts." },
+  { n: "06", title: "Reviewed rule", body: "A promoted finding becomes a specific, checkable rule the next run fetches before it starts." },
 ];
 
 function Anatomy() {
@@ -362,7 +362,7 @@ function Anatomy() {
             <div className="lp-anat-row"><span className="lp-anat-n">02</span><span>sha256 a77f3e·9c21·b4d0 · sealed</span></div>
             <div className="lp-anat-row"><span className="lp-anat-n">03</span><span>finding: retry-loop ×3 — OBSERVED</span></div>
             <div className="lp-anat-row"><span className="lp-anat-n">04</span><span>source: <span className="lp-anat-redact">██████████</span> redacted</span></div>
-            <div className="lp-anat-row"><span className="lp-anat-n">05</span><span>approved · human review · admissible</span></div>
+            <div className="lp-anat-row"><span className="lp-anat-n">05</span><span>approved evidence · human decision recorded</span></div>
             <div className="lp-anat-row"><span className="lp-anat-n">06</span><span>→ rule: no rerun unless inputs changed</span></div>
           </div>
 
@@ -390,8 +390,8 @@ function Anatomy() {
 const capabilities = [
   {
     icon: "shield",
-    title: "Tamper-evident by design",
-    body: "Every sealed record is redacted and human-approved before it counts. Source and secrets never enter the evidence.",
+    title: "Human-controlled by design",
+    body: "Agent-prepared evidence is redacted and requires human approval before OathLock records it. Raw source and secrets stay out of the Run Passport.",
   },
   {
     icon: "scale",
@@ -401,17 +401,17 @@ const capabilities = [
   {
     icon: "rule",
     title: "Behavioral, checkable rules",
-    body: "\"After a command fails twice, don't rerun it unless inputs changed\" — specific and enforceable, never vague platitudes.",
+    body: "\"After a command fails twice, don't rerun it unless inputs changed\" — specific and reviewable, never a vague platitude.",
   },
   {
     icon: "export",
     title: "Portable to your workflow",
-    body: "Export the bound set to AGENTS.md, CLAUDE.md, a Cursor rule, or a copy-paste block for the next prompt.",
+    body: "Export the active set to AGENTS.md, CLAUDE.md, a Cursor rule, or a copy-paste block for the next prompt.",
   },
   {
     icon: "compare",
     title: "Run A vs Run B, honestly",
-    body: "Compare a later run against the sealed baseline and see whether retries and thrash actually fell — described conservatively.",
+    body: "Compare a later run against the recorded baseline and see whether retries and thrash fell — described conservatively.",
   },
   {
     icon: "health",

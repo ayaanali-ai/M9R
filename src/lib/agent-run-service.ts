@@ -194,6 +194,8 @@ export interface RunRuleHealth {
 
 /** A content-free behavioral snapshot (counts only) stored for trial compares. */
 export interface RunBehavior {
+  recordSummary?: import("@/lib/approved-evidence-record").ApprovedEvidenceRecord | null;
+  verificationProvenance?: import("@/lib/quality-signal-extraction").VerificationProvenance[] | null;
   retries?: number;
   repeatedCommands?: number;
   repeatedFileEdits?: number;

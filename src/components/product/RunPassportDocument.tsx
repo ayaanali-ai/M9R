@@ -73,6 +73,8 @@ export default function RunPassportDocument({
       ]
     : [];
   const changedFiles = passport?.evidence.changed_files ?? [];
+  const approvedRecord = passport?.evidence.record;
+  const verificationProvenance = passport?.evidence.verification_provenance ?? [];
   const canRecordReview = Boolean(runId && passport?.latest_session_id);
 
   async function saveDecision(decision: PassportDecision) {
@@ -150,6 +152,19 @@ export default function RunPassportDocument({
               }
               tone={verificationSignals.length > 0 ? "ok" : "pending"}
             />
+            {variant === "page" && (
+              <PassportRow
+                label="Executed verification"
+                value={
+                  verificationProvenance.length > 0
+                    ? verificationProvenance
+                        .map((entry) => `${entry.command} — ${entry.result}`)
+                        .join(" · ")
+                    : "No command-tied verification recorded"
+                }
+                tone={verificationProvenance.length > 0 ? "ok" : "pending"}
+              />
+            )}
             <PassportRow
               label="Changed files"
               value={
@@ -160,6 +175,14 @@ export default function RunPassportDocument({
                   : `${passport?.behavior.changed_files ?? "unknown"} changed`
               }
             />
+            {variant === "page" && (
+              <>
+                <PassportRecordRow label="What changed" section={approvedRecord?.what_changed} />
+                <PassportRecordRow label="Why" section={approvedRecord?.why} />
+                <PassportRecordRow label="Scope deviations" section={approvedRecord?.scope_deviations} />
+                <PassportRecordRow label="Limitations" section={approvedRecord?.limitations} />
+              </>
+            )}
             <PassportRow
               label="Human Review"
               value={
@@ -239,6 +262,21 @@ export default function RunPassportDocument({
       )}
     </article>
   );
+}
+
+function PassportRecordRow({
+  label,
+  section,
+}: {
+  label: string;
+  section?: { recorded: boolean; items: string[] };
+}) {
+  const value = !section?.recorded
+    ? "Not recorded"
+    : section.items.length > 0
+      ? section.items.join(" · ")
+      : "None identified";
+  return <PassportRow label={label} value={value} tone={section?.recorded ? undefined : "pending"} />;
 }
 
 function PassportRow({

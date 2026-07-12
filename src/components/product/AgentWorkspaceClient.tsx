@@ -11,7 +11,6 @@ import {
   deriveRunDisplayState,
   selectCurrentRun,
   type AgentView,
-  type WorkspaceStatus,
   type WsRule,
   type WsRun,
   type WsSession,
@@ -26,6 +25,7 @@ import {
   type AgentApprovalCenter,
   type ApprovalItem,
 } from "@/lib/agent-approval-center";
+import { runPassportHref, watchfloorHref } from "@/lib/run-navigation";
 
 /**
  * AgentWorkspaceClient — The Watchfloor.
@@ -44,6 +44,8 @@ type RunZone = "evidence" | "passport" | "review";
 
 const DELETE_DRAFT_CONFIRM = "Delete this draft? The draft will be removed.";
 const DISCONNECT_AGENT_CONFIRM = "Disconnect / revoke this coding agent? Existing local access for this agent will be revoked. Historical runs, evidence, Run Passports, and review decisions will be preserved.";
+const LIVE_REFRESH_INTERVAL_MS = 5_000;
+const IDLE_REFRESH_INTERVAL_MS = 30_000;
 
 const LIVENESS_LABEL: Record<string, string> = {
   active: "Connected",
@@ -123,14 +125,12 @@ function workspaceRunState(run: WsRun, agent: AgentView | null, passport: RunPas
 
 export default function AgentWorkspaceClient({
   agents,
-  status,
   activeRules,
   approvalRules,
   approvalCenter,
   passports,
 }: {
   agents: AgentView[];
-  status: WorkspaceStatus;
   activeRules: WsRule[];
   approvalRules: WsRule[];
   approvalCenter: AgentApprovalCenter;
@@ -147,6 +147,10 @@ export default function AgentWorkspaceClient({
   const [focusRequest, setFocusRequest] = useState<{ runId: string; zone: RunZone; nonce: number } | null>(null);
   const [approvalDrawerOpen, setApprovalDrawerOpen] = useState(false);
   const [selectedRunId, setSelectedRunId] = useState<string | null>(() => {
+    const requestedRun = searchParams.get("run")?.trim();
+    if (requestedRun && agents.some((agent) => agent.runs.some((run) => run.id === requestedRun))) {
+      return requestedRun;
+    }
     const initialRuns = agents.flatMap((agent) => agent.runs).sort(byLastSeen);
     return initialRuns[0]?.id ?? null;
   });
@@ -154,15 +158,27 @@ export default function AgentWorkspaceClient({
   const pendingDecisions = approvalCenter.counts.total;
   const prevPendingRef = useRef(pendingDecisions);
   const [, setClock] = useState(0);
+  const hasLiveRun = agents.some((agent) =>
+    selectCurrentRun(agent.runs, { agentConnected: agent.connected }) !== null,
+  );
 
   // Liveness: the floor refreshes itself while visible, keeps relative times
   // ticking, badges the tab title, and (opt-in) notifies on new decisions.
   useEffect(() => {
-    const id = window.setInterval(() => {
+    const refreshWhenVisible = () => {
       if (document.visibilityState === "visible") router.refresh();
-    }, 30_000);
-    return () => window.clearInterval(id);
-  }, [router]);
+    };
+    const id = window.setInterval(() => {
+      refreshWhenVisible();
+    }, hasLiveRun ? LIVE_REFRESH_INTERVAL_MS : IDLE_REFRESH_INTERVAL_MS);
+    document.addEventListener("visibilitychange", refreshWhenVisible);
+    window.addEventListener("focus", refreshWhenVisible);
+    return () => {
+      window.clearInterval(id);
+      document.removeEventListener("visibilitychange", refreshWhenVisible);
+      window.removeEventListener("focus", refreshWhenVisible);
+    };
+  }, [hasLiveRun, router]);
 
   useEffect(() => {
     const id = window.setInterval(() => setClock((tick) => tick + 1), 30_000);
@@ -213,6 +229,21 @@ export default function AgentWorkspaceClient({
       .map((agent) => selectCurrentRun(agent.runs, { agentConnected: agent.connected })?.id)
       .filter((id): id is string => Boolean(id)),
   ), [agents]);
+  const newestVisibleRunId = visibleRuns[0]?.id ?? null;
+  const previousNewestRunIdRef = useRef(newestVisibleRunId);
+  useEffect(() => {
+    const previousNewestRunId = previousNewestRunIdRef.current;
+    previousNewestRunIdRef.current = newestVisibleRunId;
+    if (
+      newestVisibleRunId &&
+      newestVisibleRunId !== previousNewestRunId &&
+      currentRunIds.has(newestVisibleRunId)
+    ) {
+      setSelectedRunId(newestVisibleRunId);
+      const owner = agentForRun(agents, visibleRuns[0]);
+      router.replace(watchfloorHref(owner?.key ?? selected, newestVisibleRunId), { scroll: false });
+    }
+  }, [agents, currentRunIds, newestVisibleRunId, router, selected, visibleRuns]);
   const passportsByRunId = useMemo(() => new Map(passports.map((p) => [p.run_id, p])), [passports]);
   // The Run Ledger is the RECORDED bay: reviewed/closed runs plus stale ones —
   // anything no longer on the active floor. History stays quiet.
@@ -223,24 +254,13 @@ export default function AgentWorkspaceClient({
   const recordedRuns = visibleRuns.filter((run) => isArchived(runStateFor(run)));
   const floorRuns = visibleRuns.filter((run) => !isArchived(runStateFor(run)));
   function selectAgent(next: Selected) {
-    router.replace(next === "all" ? "/dashboard/agents" : `/dashboard/agents?agent=${next}`, { scroll: false });
     const nextRuns = next === "all"
       ? allRuns
       : agents.find((agent) => agent.key === next)?.runs ?? [];
-    setSelectedRunId(nextRuns[0]?.id ?? null);
+    const nextRunId = nextRuns[0]?.id ?? null;
+    router.replace(watchfloorHref(next, nextRunId), { scroll: false });
+    setSelectedRunId(nextRunId);
   }
-
-  // Sidebar-driven selection changes arrive via the URL; reset the run focus so
-  // the hero/passport always show the newly selected agent's latest run.
-  useEffect(() => {
-    setSelectedRunId((current) => {
-      const runs = selected === "all"
-        ? agents.flatMap((agent) => agent.runs).sort(byLastSeen)
-        : agents.find((agent) => agent.key === selected)?.runs ?? [];
-      return runs.some((run) => run.id === current) ? current : runs[0]?.id ?? null;
-    });
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [selected]);
 
   // The drill: a spotlight walkthrough of one full loop, on the real UI.
   // Offered when there is anything on the floor; replayable from the strip.
@@ -250,8 +270,32 @@ export default function AgentWorkspaceClient({
   // Approval Center, r focuses the review block (decisions stay deliberate
   // clicks — no single-key review recording), ? shows the map.
   const [keyMapOpen, setKeyMapOpen] = useState(false);
+  const focusNonceRef = useRef(0);
   const keyStateRef = useRef({ runs: visibleRuns, selectedRunId: resolvedSelectedRunId, drawerOpen: approvalDrawerOpen });
-  keyStateRef.current = { runs: visibleRuns, selectedRunId: resolvedSelectedRunId, drawerOpen: approvalDrawerOpen };
+
+  useEffect(() => {
+    keyStateRef.current = { runs: visibleRuns, selectedRunId: resolvedSelectedRunId, drawerOpen: approvalDrawerOpen };
+  }, [visibleRuns, resolvedSelectedRunId, approvalDrawerOpen]);
+
+  /** Select a run and visibly focus one zone — passport, evidence, or review. */
+  function focusRun(runId: string, zone: RunZone) {
+    const run = allRuns.find((candidate) => candidate.id === runId);
+    const owner = run ? agentForRun(agents, run) : selectedAgent;
+    focusNonceRef.current += 1;
+    router.replace(watchfloorHref(owner?.key ?? selected, runId), { scroll: false });
+    setSelectedRunId(runId);
+    setFocusRequest({ runId, zone, nonce: focusNonceRef.current });
+    window.setTimeout(() => {
+      const targetId = zone === "evidence" ? "wf-evidence" : zone === "review" ? "wf-review" : "wf-passport";
+      const target = document.getElementById(targetId) ?? document.getElementById("wf-passport");
+      target?.scrollIntoView({ behavior: "smooth", block: "start" });
+      target?.focus({ preventScroll: true });
+      if (zone === "passport" || zone === "review") {
+        setFocusedPassportRunId(runId);
+        window.setTimeout(() => setFocusedPassportRunId(null), 1400);
+      }
+    }, 0);
+  }
 
   useEffect(() => {
     function onKeyDown(event: KeyboardEvent) {
@@ -276,31 +320,18 @@ export default function AgentWorkspaceClient({
         const next = runs[Math.min(runs.length - 1, Math.max(0, index + (event.key === "j" ? 1 : -1)))];
         if (next) setSelectedRunId(next.id);
       } else if (event.key === "Enter" && current) {
-        router.push(`/dashboard/runs/${current}`);
+        const run = runs.find((candidate) => candidate.id === current);
+        const owner = run ? agentForRun(agents, run) : selectedAgent;
+        router.push(runPassportHref(current, owner?.key));
       } else if (event.key === "r" && current) {
         focusRun(current, "review");
       }
     }
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
+    // The key handler intentionally reads the current focus helper through this render.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [router]);
-
-  /** Select a run and visibly focus one zone — passport, evidence, or review. */
-  function focusRun(runId: string, zone: RunZone) {
-    setSelectedRunId(runId);
-    setFocusRequest({ runId, zone, nonce: Date.now() });
-    window.setTimeout(() => {
-      const targetId = zone === "evidence" ? "wf-evidence" : zone === "review" ? "wf-review" : "wf-passport";
-      const target = document.getElementById(targetId) ?? document.getElementById("wf-passport");
-      target?.scrollIntoView({ behavior: "smooth", block: "start" });
-      target?.focus({ preventScroll: true });
-      if (zone === "passport" || zone === "review") {
-        setFocusedPassportRunId(runId);
-        window.setTimeout(() => setFocusedPassportRunId(null), 1400);
-      }
-    }, 0);
-  }
+  }, [agents, router, selectedAgent]);
 
   return (
     <div className="wf-board mt-2">
@@ -311,7 +342,6 @@ export default function AgentWorkspaceClient({
       <div className="wf-main min-w-0">
         <ControlStrip
           agent={selectedAgent}
-          status={status}
           activeRules={visibleActiveRules}
           pendingDecisions={approvalCenter.counts.total}
           onOpenDecisions={() => setApprovalDrawerOpen(true)}
@@ -357,7 +387,7 @@ export default function AgentWorkspaceClient({
               rulesLoadedFallback={selectedRunAgent?.activeRulesCount ?? visibleActiveRules.length}
               variant="panel"
               highlighted={Boolean(focusedPassportRunId && selectedRun?.id === focusedPassportRunId)}
-              detailHref={selectedRun ? `/dashboard/runs/${selectedRun.id}` : undefined}
+              detailHref={selectedRun ? runPassportHref(selectedRun.id, selectedRunAgent?.key) : undefined}
               onOpenEvidence={selectedRun ? () => focusRun(selectedRun.id, "evidence") : undefined}
             />
           </aside>
@@ -638,13 +668,11 @@ function ConnectCeremony({ agent }: { agent: AgentView }) {
 
 function ControlStrip({
   agent,
-  status,
   activeRules,
   pendingDecisions,
   onOpenDecisions,
 }: {
   agent: AgentView | null;
-  status: WorkspaceStatus;
   activeRules: WsRule[];
   pendingDecisions: number;
   onOpenDecisions: () => void;
@@ -843,10 +871,14 @@ function StripBoard({
       {STRIP_BAYS.map((bay) => {
         const strips = staged.filter((item) => item.state.stage === bay.id);
         const attention = bay.id === "approval" && strips.length > 0;
+        const live = bay.id === "working" && strips.length > 0;
         return (
-          <div key={bay.id} className="wf-bay" data-bay={bay.id} data-attention={attention}>
+          <div key={bay.id} className="wf-bay" data-bay={bay.id} data-attention={attention} data-live={live}>
             <div className="wf-bay-head">
-              <span className={`wf-micro ${attention ? "wf-zone-label--attention" : "text-[color:var(--ol-text-faint)]"}`}>
+              <span
+                className={`wf-micro ${attention ? "wf-zone-label--attention" : live ? "wf-zone-label--live" : "text-[color:var(--ol-text-faint)]"}`}
+              >
+                {live && <span className="bs-pulse" aria-hidden />}
                 {bay.label}
                 <span className="ol-num ml-2">{strips.length}</span>
               </span>
@@ -866,12 +898,19 @@ function StripBoard({
                   >
                     <AgentMark agentKey={owner?.key ?? run.agent_kind ?? "other"} size={18} />
                     <span className="min-w-0 flex-1 truncate text-[12.5px] font-medium text-[color:var(--ol-text-primary)]">
+                      {bay.id === "working" && <span className="bs-pulse" aria-hidden />}
                       {run.task_title || "Run"}
                     </span>
                     <span className="ol-mono shrink-0 text-[10px] text-[color:var(--ol-text-faint)]">
                       {owner?.label ?? run.agent_kind ?? "agent"} · {rel(run.last_seen_at)} · {short(run.id)}
+                      {bay.id === "working" && (
+                        <>
+                          {" · "}
+                          <ElapsedTimer since={run.started_at ?? run.last_seen_at} />
+                        </>
+                      )}
                     </span>
-                    <StatusLozenge tone={bay.id === "approval" || state.tone === "danger" ? state.tone : "neutral"}>
+                    <StatusLozenge tone={bay.id === "working" ? "ok" : bay.id === "approval" || state.tone === "danger" ? state.tone : "neutral"}>
                       {state.label}
                     </StatusLozenge>
                   </button>
@@ -1041,7 +1080,8 @@ function HeroRun({
       <div className="mt-4 flex flex-wrap items-center gap-2">
         <HeroPrimaryAction
           run={run}
-        state={state.label}
+          agent={agent}
+          state={state.label}
           evidenceDone={evidenceDone}
           decisionDone={decisionDone}
           approval={approval}
@@ -1115,6 +1155,7 @@ function HandoffDialog({
 
 function HeroPrimaryAction({
   run,
+  agent,
   state,
   evidenceDone,
   decisionDone,
@@ -1123,6 +1164,7 @@ function HeroPrimaryAction({
   onRecordDecision,
 }: {
   run: WsRun;
+  agent: AgentView | null;
   state: string;
   evidenceDone: boolean;
   decisionDone: boolean;
@@ -1132,7 +1174,7 @@ function HeroPrimaryAction({
 }) {
   if (decisionDone || state === "Revoked") {
     return (
-      <Link href={`/dashboard/runs/${run.id}`} className="wf-cta wf-cta--quiet">
+      <Link href={runPassportHref(run.id, agent?.key)} className="wf-cta wf-cta--quiet">
         Open Run Passport
       </Link>
     );
@@ -1728,7 +1770,7 @@ function RunLedgerPanel({
                   {state.label}
                 </StatusLozenge>
                 <Link
-                  href={`/dashboard/runs/${run.id}`}
+                  href={runPassportHref(run.id, owner?.key)}
                   className="justify-self-end rounded border border-[color:var(--ol-border-subtle)] px-2 py-0.5 text-[11px] font-medium text-[color:var(--ol-accent-text)] hover:border-[color:var(--ol-border-default)]"
                 >
                   Open

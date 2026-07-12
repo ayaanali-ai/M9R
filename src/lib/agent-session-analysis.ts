@@ -33,7 +33,9 @@ import {
   hasCommandTiedVerificationSignal,
   type DerivedQualitySignals,
   type MeasurabilitySummary,
+  type VerificationProvenance,
 } from "@/lib/quality-signal-extraction";
+import { extractApprovedEvidenceRecord, type ApprovedEvidenceRecord } from "@/lib/approved-evidence-record";
 
 export interface AgentSessionAnalysis {
   sourceQuality: SourceQuality;
@@ -54,7 +56,10 @@ export interface AgentSessionAnalysis {
    * tool calls, changed files, verification presence, and usage (null when the
    * session carried no token/cost metadata).
    */
-  behavior: RunStats;
+  behavior: RunStats & {
+    recordSummary: ApprovedEvidenceRecord;
+    verificationProvenance: VerificationProvenance[];
+  };
   /** Explicit usage metadata (null fields when the session recorded none). */
   usage: {
     inputTokens: number | null;
@@ -125,6 +130,7 @@ export async function analyzeAgentSession(
   const filesEdited = Math.max(report.parserConfidence.filesEdited, extracted.changedFiles.length);
 
   const behavior = summarizeRun(trace, metrics);
+  const recordSummary = extractApprovedEvidenceRecord(redaction.redactedText);
   // Honestly reflect explicitly-listed changed files when the trace parser saw
   // none (a structured evidence summary lists them as bullets, not edit steps).
   behavior.changedFiles = Math.max(behavior.changedFiles, extracted.changedFiles.length);
@@ -136,12 +142,16 @@ export async function analyzeAgentSession(
   } else if (extracted.failedCommandCount > 0) {
     behavior.failedCommands = Math.max(behavior.failedCommands, extracted.failedCommandCount);
   }
+  const approvedBehavior = Object.assign(behavior, {
+    recordSummary,
+    verificationProvenance: extracted.verification,
+  });
 
   const meaningful = filterReviewableRuleCandidates({
     rules: candidateSourceRules,
     sourceQuality: normalized.detection.sourceQuality,
     parserConfidence: report.parserConfidence.confidence,
-    behavior,
+    behavior: approvedBehavior,
     rulesLoaded: opts.rulesLoaded,
   });
   const reviewableCandidateCount = meaningful.length;
@@ -165,7 +175,7 @@ export async function analyzeAgentSession(
       evidenceLevel: f.evidenceLevel,
     })),
     findingsCount: report.findings.length,
-    behavior,
+    behavior: approvedBehavior,
     qualitySignals,
     measurableSignals,
     usage: {

@@ -1,9 +1,10 @@
 import Link from "next/link";
-import { notFound } from "next/navigation";
+import { notFound, redirect } from "next/navigation";
 import { PageHeader } from "@/components/product/WorkspaceUI";
 import RunPassportDocument from "@/components/product/RunPassportDocument";
 import { loadRunPassportForUser } from "@/lib/run-passport-loader";
 import { agentLabel, deriveRunDisplayState, normalizeAgentKind } from "@/lib/agent-workspace-data";
+import { runPassportHref, watchfloorHref } from "@/lib/run-navigation";
 
 /**
  * /dashboard/runs/[id] — the full Run Passport record page.
@@ -16,13 +17,24 @@ import { agentLabel, deriveRunDisplayState, normalizeAgentKind } from "@/lib/age
 
 export const dynamic = "force-dynamic";
 
-export default async function RunPassportPage({ params }: { params: Promise<{ id: string }> }) {
+export default async function RunPassportPage({
+  params,
+  searchParams,
+}: {
+  params: Promise<{ id: string }>;
+  searchParams: Promise<{ agent?: string; run?: string }>;
+}) {
   const { id } = await params;
   const loaded = await loadRunPassportForUser(id);
   if (!loaded) notFound();
 
   const { run, passport } = loaded;
-  const label = agentLabel(normalizeAgentKind(run.agent_kind));
+  const agentKind = normalizeAgentKind(run.agent_kind);
+  const selection = await searchParams;
+  if (selection.agent !== agentKind || selection.run !== run.id) {
+    redirect(runPassportHref(run.id, agentKind));
+  }
+  const label = agentLabel(agentKind);
   const displayState = deriveRunDisplayState({
     run,
     evidence: {
@@ -44,7 +56,7 @@ export default async function RunPassportPage({ params }: { params: Promise<{ id
         description="Agents work. Humans approve. OathLock records."
         action={
           <Link
-            href="/dashboard/agents"
+            href={watchfloorHref(agentKind, run.id)}
             className="text-[12px] font-medium text-[color:var(--ol-accent-text)] hover:underline"
           >
             ← Back to the Watchfloor

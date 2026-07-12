@@ -399,8 +399,8 @@ function Section({
     <section id={id} className="ol-panel scroll-mt-24 p-4">
       <div className="flex items-start justify-between gap-3">
         <div>
-          <h2 className="product-section-title">{title}</h2>
-          <p className="mt-1 text-[12px] text-[color:var(--ol-text-muted)]">{description}</p>
+          <div className="bs-micro">{title}</div>
+          <p className="mt-1.5 text-[13px] font-medium text-[color:var(--ol-text-primary)]">{description}</p>
         </div>
         {badge && <span className="ol-lozenge ol-lozenge--muted">{badge}</span>}
       </div>
@@ -411,8 +411,8 @@ function Section({
 
 function Row({ label, children }: { label: string; children: React.ReactNode }) {
   return (
-    <div className="grid gap-1 sm:grid-cols-[9rem_1fr]">
-      <dt className="text-[color:var(--ol-text-muted)]">{label}</dt>
+    <div className="grid gap-1 border-b border-[color:var(--ol-border-subtle)] py-2.5 first:pt-0 last:border-b-0 last:pb-0 sm:grid-cols-[9rem_1fr] sm:items-baseline">
+      <dt className="bs-micro">{label}</dt>
       <dd>{children}</dd>
     </div>
   );

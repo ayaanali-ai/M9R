@@ -132,6 +132,31 @@ test("old active-looking runs become Stale, never Current", () => {
   assert.equal(CURRENT_RUN_STALE_AFTER_MS, 6 * 60 * 60 * 1000);
 });
 
+test("waiting_for_human moves a finished agent run into the Evidence stage", () => {
+  const waiting = run({
+    id: "waiting",
+    status: "waiting_for_human",
+    latest_session_id: null,
+    last_seen_at: "2026-07-09T11:59:00Z",
+  });
+  const state = displayState({ run: waiting, isCurrentRun: true, nowMs: Date.parse("2026-07-09T12:00:00Z") });
+  assert.equal(state.state, "waiting_for_agent_evidence");
+  assert.equal(state.stage, "evidence");
+});
+
+test("a fresh waiting_for_human run remains the current run until evidence arrives", () => {
+  const waiting = run({
+    id: "waiting",
+    status: "waiting_for_human",
+    latest_session_id: null,
+    last_seen_at: "2026-07-09T11:59:00Z",
+  });
+  assert.equal(
+    selectCurrentRun([waiting], { nowMs: Date.parse("2026-07-09T12:00:00Z"), agentConnected: true })?.id,
+    "waiting",
+  );
+});
+
 test("shared run-state helper covers every supported display state", () => {
   assert.equal(displayState().label, "Active");
   assert.equal(displayState({ isCurrentRun: false }).label, "Waiting for agent evidence");

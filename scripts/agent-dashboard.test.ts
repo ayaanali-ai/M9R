@@ -59,6 +59,7 @@ const WORKSPACE = "src/components/product/AgentWorkspaceClient.tsx";
 const PASSPORT_DOC = "src/components/product/RunPassportDocument.tsx";
 const PASSPORT_LOADER = "src/lib/run-passport-loader.ts";
 const RUN_PAGE = "src/app/dashboard/runs/[id]/page.tsx";
+const HOME_PAGE = "src/app/page.tsx";
 const RULES_VIEW = "src/components/product/WorkspaceRulesView.tsx";
 const DRAFT_TOOLS = "src/components/product/RuleDraftTools.tsx";
 const WORKSPACE_UI = "src/components/product/WorkspaceUI.tsx";
@@ -137,7 +138,8 @@ test("agent selection is URL state shared by the sidebar picker and the floor", 
   // The floor derives selection from ?agent= and writes it back on select.
   assert.match(workspace, /useSearchParams\(\)/);
   assert.match(workspace, /searchParams\.get\("agent"\)/);
-  assert.match(workspace, /router\.replace\(next === "all" \? "\/dashboard\/agents" : `\/dashboard\/agents\?agent=\$\{next\}`/);
+  assert.match(workspace, /searchParams\.get\("run"\)/);
+  assert.match(workspace, /router\.replace\(watchfloorHref\(next, nextRunId\)/);
   // The sidebar picker links to the same URLs and marks the current agent.
   assert.match(shell, /function SidebarAgentPicker/);
   assert.match(shell, /\/dashboard\/agents\?agent=\$\{key\}/);
@@ -1014,7 +1016,7 @@ test("the Run Passport document renders the record on the floor and as its own p
   const runPage = read(RUN_PAGE);
   assert.match(workspace, /<RunPassportDocument/);
   assert.match(workspace, /View Run Passport/);
-  assert.match(workspace, /\/dashboard\/runs\/\$\{/);
+  assert.match(workspace, /runPassportHref\(/);
   assert.match(doc, /id="wf-passport"/);
   assert.match(doc, /sworn-record\.v1/);
   assert.match(doc, /Audit history preserved\./);
@@ -1026,6 +1028,24 @@ test("the Run Passport document renders the record on the floor and as its own p
   assert.match(runPage, /loadRunPassportForUser/);
   assert.match(runPage, /notFound\(\)/);
   assert.match(runPage, /variant="page"/);
+});
+
+test("full-record navigation preserves the owning agent and originating run", () => {
+  const workspace = read(WORKSPACE);
+  const runPage = read(RUN_PAGE);
+
+  assert.match(workspace, /runPassportHref\(selectedRun\.id, selectedRunAgent\?\.key/);
+  assert.match(workspace, /router\.replace\(watchfloorHref\(owner\?\.key \?\? selected, runId\)/);
+  assert.match(runPage, /redirect\(runPassportHref\(run\.id, agentKind\)\)/);
+  assert.match(runPage, /href=\{watchfloorHref\(agentKind, run\.id\)\}/);
+  assert.doesNotMatch(runPage, /href="\/dashboard\/agents"/);
+});
+
+test("public homepage does not claim an unimplemented tamper-evident or admissible record", () => {
+  const home = read(HOME_PAGE).toLowerCase();
+  for (const phrase of ["tamper-evident", "admissible", "sealed content is hashed", "run is bound by"]) {
+    assert.ok(!home.includes(phrase), `homepage must not contain unsupported claim: "${phrase}"`);
+  }
 });
 
 test("review decision route is dashboard-authenticated, owner-scoped, and stores compact event metadata only", () => {

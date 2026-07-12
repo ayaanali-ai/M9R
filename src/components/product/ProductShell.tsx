@@ -10,6 +10,7 @@ import WorkspaceSwitcher from "@/components/product/WorkspaceSwitcher";
 import AccountMenu from "@/components/product/AccountMenu";
 import type { ProjectItem } from "@/lib/projects-service";
 import type { WorkspacePlanUsage } from "@/lib/plan-limits-service";
+import type { AgentStatusSummary } from "@/lib/agent-status-summary";
 
 // Primary workspace navigation, organized by what the user does. The Watchfloor
 // is the flagship product area; the rest are clear destinations, not DB nouns.
@@ -39,6 +40,7 @@ export default function ProductShell({
   projects = [],
   activeProjectId = null,
   workspaceUsage = null,
+  agentStatus = {},
   reviewerDemo = false,
   children,
 }: {
@@ -47,6 +49,7 @@ export default function ProductShell({
   projects?: ProjectItem[];
   activeProjectId?: string | null;
   workspaceUsage?: WorkspacePlanUsage | null;
+  agentStatus?: AgentStatusSummary;
   reviewerDemo?: boolean;
   children: React.ReactNode;
 }) {
@@ -73,7 +76,7 @@ export default function ProductShell({
     // mode; here we only sync React state to what is on the DOM.
     const root = document.querySelector(".wf-root");
     const current = root?.getAttribute("data-bs-mode");
-    if (current === "day") setMode("day");
+    if (current === "day") queueMicrotask(() => setMode("day"));
   }, []);
 
   function toggleMode() {
@@ -131,25 +134,40 @@ export default function ProductShell({
       </a>
 
       <aside className="product-sidebar">
-        <div className="flex items-center">
-          <Link href="/dashboard" className="product-brand min-w-0 flex-1">
-            <SwornSeal className="h-[23px] w-[23px] shrink-0" />
-            <span>OathLock</span>
-          </Link>
+        {/* Collapsing has an explicit arrow; expanding is a click on the seal
+            itself (Codex-style) — one control per direction, no dead-end. */}
+        {collapsed ? (
           <button
             type="button"
-            className="product-collapse-btn"
+            className="product-brand w-full"
             onClick={toggleCollapsed}
-            aria-label={collapsed ? "Expand sidebar" : "Collapse sidebar"}
-            aria-expanded={!collapsed}
+            aria-label="Expand sidebar"
+            aria-expanded={false}
+            title="Expand sidebar"
           >
-            <svg viewBox="0 0 16 16" fill="none" className="h-3.5 w-3.5" aria-hidden>
-              {collapsed
-                ? <path d="M6 4l4 4-4 4" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" />
-                : <path d="M10 4L6 8l4 4" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" />}
-            </svg>
+            <SwornSeal className="h-[23px] w-[23px] shrink-0" />
+            <span>OathLock</span>
           </button>
-        </div>
+        ) : (
+          <div className="flex items-center">
+            <Link href="/dashboard" className="product-brand min-w-0 flex-1">
+              <SwornSeal className="h-[23px] w-[23px] shrink-0" />
+              <span>OathLock</span>
+            </Link>
+            <button
+              type="button"
+              className="product-collapse-btn"
+              onClick={toggleCollapsed}
+              aria-label="Collapse sidebar"
+              aria-expanded={true}
+              title="Collapse sidebar"
+            >
+              <svg viewBox="0 0 16 16" fill="none" className="h-3.5 w-3.5" aria-hidden>
+                <path d="M10 4L6 8l4 4" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" />
+              </svg>
+            </button>
+          </div>
+        )}
 
         {reviewerDemo ? (
           <div className="mx-3 mt-3 rounded border border-[color:var(--ol-border-default)] bg-black/15 px-3 py-2.5">
@@ -178,12 +196,14 @@ export default function ProductShell({
                   href={href}
                   aria-current={active ? "page" : undefined}
                   className={active ? "product-nav-active" : ""}
+                  data-tip={label}
                 >
                   <NavIcon name={icon} />
-                  <span>{label}</span>
-                  {active && <span className="product-nav-indicator" aria-hidden />}
+                  <span className="product-nav-item-label">{label}</span>
                 </Link>
-                {href === "/dashboard/agents" && <SidebarAgentPicker watchfloorActive={active} />}
+                {href === "/dashboard/agents" && (
+                  <SidebarAgentPicker watchfloorActive={active} agentStatus={agentStatus} />
+                )}
               </div>
             );
           })}
@@ -194,7 +214,7 @@ export default function ProductShell({
               on the account row. */}
           <div className="product-account">
             <span className="product-avatar">{initial}</span>
-            <span className="min-w-0 flex-1 truncate text-[11px] text-[color:var(--ol-text-muted)]">{email}</span>
+            <span className="product-account-email min-w-0 flex-1 truncate text-[11px] text-[color:var(--ol-text-muted)]">{email}</span>
             <button
               type="button"
               className="product-signout"
@@ -242,11 +262,11 @@ export default function ProductShell({
             </button>
             <button
               type="button"
-              className="bs-btn bs-mono"
+              className="bs-mode-toggle bs-mono"
               onClick={() => setPaletteOpen(true)}
               aria-haspopup="dialog"
               aria-label="Open command palette"
-              style={{ fontSize: 10, letterSpacing: "0.08em" }}
+              style={{ fontSize: 10, letterSpacing: "0.08em", width: "auto", padding: "0 0.55rem" }}
             >
               ⌘K
             </button>
@@ -364,7 +384,9 @@ function CommandPalette({
 
   // Window-level so palette keys work no matter which element holds focus.
   const keyStateRef = useRef({ matches, active });
-  keyStateRef.current = { matches, active };
+  useEffect(() => {
+    keyStateRef.current = { matches, active };
+  }, [matches, active]);
   useEffect(() => {
     function onKeyDown(event: KeyboardEvent) {
       const { matches: current, active: activeIndex } = keyStateRef.current;
@@ -428,7 +450,13 @@ function CommandPalette({
   );
 }
 
-function SidebarAgentPicker({ watchfloorActive }: { watchfloorActive: boolean }) {
+function SidebarAgentPicker({
+  watchfloorActive,
+  agentStatus,
+}: {
+  watchfloorActive: boolean;
+  agentStatus: AgentStatusSummary;
+}) {
   const searchParams = useSearchParams();
   const selectedAgent = searchParams.get("agent") ?? "all";
 
@@ -437,14 +465,24 @@ function SidebarAgentPicker({ watchfloorActive }: { watchfloorActive: boolean })
       <div className="wf-micro mb-1 mt-1 text-[color:var(--ol-text-faint)]">Agents</div>
       {AGENT_LINKS.map(([key, label]) => {
         const selected = selectedAgent === key;
+        const status = key === "all" ? null : agentStatus[key];
         return (
           <Link
             key={key}
             href={key === "all" ? "/dashboard/agents" : `/dashboard/agents?agent=${key}`}
             aria-current={selected ? "true" : undefined}
+            data-tip={label}
           >
             <AgentMark agentKey={key} size={17} />
-            <span className="min-w-0 truncate">{label}</span>
+            <span className="wf-agent-picker-label min-w-0 truncate">{label}</span>
+            {status && (
+              <span
+                className="wf-agent-dot"
+                data-connected={status.connected}
+                data-live={status.live}
+                aria-hidden
+              />
+            )}
           </Link>
         );
       })}

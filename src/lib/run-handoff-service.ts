@@ -113,6 +113,10 @@ export function buildEvidenceTemplate(input: Pick<RunHandoffInput, "task">): str
   return [
     "Task:",
     task,
+    "What changed:",
+    "Why these changes were made:",
+    "Scope deviations:",
+    "Limitations or unresolved issues:",
     "Changed files:",
     "Verification commands:",
     "Results:",

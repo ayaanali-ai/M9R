@@ -79,6 +79,7 @@ export interface WsRun {
 export const CURRENT_RUN_STALE_AFTER_MS = 6 * 60 * 60 * 1000;
 
 const LIVE_RUN_STATUSES = new Set(["started", "working", "waiting_for_human", "waiting"]);
+const EVIDENCE_WAITING_STATUSES = new Set(["waiting_for_human", "waiting"]);
 
 function runActivityMs(run: WsRun): number {
   return Math.max(Date.parse(run.last_seen_at) || 0, Date.parse(run.started_at ?? "") || 0);
@@ -107,7 +108,7 @@ export type RunReviewDecision = Exclude<RunPassport["human_review"]["decision"],
 export interface RunDisplayStateView {
   state: RunDisplayState;
   label: string;
-  tone: "ok" | "warn" | "neutral" | "danger";
+  tone: "ok" | "warn" | "neutral" | "danger" | "stale";
   stage: RunPipelineStage;
 }
 
@@ -135,7 +136,7 @@ const RUN_DISPLAY_STATES: Record<RunDisplayState, Omit<RunDisplayStateView, "sta
   reviewed: { label: "Reviewed", tone: "ok", stage: "record" },
   needs_follow_up: { label: "Needs follow-up", tone: "warn", stage: "record" },
   not_accepted: { label: "Not accepted", tone: "danger", stage: "record" },
-  stale: { label: "Stale", tone: "warn", stage: "evidence" },
+  stale: { label: "Stale", tone: "stale", stage: "evidence" },
   revoked: { label: "Revoked", tone: "neutral", stage: "record" },
 };
 
@@ -163,6 +164,10 @@ export function deriveRunDisplayState(input: RunDisplayStateInput): RunDisplaySt
     || input.passport?.status === "needs_review";
   if (evidenceApproved) return runDisplayState("review_needed");
   if (evidenceRecorded) return runDisplayState("evidence_ready");
+
+  if (EVIDENCE_WAITING_STATUSES.has(input.run.status.toLowerCase())) {
+    return runDisplayState("waiting_for_agent_evidence");
+  }
 
   const live = LIVE_RUN_STATUSES.has(input.run.status.toLowerCase());
   if (input.connection.status === "revoked" && live) return runDisplayState("revoked");
