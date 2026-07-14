@@ -59,6 +59,12 @@ test("decision-time constraints expire stale or over-duration assignments", () =
   assert.deepEqual(checkAssignmentRuntimeConstraints({ decision: "complete", expiresAt: "2026-07-13T05:00:00Z", acceptedAt: "2026-07-13T03:59:30Z", maxDurationMs: 60_000, nowMs: now }), { ok: true, reason: null });
 });
 
+test("assignment list services sweep expired requested and accepted work before listing", async () => {
+  const service = await readFile(new URL("../src/lib/assignment-service.ts", import.meta.url), "utf8");
+  assert.match(service, /listAssignmentsForDashboard[\s\S]*?await sweepExpiredAssignments\(\)/);
+  assert.match(service, /listAssignmentsForAgent[\s\S]*?await sweepExpiredAssignments\(\)/);
+});
+
 test("completion linkage rejects runs or evidence that predate assignment acceptance", () => {
   const acceptedAt = "2026-07-13T18:00:00Z";
   assert.deepEqual(checkAssignmentCompletionLinkage({

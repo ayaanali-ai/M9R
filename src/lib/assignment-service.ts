@@ -103,12 +103,14 @@ export async function createRoutedAssignment(input: {
 
 export async function listAssignmentsForDashboard() {
   const { db } = await humanClient();
+  await sweepExpiredAssignments();
   const { data, error } = await db.from("agent_assignments").select("*").order("created_at", { ascending: false }).limit(100);
   if (error) throw error;
   return data ?? [];
 }
 
 export async function listAssignmentsForAgent(agent: AuthedAgent) {
+  await sweepExpiredAssignments();
   const { data, error } = await service().from("agent_assignments").select("*")
     .eq("workspace_id", agent.workspaceId).eq("target_connection_id", agent.connectionId)
     .in("state", ["requested", "accepted"]).order("created_at", { ascending: true }).limit(100);
