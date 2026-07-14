@@ -122,7 +122,13 @@ export async function recordResidentLaunchEvent(agent: AuthedAgent, grantId: str
     p_to_state: checked.nextState,
     p_sequence: checked.sequence,
     p_occurred_at: new Date().toISOString(),
-    p_payload: checked.resultText ? { result_text: redactSession(checked.resultText).redactedText } : {},
+    p_payload: checked.resultText
+      ? {
+          result_text: redactSession(checked.resultText).redactedText,
+          // Real usage the provider CLI reported on its own JSON events — never estimated. Null fields mean unknown.
+          ...(checked.usage ? { usage: checked.usage } : {}),
+        }
+      : {},
   });
   const result = Array.isArray(data) ? data[0] as { accepted?: boolean; reason?: string } | undefined : null;
   if (error || !result?.accepted) throw new AgentJoinError("Launch event was rejected.", "EVENT_CONFLICT", 409);

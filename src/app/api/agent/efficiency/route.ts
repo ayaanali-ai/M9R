@@ -32,11 +32,14 @@ export async function GET() {
 
     const { data: runRows, error: runError } = await db.from("agent_runs").select("id, run_mode, behavior").limit(500);
     if (runError && runError.code !== "42703" && !/column .* does not exist/i.test(runError.message ?? "")) throw runError;
-    const runs = (runRows ?? []) as Array<{ id: string; run_mode?: string | null; behavior?: { totalTokens?: number | null } | null }>;
+    const runs = (runRows ?? []) as Array<{ id: string; run_mode?: string | null; behavior?: { totalTokens?: number | null; inputTokens?: number | null; outputTokens?: number | null; costUsd?: number | null } | null }>;
 
     const samples: RunTokenSample[] = runs.map((r) => ({
       mode: isRunMode(r.run_mode) ? r.run_mode : "solo",
       knownTokens: typeof r.behavior?.totalTokens === "number" ? r.behavior.totalTokens : null,
+      knownInputTokens: typeof r.behavior?.inputTokens === "number" ? r.behavior.inputTokens : null,
+      knownOutputTokens: typeof r.behavior?.outputTokens === "number" ? r.behavior.outputTokens : null,
+      knownCostUsd: typeof r.behavior?.costUsd === "number" ? r.behavior.costUsd : null,
     }));
     const tokenReport = summarizeTokenEfficiency(samples);
 

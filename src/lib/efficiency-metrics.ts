@@ -13,6 +13,9 @@
 export interface RunTokenSample {
   mode: "solo" | "coordinated" | "assurance";
   knownTokens: number | null;
+  knownInputTokens?: number | null;
+  knownOutputTokens?: number | null;
+  knownCostUsd?: number | null;
 }
 
 export interface ModeTokenSummary {
@@ -20,6 +23,11 @@ export interface ModeTokenSummary {
   knownTokenRuns: number;
   /** Average of KNOWN-token runs only. Null when no run in this mode has known tokens. */
   averageKnownTokens: number | null;
+  averageKnownInputTokens: number | null;
+  averageKnownOutputTokens: number | null;
+  /** Sum of KNOWN cost across this mode's runs. Null when no run in this mode has a known cost. */
+  totalKnownCostUsd: number | null;
+  knownCostRuns: number;
 }
 
 export interface TokenEfficiencyReport {
@@ -27,6 +35,16 @@ export interface TokenEfficiencyReport {
   totalRuns: number;
   /** Share of ALL runs whose token usage is unknown — reported honestly, never hidden. */
   unknownTokenCoverage: number;
+  /** Sum of KNOWN cost across every run. Null when no run has a known cost. */
+  totalKnownCostUsd: number | null;
+}
+
+function average(values: number[]): number | null {
+  return values.length > 0 ? values.reduce((sum, v) => sum + v, 0) / values.length : null;
+}
+
+function sum(values: number[]): number | null {
+  return values.length > 0 ? values.reduce((sum, v) => sum + v, 0) : null;
 }
 
 export function summarizeTokenEfficiency(samples: RunTokenSample[]): TokenEfficiencyReport {
@@ -36,19 +54,28 @@ export function summarizeTokenEfficiency(samples: RunTokenSample[]): TokenEffici
   for (const mode of modes) {
     const inMode = samples.filter((s) => s.mode === mode);
     const known = inMode.filter((s) => typeof s.knownTokens === "number");
+    const knownInput = inMode.filter((s) => typeof s.knownInputTokens === "number").map((s) => s.knownInputTokens as number);
+    const knownOutput = inMode.filter((s) => typeof s.knownOutputTokens === "number").map((s) => s.knownOutputTokens as number);
+    const knownCost = inMode.filter((s) => typeof s.knownCostUsd === "number").map((s) => s.knownCostUsd as number);
     byMode[mode] = {
       runCount: inMode.length,
       knownTokenRuns: known.length,
-      averageKnownTokens: known.length > 0 ? known.reduce((sum, s) => sum + (s.knownTokens ?? 0), 0) / known.length : null,
+      averageKnownTokens: known.length > 0 ? known.reduce((total, s) => total + (s.knownTokens ?? 0), 0) / known.length : null,
+      averageKnownInputTokens: average(knownInput),
+      averageKnownOutputTokens: average(knownOutput),
+      totalKnownCostUsd: sum(knownCost),
+      knownCostRuns: knownCost.length,
     };
   }
 
   const totalRuns = samples.length;
   const knownTotal = samples.filter((s) => typeof s.knownTokens === "number").length;
+  const knownCostAll = samples.filter((s) => typeof s.knownCostUsd === "number").map((s) => s.knownCostUsd as number);
   return {
     byMode,
     totalRuns,
     unknownTokenCoverage: totalRuns === 0 ? 0 : 1 - knownTotal / totalRuns,
+    totalKnownCostUsd: sum(knownCostAll),
   };
 }
 

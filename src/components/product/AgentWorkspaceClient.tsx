@@ -1825,8 +1825,13 @@ function RunLedgerPanel({
   emptyHint: string;
 }) {
   const [showAllRuns, setShowAllRuns] = useState(false);
-  const displayedRuns = showAllRuns ? runs : runs.slice(0, RUN_LEDGER_LIMIT);
   const passportsByRunId = new Map(passports.map((passport) => [passport.run_id, passport]));
+  const stateFor = (run: WsRun) =>
+    workspaceRunState(run, agentForRun(agents, run), passportsByRunId.get(run.id) ?? null, run.id === currentRunId);
+  const [stateFilter, setStateFilter] = useState<string>("all");
+  const availableStates = [...new Map(runs.map((run) => stateFor(run)).map((state) => [state.label, state])).values()];
+  const filteredRuns = stateFilter === "all" ? runs : runs.filter((run) => stateFor(run).label === stateFilter);
+  const displayedRuns = showAllRuns ? filteredRuns : filteredRuns.slice(0, RUN_LEDGER_LIMIT);
 
   return (
     <section className="mt-5" aria-label="Run Ledger">
@@ -1836,10 +1841,35 @@ function RunLedgerPanel({
           <h2 className="mt-0.5 text-[16px] font-semibold text-[color:var(--ol-text-primary)]">Run Ledger</h2>
           <p className="mt-0.5 text-[12px] text-[color:var(--ol-text-muted)]">Historical record of agent runs.</p>
         </div>
-        <span className="ol-mono text-[11px] text-[color:var(--ol-text-faint)]">{runs.length}</span>
+        <span className="ol-mono text-[11px] text-[color:var(--ol-text-faint)]">{filteredRuns.length}{stateFilter !== "all" ? ` of ${runs.length}` : ""}</span>
       </div>
+      {availableStates.length > 1 && (
+        <div className="mt-2 flex flex-wrap gap-1.5" aria-label="Run state filters">
+          <button
+            type="button"
+            aria-pressed={stateFilter === "all"}
+            onClick={() => { setStateFilter("all"); setShowAllRuns(false); }}
+            className="rounded border border-[color:var(--ol-border-subtle)] px-2 py-1 text-[11px] font-medium text-[color:var(--ol-text-muted)] transition-colors aria-pressed:border-[color:var(--ol-border-default)] aria-pressed:bg-[color:var(--ol-surface-2)] aria-pressed:text-[color:var(--ol-text-primary)]"
+          >
+            All
+          </button>
+          {availableStates.map((state) => (
+            <button
+              key={state.label}
+              type="button"
+              aria-pressed={stateFilter === state.label}
+              onClick={() => { setStateFilter(state.label); setShowAllRuns(false); }}
+              className="rounded border border-[color:var(--ol-border-subtle)] px-2 py-1 text-[11px] font-medium text-[color:var(--ol-text-muted)] transition-colors aria-pressed:border-[color:var(--ol-border-default)] aria-pressed:bg-[color:var(--ol-surface-2)] aria-pressed:text-[color:var(--ol-text-primary)]"
+            >
+              {state.label}
+            </button>
+          ))}
+        </div>
+      )}
       {displayedRuns.length === 0 ? (
-        <p className="mt-3 text-[13px] text-[color:var(--ol-text-muted)]">{emptyHint}</p>
+        <p className="mt-3 text-[13px] text-[color:var(--ol-text-muted)]">
+          {runs.length === 0 ? emptyHint : `No runs in state "${stateFilter}".`}
+        </p>
       ) : (
         <div className="wf-ledger mt-3" role="table" aria-label="Run Ledger records">
           <div className="wf-ledger-head ol-mono" role="row" aria-hidden>
@@ -1881,13 +1911,13 @@ function RunLedgerPanel({
           })}
         </div>
       )}
-      {runs.length > RUN_LEDGER_LIMIT && (
+      {filteredRuns.length > RUN_LEDGER_LIMIT && (
         <button
           type="button"
           onClick={() => setShowAllRuns((value) => !value)}
           className="mt-3 text-[12px] font-medium text-[color:var(--ol-text-secondary)] hover:text-[color:var(--ol-text-primary)]"
         >
-          {showAllRuns ? "Show fewer runs" : `Show more runs (${runs.length - RUN_LEDGER_LIMIT})`}
+          {showAllRuns ? "Show fewer runs" : `Show more runs (${filteredRuns.length - RUN_LEDGER_LIMIT})`}
         </button>
       )}
     </section>
@@ -2013,11 +2043,14 @@ function ApprovalCenter({
   const shownApprovals = showAllApprovals
     ? filteredApprovals
     : filteredApprovals.slice(0, DEFAULT_APPROVAL_LIMIT);
-  const grouped = new Map<AgentKindKey, ApprovalItem[]>();
+  const isEvidenceType = (approval: ApprovalItem) => approval.type === "evidence" || approval.type === "passport";
+  const evidenceGrouped = new Map<AgentKindKey, ApprovalItem[]>();
+  const otherGrouped = new Map<AgentKindKey, ApprovalItem[]>();
   for (const approval of shownApprovals) {
-    const group = grouped.get(approval.agent_id) ?? [];
+    const bucket = isEvidenceType(approval) ? evidenceGrouped : otherGrouped;
+    const group = bucket.get(approval.agent_id) ?? [];
     group.push(approval);
-    grouped.set(approval.agent_id, group);
+    bucket.set(approval.agent_id, group);
   }
 
   const rulesById = new Map(approvalRules.map((rule) => [rule.id, rule]));
@@ -2072,6 +2105,152 @@ function ApprovalCenter({
     }
   }
 
+  function renderAgentGroup(agentKey: AgentKindKey, items: ApprovalItem[]) {
+    const agent = agents.find((candidate) => candidate.key === agentKey);
+    return (
+      <div key={agentKey} className="border-b border-[color:var(--ol-border-subtle)] last:border-b-0">
+        <div className="flex items-center gap-2 bg-[color:var(--ol-surface-2)] px-3.5 py-1.5">
+          <AgentMark agentKey={agentKey} size={20} />
+          <span className="text-[10px] font-semibold uppercase tracking-wide text-[color:var(--ol-text-secondary)]">
+            {agent?.label ?? items[0]?.agent_label}
+          </span>
+          <span className="ol-num text-[10px] text-[color:var(--ol-text-faint)]">
+            {center.by_agent[agentKey]} pending
+          </span>
+        </div>
+        <div className="divide-y divide-[color:var(--ol-border-subtle)]">
+          {items.map((approval) => {
+            const expanded = expandedApprovalId === approval.approval_id;
+            const rule = approval.metadata.rule_id
+              ? rulesById.get(approval.metadata.rule_id)
+              : undefined;
+            const passport = approval.run_id
+              ? passportsByRunId.get(approval.run_id)
+              : undefined;
+            const linkedRun = approval.run_id ? runsById.get(approval.run_id) : undefined;
+            const runState = linkedRun
+              ? workspaceRunState(linkedRun, agentForRun(agents, linkedRun), passport ?? null, false)
+              : null;
+            return (
+              <div key={approval.approval_id} className="px-3.5 py-2.5">
+                <div className="flex flex-wrap items-start gap-3">
+                  <div className="min-w-0 flex-1">
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <StatusLozenge tone={runState?.tone ?? approvalTone(approval)}>
+                        {runState?.label ?? approval.status.replaceAll("_", " ")}
+                      </StatusLozenge>
+                      {approval.run_id && <span className="ol-mono text-[10px] text-[color:var(--ol-text-faint)]">run {short(approval.run_id)}</span>}
+                      <span className="text-[10px] text-[color:var(--ol-text-faint)]">{rel(approval.created_at)}</span>
+                    </div>
+                    <div className="mt-1 truncate text-[13px] font-medium text-[color:var(--ol-text-primary)]">
+                      {approval.title}
+                    </div>
+                    <p className="mt-0.5 line-clamp-1 text-[11px] text-[color:var(--ol-text-muted)]">
+                      {approval.description}
+                    </p>
+                  </div>
+                  <div className="flex shrink-0 flex-wrap items-center justify-end gap-1.5">
+                    {approval.type === "rule" && rule ? (
+                      agent?.connectionId ? (
+                        <PromoteRuleButton
+                          ruleId={rule.id}
+                          targetConnectionId={agent.connectionId}
+                          agentLabel={agent.label}
+                        />
+                      ) : (
+                        <span className="max-w-28 text-right text-[10px] text-[color:var(--ol-text-faint)]">
+                          Connect this agent to promote
+                        </span>
+                      )
+                    ) : (
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="secondary"
+                        onClick={() => runAction(approval)}
+                      >
+                        {approval.primary_action.label}
+                      </Button>
+                    )}
+                    {approval.secondary_actions.map((action) => {
+                      if (action.kind === "delete_rule_draft") {
+                        return (
+                          <Button key={action.kind} type="button" size="sm" variant="ghost" onClick={() => setDeleteTarget(approval)}>
+                            Delete draft
+                          </Button>
+                        );
+                      }
+                      if (action.kind === "copy_inbox_command") {
+                        return <CopyButton key={action.kind} text={OATHLOCK_INBOX_COMMAND} label="Copy inbox command">Copy inbox command</CopyButton>;
+                      }
+                      return (
+                        <Button
+                          key={action.kind}
+                          type="button"
+                          size="sm"
+                          variant="ghost"
+                          onClick={() => action.kind === "view_details" || action.kind === "view_instruction"
+                            ? toggleDetails(approval.approval_id)
+                            : runAction(approval, action.kind)}
+                        >
+                          {action.label}
+                        </Button>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                {(approval.type === "evidence" || approval.type === "passport") && passport?.latest_session_id && (
+                  <div className="mt-2 flex flex-wrap gap-1.5">
+                    {(["reviewed", "needs_follow_up", "not_accepted"] as HumanReviewChoice[]).map((decision) => (
+                      <Button
+                        key={decision}
+                        type="button"
+                        size="sm"
+                        variant={decision === "reviewed" ? "secondary" : "ghost"}
+                        onClick={() => void saveApprovalReviewDecision(approval, decision)}
+                        disabled={Boolean(reviewBusy)}
+                      >
+                        {reviewBusy === `${approval.approval_id}:${decision}` ? "Saving" : decision === "reviewed" ? "Mark reviewed" : REVIEW_DECISION_LABEL[decision]}
+                      </Button>
+                    ))}
+                  </div>
+                )}
+
+                {expanded && (
+                  <div className="mt-2 rounded-md border border-[color:var(--ol-border-subtle)] bg-[color:var(--ol-surface-2)] p-2.5">
+                    {rule && (
+                      <>
+                        <p className="text-[12px] leading-relaxed text-[color:var(--ol-text-secondary)]">{rule.body || rule.title}</p>
+                        {rule.evidenceSummary && <p className="mt-1.5 text-[11px] leading-relaxed text-[color:var(--ol-text-muted)]">{rule.evidenceSummary}</p>}
+                      </>
+                    )}
+                    {approval.type === "instruction" && (
+                      <>
+                        <p className="text-[12px] leading-relaxed text-[color:var(--ol-text-secondary)]">{approval.metadata.instruction_text}</p>
+                        <p className="mt-1.5 text-[11px] text-[color:var(--ol-text-faint)]">
+                          Waiting for agent pull. The connected agent reads this with <Cmd>{OATHLOCK_INBOX_COMMAND}</Cmd>.
+                        </p>
+                      </>
+                    )}
+                    {passport && approval.run_id && (
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <p className="text-[11px] text-[color:var(--ol-text-muted)]">{passport.review.next_step}</p>
+                        <Button type="button" size="sm" variant="secondary" onClick={() => onOpenRun(approval.run_id as string, "review")}>
+                          Add review decision
+                        </Button>
+                      </div>
+                    )}
+                  </div>
+                )}
+              </div>
+            );
+          })}
+        </div>
+      </div>
+    );
+  }
+
   return (
     <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
       <section className="flex min-h-0 flex-1 flex-col" aria-labelledby="approval-center-heading">
@@ -2103,152 +2282,19 @@ function ApprovalCenter({
             No human decisions pending. Current run records and audit history are preserved.
           </p>
         ) : (
-          <div className="min-h-0 flex-1 overflow-y-auto">
-            {[...grouped.entries()].map(([agentKey, items]) => {
-              const agent = agents.find((candidate) => candidate.key === agentKey);
-              return (
-                <div key={agentKey} className="border-b border-[color:var(--ol-border-subtle)] last:border-b-0">
-                  <div className="flex items-center gap-2 bg-[color:var(--ol-surface-2)] px-3.5 py-1.5">
-                    <AgentMark agentKey={agentKey} size={20} />
-                    <span className="text-[10px] font-semibold uppercase tracking-wide text-[color:var(--ol-text-secondary)]">
-                      {agent?.label ?? items[0]?.agent_label}
-                    </span>
-                    <span className="ol-num text-[10px] text-[color:var(--ol-text-faint)]">
-                      {center.by_agent[agentKey]} pending
-                    </span>
-                  </div>
-                  <div className="divide-y divide-[color:var(--ol-border-subtle)]">
-                    {items.map((approval) => {
-                      const expanded = expandedApprovalId === approval.approval_id;
-                      const rule = approval.metadata.rule_id
-                        ? rulesById.get(approval.metadata.rule_id)
-                        : undefined;
-                      const passport = approval.run_id
-                        ? passportsByRunId.get(approval.run_id)
-                        : undefined;
-                      const linkedRun = approval.run_id ? runsById.get(approval.run_id) : undefined;
-                      const runState = linkedRun
-                        ? workspaceRunState(linkedRun, agentForRun(agents, linkedRun), passport ?? null, false)
-                        : null;
-                      return (
-                        <div key={approval.approval_id} className="px-3.5 py-2.5">
-                          <div className="flex flex-wrap items-start gap-3">
-                            <div className="min-w-0 flex-1">
-                              <div className="flex flex-wrap items-center gap-1.5">
-                                <StatusLozenge tone={runState?.tone ?? approvalTone(approval)}>
-                                  {runState?.label ?? approval.status.replaceAll("_", " ")}
-                                </StatusLozenge>
-                                {approval.run_id && <span className="ol-mono text-[10px] text-[color:var(--ol-text-faint)]">run {short(approval.run_id)}</span>}
-                                <span className="text-[10px] text-[color:var(--ol-text-faint)]">{rel(approval.created_at)}</span>
-                              </div>
-                              <div className="mt-1 truncate text-[13px] font-medium text-[color:var(--ol-text-primary)]">
-                                {approval.title}
-                              </div>
-                              <p className="mt-0.5 line-clamp-1 text-[11px] text-[color:var(--ol-text-muted)]">
-                                {approval.description}
-                              </p>
-                            </div>
-                            <div className="flex shrink-0 flex-wrap items-center justify-end gap-1.5">
-                              {approval.type === "rule" && rule ? (
-                                agent?.connectionId ? (
-                                  <PromoteRuleButton
-                                    ruleId={rule.id}
-                                    targetConnectionId={agent.connectionId}
-                                    agentLabel={agent.label}
-                                  />
-                                ) : (
-                                  <span className="max-w-28 text-right text-[10px] text-[color:var(--ol-text-faint)]">
-                                    Connect this agent to promote
-                                  </span>
-                                )
-                              ) : (
-                                <Button
-                                  type="button"
-                                  size="sm"
-                                  variant="secondary"
-                                  onClick={() => runAction(approval)}
-                                >
-                                  {approval.primary_action.label}
-                                </Button>
-                              )}
-                              {approval.secondary_actions.map((action) => {
-                                if (action.kind === "delete_rule_draft") {
-                                  return (
-                                    <Button key={action.kind} type="button" size="sm" variant="ghost" onClick={() => setDeleteTarget(approval)}>
-                                      Delete draft
-                                    </Button>
-                                  );
-                                }
-                                if (action.kind === "copy_inbox_command") {
-                                  return <CopyButton key={action.kind} text={OATHLOCK_INBOX_COMMAND} label="Copy inbox command">Copy inbox command</CopyButton>;
-                                }
-                                return (
-                                  <Button
-                                    key={action.kind}
-                                    type="button"
-                                    size="sm"
-                                    variant="ghost"
-                                    onClick={() => action.kind === "view_details" || action.kind === "view_instruction"
-                                      ? toggleDetails(approval.approval_id)
-                                      : runAction(approval, action.kind)}
-                                  >
-                                    {action.label}
-                                  </Button>
-                                );
-                              })}
-                            </div>
-                          </div>
-
-                          {(approval.type === "evidence" || approval.type === "passport") && passport?.latest_session_id && (
-                            <div className="mt-2 flex flex-wrap gap-1.5">
-                              {(["reviewed", "needs_follow_up", "not_accepted"] as HumanReviewChoice[]).map((decision) => (
-                                <Button
-                                  key={decision}
-                                  type="button"
-                                  size="sm"
-                                  variant={decision === "reviewed" ? "secondary" : "ghost"}
-                                  onClick={() => void saveApprovalReviewDecision(approval, decision)}
-                                  disabled={Boolean(reviewBusy)}
-                                >
-                                  {reviewBusy === `${approval.approval_id}:${decision}` ? "Saving" : decision === "reviewed" ? "Mark reviewed" : REVIEW_DECISION_LABEL[decision]}
-                                </Button>
-                              ))}
-                            </div>
-                          )}
-
-                          {expanded && (
-                            <div className="mt-2 rounded-md border border-[color:var(--ol-border-subtle)] bg-[color:var(--ol-surface-2)] p-2.5">
-                              {rule && (
-                                <>
-                                  <p className="text-[12px] leading-relaxed text-[color:var(--ol-text-secondary)]">{rule.body || rule.title}</p>
-                                  {rule.evidenceSummary && <p className="mt-1.5 text-[11px] leading-relaxed text-[color:var(--ol-text-muted)]">{rule.evidenceSummary}</p>}
-                                </>
-                              )}
-                              {approval.type === "instruction" && (
-                                <>
-                                  <p className="text-[12px] leading-relaxed text-[color:var(--ol-text-secondary)]">{approval.metadata.instruction_text}</p>
-                                  <p className="mt-1.5 text-[11px] text-[color:var(--ol-text-faint)]">
-                                    Waiting for agent pull. The connected agent reads this with <Cmd>{OATHLOCK_INBOX_COMMAND}</Cmd>.
-                                  </p>
-                                </>
-                              )}
-                              {passport && approval.run_id && (
-                                <div className="flex flex-wrap items-center justify-between gap-2">
-                                  <p className="text-[11px] text-[color:var(--ol-text-muted)]">{passport.review.next_step}</p>
-                                  <Button type="button" size="sm" variant="secondary" onClick={() => onOpenRun(approval.run_id as string, "review")}>
-                                    Add review decision
-                                  </Button>
-                                </div>
-                              )}
-                            </div>
-                          )}
-                        </div>
-                      );
-                    })}
-                  </div>
-                </div>
-              );
-            })}
+          <div className="wf-no-scrollbar min-h-0 flex-1 overflow-y-auto" aria-live="polite" aria-relevant="additions removals" role="log">
+            {evidenceGrouped.size > 0 && (
+              <div>
+                <div className="wf-zone-label px-3.5 pt-2.5">Evidence &amp; Passport Review</div>
+                {[...evidenceGrouped.entries()].map(([agentKey, items]) => renderAgentGroup(agentKey, items))}
+              </div>
+            )}
+            {otherGrouped.size > 0 && (
+              <div>
+                <div className="wf-zone-label px-3.5 pt-2.5">Rules &amp; Instructions</div>
+                {[...otherGrouped.entries()].map(([agentKey, items]) => renderAgentGroup(agentKey, items))}
+              </div>
+            )}
           </div>
         )}
 

@@ -48,22 +48,52 @@ export function acceptResidentHeartbeat(
   return { ok: true, reason: null, sequence: sequence as number, leaseExpiresAt: new Date(nowMs + RESIDENT_LEASE_MS).toISOString() };
 }
 
+export interface LaunchEventUsage {
+  inputTokens: number | null;
+  outputTokens: number | null;
+  totalTokens: number | null;
+  costUsd: number | null;
+}
+
+/** Numeric or null only — never coerces a missing/malformed field to 0. */
+function readUsageField(row: Record<string, unknown>, key: string): number | null {
+  const value = row[key];
+  return typeof value === "number" && Number.isFinite(value) && value >= 0 ? value : null;
+}
+
+function readUsage(row: Record<string, unknown>): LaunchEventUsage | null {
+  const raw = row.usage;
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
+  const usageRow = raw as Record<string, unknown>;
+  const usage: LaunchEventUsage = {
+    inputTokens: readUsageField(usageRow, "inputTokens"),
+    outputTokens: readUsageField(usageRow, "outputTokens"),
+    totalTokens: readUsageField(usageRow, "totalTokens"),
+    costUsd: readUsageField(usageRow, "costUsd"),
+  };
+  const hasAny = usage.inputTokens !== null || usage.outputTokens !== null || usage.totalTokens !== null || usage.costUsd !== null;
+  return hasAny ? usage : null;
+}
+
 export function validateLaunchEventSubmission(
   payload: unknown,
   currentState: LaunchState,
   previousSequence: number,
-): { ok: boolean; reason: string | null; event: LaunchEvent | null; sequence: number | null; nextState: LaunchState | null; resultText: string | null } {
-  if (!payload || typeof payload !== "object" || Array.isArray(payload)) return { ok: false, reason: "invalid_payload", event: null, sequence: null, nextState: null, resultText: null };
+): { ok: boolean; reason: string | null; event: LaunchEvent | null; sequence: number | null; nextState: LaunchState | null; resultText: string | null; usage: LaunchEventUsage | null } {
+  const fail = (reason: string, event: LaunchEvent | null = null, sequence: number | null = null) =>
+    ({ ok: false, reason, event, sequence, nextState: null, resultText: null, usage: null });
+  if (!payload || typeof payload !== "object" || Array.isArray(payload)) return fail("invalid_payload");
   const row = payload as Record<string, unknown>;
   const event = typeof row.event === "string" ? row.event as LaunchEvent : null;
   const sequence = row.sequence;
   const resultText = typeof row.resultText === "string" ? row.resultText.trim() : null;
-  if (!event || !Number.isSafeInteger(sequence) || (sequence as number) < 1) return { ok: false, reason: "invalid_payload", event: null, sequence: null, nextState: null, resultText: null };
-  if (event === "return_result" && (!resultText || resultText.length > 100_000)) return { ok: false, reason: "invalid_result", event, sequence: sequence as number, nextState: null, resultText: null };
-  if (event !== "return_result" && resultText) return { ok: false, reason: "unexpected_result", event, sequence: sequence as number, nextState: null, resultText: null };
-  if (!RESIDENT_OWNED_EVENTS.has(event)) return { ok: false, reason: "event_not_resident_owned", event, sequence: sequence as number, nextState: null, resultText: null };
-  if ((sequence as number) <= previousSequence) return { ok: false, reason: "sequence_not_newer", event, sequence: sequence as number, nextState: null, resultText: null };
+  const usage = event === "return_result" ? readUsage(row) : null;
+  if (!event || !Number.isSafeInteger(sequence) || (sequence as number) < 1) return fail("invalid_payload");
+  if (event === "return_result" && (!resultText || resultText.length > 100_000)) return fail("invalid_result", event, sequence as number);
+  if (event !== "return_result" && resultText) return fail("unexpected_result", event, sequence as number);
+  if (!RESIDENT_OWNED_EVENTS.has(event)) return fail("event_not_resident_owned", event, sequence as number);
+  if ((sequence as number) <= previousSequence) return fail("sequence_not_newer", event, sequence as number);
   const transition = applyLaunchEvent(currentState, event);
-  if (!transition.ok) return { ok: false, reason: "invalid_transition", event, sequence: sequence as number, nextState: null, resultText: null };
-  return { ok: true, reason: null, event, sequence: sequence as number, nextState: transition.state, resultText };
+  if (!transition.ok) return fail("invalid_transition", event, sequence as number);
+  return { ok: true, reason: null, event, sequence: sequence as number, nextState: transition.state, resultText, usage };
 }

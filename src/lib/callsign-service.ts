@@ -122,9 +122,10 @@ export interface CallsignView {
   capabilities: string[];
   repoHint: string;
   lastSeenAt: string | null;
+  createdAt: string;
 }
 
-/** The signed-in user's connected Callsigns (RLS-scoped). */
+/** The signed-in user's connected Callsigns (RLS-scoped). One row per connection — see dedupeCallsigns. */
 export async function listCallsignsForUser(): Promise<CallsignView[]> {
   const db = await createClient();
   if (!db) return [];
@@ -135,7 +136,7 @@ export async function listCallsignsForUser(): Promise<CallsignView[]> {
 
   const { data, error } = await db
     .from("agent_connections")
-    .select("id, workspace_id, agent_kind, repo_hint, status, capabilities, last_seen_at")
+    .select("id, workspace_id, agent_kind, repo_hint, status, capabilities, last_seen_at, created_at")
     .order("last_seen_at", { ascending: false })
     .limit(50);
   if (error) {
@@ -143,7 +144,7 @@ export async function listCallsignsForUser(): Promise<CallsignView[]> {
       // capabilities column not migrated yet — fall back without it.
       const { data: fallback, error: fallbackError } = await db
         .from("agent_connections")
-        .select("id, workspace_id, agent_kind, repo_hint, status, last_seen_at")
+        .select("id, workspace_id, agent_kind, repo_hint, status, last_seen_at, created_at")
         .order("last_seen_at", { ascending: false })
         .limit(50);
       if (fallbackError) throw fallbackError;
@@ -154,6 +155,7 @@ export async function listCallsignsForUser(): Promise<CallsignView[]> {
         repo_hint: string;
         status: string;
         last_seen_at: string | null;
+        created_at: string;
       }>).map((row) => ({
         agentKind: row.agent_kind,
         connectionId: row.id,
@@ -162,6 +164,7 @@ export async function listCallsignsForUser(): Promise<CallsignView[]> {
         capabilities: [],
         repoHint: row.repo_hint,
         lastSeenAt: row.last_seen_at,
+        createdAt: row.created_at,
       }));
     }
     throw error;
@@ -175,6 +178,7 @@ export async function listCallsignsForUser(): Promise<CallsignView[]> {
     status: string;
     capabilities: string[] | null;
     last_seen_at: string | null;
+    created_at: string;
   }>).map((row) => ({
     agentKind: row.agent_kind,
     connectionId: row.id,
@@ -183,5 +187,6 @@ export async function listCallsignsForUser(): Promise<CallsignView[]> {
     capabilities: row.capabilities ?? [],
     repoHint: row.repo_hint,
     lastSeenAt: row.last_seen_at,
+    createdAt: row.created_at,
   }));
 }

@@ -89,6 +89,20 @@ export default function WirePanel({
     );
   }
 
+  // Group by run — each run collapses into one row (latest event + count),
+  // expandable to the full sequence. Keeps a busy floor from flooding the panel.
+  const groups: { runId: string; events: WireDispatch[] }[] = [];
+  const indexByRun = new Map<string, number>();
+  for (const d of dispatches) {
+    const existing = indexByRun.get(d.runId);
+    if (existing === undefined) {
+      indexByRun.set(d.runId, groups.length);
+      groups.push({ runId: d.runId, events: [d] });
+    } else {
+      groups[existing].events.push(d);
+    }
+  }
+
   return (
     <div className="space-y-2">
       <div className="flex items-center gap-1.5 text-[10px] text-[color:var(--ol-text-faint)]">
@@ -98,21 +112,71 @@ export default function WirePanel({
           aria-hidden
         />
         {live ? "Live — updating every 7s" : "Showing the latest snapshot"}
+        <span className="text-[color:var(--ol-text-faint)]">· {groups.length} run{groups.length === 1 ? "" : "s"}</span>
       </div>
-      {dispatches.map((d) => (
-        <Surface key={d.id} variant="row" className="p-3">
-          <div className="flex items-start justify-between gap-3">
-            <div className="min-w-0 truncate text-sm text-[color:var(--ol-text-primary)]">{d.summary}</div>
-            <StatusLozenge tone={typeTone(d.type)} dot>
-              {TYPE_LABEL[d.type] ?? d.type}
-            </StatusLozenge>
-          </div>
-          <Meta className="mt-2 justify-between">
-            <span>{d.sender}</span>
-            <span>run {short(d.runId)} · {rel(d.createdAt)}</span>
-          </Meta>
-        </Surface>
-      ))}
+      <div className="wf-no-scrollbar max-h-80 space-y-2 overflow-y-auto pr-1">
+        {groups.map((group) => (
+          <WireRunGroup key={group.runId} runId={group.runId} events={group.events} />
+        ))}
+      </div>
     </div>
+  );
+}
+
+function WireRunGroup({ runId, events }: { runId: string; events: WireDispatch[] }) {
+  const [expanded, setExpanded] = useState(false);
+  const latest = events[0];
+  if (events.length === 1) {
+    return (
+      <Surface variant="row" className="p-3">
+        <div className="flex items-start justify-between gap-3">
+          <div className="min-w-0 truncate text-sm text-[color:var(--ol-text-primary)]">{latest.summary}</div>
+          <StatusLozenge tone={typeTone(latest.type)} dot>
+            {TYPE_LABEL[latest.type] ?? latest.type}
+          </StatusLozenge>
+        </div>
+        <Meta className="mt-2 justify-between">
+          <span>{latest.sender}</span>
+          <span>run {short(latest.runId)} · {rel(latest.createdAt)}</span>
+        </Meta>
+      </Surface>
+    );
+  }
+
+  return (
+    <Surface variant="row" className="p-0">
+      <button
+        type="button"
+        onClick={() => setExpanded((value) => !value)}
+        aria-expanded={expanded}
+        className="w-full p-3 text-left"
+      >
+        <div className="flex items-start justify-between gap-3">
+          <div className="min-w-0 truncate text-sm text-[color:var(--ol-text-primary)]">{latest.summary}</div>
+          <StatusLozenge tone={typeTone(latest.type)} dot>
+            {TYPE_LABEL[latest.type] ?? latest.type}
+          </StatusLozenge>
+        </div>
+        <Meta className="mt-2 justify-between">
+          <span>{latest.sender} · {events.length} events {expanded ? "▲" : "▼"}</span>
+          <span>run {short(runId)} · {rel(latest.createdAt)}</span>
+        </Meta>
+      </button>
+      {expanded && (
+        <div className="border-t border-[color:var(--ol-border-subtle)] px-3 pb-3">
+          {events.slice(1).map((d) => (
+            <div key={d.id} className="flex items-start justify-between gap-3 border-b border-[color:var(--ol-border-subtle)] py-2 last:border-b-0">
+              <div className="min-w-0 truncate text-[12px] text-[color:var(--ol-text-secondary)]">{d.summary}</div>
+              <div className="flex shrink-0 items-center gap-1.5">
+                <StatusLozenge tone={typeTone(d.type)} dot>
+                  {TYPE_LABEL[d.type] ?? d.type}
+                </StatusLozenge>
+                <span className="text-[10px] text-[color:var(--ol-text-faint)]">{rel(d.createdAt)}</span>
+              </div>
+            </div>
+          ))}
+        </div>
+      )}
+    </Surface>
   );
 }

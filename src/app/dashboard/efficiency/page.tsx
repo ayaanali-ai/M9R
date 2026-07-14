@@ -42,11 +42,14 @@ async function loadEfficiencyReport(): Promise<{
   // cookie client (RLS-scoped) instead of a self-fetch.
   const { data: runRows, error: runError } = await db.from("agent_runs").select("id, run_mode, behavior").limit(500);
   if (runError && runError.code !== "42703" && !/column .* does not exist/i.test(runError.message ?? "")) throw runError;
-  const runs = (runRows ?? []) as Array<{ id: string; run_mode?: string | null; behavior?: { totalTokens?: number | null } | null }>;
+  const runs = (runRows ?? []) as Array<{ id: string; run_mode?: string | null; behavior?: { totalTokens?: number | null; inputTokens?: number | null; outputTokens?: number | null; costUsd?: number | null } | null }>;
 
   const samples: RunTokenSample[] = runs.map((r) => ({
     mode: isRunMode(r.run_mode) ? r.run_mode : "solo",
     knownTokens: typeof r.behavior?.totalTokens === "number" ? r.behavior.totalTokens : null,
+    knownInputTokens: typeof r.behavior?.inputTokens === "number" ? r.behavior.inputTokens : null,
+    knownOutputTokens: typeof r.behavior?.outputTokens === "number" ? r.behavior.outputTokens : null,
+    knownCostUsd: typeof r.behavior?.costUsd === "number" ? r.behavior.costUsd : null,
   }));
   const tokenEfficiency = summarizeTokenEfficiency(samples);
 
@@ -101,6 +104,11 @@ function formatPercent(rate: number): string {
   return `${Math.round(rate * 100)}%`;
 }
 
+/** USD with cents; null (no known-cost runs) renders as an em dash — never $0.00. */
+function formatCost(totalUsd: number | null): string {
+  return totalUsd === null ? "—" : `$${totalUsd.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+}
+
 /** One ruled numeric row: label left, mono numerals right-aligned in fixed columns. */
 function LedgerRow({ label, cells }: { label: string; cells: Array<{ caption: string; value: string }> }) {
   return (
@@ -143,7 +151,10 @@ export default async function EfficiencyPage() {
                   cells={[
                     { caption: "runs", value: String(row.runCount) },
                     { caption: "known-token runs", value: String(row.knownTokenRuns) },
-                    { caption: "avg known tokens", value: formatTokens(row.averageKnownTokens) },
+                    { caption: "avg tokens", value: formatTokens(row.averageKnownTokens) },
+                    { caption: "avg input", value: formatTokens(row.averageKnownInputTokens) },
+                    { caption: "avg output", value: formatTokens(row.averageKnownOutputTokens) },
+                    { caption: "known cost", value: formatCost(row.totalKnownCostUsd) },
                   ]}
                 />
               );
@@ -155,6 +166,7 @@ export default async function EfficiencyPage() {
               {unknownPct}% of runs have unknown token usage ({tokenEfficiency.totalRuns} run
               {tokenEfficiency.totalRuns === 1 ? "" : "s"} recorded)
             </span>
+            <span>Total known cost: {formatCost(tokenEfficiency.totalKnownCostUsd)}</span>
           </Meta>
         </Section>
 

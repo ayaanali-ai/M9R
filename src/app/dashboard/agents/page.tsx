@@ -106,7 +106,7 @@ export default async function AgentsDashboardPage() {
   const connections = (connResult.data ?? []) as ConnectionRow[];
   const sessions = (sessionResult.data ?? []) as SessionRow[];
   const runs = await listAgentRunsForUser();
-  const dispatches = await listWireForUser();
+  const dispatches = await listWireForUser({ limit: 20 });
   const [residentResult, adoptionResult, residentAuthorizationResult] = supabase ? await Promise.all([
     supabase.from("resident_instances").select("id, connection_id, provider, lease_expires_at, last_seen_at, revoked_at").order("last_seen_at", { ascending: false }).limit(50),
     supabase.from("result_adoptions").select("id, run_id, launch_grant_id, decision, rationale, plan_effect, created_at").order("created_at", { ascending: false }).limit(20),
@@ -230,12 +230,6 @@ export default async function AgentsDashboardPage() {
           <span className="wf-masthead-tag ol-mono">Agents work under rules. Humans approve the record. OathLock preserves it.</span>
         </header>
 
-        <Surface className="mt-4 p-4">
-          <Section title="The Wire" description="Structured Dispatches as runs start, change phase, or record evidence.">
-            <WirePanel initialDispatches={dispatches} />
-          </Section>
-        </Surface>
-
         <AgentWorkspaceClient
           agents={agents}
           activeRules={activeRules}
@@ -246,6 +240,12 @@ export default async function AgentsDashboardPage() {
           adoptionDecisions={adoptionResult.data ?? []}
           residentAuthorizations={residentAuthorizationResult.data ?? []}
         />
+
+        <Surface className="mt-4 p-4">
+          <Section title="The Wire" description="Structured Dispatches as runs start, change phase, or record evidence.">
+            <WirePanel initialDispatches={dispatches} />
+          </Section>
+        </Surface>
 
         <p className="wf-micro mt-8 text-[color:var(--ol-text-faint)]">
           Audit history is preserved for review.

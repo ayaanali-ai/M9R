@@ -49,6 +49,28 @@ test("resident event source and sequence are constrained before persistence", ()
   assert.equal(validateLaunchEventSubmission({ event: "return_result", sequence: 3, resultText: "review complete" }, "running", 2).resultText, "review complete");
 });
 
+test("resident return_result event carries real usage the provider CLI reported, never a fabricated 0", () => {
+  const withUsage = validateLaunchEventSubmission({
+    event: "return_result", sequence: 3, resultText: "review complete",
+    usage: { inputTokens: 120, outputTokens: 40, totalTokens: 160, costUsd: 0.02 },
+  }, "running", 2);
+  assert.deepEqual(withUsage.usage, { inputTokens: 120, outputTokens: 40, totalTokens: 160, costUsd: 0.02 });
+
+  const withoutUsage = validateLaunchEventSubmission({ event: "return_result", sequence: 3, resultText: "review complete" }, "running", 2);
+  assert.equal(withoutUsage.usage, null);
+
+  const nonReturnEvent = validateLaunchEventSubmission({
+    event: "launch", sequence: 3, usage: { inputTokens: 1, outputTokens: 1, totalTokens: 2, costUsd: 0.01 },
+  }, "claimed", 2);
+  assert.equal(nonReturnEvent.usage, null);
+
+  const malformedUsage = validateLaunchEventSubmission({
+    event: "return_result", sequence: 3, resultText: "review complete",
+    usage: { inputTokens: "not a number", outputTokens: -5 },
+  }, "running", 2);
+  assert.equal(malformedUsage.usage, null);
+});
+
 test("Gate 11C exposes bearer-authenticated resident routes and no client workspace identity", async () => {
   const routePaths = [
     "../src/app/api/agent/resident/register/route.ts",

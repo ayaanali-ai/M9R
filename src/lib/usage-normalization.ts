@@ -107,6 +107,7 @@ export function extractCost(raw: unknown): {
 } {
   const explicit = finiteNumber(valueAt(raw, [
     "estimated_cost_usd", "estimatedCostUsd", "cost_usd", "costUsd",
+    "total_cost_usd", "totalCostUsd",
     "cost.total_usd", "cost.totalUsd", "usage.cost_usd", "usage.costUsd",
   ]));
   if (explicit !== null) return { costUsd: explicit, source: "explicit" };

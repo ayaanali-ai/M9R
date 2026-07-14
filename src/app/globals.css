@@ -5529,6 +5529,11 @@ details.wf-fold > div { padding: 0.25rem 0.8rem 0.8rem; }
   animation: bs-palette-enter 140ms var(--ease-out-ui) both;
 }
 .wf-handoff-dialog::-webkit-scrollbar { display: none; }
+.wf-no-scrollbar {
+  scrollbar-width: none;
+  -ms-overflow-style: none;
+}
+.wf-no-scrollbar::-webkit-scrollbar { display: none; }
 .wf-handoff-close {
   position: absolute;
   right: 0.75rem;

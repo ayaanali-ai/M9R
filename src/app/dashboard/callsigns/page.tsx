@@ -4,6 +4,7 @@ import { createClient } from "@/lib/supabase/server";
 import { listCallsignsForUser, buildServiceRecordForAgentKind } from "@/lib/callsign-service";
 import type { ServiceRecordView } from "@/lib/service-record";
 import { AGENT_KINDS } from "@/lib/agent-workspace-data";
+import { dedupeConnections, type ConnectionRow } from "@/lib/agent-dashboard-presenter";
 
 /**
  * /dashboard/callsigns — the private agent directory (Phase 7).
@@ -52,8 +53,25 @@ export default async function CallsignsPage() {
   if (!user) redirect("/auth");
 
   const callsigns = await listCallsignsForUser();
-  const withRecords: Array<(typeof callsigns)[number] & { serviceRecord: ServiceRecordView }> = await Promise.all(
-    callsigns.map(async (c) => ({
+  // One card per repo+agent identity, not one per connection — a reconnect
+  // (e.g. re-running `npx oathlock init`) must not multiply Callsign cards.
+  const connectionRows: ConnectionRow[] = callsigns.map((c) => ({
+    id: c.connectionId,
+    workspace_id: c.workspaceId,
+    agent_kind: c.agentKind,
+    repo_hint: c.repoHint,
+    status: c.status,
+    created_at: c.createdAt,
+    last_seen_at: c.lastSeenAt,
+  }));
+  const callsignsById = new Map(callsigns.map((c) => [c.connectionId, c]));
+  const { groups, hiddenCount } = dedupeConnections(connectionRows);
+  const dedupedCallsigns = groups
+    .map((group) => callsignsById.get(group.latest.id))
+    .filter((c): c is (typeof callsigns)[number] => Boolean(c))
+    .map((c) => ({ ...c, olderConnections: (groups.find((g) => g.latest.id === c.connectionId)?.total ?? 1) - 1 }));
+  const withRecords: Array<(typeof dedupedCallsigns)[number] & { serviceRecord: ServiceRecordView }> = await Promise.all(
+    dedupedCallsigns.map(async (c) => ({
       ...c,
       serviceRecord: await buildServiceRecordForAgentKind(c.workspaceId, c.agentKind),
     })),
@@ -64,7 +82,11 @@ export default async function CallsignsPage() {
       <PageHeader
         eyebrow="Private agent directory"
         title="Callsigns"
-        description="Every agent connected to this workspace, with its self-declared capabilities and reviewed participation history."
+        description={
+          hiddenCount > 0
+            ? `Every agent identity connected to this workspace. ${hiddenCount} older reconnect${hiddenCount === 1 ? "" : "s"} collapsed into the identity below.`
+            : "Every agent connected to this workspace, with its self-declared capabilities and reviewed participation history."
+        }
       />
 
       {withRecords.length === 0 ? (
@@ -87,6 +109,12 @@ export default async function CallsignsPage() {
                   {c.status === "active" ? "Active" : "Revoked"}
                 </StatusLozenge>
               </div>
+
+              {c.olderConnections > 0 && (
+                <p className="wf-micro -mt-2 text-[color:var(--ol-text-faint)]">
+                  +{c.olderConnections} older reconnect{c.olderConnections === 1 ? "" : "s"} collapsed here
+                </p>
+              )}
 
               {/* Capabilities: self-declared, not verified — quiet mono chips at
                   Meta weight, deliberately unlike a status pill. */}

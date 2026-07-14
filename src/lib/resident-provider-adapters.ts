@@ -1,6 +1,7 @@
 import { spawn } from "node:child_process";
 import { isAbsolute, join, resolve } from "node:path";
 import { redactSession } from "@/lib/session-redaction";
+import { extractCost, extractTokenUsage } from "@/lib/usage-normalization";
 
 export type ProviderExecutionMode = "read_only" | "workspace_write";
 
@@ -23,10 +24,42 @@ export interface ProviderProcessSpec {
   shell: false;
 }
 
+export interface ProviderUsage {
+  inputTokens: number | null;
+  outputTokens: number | null;
+  totalTokens: number | null;
+  costUsd: number | null;
+}
+
 export interface ProviderResult {
   resultText: string | null;
   sessionId: string | null;
   providerReportedError: boolean;
+  /** Extracted from the provider's own JSON events. Null fields mean the provider never reported that value — never estimated. */
+  usage: ProviderUsage | null;
+}
+
+/**
+ * The provider CLI's stream-json events already carry usage/cost — Claude
+ * Code's final `result` event and Codex's `turn.completed`/`token_count`
+ * events. Scans every event and keeps the last reported usage block (later
+ * events report cumulative totals, so last-wins beats summing per-event
+ * deltas and risking double count).
+ */
+function extractProviderUsage(events: Array<Record<string, unknown>>): ProviderUsage | null {
+  const merged: ProviderUsage = { inputTokens: null, outputTokens: null, totalTokens: null, costUsd: null };
+  let sawAny = false;
+  for (const event of events) {
+    const tokens = extractTokenUsage(event);
+    const cost = extractCost(event);
+    if (tokens.usage === null && cost.costUsd === null) continue;
+    sawAny = true;
+    if (tokens.usage?.input != null) merged.inputTokens = tokens.usage.input;
+    if (tokens.usage?.output != null) merged.outputTokens = tokens.usage.output;
+    if (tokens.usage?.total != null) merged.totalTokens = tokens.usage.total;
+    if (cost.costUsd != null) merged.costUsd = cost.costUsd;
+  }
+  return sawAny ? merged : null;
 }
 
 const MAX_CAPTURE_BYTES = 1024 * 1024;
@@ -121,27 +154,29 @@ export function parseCodexResult(raw: string): ProviderResult {
   let resultText: string | null = null;
   let sessionId: string | null = null;
   let providerReportedError = false;
-  for (const event of jsonLines(raw)) {
+  const events = jsonLines(raw);
+  for (const event of events) {
     if (event.type === "thread.started" && typeof event.thread_id === "string") sessionId = event.thread_id;
     if (event.type === "error" || event.type === "turn.failed") providerReportedError = true;
     const item = event.item && typeof event.item === "object" ? event.item as Record<string, unknown> : null;
     if (event.type === "item.completed" && item?.type === "agent_message" && typeof item.text === "string") resultText = item.text.slice(0, 100_000);
   }
-  return { resultText, sessionId, providerReportedError };
+  return { resultText, sessionId, providerReportedError, usage: extractProviderUsage(events) };
 }
 
 export function parseClaudeCodeResult(raw: string): ProviderResult {
   let resultText: string | null = null;
   let sessionId: string | null = null;
   let providerReportedError = false;
-  for (const event of jsonLines(raw)) {
+  const events = jsonLines(raw);
+  for (const event of events) {
     if (typeof event.session_id === "string") sessionId = event.session_id;
     if (event.type === "result") {
       if (typeof event.result === "string") resultText = event.result.slice(0, 100_000);
       providerReportedError = event.is_error === true;
     }
   }
-  return { resultText, sessionId, providerReportedError };
+  return { resultText, sessionId, providerReportedError, usage: extractProviderUsage(events) };
 }
 
 export interface ProviderProcessOutcome {
@@ -185,7 +220,7 @@ export function runProviderProcess(spec: ProviderProcessSpec, timeoutMs: number,
   });
 }
 
-type RecordedProviderEvent = { event: "launch" | "acknowledge_process" | "return_result" | "fail_launch" | "fail_provider" | "timeout"; sequence: number; resultText?: string };
+type RecordedProviderEvent = { event: "launch" | "acknowledge_process" | "return_result" | "fail_launch" | "fail_provider" | "timeout"; sequence: number; resultText?: string; usage?: ProviderUsage };
 
 export async function executeProviderLaunch(
   input: { provider: "codex" | "claude-code"; grant: ProviderLaunchGrant; firstSequence: number; signal?: AbortSignal },
@@ -214,7 +249,12 @@ export async function executeProviderLaunch(
       return { status: "provider_failed", result: parsed };
     }
     const redacted = redactSession(parsed.resultText).redactedText;
-    await deps.recordEvent({ event: "return_result", sequence: sequence++, resultText: redacted });
+    await deps.recordEvent({
+      event: "return_result",
+      sequence: sequence++,
+      resultText: redacted,
+      ...(parsed.usage ? { usage: parsed.usage } : {}),
+    });
     return { status: "returned", result: { ...parsed, resultText: redacted } };
   } catch {
     await deps.recordEvent({ event: processAcknowledged ? "fail_provider" : "fail_launch", sequence: sequence++ });

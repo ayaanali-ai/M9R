@@ -87,6 +87,26 @@ test("provider parsers return retained result text without trusting claimed life
   assert.equal(claude.sessionId, "session-1");
 });
 
+test("provider parsers extract usage/cost when the CLI's own JSON events report it", () => {
+  const codex = parseCodexResult([
+    JSON.stringify({ type: "thread.started", thread_id: "thread-1" }),
+    JSON.stringify({ type: "item.completed", item: { type: "agent_message", text: "Codex finding" } }),
+    JSON.stringify({ type: "turn.completed", usage: { input_tokens: 120, output_tokens: 40 } }),
+  ].join("\n"));
+  assert.deepEqual(codex.usage, { inputTokens: 120, outputTokens: 40, totalTokens: 160, costUsd: null });
+
+  const claude = parseClaudeCodeResult([
+    JSON.stringify({ type: "system", session_id: "session-1" }),
+    JSON.stringify({ type: "result", result: "Claude finding", is_error: false, usage: { input_tokens: 300, output_tokens: 90 }, total_cost_usd: 0.0234 }),
+  ].join("\n"));
+  assert.deepEqual(claude.usage, { inputTokens: 300, outputTokens: 90, totalTokens: 390, costUsd: 0.0234 });
+});
+
+test("provider parsers report usage as null (not zero) when the CLI never reported it", () => {
+  const codex = parseCodexResult(JSON.stringify({ type: "thread.started", thread_id: "thread-1" }));
+  assert.equal(codex.usage, null);
+});
+
 test("process runner writes the prompt through stdin and captures a real bounded process result", async () => {
   const program = "let s='';process.stdin.on('data',c=>s+=c);process.stdin.on('end',()=>process.stdout.write(JSON.stringify({type:'result',result:s.trim(),is_error:false})+'\\n'))";
   const result = await runProviderProcess({
