@@ -6,6 +6,7 @@ import { useRouter, useSearchParams } from "next/navigation";
 import PromoteRuleButton from "@/components/product/PromoteRuleButton";
 import ProductConfirmDialog from "@/components/product/ProductConfirmDialog";
 import RunPassportDocument from "@/components/product/RunPassportDocument";
+import WatchfloorOps from "@/components/product/WatchfloorOps";
 import { AgentMark, Button, StatusLozenge, Meta, type LozengeTone } from "@/components/product/WorkspaceUI";
 import {
   deriveRunDisplayState,
@@ -129,12 +130,18 @@ export default function AgentWorkspaceClient({
   approvalRules,
   approvalCenter,
   passports,
+  residentActivity,
+  adoptionDecisions,
+  residentAuthorizations,
 }: {
   agents: AgentView[];
   activeRules: WsRule[];
   approvalRules: WsRule[];
   approvalCenter: AgentApprovalCenter;
   passports: RunPassport[];
+  residentActivity: Array<{ id: string; connection_id: string; provider: string; lease_expires_at: string | null; last_seen_at: string | null; revoked_at: string | null }>;
+  adoptionDecisions: Array<{ id: string; run_id: string; launch_grant_id: string; decision: string; rationale: string | null; plan_effect: string | null; created_at: string }>;
+  residentAuthorizations: Array<{ id: string; resident_instance_id: string; repository_binding_id: string; approval_policy: string; revoked_at: string | null }>;
 }) {
   // Agent selection is URL state (?agent=) so the sidebar picker, the floor
   // dock, and shared links are one system (see DESIGN.md).
@@ -347,8 +354,22 @@ export default function AgentWorkspaceClient({
           onOpenDecisions={() => setApprovalDrawerOpen(true)}
         />
 
+        <WatchfloorOps
+          agents={agents}
+          pendingDecisions={approvalCenter.counts.total}
+          selectedKey={selected}
+          onSelectAgent={(key) => selectAgent(key as Selected)}
+          residentActivity={residentActivity}
+          adoptionDecisions={adoptionDecisions}
+          residentAuthorizations={residentAuthorizations}
+        />
+
         {selectedAgent && !selectedAgent.connected && (
           <ConnectCeremony agent={selectedAgent} />
+        )}
+
+        {selectedAgent?.connected && selectedAgent.connectionId && (
+          <AssignmentPanel key={`assignment-${selectedAgent.connectionId}`} agent={selectedAgent} />
         )}
 
         <StripBoard
@@ -1014,7 +1035,7 @@ function HeroRun({
   }
 
   const state = workspaceRunState(run, agent, passport, isCurrentRun);
-  const live = state.state === "active";
+  const live = state.state === "working";
   const evidenceDone = Boolean(run.latest_session_id || passport?.latest_session_id);
   const decisionDone = Boolean(passport?.human_review.decision);
   const activity = decisionDone
@@ -1329,6 +1350,86 @@ function StartRunSlot({ agent }: { agent: AgentView }) {
         <PreflightPanel key={agent.connectionId ?? agent.key} agent={agent} />
       )}
     </div>
+  );
+}
+
+function AssignmentPanel({ agent }: { agent: AgentView }) {
+  const router = useRouter();
+  const [open, setOpen] = useState(false);
+  const [task, setTask] = useState("");
+  const [scope, setScope] = useState("");
+  const [prohibitedScope, setProhibitedScope] = useState("");
+  const [durationMinutes, setDurationMinutes] = useState("60");
+  const [tokenBudget, setTokenBudget] = useState("50000");
+  const [busy, setBusy] = useState(false);
+  const [message, setMessage] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+
+  async function createAssignment(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (!agent.connectionId || !agent.repoHint || !task.trim() || !scope.trim() || busy) return;
+    const minutes = Number(durationMinutes);
+    const tokens = Number(tokenBudget);
+    if (!Number.isSafeInteger(minutes) || minutes < 1 || minutes > 1440 || !Number.isSafeInteger(tokens) || tokens < 1 || tokens > 1_000_000) {
+      setError("Duration must be 1–1440 minutes and estimated tokens 1–1,000,000.");
+      return;
+    }
+    setBusy(true);
+    setError(null);
+    setMessage(null);
+    try {
+      const expiresAt = new Date(Date.now() + Math.min(minutes * 2, 1440) * 60_000).toISOString();
+      const res = await fetch("/api/assignments", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          target_connection_id: agent.connectionId,
+          repository: agent.repoHint,
+          task: task.trim(),
+          scope: scope.split(",").map((item) => item.trim()).filter(Boolean),
+          prohibitedScope: prohibitedScope.split(",").map((item) => item.trim()).filter(Boolean),
+          maxDurationMs: minutes * 60_000,
+          maxEstimatedTokens: tokens,
+          approvalPolicy: "human_before_start",
+          evidenceRequired: true,
+          expiresAt,
+        }),
+      });
+      const json = await res.json().catch(() => ({})) as { assignment?: { id?: string }; error?: string };
+      if (!res.ok) throw new Error(json.error || "Assignment could not be created.");
+      setMessage(`Assignment ${json.assignment?.id ? short(json.assignment.id) : "created"} is waiting for ${agent.label} to accept.`);
+      setTask("");
+      setScope("");
+      setProhibitedScope("");
+      router.refresh();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Assignment could not be created.");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <section className="wf-fold mt-3" aria-label="Bounded assignment">
+      <button type="button" className="wf-fold-summary w-full text-left" onClick={() => setOpen((value) => !value)} aria-expanded={open}>
+        Assign bounded work to {agent.label}
+      </button>
+      {open && (
+        <form onSubmit={createAssignment} className="mt-3 grid gap-2 px-3 pb-3">
+          <p className="text-xs text-[color:var(--ol-text-muted)]">The agent must explicitly accept. Completion requires a run and reviewed evidence record.</p>
+          <label className="grid gap-1 text-xs">Task<textarea value={task} onChange={(event) => setTask(event.target.value)} maxLength={500} required className="wf-textarea" /></label>
+          <label className="grid gap-1 text-xs">Allowed paths or areas, comma separated<input value={scope} onChange={(event) => setScope(event.target.value)} required className="wf-input" /></label>
+          <label className="grid gap-1 text-xs">Prohibited paths or areas, comma separated<input value={prohibitedScope} onChange={(event) => setProhibitedScope(event.target.value)} className="wf-input" /></label>
+          <div className="grid grid-cols-2 gap-2">
+            <label className="grid gap-1 text-xs">Maximum minutes<input type="number" min="1" max="1440" value={durationMinutes} onChange={(event) => setDurationMinutes(event.target.value)} className="wf-input" /></label>
+            <label className="grid gap-1 text-xs">Agent-reported estimated-token budget<input type="number" min="1" max="1000000" value={tokenBudget} onChange={(event) => setTokenBudget(event.target.value)} className="wf-input" /></label>
+          </div>
+          <div className="flex items-center gap-2"><Button type="submit" size="sm" disabled={busy || !task.trim() || !scope.trim()}>{busy ? "Assigning…" : "Create assignment"}</Button><Meta>Human approval before start · evidence required · provider token enforcement unknown</Meta></div>
+          {message && <p role="status" className="text-xs text-[color:var(--ol-success)]">{message}</p>}
+          {error && <p role="alert" className="text-xs text-[color:var(--ol-danger)]">{error}</p>}
+        </form>
+      )}
+    </section>
   );
 }
 
@@ -2197,7 +2298,7 @@ function ControlledRunHandoffPanel({
     <div className="mt-3 border-t border-[color:var(--ol-border-subtle)] pt-3">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div>
-          <div className="text-[13px] font-semibold text-[color:var(--ol-text-primary)]">Controlled Run Handoff</div>
+          <div className="text-[13px] font-semibold text-[color:var(--ol-text-primary)]">Run Handoff</div>
           <p className="mt-1 text-[12px] leading-relaxed text-[color:var(--ol-text-muted)]">
             Use this packet to run the agent session and have the agent prepare evidence for approval.
           </p>

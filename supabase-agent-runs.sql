@@ -51,11 +51,28 @@ CREATE TABLE IF NOT EXISTS agent_runs (
   started_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
   last_seen_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
   completed_at TIMESTAMPTZ,
-  error_message TEXT
+  error_message TEXT,
+
+  UNIQUE (id, workspace_id),
+  FOREIGN KEY (connection_id, workspace_id)
+    REFERENCES agent_connections(id, workspace_id) ON DELETE CASCADE
 );
 
 COMMENT ON TABLE agent_runs IS
   'Per-run agent telemetry for the dashboard command center. Provenance only — never source/secrets.';
+
+-- Upgrade path: CREATE TABLE IF NOT EXISTS above is a no-op against an
+-- agent_runs table that already existed before this composite unique
+-- constraint was added — it's what every later V2 table (dispatches,
+-- responses, findings, evidence_records) needs to bind a run to its
+-- workspace with a real foreign key, not just app-code scoping. Safe to add
+-- unconditionally: `id` is already globally unique via the primary key, so
+-- (id, workspace_id) can never collide no matter how much existing data
+-- there is. (A UNIQUE (connection_id, workspace_id) constraint was here
+-- before and has been removed — it was wrong: one connection legitimately
+-- has many runs over time, so it could never hold on real data.)
+ALTER TABLE agent_runs DROP CONSTRAINT IF EXISTS agent_runs_id_workspace_id_key;
+ALTER TABLE agent_runs ADD CONSTRAINT agent_runs_id_workspace_id_key UNIQUE (id, workspace_id);
 
 CREATE INDEX IF NOT EXISTS idx_agent_runs_workspace ON agent_runs(workspace_id);
 CREATE INDEX IF NOT EXISTS idx_agent_runs_connection ON agent_runs(connection_id);

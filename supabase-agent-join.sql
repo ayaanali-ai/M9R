@@ -80,7 +80,9 @@ CREATE TABLE IF NOT EXISTS agent_connections (
   created_by UUID REFERENCES users(id) ON DELETE SET NULL,
   created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
   last_seen_at TIMESTAMPTZ,
-  revoked_at TIMESTAMPTZ
+  revoked_at TIMESTAMPTZ,
+
+  UNIQUE (id, workspace_id)
 );
 
 COMMENT ON TABLE agent_connections IS

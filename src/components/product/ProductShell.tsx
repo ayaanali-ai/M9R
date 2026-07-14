@@ -16,12 +16,15 @@ import type { AgentStatusSummary } from "@/lib/agent-status-summary";
 // is the flagship product area; the rest are clear destinations, not DB nouns.
 const items = [
   ["/dashboard/agents", "The Watchfloor", "agent"],
+  ["/dashboard/callsigns", "Callsigns", "callsign"],
   ["/dashboard/workspace-rules", "Rules", "rule"],
+  ["/dashboard/findings", "Findings", "finding"],
   ["/dashboard/projects", "Projects", "projects"],
+  ["/dashboard/efficiency", "Efficiency", "efficiency"],
   ["/dashboard/settings", "Settings", "settings"],
   ["/dashboard/help", "Help", "help"],
 ] as const;
-const reviewerItems = [items[0], items[4]] as const;
+const reviewerItems = items.filter(([href]) => href === "/dashboard/agents" || href === "/dashboard/help");
 
 // Agent picker nested under The Watchfloor: selecting an agent filters the
 // board via the ?agent= search param (shareable, no client-state coupling).
@@ -505,6 +508,12 @@ function NavIcon({ name }: { name: string }) {
     // Settings: a gear.
     settings: <><circle cx="9" cy="9" r="2.5"/><path d="M9 2.5v2M9 13.5v2M2.5 9h2M13.5 9h2M4.4 4.4l1.4 1.4M12.2 12.2l1.4 1.4M13.6 4.4l-1.4 1.4M5.8 12.2l-1.4 1.4"/></>,
     help: <><circle cx="9" cy="9" r="6"/><path d="M7.4 7a1.7 1.7 0 1 1 2.4 1.55c-.55.26-.8.65-.8 1.2M9 12.5h.01"/></>,
+    // Callsign: a broadcasting beacon — concentric arcs around a center dot.
+    callsign: <><circle cx="9" cy="9" r="1.3"/><path d="M6 6a4.2 4.2 0 0 1 6 0M4 4a7 7 0 0 1 10 0"/></>,
+    // Finding: a magnifying glass over a record.
+    finding: <><path d="M4.5 3h6l2.5 2.5V11h-8.5z"/><path d="M6.5 6.5h3M6.5 8.5h1.5"/><circle cx="12.5" cy="13" r="2"/><path d="m14.3 14.8 1.4 1.4"/></>,
+    // Efficiency: three measured bars.
+    efficiency: <><path d="M4.5 14V9M9 14V4.5M13.5 14v-3"/></>,
   };
   return (
     <svg

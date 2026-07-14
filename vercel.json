@@ -1,0 +1,8 @@
+{
+  "crons": [
+    {
+      "path": "/api/internal/work-signal-sweep",
+      "schedule": "0 3 * * *"
+    }
+  ]
+}

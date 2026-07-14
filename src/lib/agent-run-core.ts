@@ -21,9 +21,19 @@ import type { RuleHealthStatus } from "@/lib/rule-health";
 // Run status + phase
 // ---------------------------------------------------------------------------
 
+/**
+ * Raw, CLI-settable run status. Deliberately coarse: the CLI only knows a
+ * free-text phase string, never whether evidence was recorded or a human made
+ * a review decision — those live server-side (see deriveRunDisplayState in
+ * agent-workspace-data.ts, which layers the fuller spec vocabulary — waiting_for
+ * _evidence, evidence_ready, waiting_for_approval, reviewed, needs_follow_up,
+ * not_accepted, revoked, stale — on top of real evidence/passport/review rows
+ * rather than trying to encode it all in one CLI-asserted enum).
+ */
 export const RUN_STATUSES = [
   "started",
   "working",
+  "blocked",
   "waiting_for_human",
   "submitted",
   "completed",
@@ -44,6 +54,7 @@ export function isRunStatus(value: unknown): value is RunStatus {
 export function statusForPhase(phase: string | undefined | null): RunStatus {
   const p = (phase ?? "").toLowerCase();
   if (!p.trim()) return "working";
+  if (/block/.test(p)) return "blocked";
   if (/wait|approv/.test(p)) return "waiting_for_human";
   if (/submit/.test(p)) return "submitted";
   if (/complete|done|finish/.test(p)) return "completed";
@@ -58,7 +69,7 @@ export function statusForPhase(phase: string | undefined | null): RunStatus {
 const MAX_MESSAGE_LEN = 200;
 
 /** Patterns that must never survive into a stored run event message. */
-const SECRET_PATTERNS: Array<[RegExp, string]> = [
+export const SECRET_PATTERNS: Array<[RegExp, string]> = [
   // Scoped agent tokens (oak_…). Match the whole token, not just the prefix.
   [/oak_[A-Za-z0-9._-]+/g, "[redacted-token]"],
   // Bearer headers.

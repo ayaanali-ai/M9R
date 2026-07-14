@@ -12,6 +12,8 @@ import {
   type RunReviewEventRow,
 } from "@/lib/run-review-decision-service";
 import { createClient } from "@/lib/supabase/server";
+import { EVIDENCE_CONTRACT_SCHEMA_VERSION, type EvidenceContract } from "@/lib/evidence-contract";
+import { readGithubLinksForRun } from "@/lib/github-link-service";
 
 /**
  * Run Passport loader (server-only, cookie-scoped)
@@ -97,6 +99,34 @@ async function readHumanReviewMetadata(db: CookieDb, runId: string): Promise<Hum
   return humanReviewFromEvents((data ?? []) as RunReviewEventRow[]);
 }
 
+/**
+ * Read the most recently recorded Evidence Contract for a run, if any. Rows in
+ * evidence_records are already-validated contracts (see evidence-contract.ts
+ * and recordEvidenceContract) — this is a trust read, not re-validation.
+ */
+async function readEvidenceContractMetadata(db: CookieDb, runId: string): Promise<EvidenceContract | null> {
+  const { data, error } = await db
+    .from("evidence_records")
+    .select("contract")
+    .eq("run_id", runId)
+    .order("created_at", { ascending: false })
+    .limit(1)
+    .maybeSingle();
+
+  if (error) {
+    // 42P01 = raw Postgres undefined_table; PGRST205 = PostgREST's "table not
+    // found in schema cache," which is what actually surfaces in practice when
+    // a migration hasn't been applied yet.
+    if (isMissingColumnError(error) || error.code === "42P01" || error.code === "PGRST205") return null;
+    throw error;
+  }
+  if (!data) return null;
+
+  const contract = data.contract as { schemaVersion?: unknown } | null;
+  if (!contract || contract.schemaVersion !== EVIDENCE_CONTRACT_SCHEMA_VERSION) return null;
+  return contract as EvidenceContract;
+}
+
 export interface LoadedRunPassport {
   run: DashboardRun;
   passport: RunPassport;
@@ -113,12 +143,14 @@ export async function loadRunPassportForUser(runId: string): Promise<LoadedRunPa
   const db = await createClient();
   if (!db) return null;
 
-  const [activeRules, session, humanReview] = await Promise.all([
+  const [activeRules, session, humanReview, evidenceContract, githubLinks] = await Promise.all([
     readActiveRuleMetadata(db, run.workspace_id),
     readSessionSnapshotMetadata(db, run.latest_session_id),
     readHumanReviewMetadata(db, run.id),
+    readEvidenceContractMetadata(db, run.id),
+    readGithubLinksForRun(run.id),
   ]);
-  const passport = buildRunPassport({ run, session, activeRules, humanReview });
+  const passport = buildRunPassport({ run, session, activeRules, humanReview, evidenceContract, githubLinks });
 
   return { run, passport };
 }

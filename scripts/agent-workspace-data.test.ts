@@ -140,7 +140,7 @@ test("waiting_for_human moves a finished agent run into the Evidence stage", () 
     last_seen_at: "2026-07-09T11:59:00Z",
   });
   const state = displayState({ run: waiting, isCurrentRun: true, nowMs: Date.parse("2026-07-09T12:00:00Z") });
-  assert.equal(state.state, "waiting_for_agent_evidence");
+  assert.equal(state.state, "waiting_for_evidence");
   assert.equal(state.stage, "evidence");
 });
 

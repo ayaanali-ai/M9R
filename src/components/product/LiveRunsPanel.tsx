@@ -3,6 +3,7 @@
 import { useEffect, useState } from "react";
 import { StatusLozenge, Surface, Meta, type LozengeTone } from "@/components/product/WorkspaceUI";
 import { normalizeAgentKind } from "@/lib/agent-workspace-data";
+import type { AgentPresenceState } from "@/lib/agent-presence";
 
 /**
  * LiveRunsPanel — polls /api/agent/runs every 7s and renders current/recent runs
@@ -14,6 +15,12 @@ import { normalizeAgentKind } from "@/lib/agent-workspace-data";
  * Workspace Runs tab (filtered to the selected agent kind via `agentKind`).
  * Server-rendered `initialRuns` seed it so there is no empty flash before the
  * first poll resolves.
+ *
+ * Gate 4: the badge is driven by the server's presence derivation
+ * (deriveAgentPresence — Gate 1), not run.status directly. That model already
+ * distinguishes stale/disconnected/error from working/waiting, so a run whose
+ * connection went quiet reads as "Stale" or "Disconnected" instead of forever
+ * showing its last-known status as if it were still true.
  */
 
 export interface LiveRun {
@@ -26,24 +33,38 @@ export interface LiveRun {
   rules_loaded_count: number;
   latest_session_id: string | null;
   last_seen_at: string;
+  /** Server-derived (Gate 1). Absent only if the connection lookup itself failed — never fabricated client-side. */
+  presence?: { state: AgentPresenceState; label: string; truth: "observed" | "unknown"; lastConfirmedAt: string | null };
+  execution_origin?: "linked" | "resident" | null;
 }
 
-const STATUS_LABEL: Record<string, string> = {
-  started: "Started",
-  working: "Working",
-  waiting_for_human: "Waiting for human approval",
-  submitted: "Session submitted",
-  completed: "Analysis completed",
-  failed: "Failed",
-};
+/** Map a real presence state to a lozenge tone. Distinct from run.status: this is what actually happened, not what was last requested. */
+function presenceTone(state: AgentPresenceState): LozengeTone {
+  switch (state) {
+    case "working":
+      return "info";
+    case "awake":
+      return "info";
+    case "waiting":
+      return "warn";
+    case "evidence":
+      return "warn";
+    case "stale":
+      return "stale";
+    case "asleep":
+      return "neutral";
+    case "disconnected":
+    case "error":
+      return "danger";
+    default:
+      return "neutral";
+  }
+}
 
-/** Map a run status to a lozenge tone — semantic only where it means something. */
-function runTone(status: string): LozengeTone {
-  if (status === "completed" || status === "submitted") return "ok";
-  if (status === "failed") return "danger";
-  if (status === "waiting_for_human") return "warn";
-  if (status === "started" || status === "working") return "info";
-  return "neutral";
+function originLabel(origin: "linked" | "resident" | null | undefined): string | null {
+  if (origin === "resident") return "resident";
+  if (origin === "linked") return "linked";
+  return null;
 }
 
 function rel(ts: string): string {
@@ -119,18 +140,30 @@ export default function LiveRunsPanel({
               </div>
               <Meta className="mt-1">
                 <span>{run.agent_kind || "agent"}</span>
+                {originLabel(run.execution_origin) && <span>{originLabel(run.execution_origin)}</span>}
                 {run.repo_hint && <span>{run.repo_hint}</span>}
                 <span>{run.rules_loaded_count} rules loaded</span>
                 {run.latest_session_id && <span>session submitted</span>}
               </Meta>
             </div>
-            <StatusLozenge tone={runTone(run.status)} dot>
-              {STATUS_LABEL[run.status] ?? run.status}
-            </StatusLozenge>
+            {run.presence ? (
+              <StatusLozenge tone={presenceTone(run.presence.state)} dot>
+                {run.presence.label}
+              </StatusLozenge>
+            ) : (
+              <StatusLozenge tone="neutral" dot>
+                Unknown
+              </StatusLozenge>
+            )}
           </div>
           <Meta className="mt-2 justify-between">
             <span className="truncate">{run.current_phase ? `phase: ${run.current_phase}` : "—"}</span>
-            <span>run {short(run.id)} · seen {rel(run.last_seen_at)}</span>
+            <span>
+              run {short(run.id)} ·{" "}
+              {run.presence?.lastConfirmedAt
+                ? `confirmed ${rel(run.presence.lastConfirmedAt)}`
+                : `last update unconfirmed (${rel(run.last_seen_at)})`}
+            </span>
           </Meta>
         </Surface>
       ))}

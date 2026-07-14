@@ -372,11 +372,12 @@ test("every integration requires the structured redacted evidence draft", () => 
     "Controlled run:",
     "Active rules loaded:",
     "Inbox status:",
-    "Files changed:",
-    "Verification performed:",
-    "Pass/fail results:",
-    "Limitations or unresolved issues:",
-    "Sensitive data check:",
+    "Scope changes:",
+    "Changes (files):",
+    "Verification (command/result):",
+    "Failed commands:",
+    "Limitations:",
+    "Sensitive areas:",
     "Status: Awaiting human approval",
   ];
 

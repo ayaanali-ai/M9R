@@ -58,7 +58,7 @@ export const CHAIN_STATUS_META: Record<
 // actually support are cost (token/cost numbers exist) plus inferred agent/tool/
 // action behaviour from the step structure. Everything else is honestly missing.
 export const SAMPLE_CHAIN: ChainNode[] = [
-  { id: "human", label: "Human", status: "missing", detail: "No verified human owner attached to this run." },
+  { id: "human", label: "Human", status: "missing", detail: "No verified Operator attached to this run." },
   { id: "agent", label: "Agent", status: "inferred", detail: "A single coding-style agent is inferred from the step sequence.", sample: true },
   { id: "identity", label: "Identity", status: "missing", detail: "No identity record or principal is present in the trace." },
   { id: "credential", label: "Credential", status: "missing", detail: "No credential or token reference was recorded." },
@@ -127,7 +127,7 @@ export const PROOF_LEVELS: ProofLevel[] = [
 export type MissingEvidenceItem = { label: string; why: string };
 
 export const MISSING_EVIDENCE: MissingEvidenceItem[] = [
-  { label: "No verified human owner", why: "Nothing in the trace ties this run to an accountable person." },
+  { label: "No verified Operator", why: "Nothing in the trace ties this run to an accountable person." },
   { label: "No credential chain", why: "The credential or token used to act was not recorded." },
   { label: "No signed model receipt", why: "Model identity and version are not attested or signed." },
   { label: "No SaaS final-action audit log", why: "External writes/actions have no independent system-of-record entry." },
@@ -244,7 +244,7 @@ export const OATHLOCK_CONTROLS: CustodyControl[] = [
   { text: "Route cheaper models where the task allows it.", kind: "advisory" },
   { text: "Require model metadata (name, version) on every call.", kind: "planned" },
   { text: "Require an agent manifest identifying the acting agent.", kind: "planned" },
-  { text: "Attach a verified human owner to each run.", kind: "planned" },
+  { text: "Attach a verified Operator to each run.", kind: "planned" },
   { text: "Log the credential used for each privileged action.", kind: "planned" },
   { text: "Require approval for external or write actions.", kind: "planned" },
   { text: "Generate tamper-evident event hashes for the chain.", kind: "planned" },

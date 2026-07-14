@@ -137,29 +137,27 @@ export function StatusLozenge({
 }
 
 /**
- * AgentMark — the real brand logo for an agent kind, in a small squircle tile.
- * Marks live in /public/logos (mono-tinted to the workspace gray). "other"
- * falls back to a neutral glyph.
+ * Original, abstract per-agent-kind glyphs — deliberately not the providers'
+ * own logos or brand colors. Using a competitor's mark (even recolored, even
+ * on hover) to represent "an agent from that vendor" is a trademark question
+ * this product doesn't need to raise; an original mark sidesteps it entirely.
  */
+export const AGENT_GLYPH: Record<string, string> = {
+  "claude-code": "✳",
+  codex: "◎",
+  cursor: "▣",
+  opencode: "✦",
+};
+
 export function AgentMark({ agentKey, size = 28 }: { agentKey: string; size?: number }) {
-  const known = ["claude-code", "codex", "cursor", "opencode"].includes(agentKey);
-  const mark = size - 10;
+  const glyph = AGENT_GLYPH[agentKey] ?? "◆";
   return (
     <span
       className="ol-agentmark flex shrink-0 items-center justify-center rounded-md"
       style={{ width: size, height: size, background: "var(--ol-surface-3)", border: "1px solid var(--ol-border-subtle)" }}
       aria-hidden
     >
-      {known ? (
-        <span className="relative flex" style={{ width: mark, height: mark }}>
-          {/* eslint-disable-next-line @next/next/no-img-element */}
-          <img className="ol-agentmark-mono" src={`/logos/${agentKey}.svg`} alt="" width={mark} height={mark} />
-          {/* eslint-disable-next-line @next/next/no-img-element */}
-          <img className="ol-agentmark-color absolute inset-0" src={`/logos/${agentKey}-color.svg`} alt="" width={mark} height={mark} />
-        </span>
-      ) : (
-        <span style={{ color: "var(--ol-text-muted)", fontSize: size / 2.4, lineHeight: 1 }}>◆</span>
-      )}
+      <span style={{ color: "var(--ol-text-muted)", fontSize: size / 2.2, lineHeight: 1 }}>{glyph}</span>
     </span>
   );
 }

@@ -149,7 +149,10 @@ test("agent selection is URL state shared by the sidebar picker and the floor", 
   assert.match(workspace, /aria-label="Agent filters"/);
   assert.match(workspace, /\[scrollbar-width:none\]/);
   assert.match(workspaceUi, /export function AgentMark/);
-  assert.match(workspaceUi, /\/logos\/\$\{agentKey\}-color\.svg/);
+  // Original abstract marks, not a provider's own logo/brand color — avoids
+  // the trademark question entirely rather than trying to use it "safely".
+  assert.match(workspaceUi, /export const AGENT_GLYPH/);
+  assert.doesNotMatch(workspaceUi, /\/logos\//);
 });
 
 test("the Watchfloor hierarchy replaces primary detail tabs", () => {
@@ -513,6 +516,17 @@ test("Agent Workspace renders a selected-agent Preflight panel", () => {
   assert.match(workspace, /Run preflight/);
 });
 
+test("selected connected agents expose a bounded assignment form backed by the owner route", () => {
+  const workspace = read(WORKSPACE);
+  assert.match(workspace, /function AssignmentPanel/);
+  assert.match(workspace, /fetch\("\/api\/assignments"/);
+  assert.match(workspace, /target_connection_id: agent\.connectionId/);
+  assert.match(workspace, /prohibitedScope/);
+  assert.match(workspace, /maxDurationMs/);
+  assert.match(workspace, /evidenceRequired: true/);
+  assert.match(workspace, /human_before_start/);
+});
+
 test("Agent Workspace preflight posts task, parsed path hints, and selected connection id", () => {
   const workspace = read(WORKSPACE);
   assert.match(workspace, /fetch\("\/api\/agent\/preflight"/);
@@ -661,7 +675,7 @@ test("controlled run handoff states waiting or submitted evidence status", () =>
 test("Agent Workspace renders Controlled Run Handoff with copy buttons and evidence state", () => {
   const workspace = read(WORKSPACE);
   const service = read("src/lib/run-handoff-service.ts");
-  assert.match(workspace, /Controlled Run Handoff/);
+  assert.match(workspace, /Run Handoff/);
   assert.match(service, /npx oathlock@latest rules/);
   assert.match(service, /Run this in the same repo before asking your AI coding agent to work\. It returns only active OathLock rules\./);
   assert.match(workspace, /handoff\.rulesCommand/);
@@ -1048,6 +1062,20 @@ test("public homepage does not claim an unimplemented tamper-evident or admissib
   }
 });
 
+test("public homepage tells the cinematic V2 workspace story without presenting example state as live", () => {
+  const page = read("src/app/page.tsx");
+  const reveal = read("src/components/product/V2ProductReveal.tsx");
+  assert.match(page, /Connect your first agent/);
+  assert.match(page, /V2ProductReveal/);
+  assert.doesNotMatch(page, /const CTA_PRIMARY = \{ href: "\/analyze", label: "Seal a session"/);
+  for (const label of ["Watchfloor", "Run Room", "Full Record", "Findings", "Efficiency"]) {
+    assert.match(reveal, new RegExp(label));
+  }
+  assert.match(reveal, /Example workspace/);
+  assert.match(reveal, /illustrative/i);
+  assert.doesNotMatch(reveal, /customer activity|live customer/i);
+});
+
 test("review decision route is dashboard-authenticated, owner-scoped, and stores compact event metadata only", () => {
   const route = read("src/app/api/agent/runs/[id]/review/route.ts");
   const service = read("src/lib/agent-run-service.ts");
@@ -1391,6 +1419,24 @@ test("successful dashboard evidence submission links evidence to run and refresh
   assert.match(route, /snapshots_persisted:/);
   assert.match(workspace, /router\.refresh\(\);/);
   assert.match(workspace, /Approved agent evidence recorded\. Run Passport is ready for review\./);
+});
+
+test("V2 Run Room lists only unresolved bounded-assistance requests", () => {
+  const room = read("src/components/product/RunRoomThread.tsx");
+  assert.match(
+    room,
+    /ASSIST_REQUEST_TYPES\.has\(e\.type\)\s*&&\s*e\.resolutionState\s*===\s*"open"/,
+    "resolved or expired help requests must not remain in the open assistance queue",
+  );
+});
+
+test("Run Room shows explicit provider-result decisions and their stated plan effect", () => {
+  const room = read("src/components/product/RunRoomThread.tsx");
+  const page = read("src/app/dashboard/runs/[id]/page.tsx");
+  assert.match(room, /Provider result decisions/);
+  assert.match(room, /Plan effect:/);
+  assert.match(page, /readResultAdoptions/);
+  assert.match(page, /resultAdoptions=\{resultAdoptions\}/);
 });
 
 test("run status requires a Bearer token and a run_id", () => {

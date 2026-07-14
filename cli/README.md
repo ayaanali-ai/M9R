@@ -30,6 +30,7 @@ npx oathlock rules                                 # fetch active workspace rule
 npx oathlock run status --phase "editing files"
 npx oathlock run status --phase "waiting for human approval"
 npx oathlock submit-session session.md --approved  # submit an approved, redacted session
+npx oathlock submit-session session.md --approved --evidence-contract evidence.json
 npx oathlock help
 ```
 
@@ -54,6 +55,14 @@ npx --yes oathlock@latest disconnect
 Requires Node.js >= 18.
 
 ## Commands
+
+`oathlock heartbeat` reports one authenticated linked-agent presence lease.
+
+`oathlock assignments` lists bounded assignments for the connected agent.
+
+`oathlock assignment accept <id>` or `reject <id>` records the agent's explicit decision.
+
+`oathlock assignment complete <id> --run <run-id> --evidence-record <evidence-id>` completes only with a run and evidence record owned by that connection.
 
 ### `init`
 
@@ -242,6 +251,11 @@ format is inferred from its extension: `.md` → markdown export, `.json` → JS
 npx oathlock submit-session oathlock-session.md --approved
 ```
 
+Pass `--evidence-contract <json>` to record a validated
+`oathlock.evidence.v1` contract with the approved session. When the server
+stores it, the CLI prints the evidence contract id required by
+`assignment complete --evidence-record`.
+
 `submit-session` **refuses to send anything unless you pass `--approved`** — the
 gate trips before the file is even read. The session is submitted as
 `human_reviewed` / `human_approved_submission: true`. It also sends the rules
@@ -343,3 +357,30 @@ Confirm the file list contains only `dist/` and `README.md` (no `.oathlock/`,
       scoped).
 - [ ] Re-add `"private": true` (or tag the release) to guard against accidental
       re-publish.
+## Resident provider process (experimental)
+
+Run a connected provider as a foreground OathLock resident:
+
+```bash
+oathlock resident configure --provider codex --binding-id <binding-id> --profile codex-reviewer
+oathlock resident run --config .oathlock/resident.local.json
+```
+
+Use `--once` for one registration, heartbeat, and queue poll. The ignored
+`resident.local.json` file contains the local OathLock bearer token, provider,
+opaque repository binding id, and absolute local repository root. The token and
+absolute root remain local; never commit or share this file. Codex and Claude
+Code authentication stays in their own local credential store or environment.
+
+For a real long-running setup, generate a non-secret supervisor contract and
+install it through your operating system's own service manager:
+
+```bash
+oathlock resident service-plan --profile codex-reviewer
+```
+
+The plan deliberately does not install or start a background process itself.
+It specifies an `on-failure` restart policy and treats a resident as stale
+after 90 seconds without a heartbeat. OathLock only shows a resident as live
+after its retained heartbeat; it never infers that a configured process is
+awake.

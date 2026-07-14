@@ -136,7 +136,7 @@ export type EvidenceGap = {
 export const DEMO_EVIDENCE_GAPS: EvidenceGap[] = [
   { label: "No model / provider identity", detail: "Calls carry no model_name or provider, so model overkill cannot be proven.", evidenceLabel: "Missing" },
   { label: "No token or cost usage", detail: "tokens and cost are absent; exact waste cost is unproven, not zero.", evidenceLabel: "Unproven" },
-  { label: "No verified human owner", detail: "Nothing ties this run to an accountable person.", evidenceLabel: "Missing" },
+  { label: "No verified Operator", detail: "Nothing ties this run to an accountable person.", evidenceLabel: "Missing" },
   { label: "No signed model receipt", detail: "Model identity and version are not attested or signed.", evidenceLabel: "Unproven" },
   { label: "Convergence on a fix", detail: "Whether the build was ever fixed is inferred-absent from the trace tail.", evidenceLabel: "Inferred" },
 ];

@@ -87,10 +87,14 @@ test("npm files allowlist cannot leak secrets or test artifacts", () => {
 
 test("built entry has the correct shebang and a relative core import", () => {
   const entry = readFileSync(resolve(distDir, "oathlock.js"), "utf8");
+  const builtCore = readFileSync(resolve(distDir, "oathlock-cli-core.js"), "utf8");
   assert.ok(entry.startsWith("#!/usr/bin/env node\n"), "missing shebang");
   assert.match(entry, /from "\.\/oathlock-cli-core\.js"/);
   assert.ok(!entry.includes("@/lib/"), "alias import must be rewritten");
+  assert.ok(!builtCore.includes("@/lib/"), "compiled core must not retain repository-only aliases");
+  assert.match(builtCore, /from "\.\/adapter-contract\.js"/);
   assert.ok(existsSync(resolve(distDir, "oathlock-cli-core.js")));
+  assert.ok(existsSync(resolve(distDir, "adapter-contract.js")));
 });
 
 // ---------------------------------------------------------------------------
@@ -102,6 +106,13 @@ test("compiled CLI: doctor fails cleanly without a token (external cwd)", async 
   const code = await core.run(["doctor"], deps);
   assert.equal(code, 1);
   assert.match(out.join("\n"), /\[FAIL\] token present/);
+});
+
+test("compiled CLI help does not carry a hardcoded version label that can drift from npm", async () => {
+  const { deps, out } = makeDeps({});
+  const code = await core.run([], deps);
+  assert.equal(code, 1);
+  assert.doesNotMatch(out.join("\n"), /\(v0\)/);
 });
 
 test("compiled CLI: submit-session still refuses without --approved", async () => {

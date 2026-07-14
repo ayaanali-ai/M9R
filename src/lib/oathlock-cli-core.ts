@@ -28,6 +28,10 @@ import {
   inspectWorkflowBlock,
   removeWorkflowBlock,
 } from "@/lib/oathlock-bootstrap-core";
+import { negotiateAdapterActions, type AdapterAction } from "@/lib/adapter-contract";
+
+/** Actions this CLI currently implements. Heartbeat is intentionally excluded — this CLI never calls it. */
+const CLI_IMPLEMENTED_ACTIONS = ["heartbeat", "rules_read", "inbox_read", "assignment_lifecycle", "run_lifecycle", "work_signal_emit", "work_signal_replay", "work_signal_ack", "evidence_submit", "token_rotation"];
 
 export const DEFAULT_API_URL = "https://oathlock.vercel.app";
 export const OATHLOCK_DIR = ".oathlock";
@@ -82,6 +86,9 @@ export function rulesPath(cwd: string): string {
 }
 export function runPath(cwd: string): string {
   return join(cwd, OATHLOCK_DIR, "run.json");
+}
+export function adapterPath(cwd: string): string {
+  return join(cwd, OATHLOCK_DIR, "adapter.json");
 }
 
 /** Map a session file extension to the API's session_format value. */
@@ -210,6 +217,38 @@ async function readRun(deps: CliDeps): Promise<RunState | null> {
   }
 }
 
+interface AdapterState {
+  adapter_instance_id?: string;
+  last_client_sequence?: number;
+}
+
+/** A fresh, bounded adapter-instance id. Uniqueness-only, not a security token. */
+export function generateAdapterInstanceId(): string {
+  return `adapter-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
+}
+
+/** Read this process's persisted Work Signal adapter identity/sequence. Missing/invalid → null. */
+async function readAdapterState(deps: CliDeps): Promise<AdapterState | null> {
+  try {
+    if (!(await deps.fileExists(adapterPath(deps.cwd)))) return null;
+    const raw = await deps.readFile(adapterPath(deps.cwd));
+    return parseLocalJson(raw) as AdapterState | null;
+  } catch {
+    return null;
+  }
+}
+
+/** Load (or lazily create) this connection's adapter identity, and the next client sequence to use. */
+async function nextAdapterSequence(deps: CliDeps): Promise<{ adapterInstanceId: string; clientSequence: number }> {
+  const existing = await readAdapterState(deps);
+  const adapterInstanceId = existing?.adapter_instance_id && existing.adapter_instance_id.length >= 8
+    ? existing.adapter_instance_id
+    : generateAdapterInstanceId();
+  const clientSequence = (typeof existing?.last_client_sequence === "number" ? existing.last_client_sequence : 0) + 1;
+  await writeJson(deps, adapterPath(deps.cwd), { adapter_instance_id: adapterInstanceId, last_client_sequence: clientSequence });
+  return { adapterInstanceId, clientSequence };
+}
+
 /**
  * Pull the rule array out of a saved `/api/agent/rules` response, tolerating
  * both `{ rules: [...] }` and `{ rules: { items: [...] } }` (and a bare array).
@@ -304,6 +343,18 @@ interface ParsedArgs {
   phase?: string;
   baselineRun?: string;
   laterRun?: string;
+  type?: string;
+  summary?: string;
+  scope?: string;
+  correlationId?: string;
+  parentEventId?: string;
+  since?: string;
+  limit?: string;
+  through?: string;
+  run?: string;
+  evidenceRecord?: string;
+  evidenceContract?: string;
+  mode?: string;
 }
 
 function parseArgs(args: string[]): ParsedArgs {
@@ -318,6 +369,18 @@ function parseArgs(args: string[]): ParsedArgs {
   let phase: string | undefined;
   let baselineRun: string | undefined;
   let laterRun: string | undefined;
+  let type: string | undefined;
+  let summary: string | undefined;
+  let scope: string | undefined;
+  let correlationId: string | undefined;
+  let parentEventId: string | undefined;
+  let since: string | undefined;
+  let limit: string | undefined;
+  let through: string | undefined;
+  let run: string | undefined;
+  let evidenceRecord: string | undefined;
+  let evidenceContract: string | undefined;
+  let mode: string | undefined;
 
   for (let i = 0; i < args.length; i++) {
     const a = args[i];
@@ -341,12 +404,36 @@ function parseArgs(args: string[]): ParsedArgs {
       baselineRun = a.includes("=") ? a.split("=").slice(1).join("=") : args[++i];
     } else if (a === "--later-run" || a.startsWith("--later-run=")) {
       laterRun = a.includes("=") ? a.split("=").slice(1).join("=") : args[++i];
+    } else if (a === "--type" || a.startsWith("--type=")) {
+      type = a.includes("=") ? a.split("=").slice(1).join("=") : args[++i];
+    } else if (a === "--summary" || a.startsWith("--summary=")) {
+      summary = a.includes("=") ? a.split("=").slice(1).join("=") : args[++i];
+    } else if (a === "--scope" || a.startsWith("--scope=")) {
+      scope = a.includes("=") ? a.split("=").slice(1).join("=") : args[++i];
+    } else if (a === "--correlation-id" || a.startsWith("--correlation-id=")) {
+      correlationId = a.includes("=") ? a.split("=").slice(1).join("=") : args[++i];
+    } else if (a === "--parent-event-id" || a.startsWith("--parent-event-id=")) {
+      parentEventId = a.includes("=") ? a.split("=").slice(1).join("=") : args[++i];
+    } else if (a === "--since" || a.startsWith("--since=")) {
+      since = a.includes("=") ? a.split("=").slice(1).join("=") : args[++i];
+    } else if (a === "--limit" || a.startsWith("--limit=")) {
+      limit = a.includes("=") ? a.split("=").slice(1).join("=") : args[++i];
+    } else if (a === "--through" || a.startsWith("--through=")) {
+      through = a.includes("=") ? a.split("=").slice(1).join("=") : args[++i];
+    } else if (a === "--run" || a.startsWith("--run=")) {
+      run = a.includes("=") ? a.split("=").slice(1).join("=") : args[++i];
+    } else if (a === "--evidence-record" || a.startsWith("--evidence-record=")) {
+      evidenceRecord = a.includes("=") ? a.split("=").slice(1).join("=") : args[++i];
+    } else if (a === "--evidence-contract" || a.startsWith("--evidence-contract=")) {
+      evidenceContract = a.includes("=") ? a.split("=").slice(1).join("=") : args[++i];
+    } else if (a === "--mode" || a.startsWith("--mode=")) {
+      mode = a.includes("=") ? a.split("=").slice(1).join("=") : args[++i];
     } else if (!a.startsWith("--")) {
       positionals.push(a);
     }
     // Unknown --flags are ignored on purpose (forward-compatible).
   }
-  return { positionals, approved, force, skipBootstrap, file, repo, agentKind, task, phase, baselineRun, laterRun };
+  return { positionals, approved, force, skipBootstrap, file, repo, agentKind, task, phase, baselineRun, laterRun, type, summary, scope, correlationId, parentEventId, since, limit, through, run, evidenceRecord, evidenceContract, mode };
 }
 
 // ---------------------------------------------------------------------------
@@ -745,6 +832,105 @@ async function cmdInbox(deps: CliDeps): Promise<number> {
   return 0;
 }
 
+async function cmdAssignments(deps: CliDeps): Promise<number> {
+  const local = await readLocal(deps);
+  if (!local?.token) {
+    deps.err("No token found. Run: oathlock init");
+    return 1;
+  }
+  const res = await apiFetch(deps, `${apiBase(deps.env)}/api/agent/assignments`, {
+    headers: { authorization: `Bearer ${local.token}` },
+  });
+  if (!res.ok || !res.json) {
+    deps.err(`assignments failed: ${describeFailure(res, local.token)}`);
+    return 1;
+  }
+  const assignments = Array.isArray(res.json.assignments) ? res.json.assignments as Array<Record<string, unknown>> : [];
+  deps.out("Agent assignments");
+  deps.out(`assignments: ${assignments.length}`);
+  for (const item of assignments) {
+    const id = safeCliLine(item.id, local.token, 80);
+    const state = safeCliLine(item.state, local.token, 20);
+    const task = safeCliLine(item.task, local.token, 500);
+    const repository = safeCliLine(item.repository, local.token, 300);
+    deps.out(`  - ${id}: ${state} | ${repository} | ${task}`);
+    const allowed = Array.isArray(item.scope) ? item.scope.map((value) => safeCliLine(value, local.token, 300)).filter(Boolean) : [];
+    const prohibited = Array.isArray(item.prohibited_scope) ? item.prohibited_scope.map((value) => safeCliLine(value, local.token, 300)).filter(Boolean) : [];
+    const durationMs = typeof item.max_duration_ms === "number" ? item.max_duration_ms : null;
+    const estimatedTokens = typeof item.max_estimated_tokens === "number" ? item.max_estimated_tokens : null;
+    deps.out(`    allowed: ${allowed.length ? allowed.join(", ") : "none declared"}`);
+    deps.out(`    prohibited: ${prohibited.length ? prohibited.join(", ") : "none declared"}`);
+    deps.out(`    maximum duration: ${durationMs ? Math.ceil(durationMs / 60_000) : "unknown"} minutes`);
+    deps.out(`    estimated-token budget: ${estimatedTokens ?? "unknown"} (reported boundary; provider enforcement unknown)`);
+    deps.out(`    approval: ${safeCliLine(item.approval_policy, local.token, 80) || "unknown"}`);
+    deps.out(`    evidence required: ${item.evidence_required === true ? "yes" : "no"}`);
+  }
+  return 0;
+}
+
+async function cmdHeartbeat(deps: CliDeps): Promise<number> {
+  const local = await readLocal(deps);
+  if (!local?.token) {
+    deps.err("No token found. Run: oathlock init");
+    return 1;
+  }
+  const config = await readConfig(deps);
+  const provider = config?.agent_kind || "other";
+  const { adapterInstanceId, clientSequence } = await nextAdapterSequence(deps);
+  const res = await apiFetch(deps, `${apiBase(deps.env)}/api/agent/presence/heartbeat`, {
+    method: "POST",
+    headers: { authorization: `Bearer ${local.token}`, "content-type": "application/json" },
+    body: JSON.stringify({
+      protocolVersion: "oathlock.presence.v1",
+      adapterInstanceId,
+      sequence: clientSequence,
+      executionOrigin: "linked",
+      provider,
+      idempotencyKey: `heartbeat:${adapterInstanceId}:${clientSequence}`,
+    }),
+  });
+  if (!res.ok || !res.json) {
+    deps.err(`heartbeat failed: ${describeFailure(res, local.token)}`);
+    return 1;
+  }
+  const leaseExpiresAt = res.json.lease_expires_at;
+  deps.out(`Heartbeat lease accepted${leaseExpiresAt ? ` until ${safeCliLine(leaseExpiresAt, local.token, 80)}` : "."}`);
+  return 0;
+}
+
+async function cmdAssignment(deps: CliDeps, parsed: ParsedArgs): Promise<number> {
+  const [decision, id] = parsed.positionals;
+  if (!id || !["accept", "reject", "complete"].includes(decision ?? "")) {
+    deps.err("Usage: oathlock assignment <accept|reject|complete> <id> [--run <id> --evidence-record <id>]");
+    return 1;
+  }
+  if (decision === "complete" && (!parsed.run || !parsed.evidenceRecord)) {
+    deps.err("Completing an assignment requires --run and --evidence-record.");
+    return 1;
+  }
+  const local = await readLocal(deps);
+  if (!local?.token) {
+    deps.err("No token found. Run: oathlock init");
+    return 1;
+  }
+  const body: Record<string, string> = { decision };
+  if (decision === "complete") {
+    body.run_id = parsed.run!;
+    body.evidence_record_id = parsed.evidenceRecord!;
+  }
+  const res = await apiFetch(deps, `${apiBase(deps.env)}/api/agent/assignments/${encodeURIComponent(id)}`, {
+    method: "PATCH",
+    headers: { authorization: `Bearer ${local.token}`, "content-type": "application/json" },
+    body: JSON.stringify(body),
+  });
+  if (!res.ok || !res.json) {
+    deps.err(`assignment ${decision} failed: ${describeFailure(res, local.token)}`);
+    return 1;
+  }
+  deps.out(`Assignment ${safeCliLine(id, local.token, 80)}: ${decision === "complete" ? "completed" : `${decision}ed`}`);
+  return 0;
+}
+
 async function cmdRunStart(deps: CliDeps, parsed: ParsedArgs): Promise<number> {
   const base = apiBase(deps.env);
   const local = await readLocal(deps);
@@ -754,6 +940,11 @@ async function cmdRunStart(deps: CliDeps, parsed: ParsedArgs): Promise<number> {
   }
 
   const repoHint = parsed.repo || deps.env.OATHLOCK_REPO_HINT || basename(deps.cwd) || "workspace";
+  const runMode = parsed.mode ?? "solo";
+  if (runMode !== "solo" && runMode !== "coordinated" && runMode !== "assurance") {
+    deps.err("run start failed: --mode must be solo, coordinated, or assurance.");
+    return 1;
+  }
 
   const res = await apiFetch(deps, `${base}/api/agent/run/start`, {
     method: "POST",
@@ -761,6 +952,7 @@ async function cmdRunStart(deps: CliDeps, parsed: ParsedArgs): Promise<number> {
     body: JSON.stringify({
       task_title: parsed.task ?? null,
       repo_hint: repoHint,
+      run_mode: runMode,
     }),
   });
   if (!res.ok || !res.json) {
@@ -830,6 +1022,122 @@ async function cmdRun(deps: CliDeps, parsed: ParsedArgs): Promise<number> {
       return cmdRunStatus(deps, parsed);
     default:
       deps.err('Usage: oathlock run start --task "..."  |  oathlock run status --phase "..."');
+      return 1;
+  }
+}
+
+const WORK_SIGNAL_PROTOCOL_VERSION = "oathlock.work-signal.v1";
+
+/** Emit a Work Signal: this connection's own, versioned, replay-safe activity event. */
+async function cmdSignalEmit(deps: CliDeps, parsed: ParsedArgs): Promise<number> {
+  const base = apiBase(deps.env);
+  const local = await readLocal(deps);
+  if (!local?.token) {
+    deps.err("No token found. Run: oathlock init");
+    return 1;
+  }
+  if (!parsed.type || !parsed.summary) {
+    deps.err('Usage: oathlock signal emit --type WORKING --summary "..." [--repo <repo>] [--scope a,b] [--correlation-id <id>] [--parent-event-id <id>]');
+    return 1;
+  }
+  const run = await readRun(deps);
+  const { adapterInstanceId, clientSequence } = await nextAdapterSequence(deps);
+  const repo = parsed.repo || deps.env.OATHLOCK_REPO_HINT || basename(deps.cwd) || "workspace";
+  const scope = parsed.scope ? parsed.scope.split(",").map((s) => s.trim()).filter(Boolean) : [];
+
+  const res = await apiFetch(deps, `${base}/api/agent/signals`, {
+    method: "POST",
+    headers: { authorization: `Bearer ${local.token}`, "content-type": "application/json" },
+    body: JSON.stringify({
+      protocolVersion: WORK_SIGNAL_PROTOCOL_VERSION,
+      adapterInstanceId,
+      clientSequence,
+      idempotencyKey: `${adapterInstanceId}:${clientSequence}`,
+      type: parsed.type,
+      source: "reported",
+      summary: parsed.summary,
+      scope,
+      repo,
+      correlationId: parsed.correlationId,
+      parentEventId: parsed.parentEventId,
+      runId: run?.run_id ?? null,
+    }),
+  });
+  if (!res.ok || !res.json) {
+    deps.err(`signal emit failed: ${describeFailure(res, local.token)}`);
+    return 1;
+  }
+  const signal = (res.json.signal ?? {}) as Record<string, unknown>;
+  deps.out(`Work Signal recorded — server_sequence ${String(signal.server_sequence ?? "?")}`);
+  return 0;
+}
+
+/** Replay Work Signals for this workspace since a cursor (defaults to this connection's own persisted cursor). */
+async function cmdSignalReplay(deps: CliDeps, parsed: ParsedArgs): Promise<number> {
+  const base = apiBase(deps.env);
+  const local = await readLocal(deps);
+  if (!local?.token) {
+    deps.err("No token found. Run: oathlock init");
+    return 1;
+  }
+  const query = new URLSearchParams();
+  if (parsed.since) query.set("since", parsed.since);
+  if (parsed.limit) query.set("limit", parsed.limit);
+  const qs = query.toString();
+
+  const res = await apiFetch(deps, `${base}/api/agent/signals${qs ? `?${qs}` : ""}`, {
+    headers: { authorization: `Bearer ${local.token}` },
+  });
+  if (!res.ok || !res.json) {
+    deps.err(`signal replay failed: ${describeFailure(res, local.token)}`);
+    return 1;
+  }
+  const signals = Array.isArray(res.json.signals) ? (res.json.signals as Array<Record<string, unknown>>) : [];
+  deps.out(`cursor: ${String(res.json.cursor ?? "0")}`);
+  deps.out(`signals: ${signals.length}`);
+  for (const s of signals) {
+    deps.out(`  - [${String(s.server_sequence)}] ${String(s.type)}: ${safeCliLine(s.summary, local.token)}`);
+  }
+  return 0;
+}
+
+/** Self-acknowledge Work Signals through a server sequence: confirms this connection durably has them. */
+async function cmdSignalAck(deps: CliDeps, parsed: ParsedArgs): Promise<number> {
+  const base = apiBase(deps.env);
+  const local = await readLocal(deps);
+  if (!local?.token) {
+    deps.err("No token found. Run: oathlock init");
+    return 1;
+  }
+  const throughSequence = Number(parsed.through);
+  if (!parsed.through || !Number.isSafeInteger(throughSequence) || throughSequence < 0) {
+    deps.err("Usage: oathlock signal ack --through <serverSequence>");
+    return 1;
+  }
+  const res = await apiFetch(deps, `${base}/api/agent/signals/ack`, {
+    method: "POST",
+    headers: { authorization: `Bearer ${local.token}`, "content-type": "application/json" },
+    body: JSON.stringify({ throughSequence }),
+  });
+  if (!res.ok || !res.json) {
+    deps.err(`signal ack failed: ${describeFailure(res, local.token)}`);
+    return 1;
+  }
+  deps.out(`acked_through: ${String(res.json.acked_through ?? throughSequence)}`);
+  return 0;
+}
+
+async function cmdSignal(deps: CliDeps, parsed: ParsedArgs): Promise<number> {
+  const sub = parsed.positionals[0];
+  switch (sub) {
+    case "emit":
+      return cmdSignalEmit(deps, parsed);
+    case "replay":
+      return cmdSignalReplay(deps, parsed);
+    case "ack":
+      return cmdSignalAck(deps, parsed);
+    default:
+      deps.err('Usage: oathlock signal emit --type <TYPE> --summary "..."  |  oathlock signal replay [--since N]  |  oathlock signal ack --through N');
       return 1;
   }
 }
@@ -1021,6 +1329,27 @@ async function cmdSubmitSession(deps: CliDeps, parsed: ParsedArgs): Promise<numb
     }
   }
 
+  let evidenceContract: unknown;
+  if (parsed.evidenceContract) {
+    let contractText: string;
+    try {
+      contractText = await deps.readFile(join(deps.cwd, parsed.evidenceContract));
+    } catch {
+      try {
+        contractText = await deps.readFile(parsed.evidenceContract);
+      } catch {
+        deps.err(`submit-session failed: could not read Evidence Contract "${parsed.evidenceContract}".`);
+        return 1;
+      }
+    }
+    try {
+      evidenceContract = JSON.parse(contractText);
+    } catch {
+      deps.err("submit-session failed: Evidence Contract must be valid JSON.");
+      return 1;
+    }
+  }
+
   // Send the rules this workspace currently has loaded (from `oathlock rules`)
   // so the server can evaluate rule health. We do NOT self-report followed/
   // violated — observed evidence is the source of truth, not the agent's claim.
@@ -1049,6 +1378,7 @@ async function cmdSubmitSession(deps: CliDeps, parsed: ParsedArgs): Promise<numb
       rules_loaded: rulesLoaded,
       rules_followed: [],
       rules_violated: [],
+      ...(evidenceContract !== undefined ? { evidence_contract: evidenceContract } : {}),
       ...(run?.run_id ? { run_id: run.run_id } : {}),
     }),
   });
@@ -1085,6 +1415,9 @@ async function cmdSubmitSession(deps: CliDeps, parsed: ParsedArgs): Promise<numb
   }
 
   deps.out(`findings_count: ${String(body.findings_count ?? 0)}`);
+  if (typeof body.evidence_contract_id === "string" && body.evidence_contract_id) {
+    deps.out(`evidence contract id: ${body.evidence_contract_id}`);
+  }
 
   // Measurability block — the objective signals OathLock could extract from the
   // session. Printed only when at least one signal exists; never invents one.
@@ -1172,7 +1505,47 @@ async function cmdDoctor(deps: CliDeps): Promise<number> {
     check(false, `/api/agent/rules — ${describeFailure(res, local!.token)}`);
   }
 
+  // Capability negotiation (Gate 3): compare what this CLI implements against
+  // the server's live adapter contract, not a bundled copy that can drift.
+  const contractRes = await apiFetch(deps, `${base}/api/agent/contract`);
+  if (contractRes.ok && contractRes.json && Array.isArray(contractRes.json.actions)) {
+    const serverActions = contractRes.json.actions as AdapterAction[];
+    const { supported, unsupported } = negotiateAdapterActions(CLI_IMPLEMENTED_ACTIONS, serverActions);
+    deps.out(`[INFO] adapter contract: ${supported.length} action(s) recognized by the server, ${unsupported.length} not`);
+    for (const id of unsupported) deps.out(`[WARN] "${id}" is not recognized by the server's current adapter contract`);
+  } else {
+    deps.out("[INFO] adapter contract: unreachable, skipping capability negotiation");
+  }
+
   return failed ? 1 : 0;
+}
+
+/**
+ * Rotate this connection's own token: the server mints a new one and revokes
+ * the old one, with a brief overlap so there's never a window with zero valid
+ * tokens. Unlike disconnect/init, this never re-triggers human approval — the
+ * connection identity and history are untouched, only the credential changes.
+ */
+async function cmdRotateToken(deps: CliDeps): Promise<number> {
+  const base = apiBase(deps.env);
+  const local = await readLocal(deps);
+  if (!local?.token) {
+    deps.err("No token found. Run: oathlock init");
+    return 1;
+  }
+
+  const res = await apiFetch(deps, `${base}/api/agent/rotate-token`, {
+    method: "POST",
+    headers: { authorization: `Bearer ${local.token}` },
+  });
+  if (!res.ok || !res.json || typeof res.json.token !== "string") {
+    deps.err(`rotate-token failed: ${describeFailure(res, local.token)}`);
+    return 1;
+  }
+
+  await writeJson(deps, localPath(deps.cwd), { ...local, token: res.json.token, saved_at: new Date().toISOString() });
+  deps.out(`Token rotated — new token saved to ${OATHLOCK_DIR}/local.json (${maskToken(res.json.token)}). The old token is now revoked.`);
+  return 0;
 }
 
 async function cmdDisconnect(deps: CliDeps): Promise<number> {
@@ -1208,7 +1581,7 @@ async function cmdDisconnect(deps: CliDeps): Promise<number> {
 // Entry
 // ---------------------------------------------------------------------------
 
-const USAGE = `oathlock — local CLI for OathLock Agent Join (v0)
+const USAGE = `oathlock — local CLI for OathLock Agent Join
 
 Usage:
   oathlock init                              Connect this workspace (one-time, human-approved)
@@ -1218,13 +1591,21 @@ Usage:
   oathlock bootstrap status                  Report integration file, installed/missing/outdated, block version
   oathlock bootstrap remove                  Remove only the OathLock-managed block (user content preserved)
   oathlock doctor                            Check local setup + API reachability
+  oathlock rotate-token                      Rotate this connection's token (no re-approval needed)
   oathlock disconnect                        Revoke this connection and remove local volatile files
-  oathlock run start --task "..."            Start a visible run (shows in the dashboard)
+  oathlock run start --task "..." [--mode solo|coordinated|assurance]
   oathlock inbox                             Pull instructions with the CLI
+  oathlock heartbeat                         Report one authenticated linked-agent lease
+  oathlock assignments                       List bounded assignments for this agent
+  oathlock assignment <decision> <id>         Accept, reject, or complete an assignment
   oathlock rules                             Fetch active workspace rules
   oathlock run status --phase "..."          Report the current phase to the dashboard
-  oathlock submit-session <file> --approved  Submit an approved, redacted session
+  oathlock submit-session <file> --approved [--evidence-contract <json>]
+                                         Submit an approved, redacted session and optional structured contract
   oathlock compare --baseline-run <id> --later-run <id>   Conservative two-run proof
+  oathlock signal emit --type <TYPE> --summary "..."      Record a Work Signal for this connection
+  oathlock signal replay [--since N] [--limit N]          Replay Work Signals for this workspace
+  oathlock signal ack --through N                         Self-acknowledge signals through a sequence
 
 First-time setup runs init once; after approval it installs a repo-native
 workflow (AGENTS.md for Codex/OpenCode, CLAUDE.md for Claude Code, a Cursor
@@ -1259,8 +1640,16 @@ export async function run(argv: string[], deps: CliDeps): Promise<number> {
       return cmdRules(deps);
     case "inbox":
       return cmdInbox(deps);
+    case "heartbeat":
+      return cmdHeartbeat(deps);
+    case "assignments":
+      return cmdAssignments(deps);
+    case "assignment":
+      return cmdAssignment(deps, parsed);
     case "run":
       return cmdRun(deps, parsed);
+    case "signal":
+      return cmdSignal(deps, parsed);
     case "compare":
     case "proof":
       return cmdCompare(deps, parsed);
@@ -1268,6 +1657,8 @@ export async function run(argv: string[], deps: CliDeps): Promise<number> {
       return cmdSubmitSession(deps, parsed);
     case "doctor":
       return cmdDoctor(deps);
+    case "rotate-token":
+      return cmdRotateToken(deps);
     case "disconnect":
       return cmdDisconnect(deps);
     case undefined:

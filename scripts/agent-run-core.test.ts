@@ -32,7 +32,7 @@ import {
 test("run statuses are the documented set", () => {
   assert.deepEqual(
     [...RUN_STATUSES],
-    ["started", "working", "waiting_for_human", "submitted", "completed", "failed"],
+    ["started", "working", "blocked", "waiting_for_human", "submitted", "completed", "failed"],
   );
   assert.ok(isRunStatus("waiting_for_human"));
   assert.ok(!isRunStatus("nonsense"));

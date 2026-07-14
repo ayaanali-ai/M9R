@@ -64,17 +64,21 @@ export default function RunPassportDocument({
   const [error, setError] = useState<string | null>(null);
   const [justStamped, setJustStamped] = useState(false);
   const state = displayState ?? { label: "Passport incomplete", tone: "neutral" as const };
+  const contractPreview = passport?.evidence.contract_preview ?? null;
+  const verificationProvenance = passport?.evidence.verification_provenance ?? [];
   const verificationSignals = passport
     ? [
         ...passport.evidence.verification.tests,
         ...passport.evidence.verification.lint,
         ...passport.evidence.verification.build,
         ...passport.evidence.verification.failed_commands,
+        ...(contractPreview && contractPreview.commandTiedChecks > 0
+          ? [`${contractPreview.commandTiedChecks} command-tied check${contractPreview.commandTiedChecks === 1 ? "" : "s"} recorded`]
+          : []),
       ]
     : [];
   const changedFiles = passport?.evidence.changed_files ?? [];
   const approvedRecord = passport?.evidence.record;
-  const verificationProvenance = passport?.evidence.verification_provenance ?? [];
   const canRecordReview = Boolean(runId && passport?.latest_session_id);
 
   async function saveDecision(decision: PassportDecision) {
@@ -182,6 +186,36 @@ export default function RunPassportDocument({
                 <PassportRecordRow label="Scope deviations" section={approvedRecord?.scope_deviations} />
                 <PassportRecordRow label="Limitations" section={approvedRecord?.limitations} />
               </>
+            )}
+            {variant === "page" && passport?.result_links && (
+              <PassportRow
+                label="Result links"
+                value={[
+                  passport.result_links.commit ? `commit ${passport.result_links.commit.slice(0, 8)}` : null,
+                  passport.result_links.branch ? `branch ${passport.result_links.branch}` : null,
+                  passport.result_links.pullRequestUrl ? "pull request" : null,
+                  passport.result_links.ciUrl ? "CI run" : null,
+                ]
+                  .filter(Boolean)
+                  .join(" · ")}
+              />
+            )}
+            {contractPreview && (
+              <PassportRow
+                label="Evidence Contract"
+                value={[
+                  `${contractPreview.changedFileCount} changed file${contractPreview.changedFileCount === 1 ? "" : "s"}`,
+                  `${contractPreview.commandTiedChecks} command-tied check${contractPreview.commandTiedChecks === 1 ? "" : "s"}`,
+                  `${contractPreview.limitationsStated} stated limitation${contractPreview.limitationsStated === 1 ? "" : "s"}`,
+                  ...(contractPreview.scopeChangesDeclared > 0
+                    ? [`${contractPreview.scopeChangesDeclared} scope change${contractPreview.scopeChangesDeclared === 1 ? "" : "s"} declared`]
+                    : []),
+                  ...(contractPreview.sensitiveAreasDeclared > 0
+                    ? [`${contractPreview.sensitiveAreasDeclared} sensitive area${contractPreview.sensitiveAreasDeclared === 1 ? "" : "s"} flagged`]
+                    : []),
+                ].join(" · ")}
+                tone="ok"
+              />
             )}
             <PassportRow
               label="Human Review"

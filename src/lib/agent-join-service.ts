@@ -339,6 +339,9 @@ export interface AuthedAgent {
   workspaceId: string;
   agentKind: AgentKind;
   scopes: string[];
+  repoHint: string | null;
+  /** The agent_tokens row id this request authenticated with — needed to revoke exactly this token on rotation, never a different one. Null for dashboard-initiated (cookie-authenticated) synthetic agent contexts that never had a bearer token to begin with. */
+  tokenId: string | null;
 }
 
 export interface DisconnectAgentConnectionResult {
@@ -462,7 +465,7 @@ export async function authenticateAgent(rawToken: string | null): Promise<Authed
   // Connection must still be active.
   const { data: conn } = await db
     .from("agent_connections")
-    .select("status, agent_kind")
+    .select("status, agent_kind, repo_hint")
     .eq("id", data.connection_id)
     .maybeSingle();
   if (!conn || conn.status !== "active") return null;
@@ -476,7 +479,48 @@ export async function authenticateAgent(rawToken: string | null): Promise<Authed
     workspaceId: data.workspace_id as string,
     agentKind: conn.agent_kind as AgentKind,
     scopes: (data.scopes as string[]) ?? [],
+    repoHint: (conn.repo_hint as string | null) ?? null,
+    tokenId: data.id as string,
   };
+}
+
+/**
+ * Rotate the calling connection's own token: mint a new one with identical
+ * scopes, then revoke exactly the token this request authenticated with.
+ * Unlike disconnect/reconnect, this never touches connection status or
+ * requires a new human-approved claim — the connection identity, presence,
+ * and run history are all untouched. There is a brief overlap where both
+ * tokens are valid (the new one committed before the old one is revoked), by
+ * design: rotation must never leave a window where the connection has NO
+ * valid token, which would look like an unexplained disconnect.
+ */
+export async function rotateAgentToken(agent: AuthedAgent): Promise<{ token: string; scopes: string[] }> {
+  if (!agent.tokenId) throw new AgentJoinError("This context has no bearer token to rotate.", "ROTATE_UNSUPPORTED", 400);
+  const db = requireService();
+  const rawToken = generateAgentToken();
+
+  const { error: insertError } = await db.from("agent_tokens").insert({
+    connection_id: agent.connectionId,
+    workspace_id: agent.workspaceId,
+    token_hash: hashSecret(rawToken),
+    scopes: agent.scopes,
+  });
+  if (insertError) {
+    console.error("rotateAgentToken insert failed:", insertError.message, insertError.code);
+    throw new AgentJoinError("Could not mint a rotated token.", "ROTATE_FAILED", 500);
+  }
+
+  const { error: revokeError } = await db
+    .from("agent_tokens")
+    .update({ revoked_at: new Date().toISOString() })
+    .eq("id", agent.tokenId)
+    .eq("connection_id", agent.connectionId);
+  if (revokeError) {
+    console.error("rotateAgentToken revoke failed:", revokeError.message, revokeError.code);
+    throw new AgentJoinError("New token was issued, but the old token could not be revoked. Disconnect and reconnect if this repeats.", "ROTATE_PARTIAL", 500);
+  }
+
+  return { token: rawToken, scopes: agent.scopes };
 }
 
 // ---------------------------------------------------------------------------

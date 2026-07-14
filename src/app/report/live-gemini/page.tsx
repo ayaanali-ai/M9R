@@ -1,5 +1,3 @@
-import { readFileSync } from "node:fs";
-import path from "node:path";
 import type { Metadata } from "next";
 import Link from "next/link";
 import Nav from "@/components/Nav";
@@ -7,6 +5,8 @@ import Footer from "@/components/Footer";
 import AdvisoryPolicyPanel from "@/components/AdvisoryPolicyPanel";
 import { createAdvisoryPolicyReport } from "@/lib/advisory-policy-check";
 import LiveGeminiProofCard from "@/components/LiveGeminiProofCard";
+import recordedExample from "../../../../examples/gemini-live-smoke.recorded.example.json";
+import normalizedExample from "../../../../examples/gemini-live-smoke.normalized.example.json";
 
 export const metadata: Metadata = {
   title: "Live Gemini Trace Report",
@@ -49,18 +49,8 @@ type Normalized = {
   limitations: string[];
 };
 
-function readJson<T>(relPath: string): T {
-  return JSON.parse(
-    readFileSync(path.join(process.cwd(), relPath), "utf8"),
-  ) as T;
-}
-
-const recorded = readJson<Recorded>(
-  "examples/gemini-live-smoke.recorded.example.json",
-);
-const normalized = readJson<Normalized>(
-  "examples/gemini-live-smoke.normalized.example.json",
-);
+const recorded = recordedExample as Recorded;
+const normalized = normalizedExample as Normalized;
 
 const call = recorded.modelCalls[0];
 

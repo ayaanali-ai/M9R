@@ -7,10 +7,50 @@ import {
   recordRecommendedRulesForAgent,
   type AuthedAgent,
 } from "@/lib/agent-join-service";
-import { linkSessionToRun } from "@/lib/agent-run-service";
+import { linkSessionToRun, recordEvidenceContract, publishRunDispatch } from "@/lib/agent-run-service";
 import { analyzeAgentSession, buildAgentSessionResponse } from "@/lib/agent-session-analysis";
+import { validateEvidenceContract } from "@/lib/evidence-contract";
 import { handleAgentError } from "../_shared";
 import { createClient } from "@/lib/supabase/server";
+
+/**
+ * Optional: validate + store a structured Evidence Contract alongside the
+ * existing free-text session submission. Additive — a missing/invalid
+ * contract never blocks the legacy free-text evidence path, it only means no
+ * evidence_records row is written and a warning is returned. Runs that never
+ * send `evidence_contract` are unaffected (legacy-record fallback).
+ */
+async function tryRecordEvidenceContract(input: {
+  runId: string;
+  workspaceId: string;
+  sessionId: string | null;
+  evidenceContract: unknown;
+  agentKind?: string | null;
+}): Promise<{ evidenceContractId: string | null; evidenceContractErrors: string[] }> {
+  if (input.evidenceContract === undefined || input.evidenceContract === null) {
+    return { evidenceContractId: null, evidenceContractErrors: [] };
+  }
+  const result = validateEvidenceContract(input.evidenceContract, { humanApprovedSubmission: true });
+  if (!result.ok || !result.normalized) {
+    return { evidenceContractId: null, evidenceContractErrors: result.errors.map((e) => `${e.field}: ${e.message}`) };
+  }
+  const stored = await recordEvidenceContract({
+    runId: input.runId,
+    workspaceId: input.workspaceId,
+    sessionId: input.sessionId,
+    contract: result.normalized,
+    warnings: result.warnings,
+  });
+  if (stored) {
+    await publishRunDispatch(
+      { workspaceId: input.workspaceId, agentKind: input.agentKind },
+      input.runId,
+      "EVIDENCE_READY",
+      "Evidence Contract recorded",
+    );
+  }
+  return { evidenceContractId: stored?.id ?? null, evidenceContractErrors: [] };
+}
 
 // ---------------------------------------------------------------------------
 // POST /api/agent/session — submit an approved, redacted session for analysis.
@@ -40,6 +80,7 @@ type SessionBody = {
   rules_loaded?: unknown;
   rules_followed?: unknown;
   rules_violated?: unknown;
+  evidence_contract?: unknown;
 };
 
 type CookieDb = NonNullable<Awaited<ReturnType<typeof createClient>>>;
@@ -64,12 +105,14 @@ function sessionTextFromBody(body: SessionBody): string {
       : "";
 }
 
-function buildAgentContext(run: { connection_id: string; workspace_id: string; agent_kind: string | null }): AuthedAgent {
+function buildAgentContext(run: { connection_id: string; workspace_id: string; agent_kind: string | null; repo_hint?: string | null }): AuthedAgent {
   return {
     connectionId: run.connection_id,
     workspaceId: run.workspace_id,
     agentKind: run.agent_kind as AuthedAgent["agentKind"],
     scopes: ["session:submit"],
+    repoHint: run.repo_hint ?? null,
+    tokenId: null,
   };
 }
 
@@ -205,7 +248,7 @@ async function dashboardSessionSubmit(req: NextRequest): Promise<NextResponse> {
   if (!run.workspace_id) return jsonError("Run has no workspace.", 400);
 
   const activeRules = await listActiveRulesForWorkspace(db, run.workspace_id);
-  const agent = buildAgentContext({ connection_id: run.connection_id, workspace_id: run.workspace_id, agent_kind: run.agent_kind });
+  const agent = buildAgentContext({ connection_id: run.connection_id, workspace_id: run.workspace_id, agent_kind: run.agent_kind, repo_hint: run.repo_hint });
 
   const submission = await recordSubmission(agent, body, sessionText, activeRules);
   const runLinkage = await linkSessionToRun(agent, run.id, submission.sessionId, {
@@ -226,6 +269,14 @@ async function dashboardSessionSubmit(req: NextRequest): Promise<NextResponse> {
       : null,
   });
 
+  const evidenceContractResult = await tryRecordEvidenceContract({
+    runId: run.id,
+    workspaceId: run.workspace_id,
+    sessionId: submission.sessionId,
+    evidenceContract: body.evidence_contract,
+    agentKind: run.agent_kind,
+  });
+
   const payload: Record<string, unknown> = { ...submission.responseBody };
   if (runLinkage) {
     payload.run_linked = runLinkage.runLinked;
@@ -237,7 +288,11 @@ async function dashboardSessionSubmit(req: NextRequest): Promise<NextResponse> {
       ...(!runLinkage.runLinked
         ? ["This submission is NOT linked to a run, so two-run proof/compare will not be available for this run."]
         : []),
+      ...evidenceContractResult.evidenceContractErrors,
     ];
+  }
+  if (evidenceContractResult.evidenceContractId) {
+    payload.evidence_contract_id = evidenceContractResult.evidenceContractId;
   }
   return NextResponse.json(payload);
 }
@@ -298,6 +353,14 @@ async function bearerSessionSubmit(req: NextRequest, token: string): Promise<Nex
       : null,
   });
 
+  const evidenceContractResult = await tryRecordEvidenceContract({
+    runId,
+    workspaceId: agent.workspaceId,
+    sessionId: submission.sessionId,
+    evidenceContract: body.evidence_contract,
+    agentKind: agent.agentKind,
+  });
+
   const payload = { ...submission.responseBody } as Record<string, unknown>;
   return NextResponse.json({
     ...payload,
@@ -305,11 +368,13 @@ async function bearerSessionSubmit(req: NextRequest, token: string): Promise<Nex
     snapshots_persisted: runLinkage.snapshotsPersisted,
     linked_run_id: runLinkage.linkedRunId,
     migration_required: runLinkage.migrationRequired,
+    ...(evidenceContractResult.evidenceContractId ? { evidence_contract_id: evidenceContractResult.evidenceContractId } : {}),
     warnings: [
       ...(runLinkage.warning ? [runLinkage.warning] : []),
       ...(!runLinkage.runLinked
         ? ["This submission is NOT linked to a run, so two-run proof/compare will not be available for this run."]
         : []),
+      ...evidenceContractResult.evidenceContractErrors,
     ],
   });
 }

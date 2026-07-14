@@ -1,6 +1,8 @@
 import type { HumanRunReview } from "@/lib/run-review-decision-service";
 import { normalizeApprovedEvidenceRecord, type ApprovedEvidenceRecord } from "@/lib/approved-evidence-record";
 import type { VerificationProvenance } from "@/lib/quality-signal-extraction";
+import { buildEvidenceApprovalPreview, type EvidenceContract, type EvidenceApprovalPreview } from "@/lib/evidence-contract";
+import type { ValidatedGithubLinks } from "@/lib/github-link";
 
 export type PassportStatus = "incomplete" | "review_ready" | "needs_review" | "missing_evidence" | "blocked_or_failed";
 
@@ -90,6 +92,19 @@ export interface RunPassportInput {
   changedFiles?: string[] | null;
   commitPresent?: boolean | null;
   humanReview?: HumanRunReview | null;
+  /**
+   * The validated Evidence Contract for this run, if one was submitted
+   * (evidence-contract.ts). Optional and additive — runs that only used the
+   * legacy free-text evidence path have no contract, and the passport renders
+   * exactly as before.
+   */
+  evidenceContract?: EvidenceContract | null;
+  /**
+   * Optional, agent-declared GitHub references. Never independently verified
+   * — the Passport only renders what was declared, it does not claim
+   * ownership of or validation for these artifacts (master spec §15).
+   */
+  githubLinks?: ValidatedGithubLinks | null;
 }
 
 export interface RuleHealthSummary {
@@ -113,6 +128,13 @@ export interface PassportVerificationSummary {
   commit_present: boolean;
 }
 
+export interface PassportVerificationProvenance {
+  kind: VerificationProvenance["kind"] | "verification";
+  command: string;
+  result: "passed" | "failed";
+  source: "command_tied";
+}
+
 export interface RunPassport {
   run_id: string;
   connection_id: string;
@@ -134,7 +156,7 @@ export interface RunPassport {
   };
   evidence: {
     record: ApprovedEvidenceRecord;
-    verification_provenance: VerificationProvenance[];
+    verification_provenance: PassportVerificationProvenance[];
     changed_files: string[];
     verification: {
       tests: string[];
@@ -144,6 +166,8 @@ export interface RunPassport {
     };
     human_review_present: boolean;
     commit_present: boolean;
+    /** Structured Evidence Contract preview, only when one was submitted for this run. */
+    contract_preview: EvidenceApprovalPreview | null;
   };
   behavior: {
     retry_spirals: number | null;
@@ -156,6 +180,8 @@ export interface RunPassport {
   };
   human_review: HumanRunReview;
   review: PassportReview;
+  /** Optional GitHub artifact references (Phase 10) — null when none were declared. */
+  result_links: ValidatedGithubLinks | null;
 }
 
 export interface PassportReview {
@@ -230,7 +256,15 @@ function behaviorFrom(input: RunPassportInput): PassportBehavior | null {
   return input.run.behavior ?? input.session?.behavior ?? null;
 }
 
-function verificationProvenanceFrom(input: RunPassportInput): VerificationProvenance[] {
+function verificationProvenanceFrom(input: RunPassportInput): PassportVerificationProvenance[] {
+  if (input.evidenceContract) {
+    return input.evidenceContract.verification.map((entry) => ({
+      kind: "verification" as const,
+      command: sanitizeDisplay(entry.command, 500),
+      result: entry.result,
+      source: "command_tied" as const,
+    }));
+  }
   const entries = behaviorFrom(input)?.verificationProvenance;
   if (!Array.isArray(entries)) return [];
   return entries.flatMap((entry) => {
@@ -282,7 +316,9 @@ export function summarizeRuleHealth(ruleHealth: PassportRuleHealthInput | null |
 
 export function extractVerificationSummary(input: RunPassportInput): PassportVerificationSummary {
   const behavior = behaviorFrom(input);
-  const failedCommandCount = nonNegativeInteger(behavior?.failedCommands) ?? 0;
+  const failedCommandCount = input.evidenceContract
+    ? input.evidenceContract.failed_commands.length
+    : nonNegativeInteger(behavior?.failedCommands) ?? 0;
 
   return {
     tests: behavior?.testsPassed === true ? ["Tests passed"] : behavior?.testsPassed === false ? ["Tests failed"] : [],
@@ -297,6 +333,7 @@ export function extractVerificationSummary(input: RunPassportInput): PassportVer
 function meaningfulVerification(input: RunPassportInput, verification: PassportVerificationSummary): boolean {
   const behavior = behaviorFrom(input);
   return (
+    (input.evidenceContract?.verification.length ?? 0) > 0 ||
     behavior?.verificationPresent === true ||
     verification.tests.length > 0 ||
     verification.lint.length > 0 ||
@@ -306,7 +343,12 @@ function meaningfulVerification(input: RunPassportInput, verification: PassportV
 
 function clearlyFailedVerification(input: RunPassportInput): boolean {
   const behavior = behaviorFrom(input);
-  return behavior?.testsPassed === false || behavior?.lintPassed === false || behavior?.buildPassed === false;
+  return (
+    input.evidenceContract?.verification.some((entry) => entry.result === "failed") === true ||
+    behavior?.testsPassed === false ||
+    behavior?.lintPassed === false ||
+    behavior?.buildPassed === false
+  );
 }
 
 export function derivePassportStatus(input: RunPassportInput): PassportStatus {
@@ -314,7 +356,9 @@ export function derivePassportStatus(input: RunPassportInput): PassportStatus {
 
   const health = summarizeRuleHealth(ruleHealthFrom(input));
   const verification = extractVerificationSummary(input);
-  const failedCommands = nonNegativeInteger(behaviorFrom(input)?.failedCommands) ?? 0;
+  const failedCommands = input.evidenceContract
+    ? input.evidenceContract.failed_commands.length
+    : nonNegativeInteger(behaviorFrom(input)?.failedCommands) ?? 0;
 
   if (health.health_counts.violated > 0 || clearlyFailedVerification(input)) return "blocked_or_failed";
   if (failedCommands > 0) return "needs_review";
@@ -460,17 +504,23 @@ export function buildRunPassport(input: RunPassportInput): RunPassport {
       },
       human_review_present: verification.human_review_present,
       commit_present: verification.commit_present,
+      contract_preview: input.evidenceContract ? buildEvidenceApprovalPreview(input.evidenceContract) : null,
     },
     behavior: {
       retry_spirals: nonNegativeInteger(behavior?.retries),
       repeated_commands: nonNegativeInteger(behavior?.repeatedCommands),
       repeated_file_edits: nonNegativeInteger(behavior?.repeatedFileEdits),
-      failed_commands: nonNegativeInteger(behavior?.failedCommands),
+      failed_commands: input.evidenceContract
+        ? input.evidenceContract.failed_commands.length
+        : nonNegativeInteger(behavior?.failedCommands),
       tool_calls: nonNegativeInteger(behavior?.toolCalls),
       changed_files: nonNegativeInteger(behavior?.changedFiles),
-      verification_present: typeof behavior?.verificationPresent === "boolean" ? behavior.verificationPresent : null,
+      verification_present: input.evidenceContract
+        ? input.evidenceContract.verification.length > 0
+        : typeof behavior?.verificationPresent === "boolean" ? behavior.verificationPresent : null,
     },
     human_review: normalizeHumanReview(input.humanReview),
+    result_links: input.githubLinks ?? null,
   };
 
   return {

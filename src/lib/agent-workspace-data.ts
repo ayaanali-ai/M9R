@@ -78,7 +78,7 @@ export interface WsRun {
 
 export const CURRENT_RUN_STALE_AFTER_MS = 6 * 60 * 60 * 1000;
 
-const LIVE_RUN_STATUSES = new Set(["started", "working", "waiting_for_human", "waiting"]);
+const LIVE_RUN_STATUSES = new Set(["started", "working", "blocked", "waiting_for_human", "waiting"]);
 const EVIDENCE_WAITING_STATUSES = new Set(["waiting_for_human", "waiting"]);
 
 function runActivityMs(run: WsRun): number {
@@ -90,11 +90,19 @@ function runIsFresh(run: WsRun, nowMs: number): boolean {
   return activityMs > 0 && nowMs - activityMs <= CURRENT_RUN_STALE_AFTER_MS;
 }
 
+/**
+ * Spec vocabulary (Run lifecycle): CREATED, WORKING, BLOCKED, WAITING_FOR_EVIDENCE,
+ * EVIDENCE_READY, WAITING_FOR_APPROVAL, REVIEW_READY, REVIEWED, NEEDS_FOLLOW_UP,
+ * NOT_ACCEPTED, REVOKED, STALE, FAILED. Only the states below are actually
+ * distinguishable from real DB signals (evidence/passport/review records) today;
+ * CREATED, BLOCKED, REVIEW_READY, and FAILED have no distinct trigger yet and are
+ * intentionally not fabricated here (see product guardrail: no unsupported claims).
+ */
 export type RunDisplayState =
-  | "active"
-  | "waiting_for_agent_evidence"
+  | "working"
+  | "waiting_for_evidence"
   | "evidence_ready"
-  | "review_needed"
+  | "waiting_for_approval"
   | "reviewed"
   | "needs_follow_up"
   | "not_accepted"
@@ -129,10 +137,10 @@ export interface RunDisplayStateInput {
 }
 
 const RUN_DISPLAY_STATES: Record<RunDisplayState, Omit<RunDisplayStateView, "state">> = {
-  active: { label: "Active", tone: "ok", stage: "working" },
-  waiting_for_agent_evidence: { label: "Waiting for agent evidence", tone: "warn", stage: "evidence" },
+  working: { label: "Active", tone: "ok", stage: "working" },
+  waiting_for_evidence: { label: "Waiting for agent evidence", tone: "warn", stage: "evidence" },
   evidence_ready: { label: "Evidence ready", tone: "warn", stage: "approval" },
-  review_needed: { label: "Review needed", tone: "warn", stage: "approval" },
+  waiting_for_approval: { label: "Review needed", tone: "warn", stage: "approval" },
   reviewed: { label: "Reviewed", tone: "ok", stage: "record" },
   needs_follow_up: { label: "Needs follow-up", tone: "warn", stage: "record" },
   not_accepted: { label: "Not accepted", tone: "danger", stage: "record" },
@@ -162,18 +170,18 @@ export function deriveRunDisplayState(input: RunDisplayStateInput): RunDisplaySt
   const evidenceApproved = input.evidence.approved
     || input.passport?.status === "review_ready"
     || input.passport?.status === "needs_review";
-  if (evidenceApproved) return runDisplayState("review_needed");
+  if (evidenceApproved) return runDisplayState("waiting_for_approval");
   if (evidenceRecorded) return runDisplayState("evidence_ready");
 
   if (EVIDENCE_WAITING_STATUSES.has(input.run.status.toLowerCase())) {
-    return runDisplayState("waiting_for_agent_evidence");
+    return runDisplayState("waiting_for_evidence");
   }
 
   const live = LIVE_RUN_STATUSES.has(input.run.status.toLowerCase());
   if (input.connection.status === "revoked" && live) return runDisplayState("revoked");
   if (live && !runIsFresh(input.run, input.nowMs ?? Date.now())) return runDisplayState("stale");
-  if (input.isCurrentRun && input.connection.status === "active" && live) return runDisplayState("active");
-  return runDisplayState("waiting_for_agent_evidence");
+  if (input.isCurrentRun && input.connection.status === "active" && live) return runDisplayState("working");
+  return runDisplayState("waiting_for_evidence");
 }
 
 export function selectCurrentRun(

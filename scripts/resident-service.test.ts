@@ -1,0 +1,110 @@
+import assert from "node:assert/strict";
+import { readFile } from "node:fs/promises";
+import test from "node:test";
+
+import {
+  acceptResidentHeartbeat,
+  validateResidentRegistration,
+  validateLaunchEventSubmission,
+} from "@/lib/resident-service-contract";
+import { buildFixtureLaunchSpec, runFixtureLaunch } from "@/lib/resident-local-runtime";
+
+test("resident registration is bounded and tied to the authenticated provider", () => {
+  const accepted = validateResidentRegistration({
+    instanceKey: "codex-resident-01",
+    protocolVersion: "oathlock.resident-launch.v1",
+    provider: "codex",
+    capabilities: ["review", "tests", "review"],
+  }, "codex");
+  assert.equal(accepted.ok, true);
+  assert.deepEqual(accepted.registration?.capabilities, ["review", "tests"]);
+
+  assert.equal(validateResidentRegistration({
+    instanceKey: "codex-resident-01",
+    protocolVersion: "oathlock.resident-launch.v1",
+    provider: "claude-code",
+    capabilities: [],
+  }, "codex").reason, "provider_mismatch");
+});
+
+test("resident heartbeat renews a short lease and rejects replay", () => {
+  const accepted = acceptResidentHeartbeat({ sequence: 4 }, {
+    now: "2026-07-13T21:00:00.000Z",
+    previousSequence: 3,
+  });
+  assert.equal(accepted.ok, true);
+  assert.equal(accepted.leaseExpiresAt, "2026-07-13T21:01:30.000Z");
+  assert.equal(acceptResidentHeartbeat({ sequence: 3 }, {
+    now: "2026-07-13T21:00:00.000Z",
+    previousSequence: 3,
+  }).reason, "sequence_not_newer");
+});
+
+test("resident event source and sequence are constrained before persistence", () => {
+  assert.equal(validateLaunchEventSubmission({ event: "launch", sequence: 3 }, "claimed", 2).ok, true);
+  assert.equal(validateLaunchEventSubmission({ event: "authorize", sequence: 3 }, "policy_pending", 2).reason, "event_not_resident_owned");
+  assert.equal(validateLaunchEventSubmission({ event: "launch", sequence: 2 }, "claimed", 2).reason, "sequence_not_newer");
+  assert.equal(validateLaunchEventSubmission({ event: "acknowledge_process", sequence: 3 }, "claimed", 2).reason, "invalid_transition");
+  assert.equal(validateLaunchEventSubmission({ event: "return_result", sequence: 3 }, "running", 2).reason, "invalid_result");
+  assert.equal(validateLaunchEventSubmission({ event: "return_result", sequence: 3, resultText: "review complete" }, "running", 2).resultText, "review complete");
+});
+
+test("Gate 11C exposes bearer-authenticated resident routes and no client workspace identity", async () => {
+  const routePaths = [
+    "../src/app/api/agent/resident/register/route.ts",
+    "../src/app/api/agent/resident/heartbeat/route.ts",
+    "../src/app/api/agent/resident/grants/route.ts",
+    "../src/app/api/agent/resident/grants/[id]/claim/route.ts",
+    "../src/app/api/agent/resident/grants/[id]/events/route.ts",
+  ];
+  for (const path of routePaths) {
+    const source = await readFile(new URL(path, import.meta.url), "utf8");
+    assert.match(source, /authenticateAgent\(bearerFrom\(req\.headers\.get\("authorization"\)\)\)/);
+    assert.doesNotMatch(source, /body\.workspaceId|body\.connectionId|body\.workspace_id|body\.connection_id/);
+  }
+});
+
+test("claim and event transitions are atomic database operations with least privilege", async () => {
+  const sql = await readFile(new URL("../supabase/migrations/20260713210000_gate11a_resident_launch.sql", import.meta.url), "utf8");
+  assert.match(sql, /heartbeat_sequence/);
+  assert.match(sql, /create or replace function public\.claim_resident_launch_grant_atomic/i);
+  assert.match(sql, /for update/i);
+  assert.match(sql, /state = 'claimed'/i);
+  assert.match(sql, /create or replace function public\.record_resident_launch_event_atomic/i);
+  assert.match(sql, /revoke all on function public\.claim_resident_launch_grant_atomic/i);
+  assert.match(sql, /grant execute on function public\.claim_resident_launch_grant_atomic[\s\S]+service_role/i);
+  assert.doesNotMatch(sql, /grant execute on function public\.claim_resident_launch_grant_atomic[^\n]+to (?:anon|authenticated)/i);
+});
+
+test("cloud resident records never contain an absolute local repository path or provider secret", async () => {
+  const service = await readFile(new URL("../src/lib/resident-service.ts", import.meta.url), "utf8");
+  assert.doesNotMatch(service, /repositoryRoot|absolutePath|providerApiKey|providerToken/);
+  assert.match(service, /repository_binding_id/);
+  assert.match(service, /claim_resident_launch_grant_atomic/);
+  assert.match(service, /record_resident_launch_event_atomic/);
+});
+
+test("local fixture launch uses argv without a shell and stays inside its authorized repository", async () => {
+  const spec = buildFixtureLaunchSpec({
+    repositoryRoot: process.cwd(),
+    workingDirectory: ".",
+    grantId: "grant-fixture-123",
+    task: "Return a harmless resident acknowledgement.",
+  });
+  assert.equal(spec.shell, false);
+  assert.equal(spec.cwd, process.cwd());
+  assert.equal(spec.args[0], "-e");
+  assert.deepEqual(Object.keys(spec.env).sort(), ["NODE_ENV", ...["NO_COLOR", "PATH", "SystemRoot", "TEMP", "TMP"].filter((key) => process.env[key] !== undefined)].sort());
+  assert.throws(() => buildFixtureLaunchSpec({
+    repositoryRoot: process.cwd(),
+    workingDirectory: "..",
+    grantId: "grant-fixture-123",
+    task: "Escape attempt",
+  }), /authorized repository/);
+
+  const result = await runFixtureLaunch(spec, 5_000);
+  assert.equal(result.exitCode, 0);
+  assert.equal(result.timedOut, false);
+  assert.match(result.stdout, /"kind":"oathlock\.resident-fixture\.v1"/);
+  assert.match(result.stdout, /"grantId":"grant-fixture-123"/);
+});

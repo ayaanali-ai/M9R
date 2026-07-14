@@ -2,9 +2,48 @@ import Link from "next/link";
 import { notFound, redirect } from "next/navigation";
 import { PageHeader } from "@/components/product/WorkspaceUI";
 import RunPassportDocument from "@/components/product/RunPassportDocument";
+import RunRoomThread from "@/components/product/RunRoomThread";
 import { loadRunPassportForUser } from "@/lib/run-passport-loader";
 import { agentLabel, deriveRunDisplayState, normalizeAgentKind } from "@/lib/agent-workspace-data";
 import { runPassportHref, watchfloorHref } from "@/lib/run-navigation";
+import { listDispatchesForRun } from "@/lib/dispatch-service";
+import { listResponsesForRun } from "@/lib/response-service";
+import { buildRunThread } from "@/lib/run-thread";
+import { createClient } from "@/lib/supabase/server";
+
+/**
+ * Read the run's coordination columns (Phase 8) through the signed-in user's
+ * cookie client. Tolerates deployments where the columns are not migrated yet
+ * (mirrors bounded-assistance-service.ts's missing-column handling).
+ */
+async function readRunCoordination(runId: string): Promise<{ runMode: string; parentRunId: string | null }> {
+  const fallback = { runMode: "solo", parentRunId: null };
+  const db = await createClient();
+  if (!db) return fallback;
+  const { data, error } = await db
+    .from("agent_runs")
+    .select("run_mode, parent_run_id")
+    .eq("id", runId)
+    .maybeSingle();
+  if (error || !data) return fallback;
+  const row = data as { run_mode?: string | null; parent_run_id?: string | null };
+  return { runMode: row.run_mode ?? "solo", parentRunId: row.parent_run_id ?? null };
+}
+
+async function readResultAdoptions(runId: string): Promise<Array<{ id: string; decision: string; rationale: string; planEffect: string; createdAt: string }>> {
+  const db = await createClient();
+  if (!db) return [];
+  const { data, error } = await db.from("result_adoptions")
+    .select("id, decision, rationale, plan_effect, created_at").eq("run_id", runId).order("created_at");
+  if (error) return [];
+  return (data ?? []).map((row) => ({
+    id: row.id as string,
+    decision: row.decision as string,
+    rationale: row.rationale as string,
+    planEffect: row.plan_effect as string,
+    createdAt: row.created_at as string,
+  }));
+}
 
 /**
  * /dashboard/runs/[id] — the full Run Passport record page.
@@ -35,6 +74,13 @@ export default async function RunPassportPage({
     redirect(runPassportHref(run.id, agentKind));
   }
   const label = agentLabel(agentKind);
+  const [dispatches, responses, coordination, resultAdoptions] = await Promise.all([
+    listDispatchesForRun(run.id),
+    listResponsesForRun(run.id),
+    readRunCoordination(run.id),
+    readResultAdoptions(run.id),
+  ]);
+  const thread = buildRunThread(dispatches, responses);
   const displayState = deriveRunDisplayState({
     run,
     evidence: {
@@ -73,6 +119,14 @@ export default async function RunPassportPage({
           displayState={displayState}
           rulesLoadedFallback={run.rules_loaded_count}
           variant="page"
+        />
+
+        <RunRoomThread
+          runId={run.id}
+          thread={thread}
+          runMode={coordination.runMode}
+          parentRunId={coordination.parentRunId}
+          resultAdoptions={resultAdoptions}
         />
       </div>
     </>

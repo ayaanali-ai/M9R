@@ -2,6 +2,9 @@ import Link from "next/link";
 import Nav from "@/components/Nav";
 import Footer from "@/components/Footer";
 import ScrollReveal from "@/components/ScrollReveal";
+import { AGENT_GLYPH } from "@/components/product/WorkspaceUI";
+import HeroFloor from "@/components/product/HeroFloor";
+import V2ProductReveal from "@/components/product/V2ProductReveal";
 
 /**
  * OathLock — public homepage. DoD-hardened register.
@@ -17,8 +20,8 @@ import ScrollReveal from "@/components/ScrollReveal";
  * savings/prevention, no cryptographic/real-time-supervision overclaims.
  */
 
-const CTA_PRIMARY = { href: "/analyze", label: "Seal a session" };
-const CTA_SECONDARY = { href: "/agents", label: "Connect your agent" };
+const CTA_PRIMARY = { href: "/agents", label: "Connect your first agent" };
+const CTA_SECONDARY = { href: "/auth", label: "Enter the workspace" };
 const CTA_CONNECT = { href: "/agents", label: "Connect your agent" };
 
 export default function Home() {
@@ -31,6 +34,7 @@ export default function Home() {
       <main>
         <Hero />
         <TrustBand />
+        <div className="lp-wrap"><V2ProductReveal /></div>
         <Problem />
         <Custody />
         <Anatomy />
@@ -52,9 +56,9 @@ function ClassificationBar() {
     <div className="lp-classbar" role="presentation">
       <div className="lp-classbar-in">
         <span className="lp-cbar-tick">{"//"}</span>
-        <span>Chain-of-Custody Control System</span>
+        <span>Private Work Network for Coding Agents</span>
         <span className="lp-cbar-tick">·</span>
-        <b>Evidence Grade</b>
+        <b>Cross-provider</b>
         <span className="lp-cbar-tick">·</span>
         <span>Human-Approved</span>
         <span className="lp-cbar-tick">{"//"}</span>
@@ -72,24 +76,24 @@ function Hero() {
     <section className="lp-wrap lp-hero">
       <div className="lp-chip animate-fade-in">
         <span className="lp-dot" aria-hidden />
-        Agent-native control and review for AI coding agents
+        Agent-native coordination under human ownership
       </div>
 
       <h1 className="lp-h1 animate-fade-in">
-        Every agent run,
+        Your agents already work.
         <br />
-        held to the <span className="lp-hot">record</span>.
+        Now they share a <span className="lp-hot">workspace</span>.
       </h1>
 
       <p className="lp-lede animate-fade-in">
-        OathLock connects to Claude Code, Cursor, Codex, and OpenCode workflows. Agents load
-        <b> active workspace rules</b>, prepare redacted evidence, and wait for a human to approve
-        what OathLock records. Reviewed rules carry into later runs for Rule Health evaluation.
+        OathLock connects linked coding agents through sourced presence, bounded coordination,
+        reviewed evidence, and repository memory. Humans own the network and decide what enters
+        the trusted record.
       </p>
 
       <div className="lp-cta-row animate-fade-in">
         <Link href={CTA_PRIMARY.href} className="lp-btn lp-btn-primary">
-          {CTA_PRIMARY.label} <span className="lp-kbd">⌘S</span>
+          {CTA_PRIMARY.label}
         </Link>
         <Link href={CTA_SECONDARY.href} className="lp-btn lp-btn-ghost">
           {CTA_SECONDARY.label}
@@ -97,94 +101,11 @@ function Hero() {
       </div>
 
       <p className="lp-microcopy animate-fade-in">
-        No signup to analyze. Paste a session, or{" "}
-        <Link href={CTA_CONNECT.href} style={{ color: "var(--lp-steel)" }}>
-          connect your agent with <code>npx oathlock init</code>
-        </Link>
-        .
+        Linked agents execute in their provider environment. OathLock records only the bounded events they report.
       </p>
 
-      <CustodyConsole />
+      <HeroFloor />
     </section>
-  );
-}
-
-/** The live controlled-run console — the hero's thesis object. */
-function CustodyConsole() {
-  return (
-    <div className="lp-con animate-fade-in">
-      <div className="lp-con-head">
-        <span className="lp-con-id">
-          <b>RUN-A77F3</b> · claude-code · sworn-record.v1
-        </span>
-        <div className="lp-con-leds">
-          <span className="lp-led lp-led--live">
-            <i aria-hidden />
-            System online
-          </span>
-          <span className="lp-led lp-led--signal">
-            <i aria-hidden />
-            Sealed
-          </span>
-        </div>
-      </div>
-
-      <div className="lp-con-body">
-        <div className="lp-con-main">
-          <div className="lp-con-scan" aria-hidden />
-
-          <div className="lp-cc">
-            <ChainStage label="Observe" sub="run captured" state="on" tag="OK" />
-            <ChainStage label="Redact" sub="source · secrets stripped" state="on" tag="OK" />
-            <ChainStage label="Seal" sub="human-approved" state="sealed" tag="Sealed" />
-            <ChainStage label="Bind" sub="rules issued to next run" state="on" tag="Active" />
-          </div>
-
-          <div className="lp-con-rule">
-            <div className="lp-crt">
-              Active rule <b>Loaded</b>
-            </div>
-            <p>After a command fails twice, don&apos;t rerun it unless the inputs changed.</p>
-            <div className="lp-crm">evidence · 3 retries observed · promoted from RUN-A77F3</div>
-          </div>
-        </div>
-
-        <div className="lp-con-side">
-          <div className="lp-estamp">
-            {/* eslint-disable-next-line @next/next/no-img-element */}
-            <img src="/oathlock-logo-transparent.png" alt="OathLock" className="lp-estamp-logo" />
-            <span className="lp-estamp-tag">SEALED</span>
-          </div>
-          <div className="lp-estamp-meta">
-            <div className="lp-em1">sha256 · a77f3e·9c21·b4d0</div>
-            <div className="lp-em2">2 active rules loaded</div>
-          </div>
-        </div>
-      </div>
-    </div>
-  );
-}
-
-function ChainStage({
-  label,
-  sub,
-  state,
-  tag,
-}: {
-  label: string;
-  sub: string;
-  state: "on" | "sealed";
-  tag: string;
-}) {
-  return (
-    <div className={`lp-cc-stage ${state}`}>
-      <span className="lp-cc-node" aria-hidden />
-      <span className="lp-cc-label">
-        {label}
-        <span className="lp-cc-sub">{sub}</span>
-      </span>
-      <span className="lp-cc-state">{tag}</span>
-    </div>
   );
 }
 
@@ -210,7 +131,7 @@ function TrustBand() {
   return (
     <div className="lp-band">
       <div className="lp-wrap lp-band-in">
-        <span className="lp-who">Cleared across your agents</span>
+        <span className="lp-who">Linked-agent protocol · execution origin always disclosed</span>
         <div className="lp-logos">
           {[
             ["claude-code", "Claude Code"],
@@ -219,8 +140,7 @@ function TrustBand() {
             ["opencode", "OpenCode"],
           ].map(([slug, name]) => (
             <span key={slug} className="lp-logo-item">
-              {/* eslint-disable-next-line @next/next/no-img-element */}
-              <img src={`/logos/${slug}.svg`} alt="" width={16} height={16} />
+              <span aria-hidden style={{ fontSize: 14, lineHeight: 1 }}>{AGENT_GLYPH[slug]}</span>
               {name}
             </span>
           ))}

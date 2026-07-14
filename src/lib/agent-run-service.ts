@@ -18,7 +18,11 @@
  */
 
 import { supabase } from "@/lib/supabase";
+import { createHash } from "node:crypto";
 import { createClient } from "@/lib/supabase/server";
+import { deriveAgentPresence, type AgentPresence } from "@/lib/agent-presence";
+import type { ExecutionOrigin } from "@/lib/agent-heartbeat";
+import { defaultPolicyForMode, checkRunDurationBudget, isRunMode } from "@/lib/run-mode";
 import { AgentJoinError, type AuthedAgent } from "@/lib/agent-join-service";
 import { sanitizeString } from "@/lib/agent-join";
 import {
@@ -37,12 +41,74 @@ import {
   type HumanRunReview,
   type RunReviewDecision,
 } from "@/lib/run-review-decision-service";
+import { publishDispatch } from "@/lib/dispatch-service";
+import type { DispatchType } from "@/lib/dispatch";
+
+/** Best-effort Wire publish. Never throws, never blocks the run-lifecycle action that triggered it. */
+export async function publishRunDispatch(
+  agent: { workspaceId: string; agentKind?: string | null },
+  runId: string,
+  type: DispatchType,
+  summary: string,
+  detail?: Record<string, string | number | boolean | null> | null,
+): Promise<void> {
+  try {
+    await publishDispatch({
+      workspaceId: agent.workspaceId,
+      runId,
+      type,
+      sender: agent.agentKind ?? "agent",
+      summary,
+      detail: detail ?? null,
+    });
+  } catch (err) {
+    console.error("publishRunDispatch failed:", err instanceof Error ? err.message : err);
+  }
+}
 
 function requireService() {
   if (!supabase) {
     throw new AgentJoinError("OathLock agent backend is not configured.", "DB_NOT_CONFIGURED", 503);
   }
   return supabase;
+}
+
+/**
+ * Store a validated Evidence Contract. Callers MUST validate with
+ * validateEvidenceContract() first — this only persists an already-normalized,
+ * already-approved contract; it performs no validation of its own.
+ */
+export async function recordEvidenceContract(input: {
+  runId: string;
+  workspaceId: string;
+  sessionId: string | null;
+  contract: unknown;
+  warnings: unknown[];
+}): Promise<{ id: string } | null> {
+  const db = requireService();
+  const contractDigest = `sha256:${createHash("sha256").update(JSON.stringify(input.contract)).digest("hex")}`;
+  const { data, error } = await db
+    .from("evidence_records")
+    .insert({
+      run_id: input.runId,
+      workspace_id: input.workspaceId,
+      session_id: input.sessionId,
+      contract: input.contract,
+      contract_digest: contractDigest,
+      warnings: input.warnings,
+      human_approved_submission: true,
+    })
+    .select("id")
+    .single();
+  if (error) {
+    if (error.code === "23505") {
+      console.error("recordEvidenceContract rejected replayed evidence contract.");
+      return null;
+    }
+    console.error("recordEvidenceContract failed:", error.message, error.code);
+    return null;
+  }
+  return { id: data.id as string };
 }
 
 /** Append a redacted status/provenance event. Best-effort; never throws. */
@@ -66,6 +132,7 @@ async function recordRunEvent(runId: string, eventType: string, message?: string
 export interface StartRunInput {
   taskTitle?: string | null;
   repoHint?: string | null;
+  runMode?: import("@/lib/run-mode").RunMode;
 }
 
 export interface StartRunResult {
@@ -93,6 +160,7 @@ export async function startAgentRun(agent: AuthedAgent, input: StartRunInput): P
       task_title: taskTitle,
       status: "started",
       current_phase: "started",
+      run_mode: input.runMode ?? "solo",
     })
     .select("id, started_at")
     .single();
@@ -104,6 +172,7 @@ export async function startAgentRun(agent: AuthedAgent, input: StartRunInput): P
 
   const runId = data.id as string;
   await recordRunEvent(runId, "started", taskTitle ? `task: ${taskTitle}` : "run started");
+  await publishRunDispatch(agent, runId, "RUN_STARTED", taskTitle ? `task: ${taskTitle}` : "run started");
   return { run_id: runId, status: "started", started_at: (data as { started_at?: string | null }).started_at ?? null };
 }
 
@@ -120,11 +189,11 @@ export interface UpdateRunInput {
 }
 
 /** Load a run and assert it belongs to the authenticated agent's connection. */
-async function requireOwnRun(agent: AuthedAgent, runId: string) {
+export async function requireOwnRun(agent: AuthedAgent, runId: string) {
   const db = requireService();
   const { data, error } = await db
     .from("agent_runs")
-    .select("id, connection_id, workspace_id, status")
+    .select("id, connection_id, workspace_id, status, started_at, run_mode")
     .eq("id", runId)
     .maybeSingle();
   if (error) {
@@ -143,13 +212,28 @@ async function requireOwnRun(agent: AuthedAgent, runId: string) {
  * Update run status/phase. The status is taken from an explicit status field if
  * valid, else inferred from the phase text. last_seen_at is always bumped.
  */
+const TERMINAL_RUN_STATUSES = new Set<RunStatus>(["completed", "submitted", "failed"]);
+
 export async function updateAgentRunStatus(agent: AuthedAgent, input: UpdateRunInput): Promise<{ status: RunStatus }> {
   const db = requireService();
-  await requireOwnRun(agent, input.runId);
+  const run = await requireOwnRun(agent, input.runId);
 
   const phase = sanitizeString(input.currentPhase, 80) || null;
-  const status: RunStatus = isRunStatus(input.status) ? input.status : statusForPhase(phase);
+  let status: RunStatus = isRunStatus(input.status) ? input.status : statusForPhase(phase);
+  let eventMessage = phase ? `phase: ${phase}` : input.message ?? undefined;
   const now = new Date().toISOString();
+
+  // Gate 8: a run cannot silently continue past its coordination policy's
+  // wall-clock ceiling. This never fabricates progress — it forces the run to
+  // a visible, terminal "failed" state instead of accepting another update.
+  if (!TERMINAL_RUN_STATUSES.has(status) && run.started_at) {
+    const policy = defaultPolicyForMode(isRunMode(run.run_mode) ? run.run_mode : "solo");
+    const budget = checkRunDurationBudget(run.started_at, Date.now(), policy);
+    if (budget.overBudget) {
+      status = "failed";
+      eventMessage = `Run exceeded its ${policy.mode} time budget by ${Math.round(budget.exceededByMs / 60_000)}m — stopped rather than continuing silently.`;
+    }
+  }
 
   const patch: Record<string, unknown> = {
     status,
@@ -160,6 +244,7 @@ export async function updateAgentRunStatus(agent: AuthedAgent, input: UpdateRunI
     patch.rules_loaded_count = Math.floor(input.rulesLoadedCount);
   }
   if (status === "completed" || status === "submitted") patch.completed_at = now;
+  if (status === "failed" && eventMessage) patch.error_message = eventMessage;
 
   const { error } = await db.from("agent_runs").update(patch).eq("id", input.runId);
   if (error) {
@@ -167,8 +252,22 @@ export async function updateAgentRunStatus(agent: AuthedAgent, input: UpdateRunI
     throw new AgentJoinError("Could not update the run.", "RUN_UPDATE_FAILED", 500);
   }
 
-  await recordRunEvent(input.runId, status, phase ? `phase: ${phase}` : input.message ?? undefined);
+  await recordRunEvent(input.runId, status, eventMessage);
+  await publishRunDispatch(agent, input.runId, dispatchTypeForStatus(status), phase ? `phase: ${phase}` : status, phase ? { phase } : null);
   return { status };
+}
+
+/**
+ * Map a raw run status to the closest canonical Dispatch type. Only WORKING,
+ * BLOCKED, and RUN_COMPLETED have a clean 1:1 mapping — everything else
+ * (waiting_for_human, submitted, failed, started) becomes a generic
+ * PHASE_CHANGED rather than a fabricated canonical type that doesn't fit.
+ */
+function dispatchTypeForStatus(status: RunStatus): DispatchType {
+  if (status === "working") return "WORKING";
+  if (status === "blocked") return "BLOCKED";
+  if (status === "completed") return "RUN_COMPLETED";
+  return "PHASE_CHANGED";
 }
 
 /** Set rules_loaded_count for a run (used when the agent fetches rules). */
@@ -343,6 +442,46 @@ export interface DashboardRun {
   last_seen_at: string;
   completed_at: string | null;
   error_message: string | null;
+  /** Gate 4: real presence, derived from persisted connection + run observations. Absent until attachPresence runs. */
+  presence?: AgentPresence;
+  /** Gate 1's execution-origin disclosure (resident vs linked), from the connection's last accepted heartbeat. Null if never observed. */
+  execution_origin?: ExecutionOrigin | null;
+}
+
+/**
+ * Attach real, server-derived presence (Gate 1's deriveAgentPresence) and
+ * execution-origin disclosure to a set of dashboard runs. One extra query on
+ * agent_connections, batched by the runs' own connection ids — RLS already
+ * scopes `runs` to the signed-in owner, so this never reads another user's
+ * connections. Never fabricates a state: a connection lookup failure leaves
+ * `presence`/`execution_origin` unset rather than guessing.
+ */
+async function attachPresence(cookieDb: NonNullable<Awaited<ReturnType<typeof createClient>>>, runs: DashboardRun[]): Promise<DashboardRun[]> {
+  const connectionIds = Array.from(new Set(runs.map((r) => r.connection_id).filter(Boolean)));
+  if (connectionIds.length === 0) return runs;
+
+  const { data, error } = await cookieDb
+    .from("agent_connections")
+    .select("id, status, last_seen_at, execution_origin")
+    .in("id", connectionIds);
+  if (error || !data) return runs;
+
+  const byId = new Map(data.map((c) => [c.id as string, c as { status: string; last_seen_at: string | null; execution_origin: string | null }]));
+  const nowMs = Date.now();
+
+  return runs.map((run) => {
+    const conn = byId.get(run.connection_id);
+    if (!conn) return run;
+    const connectionStatus = conn.status === "revoked" ? "revoked" : conn.status === "active" ? "active" : "unavailable";
+    const presence = deriveAgentPresence({
+      connectionStatus,
+      connectionObservedAt: conn.last_seen_at,
+      run: { status: run.status, observedAt: run.last_seen_at },
+      nowMs,
+    });
+    const executionOrigin = conn.execution_origin === "linked" || conn.execution_origin === "resident" ? conn.execution_origin : null;
+    return { ...run, presence, execution_origin: executionOrigin };
+  });
 }
 
 async function sameOwnerWorkspaces(workspaceA: string, workspaceB: string): Promise<boolean> {
@@ -440,9 +579,10 @@ export async function listAgentRunsForUser(limit = 25): Promise<DashboardRun[]> 
   } = await cookieDb.auth.getUser();
   if (!user) return [];
 
-  return selectRunsResilient<DashboardRun>((cols) =>
+  const runs = await selectRunsResilient<DashboardRun>((cols) =>
     cookieDb.from("agent_runs").select(cols).order("last_seen_at", { ascending: false }).limit(limit),
   );
+  return attachPresence(cookieDb, runs);
 }
 
 // ---------------------------------------------------------------------------
@@ -598,6 +738,23 @@ export async function getTrialComparisonForUser(): Promise<ProductTrialCompariso
 }
 
 /** Fetch a single run the user owns, or null. */
+/** Linked (supporting) runs created to answer this run's bounded requests — RLS-scoped. */
+export async function listLinkedRunIds(runId: string): Promise<string[]> {
+  const cookieDb = await createClient();
+  if (!cookieDb) return [];
+  const {
+    data: { user },
+  } = await cookieDb.auth.getUser();
+  if (!user) return [];
+
+  const { data, error } = await cookieDb.from("agent_runs").select("id").eq("parent_run_id", runId);
+  if (error) {
+    if (error.code === "42703" || /column .* does not exist/i.test(error.message ?? "")) return [];
+    throw error;
+  }
+  return ((data ?? []) as Array<{ id: string }>).map((r) => r.id);
+}
+
 export async function getAgentRunForUser(runId: string): Promise<DashboardRun | null> {
   const cookieDb = await createClient();
   if (!cookieDb) return null;

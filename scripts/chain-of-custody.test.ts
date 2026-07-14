@@ -69,7 +69,7 @@ test("findings: live detector keeps real cost; planned detectors claim no cost",
 test("missing-evidence panel enumerates the credibility gaps", () => {
   assert.ok(MISSING_EVIDENCE.length >= 5);
   const labels = MISSING_EVIDENCE.map((m) => m.label.toLowerCase()).join(" ");
-  assert.ok(labels.includes("human"));
+  assert.ok(labels.includes("operator"));
   assert.ok(labels.includes("credential"));
   assert.ok(labels.includes("attestation"));
 });

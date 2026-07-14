@@ -177,6 +177,74 @@ test("submit-session with --approved sends approval + human_reviewed redaction",
   assert.ok(!/rule recommendation: recommended/.test(text));
 });
 
+test("submit-session sends an approved structured Evidence Contract and prints its record id", async () => {
+  const sessionPath = join(CWD, "oathlock-session.md");
+  const contractPath = join(CWD, "evidence-contract.json");
+  const contract = {
+    schemaVersion: "oathlock.evidence.v1",
+    task: { requested: "Verify the bounded runbook", scope_changes: [] },
+    changes: [],
+    verification: [
+      {
+        command: "sha256sum docs/proof/runbook.md",
+        result: "passed",
+        exit_code: 0,
+        source: "agent_recorded",
+        observed_at: "2026-07-13T12:00:00.000Z",
+        artifact_digest: `sha256:${"a".repeat(64)}`,
+      },
+    ],
+    failed_commands: [],
+    limitations: [],
+    sensitive_areas: [],
+  };
+  const { deps, requests, out } = makeDeps({
+    files: {
+      [localPath(CWD)]: JSON.stringify({ token: "oak_contract" }),
+      [sessionPath]: "Approved evidence draft",
+      [contractPath]: JSON.stringify(contract),
+    },
+    router: () =>
+      jsonResponse(200, {
+        ok: true,
+        source_quality: "good",
+        findings_count: 0,
+        rules: { needsReviewCount: 0, ruleLikeFindingsCount: 0 },
+        evidence_contract_id: "evidence-123",
+      }),
+  });
+
+  const code = await run(
+    ["submit-session", "oathlock-session.md", "--approved", "--evidence-contract", "evidence-contract.json"],
+    deps,
+  );
+
+  assert.equal(code, 0);
+  assert.equal(requests.length, 1);
+  const body = JSON.parse(String(requests[0].init!.body));
+  assert.deepEqual(body.evidence_contract, contract);
+  assert.match(out.join("\n"), /evidence contract id: evidence-123/);
+});
+
+test("submit-session rejects an invalid Evidence Contract before contacting the API", async () => {
+  const { deps, requests, err } = makeDeps({
+    files: {
+      [localPath(CWD)]: JSON.stringify({ token: "oak_contract" }),
+      [join(CWD, "oathlock-session.md")]: "Approved evidence draft",
+      [join(CWD, "evidence-contract.json")]: "{not-json",
+    },
+  });
+
+  const code = await run(
+    ["submit-session", "oathlock-session.md", "--approved", "--evidence-contract", "evidence-contract.json"],
+    deps,
+  );
+
+  assert.equal(code, 1);
+  assert.equal(requests.length, 0);
+  assert.match(err.join("\n"), /Evidence Contract.*valid JSON/i);
+});
+
 test("explicit agent kind overrides detection and rejects unknown kinds", () => {
   assert.deepEqual(resolveAgentKind("codex", { CODEX_HOME: "1" }), { kind: "codex" });
   assert.deepEqual(resolveAgentKind("claude-code", { CODEX_HOME: "1" }), { kind: "claude-code" });
@@ -769,6 +837,74 @@ test("inbox refuses without a local token and makes no request", async () => {
   assert.match(err.join("\n"), /No token found/);
 });
 
+test("assignments lists bounded work without writing local state", async () => {
+  const TOKEN = "oak_assignment_TOKEN_1234";
+  const { deps, requests, files, out } = makeDeps({
+    files: { [localPath(CWD)]: JSON.stringify({ token: TOKEN }) },
+    router: (url) => url.endsWith("/api/agent/assignments")
+      ? jsonResponse(200, { assignments: [{ id: "assignment-123456", state: "requested", task: "Verify release", repository: "runleak", scope: ["src/lib"], prohibited_scope: [".env"], max_duration_ms: 3600000, max_estimated_tokens: 50000, approval_policy: "human_before_start", evidence_required: true, expires_at: "2030-01-01T00:00:00Z" }] })
+      : jsonResponse(404, { error: "unexpected route" }),
+  });
+  const code = await run(["assignments"], deps);
+  assert.equal(code, 0);
+  assert.match(requests[0].url, /\/api\/agent\/assignments$/);
+  assert.match(out.join("\n"), /Verify release/);
+  assert.match(out.join("\n"), /requested/);
+  assert.match(out.join("\n"), /allowed: src\/lib/);
+  assert.match(out.join("\n"), /prohibited: \.env/);
+  assert.match(out.join("\n"), /maximum duration: 60 minutes/);
+  assert.match(out.join("\n"), /estimated-token budget: 50000 \(reported boundary; provider enforcement unknown\)/);
+  assert.match(out.join("\n"), /human_before_start/);
+  assert.match(out.join("\n"), /evidence required: yes/);
+  assert.equal(files.size, 1);
+});
+
+test("assignment accept sends only the explicit decision", async () => {
+  const TOKEN = "oak_assignment_TOKEN_1234";
+  const { deps, requests } = makeDeps({
+    files: { [localPath(CWD)]: JSON.stringify({ token: TOKEN }) },
+    router: () => jsonResponse(200, { assignment: { id: "assignment-123456", state: "accepted" } }),
+  });
+  const code = await run(["assignment", "accept", "assignment-123456"], deps);
+  assert.equal(code, 0);
+  assert.match(requests[0].url, /\/api\/agent\/assignments\/assignment-123456$/);
+  assert.deepEqual(JSON.parse(requests[0].init!.body as string), { decision: "accept" });
+});
+
+test("assignment complete requires run and evidence identifiers", async () => {
+  const TOKEN = "oak_assignment_TOKEN_1234";
+  const missing = makeDeps({ files: { [localPath(CWD)]: JSON.stringify({ token: TOKEN }) } });
+  assert.equal(await run(["assignment", "complete", "assignment-123456"], missing.deps), 1);
+  assert.equal(missing.requests.length, 0);
+
+  const ready = makeDeps({
+    files: { [localPath(CWD)]: JSON.stringify({ token: TOKEN }) },
+    router: () => jsonResponse(200, { assignment: { id: "assignment-123456", state: "completed" } }),
+  });
+  assert.equal(await run(["assignment", "complete", "assignment-123456", "--run", "run-1", "--evidence-record", "evidence-1"], ready.deps), 0);
+  assert.deepEqual(JSON.parse(ready.requests[0].init!.body as string), { decision: "complete", run_id: "run-1", evidence_record_id: "evidence-1" });
+});
+
+test("heartbeat reports linked presence with a monotonic adapter sequence", async () => {
+  const TOKEN = "oak_heartbeat_TOKEN_1234";
+  const { deps, requests, files, out } = makeDeps({
+    files: {
+      [localPath(CWD)]: JSON.stringify({ token: TOKEN }),
+      [join(CWD, ".oathlock", "config.json")]: JSON.stringify({ agent_kind: "codex" }),
+    },
+    router: () => jsonResponse(200, { lease_expires_at: "2030-01-01T00:01:30Z" }),
+  });
+  assert.equal(await run(["heartbeat"], deps), 0);
+  const body = JSON.parse(requests[0].init!.body as string);
+  assert.equal(body.protocolVersion, "oathlock.presence.v1");
+  assert.equal(body.executionOrigin, "linked");
+  assert.equal(body.provider, "codex");
+  assert.equal(body.sequence, 1);
+  assert.ok(body.adapterInstanceId.length >= 8);
+  assert.match(out.join("\n"), /lease accepted/i);
+  assert.ok(files.has(join(CWD, ".oathlock", "adapter.json")));
+});
+
 // ---------------------------------------------------------------------------
 // doctor: clean failure without a token
 // ---------------------------------------------------------------------------
@@ -1098,6 +1234,232 @@ test("compare output never leaks the token", async () => {
   });
 
   await run(["compare", "--baseline-run", "A", "--later-run", "B"], deps);
+  assert.ok(!out.join("\n").includes(TOKEN));
+  assert.ok(!err.join("\n").includes(TOKEN));
+});
+
+// ---------------------------------------------------------------------------
+// signal emit / replay / ack — Gate 3 generic CLI adapter surface
+// ---------------------------------------------------------------------------
+
+test("signal emit requires --type and --summary and makes no request without them", async () => {
+  const { deps, requests, err } = makeDeps({
+    files: { [localPath(CWD)]: JSON.stringify({ token: "oak_x" }) },
+  });
+  const code = await run(["signal", "emit", "--type", "WORKING"], deps);
+  assert.equal(code, 1);
+  assert.equal(requests.length, 0);
+  assert.match(err.join("\n"), /Usage: oathlock signal emit/);
+});
+
+test("signal emit refuses without a local token and makes no request", async () => {
+  const { deps, requests, err } = makeDeps({});
+  const code = await run(["signal", "emit", "--type", "WORKING", "--summary", "doing work"], deps);
+  assert.equal(code, 1);
+  assert.equal(requests.length, 0);
+  assert.match(err.join("\n"), /No token found/);
+});
+
+test("signal emit sends a versioned envelope with a generated adapter id and client sequence 1, then persists them", async () => {
+  const TOKEN = "oak_signal_TOKEN_1234";
+  const { deps, requests, files, out } = makeDeps({
+    files: { [localPath(CWD)]: JSON.stringify({ token: TOKEN }) },
+    router: (url) =>
+      url.includes("/api/agent/signals")
+        ? jsonResponse(200, { ok: true, signal: { id: "s1", server_sequence: 7 } })
+        : jsonResponse(404, { error: "unexpected route" }),
+  });
+
+  const code = await run(["signal", "emit", "--type", "WORKING", "--summary", "Editing scoped files", "--repo", "org/repo", "--scope", "a.ts,b.ts"], deps);
+
+  assert.equal(code, 0);
+  assert.equal(requests.length, 1);
+  assert.match(requests[0].url, /\/api\/agent\/signals$/);
+  const headers = requests[0].init!.headers as Record<string, string>;
+  assert.equal(headers.authorization, `Bearer ${TOKEN}`);
+  const body = JSON.parse(String(requests[0].init!.body)) as Record<string, unknown>;
+  assert.equal(body.protocolVersion, "oathlock.work-signal.v1");
+  assert.equal(body.clientSequence, 1);
+  assert.equal(body.type, "WORKING");
+  assert.equal(body.source, "reported");
+  assert.equal(body.repo, "org/repo");
+  assert.deepEqual(body.scope, ["a.ts", "b.ts"]);
+  assert.ok(typeof body.adapterInstanceId === "string" && (body.adapterInstanceId as string).length >= 8);
+  assert.ok(typeof body.idempotencyKey === "string" && (body.idempotencyKey as string).length >= 16);
+
+  const saved = JSON.parse(files.get(join(CWD, ".oathlock", "adapter.json"))!) as Record<string, unknown>;
+  assert.equal(saved.last_client_sequence, 1);
+  assert.equal(saved.adapter_instance_id, body.adapterInstanceId);
+  assert.match(out.join("\n"), /server_sequence 7/);
+});
+
+test("signal emit reuses the persisted adapter id and increments client sequence across calls", async () => {
+  const TOKEN = "oak_signal_TOKEN_5678";
+  const { deps, requests } = makeDeps({
+    files: {
+      [localPath(CWD)]: JSON.stringify({ token: TOKEN }),
+      [join(CWD, ".oathlock", "adapter.json")]: JSON.stringify({ adapter_instance_id: "adapter-fixed-0001", last_client_sequence: 4 }),
+    },
+    router: () => jsonResponse(200, { ok: true, signal: { id: "s2", server_sequence: 12 } }),
+  });
+
+  const code = await run(["signal", "emit", "--type", "BLOCKED", "--summary", "waiting on review"], deps);
+  assert.equal(code, 0);
+  const body = JSON.parse(String(requests[0].init!.body)) as Record<string, unknown>;
+  assert.equal(body.adapterInstanceId, "adapter-fixed-0001");
+  assert.equal(body.clientSequence, 5);
+});
+
+test("signal replay defaults to this connection's own cursor and prints returned signals", async () => {
+  const TOKEN = "oak_replay_TOKEN_1234";
+  const { deps, requests, out } = makeDeps({
+    files: { [localPath(CWD)]: JSON.stringify({ token: TOKEN }) },
+    router: (url) =>
+      url.includes("/api/agent/signals")
+        ? jsonResponse(200, { ok: true, cursor: 9, signals: [{ server_sequence: 9, type: "WORKING", summary: "doing the thing" }] })
+        : jsonResponse(404, { error: "unexpected route" }),
+  });
+
+  const code = await run(["signal", "replay"], deps);
+  assert.equal(code, 0);
+  assert.match(requests[0].url, /\/api\/agent\/signals$/);
+  assert.match(out.join("\n"), /cursor: 9/);
+  assert.match(out.join("\n"), /signals: 1/);
+  assert.match(out.join("\n"), /doing the thing/);
+});
+
+test("signal replay forwards --since and --limit as query params", async () => {
+  const TOKEN = "oak_replay_TOKEN_5678";
+  const { deps, requests } = makeDeps({
+    files: { [localPath(CWD)]: JSON.stringify({ token: TOKEN }) },
+    router: () => jsonResponse(200, { ok: true, cursor: 20, signals: [] }),
+  });
+
+  await run(["signal", "replay", "--since", "10", "--limit", "5"], deps);
+  assert.match(requests[0].url, /[?&]since=10/);
+  assert.match(requests[0].url, /[?&]limit=5/);
+});
+
+test("signal ack requires --through and never sends a request without it", async () => {
+  const { deps, requests, err } = makeDeps({
+    files: { [localPath(CWD)]: JSON.stringify({ token: "oak_x" }) },
+  });
+  const code = await run(["signal", "ack"], deps);
+  assert.equal(code, 1);
+  assert.equal(requests.length, 0);
+  assert.match(err.join("\n"), /Usage: oathlock signal ack/);
+});
+
+test("signal ack posts throughSequence and prints the server's acked_through", async () => {
+  const TOKEN = "oak_ack_TOKEN_1234";
+  const { deps, requests, out } = makeDeps({
+    files: { [localPath(CWD)]: JSON.stringify({ token: TOKEN }) },
+    router: (url) =>
+      url.includes("/api/agent/signals/ack")
+        ? jsonResponse(200, { ok: true, acked_through: 15 })
+        : jsonResponse(404, { error: "unexpected route" }),
+  });
+
+  const code = await run(["signal", "ack", "--through", "15"], deps);
+  assert.equal(code, 0);
+  assert.match(requests[0].url, /\/api\/agent\/signals\/ack$/);
+  const body = JSON.parse(String(requests[0].init!.body)) as Record<string, unknown>;
+  assert.equal(body.throughSequence, 15);
+  assert.match(out.join("\n"), /acked_through: 15/);
+});
+
+test("doctor negotiates its implemented actions against the live server contract and warns on drift", async () => {
+  const TOKEN = "oak_doctor_TOKEN_1234";
+  const { deps, out } = makeDeps({
+    files: { [localPath(CWD)]: JSON.stringify({ token: TOKEN }) },
+    router: (url) => {
+      if (url.includes("/api/agent/contract")) {
+        return jsonResponse(200, {
+          protocolVersion: "oathlock.adapter-contract.v1",
+          actions: [
+            { id: "heartbeat" },
+            { id: "rules_read" },
+            { id: "inbox_read" },
+            { id: "assignment_lifecycle" },
+            { id: "run_lifecycle" },
+            { id: "work_signal_emit" },
+            { id: "work_signal_replay" },
+            { id: "evidence_submit" },
+            { id: "token_rotation" },
+            // work_signal_ack intentionally dropped, to prove drift is reported.
+          ],
+        });
+      }
+      if (url.includes("/api/agent/rules")) return jsonResponse(200, { mode: "baseline", rules: [] });
+      return jsonResponse(404, { error: "unexpected route" });
+    },
+  });
+
+  const code = await run(["doctor"], deps);
+  assert.equal(code, 0);
+  const text = out.join("\n");
+  assert.match(text, /adapter contract: 9 action\(s\) recognized by the server, 1 not/);
+  assert.match(text, /"work_signal_ack" is not recognized/);
+});
+
+test("rotate-token refuses without a local token and makes no request", async () => {
+  const { deps, requests, err } = makeDeps({});
+  const code = await run(["rotate-token"], deps);
+  assert.equal(code, 1);
+  assert.equal(requests.length, 0);
+  assert.match(err.join("\n"), /No token found/);
+});
+
+test("rotate-token saves the new token and reports the old one as revoked", async () => {
+  const OLD_TOKEN = "oak_old_TOKEN_1234";
+  const NEW_TOKEN = "oak_new_TOKEN_5678";
+  const { deps, requests, files, out } = makeDeps({
+    files: { [localPath(CWD)]: JSON.stringify({ token: OLD_TOKEN, scopes: ["session:submit"] }) },
+    router: (url) =>
+      url.includes("/api/agent/rotate-token")
+        ? jsonResponse(200, { ok: true, token: NEW_TOKEN, scopes: ["session:submit"] })
+        : jsonResponse(404, { error: "unexpected route" }),
+  });
+
+  const code = await run(["rotate-token"], deps);
+  assert.equal(code, 0);
+  assert.equal(requests.length, 1);
+  assert.match(requests[0].url, /\/api\/agent\/rotate-token$/);
+  assert.equal((requests[0].init!.headers as Record<string, string>).authorization, `Bearer ${OLD_TOKEN}`);
+
+  const saved = JSON.parse(files.get(localPath(CWD))!) as Record<string, unknown>;
+  assert.equal(saved.token, NEW_TOKEN);
+  assert.deepEqual(saved.scopes, ["session:submit"]);
+
+  const text = out.join("\n");
+  assert.match(text, /Token rotated/);
+  assert.match(text, /old token is now revoked/);
+  assert.ok(!text.includes(OLD_TOKEN) && !text.includes(NEW_TOKEN), "must never print a raw token, only the masked preview");
+});
+
+test("rotate-token reports a server failure honestly and never overwrites the saved token", async () => {
+  const TOKEN = "oak_rotate_fail_TOKEN";
+  const { deps, files, err } = makeDeps({
+    files: { [localPath(CWD)]: JSON.stringify({ token: TOKEN }) },
+    router: () => jsonResponse(500, { error: "rotate failed" }),
+  });
+
+  const code = await run(["rotate-token"], deps);
+  assert.equal(code, 1);
+  assert.match(err.join("\n"), /rotate-token failed/);
+  const saved = JSON.parse(files.get(localPath(CWD))!) as Record<string, unknown>;
+  assert.equal(saved.token, TOKEN);
+});
+
+test("signal command output never leaks the token", async () => {
+  const TOKEN = "oak_signal_secret_9999";
+  const { deps, out, err } = makeDeps({
+    files: { [localPath(CWD)]: JSON.stringify({ token: TOKEN }) },
+    router: () => jsonResponse(500, { error: `boom token=${TOKEN}` }),
+  });
+  await run(["signal", "emit", "--type", "WORKING", "--summary", "x"], deps);
+  await run(["signal", "replay"], deps);
+  await run(["signal", "ack", "--through", "1"], deps);
   assert.ok(!out.join("\n").includes(TOKEN));
   assert.ok(!err.join("\n").includes(TOKEN));
 });

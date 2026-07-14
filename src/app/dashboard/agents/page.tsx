@@ -1,8 +1,10 @@
-import { PageHeader } from "@/components/product/WorkspaceUI";
+import { PageHeader, Section, Surface } from "@/components/product/WorkspaceUI";
 import AgentWorkspaceClient from "@/components/product/AgentWorkspaceClient";
 import CountUp from "@/components/product/CountUp";
+import WirePanel from "@/components/product/WirePanel";
 import { createClient } from "@/lib/supabase/server";
 import { listAgentRunsForUser, type DashboardRun } from "@/lib/agent-run-service";
+import { listWireForUser } from "@/lib/dispatch-service";
 import { listWorkspaceRules } from "@/lib/workspace-rules-service";
 import type { WorkspaceRule } from "@/lib/workspace-rule-matching";
 import {
@@ -104,6 +106,12 @@ export default async function AgentsDashboardPage() {
   const connections = (connResult.data ?? []) as ConnectionRow[];
   const sessions = (sessionResult.data ?? []) as SessionRow[];
   const runs = await listAgentRunsForUser();
+  const dispatches = await listWireForUser();
+  const [residentResult, adoptionResult, residentAuthorizationResult] = supabase ? await Promise.all([
+    supabase.from("resident_instances").select("id, connection_id, provider, lease_expires_at, last_seen_at, revoked_at").order("last_seen_at", { ascending: false }).limit(50),
+    supabase.from("result_adoptions").select("id, run_id, launch_grant_id, decision, rationale, plan_effect, created_at").order("created_at", { ascending: false }).limit(20),
+    supabase.from("resident_provider_authorizations").select("id, resident_instance_id, repository_binding_id, approval_policy, revoked_at").is("revoked_at", null),
+  ]) : [{ data: [] }, { data: [] }, { data: [] }];
 
   // Truthful connected-agents view: dedupe historical/test rows.
   const { groups: connectionGroups } = dedupeConnections(connections);
@@ -222,12 +230,21 @@ export default async function AgentsDashboardPage() {
           <span className="wf-masthead-tag ol-mono">Agents work under rules. Humans approve the record. OathLock preserves it.</span>
         </header>
 
+        <Surface className="mt-4 p-4">
+          <Section title="The Wire" description="Structured Dispatches as runs start, change phase, or record evidence.">
+            <WirePanel initialDispatches={dispatches} />
+          </Section>
+        </Surface>
+
         <AgentWorkspaceClient
           agents={agents}
           activeRules={activeRules}
           approvalRules={[...reviewRules, ...legacyRules]}
           approvalCenter={approvalCenter}
           passports={approvalData.passports}
+          residentActivity={residentResult.data ?? []}
+          adoptionDecisions={adoptionResult.data ?? []}
+          residentAuthorizations={residentAuthorizationResult.data ?? []}
         />
 
         <p className="wf-micro mt-8 text-[color:var(--ol-text-faint)]">

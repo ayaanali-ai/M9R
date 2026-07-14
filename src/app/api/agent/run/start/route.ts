@@ -4,6 +4,7 @@ import { startAgentRun } from "@/lib/agent-run-service";
 import { buildPreflightDecision, sanitizePreflightText, type PreflightDecision, type PreflightRule } from "@/lib/agent-preflight-service";
 import { createClient } from "@/lib/supabase/server";
 import { handleAgentError } from "../../_shared";
+import { isRunMode } from "@/lib/run-mode";
 
 // ---------------------------------------------------------------------------
 // POST /api/agent/run/start — begin a run for the authenticated agent.
@@ -33,6 +34,7 @@ type StartBody = {
   path_hints?: unknown;
   approved_by_human?: unknown;
   approval_note?: unknown;
+  run_mode?: unknown;
 };
 
 type CookieDb = NonNullable<Awaited<ReturnType<typeof createClient>>>;
@@ -187,9 +189,12 @@ async function dashboardRunStart(req: NextRequest): Promise<NextResponse> {
     workspaceId: row.workspace_id,
     agentKind: row.agent_kind as import("@/lib/agent-join").AgentKind,
     scopes: ["session:submit"],
+    repoHint: row.repo_hint,
+    tokenId: null,
   }, {
     taskTitle: task,
     repoHint: cleanOptionalString(body.repo_hint, 200) ?? row.repo_hint,
+    runMode: isRunMode(body.run_mode) ? body.run_mode : "solo",
   });
 
   return NextResponse.json(
@@ -219,6 +224,7 @@ async function bearerRunStart(req: NextRequest, token: string): Promise<NextResp
   const result = await startAgentRun(agent, {
     taskTitle: typeof body.task_title === "string" ? body.task_title : null,
     repoHint: typeof body.repo_hint === "string" ? body.repo_hint : null,
+    runMode: isRunMode(body.run_mode) ? body.run_mode : "solo",
   });
 
   return NextResponse.json(result, { status: 201 });
