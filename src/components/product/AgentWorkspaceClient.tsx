@@ -436,6 +436,7 @@ export default function AgentWorkspaceClient({
           approvalRules={approvalRules}
           passports={passports}
           runs={allRuns}
+          residentActivity={residentActivity}
           onOpenRun={focusRun}
           onClose={() => setApprovalDrawerOpen(false)}
         />
@@ -1950,6 +1951,7 @@ function ApprovalDrawer({
   approvalRules,
   passports,
   runs,
+  residentActivity,
   onOpenRun,
   onClose,
 }: {
@@ -1960,6 +1962,7 @@ function ApprovalDrawer({
   approvalRules: WsRule[];
   passports: RunPassport[];
   runs: WsRun[];
+  residentActivity: Array<{ id: string; connection_id: string; provider: string; lease_expires_at: string | null; last_seen_at: string | null; revoked_at: string | null }>;
   onOpenRun: (runId: string, zone: RunZone) => void;
   onClose: () => void;
 }) {
@@ -2000,6 +2003,7 @@ function ApprovalDrawer({
           approvalRules={approvalRules}
           passports={passports}
           runs={runs}
+          residentActivity={residentActivity}
           onOpenRun={(runId, zone) => {
             onClose();
             onOpenRun(runId, zone);
@@ -2020,6 +2024,7 @@ function ApprovalCenter({
   approvalRules,
   passports,
   runs,
+  residentActivity,
   onOpenRun,
 }: {
   center: AgentApprovalCenter;
@@ -2029,9 +2034,19 @@ function ApprovalCenter({
   approvalRules: WsRule[];
   passports: RunPassport[];
   runs: WsRun[];
+  residentActivity: Array<{ id: string; connection_id: string; provider: string; lease_expires_at: string | null; last_seen_at: string | null; revoked_at: string | null }>;
   onOpenRun: (runId: string, zone: RunZone) => void;
 }) {
   const router = useRouter();
+  const now = Date.now();
+  // "0 live residents" already exists on the ops floor, but a queued instruction
+  // gives no hint that nothing will act on it. Same liveness rule as
+  // WatchfloorOps: not revoked, lease not expired.
+  const liveResidentConnectionIds = new Set(
+    residentActivity
+      .filter((resident) => !resident.revoked_at && Date.parse(resident.lease_expires_at ?? "") > now)
+      .map((resident) => resident.connection_id),
+  );
   const [showAllApprovals, setShowAllApprovals] = useState(false);
   const [expandedApprovalId, setExpandedApprovalId] = useState<string | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<ApprovalItem | null>(null);
@@ -2148,6 +2163,11 @@ function ApprovalCenter({
                     <p className="mt-0.5 line-clamp-1 text-[11px] text-[color:var(--ol-text-muted)]">
                       {approval.description}
                     </p>
+                    {approval.type === "instruction" && !(agent?.connectionId && liveResidentConnectionIds.has(agent.connectionId)) && (
+                      <p className="mt-1 text-[11px] text-[color:var(--ol-warn)]">
+                        No resident is listening — nothing will happen until one connects.
+                      </p>
+                    )}
                   </div>
                   <div className="flex shrink-0 flex-wrap items-center justify-end gap-1.5">
                     {approval.type === "rule" && rule ? (
