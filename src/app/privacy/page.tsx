@@ -68,9 +68,10 @@ export default function PrivacyPage() {
             <h2>Data retention</h2>
             <p>
               Custody clinic traces are not uploaded or stored. Hosted and manual intake submissions
-              are retained for manual review and follow-up. There is no user-facing deletion UI yet —
-              to delete a submission, email <a href={CONTACT_MAILTO}>{CONTACT_EMAIL}</a> with the email
-              address you submitted under, and we will delete the record.
+              are retained for manual review and follow-up. Signed-in workspace users can export their
+              workspace data and request self-service purge of stored traces and rules from account
+              settings. Retained run and audit records may require a separate deletion request because
+              they are append-only accountability records.
             </p>
           </section>
 
@@ -78,8 +79,10 @@ export default function PrivacyPage() {
             <div className="lp-clause-no">§ 05</div>
             <h2>Deletion</h2>
             <p>
-              Deletion is handled manually on request today. Self-service deletion is planned but not
-              yet implemented.
+              Self-service purge covers stored traces and rules for the signed-in workspace. To request
+              deletion of hosted intake records, account metadata, or retained audit records, contact{" "}
+              <a href={CONTACT_MAILTO}>{CONTACT_EMAIL}</a>. Requests are reviewed against security,
+              fraud-prevention, legal-retention, and accountability requirements.
             </p>
           </section>
 

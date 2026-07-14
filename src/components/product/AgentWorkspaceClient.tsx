@@ -2038,7 +2038,7 @@ function ApprovalCenter({
   onOpenRun: (runId: string, zone: RunZone) => void;
 }) {
   const router = useRouter();
-  const now = Date.now();
+  const [now] = useState(() => Date.now());
   // "0 live residents" already exists on the ops floor, but a queued instruction
   // gives no hint that nothing will act on it. Same liveness rule as
   // WatchfloorOps: not revoked, lease not expired.
