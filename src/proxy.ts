@@ -1,8 +1,11 @@
 import type { NextRequest } from "next/server";
 import { updateSession } from "@/lib/supabase/proxy";
+import { guardApiRequest, secureApiResponse } from "@/lib/request-security";
 
 export async function proxy(request: NextRequest) {
-  return updateSession(request);
+  const rejected = guardApiRequest(request);
+  if (rejected) return secureApiResponse(request, rejected);
+  return secureApiResponse(request, await updateSession(request));
 }
 
 export const config = {

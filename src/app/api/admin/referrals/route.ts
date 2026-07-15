@@ -1,19 +1,21 @@
 import { NextRequest, NextResponse } from "next/server";
 import { supabase } from "@/lib/supabase";
+import { authorizedStaticBearer } from "@/lib/request-security";
+import { enforceRateLimit } from "@/lib/rate-limit";
 
 // Admin-only view of the referral program. Gated by the same ADMIN_PASSWORD
 // Bearer token as /api/admin/submissions.
 
 function authed(req: NextRequest): boolean {
-  const password = process.env.ADMIN_PASSWORD;
-  const auth = req.headers.get("authorization");
-  return !!password && auth === `Bearer ${password}`;
+  return authorizedStaticBearer(req, process.env.ADMIN_PASSWORD);
 }
 
 export async function GET(req: NextRequest) {
   if (!supabase) {
     return NextResponse.json({ error: "Database not configured." }, { status: 500 });
   }
+  const limited = await enforceRateLimit(req, { routeGroup: "admin:referrals", limit: 30, windowSeconds: 60 });
+  if (limited) return limited;
   if (!authed(req)) {
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   }
@@ -21,14 +23,17 @@ export async function GET(req: NextRequest) {
   const { data: referrers, error } = await supabase
     .from("referrers")
     .select("id, email, name, code, reward_status, created_at")
-    .order("created_at", { ascending: false });
+    .order("created_at", { ascending: false })
+    .limit(500);
   if (error) {
-    return NextResponse.json({ error: error.message }, { status: 500 });
+    console.error("Admin referrals query failed:", error.message);
+    return NextResponse.json({ error: "Could not load referrals." }, { status: 500 });
   }
 
   const { data: referrals } = await supabase
     .from("referrals")
-    .select("referrer_id, status");
+    .select("referrer_id, status")
+    .limit(5000);
 
   // Aggregate qualified counts per referrer in JS (admin scale is small).
   const counts = new Map<string, number>();
@@ -51,6 +56,8 @@ export async function PATCH(req: NextRequest) {
   if (!supabase) {
     return NextResponse.json({ error: "Database not configured." }, { status: 500 });
   }
+  const limited = await enforceRateLimit(req, { routeGroup: "admin:referrals", limit: 30, windowSeconds: 60 });
+  if (limited) return limited;
   if (!authed(req)) {
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   }
@@ -73,7 +80,8 @@ export async function PATCH(req: NextRequest) {
     .update({ reward_status: rewardStatus })
     .eq("id", id);
   if (error) {
-    return NextResponse.json({ error: error.message }, { status: 500 });
+    console.error("Admin referral update failed:", error.message);
+    return NextResponse.json({ error: "Could not update referral." }, { status: 500 });
   }
 
   return NextResponse.json({ ok: true });

@@ -4,6 +4,7 @@ import { recordQualifiedReferral } from "@/lib/referral";
 import { sendEmail } from "@/lib/email";
 import { notifyLead } from "@/lib/notify";
 import { CONTACT_EMAIL } from "@/lib/contact";
+import { enforceRateLimit } from "@/lib/rate-limit";
 
 // ---------------------------------------------------------------------------
 // /api/submit-trace — audit-request intake for the /trace-audit funnel.
@@ -47,6 +48,13 @@ export const maxDuration = 30;
 
 export async function POST(req: NextRequest) {
   try {
+    const limited = await enforceRateLimit(req, {
+      routeGroup: "trace-intake:create",
+      limit: 3,
+      windowSeconds: 3600,
+    });
+    if (limited) return limited;
+
     const contentType = req.headers.get("content-type") || "";
     if (!contentType.includes("application/json")) {
       return NextResponse.json(

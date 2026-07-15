@@ -256,7 +256,8 @@ export async function listDispatchesForRun(runId: string): Promise<WireEntry[]> 
     .from("dispatches")
     .select("id, run_id, type, sender, summary, detail, scope, resolution_state, created_at, target_connection_id, resident_instance_id, assignment_id, routing_reason, approval_state")
     .eq("run_id", runId)
-    .order("created_at", { ascending: true });
+    .order("created_at", { ascending: true })
+    .limit(500);
 
   if (error) {
     if (isMissingTableError(error)) return [];

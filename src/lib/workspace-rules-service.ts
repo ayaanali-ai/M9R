@@ -339,7 +339,8 @@ export async function listWorkspaceRules(workspaceId?: string): Promise<Workspac
     .select(COLUMNS)
     .eq("workspace_id", wsId)
     .is("deleted_at", null)
-    .order("created_at", { ascending: false });
+    .order("created_at", { ascending: false })
+    .limit(500);
 
   if (error) {
     console.error("listWorkspaceRules failed:", error.message, error.code);
@@ -447,7 +448,8 @@ async function listWorkspaceRulesFor(db: Db, wsId: string): Promise<WorkspaceRul
     .select(COLUMNS)
     .eq("workspace_id", wsId)
     .is("deleted_at", null)
-    .order("created_at", { ascending: false });
+    .order("created_at", { ascending: false })
+    .limit(500);
   if (error) {
     console.error("listWorkspaceRulesFor failed:", error.message, error.code);
     throw new WorkspaceRulesError("Failed to read workspace rules.", "LIST_FAILED", 500);

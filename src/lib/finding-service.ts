@@ -263,7 +263,8 @@ export async function listFindingsForRun(runId: string): Promise<FindingView[]> 
       "id, originating_run_id, originating_sender, title, applicable_environment, observed_behavior, evidence_level, suggested_response, known_limitations, review_state, created_at",
     )
     .eq("originating_run_id", runId)
-    .order("created_at", { ascending: false });
+    .order("created_at", { ascending: false })
+    .limit(200);
 
   if (error) {
     if (isMissingTableError(error)) return [];

@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { notifySignup } from "@/lib/notify";
+import { enforceRateLimit } from "@/lib/rate-limit";
 
 // ---------------------------------------------------------------------------
 // POST /api/hooks/new-signup — Supabase Database Webhook receiver.
@@ -28,6 +29,13 @@ type SignupHookPayload = {
 };
 
 export async function POST(req: NextRequest) {
+  const limited = await enforceRateLimit(req, {
+    routeGroup: "webhook:new-signup",
+    limit: 120,
+    windowSeconds: 60,
+  });
+  if (limited) return limited;
+
   const secret = process.env.SIGNUP_WEBHOOK_SECRET;
   if (!secret) {
     console.error("[new-signup] SIGNUP_WEBHOOK_SECRET not set; rejecting.");

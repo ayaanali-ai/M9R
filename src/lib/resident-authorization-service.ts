@@ -19,8 +19,8 @@ function boundedCapabilities(value: unknown): string[] | null {
 export async function listResidentAuthorizations() {
   const { db } = await ownerClient();
   const [{ data: residents, error: residentError }, { data: authorizations, error: authorizationError }] = await Promise.all([
-    db.from("resident_instances").select("id, workspace_id, connection_id, instance_key, provider, capabilities, lease_expires_at, last_seen_at, revoked_at").order("created_at", { ascending: false }),
-    db.from("resident_provider_authorizations").select("id, workspace_id, resident_instance_id, target_connection_id, provider, repository_binding_id, repository, capabilities, approval_policy, max_duration_ms, max_estimated_tokens, max_delegation_depth, revoked_at, created_at").order("created_at", { ascending: false }),
+    db.from("resident_instances").select("id, workspace_id, connection_id, instance_key, provider, capabilities, lease_expires_at, last_seen_at, revoked_at").order("created_at", { ascending: false }).limit(100),
+    db.from("resident_provider_authorizations").select("id, workspace_id, resident_instance_id, target_connection_id, provider, repository_binding_id, repository, capabilities, approval_policy, max_duration_ms, max_estimated_tokens, max_delegation_depth, revoked_at, created_at").order("created_at", { ascending: false }).limit(100),
   ]);
   if (residentError || authorizationError) throw new AgentJoinError("Could not read resident authorizations.", "RESIDENT_AUTH_READ_FAILED", 500);
   return { residents: residents ?? [], authorizations: authorizations ?? [] };

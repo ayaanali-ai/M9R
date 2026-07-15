@@ -66,7 +66,8 @@ async function readReviewEvents(
     .select("run_id, event_type, message, created_at")
     .in("run_id", runIds)
     .eq("event_type", REVIEW_DECISION_EVENT_TYPE)
-    .order("created_at", { ascending: false });
+    .order("created_at", { ascending: false })
+    .limit(500);
   if (error) return null;
 
   const byRun = new Map<string, ReviewEventWithRun[]>();

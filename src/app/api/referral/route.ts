@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { supabase } from "@/lib/supabase";
+import { enforceRateLimit } from "@/lib/rate-limit";
 import {
   createOrGetReferrer,
   getReferralStatus,
@@ -20,6 +21,12 @@ export async function POST(req: NextRequest) {
   if (!supabase) {
     return NextResponse.json({ error: "Referrals are not enabled yet." }, { status: 503 });
   }
+  const limited = await enforceRateLimit(req, {
+    routeGroup: "referral:create",
+    limit: 5,
+    windowSeconds: 600,
+  });
+  if (limited) return limited;
 
   const contentType = req.headers.get("content-type") || "";
   if (!contentType.includes("application/json")) {
@@ -33,8 +40,8 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ error: "Invalid JSON body." }, { status: 400 });
   }
 
-  const email = typeof body.email === "string" ? body.email.trim() : "";
-  const name = typeof body.name === "string" ? body.name : undefined;
+  const email = typeof body.email === "string" ? body.email.trim().slice(0, 320) : "";
+  const name = typeof body.name === "string" ? body.name.trim().slice(0, 120) : undefined;
   if (!email || !EMAIL_RE.test(email)) {
     return NextResponse.json({ error: "A valid email is required." }, { status: 400 });
   }
@@ -67,8 +74,14 @@ export async function GET(req: NextRequest) {
   if (!supabase) {
     return NextResponse.json({ error: "Referrals are not enabled yet." }, { status: 503 });
   }
+  const limited = await enforceRateLimit(req, {
+    routeGroup: "referral:lookup",
+    limit: 60,
+    windowSeconds: 60,
+  });
+  if (limited) return limited;
 
-  const code = req.nextUrl.searchParams.get("code")?.trim() ?? "";
+  const code = req.nextUrl.searchParams.get("code")?.trim().slice(0, 64) ?? "";
   if (!code) {
     return NextResponse.json({ error: "A referral code is required." }, { status: 400 });
   }

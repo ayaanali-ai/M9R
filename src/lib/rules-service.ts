@@ -174,7 +174,7 @@ export async function listRules(opts: ListRulesOptions = {}): Promise<RuleListIt
     if (status === "active") q = q.eq("is_active", true);
     if (status === "inactive") q = q.eq("is_active", false);
     if (opts.createdBy) q = q.eq("created_by", opts.createdBy);
-    return q;
+    return q.limit(500);
   };
 
   let { data, error } = await run(FULL_COLUMNS);
