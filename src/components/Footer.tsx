@@ -18,6 +18,7 @@ const sections = [
       { href: "/compare", label: "Compare runs" },
       { href: "/trace-audit", label: "Custody audit" },
       { href: "/demo", label: "Demo" },
+      { href: "/hackathon", label: "Hackathon showcase" },
     ],
   },
   {
