@@ -41,7 +41,7 @@ export interface ViewLayout {
 // The window is a fixed 720×320 (largest view); the island is
 // drawn inside it, glued to the top edge and horizontally centred.
 export const PANEL_W = 720;
-export const PANEL_H = 320;
+export const PANEL_H = 520;
 
 // No notch on a PC: these are the hidden and compact sizes.
 export const NOTCH_W = 184;

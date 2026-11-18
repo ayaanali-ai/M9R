@@ -2,7 +2,7 @@
 
 import { Tracked, Spring, clamp } from "../core/anim";
 import {
-  EXPANDED_CORNER, NOTCH_W, PANEL_W, ROUNDED_CORNER, VIEW_LAYOUTS,
+  COMPACT_W, PANEL_H, EXPANDED_CORNER, NOTCH_W, PANEL_W, ROUNDED_CORNER, VIEW_LAYOUTS,
   MEDIA_TONE, botGlowColor, botGlowOpacity, botPosition, islandSize,
   type IslandMode, type IslandViewName,
 } from "../core/layout";
@@ -15,7 +15,7 @@ import type { Decision, FileDropHandlers, PillTransport } from "../core/transpor
 import { buildHeader, buildViews, type ViewActions, type ViewHost } from "../views/views";
 import { providerLogo } from "../views/provider";
 import { h, svg } from "../views/dom";
-import { squirclePath } from "../core/squircle";
+import { notchBody } from "../core/notch-body";
 import { IslandStateMachine } from "./fsm";
 
 /** Margin around the island that still counts as "over it" (the host uses the same value for click-through). */
@@ -387,22 +387,30 @@ export class Island {
 
   // ── Geometry ─────────────────────────────────────────────────────
 
+  private preferredWidth = Number(localStorage.getItem("island-width")) || 0;
+  private preferredHeight = Number(localStorage.getItem("island-height")) || 0;
+
   private targetSize(): { w: number; h: number; r: number } {
     const { w, h } = islandSize(State.mode, State.view, State.chatHistory.length, this.views.get("prompt")?.draftHeight);
     const r = State.mode === "expanded" ? EXPANDED_CORNER : ROUNDED_CORNER;
-    return { w, h, r };
+    if (State.mode !== "expanded") return { w, h, r };
+    return {
+      w: clamp(this.preferredWidth || w, 480, PANEL_W - 32),
+      h: clamp(Math.max(h + 24, this.preferredHeight || (State.view === "prompt" ? 410 : 0)), 140, PANEL_H),
+      r,
+    };
   }
 
   private animateGeometry(shrinking: boolean) {
     const { w, h, r } = this.targetSize();
     if (shrinking) {
-      this.width.curveTowards(w);
-      this.height.curveTowards(h);
+      this.width.curveTowards(w, 300);
+      this.height.curveTowards(h, 245);
       this.radius.curveTowards(r);
     } else {
-      this.width.springTo(w);
-      this.height.springTo(h);
-      this.radius.springTo(r);
+      this.width.curveTowards(w, 235);
+      this.height.curveTowards(h, 305);
+      this.radius.curveTowards(r, 250);
     }
     this.ensureRunning();
   }
@@ -414,7 +422,8 @@ export class Island {
     this.islandEl.style.width = `${w}px`;
     this.islandEl.style.height = `${hh}px`;
     this.islandEl.style.borderRadius = `0 0 ${r}px ${r}px`;
-    const outline = squirclePath(w, hh, { br: r, bl: r });
+    const lip = Math.min(w, COMPACT_W);
+    const outline = notchBody(w, hh, lip, r);
     this.islandEl.style.clipPath = `path('${outline}')`;
     this.islandEl.style.transform = `translateX(-50%)`;
     // The glow is a blurred copy of the whole silhouette (island and both ears) sitting behind it, so the light
@@ -427,9 +436,9 @@ export class Island {
     this.glowShape.setAttribute("transform", `translate(${GLOW_PAD + r} 0)`);
     this.glowIsland.setAttribute("d", outline);
     const s = r / 24;
-    this.glowEarLeft.setAttribute("transform", `translate(${-r} 0) scale(${s})`);
-    this.glowEarRight.setAttribute("transform", `translate(${w} 0) scale(${s})`);
-    this.applyArches(w, r);
+    this.glowEarLeft.setAttribute("transform", `translate(${(w-lip)/2-r} 0) scale(${s})`);
+    this.glowEarRight.setAttribute("transform", `translate(${(w+lip)/2} 0) scale(${s})`);
+    this.applyArches(lip, r);
     this.miniGrid.style.left = `${w - 40 - 14.5}px`;
     this.miniGrid.style.top = `${hh / 2 - 14.5}px`;
 
@@ -549,6 +558,30 @@ export class Island {
   }
 
   private wireInput() {
+    for (const side of ["left", "right", "bottom", "corner"]) {
+      const grip = h("div", { class: "island-grip " + side });
+      this.islandEl.append(grip);
+      grip.onpointerdown = (event) => {
+        if (event.button !== 0) return;
+        event.preventDefault();
+        const x = event.screenX, y = event.screenY;
+        const width = this.width.value, height = this.height.value;
+        grip.setPointerCapture(event.pointerId);
+        grip.onpointermove = (move) => {
+          if (side !== "bottom") this.preferredWidth = clamp(width + (move.screenX-x)*2*(side === "left" ? -1 : 1), 480, PANEL_W-32);
+          if (side === "bottom" || side === "corner") this.preferredHeight = clamp(height + move.screenY-y, 140, PANEL_H);
+          const size = this.targetSize();
+          this.width.jump(size.w);
+          this.height.jump(size.h);
+          this.applyGeometry();
+        };
+        grip.onlostpointercapture = () => {
+          grip.onpointermove = null;
+          localStorage.setItem("island-width", String(this.preferredWidth));
+          localStorage.setItem("island-height", String(this.preferredHeight));
+        };
+      };
+    }
     // The wake strip is the only thing the OS can hit while the island is hidden.
     this.wakeStrip.addEventListener("mouseenter", () => {
       Sound.resume();
@@ -711,6 +744,7 @@ export class Island {
     this.contentEl.style.opacity = expanded ? "1" : "0";
     this.contentEl.style.pointerEvents = expanded ? "auto" : "none";
 
+    this.islandEl.classList.toggle("expanded", expanded);
     this.header.sync();
     for (const [name, view] of this.views) {
       const on = name === State.view;

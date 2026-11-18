@@ -1,3 +1,4 @@
+import { addressMessage } from "../core/address-message";
 // Message view: one line, your connected providers' logos inside it. Tap logos to choose who gets the message; with none
 // chosen it goes to whoever is centred on the drum. Replies from agents appear above.
 
@@ -305,7 +306,7 @@ export function buildPrompt(actions: ViewActions, onHeightChange: () => void): V
     if (!typed || sending || dictation?.listening) return;
     // The logos are the address. A message that already names agents with @ keeps the owner's own routing.
     const to = recipients();
-    const addressed = /(^|\s)@[A-Za-z0-9-]/.test(typed) || to.length === 0 ? typed : `${to.map((t) => `@${t.name}`).join(" ")} ${typed}`;
+    const addressed = addressMessage(typed, to.map(task => task.name));
     // Agents run on this machine, so a path is all they need to open the file.
     const files = State.pendingFiles;
     const text = files.length ? `${addressed}${ATTACHED}${files.map((f) => f.path ?? f.name).join("\n")}` : addressed;
@@ -393,7 +394,7 @@ export function buildPrompt(actions: ViewActions, onHeightChange: () => void): V
       e.preventDefault();
       void submit();
     }
-    e.stopPropagation(); // Escape closes the island, not the field
+    if (e.key !== "Escape") e.stopPropagation();
   });
 
   return {

@@ -104,7 +104,7 @@ const TOP_MARGIN: f64 = 0.0;
 
 /// The new UI's panel width (its `PANEL_W`); the island is centred in it, and tall enough for its largest view.
 const NEXT_W: f64 = 720.0;
-const NEXT_H: f64 = 320.0;
+const NEXT_H: f64 = 520.0;
 /// Margin around the island that still counts as over it, matching the UI.
 const HIT_MARGIN: f64 = 14.0;
 
