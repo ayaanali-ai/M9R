@@ -19,3 +19,4 @@ main:before,main:after{display:none}
 #sheet { position:relative; transition:opacity .18s ease, visibility 0s linear .32s; }
 .open #sheet { transition:opacity .18s ease .07s, visibility 0s; }
 @media(prefers-reduced-motion:reduce){#sheet,.open #sheet{transition:none}}
+body.desktop{background:transparent;overflow:hidden}.desktop #workspace{position:absolute;right:20px;top:12px;color:#aaa;background:transparent;border:0;font-size:16px}.desktop header{position:relative}.desktop header strong{max-width:75%;text-overflow:ellipsis;white-space:nowrap;overflow:hidden}

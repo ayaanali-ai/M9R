@@ -1,11 +1,15 @@
+import { createDesktopTransport, tauriInvoke } from "./shells/desktop";
 import { addressMessage } from "./core/address-message";
 import { providerLogo } from "./views/provider";
 const $ = selector => document.querySelector(selector);
 const notch = $("#notch"), toggle = $("#toggle"), sheet = $("#sheet"), thread = $("#thread");
-for (const provider of ["claude","codex"]) $("#faces").append(providerLogo(provider,20).querySelector("img"));
+const invoke = tauriInvoke();
+const host = invoke ? createDesktopTransport(invoke) : null;
+if (!host) for (const provider of ["claude","codex"]) $("#faces").append(providerLogo(provider,20).querySelector("img"));
 function setOpen(open) {
   notch.classList.toggle("open",open);
   sheet.inert = !open;
+  host?.focusWindow(open);
   toggle.setAttribute("aria-expanded",String(open));
   toggle.setAttribute("aria-label",open ? "Collapse conversation" : "Open conversation");
 }
@@ -16,11 +20,13 @@ function message(name,body){
   row.className = name === "You" ? "msg mine" : "msg";
   label.textContent = name; bubble.textContent = body; row.append(label,bubble);thread.append(row);
 }
+if (!host) {
 message("You","Can you two put together a weekend plan?");
 message("Claude","I found a trail for Saturday. Codex, can you pick a picnic spot nearby?");
 message("Codex","How about the park by the trailhead? We can leave the car there.");
 message("Claude","Perfect. I’ll put both in the note.");
-const providers = ["claude", "codex"];
+}
+let providers = ["claude", "codex"];
 const selected = new Set(["claude"]);
 const input = $("input");
 const display = name => name[0].toUpperCase() + name.slice(1);
@@ -35,6 +41,8 @@ function updateTargets() {
   input.setCustomValidity(unknown ? "Unknown recipient @" + unknown : "");
   return handles;
 }
+function renderTargets() {
+$("#targets").replaceChildren();
 for (const provider of providers) {
   const button = document.createElement("button");
   button.type = "button";
@@ -44,17 +52,29 @@ for (const provider of providers) {
   button.onclick = () => {
     if (selected.has(provider)) selected.delete(provider);
     else selected.add(provider);
-    if (!selected.size) selected.add("claude");
+    if (!selected.size) selected.add(providers[0]);
     updateTargets();
     input.focus();
   };
   $("#targets").append(button);
 }
+}
+renderTargets();
 input.oninput = updateTargets;
 updateTargets();
-$("form").onsubmit = event => {
+$("form").onsubmit = async event => {
   event.preventDefault();
   if (!input.value.trim()) return;
+  if (host) {
+    if (input.disabled || !providers.length) return;
+    input.disabled = true;
+    try {
+      await host.send(addressMessage(input.value, [...selected]));
+      input.value = "";
+    } catch (error) { message("M9R", String(error)); }
+    finally { input.disabled = false; updateTargets(); input.focus(); }
+    return;
+  }
   const nearBottom = thread.scrollHeight - thread.clientHeight - thread.scrollTop < 16;
   const recipients = updateTargets();
   message("You → " + recipients.map(display).join(" & "), input.value.trim());
@@ -104,3 +124,43 @@ function drawOutline() {
 }
 new ResizeObserver(drawOutline).observe(notch);
 drawOutline();
+
+if (host) {
+  document.body.classList.add("desktop");
+  document.querySelector("aside")?.remove();
+  const settings = document.createElement("button");
+  settings.id = "workspace";
+  settings.textContent = "⚙";
+  settings.ariaLabel = settings.title = "Open M9R workspace";
+  settings.onclick = () => location.assign("?controls");
+  sheet.querySelector("header").append(settings);
+  providers = [];
+  selected.clear();
+  renderTargets();
+  sheet.querySelector("strong").textContent = "Conversation";
+  host.subscribe(snapshot => {
+    if (snapshot.approvals.length) { location.replace("?controls"); return; }
+    const next = snapshot.agents.map(agent => agent.handle);
+    if (snapshot.connectionOnly || next.join() !== providers.join()) {
+      providers = next;
+      for (const name of selected) if (!next.includes(name)) selected.delete(name);
+      if (!selected.size && next.length) selected.add(next[0]);
+      renderTargets();
+      $("#faces").replaceChildren(...snapshot.agents.map(agent => providerLogo(agent.provider, 24)));
+    }
+    sheet.querySelector("strong").textContent = snapshot.agents.find(agent => agent.task)?.task || "Conversation";
+    if (!snapshot.connectionOnly) {
+      const follow = thread.scrollHeight - thread.scrollTop - thread.clientHeight < 32;
+      thread.replaceChildren();
+      for (const entry of snapshot.thread) message(["owner","user","you"].includes(entry.from.toLowerCase()) ? "You" : entry.from, entry.text);
+      if (follow) thread.scrollTop = thread.scrollHeight;
+    }
+    updateTargets();
+  });
+  const reportBounds = () => {
+    const rect = notch.getBoundingClientRect();
+    host.setIslandRect(rect.x,rect.y,rect.width,rect.height);
+  };
+  new ResizeObserver(reportBounds).observe(notch);
+  reportBounds();
+}
