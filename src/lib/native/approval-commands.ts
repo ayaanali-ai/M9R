@@ -7,6 +7,7 @@ import { deliverToCodex, realDeps, type DeliveryDeps } from "./codex-delivery";
 import { isHumanContext, lapsedPending, parseDuration, PENDING_TTL_MS } from "./approval-core";
 import { summarizeStageTimingEvents, summarizeTaskThinkTime, type Task } from "./inbox-core";
 import { createObservationModalityLedger } from "./observation-modality-ledger";
+import { createRollbackLedger, revertTask } from "./rollback";
 
 export interface ApprovalIo {
   env: Record<string, string | undefined>;
@@ -66,6 +67,27 @@ export async function runPurgeStaleApprovals(io: ApprovalIo, storeRoot: string, 
   }
   const expired = store.sweepExpired(PENDING_TTL_MS);
   io.out(`Expired ${expired.length} stale approval(s). Task and audit history were retained.`);
+  return 0;
+}
+
+/**
+ * Undo a task's file edits by resetting its working directory back to the snapshot taken
+ * right before it was dispatched. v1 scope: file edits only, via a real git reset -- see
+ * rollback-core.ts's header comment for why computer-use actions are out of scope. Dry-run
+ * by default (same as approvals purge above), since `git reset --hard` is destructive and
+ * discards every change in that repo since the snapshot, not just this task's.
+ */
+export async function runUndoTask(io: ApprovalIo, storeRoot: string, taskId: string | undefined, apply: boolean): Promise<number> {
+  if (!taskId) { io.err("Usage: m9r-cli undo <task-id> [--apply]"); return 1; }
+  const ledger = createRollbackLedger(storeRoot);
+  const outcome = await revertTask(ledger, taskId, false);
+  if (!outcome.ok) { io.err(outcome.reason); return 1; }
+  if (!apply) { io.out(outcome.message); return 0; }
+  if (!isHuman(io) || !io.confirm) { io.err(`${HUMAN_ONLY} Undoing a task also requires an interactive confirmation.`); return 1; }
+  if (!(await io.confirm(`${outcome.message}\nProceed?`))) { io.out("Cancelled. Nothing was changed."); return 1; }
+  const applied = await revertTask(ledger, taskId, true);
+  if (!applied.ok) { io.err(applied.reason); return 1; }
+  io.out(applied.message);
   return 0;
 }
 

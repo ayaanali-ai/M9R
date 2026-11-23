@@ -17,6 +17,7 @@ import { prepareTaskStageNotice } from "./task-stage-notice";
 import { sessionHasUnfinishedDelivery } from "./task-delivery-pump";
 import { shouldReusePausedTask, isLogicalContinuation, logicalTaskHandoff, COMPLETION_DISCIPLINE } from "./logical-task-context";
 import { M9R_WORKSPACE_ENVELOPE_MARKER } from "./m9r-prompt-markers";
+import { captureSnapshotForTask, createRollbackLedger } from "./rollback";
 import type { Task } from "./inbox-core";
 
 class DeferredDelivery extends Error {
@@ -103,6 +104,14 @@ async function deliverClaimedToCodex(store: LocalStore, taskId: string, deps: De
   // Old task records may already have captured the engine install directory. Treat that path as
   // an unknown sender folder too, so those tasks can use the current live Codex identity.
   const taskCwd = projectCwdForTask(store, task.cwd);
+
+  // Gate 3: a rollback baseline, taken once per task (not per retry -- a retry should still
+  // undo back to before the task ever started, not before this particular attempt). Best
+  // effort and non-blocking: a non-git cwd or any git failure here must never stop real
+  // delivery, since undo is a safety net for file edits, not a precondition for them.
+  if (taskCwd && createRollbackLedger(store.root).forTask(taskId).length === 0) {
+    await captureSnapshotForTask(createRollbackLedger(store.root), taskId, taskCwd).catch(() => null);
+  }
 
   // prepareLogicalTaskContext() is idempotent (a task that already has a logicalContext is
   // returned unchanged), so this is safe to call on every delivery attempt, including retries.
