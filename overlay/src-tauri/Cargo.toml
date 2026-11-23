@@ -23,27 +23,34 @@ tauri-plugin-global-shortcut = "2"
 tauri-plugin-single-instance = "2"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+# Replaces classic SAPI5 (see native_dictation.rs/the `windows` crate comment below) -- confirmed live
+# 2026-11-22 that the untrained SAPI5 recognizer produces confidently fluent but unrelated nonsense output
+# with no way to retrain it without the removed Windows speech setup wizard. whisper-rs is MIT-licensed
+# (as are the Whisper model weights), runs fully offline/in-process, and push-to-talk means single-shot
+# transcription on release -- no real-time streaming complexity needed.
+whisper-rs = "0.16"
+# Captures the hold-to-talk audio buffer for whisper-rs; binds the default mic the same way SAPI's
+# SpMMAudioIn did, but cross-platform-shaped (we only use it on Windows here).
+cpal = "0.18"
 
 [target.'cfg(windows)'.dependencies]
 # Registers a PermissionRequested handler so the pill's own WebView2 window auto-approves microphone access for
 # hold-to-talk; see allow_microphone_permission in main.rs for why this is needed. Versions match what tauri/wry
 # already resolve (see Cargo.lock) so this does not pull in a second copy.
 webview2-com = "0.38"
-# Native dictation (native_dictation.rs) used WinRT's Windows.Media.SpeechRecognition at first, but that API
-# requires MSIX package identity -- confirmed live 2026-10-31: this app ships unpackaged (NSIS only, see
-# tauri.conf.json's bundle.targets), so CompileConstraintsAsync() silently hung forever instead of erroring,
-# and the mic was never actually touched (zero entries ever appeared in the Windows mic-consent registry for
-# this exe across an entire investigation). Classic SAPI5 (Win32_Media_Speech, the COM ISpRecognizer/
-# ISpRecoContext/ISpRecoGrammar interfaces, not the Automation-friendly ISpeech* ones) has always supported
-# unpackaged Win32 processes, so native_dictation.rs now drives that instead. "Win32_System_Com" is needed for
-# CoCreateInstance/CoInitializeEx; "Win32_System_WinRT" is no longer needed for speech but Win32_System_WinRT's
-# RoInitialize is still harmless to keep off the thread (removed, SAPI uses plain COM apartment init instead).
+# native_dictation.rs now runs a local whisper-rs model instead of classic SAPI5, so the SAPI/COM features
+# (Win32_Media_Speech, Win32_System_Com/Ole/Threading) are gone; this crate is kept only for ctrl_alt_hold.rs's
+# raw-key-state hook below.
 windows = { version = "0.61", features = [
-    "Win32_Media_Speech", "Win32_System_Com", "Win32_System_Ole", "Win32_System_Threading",
     # A bare Ctrl+Alt (no letter) hold-to-talk hotkey cannot be registered through Win32's
     # RegisterHotKey (which tauri-plugin-global-shortcut wraps) -- it requires a non-modifier
     # virtual key. ctrl_alt_hold.rs instead tracks raw key state through a WH_KEYBOARD_LL hook.
     "Win32_Foundation", "Win32_UI_WindowsAndMessaging", "Win32_UI_Input_KeyboardAndMouse",
+    # suppress_alt_menu.rs uses SetWindowSubclass/DefSubclassProc (Comctl32 -- windows-rs puts
+    # these under Win32_UI_Shell, not Win32_UI_Controls), not raw GWLP_WNDPROC replacement, so it
+    # coexists safely with WebView2's own subclassing of the same window regardless of install
+    # order or WebView2 re-subclassing later.
+    "Win32_UI_Shell",
 ] }
 
 [profile.release]

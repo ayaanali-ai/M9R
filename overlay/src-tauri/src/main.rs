@@ -7,6 +7,8 @@
 mod native_dictation;
 #[cfg(windows)]
 mod ctrl_alt_hold;
+#[cfg(windows)]
+mod suppress_alt_menu;
 
 use std::{
     fs,
@@ -98,6 +100,14 @@ const APP_WINDOW: &str = "app";
 /// The real, live M9R workspace (agents, missions, memory, approvals, rooms) embedded as
 /// an ordinary native window -- the same data the web app already serves, not a reimplementation.
 const WORKSPACE: &str = "workspace";
+const WORKSPACE_URL: &str = "https://m9r.dev/dashboard/agents";
+/// tauri.conf.json points this window at "about:blank" instead of WORKSPACE_URL directly -- a window's
+/// `url` loads immediately at app startup regardless of its `visible: false`, so the real dashboard (a
+/// live external site, with its own polling/rendering) used to run fully loaded in the background for
+/// the app's entire lifetime even if the user never opened it. Confirmed live 2026-11-22: its renderer
+/// held open HTTPS connections and kept a CPU core ~70% busy indefinitely. Loading it lazily, the first
+/// time the user actually opens the workspace, means idle M9R costs nothing for a window nobody is using.
+static WORKSPACE_LOADED: AtomicBool = AtomicBool::new(false);
 const COLLAPSED_W: f64 = 220.0;
 const TOP_MARGIN: f64 = 0.0;
 
@@ -424,8 +434,14 @@ fn place_next_pill(window: &WebviewWindow, saved: &Saved) {
     let desired_top = saved_point.map_or(top + (TOP_MARGIN * scale).round() as i32, |(_, y)| y);
     let x = (center - width as i32 / 2).clamp(left, left + (area.size.width - width) as i32);
     let y = desired_top.clamp(top, top + (area.size.height - height) as i32);
-    let _ = window.set_position(PhysicalPosition::new(x, y));
+    // Size before position: the WindowEvent::Moved handler below reads outer_size() to save the
+    // pill's centre, and Windows delivers that move notification synchronously from inside
+    // set_position -- if size were set second, the handler would capture the size from BEFORE
+    // this call (last session's, or Tauri's config default), silently drifting the saved centre
+    // by half the old/new width difference on every single launch. Confirmed live 2026-11-23:
+    // this is why the pill came up off-centre after every restart.
     let _ = window.set_size(tauri::PhysicalSize::new(width, height));
+    let _ = window.set_position(PhysicalPosition::new(x, y));
 }
 
 fn place_with(window: &WebviewWindow, saved: &Saved, width: f64) {
@@ -548,7 +564,7 @@ fn merge_view_feed(native_text: Option<&str>, web_text: Option<&str>) -> Option<
     serde_json::to_string(&native).ok()
 }
 
-fn m9r_home() -> PathBuf {
+pub(crate) fn m9r_home() -> PathBuf {
     std::env::var("M9R_HOME").map(PathBuf::from).unwrap_or_else(|_| {
         PathBuf::from(std::env::var("USERPROFILE").or_else(|_| std::env::var("HOME")).unwrap_or_default()).join(".m9r")
     })
@@ -1297,8 +1313,14 @@ mod output_reference_tests {
 
 /// Shows and focuses the real workspace window, reusing the one created at startup (defined in
 /// tauri.conf.json, same pattern as the pill) rather than ever building a second instance of it.
+/// Navigates it to the real dashboard on first use only -- see WORKSPACE_LOADED.
 fn show_workspace(app: &AppHandle) {
     if let Some(w) = app.get_webview_window(WORKSPACE) {
+        if !WORKSPACE_LOADED.swap(true, Ordering::SeqCst) {
+            if let Ok(url) = WORKSPACE_URL.parse() {
+                let _ = w.navigate(url);
+            }
+        }
         let _ = w.show();
         let _ = w.unminimize();
         let _ = w.set_focus();
@@ -1400,6 +1422,14 @@ fn main() {
             native_dictation::init(app.handle().clone());
             #[cfg(windows)]
             ctrl_alt_hold::spawn(app.handle().clone());
+            // Clicking into the composer gives the pill real OS keyboard focus (pill_set_focus), and a
+            // focused window's default WndProc treats a bare Alt press as "open the system menu," freezing
+            // this UI thread (and the hold-to-talk event delivery with it) for as long as Ctrl+Alt is held.
+            // See suppress_alt_menu.rs.
+            #[cfg(windows)]
+            if let Ok(hwnd) = window.hwnd() {
+                suppress_alt_menu::install(hwnd);
+            }
             if next_mode() {
                 // The one-pill UI is the root of the single canonical frontend bundle.
                 let _ = window.set_ignore_cursor_events(true);

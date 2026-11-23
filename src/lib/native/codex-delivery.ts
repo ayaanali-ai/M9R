@@ -16,6 +16,7 @@ import { brokerKeyPath, ownerPipePath } from "./web-broker-paths";
 import { prepareTaskStageNotice } from "./task-stage-notice";
 import { sessionHasUnfinishedDelivery } from "./task-delivery-pump";
 import { shouldReusePausedTask, isLogicalContinuation, logicalTaskHandoff, COMPLETION_DISCIPLINE } from "./logical-task-context";
+import { M9R_WORKSPACE_ENVELOPE_MARKER } from "./m9r-prompt-markers";
 import type { Task } from "./inbox-core";
 
 class DeferredDelivery extends Error {
@@ -115,7 +116,20 @@ async function deliverClaimedToCodex(store: LocalStore, taskId: string, deps: De
   // not completion. Without this, buildQueueMessage()'s raw goal text alone left Codex with no
   // signal that a pause here is recoverable, so it never continued -- and the next task started
   // from zero, re-launching whatever it had already opened instead of picking up from there.
-  const queueMessage = (t: Task) => (t.logicalContext ? logicalTaskHandoff(t) + "\n\n" + COMPLETION_DISCIPLINE + "\n\n" : "") + buildQueueMessage(t);
+  //
+  // The preamble carries M9R_WORKSPACE_ENVELOPE_MARKER (same provider-neutral marker
+  // pushAnswerToCodex's M9R_PUSHED_RESULT_PREFIX and the broker envelope use) so codex-watch-core's
+  // isM9rPushedPrompt recognizes this whole queued turn as M9R-generated, not something the owner
+  // just typed live into the session. `codex queue` has no system/out-of-band channel (confirmed
+  // against codex-cli 0.153.4's ThreadQueueAddParams -- it only carries `input`/`threadId`, with no
+  // additionalContext slot; that side-channel exists only on TurnStartParams, which starts a fresh
+  // turn rather than queuing into one already running), so this text has no choice but to land as a
+  // literal user turn in the real transcript. Without the marker, every queued continuation looked
+  // to the watcher like a brand-new human-typed prompt and triggered its own "new session" reaction
+  // -- the session-injection contamination reported live 2026-11-23.
+  const queueMessage = (t: Task) => (t.logicalContext
+    ? `${M9R_WORKSPACE_ENVELOPE_MARKER}\n${logicalTaskHandoff(t)}\n\n${COMPLETION_DISCIPLINE}\n\n`
+    : "") + buildQueueMessage(t);
 
   const attempts = task.delivery?.attempts ?? 1;
   const fail = (reason: string): DeliveryOutcome => {
