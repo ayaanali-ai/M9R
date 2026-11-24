@@ -8,6 +8,7 @@ import { isHumanContext, lapsedPending, parseDuration, PENDING_TTL_MS } from "./
 import { summarizeStageTimingEvents, summarizeTaskThinkTime, type Task } from "./inbox-core";
 import { createObservationModalityLedger } from "./observation-modality-ledger";
 import { createRollbackLedger, revertTask } from "./rollback";
+import { spawn } from "node:child_process";
 
 export interface ApprovalIo {
   env: Record<string, string | undefined>;
@@ -77,17 +78,51 @@ export async function runPurgeStaleApprovals(io: ApprovalIo, storeRoot: string, 
  * by default (same as approvals purge above), since `git reset --hard` is destructive and
  * discards every change in that repo since the snapshot, not just this task's.
  */
-export async function runUndoTask(io: ApprovalIo, storeRoot: string, taskId: string | undefined, apply: boolean): Promise<number> {
+export async function runUndoTask(io: ApprovalIo, storeRoot: string, taskId: string | undefined, apply: boolean, yes = false): Promise<number> {
   if (!taskId) { io.err("Usage: m9r-cli undo <task-id> [--apply]"); return 1; }
   const ledger = createRollbackLedger(storeRoot);
   const outcome = await revertTask(ledger, taskId, false);
   if (!outcome.ok) { io.err(outcome.reason); return 1; }
   if (!apply) { io.out(outcome.message); return 0; }
-  if (!isHuman(io) || !io.confirm) { io.err(`${HUMAN_ONLY} Undoing a task also requires an interactive confirmation.`); return 1; }
-  if (!(await io.confirm(`${outcome.message}\nProceed?`))) { io.out("Cancelled. Nothing was changed."); return 1; }
+  if (!isHuman(io)) { io.err(`${HUMAN_ONLY} Undoing a task also requires confirmation from a person.`); return 1; }
+  // `--yes` stands in for the terminal's own confirm() prompt -- used by the pill, whose click on
+  // its own "Undo" button (after showing the same outcome.message) already is the confirmation;
+  // a bare CLI apply still needs io.confirm, same as before.
+  if (!yes) {
+    if (!io.confirm) { io.err(`${HUMAN_ONLY} Undoing a task also requires an interactive confirmation.`); return 1; }
+    if (!(await io.confirm(`${outcome.message}\nProceed?`))) { io.out("Cancelled. Nothing was changed."); return 1; }
+  }
   const applied = await revertTask(ledger, taskId, true);
   if (!applied.ok) { io.err(applied.reason); return 1; }
   io.out(applied.message);
+  return 0;
+}
+
+const RECONNECT_PROVIDERS: Record<string, { command: string; args: string[] }> = {
+  claude: { command: "claude", args: ["auth", "login"] },
+  codex: { command: "codex", args: ["login"] },
+};
+
+/**
+ * Pops the provider's own browser-based OAuth flow back open, same as a person running
+ * `claude auth login` / `codex login` themselves in a terminal -- just without requiring them to
+ * open one. Fire-and-forget: the flow finishes in the provider's browser tab, not in this process,
+ * so there is nothing here to wait on. `claude auth login` / `codex login` are the CLIs' own
+ * non-interactive-friendly subcommands (distinct from the TUI's `/login`), so this never touches
+ * a credential or token itself -- it only asks the provider's own CLI to re-authenticate.
+ */
+export function runReconnectProvider(io: ApprovalIo, provider: string | undefined): number {
+  const target = provider && RECONNECT_PROVIDERS[provider];
+  if (!target) { io.err(`Usage: m9r-cli reconnect <${Object.keys(RECONNECT_PROVIDERS).join("|")}>`); return 1; }
+  try {
+    const child = spawn(target.command, target.args, { detached: true, stdio: "ignore", windowsHide: true });
+    child.on("error", (e) => io.err(`Could not start ${target.command}: ${e.message}`));
+    child.unref();
+  } catch (e) {
+    io.err(`Could not start ${target.command}: ${e instanceof Error ? e.message : String(e)}`);
+    return 1;
+  }
+  io.out(`Opening sign-in for ${provider}. Finish it in the browser window that just opened.`);
   return 0;
 }
 

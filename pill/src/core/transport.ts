@@ -23,7 +23,7 @@ export interface FileDropHandlers {
 export interface PillTransport {
   setOwnerWorkMode?(mode: "working" | "agents-free"): Promise<void>;
   /** What this host can actually do; the UI hides controls a host cannot honour instead of faking them. */
-  capabilities?: { allowForADay?: boolean; linkSessions?: boolean; dictation?: boolean; saveMemory?: boolean; dismissTask?: boolean; update?: boolean };
+  capabilities?: { allowForADay?: boolean; linkSessions?: boolean; dictation?: boolean; saveMemory?: boolean; dismissTask?: boolean; update?: boolean; undoTask?: boolean; reconnectProvider?: boolean };
   /** Opens the one-time microphone setup. Only with `capabilities.dictation`. */
   openMicSetup?(): void;
   /** Creates a shell-specific speech environment when browser permission behavior differs by host. */
@@ -42,6 +42,12 @@ export interface PillTransport {
   saveMemory?(text: string): Promise<void>;
   /** Dismisses a surfaced feed notice while preserving its task and delivery record. */
   dismissTask?(taskId: string): Promise<void>;
+  /** Gate 3's rollback engine. `apply: false` is a dry run describing what would be undone;
+   *  `apply: true` actually reverts it. Only with `capabilities.undoTask`. */
+  undoTask?(taskId: string, apply: boolean): Promise<string>;
+  /** Pops the provider's own browser sign-in back open (`claude auth login` / `codex login`) --
+   *  no terminal required. Only with `capabilities.reconnectProvider`. */
+  reconnectProvider?(provider: string): Promise<string>;
   /** Selects a live provider-reported model; the owner broker validates it. */
   selectModel?(handle: string, model: string | null, effort: string | null): Promise<void>;
   /** Native file drops with real paths (the desktop shell). Without it the pill falls back to the page's own drop events. */

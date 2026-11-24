@@ -34,7 +34,7 @@ import { requestOwnerPipe } from "./owner-pipe";
 import { brokerKeyPath, ownerPipePath } from "./web-broker-paths";
 import { canQueue, isWindowsSystemCwd, normCwd } from "./codex-delivery-core";
 import { isAgentContext, isHumanContext, isProtectedAction } from "./approval-core";
-import { runAllow, runDecision, runLink, runObservationStats, runPurgeStaleApprovals, runRevoke, runRules, runSessions, runSessionsJson, runTaskLog, runTasks, runUndoTask, runUnlink } from "./approval-commands";
+import { runAllow, runDecision, runLink, runObservationStats, runPurgeStaleApprovals, runReconnectProvider, runRevoke, runRules, runSessions, runSessionsJson, runTaskLog, runTasks, runUndoTask, runUnlink } from "./approval-commands";
 import { acquireFeedLock, feedPath, runFeed } from "./feed-writer";
 import { USER_STEPS } from "./onboarding-steps";
 import { readRuntimeBuildId, readRuntimeBuildIdentity, type RuntimeBuildIdentity } from "./runtime-build-identity";
@@ -1168,7 +1168,8 @@ export async function runNativeCommand(command: string, rest: string[], io: Nati
   if (command === "sessions") return runSessions(io, root, positionals[0]);
   if (command === "sessions-json") return runSessionsJson(io, root, positionals[0]);
   if (command === "approvals" && positionals[0] === "purge") return runPurgeStaleApprovals(io, root, has("--apply"));
-  if (command === "undo") return runUndoTask(io, root, positionals[0], has("--apply"));
+  if (command === "undo") return runUndoTask(io, root, positionals[0], has("--apply"), has("--yes", "-y"));
+  if (command === "reconnect") return runReconnectProvider(io, positionals[0]);
   if (command === "link") return runLink(io, root, value("--from-handle"), value("--from-session"), value("--to-handle"), value("--to-session"));
   if (command === "unlink") return runUnlink(io, root, positionals[0]);
   if (command === "approve" || command === "deny") return runDecision(io, root, command === "approve" ? "approved" : "denied", positionals[0], has("--yes", "-y"));

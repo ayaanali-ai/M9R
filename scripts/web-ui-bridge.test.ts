@@ -251,6 +251,24 @@ test("raw stream chunks are appended verbatim: no dropped first letters, no lost
   assert.equal(says[0].text, "I'll open Chrome, find Strawberry Park's latest YouTube video. M9R is blocked (\"overlay-not-visible\").");
 });
 
+test("an expired provider sign-in is rewritten into an actionable message instead of the raw OAuth error", () => {
+  const { ui } = bridgeWith();
+  ui.onSessionEvent({ kind: "result", handle: "claude", provider: "claude-code", text: "Failed to authenticate: OAuth session expired and could not be refreshed", isError: true });
+  const system = ui.snapshot().thread.filter((e) => e.kind === "system").map((e) => e.text);
+  assert.equal(system.length, 1);
+  assert.match(system[0], /sign-in expired/);
+  assert.match(system[0], /claude/);
+  assert.doesNotMatch(system[0], /OAuth session expired and could not be refreshed/);
+});
+
+test("a non-auth provider error still shows the raw error text, unchanged", () => {
+  const { ui } = bridgeWith();
+  ui.onSessionEvent({ kind: "result", handle: "codex", provider: "codex", text: "npm test exited with code 1", isError: true });
+  const system = ui.snapshot().thread.filter((e) => e.kind === "system").map((e) => e.text);
+  assert.equal(system.length, 1);
+  assert.match(system[0], /@codex stopped with an error: npm test exited with code 1/);
+});
+
 test("long thread replies survive the pill conversion without the activity 600-character cap", () => {
   const text = `${"A".repeat(900)}\n${"B".repeat(900)}`;
   const converted = fromUiState({ thread: [{ id: "long", kind: "say", agent: "codex", text }], agents: [] });

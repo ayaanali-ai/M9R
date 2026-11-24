@@ -60,7 +60,7 @@ export function createDesktopTransport(invoke: Invoke): PillTransport {
   return {
     // The desktop runtime owns long-lived provider processes. Session linking
     // belongs only to the legacy extension transport and must not surface here.
-    capabilities: { allowForADay: false, dictation: true, saveMemory: true, dismissTask: true, update: true },
+    capabilities: { allowForADay: false, dictation: true, saveMemory: true, dismissTask: true, update: true, undoTask: true, reconnectProvider: true },
     createDictationEnvironment() { return desktopNativeSpeechEnv(() => { void invoke("open_microphone_settings").catch(() => {}); }); },
     async checkForUpdate() {
       try {
@@ -146,6 +146,14 @@ export function createDesktopTransport(invoke: Invoke): PillTransport {
     },
     async dismissTask(taskId) {
       await invoke("dismiss_task", { taskId });
+    },
+    async undoTask(taskId, apply) {
+      const reply = await invoke("undo_task", { taskId, apply });
+      return typeof reply === "string" ? reply : "";
+    },
+    async reconnectProvider(provider) {
+      const reply = await invoke("reconnect_provider", { provider });
+      return typeof reply === "string" ? reply : "";
     },
     // Tauri owns file drops on this window (the page never sees them), and it hands over real paths agents can open.
     onFileDrop(handlers) {

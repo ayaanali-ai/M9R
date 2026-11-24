@@ -981,6 +981,47 @@ async fn dismiss_task(task_id: String) -> Result<String, String> {
         .map_err(|e| e.to_string())?
 }
 
+/// Gate 3's rollback engine, surfaced to the pill's activity feed. `apply: false` is a dry run
+/// (describes what would be undone, touches nothing); `apply: true` actually reverts the task's
+/// git-tracked changes. Mirrors `m9r-cli undo <task-id> [--apply]` one for one -- see
+/// `src/lib/native/approval-commands.ts`'s `runUndoTask`.
+#[tauri::command]
+async fn undo_task(task_id: String, apply: bool) -> Result<String, String> {
+    if !plain_id(&task_id) {
+        return Err("Bad task id".into());
+    }
+    let engine = find_engine().ok_or("The M9R engine was not found. Run setup again.")?;
+    tauri::async_runtime::spawn_blocking(move || {
+        if apply {
+            // The pill's own "Undo" click is the confirmation (it already showed the dry-run
+            // message first); `--yes` skips the CLI's interactive confirm(), which only a real
+            // terminal can answer.
+            engine_call(&engine, &["undo", &task_id, "--apply", "--yes"])
+        } else {
+            engine_call(&engine, &["undo", &task_id])
+        }
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+/// Pops the provider's own browser OAuth flow back open (`claude auth login` / `codex login` --
+/// their own non-interactive-friendly subcommands, distinct from the TUI's `/login`), so a
+/// stale/expired sign-in never requires the owner to open a terminal themselves. Fire-and-forget:
+/// the engine spawns the provider CLI detached and returns immediately; the flow itself finishes
+/// in the provider's browser tab. Mirrors `m9r-cli reconnect <provider>` -- see
+/// `src/lib/native/approval-commands.ts`'s `runReconnectProvider`.
+#[tauri::command]
+async fn reconnect_provider(provider: String) -> Result<String, String> {
+    if !plain_id(&provider) {
+        return Err("Bad provider name".into());
+    }
+    let engine = find_engine().ok_or("The M9R engine was not found. Run setup again.")?;
+    tauri::async_runtime::spawn_blocking(move || engine_call(&engine, &["reconnect", &provider]))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
 fn valid_glow_color(value: &str) -> bool {
     value.len() == 7 && value.starts_with('#') && value[1..].bytes().all(|byte| byte.is_ascii_hexdigit())
 }
@@ -1400,7 +1441,7 @@ fn main() {
         // merged-feed, provider-session linking, or compatibility decision
         // commands to the production window; those paths could resurrect
         // historical provider/session state after a restart.
-        .invoke_handler(tauri::generate_handler![resize_pill, read_pill_state, send_message, select_model, set_owner_work_mode, pill_decide, save_memory, dismiss_task, start_dictation, stop_dictation, log_debug, pill_set_rect, pill_set_focus, open_microphone_settings, open_app_window, app_window_action, open_output_reference, save_settings, load_settings, read_screen_glow, set_screen_glow, check_for_update, apply_update])
+        .invoke_handler(tauri::generate_handler![resize_pill, read_pill_state, send_message, select_model, set_owner_work_mode, pill_decide, save_memory, dismiss_task, undo_task, reconnect_provider, start_dictation, stop_dictation, log_debug, pill_set_rect, pill_set_focus, open_microphone_settings, open_app_window, app_window_action, open_output_reference, save_settings, load_settings, read_screen_glow, set_screen_glow, check_for_update, apply_update])
         .setup(move |app| {
             // If no pill instance exists, the installer handoff can start this process. Exit
             // before creating the tray, heartbeat, feed watcher, or engine supervisor.

@@ -19,6 +19,7 @@ const AUTO_CLOSE = [10, 15, 30, 60] as const;
 const GLOW_STYLES: ReadonlyArray<{ value: GlowStyle; label: string }> = [
   { value: "status", label: "Status" },
   { value: "rainbow", label: "Rainbow" },
+  { value: "starrynight", label: "Starry Night" },
   { value: "off", label: "Off" },
 ];
 const HEX_COLOR = /^#[0-9a-f]{6}$/i;
@@ -48,7 +49,8 @@ function normalize(raw: unknown): Settings {
   if (num(r.autoCloseInterval) && r.autoCloseInterval > 0) out.autoCloseInterval = r.autoCloseInterval;
   if (typeof r.voiceEnabled === "boolean") out.voiceEnabled = r.voiceEnabled;
   if (num(r.voiceRate)) out.voiceRate = Math.min(1.5, Math.max(0.5, r.voiceRate));
-  if (r.glowStyle === "status" || r.glowStyle === "rainbow" || r.glowStyle === "off") out.glowStyle = r.glowStyle;
+  if (r.glowStyle === "status" || r.glowStyle === "rainbow" || r.glowStyle === "starrynight" || r.glowStyle === "off")
+    out.glowStyle = r.glowStyle;
   if (r.glowColor === null || (typeof r.glowColor === "string" && HEX_COLOR.test(r.glowColor))) {
     out.glowColor = r.glowColor === null ? null : r.glowColor.toLowerCase();
   }
@@ -357,6 +359,51 @@ function renderUpdates(): HTMLElement | null {
   return group;
 }
 
+type ReconnectPhase = "idle" | "working" | "done" | "error";
+const reconnectState = new Map<string, { phase: ReconnectPhase; message?: string }>();
+const RECONNECT_PROVIDERS: ReadonlyArray<{ id: string; label: string }> = [
+  { id: "claude", label: "Claude Code" },
+  { id: "codex", label: "Codex" },
+];
+
+async function reconnectProvider(id: string): Promise<void> {
+  reconnectState.set(id, { phase: "working" });
+  render();
+  try {
+    const raw = await invoke<string>("reconnect_provider", { provider: id });
+    reconnectState.set(id, { phase: "done", message: raw || "Opening sign-in…" });
+  } catch (error) {
+    reconnectState.set(id, { phase: "error", message: error instanceof Error ? error.message : String(error) });
+  }
+  render();
+}
+
+/** A sign-in only goes stale when a provider's own OAuth token expires or is revoked --
+ * this re-opens that provider's own browser flow, no terminal needed. */
+function renderProviders(): HTMLElement {
+  const group = el("section", "settings-group");
+  group.append(groupHead("Providers", ""), el("p", "settings-note", "If an agent's sign-in expires, reconnect it here instead of opening a terminal."));
+  for (const provider of RECONNECT_PROVIDERS) {
+    const state = reconnectState.get(provider.id) ?? { phase: "idle" as ReconnectPhase };
+    const row = el("div", "settings-row");
+    row.append(el("span", "settings-row-label", provider.label));
+    if (state.phase === "working") {
+      row.append(el("span", "settings-update-progress", "Opening sign-in…"));
+    } else {
+      const button = el("button", "ds-chrome-button settings-check-button", "Reconnect");
+      button.type = "button";
+      button.dataset.key = `reconnect:${provider.id}`;
+      button.addEventListener("click", () => void reconnectProvider(provider.id));
+      row.append(button);
+    }
+    group.append(row);
+    if (state.message && (state.phase === "done" || state.phase === "error")) {
+      group.append(el("p", "settings-note", state.message));
+    }
+  }
+  return group;
+}
+
 function statusText(): string {
   if (saveState === "saved") return "Saved";
   if (saveState === "offline") return "Not saved — no desktop backend";
@@ -403,7 +450,7 @@ function render(): void {
   toolbar.append(el("span", "", "Notch"), el("span", "", "Voice"), el("span", "", "Glow"));
 
   const pane = el("div", "ds-window-pane settings-pane");
-  pane.append(renderSound(), renderVoice(), renderAutoClose(), renderGlow(), renderApprovalDefault());
+  pane.append(renderSound(), renderVoice(), renderAutoClose(), renderGlow(), renderApprovalDefault(), renderProviders());
   const updates = renderUpdates();
   if (updates) pane.append(updates);
 

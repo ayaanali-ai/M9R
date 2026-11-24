@@ -40,6 +40,22 @@ const clean = (text: string, max: number): string => {
   return flat.length > max ? `${flat.slice(0, max - 1)}…` : flat;
 };
 
+/**
+ * Claude Code's and Codex's own CLIs raise this exact class of error when their stored OAuth
+ * token can't be silently refreshed (revoked, expired past its refresh window, or corrupted on
+ * disk) -- M9R has no credential store of its own to fix here, the provider's local login state
+ * is what's stale. Left alone, the raw provider text ("Failed to authenticate: OAuth session
+ * expired and could not be refreshed") reads like an M9R bug report with no next step. Rewritten
+ * so the one real fix (sign back in once, outside M9R) is the first thing the owner sees.
+ */
+const AUTH_EXPIRED = /(oauth|credential|token).{0,40}(expired|invalid|revoked|could not be refreshed)|failed to authenticate/i;
+
+function authExpiryMessage(handle: string, raw: string): string | null {
+  if (!AUTH_EXPIRED.test(raw)) return null;
+  return `@${handle}'s sign-in expired and M9R can't refresh it for you -- that's the provider's own login, not something M9R stores. `
+    + `Open a terminal and sign back in (\`claude\` for Claude Code, \`codex login\` for Codex), then send @${handle} another message to retry.`;
+}
+
 function humanWords(raw: string): string {
   return raw
     .replace(/([a-z0-9])([A-Z])/g, "$1 $2")
@@ -770,7 +786,8 @@ export function createWebUiBridge(options: { ownerWorkMode?: () => OwnerWorkMode
               liveSay.delete(key);
             }
           }
-          system(`@${event.handle} stopped with an error: ${event.text.slice(0, 300) || "no details"}`, event.handle);
+          system(authExpiryMessage(event.handle, event.text)
+            ?? `@${event.handle} stopped with an error: ${event.text.slice(0, 300) || "no details"}`, event.handle);
         }
         else {
           const text = event.text.trim();
