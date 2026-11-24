@@ -1,10 +1,11 @@
 import { spawn, spawnSync, type ChildProcessByStdio } from "node:child_process";
 import { createInterface } from "node:readline";
 import type { Readable, Writable } from "node:stream";
-import { appendFileSync, existsSync } from "node:fs";
+import { existsSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { defaultStoreRoot } from "./local-store";
+import { appendCappedLog } from "./capped-log";
 
 type Rgb = readonly [number, number, number];
 
@@ -99,6 +100,33 @@ export function killStaleAgentCursorOverlayHosts(run: typeof spawnSync = spawnSy
 }
 
 /**
+ * Periodic counterpart to killStaleAgentCursorOverlayHosts, safe to call repeatedly from a running
+ * broker (unlike that one): spawn() makes every live overlay host's child a direct child of THIS
+ * process, so its ParentProcessId always equals process.pid while it's genuinely in use. Anything
+ * else with this image name -- orphaned by a crashed earlier instance of this same broker process,
+ * e.g. a reload that didn't go through close() -- has a different (or dead) parent and is safe to
+ * kill without risking a live, in-use overlay. Call this from an existing interval; it does nothing
+ * meaningful to call once at startup (see killStaleAgentCursorOverlayHosts for that case instead).
+ */
+export function killOrphanedAgentCursorOverlayHosts(run: typeof spawnSync = spawnSync): void {
+  if (process.platform !== "win32") return;
+  try {
+    const result = run("powershell.exe", [
+      "-NoProfile", "-Command",
+      "Get-CimInstance Win32_Process -Filter \"Name='m9r-native-input-host.exe'\" | Select-Object ProcessId,ParentProcessId | ConvertTo-Json -Compress",
+    ], { stdio: ["ignore", "pipe", "ignore"], windowsHide: true });
+    const stdout = result.stdout?.toString().trim();
+    if (!stdout) return;
+    const parsed = JSON.parse(stdout) as { ProcessId: number; ParentProcessId: number } | { ProcessId: number; ParentProcessId: number }[];
+    const rows = Array.isArray(parsed) ? parsed : [parsed];
+    for (const row of rows) {
+      if (row.ParentProcessId === process.pid) continue;
+      try { run("taskkill", ["/PID", String(row.ProcessId), "/F"], { stdio: "ignore" }); } catch { /* already gone */ }
+    }
+  } catch { /* best-effort sweep; never affects overlay behavior */ }
+}
+
+/**
  * One owner-broker child renders all agent markers. It is presentation only:
  * callers must never use its result as evidence that an input action landed.
  */
@@ -113,9 +141,7 @@ export function createAgentCursorOverlayHost(input: {
   const pathExists = input.pathExists ?? existsSync;
   const logPath = debugLogPath(input.logRoot);
   function debugLog(event: string, detail: Record<string, unknown> = {}): void {
-    try {
-      appendFileSync(logPath, `${new Date().toISOString()} ${event} ${JSON.stringify(detail)}\n`);
-    } catch { /* diagnostic logging must never affect overlay behavior */ }
+    appendCappedLog(logPath, `${new Date().toISOString()} ${event} ${JSON.stringify(detail)}`);
   }
   let child: OverlayChild | undefined;
   let ready: Promise<boolean> | undefined;

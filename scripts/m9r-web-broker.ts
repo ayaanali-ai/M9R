@@ -12,7 +12,8 @@ import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 import { createLocalStore, defaultStoreRoot } from "@/lib/native/local-store";
 import { createTaskDesktopStageService } from "@/lib/native/task-desktop-stage";
-import { killStaleAgentCursorOverlayHosts } from "@/lib/native/agent-cursor-overlay-host";
+import { killOrphanedAgentCursorOverlayHosts, killStaleAgentCursorOverlayHosts } from "@/lib/native/agent-cursor-overlay-host";
+import { trimLogFileIfOversized } from "@/lib/native/capped-log";
 import { readOwnerWorkMode, setOwnerWorkMode } from "@/lib/native/owner-work-mode";
 import { writeWebActivity } from "@/lib/native/feed-writer";
 import { apiKeyLaunchBlock } from "@/lib/native/vendor-launch-core";
@@ -64,8 +65,9 @@ async function main(): Promise<void> {
   // actually captured this process's own output to a file). Tee both
   // streams to a durable, append-only log here, independent of how this
   // process was launched, so that is never true again.
+  const brokerLogPath = join(root, "broker.log");
   try {
-    const logStream = createWriteStream(join(root, "broker.log"), { flags: "a" });
+    const logStream = createWriteStream(brokerLogPath, { flags: "a" });
     for (const stream of [process.stdout, process.stderr] as const) {
       const originalWrite = stream.write.bind(stream);
       stream.write = ((chunk: unknown, ...rest: unknown[]) => {
@@ -73,6 +75,11 @@ async function main(): Promise<void> {
         return (originalWrite as (...args: unknown[]) => boolean)(chunk, ...rest);
       }) as typeof stream.write;
     }
+    // broker.log is written in many small chunks (every stdout/stderr write); checking its size on
+    // every single one would be wasteful, so it rides the existing 5-minute cloud-notes interval
+    // instead of its own timer. See capped-log.ts -- this mirrors local-store.ts's bounded-retention
+    // pattern, previously applied nowhere for this file.
+    setInterval(() => trimLogFileIfOversized(brokerLogPath), 5 * 60_000).unref();
   } catch { /* logging to a file is best-effort; the broker must still start without it */ }
   const colorStore = createLocalStore(root);
   const key = loadOrCreateBrokerKey(brokerKeyPath(root));
@@ -167,6 +174,11 @@ async function main(): Promise<void> {
   // left by a previous broker that exited ungracefully (crash/SIGKILL) rather than through stop()'s
   // own cleanup. See killStaleAgentCursorOverlayHosts's own comment for why this is safe here only.
   killStaleAgentCursorOverlayHosts();
+  // Startup-only cleanup above only ever catches an orphan already present the moment this broker
+  // starts; a run that crashes later and leaves a stray child mid-session wasn't caught again until
+  // the NEXT restart. This sweep is safe to repeat because it only kills instances whose parent
+  // isn't this process (see killOrphanedAgentCursorOverlayHosts's own comment).
+  setInterval(() => killOrphanedAgentCursorOverlayHosts(), 5 * 60_000).unref();
   const taskStages = createTaskDesktopStageService({ store, mutationFence, approvals: () => stageApprovals.requestApproval ? { requestApproval: stageApprovals.requestApproval } : undefined });
   const stopCursorChatter = subscribeA2ACursorChatter({
     multiplayer,

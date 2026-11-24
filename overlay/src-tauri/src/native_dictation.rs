@@ -1,3 +1,21 @@
+// Gated behind the "dictation" Cargo feature (default-on -- see overlay/src-tauri/Cargo.toml) because
+// whisper-rs compiles whisper.cpp/ggml from C++ via CMake on every build, the single biggest build-time
+// cost in this crate. `cargo build --no-default-features` skips that compile entirely for dev work
+// unrelated to dictation, falling back to the stub below so main.rs's three call sites still link.
+#[cfg(not(feature = "dictation"))]
+pub fn init(_app: tauri::AppHandle) {}
+#[cfg(not(feature = "dictation"))]
+pub fn start() -> Result<(), String> {
+    Err("Dictation was not compiled into this build (built with --no-default-features)".to_string())
+}
+#[cfg(not(feature = "dictation"))]
+pub fn stop() -> Result<(), String> {
+    Ok(())
+}
+
+#[cfg(feature = "dictation")]
+mod enabled {
+
 // Native Windows dictation. WebView2 cannot run the Web Speech API's cloud recognizer -- confirmed live
 // 2026-10-10: `new webkitSpeechRecognition().start()` fires onstart then immediately onerror "network", every
 // time, regardless of microphone permission. WinRT's Windows.Media.SpeechRecognition requires MSIX package
@@ -315,3 +333,7 @@ fn run(app: AppHandle, rx: std::sync::mpsc::Receiver<Command_>) {
         }
     }
 }
+
+} // mod enabled
+#[cfg(feature = "dictation")]
+pub use enabled::{init, start, stop};

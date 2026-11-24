@@ -758,67 +758,6 @@ fn plain_id(s: &str) -> bool {
     !s.is_empty() && s.len() <= 40 && s.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
 }
 
-/// Sessions M9R knows for one agent (`@codex`, `@claude`, ...), for the pill's link picker.
-#[tauri::command]
-async fn list_sessions(handle: String) -> Result<String, String> {
-    if !plain_id(&handle) {
-        return Err("Bad agent name".into());
-    }
-    let engine = find_engine().ok_or("The M9R engine was not found. Run setup again.")?;
-    tauri::async_runtime::spawn_blocking(move || engine_call(&engine, &["sessions-json", &handle]))
-        .await
-        .map_err(|e| e.to_string())?
-}
-
-/// Links a task's own session to a chosen partner session, so future tasks from it always go there.
-#[tauri::command]
-async fn link_sessions(from_handle: String, from_session: String, to_handle: String, to_session: String) -> Result<String, String> {
-    for s in [&from_handle, &to_handle] {
-        if !plain_id(s) {
-            return Err("Bad agent name".into());
-        }
-    }
-    for s in [&from_session, &to_session] {
-        if s.is_empty() || s.len() > 128 || !s.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_') {
-            return Err("Bad session id".into());
-        }
-    }
-    let engine = find_engine().ok_or("The M9R engine was not found. Run setup again.")?;
-    tauri::async_runtime::spawn_blocking(move || {
-        engine_call(
-            &engine,
-            &["link", "--from-handle", &from_handle, "--from-session", &from_session, "--to-handle", &to_handle, "--to-session", &to_session],
-        )
-    })
-    .await
-    .map_err(|e| e.to_string())?
-}
-
-/// Approve or deny a task from the pill. `action` is "approve", "deny" or "allow_day" (a one-day rule for this pair of agents, then approve).
-/// Every argument is checked here, and the engine, not this shell, decides what is allowed (protected actions never get a rule).
-#[tauri::command]
-async fn decide(task_id: String, action: String, from: Option<String>, to: Option<String>) -> Result<String, String> {
-    if !plain_id(&task_id) {
-        return Err("Bad task id".into());
-    }
-    let engine = find_engine().ok_or("The M9R engine was not found. Run setup again.")?;
-    tauri::async_runtime::spawn_blocking(move || match action.as_str() {
-        "approve" => engine_call(&engine, &["approve", &task_id, "--yes"]),
-        "deny" => engine_call(&engine, &["deny", &task_id, "--yes"]),
-        "allow_day" => {
-            let (f, t) = (from.unwrap_or_default(), to.unwrap_or_default());
-            if !plain_id(&f) || !plain_id(&t) {
-                return Err("Bad agent name".into());
-            }
-            engine_call(&engine, &["allow", &format!("@{f}"), &format!("@{t}"), "--for", "1d"])?;
-            engine_call(&engine, &["approve", &task_id, "--yes"])
-        }
-        _ => Err("Unknown action".into()),
-    })
-    .await
-    .map_err(|e| e.to_string())?
-}
-
 /// Sends what the owner typed to the broker-owned UI bridge. The broker owns
 /// recipient selection and the managed provider lifecycle; the pill never
 /// parses mentions or launches a provider-specific route itself.
