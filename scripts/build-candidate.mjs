@@ -165,9 +165,14 @@ if (!resumePath) {
   throw new Error("Resumed runtime changed after its accepted-live-pill receipt was created.");
 }
 
+// package-engine-release.ps1 requires -Version on every call (candidate or not) purely to
+// stamp a VERSION file in the package; it does not gate -Candidate packaging otherwise
+// (see BUILD_INSTALL_FLOW.md section 3). Source it from package.json, not a hardcoded value.
+const { version: candidateVersion } = JSON.parse(readFileSync(join(root, "package.json"), "utf8"));
 const packageResult = spawnSync("powershell.exe", [
   "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", join(root, "scripts", "package-engine-release.ps1"),
   "-OutputDirectory", packageOutput,
+  "-Version", candidateVersion,
   "-RuntimeDirectory", runtimeOutput,
   "-CliDistDirectory", cliOutput,
   "-AcceptedRuntimePath", join(runtimeOutput, "m9r-build-info.json"),
