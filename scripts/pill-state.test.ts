@@ -60,7 +60,9 @@ test("approvals are reported once, queue in order, and mark the asking agent", (
   assert.equal(State.pendingApproval?.id, "a1");
   assert.equal(State.pendingApproval?.unconfirmed, true);
   assert.equal(State.tasks.find((t) => t.id === "codex")?.state, "approval");
-  assert.equal(State.defaultView(), "approval");
+  // Approvals render as inline cards in the main chat now, not a separate default view (layout.ts's
+  // IslandViewName no longer even has an "approval" member) -- a pending approval doesn't change this.
+  assert.equal(State.defaultView(), "overview");
   const recovered = State.apply(snap({ approvals: [a1, a2] }), now + 3);
   assert.deepEqual(recovered.newApprovals, [], "a returning approval is not alerted twice");
   assert.equal(State.pendingApproval?.unconfirmed, false);
