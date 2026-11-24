@@ -162,3 +162,4 @@ release-assets/recovery/*.exe
 /T*-export.json
 /diagnostics/
 /paint-codex.png
+/.test-tmp/
