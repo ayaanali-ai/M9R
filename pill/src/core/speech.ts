@@ -61,7 +61,11 @@ export interface Dictation {
   readonly listening: boolean;
 }
 
-export function createDictation(env: SpeechEnv, events: DictationEvents, timers = { setTimeout, clearTimeout }): Dictation {
+// The default binds setTimeout/clearTimeout to globalThis explicitly -- as bare references
+// (`{ setTimeout, clearTimeout }`) they lose the receiver the native functions require, which
+// throws "Illegal invocation" the moment `timers.setTimeout(...)` is called below. Confirmed live
+// in the desktop WebView2 shell 2026-11-22: this is why dictation never actually started.
+export function createDictation(env: SpeechEnv, events: DictationEvents, timers = { setTimeout: globalThis.setTimeout.bind(globalThis), clearTimeout: globalThis.clearTimeout.bind(globalThis) }): Dictation {
   let want = false;
   let listening = false;
   let stopping = false;

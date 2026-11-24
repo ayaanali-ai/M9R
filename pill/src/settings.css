@@ -240,6 +240,11 @@ html, body {
   color: #6b6b6b;
 }
 
+.settings-row-label {
+  font: 11px/16.5px var(--ds-font-pixel);
+  color: #1a1a1a;
+}
+
 @media (max-height: 520px) {
   .settings-hero { padding: 16px 4px 12px; }
   .settings-lede { display: none; }

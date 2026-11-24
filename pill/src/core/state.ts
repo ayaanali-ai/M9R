@@ -157,8 +157,9 @@ export interface Settings {
   voiceEnabled: boolean;
   /** Speaking speed, 0.5–1.5. */
   voiceRate: number;
-  /** How the notch's edge lights up: by what's happening, an always-on living rainbow, or never. */
-  glowStyle: "status" | "rainbow" | "off";
+  /** How the notch's edge lights up: by what's happening, an always-on living rainbow, a slow
+   * Starry-Night-style turbulent flow, or never. */
+  glowStyle: "status" | "rainbow" | "starrynight" | "off";
   /** Optional owner-selected tint; null keeps the existing per-status colors. */
   glowColor: string | null;
   /** Default policy for approval requests: ask only for actions that share info or make

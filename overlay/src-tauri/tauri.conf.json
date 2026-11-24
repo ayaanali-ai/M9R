@@ -64,36 +64,6 @@
         "visible": false
       },
       {
-        "label": "memory",
-        "title": "M9R Memory",
-        "url": "memory.html",
-        "width": 420,
-        "height": 560,
-        "minWidth": 340,
-        "minHeight": 400,
-        "resizable": true,
-        "decorations": true,
-        "transparent": false,
-        "alwaysOnTop": false,
-        "skipTaskbar": false,
-        "visible": false
-      },
-      {
-        "label": "settings",
-        "title": "M9R Settings",
-        "url": "settings.html",
-        "width": 420,
-        "height": 600,
-        "minWidth": 340,
-        "minHeight": 440,
-        "resizable": true,
-        "decorations": true,
-        "transparent": false,
-        "alwaysOnTop": false,
-        "skipTaskbar": false,
-        "visible": false
-      },
-      {
         "label": "app",
         "title": "M9R",
         "url": "app.html",
@@ -113,7 +83,7 @@
       {
         "label": "workspace",
         "title": "M9R",
-        "url": "https://m9r.dev/dashboard/agents",
+        "url": "about:blank",
         "width": 1280,
         "height": 800,
         "minWidth": 960,
@@ -123,7 +93,7 @@
         "visible": false
       }
     ],
-    "security": { "csp": "default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:" }
+    "security": { "csp": "default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self' ipc: http://ipc.localhost" }
   },
   "bundle": {
     "active": true,

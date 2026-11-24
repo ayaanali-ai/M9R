@@ -74,6 +74,8 @@ export const ICONS = {
   railSoundOn: "M4 9.5h3l4.5-4v13l-4.5-4H4zM15.5 9a4 4 0 0 1 0 6M18 6.5a7.5 7.5 0 0 1 0 11",
   railSoundOff: "M4 9.5h3l4.5-4v13l-4.5-4H4zM16 9.5l5 5M21 9.5l-5 5",
   railMaximize: "M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5",
+  // Download-into-tray: arrow lands on a line, not just "up" -- reads as "an update", not a generic arrow.
+  updateReady: "M12 4.2v9.6M8.2 10 12 13.8 15.8 10M5 19.8h14",
   railRestore: "M9 4v5H4M15 4v5h5M9 20v-5H4M15 20v-5h5",
   railMinimize: "M5 12h14",
   sidebar:"M4 4.5h16v15H4v-15zm1.8 1.8v11.4h4V6.3h-4zm5.8 0v11.4h6.6V6.3H11.6z",

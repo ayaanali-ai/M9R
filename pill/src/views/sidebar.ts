@@ -54,7 +54,7 @@ export function buildSidebar(actions: ViewActions): SidebarHost {
   // Hidden: core/sound.ts plays nothing yet, so this toggle had no audible effect. Kept wired
   // (not deleted) so it comes back by flipping this line once the pill has real sounds.
   soundBtn.hidden = true;
-  const updateBtn = railIcon(ICONS.arrowUp, 18, "Update available", () => { actions.blip(); actions.applyUpdate?.(); });
+  const updateBtn = railIcon(ICONS.updateReady, 18, "Update available", () => { actions.blip(); actions.applyUpdate?.(); });
   updateBtn.hidden = true;
   updateBtn.classList.add("rail-icon-update");
   const gearBtn = railIcon(ICONS.railMenu, 18, "Settings", () => { setPanelOpen(false); actions.blip(); actions.toggleSettings(); });

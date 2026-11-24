@@ -18,6 +18,7 @@ import { buildIdentity } from "../views/identity";
 import { buildAgentDrum, type AgentDrum } from "../views/agent-drum";
 import { providerLogo } from "../views/provider";
 import { h, svg } from "../views/dom";
+import { ICONS } from "../views/icons";
 import { IslandStateMachine } from "./fsm";
 
 /** Margin around the island that still counts as "over it" (the host uses the same value for click-through). */
@@ -117,6 +118,7 @@ export class Island {
   private views!: Map<IslandViewName, ViewHost>;
   private settingsHost!: ViewHost;
   private settingsOverlayEl!: HTMLElement;
+  private updatingOverlayEl!: HTMLElement;
 
   private width = new Tracked(LIP_W);
   private height = new Tracked(0);
@@ -185,7 +187,7 @@ export class Island {
       });
     };
     check();
-    setInterval(check, 30 * 60 * 1000);
+    setInterval(check, 60 * 60 * 1000);
   }
 
   /** Fill the whole pill window (the native window is the hard ceiling), or restore the previous size. */
@@ -329,7 +331,15 @@ export class Island {
       isMaximized: () => this.preMaximize !== null,
       updateAvailable: this.transport.capabilities?.update ? () => this.updateAvailableVersion : undefined,
       applyUpdate: this.transport.capabilities?.update && this.transport.applyUpdate
-        ? () => { void this.transport.applyUpdate!(this.updateAvailableVersion!); }
+        ? () => {
+          if (State.mode !== "expanded") this.setMode("expanded");
+          this.updatingOverlayEl.classList.add("on");
+          void this.transport.applyUpdate!(this.updateAvailableVersion!).catch(() => {
+            // The host is about to stop and relaunch this very process; if the call itself
+            // fails instead, drop back so the owner isn't stuck staring at a stalled overlay.
+            this.updatingOverlayEl.classList.remove("on");
+          });
+        }
         : undefined,
       toggleSettings: () => {
         State.settingsOpen = !State.settingsOpen;
@@ -358,7 +368,13 @@ export class Island {
     this.settingsOverlayEl = h("div", { class: "settings-overlay", onclick: (e: Event) => {
       if (e.target === this.settingsOverlayEl) { State.settingsOpen = false; State.notify(); }
     } }, this.settingsHost.el);
-    this.contentEl = h("div", { id: "content" }, this.header.el, body, this.settingsOverlayEl);
+    this.updatingOverlayEl = h("div", { class: "update-overlay" },
+      h("div", { class: "update-overlay-card" },
+        h("div", { class: "update-overlay-spinner" }, svg(ICONS.updateReady, 20, { stroke: 2 })),
+        h("p", { class: "update-overlay-title", text: "Updating M9R" }),
+        h("p", { class: "update-overlay-note", text: "It'll restart on its own in a moment." }),
+      ));
+    this.contentEl = h("div", { id: "content" }, this.header.el, body, this.settingsOverlayEl, this.updatingOverlayEl);
 
     this.clipEl = h("div", { id: "island-clip" }, this.contentEl);
     const resizeHandles = h("div", { id: "resize-handles", "aria-label": "Resize conversation panel" },
@@ -949,11 +965,12 @@ export class Island {
 
     // Nothing is drawn while hidden, so nothing may keep the loop alive either; geometry still has to finish retracting.
     const settling = this.width.animating || this.height.animating || this.radius.animating;
+    const viewAnimating = this.views.get(State.view)?.animating === true;
     const busy = State.mode === "hidden"
       ? settling
       : settling || !this.markCx.settled || !this.markCy.settled || !this.markSize.settled || this.countdownActive
         // Without this the loop stopped mid-transition and the ticker's rows froze on top of each other.
-        || this.views.get(State.view)?.animating === true;
+        || viewAnimating;
 
     if (busy) {
       requestAnimationFrame(this.frame);
