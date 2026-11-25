@@ -755,7 +755,7 @@ export function createManagedProviderOwner(deps: ManagedProviderOwnerDeps): Mana
           // common, legitimate choice) always tripped the "no desktop action
           // was observed" warning below, regardless of how much real input it
           // actually sent -- a false positive on every such run, not a signal.
-          if (["m9r_stage_action", "m9r_stage_app", "m9r_computer_action", "m9r_computer_program"].includes(event.name)) realDispatchObserved = true;
+          if (["m9r_stage_action", "m9r_stage_app", "m9r_computer_action", "m9r_computer_program", "m9r_background_buttons"].includes(event.name)) realDispatchObserved = true;
           emit({ kind: "tool", handle: profile.handle, provider: profile.provider, name: event.name, runId });
         }
         else if (event.kind === "result") {

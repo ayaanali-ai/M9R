@@ -1993,8 +1993,62 @@ export function registerComputerUseTools(server: McpServer, deps: ComputerUseMcp
     inputSchema: inputSchemas.action, outputSchema: COMPUTER_USE_OUTPUT_SCHEMA,
   }, withComputerUseTelemetry(executeComputerAction, monotonicNow));
 
+  server.registerTool("m9r_background_buttons", {
+    description: "Run a short sequence of exact named buttons on one already observed background app. Each step requires a new exact accessible label as evidence. For Calculator check the expression after an operator and the display after Equals. Stops at the first unresolved step without replaying input.",
+    inputSchema: {
+      ...(deps.authField ?? LEGACY_TOKEN_FIELD_FALLBACK),
+      targetId: z.string().min(1).max(512),
+      targetRevision: z.string().min(1).max(128),
+      sequenceId: z.string().regex(/^[a-zA-Z0-9._:-]{1,96}$/),
+      steps: z.array(z.object({
+        buttonLabel: z.string().min(1).max(160),
+        expectedLabel: z.string().min(1).max(160),
+      }).strict()).min(1).max(12),
+    },
+    outputSchema: COMPUTER_USE_OUTPUT_SCHEMA,
+  }, withComputerUseTelemetry(async ({ token, targetId, targetRevision, sequenceId, steps }, timing) => {
+    const identity = await deps.requireIdentity(token);
+    let revision = targetRevision;
+    let completed = 0;
+    const stop = (reason: string, receipt?: Record<string, unknown>) =>
+      toolResponse({ sequence: { completed, total: steps.length, reason, ...(receipt ? { receipt } : {}) } }, undefined, true);
+    for (const step of steps) {
+      const record = records.get(targetId);
+      if (!record || record.identityKey !== identityKey(identity) || record.target.revision !== revision
+        || record.context.kind !== "desktop" || record.context.view !== "app" || record.context.mode !== "background") {
+        return stop("Refresh the same exact background app and inspect its state before continuing.");
+      }
+      const controls = [...record.context.controls.values()];
+      if (controls.some(control => control.label === step.expectedLabel)) {
+        return stop("The expected evidence is already present. Inspect the app and continue from its current state.");
+      }
+      const buttons = controls.filter(control => control.role?.toLowerCase() === "button"
+        && control.label === step.buttonLabel && control.enabled !== false && control.stageRef
+        && control.actions?.some(action => /^(?:invoke|click|press)$/i.test(action)));
+      if (buttons.length !== 1) return stop("The exact semantic button was missing or ambiguous.");
+      const response = await executeComputerAction({ token, action: {
+        kind: "click", button: "left", count: 1,
+        operationId: `${sequenceId}:${completed}`, targetId, targetRevision: revision,
+        locator: { kind: "element", ref: buttons[0]!.ref, snapshotId: revision },
+        postcondition: { kind: "accessible-control-present", label: step.expectedLabel },
+      } }, timing);
+      const body = recordOf(response.structuredContent);
+      const receipt = recordOf(body?.result);
+      const next = recordOf(body?.target);
+      if (receipt?.dispatchStatus !== "dispatched" || receipt.effectStatus !== "verified") {
+        return stop("The step was not verified. Inspect the app before sending further input.", receipt);
+      }
+      completed++;
+      if (completed === steps.length) break;
+      if (next?.targetId !== targetId || typeof next.revision !== "string") {
+        return stop("The verified step did not return a fresh observation for the same app.", receipt);
+      }
+      revision = next.revision;
+    }
+    return toolResponse({ sequence: { completed, total: steps.length, status: "verified" } });
+  }, monotonicNow));
   server.registerTool("m9r_computer_program", {
-    description: "Run a short broker-owned JavaScript program that composes M9R observations and actions. The program receives only the capability-scoped m9r.observe(), m9r.act(), and m9r.sleep() functions; it has no filesystem, network, process, browser-extension, or native-handle access. Each action still uses the normal target revision, identity, lease, and durable operation receipt checks. Use this for multi-step work instead of asking the provider to serialize dozens of brittle tool calls.",
+    description: "Run a short broker-owned JavaScript program that composes M9R observations and actions. The program receives only the capability-scoped m9r.observe(), m9r.act(), and m9r.sleep() functions; it has no filesystem, network, process, browser-extension, or native-handle access. Each action still uses the normal target revision, identity, lease, and durable operation receipt checks. Use this for bounded multi-step work. act returns a result receipt and nullable target and observation fields. Check dispatchStatus and effectStatus before continuing. Use the returned target revision and observation together. Stop and inspect on an uncertain dispatch. Verify the specific effect: for Calculator, check the expression after an operator, and the display after Equals.",
     inputSchema: inputSchemas.program,
     outputSchema: COMPUTER_USE_OUTPUT_SCHEMA,
   }, withComputerUseTelemetry<{ token?: unknown; code: string; timeoutMs?: number; maxCalls?: number }>(async ({ token, code, timeoutMs, maxCalls }, timing) => {
@@ -2019,7 +2073,12 @@ export function registerComputerUseTools(server: McpServer, deps: ComputerUseMcp
         },
         act: async (input) => {
           const response = await executeComputerAction({ token: authToken, action: input as unknown as ComputerUseAction }, timing);
-          return response.structuredContent ?? response.content;
+          const body = recordOf(response.structuredContent);
+          const result = recordOf(body?.result);
+          if (!body || !result) {
+            throw new Error("Action returned no structured dispatch receipt. Inspect the target before sending more input.");
+          }
+          return { ...body, result, target: body.target ?? null, observation: body.observation ?? null };
         },
         sleep: async (ms) => { await new Promise<void>((resolve) => setTimeout(resolve, ms)); },
       });

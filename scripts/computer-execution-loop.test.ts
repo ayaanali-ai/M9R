@@ -26,6 +26,7 @@ function fixture() {
   const handlers = new Map<string, Handler>();
   const calls: { kind: string; operationId?: string }[] = [];
   const actionsSent: unknown[] = [];
+  let calculatorStep: number | undefined;
   let failure: "none" | "before" | "uncertain" = "none";
   let batchFailure: "none" | "partial" = "none";
   let unlabeled = false;
@@ -45,6 +46,16 @@ function fixture() {
       const action = input as { kind: string };
       calls.push({ kind: action.kind, operationId });
       actionsSent.push(input);
+      if (calculatorStep !== undefined && action.kind === "click_element") calculatorStep++;
+      if (calculatorStep !== undefined && action.kind === "read_structure") {
+        const labels = ["Expression is 127 ×", "Display is 4", "Display is 43", "Display is 5,461"];
+        return { ok: true, result: { status: "complete", capturedAt: new Date().toISOString(),
+          elements: [
+            ...["Four", "Three", "Equals"].map((label, index) => ({ ref: `uia:${index + 1}`, label, role: "Button",
+              enabled: true, actions: ["invoke"], rect: { x: 1 + index * 52, y: 2, width: 50, height: 20 } })),
+            { ref: "uia:4", label: labels[calculatorStep], role: "Text" },
+          ] } };
+      }
       if (action.kind === "read_structure") return { ok: true, result: { status: unlabeled ? "complete" : "partial", capturedAt: new Date().toISOString(),
         ...(structureCoverage ? { coverage: structureCoverage } : {}),
         ...(structureScreenRect ? { screenRect: structureScreenRect } : {}),
@@ -71,7 +82,7 @@ function fixture() {
     { store, web: web as WebBrokerClient, requireIdentity: async () => identity, identityToken: async () => token, resolveTaskId: () => activeTaskId,
       resolveWorkIdentity: () => ({ workId: "work-original", planRevision: activeTaskId === "T1" ? 0 : 1 }),
       now: () => new Date(clockMs ?? Date.now()) });
-  return { calls, actionsSent, setNativeFocus: (value: boolean) => { nativeFocus = value; }, setTask: (taskId: string) => { activeTaskId = taskId; }, setFailure: (value: typeof failure) => { failure = value; }, setUnlabeled: () => { unlabeled = true; },
+  return { calls, actionsSent, startCalculator: () => { calculatorStep = 0; }, setNativeFocus: (value: boolean) => { nativeFocus = value; }, setTask: (taskId: string) => { activeTaskId = taskId; }, setFailure: (value: typeof failure) => { failure = value; }, setUnlabeled: () => { unlabeled = true; },
     setPopupCaptureFallback: () => { popupCaptureFallback = true; },
     setSelected: (value: boolean | undefined) => { selectedState = value; },
     setCoverage: (value: Record<string, unknown>) => { structureCoverage = value; },
@@ -377,5 +388,24 @@ test("desktop text-then-Enter batches require a selected exact app target and ne
     assert.deepEqual(partial.result.batchOutcome, { status: "partial", completedSteps: 1, totalSteps: 2,
       stoppedAt: "enter", message: "Owner interaction paused before Enter; no key was sent." });
     assert.equal(partial.result.error?.retry, "never", "the completed text step must not be replayed");
+  } finally { f.close(); }
+});
+
+test("background button sequence continues from the applied Calculator operator", async () => {
+  const f = fixture();
+  try {
+    f.startCalculator();
+    const { target } = await f.call("m9r_computer_observe", { target: "app-window", mode: "background" });
+    const input = { targetId: target.targetId, targetRevision: target.revision, sequenceId: "continue-multiplication",
+      steps: [
+        { buttonLabel: "Four", expectedLabel: "Display is 4" },
+        { buttonLabel: "Three", expectedLabel: "Display is 43" },
+        { buttonLabel: "Equals", expectedLabel: "Display is 5,461" },
+      ] };
+    const result = await f.call("m9r_background_buttons", input);
+    assert.deepEqual((result as unknown as { sequence: unknown }).sequence, { completed: 3, total: 3, status: "verified" });
+    assert.equal(f.calls.filter(call => call.kind === "click_element").length, 3);
+    await f.call("m9r_background_buttons", input);
+    assert.equal(f.calls.filter(call => call.kind === "click_element").length, 3);
   } finally { f.close(); }
 });

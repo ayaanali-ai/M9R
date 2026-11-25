@@ -273,6 +273,12 @@ export function createMultiplayerRuntime(input: {
   const enqueueForRecipient = (message: A2AMessage): MultiplayerDeliveryReceipt => {
     const existing = deliveries.get(message.messageId);
     if (existing && existing.state !== "failed") return existing;
+    if (message.kind === "update" && message.progressKind === "observation") {
+      const receipt = { state: "held-no-progress" as const,
+        error: "Informational update recorded in the conversation. No teammate turn was started." };
+      deliveries.set(message.messageId, receipt);
+      return receipt;
+    }
     if (!delivery) return { state: "not-configured" };
 
     const context = message.taskId ? contexts.get(message.taskId)?.snapshot() : undefined;

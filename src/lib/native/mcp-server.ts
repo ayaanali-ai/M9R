@@ -1105,7 +1105,7 @@ export function createM9rMcpServer(deps: McpServerDeps): McpServer {
               : receipt.state === "completed"
                 ? `This idempotent message already has a completed recipient task; no new provider turn was created.${recipientTask}`
                 : receipt.state === "held-no-progress"
-                  ? `M9R recorded this message in the active run but did not queue another provider turn because the same progress witness repeated. ${receipt.error ?? "Record new progress or ask for clarification before continuing."}`
+                  ? `M9R recorded this message in the active run but did not queue another provider turn. ${receipt.error ?? "Record new progress or ask for clarification before continuing."}`
                   : receipt.state === "not-configured"
                     ? `The A2A message was recorded, but this owner broker has no confirmed recipient inbox delivery path. Do not report it as delivered.${receipt.error ? ` ${receipt.error}` : ""}`
                     : `The A2A message was recorded, but recipient inbox delivery failed. Do not report it as delivered; retrying the same idempotent message is safe after the broker issue is fixed.${receipt.error ? ` ${receipt.error}` : ""}`;
