@@ -3718,6 +3718,18 @@ async function driverInputAction(name: string, args: Record<string, unknown>, fa
     if (cursor) await bestEffortCursorPresentation(cursor.key, () => updateM9rCursorOverlay(session, point.x, point.y, cue));
   }
 
+  async function showVerifiedEdit(session: string, bounds: NativeWindowStructureElement["rect"],
+    point?: { x: number; y: number }): Promise<void> {
+    if (!bounds || !elementScreenPoint(bounds)) return;
+    if (point && point.x >= bounds.x && point.x <= bounds.x + bounds.width
+      && point.y >= bounds.y && point.y <= bounds.y + bounds.height) {
+      await cueElementCursor(session, point, "edit");
+      return;
+    }
+    // Mark the document's edge without implying an exact insertion position.
+    await moveElementCursorToScreen(session, { x: bounds.x, y: bounds.y + Math.min(16, bounds.height / 2) });
+  }
+
   async function moveElementCursorToScreen(session: string, point: { x: number; y: number }): Promise<void> {
     const cursor = [...agentSessions.values()].find((candidate) => candidate.session === session);
     if (!cursor) return;
@@ -3874,12 +3886,8 @@ async function driverInputAction(name: string, args: Record<string, unknown>, fa
           text,
         });
         if (semantic.dispatched) {
-          const point = semantic.editPoint;
-          const bounds = selected!.screenRect;
-          if (cursorIdentity && semantic.valueConfirmed && point && bounds
-            && point.x >= bounds.x && point.x <= bounds.x + bounds.width
-            && point.y >= bounds.y && point.y <= bounds.y + bounds.height) {
-            await cueElementCursor(session, point, "edit");
+          if (cursorIdentity && semantic.valueConfirmed) {
+            await showVerifiedEdit(session, selected!.screenRect, semantic.editPoint);
           }
           return {
             capture: stageCapture(await captureWindow(), now),
@@ -3951,13 +3959,7 @@ async function driverInputAction(name: string, args: Record<string, unknown>, fa
       const after = await manager.invokeWindowElement(pid, windowId.toString(), { ...element, action: "readValue", maxChars: 4096,
         ...(cursorIdentity ? { appendedText: text } : {}) });
       const verified = after.read === true && after.redacted !== true && after.truncated !== true && after.value === nextValue;
-      const point = after.editPoint;
-      const bounds = selected.screenRect;
-      if (verified && cursorIdentity && point && bounds && Number.isFinite(point.x) && Number.isFinite(point.y)
-        && point.x >= bounds.x && point.x <= bounds.x + bounds.width
-        && point.y >= bounds.y && point.y <= bounds.y + bounds.height) {
-        await cueElementCursor(session, point, "edit");
-      }
+      if (verified && cursorIdentity) await showVerifiedEdit(session, selected.screenRect, after.editPoint);
       return {
         ...(!verified || options.captureOnSuccess ? { capture: stageCapture(await captureWindow(), now) } : {}),
         outcome: verified

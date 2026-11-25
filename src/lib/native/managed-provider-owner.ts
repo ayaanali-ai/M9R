@@ -642,6 +642,7 @@ export function createManagedProviderOwner(deps: ManagedProviderOwnerDeps): Mana
     let runtimeStartedMs = turnStartedMs;
     let runtimeStartedTick = turnStartedTick;
     const storedTask = deps.store.getTask?.(taskId);
+    let desktopTurn = /\b(?:desktop|background actions|foreground control|physical pointer)\b/i.test(storedTask?.goal ?? "");
     const createdMs = storedTask ? Date.parse(storedTask.createdAt) : Number.NaN;
     if (Number.isFinite(createdMs) && createdMs <= turnStartedMs) {
       recordTurnTiming(taskId, "queue_wait", createdMs, turnStartedMs, "ok");
@@ -726,8 +727,9 @@ export function createManagedProviderOwner(deps: ManagedProviderOwnerDeps): Mana
         if (event.kind === "accepted") continue;
         if (event.kind === "status") emitState(profile);
         else if (event.kind === "text") {
-          emit({ kind: "say", handle: profile.handle, provider: profile.provider, text: event.text, runId, ...(event.delta ? { delta: true } : {}) });
+          if (!desktopTurn) emit({ kind: "say", handle: profile.handle, provider: profile.provider, text: event.text, runId, ...(event.delta ? { delta: true } : {}) });
         } else if (event.kind === "tool") {
+          if (/(?:^|__)m9r_(?:computer_|stage_|background_buttons)/.test(event.name)) desktopTurn = true;
           if (!firstVisibleAction) {
             firstVisibleAction = true;
             const firstEventTick = performance.now();

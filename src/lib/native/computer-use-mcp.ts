@@ -1993,6 +1993,18 @@ export function registerComputerUseTools(server: McpServer, deps: ComputerUseMcp
     inputSchema: inputSchemas.action, outputSchema: COMPUTER_USE_OUTPUT_SCHEMA,
   }, withComputerUseTelemetry(executeComputerAction, monotonicNow));
 
+  function matchesButtonEffect(record: TargetRecord, expected: string): boolean {
+    if (record.context.kind !== "desktop") return false;
+    const normalized = (label: string) => {
+      const number = /^Display is ([\d,]+)$/i.exec(label);
+      if (number) return "Display is " + number[1]!.replace(/,/g, "");
+      return label;
+    };
+    const expression = /^\d[\d,]*\s*[×÷+−]$/u.test(expected) ? "Expression is " + expected : expected;
+    return [...record.context.controls.values()].some(control => control.role?.toLowerCase() === "text"
+      && control.label !== undefined && normalized(control.label) === normalized(expression));
+  }
+
   server.registerTool("m9r_background_buttons", {
     description: "Run a short sequence of exact named buttons on one already observed background app. Each step requires a new exact accessible label as evidence. For Calculator check the expression after an operator and the display after Equals. Stops at the first unresolved step without replaying input.",
     inputSchema: {
@@ -2008,6 +2020,7 @@ export function registerComputerUseTools(server: McpServer, deps: ComputerUseMcp
     outputSchema: COMPUTER_USE_OUTPUT_SCHEMA,
   }, withComputerUseTelemetry(async ({ token, targetId, targetRevision, sequenceId, steps }, timing) => {
     const identity = await deps.requireIdentity(token);
+    const authToken = await deps.identityToken(identity, token);
     let revision = targetRevision;
     let completed = 0;
     const stop = (reason: string, receipt?: Record<string, unknown>) =>
@@ -2019,7 +2032,7 @@ export function registerComputerUseTools(server: McpServer, deps: ComputerUseMcp
         return stop("Refresh the same exact background app and inspect its state before continuing.");
       }
       const controls = [...record.context.controls.values()];
-      if (controls.some(control => control.label === step.expectedLabel)) {
+      if (matchesButtonEffect(record, step.expectedLabel)) {
         return stop("The expected evidence is already present. Inspect the app and continue from its current state.");
       }
       const buttons = controls.filter(control => control.role?.toLowerCase() === "button"
@@ -2030,20 +2043,32 @@ export function registerComputerUseTools(server: McpServer, deps: ComputerUseMcp
         kind: "click", button: "left", count: 1,
         operationId: `${sequenceId}:${completed}`, targetId, targetRevision: revision,
         locator: { kind: "element", ref: buttons[0]!.ref, snapshotId: revision },
-        postcondition: { kind: "accessible-control-present", label: step.expectedLabel },
+
       } }, timing);
       const body = recordOf(response.structuredContent);
       const receipt = recordOf(body?.result);
       const next = recordOf(body?.target);
-      if (receipt?.dispatchStatus !== "dispatched" || receipt.effectStatus !== "verified") {
-        return stop("The step was not verified. Inspect the app before sending further input.", receipt);
-      }
-      completed++;
-      if (completed === steps.length) break;
-      if (next?.targetId !== targetId || typeof next.revision !== "string") {
-        return stop("The verified step did not return a fresh observation for the same app.", receipt);
+      if (receipt?.dispatchStatus !== "dispatched" || next?.targetId !== targetId || typeof next.revision !== "string") {
+        return stop("The step has no confirmed dispatch or current observation. Inspect before sending further input.", receipt);
       }
       revision = next.revision;
+      let verified = false;
+      for (let probe = 0; probe < 3; probe++) {
+        const current = records.get(targetId);
+        if (!current || current.target.revision !== revision || current.identityKey !== identityKey(identity)) break;
+        if (matchesButtonEffect(current, step.expectedLabel)) {
+          verified = true;
+          break;
+        }
+        if (probe === 2) break;
+        await new Promise<void>(resolve => setTimeout(resolve, 75));
+        if (records.get(targetId) !== current) break;
+        const refreshed = await timing.measure("observationMs", () => refreshRecord(current, authToken, identity)).catch(() => undefined);
+        if (!refreshed || refreshed.record.target.targetId !== targetId) break;
+        revision = refreshed.record.target.revision;
+      }
+      if (!verified) return stop("The action was sent once, but the expected change was not observed. Inspect the app before continuing.", receipt);
+      completed++;
     }
     return toolResponse({ sequence: { completed, total: steps.length, status: "verified" } });
   }, monotonicNow));

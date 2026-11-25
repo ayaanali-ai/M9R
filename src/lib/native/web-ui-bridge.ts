@@ -431,6 +431,8 @@ export interface BrokerPort {
 const WEB_TOOL = /m9r_web_/;
 const SAY_MERGE_WINDOW_MS = 750;
 const TOOL_WORDS: Record<string, string> = {
+  m9r_background_buttons: "Working in the app",
+  m9r_computer_program: "Working in the app",
   m9r_inbox: "Checking messages from teammates",
   m9r_send: "Messaging a teammate",
   m9r_note: "Noting it down",

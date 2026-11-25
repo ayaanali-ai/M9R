@@ -266,7 +266,20 @@ pub fn apply_command_at(state: &SharedState, line: &str, now: Instant) -> bool {
                         a.action_cue_at = None;
                     }
                     if has_action_cue {
-                        let arrival = a.anim_start + Duration::from_secs_f32(a.anim_duration_ms / 1000.0);
+                        let mut arrival = a.anim_start + Duration::from_secs_f32(a.anim_duration_ms / 1000.0);
+                        // The action already happened. Finish the visual approach quickly
+                        // without jumping from the position shown on the preceding frame.
+                        let settle = Duration::from_millis(85);
+                        if arrival.saturating_duration_since(now) > settle {
+                            let (x, y) = animated_position(a, now);
+                            a.anim_from_x = x;
+                            a.anim_from_y = y;
+                            a.anim_control_x = (x + a.target_x) * 0.5;
+                            a.anim_control_y = (y + a.target_y) * 0.5;
+                            a.anim_start = now;
+                            a.anim_duration_ms = 85.0;
+                            arrival = now + settle;
+                        }
                         a.action_cue_at = Some(now.max(arrival));
                     }
                     a.color = color;
@@ -1528,14 +1541,16 @@ mod movement_tests {
         upsert(&state, "a", 300.0, 0.0, start);
         let cue = r#"{"cmd":"upsert","id":"a","x":300,"y":0,"cue":"click"}"#;
         let dispatched = start + Duration::from_millis(20);
+        let before = animated_position(&state.lock().unwrap()["a"], dispatched);
         assert!(apply_command_at(&state, cue, dispatched));
+        assert_eq!(animated_position(&state.lock().unwrap()["a"], dispatched), before);
         let arrival = state.lock().unwrap()["a"].action_cue_at.unwrap();
-        assert!(arrival > dispatched);
+        assert_eq!(arrival - dispatched, Duration::from_millis(85));
         assert_eq!(animated_position(&state.lock().unwrap()["a"], arrival), (300.0, 0.0));
 
         assert!(apply_command_at(&state, r#"{"cmd":"upsert","id":"a","x":300,"y":0,"label":"New label"}"#, dispatched));
         let agent = state.lock().unwrap()["a"].clone();
-        assert_eq!(agent.anim_start, start);
+        assert_eq!(agent.anim_start, dispatched);
         assert_eq!(agent.action_cue_at, Some(arrival));
 
         upsert(&state, "a", 500.0, 0.0, dispatched);

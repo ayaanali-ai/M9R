@@ -27,6 +27,7 @@ function fixture() {
   const calls: { kind: string; operationId?: string }[] = [];
   const actionsSent: unknown[] = [];
   let calculatorStep: number | undefined;
+  let delayedExpressionReads = 0;
   let failure: "none" | "before" | "uncertain" = "none";
   let batchFailure: "none" | "partial" = "none";
   let unlabeled = false;
@@ -49,11 +50,12 @@ function fixture() {
       if (calculatorStep !== undefined && action.kind === "click_element") calculatorStep++;
       if (calculatorStep !== undefined && action.kind === "read_structure") {
         const labels = ["Expression is 127 ×", "Display is 4", "Display is 43", "Display is 5,461"];
+        const observedLabel = calculatorStep === 0 && delayedExpressionReads-- > 0 ? "Display is 127" : labels[calculatorStep];
         return { ok: true, result: { status: "complete", capturedAt: new Date().toISOString(),
           elements: [
-            ...["Four", "Three", "Equals"].map((label, index) => ({ ref: `uia:${index + 1}`, label, role: "Button",
+            ...["Four", "Three", "Equals", "Multiply by"].map((label, index) => ({ ref: `uia:${index + 1}`, label, role: "Button",
               enabled: true, actions: ["invoke"], rect: { x: 1 + index * 52, y: 2, width: 50, height: 20 } })),
-            { ref: "uia:4", label: labels[calculatorStep], role: "Text" },
+            { ref: "uia:5", label: observedLabel ?? "Display is 127", role: "Text" },
           ] } };
       }
       if (action.kind === "read_structure") return { ok: true, result: { status: unlabeled ? "complete" : "partial", capturedAt: new Date().toISOString(),
@@ -82,7 +84,7 @@ function fixture() {
     { store, web: web as WebBrokerClient, requireIdentity: async () => identity, identityToken: async () => token, resolveTaskId: () => activeTaskId,
       resolveWorkIdentity: () => ({ workId: "work-original", planRevision: activeTaskId === "T1" ? 0 : 1 }),
       now: () => new Date(clockMs ?? Date.now()) });
-  return { calls, actionsSent, startCalculator: () => { calculatorStep = 0; }, setNativeFocus: (value: boolean) => { nativeFocus = value; }, setTask: (taskId: string) => { activeTaskId = taskId; }, setFailure: (value: typeof failure) => { failure = value; }, setUnlabeled: () => { unlabeled = true; },
+  return { calls, actionsSent, startCalculator: (fromOperand = false, expressionDelay = 1) => { calculatorStep = fromOperand ? -1 : 0; delayedExpressionReads = fromOperand ? expressionDelay : 0; }, setNativeFocus: (value: boolean) => { nativeFocus = value; }, setTask: (taskId: string) => { activeTaskId = taskId; }, setFailure: (value: typeof failure) => { failure = value; }, setUnlabeled: () => { unlabeled = true; },
     setPopupCaptureFallback: () => { popupCaptureFallback = true; },
     setSelected: (value: boolean | undefined) => { selectedState = value; },
     setCoverage: (value: Record<string, unknown>) => { structureCoverage = value; },
@@ -407,5 +409,41 @@ test("background button sequence continues from the applied Calculator operator"
     assert.equal(f.calls.filter(call => call.kind === "click_element").length, 3);
     await f.call("m9r_background_buttons", input);
     assert.equal(f.calls.filter(call => call.kind === "click_element").length, 3);
+  } finally { f.close(); }
+});
+test("background Calculate waits for the operator effect without invoking it twice", async () => {
+  const f = fixture();
+  try {
+    f.startCalculator(true);
+    const { target } = await f.call("m9r_computer_observe", { target: "app-window", mode: "background" });
+    const result = await f.call("m9r_background_buttons", {
+      targetId: target.targetId, targetRevision: target.revision, sequenceId: "full-multiply",
+      steps: [
+        { buttonLabel: "Multiply by", expectedLabel: "127 ×" },
+        { buttonLabel: "Four", expectedLabel: "Display is 4" },
+        { buttonLabel: "Three", expectedLabel: "Display is 43" },
+        { buttonLabel: "Equals", expectedLabel: "Display is 5461" },
+      ],
+    });
+    assert.deepEqual((result as unknown as { sequence: unknown }).sequence, { completed: 4, total: 4, status: "verified" });
+    assert.equal(f.calls.filter(call => call.kind === "click_element").length, 4);
+  } finally { f.close(); }
+});
+test("missing Calculator expression stops the sequence without repeating Multiply or entering the next digit", async () => {
+  const f = fixture();
+  try {
+    f.startCalculator(true, 20);
+    const { target } = await f.call("m9r_computer_observe", { target: "app-window", mode: "background" });
+    const result = await f.call("m9r_background_buttons", {
+      targetId: target.targetId, targetRevision: target.revision, sequenceId: "missing-expression",
+      steps: [
+        { buttonLabel: "Multiply by", expectedLabel: "127 ×" },
+        { buttonLabel: "Four", expectedLabel: "Display is 4" },
+      ],
+    });
+    const sequence = (result as unknown as { sequence: { completed: number; reason: string } }).sequence;
+    assert.equal(sequence.completed, 0);
+    assert.match(sequence.reason, /sent once/);
+    assert.equal(f.calls.filter(call => call.kind === "click_element").length, 1);
   } finally { f.close(); }
 });

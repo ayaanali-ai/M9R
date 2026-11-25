@@ -163,26 +163,34 @@ fn text_range_point(element: &IUIAutomationElement, range: &windows::Win32::UI::
         SafeArrayGetElemsize, SafeArrayGetLBound, SafeArrayGetUBound};
     let array = unsafe { range.GetBoundingRectangles() }.ok()?;
     if array.is_null() { return None; }
-    let read = || -> Option<[f64; 4]> {
-        if unsafe { SafeArrayGetDim(array) } != 1 || unsafe { SafeArrayGetElemsize(array) } != 8 { return None; }
+    let read = || -> Option<Value> {
+        if unsafe { SafeArrayGetDim(array) } != 1 || unsafe { SafeArrayGetElemsize(array) } != 8 {
+            return None;
+        }
         let lower = unsafe { SafeArrayGetLBound(array, 1) }.ok()?;
         let upper = unsafe { SafeArrayGetUBound(array, 1) }.ok()?;
-        if upper.checked_sub(lower)? != 3 { return None; }
-        let mut values = [0.0f64; 4];
-        for (offset, value) in values.iter_mut().enumerate() {
-            let index = lower.checked_add(offset as i32)?;
-            unsafe { SafeArrayGetElement(array, &index, (value as *mut f64).cast()) }.ok()?;
+        let count = upper.checked_sub(lower)?.checked_add(1)?;
+        if count <= 0 || count % 4 != 0 { return None; }
+        let bounds = unsafe { element.CurrentBoundingRectangle() }.ok()?;
+        for line in 0..(count / 4).min(32) {
+            let mut rect = [0.0f64; 4];
+            for (offset, coordinate) in rect.iter_mut().enumerate() {
+                let index = lower.checked_add(line * 4 + offset as i32)?;
+                unsafe { SafeArrayGetElement(array, &index, (coordinate as *mut f64).cast()) }.ok()?;
+            }
+            let [x, y, width, height] = rect;
+            let center_y = y + height / 2.0;
+            if rect.iter().all(|n| n.is_finite()) && width >= 0.0 && height > 0.0
+                && x >= bounds.left as f64 && x < bounds.right as f64
+                && y >= bounds.top as f64 && y + height <= bounds.bottom as f64 {
+                return Some(json!({ "x": x, "y": center_y }));
+            }
         }
-        Some(values)
+        None
     };
-    let rect = read();
+    let point = read();
     unsafe { let _ = SafeArrayDestroy(array); }
-    let [x, y, width, height] = rect?;
-    let bounds = unsafe { element.CurrentBoundingRectangle() }.ok()?;
-    if ![x, y, width, height].iter().all(|n| n.is_finite()) || width < 0.0 || height <= 0.0
-        || x < bounds.left as f64 || x > bounds.right as f64
-        || y < bounds.top as f64 || y + height > bounds.bottom as f64 { return None; }
-    Some(json!({ "x": x, "y": y + height / 2.0 }))
+    point
 }
 
 fn unix_nanos() -> String {
