@@ -1568,7 +1568,9 @@ export function registerComputerUseTools(server: McpServer, deps: ComputerUseMcp
     const baseMessage = receipt.state === "in_progress"
       ? "This operation is still in progress. No duplicate input was sent; reconcile again with the same operation ID."
       : receipt.state === "uncertain"
-        ? "The prior browser/desktop result was ambiguous. No duplicate input was sent; inspect the fresh observation before deciding whether a new operation is needed."
+        ? refreshed
+          ? "The prior browser/desktop result was ambiguous. No duplicate input was sent. Check the refreshed target before continuing."
+          : "The prior browser/desktop result was ambiguous and no fresh observation is available. Observe the intended target and verify the effect before attempting further input."
         : action.postcondition && effectStatus !== "verified"
           ? effectStatus === "mismatch"
             ? "The operation was already dispatched, but the requested postcondition does not match the fresh observation.": "The operation was already dispatched, but the requested postcondition could not be confirmed from the fresh observation."
@@ -1731,7 +1733,7 @@ export function registerComputerUseTools(server: McpServer, deps: ComputerUseMcp
       const detail = selection.code === "unsupported-target-capability" && selection.required?.length
         ? `The target did not advertise: ${selection.required.join(", ")}.`
         : selection.code === "owner-input-lease-required"
-          ? "This route requires an explicit, visible owner input lease; no shared OS input was sent."
+          ? "This action requires an explicit, visible owner input lease; no shared OS input was sent. Other advertised actions on this window may have background routes."
           : selection.code === "pinned-route-unavailable"
             ? "The route pinned for this target is unavailable; the router refused to switch routes silently."
             : selection.code === "no-compatible-route"
@@ -1740,12 +1742,12 @@ export function registerComputerUseTools(server: McpServer, deps: ComputerUseMcp
       const nextRoute = browserWindowFallback
         ? " Browser-page click input is unavailable. Use m9r_stage_app to select or restore the existing browser, then call m9r_computer_observe with target 'app-window' for a fresh platform-accessibility/screenshot observation; this is a new explicit route, not an automatic retry."
         : selection.code === "owner-input-lease-required"
-          ? " Retry this exact same action with confirmFocusForeground: true to use the owner's visible foreground input lease; nothing else about the action needs to change."
+          ? " For background-only work, select an advertised semantic action on an exact control. Foreground input requires the owner to authorize it."
           : " Choose a target or action with an advertised capability.";
       const nextStep = browserWindowFallback
         ? "The browser click was not dispatched. Use m9r_stage_app to select or restore the existing browser, then call m9r_computer_observe for target 'app-window' and re-plan the click using its fresh exact-window observation. No automatic retry occurred."
         : selection.code === "owner-input-lease-required"
-          ? "Retry the identical action with confirmFocusForeground: true; this is the normal, expected recovery for a route that needs real foreground input, not a dead end."
+          ? "Check for an advertised semantic action on an exact control. Request a foreground lease only if the owner allows foreground input."
           : undefined;
       return refusal(action, action.targetId, selection.code, `${detail}${nextRoute}`, preDispatchRetry(selection.code), nextStep);
     }
@@ -1780,7 +1782,8 @@ export function registerComputerUseTools(server: McpServer, deps: ComputerUseMcp
         || (record.context.kind === "desktop" && record.context.mode === "owner-preview"),
     });
     if (!delivery.ok) {
-      return refusal(action, action.targetId, `delivery-${delivery.code}`, delivery.reason,
+      return refusal(action, action.targetId, `delivery-${delivery.code}`,
+        `${action.kind} via ${selection.routeId}: ${delivery.reason}`,
         preDispatchRetry(delivery.code));
     }
 

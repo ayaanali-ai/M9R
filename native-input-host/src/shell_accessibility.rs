@@ -141,12 +141,26 @@ fn element_runtime_id(element: &IUIAutomationElement) -> Option<Vec<i32>> {
 
 fn editor_caret_point(element: &IUIAutomationElement) -> Option<Value> {
     use windows::Win32::UI::Accessibility::{IUIAutomationTextPattern2, UIA_TextPattern2Id};
-    use windows::Win32::System::Ole::{SafeArrayDestroy, SafeArrayGetDim, SafeArrayGetElement,
-        SafeArrayGetElemsize, SafeArrayGetLBound, SafeArrayGetUBound};
-
     let pattern = unsafe { element.GetCurrentPattern(UIA_TextPattern2Id) }.ok()?.cast::<IUIAutomationTextPattern2>().ok()?;
     let mut active = windows::core::BOOL::default();
     let range = unsafe { pattern.GetCaretRange(&mut active) }.ok()?;
+    text_range_point(element, &range)
+}
+
+fn appended_text_point(element: &IUIAutomationElement, suffix: &str) -> Option<Value> {
+    use windows::Win32::UI::Accessibility::{IUIAutomationTextPattern, UIA_TextPatternId, TextPatternRangeEndpoint_End};
+    let pattern = unsafe { element.GetCurrentPattern(UIA_TextPatternId) }.ok()?.cast::<IUIAutomationTextPattern>().ok()?;
+    let document = unsafe { pattern.DocumentRange() }.ok()?;
+    let range = unsafe { document.FindText(&windows::core::BSTR::from(suffix), true, false) }.ok()?;
+    if unsafe { range.CompareEndpoints(TextPatternRangeEndpoint_End, &document, TextPatternRangeEndpoint_End) }.ok()? != 0 {
+        return None;
+    }
+    text_range_point(element, &range)
+}
+
+fn text_range_point(element: &IUIAutomationElement, range: &windows::Win32::UI::Accessibility::IUIAutomationTextRange) -> Option<Value> {
+    use windows::Win32::System::Ole::{SafeArrayDestroy, SafeArrayGetDim, SafeArrayGetElement,
+        SafeArrayGetElemsize, SafeArrayGetLBound, SafeArrayGetUBound};
     let array = unsafe { range.GetBoundingRectangles() }.ok()?;
     if array.is_null() { return None; }
     let read = || -> Option<[f64; 4]> {
@@ -913,10 +927,13 @@ pub fn invoke_window_element(value: &Value) -> Result<Value, crate::InputDispatc
         let value_confirmed = unsafe { pattern.CurrentValue() }
             .map(|current| current.to_string() == text)
             .unwrap_or(false);
-        return Ok(
-            json!({"dispatched":true,"mechanism":"value-pattern","valueConfirmed":value_confirmed,
-                "nativeDispatch": { "helperPid": std::process::id(), "startedUnixNanos": dispatch_started, "endedUnixNanos": dispatch_ended }}),
-        );
+        let mut result = json!({"dispatched":true,"mechanism":"value-pattern","valueConfirmed":value_confirmed,
+            "nativeDispatch": { "helperPid": std::process::id(), "startedUnixNanos": dispatch_started, "endedUnixNanos": dispatch_ended }});
+        if value_confirmed && value.get("includeEditPoint").and_then(Value::as_bool) == Some(true)
+            && !text.is_empty() && text.len() <= 4096 {
+            if let Some(point) = appended_text_point(&element, text) { result["editPoint"] = point; }
+        }
+        return Ok(result);
     }
     if action == "readValue" {
         let Ok(pattern) = (unsafe { element.GetCurrentPattern(UIA_ValuePatternId) })
@@ -944,11 +961,15 @@ pub fn invoke_window_element(value: &Value) -> Result<Value, crate::InputDispatc
             .to_string();
         let caret = (value.get("includeCaret").and_then(Value::as_bool) == Some(true))
             .then(|| editor_caret_point(&element)).flatten();
+        let edit_point = value.get("appendedText").and_then(Value::as_str)
+            .filter(|suffix| !suffix.is_empty() && suffix.len() <= 4096 && current.ends_with(suffix))
+            .and_then(|suffix| appended_text_point(&element, suffix));
         let mut characters = current.chars();
         let value: String = characters.by_ref().take(max_chars).collect();
         let truncated = characters.next().is_some();
         let mut result = json!({"dispatched":false,"read":true,"value":value,"truncated":truncated});
         if let Some(caret) = caret { result["caret"] = caret; }
+        if let Some(point) = edit_point { result["editPoint"] = point; }
         return Ok(result);
     }
     if action != "activate" {

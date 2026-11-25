@@ -238,13 +238,28 @@ fn replace_heartbeat(tmp: &Path, path: &Path) {
 
 fn spawn_heartbeat(app: AppHandle) {
     std::thread::spawn(move || loop {
-        if let Some(_window) = app.get_webview_window(PILL) {
+        if let Some(window) = app.get_webview_window(PILL) {
             let at = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).map(|d| d.as_millis()).unwrap_or(0);
             let visible = true;
             let path = heartbeat_path();
             // Write beside, then rename, so the broker never reads half a file.
             let tmp = path.with_extension("json.tmp");
-            if fs::write(&tmp, heartbeat_json(at, visible, std::process::id())).is_ok() {
+            let mut beat = heartbeat_json(at, visible, std::process::id());
+            if window.is_visible().unwrap_or(false) {
+                if let (Ok(origin), Ok(scale)) = (window.inner_position(), window.scale_factor()) {
+                    let rect = NEXT.lock().unwrap().rect;
+                    if rect.w > 0.0 && rect.h > 0.0 {
+                        if let Ok(mut value) = serde_json::from_str::<serde_json::Value>(&beat) {
+                            value["cursorOrigin"] = serde_json::json!({
+                                "x": origin.x as f64 + (rect.x + rect.w / 2.0) * scale,
+                                "y": origin.y as f64 + (rect.y + rect.h) * scale,
+                            });
+                            beat = value.to_string();
+                        }
+                    }
+                }
+            }
+            if fs::write(&tmp, beat).is_ok() {
                 replace_heartbeat(&tmp, &path);
             }
         }

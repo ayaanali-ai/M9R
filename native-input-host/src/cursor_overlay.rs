@@ -241,6 +241,9 @@ pub fn apply_command_at(state: &SharedState, line: &str, now: Instant) -> bool {
                 .to_string();
             let dark = darken(color, 0.62);
             let has_action_cue = matches!(value.get("cue").and_then(Value::as_str), Some("edit" | "click"));
+            if value.get("prime").and_then(Value::as_bool) == Some(true) && guard.contains_key(&id) {
+                return true;
+            }
             let drag_sample = value.get("dragSample").and_then(Value::as_bool) == Some(true);
             guard
                 .entry(id)

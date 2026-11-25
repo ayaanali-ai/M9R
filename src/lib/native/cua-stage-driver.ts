@@ -1319,9 +1319,21 @@ export function createCuaStageDriver(deps: CuaStageDriverDependencies = {}) {
     return { session: details };
   }
 
-  /** Register the marker identity now. The first verified action supplies its position. */
+  /** Seed the marker at the visible pill when geometry is available. */
   async function showAgentCursor(name: string, identity: CuaAgentCursorIdentity): Promise<{ label: string; visible: boolean }> {
     const { session } = await ensureAgentSession(identity, name);
+    if (cursorOverlayHost) {
+      try {
+        const beat = JSON.parse(readFileSync(join(root, "pill-desktop.json"), "utf8"));
+        const point = beat.cursorOrigin;
+        const presentation = cursorOverlayPresentations.get(session.session);
+        if (beat.visible === true && Number.isFinite(beat.at) && Math.abs(Date.now() - beat.at) <= 6000
+          && presentation && Number.isFinite(point?.x) && Number.isFinite(point?.y)) {
+          const visible = await cursorOverlayHost.upsert({ ...presentation, x: point.x, y: point.y, prime: true });
+          return { label: session.session, visible };
+        }
+      } catch { /* A missing pill origin leaves placement to the first resolved action. */ }
+    }
     return { label: session.session, visible: false };
   }
 
@@ -3850,8 +3862,6 @@ async function driverInputAction(name: string, args: Record<string, unknown>, fa
       const selected = await elementByToken(ref, { role: options.expectedRole, label: options.expectedLabel });
       const identityUsable = Boolean(selected?.element.elementToken) && selected?.element.enabled !== false;
       if (identityUsable && selected!.nativeElement && typeof manager.invokeWindowElement === "function") {
-        const screenPoint = elementScreenPoint(selected!.screenRect);
-        if (cursorIdentity && screenPoint) await moveElementCursorToScreen(session, screenPoint);
         const semantic = await invokeWindowElementTimed(pid, windowId.toString(), {
           path: selected!.nativeElement.path,
           action: "setValue",
@@ -3860,9 +3870,17 @@ async function driverInputAction(name: string, args: Record<string, unknown>, fa
           expectedClassName: selected!.nativeElement.className,
           expectedAutomationId: selected!.nativeElement.automationId,
           ...(selected!.nativeElement.runtimeId?.length ? { expectedRuntimeId: selected!.nativeElement.runtimeId } : {}),
+          ...(cursorIdentity ? { includeEditPoint: true } : {}),
           text,
         });
         if (semantic.dispatched) {
+          const point = semantic.editPoint;
+          const bounds = selected!.screenRect;
+          if (cursorIdentity && semantic.valueConfirmed && point && bounds
+            && point.x >= bounds.x && point.x <= bounds.x + bounds.width
+            && point.y >= bounds.y && point.y <= bounds.y + bounds.height) {
+            await cueElementCursor(session, point, "edit");
+          }
           return {
             capture: stageCapture(await captureWindow(), now),
             outcome: { status: "unverified", summary: "Native UI Automation set the exact observed value; the refreshed window capture is the separate effect check." },
@@ -3924,8 +3942,6 @@ async function driverInputAction(name: string, args: Record<string, unknown>, fa
         throw new DesktopInputNotDispatchedError(
           "Append would exceed the 4096-character limit needed for a complete read-back. Nothing was changed.", "target-identity");
       }
-      const screenPoint = elementScreenPoint(selected.screenRect);
-      if (cursorIdentity && screenPoint) await moveElementCursorToScreen(session, screenPoint);
       assertNotAbortedBeforeInput(options.signal);
       const dispatched = await invokeWindowElementTimed(pid, windowId.toString(), { ...element, action: "setValue", text: nextValue });
       if (!dispatched.dispatched) {
@@ -3933,14 +3949,13 @@ async function driverInputAction(name: string, args: Record<string, unknown>, fa
           "Windows did not accept the exact text-field update; no text was appended.", "background-unavailable");
       }
       const after = await manager.invokeWindowElement(pid, windowId.toString(), { ...element, action: "readValue", maxChars: 4096,
-        ...(cursorIdentity ? { includeCaret: true } : {}) });
+        ...(cursorIdentity ? { appendedText: text } : {}) });
       const verified = after.read === true && after.redacted !== true && after.truncated !== true && after.value === nextValue;
-      if (verified && cursorIdentity && screenPoint) {
-        const caret = after.caret;
-        const bounds = selected.screenRect;
-        const point = caret && bounds && Number.isFinite(caret.x) && Number.isFinite(caret.y)
-          && caret.x >= bounds.x && caret.x <= bounds.x + bounds.width
-          && caret.y >= bounds.y && caret.y <= bounds.y + bounds.height ? caret : screenPoint;
+      const point = after.editPoint;
+      const bounds = selected.screenRect;
+      if (verified && cursorIdentity && point && bounds && Number.isFinite(point.x) && Number.isFinite(point.y)
+        && point.x >= bounds.x && point.x <= bounds.x + bounds.width
+        && point.y >= bounds.y && point.y <= bounds.y + bounds.height) {
         await cueElementCursor(session, point, "edit");
       }
       return {

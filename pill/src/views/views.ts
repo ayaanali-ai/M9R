@@ -312,7 +312,7 @@ function buildOverview(actions: ViewActions): ViewHost {
       : items;
     const conn = State.brokerConnection;
     const firstApproval = State.approvals[0];
-    const key = JSON.stringify([selectedId, needle, items.map((i) => [i.task.id, i.task.color, i.task.state, i.preview, shortTime(i.at), i.pending]),
+    const key = JSON.stringify([selectedId, needle, items.map((i) => [i.task.id, i.task.color, i.task.state, i.task.runState, i.preview, shortTime(i.at), i.pending]),
       conn, State.approvals.length, firstApproval?.id]);
     if (key === rowsKey) return;
     rowsKey = key;
@@ -361,6 +361,7 @@ function buildOverview(actions: ViewActions): ViewHost {
         h("span", { class: "home-row-body" },
           h("span", { class: "home-row-head" },
             h("span", { class: "home-row-name", text: displayName(task) }),
+            h("span", { class: "home-row-badge", text: plainStatus(task).label }),
             pending ? h("span", { class: "home-row-badge", text: String(pending), title: `${pending} waiting on you` }) : null,
             h("span", { class: "home-row-time", text: shortTime(at) }),
           ),

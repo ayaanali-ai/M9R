@@ -17,6 +17,7 @@ export interface AgentCursorOverlayPoint {
   y: number;
   cue?: "edit" | "click";
   dragSample?: true;
+  prime?: true;
 }
 
 export interface AgentCursorOverlayHost {

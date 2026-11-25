@@ -644,6 +644,8 @@ function stageDependencies(root: string): NonNullable<CuaStageDriverDependencies
           dispatched: false, read: true, value: String(element?.accessibleValue ?? ""), truncated: false,
           ...(input.includeCaret === true && typeof caret?.x === "number" && typeof caret.y === "number"
             ? { caret: { x: caret.x, y: caret.y } } : {}),
+          ...(typeof input.appendedText === "string" && typeof caret?.x === "number" && typeof caret.y === "number"
+            ? { editPoint: { x: caret.x, y: caret.y } } : {}),
         } };
         if (canRun && input.action === "setValue" && element?.caret) element.accessibleValue = input.text;
         return canRun
@@ -2446,7 +2448,7 @@ test("an independently fenced field refuses recreated UIA identity and never use
   await driver.shutdown();
 }));
 
-test("verified background append cues the returned editor caret without sampling or capturing again", async () => withRoot(async root => {
+test("verified background append cues the verified appended text range without sampling or capturing again", async () => withRoot(async root => {
   await registerStage(root);
   const updates: Array<{ x: number; y: number; cue?: string }> = [];
   const field = { role: "Edit", label: "Editor", enabled: true, actions: ["read_value", "set_value"],
@@ -2463,7 +2465,8 @@ test("verified background append cues the returned editor caret without sampling
     assert.equal(result.capture, undefined);
     assert.deepEqual(updates.filter(point => point.cue).map(({ x, y, cue }) => ({ x, y, cue })),
       [{ x: 135, y: 65, cue: "edit" }]);
-    assert.equal(nativeFixture(root).calls.filter(call => call.includeCaret === true).length, 1);
+    assert.equal(nativeFixture(root).calls.filter(call => call.appendedText === "Next").length, 1);
+    assert.equal(updates.length, 1, "append must not point at the editor center before read-back");
   } finally { await driver.shutdown(); }
 }));
 
