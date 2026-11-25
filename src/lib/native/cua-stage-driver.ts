@@ -413,7 +413,11 @@ export interface CuaStageDriverDependencies {
   /** Optional M9R-owned marker renderer; absence reports presentation unavailable without blocking native input. */
   cursorOverlayHost?: AgentCursorOverlayHost;
 }
-const CURSOR_PRESENTATION_LEAD_BUDGET_MS = 250;
+// Best-effort cursor art may lead an action briefly, but a stalled compositor
+// must not hold a real desktop action for a quarter second. The presentation
+// request continues in the background after this budget; proof-required paths
+// still wait for the overlay acknowledgement.
+const CURSOR_PRESENTATION_LEAD_BUDGET_MS = 50;
 
 type CursorPresentationOutcome = {
   status: "completed" | "timed-out" | "superseded" | "failed";

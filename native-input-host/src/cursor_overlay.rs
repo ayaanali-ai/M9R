@@ -394,7 +394,7 @@ pub mod win {
     };
     use windows::Win32::UI::WindowsAndMessaging::{
         CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetMessageW,
-        GetSystemMetrics, PostQuitMessage, PostThreadMessageW, RegisterClassW, SetTimer, TranslateMessage,
+        GetSystemMetrics, KillTimer, PostQuitMessage, PostThreadMessageW, RegisterClassW, SetTimer, TranslateMessage,
         UpdateLayeredWindow, MSG, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN,
         SM_YVIRTUALSCREEN, ULW_ALPHA, WM_DESTROY, WM_QUIT, WM_TIMER, WNDCLASSW, WS_EX_LAYERED,
         WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP, WS_VISIBLE,
@@ -1109,6 +1109,8 @@ pub mod win {
             // matches standard display refresh and the sampling rate the
             // tween curve was designed to be seen at.
             SetTimer(Some(hwnd), 1, 16, None);
+            const CURSOR_WAKE: u32 = 0x8001;
+            let mut timer_running = true;
 
             // The reader owns only the presentation command pipe. EOF means
             // the broker has shut down; wake the UI thread so the layered
@@ -1135,6 +1137,9 @@ pub mod win {
                             protocol_line(&reader_output, serde_json::json!({ "event": "ack", "requestId": request_id, "ok": false }));
                         }
                     }
+                    if ok {
+                        let _ = PostThreadMessageW(ui_thread_id, CURSOR_WAKE, WPARAM(0), LPARAM(0));
+                    }
                 }
                 let _ = PostThreadMessageW(ui_thread_id, WM_QUIT, WPARAM(0), LPARAM(0));
             });
@@ -1151,6 +1156,9 @@ pub mod win {
                 }
                 let _ = TranslateMessage(&message);
                 DispatchMessageW(&message);
+                if message.message == CURSOR_WAKE && !timer_running {
+                    timer_running = SetTimer(Some(hwnd), 1, 16, None) != 0;
+                }
                 if message.message == WM_TIMER {
                     let now = Instant::now();
                     let mut requests = pending_acks.lock().unwrap_or_else(|p| p.into_inner());
@@ -1169,6 +1177,9 @@ pub mod win {
                     }
                     if snapshot.is_empty() && !pending_frame.needed(false) {
                         // Idle only after the empty clearing frame was presented.
+                        if timer_running && KillTimer(Some(hwnd), 1).is_ok() {
+                            timer_running = false;
+                        }
                         continue;
                     }
                     // `AgentState` stores physical screen coordinates. The
