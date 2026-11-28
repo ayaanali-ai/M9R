@@ -7,9 +7,21 @@ import test from "node:test";
 import { brokerKeyPath } from "../src/lib/native/web-broker-paths";
 import { createLocalStore } from "../src/lib/native/local-store";
 import { runHookRequest } from "../src/lib/native/hook-run";
+import { explicitlyRequiresExistingWindow } from "../src/lib/native/task-stage-apps";
 
 const SESSION = "claude-session-stage-proof";
 const STAGE = "agent-0123456789abcdef01234567";
+
+test("explicit existing-window language blocks launch but leaves normal launch requests alone", () => {
+  for (const goal of [
+    "Go to the already open Chrome tab and open a new tab in YouTube.",
+    "Use my existing browser window to search for the file.",
+    "Continue in the currently open app.",
+  ]) assert.equal(explicitlyRequiresExistingWindow(goal), true, goal);
+  for (const goal of ["Open Chrome and go to YouTube.", "Open a new window for the report.", "Launch Calculator."]) {
+    assert.equal(explicitlyRequiresExistingWindow(goal), false, goal);
+  }
+});
 
 test("task delivery describes actual stage modes and typed dispatch recovery", async () => {
   const root = mkdtempSync(join(tmpdir(), "m9r-hook-task-stage-"));
@@ -57,7 +69,7 @@ test("task delivery describes actual stage modes and typed dispatch recovery", a
     assert.match(context, /owner-preview/);
     assert.match(context, /delivery has not started desktop work/);
     assert.match(context, /do not wait for the user to name tools or provide command syntax/);
-    assert.match(context, /mode "background" to attach to the unique existing window/);
+    assert.match(context, /operation "select"[\s\S]*mode "background" to attach without activation/);
     assert.match(context, /Never substitute a new window, provider-owned browser, or another app/);
     assert.match(context, /avoid interrupting them[\s\S]*select background mode even if they do not use the literal word/);
     assert.match(context, /For a request to append text[\s\S]*Do not use replace_element or replace-mode typing/);
@@ -75,7 +87,7 @@ test("task delivery describes actual stage modes and typed dispatch recovery", a
     assert.match(context, /After saving, reopen the exact requested file and compare its contents or visible output/);
     assert.doesNotMatch(context, /YouTube|Spotify/);
     assert.doesNotMatch(context, /isolated Windows desktop/);
-    assert.match(context, /Preserve existing windows and tabs unless the user asks to change them/);
+    assert.match(context, /Preserve existing windows and tabs unless the owner asks to change them/);
     assert.equal(received, undefined);
   } finally {
     await new Promise<void>((resolve) => server.close(() => resolve()));
