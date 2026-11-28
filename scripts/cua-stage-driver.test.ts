@@ -2845,8 +2845,8 @@ test("popup input refuses a replacement dialog with identical coordinates", asyn
   const bounds = { x: 300, y: 200, width: 400, height: 300 };
   const windows = [
     { pid: 4321, windowId: BigInt(windowId), title: "Editor", appName: "editor.exe", bounds, isOnScreen: true },
-    { pid: 4321, windowId: 1234n, title: "Save As", appName: "editor.exe", bounds, isOnScreen: true },
-    { pid: 4321, windowId: 5678n, title: "Replace?", appName: "editor.exe", bounds, isOnScreen: true },
+    { pid: 4321, windowId: BigInt(1234), title: "Save As", appName: "editor.exe", bounds, isOnScreen: true },
+    { pid: 4321, windowId: BigInt(5678), title: "Replace?", appName: "editor.exe", bounds, isOnScreen: true },
   ];
   const fixture = nativeFixture(root);
   fixture.windows = windows;

@@ -112,13 +112,13 @@ test("a synchronous recognizer start failure clears the hold and gives the owner
 });
 
 test("a native hold released during mic startup stops once, keeps trailing words and measures the editable draft", async () => {
-  let opened!: (started: boolean) => void;
+  let opened!: (started: void | false) => void;
   let signal: AbortSignal | undefined;
   let time = 100;
   let stops = 0;
   const { dictation, log } = setup({
     native: {
-      start: async (_onInterim, cancel) => { signal = cancel; return new Promise<boolean>((resolve) => { opened = resolve; }); },
+      start: async (_onInterim, cancel) => { signal = cancel; return new Promise<void | false>((resolve) => { opened = resolve; }); },
       stop: async () => { stops++; time += 29; return " include the trailing words "; },
     },
   }, () => time);
@@ -127,7 +127,7 @@ test("a native hold released during mic startup stops once, keeps trailing words
   dictation.stop();
   dictation.stop();
   assert.equal(signal?.aborted, true);
-  opened(true);
+  opened(undefined);
   await hold;
   assert.equal(stops, 1);
   assert.deepEqual(log, ["listening:true", "phase:starting", "phase:transcribing", "listening:false", "text:include the trailing words", "draft-ms:29"]);
