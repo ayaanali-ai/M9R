@@ -124,12 +124,12 @@ function browserWindowMatches(candidate: BrowserWindowCandidate, kind: StageBrow
   return /(?:^|[\\/ ])(?:msedge|microsoft edge)(?:\.exe)?(?:$|[\\/ ])/.test(app.toLowerCase());
 }
 
-function eligibleBrowserWindow(candidate: BrowserWindowCandidate): boolean {
-  // listWindows({ onScreenOnly: false }) is intentionally used during launch
-  // polling so delegated browser processes can be discovered. Do not let that
-  // broad inventory turn hidden/minimized helper HWNDs into a
-  // false "multiple visible windows" refusal.
-  if (candidate.isOnScreen === false || candidate.minimized === true) return false;
+function eligibleBrowserWindow(candidate: BrowserWindowCandidate, includeMinimized = false): boolean {
+  // Include minimized app windows in the existing-window selection pass:
+  // owner-preview can restore and focus that exact HWND. Hidden windows and
+  // tiny helper HWNDs remain ineligible.
+  if (candidate.isOnScreen === false && !(includeMinimized && candidate.minimized === true)) return false;
+  if (!includeMinimized && candidate.minimized === true) return false;
   if (candidate.width !== undefined && candidate.width < 80) return false;
   if (candidate.height !== undefined && candidate.height < 60) return false;
   return true;
@@ -206,7 +206,12 @@ export function selectExistingPersonalBrowserWindow(
   windows: readonly BrowserWindowCandidate[],
   foreground?: ForegroundBrowserWindowIdentity,
 ): BrowserWindowCandidate | undefined {
-  const matches = rankBrowserWindows(windows.filter((candidate) => browserWindowMatches(candidate, kind) && eligibleBrowserWindow(candidate)));
+  const candidates = windows.filter((candidate) => browserWindowMatches(candidate, kind) && eligibleBrowserWindow(candidate, true));
+  // Prefer any ordinary visible browser window. A minimized helper should not
+  // make a single usable Chrome target look ambiguous. If no visible browser
+  // exists, a minimized user window is still selectable by its exact HWND.
+  const visible = candidates.filter((candidate) => candidate.minimized !== true && candidate.isOnScreen !== false);
+  const matches = rankBrowserWindows(visible.length ? visible : candidates);
   if (matches.length === 1) return matches[0];
   // When several personal windows exist, the actual foreground HWND is the
   // user's current selection. Match its process and window identity exactly;
@@ -229,7 +234,9 @@ export function selectExistingPersonalBrowserWindow(
 }
 
 export function hasAmbiguousExistingPersonalBrowserWindow(kind: StageBrowserKind, windows: readonly BrowserWindowCandidate[]): boolean {
-  return windows.filter((candidate) => browserWindowMatches(candidate, kind) && eligibleBrowserWindow(candidate)).length > 1;
+  const candidates = windows.filter((candidate) => browserWindowMatches(candidate, kind) && eligibleBrowserWindow(candidate, true));
+  const visible = candidates.filter((candidate) => candidate.minimized !== true && candidate.isOnScreen !== false);
+  return (visible.length || candidates.length) > 1;
 }
 
 function isWithinDirectory(directory: string, candidate: string): boolean {

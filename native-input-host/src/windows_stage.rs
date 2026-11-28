@@ -137,7 +137,9 @@ pub fn handle_desktop_stage_request_with_drag_progress(value: &Value, _progress:
             Err(error) => json!({"ok":false,"requestId":request_id,"error":error}),
         },
         #[cfg(windows)]
-        Some("listVisibleWindows") => match platform::list_visible_windows() {
+        Some("listVisibleWindows") => match platform::list_visible_windows(
+            value.get("includeMinimized").and_then(Value::as_bool).unwrap_or(false),
+        ) {
             Ok(windows) => json!({"ok":true,"requestId":request_id,"windows":windows}),
             Err(error) => json!({"ok":false,"requestId":request_id,"error":error}),
         },
@@ -890,6 +892,7 @@ mod platform {
         fn GetWindowTextW(window: Hwnd, buffer: *mut u16, count: i32) -> i32;
         fn GetWindowThreadProcessId(window: Hwnd, process_id: *mut u32) -> u32;
         fn GetWindowRect(window: Hwnd, rect: *mut Rect) -> i32;
+        fn GetWindowPlacement(window: Hwnd, placement: *mut WindowPlacement) -> i32;
         fn MonitorFromWindow(window: Hwnd, flags: u32) -> isize;
         fn GetMonitorInfoW(monitor: isize, info: *mut MonitorInfo) -> i32;
         fn WindowFromPoint(point: Point) -> Hwnd;
@@ -1396,6 +1399,16 @@ mod platform {
     }
 
     #[repr(C)]
+    struct WindowPlacement {
+        length: u32,
+        flags: u32,
+        show_command: u32,
+        min_position: Point,
+        max_position: Point,
+        normal_position: Rect,
+    }
+
+    #[repr(C)]
     struct MonitorInfo {
         size: u32,
         monitor: Rect,
@@ -1506,7 +1519,7 @@ mod platform {
     /// is intentionally independent of the Cua window inventory so packaged
     /// UWP launchers (which hand off to ApplicationFrameHost) are observable
     /// even when the launcher PID exits immediately.
-    pub(super) fn list_visible_windows() -> Result<Vec<serde_json::Value>, String> {
+    pub(super) fn list_visible_windows(include_minimized: bool) -> Result<Vec<serde_json::Value>, String> {
         // Windows can keep ApplicationFrameHost shells visible to Win32 while
         // DWM has cloaked them. Exclude those OS-hidden surfaces before they
         // enter the app inventory, otherwise every packaged-app launch can
@@ -1520,11 +1533,14 @@ mod platform {
             application_views: Option<Interface>,
             process_images: std::collections::HashMap<u32, Option<ProcessImageIdentity>>,
             com_initialized: bool,
+            include_minimized: bool,
+            error: Option<&'static str>,
         }
         unsafe extern "system" fn visit(window: Hwnd, parameter: isize) -> i32 {
             let search = unsafe { &mut *(parameter as *mut Search) };
+            let minimized = unsafe { IsIconic(window) } != 0;
             if unsafe { IsWindowVisible(window) } == 0
-                || unsafe { IsIconic(window) } != 0
+                || (minimized && !search.include_minimized)
                 || is_dwm_cloaked(window)
             {
                 return 1;
@@ -1535,7 +1551,21 @@ mod platform {
                 right: 0,
                 bottom: 0,
             };
-            if unsafe { GetWindowRect(window, &mut rect) } == 0 {
+            if minimized {
+                let mut placement = WindowPlacement {
+                    length: std::mem::size_of::<WindowPlacement>() as u32,
+                    flags: 0,
+                    show_command: 0,
+                    min_position: Point { x: 0, y: 0 },
+                    max_position: Point { x: 0, y: 0 },
+                    normal_position: Rect { left: 0, top: 0, right: 0, bottom: 0 },
+                };
+                if unsafe { GetWindowPlacement(window, &mut placement) } == 0 {
+                    search.error = Some("Windows could not read the normal frame of a minimized app window");
+                    return 0;
+                }
+                rect = placement.normal_position;
+            } else if unsafe { GetWindowRect(window, &mut rect) } == 0 {
                 return 1;
             }
             let width = rect.right.saturating_sub(rect.left);
@@ -1596,6 +1626,7 @@ mod platform {
                 "width": width,
                 "height": height,
                 "visible": true,
+                "minimized": minimized,
             }));
             1
         }
@@ -1604,8 +1635,14 @@ mod platform {
             application_views: application_views.as_ref().map(OwnedInterface::value),
             process_images: std::collections::HashMap::new(),
             com_initialized: _apartment.is_some(),
+            include_minimized,
+            error: None,
         };
-        if unsafe { EnumWindows(visit, &mut search as *mut Search as isize) } == 0 {
+        let enumerated = unsafe { EnumWindows(visit, &mut search as *mut Search as isize) };
+        if let Some(error) = search.error {
+            return Err(error.into());
+        }
+        if enumerated == 0 {
             return Err("Windows visible-window enumeration failed".into());
         }
         Ok(search.windows)

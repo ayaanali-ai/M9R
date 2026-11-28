@@ -409,9 +409,9 @@ export function createTaskDesktopStageService(input: {
   const activeInputs = new Map<string, { controller: AbortController; taskId: string }>();
   const inputStreams = createAgentInputStreams();
   const stoppedTaskInputs = new Set<string>();
-  const listVisibleWindows = async () => {
+  const listVisibleWindows = async (options: { includeMinimized?: boolean } = {}) => {
     try {
-      const native = await manager.listVisibleWindows();
+      const native = await manager.listVisibleWindows(options);
       return native.map((window) => ({
         pid: window.pid,
         windowId: window.windowId,
@@ -425,8 +425,8 @@ export function createTaskDesktopStageService(input: {
         title: window.title,
         width: window.width,
         height: window.height,
-        isOnScreen: true,
-        minimized: false,
+        isOnScreen: window.minimized !== true,
+        minimized: window.minimized === true,
       }));
     } catch (error) {
       // App launch matching must use one authoritative identity source. The
@@ -1501,7 +1501,10 @@ export function createTaskDesktopStageService(input: {
         const preLoopStartedAt = Date.now();
         const preLoopStartedTick = performance.now();
         await manager.ensureStage(name);
-        const before = await listVisibleWindows();
+        // Existing app discovery includes minimized top-level windows so an
+        // already-open personal browser is restored and reused instead of
+        // spawning a duplicate. Ordinary launch polling stays visible-only.
+        const before = await listVisibleWindows({ includeMinimized: true });
         process.stderr.write(`[stage-launch-pre] ${taskId}: listVisibleWindows done after ${Date.now() - preLoopStartedAt}ms total, found ${before.length} windows\n`);
         const preLoopEndedAt = new Date().toISOString();
         recordStageTiming(taskId, {
@@ -1720,7 +1723,10 @@ export function createTaskDesktopStageService(input: {
       // launcher-style apps (Explorer, Notepad, Calculator, etc.) are allowed
       // to hand the request to another process and exit immediately; the new
       // window, not the launcher PID, is the durable ownership signal.
-      const beforeLaunchWindows = await listVisibleWindows();
+      // A minimized existing target is still the user's app. Include it in
+      // the pre-launch selection pass; never mistake it for a newly-created
+      // window during the later visible-only launch poll.
+      const beforeLaunchWindows = await listVisibleWindows({ includeMinimized: true });
       const beforeLaunchWindowKeys = new Set(beforeLaunchWindows.map(windowIdentityKey));
       const beforeTargetWindows = await matchesLaunchedWindows(beforeLaunchWindows);
       const beforeTargetWindowKeys = new Set(beforeTargetWindows.map(windowIdentityKey));

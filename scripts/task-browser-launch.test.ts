@@ -31,7 +31,7 @@ test("personal browser adoption chooses only a newly-created Chrome window", () 
   assert.deepEqual(selectPersonalBrowserWindow("chrome", [{ ...candidate, appName: "Chrome_WidgetWin_1" }], new Set()), { ...candidate, appName: "Chrome_WidgetWin_1" });
 });
 
-test("personal browser adoption ignores hidden and minimized helper windows and does not consult desktop metadata", () => {
+test("personal browser adoption ignores hidden helpers but can reuse a minimized app window", () => {
   const visible = { pid: 100, windowId: "0x11", appName: "chrome.exe", title: "New Tab", isOnScreen: true, minimized: false, width: 1200, height: 800 };
   const helper = { ...visible, windowId: "0x12", isOnScreen: false, title: "Chrome helper" };
   const minimized = { ...visible, windowId: "0x13", minimized: true };
@@ -40,6 +40,8 @@ test("personal browser adoption ignores hidden and minimized helper windows and 
   assert.deepEqual(selectPersonalBrowserWindow("chrome", [legacyOffDesktopFlag], new Set()), legacyOffDesktopFlag,
     "legacy desktop-affinity metadata cannot hide a valid exact browser HWND");
   assert.deepEqual(selectExistingPersonalBrowserWindow("chrome", [helper, minimized, visible]), visible);
+  assert.deepEqual(selectExistingPersonalBrowserWindow("chrome", [{ ...minimized, isOnScreen: false }]), { ...minimized, isOnScreen: false },
+    "a unique minimized Chrome window is an existing target and can be restored by owner-preview");
   assert.equal(selectExistingPersonalBrowserWindow("chrome", [visible, { ...visible, windowId: "0x15", title: "Second tab window" }]), undefined,
     "multiple eligible personal windows require the actual foreground identity");
 });

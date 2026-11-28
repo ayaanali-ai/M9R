@@ -1267,12 +1267,12 @@ export function createWindowsDesktopStageManager(deps: WindowsStageDependencies 
       && (window.appUserModelId == null || (typeof window.appUserModelId === "string" && /^[A-Za-z0-9_.-]+![A-Za-z0-9_.-]+$/.test(window.appUserModelId))));
   }
 
-  async function listVisibleWindows() {
+  async function listVisibleWindows(options: { includeMinimized?: boolean } = {}) {
     assertWindows();
     assertOwner();
-    const result = await invokeNative({ op: "listVisibleWindows" });
+    const result = await invokeNative({ op: "listVisibleWindows", includeMinimized: options.includeMinimized === true });
     if (!result.ok || !Array.isArray(result.windows)) throw new Error(result.error ?? "Windows could not enumerate visible application windows.");
-    return result.windows.filter((window): window is { pid: number; windowId: string; title: string; width: number; height: number; x?: number; y?: number; zOrder?: number; className?: string; processName?: string | null; processPath?: string | null; appUserModelId?: string | null } =>
+    return result.windows.filter((window): window is { pid: number; windowId: string; title: string; width: number; height: number; x?: number; y?: number; zOrder?: number; minimized?: boolean; className?: string; processName?: string | null; processPath?: string | null; appUserModelId?: string | null } =>
       Number.isSafeInteger(window.pid) && window.pid > 0 && typeof window.windowId === "string" && WINDOW_ID_RE.test(window.windowId)
       && typeof window.title === "string" && Number.isSafeInteger(window.width) && window.width > 0
       && Number.isSafeInteger(window.height) && window.height > 0
