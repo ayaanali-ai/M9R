@@ -62,6 +62,7 @@ fn create_non_focusing_automation() -> windows::core::Result<IUIAutomation> {
 fn build_structure_cache_request(
     automation: &IUIAutomation,
 ) -> windows::core::Result<IUIAutomationCacheRequest> {
+    use windows::Win32::UI::Accessibility::UIA_TextPatternId;
     let request = unsafe { automation.CreateCacheRequest() }?;
     for property in [
         UIA_IsControlElementPropertyId,
@@ -97,6 +98,7 @@ fn build_structure_cache_request(
         UIA_TogglePatternId,
         UIA_LegacyIAccessiblePatternId,
         UIA_ValuePatternId,
+        UIA_TextPatternId,
         UIA_ScrollPatternId,
     ] {
         unsafe { request.AddPattern(pattern) }?;
@@ -474,12 +476,12 @@ pub fn window_structure(value: &Value) -> Result<Value, String> {
         })
         .filter(|handle| *handle != 0)
         .ok_or_else(|| "invalid window handle".to_string())?;
-    let max_elements = value
+    let mut max_elements = value
         .get("maxElements")
         .and_then(Value::as_u64)
         .unwrap_or(MAX_DESKTOP_STRUCTURE_ELEMENTS as u64)
         .clamp(1, MAX_DESKTOP_STRUCTURE_ELEMENTS as u64) as usize;
-    let max_depth = value
+    let mut max_depth = value
         .get("maxDepth")
         .and_then(Value::as_u64)
         .unwrap_or(MAX_DESKTOP_STRUCTURE_DEPTH as u64)
@@ -507,11 +509,40 @@ pub fn window_structure(value: &Value) -> Result<Value, String> {
     let walker: IUIAutomationTreeWalker =
         unsafe { automation.ControlViewWalker() }.map_err(|e| e.to_string())?;
     let cache_request = build_structure_cache_request(&automation).map_err(|e| e.to_string())?;
-    let root = unsafe { automation.ElementFromHandleBuildCache(hwnd, &cache_request) }
+    let mut root = unsafe { automation.ElementFromHandleBuildCache(hwnd, &cache_request) }
         .map_err(|e| e.to_string())?;
+    let mut path = Vec::new();
+    let rooted = value.get("root").is_some();
+    if let Some(requested_root) = value.get("root") {
+        path = serde_json::from_value::<Vec<usize>>(requested_root["path"].clone())
+            .map_err(|_| "Invalid UI Automation subtree path".to_string())?;
+        let runtime_id = serde_json::from_value::<Vec<i32>>(requested_root["runtimeId"].clone())
+            .map_err(|_| "Invalid UI Automation subtree identity".to_string())?;
+        if path.len() > MAX_DESKTOP_STRUCTURE_DEPTH || path.iter().any(|index| *index > 512)
+            || path.iter().sum::<usize>() > 512 || !(1..=128).contains(&runtime_id.len())
+        {
+            return Err("The UI Automation subtree identity is outside inspection bounds".into());
+        }
+        for &index in &path {
+            let stale = |_| "The UI Automation subtree root is stale".to_string();
+            let mut child = unsafe { walker.GetFirstChildElementBuildCache(&root, &cache_request) }
+                .map_err(stale)?;
+            for _ in 0..index {
+                child = unsafe { walker.GetNextSiblingElementBuildCache(&child, &cache_request) }
+                    .map_err(stale)?;
+            }
+            root = child;
+        }
+        if element_runtime_id(&root).as_deref() != Some(runtime_id.as_slice()) {
+            return Err("The UI Automation subtree root changed; observe the exact window again".into());
+        }
+        max_elements = max_elements.min(100);
+        max_depth = max_depth.min(8);
+    }
     let mut elements = Vec::with_capacity(max_elements);
     let mut truncated = false;
     let mut next_ref = 0usize;
+    let mut remaining_visits = rooted.then_some(512usize);
     walk_window_element(
         &walker,
         &cache_request,
@@ -522,11 +553,13 @@ pub fn window_structure(value: &Value) -> Result<Value, String> {
         &mut elements,
         &mut next_ref,
         &mut truncated,
-        &mut Vec::new(),
+        &mut path,
         snapshot_id,
+        &mut remaining_visits,
     );
     Ok(json!({
         "scope": "window",
+        "rooted": rooted,
         "windowId": handle.to_string(),
         "status": if truncated { "partial" } else { "complete" },
         "elements": elements,
@@ -546,11 +579,13 @@ fn walk_window_element(
     truncated: &mut bool,
     path: &mut Vec<usize>,
     snapshot_id: &str,
+    remaining_visits: &mut Option<usize>,
 ) {
-    if elements.len() >= max_elements {
+    if elements.len() >= max_elements || *remaining_visits == Some(0) {
         *truncated = true;
         return;
     }
+    if let Some(remaining) = remaining_visits.as_mut() { *remaining -= 1; }
     let control = unsafe { element.CachedIsControlElement() }
         .map(|v| v.as_bool())
         .unwrap_or(false);
@@ -584,6 +619,7 @@ fn walk_window_element(
     let focused = unsafe { element.CachedHasKeyboardFocus() }
         .map(|v| v.as_bool())
         .unwrap_or(false);
+    let own_index = elements.len();
     if control && !offscreen && visible && (!label.trim().is_empty() || !role.trim().is_empty()) {
         *next_ref += 1;
         let bounds = rect.expect("visible UIA element must have bounds");
@@ -611,7 +647,9 @@ fn walk_window_element(
         });
         // Readability is advertised separately from editability. Password
         // controls are never exposed to the targeted read path.
-        let supports_read_value = value_pattern.is_some()
+        let supports_read_value = (value_pattern.is_some()
+            || unsafe { element.GetCachedPatternAs::<windows::Win32::UI::Accessibility::IUIAutomationTextPattern>(
+                windows::Win32::UI::Accessibility::UIA_TextPatternId) }.is_ok())
             && unsafe { element.CachedIsPassword() }
                 .map(|password| !password.as_bool())
                 .unwrap_or(false);
@@ -634,9 +672,11 @@ fn walk_window_element(
             "scroll": scroll_state,
         }));
     }
+    let emitted = own_index < elements.len();
     if depth >= max_depth {
         if unsafe { walker.GetFirstChildElement(element) }.is_ok() {
             *truncated = true;
+            if emitted { elements[own_index]["childrenTruncated"] = json!(true); }
         }
         return;
     }
@@ -645,8 +685,9 @@ fn walk_window_element(
     };
     let mut child_index = 0usize;
     loop {
-        if elements.len() >= max_elements {
+        if elements.len() >= max_elements || *remaining_visits == Some(0) {
             *truncated = true;
+            if emitted { elements[own_index]["childrenTruncated"] = json!(true); }
             return;
         }
         path.push(child_index);
@@ -662,10 +703,12 @@ fn walk_window_element(
             truncated,
             path,
             snapshot_id,
+            remaining_visits,
         );
         path.pop();
         child_index += 1;
-        if *truncated && elements.len() >= max_elements {
+        if *truncated && (elements.len() >= max_elements || *remaining_visits == Some(0)) {
+            if emitted { elements[own_index]["childrenTruncated"] = json!(true); }
             return;
         }
         let Ok(next) = (unsafe { walker.GetNextSiblingElementBuildCache(&child, cache_request) }) else {
@@ -944,13 +987,7 @@ pub fn invoke_window_element(value: &Value) -> Result<Value, crate::InputDispatc
         return Ok(result);
     }
     if action == "readValue" {
-        let Ok(pattern) = (unsafe { element.GetCurrentPattern(UIA_ValuePatternId) })
-            .and_then(|pattern| pattern.cast::<IUIAutomationValuePattern>())
-        else {
-            return Ok(
-                json!({"dispatched":false,"read":false,"reason":"value-pattern-unavailable"}),
-            );
-        };
+        use windows::Win32::UI::Accessibility::{IUIAutomationTextPattern, UIA_TextPatternId};
         let is_password = unsafe { element.CurrentIsPassword() }
             .map_err(|error| crate::InputDispatchError::not_dispatched(error.to_string()))?
             .as_bool();
@@ -964,7 +1001,19 @@ pub fn invoke_window_element(value: &Value) -> Result<Value, crate::InputDispatc
             .and_then(Value::as_u64)
             .filter(|value| (1..=4096).contains(value))
             .unwrap_or(512) as usize;
-        let current = unsafe { pattern.CurrentValue() }
+        let current = if let Ok(pattern) = (unsafe { element.GetCurrentPattern(UIA_ValuePatternId) })
+            .and_then(|pattern| pattern.cast::<IUIAutomationValuePattern>())
+        {
+            unsafe { pattern.CurrentValue() }
+        } else if let Ok(pattern) = (unsafe { element.GetCurrentPattern(UIA_TextPatternId) })
+            .and_then(|pattern| pattern.cast::<IUIAutomationTextPattern>())
+        {
+            // Request enough UTF-16 units to detect truncation in the existing
+            // Unicode code-point budget, including supplementary characters.
+            unsafe { pattern.DocumentRange().and_then(|range| range.GetText((max_chars * 2 + 2) as i32)) }
+        } else {
+            return Ok(json!({"dispatched":false,"read":false,"reason":"value-pattern-unavailable"}));
+        }
             .map_err(|error| crate::InputDispatchError::not_dispatched(error.to_string()))?
             .to_string();
         let caret = (value.get("includeCaret").and_then(Value::as_bool) == Some(true))

@@ -203,13 +203,20 @@ pub fn handle_desktop_stage_request_with_drag_progress(value: &Value, _progress:
             }
         }
         #[cfg(windows)]
-        Some("captureDesktop") => match crate::native_screenshot::capture_desktop() {
-            Ok(capture) => json!({"ok":true,"requestId":request_id,"capture":{
-                "dataUrl":capture.data_url,"width":capture.width,"height":capture.height,
-                "originX":capture.origin_x,"originY":capture.origin_y
-            }}),
-            Err(error) => json!({"ok":false,"requestId":request_id,"error":error}),
-        },
+        Some("captureDesktop") => {
+            let before = platform::capture_layout();
+            match crate::native_screenshot::capture_desktop() {
+                Ok(capture) => {
+                    let after = platform::capture_layout();
+                    let layout = if before == after { before } else { None };
+                    json!({"ok":true,"requestId":request_id,"capture":{
+                        "dataUrl":capture.data_url,"width":capture.width,"height":capture.height,
+                        "originX":capture.origin_x,"originY":capture.origin_y,"layout":layout
+                    }})
+                }
+                Err(error) => json!({"ok":false,"requestId":request_id,"error":error}),
+            }
+        }
         #[cfg(windows)]
         Some("windowStatus") => match platform::window_status(value) {
             Ok(state) => json!({"ok":true,"requestId":request_id,"windowState":state}),
@@ -875,6 +882,7 @@ mod platform {
         fn IsIconic(window: Hwnd) -> i32;
         fn IsZoomed(window: Hwnd) -> i32;
         fn IsWindowVisible(window: Hwnd) -> i32;
+        fn GetWindowLongW(window: Hwnd, index: i32) -> i32;
         fn SetWindowPos(
             window: Hwnd,
             after: Hwnd,
@@ -1519,6 +1527,33 @@ mod platform {
     /// is intentionally independent of the Cua window inventory so packaged
     /// UWP launchers (which hand off to ApplicationFrameHost) are observable
     /// even when the launcher PID exits immediately.
+    /// Geometry and stacking only. The app inventory omits small shell and popup windows.
+    pub(super) fn capture_layout() -> Option<Vec<serde_json::Value>> {
+        unsafe extern "system" fn visit(window: Hwnd, parameter: isize) -> i32 {
+            let layout = unsafe { &mut *(parameter as *mut Vec<serde_json::Value>) };
+            if layout.len() >= 512 { return 0; }
+            if unsafe { IsWindowVisible(window) } == 0 || unsafe { IsIconic(window) } != 0
+                || is_dwm_cloaked(window) || (unsafe { GetWindowLongW(window, -20) } & 0x20) != 0
+            {
+                return 1;
+            }
+            let mut rect = Rect { left: 0, top: 0, right: 0, bottom: 0 };
+            let mut pid = 0;
+            if unsafe { GetWindowRect(window, &mut rect) } != 0 && rect.right > rect.left && rect.bottom > rect.top
+                && unsafe { GetWindowThreadProcessId(window, &mut pid) } != 0 && pid > 0
+            {
+                layout.push(serde_json::json!({
+                    "pid":pid,"windowId":(window as usize).to_string(),"x":rect.left,"y":rect.top,
+                    "width":rect.right-rect.left,"height":rect.bottom-rect.top
+                }));
+            }
+            1
+        }
+        let mut layout = Vec::new();
+        if unsafe { EnumWindows(visit, &mut layout as *mut Vec<serde_json::Value> as isize) } == 0 { return None; }
+        Some(layout)
+    }
+
     pub(super) fn list_visible_windows(include_minimized: bool) -> Result<Vec<serde_json::Value>, String> {
         // Windows can keep ApplicationFrameHost shells visible to Win32 while
         // DWM has cloaked them. Exclude those OS-hidden surfaces before they

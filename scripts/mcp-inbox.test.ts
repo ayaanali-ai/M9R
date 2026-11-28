@@ -23,7 +23,7 @@ test("managed agents discover broker teammates without legacy endpoint heartbeat
   } finally { t.done(); }
 });
 
-type ToolServer = { _registeredTools: Record<string, { handler: (args: unknown) => Promise<{ content: Array<{ type: string; text: string }> }>; inputSchema: unknown; description?: string }> };
+type ToolServer = { _registeredTools: Record<string, { handler: (args: unknown, extra?: { requestId: number }) => Promise<{ content: Array<{ type: string; text: string }>; isError?: boolean }>; inputSchema: unknown; description?: string }> };
 
 function setup(options: { allowRule?: boolean; web?: WebBrokerClient; roomStartedAt?: number; now?: () => Date } = {}) {
   const root = mkdtempSync(join(tmpdir(), "m9r-inbox-"));
@@ -134,9 +134,31 @@ test("desktop stage MCP tools default to the current owner desktop", () => {
     const tools = (t.server as unknown as ToolServer)._registeredTools;
     for (const name of ["m9r_stage_prepare", "m9r_stage_action", "m9r_stage_app"]) {
       const shape = (tools[name]?.inputSchema as { shape?: Record<string, { parse(value: unknown): unknown }> } | undefined)?.shape;
-      assert.equal(shape?.mode?.parse(undefined), name === "m9r_stage_action" ? undefined : "owner-preview");
+      assert.equal(shape?.mode?.parse(undefined), name === "m9r_stage_prepare" ? "owner-preview" : undefined);
       assert.match(tools[name]?.description ?? "", /owner-preview/);
     }
+  } finally { t.done(); }
+});
+
+test("an existing-window assignment cannot accidentally take the app launch path", async () => {
+  const calls: Array<{ mode: string; selectExisting?: boolean }> = [];
+  const t = setup({ web: { taskStageApp: async (_token, _taskId, _appId, mode, _operationId, options) => {
+    calls.push({ mode: mode ?? "owner-preview", selectExisting: options?.selectExisting });
+    return { ok: true };
+  } } });
+  try {
+    const work = t.store.addTask({ from: "you", to: "codex", goal: "Go to the already open Chrome tab and open YouTube in a new tab.",
+      origin: "human_typed", idempotencyKey: "existing-browser-target" }).task;
+    t.store.markDelivered([work.id], "x1");
+    const handler = (t.server as unknown as ToolServer)._registeredTools.m9r_stage_app.handler;
+    const result = await handler({ token: t.codex, taskId: work.id, operation: "launch", appId: "chrome" }, { requestId: 151 });
+    assert.equal(result.isError, true);
+    assert.match(result.content[0]?.text ?? "", /explicitly requires an already-open app[\s\S]*No app was launched/);
+    assert.deepEqual(calls, []);
+    await handler({ token: t.codex, taskId: work.id, operation: "select", appId: "chrome" }, { requestId: 152 });
+    await handler({ token: t.codex, taskId: work.id, operation: "select", mode: "background", appId: "chrome" }, { requestId: 153 });
+    assert.deepEqual(calls, [{ mode: "owner-preview", selectExisting: true }, { mode: "background", selectExisting: true }],
+      "both modes preserve the attach-only request across the MCP boundary");
   } finally { t.done(); }
 });
 

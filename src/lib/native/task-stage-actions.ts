@@ -8,7 +8,8 @@ import { resolveSaveAsTarget } from "./stage-save-as";
 
 type TaskStageActionBody =
   | { kind: "capture" }
-  | { kind: "read_structure"; view: "app" | "desktop" }
+  | { kind: "read_structure"; view: "app" | "desktop"; preferStructureOnly?: boolean }
+  | { kind: "inspect_subtree"; view: "app"; ref: string; limit: number }
   | { kind: "window_status"; view: "app" }
   | { kind: "stop" }
   | { kind: "window_state"; view: "app"; state: "minimized" | "maximized" | "restored" }
@@ -21,9 +22,9 @@ type TaskStageActionBody =
   | { kind: "press_key"; key: string; confirmFocusForeground?: boolean }
   | { kind: "hotkey"; keys: string[]; confirmFocusForeground?: boolean }
   | { kind: "click_element"; ref: string; expectedRole?: string; expectedLabel?: string; confirmFocusForeground?: boolean; captureOnSuccess?: boolean }
-  | { kind: "scroll_element"; ref: string; direction: "up" | "down" | "left" | "right"; granularity?: "small" | "large"; expectedRole?: string; expectedLabel?: string; confirmFocusForeground?: boolean }
+  | { kind: "scroll_element"; ref: string; direction: "up" | "down" | "left" | "right"; granularity?: "small" | "large"; expectedRole?: string; expectedLabel?: string; confirmFocusForeground?: boolean; semanticOnly?: boolean; captureOnSuccess?: boolean }
   | { kind: "read_value"; ref: string; maxChars?: number; expectedRole?: string; expectedLabel?: string }
-  | { kind: "replace_element"; ref: string; text: string; expectedRole?: string; expectedLabel?: string }
+  | { kind: "replace_element"; ref: string; text: string; expectedRole?: string; expectedLabel?: string; captureOnSuccess?: boolean }
   | { kind: "append_element"; ref: string; text: string; separator?: "none" | "newline"; captureOnSuccess?: boolean; expectedRole?: string; expectedLabel?: string }
   | { kind: "scroll_delta"; x?: number; y?: number; deltaX: number; deltaY: number; unit: "pixel" | "line" | "page"; confirmFocusForeground?: boolean }
   | { kind: "window_frame"; x: number; y: number; width: number; height: number }
@@ -34,7 +35,7 @@ type TaskStageActionBody =
   | { kind: "clipboard_write"; text?: string; imagePath?: string; filePath?: string; confirmSharedClipboard: true }
   | { kind: "save_as"; path: string; createParentDirectories?: boolean; replaceExisting?: boolean }
   | ({ kind: "system_control" } & WindowsSystemControlRequest);
-export type TaskStageAction = TaskStageActionBody & { view?: "desktop" | "app" | "popup" };
+export type TaskStageAction = TaskStageActionBody & { view?: "desktop" | "app" | "popup"; visualFrameId?: string };
 
 export interface TaskStageActionDeliveryProfile {
   capabilities: readonly string[];
@@ -50,7 +51,7 @@ export interface TaskStageActionDeliveryProfile {
  */
 export function taskStageActionDeliveryProfile(action: TaskStageAction): TaskStageActionDeliveryProfile {
   switch (action.kind) {
-    case "capture": case "read_structure": case "read_value": case "window_status":
+    case "capture": case "read_structure": case "inspect_subtree": case "read_value": case "window_status":
       return { capabilities: ["observe.accessibility"], backgroundSafe: true };
     case "cursor":
       return { capabilities: ["presence.cursor"], backgroundSafe: true };
@@ -111,11 +112,11 @@ function validKey(value: unknown): value is string {
 export function parseTaskStageAction(value: unknown): TaskStageAction {
   if (!value || typeof value !== "object" || Array.isArray(value)) throw new Error("Invalid stage action.");
   const action = value as Record<string, unknown>;
-  const fields: Record<string, string[]> = { capture: [], stop: [], read_structure: [], window_status: [], click: ["x", "y"], double_click: ["x", "y"], middle_click: ["x", "y"], right_click: ["x", "y"], cursor: ["x", "y"],
+  const fields: Record<string, string[]> = { capture: [], stop: [], read_structure: ["preferStructureOnly"], inspect_subtree: ["ref", "limit"], window_status: [], click: ["x", "y"], double_click: ["x", "y"], middle_click: ["x", "y"], right_click: ["x", "y"], cursor: ["x", "y"],
     type: ["text", "mode", "x", "y", "expectedRole", "expectedLabel"], type_then_enter: ["text"], scroll: ["x", "y", "direction", "amount"], drag: ["fromX", "fromY", "toX", "toY", "durationMs"], press_key: ["key"], hotkey: ["keys"],
-    click_element: ["ref", "expectedRole", "expectedLabel", "captureOnSuccess"], scroll_element: ["ref", "direction", "granularity", "expectedRole", "expectedLabel"],
+    click_element: ["ref", "expectedRole", "expectedLabel", "captureOnSuccess"], scroll_element: ["ref", "direction", "granularity", "expectedRole", "expectedLabel", "semanticOnly", "captureOnSuccess"],
     read_value: ["ref", "maxChars", "expectedRole", "expectedLabel"],
-    replace_element: ["ref", "text", "expectedRole", "expectedLabel"],
+    replace_element: ["ref", "text", "expectedRole", "expectedLabel", "captureOnSuccess"],
     append_element: ["ref", "text", "separator", "captureOnSuccess", "expectedRole", "expectedLabel"], scroll_delta: ["x", "y", "deltaX", "deltaY", "unit"],
     window_frame: ["x", "y", "width", "height"], snap: ["position"], window_state: ["state"], focus: [], invoke_menu: ["path"], clipboard_read: ["includeText", "confirmSharedClipboard"], clipboard_write: ["text", "imagePath", "filePath", "confirmSharedClipboard"],
     system_control: ["control", "action", "value", "step"], save_as: ["path", "createParentDirectories", "replaceExisting"] };
@@ -136,10 +137,16 @@ export function parseTaskStageAction(value: unknown): TaskStageAction {
       : action.kind === "clipboard_read" ? ["includeText"] : action.kind === "clipboard_write" ? ["confirmSharedClipboard"] : action.kind === "click_element" ? ["ref"]
         : action.kind === "replace_element" || action.kind === "append_element" ? ["ref", "text"] : action.kind === "scroll_element" ? ["ref", "direction"]
           : action.kind === "read_value" ? ["ref"] : allowedFields;
-  const commonOptionalFields = ["view", "confirmFocusForeground"];
+  const commonOptionalFields = ["view", "confirmFocusForeground", "visualFrameId"];
   if (Object.keys(action).some((key) => key !== "kind" && !commonOptionalFields.includes(key) && !allowedFields.includes(key))
     || requiredFields.some((key) => !Object.hasOwn(action, key))) throw new Error("Invalid stage action fields.");
   if (action.view !== undefined && action.view !== "desktop" && action.view !== "app" && action.view !== "popup") throw new Error("Invalid stage action view.");
+  if (action.visualFrameId !== undefined && (typeof action.visualFrameId !== "string"
+    || !/^[A-Za-z0-9._:-]{1,128}$/.test(action.visualFrameId)
+    || (!["click", "double_click", "middle_click", "right_click", "drag", "scroll", "scroll_delta", "type"].includes(action.kind)
+      && !(action.view === "popup" && ["press_key", "hotkey"].includes(action.kind))))) {
+    throw new Error("A visual frame ID requires a coordinate action or direct input in an observed owned popup.");
+  }
   // "popup" targets the exact app's currently owned popup window (a Windows
   // error dialog, a Save-As box) instead of the app's own window -- only
   // meaningful for the small set of actions that dispatch input by point or
@@ -148,6 +155,11 @@ export function parseTaskStageAction(value: unknown): TaskStageAction {
     throw new Error("A popup view is only valid for capture and direct popup input actions.");
   }
   if (action.kind === "read_structure" && action.view !== "app" && action.view !== "desktop") throw new Error("Structure observation requires an exact app or desktop view.");
+  if (action.kind === "read_structure" && action.preferStructureOnly !== undefined && typeof action.preferStructureOnly !== "boolean") throw new Error("Invalid structure observation preference.");
+  if (action.kind === "inspect_subtree" && (action.view !== "app" || typeof action.ref !== "string" || !/^[A-Za-z0-9._:-]{1,512}$/.test(action.ref)
+    || !Number.isSafeInteger(action.limit) || (action.limit as number) < 1 || (action.limit as number) > 100 || action.confirmFocusForeground !== undefined)) {
+    throw new Error("Subtree inspection requires one exact app reference and a limit from 1 to 100.");
+  }
   if (action.kind === "window_state" && (action.view !== "app" || !["minimized", "maximized", "restored"].includes(String(action.state)))) throw new Error("Invalid exact-app window state.");
   if (["click_element", "scroll_element", "read_value", "replace_element", "append_element", "type_then_enter", "window_frame", "snap", "window_status", "focus", "invoke_menu", "clipboard_read", "clipboard_write", "save_as"].includes(action.kind)
     && action.view !== "app") throw new Error("This semantic stage action requires the exact app view.");
@@ -213,7 +225,9 @@ export function parseTaskStageAction(value: unknown): TaskStageAction {
   if (action.kind === "append_element" && (typeof action.text !== "string" || action.text.length < 1 || action.text.length > 5_000
     || /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/.test(action.text)
     || (action.separator !== undefined && action.separator !== "none" && action.separator !== "newline"))) throw new Error("Invalid append text or separator.");
-  if ((action.kind === "append_element" || action.kind === "click_element") && action.captureOnSuccess !== undefined && typeof action.captureOnSuccess !== "boolean") {
+  if (action.kind === "scroll_element" && action.semanticOnly !== undefined && typeof action.semanticOnly !== "boolean") throw new Error("Invalid semantic scroll preference.");
+  if ((action.kind === "append_element" || action.kind === "click_element" || action.kind === "replace_element" || action.kind === "scroll_element")
+    && action.captureOnSuccess !== undefined && typeof action.captureOnSuccess !== "boolean") {
     throw new Error("Invalid stage screenshot preference.");
   }
   if (action.kind === "clipboard_write" && action.text !== undefined && (typeof action.text !== "string" || !action.text.length || action.text.length > 5_000)) throw new Error("Invalid stage input text.");
@@ -274,6 +288,7 @@ export async function runTaskStageAction(driver: ReturnType<typeof createCuaStag
   const allowForegroundEscalation = mode === "owner-preview" || requestedFocus === true || mediaKeyRequest;
   const stageOptions = <T extends Record<string, unknown>>(options: T): T | undefined => {
     const normalized = { ...options, deliveryMode: actionDeliveryMode,
+      ...(action.visualFrameId ? { visualFrameId: action.visualFrameId } : {}),
       ...(allowForegroundEscalation ? { allowForegroundEscalation: true } : {}), ...(signal ? { signal } : {}) } as Record<string, unknown>;
     for (const key of Object.keys(normalized)) if (normalized[key] === undefined) delete normalized[key];
     return Object.keys(normalized).length ? normalized as T : undefined;
@@ -284,9 +299,10 @@ export async function runTaskStageAction(driver: ReturnType<typeof createCuaStag
   const cursor = (x: number, y: number) => desktopWide ? driver.moveDesktopCursor(name, x, y, identity) : driver.moveCursor(name, x, y, identity);
   const click = (x: number, y: number, options: { button?: "left" | "middle" | "right"; count?: 1 | 2; confirmFocusForeground?: boolean } = {}) => {
     const normalized = { ...options, deliveryMode: actionDeliveryMode,
+      ...(action.visualFrameId ? { visualFrameId: action.visualFrameId } : {}),
       ...(allowForegroundEscalation ? { allowForegroundEscalation: true } : {}), ...(signal ? { signal } : {}) };
     if (normalized.confirmFocusForeground === undefined) delete normalized.confirmFocusForeground;
-    if (popupTargeted) return driver.clickPopup(name, x, y, normalized);
+    if (popupTargeted) return driver.clickPopup(name, x, y, normalized, identity);
     return desktopWide
       ? driver.clickDesktop(name, x, y, identity, normalized) : driver.click(name, x, y, identity, normalized);
   };
@@ -294,9 +310,10 @@ export async function runTaskStageAction(driver: ReturnType<typeof createCuaStag
     case "capture": return { capture: await capture() };
     case "read_structure":
       return action.view === "app"
-        ? mode === "background" ? driver.readStructure(name, identity, true) : driver.readStructure(name, identity)
+        ? mode === "background" || action.preferStructureOnly === true ? driver.readStructure(name, identity, true) : driver.readStructure(name, identity)
         : driver.readDesktopStructure(name, identity);
     case "window_status": throw new Error("Window status is handled by the stage service before recovery.");
+    case "inspect_subtree": throw new Error("Subtree inspection is handled by the stage service before recovery.");
     case "stop": throw new Error("Stop is handled outside the stage action queue.");
     case "window_state": return driver.windowState(name, action.state);
     case "cursor": return cursor(action.x, action.y);
@@ -307,7 +324,7 @@ export async function runTaskStageAction(driver: ReturnType<typeof createCuaStag
     case "type": {
       const options = stageOptions({ confirmFocusForeground, mode: action.mode,
         x: action.x, y: action.y, expectedRole: action.expectedRole, expectedLabel: action.expectedLabel });
-      if (popupTargeted) return driver.typeTextPopup(name, action.text, options ?? stageOptions({})!);
+      if (popupTargeted) return driver.typeTextPopup(name, action.text, options ?? stageOptions({})!, identity);
       if (desktopWide) return driver.typeTextDesktop(name, action.text, identity, options);
       return driver.typeText(name, action.text, identity, options);
     }
@@ -354,18 +371,20 @@ export async function runTaskStageAction(driver: ReturnType<typeof createCuaStag
         : driver.scrollDelta(name, action.x, action.y, action.deltaX, action.deltaY, action.unit, identity, stageOptions({ confirmFocusForeground }));
     case "drag": return desktopWide ? driver.dragDesktop(name, action.fromX, action.fromY, action.toX, action.toY, identity, stageOptions({ durationMs: action.durationMs, confirmFocusForeground }))
       : driver.drag(name, action.fromX, action.fromY, action.toX, action.toY, identity, stageOptions({ durationMs: action.durationMs, confirmFocusForeground }));
-    case "press_key": return popupTargeted ? driver.pressKeyPopup(name, action.key, stageOptions({ confirmFocusForeground })!)
+    case "press_key": return popupTargeted ? driver.pressKeyPopup(name, action.key, stageOptions({ confirmFocusForeground })!, identity)
       : desktopWide ? driver.pressKeyDesktop(name, action.key, identity, stageOptions({ confirmFocusForeground })) : driver.pressKey(name, action.key, identity, stageOptions({ confirmFocusForeground }));
-    case "hotkey": return popupTargeted ? driver.hotkeyPopup(name, action.keys, stageOptions({ confirmFocusForeground })!)
+    case "hotkey": return popupTargeted ? driver.hotkeyPopup(name, action.keys, stageOptions({ confirmFocusForeground })!, identity)
       : desktopWide ? driver.hotkeyDesktop(name, action.keys, identity, stageOptions({ confirmFocusForeground })) : driver.hotkey(name, action.keys, identity, stageOptions({ confirmFocusForeground }));
     case "click_element": return driver.clickElement(name, action.ref, identity, stageOptions({ confirmFocusForeground, expectedRole: action.expectedRole, expectedLabel: action.expectedLabel,
       ...(action.captureOnSuccess === true ? { captureOnSuccess: true } : {}) }));
     case "scroll_element": return driver.scrollElement(name, action.ref, action.direction, identity,
-      stageOptions({ confirmFocusForeground, expectedRole: action.expectedRole, expectedLabel: action.expectedLabel, granularity: action.granularity }));
+      stageOptions({ confirmFocusForeground, expectedRole: action.expectedRole, expectedLabel: action.expectedLabel, granularity: action.granularity,
+        semanticOnly: action.semanticOnly, captureOnSuccess: action.captureOnSuccess }));
     case "read_value": return { readValue: await driver.readElementValue(name, action.ref, identity,
       { expectedRole: action.expectedRole, expectedLabel: action.expectedLabel, maxChars: action.maxChars }) };
     case "replace_element": return driver.replaceElement(name, action.ref, action.text, identity,
       stageOptions({ expectedRole: action.expectedRole, expectedLabel: action.expectedLabel, confirmFocusForeground,
+        captureOnSuccess: action.captureOnSuccess,
         ...(dispatchPolicy.semanticOnly ? { semanticOnly: true } : {}) }));
     case "append_element": return driver.appendElement(name, action.ref, action.text, action.separator ?? "newline", identity,
       stageOptions({ expectedRole: action.expectedRole, expectedLabel: action.expectedLabel, captureOnSuccess: action.captureOnSuccess }));

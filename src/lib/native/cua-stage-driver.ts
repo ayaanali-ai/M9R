@@ -1,7 +1,7 @@
 import { existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { setTimeout as delay } from "node:timers/promises";
 import { AsyncLocalStorage } from "node:async_hooks";
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { homedir } from "node:os";
 import { performance } from "node:perf_hooks";
 import { defaultStoreRoot } from "./local-store";
@@ -11,7 +11,7 @@ import type { ActionResult, ActionTarget, ClickPosition as CuaClickPosition, Cua
 import { DesktopInputNotDispatchedError, DesktopInputOutcomeUnknownError } from "./desktop-input-errors";
 import { StageCaptureRefreshError } from "./stage-errors";
 import { CUA_DRIVER_VERSION, startCuaDriverHost, validateCuaDriverPackageVersion, type CuaDriverHostConnection } from "./cua-driver-host";
-import { createWindowsDesktopStageManager, type WindowsStageDependencies, type NativePointControl, type NativeWindowStructureElement, type WindowsSystemControlRequest } from "./windows-desktop-stage";
+import { createWindowsDesktopStageManager, type WindowsStageDependencies, type NativeDesktopLayoutWindow, type NativePointControl, type NativeWindowStructureElement, type WindowsSystemControlRequest } from "./windows-desktop-stage";
 import type { VerifiedIdentity } from "./identity-core";
 import { createForegroundInputLease, ForegroundInputLeaseError, type ForegroundInputLease } from "./foreground-input-lease";
 import { classifySaveAsConflict, findDialogButton, findSaveAsButton, findSaveAsNameField, resolveSaveAsTarget } from "./stage-save-as";
@@ -207,13 +207,13 @@ export interface CuaStageWindowClosedProof {
 }
 
 export interface CuaStageCapture {
-  ownedPopups?: Array<{ dataUrl: string; width: number; height: number; capturedAt: string; coordinateSpace: "popup-local" }>;
+  ownedPopups?: Array<{ dataUrl: string; width: number; height: number; capturedAt: string; coordinateSpace: "popup-local"; captureId?: string }>;
   popupCaptureStatus?: "complete" | "unavailable";
   dataUrl: string;
   width: number;
   height: number;
   capturedAt: string;
-  /** Cua's opaque ID for this exact desktop screenshot; used to bind visual coordinates. */
+  /** Opaque broker ID for this exact screenshot, used to bind visual coordinates. */
   captureId?: string;
   /** Virtual-screen origin for a native full-desktop capture. */
   origin?: { x: number; y: number };
@@ -247,6 +247,7 @@ export interface CuaStageStructure {
   elements: Array<{
     ref: string;
     parentRef?: string;
+    childrenTruncated?: true;
     depth?: number;
     role?: string;
     label?: string;
@@ -265,10 +266,8 @@ export interface CuaStageStructure {
 
 /**
  * Provider-neutral composite observation of the owner's visible desktop.
- * Cua's native `getDesktopState` is intentionally pixel-only; this composite
- * pairs that exact capture with bounded accessibility reads for the visible
- * application windows. Window handles, PIDs, and driver element tokens never
- * leave the native stage boundary.
+ * UI Automation and virtual-screen geometry are independent of pixel capture.
+ * Window handles and PIDs never leave the native stage boundary.
  */
 export interface CuaDesktopStructureElement {
   ref: string;
@@ -288,7 +287,7 @@ export interface CuaDesktopStructureWindow {
   ref: string;
   appName: string;
   title: string;
-  /** Screenshot-local bounds used for coordinate actions. */
+  /** Bounds relative to the virtual-screen origin of this observation. */
   rect: { x: number; y: number; width: number; height: number };
   /** Absolute virtual-screen bounds for window placement, including negative monitor origins. */
   screenRect: { x: number; y: number; width: number; height: number };
@@ -312,17 +311,18 @@ export interface CuaDesktopStructure {
   status: "complete" | "partial" | "unavailable";
   coverage: CuaContentCoverage;
   capturedAt: string;
+  screenRect?: CuaStageWindowBounds;
   windows: CuaDesktopStructureWindow[];
   elements: CuaDesktopStructureElement[];
-  /** The shell is represented by the same capture plus the native UIA tree when available. */
   shell: {
     status: "complete" | "partial" | "unavailable" | "visual-fallback";
     reason: string;
     elements?: CuaDesktopStructureElement[];
     truncated?: true;
   };
-  /** The exact desktop pixels used for coordinate fallback and taskbar/Start recovery. */
-  fallbackCapture: CuaStageCapture;
+  /** A partial inventory can still be used to select an exact app or request pixels. */
+  visualFallback?: "on-request";
+  fallbackCapture?: CuaStageCapture;
 }
 
 /** Private handle to one immutable desktop image; only the broker uses this to bind a click to its capture. */
@@ -355,10 +355,12 @@ interface CuaStageWindowFrame {
   width: number;
   height: number;
   capturedAt?: string;
+  captureId?: string;
   stageName?: string;
   identityKey?: string;
   windowBounds?: CuaStageWindowBounds;
   controls?: CuaStageTargetDescription[];
+  structure?: CuaStageCapture["structure"];
 }
 
 export interface CuaStageTargetDescription {
@@ -370,6 +372,7 @@ export interface CuaStageTargetDescription {
 }
 
 export type CuaStageInputOptions = {
+  visualFrameId?: string;
   confirmFocusForeground?: boolean;
   expectedRole?: string;
   expectedLabel?: string;
@@ -398,6 +401,8 @@ export interface CuaStageDriverDependencies {
    * broker process.  Tests and the standalone CLI may omit it.
    */
   manager?: ReturnType<typeof createWindowsDesktopStageManager>;
+  /** The exact HWND was bound by the broker as a personal Chrome or Edge window. */
+  isBrowserWindow?: (stage: string, pid: number, windowId: string) => boolean;
   /** Deprecated test compatibility seams; the M9R cursor path intentionally never invokes CUA. */
   loadSdk?: () => Promise<CuaSdk>;
   connectRuntime?: CuaStageRuntimeConnector;
@@ -457,6 +462,18 @@ interface CachedDesktopCapture extends CuaDesktopTargetSnapshot {
   stageName: string;
   identityKey: string;
   origin?: { x: number; y: number };
+  layout?: readonly NativeDesktopLayoutWindow[] | null;
+}
+
+class StaleDesktopVisualFrame extends DesktopInputNotDispatchedError {
+  constructor() { super("The observed desktop layout changed at the requested point.", "target-identity"); }
+}
+
+class StaleAppVisualFrame extends DesktopInputNotDispatchedError {
+  constructor() { super("The observed app window frame changed.", "target-identity"); }
+}
+class StaleBrowserTab extends DesktopInputNotDispatchedError {
+  constructor() { super("The selected browser tab changed or could not be verified.", "target-identity"); }
 }
 
 interface DesktopInputTarget {
@@ -822,6 +839,16 @@ function backgroundInputRefused(value: unknown): boolean {
   return /background[_ ](?:delivery|route).*?(?:unavailable|unsupported|refus|not available)|background_unavailable|target window class.*(?:background|input)|(?:background|posted) input.*(?:ignored|dropped)/i.test(message);
 }
 
+function observedBrowserTab(elements: Iterable<NativeWindowStructureElement>): string | undefined {
+  const tree = [...elements];
+  const documents = tree.filter((element) => element.role === "document").map((element) => element.path);
+  const selected = tree.filter((element) => element.role === "tab item" && element.selected === true
+    && !documents.some((path) => path.length < element.path.length && path.every((part, index) => part === element.path[index])));
+  const shallowest = Math.min(...selected.map((element) => element.depth));
+  const candidates = selected.filter((element) => element.depth === shallowest);
+  return candidates.length === 1 && candidates[0]!.runtimeId?.length ? JSON.stringify(candidates[0]!.runtimeId) : undefined;
+}
+
 function validPoint(x: number, y: number, capture: { width: number; height: number }): boolean {
   return Number.isSafeInteger(x) && Number.isSafeInteger(y) && x >= 0 && y >= 0 && x < capture.width && y < capture.height;
 }
@@ -903,8 +930,11 @@ function boundsAtWindowCapture(image: { width: number; height: number; originX: 
 }
 
 function stageCapture(capture: { dataUrl: string; width: number; height: number; captureId?: string; controls?: CuaStageTargetDescription[]; capturedAt?: string;
-  controlsTruncated?: true; ownedPopups?: CuaStageCapture["ownedPopups"]; popupCaptureStatus?: CuaStageCapture["popupCaptureStatus"] }, now: () => Date): CuaStageCapture {
+  controlsTruncated?: true; ownedPopups?: CuaStageCapture["ownedPopups"]; popupCaptureStatus?: CuaStageCapture["popupCaptureStatus"];
+  structure?: CuaStageCapture["structure"] }, now: () => Date): CuaStageCapture {
   return { dataUrl: capture.dataUrl, width: capture.width, height: capture.height,
+    ...(capture.captureId ? { captureId: capture.captureId } : {}),
+    ...(capture.structure ? { structure: capture.structure } : {}),
     ...(capture.controls ? { controls: capture.controls } : {}),
     ...(capture.controlsTruncated ? { controlsTruncated: capture.controlsTruncated } : {}),
     ...(capture.ownedPopups ? { ownedPopups: capture.ownedPopups } : {}),
@@ -978,7 +1008,7 @@ function desktopTargetAt(result: ToolResult, x: number, y: number): CuaStageTarg
  */
 export function createCuaStageDriver(deps: CuaStageDriverDependencies = {}) {
   const manager = deps.manager ?? createWindowsDesktopStageManager(deps.stage);
-  const timingContext = new AsyncLocalStorage<{ stageName: string; afterDispatch: boolean }>();
+  const timingContext = new AsyncLocalStorage<{ stageName: string; afterDispatch: boolean; verifyTarget?: () => Promise<void> }>();
   // M9R's Direct2D host is the only visible agent cursor. The Cua package
   // remains an action/perception adapter; its separate cursor is never started
   // or moved, and a native failure never switches to a second cursor engine.
@@ -1154,6 +1184,17 @@ export function createCuaStageDriver(deps: CuaStageDriverDependencies = {}) {
     }
   }
   const desktopCaptures = new Map<string, CachedDesktopCapture>();
+  const appVisualFrames = new Map<string, { id: string; bounds: CuaStageWindowBounds; capturedAtMs: number; browserTab?: string }>();
+  const popupVisualFrames = new Map<string, { stage: string; pid: number; parentWindowId: bigint; popupWindowId: bigint;
+    generation?: string; bounds: CuaStageWindowBounds; capturedAt: number }>();
+
+  function rememberPopupFrame(stage: string, pid: number, parentWindowId: bigint, popupWindowId: bigint,
+    generation: string | undefined, bounds: CuaStageWindowBounds): string {
+    const id = randomUUID();
+    popupVisualFrames.set(id, { stage, pid, parentWindowId, popupWindowId, generation, bounds, capturedAt: now().getTime() });
+    while (popupVisualFrames.size > 64) popupVisualFrames.delete(popupVisualFrames.keys().next().value!);
+    return id;
+  }
   const desktopInputTargets = new Map<string, DesktopInputTarget>();
   // Keep the semantics from the observation that issued each raw UIA ref.
   // Native token prefixes rotate on every walk, including the money-gate read.
@@ -1283,9 +1324,14 @@ export function createCuaStageDriver(deps: CuaStageDriverDependencies = {}) {
   }
 
   async function timedInputDispatch<T>(route: string, action: () => Promise<T>, wasDispatched: (result: T) => boolean = () => true): Promise<T> {
+    const context = timingContext.getStore();
+    try { await context?.verifyTarget?.(); }
+    catch (error) {
+      if (context?.afterDispatch) throw new DesktopInputOutcomeUnknownError("The target changed after input began. Inspect the current application before retrying.");
+      throw error;
+    }
     const result = await timed("input-dispatch", action, { detail: `route=${route}` });
     if (wasDispatched(result)) {
-      const context = timingContext.getStore();
       if (context) context.afterDispatch = true;
     }
     return result;
@@ -1380,17 +1426,14 @@ export function createCuaStageDriver(deps: CuaStageDriverDependencies = {}) {
     // when the optional presentation adapter is restarted.
     const native = await timed(postActionObservation ? "post-action-observation" : "window-capture",
       () => manager.captureDesktop(), { stageName: name, detail: "scope=owner-desktop" });
-    const captureId = `native-desktop-${createHash("sha256").update(native.dataUrl).digest("hex").slice(0, 24)}`;
+    const captureId = randomUUID();
     await inspectOwnerDesktop(name, identity);
     const capturedAt = now();
     const cacheKey = `${name}\0${details.key}`;
     desktopCaptures.set(cacheKey, { captureId, width: native.width, height: native.height, stageName: name, identityKey: details.key,
       ...(Number.isSafeInteger(native.originX) && Number.isSafeInteger(native.originY) ? { origin: { x: native.originX!, y: native.originY! } } : {}),
-      dataUrl: native.dataUrl, capturedAtMs: capturedAt.getTime(), capturedAt: capturedAt.toISOString() });
-    // The capture key is private bookkeeping. Providers act against the
-    // broker's latest identity-bound capture; exposing a hash of screenshot
-    // pixels is neither needed for dispatch nor part of the observation API.
-    return { dataUrl: native.dataUrl, width: native.width, height: native.height, capturedAt: capturedAt.toISOString(),
+      dataUrl: native.dataUrl, layout: native.layout, capturedAtMs: capturedAt.getTime(), capturedAt: capturedAt.toISOString() });
+    return { dataUrl: native.dataUrl, width: native.width, height: native.height, captureId, capturedAt: capturedAt.toISOString(),
       ...((Number.isSafeInteger(native.originX) && Number.isSafeInteger(native.originY))
         ? { origin: { x: native.originX!, y: native.originY! } } : {}) };
   }
@@ -1399,12 +1442,15 @@ export function createCuaStageDriver(deps: CuaStageDriverDependencies = {}) {
     runtime?: CuaRuntime;
     session: AgentCursorSession;
     capture: CachedDesktopCapture;
-  }) => Promise<T>): Promise<T> {
+  }) => Promise<T>, visualFrameId?: string): Promise<T> {
     const session = agentCursorDetails(identity);
     const { stage } = await inspectOwnerDesktop(name, identity);
     let capture: CachedDesktopCapture;
     try {
       capture = currentDesktopCapture(name, identity);
+      if (visualFrameId !== undefined && (capture.captureId !== visualFrameId || capture.layout === undefined)) {
+        throw new DesktopInputNotDispatchedError("The desktop view is missing or expired because another capture replaced it.", "target-identity");
+      }
     } catch (error) {
       if (!(error instanceof Error) || !/desktop view is missing or expired/i.test(error.message)) throw error;
       const refreshed = await captureOwnerDesktop(name, identity, true);
@@ -1412,7 +1458,15 @@ export function createCuaStageDriver(deps: CuaStageDriverDependencies = {}) {
         "The desktop observation was missing or expired. A fresh owner-desktop capture is attached; no input was sent. Inspect it and retry the intended action.");
     }
     if (capture.stageName !== name || capture.identityKey !== session.key) throw new DesktopInputNotDispatchedError("The captured desktop does not belong to this agent's current stage identity.", "target-identity");
-    return timingContext.run({ stageName: stage.name, afterDispatch: false }, () => run({ runtime: undefined, session, capture }));
+    try {
+      return await timingContext.run({ stageName: stage.name, afterDispatch: false }, () => run({ runtime: undefined, session, capture }));
+    } catch (error) {
+      if (!(error instanceof StaleDesktopVisualFrame)) throw error;
+      const refreshed = await captureOwnerDesktop(name, identity, true).catch(() => undefined);
+      if (!refreshed) throw error;
+      throw new StageCaptureRefreshError(refreshed,
+        "The desktop layout changed at the requested point. Inspect the refreshed capture before retrying. No input was sent.");
+    }
   }
 
   function desktopInputKey(name: string, identity: CuaAgentCursorIdentity): string {
@@ -1476,6 +1530,7 @@ async function driverInputAction(name: string, args: Record<string, unknown>, fa
     assertNotAbortedBeforeInput(options.signal);
     if (!options.nativeForeground) throw new DesktopInputNotDispatchedError(
       "Native desktop input is unavailable for the exact target window; no input was sent.", "native-dispatch-unavailable");
+    await timingContext.getStore()?.verifyTarget?.();
     let outcome: CuaStageActionOutcome | undefined;
     let actionError: unknown;
     try {
@@ -1506,7 +1561,7 @@ async function driverInputAction(name: string, args: Record<string, unknown>, fa
           outcome = { status: "unverified",
             summary: `Windows queued the input to the exact target window through ${dispatched.route}; the refreshed app state is the effect check.` };
         } catch (error) {
-          if (!(error instanceof DesktopInputNotDispatchedError)) throw error;
+          if (!(error instanceof DesktopInputNotDispatchedError) || error.code === "target-identity") throw error;
           // Only a proven pre-dispatch refusal permits the authorized physical
           // input fallback. An accepted or uncertain message is never replayed.
         }
@@ -1530,10 +1585,7 @@ async function driverInputAction(name: string, args: Record<string, unknown>, fa
         // and the text never appeared. A real SendInput click at the remembered
         // field point, right before SendInput keystrokes, re-establishes focus
         // through the same input pipeline WinUI itself relies on.
-        if (options.nativeForeground.refocus) {
-          try { await options.nativeForeground.refocus(); }
-          catch { /* best-effort: typing still proceeds against whatever currently has focus */ }
-        }
+        if (options.nativeForeground.refocus) await options.nativeForeground.refocus();
         if (process.env.M9R_DEBUG_CHILD_EDIT_LOOKUP) {
           const foreground = await manager.currentForegroundWindow().catch((error) => `<error: ${error instanceof Error ? error.message : error}>`);
           console.error(`[deliverForeground] about to SendInput targetPid=${targetPid} targetWindowId=${targetWindowId} currentForeground=${JSON.stringify(foreground)}`);
@@ -1581,7 +1633,7 @@ async function driverInputAction(name: string, args: Record<string, unknown>, fa
       return { status: "unverified" as const,
         summary: `Windows queued the input to the exact target window through ${dispatched.route}; the refreshed app state is the effect check.` };
     } catch (error) {
-      if (!(error instanceof DesktopInputNotDispatchedError)) throw error;
+      if (!(error instanceof DesktopInputNotDispatchedError) || error.code === "target-identity") throw error;
       // Only a proven pre-dispatch refusal may fall through to a separately
       // authorized foreground path. The target helper never uses the physical
       // pointer for the successful message route.
@@ -1676,7 +1728,7 @@ async function driverInputAction(name: string, args: Record<string, unknown>, fa
       // foreground fallback this delivery mode already used before.
       if (target !== windowId || input.deliveryMode === "background") {
       try {
-        const receipt = await manager.sendTextToWindow(input.pid, target, input.text);
+        const receipt = await timedInputDispatch("wm-char", () => manager.sendTextToWindow(input.pid, target, input.text));
         const targetMismatch = receipt.targetMatches === false;
         return {
           status: "unverifiable",
@@ -1733,9 +1785,10 @@ async function driverInputAction(name: string, args: Record<string, unknown>, fa
   }
 
   async function resolveOwnerWindowPoint(_runtime: CuaRuntime | undefined, _session: AgentCursorSession,
-    screenPoint: { x: number; y: number }, includeAccessibilityTree = false) {
+    screenPoint: { x: number; y: number }, includeAccessibilityTree = false,
+    verifiedWindow?: Awaited<ReturnType<typeof manager.windowAtPoint>>) {
     // Win32 hit testing and our own UIA walker resolve the real HWND/control.
-    const selected = await (deps.windowAtPoint ?? manager.windowAtPoint)(screenPoint.x, screenPoint.y);
+    const selected = verifiedWindow ?? await (deps.windowAtPoint ?? manager.windowAtPoint)(screenPoint.x, screenPoint.y);
     const { pid, windowId } = selected;
     if (selected.shell) {
       const origin = selected.screenOrigin;
@@ -1776,10 +1829,10 @@ async function driverInputAction(name: string, args: Record<string, unknown>, fa
       });
       const element = elementAtScreenPoint(elements, screenPoint.x, screenPoint.y,
         (candidate) => candidate.actions?.some((name) => /^(?:click|invoke|press|expand|toggle|select)$/i.test(name)) === true);
-      return { target: { pid, windowId }, localPoint, state: { elements }, element,
+      return { target: { pid, windowId }, localPoint, bounds, state: { elements }, element,
         ...(element?.elementToken ? { nativeElement: nativeElements.find((item) => item.ref === element.elementToken) } : {}) };
     }
-    return { target: { pid, windowId }, localPoint,
+    return { target: { pid, windowId }, localPoint, bounds,
       windowCaptureSize: { width: bounds.width, height: bounds.height }, state: { elements } };
   }
 
@@ -1787,7 +1840,20 @@ async function driverInputAction(name: string, args: Record<string, unknown>, fa
     capture: CachedDesktopCapture, _screen?: DesktopScreenSize, includeAccessibilityTree = false): Promise<ResolvedDesktopPoint> {
     if (!validPoint(x, y, capture)) throw new DesktopInputNotDispatchedError("Desktop coordinates must fall inside the latest desktop screenshot. No input was sent.", "target-identity");
     const screenPoint = { x: (capture.origin?.x ?? 0) + x, y: (capture.origin?.y ?? 0) + y };
-    const resolved = await resolveOwnerWindowPoint(runtime, session, screenPoint, includeAccessibilityTree);
+    if (capture.layout === null) throw new StaleDesktopVisualFrame();
+    const expected = capture.layout?.find(window => screenPoint.x >= window.x && screenPoint.y >= window.y
+      && screenPoint.x < window.x + window.width && screenPoint.y < window.y + window.height);
+    if (capture.layout && !expected) throw new StaleDesktopVisualFrame();
+    const selected = expected ? await (deps.windowAtPoint ?? manager.windowAtPoint)(screenPoint.x, screenPoint.y)
+      .catch(() => { throw new StaleDesktopVisualFrame(); }) : undefined;
+    if (expected && (!selected || selected.pid !== expected.pid || selected.windowId !== BigInt(expected.windowId))) {
+      throw new StaleDesktopVisualFrame();
+    }
+    const resolved = await resolveOwnerWindowPoint(runtime, session, screenPoint, includeAccessibilityTree, selected);
+    if (expected) {
+      const bounds = resolved.bounds ?? await manager.windowRect(resolved.target.pid, resolved.target.windowId.toString());
+      if (!sameWindowFrame(expected, bounds)) throw new StaleDesktopVisualFrame();
+    }
     return { desktopPoint: { x, y }, screenPoint, ...resolved };
   }
 
@@ -1870,6 +1936,7 @@ async function driverInputAction(name: string, args: Record<string, unknown>, fa
     windowId: bigint;
     captureFrame: () => Promise<CuaStageWindowFrame>;
     capture: () => Promise<CuaStageWindowFrame>;
+    visualInputFrame: (captureId?: string) => Promise<CuaStageWindowFrame>;
     readStructure: (preferStructureOnly?: boolean, preservePopupEvidence?: boolean) => Promise<CuaStageStructure>;
     elementAt: (x: number, y: number) => Promise<string | undefined>;
     elementAtPoint: (x: number, y: number, action?: "click" | "set_value") => Promise<CuaWindowElement | undefined>;
@@ -1908,6 +1975,13 @@ async function driverInputAction(name: string, args: Record<string, unknown>, fa
     const sdk = undefined;
     const session = cursorSession?.session ?? (cursorDetails ? cursorDetails.session : safeSessionName(stage.name));
     const observationKey = stage.name + "\0" + (cursorDetails?.key ?? session) + "\0" + pid + "\0" + windowId + "\0" + (anchor.processGeneration ?? "");
+    const browserWindow = deps.isBrowserWindow?.(stage.name, pid, windowId.toString()) === true;
+    let expectedBrowserTab = browserWindow ? observedBrowserTab(latestObservationGeneration(nativeObservedElements, observationKey)?.values() ?? []) : undefined;
+    const readBrowserTab = () => timed("accessibility-read", () => manager.windowStructure(pid, windowId.toString(), { maxElements: 512, maxDepth: 16, fresh: true })
+      .then((structure) => observedBrowserTab(structure.elements)).catch(() => undefined), { detail: "scope=browser-tab-identity" });
+    const verifyBrowserTab = browserWindow ? async () => {
+      if (!expectedBrowserTab || expectedBrowserTab !== await readBrowserTab()) throw new StaleBrowserTab();
+    } : undefined;
 
     const readNativeElements = async () => {
       const timing = timingContext.getStore();
@@ -1932,7 +2006,12 @@ async function driverInputAction(name: string, args: Record<string, unknown>, fa
       const indexByPath = new Map<string, bigint>();
       structure.elements.forEach((element, index) => indexByPath.set(JSON.stringify(element.path), BigInt(index)));
       const elements = structure.elements.map((element, index) => {
-        const parentIndex = element.path.length ? indexByPath.get(JSON.stringify(element.path.slice(0, -1))) : undefined;
+        const parentPath = element.path.slice();
+        let parentIndex: bigint | undefined;
+        while (parentPath.length && parentIndex === undefined) {
+          parentPath.pop();
+          parentIndex = indexByPath.get(JSON.stringify(parentPath));
+        }
         const actions = [
           ...(element.actions?.invoke ? ["invoke"] : []),
           ...(element.actions?.select ? ["select"] : []),
@@ -1975,6 +2054,7 @@ async function driverInputAction(name: string, args: Record<string, unknown>, fa
     const captureNativeWindowWithStructure = async (reason?: string): Promise<{
       frame: CuaStageWindowFrame;
       observed?: Awaited<ReturnType<typeof readNativeElements>>;
+      browserTab?: string;
     }> => {
       // Both observations are read-only and independently anchored to the same
       // registered HWND. Start them together so a slow screenshot encoder does
@@ -1982,10 +2062,12 @@ async function driverInputAction(name: string, args: Record<string, unknown>, fa
       // while either observation is in flight; every mutating action re-resolves
       // its selected node immediately before dispatch, so this overlap does not
       // relax the stale-target guard.
+      const beforeTab = browserWindow ? await readBrowserTab() : undefined;
       const [imageFrame, observed] = await Promise.all([
         captureNativeFrame(reason),
         readNativeElements().catch(() => undefined),
       ]);
+      const afterTab = browserWindow ? await readBrowserTab() : undefined;
       const bounds = imageFrame.windowBounds!;
       const image = { dataUrl: imageFrame.dataUrl, width: imageFrame.width, height: imageFrame.height };
       let controls: CuaStageTargetDescription[] = [];
@@ -2005,9 +2087,40 @@ async function driverInputAction(name: string, args: Record<string, unknown>, fa
       }
       return { frame: { ...imageFrame, controls,
         ...(controlsTruncated ? { controlsTruncated: true as const } : {}),
-      }, ...(observed ? { observed } : {}) };
+      }, ...(observed ? { observed } : {}), ...(beforeTab && beforeTab === afterTab ? { browserTab: beforeTab } : {}) };
     };
-    const captureNativeWindow = async (): Promise<CuaStageWindowFrame> => (await captureNativeWindowWithStructure()).frame;
+    const projectStructure = (frame: Omit<CuaStageWindowFrame, "dataUrl">, observed: Awaited<ReturnType<typeof readNativeElements>>): Omit<CuaStageStructure, "fallbackCapture"> => {
+      const bounds = frame.windowBounds!;
+      const { structure, elements } = observed;
+      const refs = new Map(elements.map(({ native, mapped }) => [mapped.elementIndex, native.ref]));
+      return {
+        status: structure.status === "partial" || structure.truncated ? "partial" : "complete",
+        coverage: contentCoverage("window", elements.map(({ mapped }) => mapped)),
+        capturedAt: frame.capturedAt ?? now().toISOString(), screenRect: bounds,
+        elements: elements.map(({ native, mapped }) => ({
+          ref: native.ref, depth: native.depth, role: native.role, label: normalizeAccessibleLabel(native.label) ?? "", enabled: native.enabled, focused: native.focused,
+          ...(mapped.parentIndex !== undefined && refs.has(mapped.parentIndex) ? { parentRef: refs.get(mapped.parentIndex)! } : {}),
+          ...(native.childrenTruncated ? { childrenTruncated: true } : {}),
+          ...(typeof native.selected === "boolean" ? { selected: native.selected } : {}),
+          actions: mapped.actions, ...(native.actions?.setValue ? { canReplaceValue: true } : {}),
+          ...(native.actions?.readValue ? { canReadValue: true } : {}),
+          ...(native.scroll ? { scroll: native.scroll } : {}),
+          rect: { x: (native.rect.x - bounds.x) * frame.width / bounds.width,
+            y: (native.rect.y - bounds.y) * frame.height / bounds.height,
+            width: native.rect.width * frame.width / bounds.width,
+            height: native.rect.height * frame.height / bounds.height },
+        })),
+      };
+    };
+
+    const rememberVisualFrame = (frame: CuaStageWindowFrame, browserTab?: string): CuaStageWindowFrame => {
+      if (!frame.windowBounds || !frame.dataUrl) return frame;
+      const id = randomUUID();
+      appVisualFrames.delete(observationKey);
+      appVisualFrames.set(observationKey, { id, bounds: frame.windowBounds, capturedAtMs: now().getTime(), ...(browserTab ? { browserTab } : {}) });
+      while (appVisualFrames.size > 64) appVisualFrames.delete(appVisualFrames.keys().next().value!);
+      return { ...frame, captureId: id };
+    };
 
     const captureOwnedPopups = async () => {
       const ownedPopups: NonNullable<CuaStageCapture["ownedPopups"]> = [];
@@ -2029,7 +2142,8 @@ async function driverInputAction(name: string, args: Record<string, unknown>, fa
             const currentTiming = timingContext.getStore();
             const image = await timed(currentTiming?.afterDispatch ? "post-action-observation" : "window-capture",
               () => manager.captureWindow(pid, popup.windowId), { detail: "scope=owned-popup" });
-            return { dataUrl: image.dataUrl, width: image.width, height: image.height,
+            const captureId = rememberPopupFrame(stage.name, pid, windowId, BigInt(popup.windowId), anchor.processGeneration, boundsAtWindowCapture(image));
+            return { dataUrl: image.dataUrl, width: image.width, height: image.height, captureId,
               capturedAt: now().toISOString(), coordinateSpace: "popup-local" as const };
           } catch {
             popupCaptureStatus = "unavailable";
@@ -2042,8 +2156,19 @@ async function driverInputAction(name: string, args: Record<string, unknown>, fa
     };
 
     const capture = async (): Promise<CuaStageWindowFrame> => {
-      const [frame, popups] = await Promise.all([captureNativeWindow(), captureOwnedPopups()]);
-      return { ...frame, ...popups };
+      const [{ frame, observed, browserTab }, popups] = await Promise.all([captureNativeWindowWithStructure(), captureOwnedPopups()]);
+      return rememberVisualFrame({ ...frame, ...popups, ...(observed ? { structure: projectStructure(frame, observed) } : {}) }, browserTab);
+    };
+
+    const visualInputFrame = async (captureId?: string): Promise<CuaStageWindowFrame> => {
+      const bounds = await timed("target-resolution", () => manager.windowRect(pid, windowId.toString()), { detail: "source=window-rect" });
+      const observed = appVisualFrames.get(observationKey);
+      if ((captureId !== undefined && (!observed || observed.id !== captureId || now().getTime() - observed.capturedAtMs > 30_000))
+        || (observed && !sameWindowFrame(observed.bounds, bounds))) {
+        throw new StaleAppVisualFrame();
+      }
+      if (browserWindow && observed && (captureId === undefined || observed.id === captureId)) expectedBrowserTab = observed.browserTab;
+      return { dataUrl: "", width: bounds.width, height: bounds.height, windowBounds: bounds };
     };
 
     const readStructure = async (preferStructureOnly = false, preservePopupEvidence = false): Promise<CuaStageStructure> => {
@@ -2064,34 +2189,20 @@ async function driverInputAction(name: string, args: Record<string, unknown>, fa
                 : !usableBounds ? "window-rect-unavailable"
                   : popups?.popupCaptureStatus !== "complete" ? "owned-popup-unreadable"
                     : "owned-popup-present";
-      const { frame, observed } = bounds && structureOnly
-        ? { frame: { width: bounds.width, height: bounds.height, windowBounds: bounds, capturedAt: now().toISOString() }, observed: semantic }
-        : preferStructureOnly ? { frame: await captureNativeFrame(fallbackReason), observed: semantic } : await captureNativeWindowWithStructure(fallbackReason);
+      const { frame, observed, browserTab } = bounds && structureOnly
+        ? { frame: { width: bounds.width, height: bounds.height, windowBounds: bounds, capturedAt: now().toISOString() }, observed: semantic, browserTab: undefined }
+        : preferStructureOnly && !browserWindow ? { frame: await captureNativeFrame(fallbackReason), observed: semantic, browserTab: undefined }
+          : await captureNativeWindowWithStructure(fallbackReason);
       const capturedAt = frame.capturedAt ?? now().toISOString();
       if (observed) {
-        const { structure, elements } = observed;
         return {
-          status: structure.status === "partial" || structure.truncated ? "partial" : "complete",
-          coverage: contentCoverage("window", elements.map(({ mapped }) => mapped)),
-          capturedAt,
-          ...(frame.windowBounds ? { screenRect: frame.windowBounds } : {}),
-          elements: elements.map(({ native, mapped }) => ({
-            ref: native.ref, depth: native.depth, role: native.role, label: normalizeAccessibleLabel(native.label) ?? "", enabled: native.enabled, focused: native.focused,
-            ...(typeof native.selected === "boolean" ? { selected: native.selected } : {}),
-            actions: mapped.actions, ...(native.actions?.setValue ? { canReplaceValue: true } : {}),
-            ...(native.actions?.readValue ? { canReadValue: true } : {}),
-            ...(native.scroll ? { scroll: native.scroll } : {}),
-            rect: { x: (native.rect.x - frame.windowBounds!.x) * frame.width / frame.windowBounds!.width,
-              y: (native.rect.y - frame.windowBounds!.y) * frame.height / frame.windowBounds!.height,
-              width: native.rect.width * frame.width / frame.windowBounds!.width,
-              height: native.rect.height * frame.height / frame.windowBounds!.height },
-          })),
-          ...("dataUrl" in frame ? { fallbackCapture: stageCapture({ ...frame, ...(popups ?? await captureOwnedPopups()) }, now) } : {}),
+          ...projectStructure(frame, observed),
+          ...("dataUrl" in frame ? { fallbackCapture: stageCapture(rememberVisualFrame({ ...frame, ...(popups ?? await captureOwnedPopups()) }, browserTab), now) } : {}),
         };
       }
       return { status: "unavailable", coverage: contentCoverage("window"), capturedAt,
         ...(frame.windowBounds ? { screenRect: frame.windowBounds } : {}),
-        elements: [], ...("dataUrl" in frame ? { fallbackCapture: stageCapture({ ...frame, ...await captureOwnedPopups() }, now) } : {}) };
+        elements: [], ...("dataUrl" in frame ? { fallbackCapture: stageCapture(rememberVisualFrame({ ...frame, ...await captureOwnedPopups() }, browserTab), now) } : {}) };
     };
 
     const hitTarget = async (x: number, y: number, action?: "click" | "set_value") => timed("target-resolution", async () => {
@@ -2115,6 +2226,10 @@ async function driverInputAction(name: string, args: Record<string, unknown>, fa
       if ((expected?.role !== undefined && observed.role !== expected.role)
         || (expected?.label !== undefined && normalizedLabel !== expected.label)) return undefined;
       const { structure, elements } = await readNativeElements();
+      if (browserWindow && generation) {
+        expectedBrowserTab = observedBrowserTab(generation.values());
+        if (!expectedBrowserTab || expectedBrowserTab !== observedBrowserTab(structure.elements)) return undefined;
+      }
       const candidates = structure.elements.filter((candidate) => sameNativeControlEpoch(observed, candidate));
       const current = candidates.length === 1 ? candidates[0] : undefined;
       if (!current || (current.enabled === false && expected?.allowDisabled !== true)) return undefined;
@@ -2183,12 +2298,20 @@ async function driverInputAction(name: string, args: Record<string, unknown>, fa
       };
     };
 
-    return timingContext.run({ stageName: stage.name, afterDispatch: false }, () => run({ driver, sdk, session, pid, windowId,
-      captureFrame: captureNativeFrame, capture, readStructure, elementAt, elementAtPoint: hitTarget,
-      observedElementByToken, observedNativeElementByToken,
-      observedNativeElements: () => nativeObservedComplete.get(observationKey)
-        ? [...(latestObservationGeneration(nativeObservedElements, observationKey)?.values() ?? [])] : [],
-      elementByToken, captureTarget }));
+    try {
+      return await timingContext.run({ stageName: stage.name, afterDispatch: false, ...(verifyBrowserTab ? { verifyTarget: verifyBrowserTab } : {}) }, () => run({ driver, sdk, session, pid, windowId,
+        captureFrame: captureNativeFrame, capture, visualInputFrame, readStructure, elementAt, elementAtPoint: hitTarget,
+        observedElementByToken, observedNativeElementByToken,
+        observedNativeElements: () => nativeObservedComplete.get(observationKey)
+          ? [...(latestObservationGeneration(nativeObservedElements, observationKey)?.values() ?? [])] : [],
+        elementByToken, captureTarget }));
+    } catch (error) {
+      if (!(error instanceof StaleAppVisualFrame) && !(error instanceof StaleBrowserTab)) throw error;
+      const refreshed = await capture().catch(() => undefined);
+      if (!refreshed) throw error;
+      throw new StageCaptureRefreshError(stageCapture(refreshed, now),
+        `${error.message} Inspect the refreshed capture before retrying. No input was sent.`);
+    }
   }
 
   async function capture(name: string, cursorIdentity?: CuaAgentCursorIdentity): Promise<CuaStageCapture> {
@@ -2197,6 +2320,30 @@ async function driverInputAction(name: string, args: Record<string, unknown>, fa
 
   async function readStructure(name: string, cursorIdentity?: CuaAgentCursorIdentity, preferStructureOnly = false): Promise<CuaStageStructure> {
     return withRegisteredWindow(name, async ({ readStructure: read }) => read(preferStructureOnly), cursorIdentity);
+  }
+
+  async function inspectSubtree(name: string, identity: CuaAgentCursorIdentity, ref: string, limit: number) {
+    return withRegisteredWindow(name, async ({ pid, windowId, observedNativeElementByToken }) => {
+      const root = observedNativeElementByToken(ref);
+      if (!root?.runtimeId?.length) throw new Error("The observed control no longer has a verified UI Automation subtree identity.");
+      const structure = await timed("accessibility-read", () => manager.windowStructure(pid, windowId.toString(), {
+        maxElements: limit, maxDepth: 8, root: { path: root.path, runtimeId: root.runtimeId! },
+      }), { detail: "scope=window-subtree" });
+      const ids = new Map(structure.elements.map((element, index) => [JSON.stringify(element.path), index + 1]));
+      return { status: structure.status, truncated: structure.truncated,
+        elements: structure.elements.map((element, index) => {
+          const parentPath = element.path.slice();
+          let parentId: number | undefined;
+          while (parentPath.length && parentId === undefined) {
+            parentPath.pop();
+            parentId = ids.get(JSON.stringify(parentPath));
+          }
+          return { id: index + 1, ...(parentId !== undefined ? { parentId } : {}),
+            ...(element.childrenTruncated ? { childrenTruncated: true } : {}), depth: element.depth, role: element.role,
+            label: normalizeAccessibleLabel(element.label) ?? "", enabled: element.enabled,
+            ...(typeof element.selected === "boolean" ? { selected: element.selected } : {}) };
+        }) };
+    }, identity);
   }
 
   async function readElementValue(name: string, ref: string, cursorIdentity?: CuaAgentCursorIdentity,
@@ -2295,24 +2442,25 @@ async function driverInputAction(name: string, args: Record<string, unknown>, fa
 
   /**
    * Read one generic desktop snapshot. The native Windows layer supplies a
-   * bounded whole-desktop UIA tree when available; Cua's per-window trees and
-   * the exact same desktop pixels remain the complementary fallback. There is
-   * one provider-neutral target model, not an app or provider route.
+   * bounded whole-desktop UIA tree when available; per-window trees fill in
+   * visible app content. Pixels are captured only when structure/geometry is
+   * unavailable or a caller explicitly requests a visual observation.
    */
   async function readDesktopStructure(name: string, identity: CuaAgentCursorIdentity): Promise<CuaDesktopStructure> {
-    const captured = await captureOwnerDesktop(name, identity, true);
-    // Native desktop enumeration and window-scoped UIA are the production
-    // structure route. A Cua inventory is available only to injected tests or
-    // an explicit compatibility opt-in; it is never silently selected after a
-    // native observation failure in the shipped broker.
+    await inspectOwnerDesktop(name, identity);
+    let captured: CuaStageCapture | undefined;
     try {
-      const visible = await timed("accessibility-read", () => manager.listVisibleWindows(),
-        { stageName: name, detail: "source=visible-window-inventory" });
-      const origin = captured.origin ?? { x: 0, y: 0 };
-      const screen = { width: captured.width, height: captured.height };
-      const desktop = await timed("accessibility-read", () => manager.desktopStructure({ maxElements: MAX_DESKTOP_STRUCTURE_ELEMENTS, maxDepth: 64 })
-        .catch(() => undefined), { stageName: name, detail: "scope=desktop-tree" });
-      const current = await manager.currentForegroundWindow().catch(() => undefined);
+      const [visible, desktop, current] = await Promise.all([
+        timed("accessibility-read", () => manager.listVisibleWindows(), { stageName: name, detail: "source=visible-window-inventory" }),
+        timed("accessibility-read", () => manager.desktopStructure({ maxElements: MAX_DESKTOP_STRUCTURE_ELEMENTS, maxDepth: 64 })
+          .catch(() => undefined), { stageName: name, detail: "scope=desktop-tree" }),
+        manager.currentForegroundWindow().catch(() => undefined),
+      ]);
+      // Use capture geometry only if the native accessibility response could not provide it.
+      if (!desktop) captured = await captureOwnerDesktop(name, identity, true);
+      const screen = desktop?.screen ?? (captured && { x: captured.origin?.x ?? 0, y: captured.origin?.y ?? 0,
+        width: captured.width, height: captured.height });
+      if (!screen) throw new Error("The virtual-screen bounds are unavailable.");
       const windows: CuaDesktopStructureWindow[] = [];
       const elements: CuaDesktopStructureElement[] = [];
       let nativeElementsTruncated = false;
@@ -2328,7 +2476,7 @@ async function driverInputAction(name: string, args: Record<string, unknown>, fa
         const x = Number.isFinite(item.x) ? item.x! : 0;
         const y = Number.isFinite(item.y) ? item.y! : 0;
         const screenRect = { x, y, width: item.width, height: item.height };
-        const rect = { x: x - origin.x, y: y - origin.y, width: item.width, height: item.height };
+        const rect = { x: x - screen.x, y: y - screen.y, width: item.width, height: item.height };
         if (rect.width <= 0 || rect.height <= 0 || rect.x + rect.width <= 0 || rect.y + rect.height <= 0
           || rect.x >= screen.width || rect.y >= screen.height) continue;
         const ref = `desktop-window-${windows.length + 1}`;
@@ -2348,13 +2496,13 @@ async function driverInputAction(name: string, args: Record<string, unknown>, fa
             : { ...observedCoverage, offscreenContent: "possible" };
           for (const element of structure.elements) {
             const er = element.rect;
-            const mapped = er ? { x: er.x - origin.x, y: er.y - origin.y, width: er.width, height: er.height } : undefined;
+            const mapped = er ? { x: er.x - screen.x, y: er.y - screen.y, width: er.width, height: er.height } : undefined;
             const elementRef = `${ref}:${element.ref}`;
             const publicElement: CuaDesktopStructureElement = {
               ref: elementRef, windowRef: ref,
               ...(mapped ? { rect: mapped } : {}),
               depth: element.depth, role: element.role || undefined, label: normalizeAccessibleLabel(element.label),
-              enabled: element.enabled, ...(element.focused ? { selected: true } : {}),
+              enabled: element.enabled, ...(typeof element.selected === "boolean" ? { selected: element.selected } : {}),
               ...(element.actions ? { actions: Object.entries(element.actions).filter(([, enabled]) => enabled).map(([action]) => action) } : {}),
             };
             windowElements.push(publicElement);
@@ -2362,28 +2510,33 @@ async function driverInputAction(name: string, args: Record<string, unknown>, fa
             else nativeElementsTruncated = true;
           }
         } catch {
-          // Preserve the visible window even if one app's UIA provider fails.
-          // Its exact screenshot remains available in the returned fallback.
+          // Preserve the visible window entry even if one app's UIA provider fails.
+          // The caller can request a visual observation for that surface.
         }
         windows.push({ ref, appName: (item.processName ?? item.className ?? "").slice(0, 120), title: item.title.slice(0, 240), rect, screenRect,
           ...(current && current.pid === item.pid && current.windowId === item.windowId ? { frontmost: true } : {}),
           minimized: false, status, coverage, elements: windowElements });
       }
       const shellElements = desktop?.elements.map((element) => ({
-        ref: `desktop-shell:${element.ref}`, windowRef: "desktop-shell", rect: { x: element.rect.x - origin.x, y: element.rect.y - origin.y, width: element.rect.width, height: element.rect.height },
+        ref: `desktop-shell:${element.ref}`, windowRef: "desktop-shell", rect: { x: element.rect.x - screen.x, y: element.rect.y - screen.y, width: element.rect.width, height: element.rect.height },
         depth: element.depth, role: element.role, label: normalizeAccessibleLabel(element.label) ?? "", enabled: element.enabled,
       } as CuaDesktopStructureElement)) ?? [];
       const combinedElements = [...shellElements, ...elements];
       const allElements = combinedElements.slice(0, MAX_DESKTOP_STRUCTURE_ELEMENTS);
       const allElementsTruncated = nativeElementsTruncated || combinedElements.length > allElements.length;
-      return { scope: "desktop", status: allElementsTruncated || desktop?.status === "partial" || windows.some((window) => window.status !== "complete") ? "partial" : "complete",
-        coverage: aggregateDesktopCoverage(windows), capturedAt: captured.capturedAt, windows, elements: allElements,
+      if (!captured && allElements.length === 0 && windows.length === 0) captured = await captureOwnerDesktop(name, identity, true);
+      await inspectOwnerDesktop(name, identity);
+      const status = allElements.length === 0 && windows.length === 0 ? "unavailable"
+        : allElementsTruncated || desktop?.status !== "complete" || windows.some((window) => window.status !== "complete") ? "partial" : "complete";
+      return { scope: "desktop", status, screenRect: screen,
+        coverage: aggregateDesktopCoverage(windows), capturedAt: captured?.capturedAt ?? now().toISOString(), windows, elements: allElements,
         shell: desktop ? { status: desktop.status,
-          reason: desktop.truncated || allElementsTruncated ? "Native desktop UIA structure reached its documented element bound; the screenshot remains available for the rest." : "Native desktop UIA tree captured.",
+          reason: desktop.truncated || allElementsTruncated ? "The bounded desktop inventory is partial. Select an exact window for deeper inspection or request a visual observation." : "Native desktop UIA tree observed.",
           ...(desktop.truncated || allElementsTruncated ? { truncated: true as const } : {}) }
           : { status: "unavailable", reason: "Native desktop shell UIA was unavailable." },
-        fallbackCapture: captured };
+        ...(captured ? { fallbackCapture: captured } : { visualFallback: "on-request" as const }) };
     } catch (error) {
+      captured ??= await captureOwnerDesktop(name, identity, true);
       return {
         scope: "desktop",
         status: "unavailable",
@@ -2528,7 +2681,7 @@ async function driverInputAction(name: string, args: Record<string, unknown>, fa
         ...point.screenPoint, label: point.element?.label, role: point.element?.role,
       } });
       return outcome;
-    });
+    }, options.visualFrameId);
     invalidateDesktopCaptures();
     return { capture: await captureOwnerDesktop(name, identity, true, true), outcome: result };
   }
@@ -2563,7 +2716,7 @@ async function driverInputAction(name: string, args: Record<string, unknown>, fa
         return nativeReplaceTextAtScreenPoint(point.target.pid, point.target.windowId, point.screenPoint.x, point.screenPoint.y, text,
           { session: session.session, signal: options.signal, deliveryMode: options.deliveryMode,
             preferForeground: options.confirmFocusForeground, allowForegroundEscalation: options.allowForegroundEscalation });
-      });
+      }, options.visualFrameId);
       invalidateDesktopCaptures();
       return { capture: await captureOwnerDesktop(name, identity, true, true), outcome };
     }
@@ -2620,7 +2773,7 @@ async function driverInputAction(name: string, args: Record<string, unknown>, fa
           }),
       });
       return outcome;
-    });
+    }, options.visualFrameId);
     invalidateDesktopCaptures();
     return { capture: await captureOwnerDesktop(name, identity, true, true), outcome };
   }
@@ -2651,7 +2804,7 @@ async function driverInputAction(name: string, args: Record<string, unknown>, fa
               scrollAmount, scrollAxis);
           }),
       });
-    });
+    }, options.visualFrameId);
     invalidateDesktopCaptures();
     return { capture: await captureOwnerDesktop(name, identity, true, true), outcome };
   }
@@ -2682,7 +2835,7 @@ async function driverInputAction(name: string, args: Record<string, unknown>, fa
       await inspectOwnerDesktop(name, identity);
       await moveOwnerCursor(session, end);
       return outcome;
-    });
+    }, options.visualFrameId);
     invalidateDesktopCaptures();
     return { capture: await captureOwnerDesktop(name, identity, true, true), outcome };
   }
@@ -2790,10 +2943,11 @@ async function driverInputAction(name: string, args: Record<string, unknown>, fa
    * no notion of "a point inside this app's screenshot."
    */
   async function localToScreenPoint(pid: number, windowId: bigint, localX: number, localY: number,
-    captureWidth: number, captureHeight: number, fallbackBounds?: CuaStageWindowBounds): Promise<{ x: number; y: number }> {
+    captureWidth: number, captureHeight: number, fallbackBounds?: CuaStageWindowBounds, requireSameBounds = false): Promise<{ x: number; y: number }> {
     let rect: CuaStageWindowBounds;
     try { rect = await manager.windowRect(pid, windowId.toString()); }
     catch (error) {
+      if (requireSameBounds) throw new StaleAppVisualFrame();
       if (!fallbackBounds) {
         if (error instanceof DesktopInputNotDispatchedError) throw error;
         throw new DesktopInputNotDispatchedError(
@@ -2803,6 +2957,7 @@ async function driverInputAction(name: string, args: Record<string, unknown>, fa
       }
       rect = fallbackBounds;
     }
+    if (requireSameBounds && (!fallbackBounds || !sameWindowFrame(fallbackBounds, rect))) throw new StaleAppVisualFrame();
     if (![rect.x, rect.y, rect.width, rect.height].every(Number.isFinite) || rect.width < 1 || rect.height < 1) {
       throw new DesktopInputNotDispatchedError("The target window bounds do not provide a valid screen coordinate space; no cursor position was confirmed.", "position-unconfirmed");
     }
@@ -2823,15 +2978,8 @@ async function driverInputAction(name: string, args: Record<string, unknown>, fa
   }
 
   async function click(name: string, x: number, y: number, cursorIdentity?: CuaAgentCursorIdentity, options: CuaDesktopClickOptions = {}): Promise<CuaStageActionProof> {
-    return withRegisteredWindow(name, async ({ driver, sdk, session, pid, windowId, capture: captureWindow }) => {
-      // Only geometry is needed before dispatch (bounds-check the point,
-      // reproject it to screen space); a full captureFrame() here would pay
-      // for a PrintWindow/BitBlt pixel capture whose pixels are never
-      // examined. windowRect and the window-capture path both derive their
-      // bounds from the same GetWindowRect call (native_screenshot.rs), so
-      // this is the identical coordinate space at a fraction of the cost.
-      const rect = await timed("target-resolution", () => manager.windowRect(pid, windowId.toString()), { detail: "source=window-rect" });
-      const before: CuaStageWindowFrame = { dataUrl: "", width: rect.width, height: rect.height, windowBounds: rect };
+    return withRegisteredWindow(name, async ({ driver, sdk, session, pid, windowId, visualInputFrame, capture: captureWindow }) => {
+      const before = await visualInputFrame(options.visualFrameId);
       if (!validPoint(x, y, before)) throw new DesktopInputNotDispatchedError("Click coordinates must fall inside the current stage window snapshot.");
       if (cursorIdentity) await moveAndVerifyCursor({ session, pid, windowId }, x, y, before);
       // A coordinate click means the observed point, not the smallest
@@ -2843,7 +2991,7 @@ async function driverInputAction(name: string, args: Record<string, unknown>, fa
       // the owner-visible route falls through to native pointer input.
       let targetScreenPoint: { x: number; y: number } | undefined;
       if (!options.confirmFocusForeground && (options.button === undefined || options.button === "left") && (options.count ?? 1) === 1) {
-        targetScreenPoint = await localToScreenPoint(pid, windowId, x, y, before.width, before.height, before.windowBounds);
+        targetScreenPoint = await localToScreenPoint(pid, windowId, x, y, before.width, before.height, before.windowBounds, true);
         let control: NativePointControl | undefined;
         try { control = await timed("target-resolution", () => manager.pointControl(targetScreenPoint!.x, targetScreenPoint!.y),
           { detail: "source=uia-element-at-point" }); }
@@ -2871,7 +3019,7 @@ async function driverInputAction(name: string, args: Record<string, unknown>, fa
           }
         }
       }
-      targetScreenPoint ??= await localToScreenPoint(pid, windowId, x, y, before.width, before.height, before.windowBounds);
+      targetScreenPoint ??= await localToScreenPoint(pid, windowId, x, y, before.width, before.height, before.windowBounds, true);
       const outcome = await driverInputAction("click", {
         pid,
         window_id: Number(windowId),
@@ -2981,7 +3129,7 @@ async function driverInputAction(name: string, args: Record<string, unknown>, fa
   async function withRegisteredPopup<T>(nameInput: string, run: (input: {
     driver?: CuaDriverLike; session: string; pid: number; parentWindowId: bigint; popupWindowId: bigint;
     capture: () => Promise<CuaStageCapture>;
-  }) => Promise<T>): Promise<T> {
+  }) => Promise<T>, visualFrameId?: string): Promise<T> {
     let inspected: Awaited<ReturnType<typeof manager.inspectStage>>;
     try { inspected = await manager.inspectStage(nameInput); }
     catch (error) {
@@ -3004,9 +3152,18 @@ async function driverInputAction(name: string, args: Record<string, unknown>, fa
         "target-identity",
       );
     }
-    if (popups.length === 0) throw new DesktopInputNotDispatchedError("This app owns no popup window right now; nothing to interact with.");
+    const stale = () => new DesktopInputNotDispatchedError("The observed owned popup changed or expired. Inspect a fresh app or popup capture before retrying. No input was sent.", "target-identity");
+    if (popups.length === 0) throw visualFrameId ? stale() : new DesktopInputNotDispatchedError("This app owns no popup window right now; nothing to interact with.");
+    const visualFrame = visualFrameId ? popupVisualFrames.get(visualFrameId) : undefined;
+    if (visualFrameId && (!visualFrame || visualFrame.stage !== stage.name || visualFrame.pid !== pid || visualFrame.parentWindowId !== windowId
+      || visualFrame.generation !== anchor.processGeneration || now().getTime() - visualFrame.capturedAt > 30_000)) throw stale();
     let popupWindowId: bigint;
-    if (popups.length === 1) popupWindowId = BigInt(popups[0]!.windowId);
+    if (visualFrame) {
+      popupWindowId = visualFrame.popupWindowId;
+      if (!popups.some((popup) => BigInt(popup.windowId) === popupWindowId)) throw stale();
+      const current = await manager.windowRect(pid, popupWindowId.toString()).catch(() => undefined);
+      if (!current || !sameWindowFrame(visualFrame.bounds, current)) throw stale();
+    } else if (popups.length === 1) popupWindowId = BigInt(popups[0]!.windowId);
     else {
       // Enumeration order is not z-order. With multiple owned dialogs, use the
       // actual foreground identity; never guess based on list position.
@@ -3034,6 +3191,7 @@ async function driverInputAction(name: string, args: Record<string, unknown>, fa
           manager.windowStructure(pid, popupWindowId.toString(), { maxElements: 4096, maxDepth: 64 }).catch(() => undefined),
         ]);
         const bounds = boundsAtWindowCapture(image);
+        if (visualFrame && !sameWindowFrame(visualFrame.bounds, bounds)) throw stale();
         const controls = structure?.elements.flatMap((element) => {
           const left = Math.max(0, (element.rect.x - bounds.x) * image.width / bounds.width);
           const top = Math.max(0, (element.rect.y - bounds.y) * image.height / bounds.height);
@@ -3044,7 +3202,8 @@ async function driverInputAction(name: string, args: Record<string, unknown>, fa
               rect: { x: left, y: top, width: right - left, height: bottom - top } }]
             : [];
         });
-        return stageCapture({ ...image, ...(controls ? { controls, ...(structure?.truncated ? { controlsTruncated: true as const } : {}) } : {}) }, now);
+        const captureId = rememberPopupFrame(stage.name, pid, windowId, popupWindowId, anchor.processGeneration, bounds);
+        return stageCapture({ ...image, captureId, ...(controls ? { controls, ...(structure?.truncated ? { controlsTruncated: true as const } : {}) } : {}) }, now);
       } catch (error) {
         if (error instanceof DesktopInputNotDispatchedError || error instanceof DesktopInputOutcomeUnknownError) throw error;
         throw new DesktopInputNotDispatchedError(
@@ -3053,16 +3212,22 @@ async function driverInputAction(name: string, args: Record<string, unknown>, fa
         );
       }
     };
-    return run({ driver: undefined, session, pid, parentWindowId: windowId, popupWindowId, capture });
+    const verifyTarget = visualFrame ? async () => {
+      const current = await manager.ownedPopups(pid, windowId.toString()).catch(() => []);
+      const bounds = await manager.windowRect(pid, popupWindowId.toString()).catch(() => undefined);
+      if (!bounds || !sameWindowFrame(visualFrame.bounds, bounds) || !current.some((popup) => BigInt(popup.windowId) === popupWindowId)) throw stale();
+    } : undefined;
+    return timingContext.run({ stageName: stage.name, afterDispatch: false, ...(verifyTarget ? { verifyTarget } : {}) },
+      () => run({ driver: undefined, session, pid, parentWindowId: windowId, popupWindowId, capture }));
   }
 
   async function captureAfterPopupDispatch(name: string, before: CuaStageCapture,
-    outcome: CuaStageActionOutcome): Promise<CuaStageActionProof> {
+    outcome: CuaStageActionOutcome, identity?: CuaAgentCursorIdentity): Promise<CuaStageActionProof> {
     try {
       // Keep the target observation in the parent app's coordinate space. The
       // app capture also carries any still-owned popup images; a popup-local
       // frame is never mislabeled as an app-window frame after an action.
-      const parentCapture = await withRegisteredWindow(name, async ({ capture }) => stageCapture(await capture(), now));
+      const parentCapture = await withRegisteredWindow(name, async ({ capture }) => stageCapture(await capture(), now), identity);
       return { capture: parentCapture, captureScope: "app", outcome: { ...outcome,
         summary: [outcome.summary, "The parent app and its current owned popups were recaptured. Inspect the requested filename, any conflict prompt, and the saved result separately."].filter(Boolean).join(" ") } };
     } catch {
@@ -3093,7 +3258,7 @@ async function driverInputAction(name: string, args: Record<string, unknown>, fa
     });
   }
 
-  async function clickPopup(name: string, x: number, y: number, options: CuaDesktopClickOptions = {}): Promise<CuaStageActionProof> {
+  async function clickPopup(name: string, x: number, y: number, options: CuaDesktopClickOptions = {}, identity?: CuaAgentCursorIdentity): Promise<CuaStageActionProof> {
     return withRegisteredPopup(name, async ({ driver, session, pid, popupWindowId, capture }) => {
       const before = await capture();
       if (!validPoint(x, y, before)) throw new DesktopInputNotDispatchedError("Click coordinates must fall inside the current popup window snapshot.");
@@ -3115,11 +3280,11 @@ async function driverInputAction(name: string, args: Record<string, unknown>, fa
             });
           }),
       });
-      return captureAfterPopupDispatch(name, before, outcome);
-    });
+      return captureAfterPopupDispatch(name, before, outcome, identity);
+    }, options.visualFrameId);
   }
 
-  async function pressKeyPopup(name: string, key: string, options: CuaStageInputOptions = {}): Promise<CuaStageActionProof> {
+  async function pressKeyPopup(name: string, key: string, options: CuaStageInputOptions = {}, identity?: CuaAgentCursorIdentity): Promise<CuaStageActionProof> {
     return withRegisteredPopup(name, async ({ driver, session, pid, popupWindowId, capture }) => {
       const before = await capture();
       const outcome = await driverInputAction("press_key", {
@@ -3128,11 +3293,11 @@ async function driverInputAction(name: string, args: Record<string, unknown>, fa
         preferForeground: options.confirmFocusForeground, deliveryMode: options.deliveryMode, signal: options.signal,
         nativeForeground: nativeStageInput(pid, popupWindowId, () => manager.sendKeyCombo(pid, popupWindowId.toString(), [key])),
       });
-      return captureAfterPopupDispatch(name, before, outcome);
-    });
+      return captureAfterPopupDispatch(name, before, outcome, identity);
+    }, options.visualFrameId);
   }
 
-  async function hotkeyPopup(name: string, keys: string[], options: CuaStageInputOptions = {}): Promise<CuaStageActionProof> {
+  async function hotkeyPopup(name: string, keys: string[], options: CuaStageInputOptions = {}, identity?: CuaAgentCursorIdentity): Promise<CuaStageActionProof> {
     return withRegisteredPopup(name, async ({ driver, session, pid, popupWindowId, capture }) => {
       const before = await capture();
       const outcome = await driverInputAction("hotkey", {
@@ -3141,11 +3306,11 @@ async function driverInputAction(name: string, args: Record<string, unknown>, fa
         preferForeground: options.confirmFocusForeground, deliveryMode: options.deliveryMode, signal: options.signal,
         nativeForeground: nativeStageInput(pid, popupWindowId, () => manager.sendKeyCombo(pid, popupWindowId.toString(), keys)),
       });
-      return captureAfterPopupDispatch(name, before, outcome);
-    });
+      return captureAfterPopupDispatch(name, before, outcome, identity);
+    }, options.visualFrameId);
   }
 
-  async function typeTextPopup(name: string, text: string, options: CuaStageTextOptions = {}): Promise<CuaStageActionProof> {
+  async function typeTextPopup(name: string, text: string, options: CuaStageTextOptions = {}, identity?: CuaAgentCursorIdentity): Promise<CuaStageActionProof> {
     if (typeof text !== "string" || text.length < 1 || text.length > MAX_TEXT_ACTION_LENGTH || /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/.test(text)) {
       throw new DesktopInputNotDispatchedError(`Text must contain 1–${MAX_TEXT_ACTION_LENGTH} characters and no control characters.`);
     }
@@ -3216,8 +3381,8 @@ async function driverInputAction(name: string, args: Record<string, unknown>, fa
           nativeForeground: nativeStageInput(pid, popupWindowId, () => manager.sendText(pid, popupWindowId.toString(), text)),
           signal: options.signal });
       }
-      return captureAfterPopupDispatch(name, before, outcome);
-    });
+      return captureAfterPopupDispatch(name, before, outcome, identity);
+    }, options.visualFrameId);
   }
 
   async function saveAs(name: string, requestedPath: string, options: {
@@ -3454,7 +3619,7 @@ async function driverInputAction(name: string, args: Record<string, unknown>, fa
     return withRegisteredPopup(name, async ({ capture }) => capture());
   }
 
-  async function describePopupTarget(name: string, x: number, y: number): Promise<CuaStageTargetDescription | undefined> {
+  async function describePopupTarget(name: string, x: number, y: number, visualFrameId?: string): Promise<CuaStageTargetDescription | undefined> {
     if (!Number.isSafeInteger(x) || !Number.isSafeInteger(y) || x < 0 || y < 0) {
       throw new DesktopInputNotDispatchedError("Popup target coordinates must be non-negative whole popup-snapshot pixels; no input was sent.", "target-identity");
     }
@@ -3491,7 +3656,7 @@ async function driverInputAction(name: string, args: Record<string, unknown>, fa
           height: hit.rect.height * image.height / bounds.height,
         },
       };
-    });
+    }, visualFrameId);
   }
 
   /**
@@ -3541,11 +3706,11 @@ async function driverInputAction(name: string, args: Record<string, unknown>, fa
       throw new DesktopInputNotDispatchedError(`Text must contain 1–${MAX_TEXT_ACTION_LENGTH} characters and no control characters.`);
     }
     const delayMs = normalizeTypeDelayMs(options.delayMs);
-    return withRegisteredWindow(name, async ({ driver, sdk, session, pid, windowId, capture: captureWindow, elementAtPoint, elementByToken }) => {
+    return withRegisteredWindow(name, async ({ driver, sdk, session, pid, windowId, visualInputFrame, capture: captureWindow, elementAtPoint, elementByToken }) => {
       // Same reasoning as click()/drag()/scroll(): this step only ever uses
       // geometry (field/point mapping, screen reprojection), never pixels.
-      const rect = await timed("target-resolution", () => manager.windowRect(pid, windowId.toString()), { detail: "source=window-rect" });
-      const before: CuaStageWindowFrame = { dataUrl: "", width: rect.width, height: rect.height, windowBounds: rect };
+      const before: CuaStageWindowFrame = options.mode === "replace" ? await visualInputFrame(options.visualFrameId) : await manager.windowRect(pid, windowId.toString())
+        .then(rect => ({ dataUrl: "", width: rect.width, height: rect.height, windowBounds: rect }));
       // "replace" mode never actually replaced anything -- it discarded the
       // remembered field and fell through to the generic append path
       // (`type_text`), even though the schema requires an exact point for it and
@@ -3638,11 +3803,8 @@ async function driverInputAction(name: string, args: Record<string, unknown>, fa
   }
 
   async function scroll(name: string, xInput: number | undefined, yInput: number | undefined, direction: "up" | "down", cursorIdentity?: CuaAgentCursorIdentity, options: CuaStageScrollOptions = {}): Promise<CuaStageActionProof> {
-    return withRegisteredWindow(name, async ({ driver, sdk, session, pid, windowId, capture: captureWindow }) => {
-      // Same reasoning as click() and drag(): only geometry is needed before
-      // dispatch here, never pixels.
-      const rect = await timed("target-resolution", () => manager.windowRect(pid, windowId.toString()), { detail: "source=window-rect" });
-      const before: CuaStageWindowFrame = { dataUrl: "", width: rect.width, height: rect.height, windowBounds: rect };
+    return withRegisteredWindow(name, async ({ driver, sdk, session, pid, windowId, visualInputFrame, capture: captureWindow }) => {
+      const before = await visualInputFrame(options.visualFrameId);
       // A scroll targets one already-exact window; unlike a click or a drag,
       // there is nothing ambiguous about defaulting to its center when no
       // point was given -- scrolling the window itself is what was meant.
@@ -3651,7 +3813,7 @@ async function driverInputAction(name: string, args: Record<string, unknown>, fa
       const amount = Math.min(50, Math.max(1, Math.round(options.amount ?? 3)));
       if (!validPoint(x, y, before)) throw new DesktopInputNotDispatchedError("Scroll coordinates must fall inside the current stage window snapshot.");
       if (cursorIdentity) await moveAndVerifyCursor({ session, pid, windowId }, x, y, before);
-      const screen = await localToScreenPoint(pid, windowId, x, y, before.width, before.height, before.windowBounds);
+      const screen = await localToScreenPoint(pid, windowId, x, y, before.width, before.height, before.windowBounds, true);
       const outcome = await driverInputAction("scroll", {
         pid, window_id: Number(windowId), x, y,
         direction, by: "line", amount, session,
@@ -3667,12 +3829,8 @@ async function driverInputAction(name: string, args: Record<string, unknown>, fa
   }
 
   async function drag(name: string, fromX: number, fromY: number, toX: number, toY: number, cursorIdentity?: CuaAgentCursorIdentity, options: CuaStageDragOptions = {}): Promise<CuaStageActionProof> {
-    return withRegisteredWindow(name, async ({ driver, sdk, session, pid, windowId, capture: captureWindow }) => {
-      // Same reasoning as click(): drag's pre-dispatch step only needs
-      // geometry to bounds-check both endpoints and reproject them to screen
-      // space, never pixels.
-      const rect = await timed("target-resolution", () => manager.windowRect(pid, windowId.toString()), { detail: "source=window-rect" });
-      const before: CuaStageWindowFrame = { dataUrl: "", width: rect.width, height: rect.height, windowBounds: rect };
+    return withRegisteredWindow(name, async ({ driver, sdk, session, pid, windowId, visualInputFrame, capture: captureWindow }) => {
+      const before = await visualInputFrame(options.visualFrameId);
       if (!validPoint(fromX, fromY, before) || !validPoint(toX, toY, before)) {
         throw new DesktopInputNotDispatchedError("Both drag points must fall inside the current stage window snapshot.");
       }
@@ -3683,8 +3841,8 @@ async function driverInputAction(name: string, args: Record<string, unknown>, fa
       }, "Cua Driver could not drag in the registered stage window.", {
         preferForeground: options.confirmFocusForeground, deliveryMode: options.deliveryMode, signal: options.signal,
         nativeForeground: nativeStageInput(pid, windowId, async () => {
-            const fromScreen = await localToScreenPoint(pid, windowId, fromX, fromY, before.width, before.height, before.windowBounds);
-            const toScreen = await localToScreenPoint(pid, windowId, toX, toY, before.width, before.height, before.windowBounds);
+            const fromScreen = await localToScreenPoint(pid, windowId, fromX, fromY, before.width, before.height, before.windowBounds, true);
+            const toScreen = await localToScreenPoint(pid, windowId, toX, toY, before.width, before.height, before.windowBounds, true);
             await manager.sendDrag(pid, windowId.toString(), fromScreen.x, fromScreen.y, toScreen.x, toScreen.y,
               options.durationMs ?? 500, cursorIdentity ? dragCursorProgress(session, options.signal) : undefined);
           }),
@@ -3808,8 +3966,8 @@ async function driverInputAction(name: string, args: Record<string, unknown>, fa
   }
 
   async function scrollElement(name: string, ref: string, direction: "up" | "down" | "left" | "right",
-    cursorIdentity?: CuaAgentCursorIdentity, options: CuaStageInputOptions & { granularity?: "small" | "large" } = {}): Promise<CuaStageActionProof> {
-    return withRegisteredWindow(name, async ({ driver, sdk, session, pid, windowId, captureFrame, capture: captureWindow, elementByToken }) => {
+    cursorIdentity?: CuaAgentCursorIdentity, options: CuaStageInputOptions & { granularity?: "small" | "large"; captureOnSuccess?: boolean } = {}): Promise<CuaStageActionProof> {
+    return withRegisteredWindow(name, async ({ driver, sdk, session, pid, windowId, captureFrame, capture: captureWindow, readStructure, elementByToken }) => {
       assertNotAbortedBeforeInput(options.signal);
       const selected = await elementByToken(ref, { role: options.expectedRole, label: options.expectedLabel });
       if (!selected?.nativeElement || selected.element.enabled === false) {
@@ -3833,7 +3991,7 @@ async function driverInputAction(name: string, args: Record<string, unknown>, fa
             : semantic.moved === false
               ? `UI Automation accepted the ${direction} scroll request but reported no position change (${before === null || before === undefined ? "previous position unavailable" : `previous position ${before.toFixed(1)}%`}; ${progress}). Treat this as a boundary or provider no-op and inspect the refreshed view before continuing.`
               : `UI Automation accepted one ${direction} scroll request; ${progress} could not be confirmed. Inspect the refreshed view before continuing.`;
-          return { capture: stageCapture(await captureWindow(), now), outcome: {
+          return { capture: options.captureOnSuccess === false ? await captureWithStructure(() => readStructure(true), now) : stageCapture(await captureWindow(), now), outcome: {
             status: semantic.moved === true ? "confirmed" : semantic.moved === false ? "partial" : "unverified", summary,
           } };
         }
@@ -3842,6 +4000,9 @@ async function driverInputAction(name: string, args: Record<string, unknown>, fa
         }
       }
 
+      if (options.semanticOnly) {
+        throw new DesktopInputNotDispatchedError("The observed control no longer exposes semantic scrolling; re-observe before choosing another input method.", "target-identity");
+      }
       // A visible wheel fallback is only used when this container does not
       // implement ScrollPattern. Keep it to one notch so each task-stage call
       // is a bounded movement followed by a fresh capture; the model can then
@@ -3868,8 +4029,8 @@ async function driverInputAction(name: string, args: Record<string, unknown>, fa
   }
 
   async function replaceElement(name: string, ref: string, text: string, cursorIdentity?: CuaAgentCursorIdentity,
-    options: CuaStageInputOptions & { expectedRole?: string; expectedLabel?: string } = {}): Promise<CuaStageActionProof> {
-    return withRegisteredWindow(name, async ({ driver, sdk, session, pid, windowId, captureFrame, capture: captureWindow, elementByToken }) => {
+    options: CuaStageInputOptions & { expectedRole?: string; expectedLabel?: string; captureOnSuccess?: boolean } = {}): Promise<CuaStageActionProof> {
+    return withRegisteredWindow(name, async ({ driver, sdk, session, pid, windowId, captureFrame, capture: captureWindow, readStructure, elementByToken }) => {
       assertNotAbortedBeforeInput(options.signal);
       const selected = await elementByToken(ref, { role: options.expectedRole, label: options.expectedLabel });
       const identityUsable = Boolean(selected?.element.elementToken) && selected?.element.enabled !== false;
@@ -3889,8 +4050,9 @@ async function driverInputAction(name: string, args: Record<string, unknown>, fa
           if (cursorIdentity && semantic.valueConfirmed) {
             await showVerifiedEdit(session, selected!.screenRect, semantic.editPoint);
           }
+          const structureFirst = options.captureOnSuccess !== true;
           return {
-            capture: stageCapture(await captureWindow(), now),
+            capture: structureFirst ? await captureWithStructure(() => readStructure(true, true), now) : stageCapture(await captureWindow(), now),
             outcome: { status: "unverified", summary: "Native UI Automation set the exact observed value; the refreshed window capture is the separate effect check." },
           };
         }
@@ -3987,15 +4149,15 @@ async function driverInputAction(name: string, args: Record<string, unknown>, fa
 
   async function scrollDelta(name: string, xInput: number | undefined, yInput: number | undefined, deltaX: number, deltaY: number, unit: "pixel" | "line" | "page", cursorIdentity?: CuaAgentCursorIdentity, options: CuaStageScrollOptions = {}): Promise<CuaStageActionProof> {
     const scroll = scrollDeltaAmount(deltaX, deltaY, unit);
-    return withRegisteredWindow(name, async ({ driver, sdk, session, pid, windowId, captureFrame, capture: captureWindow }) => {
-      const before = await captureFrame();
+    return withRegisteredWindow(name, async ({ driver, sdk, session, pid, windowId, visualInputFrame, capture: captureWindow }) => {
+      const before = await visualInputFrame(options.visualFrameId);
       // Same reasoning as scroll(): this targets one already-exact window,
       // so an omitted point defaults to its center rather than being required.
       const x = xInput ?? Math.floor(before.width / 2);
       const y = yInput ?? Math.floor(before.height / 2);
       if (!validPoint(x, y, before)) throw new DesktopInputNotDispatchedError("Scroll coordinates must fall inside the current stage window snapshot.");
       if (cursorIdentity) await moveAndVerifyCursor({ session, pid, windowId }, x, y, before);
-      const screen = await localToScreenPoint(pid, windowId, x, y, before.width, before.height, before.windowBounds);
+      const screen = await localToScreenPoint(pid, windowId, x, y, before.width, before.height, before.windowBounds, true);
       const signedAmount = (scroll.direction === "up" || scroll.direction === "right") ? scroll.amount : -scroll.amount;
       const axis = (scroll.direction === "left" || scroll.direction === "right") ? "horizontal" : "vertical";
       const outcome = await driverInputAction("scroll", {
@@ -4208,10 +4370,12 @@ async function driverInputAction(name: string, args: Record<string, unknown>, fa
     cursorSessionNames.clear();
     cursorOverlayPresentations.clear();
     desktopInputTargets.clear();
+    desktopCaptures.clear();
+    appVisualFrames.clear();
     await cursorOverlayHost?.close().catch(() => undefined);
   }
 
-  return { capture, readStructure, readElementValue, readDesktopStructure, describeTarget, describeElementTarget, valueMutationRegion, observedValueMutationRegions, showAgentCursor, sayAgentCursor, moveCursor, listWindows, listVisibleWindows, click, typeText, scroll, scrollDelta, scrollElement, drag,
+  return { capture, readStructure, inspectSubtree, readElementValue, readDesktopStructure, describeTarget, describeElementTarget, valueMutationRegion, observedValueMutationRegions, showAgentCursor, sayAgentCursor, moveCursor, listWindows, listVisibleWindows, click, typeText, scroll, scrollDelta, scrollElement, drag,
     clickElement, replaceElement, appendElement, windowFrame, snapWindow, windowState, focusWindow, systemControl, invokeMenu, clipboardRead, clipboardWrite,
     captureDesktop, describeDesktopTarget, moveDesktopCursor, clickDesktop, typeTextDesktop, scrollDesktop, scrollDeltaDesktop, dragDesktop,
     pressKey, hotkey, pressKeyDesktop, hotkeyDesktop, closeAgentCursor, shutdown,

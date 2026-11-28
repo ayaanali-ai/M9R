@@ -22,7 +22,7 @@ import type { VerifiedIdentity } from "./identity-core";
 import type { WebBrokerClient } from "./web-broker-client";
 import { createPageNotesStore, type PageNotesStore } from "./page-notes-store";
 import { workingContextSchema } from "./task-working-context";
-import { isStageAppReference } from "./task-stage-apps";
+import { explicitlyRequiresExistingWindow, isStageAppReference } from "./task-stage-apps";
 import type { NetworkCoreClient } from "./network-core-client";
 import { registerNetworkCoreTools } from "./network-core-mcp-tools";
 import type { ConnectionBinding } from "./mcp-connection-core";
@@ -825,16 +825,23 @@ export function createM9rMcpServer(deps: McpServerDeps): McpServer {
     return { content: [{ type: "text", text: JSON.stringify(asset) }] };
   });
   server.registerTool("m9r_stage_app", {
-    description: "Stage mode defaults to owner-preview. In owner-preview, launch may open an installed app or restore the existing personal browser, selects and verifies the exact app window, and may focus it when interaction requires it. IMPORTANT: with mode=background, operation=launch is attach-only despite its legacy name: it selects and binds exactly one matching app window that is already open, without starting, presenting, or focusing an app. It refuses when there are zero or multiple matches. Use this background operation to select an existing window before m9r_stage_action; do not skip it just because the operation is named launch. Background actions use supported UI Automation routes without taking focus; physical-input-only actions are refused. M9R does not create, switch, or move Windows Task View desktops. Use m9r_stage_action for explicitly requested desktop icon clicks.",
-    inputSchema: { ...AUTH_FIELD, taskId: z.string().regex(/^T[0-9]{1,12}$/).optional().describe("Omit to use this session's current pending task."), operation: z.enum(["launch", "discard"]).describe("Use launch with mode=background to attach/select one exact existing app window without starting it; mode=owner-preview is the path that may open a new app."), mode: z.enum(["background", "owner-preview"]).default("owner-preview").describe("Background never starts or focuses an app; it only selects a unique matching existing window."), appId: STAGE_APP_REF.optional().describe("For background selection, the app to match against the currently open windows."), operationId: z.string().regex(/^[a-zA-Z0-9._:-]{1,128}$/).optional() },
+    description: "Use operation=select when the user wants an already-open app or window. Owner-preview may restore and focus the exact selected existing window. Background attaches to one unambiguous existing window without activating it. Select never launches, and refuses if it cannot resolve one exact window. Operation=launch in owner-preview may open a new window or reuse the existing one. Background actions use supported UI Automation routes without taking focus. M9R does not create, switch, or move Windows Task View desktops.",
+    inputSchema: { ...AUTH_FIELD, taskId: z.string().regex(/^T[0-9]{1,12}$/).optional().describe("Omit to use this session's current pending task."), operation: z.enum(["select", "launch", "discard"]), mode: z.enum(["background", "owner-preview"]).optional().describe("Defaults to owner-preview. Use background to attach without activation."), appId: STAGE_APP_REF.optional().describe("The app to select or launch."), operationId: z.string().regex(/^[a-zA-Z0-9._:-]{1,128}$/).optional() },
   }, async ({ token, taskId: requestedTaskId, operation, mode, appId, operationId: requestedOperationId }, extra) => {
     const { identity, token: authToken } = await authenticate(token);
     const taskId = resolveTaskId(identity, requestedTaskId);
-    if ((operation === "launch") !== (appId !== undefined)) throw new Error("Launch requires an app ID; discard takes no app ID.");
-    const operationId = operation === "launch"
+    if ((operation !== "discard") !== (appId !== undefined)) throw new Error("Select and launch require an app ID. Discard takes no app ID.");
+    const assignedGoal = deps.store.getTask(taskId)?.goal ?? "";
+    if (operation === "launch" && explicitlyRequiresExistingWindow(assignedGoal)) {
+      const result = { ok: false, error: "The assigned task explicitly requires an already-open app, window, or tab. No app was launched. Use operation=select and continue in that existing target; create a new tab inside it only if the task asks for one." };
+      return { content: [{ type: "text" as const, text: JSON.stringify(result) }], isError: true };
+    }
+    const stageMode = mode ?? "owner-preview";
+    const operationId = operation !== "discard"
       ? (requestedOperationId ?? createHash("sha256").update(`${operationNamespace}\0stage-app\0${String(extra.requestId)}`).digest("hex"))
       : undefined;
-    const result = deps.web?.taskStageApp ? await deps.web.taskStageApp(authToken, taskId, appId, mode, operationId)
+    const result = deps.web?.taskStageApp ? await deps.web.taskStageApp(authToken, taskId, appId, stageMode, operationId,
+      operation === "select" ? { selectExisting: true } : undefined)
       : { ok: false, error: "The owner-launched stage broker is unavailable." };
     return { content: [{ type: "text" as const, text: JSON.stringify(result) }], isError: !result.ok };
   });
@@ -917,6 +924,7 @@ export function createM9rMcpServer(deps: McpServerDeps): McpServer {
           ...(translatedAction.view ? { view: translatedAction.view } : {}), ...(translatedAction.confirmFocusForeground ? { confirmFocusForeground: true } : {}) }
       : translatedAction.kind === "press_key" ? (({ modifiers, ...keyAction }) => keyAction)(translatedAction)
       : (translatedAction.kind === "append_element" || translatedAction.kind === "click_element") && includeScreenshot === true ? { ...translatedAction, captureOnSuccess: true }
+      : translatedAction.kind === "replace_element" && includeScreenshot === true ? { ...translatedAction, captureOnSuccess: true }
       : translatedAction;
     const response = deps.web?.taskStageAction
       ? await deps.web.taskStageAction(authToken, taskId, dispatchAction, mode ?? reference?.mode, operationId,
@@ -931,7 +939,7 @@ export function createM9rMcpServer(deps: McpServerDeps): McpServer {
     const deliverScreenshot = !response.ok || (includeScreenshot ?? !verifiedAppend);
     const content: Array<{ type: "text"; text: string } | { type: "image"; data: string; mimeType: string }> = [
       { type: "text", text: JSON.stringify(!deliverScreenshot
-        ? { ...response, imageDelivery: { status: "not-requested" } } : response, (key, value) => key === "dataUrl" ? undefined : value) },
+        ? { ...response, imageDelivery: { status: "not-requested" } } : response, (key, value) => key === "dataUrl" || key === "captureId" ? undefined : value) },
     ];
     if (deliverScreenshot && capture?.dataUrl?.startsWith("data:image/png;base64,")) content.push({ type: "image", data: capture.dataUrl.slice("data:image/png;base64,".length), mimeType: "image/png" });
     for (const popup of deliverScreenshot ? capture?.ownedPopups ?? [] : []) if (popup.dataUrl?.startsWith("data:image/png;base64,")) {

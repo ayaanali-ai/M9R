@@ -48,7 +48,7 @@ export interface WebBrokerClient {
     answerTaskId?: string;
     answerDelivery?: "queued" | "explicit-reply-queued" | "depth-limit" | "missing-sender-session" | "capacity" | "not-applicable" | "conflict";
   }>;
-  taskStageApp?(token: string, taskId: string, appId?: string, mode?: TaskStageMode, operationId?: string): Promise<StageClientResult>;
+  taskStageApp?(token: string, taskId: string, appId?: string, mode?: TaskStageMode, operationId?: string, options?: { selectExisting?: boolean }): Promise<StageClientResult>;
   taskStageAction?(token: string, taskId: string, action: unknown, mode?: TaskStageMode, operationId?: string, expectedMutationRevision?: number): Promise<StageClientResult>;
   prepareTaskStage?(token: string, taskId: string, mode?: TaskStageMode, timeoutMs?: number, options?: { bindForeground?: boolean }): Promise<{ ok: boolean; stage?: unknown; error?: string }>;
   /** Best-effort delivery-time cursor prime; never blocks the task transport. */
@@ -279,10 +279,11 @@ export function createWebBrokerClient(options: WebBrokerClientOptions): WebBroke
         answerDelivery?: "queued" | "explicit-reply-queued" | "depth-limit" | "missing-sender-session" | "capacity" | "not-applicable" | "conflict";
       }>({ ownerPipePath: options.ownerPipePath, body: { action: "result", token, taskId, summary, ...(completion ? { completion } : {}), ...(handledPeerTaskIds?.length ? { handledPeerTaskIds } : {}), ...(replyMessageId ? { replyMessageId } : {}) } });
     },
-    async taskStageApp(token, taskId, appId, mode = "owner-preview", operationId) {
+    async taskStageApp(token, taskId, appId, mode = "owner-preview", operationId, stageOptions) {
       return taskStageRequest({ fetchImpl: doFetch, keyPath: options.keyPath, ownerPipePath: options.ownerPipePath,
         url: `${baseUrl}/web/stage/${appId === undefined ? "close" : "launch"}`,
-        body: { token, taskId, mode, ...(appId === undefined ? {} : { appId }), ...(operationId ? { operationId } : {}) },
+        body: { token, taskId, mode, ...(appId === undefined ? {} : { appId }), ...(operationId ? { operationId } : {}),
+          ...(stageOptions?.selectExisting && appId !== undefined ? { selectExisting: true } : {}) },
         timeoutMs: 70_000, ...(operationId ? { operationId } : {}) });
     },
     async taskStageAction(token, taskId, action, mode, operationId, expectedMutationRevision) {

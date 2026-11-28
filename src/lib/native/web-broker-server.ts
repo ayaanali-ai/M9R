@@ -175,7 +175,7 @@ function readBody(req: IncomingMessage): Promise<string | null> {
 export interface WebBrokerServerOptions {
   /** Owner-hosted, task-authorized desktop preparation; absent means desktop access is unavailable. */
   taskStages?: { prepare(token: string, taskId: string, mode?: "background" | "owner-preview", options?: { bindForeground?: boolean }): Promise<unknown>; act?(token: string, taskId: string, action: unknown, mode?: "background" | "owner-preview", operationId?: string, expectedMutationRevision?: number): Promise<unknown>;
-    launch?(token: string, taskId: string, appId: string, mode?: "background" | "owner-preview", operationId?: string): Promise<unknown>; closeApp?(token: string, taskId: string, mode?: "background" | "owner-preview"): Promise<unknown>;
+    launch?(token: string, taskId: string, appId: string, mode?: "background" | "owner-preview", operationId?: string, options?: { selectExisting?: boolean }): Promise<unknown>; closeApp?(token: string, taskId: string, mode?: "background" | "owner-preview"): Promise<unknown>;
     primeCursor?(token: string, taskId: string): Promise<unknown>;
     primeCursorForOwner?(taskId: string): Promise<unknown> };
   /** The owner process applies narrowly scoped MCP mutations after verifying the per-session token. */
@@ -709,7 +709,7 @@ export async function startWebBroker(options: WebBrokerServerOptions): Promise<{
           || !options.taskStages?.primeCursorForOwner) return { status: 503, body: { ok: false, error: "Task cursor presentation is unavailable on this broker." } };
         return { status: 200, body: { ok: true, result: await options.taskStages.primeCursorForOwner(value.taskId) } };
       }
-      const extraFields = path.endsWith("/launch") ? ["appId", "operationId"] : path.endsWith("/action") ? ["action", "operationId", "expectedMutationRevision"] : path.endsWith("/prepare") ? ["bindForeground"] : [];
+      const extraFields = path.endsWith("/launch") ? ["appId", "operationId", "selectExisting"] : path.endsWith("/action") ? ["action", "operationId", "expectedMutationRevision"] : path.endsWith("/prepare") ? ["bindForeground"] : [];
       const fields = path.endsWith("/prime-cursor") ? ["token", "taskId"] : ["token", "taskId", "mode", ...extraFields];
       if (!agentStagePaths.has(path) || Object.keys(value).some((key) => !fields.includes(key))
         || typeof value.token !== "string" || value.token.length > 128
@@ -730,13 +730,14 @@ export async function startWebBroker(options: WebBrokerServerOptions): Promise<{
         throw new Error("Invalid stage request.");
       }
       const kind = value.action && typeof value.action === "object" && !Array.isArray(value.action) ? (value.action as { kind?: unknown }).kind : undefined;
-      const requiresReceipt = path.endsWith("/launch") || (path.endsWith("/action") && !["capture", "read_structure", "window_status", "stop"].includes(String(kind)));
+      const requiresReceipt = path.endsWith("/launch") || (path.endsWith("/action") && !["capture", "read_structure", "inspect_subtree", "read_value", "window_status", "stop"].includes(String(kind)));
       if (requiresReceipt && typeof value.operationId !== "string") return { status: 409, body: { ok: false,
         error: "This M9R MCP runtime does not send desktop-operation receipts. Update the M9R engine before sending desktop input; no action was dispatched." } };
       if (path.endsWith("/launch")) {
-        if (!isStageAppReference(value.appId)) throw new Error("Invalid stage request.");
+        if (!isStageAppReference(value.appId) || (value.selectExisting !== undefined && value.selectExisting !== true)) throw new Error("Invalid stage request.");
         if (!options.taskStages.launch) return unavailable();
-        return { status: 200, body: { ok: true, result: await options.taskStages.launch(value.token, value.taskId, value.appId, mode, value.operationId as string | undefined) } };
+        return { status: 200, body: { ok: true, result: await options.taskStages.launch(value.token, value.taskId, value.appId, mode,
+          value.operationId as string | undefined, value.selectExisting === true ? { selectExisting: true } : undefined) } };
       }
       if (path.endsWith("/close")) {
         if (!options.taskStages.closeApp) return unavailable();

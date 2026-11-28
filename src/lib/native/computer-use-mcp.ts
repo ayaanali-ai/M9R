@@ -28,6 +28,7 @@ import { requestedActionDelivery, selectActionDelivery, selectComputerUseRoute, 
 import type { VerifiedIdentity } from "./identity-core";
 import type { ComputerOperationInput, LocalStore, StageOperationClaim } from "./local-store";
 import type { StageClientResult, WebBrokerClient } from "./web-broker-client";
+import type { TaskStageAction } from "./task-stage-actions";
 
 const MAX_PUBLIC_CONTROLS = 2_000;
 const MAX_TARGETS = 256;
@@ -67,6 +68,27 @@ function computerUseSystemCapability(control: "display_brightness" | "output_aud
     case "output_audio": return "system.output-audio";
     case "microphone": return "system.microphone";
   }
+}
+
+function systemControlEvidence(action: Extract<ComputerUseAction, { kind: "system_control" }>,
+  result: Record<string, unknown> | undefined, observedAt: number): ComputerUseResult["systemControl"] {
+  if (!result || result.control !== action.control) return undefined;
+  if (action.control === "media") {
+    return result.dispatched === true && result.action === action.action
+      && (action.action === "play_pause" || action.action === "next" || action.action === "previous")
+      ? { control: "media", action: action.action, verification: "write-dispatched", observedAt } : undefined;
+  }
+  const level = result.level;
+  if (typeof level !== "number" || !Number.isInteger(level) || level < 0 || level > 100) return undefined;
+  if (action.control === "display_brightness") {
+    if (action.action === "get" || result.confirmed === true) {
+      return { control: action.control, level, verification: "readback", observedAt };
+    }
+    return result.verification === "write-dispatched"
+      ? { control: action.control, requestedLevel: level, verification: "write-dispatched", observedAt } : undefined;
+  }
+  if (typeof result.muted !== "boolean" || (action.action !== "get" && result.confirmed !== true)) return undefined;
+  return { control: action.control, level, muted: result.muted, verification: "readback", observedAt };
 }
 
 function computerUseDeliveryProfile(action: ComputerUseAction): {
@@ -134,7 +156,7 @@ function buildInputSchemas(authField: ComputerUseMcpDeps["authField"]) {
       target: z.enum(COMPUTER_USE_OBSERVE_TARGETS),
       taskId: z.string().regex(/^T[0-9]{1,12}$/).optional(),
       mode: z.enum(["owner-preview", "background"]).optional().describe("Omit to observe the current task's selected background app when available."),
-      representation: z.enum(["structured", "visual"]).optional().describe("App windows default to structured accessibility; desktop targets default to a bounded composite of visible windows and controls. Request visual when pixels are the intended route; incomplete structure carries the same-capture visual fallback."),
+      representation: z.enum(["structured", "visual"]).optional().describe("App windows default to structured accessibility; desktop targets default to a bounded composite of visible windows and controls. Request visual when pixels are needed. Incomplete structure is reported as partial or unavailable; it does not prove a control or content is absent."),
       bindForeground: z.boolean().optional().describe("For app-window observations, bind the actual visible foreground window before reading it; this never activates or moves a window."),
       tab: z.string().min(1).max(40).optional(),
     },
@@ -173,6 +195,7 @@ interface DesktopControl {
   enabled?: boolean;
   selected?: boolean;
   actions?: string[];
+  scrollAxes?: { horizontal: boolean; vertical: boolean };
   canReplaceValue?: boolean;
   focused?: boolean;
   rect?: { x: number; y: number; width: number; height: number };
@@ -180,7 +203,8 @@ interface DesktopControl {
 
 type TargetContext =
   | { kind: "desktop"; taskId: string; mode: "owner-preview" | "background"; view: "desktop" | "app"; representation: "structured" | "visual";
-      structureStatus?: string; width: number; height: number; controls: Map<string, DesktopControl>; inputSelectionConfirmed: boolean }
+      structureStatus?: string; width: number; height: number; visualFrameId?: string;
+      popupFrame?: { id: string; width: number; height: number }; controls: Map<string, DesktopControl>; inputSelectionConfirmed: boolean }
   | { kind: "browser"; taskId: string; tab?: string; browserInstanceId?: string; tabId?: string; structureStatus?: string; url?: string; title?: string; text?: string; elements: Map<string, BrowserElement> };
 
 interface TargetRecord {
@@ -575,32 +599,26 @@ function withComputerUseTelemetry<Args>(
 }
 
 function capabilitiesForDesktop(controls: readonly DesktopControl[], view: "desktop" | "app", inputSelectionConfirmed: boolean,
-  representation: "structured" | "visual", structureStatus?: string): ComputerUseCapability[] {
+  hasCapture: boolean, structureStatus?: string): ComputerUseCapability[] {
   const semanticControls = controls.filter((control) => control.enabled !== false && control.stageRef
     && control.actions?.some((action) => /^(?:click|invoke|press|expand|toggle|select)$/i.test(action)));
   const visualControls = controls.filter((control) => control.enabled !== false && control.rect);
-  // Point click, drag, middle click, and scroll all dispatch by coordinate
-  // through the native input path -- they never depend on a screenshot/visual
-  // representation, only on having a desktop/app surface at all. Gating them
-  // off whenever structure reading happened to succeed completely took away
-  // ordinary input capabilities (e.g. scroll, right-click, drag) for the exact
-  // observations where the agent has the most complete picture of the screen.
-  const visualAvailable = representation === "visual" || structureStatus === "complete" || structureStatus === "partial"
-    || structureStatus === "unknown" || structureStatus === "unavailable" || structureStatus === "not-requested";
+  // Exact-window semantic actions use UIA refs. Coordinate actions need fresh
+  // dimensions from a capture; a complete structure-only tree is not a pixel map.
+  const coordinateRoute = hasCapture;
   const accessibleAvailable = structureStatus === "complete" || structureStatus === "partial"
     || (structureStatus === undefined && controls.some((control) => Boolean(control.stageRef)));
   return [
     "observe.screenshot",
     ...(accessibleAvailable ? ["observe.accessibility" as const] : []),
-    ...(visualAvailable ? ["input.click.point" as const] : []),
-    ...(semanticControls.length || visualControls.length ? ["input.click.element" as const] : []),
-    ...(view === "app" && visualAvailable ? [
+    ...(coordinateRoute ? ["input.click.point" as const] : []),
+    ...((view === "app" && semanticControls.length) || (coordinateRoute && visualControls.length) ? ["input.click.element" as const] : []),
+    ...(view === "app" && hasCapture ? [
       "input.click.right" as const,
       "input.click.double.point" as const,
       ...(visualControls.length ? ["input.click.double.element" as const] : []),
     ] : []),
-    ...(visualAvailable ? ["input.click.middle" as const] : []),
-    ...(visualAvailable ? ["input.drag" as const, "input.drag.duration" as const] : []),
+    ...(coordinateRoute ? ["input.click.middle" as const, "input.drag" as const, "input.drag.duration" as const] : []),
     ...(view === "app" || inputSelectionConfirmed ? ["input.key" as const] : []),
     ...(inputSelectionConfirmed ? ["input.text.insert" as const] : []),
     // Only an exact, already-registered app window can take a single
@@ -612,10 +630,19 @@ function capabilitiesForDesktop(controls: readonly DesktopControl[], view: "desk
     "system.media" as const,
     "system.microphone" as const,
     ...(view === "app" ? ["window.frame" as const, "window.state" as const, "menu.invoke" as const, "clipboard.read" as const, "clipboard.write" as const] : []),
-    ...(controls.some((control) => control.enabled !== false && control.canReplaceValue && Boolean(control.role?.trim()))
+    ...(controls.some((control) => control.enabled !== false && control.canReplaceValue && Boolean(control.role?.trim())
+      && (view === "app" ? Boolean(control.stageRef) : coordinateRoute && Boolean(control.rect)))
       ? ["input.text.replace" as const] : []),
-    ...(visualAvailable ? ["input.scroll.line.horizontal" as const, "input.scroll.line.vertical" as const,
-      "input.scroll.page.horizontal" as const, "input.scroll.page.vertical" as const] : []),
+    ...(coordinateRoute ? [
+      "input.scroll.line.horizontal" as const, "input.scroll.line.vertical" as const,
+      "input.scroll.page.horizontal" as const, "input.scroll.page.vertical" as const,
+    ] : []),
+    ...(view === "app" && controls.some((control) => control.enabled !== false && control.stageRef
+      && control.actions?.includes("scroll") && control.scrollAxes?.horizontal !== false)
+      ? ["input.scroll.line.horizontal" as const, "input.scroll.page.horizontal" as const] : []),
+    ...(view === "app" && controls.some((control) => control.enabled !== false && control.stageRef
+      && control.actions?.includes("scroll") && control.scrollAxes?.vertical !== false)
+      ? ["input.scroll.line.vertical" as const, "input.scroll.page.vertical" as const] : []),
   ];
 }
 
@@ -854,7 +881,8 @@ export function registerComputerUseTools(server: McpServer, deps: ComputerUseMcp
     // one, and prefer read_structure's paired fallback capture so names, bounds,
     // and pixels describe the same fresh surface.
     if (input.representation === "structured" && !structure) {
-      const response = await deps.web.taskStageAction(input.token, input.taskId, { kind: "read_structure", view: input.view }, input.mode);
+      const response = await deps.web.taskStageAction(input.token, input.taskId,
+        { kind: "read_structure", view: input.view, ...(input.view === "app" ? { preferStructureOnly: true } : {}) }, input.mode);
       if (response.ok) {
         mutationRevision = stageMutationRevision(response) ?? mutationRevision;
         const candidate = recordOf(response.result);
@@ -894,8 +922,8 @@ export function registerComputerUseTools(server: McpServer, deps: ComputerUseMcp
     if (input.representation === "structured" && structureStatus !== "complete" && !visibleCapture) {
       const sameCallFallback = recordOf(structure?.fallbackCapture);
       if (sameCallFallback && typeof sameCallFallback.dataUrl === "string") visibleCapture = sameCallFallback;
-      else if (capture && typeof capture.dataUrl === "string") visibleCapture = capture;
-      else if (!captureRequested) {
+      else if (capture && typeof capture.dataUrl === "string" && capture.dataUrl.length > 0) visibleCapture = capture;
+      else if (!captureRequested && structure?.visualFallback !== "on-request") {
         // Older broker builds may return a partial tree without carrying its screenshot.
         // This is one bounded fallback capture, never a route-probing loop.
         const fallback = await deps.web.taskStageAction(input.token, input.taskId, { kind: "capture", view: input.view }, input.mode);
@@ -941,6 +969,7 @@ export function registerComputerUseTools(server: McpServer, deps: ComputerUseMcp
       const actions = Array.isArray(element.actions)
         ? element.actions.filter((action): action is string => typeof action === "string" && action.length > 0).slice(0, 16).map((action) => action.slice(0, 40))
         : [];
+      const scroll = recordOf(element.scroll);
       controls.push({
         ref,
         stageRef: element.ref,
@@ -951,6 +980,8 @@ export function registerComputerUseTools(server: McpServer, deps: ComputerUseMcp
         ...(typeof element.enabled === "boolean" ? { enabled: element.enabled } : {}),
         ...(typeof element.selected === "boolean" ? { selected: element.selected } : {}),
         ...(actions.length ? { actions } : {}),
+        ...(scroll ? { scrollAxes: { horizontal: recordOf(scroll.horizontal)?.scrollable === true,
+          vertical: recordOf(scroll.vertical)?.scrollable === true } } : {}),
         ...(element.canReplaceValue === true ? { canReplaceValue: true } : {}),
         ...(element.focused === true ? { focused: true } : {}),
         ...(validRect(element.rect) ? { rect: element.rect } : {}),
@@ -1025,6 +1056,17 @@ export function registerComputerUseTools(server: McpServer, deps: ComputerUseMcp
         && element.enabled !== false && isConfirmableInput(element.role, element.canReplaceValue)))
       || (input.view === "app" && input.confirmInputSelectionFromFocus === true && !rawElements.length && controls.some(control => control.focused === true
         && control.enabled !== false && isConfirmableInput(control.role, control.canReplaceValue)));
+    const image = visibleCapture ? dataUrlImage(visibleCapture.dataUrl) : undefined;
+    // Coordinate actions require pixels the model actually received. A stored
+    // capture may be over the MCP image budget and omitted from this response;
+    // in that case keep semantic refs available but do not advertise point input.
+    const coordinateEvidence = image !== undefined && Math.ceil(image.data.length * 3 / 4) <= MAX_RESPONSE_IMAGE_BYTES;
+    const popup = Array.isArray(visibleCapture?.ownedPopups) && visibleCapture.ownedPopups.length === 1
+      && visibleCapture.popupCaptureStatus === "complete" ? recordOf(visibleCapture.ownedPopups[0]) : undefined;
+    const popupImage = dataUrlImage(popup?.dataUrl);
+    const popupFrame = popup && popupImage && typeof popup.captureId === "string" && typeof popup.width === "number" && typeof popup.height === "number"
+      && Math.ceil(popupImage.data.length * 3 / 4) + (coordinateEvidence ? Math.ceil(image.data.length * 3 / 4) : 0) <= MAX_RESPONSE_IMAGE_BYTES
+      ? { id: popup.captureId, width: popup.width, height: popup.height } : undefined;
     const kind = input.view === "app" ? "desktop-window" : "desktop";
     const contextRepresentation = input.representation;
     const rectByStageRef = new Map(controls.filter((control) => control.stageRef && control.rect).map((control) => [control.stageRef!, control.rect!]));
@@ -1038,9 +1080,11 @@ export function registerComputerUseTools(server: McpServer, deps: ComputerUseMcp
       logicalKey,
       kind,
       observedAt,
-      capabilities: capabilitiesForDesktop(controls, input.view, inputSelectionConfirmed, contextRepresentation, structureStatus),
+      capabilities: capabilitiesForDesktop(controls, input.view, inputSelectionConfirmed, coordinateEvidence, structureStatus),
       context: { kind: "desktop", taskId: input.taskId, mode: input.mode, view: input.view, representation: contextRepresentation,
-        ...(structureStatus ? { structureStatus } : {}), width: width ?? 0, height: height ?? 0, controls: map, inputSelectionConfirmed },
+        ...(structureStatus ? { structureStatus } : {}), width: width ?? 0, height: height ?? 0,
+        ...(typeof visibleCapture?.captureId === "string" ? { visualFrameId: visibleCapture.captureId } : {}),
+        ...(popupFrame ? { popupFrame } : {}), controls: map, inputSelectionConfirmed },
       fingerprint,
       ...(mutationRevision === undefined ? {} : { mutationRevision }),
     });
@@ -1092,11 +1136,12 @@ export function registerComputerUseTools(server: McpServer, deps: ComputerUseMcp
       ...(publicContentCoverage(structure.coverage) ? { coverage: publicContentCoverage(structure.coverage) } : {}),
       elements: publicElements,
       ...(publicWindows ? { windows: publicWindows } : {}),
-      ...(publicShell?.status === "visual-fallback" ? {
+      ...(publicShell && ["complete", "partial", "unavailable", "visual-fallback"].includes(String(publicShell.status)) ? {
         shell: {
-          status: "visual-fallback" as const,
+          status: publicShell.status,
           reason: typeof publicShell.reason === "string" ? publicShell.reason.slice(0, 240)
-            : "The Windows shell is available through the same-capture visual fallback.",
+            : "Visual evidence can be requested for the Windows shell.",
+          ...(publicShell.truncated === true ? { truncated: true } : {}),
         },
       } : {}),
       change: record.change,
@@ -1113,7 +1158,6 @@ export function registerComputerUseTools(server: McpServer, deps: ComputerUseMcp
       ...(control.canReplaceValue ? { canReplaceValue: true } : {}),
       ...(control.rect ? { rect: control.rect } : {}),
     }));
-    const image = visibleCapture ? dataUrlImage(visibleCapture.dataUrl) : undefined;
     observationModalityLedger.record(input.representation === "visual" ? "explicit-visual" : image ? "tree-incomplete-fallback" : "tree-only");
     const observation = input.representation === "structured"
       ? { representation: "structured", ...(structuredObservation ? { structure: structuredObservation } : {}), controls: publicControls,
@@ -1149,6 +1193,9 @@ export function registerComputerUseTools(server: McpServer, deps: ComputerUseMcp
     if (locator.kind === "point") {
       const expectedSpace = record.context.kind === "browser" ? "page-viewport" : "target-local";
       if (locator.coordinateSpace !== expectedSpace) return `This target requires ${expectedSpace} coordinates.`;
+      if (record.context.kind === "desktop" && (!record.context.width || !record.context.height)) {
+        return "Point input requires a fresh visual observation of this target; no input was sent.";
+      }
       if (record.context.kind === "desktop" && (locator.x >= record.context.width || locator.y >= record.context.height)) {
         return "The point is outside the latest desktop capture.";
       }
@@ -1159,7 +1206,24 @@ export function registerComputerUseTools(server: McpServer, deps: ComputerUseMcp
     return elements.has(locator.ref) ? undefined : "The element reference was not present in this target observation.";
   }
 
+  function semanticScroll(record: TargetRecord, action: Extract<ComputerUseAction, { kind: "scroll" }>):
+    Extract<TaskStageAction, { kind: "scroll_element" }> | undefined {
+    if (record.context.kind !== "desktop" || record.context.view !== "app" || action.at?.kind !== "element"
+      || action.unit === "pixel" || action.confirmFocusForeground || Math.abs(action.deltaX || action.deltaY) !== 1) return undefined;
+    const control = record.context.controls.get(action.at.ref);
+    if (!control?.stageRef || control.enabled === false || !control.actions?.includes("scroll")
+      || control.scrollAxes?.[action.deltaX ? "horizontal" : "vertical"] === false) return undefined;
+    const direction = action.deltaX ? (action.deltaX < 0 ? "left" : "right") : (action.deltaY < 0 ? "up" : "down");
+    return { kind: "scroll_element", view: "app", ref: control.stageRef, direction,
+      granularity: action.unit === "page" ? "large" : "small", expectedRole: control.role, expectedLabel: control.label,
+      semanticOnly: true, captureOnSuccess: action.includeScreenshot === true };
+  }
+
   function actionPreflight(record: TargetRecord, action: ComputerUseAction): string | undefined {
+    if ((action.kind === "click" || action.kind === "key" || action.kind === "text") && action.targetPopup
+      && (record.context.kind !== "desktop" || !record.context.popupFrame)) {
+      return "Popup input requires a fresh visual observation showing exactly one owned dialog. No input was sent.";
+    }
     if (action.kind === "click" && action.targetPopup
       && (record.context.kind !== "desktop" || record.context.view !== "app" || action.locator.kind !== "point")) {
       return "Popup clicks require a point on one exact observed app window; no input was sent.";
@@ -1209,17 +1273,19 @@ export function registerComputerUseTools(server: McpServer, deps: ComputerUseMcp
           ? undefined : "Popup clicks require popup-local point coordinates."
         : checkLocator(record, action.locator);
       if (error) return error;
+      if (action.targetPopup && action.locator.kind === "point" && record.context.kind === "desktop" && record.context.popupFrame
+        && (action.locator.x >= record.context.popupFrame.width || action.locator.y >= record.context.popupFrame.height)) {
+        return "Popup click coordinates must fall within the observed owned dialog. No input was sent.";
+      }
       if (record.context.kind === "browser" && action.locator.kind === "element"
         && record.context.elements.get(action.locator.ref)?.disabled === true) {
         return "The referenced browser control was observed disabled; no input was sent.";
       }
       if (record.context.kind === "desktop" && action.locator.kind === "element") {
         const control = record.context.controls.get(action.locator.ref);
-        const semanticClick = action.button === "left" && action.count === 1 && control?.stageRef
+        const semanticClick = record.context.view === "app" && action.button === "left" && action.count === 1 && control?.stageRef
           && control.enabled !== false && control.actions?.some((name) => /^(?:click|invoke|press|expand|toggle|select)$/i.test(name));
-        if (!semanticClick && !control?.rect) {
-          return "This structured element has no safe semantic click action and no visual fallback bounds. Request a fresh visual app-window observation; no input was sent.";
-        }
+        if (!semanticClick) return desktopBoundsError(record, action.locator);
       }
       if (record.context.kind === "browser" && action.button === "middle" && action.locator.kind === "element"
         && !record.context.elements.get(action.locator.ref)?.rect) {
@@ -1247,6 +1313,10 @@ export function registerComputerUseTools(server: McpServer, deps: ComputerUseMcp
       if (action.locator?.kind !== "element") return "Desktop field replacement requires a fresh accessible element reference.";
       const error = checkLocator(record, action.locator);
       if (error) return error;
+      if (record.context.view === "desktop") {
+        const boundsError = desktopBoundsError(record, action.locator);
+        if (boundsError) return boundsError;
+      }
       const control = record.context.controls.get(action.locator.ref);
       return control?.canReplaceValue && Boolean(control.role?.trim()) && Boolean(control.stageRef || control.rect)
         ? undefined
@@ -1278,8 +1348,8 @@ export function registerComputerUseTools(server: McpServer, deps: ComputerUseMcp
       if (record.context.kind === "desktop") {
         if (action.unit === "pixel") return "The desktop driver exposes line or page scroll units, not pixel-distance scrolling.";
         if (Math.abs(action.deltaX || action.deltaY) > 50) return "The desktop driver supports at most 50 scroll ticks per operation; no input was sent.";
-        if (!action.at) return "Desktop scrolling requires a fresh point or element on the exact target window.";
-        return checkLocator(record, action.at) ?? desktopBoundsError(record, action.at);
+        if (!action.at) return record.context.view === "app" ? undefined : "Desktop-wide scrolling requires a point from a fresh visual observation.";
+        return checkLocator(record, action.at) ?? (semanticScroll(record, action) ? undefined : desktopBoundsError(record, action.at));
       }
       if (action.unit !== "pixel") return "The browser broker accepts scroll distances in pixels only.";
       if (action.deltaX !== 0) return "The browser route currently exposes vertical page scrolling only.";
@@ -1324,6 +1394,9 @@ export function registerComputerUseTools(server: McpServer, deps: ComputerUseMcp
 
   function desktopBoundsError(record: TargetRecord, locator: ComputerUseLocator): string | undefined {
     if (locator.kind !== "element" || record.context.kind !== "desktop") return undefined;
+    if (record.context.view === "desktop" && (!record.context.width || !record.context.height)) {
+      return "Select this app with m9r_stage_app operation=select and observe its exact window for semantic input, or request a fresh visual desktop observation for coordinate input.";
+    }
     return record.context.controls.get(locator.ref)?.rect
       ? undefined
       : "This structured element has no visual bounds; request a fresh visual observation before a coordinate-based action.";
@@ -1382,6 +1455,8 @@ export function registerComputerUseTools(server: McpServer, deps: ComputerUseMcp
 
   async function dispatchDesktop(record: TargetRecord, action: ComputerUseAction, token: string): Promise<StageClientResult> {
     if (record.context.kind !== "desktop" || !deps.web?.taskStageAction) throw new DesktopInputNotDispatchedError("The owner-launched desktop stage broker is unavailable.");
+    const visualFrame = record.context.visualFrameId ? { visualFrameId: record.context.visualFrameId } : {};
+    const popupFrame = record.context.popupFrame ? { visualFrameId: record.context.popupFrame.id } : {};
     let stageAction: unknown;
     if (action.kind === "click") {
       const confirmFocusForeground = action.confirmFocusForeground === true;
@@ -1390,7 +1465,7 @@ export function registerComputerUseTools(server: McpServer, deps: ComputerUseMcp
         // always point-based (enforced by the schema) and dispatched straight to
         // the app's currently owned popup window rather than its own window.
         const point = desktopPoint(record, action.locator);
-        stageAction = { kind: action.count === 2 ? "double_click" : action.button === "right" ? "right_click" : action.button === "middle" ? "middle_click" : "click", ...point, view: "popup",
+        stageAction = { kind: action.count === 2 ? "double_click" : action.button === "right" ? "right_click" : action.button === "middle" ? "middle_click" : "click", ...point, view: "popup", ...popupFrame,
           ...(confirmFocusForeground ? { confirmFocusForeground } : {}) };
       } else {
         const control = action.locator.kind === "element" ? record.context.controls.get(action.locator.ref) : undefined;
@@ -1413,6 +1488,7 @@ export function registerComputerUseTools(server: McpServer, deps: ComputerUseMcp
         } else {
           const point = desktopPoint(record, action.locator);
         stageAction = { kind: action.count === 2 ? "double_click" : action.button === "right" ? "right_click" : action.button === "middle" ? "middle_click" : "click", ...point, view: record.context.view,
+            ...visualFrame,
             ...(confirmFocusForeground ? { confirmFocusForeground } : {}) };
         }
       }
@@ -1420,9 +1496,9 @@ export function registerComputerUseTools(server: McpServer, deps: ComputerUseMcp
       const keys = [...(action.modifiers ?? []), action.key];
       const keyView = action.targetPopup ? "popup" : record.context.view;
       stageAction = keys.length === 1
-        ? { kind: "press_key", key: action.key, view: keyView,
+        ? { kind: "press_key", key: action.key, view: keyView, ...(action.targetPopup ? popupFrame : {}),
           ...(action.confirmFocusForeground ? { confirmFocusForeground: true } : {}) }
-        : { kind: "hotkey", keys, view: keyView,
+        : { kind: "hotkey", keys, view: keyView, ...(action.targetPopup ? popupFrame : {}),
           ...(action.confirmFocusForeground ? { confirmFocusForeground: true } : {}) };
     } else if (action.kind === "drag") {
       // Element endpoints resolve to their visual centers, exactly as click does.
@@ -1430,9 +1506,10 @@ export function registerComputerUseTools(server: McpServer, deps: ComputerUseMcp
       const to = desktopPoint(record, action.to);
       stageAction = { kind: "drag", fromX: from.x, fromY: from.y, toX: to.x, toY: to.y,
         ...(action.durationMs !== undefined ? { durationMs: action.durationMs } : {}), view: record.context.view,
+        ...visualFrame,
         ...(action.confirmFocusForeground ? { confirmFocusForeground: true } : {}) };
     } else if (action.kind === "text" && action.mode === "insert") {
-      stageAction = { kind: "type", mode: "insert", text: action.text, view: action.targetPopup ? "popup" : record.context.view,
+      stageAction = { kind: "type", mode: "insert", text: action.text, view: action.targetPopup ? "popup" : record.context.view, ...(action.targetPopup ? popupFrame : {}),
         ...(action.confirmFocusForeground ? { confirmFocusForeground: true } : {}) };
     } else if (action.kind === "text_then_enter") {
       stageAction = { kind: "type_then_enter", text: action.text, view: "app",
@@ -1444,23 +1521,18 @@ export function registerComputerUseTools(server: McpServer, deps: ComputerUseMcp
       const control = record.context.controls.get(action.locator.ref);
       if (!control || action.locator.snapshotId !== record.target.revision) throw new DesktopInputNotDispatchedError("The desktop control reference is stale.");
       if (control.stageRef && record.context.view === "app") {
-        stageAction = { kind: "replace_element", ref: control.stageRef, text: action.text, view: "app" };
+        stageAction = { kind: "replace_element", ref: control.stageRef, text: action.text, view: "app",
+          ...(action.includeScreenshot === true ? { captureOnSuccess: true } : {}) };
       } else {
         const point = desktopPoint(record, action.locator);
         stageAction = { kind: "type", mode: "replace", ...point, expectedRole: control.role, ...(control.label !== undefined ? { expectedLabel: control.label } : {}),
-          text: action.text, view: record.context.view };
+          text: action.text, view: record.context.view, ...visualFrame };
       }
     } else if (action.kind === "scroll" && record.context.kind === "desktop") {
-      // `at` is optional in the public contract, but this route previously required it
-      // anyway and simply refused the action when it was omitted -- the natural first
-      // attempt for "scroll the window" with no specific point in mind. That silent
-      // refusal is what was pushing agents toward manually clicking scrollbar arrows
-      // one at a time instead. Default to the window's center, the same target a human
-      // scrolling "the page" would use, rather than requiring the agent to supply one.
-      const at = action.at ? desktopPoint(record, action.at)
-        : { x: Math.floor(record.context.width / 2), y: Math.floor(record.context.height / 2) };
-      stageAction = { kind: "scroll_delta", x: at.x, y: at.y,
+      stageAction = semanticScroll(record, action) ?? { kind: "scroll_delta",
+        ...(action.at ? desktopPoint(record, action.at) : {}),
         deltaX: action.deltaX, deltaY: action.deltaY, unit: action.unit, view: record.context.view,
+        ...visualFrame,
         ...(action.confirmFocusForeground ? { confirmFocusForeground: true } : {}) };
     } else if (action.kind === "window_frame") {
       stageAction = { kind: "window_frame", view: "app", x: action.x, y: action.y, width: action.width, height: action.height };
@@ -1628,7 +1700,7 @@ export function registerComputerUseTools(server: McpServer, deps: ComputerUseMcp
   }
 
   server.registerTool("m9r_computer_observe", {
-    description: "Observe one M9R-managed desktop target and return an opaque target ID, fresh revision, and only the capabilities that route currently advertises. The retired extension-backed browser-tab route is unavailable; select/restore a browser with m9r_stage_app and observe it as an app-window instead. Selected app windows default to a value-redacted UI Automation tree; desktop-wide targets default to a bounded composite of visible windows and controls with the same-capture visual fallback for taskbar, Start, and shell-owned controls. For desktop structure, status reports UIA tree completeness only; it does not prove offscreen page or document content is absent. The structure coverage field reports the observed viewport and generic scrollability evidence; unknown is not a claim that no more content exists. Re-observe and scroll when the task requires content beyond the observed viewport. Request representation=visual when pixels are needed. Use m9r_stage_app before app-window; this tool never launches an app. Re-observe after visible state changes; raw HWNDs and browser-process IDs are never exposed. Internal route and latency diagnostics stay local to M9R and are never returned as provider task content.",
+    description: "Observe one M9R-managed desktop target and return an opaque target ID, fresh revision, and only the capabilities that route currently advertises. The retired extension-backed browser-tab route is unavailable; select/restore a browser with m9r_stage_app and observe it as an app-window instead. Selected app windows default to a value-redacted UI Automation tree; desktop-wide targets default to a bounded composite of visible windows and controls. Request representation=visual when pixels are needed for the taskbar, Start, shell-owned controls, or coordinate input. Incomplete structure is reported as partial or unavailable and does not prove a control or content is absent. The structure coverage field reports the observed viewport and generic scrollability evidence; unknown is not a claim that no more content exists. Re-observe and scroll when the task requires content beyond the observed viewport. Use m9r_stage_app before app-window; this tool never launches an app. Re-observe after visible state changes; raw HWNDs and browser-process IDs are never exposed. Internal route and latency diagnostics stay local to M9R and are never returned as provider task content.",
     inputSchema: inputSchemas.observe,
     outputSchema: COMPUTER_USE_OUTPUT_SCHEMA,
   }, withComputerUseTelemetry<ComputerUseObserveArgs>(async ({ token, target, taskId, mode, representation, tab, bindForeground }, timing) => {
@@ -1756,7 +1828,8 @@ export function registerComputerUseTools(server: McpServer, deps: ComputerUseMcp
     // task-stage/native owner-work gate still decides whether an exclusive turn
     // is allowed, and background fallback is limited to this action's known route.
     const requestedForeground = "confirmFocusForeground" in action && action.confirmFocusForeground === true;
-    const deliveryProfile = computerUseDeliveryProfile(action);
+    const appSemanticScroll = action.kind === "scroll" && Boolean(semanticScroll(record, action));
+    const deliveryProfile: ReturnType<typeof computerUseDeliveryProfile> = appSemanticScroll ? { backgroundSafe: true } : computerUseDeliveryProfile(action);
     const mediaKeyRequest = action.kind === "system_control" && action.control === "media";
     const needsExclusive = deliveryProfile.requiresPhysicalInput === true || deliveryProfile.requiresForegroundTurn === true;
     // Use the capabilities observed on the selected route, never the action's
@@ -1768,6 +1841,7 @@ export function registerComputerUseTools(server: McpServer, deps: ComputerUseMcp
     const deliveryCapabilities = [...routeCapabilities];
     if (action.kind === "invoke_menu" && routeCapabilities.includes("menu.invoke")) deliveryCapabilities.push("input.menu.invoke");
     if (action.kind === "window_frame" && routeCapabilities.includes("window.frame")) deliveryCapabilities.push("window.frame.no-activate");
+    if (appSemanticScroll) deliveryCapabilities.push("input.scroll.element");
     if (action.kind === "system_control" && action.control !== "media"
       && routeCapabilities.includes(computerUseSystemCapability(action.control))) deliveryCapabilities.push("system.background-api");
     const delivery = selectActionDelivery({
@@ -1921,10 +1995,14 @@ export function registerComputerUseTools(server: McpServer, deps: ComputerUseMcp
       const postconditionStatus = updated && action.postcondition
         ? timing.measureSync("verificationMs", () => verifyPostcondition(updated.record, action.postcondition!))
         : undefined;
+      const systemControl = response.ok && dispatchStatus === "dispatched" && action.kind === "system_control"
+        ? systemControlEvidence(action, resultObject, now().getTime()) : undefined;
       const effectStatus: ComputerUseResult["effectStatus"] = dispatchStatus === "not-dispatched"
         ? "not-checked"
         : targetClosed && !action.postcondition ? "verified"
-          : postconditionStatus ?? (dispatchStatus === "dispatched" && updated ? "observed" : "unknown");
+          : systemControl?.verification === "readback" && !action.postcondition && action.kind === "system_control"
+            ? action.action === "get" ? "observed" : "verified"
+            : postconditionStatus ?? (dispatchStatus === "dispatched" && updated ? "observed" : "unknown");
       const notDispatchedRetry = preDispatchRetry(response.gateCode ?? response.code ?? "desktop-action-failed");
       const partialBatch = batchOutcomeRecord?.status === "partial";
       const resultError = partialBatch
@@ -1936,7 +2014,7 @@ export function registerComputerUseTools(server: McpServer, deps: ComputerUseMcp
             retry: response.dispatchState === "not-dispatched" ? notDispatchedRetry : "same-operation-id" as const }
         : dispatchStatus === "unknown"
           ? { code: "dispatch-outcome-unknown", message: "The desktop broker did not return a conclusive dispatch receipt. Reconcile with the same operation ID before doing anything else.", retry: "same-operation-id" as const }
-          : dispatchStatus === "dispatched" && !updated && !targetClosed
+          : dispatchStatus === "dispatched" && !updated && !targetClosed && !systemControl
             ? { code: "post-action-observation-failed", message: "Input was dispatched, but no fresh desktop observation is available. Reconcile with the same operation ID before another input.", retry: "same-operation-id" as const }
             : action.postcondition && effectStatus !== "verified"
               ? { code: effectStatus === "mismatch" ? "postcondition-mismatch" : "postcondition-unverified",
@@ -1953,6 +2031,7 @@ export function registerComputerUseTools(server: McpServer, deps: ComputerUseMcp
         ...(updated ? { observation: { revision: updated.record.target.revision, observedAt: updated.record.target.observedAt, evidenceRef: updated.record.target.revision } }
           : targetClosed ? { observation: { revision: nativePostcondition!.evidenceRef as string, observedAt: Date.parse(nativePostcondition!.observedAt as string), evidenceRef: nativePostcondition!.evidenceRef as string } } : {}),
         ...(windowFrame ? { windowFrame } : {}),
+        ...(systemControl ? { systemControl } : {}),
         ...(batchOutcomeRecord?.status === "complete" && batchOutcomeRecord.completedSteps === 2
           ? { batchOutcome: { status: "complete" as const, completedSteps: 2, totalSteps: 2 as const } }
           : partialBatch
@@ -1971,6 +2050,7 @@ export function registerComputerUseTools(server: McpServer, deps: ComputerUseMcp
         ? "Text was entered, but Enter was not sent. Inspect the exact field before deciding whether to send Enter separately; do not replay this batch."
         : response.nextStep ?? (targetClosed ? "The exact window is verified closed; observe a new target before further input." : dispatchStatus === "unknown"
         ? "Reconcile with the same operation ID; do not send a second input."
+        : systemControl && !action.postcondition ? undefined
         : dispatchStatus === "dispatched" && !action.postcondition
           ? updated ? "Inspect the fresh desktop observation before reporting task success; the effect is observed, not verified." : "Reconcile with the same operation ID to obtain a fresh observation."
           : action.postcondition && effectStatus !== "verified" ? "Refresh and inspect the target; do not report success until the postcondition is verified." : undefined);
@@ -2114,17 +2194,41 @@ export function registerComputerUseTools(server: McpServer, deps: ComputerUseMcp
   }, monotonicNow));
 
   server.registerTool("m9r_computer_inspect", {
-    description: "Drill into a bounded subtree of one qualified observation without extra runtime probes. Supply its exact targetId and targetRevision, optionally a rootRef or label/role query. Partial or filtered evidence never proves a control is absent. Re-observe when the revision is stale or a deeper/visual view is needed.",
+    description: "Inspect a qualified observation by targetId and targetRevision, optionally filtered by rootRef or label/role query. Set live=true with an exact app-window rootRef to read that UI Automation subtree beyond the stored observation. Live inspection provides read-only evidence without issuing action refs. Partial or filtered evidence never proves a control is absent.",
     inputSchema: { ...(deps.authField ?? LEGACY_TOKEN_FIELD_FALLBACK), targetId: z.string().min(1).max(512), targetRevision: z.string().min(1).max(128),
-      rootRef: z.string().min(1).max(512).optional(), query: z.string().max(160).optional(), limit: z.number().int().min(1).max(100).default(50) },
+      rootRef: z.string().min(1).max(512).optional(), query: z.string().max(160).optional(), live: z.boolean().optional(),
+      limit: z.number().int().min(1).max(100).default(50) },
     outputSchema: COMPUTER_USE_OUTPUT_SCHEMA,
-  }, async ({ token, targetId, targetRevision, rootRef, query, limit }) => {
+  }, async ({ token, targetId, targetRevision, rootRef, query, live, limit }) => {
     const identity = await deps.requireIdentity(token);
     const record = records.get(targetId);
     const nowMs = now().getTime();
     if (!record || record.identityKey !== identityKey(identity) || record.target.revision !== targetRevision
       || !Number.isSafeInteger(nowMs) || nowMs < record.target.observedAt) {
       return toolResponse({ error: "stale-observation", nextStep: "Observe the same explicit target again before inspection or input." }, undefined, true);
+    }
+    const normalizedQuery = query?.trim().toLocaleLowerCase();
+    const boundedLimit = limit ?? 50;
+    if (live) {
+      if (record.context.kind !== "desktop" || record.context.view !== "app" || !rootRef) {
+        return toolResponse({ error: "exact-app-root-required", nextStep: "Use an app-window root ref from this observation." }, undefined, true);
+      }
+      const stageRef = record.context.controls.get(rootRef)?.stageRef;
+      if (!stageRef) return toolResponse({ error: "unknown-element-ref" }, undefined, true);
+      if (!deps.web?.taskStageAction) {
+        return toolResponse({ error: "live-subtree-unavailable", nextStep: "The owner desktop broker is not connected; re-observe after it reconnects." }, undefined, true);
+      }
+      const authToken = await deps.identityToken(identity, token);
+      const response = await deps.web.taskStageAction(authToken, record.context.taskId,
+        { kind: "inspect_subtree", view: "app", ref: stageRef, limit: boundedLimit }, record.context.mode);
+      const subtree = recordOf(response.result);
+      if (!response.ok || !Array.isArray(subtree?.elements) || records.get(targetId)?.target.revision !== targetRevision) {
+        return toolResponse({ error: "live-subtree-unavailable", nextStep: "Observe the same exact app window again before retrying." }, undefined, true);
+      }
+      const controls = subtree.elements.map(recordOf).filter(element => element && (!normalizedQuery
+        || `${String(element.role ?? "")} ${String(element.label ?? "")}`.toLocaleLowerCase().includes(normalizedQuery)));
+      return toolResponse({ target: record.target, observation: { scope: "live-subtree", rootRef, sourceRevision: targetRevision,
+        status: subtree.status === "complete" ? "complete" : "partial", absenceEvidence: "unknown", controls, truncated: subtree.truncated === true } });
     }
     const controls = record.context.kind === "browser" ? [...record.context.elements.values()].map(({ ref, parentRef, role, name, rect }) => ({ ref, parentRef, role, label: name, rect }))
       : [...record.context.controls.values()].map(({ ref, parentRef, role, label, rect }) => ({ ref, parentRef, role, label, rect }));
@@ -2135,9 +2239,7 @@ export function registerComputerUseTools(server: McpServer, deps: ComputerUseMcp
       for (const control of controls) if (control.parentRef && descendants.has(control.parentRef) && !descendants.has(control.ref)) { descendants.add(control.ref); added = true; }
       if (!added) break;
     }
-    const normalizedQuery = query?.trim().toLocaleLowerCase();
     const matching = controls.filter((control) => descendants.has(control.ref) && (!normalizedQuery || `${control.role ?? ""} ${control.label ?? ""}`.toLocaleLowerCase().includes(normalizedQuery)));
-    const boundedLimit = limit ?? 50;
     return toolResponse({ target: record.target, observation: { scope: "observed-subtree", snapshotId: record.target.revision,
       status: matching.length > boundedLimit ? "partial" : record.context.structureStatus ?? "unknown", absenceEvidence: "unknown",
       controls: matching.slice(0, boundedLimit), truncated: matching.length > boundedLimit } });

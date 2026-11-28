@@ -4,9 +4,10 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { join, resolve } from "node:path";
 import test from "node:test";
 import { createCuaStageDriver as createCuaStageDriverCore, topmostWindowAtScreenPoint, type CuaStageDriverDependencies } from "../src/lib/native/cua-stage-driver";
-import { createWindowsDesktopStageManager, type NativeWindowStructureElement } from "../src/lib/native/windows-desktop-stage";
+import { createWindowsDesktopStageManager, type NativeDesktopLayoutWindow, type NativeWindowStructureElement } from "../src/lib/native/windows-desktop-stage";
 import { parseTaskStageAction } from "../src/lib/native/task-stage-actions";
 import { DesktopInputNotDispatchedError, DesktopInputOutcomeUnknownError } from "../src/lib/native/desktop-input-errors";
+import { StageCaptureRefreshError } from "../src/lib/native/stage-errors";
 
 const windowId = "9223372036854775807";
 const imageData = Buffer.from("stage-window-image").toString("base64");
@@ -15,6 +16,7 @@ type NativeStageFixture = {
   windows?: Array<Record<string, unknown>>;
   screenSize?: { width: number; height: number };
   desktopOrigin?: { x: number; y: number };
+  desktopLayout?: NativeDesktopLayoutWindow[] | null;
   foregroundWindow?: { pid: number; windowId: string; title?: string; className?: string; visible?: boolean; minimized?: boolean };
   responses?: Record<string, Record<string, unknown>>;
   responseSequences?: Record<string, Record<string, unknown>[]>;
@@ -213,7 +215,96 @@ test("native stage capture overlaps screenshot and UIA reads while preserving bo
   assert.equal(screenshotAndTreeOverlapped, true, "independent read-only observations start concurrently");
   assert.match(capture.dataUrl, /^data:image\/png;base64,/);
   assert.deepEqual(capture.controls, [{ label: "Save", role: "Button", rect: { x: 20, y: 20, width: 40, height: 20 } }]);
+  assert.equal(capture.structure?.elements[0]?.label, "Save");
+  assert.equal(nativeFixture(root).calls.filter(call => call.op === "inspectWindowStructure").length, 1);
   await driver.shutdown();
+}));
+
+test("a moved exact app window invalidates its observed point before input", async () => withRoot(async (root) => {
+  await registerStage(root);
+  setNativeFixture(root, { state: { windowBounds: { x: 100, y: 50, width: 200, height: 100 } } });
+  const driver = createCuaStageDriver({ stage: stageDependencies(root) });
+  const initial = await driver.capture("stage");
+  assert.ok(initial.captureId);
+  setNativeFixture(root, { state: { windowBounds: { x: 120, y: 50, width: 200, height: 100 } } });
+
+  await assert.rejects(driver.click("stage", 10, 10, undefined, { visualFrameId: initial.captureId }), (error) =>
+    error instanceof StageCaptureRefreshError && Boolean(error.capture.captureId) && error.capture.captureId !== initial.captureId);
+  assert.equal(nativeFixture(root).calls.some(call => ["postClickToWindow", "sendClick", "invokePointControl"].includes(String(call.op))), false);
+}));
+
+test("a newer app capture invalidates the previous frame ID at identical bounds", async () => withRoot(async (root) => {
+  await registerStage(root);
+  const driver = createCuaStageDriver({ stage: stageDependencies(root) });
+  const first = await driver.capture("stage");
+  const second = await driver.capture("stage");
+  assert.ok(first.captureId);
+  assert.notEqual(first.captureId, second.captureId);
+
+  await assert.rejects(driver.click("stage", 10, 10, undefined, { visualFrameId: first.captureId }), (error) =>
+    error instanceof StageCaptureRefreshError && Boolean(error.capture.captureId) && error.capture.captureId !== second.captureId);
+  assert.equal(nativeFixture(root).calls.some(call => ["postClickToWindow", "sendClick", "invokePointControl"].includes(String(call.op))), false);
+}));
+
+test("a different topmost window invalidates an observed desktop point before input", async () => withRoot(async (root) => {
+  const identity = { handle: "codex", sessionId: "desktop-layout" };
+  await registerOwnerPreview(root, identity);
+  const original = { pid: 4321, windowId, x: 0, y: 0, width: 400, height: 300 };
+  const covering = { pid: 4322, windowId: "22", x: 0, y: 0, width: 200, height: 150 };
+  setNativeFixture(root, { desktopLayout: [original], windows: [original] });
+  const driver = createCuaStageDriver({ stage: stageDependencies(root) });
+  const initial = await driver.captureDesktop("preview", identity);
+  assert.ok(initial.captureId);
+  setNativeFixture(root, { desktopLayout: [covering, original], windows: [original, covering] });
+
+  await assert.rejects(driver.clickDesktop("preview", 10, 10, identity, { visualFrameId: initial.captureId }), (error) =>
+    error instanceof StageCaptureRefreshError && Boolean(error.capture.captureId) && error.capture.captureId !== initial.captureId);
+  assert.equal(nativeFixture(root).calls.some(call => ["postClickToWindow", "sendClick", "invokePointControl"].includes(String(call.op))), false);
+}));
+
+test("the saved branch ref can be inspected with native bounds and returns read-only local hierarchy", async () => withRoot(async (root) => {
+  await registerStage(root);
+  const identity = { handle: "codex", sessionId: "subtree-read" };
+  const elements = [
+    { role: "Group", label: "Results", path: [2], depth: 1, runtimeId: [42], childrenTruncated: true },
+    { role: "Button", label: "Open", path: [2, 4, 0], depth: 3, actions: ["invoke"] },
+  ];
+  setNativeFixture(root, { state: { elementsComplete: true, elements } });
+  const driver = createCuaStageDriver({ stage: stageDependencies(root) });
+  const observed = await driver.readStructure("stage", identity, true);
+  const [branch, child] = observed.elements;
+  assert.ok(branch?.ref);
+  assert.equal(branch.childrenTruncated, true);
+  assert.equal(child?.parentRef, branch.ref);
+  assert.ok(child?.actions?.includes("invoke"));
+
+  const subtree = await driver.inspectSubtree("stage", identity, branch.ref, 25);
+  const request = nativeFixture(root).calls.find(call => call.op === "inspectWindowStructure" && call.root);
+  assert.deepEqual(request?.root, { path: [2], runtimeId: [42] });
+  assert.equal(request?.maxDepth, 8);
+  assert.equal(request?.maxElements, 25);
+  assert.deepEqual(subtree.elements.map(({ id, parentId, label }) => ({ id, parentId, label })), [
+    { id: 1, parentId: undefined, label: "Results" }, { id: 2, parentId: 1, label: "Open" },
+  ]);
+  assert.equal(subtree.elements.some(element => "ref" in element || "actions" in element), false);
+}));
+
+test("semantic owner-preview replacement asks for pixels only when requested", async () => withRoot(async (root) => {
+  await registerStage(root);
+  setNativeFixture(root, { responses: { listOwnedPopups: { ok: true, windows: [] } }, state: { elementsComplete: true, elements: [{ role: "Edit", label: "Search",
+    runtimeId: [17], actions: ["set_value"], frame: { x: 120, y: 70, w: 80, h: 24 } }] } });
+  const driver = createCuaStageDriver({ stage: stageDependencies(root) });
+  const before = await driver.readStructure("stage", undefined, true);
+  const result = await driver.replaceElement("stage", before.elements[0]!.ref, "first", undefined, { deliveryMode: "owner-preview" });
+  assert.ok(result.capture.structure);
+  assert.equal(result.capture.dataUrl, "");
+  assert.equal(nativeFixture(root).calls.filter(call => call.op === "captureWindow").length, 0);
+
+  const next = result.capture.structure.elements[0]!;
+  const withImage = await driver.replaceElement("stage", next.ref, "second", undefined, { deliveryMode: "owner-preview", captureOnSuccess: true });
+  assert.match(withImage.capture.dataUrl, /^data:image\/png;base64,/);
+  assert.ok(withImage.capture.structure);
+  assert.equal(nativeFixture(root).calls.filter(call => call.op === "captureWindow").length, 1);
 }));
 
 test("app captures expose bounded accessibility targets in screenshot coordinates", async () => withRoot(async (root) => {
@@ -548,7 +639,8 @@ function stageDependencies(root: string): NonNullable<CuaStageDriverDependencies
         const image = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aB9sAAAAASUVORK5CYII=";
         return { ok: true, capture: { dataUrl: `data:image/png;base64,${image}`,
           width: fixture.screenSize?.width ?? 1920, height: fixture.screenSize?.height ?? 1080,
-          originX: fixture.desktopOrigin?.x ?? 0, originY: fixture.desktopOrigin?.y ?? 0 } };
+          originX: fixture.desktopOrigin?.x ?? 0, originY: fixture.desktopOrigin?.y ?? 0,
+          ...(fixture.desktopLayout !== undefined ? { layout: fixture.desktopLayout } : {}) } };
       }
       if (request.op === "windowRect") {
         return { ok: true, rect: captureBounds };
@@ -564,7 +656,8 @@ function stageDependencies(root: string): NonNullable<CuaStageDriverDependencies
             focused: element.focused === true, rect: { x: Number(frame.x ?? 0), y: Number(frame.y ?? 0), width, height } }];
         });
         return { ok: true, desktopStructure: { scope: "desktop", status: fixture.state?.elementsComplete === true ? "complete" : "partial",
-          truncated: false, screen: { x: 0, y: 0, width: fixture.screenSize?.width ?? 1920, height: fixture.screenSize?.height ?? 1080 }, elements } };
+          truncated: false, screen: { x: fixture.desktopOrigin?.x ?? 0, y: fixture.desktopOrigin?.y ?? 0,
+            width: fixture.screenSize?.width ?? 1920, height: fixture.screenSize?.height ?? 1080 }, elements } };
       }
       if (request.op === "inspectPointControl" || request.op === "invokePointControl") {
         const x = Number(request.x), y = Number(request.y);
@@ -606,6 +699,7 @@ function stageDependencies(root: string): NonNullable<CuaStageDriverDependencies
             ...(Array.isArray(element.runtimeId) ? { runtimeId: element.runtimeId as number[] } : {}),
             enabled: element.enabled !== false, focused: element.focused === true,
             ...(typeof element.selected === "boolean" ? { selected: element.selected } : {}),
+            ...(element.childrenTruncated === true ? { childrenTruncated: true as const } : {}),
             rect: { x: Number(frame.x ?? 100), y: Number(frame.y ?? 50),
               width: Number(frame.width ?? frame.w ?? 10), height: Number(frame.height ?? frame.h ?? 10) },
             actions: {
@@ -620,8 +714,12 @@ function stageDependencies(root: string): NonNullable<CuaStageDriverDependencies
             scroll: (element.scroll ?? null) as NativeWindowStructureElement["scroll"],
           };
         });
-        return { ok: true, windowStructure: { scope: "window", windowId: String(request.windowId),
-          status: state?.elementsComplete === true ? "complete" : "partial", truncated: false, elements } };
+        const subtreeRoot = request.root as { path: number[] } | undefined;
+        const observedElements = subtreeRoot ? elements
+          .filter(element => subtreeRoot.path.every((index, i) => element.path[i] === index))
+          .map(element => ({ ...element, depth: element.path.length - subtreeRoot.path.length })) : elements;
+        return { ok: true, windowStructure: { scope: "window", windowId: String(request.windowId), rooted: Boolean(subtreeRoot),
+          status: state?.elementsComplete === true ? "complete" : "partial", truncated: false, elements: observedElements } };
       }
       if (request.op === "invokeWindowElement") {
         const input = request as Record<string, unknown>;
@@ -1117,7 +1215,7 @@ test("owner preview captures the whole desktop and positions the M9R cursor in s
   const capture = await driver.captureDesktop("preview", identity);
   assert.equal(capture.width, 1920);
   assert.equal(capture.height, 1080);
-  assert.equal("captureId" in capture, false, "opaque capture handles stay inside the local driver");
+  assert.ok(capture.captureId, "the stage broker can bind point input to this exact visual observation");
   assert.equal((await driver.describeDesktopTarget("preview", 0, 0, identity))?.label, "Chrome");
   const cursor = await driver.moveDesktopCursor("preview", 0, 0, identity);
   assert.equal(cursor.cursor.visible, true);
@@ -2739,5 +2837,52 @@ test("multiple owned popups resolve by foreground identity, not enumeration orde
     "the active conflict prompt is selected using the OS foreground identity");
   assert.equal(nativeFixture(root).calls.some((call) => call.op === "captureWindow" && call.windowId === "1234"), false,
     "an arbitrary list-order popup is never captured as the target");
+  await driver.shutdown();
+}));
+
+test("popup input refuses a replacement dialog with identical coordinates", async () => withRoot(async root => {
+  await registerStage(root);
+  const bounds = { x: 300, y: 200, width: 400, height: 300 };
+  const windows = [
+    { pid: 4321, windowId: BigInt(windowId), title: "Editor", appName: "editor.exe", bounds, isOnScreen: true },
+    { pid: 4321, windowId: 1234n, title: "Save As", appName: "editor.exe", bounds, isOnScreen: true },
+    { pid: 4321, windowId: 5678n, title: "Replace?", appName: "editor.exe", bounds, isOnScreen: true },
+  ];
+  const fixture = nativeFixture(root);
+  fixture.windows = windows;
+  fixture.responses = { listOwnedPopups: { ok: true, windows: [{ pid: 4321, windowId: "1234" }] } };
+  const driver = createCuaStageDriver({ stage: stageDependencies(root) });
+  const app = await driver.capture("stage");
+  const visualFrameId = app.ownedPopups?.[0]?.captureId;
+  assert.ok(visualFrameId);
+  fixture.responses.listOwnedPopups = { ok: true, windows: [{ pid: 4321, windowId: "5678" }] };
+  await assert.rejects(driver.clickPopup("stage", 40, 50, { visualFrameId }), /observed owned popup changed/);
+  await assert.rejects(driver.pressKeyPopup("stage", "Enter", { visualFrameId }), /observed owned popup changed/);
+  assert.equal(fixture.calls.some((call) => ["sendKeyCombo", "postClickToWindow", "sendClick", "bringToForeground"].includes(String(call.op))), false);
+  await driver.shutdown();
+}));
+
+test("a fixed browser HWND refuses point and key input after selection changes to a same-title tab", async () => withRoot(async root => {
+  await registerStage(root);
+  const fixture = nativeFixture(root);
+  const first = { role: "tab item", label: "Same title", selected: true, runtimeId: [42, 1] };
+  const other = { ...first, selected: false, runtimeId: [42, 2] };
+  fixture.state = { elementsComplete: true, elements: [first, other] };
+  const driver = createCuaStageDriver({ stage: stageDependencies(root), isBrowserWindow: () => true });
+  const observed = await driver.capture("stage");
+  assert.ok(observed.captureId);
+  first.selected = false;
+  other.selected = true;
+  await assert.rejects(driver.click("stage", 42, 24, undefined, { visualFrameId: observed.captureId }), /selected browser tab changed/);
+  assert.equal(fixture.calls.some((call) => ["postClickToWindow", "sendClick", "bringToForeground"].includes(String(call.op))), false);
+  const refreshed = await driver.capture("stage");
+  first.selected = true;
+  other.selected = false;
+  await assert.rejects(driver.pressKey("stage", "Enter"), /selected browser tab changed/);
+  assert.equal(fixture.calls.some((call) => ["sendKeyCombo", "bringToForeground"].includes(String(call.op))), false);
+  assert.notEqual(refreshed.captureId, observed.captureId);
+  const valid = await driver.capture("stage");
+  await driver.click("stage", 42, 24, undefined, { visualFrameId: valid.captureId });
+  assert.equal(fixture.calls.filter((call) => call.op === "postClickToWindow").length, 1);
   await driver.shutdown();
 }));

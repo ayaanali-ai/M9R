@@ -332,6 +332,15 @@ export const computerUseResultSchema = z.object({
     actual: z.object({ x: z.number().int(), y: z.number().int(), width: z.number().int().min(1), height: z.number().int().min(1) }).strict(),
     verified: z.boolean(),
   }).strict().optional(),
+  systemControl: z.discriminatedUnion("control", [
+    z.object({ control: z.literal("display_brightness"), level: z.number().int().min(0).max(100).optional(),
+      requestedLevel: z.number().int().min(0).max(100).optional(), verification: z.enum(["readback", "write-dispatched"]),
+      observedAt: timestampMs }).strict(),
+    z.object({ control: z.enum(["output_audio", "microphone"]), level: z.number().int().min(0).max(100),
+      muted: z.boolean(), verification: z.literal("readback"), observedAt: timestampMs }).strict(),
+    z.object({ control: z.literal("media"), action: z.enum(["play_pause", "next", "previous"]),
+      verification: z.literal("write-dispatched"), observedAt: timestampMs }).strict(),
+  ]).optional(),
   error: z.object({
     code: z.string().min(1).max(128),
     message: z.string().min(1).max(2_000),
@@ -352,7 +361,8 @@ export const computerUseResultSchema = z.object({
     }
   }).optional(),
 }).strict().superRefine((result, context) => {
-  if (["observed", "verified", "mismatch"].includes(result.effectStatus) && !result.observation) {
+  if (["observed", "verified", "mismatch"].includes(result.effectStatus) && !result.observation
+    && result.systemControl?.verification !== "readback") {
     context.addIssue({ code: "custom", path: ["observation"], message: "Observed effect status requires fresh observation evidence." });
   }
 });

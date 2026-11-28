@@ -20,6 +20,7 @@ import {
 } from "./multiplayer-dispatch-fence";
 import {
   launchStageApp,
+  explicitlyRequiresExistingWindow,
   ownedBrowserLaunch,
   resolveUnlistedStageApp,
   resolveStageLaunchApp,
@@ -386,6 +387,10 @@ export function createTaskDesktopStageService(input: {
   const driver = input.driver ?? createCuaStageDriver({
     stage: stageDeps,
     manager,
+    isBrowserWindow: (stage, pid, windowId) => {
+      const binding = browserSpaces.get(`space-${stage}`);
+      return binding?.pid === pid && BigInt(binding.windowId) === BigInt(windowId);
+    },
     // Keep the next live latency trace phase-correlated without logging
     // provider tokens, task text, or session identifiers. This is diagnostic
     // only; it must never affect stage control or recovery.
@@ -954,6 +959,7 @@ export function createTaskDesktopStageService(input: {
       const { name, identity } = authorize(token, taskId, mode);
       if (stoppedTaskInputs.has(`${name}\0${taskId}`)) throw new DesktopInputNotDispatchedError("This task was explicitly stopped; no input was sent.");
       if (!readPolicy().controlHandles?.includes(normalizeHandle(identity.handle))) throw new Error("The owner has not enabled stage computer control for this agent.");
+      if (action.kind === "inspect_subtree") return driver.inspectSubtree(name, identity, action.ref, action.limit);
       // A prior native action may have hidden the cursor after a transport or
       // verification failure. Re-prime immediately before the first real
       // desktop operation so cursor visibility is a current invariant, not a
@@ -1124,7 +1130,7 @@ export function createTaskDesktopStageService(input: {
       authorize(token, taskId, mode);
       if (!readPolicy().controlHandles?.includes(normalizeHandle(identity.handle))) throw new Error("Stage computer control was revoked.");
       if (action.kind === "click" || action.kind === "double_click" || action.kind === "right_click" || action.kind === "middle_click") {
-        await moneyGate(name, identity, { x: action.x, y: action.y }, effectiveAction.view === "app" ? "background" : mode,
+        await moneyGate(name, identity, { x: action.x, y: action.y, visualFrameId: action.visualFrameId }, effectiveAction.view === "app" ? "background" : mode,
           effectiveAction.view === "popup");
       } else if (action.kind === "click_element") {
         await moneyGate(name, identity, { ref: action.ref, expectedRole: action.expectedRole, expectedLabel: action.expectedLabel }, effectiveAction.view === "app" ? "background" : mode);
@@ -1142,7 +1148,7 @@ export function createTaskDesktopStageService(input: {
         taskId,
         operationId,
         fingerprint: createHash("sha256").update(JSON.stringify({
-          mode, action: effectiveAction.kind === "append_element" || effectiveAction.kind === "click_element"
+          mode, action: effectiveAction.kind === "append_element" || effectiveAction.kind === "click_element" || effectiveAction.kind === "replace_element"
             ? { ...effectiveAction, captureOnSuccess: undefined }
             : effectiveAction,
         })).digest("hex"),
@@ -1329,14 +1335,14 @@ export function createTaskDesktopStageService(input: {
    * carries no money signal, so it is not held; holding every one stalled ordinary media and app work.
    */
   async function moneyGate(name: string, identity: { handle: string; sessionId: string; provider: string },
-    clickTarget: { x: number; y: number } | { ref: string; expectedRole?: string; expectedLabel?: string }, mode: TaskStageMode,
+    clickTarget: { x: number; y: number; visualFrameId?: string } | { ref: string; expectedRole?: string; expectedLabel?: string }, mode: TaskStageMode,
     popupTargeted = false): Promise<void> {
     const described = "ref" in clickTarget
       // click_element has no coordinates at all -- it was skipping this gate
       // entirely before, a real security gap, not just a reliability one.
       ? await driver.describeElementTarget(name, clickTarget.ref, { role: clickTarget.expectedRole, label: clickTarget.expectedLabel }, identity)
       : popupTargeted
-        ? await driver.describePopupTarget(name, clickTarget.x, clickTarget.y)
+        ? await driver.describePopupTarget(name, clickTarget.x, clickTarget.y, clickTarget.visualFrameId)
       : mode === "owner-preview"
         ? await driver.describeDesktopTarget(name, clickTarget.x, clickTarget.y, identity)
         : await driver.describeTarget(name, clickTarget.x, clickTarget.y, identity);
@@ -1363,7 +1369,8 @@ export function createTaskDesktopStageService(input: {
     if (!approved) throw new DesktopInputNotDispatchedError(`The owner did not approve clicking ${target}; the action was not sent. Ask them to approve it in the pill, then try again.`);
   }
 
-  async function launch(token: string, taskId: string, appId: string, requestedMode?: TaskStageMode, operationId?: string, options?: { skipQueue?: boolean }): Promise<StageLaunchResult> {
+  async function launch(token: string, taskId: string, appId: string, requestedMode?: TaskStageMode, operationId?: string,
+    options?: { skipQueue?: boolean; selectExisting?: boolean }): Promise<StageLaunchResult> {
     const mode = stageMode(requestedMode);
     if (operationId !== undefined && !/^[a-zA-Z0-9._:-]{1,128}$/.test(operationId)) throw new Error("Invalid desktop-stage operation ID.");
     // Only used to route this call to its own stage's queue; run() below re-authorizes
@@ -1375,6 +1382,7 @@ export function createTaskDesktopStageService(input: {
     const queueName = mode === "owner-preview" ? ownerPreviewLaunchQueueKey(coordinationRootKey(initial.task, id => input.store.getTask(id)), appId) : initial.name;
     const run = async () => {
       const { name, identity, task } = authorize(token, taskId, mode);
+      const selectExisting = options?.selectExisting === true || explicitlyRequiresExistingWindow(task.goal);
       const coordinationKey = mode === "owner-preview" ? stageCoordinationKey(coordinationRootKey(task, id => input.store.getTask(id))) : undefined;
       if (!readPolicy().controlHandles?.includes(normalizeHandle(identity.handle))) throw new Error("The owner has not enabled stage computer control for this agent.");
       // Broker startup warming is intentionally asynchronous, but app launch
@@ -1390,7 +1398,7 @@ export function createTaskDesktopStageService(input: {
         sessionId: identity.sessionId,
         taskId,
         operationId,
-        fingerprint: createHash("sha256").update(JSON.stringify({ mode, appId })).digest("hex"),
+        fingerprint: createHash("sha256").update(JSON.stringify({ mode, appId, ...(selectExisting ? { selectExisting: true } : {}) })).digest("hex"),
       } : undefined;
       const finishLaunch = (result: StageLaunchResult): StageLaunchResult => {
         if (!receiptInput) return result;
@@ -1450,6 +1458,20 @@ export function createTaskDesktopStageService(input: {
         }
         return matches;
       };
+      if (selectExisting && mode === "owner-preview") {
+        const matches = await matchesLaunchedWindows(await listVisibleWindows({ includeMinimized: true }));
+        const foreground = matches.length > 1 ? await manager.currentForegroundWindow().catch(() => undefined) : undefined;
+        const selected = matches.length === 1 ? matches[0] : foreground?.visible && !foreground.minimized
+          ? matches.find((window) => window.pid === foreground.pid && BigInt(window.windowId) === BigInt(foreground.windowId)) : undefined;
+        if (!selected) throw new DesktopInputNotDispatchedError(matches.length ? `More than one existing ${appId} window matches and none is the exact foreground window. Select the intended window before retrying.`
+          : `No existing ${appId} window could be verified.`, "target-identity");
+        await manager.ensureStage(name);
+        launchAttempted = true;
+        bindBrowserSpace(name, approved.executable, selected.pid, selected.windowId);
+        const capture = await presentAndFocusOwnerWindow(selected.pid, selected.windowId, coordinationKey);
+        ownedApps.set(name, { taskId, appId, pid: selected.pid, windowId: selected.windowId, ownsProcess: false });
+        return finishLaunch({ name, taskId, appId, running: true, reused: true, view: "app", foregroundConfirmed: true, capture });
+      }
       // The "same app already running" reuse check previously only ran for the
       // background-mode branch below -- owner-preview launches skipped it
       // entirely, so a follow-up launch of the same app under a new taskId
@@ -1485,6 +1507,7 @@ export function createTaskDesktopStageService(input: {
         }
         if (sameWindowIsRunning) {
           if (mode === "owner-preview") {
+            bindBrowserSpace(name, approved.executable, priorOwned.pid, priorOwned.windowId);
             const capture = await presentAndFocusOwnerWindow(priorOwned.pid, priorOwned.windowId, coordinationKey);
             return finishLaunch({ name, taskId, appId, running: true, reused: true, view: "app", foregroundConfirmed: true, capture });
           }

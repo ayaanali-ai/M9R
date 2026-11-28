@@ -66,6 +66,15 @@ export interface NativeDispatchEvidence {
   readonly streamId?: string;
 }
 
+export interface NativeDesktopLayoutWindow {
+  pid: number;
+  windowId: string;
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+
 interface NativeStageResponse {
   ok: boolean;
   dispatchState?: "not-dispatched" | "dispatched" | "uncertain";
@@ -82,7 +91,7 @@ interface NativeStageResponse {
     editPoint?: { x: number; y: number };
     scrollBefore?: NativeScrollPosition; scrollAfter?: NativeScrollPosition; moved?: boolean | null;
     nativeDispatch?: NativeDispatchEvidence };
-  capture?: { dataUrl: string; width: number; height: number; originX?: number; originY?: number };
+  capture?: { dataUrl: string; width: number; height: number; originX?: number; originY?: number; layout?: NativeDesktopLayoutWindow[] | null };
   input?: { childWindowId: string };
   pointWindow?: { pid: number; windowId: string; shell?: boolean; keyboardWindow?: boolean; screenOrigin?: { x: number; y: number } };
   control?: NativePointControl;
@@ -158,6 +167,7 @@ export interface NativeDesktopStructure {
 }
 
 export interface NativeWindowStructureElement extends NativeDesktopStructureElement {
+  childrenTruncated?: true;
   /** SelectionItem state, or on/off Toggle state; null/absent is unknown. */
   selected?: boolean | null;
   ref: string;
@@ -178,11 +188,14 @@ interface NativeScrollPosition { horizontal: number | null; vertical: number | n
 
 export interface NativeWindowStructure {
   scope: "window";
+  rooted?: boolean;
   windowId: string;
   status: "complete" | "partial";
   elements: NativeWindowStructureElement[];
   truncated: boolean;
 }
+
+type NativeWindowSubtreeRoot = { path: number[]; runtimeId: number[] };
 
 export interface WindowsStageDependencies {
   platform?: NodeJS.Platform;
@@ -828,7 +841,8 @@ export function createWindowsDesktopStageManager(deps: WindowsStageDependencies 
     return { ...uiTreeCacheCounters, trusted: trustUiTreeCache, cachedWindows: windowStructureCache.size };
   }
 
-  async function windowStructure(pid: number, windowId: string, options: { maxElements?: number; maxDepth?: number } = {}): Promise<NativeWindowStructure> {
+  async function windowStructure(pid: number, windowId: string,
+    options: { maxElements?: number; maxDepth?: number; root?: NativeWindowSubtreeRoot; fresh?: boolean } = {}): Promise<NativeWindowStructure> {
     assertWindows();
     assertOwner();
     parsePid(String(pid)); parseWindowId(windowId);
@@ -838,6 +852,7 @@ export function createWindowsDesktopStageManager(deps: WindowsStageDependencies 
       || !Number.isSafeInteger(maxDepth) || maxDepth < 0 || maxDepth > 64) {
       throw new Error("Windows window structure bounds are invalid.");
     }
+    if (options.root || options.fresh) return fetchWindowStructureUncached(pid, windowId, maxElements, maxDepth, options.root);
     const key = windowStructureCacheKey(pid, windowId, maxElements, maxDepth);
     const cached = windowStructureCache.get(key);
     const cacheFresh = cached !== undefined && now().getTime() - cached.fetchedAtMs < UI_TREE_CACHE_TTL_MS;
@@ -865,14 +880,15 @@ export function createWindowsDesktopStageManager(deps: WindowsStageDependencies 
     try { return await fetchPromise; } finally { windowStructureInflight.delete(key); }
   }
 
-  async function fetchWindowStructureUncached(pid: number, windowId: string, maxElements: number, maxDepth: number): Promise<NativeWindowStructure> {
+  async function fetchWindowStructureUncached(pid: number, windowId: string, maxElements: number, maxDepth: number,
+    root?: NativeWindowSubtreeRoot): Promise<NativeWindowStructure> {
     const snapshotId = randomUUID();
     const inspected = await invokeNative({ op: "inspect", pid, windowId });
     if (!inspected.ok) throw new Error(inspected.error ?? "Windows could not inspect the target window.");
-    const result = await invokeNative({ op: "inspectWindowStructure", pid, windowId, maxElements, maxDepth, snapshotId });
+    const result = await invokeNative({ op: "inspectWindowStructure", pid, windowId, maxElements, maxDepth, snapshotId, ...(root ? { root } : {}) });
     if (!result.ok) throw new Error(result.error ?? "Windows UI Automation could not inspect the target window.");
     const structure = result.windowStructure;
-    if (!structure || structure.scope !== "window" || structure.windowId !== windowId
+    if (!structure || structure.scope !== "window" || structure.windowId !== windowId || (root && structure.rooted !== true)
       || !["complete", "partial"].includes(structure.status) || !Array.isArray(structure.elements)
       || structure.elements.length > maxElements || typeof structure.truncated !== "boolean") {
       throw new Error("Windows returned an invalid window UI Automation structure.");
@@ -885,9 +901,11 @@ export function createWindowsDesktopStageManager(deps: WindowsStageDependencies 
         || typeof element.automationId !== "string" || element.automationId.length > 256
         || (element.runtimeId != null && (!Array.isArray(element.runtimeId) || element.runtimeId.length < 1 || element.runtimeId.length > 128
           || element.runtimeId.some((part) => !Number.isInteger(part) || part < -2147483648 || part > 2147483647)))
-        || !Array.isArray(element.path) || element.path.length > maxDepth
+        || !Array.isArray(element.path) || element.path.length > maxDepth + (root?.path.length ?? 0)
         || element.path.some((part) => !Number.isSafeInteger(part) || part < 0)
+        || (root && (element.path.length !== root.path.length + element.depth || root.path.some((part, i) => part !== element.path[i])))
         || !Number.isSafeInteger(element.depth) || element.depth < 0 || element.depth > maxDepth
+        || (element.childrenTruncated !== undefined && element.childrenTruncated !== true)
         || typeof element.enabled !== "boolean" || typeof element.focused !== "boolean"
         || !element.rect || ![element.rect.x, element.rect.y, element.rect.width, element.rect.height].every(Number.isFinite)
         || element.rect.width <= 0 || element.rect.height <= 0
@@ -997,7 +1015,7 @@ export function createWindowsDesktopStageManager(deps: WindowsStageDependencies 
   }
 
   /** Capture the owner's visible virtual screen directly with Win32 GDI. */
-  async function captureDesktop(): Promise<{ dataUrl: string; width: number; height: number; originX?: number; originY?: number }> {
+  async function captureDesktop(): Promise<NonNullable<NativeStageResponse["capture"]>> {
     assertWindows();
     assertOwner();
     const result = await invokeNative({ op: "captureDesktop" });
@@ -1005,6 +1023,12 @@ export function createWindowsDesktopStageManager(deps: WindowsStageDependencies 
     if (!result.ok || !capture || typeof capture.dataUrl !== "string" || !/^data:image\/png;base64,/.test(capture.dataUrl)
       || !Number.isSafeInteger(capture.width) || capture.width < 1 || !Number.isSafeInteger(capture.height) || capture.height < 1) {
       throw new Error(result.error ?? "Windows could not capture the owner desktop.");
+    }
+    const layout = capture.layout;
+    if (layout != null && (!Array.isArray(layout) || layout.length > 512 || layout.some(window =>
+      !window || !Number.isSafeInteger(window.pid) || window.pid < 1 || typeof window.windowId !== "string" || !WINDOW_ID_RE.test(window.windowId)
+      || ![window.x, window.y, window.width, window.height].every(Number.isSafeInteger) || window.width < 1 || window.height < 1))) {
+      return { ...capture, layout: null };
     }
     return capture;
   }

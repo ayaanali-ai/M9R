@@ -298,6 +298,12 @@ export function isStageAppReference(value: unknown): value is string {
     && (/^[\p{L}\p{N}][\p{L}\p{N} ._()+-]{0,159}$/u.test(value) || (isAbsolute(value) && /\.exe$/i.test(value)));
 }
 
+/** Explicit owner wording that requires attaching to an existing target. */
+export function explicitlyRequiresExistingWindow(goal: string): boolean {
+  return /\b(?:already[- ]open|currently[- ]open|existing)\s+(?:chrome|edge|browser|app|application|program|window|tab)\b/i.test(goal)
+    || /\b(?:use|go to|switch to|continue in|work in)\s+(?:the|my)\s+(?:already[- ]open|open|existing)\s+(?:chrome|edge|browser|app|application|program|window|tab)\b/i.test(goal);
+}
+
 /**
  * Resolve an app's starting directory without inheriting a service cwd such as
  * C:\\Windows\\System32. Prefer the task's project, then configured project

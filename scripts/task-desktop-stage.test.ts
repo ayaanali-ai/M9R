@@ -17,7 +17,7 @@ import { createMultiplayerDispatchFence } from "../src/lib/native/multiplayer-di
 import { setOwnerWorkMode } from "../src/lib/native/owner-work-mode";
 
 type TestVisibleWindow = { pid: number; windowId: string; title: string; width: number; height: number;
-  appName?: string; processName?: string | null; className?: string; zOrder?: number; processPath?: string | null; appUserModelId?: string | null };
+  appName?: string; processName?: string | null; className?: string; zOrder?: number; processPath?: string | null; appUserModelId?: string | null; minimized?: boolean };
 
 test("owner-preview launch queues coalesce same-app joins without blocking different apps", () => {
   const goal = "Work together: Codex handles Calculator while Claude handles Edge";
@@ -161,6 +161,23 @@ test("production desktop lifecycle retains one input stream across tasks and del
     assert.equal(f.service.inputStreamSnapshot().length, 1);
     f.store.flushStageTiming();
     assert.ok(f.store.getTask(followup.id)?.stageTiming?.some((event) => event.detail?.includes(`input-stream=${first?.streamId};sequence=2`)));
+  } finally { await f.service.close(); f.cleanup(); }
+});
+
+test("owner-preview existing selection refuses ambiguous matches and presents only the exact existing HWND", async () => {
+  const f = fixture(true, () => ({ executable: "notepad.exe", args: [] }));
+  const first = { pid: 123, windowId: "456", title: "Notes", width: 600, height: 400, processName: "notepad.exe", zOrder: 0 };
+  const second = { ...first, windowId: "789", title: "Draft", zOrder: 1 };
+  try {
+    f.setVisibleWindows([first, second]);
+    f.setForegroundWindow(100, "999");
+    const select = (operationId: string) => f.service.launch(f.identity.token, f.task.id, "notepad", "owner-preview", operationId, { selectExisting: true });
+    await assert.rejects(select("multiple-notepad"), /none is the exact foreground window/);
+    assert.deepEqual(f.presentedWindows, []);
+    f.setVisibleWindows([{ ...second, minimized: true }]);
+    const result = await select("minimized-notepad");
+    assert.equal(result.reused, true);
+    assert.deepEqual(f.presentedWindows, [{ pid: second.pid, windowId: second.windowId }]);
   } finally { await f.service.close(); f.cleanup(); }
 });
 
