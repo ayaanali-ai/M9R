@@ -186,7 +186,7 @@ export function transitionTaskReceipt(current: TaskReceipt | undefined, transiti
 export type StageTimingPhase = "queue_wait" | "prepare" | "launch" | "action" | "close" | "stop"
   | "launch-preflight" | "stage-recovery"
   | "sdk-load" | "host-connect" | "runtime-acquire" | "session-start" | "cursor-motion" | "cursor-position" | "cursor-visible" | "cursor-overlay" | "foreground-lease" | "background-dispatch"
-  | "window-capture" | "accessibility-read" | "target-resolution" | "input-dispatch" | "post-action-observation"
+  | "window-capture" | "accessibility-read" | "target-resolution" | "input-dispatch" | "post-action-observation" | "image-delivery"
   | "launch-discovery"
   | "provider-acceptance" | "first-visible-action" | "completion" | "post-action-wrapup" | "inter-action-think";
 
@@ -206,7 +206,7 @@ export const ALL_STAGE_TIMING_PHASES: readonly StageTimingPhase[] = [
   "queue_wait", "prepare", "launch", "action", "close", "stop",
   "launch-preflight", "stage-recovery",
   "sdk-load", "host-connect", "runtime-acquire", "session-start", "cursor-motion", "cursor-position", "cursor-visible", "cursor-overlay", "foreground-lease", "background-dispatch",
-  "window-capture", "accessibility-read", "target-resolution", "input-dispatch", "post-action-observation",
+  "window-capture", "accessibility-read", "target-resolution", "input-dispatch", "post-action-observation", "image-delivery",
   "launch-discovery",
   "provider-acceptance", "first-visible-action", "completion", "post-action-wrapup", "inter-action-think",
 ];
@@ -229,7 +229,10 @@ export interface StageTimingEvent {
   /** Whether the driver reused a warm runtime/capture for this phase, when reported. */
   cached?: boolean;
   detail?: string;
+  images?: StageImageCounters;
 }
+
+export interface StageImageCounters { count: number; decodedBytes: number; base64Bytes: number; omitted: number }
 
 /** Bounded per-phase totals preserve whole-task latency evidence after raw events roll over. */
 export interface StageTimingAggregate {
@@ -237,6 +240,7 @@ export interface StageTimingAggregate {
   totalDurationMs: number;
   maxDurationMs: number;
   errorCount: number;
+  images?: StageImageCounters;
 }
 
 export type StageTimingSummary = Partial<Record<StageTimingPhase, StageTimingAggregate>>;
@@ -251,11 +255,17 @@ export function addStageTimingToSummary(summary: StageTimingSummary, event: Stag
   const previousTotal = validTotal ? previous!.totalDurationMs : 0;
   const total = previousTotal + event.durationMs;
   const boundedTotal = Math.min(Number.MAX_SAFE_INTEGER, Number.isFinite(total) ? total : Number.MAX_SAFE_INTEGER);
+  const imageTotal = (field: keyof StageImageCounters) => {
+    const prior = previous?.images?.[field];
+    return Math.min(Number.MAX_SAFE_INTEGER, (Number.isSafeInteger(prior) && prior! >= 0 ? prior! : 0) + (event.images?.[field] ?? 0));
+  };
   summary[event.phase] = {
     count: Math.min(Number.MAX_SAFE_INTEGER, count + 1),
     totalDurationMs: Math.round(boundedTotal * 100) / 100,
     maxDurationMs: Math.max(validMax ? previous!.maxDurationMs : 0, event.durationMs),
     errorCount: Math.min(Number.MAX_SAFE_INTEGER, (validErrors ? previous!.errorCount : 0) + (event.status === "error" ? 1 : 0)),
+    ...(event.images || previous?.images ? { images: { count: imageTotal("count"), decodedBytes: imageTotal("decodedBytes"),
+      base64Bytes: imageTotal("base64Bytes"), omitted: imageTotal("omitted") } } : {}),
   };
   return summary;
 }

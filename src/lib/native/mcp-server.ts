@@ -746,6 +746,7 @@ export function createM9rMcpServer(deps: McpServerDeps): McpServer {
   // web broker and owner-launched desktop stage remain its only dispatch backends.
   const computerUseTools = registerComputerUseTools(server, {
     store: deps.store,
+    recordStageTiming: (taskId, event) => deps.store.recordStageTiming(taskId, event),
     web: deps.web,
     requireIdentity,
     identityToken: async (identity) => credentialForIdentity(identity),

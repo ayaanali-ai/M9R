@@ -7,13 +7,15 @@ import { registerComputerUseTools } from "../src/lib/native/computer-use-mcp";
 import { createLocalStore } from "../src/lib/native/local-store";
 import type { WebBrokerClient } from "../src/lib/native/web-broker-client";
 import type { ComputerUseTarget, ComputerUseResult } from "../src/lib/native/computer-use-contract";
+import type { StageTimingEvent } from "../src/lib/native/inbox-core";
 
 type Payload = { target: ComputerUseTarget; result: ComputerUseResult; observation: {
   elements: { ref: string }[];
   controls: { ref: string; label?: string }[];
   structure?: { status: string };
   capture?: unknown;
-}; content?: unknown };
+}; program?: { value: unknown }; imageEvidence?: Array<{ imageIndex: number; call: number; source: string; revision: string }>;
+  imageDelivery?: { delivered: number; omitted: number }; content?: unknown };
 type Handler = (input: Record<string, unknown>) => Promise<{ structuredContent: Payload; content?: { type: string }[] }>;
 const ref = `e${"a".repeat(24)}_1`;
 
@@ -32,6 +34,7 @@ function fixture() {
   let batchFailure: "none" | "partial" = "none";
   let unlabeled = false;
   let popupCaptureFallback = false;
+  let ownedPopup = false;
   let structureCoverage: Record<string, unknown> | undefined;
   let desktopWindows: Array<Record<string, unknown>> | undefined;
   let structureScreenRect: Record<string, number> | undefined;
@@ -40,7 +43,10 @@ function fixture() {
   let nativeFocus: boolean | undefined;
   let selectedState: boolean | undefined;
   let clockMs: number | undefined;
-  const capture = () => ({ dataUrl: "data:image/png;base64,eA==", width: 300, height: 200, capturedAt: new Date().toISOString() });
+  const imageDelivery: StageTimingEvent[] = [];
+  const capture = () => ({ dataUrl: "data:image/png;base64,eA==", width: 300, height: 200, capturedAt: new Date().toISOString(),
+    ...(ownedPopup ? { popupCaptureStatus: "complete", ownedPopups: [{ captureId: "popup-frame", width: 100, height: 80,
+      dataUrl: "data:image/png;base64,eQ==" }] } : {}) });
   const web: Pick<WebBrokerClient, "prepareTaskStage" | "taskStageAction"> = {
     prepareTaskStage: async () => ({ ok: true }),
     async taskStageAction(_token, _taskId, input, _mode, operationId) {
@@ -82,9 +88,11 @@ function fixture() {
   };
   registerComputerUseTools({ registerTool(name: string, _descriptor: unknown, handler: Handler) { handlers.set(name, handler); } } as never,
     { store, web: web as WebBrokerClient, requireIdentity: async () => identity, identityToken: async () => token, resolveTaskId: () => activeTaskId,
+      recordStageTiming: (_id, event) => { imageDelivery.push(event); return true; },
       resolveWorkIdentity: () => ({ workId: "work-original", planRevision: activeTaskId === "T1" ? 0 : 1 }),
       now: () => new Date(clockMs ?? Date.now()) });
-  return { calls, actionsSent, startCalculator: (fromOperand = false, expressionDelay = 1) => { calculatorStep = fromOperand ? -1 : 0; delayedExpressionReads = fromOperand ? expressionDelay : 0; }, setNativeFocus: (value: boolean) => { nativeFocus = value; }, setTask: (taskId: string) => { activeTaskId = taskId; }, setFailure: (value: typeof failure) => { failure = value; }, setUnlabeled: () => { unlabeled = true; },
+  return { calls, actionsSent, imageDelivery, startCalculator: (fromOperand = false, expressionDelay = 1) => { calculatorStep = fromOperand ? -1 : 0; delayedExpressionReads = fromOperand ? expressionDelay : 0; }, setNativeFocus: (value: boolean) => { nativeFocus = value; }, setTask: (taskId: string) => { activeTaskId = taskId; }, setFailure: (value: typeof failure) => { failure = value; }, setUnlabeled: () => { unlabeled = true; },
+    showPopup: () => { ownedPopup = true; },
     setPopupCaptureFallback: () => { popupCaptureFallback = true; },
     setSelected: (value: boolean | undefined) => { selectedState = value; },
     setCoverage: (value: Record<string, unknown>) => { structureCoverage = value; },
@@ -245,6 +253,7 @@ test("post-action pixel captures are paired with a fresh accessibility structure
 
 test("popup field clicks select the owned modal and allow subsequent popup text insertion", async () => {
   const f = fixture(); try {
+    f.showPopup();
     const observed = await f.call("m9r_computer_observe", { target: "app-window" });
     const selected = await f.call("m9r_computer_action", { action: {
       kind: "click", operationId: "save-dialog-field", targetId: observed.target.targetId, targetRevision: observed.target.revision,
@@ -271,6 +280,7 @@ test("popup field clicks select the owned modal and allow subsequent popup text 
 
 test("popup-local fallback pixels are never reused as a fresh app observation", async () => {
   const f = fixture(); try {
+    f.showPopup();
     const observed = await f.call("m9r_computer_observe", { target: "app-window" });
     const structureReadsBefore = f.calls.filter((call) => call.kind === "read_structure").length;
     f.setPopupCaptureFallback();
@@ -286,6 +296,41 @@ test("popup-local fallback pixels are never reused as a fresh app observation", 
     assert.equal(f.calls.filter((call) => call.kind === "read_structure").length, structureReadsBefore,
       "popup-local pixels must not trigger an app-window UIA reread using the wrong coordinate frame");
     assert.equal(result.observation, undefined, "no popup-scoped pixels are presented as the app target's latest observation");
+  } finally { f.close(); }
+});
+
+test("program observations return bounded image attachments and keep bytes out of the VM data", async () => {
+  const f = fixture(); try {
+    f.showPopup();
+    const { content, structuredContent } = await f.callRaw("m9r_computer_program", { code: `
+      const first = await m9r.observe({ target: "app-window", representation: "visual" });
+      await m9r.sleep(0);
+      const second = await m9r.observe({ target: "app-window", representation: "visual" });
+      await m9r.observe({ target: "app-window", representation: "visual" });
+      return { first, second };
+    ` });
+    assert.equal(content?.filter((block) => block.type === "image").length, 4);
+    assert.deepEqual(structuredContent.imageEvidence?.map(({ imageIndex, call, source }) => [imageIndex, call, source]),
+      [[1, 1, "observe"], [2, 1, "observe"], [3, 2, "observe"], [4, 2, "observe"]]);
+    assert.deepEqual({ delivered: structuredContent.imageDelivery?.delivered, omitted: structuredContent.imageDelivery?.omitted }, { delivered: 4, omitted: 2 });
+    assert.doesNotMatch(JSON.stringify(structuredContent.program?.value), /data:image|dataUrl/);
+    assert.deepEqual(f.imageDelivery.map(({ images }) => images), [{ count: 4, decodedBytes: 4, base64Bytes: 16, omitted: 2 }]);
+  } finally { f.close(); }
+});
+
+test("a visual action reuses its returned read-back image and a program delivers it", async () => {
+  const f = fixture(); try {
+    const { content, structuredContent } = await f.callRaw("m9r_computer_program", { code: `
+      const observed = await m9r.observe({target: "app-window", representation: "visual"});
+      const outcome = await m9r.act({ kind: "click", operationId: "program-pixel-click",
+        targetId: observed.target.targetId, targetRevision: observed.target.revision,
+        locator: { kind: "point", x: 46, y: 18, coordinateSpace: "target-local" } });
+      return outcome.result.dispatchStatus;
+    ` });
+    assert.equal(structuredContent.program?.value, "dispatched");
+    assert.deepEqual(f.calls.map(({ kind }) => kind), ["capture", "click"]);
+    assert.equal(content?.filter((block) => block.type === "image").length, 2);
+    assert.deepEqual(structuredContent.imageEvidence?.map(({ source }) => source), ["observe", "act"]);
   } finally { f.close(); }
 });
 

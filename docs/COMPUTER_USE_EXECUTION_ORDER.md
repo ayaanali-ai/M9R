@@ -139,3 +139,22 @@ acceptance pass using the required Windows task/resource measurements. Follow
 `BUILD_INSTALL_FLOW.md`; only claim a stage complete when its evidence exists. The
 T645 before-state is the baseline; do not run repeated live trials before an
 instrumented combined build is ready.
+
+For the final Windows pass, start `scripts/measure-computer-use-resources.ps1`
+just before dispatching the owner task. Set `-DurationSeconds` to cover the run
+and use `-AdditionalProcessName` to add the exact provider and target process
+names. The defaults sample M9R processes once per second. The sampler accepts
+500–5000 ms intervals and 1–900 seconds. It lengthens the interval when needed
+to stay within 300 samples and tracks at most 256 process generations. CPU time
+is the delta between Windows cumulative samples for the same PID and start time.
+Working-set delta uses the first and last sample, and peak is the largest sampled
+working set. A process seen only once has no delta. `-IncludeSystemCpu` adds
+optional utilization context from `GetSystemTimes`. Its value is `null` when
+unavailable. On hosts with more than 64 logical processors, Windows may return
+only the sampler's processor group. The JSON contains only process and resource metrics.
+
+Use the task log’s `window-capture` and `post-action-observation` image counters
+for generated PNGs, and `image-delivery` for MCP attachments. Each reports count,
+decoded bytes, base64 payload bytes, and omissions where applicable. Use the
+separate provider usage record for available token and cost counters. T645 did
+not record these measurements, so historical deltas are unavailable.

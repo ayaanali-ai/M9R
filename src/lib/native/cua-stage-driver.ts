@@ -13,6 +13,7 @@ import { StageCaptureRefreshError } from "./stage-errors";
 import { CUA_DRIVER_VERSION, startCuaDriverHost, validateCuaDriverPackageVersion, type CuaDriverHostConnection } from "./cua-driver-host";
 import { createWindowsDesktopStageManager, type WindowsStageDependencies, type NativeDesktopLayoutWindow, type NativePointControl, type NativeWindowStructureElement, type WindowsSystemControlRequest } from "./windows-desktop-stage";
 import type { VerifiedIdentity } from "./identity-core";
+import type { StageImageCounters } from "./inbox-core";
 import { createForegroundInputLease, ForegroundInputLeaseError, type ForegroundInputLease } from "./foreground-input-lease";
 import { classifySaveAsConflict, findDialogButton, findSaveAsButton, findSaveAsNameField, resolveSaveAsTarget } from "./stage-save-as";
 import { nativeDocumentAncestor, nativeValueControlRegion, sameNativeControlEpoch } from "./native-control-region";
@@ -453,6 +454,7 @@ export interface CuaStageTimingEvent {
   cached?: boolean;
   /** Bounded, privacy-safe diagnostic detail; never contains task text or credentials. */
   detail?: string;
+  images?: StageImageCounters;
 }
 
 interface CachedDesktopCapture extends CuaDesktopTargetSnapshot {
@@ -1337,6 +1339,18 @@ export function createCuaStageDriver(deps: CuaStageDriverDependencies = {}) {
     return result;
   }
 
+  async function timedCapture<T extends { dataUrl: string }>(action: () => Promise<T>, detail: string,
+    options: { stageName?: string; afterDispatch?: boolean } = {}): Promise<T> {
+    const afterDispatch = options.afterDispatch ?? timingContext.getStore()?.afterDispatch;
+    let images: StageImageCounters | undefined;
+    return timed(afterDispatch ? "post-action-observation" : "window-capture", async () => {
+      const capture = await action();
+      const base64 = capture.dataUrl.slice(capture.dataUrl.indexOf(",") + 1);
+      images = { count: 1, decodedBytes: Buffer.byteLength(base64, "base64"), base64Bytes: base64.length, omitted: 0 };
+      return capture;
+    }, () => ({ ...(options.stageName ? { stageName: options.stageName } : {}), detail, ...(images ? { images } : {}) }));
+  }
+
   async function ensureAgentSession(identity: CuaAgentCursorIdentity, _stageName?: string): Promise<{ session: AgentCursorSession }> {
     const details = agentCursorDetails(identity);
     if (!cursorSessionNames.has(details.key) && cursorSessionNames.size >= 16) {
@@ -1424,8 +1438,7 @@ export function createCuaStageDriver(deps: CuaStageDriverDependencies = {}) {
     // Native Win32 capture is the production observation path. It is not tied
     // to a Cua capture token and therefore cannot lose the desktop identity
     // when the optional presentation adapter is restarted.
-    const native = await timed(postActionObservation ? "post-action-observation" : "window-capture",
-      () => manager.captureDesktop(), { stageName: name, detail: "scope=owner-desktop" });
+    const native = await timedCapture(() => manager.captureDesktop(), "scope=owner-desktop", { stageName: name, afterDispatch: postActionObservation });
     const captureId = randomUUID();
     await inspectOwnerDesktop(name, identity);
     const capturedAt = now();
@@ -2042,10 +2055,8 @@ async function driverInputAction(name: string, args: Record<string, unknown>, fa
     };
 
     const captureNativeFrame = async (reason?: string): Promise<CuaStageWindowFrame> => {
-      const timing = timingContext.getStore();
-      const image = await timed(timing?.afterDispatch ? "post-action-observation" : "window-capture",
-        () => manager.captureWindow(pid, windowId.toString()),
-        { detail: `scope=registered-window${reason ? `;reason=${reason}` : ""}` });
+      const image = await timedCapture(() => manager.captureWindow(pid, windowId.toString()),
+        `scope=registered-window${reason ? `;reason=${reason}` : ""}`);
       return { dataUrl: image.dataUrl, width: image.width, height: image.height,
         windowBounds: boundsAtWindowCapture(image), capturedAt: now().toISOString(), stageName: stage.name,
         identityKey: cursorDetails?.key ?? session };
@@ -2139,9 +2150,7 @@ async function driverInputAction(name: string, args: Record<string, unknown>, fa
         // independently rechecks ownership immediately before dispatch).
         const captured = await Promise.all(popups.map(async (popup) => {
           try {
-            const currentTiming = timingContext.getStore();
-            const image = await timed(currentTiming?.afterDispatch ? "post-action-observation" : "window-capture",
-              () => manager.captureWindow(pid, popup.windowId), { detail: "scope=owned-popup" });
+            const image = await timedCapture(() => manager.captureWindow(pid, popup.windowId), "scope=owned-popup");
             const captureId = rememberPopupFrame(stage.name, pid, windowId, BigInt(popup.windowId), anchor.processGeneration, boundsAtWindowCapture(image));
             return { dataUrl: image.dataUrl, width: image.width, height: image.height, captureId,
               capturedAt: now().toISOString(), coordinateSpace: "popup-local" as const };
@@ -3187,7 +3196,7 @@ async function driverInputAction(name: string, args: Record<string, unknown>, fa
         const stillOwned = (await manager.ownedPopups(pid, windowId.toString())).some((popup) => BigInt(popup.windowId) === popupWindowId);
         if (!stillOwned) throw new DesktopInputNotDispatchedError("The popup window closed or changed before input; no input was sent.", "target-identity");
         const [image, structure] = await Promise.all([
-          manager.captureWindow(pid, popupWindowId.toString()),
+          timedCapture(() => manager.captureWindow(pid, popupWindowId.toString()), "scope=owned-popup"),
           manager.windowStructure(pid, popupWindowId.toString(), { maxElements: 4096, maxDepth: 64 }).catch(() => undefined),
         ]);
         const bounds = boundsAtWindowCapture(image);
@@ -3624,22 +3633,21 @@ async function driverInputAction(name: string, args: Record<string, unknown>, fa
       throw new DesktopInputNotDispatchedError("Popup target coordinates must be non-negative whole popup-snapshot pixels; no input was sent.", "target-identity");
     }
     return withRegisteredPopup(name, async ({ pid, popupWindowId }) => {
-      let image: Awaited<ReturnType<typeof manager.captureWindow>>;
+      let bounds: Awaited<ReturnType<typeof manager.windowRect>>;
       try {
-        image = await timed("window-capture", () => manager.captureWindow(pid, popupWindowId.toString()),
+        bounds = await timed("target-resolution", () => manager.windowRect(pid, popupWindowId.toString()),
           { stageName: name, detail: "scope=popup-target-resolution" });
       } catch (error) {
         if (error instanceof DesktopInputNotDispatchedError || error instanceof DesktopInputOutcomeUnknownError) throw error;
         throw new DesktopInputNotDispatchedError(
-          `The owned popup could not be captured to describe the click target; no input was sent. ${error instanceof Error ? error.message : String(error)}`,
+          `The owned popup geometry could not be read to describe the click target; no input was sent. ${error instanceof Error ? error.message : String(error)}`,
           "target-identity",
         );
       }
-      if (!validPoint(x, y, image)) throw new DesktopInputNotDispatchedError("Click coordinates must fall inside the current popup window snapshot; no input was sent.", "target-identity");
-      const bounds = boundsAtWindowCapture(image);
+      if (!validPoint(x, y, bounds)) throw new DesktopInputNotDispatchedError("Click coordinates must fall inside the current popup window snapshot; no input was sent.", "target-identity");
       if (bounds.width <= 0 || bounds.height <= 0) return undefined;
-      const screenX = bounds.x + Math.floor((x + 0.5) * bounds.width / image.width);
-      const screenY = bounds.y + Math.floor((y + 0.5) * bounds.height / image.height);
+      const screenX = bounds.x + x;
+      const screenY = bounds.y + y;
       let hit: NativePointControl;
       try {
         hit = await timed("target-resolution", () => (deps.pointControl ?? manager.pointControl)(screenX, screenY),
@@ -3650,10 +3658,10 @@ async function driverInputAction(name: string, args: Record<string, unknown>, fa
       return {
         ...(label ? { label } : {}),
         rect: {
-          x: (hit.rect.x - bounds.x) * image.width / bounds.width,
-          y: (hit.rect.y - bounds.y) * image.height / bounds.height,
-          width: hit.rect.width * image.width / bounds.width,
-          height: hit.rect.height * image.height / bounds.height,
+          x: hit.rect.x - bounds.x,
+          y: hit.rect.y - bounds.y,
+          width: hit.rect.width,
+          height: hit.rect.height,
         },
       };
     }, visualFrameId);

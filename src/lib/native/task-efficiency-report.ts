@@ -282,7 +282,9 @@ export function createTaskEfficiencyReport(options: EfficiencyReportOptions) {
             wholeTaskPhaseSummary: task.stageTimingSummary ? Object.fromEntries(Object.entries(task.stageTimingSummary)
               .filter(([phase]) => (ALL_STAGE_TIMING_PHASES as readonly string[]).includes(phase))
               .map(([phase, summary]) => [phase, { count: number(summary?.count), totalDurationMs: number(summary?.totalDurationMs),
-                maxDurationMs: number(summary?.maxDurationMs), errorCount: number(summary?.errorCount) }])) : null,
+                maxDurationMs: number(summary?.maxDurationMs), errorCount: number(summary?.errorCount),
+                ...(summary?.images ? { images: { count: number(summary.images.count), decodedBytes: number(summary.images.decodedBytes),
+                  base64Bytes: number(summary.images.base64Bytes), omitted: number(summary.images.omitted) } } : {}) }])) : null,
             wholeTaskProviderUsage: task.providerUsage ? { droppedSamples: number(task.providerUsage.droppedSamples),
               samples: task.providerUsage.samples.map(sample => ({ dispatchDigest: hash(sample.dispatchId),
                 provider: /^[a-zA-Z0-9_-]{1,80}$/.test(sample.provider) ? sample.provider : "unknown",

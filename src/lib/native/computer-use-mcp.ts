@@ -27,6 +27,7 @@ import type { ObservationModalityLedger } from "./observation-modality-ledger";
 import { requestedActionDelivery, selectActionDelivery, selectComputerUseRoute, type ComputerUseRouteDescriptor } from "./computer-use-router";
 import type { VerifiedIdentity } from "./identity-core";
 import type { ComputerOperationInput, LocalStore, StageOperationClaim } from "./local-store";
+import type { StageTimingEvent } from "./inbox-core";
 import type { StageClientResult, WebBrokerClient } from "./web-broker-client";
 import type { TaskStageAction } from "./task-stage-actions";
 
@@ -256,6 +257,7 @@ interface ObservationChange {
 interface ComputerUseMcpDeps {
   web?: WebBrokerClient;
   store: Pick<LocalStore, "claimComputerOperation" | "inspectComputerOperation" | "releaseComputerOperation" | "settleComputerOperation">;
+  recordStageTiming?: (taskId: string, event: StageTimingEvent) => boolean;
   requireIdentity(token?: unknown): Promise<VerifiedIdentity>;
   identityToken(identity: VerifiedIdentity, presented?: unknown): Promise<string>;
   /** Resolve the internal stage task only when the provider omitted it. */
@@ -281,6 +283,7 @@ type ComputerUseTimingRecorder = {
   measure<T>(phase: ComputerUseTimingPhase, operation: () => Promise<T>): Promise<T>;
   measureSync<T>(phase: ComputerUseTimingPhase, operation: () => T): T;
   markPriorReceiptFound(): void;
+  bindTask(taskId: string): void;
 };
 type ComputerUseObserveArgs = {
   token?: unknown;
@@ -504,32 +507,40 @@ function dataUrlImage(value: unknown): ImageBlock | undefined {
   return { type: "image", data: value.slice("data:image/png;base64,".length), mimeType: "image/png" };
 }
 
-function toolResponse(value: unknown, image?: ImageBlock, isError = false, includePopupImages = true) {
+function boundedImageDelivery() {
   const images: ImageBlock[] = [];
+  let bytes = 0;
   let omittedImages = 0;
-  const appendImage = (candidate: ImageBlock | undefined) => {
-    if (!candidate) return;
-    const estimatedBytes = Math.ceil(candidate.data.length * 3 / 4);
-    if (images.length >= MAX_RESPONSE_IMAGES || estimatedBytes > MAX_RESPONSE_IMAGE_BYTES
-      || images.reduce((sum, item) => sum + Math.ceil(item.data.length * 3 / 4), 0) + estimatedBytes > MAX_RESPONSE_IMAGE_BYTES) {
-      omittedImages += 1;
-      return;
-    }
-    images.push(candidate);
+  return { images, get bytes() { return bytes; }, get omitted() { return omittedImages; },
+    append(candidate: ImageBlock | undefined): number | undefined {
+      if (!candidate) return undefined;
+      const size = Buffer.byteLength(candidate.data, "base64");
+      if (images.length >= MAX_RESPONSE_IMAGES || bytes + size > MAX_RESPONSE_IMAGE_BYTES) {
+        omittedImages++;
+        return undefined;
+      }
+      bytes += size;
+      return images.push(candidate);
+    },
+    addOmitted(count: number) { omittedImages += count; },
   };
-  appendImage(image);
+}
+
+function toolResponse(value: unknown, image?: ImageBlock, isError = false, includePopupImages = true,
+  delivery = boundedImageDelivery()) {
+  delivery.append(image);
   const observation = recordOf(recordOf(value)?.observation);
   const popups = recordOf(observation?.capture)?.ownedPopups;
   if (includePopupImages && Array.isArray(popups)) for (const popup of popups.slice(0, 8)) {
-    appendImage(dataUrlImage(recordOf(popup)?.dataUrl));
+    delivery.append(dataUrlImage(recordOf(popup)?.dataUrl));
   }
-  const body = omittedImages > 0 && recordOf(value)
-    ? { ...recordOf(value), imageDelivery: { status: "bounded", delivered: images.length, omitted: omittedImages, maxBytes: MAX_RESPONSE_IMAGE_BYTES } }
+  const body = delivery.omitted > 0 && recordOf(value)
+    ? { ...recordOf(value), imageDelivery: { status: "bounded", delivered: delivery.images.length, omitted: delivery.omitted, maxBytes: MAX_RESPONSE_IMAGE_BYTES } }
     : value;
   // Keep structuredContent byte-for-byte aligned with the compatibility text
   // envelope, including deliberate dataUrl redaction. This prevents the new
   // MCP field from becoming a second path for raw screenshots or popup data.
-  const serialized = JSON.stringify(body, (key, item) => key === "dataUrl" ? undefined : item);
+  const serialized = JSON.stringify(body, (key, item) => key === "dataUrl" || key === "captureId" ? undefined : item);
   const structuredContent = (() => {
     if (!serialized) return undefined;
     try {
@@ -539,7 +550,7 @@ function toolResponse(value: unknown, image?: ImageBlock, isError = false, inclu
       return undefined;
     }
   })();
-  const content: Array<TextBlock | ImageBlock> = [{ type: "text", text: serialized ?? "null" }, ...images];
+  const content: Array<TextBlock | ImageBlock> = [{ type: "text", text: serialized ?? "null" }, ...delivery.images];
   return { content, ...(structuredContent ? { structuredContent } : {}), ...(isError ? { isError: true } : {}) };
 }
 
@@ -551,9 +562,11 @@ function elapsedMs(startedAt: number, endedAt: number): number {
 function createTimingRecorder(monotonicNow: () => number): ComputerUseTimingRecorder & {
   snapshot(): Pick<ComputerUseTelemetry["timingsMs"], ComputerUseTimingPhase>;
   priorReceiptFound(): boolean;
+  taskId(): string | undefined;
 } {
   const timings: Partial<Record<ComputerUseTimingPhase, number>> = {};
   let foundPriorReceipt = false;
+  const tasks = new Set<string>();
   const record = (phase: ComputerUseTimingPhase, startedAt: number) => {
     const elapsed = elapsedMs(startedAt, monotonicNow());
     timings[phase] = elapsedMs(0, (timings[phase] ?? 0) + elapsed);
@@ -570,8 +583,10 @@ function createTimingRecorder(monotonicNow: () => number): ComputerUseTimingReco
       finally { record(phase, startedAt); }
     },
     markPriorReceiptFound() { foundPriorReceipt = true; },
+    bindTask(taskId) { tasks.add(taskId); },
     snapshot() { return { ...timings }; },
     priorReceiptFound() { return foundPriorReceipt; },
+    taskId() { return tasks.size === 1 ? tasks.values().next().value : undefined; },
   };
 }
 
@@ -586,11 +601,23 @@ function attachComputerUseTelemetry(response: ToolResponse, telemetry: ComputerU
 function withComputerUseTelemetry<Args>(
   handler: (args: Args, timing: ComputerUseTimingRecorder) => Promise<ToolResponse>,
   monotonicNow: () => number,
+  recordStageTiming?: ComputerUseMcpDeps["recordStageTiming"],
 ): (args: Args) => Promise<ToolResponse> {
   return async (args) => {
     const startedAt = monotonicNow();
     const timing = createTimingRecorder(monotonicNow);
     const response = await handler(args, timing);
+    const taskId = timing.taskId();
+    const images = response.content.filter((block): block is ImageBlock => block.type === "image");
+    const omitted = recordOf(response.structuredContent?.imageDelivery)?.omitted;
+    if (taskId && (images.length || typeof omitted === "number")) {
+      const at = new Date().toISOString();
+      const bytes = images.reduce((total, block) => total + Buffer.byteLength(block.data, "base64"), 0);
+      const base64Bytes = images.reduce((total, block) => total + block.data.length, 0);
+      try { recordStageTiming?.(taskId, { phase: "image-delivery", startedAt: at, endedAt: at, durationMs: 0, status: "ok",
+        images: { count: images.length, decodedBytes: bytes, base64Bytes, omitted: typeof omitted === "number" ? omitted : 0 } }); }
+      catch { /* telemetry must not alter a tool response */ }
+    }
     return attachComputerUseTelemetry(response, {
       timingsMs: { ...timing.snapshot(), totalMs: elapsedMs(startedAt, monotonicNow()) },
       priorReceiptFound: timing.priorReceiptFound(),
@@ -892,7 +919,7 @@ export function registerComputerUseTools(server: McpServer, deps: ComputerUseMcp
         if (sameCallFallback && typeof sameCallFallback.dataUrl === "string") capture = sameCallFallback;
       }
     }
-    if (input.representation === "visual" || (!structure && !capture)) {
+    if (!capture && (input.representation === "visual" || !structure)) {
       captureRequested = true;
       const response = await deps.web.taskStageAction(input.token, input.taskId, { kind: "capture", view: input.view }, input.mode);
       if (!response.ok) {
@@ -1716,13 +1743,14 @@ export function registerComputerUseTools(server: McpServer, deps: ComputerUseMcp
       if (tab !== undefined) throw new Error("Desktop observations do not take a browser tab name; select the browser with m9r_stage_app and observe it as app-window.");
       const resolvedRepresentation = representation ?? "structured";
       const resolvedTaskId = deps.resolveTaskId(identity, taskId);
+      timing.bindTask(resolvedTaskId);
       const observed = await timing.measure("observationMs", () => observeDesktop({ token: authToken, identity, taskId: resolvedTaskId, mode: mode ?? "owner-preview", view: target === "app-window" ? "app" : "desktop",
         representation: resolvedRepresentation, bindForeground: bindForeground === true, resolveSelectedMode: mode === undefined && target === "app-window" }));
       return toolResponse({ target: observed.record.target, observation: observed.observation }, observed.image);
     } catch (error) {
       return toolResponse({ error: error instanceof Error ? error.message : "Target observation failed." }, undefined, true);
     }
-  }, monotonicNow));
+  }, monotonicNow, deps.recordStageTiming));
 
   server.registerTool("m9r_computer_intent", {
     description: "Normalize a vague computer request into a bounded provider-neutral intent contract. Planning only: it never launches, focuses, clicks, types, reads secrets, or changes the selected target. The contract binds the actual foreground surface, prefers an exact existing browser tab, reads accessibility/DOM structure before a bounded visual fallback, uses Start/Search before taskbar guessing, reobserves after mutations, and verifies postconditions. Include the returned intent on subsequent actions so no-submit/no-advance constraints are enforced.",
@@ -1770,6 +1798,7 @@ export function registerComputerUseTools(server: McpServer, deps: ComputerUseMcp
     if (record.context.kind === "browser") {
       return refusal(action, action.targetId, "browser-route-retired", RETIRED_BROWSER_ROUTE);
     }
+    timing.bindTask(record.context.taskId);
     try {
       if (record.context.taskId !== deps.resolveTaskId(identity)) return refusal(action, action.targetId, "task-context-changed", "This observation belongs to a prior M9R task turn. Re-observe under the current instruction.");
     } catch {
@@ -1937,6 +1966,7 @@ export function registerComputerUseTools(server: McpServer, deps: ComputerUseMcp
       // target record describes. Never feed it back as a fresh app snapshot.
       const captureScope = resultObject?.captureScope === "popup" ? "popup" : "app";
       const capture = captureScope === "app" ? stageCapture(response) : undefined;
+      const priorPopup = captureScope === "popup" ? stageCapture(response) : undefined;
       const responseMutationRevision = mutationRevisionOf(resultObject?.mutationRevision);
       if (responseMutationRevision !== undefined) record.mutationRevision = responseMutationRevision;
       const outcome = recordOf(resultObject?.outcome);
@@ -2042,9 +2072,22 @@ export function registerComputerUseTools(server: McpServer, deps: ComputerUseMcp
         ...(resultError ? { error: resultError } : {}),
       });
       const updatedStructure = updated ? recordOf(updated.observation.structure) : undefined;
-      const image = action.includeScreenshot === true || !updatedStructure
-        ? updated?.image ?? dataUrlImage(capture?.dataUrl)
-        : undefined;
+      // A fresh visual observation is actionable only if the provider receives its pixels.
+      // Preserve popup and recovery evidence even when the parent also has a complete tree.
+      const pointAction = (action.kind === "click" && action.locator.kind === "point") || action.kind === "drag"
+        || (action.kind === "scroll" && action.at?.kind === "point");
+      const updatedContext = updated?.record.context;
+      const deliveryNeedsPixels = action.includeScreenshot === true || Boolean(resultError) || pointAction
+        || !updatedStructure || desktopContext.representation === "visual"
+        || (updatedContext?.kind === "desktop" && updatedContext.popupFrame !== undefined);
+      if (!deliveryNeedsPixels && updated && updatedContext?.kind === "desktop") {
+        updated.record.target.capabilities = capabilitiesForDesktop([...updatedContext.controls.values()], updatedContext.view,
+          updatedContext.inputSelectionConfirmed, false, updatedContext.structureStatus);
+        updatedContext.width = 0;
+        updatedContext.height = 0;
+        delete updatedContext.visualFrameId;
+      }
+      const image = deliveryNeedsPixels ? updated?.image ?? dataUrlImage(capture?.dataUrl) ?? dataUrlImage(priorPopup?.dataUrl) : undefined;
       if (targetClosed) removeTarget(record.target.targetId);
       const nextStep = partialBatch
         ? "Text was entered, but Enter was not sent. Inspect the exact field before deciding whether to send Enter separately; do not replay this batch."
@@ -2055,6 +2098,7 @@ export function registerComputerUseTools(server: McpServer, deps: ComputerUseMcp
           ? updated ? "Inspect the fresh desktop observation before reporting task success; the effect is observed, not verified." : "Reconcile with the same operation ID to obtain a fresh observation."
           : action.postcondition && effectStatus !== "verified" ? "Refresh and inspect the target; do not report success until the postcondition is verified." : undefined);
       return toolResponse({ result, ...(nativePostcondition ? { nativePostcondition } : {}), ...(operationReceipt ? { operationReceipt: { status: operationReceipt.state, ...(operationReceipt.updatedAt ? { updatedAt: operationReceipt.updatedAt } : {}) } } : {}),
+        ...(priorPopup ? { priorPopup: { ...publicStageCapture(priorPopup), scope: "prior-popup" } } : {}),
         ...(action.kind === "focus" || ("confirmFocusForeground" in action && action.confirmFocusForeground) ? { sharedInput: {
           foregroundMayChange: true,
           physicalPointerMayMove: action.kind === "click" || action.kind === "scroll" || action.kind === "drag",
@@ -2062,7 +2106,7 @@ export function registerComputerUseTools(server: McpServer, deps: ComputerUseMcp
         } } : {}),
         ...(action.kind === "clipboard" && resultObject?.clipboard ? { clipboard: resultObject.clipboard, sharedClipboard: true } : {}),
         ...(updated ? { target: updated.record.target, observation: updated.observation } : {}), ...(nextStep ? { nextStep } : {}) },
-        image, Boolean(resultError), action.includeScreenshot === true || !updatedStructure);
+        image, Boolean(resultError), deliveryNeedsPixels);
     }
 
     return refusal(action, action.targetId, "browser-route-retired", RETIRED_BROWSER_ROUTE);
@@ -2071,7 +2115,7 @@ export function registerComputerUseTools(server: McpServer, deps: ComputerUseMcp
   server.registerTool("m9r_computer_action", {
     description: "Execute one action against an observed desktop targetId and targetRevision with a stable operationId. Element locators carry ref and snapshotId from the same observation. The extension-backed browser-tab action route is retired; use m9r_stage_app plus an app-window observation for browser work. Supports native controls, text, hotkeys, scroll, drag, windows, menus, and system controls. For an editable field whose ref you already have from observation (an address bar, a search box, a form field), prefer kind:'text' with mode:'replace' and an element locator over click-then-type: it sets the value directly in one call, needs no foreground turn, and is safe to retry. A point-based click on that same field can be rejected outright when the field has nothing to activate, costing a full round trip for no reason. A raw drawing surface (a paint canvas, a whiteboard) is the opposite case: it is plain pixels with no accessible child elements, so an element locator against it always fails with no semantic click action and no visual fallback bounds. For that surface, always click by an absolute point locator read off the visual capture, never by an element reference to the canvas container itself. On a confirmed exact desktop input target, text_then_enter batches text insertion and Enter in one bounded call; durable no-submit intent blocks both steps before dispatch. Reuse the operationId to reconcile a lost response. Delivery and verification are separate receipt fields. Follow refresh-target advice before replanning; background work never takes global focus. Before any text/text_then_enter action, confirm the field is empty or already holds exactly what you expect -- never insert text into a field that may still hold your own prior, unconfirmed attempt. Retyping on top of unverified existing content duplicates or interleaves it instead of fixing it (confirmed live: this produced visibly garbled text). Observe the field's current value first; if it already has unexpected content, clear it or target a fresh field/document rather than inserting again on top of it.",
     inputSchema: inputSchemas.action, outputSchema: COMPUTER_USE_OUTPUT_SCHEMA,
-  }, withComputerUseTelemetry(executeComputerAction, monotonicNow));
+  }, withComputerUseTelemetry(executeComputerAction, monotonicNow, deps.recordStageTiming));
 
   function matchesButtonEffect(record: TargetRecord, expected: string): boolean {
     if (record.context.kind !== "desktop") return false;
@@ -2153,18 +2197,38 @@ export function registerComputerUseTools(server: McpServer, deps: ComputerUseMcp
     return toolResponse({ sequence: { completed, total: steps.length, status: "verified" } });
   }, monotonicNow));
   server.registerTool("m9r_computer_program", {
-    description: "Run a short broker-owned JavaScript program that composes M9R observations and actions. The program receives only the capability-scoped m9r.observe(), m9r.act(), and m9r.sleep() functions; it has no filesystem, network, process, browser-extension, or native-handle access. Each action still uses the normal target revision, identity, lease, and durable operation receipt checks. Use this for bounded multi-step work. act returns a result receipt and nullable target and observation fields. Check dispatchStatus and effectStatus before continuing. Use the returned target revision and observation together. Stop and inspect on an uncertain dispatch. Verify the specific effect: for Calculator, check the expression after an operator, and the display after Equals.",
+    description: "Run a short broker-owned JavaScript program for a known observe, decide, act, and verify sequence. Branch on the observed state and each action receipt. Stop on ambiguity, stale revisions, uncertain dispatch or effect, or a missing expected outcome. Inspect before sending any more input. Use m9r.observe(), m9r.act(), and m9r.sleep() within the existing task, permission, and operation-receipt checks. Program logic sees structured evidence; the MCP call returns visual attachments in imageEvidence order, indexed by observation/action call and revision. Use separate visual observation when pixels are needed to choose the next input. For Calculator, verify the expression after an operator and the display after Equals.",
     inputSchema: inputSchemas.program,
     outputSchema: COMPUTER_USE_OUTPUT_SCHEMA,
   }, withComputerUseTelemetry<{ token?: unknown; code: string; timeoutMs?: number; maxCalls?: number }>(async ({ token, code, timeoutMs, maxCalls }, timing) => {
     const identity = await deps.requireIdentity(token);
     const authToken = await deps.identityToken(identity, token);
+    const delivery = boundedImageDelivery();
+    const evidence: Array<{ imageIndex: number; call: number; source: "observe" | "act"; targetId?: string; revision?: string; operationId?: string }> = [];
+    let call = 0;
+    function preserveImages(response: ToolResponse, source: "observe" | "act", callIndex: number) {
+      const body = response.structuredContent;
+      const target = recordOf(body?.target);
+      const result = recordOf(body?.result);
+      const omitted = recordOf(body?.imageDelivery)?.omitted;
+      if (typeof omitted === "number") delivery.addOmitted(omitted);
+      for (const block of response.content) if (block.type === "image") {
+        const imageIndex = delivery.append(block);
+        if (imageIndex !== undefined) evidence.push({ imageIndex, call: callIndex, source,
+          ...(typeof target?.targetId === "string" ? { targetId: target.targetId } : {}),
+          ...(typeof target?.revision === "string" ? { revision: target.revision } : {}),
+          ...(typeof result?.operationId === "string" ? { operationId: result.operationId } : {}) });
+      }
+      return body;
+    }
     try {
       const program = await runComputerUseProgram({ code, timeoutMs, maxCalls }, {
         observe: async (input) => {
+          const callIndex = ++call;
           const target = input.target;
           if (target !== "desktop" && target !== "app-window") throw new Error("Program observations support desktop or app-window targets only; browser extension routes are retired.");
           const resolvedTaskId = deps.resolveTaskId(identity, typeof input.taskId === "string" ? input.taskId : undefined);
+          timing.bindTask(resolvedTaskId);
           const observed = await timing.measure("observationMs", () => observeDesktop({
             token: authToken,
             identity,
@@ -2174,11 +2238,12 @@ export function registerComputerUseTools(server: McpServer, deps: ComputerUseMcp
             representation: input.representation === "visual" ? "visual" : "structured",
             bindForeground: input.bindForeground === true,
           }));
-          return { target: observed.record.target, observation: observed.observation };
+          return preserveImages(toolResponse({ target: observed.record.target, observation: observed.observation }, observed.image), "observe", callIndex);
         },
         act: async (input) => {
+          const callIndex = ++call;
           const response = await executeComputerAction({ token: authToken, action: input as unknown as ComputerUseAction }, timing);
-          const body = recordOf(response.structuredContent);
+          const body = preserveImages(response, "act", callIndex);
           const result = recordOf(body?.result);
           if (!body || !result) {
             throw new Error("Action returned no structured dispatch receipt. Inspect the target before sending more input.");
@@ -2187,11 +2252,13 @@ export function registerComputerUseTools(server: McpServer, deps: ComputerUseMcp
         },
         sleep: async (ms) => { await new Promise<void>((resolve) => setTimeout(resolve, ms)); },
       });
-      return toolResponse({ program: { value: program.value, calls: program.calls, elapsedMs: program.elapsedMs } });
+      return toolResponse({ program: { value: program.value, calls: program.calls, elapsedMs: program.elapsedMs },
+        ...(evidence.length ? { imageEvidence: evidence } : {}) }, undefined, false, false, delivery);
     } catch (error) {
-      return toolResponse({ error: error instanceof Error ? error.message : "The computer-use program failed." }, undefined, true);
+      return toolResponse({ error: error instanceof Error ? error.message : "The computer-use program failed.",
+        ...(evidence.length ? { imageEvidence: evidence } : {}) }, undefined, true, false, delivery);
     }
-  }, monotonicNow));
+  }, monotonicNow, deps.recordStageTiming));
 
   server.registerTool("m9r_computer_inspect", {
     description: "Inspect a qualified observation by targetId and targetRevision, optionally filtered by rootRef or label/role query. Set live=true with an exact app-window rootRef to read that UI Automation subtree beyond the stored observation. Live inspection provides read-only evidence without issuing action refs. Partial or filtered evidence never proves a control is absent.",

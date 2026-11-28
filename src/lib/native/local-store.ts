@@ -1289,6 +1289,9 @@ export function createLocalStore(root: string, deps: LocalStoreDeps = {}) {
       if (event.operationId !== undefined && !/^[a-zA-Z0-9._:-]{1,128}$/.test(event.operationId)) return false;
       if (event.stageName !== undefined && !/^[a-zA-Z0-9._:-]{1,96}$/.test(event.stageName)) return false;
       if (event.cached !== undefined && typeof event.cached !== "boolean") return false;
+      const images = event.images;
+      if (images && (!["window-capture", "post-action-observation", "image-delivery"].includes(event.phase)
+        || ![images.count, images.decodedBytes, images.base64Bytes, images.omitted].every((value) => Number.isSafeInteger(value) && value >= 0))) return false;
       const detail = event.detail === undefined ? undefined : redactSecrets(event.detail).slice(0, MAX_STAGE_TIMING_DETAIL_CHARS);
       const stored: StageTimingEvent = {
         phase: event.phase,
@@ -1300,6 +1303,7 @@ export function createLocalStore(root: string, deps: LocalStoreDeps = {}) {
         ...(event.stageName ? { stageName: event.stageName } : {}),
         ...(event.cached === undefined ? {} : { cached: event.cached }),
         ...(detail ? { detail } : {}),
+        ...(images ? { images: { count: images.count, decodedBytes: images.decodedBytes, base64Bytes: images.base64Bytes, omitted: images.omitted } } : {}),
       };
       // Validation above is synchronous and still rejects malformed events
       // immediately (same return value a caller sees today). The actual disk

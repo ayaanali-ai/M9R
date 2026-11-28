@@ -408,6 +408,7 @@ export function createTaskDesktopStageService(input: {
         ...(event.stageName ? { stageName: event.stageName } : {}),
         ...(event.cached === undefined ? {} : { cached: event.cached }),
         ...(event.detail ? { detail: event.detail } : {}),
+        ...(event.images ? { images: event.images } : {}),
       });
     },
   });
