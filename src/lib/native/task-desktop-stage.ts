@@ -73,6 +73,7 @@ interface CoordinationTask {
   a2a?: { conversationId?: string; taskId?: string };
   replyToTaskId?: string;
   parentTaskId?: string;
+  logicalContext?: { workId: string };
 }
 
 /** Resolve durable lineage, including plain result replies, before choosing a
@@ -85,9 +86,9 @@ export function coordinationRootKey(task: CoordinationTask, getTask?: (id: strin
     if (seen.has(current.id)) return task.id; // malformed lineage never joins another window group
     seen.add(current.id);
     if (current.broadcastId) return current.broadcastId;
-    const parentId = current.a2a?.taskId ?? current.replyToTaskId ?? current.parentTaskId;
+    const parentId = current.a2a?.taskId ?? current.replyToTaskId ?? current.parentTaskId ?? current.logicalContext?.workId;
     const parent = parentId && parentId !== current.id ? getTask?.(parentId) : undefined;
-    if (!parent) return current.a2a?.conversationId ?? current.id;
+    if (!parent) return current.a2a?.conversationId ?? current.logicalContext?.workId ?? current.id;
     current = parent;
   }
 }
@@ -569,6 +570,8 @@ export function createTaskDesktopStageService(input: {
   const ownedApps = new Map<string, OwnedStageApp>();
   const observedRegionRevisions = new Map<string, { surfaceId: string; surfaceRevision: number; regions: Map<string, number> }>();
   const observedSurfaceRevisions = new Map<string, Map<string, number>>();
+  const observedDesktopEpoch = new Map<string, number>();
+  const physicalSurfaceId = desktopMutationTarget().surfaceId;
   const activeAgentCursors = new Map<string, { identity: CuaAgentCursorIdentity; taskId: string; primedAt: number }>();
   const cursorPresentationPending = new Set<string>();
   const cursorPresentationTask = new Map<string, string>();
@@ -1167,18 +1170,24 @@ export function createTaskDesktopStageService(input: {
       let mutationSurfaceId: string | undefined;
       let mutationRegionId: string | undefined;
       let fenceTransaction: MutationFenceTransaction | undefined;
+      const desktopEpoch = input.mutationFence?.surfaceRevision(physicalSurfaceId);
       if (input.mutationFence) {
         if ((effectiveAction.kind === "replace_element" || effectiveAction.kind === "append_element") && effectiveAction.view === "app" && selected
           && typeof driver.valueMutationRegion === "function") {
           mutationRegionId = await driver.valueMutationRegion(name, effectiveAction.ref,
             { role: effectiveAction.expectedRole, label: effectiveAction.expectedLabel }, identity);
         }
-        const fenceTarget = action.kind !== "system_control" && effectiveAction.view === "app" && selected
+        const fenceTarget = action.kind !== "system_control" && (effectiveAction.view === "app" || effectiveAction.view === "popup") && selected
           ? desktopWindowMutationTarget({ pid: selected.pid, windowId: selected.windowId, processGeneration: inspected.anchor?.processGeneration,
             ...(mutationRegionId ? { regionId: mutationRegionId } : {}) })
           : desktopMutationTarget();
         mutationSurfaceId = fenceTarget.surfaceId;
         if (mutating) {
+          const priorDesktopEpoch = observedDesktopEpoch.get(name);
+          if (fenceTarget.kind === "desktop-window" && priorDesktopEpoch !== undefined && priorDesktopEpoch !== desktopEpoch) {
+            if (receiptInput) input.store.releaseStageOperation(receiptInput);
+            throw new DesktopInputNotDispatchedError("Shared desktop input changed since this app observation. Observe the exact app again before sending input.", "mutation-revision");
+          }
           const observedRegions = observedRegionRevisions.get(name);
           const expectedRegionRevision = mutationRegionId && observedRegions?.surfaceId === fenceTarget.surfaceId
             ? observedRegions.regions.get(mutationRegionId) : undefined;
@@ -1250,8 +1259,12 @@ export function createTaskDesktopStageService(input: {
             throw new Error("Desktop input may have been sent, but its mutation receipt is unresolved. Capture and inspect the target before another action.");
           }
         } else if (mutationSurfaceId && input.mutationFence
-          && (effectiveAction.kind === "capture" || effectiveAction.kind === "read_structure")) {
+          && effectiveAction.view !== "popup" && (effectiveAction.kind === "capture" || effectiveAction.kind === "read_structure")) {
           mutationRevision = input.mutationFence.observeSurface(mutationSurfaceId);
+        }
+        if (mutationSurfaceId && mutationSurfaceId !== physicalSurfaceId && desktopEpoch !== undefined && effectiveAction.view === "app"
+          && (fenceTransaction || effectiveAction.kind === "capture" || effectiveAction.kind === "read_structure")) {
+          observedDesktopEpoch.set(name, desktopEpoch);
         }
         if (mutationSurfaceId && mutationRevision !== undefined
           && (fenceTransaction || effectiveAction.kind === "capture" || effectiveAction.kind === "read_structure")) {
@@ -1942,6 +1955,7 @@ export function createTaskDesktopStageService(input: {
     cursorHideFailures.clear();
     observedRegionRevisions.clear();
     observedSurfaceRevisions.clear();
+    observedDesktopEpoch.clear();
     try {
       await driver.shutdown();
     } finally {

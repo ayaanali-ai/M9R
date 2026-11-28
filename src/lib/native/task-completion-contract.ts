@@ -11,9 +11,14 @@ export type TaskCompletionReport = z.infer<typeof taskCompletionReportSchema>;
  * must never become a completed task just because the provider turn ended. */
 export function taskCompletionReport(summary: string, report?: TaskCompletionReport): TaskCompletionReport {
   const parsed = report ? taskCompletionReportSchema.parse(report) : undefined;
-  if (parsed) return parsed;
-  const incomplete = /\b(?:task (?:is |remains )?(?:incomplete|unfinished)|not (?:yet )?completed|could(?:n't| not) (?:finish|complete|verify|access)|(?:unable|not able) to (?:finish|complete|verify|access)|blocked (?:by|on|because)|still (?:need|needs|have) to)\b/i.test(summary)
-    || /(?:^|\n)\s*remaining work:/i.test(summary);
+  // Structured status cannot override an explicit admission in the same result
+  // that required work remains. This catches contradictory reports such as
+  // “completed” followed by “playback and volume remain unfinished.”
+  const currentClaims = summary.replace(/\b(?:no|without) (?:remaining|unfinished) work\b/gi, "")
+    .replace(/\bremaining work:\s*(?:none\b|nothing\b|n\/a\b|0\b)/gi, "");
+  const incomplete = /\b(?:task (?:is |remains )?(?:incomplete|unfinished)|not (?:yet )?completed|could(?:n't| not) (?:finish|complete|verify|access)|(?:unable|not able) to (?:finish|complete|verify|access)|blocked (?:by|on|because)|still (?:need|needs|have) to|(?:remain|remains|are|is) (?:unfinished|incomplete|unverified)|work remains|remaining work|unfinished work)\b/i.test(currentClaims);
+  if (parsed && parsed.status === "incomplete") return parsed;
+  if (parsed && !incomplete) return parsed;
   if (incomplete) return {
     status: "incomplete", remainingWork: [summary.slice(0, 1_000)],
   };

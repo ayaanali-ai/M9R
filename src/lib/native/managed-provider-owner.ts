@@ -1,4 +1,4 @@
-import { isLogicalContinuation, shouldReusePausedTask, logicalTaskHandoff, COMPLETION_DISCIPLINE } from "./logical-task-context";
+import { isLogicalContinuation, shouldReusePausedTask, logicalTaskHandoff, ownerBroadcastProgress, COMPLETION_DISCIPLINE } from "./logical-task-context";
 import { spawn as nodeSpawn, spawnSync, type ChildProcess } from "node:child_process";
 import { performance } from "node:perf_hooks";
 import { createHash, randomUUID } from "node:crypto";
@@ -333,6 +333,7 @@ export function createManagedProviderOwner(deps: ManagedProviderOwnerDeps): Mana
   const modelSelectionStore: ManagedProviderModelSelectionStore = createFileManagedProviderModelSelectionStore(join(deps.storeRoot, "managed-provider-model-selections"));
   const active = new Map<string, ActiveTask>();
   const queuedOwnerPrompts = new Map<string, QueuedOwnerPrompt[]>();
+  const announcedBroadcasts = new Set<string>();
   const pausedConnections = new Set<string>();
   // Provider instructions are connection bootstrap state, not a new owner
   // message.  Remember the generation that received them so a normal turn
@@ -464,7 +465,7 @@ export function createManagedProviderOwner(deps: ManagedProviderOwnerDeps): Mana
   }
 
   function makeOwnerTask(profile: ManagedProviderConnectionProfile, text: string, broadcastId?: string,
-    idempotencyKey = `owner:${profile.connectionId}:${Date.now()}:${randomUUID()}`): string | undefined {
+    idempotencyKey = `owner:${profile.connectionId}:${Date.now()}:${randomUUID()}`, broadcastRecipients?: readonly string[]): string | undefined {
     if (!deps.store.addTask || !deps.store.setDelivery || !deps.store.claimProviderDelivery) return undefined;
     const created = deps.store.addTask({
       from: "you",
@@ -474,6 +475,7 @@ export function createManagedProviderOwner(deps: ManagedProviderOwnerDeps): Mana
       cwd: profile.cwd,
       idempotencyKey,
       ...(broadcastId ? { broadcastId } : {}),
+      ...(broadcastRecipients?.length ? { broadcastRecipients } : {}),
     });
     if (!created.created) return undefined;
     const id = created.task.id;
@@ -487,6 +489,11 @@ export function createManagedProviderOwner(deps: ManagedProviderOwnerDeps): Mana
       && (!task.cwd || normCwd(task.cwd) === normCwd(profile.cwd)) && !task.retiredAt && task.receipt?.state === "paused"
       && !task.logicalContext?.supersededByTaskId)
       .sort((a, b) => b.seq - a.seq)[0];
+  }
+
+  function broadcastProgress(task: Task) {
+    if (!task.broadcastId) return undefined;
+    return ownerBroadcastProgress(task, profiles.flatMap((profile) => deps.store.tasksFor?.(profile.handle) ?? []));
   }
 
   function ownerTurnPrompt(profile: ManagedProviderConnectionProfile, taskId: string, text: string, predecessor?: string | null): string {
@@ -841,14 +848,24 @@ export function createManagedProviderOwner(deps: ManagedProviderOwnerDeps): Mana
           // errors are already acknowledged and need no second warning.
           const completionSuspect = kind === "owner" && !event.isError && unresolvedStageErrorCount > 0
             && freshTask?.completion?.status === "completed";
-          const advisory = unverified
-            ? "\n\n[M9R: no desktop action was observed during this task -- this looks like the model's own answer, not something verified by opening or reading the app.]"
+          const advisory = freshTask?.completion?.status === "incomplete"
+            ? "\n\n[M9R recorded this work item as incomplete. Remaining requirements are in its task receipt.]"
+            : unverified ? "\n\n[M9R: no desktop action was observed during this task -- this looks like the model's own answer, not something verified by opening or reading the app.]"
             : completionSuspect
               ? `\n\n[M9R: this task reported completion, but ${unresolvedStageErrorCount} desktop stage failure${unresolvedStageErrorCount === 1 ? "" : "s"} had no later success in the same phase. Check the result before relying on it.]`
               : "";
           emit({ kind: "result", handle: profile.handle, provider: profile.provider,
             text: `${event.text}${advisory}`,
             isError: event.isError, runId });
+          if (freshTask?.receipt?.state === "completed" && !completionSuspect) {
+            const workflow = broadcastProgress(freshTask);
+            if (workflow && workflow.completed === workflow.expected && !announcedBroadcasts.has(workflow.id)) {
+              announcedBroadcasts.add(workflow.id);
+              while (announcedBroadcasts.size > 128) announcedBroadcasts.delete(announcedBroadcasts.values().next().value!);
+              emit({ kind: "system", handle: profile.handle, provider: profile.provider,
+                text: `M9R recorded completed reports for all ${workflow.expected} owner assignments in this shared request.` });
+            }
+          }
           if (event.isError) {
             const reason = event.text.trim() || "Provider returned an error result.";
             recordCompletion("error", reason);
@@ -964,6 +981,8 @@ export function createManagedProviderOwner(deps: ManagedProviderOwnerDeps): Mana
         return { ok: true, mode: "started" };
       }
       let predecessor: string | null = null;
+      let broadcastId = input.broadcastId;
+      let broadcastRecipients = input.broadcastRecipients;
       if (input.intent === "steer") {
         const exact = current?.kind === "owner" ? deps.store.getTask?.(current.taskId) : pausedOwnerTask(profile);
         if (!exact || exact.resultSummary || ["completed", "canceled", "failed", "uncertain"].includes(exact.receipt?.state ?? "")) {
@@ -971,8 +990,10 @@ export function createManagedProviderOwner(deps: ManagedProviderOwnerDeps): Mana
         }
         if (queue.some((entry) => entry.predecessor === exact.id)) return { ok: false, error: `A change to ${exact.id} is already waiting to start.` };
         predecessor = exact.id;
+        broadcastId = exact.broadcastId;
+        broadcastRecipients = exact.broadcastRecipients;
       }
-      const taskId = makeOwnerTask(profile, input.text, input.broadcastId, taskKey);
+      const taskId = makeOwnerTask(profile, input.text, broadcastId, taskKey, broadcastRecipients);
       if (!taskId) return { ok: false, error: "M9R could not preserve the owner work item." };
       if (!current) return startOwnerTask(profile, taskId, input.text, predecessor)
         ? { ok: true, mode: "started", taskId } : { ok: false, error: `M9R could not start ${taskId}.` };
@@ -1241,7 +1262,9 @@ export function createManagedProviderOwner(deps: ManagedProviderOwnerDeps): Mana
       if (!task) return "No recorded owner work item.";
       const receipt = task.receipt?.state ?? "accepted";
       const remaining = task.completion?.remainingWork?.length ? ` Remaining work: ${task.completion.remainingWork.join("; ").slice(0, 300)}` : "";
-      return `${task.id} is ${receipt.replace(/_/g, " ")}.${remaining}`;
+      const workflow = broadcastProgress(task);
+      const shared = workflow ? ` ${workflow.completed} of ${workflow.expected} owner assignments have recorded completion.` : "";
+      return `${task.id} is ${receipt.replace(/_/g, " ")}.${remaining}${shared}`;
     },
     cancelOwnerTurn(handle) {
       const profile = resolveProfile(handle);

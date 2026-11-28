@@ -6,6 +6,51 @@ import test from "node:test";
 import { createMultiplayerDispatchFence, desktopMutationTarget, desktopWindowMutationTarget } from "@/lib/native/multiplayer-dispatch-fence";
 import { createLocalStore } from "@/lib/native/local-store";
 
+test("independent app windows overlap, while desktop-wide input serializes with both", () => {
+  const root = mkdtempSync(join(tmpdir(), "m9r-physical-fence-"));
+  const fence = createMultiplayerDispatchFence({ store: createLocalStore(root) });
+  const calculator = desktopWindowMutationTarget({ pid: 321, windowId: "123" });
+  const notepad = desktopWindowMutationTarget({ pid: 654, windowId: "456" });
+  const desktop = desktopMutationTarget();
+  const begin = (agent: string, operationId: string, target: typeof desktop) => fence.begin({ agent, provider: agent, sessionId: agent, operationId, target });
+  try {
+    const first = begin("codex", "calculator", calculator);
+    const second = begin("claude", "notepad", notepad);
+    assert.equal(first.ok, true);
+    assert.equal(second.ok, true, "independent target leases are held at the same time");
+    assert.equal(begin("other", "click-desktop", desktop).ok, false);
+    if (first.ok && !first.duplicate) first.transaction.commit({ status: "applied" });
+    if (second.ok && !second.duplicate) second.transaction.commit({ status: "applied" });
+    const global = begin("other", "click-desktop", desktop);
+    assert.equal(global.ok, true);
+    assert.equal(begin("codex", "click-calculator", calculator).ok, false);
+    if (global.ok && !global.duplicate) global.transaction.release("test finished before input");
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test("an uncertain action requires a scoped observation after restart and the old operation ID cannot replay", () => {
+  const root = mkdtempSync(join(tmpdir(), "m9r-reconcile-fence-"));
+  const store = createLocalStore(root);
+  const target = desktopWindowMutationTarget({ pid: 321, windowId: "123" });
+  const other = desktopWindowMutationTarget({ pid: 654, windowId: "456" });
+  const request = { agent: "codex", provider: "codex", sessionId: "one", operationId: "uncertain-click", target };
+  try {
+    const first = createMultiplayerDispatchFence({ store }).begin(request);
+    assert.ok(first.ok && !first.duplicate);
+    first.transaction.abort("the result was lost", { status: "uncertain" });
+    const restored = createMultiplayerDispatchFence({ store: createLocalStore(root) });
+    assert.equal(restored.begin({ ...request, operationId: "blind-retry" }).ok, false);
+    restored.observeSurface(other.surfaceId);
+    assert.equal(restored.begin({ ...request, operationId: "after-unrelated-observation" }).ok, false);
+    restored.observeSurface(target.surfaceId);
+    const replay = restored.begin(request);
+    assert.ok(!replay.ok && replay.code === "already-terminal");
+    const next = restored.begin({ ...request, operationId: "different-verified-action" });
+    assert.ok(next.ok && !next.duplicate);
+    next.transaction.release("test finished before input");
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
 test("a hung dispatch whose lease expires does not block refresh/observe forever -- only until a bounded staleness window passes", async () => {
   const root = mkdtempSync(join(tmpdir(), "m9r-fence-"));
   let clock = 0;

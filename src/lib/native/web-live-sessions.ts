@@ -311,6 +311,7 @@ export interface WebLiveSessionsDeps {
       idempotencyKey: string;
       cwd?: string;
       broadcastId?: string;
+      broadcastRecipients?: readonly string[];
     }): { task: Task; created: boolean };
     /** The task methods let teammates in the room message each other directly; a store without them simply has no bridge. */
     tasksFor?(handle: string): Task[];

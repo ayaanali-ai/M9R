@@ -153,16 +153,19 @@ function validIdentifier(value: string): boolean {
 function regionScopeKey(surfaceId: string, regionId: string): string {
   return `region:${surfaceId}:${regionId}`;
 }
-interface MutationScope { surfaceId: string; regionId?: string }
+interface MutationScope { surfaceId: string; regionId?: string; desktop?: "physical" | "window" }
 function mutationScopeKey(scope: MutationScope): string {
   return scope.regionId ? regionScopeKey(scope.surfaceId, scope.regionId) : `surface:${scope.surfaceId}`;
 }
 function receiptScope(receipt: Pick<MutationReceiptRecord, "surfaceId" | "targetKey">): MutationScope {
   const regionId = receipt.targetKey.match(/\|region=([A-Za-z0-9._:%-]{1,128})$/)?.[1];
-  return { surfaceId: receipt.surfaceId, ...(regionId ? { regionId } : {}) };
+  return { surfaceId: receipt.surfaceId, ...(regionId ? { regionId } : {}),
+    ...(receipt.targetKey.startsWith("desktop|physical") ? { desktop: "physical" as const }
+      : receipt.targetKey.startsWith("desktop-window|") ? { desktop: "window" as const } : {}) };
 }
 function scopesConflict(left: MutationScope, right: MutationScope): boolean {
-  return left.surfaceId === right.surfaceId && (!left.regionId || !right.regionId || left.regionId === right.regionId);
+  if (left.surfaceId === right.surfaceId) return !left.regionId || !right.regionId || left.regionId === right.regionId;
+  return (left.desktop === "physical" && right.desktop === "window") || (left.desktop === "window" && right.desktop === "physical");
 }
 
 /**
@@ -347,28 +350,6 @@ export function createMultiplayerDispatchFence(options: MultiplayerDispatchFence
     return scheduler.snapshot().surfaceRevisions[surfaceId] ?? 0;
   }
 
-  // A terminated-but-uncertain operation leaves a durable "unresolved" marker
-  // on its surface so a stray failure doesn't get silently replayed. That
-  // marker used to clear only when the caller separately issued a capture or
-  // read_structure; a caller that instead retried the same kind of mutating
-  // action stayed wedged forever even though nothing was actually still in
-  // flight. Once the operation is no longer in-flight (fully released), the
-  // marker is pure history -- clear it eagerly, from any mutation attempt as
-  // well as from an explicit observation, instead of requiring the caller to
-  // know which action type unsticks it.
-  function reconcileIfSettled(surfaceId: string): void {
-    if (!hasUnresolvedSurface(surfaceId)) return;
-    if (hasInFlightSurface(surfaceId)) return;
-    const next = scheduler.advanceSurfaceRevision(surfaceId);
-    if (next === undefined) return; // A genuinely active scheduler transaction remains; not actually settled.
-    try {
-      store.reconcileMutationSurface(surfaceId, next);
-      clearUnresolvedSurface(surfaceId);
-    } catch (error) {
-      storeError = error instanceof Error ? error.message : "The mutation receipt could not be reconciled.";
-    }
-  }
-
   function persist(input: {
     branchId: string;
     agentId: string;
@@ -429,19 +410,16 @@ export function createMultiplayerDispatchFence(options: MultiplayerDispatchFence
       }
 
       const surfaceId = input.target.surfaceId;
-      const scope: MutationScope = { surfaceId, ...(input.target.regionId ? { regionId: input.target.regionId } : {}) };
+      const scope = receiptScope({ surfaceId, targetKey: input.target.targetKey });
       const scopeKey = mutationScopeKey(scope);
-      // A prior operation on this surface may have finished uncertain and then
-      // fully released (no longer in flight); reconcile that stale marker now
-      // instead of refusing every later mutation until an unrelated capture
-      // happens to clear it.
-      reconcileIfSettled(surfaceId);
       const surfaceRevision = currentRevision(surfaceId);
-      // Keep an active dispatch serialized. A finished but uncertain operation
-      // retains its own receipt and does not reserve the entire window.
-      if ([...unresolvedScopes.values()].some((candidate) => scopesConflict(candidate, scope))
-        && [...inFlightScopeByOperation.values()].some((candidate) => scopesConflict(candidate, scope))) {
-        return refusal("surface-unresolved", "A prior action on this surface has an unresolved outcome. Refresh the target and inspect its current state before trying another action.", "refresh-target", surfaceRevision);
+      const unresolved = [...unresolvedScopes.values()].find((candidate) => scopesConflict(candidate, scope));
+      if (unresolved) {
+        const target = unresolved.desktop === "physical" ? "shared desktop" : "target";
+        return refusal("surface-unresolved", `A prior action has an unresolved outcome. Observe the ${target} and inspect its current state before another action.`, "refresh-target", surfaceRevision);
+      }
+      if ([...inFlightScopeByOperation.values()].some((candidate) => candidate.surfaceId !== surfaceId && scopesConflict(candidate, scope))) {
+        return refusal("lease-unavailable", "An active input may overlap this target through the shared desktop. Wait for its receipt and refresh before retrying.", "refresh-target", surfaceRevision);
       }
       const receiptKey = { runId, branchId, agentId, surfaceId, operationId: input.operationId };
       let priorReceipt: MutationReceiptRecord | undefined;

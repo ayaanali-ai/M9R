@@ -406,7 +406,8 @@ export interface SessionsPort {
   /** broadcastId: shared across every recipient of one multi-agent owner message, so a later teammate
    * delegation can recognize the recipient already has equivalent work in flight. */
   deliver(handle: string, text: string, taskId?: string, broadcastId?: string): { ok: true; mode: "sent" | "interrupted" | "started" | "restarted-worker" } | { ok: false; error: string };
-  deliverOwnerTurn?(input: { handle: string; text: string; intent: "conversation" | "work" | "steer"; requestId: string; broadcastId?: string }): OwnerTurnDelivery;
+  deliverOwnerTurn?(input: { handle: string; text: string; intent: "conversation" | "work" | "steer"; requestId: string;
+    broadcastId?: string; broadcastRecipients?: readonly string[] }): OwnerTurnDelivery;
   ownerTaskStatus?(handle: string): string;
   cancelOwnerTurn?(handle: string): boolean;
   hasOwnerTurnRequest?(requestId: string): boolean;
@@ -855,7 +856,7 @@ export function createWebUiBridge(options: { ownerWorkMode?: () => OwnerWorkMode
     if (control && known.length) {
       push({ kind: "say", agent: "you", provider: "you", text: message.text });
       if (control.kind === "pause") {
-        for (const p of broker?.pendingApprovals() ?? []) broker?.decideApproval(p.id, "deny");
+        for (const p of broker?.pendingApprovals() ?? []) if (!control.handle || p.actor === control.handle) broker?.decideApproval(p.id, "deny");
         if (control.handle) {
           sessions?.stop(control.handle);
           system(`Paused @${control.handle}. M9R task state is kept; send the next instruction to redirect or continue.`, control.handle);
@@ -943,7 +944,8 @@ export function createWebUiBridge(options: { ownerWorkMode?: () => OwnerWorkMode
     for (const handle of targets) {
       const text = composeAgentMessage(message.text, message.context, targets, handle, known);
       if (sessions?.deliverOwnerTurn) {
-        const outcome = sessions.deliverOwnerTurn({ handle, text, intent: intent === "status" ? "conversation" : intent, requestId, broadcastId });
+        const outcome = sessions.deliverOwnerTurn({ handle, text, intent: intent === "status" ? "conversation" : intent, requestId, broadcastId,
+          ...(broadcastId ? { broadcastRecipients: targets } : {}) });
         if (!outcome.ok) system(`Couldn't reach @${handle}: ${outcome.error}`, handle);
         else if (outcome.mode === "queued") system(outcome.taskId
           ? `Queued work item ${outcome.taskId} for @${handle}.`

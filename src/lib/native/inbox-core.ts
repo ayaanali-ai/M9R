@@ -398,6 +398,8 @@ export interface Task {
   /** Set when one owner message addresses several agents at once; shared across every resulting per-recipient
    * task so a later teammate delegation can recognize the recipient already has equivalent work in flight. */
   broadcastId?: string;
+  /** Owner-addressed recipients expected to report each branch of a broadcast. */
+  broadcastRecipients?: string[];
   /** Compact A2A state used for dedupe/acknowledgement; full prose remains in `goal`. */
   coordination?: TaskCoordination;
   /** Structured teammate-message identity, persisted with the durable inbox delivery. */
@@ -471,6 +473,7 @@ export interface NewTaskInput {
   replyToTaskId?: string;
   /** Set only when one owner message addresses several agents at once; shared across each resulting task. */
   broadcastId?: string;
+  broadcastRecipients?: readonly string[];
   /** Structured A2A context for the durable recipient inbox item. */
   a2a?: TaskA2ALink;
   /** Agent-to-agent informational message vs. delegated task request. */
@@ -544,6 +547,8 @@ export function newTask(input: NewTaskInput, ids: { id: string; seq: number }, n
     idempotencyKey: input.idempotencyKey,
     createdAt: nowIso,
     receipt: initialTaskReceipt(nowIso),
+    ...(input.origin === "human_typed" && input.broadcastId && input.broadcastRecipients?.length
+      ? { broadcastRecipients: [...new Set(input.broadcastRecipients.map(normalizeHandle))].slice(0, 32) } : {}),
     ...(input.origin === "agent_initiated" ? {
       coordination: {
         intent: input.coordinationIntent ?? "request",

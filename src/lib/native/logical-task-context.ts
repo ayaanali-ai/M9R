@@ -77,6 +77,21 @@ export function nextLogicalTaskContext(task: Task, previous?: Task, continuation
   };
 }
 
+/** A peer task can carry evidence, but the owner-addressed branches own completion. */
+export function ownerBroadcastProgress(task: Task, tasks: readonly Task[]): { id: string; completed: number; expected: number } | undefined {
+  const root = tasks.find((entry) => entry.id === task.logicalContext?.workId) ?? task;
+  const id = root.broadcastId ?? task.broadcastId;
+  const recipients = root.broadcastRecipients ?? task.broadcastRecipients;
+  if (!id || !recipients?.length) return undefined;
+  let completed = 0;
+  for (const recipient of new Set(recipients)) {
+    const branches = tasks.filter((entry) => entry.origin === "human_typed" && entry.from === "you" && entry.to === recipient
+      && entry.broadcastId === id && !entry.logicalContext?.supersededByTaskId);
+    if (branches.length === 1 && branches[0]?.receipt?.state === "completed" && branches[0].completion?.status === "completed") completed++;
+  }
+  return { id, completed, expected: new Set(recipients).size };
+}
+
 /** Bounded facts for a cold provider turn; old task text is context, never queued work. */
 export function logicalTaskHandoff(task: Task): string {
   const context = task.logicalContext;

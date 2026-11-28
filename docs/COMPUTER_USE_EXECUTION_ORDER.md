@@ -158,3 +158,17 @@ for generated PNGs, and `image-delivery` for MCP attachments. Each reports count
 decoded bytes, base64 payload bytes, and omissions where applicable. Use the
 separate provider usage record for available token and cost counters. T645 did
 not record these measurements, so historical deltas are unavailable.
+
+Run the Windows scenarios solo before overlapping sessions. Retain the
+Calculator-to-Notepad transfer and compare the independently calculated value,
+the Calculator display, and the saved note. For the browser, use an existing
+Chrome or Edge window, search, open the exact requested result, and verify the
+title and source evidence on the destination. Include an unfamiliar UI control
+and confirm its visible effect. In an owned Save As dialog, verify the chosen
+filename, then reopen the exact path and inspect its content. In Paint, verify
+the actual drawing in the reopened file. In the overlap check, let two agents
+work in independent windows, then attempt a conflicting edit and a shared
+pointer or keyboard action. Check task and operation receipts after stopping or
+redirecting one agent. The shared request closes after every owner-addressed
+branch reports completion. Preserve uncertainty until a fresh scoped observation
+supports the next action.

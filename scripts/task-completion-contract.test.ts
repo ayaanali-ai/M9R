@@ -4,7 +4,7 @@ import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { resolve, join } from "node:path";
 import { createLocalStore } from "../src/lib/native/local-store";
 import { taskCompletionReport } from "../src/lib/native/task-completion-contract";
-import { nextLogicalTaskContext, logicalTaskHandoff } from "../src/lib/native/logical-task-context";
+import { nextLogicalTaskContext, logicalTaskHandoff, ownerBroadcastProgress } from "../src/lib/native/logical-task-context";
 
 test("incomplete work is preserved without a completed receipt or successful result", () => {
   const temp = resolve(".test-tmp"); mkdirSync(temp, { recursive: true });
@@ -61,12 +61,38 @@ test("startup settles orphaned owner work and strips transport room context from
 test("legacy provider admissions of incomplete work cannot become success", () => {
   for (const summary of ["I could not complete the requested change.", "Blocked on the exact target.", "Remaining work: verify the document.", "The task is incomplete."]) {
     assert.equal(taskCompletionReport(summary).status, "incomplete", summary);
-    assert.equal(taskCompletionReport(summary, { status: "completed", remainingWork: [] }).status, "completed");
+    assert.equal(taskCompletionReport(summary, { status: "completed", remainingWork: [] }).status, "incomplete", summary);
   }
   assert.equal(taskCompletionReport("Both requested changes are complete and verified.").status, "incomplete");
   assert.equal(taskCompletionReport("Both requested changes are complete and verified.", { status: "completed", remainingWork: [] }).status, "completed");
+  assert.equal(taskCompletionReport("Both changes are verified. Remaining work: none.", { status: "completed", remainingWork: [] }).status, "completed");
   assert.equal(taskCompletionReport("I couldn't switch to the Codex desktop app.").status, "incomplete");
+  for (const summary of [
+    "Playback, ad skipping, theater mode, and maximum system volume remain unfinished.",
+    "The requested write is still unverified; work remains.",
+    "The task is completed, but one requested item is incomplete.",
+  ]) assert.equal(taskCompletionReport(summary, { status: "completed", remainingWork: [] }).status, "incomplete", summary);
   assert.throws(() => taskCompletionReport("done", { status: "completed", remainingWork: ["Required check"] }));
+});
+
+test("shared owner completion requires every addressed branch, even if a peer already completed its task", () => {
+  const temp = resolve(".test-tmp"); mkdirSync(temp, { recursive: true });
+  const root = mkdtempSync(join(temp, "m9r-owner-branches-"));
+  const store = createLocalStore(root);
+  const group = { broadcastId: "shared-verification", broadcastRecipients: ["claude", "codex"] };
+  const add = (to: string) => store.addTask({ from: "you", to, goal: "Verify the result", origin: "human_typed", idempotencyKey: `owner-${to}`, ...group }).task;
+  const complete = (id: string) => store.setResult(id, "Verified the requested result.", { status: "completed", remainingWork: [] });
+  try {
+    const first = add("claude");
+    complete(first.id);
+    const peer = store.addTask({ from: "claude", to: "codex", goal: "Review my result", origin: "agent_initiated", idempotencyKey: "peer-branch", ...group }).task;
+    complete(peer.id);
+    assert.deepEqual(ownerBroadcastProgress(first, store.snapshot().tasks), { id: group.broadcastId, completed: 1, expected: 2 });
+    const second = add("codex");
+    assert.equal(ownerBroadcastProgress(second, store.snapshot().tasks)?.completed, 1);
+    complete(second.id);
+    assert.deepEqual(ownerBroadcastProgress(second, store.snapshot().tasks), { id: group.broadcastId, completed: 2, expected: 2 });
+  } finally { rmSync(root, { recursive: true, force: true }); }
 });
 
 test("orphan recovery closes uncertain work while retaining uncertain delivery evidence", () => {
