@@ -751,6 +751,10 @@ export function createM9rMcpServer(deps: McpServerDeps): McpServer {
     requireIdentity,
     identityToken: async (identity) => credentialForIdentity(identity),
     resolveTaskId,
+    ownerRecipeGoal: (taskId) => {
+      const task = deps.store.getTask(taskId);
+      return task?.origin === "human_typed" && task.from === "you" ? task.goal : undefined;
+    },
     resolveWorkIdentity: (taskId) => {
       const context = deps.store.getTask(taskId)?.logicalContext;
       return { workId: context?.workId ?? taskId, planRevision: context?.planRevision ?? 0 };

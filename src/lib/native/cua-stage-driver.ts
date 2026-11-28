@@ -244,6 +244,7 @@ export interface CuaStageStructure {
   /** Absolute outer-window bounds for window placement; element rects remain screenshot-local. */
   screenRect?: CuaStageWindowBounds;
   appName?: string;
+  windowRef?: string;
   windowTitle?: string;
   elements: Array<{
     ref: string;
@@ -2108,6 +2109,8 @@ async function driverInputAction(name: string, args: Record<string, unknown>, fa
         status: structure.status === "partial" || structure.truncated ? "partial" : "complete",
         coverage: contentCoverage("window", elements.map(({ mapped }) => mapped)),
         capturedAt: frame.capturedAt ?? now().toISOString(), screenRect: bounds,
+        ...(stage.appId ? { appName: win32.basename(stage.appId) } : {}),
+        ...(stage.roomWindowId ? { windowRef: stage.roomWindowId } : {}),
         elements: elements.map(({ native, mapped }) => ({
           ref: native.ref, depth: native.depth, role: native.role, label: normalizeAccessibleLabel(native.label) ?? "", enabled: native.enabled, focused: native.focused,
           ...(mapped.parentIndex !== undefined && refs.has(mapped.parentIndex) ? { parentRef: refs.get(mapped.parentIndex)! } : {}),

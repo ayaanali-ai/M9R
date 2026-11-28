@@ -135,3 +135,73 @@ export const COMPUTER_USE_PROGRAM_LIMITS = Object.freeze({
   defaultMaxCalls: DEFAULT_MAX_CALLS,
   maxMaxCalls: MAX_MAX_CALLS,
 });
+
+export const CALCULATOR_MULTIPLY_RECIPE = "calculator-multiply-v1";
+export type CalculatorMultiplyRecipe = { id: typeof CALCULATOR_MULTIPLY_RECIPE; left: number; right: number };
+
+export function ownerRequestedCalculatorRecipe(goal: string, recipe: CalculatorMultiplyRecipe): boolean {
+  const match = /^\s*(?:@[\w-]+[\s,:]*)*(?:please\s+)?run recipe calculator-multiply-v1 (?:for )?([1-9]\d{0,4})\s*[x×*]\s*([1-9]\d?)[.!\s]*$/i.exec(goal);
+  return match !== null && Number(match[1]) === recipe.left && Number(match[2]) === recipe.right;
+}
+
+/** The v1 recipe starts from the prepared Calculator display and never resets it. */
+export function calculatorMultiplyProgram(taskId: string, recipe: CalculatorMultiplyRecipe): ComputerUseProgramInput {
+  const { left, right } = recipe;
+  if (!/^T[0-9]{1,12}$/.test(taskId) || recipe.id !== CALCULATOR_MULTIPLY_RECIPE
+    || !Number.isSafeInteger(left) || left < 1 || left > 99_999 || !Number.isSafeInteger(right) || right < 1 || right > 99) {
+    throw new Error("The Calculator recipe inputs are invalid.");
+  }
+  const digitLabels = ["Zero", "One", "Two", "Three", "Four", "Five", "Six", "Seven", "Eight", "Nine"];
+  const rightDigits = String(right);
+  const display = (value: number) => `Display is ${value}`;
+  const steps = [
+    { button: "Multiply by", expected: `Expression is ${left} ×` },
+    ...[...rightDigits].map((digit, index) => ({ button: digitLabels[Number(digit)], expected: display(Number(rightDigits.slice(0, index + 1))) })),
+    { button: "Equals", expected: display(left * right) },
+  ];
+  return { maxCalls: 24, timeoutMs: 40_000, code: `
+    const observe = () => m9r.observe({ target: "app-window", mode: "background", representation: "structured" });
+    const steps = ${JSON.stringify(steps)};
+    const prefix = ${JSON.stringify(`${taskId}:${CALCULATOR_MULTIPLY_RECIPE}:${left}:${right}`)};
+    const normalize = (label) => String(label || "").replace(/(\\d),(?=\\d)/g, "$1").trim();
+    const controls = (item) => item.observation?.controls || [];
+    const isCalculator = (item) => item.observation?.structure?.status === "complete"
+      && /^(?:calculator|calc(?:\\.exe)?)$/i.test(item.observation.structure.appName || "");
+    const hasEffect = (item, expected) => controls(item).filter((entry) => /^text$/i.test(entry.role || "")
+      && normalize(entry.label) === expected).length === 1;
+    const matchingButtons = (item, button) => controls(item).filter((entry) => entry.label === button && /^button$/i.test(entry.role || "")
+      && entry.enabled !== false && (entry.actions || []).some((action) => /^(?:invoke|click|press)$/i.test(action)));
+    let state = await observe();
+    const targetId = state.target.targetId;
+    const windowRef = state.observation?.structure?.windowRef;
+    const sameWindow = (item) => windowRef && item.target.targetId === targetId && item.observation?.structure?.windowRef === windowRef;
+    let completedSteps = 0;
+    const stop = (reason, receipt) => ({ recipe: ${JSON.stringify(CALCULATOR_MULTIPLY_RECIPE)}, status: "stopped", completedSteps, reason, receipt: receipt || null });
+    if (!isCalculator(state) || !sameWindow(state) || !hasEffect(state, ${JSON.stringify(display(left))})
+      || controls(state).some((entry) => /^Expression is\\s+\\S/.test(normalize(entry.label)))
+      || steps.some(({ button }) => matchingButtons(state, button).length !== 1)) {
+      return stop("Prepare the exact background Calculator with the requested left operand and no pending calculation. The required controls must be visible and unique.");
+    }
+    for (const { button, expected } of steps) {
+      const matches = matchingButtons(state, button);
+      if (!isCalculator(state) || matches.length !== 1 || !sameWindow(state)) return stop("The Calculator target or control changed.");
+      const outcome = await m9r.act({ kind: "click", operationId: prefix + ":" + completedSteps,
+        targetId, targetRevision: state.target.revision,
+        locator: { kind: "element", ref: matches[0].ref, snapshotId: state.target.revision } });
+      if (outcome.result.dispatchStatus !== "dispatched" || !outcome.target || !outcome.observation) {
+        return stop("The action was not confirmed with a fresh observation. Inspect the receipt before any further input.", outcome.result);
+      }
+      state = outcome;
+      for (let probe = 0; probe < 2 && !hasEffect(state, expected); probe++) {
+        await m9r.sleep(75);
+        state = await observe();
+      }
+      if (!isCalculator(state) || !sameWindow(state) || !hasEffect(state, expected)) {
+        return stop("The expected Calculator read-back did not appear. Inspect it before proceeding.", outcome.result);
+      }
+      completedSteps++;
+    }
+    return { recipe: ${JSON.stringify(CALCULATOR_MULTIPLY_RECIPE)}, status: "verified", completedSteps,
+      result: ${left * right}, targetId, revision: state.target.revision };
+  ` };
+}

@@ -20,7 +20,7 @@ import { resolveUniversalIntent, type IntentObservationHint } from "./universal-
 import { DesktopInputNotDispatchedError } from "./desktop-input-errors";
 import { preDispatchRetry, type ComputerUseRetry } from "./computer-use-recovery";
 import { recordComputerUseLatency } from "./computer-use-latency";
-import { runComputerUseProgram } from "./computer-use-program";
+import { calculatorMultiplyProgram, CALCULATOR_MULTIPLY_RECIPE, ownerRequestedCalculatorRecipe, runComputerUseProgram, type CalculatorMultiplyRecipe } from "./computer-use-program";
 import { compactObservationPayload } from "./observation-payload";
 import type { WorkflowPreferenceLedger } from "./workflow-preferences";
 import type { ObservationModalityLedger } from "./observation-modality-ledger";
@@ -164,7 +164,10 @@ function buildInputSchemas(authField: ComputerUseMcpDeps["authField"]) {
     action: { ...tokenField, action: computerUseActionWireSchema },
     program: {
       ...tokenField,
-      code: z.string().min(1).max(64 * 1024),
+      code: z.string().min(1).max(64 * 1024).optional(),
+      recipe: z.object({ id: z.literal(CALCULATOR_MULTIPLY_RECIPE), left: z.number().int().min(1).max(99_999),
+        right: z.number().int().min(1).max(99) }).strict().optional()
+        .describe("Only when the owner explicitly requested 'Run recipe calculator-multiply-v1 for LEFT × RIGHT'. Requires the exact Calculator already selected in background, with LEFT on its display and no current operation."),
       timeoutMs: z.number().int().min(1).max(120_000).optional(),
       maxCalls: z.number().int().min(1).max(512).optional(),
     },
@@ -262,6 +265,7 @@ interface ComputerUseMcpDeps {
   identityToken(identity: VerifiedIdentity, presented?: unknown): Promise<string>;
   /** Resolve the internal stage task only when the provider omitted it. */
   resolveTaskId(identity: VerifiedIdentity, taskId?: string): string;
+  ownerRecipeGoal?(taskId: string): string | undefined;
   resolveWorkIdentity?(taskId: string): { workId: string; planRevision: number };
   now?: () => Date;
   monotonicNow?: () => number;
@@ -1158,6 +1162,7 @@ export function registerComputerUseTools(server: McpServer, deps: ComputerUseMcp
       status: structureStatus,
       capturedAt: typeof structure.capturedAt === "string" ? structure.capturedAt : new Date(observedAt).toISOString(),
       ...(typeof structure.appName === "string" ? { appName: structure.appName.slice(0, 120) } : {}),
+      ...(typeof structure.windowRef === "string" ? { windowRef: structure.windowRef.slice(0, 128) } : {}),
       ...(typeof structure.windowTitle === "string" ? { windowTitle: structure.windowTitle.slice(0, 240) } : {}),
       ...(validRect(structure.screenRect) ? { screenRect: structure.screenRect } : {}),
       ...(publicContentCoverage(structure.coverage) ? { coverage: publicContentCoverage(structure.coverage) } : {}),
@@ -2197,10 +2202,10 @@ export function registerComputerUseTools(server: McpServer, deps: ComputerUseMcp
     return toolResponse({ sequence: { completed, total: steps.length, status: "verified" } });
   }, monotonicNow));
   server.registerTool("m9r_computer_program", {
-    description: "Run a short broker-owned JavaScript program for a known observe, decide, act, and verify sequence. Branch on the observed state and each action receipt. Stop on ambiguity, stale revisions, uncertain dispatch or effect, or a missing expected outcome. Inspect before sending any more input. Use m9r.observe(), m9r.act(), and m9r.sleep() within the existing task, permission, and operation-receipt checks. Program logic sees structured evidence; the MCP call returns visual attachments in imageEvidence order, indexed by observation/action call and revision. Use separate visual observation when pixels are needed to choose the next input. For Calculator, verify the expression after an operator and the display after Equals.",
+    description: "Run a short broker-owned JavaScript program for a known observe, decide, act, and verify sequence. Pass exactly one of code or recipe. The versioned Calculator recipe requires a matching explicit owner request. Branch on the observed state and each action receipt. Stop on ambiguity, stale revisions, uncertain dispatch or effect, or a missing expected outcome. Inspect before sending any more input. Use m9r.observe(), m9r.act(), and m9r.sleep() within the existing task, permission, and operation-receipt checks. Program logic sees structured evidence; the MCP call returns visual attachments in imageEvidence order, indexed by observation/action call and revision. Use separate visual observation when pixels are needed to choose the next input. For Calculator, verify the expression after an operator and the display after Equals.",
     inputSchema: inputSchemas.program,
     outputSchema: COMPUTER_USE_OUTPUT_SCHEMA,
-  }, withComputerUseTelemetry<{ token?: unknown; code: string; timeoutMs?: number; maxCalls?: number }>(async ({ token, code, timeoutMs, maxCalls }, timing) => {
+  }, withComputerUseTelemetry<{ token?: unknown; code?: string; recipe?: CalculatorMultiplyRecipe; timeoutMs?: number; maxCalls?: number }>(async ({ token, code, recipe, timeoutMs, maxCalls }, timing) => {
     const identity = await deps.requireIdentity(token);
     const authToken = await deps.identityToken(identity, token);
     const delivery = boundedImageDelivery();
@@ -2222,12 +2227,19 @@ export function registerComputerUseTools(server: McpServer, deps: ComputerUseMcp
       return body;
     }
     try {
-      const program = await runComputerUseProgram({ code, timeoutMs, maxCalls }, {
+      if (Boolean(code) === Boolean(recipe)) throw new Error("Pass exactly one of program code or an owner-requested recipe.");
+      const recipeTaskId = recipe ? deps.resolveTaskId(identity) : undefined;
+      const recipeGoal = recipeTaskId ? deps.ownerRecipeGoal?.(recipeTaskId) : undefined;
+      if (recipe && (!recipeTaskId || !recipeGoal || !ownerRequestedCalculatorRecipe(recipeGoal, recipe))) {
+        throw new Error("The active owner work item does not authorize this recipe and these operands. No recipe action was sent.");
+      }
+      const input = recipe && recipeTaskId ? calculatorMultiplyProgram(recipeTaskId, recipe) : { code: code!, timeoutMs, maxCalls };
+      const program = await runComputerUseProgram(input, {
         observe: async (input) => {
           const callIndex = ++call;
           const target = input.target;
           if (target !== "desktop" && target !== "app-window") throw new Error("Program observations support desktop or app-window targets only; browser extension routes are retired.");
-          const resolvedTaskId = deps.resolveTaskId(identity, typeof input.taskId === "string" ? input.taskId : undefined);
+          const resolvedTaskId = recipeTaskId ?? deps.resolveTaskId(identity, typeof input.taskId === "string" ? input.taskId : undefined);
           timing.bindTask(resolvedTaskId);
           const observed = await timing.measure("observationMs", () => observeDesktop({
             token: authToken,

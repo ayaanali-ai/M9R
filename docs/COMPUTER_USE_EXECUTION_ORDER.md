@@ -172,3 +172,12 @@ pointer or keyboard action. Check task and operation receipts after stopping or
 redirecting one agent. The shared request closes after every owner-addressed
 branch reports completion. Preserve uncertainty until a fresh scoped observation
 supports the next action.
+
+The recipe pilot uses the existing `m9r_computer_program` tool. Select one
+English Windows Calculator window in background mode and prepare its display
+with the left operand and no pending operation. Send an explicit owner message
+such as `@codex Run recipe calculator-multiply-v1 for 127 × 43`. A matching
+`recipe` argument runs the versioned sequence with stable operation IDs, read-back
+after each input, and a final check of the displayed product. The pilot stops if
+the window, control, display, or receipt cannot be verified. Compare it with the
+ordinary Calculator path during the integrated Windows acceptance run.
