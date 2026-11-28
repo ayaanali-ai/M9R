@@ -140,6 +140,33 @@ acceptance pass using the required Windows task/resource measurements. Follow
 T645 before-state is the baseline; do not run repeated live trials before an
 instrumented combined build is ready.
 
+## Implementation checkpoints — 2026-11-28
+
+Source slices 2–7 were committed in sequence on `codex/recovery-build-20261110`:
+
+| Item | Commit | Source-level checkpoint |
+| --- | --- | --- |
+| 1. Reconcile/preserve | `09619bc4` | Installed fallback and recovery archives recorded; no build/install. |
+| 2. Conversation/work routing | `f3c62001` | 99 focused owner/bridge/MCP cases passed. |
+| 3. Exact target/fresh evidence | `5cfddd89`, `144cab4d` | 214 focused CUA/MCP/Windows/selector/program cases plus 4 selection regressions; corrected notice assertions passed 2/2. |
+| 4. Observation/image/resource cost | `da1371f0` | 48 focused cases and scoped native TypeScript passed; sampler plumbing was checked for three Windows sample points. |
+| 5. Completion/recovery/parallel safety | `00a3885e` | Scoped native TypeScript passed; focused safety cases cover uncertainty fences, overlapping physical input, and owner branch completion. The first combined focused run had one stale item-3 notice assertion, fixed and checked separately. |
+| 6. Repeat-work recipe | `bc58b7c8` | Recipe fixtures passed 3/3; program/execution profile passed 31/31 before the final HWND regression; scoped native TypeScript passed. Live pilot pending. |
+| 7. Pill/local dictation | `36c7598c` | Focused suite passed 76/76; pill and native TypeScript passed; rustfmt parsed the changed Rust files. `pill-state` could not load the parked preview's WebP import from the dirty tree and must be retried after isolating that preview. |
+
+All of these are source-level checks, not live acceptance. The item 4 sampler is
+opt-in and reports process CPU-time/working-set deltas plus optional system CPU;
+T645 still has no historical CPU samples. Item 6 is opt-in and only runs for a
+matching owner-authored recipe request. Actual Windows app selection, browser
+tab/popup behavior, real microphone/shortcut behavior, recipe operation, and a
+matched performance comparison against T645 remain pending the integrated owner
+acceptance pass.
+
+The checkout still contains unrelated, uncommitted browser-preview, Byte,
+reference-homepage, and attachment experiments. Preserve them outside the
+candidate source during the locked clean-tree build; do not silently include or
+delete them.
+
 For the final Windows pass, start `scripts/measure-computer-use-resources.ps1`
 just before dispatching the owner task. Set `-DurationSeconds` to cover the run
 and use `-AdditionalProcessName` to add the exact provider and target process
