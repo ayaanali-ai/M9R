@@ -557,6 +557,9 @@ export function createM9rMcpServer(deps: McpServerDeps): McpServer {
 
   async function requireIdentity(token?: string): Promise<VerifiedIdentity> {
     if (deps.connectionProvider && deps.connectionSessionId) {
+      if (deps.store.isOwnerConversationSession(deps.connectionSessionId)) {
+        throw new Error("This is an owner conversation turn. Reply in text. No task action was sent.");
+      }
       // M9R owns this child process and the exact session selector in its
       // private environment. If an older runtime dropped an active credential,
       // repair it internally; never make the model or owner paste a token.
@@ -655,21 +658,17 @@ export function createM9rMcpServer(deps: McpServerDeps): McpServer {
   function resolveTaskId(identity: VerifiedIdentity, taskId?: string): string {
     const sessionKey = `${identity.handle}\0${identity.sessionId}`;
     if (taskId) {
-      // A new owner message pauses the running turn and carries its context into a fresh task. An agent that
-      // still names the paused task is continuing the same work, so it acts under the owner's latest task;
-      // honouring the stale id refused every action with "this task is paused". Canceled stays canceled.
       const named = deps.store.getTask(taskId);
       if (named?.receipt?.state !== "paused") {
         if (pendingTasksFor(identity).some((task) => task.id === taskId)) selectedTaskBySession.set(sessionKey, taskId);
         return taskId;
       }
-      const current = pendingTasksFor(identity);
-      if (!current.length) return taskId;
-      const selected = selectedTaskBySession.get(sessionKey);
-      const resolved = current.some((task) => task.id === selected) ? selected!
-        : deps.store.mostRecentlyActiveTaskId(identity.handle, identity.sessionId, current.map((task) => task.id)) ?? current[0].id;
-      selectedTaskBySession.set(sessionKey, resolved);
-      return resolved;
+      const workId = named.logicalContext?.workId;
+      const successors = workId && named.logicalContext?.supersededByTaskId
+        ? pendingTasksFor(identity).filter((task) => task.logicalContext?.workId === workId) : [];
+      if (successors.length !== 1 || !successors[0]) throw new Error(`Work item ${taskId} is paused and has no exact active successor in this session.`);
+      selectedTaskBySession.set(sessionKey, successors[0].id);
+      return successors[0].id;
     }
     const pending = pendingTasksFor(identity);
     const selected = selectedTaskBySession.get(sessionKey);

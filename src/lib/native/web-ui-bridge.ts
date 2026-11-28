@@ -19,6 +19,7 @@ import type { ManagedProviderModelApply } from "./managed-provider-contract";
 import type { ProviderModelSelection } from "./provider-model-core";
 import type { ProviderModelUiState } from "./provider-model-picker";
 import { isOwnerWorkMode, type OwnerWorkMode } from "./owner-work-mode";
+import { ownerTurnIntent } from "./logical-task-context";
 
 // ---------------------------------------------------------------------------------------------------------------
 // Plain-words narration
@@ -311,6 +312,7 @@ export type OwnerControl = { kind: "pause" | "resume"; handle?: string };
  * therefore remain provider work instead of being intercepted.
  */
 export function parseOwnerControl(text: string, known: readonly string[]): OwnerControl | null {
+  if (text.includes("?")) return null;
   const words = text
     .replace(/^\s*@([A-Za-z][A-Za-z0-9_-]{0,39})[\s,:]*/, " $1 ")
     .toLowerCase()
@@ -393,6 +395,8 @@ export function composeAgentMessage(text: string, context: UiPageContext, _recip
 // ---------------------------------------------------------------------------------------------------------------
 
 export type SessionStatus = "idle" | "starting" | "working" | "stopped" | "failed";
+export type OwnerTurnDelivery = { ok: true; mode: "started" | "queued" | "redirecting" | "duplicate"; taskId?: string } | { ok: false; error: string };
+
 export interface SessionsPort {
   handles(): string[];
   /** waitingOn: set when an idle/done agent has a real, still-open ask sent to a teammate -- "ended its turn to wait",
@@ -402,6 +406,10 @@ export interface SessionsPort {
   /** broadcastId: shared across every recipient of one multi-agent owner message, so a later teammate
    * delegation can recognize the recipient already has equivalent work in flight. */
   deliver(handle: string, text: string, taskId?: string, broadcastId?: string): { ok: true; mode: "sent" | "interrupted" | "started" | "restarted-worker" } | { ok: false; error: string };
+  deliverOwnerTurn?(input: { handle: string; text: string; intent: "conversation" | "work" | "steer"; requestId: string; broadcastId?: string }): OwnerTurnDelivery;
+  ownerTaskStatus?(handle: string): string;
+  cancelOwnerTurn?(handle: string): boolean;
+  hasOwnerTurnRequest?(requestId: string): boolean;
   /** Pause one active provider turn without closing M9R task state. */
   stop(handle: string): boolean;
   /** Pause active turns while keeping M9R task state available for follow-up. */
@@ -834,6 +842,7 @@ export function createWebUiBridge(options: { ownerWorkMode?: () => OwnerWorkMode
 
   function command(message: Extract<UiInbound, { type: "ui-command" }>): void {
     if (message.requestId) {
+      if (sessions?.hasOwnerTurnRequest?.(message.requestId)) return;
       const at = now();
       const prior = seenCommandIds.get(message.requestId);
       if (prior !== undefined && at - prior < 30 * 60_000) return;
@@ -869,9 +878,13 @@ export function createWebUiBridge(options: { ownerWorkMode?: () => OwnerWorkMode
       return;
     }
     // "@claude stop" names one agent, unlike a bare "stop" or "@all stop" (not a real handle): stop only that one.
-    const named = known.find((h) => new RegExp(`^\\s*@${h}\\b`, "i").test(message.text));
-    if (isStopCommand(message.text) && known.length) {
+    const mentioned = parseMentions(message.text);
+    const unknown = mentioned.filter((h) => !known.includes(h) && h !== "all");
+    const named = mentioned.length === 1 && known.includes(mentioned[0]) ? mentioned[0] : undefined;
+    const targetedStop = mentioned.length === 1 && /^\s*(?:please\s+)?(?:stop|halt)\s+@[\w-]+[.!\s]*$/i.test(message.text);
+    if ((isStopCommand(message.text) || targetedStop) && known.length) {
       push({ kind: "say", agent: "you", provider: "you", text: message.text });
+      if (unknown.length) { system(`There is no agent called @${unknown[0]} here.`); return; }
       if (named) {
         for (const p of broker?.pendingApprovals() ?? []) if (p.actor === named) broker?.decideApproval(p.id, "deny");
         sessions?.stop(named);
@@ -886,34 +899,59 @@ export function createWebUiBridge(options: { ownerWorkMode?: () => OwnerWorkMode
       system(`Paused ${known.join(", ")} and withdrew anything waiting for approval. M9R task state is kept; message any of them to redirect or continue.`);
       return;
     }
-    broker?.noteOwnerUrls?.(message.text);
-    const mentioned = parseMentions(message.text);
     const everyone = mentioned.includes("all") && !known.includes("all");
-    const unknown = mentioned.filter((h) => !known.includes(h) && !(everyone && h === "all"));
     let targets = everyone ? [...known] : findAddressed(message.text, known);
+    const intent = ownerTurnIntent(message.text);
+    const cancel = /^(?:@[\w-]+[\s,:]*)*(?:please\s+)?cancel(?: (?:the |this |current )?(?:task|work(?: item)?))?(?:\s+@[\w-]+)?[.!\s]*$/i.test(message.text);
     if (targets.length === 0 && mentioned.length === 0) {
-      const running = (sessions?.snapshot() ?? []).filter((s) => s.status === "working" || s.status === "idle" || s.status === "starting");
+      const snapshot = sessions?.snapshot() ?? [];
+      const running = snapshot.filter((s) => s.status === "working" || s.status === "starting");
       const lastLive = lastAddressed.filter((h) => known.includes(h));
-      // Nobody named: whoever was last talked to keeps the thread; otherwise the first agent leads and brings teammates in itself,
-      // so a message never spends a run on every agent and never stops at "who is this for?".
-      targets = lastLive.length ? lastLive : running.length === 1 ? [running[0].handle] : known.length ? [known[0]] : [];
+      const exact = sessions?.deliverOwnerTurn && (intent === "steer" || intent === "status" || cancel);
+      targets = lastLive.length === 1 ? lastLive : running.length === 1 ? [running[0].handle]
+        : exact && known.length > 1 ? [] : lastLive.length ? lastLive : known.slice(0, 1);
     }
     push({ kind: "say", agent: "you", provider: "you", to: targets.join(",") || undefined, text: message.text });
     for (const handle of unknown) {
       system(`There is no agent called @${handle} here. ${known.length ? `You can talk to ${known.map((h) => `@${h}`).join(", ")}.` : "No agents are set up."} Add more in agents.json in your M9R folder.`);
     }
-    if (targets.length === 0) {
+    if (targets.length === 0 || (unknown.length > 0 && sessions?.deliverOwnerTurn)) {
       if (unknown.length === 0) system(`Who is this for? Start with ${known.map((h) => `@${h}`).join(" or ") || "an agent name"}.`);
       return;
     }
     lastAddressed = targets;
+    if (cancel && sessions?.cancelOwnerTurn) {
+      for (const handle of targets) {
+        if (sessions.cancelOwnerTurn(handle)) {
+          for (const p of broker?.pendingApprovals() ?? []) if (p.actor === handle) broker?.decideApproval(p.id, "deny");
+          system(`Canceled @${handle}'s work item. An action already underway may need verification.`, handle);
+        } else system(`@${handle} has no active or paused owner work to cancel.`, handle);
+      }
+      return;
+    }
+    if (intent === "status" && sessions?.ownerTaskStatus) {
+      for (const handle of targets) system(`@${handle} ${sessions.ownerTaskStatus(handle)}`, handle);
+      return;
+    }
+    if (!sessions?.deliverOwnerTurn || intent === "work" || intent === "steer") broker?.noteOwnerUrls?.(message.text);
     if (everyone) system(`Sent to ${targets.join(", ")}`);
     // One owner message addressing several agents creates one task per recipient; tag them all with
     // the same broadcastId so a later teammate delegation recognizes a recipient already has this
     // same request in flight, instead of queuing a second, independent task for it.
     const broadcastId = targets.length > 1 ? randomUUID() : undefined;
+    const requestId = message.requestId ?? newId();
     for (const handle of targets) {
-      const result = sessions!.deliver(handle, composeAgentMessage(message.text, message.context, targets, handle, known), undefined, broadcastId);
+      const text = composeAgentMessage(message.text, message.context, targets, handle, known);
+      if (sessions?.deliverOwnerTurn) {
+        const outcome = sessions.deliverOwnerTurn({ handle, text, intent: intent === "status" ? "conversation" : intent, requestId, broadcastId });
+        if (!outcome.ok) system(`Couldn't reach @${handle}: ${outcome.error}`, handle);
+        else if (outcome.mode === "queued") system(outcome.taskId
+          ? `Queued work item ${outcome.taskId} for @${handle}.`
+          : `@${handle} will answer this message after the current turn.`, handle);
+        else if (outcome.mode === "redirecting") system(`Recorded the change as ${outcome.taskId}. @${handle}'s current turn is stopping before the change starts.`, handle);
+        continue;
+      }
+      const result = sessions!.deliver(handle, text, undefined, broadcastId);
       if (!result.ok) system(`Couldn't reach @${handle}: ${result.error}`, handle);
       else if (result.mode === "interrupted") system(`Interrupted @${handle} with your new message.`, handle);
       else if (result.mode === "restarted-worker") system(`Stopped @${handle}'s current run and started again with your new message.`, handle);

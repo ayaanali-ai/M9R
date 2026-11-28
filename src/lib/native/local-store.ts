@@ -235,6 +235,16 @@ interface StageOperationRecord {
   updatedAt: string;
 }
 
+export interface OwnerConversationTurn {
+  id: string;
+  handle: string;
+  fingerprint: string;
+  state: "queued" | "dispatching" | "received" | "completed" | "canceled" | "uncertain";
+  relatedTaskId?: string;
+  sessionId?: string;
+  updatedAt: string;
+}
+
 interface StoreState {
   version: 1;
   nextTaskNo: number;
@@ -266,6 +276,7 @@ interface StoreState {
   connectionBindings: ConnectionBinding[];
   /** Exact provider turn context published by trusted hooks for shared MCP processes. */
   activeProviderTurns: ActiveProviderTurn[];
+  ownerConversationTurns: OwnerConversationTurn[];
   /** Provider-neutral compatibility observations; this contains no credentials or raw provider config. */
   providerUpdates: ProviderUpdateState["providers"];
   /**
@@ -298,7 +309,7 @@ export interface SessionLink {
   updatedAt: string;
 }
 
-const emptyState = (): StoreState => ({ version: 1, nextTaskNo: 1, nextSeq: {}, tasks: [], cursors: {}, endpoints: {}, events: [], rules: [], nextRuleNo: 1, sessions: [], links: [], nextLinkNo: 1, identities: [], stageOperations: [], computerOperations: [], mutationReceipts: [], multiplayerTaskContexts: {}, connectionClaims: [], connectionBindings: [], activeProviderTurns: [], providerUpdates: createInitialProviderUpdateState().providers, cursorColors: {} });
+const emptyState = (): StoreState => ({ version: 1, nextTaskNo: 1, nextSeq: {}, tasks: [], cursors: {}, endpoints: {}, events: [], rules: [], nextRuleNo: 1, sessions: [], links: [], nextLinkNo: 1, identities: [], stageOperations: [], computerOperations: [], mutationReceipts: [], multiplayerTaskContexts: {}, connectionClaims: [], connectionBindings: [], activeProviderTurns: [], ownerConversationTurns: [], providerUpdates: createInitialProviderUpdateState().providers, cursorColors: {} });
 
 const stageOperationKey = (input: StageOperationInput): string => createHash("sha256")
   .update(JSON.stringify([normalizeHandle(input.handle), input.sessionId, input.taskId, input.operationId]))
@@ -1351,7 +1362,8 @@ export function createLocalStore(root: string, deps: LocalStoreDeps = {}) {
         // suppresses creation while it is still within the same staleness bound used for
         // in-flight delivery elsewhere (inboxMaxAgeMs) and not yet resolved; past that, or once
         // resolved, a repeated send is a new request and gets a new task.
-        if (existing && !existing.resultSummary && now().getTime() - Date.parse(existing.createdAt) <= inboxMaxAgeMs()) {
+        if (existing && (normalizedInput.idempotencyKey.startsWith("owner-turn:")
+          || (!existing.resultSummary && now().getTime() - Date.parse(existing.createdAt) <= inboxMaxAgeMs()))) {
           return { task: existing, created: false };
         }
         // Retire aged or over-budget resolved work before admitting a task. Anything still in flight, awaiting
@@ -2975,6 +2987,51 @@ export function createLocalStore(root: string, deps: LocalStoreDeps = {}) {
         pushEvent(s, { kind: "task.canceled", taskId: id, handle: task.to, text: `${id} was canceled: ${redactSecrets(reason).slice(0, 160)}` });
         return task;
       });
+    },
+
+    addOwnerConversationTurn(input: Pick<OwnerConversationTurn, "id" | "handle" | "fingerprint" | "relatedTaskId">): "created" | "duplicate" | "conflict" | "full" {
+      return update((s) => {
+        const existing = s.ownerConversationTurns.find((turn) => turn.id === input.id);
+        if (existing) return existing.fingerprint === input.fingerprint ? "duplicate" : "conflict";
+        if (s.ownerConversationTurns.length >= 256) {
+          const oldestFinished = s.ownerConversationTurns.findIndex((turn) => ["completed", "canceled", "uncertain"].includes(turn.state));
+          if (oldestFinished < 0) return "full";
+          s.ownerConversationTurns.splice(oldestFinished, 1);
+        }
+        s.ownerConversationTurns.push({ ...input, state: "queued", updatedAt: now().toISOString() });
+        return "created";
+      }, (result) => result === "created");
+    },
+
+    setOwnerConversationTurn(id: string, state: OwnerConversationTurn["state"], sessionId?: string): void {
+      update((s) => {
+        const turn = s.ownerConversationTurns.find((entry) => entry.id === id);
+        if (!turn || ["completed", "canceled", "uncertain"].includes(turn.state)) return false;
+        Object.assign(turn, { state, updatedAt: now().toISOString(), ...(sessionId ? { sessionId } : {}) });
+        return true;
+      }, Boolean);
+    },
+
+    isOwnerConversationSession(sessionId: string): boolean {
+      return readState().ownerConversationTurns.some((turn) => turn.sessionId === sessionId
+        && (turn.state === "dispatching" || turn.state === "received"));
+    },
+
+    hasOwnerTurnRequest(requestKey: string): boolean {
+      const state = readState();
+      return state.tasks.some((task) => task.idempotencyKey?.startsWith(`owner-turn:${requestKey}:`))
+        || state.ownerConversationTurns.some((turn) => turn.id.startsWith(`conversation-${requestKey}-`));
+    },
+
+    reconcileOwnerConversationTurns(): void {
+      update((s) => {
+        const interrupted = s.ownerConversationTurns.filter((turn) => ["queued", "dispatching", "received"].includes(turn.state));
+        for (const turn of interrupted) {
+          turn.state = turn.state === "queued" ? "canceled" : "uncertain";
+          turn.updatedAt = now().toISOString();
+        }
+        return interrupted.length > 0;
+      }, Boolean);
     },
 
     /** Link only an explicit owner turn to a paused M9R task; never queue or replay it. */

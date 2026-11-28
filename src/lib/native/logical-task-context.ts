@@ -18,7 +18,7 @@ function directiveText(text: string): string {
   // Pill messages may include the recipient mention in the task body. Strip
   // that routing prefix before deciding whether the owner explicitly meant to
   // continue paused work; otherwise "@codex continue" is misread as new work.
-  return text.trim().replace(/^@[\w-]+\s*(?::\s*)?/, "").trim();
+  return text.trim().replace(/^(?:@[\w-]+[\s,:]*)+/, "").trim();
 }
 
 export function isLogicalContinuation(text: string): boolean {
@@ -43,6 +43,21 @@ export function shouldReusePausedTask(text: string): boolean {
   if (isLogicalContinuation(trimmed)) return true;
   return /^(?:no\b|nope\b|actually\b|instead\b|rather\b|change (?:that|the plan)\b|redirect\b|don't\s+do\b|do\s+not\s+do\b|stop\s+and\s+(?:do|go)\b|scratch\s+that\b|forget\s+that\b)/i.test(trimmed)
     || /\b(?:instead of|change the plan to|replace that with|do this instead)\b/i.test(trimmed);
+}
+
+export type OwnerTurnIntent = "conversation" | "work" | "steer" | "status";
+
+/** Local routing handles explicit work and control phrases before questions. */
+export function ownerTurnIntent(text: string): OwnerTurnIntent {
+  const body = directiveText(text).replace(/^please\s+/i, "");
+  if (/^(?:status(?: update| report)?|progress(?: update| report)?|any (?:updates?|progress)|what(?:'s| is) (?:the )?(?:status|progress)|how(?:'s| is) (?:it|the (?:task|work)) going|(?:are you|is it|is the task) (?:done|finished)(?: yet)?)[.!?\s]*$/i.test(body)) return "status";
+  if (isExplicitNewWork(body)) return "work";
+  if (/^(?:(?:actually|no|nope|instead)[,\s]*)?(?:who|what|when|where|why|how)\b/i.test(body) && !isLogicalContinuation(body)) return "conversation";
+  if (/^(?:no|nope|actually|instead|rather)[.!?\s]*$/i.test(body)) return "conversation";
+  if (shouldReusePausedTask(body) || /^(?:only\b|use (?:that|this|the same)\b|skip (?:that|this|the first|the last)\b|make sure\b|before you continue\b|for (?:that|this|the current) (?:task|work)\b)/i.test(body)) return "steer";
+  const request = body.replace(/^(?:can|could|would|will) you\s+/i, "");
+  if (/^(?:open|launch|find|search|look up|check|compare|verify|inspect|read|go(?: to)?|click|type|copy|paste|save|create|edit|update|change|fix|run|build|install|make|write|prepare|sort|move|add|remove|download|play|take|stop|pause|send|switch|set|turn|start|show me|use (?:the )?(?:computer|desktop|browser))\b/i.test(request)) return "work";
+  return "conversation";
 }
 
 export function nextLogicalTaskContext(task: Task, previous?: Task, continuation = false): LogicalTaskContext {

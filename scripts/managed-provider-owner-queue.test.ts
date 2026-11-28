@@ -8,6 +8,7 @@ import { createLocalStore } from "@/lib/native/local-store";
 import { createM9rMcpServer } from "@/lib/native/mcp-server";
 import { createMultiplayerRuntime } from "@/lib/native/multiplayer-runtime";
 import { createMultiplayerInboxDelivery } from "@/lib/native/multiplayer-inbox-delivery";
+import { createWebUiBridge } from "@/lib/native/web-ui-bridge";
 import type {
   ManagedProviderConnection,
   ManagedProviderConnectionProfile,
@@ -55,6 +56,104 @@ function gatedConnection(profile: ManagedProviderConnectionProfile) {
     release() { release(); },
   };
 }
+
+async function waitForOwnerTurn(predicate: () => boolean): Promise<void> {
+  for (let attempt = 0; attempt < 100 && !predicate(); attempt++) await new Promise(done => setTimeout(done, 10));
+  assert.ok(predicate(), "owner turn did not reach the expected state");
+}
+
+test("the pill routes exact owner work, live status, and a waiting conversation into separate receipts", async () => {
+  const root = mkdtempSync(join(tmpdir(), "m9r-owner-turn-routing-"));
+  const store = createLocalStore(root);
+  const ui = createWebUiBridge();
+  const connections = new Map<string, ReturnType<typeof gatedConnection>>();
+  const interrupted: string[] = [];
+  const owner = createManagedProviderOwner({
+    agents: [{ handle: "codex", provider: "codex", folder: root }, { handle: "claude", provider: "claude-code", folder: root }],
+    storeRoot: root, repoRoot: root, brokerPort: 0, store, env: {}, onEvent: ui.onSessionEvent,
+    createConnection: profile => {
+      const gated = gatedConnection(profile);
+      gated.connection.interrupt = async (id) => { interrupted.push(id); };
+      connections.set(profile.handle, gated);
+      return gated.connection;
+    },
+  });
+  ui.attachSessions(owner);
+  const command = (text: string, requestId: string) => ui.handleExtensionMessage({ type: "ui-command", text, requestId, context: {} });
+  let server: ReturnType<typeof createM9rMcpServer> | undefined;
+  try {
+    command("@codex open Notepad", "work-one");
+    await waitForOwnerTurn(() => !!connections.get("codex")?.sent.length);
+    const codex = connections.get("codex")!;
+    command("@codex status?", "status-one");
+    command("@codex what is an editor?", "ask-one");
+    command("@codex @missing open Calculator", "bad-target");
+    command("@codex what is an editor?", "ask-one");
+    assert.equal(store.snapshot().tasks.length, 1);
+    assert.equal(codex.sent.length, 1);
+    assert.deepEqual(interrupted, []);
+    assert.ok(ui.snapshot().thread.some((entry) => /@codex T1 is /.test(entry.text)));
+    assert.ok(ui.snapshot().thread.some((entry) => /answer this message after/.test(entry.text)));
+    assert.equal(connections.has("claude"), false);
+    assert.equal(store.setResult("T1", "Opened the requested window.", { status: "completed", remainingWork: [] })?.receipt?.state, "completed");
+    codex.release();
+    codex.holdOpen();
+    await waitForOwnerTurn(() => codex.sent.length === 2 && store.isOwnerConversationSession(owner.sessionIdOf("codex")!));
+    assert.match(codex.sent[1].prompt, /owner conversation message[\s\S]*what is an editor/);
+    server = createM9rMcpServer({ store, connectionProvider: "codex", connectionSessionId: owner.sessionIdOf("codex")! });
+    const tools = (server as unknown as { _registeredTools: Record<string, { handler(args: unknown): Promise<unknown> }> })._registeredTools;
+    await assert.rejects(tools.m9r_stage_action.handler({ taskId: "T1", action: { kind: "cursor", x: 1, y: 1 } }), /owner conversation turn/);
+    codex.release();
+    await waitForOwnerTurn(() => !store.isOwnerConversationSession(owner.sessionIdOf("codex")!));
+    const reconnectedUi = createWebUiBridge();
+    reconnectedUi.attachSessions(owner);
+    reconnectedUi.handleExtensionMessage({ type: "ui-command", text: "open Notepad", requestId: "work-one", context: {} });
+    reconnectedUi.handleExtensionMessage({ type: "ui-command", text: "what is an editor?", requestId: "ask-one", context: {} });
+    assert.equal(codex.sent.length, 2);
+    assert.equal(store.snapshot().tasks.length, 1);
+  } finally {
+    for (const gated of connections.values()) gated.release();
+    await server?.close();
+    await owner.shutdown();
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("owner steering changes the exact active work while independent work waits without pausing it", async () => {
+  const root = mkdtempSync(join(tmpdir(), "m9r-owner-turn-steer-"));
+  const store = createLocalStore(root);
+  let gated: ReturnType<typeof gatedConnection> | undefined;
+  const interrupted: string[] = [];
+  const owner = createManagedProviderOwner({ agents: [{ handle: "codex", provider: "codex", folder: root }], storeRoot: root,
+    repoRoot: root, brokerPort: 0, store, env: {}, createConnection: profile => {
+      gated = gatedConnection(profile);
+      gated.connection.interrupt = async (id) => { interrupted.push(id); };
+      return gated.connection;
+    } });
+  const send = (text: string, intent: "work" | "steer", requestId: string) => owner.deliverOwnerTurn!({ handle: "codex", text, intent, requestId });
+  try {
+    assert.deepEqual(send("Open Notepad", "work", "open"), { ok: true, mode: "started", taskId: "T1" });
+    await waitForOwnerTurn(() => !!gated?.sent.length);
+    assert.deepEqual(send("New task: open Calculator", "work", "new"), { ok: true, mode: "queued", taskId: "T2" });
+    assert.deepEqual(interrupted, []);
+    assert.deepEqual(send("Actually use the Notepad window called Notes", "steer", "steer"), { ok: true, mode: "redirecting", taskId: "T3" });
+    assert.deepEqual(send("Actually use the Notepad window called Notes", "steer", "steer"), { ok: true, mode: "duplicate", taskId: "T3" });
+    assert.equal(store.getTask("T1")?.receipt?.state, "paused");
+    assert.deepEqual(interrupted, ["T1"]);
+    gated!.release();
+    gated!.holdOpen();
+    await waitForOwnerTurn(() => gated?.sent.length === 2);
+    assert.equal(gated!.sent[1].taskId, "T3");
+    assert.equal(store.getTask("T3")?.logicalContext?.workId, "T1");
+    assert.equal(store.getTask("T1")?.logicalContext?.supersededByTaskId, "T3");
+    assert.equal(owner.cancelOwnerTurn?.("codex"), true);
+    assert.equal(store.getTask("T3")?.receipt?.state, "canceled");
+    gated!.release();
+    await waitForOwnerTurn(() => gated?.sent.length === 3);
+    assert.equal(gated!.sent[2].taskId, "T2");
+    assert.equal(store.getTask("T2")?.logicalContext?.workId, "T2");
+  } finally { gated?.release(); await owner.shutdown(); rmSync(root, { recursive: true, force: true }); }
+});
 
 test("busy agents exchange a verification request and answer without acknowledgement-only provider turns", async () => {
   const root = mkdtempSync(join(tmpdir(), "m9r-economical-team-"));

@@ -310,6 +310,7 @@ export interface WebLiveSessionsDeps {
       origin: "human_typed";
       idempotencyKey: string;
       cwd?: string;
+      broadcastId?: string;
     }): { task: Task; created: boolean };
     /** The task methods let teammates in the room message each other directly; a store without them simply has no bridge. */
     tasksFor?(handle: string): Task[];
@@ -336,6 +337,10 @@ export interface WebLiveSessionsDeps {
     /** Pause only the active provider turn while retaining task and conversation history. */
     pauseTask?(id: string): unknown;
     prepareLogicalTaskContext?(id: string, previousId?: string, continuation?: boolean): Task | undefined;
+    addOwnerConversationTurn?: import("./local-store").LocalStore["addOwnerConversationTurn"];
+    setOwnerConversationTurn?: import("./local-store").LocalStore["setOwnerConversationTurn"];
+    hasOwnerTurnRequest?: import("./local-store").LocalStore["hasOwnerTurnRequest"];
+    reconcileOwnerConversationTurns?: import("./local-store").LocalStore["reconcileOwnerConversationTurns"];
     /** Owner-pilled tasks use one atomic state-store claim before a resident worker receives the task text. */
     claimProviderDelivery?(id: string, token: string, expected: { handle: string; provider: string; cwd: string }): Task | undefined;
     setDelivery?(id: string, patch: { state: "deferred" | "queued" | "failed" | "uncertain"; attempts?: number; threadId?: string; queuedAt?: string; failedAt?: string; uncertainAt?: string; correlation?: "internal-context"; error?: string }): Task | undefined;

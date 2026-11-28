@@ -374,7 +374,7 @@ test("fresh visual control references click their observed bounds without invent
   } finally { t.done(); }
 });
 
-test("an agent naming a task the owner's new message paused acts under the owner's latest task", async () => {
+test("a paused task ID resolves only to its exact active successor", async () => {
   let receivedTaskId = "";
   const web: WebBrokerClient = {
     taskStageAction: async (_token, taskId) => { receivedTaskId = taskId; return { ok: true, result: { actionExecuted: true } }; },
@@ -384,12 +384,18 @@ test("an agent naming a task the owner's new message paused acts under the owner
     const first = t.store.addTask({ from: "you", to: "codex", goal: "Click Send", origin: "human_typed", idempotencyKey: "paused-a" }).task;
     t.store.markDelivered([first.id], "x1");
     t.store.pauseTask(first.id);
+    const unrelated = t.store.addTask({ from: "you", to: "codex", goal: "Open Calculator", origin: "human_typed", idempotencyKey: "paused-unrelated" }).task;
+    t.store.markDelivered([unrelated.id], "x1");
+    const action = { token: t.codex, taskId: first.id, action: { kind: "cursor", x: 2, y: 3 } };
+    await assert.rejects(t.call("m9r_stage_action", action), /no exact active successor/);
+    assert.equal(receivedTaskId, "");
     const next = t.store.addTask({ from: "you", to: "codex", goal: "Do the send task now", origin: "human_typed", idempotencyKey: "paused-b" }).task;
+    assert.equal(t.store.prepareLogicalTaskContext(next.id, first.id, true)?.logicalContext?.workId, first.id);
     t.store.markDelivered([next.id], "x1");
     const handler = (t.server as unknown as ToolServer)._registeredTools["m9r_stage_action"]!.handler as (
       args: unknown, extra: { requestId: string | number }) => Promise<unknown>;
-    await handler({ token: t.codex, taskId: first.id, action: { kind: "cursor", x: 2, y: 3 } }, { requestId: 1 });
-    assert.equal(receivedTaskId, next.id, "the stale paused id would be refused with 'this task is paused'");
+    await handler(action, { requestId: 1 });
+    assert.equal(receivedTaskId, next.id);
   } finally { t.done(); }
 });
 
