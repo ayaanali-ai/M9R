@@ -1,0 +1,141 @@
+# Computer-use execution reconciliation
+
+Date: 2026-11-28
+Branch: `codex/recovery-build-20261110`
+
+This file reconciles the current checkout before the ordered computer-use work. The
+installed fallback remains `c6169a92` / `release-20261125-cursor-settle` with runtime
+build `f4e4e926854998fc0938a2b967c08c054f57c6c6b949d7bfd6d99ec42de8f3f7`. The
+current checkout is not the installed build. Do not promote this source to the
+installed app until the locked flow in `BUILD_INSTALL_FLOW.md` and owner acceptance
+are complete.
+
+## Preserved recovery evidence
+
+`docs/recovery/` contains a dirty-source archive, the installed-pill baseline and
+portrait patch, recovered fourth-tab screenshots/assets, source archives for the
+recovered preview, and notes on the dictation and installed builds. These are
+recovery artifacts, not build inputs. The expanded installed/preview snapshots are
+kept with copied `node_modules` ignored. Byte Canvas assets and preview code remain
+parked in the working tree and are out of scope for this execution.
+
+## Current source map
+
+The following uncommitted source is present and must be reviewed as work in progress,
+not assumed correct or release-ready:
+
+- **Windows computer-use observation and dispatch:**
+  `src/lib/native/{computer-use-contract,computer-use-mcp,cua-stage-driver,mcp-server,task-completion-contract,task-desktop-stage,task-stage-actions,task-stage-apps,task-stage-notice,windows-desktop-stage}.ts`;
+  `native-input-host/src/{shell_accessibility,windows_stage}.rs`;
+  focused regressions in `scripts/{cua-stage-driver,mcp-inbox,task-completion-contract,task-stage-notice}.test.ts`.
+  Includes structured reads, bounded subtrees, semantic scrolling, coordinate/frame
+  checks, completion/receipt changes, and app-window selection work. Review for
+  overlap, stale evidence, proof of effects, and correct fallback behavior.
+- **Cursor presentation:** `native-input-host/src/cursor_overlay.rs`. Source-only;
+  needs event/timing/cleanup review and later bounded CPU acceptance.
+- **Dictation and composer:** `overlay/src-tauri/src/{main.rs,native_dictation.rs,tauri.conf.json}`;
+  `pill/src/core/{humanize,speech,transport}.ts`; `pill/src/views/composer.ts`.
+  Recovery notes describe local Whisper `tiny.en-q5_1`, session-scoped interim text,
+  and final-only insertion. Windows mic behavior and latency are not yet verified.
+- **Pill and conversation:** `pill/src/{island/island.ts,main.ts,shells/desktop.ts,style.css,views/agent-drum.ts,views/identity.ts,views/sidebar.ts,views/views.ts}`.
+  Review the actual current entry path and preserve the existing product interaction
+  contract. Do not wire the parked Byte workspace preview into the shipping notch.
+- **Separate reference homepage:** `src/components/reference/{ReferenceHome.tsx,ReferenceHome.module.css}`,
+  `src/components/reference/DesktopBar.tsx`, and `public/reference-innerwebs/` assets.
+  Keep this separate from the pill/runtime work; do not let it enter a pill-focused
+  candidate by broad staging.
+- **Parked Byte experiment:** `pill/src/{browser-workspace-preview.ts,browser-workspace-preview.css,views/byte-canvas.ts,views/byte-canvas.css,views/byte-samples.ts,views/byte-stage.ts,views/workspace-nav.ts}`
+  and `pill/src/assets/byte-*`. `pill/src/main.ts` mounts the browser workspace only
+  on a development preview path. Keep parked; do not implement it in steps 2–7.
+- **Local-only scratch:** `PROGRESS_NOTES.md` is ignored by existing policy; `.vite*.log`
+  files are generated logs and ignored. The durable execution order is recorded here
+  and in `PROGRESS_NOTES.md`.
+
+The minimized-window slice was committed separately as `dc9f480` (`Reuse minimized
+existing app windows`). It adds opt-in minimized-window inventory, reads normal
+bounds with `GetWindowPlacement`, and restores the exact selected HWND in owner
+preview instead of opening a duplicate. Its focused selector regression is in source.
+This does not prove broader exact-target acceptance, and no candidate build or
+installation has occurred.
+
+## Baseline and evidence limits
+
+T645 is the owner-observed Strawberry Park / YouTube failure against installed
+baseline `c6169a92`. It took about 315.5 seconds end to end, with first visible action
+at 5.10 seconds. Recorded phases include 33 UIA reads / 51.02 seconds, six captures /
+1.42 seconds, 70 overlapping think intervals / 308.72 seconds, 16 actions / 87.20
+seconds (two volume actions errored), seven cursor-position calls / 414 ms, and 11
+post-action observations / 4.39 seconds. Two stage receipts were uncertain and the
+owner receipt remained uncertain. The run does not establish that captions, theater
+mode, or maximum volume succeeded. See `PROGRESS_NOTES.md` section “Local trace
+inspection — Strawberry Park baseline T645” for full evidence and caveats.
+
+These are accumulated phase durations, not mutually exclusive wall-clock buckets,
+and they do not measure CPU. The trace omits generated image bytes delivered,
+per-process CPU/working-set deltas, UIA read purpose, target identity per operation,
+and full cursor coordinates. Capture generation and image delivery must be counted
+separately; do not infer CPU from operation count or duration.
+
+## Ordered implementation (items 1–7)
+
+Source labels: **HC** HeyClicky, **HCU** Microsoft Hybrid Computer Use, **AD** Vercel
+Agent Desktop, **OA** OpenAdapt, and **M9R** our existing product requirements.
+These references inform the implementation; they do not prove universal capability.
+
+1. **Reconcile and preserve source; establish the baseline.** [M9R; informed by HC/HCU/AD/OA]
+   Keep the installed release as fallback, distinguish source already present from
+   missing behavior, and preserve T645 as the before-state. Defer new benchmarking
+   until the integrated implementation; collect matched Windows metrics at the final
+   acceptance gate.
+2. **Conversation turns and work-item intent routing.** [HC + M9R]
+   Route each owner message as question/guidance, new work, steer/update, status, or
+   stop/cancel while retaining durable IDs and receipts for real jobs. Reuse current
+   workflow/message foundations; do not add an extra model-classifier call. Verify
+   recipient/target, deduplication, acknowledgements, redirects, reconnect/compaction,
+   and root/child completion.
+3. **Exact target and fresh evidence on Windows.** [HCU + AD + M9R]
+   Complete minimized/existing-window selection, tab/window identity, snapshot-scoped
+   references, mutation/frame revisions, safe refusal for stale/ambiguous targets,
+   compact UIA and visual fallback, and actual-effect plus foreground verification.
+   Cover multiple same-app windows, moved/minimized windows, dialogs, browser tabs,
+   Electron, and canvas.
+4. **Reduce unnecessary turns and screenshot cost.** [HCU + AD + M9R]
+   Reuse complete fresh observations, use compact diffs and bounded subtree reads, and
+   use already-shipped bounded `m9r_computer_program` sequences where the next action
+   is known. Close its program-observation image-delivery gap. Measure generated
+   captures separately from delivered images/bytes and provider usage. Never suppress
+   evidence needed for ambiguity, visual controls, or verification. Compare matched
+   tasks without regressing correctness/recovery.
+5. **Delivery, completion, recovery, and safe parallel work.** [M9R + HCU + AD]
+   Verify solo first, one owner per conflicting edit, serialize shared focus/pointer/
+   keyboard, allow independent-target concurrency, make stop/steer/blocked truthful,
+   recover lost acknowledgements without replaying uncertain mutations, and confirm
+   shared owner-workflow completion. Retain Calculator/Notepad; add browser search and
+   verification, unfamiliar UI, Save As, and Paint/canvas coverage.
+6. **One guarded repeat-work recipe pilot.** [OA + M9R]
+   After steps 2–5 acceptance, add one opt-in versioned recipe on the existing
+   broker/program, operation IDs, permissions, and receipts. Validate preconditions,
+   consequential effects, final read-back, and safe stop on drift. Do not add another
+   desktop runtime or per-site training.
+7. **Pill and dictation, after runtime gates.** [HC + M9R]
+   Complete one-surface conversation/activity, undo, stop/steer/handbacks, cursor
+   entrance/cleanup, settings/model picker, and concurrency display. Verify Windows
+   Whisper/composer shortcut and mic paths, quick release, repeated holds, trailing
+   words, first model load, unavailable/denied input, and release-to-editable-draft
+   latency. Tie feedback to real events.
+
+## Explicitly deferred
+
+The owner accepted deferring item 8 and related capabilities until later: memory
+research, integrations/Google Workspace, cross-machine replies, proactive routines,
+Byte Canvas, onboarding, and desktop account work. None is part of steps 2–7.
+
+## Validation and release boundary
+
+Do not rebuild or run the full suite for each micro-change. Add focused regressions as
+implementation lands, then perform the integrated typecheck, aggregate suite, source
+pill build, tagged candidate, artifact/runtime verification, and one owner-dispatched
+acceptance pass using the required Windows task/resource measurements. Follow
+`BUILD_INSTALL_FLOW.md`; only claim a stage complete when its evidence exists. The
+T645 before-state is the baseline; do not run repeated live trials before an
+instrumented combined build is ready.

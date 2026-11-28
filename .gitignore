@@ -163,3 +163,10 @@ release-assets/recovery/*.exe
 /diagnostics/
 /paint-codex.png
 /.test-tmp/
+
+# Local recovery snapshots and dependencies copied with them are evidence,
+# not application source or candidate inputs.
+/docs/recovery/**/node_modules/
+
+# Local Vite preview logs are generated when the pill UI is opened for review.
+/pill/.vite*.log
