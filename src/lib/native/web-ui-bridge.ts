@@ -181,9 +181,9 @@ export type WebActivity =
 // ---------------------------------------------------------------------------------------------------------------
 
 export type UiAgentState = "idle" | "starting" | "working" | "waiting" | "blocked" | "stopped" | "failed";
-export interface UiAgent { id: string; provider: string; folder: string; state: UiAgentState; doing: string; color?: string }
+export interface UiAgent { id: string; provider: string; folder: string; state: UiAgentState; doing: string; color?: string; activeTaskId?: string }
 export type UiThreadKind = "say" | "do" | "block" | "approval" | "system";
-export interface UiThreadEntry { id: string; at: string; kind: UiThreadKind; agent: string; provider: string; to?: string; text: string; phase?: "start" | "done"; ok?: boolean }
+export interface UiThreadEntry { id: string; at: string; kind: UiThreadKind; agent: string; provider: string; to?: string; text: string; phase?: "start" | "done"; ok?: boolean; completedTaskId?: string }
 export interface UiApproval { id: string; agent: string; provider: string; text: string }
 /** Bounded presence data for the pill. This is additive; older shells ignore the field. */
 export interface UiCollaborationAgent {
@@ -402,17 +402,17 @@ export interface SessionsPort {
   /** waitingOn: set when an idle/done agent has a real, still-open ask sent to a teammate -- "ended its turn to wait",
    * not "genuinely finished". Computed fresh on every snapshot from live task state, not baked in at exit time, so it
    * clears itself the moment the answer actually lands. */
-  snapshot(): Array<{ handle: string; provider: string; folder: string; status: SessionStatus; doing: string; waitingOn?: string }>;
+  snapshot(): Array<{ handle: string; provider: string; folder: string; status: SessionStatus; doing: string; waitingOn?: string; activeTaskId?: string }>;
   /** broadcastId: shared across every recipient of one multi-agent owner message, so a later teammate
    * delegation can recognize the recipient already has equivalent work in flight. */
   deliver(handle: string, text: string, taskId?: string, broadcastId?: string): { ok: true; mode: "sent" | "interrupted" | "started" | "restarted-worker" } | { ok: false; error: string };
   deliverOwnerTurn?(input: { handle: string; text: string; intent: "conversation" | "work" | "steer"; requestId: string;
-    broadcastId?: string; broadcastRecipients?: readonly string[] }): OwnerTurnDelivery;
+    broadcastId?: string; broadcastRecipients?: readonly string[]; expectedTaskId?: string }): OwnerTurnDelivery;
   ownerTaskStatus?(handle: string): string;
   cancelOwnerTurn?(handle: string): boolean;
   hasOwnerTurnRequest?(requestId: string): boolean;
   /** Pause one active provider turn without closing M9R task state. */
-  stop(handle: string): boolean;
+  stop(handle: string, expectedTaskId?: string): boolean;
   /** Pause active turns while keeping M9R task state available for follow-up. */
   pauseAll?(): void;
   /** Clear an owner pause gate; the next owner instruction starts/resumes work. */
@@ -425,7 +425,7 @@ export interface SessionsPort {
 export type SessionEvent =
   | { kind: "say"; handle: string; provider: string; text: string; /** M9R-owned turn fence; absent for legacy activity. */ runId?: string; /** A raw stream chunk that must be appended verbatim. */ delta?: boolean }
   | { kind: "tool"; handle: string; provider: string; name: string; runId?: string }
-  | { kind: "result"; handle: string; provider: string; text: string; isError: boolean; runId?: string }
+  | { kind: "result"; handle: string; provider: string; text: string; isError: boolean; runId?: string; completedTaskId?: string }
   | { kind: "system"; handle: string; provider: string; text: string; runId?: string }
   | { kind: "state"; handle: string; status?: SessionStatus; doing?: string };
 
@@ -581,7 +581,8 @@ export function createWebUiBridge(options: { ownerWorkMode?: () => OwnerWorkMode
       else if (s.waitingOn) { state = "waiting"; what = `Waiting for @${s.waitingOn}`; }
       else if (blocked.has(s.handle) && (s.status === "working" || s.status === "idle")) { state = "blocked"; what = doing.get(s.handle) ?? "Blocked by another agent"; }
       else if (s.status === "working" && doing.get(s.handle)) what = doing.get(s.handle)!;
-      return { id: s.handle, provider: s.provider, folder: s.folder, state, doing: redact(what), ...(options.colorFor ? { color: options.colorFor(s.handle) } : {}) };
+      return { id: s.handle, provider: s.provider, folder: s.folder, state, doing: redact(what),
+        ...(s.activeTaskId ? { activeTaskId: s.activeTaskId } : {}), ...(options.colorFor ? { color: options.colorFor(s.handle) } : {}) };
     });
     const collaborationSnapshot = snapshotFromRecords(agents.map((agent) => ({
       agentId: agent.id,
@@ -621,11 +622,12 @@ export function createWebUiBridge(options: { ownerWorkMode?: () => OwnerWorkMode
   /** Bounded identity/content fingerprint used only to suppress no-op UI frames. */
   function stateFingerprint(state: UiState): string {
     return JSON.stringify({
-      agents: state.agents.map((agent) => [agent.id, agent.provider, agent.state, agent.doing, agent.color ?? ""]),
+      agents: state.agents.map((agent) => [agent.id, agent.provider, agent.state, agent.doing, agent.color ?? "", agent.activeTaskId ?? ""]),
       approvals: state.approvals.map((approval) => [approval.id, approval.agent, approval.provider, approval.text]),
       // The full thread remains available in a delivered snapshot; only the
       // tail participates in change detection so hashing stays bounded.
-      thread: state.thread.map((entry, index) => [entry.id, entry.kind, entry.agent, entry.provider, entry.to ?? "", entry.phase ?? "", entry.ok ?? null, index >= state.thread.length - 12 ? entry.text : entry.text.slice(0, 32)]),
+      thread: state.thread.map((entry, index) => [entry.id, entry.kind, entry.agent, entry.provider, entry.to ?? "", entry.phase ?? "", entry.ok ?? null,
+        entry.completedTaskId ?? "", index >= state.thread.length - 12 ? entry.text : entry.text.slice(0, 32)]),
       collaboration: state.collaboration ? [state.collaboration.headline, state.collaboration.activeCount, state.collaboration.overflowCount, state.collaboration.agents.map((agent) => [agent.agentId, agent.state, agent.cursor.mode, agent.cursor.visible, agent.summary ?? ""])] : null,
       models: state.models ? state.models.agents.map((agent) => [agent.handle, agent.provider, agent.generation, agent.availability, agent.currentModel ?? "", agent.currentEffort ?? "", agent.selectedModel ?? "", agent.selectedEffort ?? "", agent.models.map((model) => [model.id, model.label, model.description ?? "", model.efforts?.map((effort) => [effort.id, effort.label]) ?? null])]) : null,
       desktopPill: state.desktopPill === true,
@@ -802,6 +804,7 @@ export function createWebUiBridge(options: { ownerWorkMode?: () => OwnerWorkMode
         }
         else {
           const text = event.text.trim();
+          const completedTaskId = event.completedTaskId && /^T[0-9]{1,12}$/.test(event.completedTaskId) ? event.completedTaskId : undefined;
           const runKey = event.runId ? `${event.handle}\0${event.runId}` : event.handle;
           const streamed = liveSay.get(runKey);
           const lastOwn = [...thread].reverse().find((e) => e.agent === event.handle && e.kind === "say");
@@ -817,9 +820,11 @@ export function createWebUiBridge(options: { ownerWorkMode?: () => OwnerWorkMode
             streamed.raw = text;
             streamed.lastFragment = text;
             streamed.lastAt = now();
-            flushLiveSay(runKey);
+            const entry = flushLiveSay(runKey);
+            if (entry && completedTaskId) { entry.completedTaskId = completedTaskId; changed(); }
           } else if (text && (event.runId || !lastOwn || redact(text).trim() !== lastOwn.text.trim())) {
-            push({ kind: "say", agent: event.handle, provider: event.provider, to: "you", text: text.slice(0, SAY_CHARS) });
+            push({ kind: "say", agent: event.handle, provider: event.provider, to: "you", text: text.slice(0, SAY_CHARS),
+              ...(completedTaskId ? { completedTaskId } : {}) });
           } else changed();
           liveSay.delete(runKey);
         }
@@ -852,6 +857,19 @@ export function createWebUiBridge(options: { ownerWorkMode?: () => OwnerWorkMode
       while (seenCommandIds.size > 256) seenCommandIds.delete(seenCommandIds.keys().next().value!);
     }
     const known = sessions?.handles() ?? [];
+    const exactStop = /^\s*@([\w-]+)\s+(?:stop|pause)\s+(T[0-9]{1,12})[.!\s]*$/i.exec(message.text);
+    if (exactStop && sessions?.deliverOwnerTurn) {
+      const handle = exactStop[1]!.toLowerCase();
+      const taskId = exactStop[2]!.toUpperCase();
+      push({ kind: "say", agent: "you", provider: "you", to: handle, text: message.text });
+      if (!known.includes(handle) || !sessions.stop(handle, taskId)) {
+        system(`Pause did not apply because ${taskId} is no longer the active owner work item for @${handle}.`, handle);
+        return;
+      }
+      for (const p of broker?.pendingApprovals() ?? []) if (p.actor === handle) broker?.decideApproval(p.id, "deny");
+      system(`Pause recorded for ${taskId}. Any input already underway may need verification.`, handle);
+      return;
+    }
     const control = parseOwnerControl(message.text, known);
     if (control && known.length) {
       push({ kind: "say", agent: "you", provider: "you", text: message.text });
@@ -903,7 +921,12 @@ export function createWebUiBridge(options: { ownerWorkMode?: () => OwnerWorkMode
     const everyone = mentioned.includes("all") && !known.includes("all");
     let targets = everyone ? [...known] : findAddressed(message.text, known);
     const intent = ownerTurnIntent(message.text);
+    const exactSteer = /^\s*@([\w-]+)\s+(?:update|change) task (T[0-9]{1,12}):/i.exec(message.text);
     const cancel = /^(?:@[\w-]+[\s,:]*)*(?:please\s+)?cancel(?: (?:the |this |current )?(?:task|work(?: item)?))?(?:\s+@[\w-]+)?[.!\s]*$/i.test(message.text);
+    if (sessions?.deliverOwnerTurn && (intent === "steer" || intent === "status" || cancel)) {
+      const explicit = parseMentions((/^\s*(?:@[\w-]+[\s,:]*)+/.exec(message.text)?.[0] ?? "").trim());
+      if (explicit.length) targets = explicit.includes("all") && everyone ? [...known] : explicit.filter((handle) => known.includes(handle));
+    }
     if (targets.length === 0 && mentioned.length === 0) {
       const snapshot = sessions?.snapshot() ?? [];
       const running = snapshot.filter((s) => s.status === "working" || s.status === "starting");
@@ -921,6 +944,10 @@ export function createWebUiBridge(options: { ownerWorkMode?: () => OwnerWorkMode
       return;
     }
     lastAddressed = targets;
+    if (exactSteer && message.text.slice(exactSteer[0].length).trim().length === 0) {
+      system(`Add the instruction you want M9R to apply to ${exactSteer[2]!.toUpperCase()}.`, targets[0]);
+      return;
+    }
     if (cancel && sessions?.cancelOwnerTurn) {
       for (const handle of targets) {
         if (sessions.cancelOwnerTurn(handle)) {
@@ -945,7 +972,7 @@ export function createWebUiBridge(options: { ownerWorkMode?: () => OwnerWorkMode
       const text = composeAgentMessage(message.text, message.context, targets, handle, known);
       if (sessions?.deliverOwnerTurn) {
         const outcome = sessions.deliverOwnerTurn({ handle, text, intent: intent === "status" ? "conversation" : intent, requestId, broadcastId,
-          ...(broadcastId ? { broadcastRecipients: targets } : {}) });
+          ...(broadcastId ? { broadcastRecipients: targets } : {}), ...(exactSteer ? { expectedTaskId: exactSteer[2]!.toUpperCase() } : {}) });
         if (!outcome.ok) system(`Couldn't reach @${handle}: ${outcome.error}`, handle);
         else if (outcome.mode === "queued") system(outcome.taskId
           ? `Queued work item ${outcome.taskId} for @${handle}.`

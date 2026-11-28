@@ -23,18 +23,13 @@ export function tauriInvoke(): Invoke | null {
 const POLL_MS = 1000;
 
 export function createDesktopTransport(invoke: Invoke): PillTransport {
-  type NativeSpeechHandlers = NonNullable<SpeechEnv["native"]> extends { start(handlers: infer T): Promise<void> } ? T : never;
-  let nativeSpeechHandlers: NativeSpeechHandlers | null = null;
+  let nativeSpeechSession: { id: string; onInterim(text: string): void } | null = null;
   let nativeSpeechListeners: Promise<void> | null = null;
   let hitAreaError = "";
   const ensureNativeSpeechListeners = () => {
-    nativeSpeechListeners ??= Promise.all([
-      listen<string>("dictation-interim", ({ payload }) => nativeSpeechHandlers?.interim(payload)),
-      listen<string>("dictation-final", ({ payload }) => nativeSpeechHandlers?.final(payload)),
-      listen("dictation-ended", () => { const handlers = nativeSpeechHandlers; nativeSpeechHandlers = null; handlers?.ended(); }),
-      listen<string>("dictation-error", ({ payload }) => { const handlers = nativeSpeechHandlers; nativeSpeechHandlers = null; handlers?.error(payload); }),
-      listen<string>("dictation-unavailable", ({ payload }) => { const handlers = nativeSpeechHandlers; nativeSpeechHandlers = null; handlers?.error(payload); }),
-    ]).then(() => undefined).catch((error) => { nativeSpeechListeners = null; throw error; });
+    nativeSpeechListeners ??= listen<{ sessionId: string; text: string }>("dictation-interim", ({ payload }) => {
+      if (nativeSpeechSession?.id === payload.sessionId) nativeSpeechSession.onInterim(payload.text);
+    }).then(() => undefined).catch((error) => { nativeSpeechListeners = null; throw error; });
     return nativeSpeechListeners;
   };
   const desktopNativeSpeechEnv = (openMicSetup: () => void): SpeechEnv => ({
@@ -42,17 +37,26 @@ export function createDesktopTransport(invoke: Invoke): PillTransport {
     lang: navigator.language || "en-US",
     openMicSetup,
     native: {
-      async start(handlers) {
+      async start(onInterim, signal) {
         await ensureNativeSpeechListeners();
-        nativeSpeechHandlers = handlers;
-        await invoke("start_dictation");
+        if (signal?.aborted) return false;
+        const session = { id: crypto.randomUUID(), onInterim };
+        nativeSpeechSession = session;
+        try {
+          await invoke("start_dictation", { sessionId: session.id });
+        } catch (error) {
+          if (nativeSpeechSession === session) nativeSpeechSession = null;
+          throw error;
+        }
       },
-      stop() {
-        void invoke("stop_dictation").catch((error) => {
-          const current = nativeSpeechHandlers;
-          nativeSpeechHandlers = null;
-          current?.error(error instanceof Error ? error.message : "Windows dictation could not stop cleanly.");
-        });
+      async stop() {
+        const session = nativeSpeechSession;
+        if (!session) throw new Error("Windows dictation is not active.");
+        try {
+          return (await invoke("stop_dictation", { sessionId: session.id })) as string;
+        } finally {
+          if (nativeSpeechSession === session) nativeSpeechSession = null;
+        }
       },
     },
   });

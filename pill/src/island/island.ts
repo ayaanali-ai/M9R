@@ -303,6 +303,7 @@ export class Island {
         : undefined,
       saveMemory: this.transport.capabilities?.saveMemory && this.transport.saveMemory ? (text) => this.transport.saveMemory!(text) : undefined,
       dismissTask: this.transport.capabilities?.dismissTask && this.transport.dismissTask ? (taskId) => this.transport.dismissTask!(taskId) : undefined,
+      undoTask: this.transport.capabilities?.undoTask && this.transport.undoTask ? (taskId, apply) => this.transport.undoTask!(taskId, apply) : undefined,
       selectModel: this.transport.selectModel ? (handle, model, effort) => this.transport.selectModel!(handle, model, effort) : undefined,
       setOwnerWorkMode: this.transport.setOwnerWorkMode ? (mode) => this.transport.setOwnerWorkMode!(mode) : undefined,
       linking: this.transport.capabilities?.linkSessions && this.transport.listSessions && this.transport.linkSession

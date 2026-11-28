@@ -16,7 +16,7 @@ class FailingRecognition extends FakeRecognition {
   override start() { throw new Error("microphone blocked"); }
 }
 
-function setup(over: Partial<SpeechEnv> = {}) {
+function setup(over: Partial<SpeechEnv> = {}, now?: () => number) {
   const log: string[] = [];
   const timers: Array<{ fn: () => void; ms: number; id: number }> = [];
   let seq = 0;
@@ -26,10 +26,12 @@ function setup(over: Partial<SpeechEnv> = {}) {
     onLive: (t) => log.push(`live:${t}`),
     onText: (t) => log.push(`text:${t}`),
     onNotice: (t, bad) => log.push(`notice:${bad}:${t}`),
+    onPhase: (phase) => log.push(`phase:${phase}`),
+    onDraftReady: (ms) => log.push(`draft-ms:${ms}`),
   }, {
     setTimeout: ((fn: () => void, ms: number) => { const id = ++seq; timers.push({ fn, ms, id }); return id; }) as unknown as typeof setTimeout,
     clearTimeout: ((id: number) => { const i = timers.findIndex((t) => t.id === id); if (i >= 0) timers.splice(i, 1); }) as unknown as typeof clearTimeout,
-  });
+  }, now);
   return { dictation, log, timers };
 }
 
@@ -107,4 +109,32 @@ test("a synchronous recognizer start failure clears the hold and gives the owner
     "listening:false",
     "notice:true:Couldn't start speech recognition. Check microphone access and try again.",
   ]);
+});
+
+test("a native hold released during mic startup stops once, keeps trailing words and measures the editable draft", async () => {
+  let opened!: (started: boolean) => void;
+  let signal: AbortSignal | undefined;
+  let time = 100;
+  let stops = 0;
+  const { dictation, log } = setup({
+    native: {
+      start: async (_onInterim, cancel) => { signal = cancel; return new Promise<boolean>((resolve) => { opened = resolve; }); },
+      stop: async () => { stops++; time += 29; return " include the trailing words "; },
+    },
+  }, () => time);
+  const hold = dictation.start();
+  await Promise.resolve();
+  dictation.stop();
+  dictation.stop();
+  assert.equal(signal?.aborted, true);
+  opened(true);
+  await hold;
+  assert.equal(stops, 1);
+  assert.deepEqual(log, ["listening:true", "phase:starting", "phase:transcribing", "listening:false", "text:include the trailing words", "draft-ms:29"]);
+  const subsequentHold = dictation.start();
+  await Promise.resolve();
+  opened(false);
+  await subsequentHold;
+  assert.equal(dictation.listening, false);
+  assert.equal(stops, 1);
 });

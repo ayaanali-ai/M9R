@@ -9,7 +9,7 @@ import { State, type AgentTask, type ApprovalInfo, type ChatMessage, type Droppe
 import type { SessionRow } from "../core/transport";
 import type { ViewActions, ViewHost } from "./views";
 import { providerLogo } from "./provider";
-import { displayName, approvalSentence } from "../core/humanize";
+import { displayName, approvalSentence, plainStep } from "../core/humanize";
 import { botGlowColor } from "../core/layout";
 import { buildModelChip } from "./model-chip";
 
@@ -104,7 +104,8 @@ function msgActions(message: ChatMessage, side: "left" | "right", startReply: ((
   return h("div", { class: `msg-actions on-${side}` }, react, reply, more, menu);
 }
 
-function bubble(message: ChatMessage, actions: ViewActions, onHeightChange: () => void, startReply: (to: string) => void): HTMLElement {
+function bubble(message: ChatMessage, actions: ViewActions, onHeightChange: () => void, startReply: (to: string) => void,
+  undoFor: (taskId: string) => HTMLElement | null): HTMLElement {
   if (message.role === "user") {
     const { to, body } = splitRecipients(message.content);
     const who = to.length
@@ -141,7 +142,8 @@ function bubble(message: ChatMessage, actions: ViewActions, onHeightChange: () =
     heading.addEventListener("click", () => actions.openIdentity(sender.id));
   }
   reply.prepend(heading);
-  reply.append(msgActions(message, "right", () => startReply(from?.[1] ?? speaker)));
+  reply.append(msgActions(message, "right", () => startReply(sender?.name ?? message.from ?? from?.[1] ?? speaker)));
+  const undo = message.completedTaskId ? undoFor(message.completedTaskId) : null;
   const clearNotice = message.dismissTaskId && actions.dismissTask
     ? h("button", { class: "save-note", type: "button", text: "Clear notice", title: "Hide this notice; keep its task record" })
     : null;
@@ -162,10 +164,10 @@ function bubble(message: ChatMessage, actions: ViewActions, onHeightChange: () =
         () => { save.textContent = "Couldn't save"; save.removeAttribute("disabled"); },
       );
     });
-    return h("div", { class: "chat-row reply-row" }, reply, save, clearNotice);
+    return h("div", { class: "chat-row reply-row" }, reply, undo, save, clearNotice);
   }
   if (message.link && actions.linking) return h("div", { class: "chat-row link-row" }, reply, linkPicker(message.link, actions.linking, onHeightChange), clearNotice);
-  return h("div", { class: "chat-row" }, reply, clearNotice);
+  return h("div", { class: undo ? "chat-row reply-row" : "chat-row" }, reply, undo, clearNotice);
 }
 
 function smallBtn(label: string, kind: "primary" | "secondary", onClick: () => void, kbd?: string): HTMLElement {
@@ -257,6 +259,66 @@ function placeholderFor(to: AgentTask[], files: DroppedFile[] = []): string {
 
 export function buildPrompt(actions: ViewActions, onHeightChange: () => void): ViewHost {
   const log = h("div", { class: "chat-log", role: "log", "aria-label": "Conversation" });
+  const activityTitle = h("summary", { text: "Agent activity" });
+  const activityList = h("div", { class: "conversation-agent-list" });
+  const activity = h("details", { class: "conversation-activity", hidden: true }, activityTitle, activityList);
+  let lastActivity = "";
+  const stoppingAgents = new Set<string>();
+  const stopErrors = new Map<string, string>();
+  type UndoReview = { state: "working" | "review" | "done" | "error"; text?: string };
+  const undoReviews = new Map<string, UndoReview>();
+  let undoVersion = 0;
+
+  function undoFor(taskId: string): HTMLElement | null {
+    if (!actions.undoTask) return null;
+    const current = undoReviews.get(taskId);
+    const setReview = (review?: UndoReview) => {
+      if (review) undoReviews.set(taskId, review);
+      else undoReviews.delete(taskId);
+      while (undoReviews.size > 30) undoReviews.delete(undoReviews.keys().next().value!);
+      undoVersion++;
+      State.notify();
+    };
+    const run = async (apply: boolean) => {
+      const prior = undoReviews.get(taskId);
+      if (prior?.state === "working" || (apply && prior?.state !== "review")) return;
+      setReview({ state: "working" });
+      try { setReview({ state: apply ? "done" : "review", text: await actions.undoTask!(taskId, apply) }); }
+      catch (error) { setReview({ state: "error", text: error instanceof Error ? error.message : String(error) }); }
+    };
+    if (!current) return h("button", { type: "button", class: "conversation-control", text: "Review undo", onclick: () => { void run(false); } });
+    return h("div", { class: "conversation-undo" },
+      h("span", { role: "status", text: current.text || "Checking undo…" }),
+      current.state === "review" ? h("button", { type: "button", class: "conversation-control", text: "Apply undo", onclick: () => { void run(true); } }) : null,
+      current.state !== "working" ? h("button", { type: "button", class: "conversation-control", text: "Close", onclick: () => setReview() }) : null);
+  }
+
+  function syncActivity() {
+    const agents = State.tasks.filter((task) => ["working", "starting", "waiting", "blocked"].includes(task.runState));
+    const fingerprint = JSON.stringify(agents.map((task) => [task.id, task.activeTaskId, task.runState, task.steps.at(-1),
+      stoppingAgents.has(task.activeTaskId ?? ""), stopErrors.get(task.activeTaskId ?? "")]));
+    activity.hidden = agents.length === 0;
+    if (fingerprint === lastActivity) return;
+    lastActivity = fingerprint;
+    activityTitle.textContent = agents.length === 1 ? "1 active agent" : `${agents.length} active agents`;
+    activityList.replaceChildren(...agents.map((task) => {
+      const taskId = task.activeTaskId;
+      const stop = async () => {
+        if (!taskId || stoppingAgents.has(taskId)) return;
+        stoppingAgents.add(taskId);
+        stopErrors.delete(taskId);
+        syncActivity();
+        try { await actions.send(`@${task.name} stop ${taskId}`); }
+        catch { stopErrors.set(taskId, "Pause request unconfirmed"); }
+        finally { stoppingAgents.delete(taskId); syncActivity(); }
+      };
+      return h("div", { class: "conversation-agent" },
+        h("span", { class: "conversation-agent-status", text: `${displayName(task)} · ${stopErrors.get(taskId ?? "") ?? plainStep(task, task.steps.at(-1))}` }),
+        taskId ? h("button", { type: "button", class: "conversation-control", text: stoppingAgents.has(taskId) ? "Requesting pause…" : "Pause",
+          disabled: stoppingAgents.has(taskId), "aria-label": `Pause ${displayName(task)}`, onclick: () => { void stop(); } }) : null,
+        taskId ? h("button", { type: "button", class: "conversation-control", text: "Steer", "aria-label": `Steer ${displayName(task)}`, onclick: () => startReply(task.name, taskId) }) : null);
+    }));
+  }
   const input = h("textarea", {
     class: "chat-input",
     rows: 1,
@@ -357,13 +419,18 @@ export function buildPrompt(actions: ViewActions, onHeightChange: () => void): V
   const draft = h("div", { class: "composer-draft" }, input, measure);
   const send = h("button", { class: "send-btn", type: "button", title: "Send (Enter)", "aria-label": "Send message" }, svg(ICONS.arrowUp, 15));
   // Speech lands in the field as text and is never sent on its own. Only hosts with a speech service offer it.
-  const mic = actions.dictation ? h("button", { class: "mic-btn", type: "button", title: "Hold to talk (Ctrl+Alt)", "aria-label": "Hold to talk (Ctrl+Alt)" }, svg(ICONS.mic, 13)) : null;
+  const speechEnv = actions.dictation?.();
+  const mic = speechEnv ? h("button", {
+    class: "mic-btn", type: "button", title: speechEnv.native ? "Hold to talk (Ctrl+Alt)" : "Hold to talk",
+    "aria-label": "Hold to talk", "aria-pressed": "false",
+  }, svg(ICONS.mic, 13)) : null;
   const live = h("div", { class: "live-line", role: "status", "aria-label": "Dictation" });
   live.hidden = true;
   const wave = h("span", { class: "wave", "aria-hidden": "true" });
   for (let i = 0; i < 24; i += 1) wave.append(document.createElement("i"));
   const said = h("span", { class: "said" });
-  live.append(h("span", { class: "dictation-label", text: "Listening" }), wave, said);
+  const dictationLabel = h("span", { class: "dictation-label", text: "Listening" });
+  live.append(dictationLabel, wave, said);
   const modelChip = buildModelChip(actions);
   const line = h("div", { class: "composer-line" }, agents, h("span", { class: "composer-rule", "aria-hidden": "true" }), draft, modelChip.el, mic, send);
   const bar = h("div", { class: "chat-bar" }, live, tray, line);
@@ -372,7 +439,7 @@ export function buildPrompt(actions: ViewActions, onHeightChange: () => void): V
   dock.hidden = true;
   const stack = h("div", { class: "composer-stack" }, dock, bar);
 
-  const el = h("div", { class: "view prompt-view" }, h("div", { class: "chat-body" }, log, asks, stack));
+  const el = h("div", { class: "view prompt-view" }, h("div", { class: "chat-body" }, log, activity, asks, stack));
   let dockFingerprint = "";
 
   let sending = false;
@@ -388,9 +455,9 @@ export function buildPrompt(actions: ViewActions, onHeightChange: () => void): V
   }
 
   /** The hover row's Reply: addresses the field at whoever sent that bubble and puts the caret in it. */
-  function startReply(handle: string) {
-    const prefix = `@${handle} `;
-    if (!input.value.startsWith(prefix)) input.value = `${prefix}${input.value}`;
+  function startReply(handle: string, taskId?: string) {
+    const prefix = `@${handle} ${taskId ? `Update task ${taskId}: ` : ""}`;
+    if (!input.value.startsWith(prefix)) input.value = `${prefix}${taskId ? input.value.replace(/^(?:@[\w-]+[\s,:]*)+(?:Update task T\d+:\s*)?/i, "") : input.value}`;
     resizeDraft();
     syncFiles();
     input.focus();
@@ -451,18 +518,31 @@ export function buildPrompt(actions: ViewActions, onHeightChange: () => void): V
     State.notify();
     onHeightChange();
   };
-  if (mic && actions.dictation) {
+  if (mic && speechEnv) {
     const bars = [...wave.children] as HTMLElement[];
-    dictation = createDictation(actions.dictation(), {
+    dictation = createDictation(speechEnv, {
       onListening(on) {
-        mic.classList.toggle("on", on);
-        mic.setAttribute("aria-pressed", String(on));
+        const recording = on && !speechEnv.native;
+        mic.classList.toggle("on", recording);
+        mic.setAttribute("aria-pressed", String(recording));
         bar.classList.toggle("listening", on);
         live.hidden = !on;
         input.readOnly = on;
         send.disabled = on || sending || !input.value.trim();
-        if (on) { said.textContent = "Listening…"; Sound.play("blip"); }
-        State.listening = on;
+        if (on) said.textContent = "";
+        if (recording) Sound.play("blip");
+        State.listening = recording;
+        State.notify();
+        onHeightChange();
+      },
+      onPhase(phase) {
+        const recording = phase === "listening";
+        dictationLabel.textContent = phase === "starting" ? "Starting microphone" : recording ? "Listening" : "Transcribing";
+        mic.classList.toggle("on", recording);
+        mic.setAttribute("aria-pressed", String(recording));
+        wave.hidden = !recording;
+        if (recording) Sound.play("blip");
+        State.listening = recording;
         State.notify();
         onHeightChange();
       },
@@ -478,6 +558,7 @@ export function buildPrompt(actions: ViewActions, onHeightChange: () => void): V
         resizeDraft();
         input.focus();
       },
+      onDraftReady(duration) { debugLog(`dictation release-to-editable-draft ms=${Math.round(duration)}`); },
       onNotice: showNotice,
     });
     // Hold to talk; letting go (or the pointer leaving) ends it.
@@ -518,17 +599,18 @@ export function buildPrompt(actions: ViewActions, onHeightChange: () => void): V
       const narrationText = working ? working.steps.at(-1)! : "";
       const fingerprint = JSON.stringify([
         State.chatHistory.map((message) =>
-          [message.id, message.content, message.from, message.to, message.delivery, message.link, message.dismissTaskId, message.reaction]),
-        narrationText,
+          [message.id, message.content, message.from, message.to, message.delivery, message.link, message.dismissTaskId, message.completedTaskId, message.reaction]),
+        narrationText, undoVersion,
       ]);
       if (fingerprint !== renderedFingerprint) {
         const nearBottom = log.scrollHeight - log.scrollTop - log.clientHeight < 48;
         renderedFingerprint = fingerprint;
         clear(log);
-        for (const m of State.chatHistory) log.append(bubble(m, actions, onHeightChange, startReply));
+        for (const m of State.chatHistory) log.append(bubble(m, actions, onHeightChange, startReply, undoFor));
         if (narrationText) log.append(h("div", { class: "chat-row narration-row" }, h("span", { class: "narration-text", role: "status", text: narrationText })));
         if (nearBottom) log.scrollTop = log.scrollHeight;
       }
+      syncActivity();
       // The docked approval: the oldest pending one, with a count when more are queued behind it.
       // Its own state (unconfirmed, a failed decision) re-renders it, independent of the log.
       const first = State.approvals[0];

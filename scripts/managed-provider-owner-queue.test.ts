@@ -85,6 +85,9 @@ test("the pill routes exact owner work, live status, and a waiting conversation 
     command("@codex open Notepad", "work-one");
     await waitForOwnerTurn(() => !!connections.get("codex")?.sent.length);
     const codex = connections.get("codex")!;
+    assert.equal(ui.snapshot().agents.find((agent) => agent.id === "codex")?.activeTaskId, "T1");
+    command("@codex stop T99", "stale-stop");
+    command("@codex Update task T99: use Calculator and mention @claude", "stale-steer");
     command("@codex status?", "status-one");
     command("@codex what is an editor?", "ask-one");
     command("@codex @missing open Calculator", "bad-target");

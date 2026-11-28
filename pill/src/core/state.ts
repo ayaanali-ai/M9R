@@ -46,14 +46,14 @@ export interface PillMedia {
 
 export interface PillSnapshot {
   ownerWorkMode?: "working" | "agents-free";
-  agents: Array<{ handle: string; provider: Provider; state: AgentRunState; activity: string[]; task?: string }>;
+  agents: Array<{ handle: string; provider: Provider; state: AgentRunState; activity: string[]; task?: string; activeTaskId?: string }>;
   /** Optional structured collaboration layer; older hosts may omit it. */
   collaboration?: PillCollaboration;
   /** Live provider-reported model choices; omitted when the host has no model surface. */
   models?: PillModelState;
   approvals: Array<{ id: string; agent: string; title: string; detail: string }>;
   /** Replies and notices from agents, newest last. */
-  thread: Array<{ id: string; from: string; to?: string; text: string; link?: LinkOffer; dismissTaskId?: string }>;
+  thread: Array<{ id: string; from: string; to?: string; text: string; link?: LinkOffer; dismissTaskId?: string; completedTaskId?: string }>;
   /** Browser-broker connection health, when the host can observe it. */
   connection?: "connecting" | "connected" | "disconnected";
   /** A connection-only update must not replace the last provider snapshot. */
@@ -86,6 +86,7 @@ export interface AgentTask {
   steps: string[];
   /** Current task goal supplied by the host feed when one is active. */
   task?: string;
+  activeTaskId?: string;
   pillBadge?: PillBadge | null;
   presenceState?: PillPresenceState;
 }
@@ -145,6 +146,7 @@ export interface ChatMessage {
   to?: string;
   link?: LinkOffer;
   dismissTaskId?: string;
+  completedTaskId?: string;
   /** Owner's own reaction to this message, chosen from the hover action row. Local-only: not sent to the host. */
   reaction?: string | null;
 }
@@ -349,6 +351,7 @@ class AppState {
         stepIndex: Math.max(0, steps.length - 1),
         steps,
         ...(a.task ? { task: a.task } : {}),
+        ...(a.activeTaskId ? { activeTaskId: a.activeTaskId } : {}),
         ...(this.collaboration?.agents.find((presence) => presence.agentId === a.handle)?.state ? { presenceState: this.collaboration.agents.find((presence) => presence.agentId === a.handle)!.state } : {}),
         pillBadge: waiting.has(a.handle) ? "approval" : a.state === "failed" ? "error" : null,
       };
@@ -375,6 +378,7 @@ class AppState {
         to: message.to,
         link: message.link,
         dismissTaskId: message.dismissTaskId,
+        completedTaskId: message.completedTaskId,
       }));
       this.threadSeeded = true;
       this.lastThread = ids.at(-1) ?? "";
@@ -391,6 +395,7 @@ class AppState {
           existing.to = message.to;
           existing.link = message.link;
           existing.dismissTaskId = message.dismissTaskId;
+          existing.completedTaskId = message.completedTaskId;
         }
       }
       for (const message of newReplies) {
@@ -412,6 +417,7 @@ class AppState {
           to: message.to,
           link: message.link,
           dismissTaskId: message.dismissTaskId,
+          completedTaskId: message.completedTaskId,
         });
       }
       newReplies = newReplies.filter((message) => !own(message));

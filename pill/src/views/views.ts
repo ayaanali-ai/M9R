@@ -31,6 +31,7 @@ export interface ViewActions {
   /** Present only when the host can save to shared memory (the in-page pill). */
   saveMemory?(text: string): Promise<void>;
   dismissTask?(taskId: string): Promise<void>;
+  undoTask?(taskId: string, apply: boolean): Promise<string>;
   selectModel?(handle: string, model: string | null, effort: string | null): Promise<void>;
   canAllowForADay(): boolean;
   /** Present only when the host has speech recognition (the page frame); hold the mic to talk. */

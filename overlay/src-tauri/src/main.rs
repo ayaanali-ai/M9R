@@ -1087,28 +1087,34 @@ fn log_debug(msg: String) {
 
 #[cfg(windows)]
 #[tauri::command]
-async fn start_dictation() -> Result<(), String> {
+async fn start_dictation(session_id: String) -> Result<(), String> {
+    if !plain_id(&session_id) { return Err("Invalid dictation session.".into()); }
     if std::env::var("M9R_DEBUG").as_deref() == Ok("1") { eprintln!("M9R: start_dictation command received from the pill"); }
-    let result = native_dictation::start();
+    let result = tauri::async_runtime::spawn_blocking(move || native_dictation::start(session_id))
+        .await.map_err(|error| error.to_string())?;
     if std::env::var("M9R_DEBUG").as_deref() == Ok("1") { eprintln!("M9R: start_dictation result = {result:?}"); }
     result
 }
 
 #[cfg(not(windows))]
 #[tauri::command]
-async fn start_dictation() -> Result<(), String> {
+async fn start_dictation(session_id: String) -> Result<(), String> {
+    let _ = session_id;
     Err("Windows dictation is available only on Windows.".into())
 }
 
 #[cfg(windows)]
 #[tauri::command]
-async fn stop_dictation() -> Result<(), String> {
-    native_dictation::stop()
+async fn stop_dictation(session_id: String) -> Result<String, String> {
+    if !plain_id(&session_id) { return Err("Invalid dictation session.".into()); }
+    tauri::async_runtime::spawn_blocking(move || native_dictation::stop(session_id))
+        .await.map_err(|error| error.to_string())?
 }
 
 #[cfg(not(windows))]
 #[tauri::command]
-async fn stop_dictation() -> Result<(), String> {
+async fn stop_dictation(session_id: String) -> Result<String, String> {
+    let _ = session_id;
     Err("Windows dictation is available only on Windows.".into())
 }
 

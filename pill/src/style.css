@@ -2055,6 +2055,7 @@ input[type="range"]::-webkit-slider-thumb {
 
 .chat-row {
   display: flex;
+  min-width: 0;
 }
 
 .chat-row.user {
@@ -2064,6 +2065,7 @@ input[type="range"]::-webkit-slider-thumb {
 }
 .chat-row.user .sent-message {
   display: inline-block;
+  max-width: 100%;
   text-align: left;
   vertical-align: top;
 }
@@ -2078,8 +2080,25 @@ input[type="range"]::-webkit-slider-thumb {
   font: 400 12.5px var(--font);
   color: #16181c;
   white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  min-width: 0;
   user-select: text;
 }
+
+.conversation-activity {
+  flex: none;
+  min-width: 0;
+  color: #b5b8c1;
+  font-size: 11px;
+}
+.conversation-activity summary { cursor: pointer; padding-block: 4px; }
+.conversation-agent-list { max-height: 112px; overflow-y: auto; }
+.conversation-agent { display: flex; align-items: center; gap: 6px; padding-block: 3px; }
+.conversation-agent-status { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.conversation-control { flex: none; color: inherit; background: transparent; border: 1px solid #595b64; border-radius: 5px; padding: 2px 6px; font: inherit; cursor: pointer; }
+.conversation-control:disabled { cursor: default; opacity: .65; }
+.conversation-control:focus-visible, .conversation-activity summary:focus-visible { outline: 2px solid #86b3ff; outline-offset: 2px; }
+.conversation-undo { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; max-width: 100%; font-size: 11px; overflow-wrap: anywhere; white-space: pre-wrap; }
 
 .chat-row.user .bubble {
   background: var(--blue);
@@ -2410,6 +2429,7 @@ input[type="range"]::-webkit-slider-thumb {
 .prompt-view .live-line[hidden] { display: none; }
 .dictation-label { color: var(--blue); font: 500 10.5px var(--font); }
 .prompt-view .live-line .wave { gap: 3px; height: 18px; color: var(--blue); }
+.prompt-view .live-line .wave[hidden] { display: none; }
 .prompt-view .live-line .wave i { height: 16px; transition: transform 65ms linear; }
 .prompt-view .live-line .said { flex: 1 1 140px; font-size: 11.5px; }
 .prompt-view .chat-bar.listening .composer-draft { opacity: 0.5; }

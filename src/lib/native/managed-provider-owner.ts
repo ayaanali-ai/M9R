@@ -536,18 +536,24 @@ export function createManagedProviderOwner(deps: ManagedProviderOwnerDeps): Mana
     return true;
   }
 
-  function requestPause(profile: ManagedProviderConnectionProfile, task: ActiveTask): void {
-    if (fenced.has(task.taskId)) return;
-    fenced.add(task.taskId);
+  function requestPause(profile: ManagedProviderConnectionProfile, task: ActiveTask, requireReceipt = false): boolean {
+    if (fenced.has(task.taskId)) return false;
+    let recorded = false;
     try {
       if (task.kind === "conversation") deps.store.setOwnerConversationTurn?.(task.taskId, "canceled");
-      else deps.store.pauseTask?.(task.taskId);
+      else {
+        deps.store.pauseTask?.(task.taskId);
+        recorded = deps.store.getTask?.(task.taskId)?.receipt?.state === "paused";
+      }
     }
     catch (error) { emit({ kind: "system", handle: profile.handle, provider: profile.provider, text: `M9R could not record the paused task: ${errorText(error)}` }); }
+    if (requireReceipt && !recorded) return false;
+    fenced.add(task.taskId);
     accept(task.taskId, { ok: false, error: "The owner paused this task before provider acceptance." });
     void supervisor.interrupt(profile.connectionId, task.taskId).catch((error) => {
       emit({ kind: "system", handle: profile.handle, provider: profile.provider, text: `M9R could not interrupt the current provider turn: ${errorText(error)}` });
     });
+    return true;
   }
 
   // A stop/pause means "I want to redirect, not resume what was already queued": any owner
@@ -856,7 +862,8 @@ export function createManagedProviderOwner(deps: ManagedProviderOwnerDeps): Mana
               : "";
           emit({ kind: "result", handle: profile.handle, provider: profile.provider,
             text: `${event.text}${advisory}`,
-            isError: event.isError, runId });
+            isError: event.isError, runId,
+            ...(freshTask?.receipt?.state === "completed" && freshTask.resultSummary && !completionSuspect ? { completedTaskId: freshTask.id } : {}) });
           if (freshTask?.receipt?.state === "completed" && !completionSuspect) {
             const workflow = broadcastProgress(freshTask);
             if (workflow && workflow.completed === workflow.expected && !announcedBroadcasts.has(workflow.id)) {
@@ -988,6 +995,7 @@ export function createManagedProviderOwner(deps: ManagedProviderOwnerDeps): Mana
         if (!exact || exact.resultSummary || ["completed", "canceled", "failed", "uncertain"].includes(exact.receipt?.state ?? "")) {
           return { ok: false, error: `@${profile.handle} has no active or paused owner work to update.` };
         }
+        if (input.expectedTaskId && exact.id !== input.expectedTaskId) return { ok: false, error: `${input.expectedTaskId} is no longer the selected owner work item.` };
         if (queue.some((entry) => entry.predecessor === exact.id)) return { ok: false, error: `A change to ${exact.id} is already waiting to start.` };
         predecessor = exact.id;
         broadcastId = exact.broadcastId;
@@ -1240,12 +1248,14 @@ export function createManagedProviderOwner(deps: ManagedProviderOwnerDeps): Mana
     snapshot: () => profiles.map((profile) => {
       const snapshot = supervisor.snapshots().find((entry) => entry.connectionId === profile.connectionId);
       const paused = pausedConnections.has(profile.connectionId);
+      const current = active.get(profile.connectionId);
       return {
         handle: profile.handle,
         provider: profile.provider,
         folder: profile.cwd,
         status: paused ? "idle" : sessionStatus(snapshot?.status ?? "ready"),
         doing: paused ? "Paused — waiting for your next instruction" : snapshot?.doing ?? "Ready",
+        ...(!paused && current?.kind === "owner" ? { activeTaskId: current.taskId } : {}),
       };
     }),
     deliver,
@@ -1287,12 +1297,20 @@ export function createManagedProviderOwner(deps: ManagedProviderOwnerDeps): Mana
       }
       return true;
     },
-    stop(handle) {
+    stop(handle, expectedTaskId) {
       const profile = resolveProfile(handle);
       if (!profile) return false;
+      const task = active.get(profile.connectionId);
+      if (expectedTaskId) {
+        if (task?.kind !== "owner" || task.taskId !== expectedTaskId) return false;
+        const durableTask = deps.store.getTask?.(task.taskId);
+        if (!durableTask || durableTask.resultSummary || ["completed", "paused", "canceled", "failed"].includes(durableTask.receipt?.state ?? "")) return false;
+        if (!requestPause(profile, task, true)) return false;
+        emitState(profile);
+        return true;
+      }
       pausedConnections.add(profile.connectionId);
       dropQueuedOwnerPrompts(profile);
-      const task = active.get(profile.connectionId);
       if (task) requestPause(profile, task);
       emitState(profile);
       return true;

@@ -231,8 +231,12 @@ pub fn apply_command_at(state: &SharedState, line: &str, now: Instant) -> bool {
     }
     match cmd {
         "upsert" => {
-            let x = value.get("x").and_then(Value::as_f64).unwrap_or(0.0) as f32;
-            let y = value.get("y").and_then(Value::as_f64).unwrap_or(0.0) as f32;
+            let coordinate = |key: &str| {
+                value.get(key)?.as_f64().map(|number| number as f32).filter(|number| number.is_finite())
+            };
+            let (Some(x), Some(y)) = (coordinate("x"), coordinate("y")) else {
+                return false;
+            };
             let color = parse_color(value.get("color")).unwrap_or(Rgb(200, 200, 200));
             let label = value
                 .get("label")
@@ -1480,6 +1484,17 @@ mod movement_tests {
     fn upsert(state: &SharedState, id: &str, x: f32, y: f32, now: Instant) {
         let line = format!(r#"{{"cmd":"upsert","id":"{id}","x":{x},"y":{y}}}"#);
         assert!(apply_command_at(state, &line, now));
+    }
+
+    #[test]
+    fn incomplete_cursor_update_never_places_a_marker_at_screen_origin() {
+        let state: SharedState = Arc::new(Mutex::new(HashMap::new()));
+        let now = Instant::now();
+        assert!(!apply_command_at(&state, r#"{"cmd":"upsert","id":"codex","x":12}"#, now));
+        assert!(!apply_command_at(&state, r#"{"cmd":"upsert","id":"codex","x":1e100,"y":12}"#, now));
+        assert!(state.lock().unwrap().is_empty());
+        upsert(&state, "codex", 0.0, 0.0, now);
+        assert_eq!(state.lock().unwrap().len(), 1, "an explicitly observed origin is still valid");
     }
 
     #[test]

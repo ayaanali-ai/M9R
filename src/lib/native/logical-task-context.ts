@@ -54,7 +54,7 @@ export function ownerTurnIntent(text: string): OwnerTurnIntent {
   if (isExplicitNewWork(body)) return "work";
   if (/^(?:(?:actually|no|nope|instead)[,\s]*)?(?:who|what|when|where|why|how)\b/i.test(body) && !isLogicalContinuation(body)) return "conversation";
   if (/^(?:no|nope|actually|instead|rather)[.!?\s]*$/i.test(body)) return "conversation";
-  if (shouldReusePausedTask(body) || /^(?:only\b|use (?:that|this|the same)\b|skip (?:that|this|the first|the last)\b|make sure\b|before you continue\b|for (?:that|this|the current) (?:task|work)\b)/i.test(body)) return "steer";
+  if (shouldReusePausedTask(body) || /^(?:only\b|use (?:that|this|the same)\b|skip (?:that|this|the first|the last)\b|make sure\b|before you continue\b|(?:update|change) (?:the current task|task T[0-9]{1,12}):|for (?:that|this|the current) (?:task|work)\b)/i.test(body)) return "steer";
   const request = body.replace(/^(?:can|could|would|will) you\s+/i, "");
   if (/^(?:open|launch|find|search|look up|check|compare|verify|inspect|read|go(?: to)?|click|type|copy|paste|save|create|edit|update|change|fix|run|build|install|make|write|prepare|sort|move|add|remove|download|play|take|stop|pause|send|switch|set|turn|start|show me|use (?:the )?(?:computer|desktop|browser))\b/i.test(request)) return "work";
   return "conversation";

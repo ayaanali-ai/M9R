@@ -5,12 +5,12 @@
 #[cfg(not(feature = "dictation"))]
 pub fn init(_app: tauri::AppHandle) {}
 #[cfg(not(feature = "dictation"))]
-pub fn start() -> Result<(), String> {
+pub fn start(_session_id: String) -> Result<(), String> {
     Err("Dictation was not compiled into this build (built with --no-default-features)".to_string())
 }
 #[cfg(not(feature = "dictation"))]
-pub fn stop() -> Result<(), String> {
-    Ok(())
+pub fn stop(_session_id: String) -> Result<String, String> {
+    Err("Dictation was not compiled into this build (built with --no-default-features)".to_string())
 }
 
 #[cfg(feature = "dictation")]
@@ -24,13 +24,12 @@ mod enabled {
 // produced confidently fluent, essentially unrelated output -- confirmed live 2026-11-22 against real speech
 // -- with no way to retrain it (the Windows "Set up Speech Recognition" wizard that used to do this was
 // removed in recent builds). This module replaces all of that with a local whisper.cpp model via whisper-rs:
-// fully offline, MIT-licensed like the model weights, and push-to-talk means a single-shot transcription on
-// release is enough, so no real-time streaming is needed. It owns a single background thread for the
-// lifetime of the app; the model is downloaded once (if missing) and loaded once, then reused across every
-// Ctrl+Alt press.
+// fully offline after model download. One background thread reuses the loaded model for bounded
+// previews during capture and a full transcription on release.
 use std::path::PathBuf;
 use std::process::Command;
-use std::sync::mpsc::{channel, Sender};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{channel, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::thread;
 use std::time::Duration;
@@ -44,16 +43,43 @@ use whisper_rs::{FullParams, SamplingStrategy, WhisperContext, WhisperContextPar
 // 1-1.5x realtime (8-16s for an 8s clip) even after reusing the inference state and confirming AVX2 was
 // already enabled by the build -- neither quantizing nor dropping multilingual support meaningfully helped,
 // so this is close to "base"'s real floor without a GPU. Switched to "tiny.en" 2026-11-22 (user's explicit
-// choice, trading accuracy for speed) after base's ceiling became clear.
-const MODEL_URL: &str = "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-tiny.en.bin";
+// choice, trading accuracy for speed) after base's ceiling became clear. Switched to the q5_1 quantized
+// tiny.en weights 2026-11-27: 32MB vs 77MB unquantized, and quantized matmuls run meaningfully faster on
+// CPU, which is the actual lever still unused for this model size (the earlier "quantizing didn't help"
+// note was about base, never retested on tiny.en).
+const MODEL_URL: &str = "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-tiny.en-q5_1.bin";
 const WHISPER_SAMPLE_RATE: u32 = 16_000;
+// Preview only a bounded trailing window. The final pass still sees the entire capture.
+const PARTIAL_TICK: Duration = Duration::from_millis(1_250);
+const PARTIAL_WINDOW_SECS: usize = 4;
+const MAX_PREVIEW_PASSES: usize = 2;
+const MAX_CAPTURE_SECONDS: usize = 46;
 
 enum Command_ {
-    Start(Sender<Result<(), String>>),
-    Stop(Sender<Result<(), String>>),
+    Start { session_id: String, reply: Sender<Result<(), String>> },
+    Stop { session_id: String, reply: Sender<Result<String, String>> },
+}
+
+#[derive(Clone)]
+struct Session {
+    id: String,
+    accepting_samples: Arc<AtomicBool>,
 }
 
 static COMMANDS: OnceLock<Sender<Command_>> = OnceLock::new();
+static MODEL_READY: Mutex<Option<Result<(), String>>> = Mutex::new(None);
+static ACTIVE_SESSION: Mutex<Option<Session>> = Mutex::new(None);
+
+fn model_status(status: Result<(), String>) {
+    *MODEL_READY.lock().unwrap_or_else(|e| e.into_inner()) = Some(status);
+}
+
+#[derive(Clone, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct Interim<'a> {
+    session_id: &'a str,
+    text: &'a str,
+}
 
 /// Starts the dedicated recognizer thread. Call once, at app setup.
 pub fn init(app: AppHandle) {
@@ -65,28 +91,42 @@ pub fn init(app: AppHandle) {
     thread::spawn(move || run(app, rx));
 }
 
-pub fn start() -> Result<(), String> {
+pub fn start(session_id: String) -> Result<(), String> {
     let tx = COMMANDS.get().ok_or("Windows dictation is not initialized")?;
+    MODEL_READY.lock().unwrap_or_else(|e| e.into_inner()).clone()
+        .unwrap_or_else(|| Err("The speech model is getting ready. Try again shortly.".to_string()))?;
+    if ACTIVE_SESSION.lock().unwrap_or_else(|e| e.into_inner()).is_some() {
+        return Err("Windows dictation is already recording or transcribing.".to_string());
+    }
     let (reply, receive) = channel();
-    tx.send(Command_::Start(reply)).map_err(|_| "Windows dictation stopped".to_string())?;
+    tx.send(Command_::Start { session_id, reply }).map_err(|_| "Windows dictation stopped".to_string())?;
     receive.recv_timeout(Duration::from_secs(4)).map_err(|_| "Windows dictation did not start in time".to_string())?
 }
 
-pub fn stop() -> Result<(), String> {
+pub fn stop(session_id: String) -> Result<String, String> {
     let tx = COMMANDS.get().ok_or("Windows dictation is not initialized")?;
+    {
+        let active = ACTIVE_SESSION.lock().unwrap_or_else(|e| e.into_inner());
+        let session = active.as_ref().filter(|session| session.id == session_id)
+            .ok_or("This dictation session is no longer active.")?;
+        // Stop accepting audio even if the recognizer is still finishing a preview pass.
+        if !session.accepting_samples.swap(false, Ordering::AcqRel) {
+            return Err("This dictation session is already transcribing.".to_string());
+        }
+    }
     let (reply, receive) = channel();
-    tx.send(Command_::Stop(reply)).map_err(|_| "Windows dictation stopped".to_string())?;
-    // Transcription runs before this replies, so give it real headroom on top of the capture itself.
-    receive.recv_timeout(Duration::from_secs(30)).map_err(|_| "Windows dictation did not stop in time".to_string())?
+    tx.send(Command_::Stop { session_id, reply }).map_err(|_| "Windows dictation stopped".to_string())?;
+    // The result and completion travel together, so the final words cannot race an ended event.
+    receive.recv().map_err(|_| "Windows dictation stopped before returning a transcript".to_string())?
 }
 
 fn model_path() -> PathBuf {
-    crate::m9r_home().join("models").join("ggml-tiny.en.bin")
+    crate::m9r_home().join("models").join("ggml-tiny.en-q5_1.bin")
 }
 
 /// Downloads the model into app data on first use via the `curl.exe` bundled with Windows since 1803 --
 /// deliberately avoiding adding an HTTP/TLS crate dependency just for a one-time download.
-fn ensure_model(app: &AppHandle, debug: bool) -> Result<PathBuf, String> {
+fn ensure_model(debug: bool) -> Result<PathBuf, String> {
     let path = model_path();
     if path.is_file() {
         return Ok(path);
@@ -95,10 +135,10 @@ fn ensure_model(app: &AppHandle, debug: bool) -> Result<PathBuf, String> {
         std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
     }
     if debug { eprintln!("M9R: downloading speech model to {}", path.display()); }
-    let _ = app.emit("dictation-unavailable", "Downloading the speech model for the first time (about 140MB). Try again in a minute.");
+    model_status(Err("Downloading the local speech model (about 32 MB). Try again when it finishes.".to_string()));
     let tmp = path.with_extension("bin.part");
     let mut cmd = Command::new("curl.exe");
-    cmd.args(["-L", "-sS", "--fail", "-o"]).arg(&tmp).arg(MODEL_URL);
+    cmd.args(["-L", "-sS", "--fail", "--connect-timeout", "10", "--max-time", "120", "-o"]).arg(&tmp).arg(MODEL_URL);
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
@@ -124,7 +164,21 @@ struct Capture {
 }
 
 impl Capture {
-    fn finish(self) -> Vec<f32> {
+    fn preview(&self, previous_end: &mut usize) -> Vec<f32> {
+        let channels = self.channels.max(1) as usize;
+        let raw = self.buffer.lock().unwrap_or_else(|e| e.into_inner());
+        let end = raw.len() / channels * channels;
+        if end == *previous_end {
+            return Vec::new();
+        }
+        *previous_end = end;
+        let start = end.saturating_sub(self.input_rate as usize * channels * PARTIAL_WINDOW_SECS);
+        let tail = raw[start..end].to_vec();
+        drop(raw);
+        resample_to_mono_16k(&tail, self.input_rate, self.channels)
+    }
+
+    fn finish(self) -> Result<Vec<f32>, String> {
         drop(self.stream); // stops the callback from pushing any more samples
         let elapsed = self.started.elapsed();
         let raw = std::mem::take(&mut *self.buffer.lock().unwrap_or_else(|e| e.into_inner()));
@@ -133,18 +187,47 @@ impl Capture {
             "M9R: dictation capture ran {:.2}s, {} raw samples @ {}Hz x{}ch, {errors} stream error(s)",
             elapsed.as_secs_f32(), raw.len(), self.input_rate, self.channels,
         );
-        resample_to_mono_16k(&raw, self.input_rate, self.channels)
+        if raw.is_empty() && errors > 0 {
+            return Err("The microphone stopped before capturing audio. Check the default input and try again.".to_string());
+        }
+        Ok(resample_to_mono_16k(&raw, self.input_rate, self.channels))
+    }
+}
+
+fn push_audio(buffer: &Mutex<Vec<f32>>, accepting: &AtomicBool, samples: impl IntoIterator<Item = f32>, limit: usize) {
+    if let Ok(mut buffer) = buffer.lock() {
+        if accepting.load(Ordering::Acquire) {
+            let remaining = limit.saturating_sub(buffer.len());
+            buffer.extend(samples.into_iter().take(remaining));
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn release_keeps_the_accepted_tail_and_caps_the_audio_buffer() {
+        let buffer = Mutex::new(Vec::new());
+        let accepting = AtomicBool::new(true);
+        push_audio(&buffer, &accepting, [0.1, 0.2], 3);
+        push_audio(&buffer, &accepting, [0.3, 0.4], 3);
+        accepting.store(false, Ordering::Release);
+        push_audio(&buffer, &accepting, [0.9], 3);
+        assert_eq!(*buffer.lock().unwrap(), vec![0.1, 0.2, 0.3]);
     }
 }
 
 /// Opens the default microphone and starts buffering raw samples in memory; released into a flattened,
 /// resampled buffer by `Capture::finish` on Stop. Mirrors how SAPI's SpMMAudioIn bound the default mic.
-fn start_capture() -> Result<Capture, String> {
+fn start_capture(accepting_samples: Arc<AtomicBool>) -> Result<Capture, String> {
     let host = cpal::default_host();
     let device = host.default_input_device().ok_or("No microphone found")?;
     let config = device.default_input_config().map_err(|e| e.to_string())?;
     let input_rate = config.sample_rate();
     let channels = config.channels();
+    let sample_limit = input_rate as usize * channels.max(1) as usize * MAX_CAPTURE_SECONDS;
     let sample_format = config.sample_format();
     let stream_config: cpal::StreamConfig = config.into();
     let buffer = Arc::new(Mutex::new(Vec::<f32>::new()));
@@ -159,7 +242,7 @@ fn start_capture() -> Result<Capture, String> {
         cpal::SampleFormat::F32 => device.build_input_stream(
             stream_config,
             move |data: &[f32], _: &cpal::InputCallbackInfo| {
-                if let Ok(mut b) = buf.lock() { b.extend_from_slice(data); }
+                push_audio(&buf, &accepting_samples, data.iter().copied(), sample_limit);
             },
             err_fn,
             None,
@@ -167,7 +250,7 @@ fn start_capture() -> Result<Capture, String> {
         cpal::SampleFormat::I16 => device.build_input_stream(
             stream_config,
             move |data: &[i16], _: &cpal::InputCallbackInfo| {
-                if let Ok(mut b) = buf.lock() { b.extend(data.iter().map(|&s| s as f32 / i16::MAX as f32)); }
+                push_audio(&buf, &accepting_samples, data.iter().map(|&s| s as f32 / i16::MAX as f32), sample_limit);
             },
             err_fn,
             None,
@@ -175,7 +258,7 @@ fn start_capture() -> Result<Capture, String> {
         cpal::SampleFormat::U16 => device.build_input_stream(
             stream_config,
             move |data: &[u16], _: &cpal::InputCallbackInfo| {
-                if let Ok(mut b) = buf.lock() { b.extend(data.iter().map(|&s| (s as f32 - 32768.0) / 32768.0)); }
+                push_audio(&buf, &accepting_samples, data.iter().map(|&s| (s as f32 - 32768.0) / 32768.0), sample_limit);
             },
             err_fn,
             None,
@@ -223,6 +306,8 @@ fn transcribe(state: &mut whisper_rs::WhisperState, samples: &[f32]) -> Result<S
     }
     let mut params = FullParams::new(SamplingStrategy::Greedy { best_of: 1 });
     params.set_language(Some("en"));
+    // Reused compute buffers must not seed a pass with words from an earlier preview or hold.
+    params.set_no_context(true);
     params.set_translate(false);
     params.set_print_special(false);
     params.set_print_progress(false);
@@ -255,20 +340,21 @@ fn transcribe(state: &mut whisper_rs::WhisperState, samples: &[f32]) -> Result<S
 
 fn run(app: AppHandle, rx: std::sync::mpsc::Receiver<Command_>) {
     let debug = std::env::var("M9R_DEBUG").as_deref() == Ok("1");
-    let model = match ensure_model(&app, debug) {
+    let model = match ensure_model(debug) {
         Ok(p) => p,
         Err(e) => {
             eprintln!("M9R: could not obtain the speech model: {e}");
-            let _ = app.emit("dictation-unavailable", format!("Couldn't download the speech model: {e}"));
+            model_status(Err(format!("Couldn't download the speech model: {e}. Restart M9R to retry.")));
             return;
         }
     };
+    model_status(Err("The speech model is loading. Try again shortly.".to_string()));
     if debug { eprintln!("M9R: loading whisper model from {}", model.display()); }
     let ctx = match WhisperContext::new_with_params(&model, WhisperContextParameters::default()) {
         Ok(c) => c,
         Err(e) => {
             eprintln!("M9R: could not load the speech model: {e}");
-            let _ = app.emit("dictation-unavailable", format!("Couldn't load the speech model: {e}"));
+            model_status(Err(format!("Couldn't load the speech model: {e}")));
             return;
         }
     };
@@ -276,60 +362,90 @@ fn run(app: AppHandle, rx: std::sync::mpsc::Receiver<Command_>) {
         Ok(s) => s,
         Err(e) => {
             eprintln!("M9R: could not create a whisper inference state: {e}");
-            let _ = app.emit("dictation-unavailable", format!("Couldn't prepare the speech model: {e}"));
+            model_status(Err(format!("Couldn't prepare the speech model: {e}")));
             return;
         }
     };
     if debug { eprintln!("M9R: whisper model loaded, entering command loop"); }
+    model_status(Ok(()));
 
-    let mut capture: Option<Capture> = None;
+    let mut capture: Option<(Session, Capture)> = None;
+    let mut last_partial = String::new();
+    let mut previous_end = 0;
+    let mut preview_passes = 0;
     loop {
-        match rx.recv() {
-            Ok(Command_::Start(reply)) => {
-                if capture.is_some() {
-                    let _ = reply.send(Ok(()));
+        let command = if capture.is_some() {
+            rx.recv_timeout(PARTIAL_TICK)
+        } else {
+            rx.recv().map_err(|_| RecvTimeoutError::Disconnected)
+        };
+        match command {
+            Err(RecvTimeoutError::Timeout) => {
+                let Some((session, microphone)) = &capture else { continue };
+                if microphone.started.elapsed() > Duration::from_secs(MAX_CAPTURE_SECONDS as u64)
+                    && session.accepting_samples.swap(false, Ordering::AcqRel) {
+                    capture.take();
+                    *ACTIVE_SESSION.lock().unwrap_or_else(|e| e.into_inner()) = None;
                     continue;
                 }
-                match start_capture() {
-                    Ok(c) => {
+                if !session.accepting_samples.load(Ordering::Acquire) {
+                    continue;
+                }
+                if preview_passes >= MAX_PREVIEW_PASSES {
+                    continue;
+                }
+                let samples = microphone.preview(&mut previous_end);
+                if samples.len() < WHISPER_SAMPLE_RATE as usize / 3 {
+                    continue;
+                }
+                preview_passes += 1;
+                if let Ok(text) = transcribe(&mut state, &samples) {
+                    if session.accepting_samples.load(Ordering::Acquire) && !text.is_empty() && text != last_partial {
+                        last_partial = text;
+                        let _ = app.emit("dictation-interim", Interim { session_id: &session.id, text: &last_partial });
+                    }
+                }
+            }
+            Err(RecvTimeoutError::Disconnected) => break,
+            Ok(Command_::Start { session_id, reply }) => {
+                if capture.is_some() {
+                    let _ = reply.send(Err("Windows dictation is already recording or transcribing.".to_string()));
+                    continue;
+                }
+                let session = Session { id: session_id, accepting_samples: Arc::new(AtomicBool::new(true)) };
+                match start_capture(session.accepting_samples.clone()) {
+                    Ok(microphone) => {
                         if debug { eprintln!("M9R: dictation capture started"); }
-                        capture = Some(c);
-                        let _ = reply.send(Ok(()));
+                        last_partial.clear();
+                        previous_end = 0;
+                        preview_passes = 0;
+                        let mut active = ACTIVE_SESSION.lock().unwrap_or_else(|e| e.into_inner());
+                        // A request that timed out must not leave a microphone running.
+                        if reply.send(Ok(())).is_ok() {
+                            *active = Some(session.clone());
+                            capture = Some((session, microphone));
+                        }
                     }
                     Err(e) => {
                         eprintln!("M9R: dictation capture could not start: {e}");
-                        let _ = reply.send(Err(e));
+                        let _ = reply.send(Err(format!("Couldn't open the microphone: {e}. Check your default input and Windows microphone access.")));
                     }
                 }
             }
-            Ok(Command_::Stop(reply)) => {
-                let Some(c) = capture.take() else {
-                    let _ = reply.send(Ok(()));
+            Ok(Command_::Stop { session_id, reply }) => {
+                if !capture.as_ref().is_some_and(|(session, _)| session.id == session_id) {
+                    let _ = reply.send(Err("This dictation session is no longer active.".to_string()));
                     continue;
-                };
-                let samples = c.finish();
-                let _ = reply.send(Ok(()));
-                // Capture stops instantly on release, but whisper's own inference over that audio takes a
-                // visible moment (seconds, not milliseconds, even for a short phrase on CPU) -- without this,
-                // the pill just sat on "Listening..." with no sign it was doing anything. Reuses the existing
-                // interim-text event so the frontend needs no changes to show it.
-                let _ = app.emit("dictation-interim", "Transcribing…");
-                if debug { eprintln!("M9R: captured {} samples at 16kHz, transcribing...", samples.len()); }
-                let transcribe_started = std::time::Instant::now();
-                match transcribe(&mut state, &samples) {
-                    Ok(text) if !text.trim().is_empty() => {
-                        if debug { eprintln!("M9R: transcribed in {:.2}s: {text:?}", transcribe_started.elapsed().as_secs_f32()); }
-                        let _ = app.emit("dictation-final", text.trim().to_string());
-                    }
-                    Ok(_) => { if debug { eprintln!("M9R: transcription produced no text"); } }
-                    Err(e) => {
-                        eprintln!("M9R: transcription failed: {e}");
-                        let _ = app.emit("dictation-error", e);
-                    }
                 }
-                let _ = app.emit("dictation-ended", ());
+                let (_, microphone) = capture.take().expect("verified active dictation session");
+                let transcribe_started = std::time::Instant::now();
+                let result = microphone.finish().and_then(|samples| transcribe(&mut state, &samples));
+                if debug {
+                    eprintln!("M9R: final transcription finished in {:.2}s", transcribe_started.elapsed().as_secs_f32());
+                }
+                *ACTIVE_SESSION.lock().unwrap_or_else(|e| e.into_inner()) = None;
+                let _ = reply.send(result.map_err(|error| format!("Dictation could not finish: {error}")));
             }
-            Err(_) => break,
         }
     }
 }
