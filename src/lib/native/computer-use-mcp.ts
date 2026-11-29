@@ -34,6 +34,7 @@ import type { TaskStageAction } from "./task-stage-actions";
 
 const MAX_PUBLIC_CONTROLS = 2_000;
 const MAX_TARGETS = 256;
+const MAX_ISSUED_REVISIONS_PER_TARGET = 16;
 const MAX_CHANGE_BASELINES = 256;
 const CHANGE_BASELINE_TTL_MS = 120_000;
 /**
@@ -230,6 +231,19 @@ interface TargetRecord {
   /** Last broker mutation epoch this target observed, when the broker exposes a fence. */
   mutationRevision?: number;
   work?: { taskId: string; workId: string; planRevision: number };
+  fingerprintHash: string;
+  fingerprintCompleteness: FingerprintCompleteness;
+}
+
+interface IssuedTargetRevision {
+  revision: string;
+  fingerprintHash: string;
+  completeness: FingerprintCompleteness;
+  taskId: string;
+  kind: TargetContext["kind"];
+  view?: "desktop" | "app";
+  mode?: "owner-preview" | "background";
+  windowRef?: string;
 }
 
 type FingerprintCompleteness = "complete" | "partial" | "unavailable";
@@ -806,6 +820,7 @@ function publicStageCapture(capture: Record<string, unknown>) {
  */
 export function registerComputerUseTools(server: McpServer, deps: ComputerUseMcpDeps) {
   const records = new Map<string, TargetRecord>();
+  const issuedTargetRevisions = new Map<string, IssuedTargetRevision[]>();
   const logicalTargets = new Map<string, string>();
   const changeBaselines = new Map<string, StoredObservationFingerprint>();
   // Item 7 of the latency plan: observeDesktop() already defaults to a structured
@@ -835,6 +850,7 @@ export function registerComputerUseTools(server: McpServer, deps: ComputerUseMcp
       records.delete(targetId);
       if (logicalTargets.get(existing.logicalKey) === targetId) logicalTargets.delete(existing.logicalKey);
     }
+    issuedTargetRevisions.delete(targetId);
   }
 
   function pruneTargets(nowMs: number) {
@@ -867,6 +883,15 @@ export function registerComputerUseTools(server: McpServer, deps: ComputerUseMcp
       logicalTargets.set(logicalKey, targetId);
     }
     const previous = records.get(targetId);
+    if (previous) {
+      const revisions = issuedTargetRevisions.get(targetId) ?? [];
+      const context = previous.context;
+      revisions.push({ revision: previous.target.revision, fingerprintHash: previous.fingerprintHash,
+        completeness: previous.fingerprintCompleteness, taskId: context.taskId, kind: context.kind,
+        ...(context.kind === "desktop" ? { view: context.view, mode: context.mode, ...(context.windowRef ? { windowRef: context.windowRef } : {}) } : {}) });
+      if (revisions.length > MAX_ISSUED_REVISIONS_PER_TARGET) revisions.splice(0, revisions.length - MAX_ISSUED_REVISIONS_PER_TARGET);
+      issuedTargetRevisions.set(targetId, revisions);
+    }
     const revision = randomUUID();
     const change = compareObservationFingerprint(changeBaselines.get(baselineKey), input.fingerprint, revision);
     const targetInput = {
@@ -900,6 +925,8 @@ export function registerComputerUseTools(server: McpServer, deps: ComputerUseMcp
       context: input.context,
       work: { taskId: input.context.taskId, ...(deps.resolveWorkIdentity?.(input.context.taskId) ?? { workId: input.context.taskId, planRevision: 0 }) },
       change,
+      fingerprintHash: input.fingerprint.hash,
+      fingerprintCompleteness: input.fingerprint.completeness,
       ...(previous?.pinnedRouteId ? { pinnedRouteId: previous.pinnedRouteId } : {}),
       ...(input.mutationRevision !== undefined ? { mutationRevision: input.mutationRevision }
         : previous?.mutationRevision !== undefined ? { mutationRevision: previous.mutationRevision } : {}),
@@ -1300,10 +1327,12 @@ export function registerComputerUseTools(server: McpServer, deps: ComputerUseMcp
         detail: `parent=${input.observationParent ?? "observe"};reason=${input.representation === "visual" ? "visual-requested" : popupEvidenceNeeded ? "popup-evidence" : exactButtonEvidence ? "exact-button-effect" : unlabeledFallbackReason ?? (structureStatus === "complete" ? "structure-complete" : "structure-incomplete")};source=${input.captureOverride ? "action-observation" : "stage-read"};has-image=${Boolean(image)}` });
     } catch { /* telemetry must not alter a tool response */ }
     const observation = input.representation === "structured"
-      ? { representation: "structured", ...(structuredObservation ? { structure: structuredObservation } : {}), controls: publicControls,
+      ? { representation: "structured", targetId: record.target.targetId, revision: record.target.revision,
+          ...(structuredObservation ? { structure: structuredObservation } : {}), controls: publicControls,
           change: record.change,
           ...(visibleCapture ? { capture: publicStageCapture(visibleCapture) } : {}) }
-      : { representation: "visual", ...(structuredObservation ? { structure: structuredObservation } : {}),
+      : { representation: "visual", targetId: record.target.targetId, revision: record.target.revision,
+          ...(structuredObservation ? { structure: structuredObservation } : {}),
           change: record.change,
           ...(visibleCapture ? { capture: publicStageCapture(visibleCapture) } : {}), controls: publicControls };
     return {
@@ -1823,18 +1852,21 @@ export function registerComputerUseTools(server: McpServer, deps: ComputerUseMcp
     timing: ComputerUseTimingRecorder, reason: string) {
     try {
       const refreshed = await timing.measure("observationMs", () => refreshRecord(record, token, identity, "stale-target", undefined, action.operationId));
+      const previouslyIssued = issuedTargetRevisions.get(action.targetId)?.some((item) => item.revision === action.targetRevision) ?? false;
       const result = createComputerUseResult({
         operationId: action.operationId,
         targetId: action.targetId,
         routeId: record.route.routeId,
         dispatchStatus: "not-dispatched",
         effectStatus: "not-checked",
-        error: { code: "stale-observation", message: reason.slice(0, 2_000), retry: "refresh-target" },
+        error: { code: previouslyIssued ? "revision-superseded" : "revision-never-issued",
+          message: reason.slice(0, 2_000), retry: "refresh-target" },
       });
       return toolResponse({
         result,
         target: refreshed.record.target,
-        observation: refreshed.observation,
+        observation: { ...refreshed.observation, targetId: refreshed.record.target.targetId,
+          revision: refreshed.record.target.revision },
         nextStep: "The action was not sent. Re-plan it against this fresh observation and use a new operation ID.",
       }, refreshed.image, true);
     } catch (error) {
@@ -2276,6 +2308,19 @@ export function registerComputerUseTools(server: McpServer, deps: ComputerUseMcp
       toolResponse({ sequence: { completed, total: steps.length, reason, ...(skippedFirst ? { skippedFirst } : {}),
         ...(receipt ? { receipt } : {}) }, ...latestEvidence }, undefined, true, false, delivery);
     const taskId = deps.resolveTaskId(identity);
+    const initial = records.get(targetId);
+    if (initial && initial.identityKey === identityKey(identity) && initial.target.revision !== targetRevision) {
+      const historical = issuedTargetRevisions.get(targetId)?.find((item) => item.revision === targetRevision);
+      const context = initial.context;
+      const sameExactBackgroundWindow = historical?.completeness === "complete"
+        && historical.fingerprintHash === initial.fingerprintHash
+        && historical.taskId === taskId && historical.taskId === context.taskId
+        && historical.kind === "desktop" && context.kind === "desktop"
+        && historical.view === "app" && context.view === "app"
+        && historical.mode === "background" && context.mode === "background"
+        && historical.windowRef === context.windowRef;
+      if (sameExactBackgroundWindow) revision = initial.target.revision;
+    }
     for (const step of steps) {
       const record = records.get(targetId);
       if (!record || record.identityKey !== identityKey(identity) || record.target.revision !== revision
@@ -2288,6 +2333,13 @@ export function registerComputerUseTools(server: McpServer, deps: ComputerUseMcp
       const exactButtonEffect = { expected: step.expectedLabel, windowRef };
       const operationId = `${sequenceId}:${completed}`;
       const controls = [...record.context.controls.values()];
+      const normalizedExpected = step.expectedLabel.trim().replace(/\s+/g, " ").toLowerCase();
+      const normalizedButton = step.buttonLabel.trim().replace(/\s+/g, " ").toLowerCase();
+      const currentButtonLabels = controls.filter((control) => control.role?.toLowerCase() === "button" && typeof control.label === "string")
+        .map((control) => control.label!.trim().replace(/\s+/g, " ").toLowerCase());
+      if (normalizedExpected === normalizedButton || currentButtonLabels.includes(normalizedExpected)) {
+        return stop(`Expected evidence must describe the resulting app state, not a button label. For Calculator, use “Display is 1” after pressing “One”.`);
+      }
       const priorEffects = countButtonEffects(controls, step.expectedLabel);
       if (priorEffects > 1) return stop("The expected evidence is ambiguous in the current background app.");
       if (priorEffects === 1) {

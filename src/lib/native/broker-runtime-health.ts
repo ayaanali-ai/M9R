@@ -1,20 +1,4 @@
-import { DESKTOP_PILL_MAX_AGE_MS } from "./desktop-pill-presence";
-
-function overlayBeat(text: string | null): { pid?: number; at?: number; uiAt?: number } {
-  if (!text) return {};
-  try {
-    const beat = JSON.parse(text) as { pid?: unknown; at?: unknown; uiAt?: unknown };
-    return {
-      pid: typeof beat.pid === "number" && Number.isSafeInteger(beat.pid) && beat.pid > 0 ? beat.pid : undefined,
-      at: typeof beat.at === "number" && Number.isFinite(beat.at) ? beat.at : undefined,
-      uiAt: typeof beat.uiAt === "number" && Number.isFinite(beat.uiAt) ? beat.uiAt : undefined,
-    };
-  } catch { return {}; }
-}
-
-function isFresh(timestamp: number | undefined, now: number): boolean {
-  return timestamp !== undefined && now - timestamp >= -2_000 && now - timestamp <= DESKTOP_PILL_MAX_AGE_MS;
-}
+import { desktopPillReadiness } from "./desktop-pill-presence";
 
 /** Piggyback on the 2 s presence poll. Keep one aggregate and emit on a state change or every 30 s. */
 export function createBrokerHealthSampler(emit: (sample: Record<string, unknown>) => void) {
@@ -32,23 +16,22 @@ export function createBrokerHealthSampler(emit: (sample: Record<string, unknown>
       maxPollGapMs = Math.max(maxPollGapMs, tick - previousTick);
       previousTick = tick;
       maxTimerDelayMs = Math.max(maxTimerDelayMs, timerDelayMs);
-      const beat = overlayBeat(text);
-      if (beat.pid !== undefined) lastPid = beat.pid;
+      const { pid, heartbeat, uiPulse, rendererPulse, framePulse, window, visible } = desktopPillReadiness(text, now);
+      if (pid !== undefined) lastPid = pid;
       let processState: "unknown" | "present" | "absent" = "unknown";
       if (lastPid !== undefined) {
         try { process.kill(lastPid, 0); processState = "present"; }
         catch (error) { if (["ESRCH", "ENOENT"].includes((error as NodeJS.ErrnoException).code ?? "")) processState = "absent"; }
       }
-      const heartbeat = beat.at === undefined ? "missing" : isFresh(beat.at, now) ? "fresh" : "stale";
-      const uiPulse = beat.uiAt === undefined ? "missing" : isFresh(beat.uiAt, now) ? "fresh" : "stale";
-      const state = `${lastPid}:${processState}:${heartbeat}:${uiPulse}`;
+      const state = `${lastPid}:${processState}:${heartbeat}:${uiPulse}:${rendererPulse}:${framePulse}:${window}:${visible}`;
       const elapsedMs = tick - previousReport;
       if (state === previousState && elapsedMs < 30_000 && maxPollGapMs < 3_000 && maxTimerDelayMs < 1_000) return;
       const cpu = process.cpuUsage();
       emit({ at: new Date(now).toISOString(), brokerPid: process.pid, elapsedMs: Math.round(elapsedMs),
         brokerCpuMs: Math.round((cpu.user - previousCpu.user + cpu.system - previousCpu.system) / 1000),
         brokerRssBytes: process.memoryUsage.rss(), maxPollGapMs: Math.round(maxPollGapMs),
-        maxTimerDelayMs: Math.round(maxTimerDelayMs), overlayPid: lastPid, overlayProcess: processState, heartbeat, uiPulse });
+        maxTimerDelayMs: Math.round(maxTimerDelayMs), overlayPid: lastPid, overlayProcess: processState,
+        heartbeat, uiPulse, rendererPulse, framePulse, overlayWindow: window, pillVisible: visible });
       previousState = state;
       previousReport = tick;
       previousCpu = cpu;

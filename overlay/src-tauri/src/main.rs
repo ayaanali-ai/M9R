@@ -9,6 +9,7 @@ mod native_dictation;
 mod ctrl_alt_hold;
 #[cfg(windows)]
 mod suppress_alt_menu;
+mod overlay_diagnostics;
 
 use std::{
     fs,
@@ -17,10 +18,10 @@ use std::{
     path::{Path, PathBuf},
     process::{Command, Stdio},
     sync::{
-        atomic::{AtomicBool, AtomicU64, Ordering},
+        atomic::{AtomicBool, Ordering},
         Arc, Mutex,
     },
-    time::{Duration, Instant, SystemTime},
+    time::{Duration, Instant},
 };
 
 use serde::{Deserialize, Serialize};
@@ -205,8 +206,8 @@ struct NextPill {
 static NEXT: Mutex<NextPill> = Mutex::new(NextPill { rect: IslandRect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 } });
 
 // ── One pill at a time ──────────────────────────────────────────────────────────────────────────────────────────
-// While this pill is running and visible it writes a heartbeat beside the feed; the web broker reads it and the in-page
-// pill steps aside. Three missed beats (6 s) and the in-page pill comes back, so a crash never leaves you with none.
+// The background heartbeat, main-thread window sample, and renderer sample
+// carry their own timestamps. A live process can still have a stuck window.
 
 const HEARTBEAT_FILE: &str = "pill-desktop.json";
 const HEARTBEAT_EVERY: Duration = Duration::from_secs(2);
@@ -220,6 +221,70 @@ fn heartbeat_json(at_ms: u128, visible: bool, pid: u32, ui_at: u64) -> String {
         format!("{{\"pid\":{pid},\"at\":{at_ms},\"visible\":{visible}}}")
     } else {
         format!("{{\"pid\":{pid},\"at\":{at_ms},\"visible\":{visible},\"uiAt\":{ui_at}}}")
+    }
+}
+
+#[derive(Clone, Copy, Default)]
+struct PillWindowPulse {
+    at: u64,
+    visible: Option<bool>,
+    cursor_origin: Option<(f64, f64)>,
+}
+
+#[derive(Clone, Copy)]
+struct PillRendererPulse {
+    at: u64,
+    frame_at: Option<u64>,
+}
+
+static RENDERER_PULSE: Mutex<Option<PillRendererPulse>> = Mutex::new(None);
+
+#[tauri::command]
+fn pill_renderer_pulse(window: WebviewWindow, at: u64, frame_at: Option<u64>) {
+    if window.label() != PILL || at == 0 || at > overlay_diagnostics::now_ms().saturating_add(2_000) {
+        return;
+    }
+    if let Ok(mut pulse) = RENDERER_PULSE.lock() {
+        let frame_at = frame_at.filter(|frame| *frame > 0 && *frame <= at);
+        *pulse = Some(PillRendererPulse { at, frame_at });
+    }
+}
+
+#[cfg(windows)]
+fn log_pill_webview_failures(window: &WebviewWindow) {
+    use webview2_com::{
+        Microsoft::Web::WebView2::Win32::{
+            COREWEBVIEW2_PROCESS_FAILED_KIND, COREWEBVIEW2_PROCESS_FAILED_KIND_BROWSER_PROCESS_EXITED,
+            COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_EXITED,
+            COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_UNRESPONSIVE,
+        },
+        ProcessFailedEventHandler,
+    };
+    let result = window.with_webview(|webview| unsafe {
+        let Ok(core) = webview.controller().CoreWebView2() else {
+            overlay_diagnostics::record("webview-failure-hook-unavailable", serde_json::Value::Null);
+            return;
+        };
+        let handler = ProcessFailedEventHandler::create(Box::new(|_sender, args| {
+            let mut kind = COREWEBVIEW2_PROCESS_FAILED_KIND(0);
+            let kind = args.and_then(|args| args.ProcessFailedKind(&mut kind).ok().map(|_| kind));
+            if matches!(kind, Some(COREWEBVIEW2_PROCESS_FAILED_KIND_BROWSER_PROCESS_EXITED
+                | COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_EXITED
+                | COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_UNRESPONSIVE)) {
+                if let Ok(mut pulse) = RENDERER_PULSE.lock() {
+                    *pulse = None;
+                }
+            }
+            overlay_diagnostics::record("webview-process-failed", serde_json::json!({ "kind": kind.map(|value| value.0) }));
+            Ok(())
+        }));
+        let mut token: i64 = 0;
+        if let Err(error) = core.add_ProcessFailed(&handler, &mut token) {
+            overlay_diagnostics::record("webview-failure-hook-unavailable", serde_json::json!({ "error": error.code().0 }));
+        }
+    });
+    if result.is_err() {
+        overlay_diagnostics::record("webview-failure-hook-unavailable", serde_json::Value::Null);
     }
 }
 
@@ -241,45 +306,58 @@ fn replace_heartbeat(tmp: &Path, path: &Path) {
 }
 
 fn spawn_heartbeat(app: AppHandle) {
-    let ui_pulse = Arc::new(AtomicU64::new(0));
+    let window_pulse = Arc::new(Mutex::new(PillWindowPulse::default()));
     let pulse_pending = Arc::new(AtomicBool::new(false));
+    let path = heartbeat_path();
+    let tmp = path.with_extension("json.tmp");
     std::thread::spawn(move || loop {
         // At most one pulse is queued. A blocked UI thread cannot build up a callback backlog.
         if !pulse_pending.swap(true, Ordering::AcqRel) {
-            let ui_pulse = Arc::clone(&ui_pulse);
+            let window_pulse = Arc::clone(&window_pulse);
             let pending = Arc::clone(&pulse_pending);
+            let handle = app.clone();
             if app.run_on_main_thread(move || {
-                let at = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH)
-                    .map(|duration| duration.as_millis() as u64).unwrap_or(0);
-                ui_pulse.store(at, Ordering::Release);
+                if let Some(window) = handle.get_webview_window(PILL) {
+                    let visible = window.is_visible().ok();
+                    let cursor_origin = if visible == Some(true) {
+                        window.inner_position().ok().zip(window.scale_factor().ok()).and_then(|(origin, scale)| {
+                            let rect = NEXT.lock().ok()?.rect;
+                            (rect.w > 0.0 && rect.h > 0.0).then_some((
+                                origin.x as f64 + (rect.x + rect.w / 2.0) * scale,
+                                origin.y as f64 + (rect.y + rect.h) * scale,
+                            ))
+                        })
+                    } else { None };
+                    if let Ok(mut pulse) = window_pulse.lock() {
+                        *pulse = PillWindowPulse { at: overlay_diagnostics::now_ms(), visible, cursor_origin };
+                    }
+                }
                 pending.store(false, Ordering::Release);
             }).is_err() {
                 pulse_pending.store(false, Ordering::Release);
             }
         }
-        if let Some(window) = app.get_webview_window(PILL) {
-            let at = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).map(|d| d.as_millis()).unwrap_or(0);
-            let visible = true;
-            let path = heartbeat_path();
-            // Write beside, then rename, so the broker never reads half a file.
-            let tmp = path.with_extension("json.tmp");
-            let ui_at = ui_pulse.load(Ordering::Acquire);
-            let mut beat = heartbeat_json(at, visible, std::process::id(), ui_at);
-            if window.is_visible().unwrap_or(false) {
-                if let (Ok(origin), Ok(scale)) = (window.inner_position(), window.scale_factor()) {
-                    let rect = NEXT.lock().unwrap().rect;
-                    if rect.w > 0.0 && rect.h > 0.0 {
-                        if let Ok(mut value) = serde_json::from_str::<serde_json::Value>(&beat) {
-                            value["cursorOrigin"] = serde_json::json!({
-                                "x": origin.x as f64 + (rect.x + rect.w / 2.0) * scale,
-                                "y": origin.y as f64 + (rect.y + rect.h) * scale,
-                            });
-                            beat = value.to_string();
-                        }
-                    }
+        let at = overlay_diagnostics::now_ms();
+        let window = window_pulse.lock().map(|pulse| *pulse).unwrap_or_default();
+        let renderer = RENDERER_PULSE.lock().ok().and_then(|pulse| *pulse);
+        let frame_at = renderer.and_then(|pulse| pulse.frame_at);
+        let fresh = |timestamp| timestamp != 0 && timestamp <= at.saturating_add(2_000)
+            && at.saturating_sub(timestamp) <= 6_000;
+        let visible = window.visible == Some(true) && fresh(window.at)
+            && renderer.is_some_and(|pulse| fresh(pulse.at)) && frame_at.is_some_and(fresh);
+        if let Ok(mut beat) = serde_json::from_str::<serde_json::Value>(
+            &heartbeat_json(at as u128, visible, std::process::id(), window.at),
+        ) {
+            beat["windowVisible"] = serde_json::json!(window.visible);
+            beat["rendererAt"] = serde_json::json!(renderer.map(|pulse| pulse.at));
+            beat["frameAt"] = serde_json::json!(frame_at);
+            if visible {
+                if let Some((x, y)) = window.cursor_origin {
+                    beat["cursorOrigin"] = serde_json::json!({ "x": x, "y": y });
                 }
             }
-            if fs::write(&tmp, beat).is_ok() {
+            // Write beside, then rename, so the broker never reads half a file.
+            if fs::write(&tmp, beat.to_string()).is_ok() {
                 replace_heartbeat(&tmp, &path);
             }
         }
@@ -1368,6 +1446,7 @@ fn has_open_app_argument(args: &[String]) -> bool {
 /// startDesktopOverlay's own retry loop (desktop-pill-presence.ts) checks this heartbeat removal and
 /// deliberately does not relaunch the pill after this call, so an intentional quit stays quit.
 fn shutdown_pill(app: &AppHandle) {
+    overlay_diagnostics::record("shutdown", serde_json::Value::Null);
     let _ = fs::remove_file(heartbeat_path());
     stop_engine();
     app.exit(0);
@@ -1394,6 +1473,7 @@ pub(crate) fn report_hold_to_talk(app: &AppHandle, state: &Mutex<HoldToTalkState
 }
 
 fn main() {
+    overlay_diagnostics::init(m9r_home());
     let toggle_shortcut = Shortcut::new(Some(TOGGLE_HOTKEY_MODS), TOGGLE_HOTKEY_CODE);
     tauri::Builder::default()
         // Register first: duplicate launches must exit before starting another
@@ -1424,7 +1504,7 @@ fn main() {
         // merged-feed, provider-session linking, or compatibility decision
         // commands to the production window; those paths could resurrect
         // historical provider/session state after a restart.
-        .invoke_handler(tauri::generate_handler![resize_pill, read_pill_state, send_message, select_model, set_owner_work_mode, pill_decide, save_memory, dismiss_task, undo_task, reconnect_provider, start_dictation, stop_dictation, log_debug, pill_set_rect, pill_set_focus, open_microphone_settings, open_app_window, app_window_action, open_output_reference, save_settings, load_settings, read_screen_glow, set_screen_glow, check_for_update, apply_update])
+        .invoke_handler(tauri::generate_handler![resize_pill, read_pill_state, send_message, select_model, set_owner_work_mode, pill_decide, save_memory, dismiss_task, undo_task, reconnect_provider, start_dictation, stop_dictation, log_debug, pill_set_rect, pill_set_focus, pill_renderer_pulse, open_microphone_settings, open_app_window, app_window_action, open_output_reference, save_settings, load_settings, read_screen_glow, set_screen_glow, check_for_update, apply_update])
         .setup(move |app| {
             // If no pill instance exists, the installer handoff can start this process. Exit
             // before creating the tray, heartbeat, feed watcher, or engine supervisor.
@@ -1432,6 +1512,7 @@ fn main() {
                 shutdown_pill(app.handle());
                 return Ok(());
             }
+            overlay_diagnostics::record("startup", serde_json::Value::Null);
             let window = app.get_webview_window(PILL).expect("pill window");
             if let Some(screen_glow) = app.get_webview_window(SCREEN_GLOW) {
                 let _ = screen_glow.set_focusable(false);
@@ -1442,6 +1523,8 @@ fn main() {
             let _ = window.set_focusable(false);
             let _ = window.set_always_on_top(true);
             allow_microphone_permission(&window);
+            #[cfg(windows)]
+            log_pill_webview_failures(&window);
             #[cfg(windows)]
             native_dictation::init(app.handle().clone());
             #[cfg(windows)]

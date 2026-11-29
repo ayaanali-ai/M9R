@@ -6,7 +6,9 @@ import test from "node:test";
 import { DESKTOP_PILL_MAX_AGE_MS, classifyOverlayProcesses, desktopPillHeartbeatPath, desktopPillRunning, launchDesktopOverlayIfNeeded, readDesktopPillRunning } from "@/lib/native/desktop-pill-presence";
 import { createWebUiBridge, type UiState } from "@/lib/native/web-ui-bridge";
 
-const beat = (at: number, visible = true) => JSON.stringify({ pid: 1, at, visible });
+const beat = (at: number, visible = true) => JSON.stringify({
+  pid: 1, at, uiAt: at, rendererAt: at, frameAt: visible ? at : null, windowVisible: visible,
+});
 
 test("startup distinguishes the canonical pill, other generations, and unreadable process identities", () => {
   const canonical = join(tmpdir(), "canonical", "m9r-overlay.exe");
@@ -17,7 +19,7 @@ test("startup distinguishes the canonical pill, other generations, and unreadabl
   assert.throws(() => classifyOverlayProcesses("not json", canonical));
 });
 
-test("only a fresh, visible heartbeat counts as the desktop pill running", () => {
+test("fresh native and renderer samples are required for visible desktop pill readiness", () => {
   const now = 1_000_000;
   assert.equal(desktopPillRunning(beat(now - 1_000), now), true);
   assert.equal(desktopPillRunning(beat(now - DESKTOP_PILL_MAX_AGE_MS), now), true);
