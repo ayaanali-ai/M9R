@@ -152,7 +152,7 @@ Source slices 2–7 were committed in sequence on `codex/recovery-build-20261110
 | 4. Observation/image/resource cost | `da1371f0` | 48 focused cases and scoped native TypeScript passed; sampler plumbing was checked for three Windows sample points. |
 | 5. Completion/recovery/parallel safety | `00a3885e` | Scoped native TypeScript passed; focused safety cases cover uncertainty fences, overlapping physical input, and owner branch completion. The first combined focused run had one stale item-3 notice assertion, fixed and checked separately. |
 | 6. Repeat-work recipe | `bc58b7c8` | Recipe fixtures passed 3/3; program/execution profile passed 31/31 before the final HWND regression; scoped native TypeScript passed. Live pilot pending. |
-| 7. Pill/local dictation | `36c7598c` | Focused suite passed 76/76; pill and native TypeScript passed; rustfmt parsed the changed Rust files. `pill-state` could not load the parked preview's WebP import from the dirty tree and must be retried after isolating that preview. |
+| 7. Pill/local dictation | `36c7598c` | Focused suite passed 76/76; pill and native TypeScript passed; rustfmt parsed the changed Rust files. The final clean-tree aggregate suite also passed the pill-state suite after preview work was isolated. |
 
 All of these are source-level checks, not live acceptance. The item 4 sampler is
 opt-in and reports process CPU-time/working-set deltas plus optional system CPU;
@@ -208,3 +208,29 @@ such as `@codex Run recipe calculator-multiply-v1 for 127 × 43`. A matching
 after each input, and a final check of the displayed product. The pilot stops if
 the window, control, display, or receipt cannot be verified. Compare it with the
 ordinary Calculator path during the integrated Windows acceptance run.
+
+## Integrated candidate checkpoint — 2026-11-28
+
+The ordered source work is committed through `cf46e2aa` on the designated branch.
+Unrelated browser-preview, Byte, homepage, and attachment experiments are safely
+preserved in `stash@{0}`; the candidate source tree is clean.
+
+`npm run build:candidate` completed successfully for candidate
+`2026-11-29T00-01-08-454Z-cf46e2aa` after the sandbox denied loopback connections
+for the first test attempt. The permitted rerun passed the full typecheck and
+aggregate behavioral gate, built the CLI, engine, native input host, pill, and
+Tauri overlay from source, and verified the runtime/artifact manifest, pill hash,
+package checksum, and clean source commit. Candidate runtime build ID is
+`6f134c7f9edcd6496bd7d0a47d7cdcf357111d72d4d33970a499140d7e97592f`; package
+SHA-256 is `546236294c2193b2fea7e710f422b9f238511ea02fdeb6f1ef1a308f6e549f61`.
+Separately, `cargo test --manifest-path native-input-host/Cargo.toml` passed all
+51 unit tests, including cursor movement and cleanup coverage.
+
+This is a verified candidate, not an owner-accepted install. No `release-*` tag
+was added and no installed runtime was replaced. The integrated Windows owner
+acceptance pass above remains open: existing/minimized browser selection, live
+browser verification and unfamiliar controls, mic permissions/shortcut/quick
+release/trailing words/first model load/draft latency, the Calculator recipe,
+Save As and Paint reopen checks, conflicting and independent parallel work,
+and matched resource measurements against T645. Promote only after those real
+Windows behaviors and task receipts are owner-verified.
