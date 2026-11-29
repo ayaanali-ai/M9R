@@ -619,7 +619,7 @@ is claimed by this ledger.
 | §D P0-3 / §D P0-4 revision and effect safety | `d5211b32` | Bounded revision history, same-context stale rebinding, useful refusal evidence, and invalid expected-effect preflight. |
 | §D P1-5 payload | `2f89a2b3` | Duplicate raw element list removed; compact structured observation remains canonical. |
 | §0 / §D P1-6 timing correlation | `ad184f44` | MCP call IDs flow through broker/native timing; event-loop delay and operation-store timing are recorded. Provider and stdio boundaries remain partially inferred. |
-| §1d store lock bound and timing coalescing | `b3e9d1ff`, `73fc36a6` | Atomic rename retry honors the configured lock wait; stage timing batches share a nearby durable write or flush after 150 ms. Full JSON snapshot cost and SQLite decision remain open. |
+| §1d store write cost | `b3e9d1ff`, `73fc36a6`, `7e03f1a3` | Atomic rename retry honors the configured lock wait; stage timing batches share a nearby durable write or flush after 150 ms; receipt-only mutations clone only the changed receipt collection. Every durable update still serializes and atomically replaces the full JSON snapshot, so the main write-cost and SQLite decision remain open. |
 | §2 blocking process sweeps and startup probe | `6a22db18`, `7d2c6e9f` | Broker cleanup and overlay process discovery are asynchronous and time-bounded. |
 | §1g duplicate surfaces and launch | `bda8d12d`, `96b786b7` | Unused remote workspace/chatter surfaces removed; app WebView is lazy; no-argument duplicate resident launch is ignored. |
 | §1h cursor overlay | `80c716fb` | Redraw is bounded to active graphics, idle polling is removed, and ACK queue lock is released before rendering. Mixed-DPI and CPU impact still require Windows acceptance. |
@@ -627,7 +627,9 @@ is claimed by this ledger.
 | §0 / P1-7 overlay hang diagnostics | `2d1d7822`, `43a38e28` | Repeated stale pulses trigger one bounded, identity/build-matched external minidump. Candidate PDBs are verified and recorded outside the runtime ZIP; direct Windows engine builds archive a fresh, PE-matched PDB with source/build/hash provenance outside runtime assets. It does not restart the overlay or configure WER. A hosted CI runner retains its direct-build archive only for that runner's lifetime. |
 | §1e exact button sequence | `3d1bfe21` | Exact background UIA button activation folds a separate HWND/PID inspection into the native invoke while checking process generation and UIA runtime ID. Per-step pre-read, post-action effect/popup evidence, receipts, and stop-on-uncertainty remain. Windows latency is unmeasured. |
 
-Still open: §1d full-snapshot/high-churn store mitigation and SQLite decision;
+Still open: §1d full-snapshot serialization/write cost and the durable store
+migration decision (receipt cloning is a contained mitigation, not a row-level
+store);
 §0 crash-dump/WER owner setup, UI wait-chain and suspend/resume evidence;
 durable retention for direct-build symbol archives on ephemeral CI; §1e further observation reduction only
 where receipts show a safe duplicate (the extra HWND/PID check is removed for
