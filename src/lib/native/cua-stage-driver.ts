@@ -1252,9 +1252,10 @@ export function createCuaStageDriver(deps: CuaStageDriverDependencies = {}) {
       visible = await cursorOverlayHost.upsert({ ...presentation, x, y, ...(cue ? { cue } : {}), ...(dragSample ? { dragSample } : {}) });
     } catch { /* presentation must never change the input action result */ }
     if (!dragSample) {
+      const stageName = timingContext.getStore()?.stageName;
       emitTiming({ phase: "cursor-overlay", startedAt: now().toISOString(), endedAt: now().toISOString(),
         durationMs: Math.round((performance.now() - startedAt) * 100) / 100, status: visible ? "ok" : "error",
-        detail: `renderer=m9r;screenPoint=verified;visible=${visible}` });
+        detail: `renderer=m9r;screenPoint=verified;visible=${visible}`, ...(stageName ? { stageName } : {}) });
     }
     return visible;
   }
@@ -1971,7 +1972,9 @@ async function driverInputAction(name: string, args: Record<string, unknown>, fa
     priorInspection?: Awaited<ReturnType<typeof manager.inspectStage>>): Promise<T> {
     let inspected: Awaited<ReturnType<typeof manager.inspectStage>>;
     try {
-      inspected = priorInspection ?? await timed("stage-inspect", () => manager.inspectStage(nameInput), { detail: "scope=registered-window" });
+      inspected = priorInspection ?? await timed("stage-inspect", () => manager.inspectStage(nameInput), {
+        stageName: nameInput, detail: "scope=registered-window",
+      });
     } catch (error) {
       if (error instanceof DesktopInputNotDispatchedError || error instanceof DesktopInputOutcomeUnknownError) throw error;
       // This is a read-only target preflight. If native inventory/helper access

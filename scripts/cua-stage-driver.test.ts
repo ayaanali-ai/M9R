@@ -1059,7 +1059,7 @@ test("native action timings separate observation, targeting, dispatch, and the r
   const postObservationIndex = phases.indexOf("post-action-observation");
   assert.ok(dispatchIndex >= 0 && postObservationIndex > dispatchIndex, "the refreshed observation follows actual input delivery");
   assert.ok(timings.every((event) => event.stageName === "stage" && Number.isFinite(event.durationMs)
-    && event.durationMs >= 0 && ["ok", "error"].includes(event.status)));
+    && event.durationMs >= 0 && ["ok", "error"].includes(event.status)), JSON.stringify(timings));
   assert.equal(nativeFixture(root).calls.filter((call) => call.op === "postClickToWindow").length, 1,
     "timing instrumentation must preserve the existing single-dispatch behavior");
   await driver.shutdown();
