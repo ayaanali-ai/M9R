@@ -245,6 +245,7 @@ export interface CuaStageStructure {
   screenRect?: CuaStageWindowBounds;
   appName?: string;
   windowRef?: string;
+  ownedPopupsClear?: true;
   windowTitle?: string;
   elements: Array<{
     ref: string;
@@ -1439,7 +1440,9 @@ export function createCuaStageDriver(deps: CuaStageDriverDependencies = {}) {
     // Native Win32 capture is the production observation path. It is not tied
     // to a Cua capture token and therefore cannot lose the desktop identity
     // when the optional presentation adapter is restarted.
-    const native = await timedCapture(() => manager.captureDesktop(), "scope=owner-desktop", { stageName: name, afterDispatch: postActionObservation });
+    const native = await timedCapture(() => manager.captureDesktop(),
+      `scope=owner-desktop;reason=${postActionObservation ? "action-visual-evidence" : "desktop-visual-evidence"}`,
+      { stageName: name, afterDispatch: postActionObservation });
     const captureId = randomUUID();
     await inspectOwnerDesktop(name, identity);
     const capturedAt = now();
@@ -2055,9 +2058,9 @@ async function driverInputAction(name: string, args: Record<string, unknown>, fa
       return { structure, elements };
     };
 
-    const captureNativeFrame = async (reason?: string): Promise<CuaStageWindowFrame> => {
+    const captureNativeFrame = async (reason = "input-frame"): Promise<CuaStageWindowFrame> => {
       const image = await timedCapture(() => manager.captureWindow(pid, windowId.toString()),
-        `scope=registered-window${reason ? `;reason=${reason}` : ""}`);
+        `scope=registered-window;reason=${reason}`);
       return { dataUrl: image.dataUrl, width: image.width, height: image.height,
         windowBounds: boundsAtWindowCapture(image), capturedAt: now().toISOString(), stageName: stage.name,
         identityKey: cursorDetails?.key ?? session };
@@ -2153,7 +2156,7 @@ async function driverInputAction(name: string, args: Record<string, unknown>, fa
         // independently rechecks ownership immediately before dispatch).
         const captured = await Promise.all(popups.map(async (popup) => {
           try {
-            const image = await timedCapture(() => manager.captureWindow(pid, popup.windowId), "scope=owned-popup");
+            const image = await timedCapture(() => manager.captureWindow(pid, popup.windowId), "scope=owned-popup;reason=owned-popup-evidence");
             const captureId = rememberPopupFrame(stage.name, pid, windowId, BigInt(popup.windowId), anchor.processGeneration, boundsAtWindowCapture(image));
             return { dataUrl: image.dataUrl, width: image.width, height: image.height, captureId,
               capturedAt: now().toISOString(), coordinateSpace: "popup-local" as const };
@@ -2168,7 +2171,8 @@ async function driverInputAction(name: string, args: Record<string, unknown>, fa
     };
 
     const capture = async (): Promise<CuaStageWindowFrame> => {
-      const [{ frame, observed, browserTab }, popups] = await Promise.all([captureNativeWindowWithStructure(), captureOwnedPopups()]);
+      const reason = timingContext.getStore()?.afterDispatch ? "action-visual-evidence" : "window-visual-evidence";
+      const [{ frame, observed, browserTab }, popups] = await Promise.all([captureNativeWindowWithStructure(reason), captureOwnedPopups()]);
       return rememberVisualFrame({ ...frame, ...popups, ...(observed ? { structure: projectStructure(frame, observed) } : {}) }, browserTab);
     };
 
@@ -2206,9 +2210,12 @@ async function driverInputAction(name: string, args: Record<string, unknown>, fa
         : preferStructureOnly && !browserWindow ? { frame: await captureNativeFrame(fallbackReason), observed: semantic, browserTab: undefined }
           : await captureNativeWindowWithStructure(fallbackReason);
       const capturedAt = frame.capturedAt ?? now().toISOString();
+      const popupEvidence = popups?.popupCaptureStatus === "complete" && popups.ownedPopups.length === 0
+        ? { ownedPopupsClear: true as const } : {};
       if (observed) {
         return {
           ...projectStructure(frame, observed),
+          ...popupEvidence,
           ...("dataUrl" in frame ? { fallbackCapture: stageCapture(rememberVisualFrame({ ...frame, ...(popups ?? await captureOwnedPopups()) }, browserTab), now) } : {}),
         };
       }
@@ -2218,7 +2225,7 @@ async function driverInputAction(name: string, args: Record<string, unknown>, fa
     };
 
     const hitTarget = async (x: number, y: number, action?: "click" | "set_value") => timed("target-resolution", async () => {
-      const { frame, observed } = await captureNativeWindowWithStructure();
+      const { frame, observed } = await captureNativeWindowWithStructure("point-target-resolution");
       const bounds = frame.windowBounds;
       if (!bounds || !observed) return undefined;
       if (bounds.width <= 0 || bounds.height <= 0) return undefined;
@@ -2330,8 +2337,8 @@ async function driverInputAction(name: string, args: Record<string, unknown>, fa
     return withRegisteredWindow(name, async ({ capture: captureWindow }) => stageCapture(await captureWindow(), now), cursorIdentity);
   }
 
-  async function readStructure(name: string, cursorIdentity?: CuaAgentCursorIdentity, preferStructureOnly = false): Promise<CuaStageStructure> {
-    return withRegisteredWindow(name, async ({ readStructure: read }) => read(preferStructureOnly), cursorIdentity);
+  async function readStructure(name: string, cursorIdentity?: CuaAgentCursorIdentity, preferStructureOnly = false, preservePopupEvidence = false): Promise<CuaStageStructure> {
+    return withRegisteredWindow(name, async ({ readStructure: read }) => read(preferStructureOnly, preservePopupEvidence), cursorIdentity);
   }
 
   async function inspectSubtree(name: string, identity: CuaAgentCursorIdentity, ref: string, limit: number) {
@@ -3199,7 +3206,7 @@ async function driverInputAction(name: string, args: Record<string, unknown>, fa
         const stillOwned = (await manager.ownedPopups(pid, windowId.toString())).some((popup) => BigInt(popup.windowId) === popupWindowId);
         if (!stillOwned) throw new DesktopInputNotDispatchedError("The popup window closed or changed before input; no input was sent.", "target-identity");
         const [image, structure] = await Promise.all([
-          timedCapture(() => manager.captureWindow(pid, popupWindowId.toString()), "scope=owned-popup"),
+          timedCapture(() => manager.captureWindow(pid, popupWindowId.toString()), "scope=owned-popup;reason=popup-visual-evidence"),
           manager.windowStructure(pid, popupWindowId.toString(), { maxElements: 4096, maxDepth: 64 }).catch(() => undefined),
         ]);
         const bounds = boundsAtWindowCapture(image);
@@ -3948,7 +3955,8 @@ async function driverInputAction(name: string, args: Record<string, unknown>, fa
         }
         if (semantic.dispatched) {
           if (cursorIdentity && screenPoint) await cueElementCursor(session, screenPoint, "click");
-          const structureFirst = options.deliveryMode === "background" && options.captureOnSuccess !== true;
+          const structureFirst = options.captureOnSuccess === false
+            || (options.deliveryMode === "background" && options.captureOnSuccess !== true);
           return {
             capture: await captureWithStructure(() => readStructure(structureFirst, structureFirst), now),
             outcome: { status: "unverified", summary: `Native UI Automation dispatched ${semantic.mechanism ?? "the control action"}; inspect the refreshed observation to verify the effect.` },

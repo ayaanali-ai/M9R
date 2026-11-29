@@ -6,9 +6,14 @@ import { StageInputNotDispatchedError } from "./stage-errors";
 import { classifyWebActionRisk } from "./risk-core";
 import { resolveSaveAsTarget } from "./stage-save-as";
 
+const DESKTOP_OBSERVATION_PARENTS = ["observe", "action", "reconcile", "stale-target", "button-action", "button-precondition", "button-effect-probe", "program-observe", "program-action"] as const;
+export type DesktopObservationParent = typeof DESKTOP_OBSERVATION_PARENTS[number];
+const DESKTOP_OBSERVATION_REASONS = ["structured-evidence", "visual-requested", "structure-unavailable", "structure-incomplete", "unlabeled-control"] as const;
+type DesktopObservationReason = typeof DESKTOP_OBSERVATION_REASONS[number];
+
 type TaskStageActionBody =
   | { kind: "capture" }
-  | { kind: "read_structure"; view: "app" | "desktop"; preferStructureOnly?: boolean }
+  | { kind: "read_structure"; view: "app" | "desktop"; preferStructureOnly?: boolean; preservePopupEvidence?: boolean }
   | { kind: "inspect_subtree"; view: "app"; ref: string; limit: number }
   | { kind: "window_status"; view: "app" }
   | { kind: "stop" }
@@ -35,7 +40,8 @@ type TaskStageActionBody =
   | { kind: "clipboard_write"; text?: string; imagePath?: string; filePath?: string; confirmSharedClipboard: true }
   | { kind: "save_as"; path: string; createParentDirectories?: boolean; replaceExisting?: boolean }
   | ({ kind: "system_control" } & WindowsSystemControlRequest);
-export type TaskStageAction = TaskStageActionBody & { view?: "desktop" | "app" | "popup"; visualFrameId?: string };
+export type TaskStageAction = TaskStageActionBody & { view?: "desktop" | "app" | "popup"; visualFrameId?: string;
+  observationParent?: DesktopObservationParent; observationReason?: DesktopObservationReason };
 
 export interface TaskStageActionDeliveryProfile {
   capabilities: readonly string[];
@@ -112,7 +118,7 @@ function validKey(value: unknown): value is string {
 export function parseTaskStageAction(value: unknown): TaskStageAction {
   if (!value || typeof value !== "object" || Array.isArray(value)) throw new Error("Invalid stage action.");
   const action = value as Record<string, unknown>;
-  const fields: Record<string, string[]> = { capture: [], stop: [], read_structure: ["preferStructureOnly"], inspect_subtree: ["ref", "limit"], window_status: [], click: ["x", "y"], double_click: ["x", "y"], middle_click: ["x", "y"], right_click: ["x", "y"], cursor: ["x", "y"],
+  const fields: Record<string, string[]> = { capture: [], stop: [], read_structure: ["preferStructureOnly", "preservePopupEvidence"], inspect_subtree: ["ref", "limit"], window_status: [], click: ["x", "y"], double_click: ["x", "y"], middle_click: ["x", "y"], right_click: ["x", "y"], cursor: ["x", "y"],
     type: ["text", "mode", "x", "y", "expectedRole", "expectedLabel"], type_then_enter: ["text"], scroll: ["x", "y", "direction", "amount"], drag: ["fromX", "fromY", "toX", "toY", "durationMs"], press_key: ["key"], hotkey: ["keys"],
     click_element: ["ref", "expectedRole", "expectedLabel", "captureOnSuccess"], scroll_element: ["ref", "direction", "granularity", "expectedRole", "expectedLabel", "semanticOnly", "captureOnSuccess"],
     read_value: ["ref", "maxChars", "expectedRole", "expectedLabel"],
@@ -137,10 +143,14 @@ export function parseTaskStageAction(value: unknown): TaskStageAction {
       : action.kind === "clipboard_read" ? ["includeText"] : action.kind === "clipboard_write" ? ["confirmSharedClipboard"] : action.kind === "click_element" ? ["ref"]
         : action.kind === "replace_element" || action.kind === "append_element" ? ["ref", "text"] : action.kind === "scroll_element" ? ["ref", "direction"]
           : action.kind === "read_value" ? ["ref"] : allowedFields;
-  const commonOptionalFields = ["view", "confirmFocusForeground", "visualFrameId"];
+  const commonOptionalFields = ["view", "confirmFocusForeground", "visualFrameId", "observationParent", "observationReason"];
   if (Object.keys(action).some((key) => key !== "kind" && !commonOptionalFields.includes(key) && !allowedFields.includes(key))
     || requiredFields.some((key) => !Object.hasOwn(action, key))) throw new Error("Invalid stage action fields.");
   if (action.view !== undefined && action.view !== "desktop" && action.view !== "app" && action.view !== "popup") throw new Error("Invalid stage action view.");
+  if (action.observationParent !== undefined && !DESKTOP_OBSERVATION_PARENTS.includes(action.observationParent as DesktopObservationParent)
+    || action.observationReason !== undefined && !DESKTOP_OBSERVATION_REASONS.includes(action.observationReason as DesktopObservationReason)) {
+    throw new Error("Invalid desktop observation timing context.");
+  }
   if (action.visualFrameId !== undefined && (typeof action.visualFrameId !== "string"
     || !/^[A-Za-z0-9._:-]{1,128}$/.test(action.visualFrameId)
     || (!["click", "double_click", "middle_click", "right_click", "drag", "scroll", "scroll_delta", "type"].includes(action.kind)
@@ -156,6 +166,8 @@ export function parseTaskStageAction(value: unknown): TaskStageAction {
   }
   if (action.kind === "read_structure" && action.view !== "app" && action.view !== "desktop") throw new Error("Structure observation requires an exact app or desktop view.");
   if (action.kind === "read_structure" && action.preferStructureOnly !== undefined && typeof action.preferStructureOnly !== "boolean") throw new Error("Invalid structure observation preference.");
+  if (action.kind === "read_structure" && action.preservePopupEvidence !== undefined
+    && (action.view !== "app" || typeof action.preservePopupEvidence !== "boolean")) throw new Error("Invalid owned-popup observation preference.");
   if (action.kind === "inspect_subtree" && (action.view !== "app" || typeof action.ref !== "string" || !/^[A-Za-z0-9._:-]{1,512}$/.test(action.ref)
     || !Number.isSafeInteger(action.limit) || (action.limit as number) < 1 || (action.limit as number) > 100 || action.confirmFocusForeground !== undefined)) {
     throw new Error("Subtree inspection requires one exact app reference and a limit from 1 to 100.");
@@ -310,7 +322,7 @@ export async function runTaskStageAction(driver: ReturnType<typeof createCuaStag
     case "capture": return { capture: await capture() };
     case "read_structure":
       return action.view === "app"
-        ? mode === "background" || action.preferStructureOnly === true ? driver.readStructure(name, identity, true) : driver.readStructure(name, identity)
+        ? mode === "background" || action.preferStructureOnly === true ? driver.readStructure(name, identity, true, action.preservePopupEvidence) : driver.readStructure(name, identity)
         : driver.readDesktopStructure(name, identity);
     case "window_status": throw new Error("Window status is handled by the stage service before recovery.");
     case "inspect_subtree": throw new Error("Subtree inspection is handled by the stage service before recovery.");
@@ -376,7 +388,7 @@ export async function runTaskStageAction(driver: ReturnType<typeof createCuaStag
     case "hotkey": return popupTargeted ? driver.hotkeyPopup(name, action.keys, stageOptions({ confirmFocusForeground })!, identity)
       : desktopWide ? driver.hotkeyDesktop(name, action.keys, identity, stageOptions({ confirmFocusForeground })) : driver.hotkey(name, action.keys, identity, stageOptions({ confirmFocusForeground }));
     case "click_element": return driver.clickElement(name, action.ref, identity, stageOptions({ confirmFocusForeground, expectedRole: action.expectedRole, expectedLabel: action.expectedLabel,
-      ...(action.captureOnSuccess === true ? { captureOnSuccess: true } : {}) }));
+      captureOnSuccess: action.captureOnSuccess }));
     case "scroll_element": return driver.scrollElement(name, action.ref, action.direction, identity,
       stageOptions({ confirmFocusForeground, expectedRole: action.expectedRole, expectedLabel: action.expectedLabel, granularity: action.granularity,
         semanticOnly: action.semanticOnly, captureOnSuccess: action.captureOnSuccess }));

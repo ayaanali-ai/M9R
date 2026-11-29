@@ -13,6 +13,7 @@ export interface ComputerUseProgramApi {
   observe(input: Record<string, unknown>): Promise<unknown>;
   act(input: Record<string, unknown>): Promise<unknown>;
   sleep(ms: number): Promise<void>;
+  actionCanContinue?(result: unknown): boolean;
 }
 
 export interface ComputerUseProgramInput {
@@ -58,6 +59,9 @@ export async function runComputerUseProgram(input: ComputerUseProgramInput, api:
   const maxCalls = boundedInteger(input.maxCalls, DEFAULT_MAX_CALLS, MAX_MAX_CALLS);
   let calls = 0;
   let closed = false;
+  let pending = 0;
+  let pendingDesktop = 0;
+  let capabilityFailure: { error: unknown } | undefined;
   // Provider-authored programs can accidentally start multiple desktop
   // capabilities at once (for example Promise.all([m9r.act(...),
   // m9r.act(...)] )). A computer-use program is a stateful sequence: the
@@ -79,22 +83,58 @@ export async function runComputerUseProgram(input: ComputerUseProgramInput, api:
     calls += 1;
     if (calls > maxCalls) throw new Error(`Program call budget exceeded (${maxCalls}).`);
   };
-  const serializeCapabilityCall = <T>(work: () => Promise<T>): Promise<T> => {
-    const result = capabilityTail.then(() => {
+  const enqueueCapability = <T>(work: () => Promise<T>, desktop = true): Promise<T> => {
+    try { count(); }
+    catch (error) {
+      if (!closed) {
+        capabilityFailure ??= { error };
+        closed = true;
+      }
+      const refused = Promise.reject<T>(error);
+      void refused.catch(() => {});
+      return refused;
+    }
+    pending++;
+    if (desktop) pendingDesktop++;
+    const result = capabilityTail.then(async () => {
+      // Let an already-settled program body close the queue before a
+      // fire-and-forget call can reach the desktop.
+      await new Promise<void>(resolve => setImmediate(resolve));
       if (closed) throw new Error("Program has finished; queued m9r calls are not honored.");
+      if (performance.now() - started >= timeoutMs) throw new Error(`Program timed out after ${timeoutMs}ms.`);
       return work();
+    }).then(value => {
+      pending--;
+      if (desktop) pendingDesktop--;
+      return value;
+    }, error => {
+      pending--;
+      if (desktop) pendingDesktop--;
+      if (!closed) {
+        capabilityFailure = { error };
+        closed = true;
+      }
+      throw error;
     });
     capabilityTail = result.then(() => undefined, () => undefined);
     return result;
   };
   const exposed: ComputerUseProgramApi = Object.freeze({
-    observe: (value: Record<string, unknown>) => { count(); return serializeCapabilityCall(() => api.observe(value)); },
-    act: (value: Record<string, unknown>) => { count(); return serializeCapabilityCall(() => api.act(value)); },
-    sleep: (ms: number) => serializeCapabilityCall(async () => {
-      count();
+    observe: (value: Record<string, unknown>) => enqueueCapability(() => api.observe(value)),
+    act: (value: Record<string, unknown>) => enqueueCapability(async () => {
+      const result = await api.act(value);
+      // An awaited action may return a refusal the program can inspect.
+      // Calls already queued behind that refusal have not seen its receipt.
+      if (pending > 1 && api.actionCanContinue?.(result) === false && !closed) {
+        capabilityFailure = { error: new Error("An action did not confirm safe continuation. Queued m9r calls were stopped. Inspect its receipt.") };
+        closed = true;
+      }
+      return result;
+    }),
+    sleep: (ms: number) => enqueueCapability(async () => {
       if (!Number.isSafeInteger(ms) || ms < 0 || ms > 10_000) throw new Error("Program sleep must be an integer from 0 to 10000.");
       await new Promise<void>((resolve) => setTimeout(resolve, ms));
-    }),
+    }, false),
   });
   const sandbox: Record<string, unknown> = {
     m9r: exposed,
@@ -121,7 +161,21 @@ export async function runComputerUseProgram(input: ComputerUseProgramInput, api:
     // Synchronous VM failure must also close capabilities; an async branch may
     // already have scheduled work before runInContext throws.
     const promise = (script.runInContext(sandbox, { timeout: timeoutMs }) as Promise<unknown>)
-      .then(async (result) => { await capabilityTail; return result; });
+      .then(async (result) => {
+        closed = true;
+        if (pendingDesktop > 0) {
+          // Drain the in-flight call so its receipt and evidence can settle.
+          // Closing first prevents queued calls from reaching the desktop.
+          await capabilityTail;
+          if (!capabilityFailure) throw new Error("The program exited with unfinished m9r calls. Inspect any action receipts before sending new input.");
+        }
+        if (capabilityFailure) throw capabilityFailure.error;
+        return result;
+      }, async (error) => {
+        closed = true;
+        await capabilityTail;
+        throw capabilityFailure ? capabilityFailure.error : error;
+      });
     promise.catch(() => {});
     const timeoutPromise = new Promise<never>((_, reject) => {
       timeoutHandle = setTimeout(() => reject(new Error(`Program timed out after ${timeoutMs}ms.`)),

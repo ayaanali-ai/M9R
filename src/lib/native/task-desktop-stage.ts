@@ -385,7 +385,7 @@ export function createTaskDesktopStageService(input: {
       process.stderr.write(`[native-stage-host-warm] ${error instanceof Error ? error.message : String(error)}\n`);
     });
   }
-  const activeTimingTasks = new Map<string, { taskId: string; operationId?: string }>();
+  const activeTimingTasks = new Map<string, { taskId: string; operationId?: string; observationDetail?: string }>();
   const driver = input.driver ?? createCuaStageDriver({
     stage: stageDeps,
     manager,
@@ -397,8 +397,11 @@ export function createTaskDesktopStageService(input: {
     // provider tokens, task text, or session identifiers. This is diagnostic
     // only; it must never affect stage control or recovery.
     onTiming: (event) => {
-      process.stderr.write(`[stage-timing] ${JSON.stringify(event)}\n`);
       const activeTimingTask = event.stageName ? activeTimingTasks.get(event.stageName) : undefined;
+      const observation = ["window-capture", "post-action-observation", "accessibility-read"].includes(event.phase);
+      const detail = [event.detail, observation ? activeTimingTask?.observationDetail : undefined].filter(Boolean).join(";");
+      process.stderr.write(`[stage-timing] ${JSON.stringify({ ...event, ...(detail ? { detail } : {}),
+        ...(activeTimingTask?.operationId ? { operationId: activeTimingTask.operationId } : {}) })}\n`);
       if (!activeTimingTask) return;
       recordStageTiming(activeTimingTask.taskId, {
         phase: event.phase,
@@ -409,7 +412,7 @@ export function createTaskDesktopStageService(input: {
         ...(activeTimingTask.operationId ? { operationId: activeTimingTask.operationId } : {}),
         ...(event.stageName ? { stageName: event.stageName } : {}),
         ...(event.cached === undefined ? {} : { cached: event.cached }),
-        ...(event.detail ? { detail: event.detail } : {}),
+        ...(detail ? { detail } : {}),
         ...(event.images ? { images: event.images } : {}),
       });
     },
@@ -480,9 +483,10 @@ export function createTaskDesktopStageService(input: {
     try { input.store.recordStageTiming(taskId, event); } catch { /* telemetry must not alter control flow */ }
   }
 
-  async function withActiveTimingTask<T>(stageName: string, taskId: string, operationId: string | undefined, run: () => Promise<T>): Promise<T> {
+  async function withActiveTimingTask<T>(stageName: string, taskId: string, operationId: string | undefined, run: () => Promise<T>,
+    observationDetail?: string): Promise<T> {
     const prior = activeTimingTasks.get(stageName);
-    activeTimingTasks.set(stageName, { taskId, ...(operationId ? { operationId } : {}) });
+    activeTimingTasks.set(stageName, { taskId, operationId, observationDetail });
     try { return await run(); }
     finally {
       if (prior === undefined) activeTimingTasks.delete(stageName);
@@ -510,14 +514,14 @@ export function createTaskDesktopStageService(input: {
   }
 
   function enqueueTimedStage<T>(name: string, taskId: string, phase: Exclude<StageTimingPhase, "queue_wait" | "stop">,
-    operationId: string | undefined, run: () => Promise<T>, timingStageName = name): Promise<T> {
+    operationId: string | undefined, run: () => Promise<T>, timingStageName = name, observationDetail?: string): Promise<T> {
     const requestedMs = Date.now();
     const requestedTick = performance.now();
     return enqueueStage(name, async () => {
       const dequeuedMs = Date.now();
       recordStageTiming(taskId, { phase: "queue_wait", startedAt: new Date(requestedMs).toISOString(), endedAt: new Date(dequeuedMs).toISOString(),
         durationMs: performance.now() - requestedTick, status: "ok", operationId });
-      return withActiveTimingTask(timingStageName, taskId, operationId, () => timedStagePhase(taskId, phase, operationId, run));
+      return withActiveTimingTask(timingStageName, taskId, operationId, () => timedStagePhase(taskId, phase, operationId, run), observationDetail);
     });
   }
 
@@ -1147,15 +1151,16 @@ export function createTaskDesktopStageService(input: {
       if (mutating && inspected.stage.fencedBinding && !input.mutationFence) {
         throw new DesktopInputNotDispatchedError("This shared app target requires the owner broker's mutation fence; no input was sent.", "dispatch-gate");
       }
+      const { observationParent: _observationParent, observationReason: _observationReason, ...receiptAction } = effectiveAction;
       const receiptInput = mutating && operationId ? {
         handle: identity.handle,
         sessionId: identity.sessionId,
         taskId,
         operationId,
         fingerprint: createHash("sha256").update(JSON.stringify({
-          mode, action: effectiveAction.kind === "append_element" || effectiveAction.kind === "click_element" || effectiveAction.kind === "replace_element"
-            ? { ...effectiveAction, captureOnSuccess: undefined }
-            : effectiveAction,
+          mode, action: receiptAction.kind === "append_element" || receiptAction.kind === "click_element" || receiptAction.kind === "replace_element"
+            ? { ...receiptAction, captureOnSuccess: undefined }
+            : receiptAction,
         })).digest("hex"),
       } : undefined;
       if (receiptInput) {
@@ -1337,7 +1342,8 @@ export function createTaskDesktopStageService(input: {
     };
     const outcome = await inInputStream(streamIdentity, taskId, "action", (context) => {
       streamSignal = context.signal;
-      return enqueueTimedStage(queueName, taskId, "action", operationId, guardedRun, stageName);
+      const observationDetail = `parent=${action.observationParent ?? action.kind}${action.observationReason ? `;request-reason=${action.observationReason}` : ""}`;
+      return enqueueTimedStage(queueName, taskId, "action", operationId, guardedRun, stageName, observationDetail);
     }, { stageName, ...(operationId ? { operationId } : {}) });
     if (!recoveryNotice) return outcome;
     return { ...(outcome && typeof outcome === "object" ? outcome : { result: outcome }), recoveryNotice };

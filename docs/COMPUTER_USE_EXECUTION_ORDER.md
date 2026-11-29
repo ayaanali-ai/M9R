@@ -101,16 +101,30 @@ These references inform the implementation; they do not prove universal capabili
    Electron, and canvas.
 4. **Reduce unnecessary turns and screenshot cost.** [HCU + AD + M9R]
    Reuse complete fresh observations, use compact diffs and bounded subtree reads, and
-   use already-shipped bounded `m9r_computer_program` sequences where the next action
-   is known. Close its program-observation image-delivery gap. Measure generated
-   captures separately from delivered images/bytes and provider usage. Never suppress
-   evidence needed for ambiguity, visual controls, or verification. Compare matched
-   tasks without regressing correctness/recovery.
+   use bounded sequences where the next action is known. T648's background button
+   helper generated seven per-click screenshots that were never delivered. The native
+   background click path already preferred structure and the historical trace did not
+   capture the fallback reason. In current source, an unrelated unlabeled control can
+   trigger a second capture request after a complete native read. For the named-button
+   sequence, use uniquely matching effect evidence from the same complete native
+   window observation and retain the general partial-tree status. Continue past an
+   already satisfied first-step condition only after fresh same-window confirmation
+   and an owned-dialog check. Each dispatched step still requires its own effect.
+   Keep the `m9r_computer_program` image-delivery path as a separate acceptance item.
+   Its response assembles bounded images from both observe and act, indexes them by
+   program call and revision, and records omissions. Verify receipt of those images
+   with a real provider session. Close the program queue before unresolved queued
+   calls can dispatch after a failure, exit, or deadline.
+   Record the reason and parent of observation/capture events and measure generated
+   captures separately from delivered images/bytes and provider usage. Retain evidence
+   needed for ambiguity, owned dialogs, visual controls, or verification. Compare
+   matched tasks without regressing correctness and recovery.
 5. **Delivery, completion, recovery, and safe parallel work.** [M9R + HCU + AD]
    Verify solo first, one owner per conflicting edit, serialize shared focus/pointer/
    keyboard, allow independent-target concurrency, make stop/steer/blocked truthful,
    recover lost acknowledgements without replaying uncertain mutations, and confirm
-   shared owner-workflow completion. Retain Calculator/Notepad; add browser search and
+   shared owner-workflow completion. Verify overlay crash and hang behavior here.
+   Retain Calculator/Notepad; add browser search and
    verification, unfamiliar UI, Save As, and Paint/canvas coverage.
 6. **One guarded repeat-work recipe pilot.** [OA + M9R]
    After steps 2–5 acceptance, add one opt-in versioned recipe on the existing

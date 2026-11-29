@@ -186,7 +186,7 @@ export function transitionTaskReceipt(current: TaskReceipt | undefined, transiti
 export type StageTimingPhase = "queue_wait" | "prepare" | "launch" | "action" | "close" | "stop"
   | "launch-preflight" | "stage-recovery"
   | "sdk-load" | "host-connect" | "runtime-acquire" | "session-start" | "cursor-motion" | "cursor-position" | "cursor-visible" | "cursor-overlay" | "foreground-lease" | "background-dispatch"
-  | "window-capture" | "accessibility-read" | "target-resolution" | "input-dispatch" | "post-action-observation" | "image-delivery"
+  | "window-capture" | "accessibility-read" | "target-resolution" | "input-dispatch" | "post-action-observation" | "desktop-observation" | "image-delivery"
   | "launch-discovery"
   | "provider-acceptance" | "first-visible-action" | "completion" | "post-action-wrapup" | "inter-action-think";
 
@@ -206,7 +206,7 @@ export const ALL_STAGE_TIMING_PHASES: readonly StageTimingPhase[] = [
   "queue_wait", "prepare", "launch", "action", "close", "stop",
   "launch-preflight", "stage-recovery",
   "sdk-load", "host-connect", "runtime-acquire", "session-start", "cursor-motion", "cursor-position", "cursor-visible", "cursor-overlay", "foreground-lease", "background-dispatch",
-  "window-capture", "accessibility-read", "target-resolution", "input-dispatch", "post-action-observation", "image-delivery",
+  "window-capture", "accessibility-read", "target-resolution", "input-dispatch", "post-action-observation", "desktop-observation", "image-delivery",
   "launch-discovery",
   "provider-acceptance", "first-visible-action", "completion", "post-action-wrapup", "inter-action-think",
 ];
