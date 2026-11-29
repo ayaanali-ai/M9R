@@ -176,12 +176,12 @@ async function main(): Promise<void> {
   // before any session of THIS broker has created its own overlay host, is necessarily an orphan
   // left by a previous broker that exited ungracefully (crash/SIGKILL) rather than through stop()'s
   // own cleanup. See killStaleAgentCursorOverlayHosts's own comment for why this is safe here only.
-  killStaleAgentCursorOverlayHosts();
+  await killStaleAgentCursorOverlayHosts();
   // Startup-only cleanup above only ever catches an orphan already present the moment this broker
   // starts; a run that crashes later and leaves a stray child mid-session wasn't caught again until
   // the NEXT restart. This sweep is safe to repeat because it only kills instances whose parent
   // isn't this process (see killOrphanedAgentCursorOverlayHosts's own comment).
-  setInterval(() => killOrphanedAgentCursorOverlayHosts(), 5 * 60_000).unref();
+  setInterval(() => { void killOrphanedAgentCursorOverlayHosts(); }, 5 * 60_000).unref();
   const taskStages = createTaskDesktopStageService({ store, mutationFence, approvals: () => stageApprovals.requestApproval ? { requestApproval: stageApprovals.requestApproval } : undefined });
   const stopCursorChatter = subscribeA2ACursorChatter({
     multiplayer,

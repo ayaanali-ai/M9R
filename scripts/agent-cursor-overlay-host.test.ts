@@ -176,18 +176,18 @@ test("shutdown while an initial marker is queued finishes without respawning it"
   assert.ok(launched.every(child => child.exitCode !== null));
 });
 
-test("killStaleAgentCursorOverlayHosts force-kills the native host image by name, and is a no-op off Windows", () => {
+test("killStaleAgentCursorOverlayHosts force-kills the native host image by name asynchronously, and is a no-op off Windows", async () => {
   const calls: Array<{ command: string; args: readonly string[] }> = [];
-  const fakeRun = ((command: string, args: readonly string[]) => { calls.push({ command, args }); return { status: 0 } as never; }) as never;
+  const fakeRun = async (command: string, args: readonly string[]) => { calls.push({ command, args }); return { stdout: "", timedOut: false }; };
   const originalPlatform = process.platform;
   try {
     Object.defineProperty(process, "platform", { value: "win32" });
-    killStaleAgentCursorOverlayHosts(fakeRun);
+    await killStaleAgentCursorOverlayHosts(fakeRun);
     assert.deepEqual(calls, [{ command: "taskkill", args: ["/IM", "m9r-native-input-host.exe", "/F"] }]);
 
     calls.length = 0;
     Object.defineProperty(process, "platform", { value: "linux" });
-    killStaleAgentCursorOverlayHosts(fakeRun);
+    await killStaleAgentCursorOverlayHosts(fakeRun);
     assert.deepEqual(calls, [], "never runs off Windows -- the host itself only exists there");
   } finally {
     Object.defineProperty(process, "platform", { value: originalPlatform });

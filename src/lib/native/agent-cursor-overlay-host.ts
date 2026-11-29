@@ -1,4 +1,4 @@
-import { spawn, spawnSync, type ChildProcessByStdio } from "node:child_process";
+import { spawn, type ChildProcessByStdio } from "node:child_process";
 import { createInterface } from "node:readline";
 import type { Readable, Writable } from "node:stream";
 import { existsSync } from "node:fs";
@@ -95,9 +95,40 @@ function debugLogPath(logRoot: string | undefined): string {
  * and nowhere else -- once real sessions exist this would kill their live overlay too. Windows-only like
  * the host itself; a no-op everywhere else.
  */
-export function killStaleAgentCursorOverlayHosts(run: typeof spawnSync = spawnSync): void {
+type BoundedCommandResult = { stdout: string; timedOut: boolean };
+
+function runWindowsCommand(command: string, args: readonly string[], timeoutMs: number): Promise<BoundedCommandResult> {
+  return new Promise((resolve) => {
+    let child: ReturnType<typeof spawn>;
+    let stdout = "";
+    let settled = false;
+    const finish = (timedOut: boolean) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      resolve({ stdout, timedOut });
+    };
+    try {
+      child = spawn(command, [...args], { windowsHide: true, stdio: ["ignore", "pipe", "ignore"] });
+    } catch { resolve({ stdout, timedOut: false }); return; }
+    child.stdout?.on("data", (chunk: Buffer | string) => {
+      if (stdout.length < 256_000) stdout += chunk.toString().slice(0, 256_000 - stdout.length);
+    });
+    child.once("error", () => finish(false));
+    child.once("close", () => finish(false));
+    const timer = setTimeout(() => {
+      try { child.kill(); } catch { /* child may already have exited */ }
+      finish(true);
+    }, timeoutMs);
+    timer.unref?.();
+  });
+}
+
+export async function killStaleAgentCursorOverlayHosts(
+  run: (command: string, args: readonly string[], timeoutMs: number) => Promise<BoundedCommandResult> = runWindowsCommand,
+): Promise<void> {
   if (process.platform !== "win32") return;
-  try { run("taskkill", ["/IM", "m9r-native-input-host.exe", "/F"], { stdio: "ignore" }); } catch { /* none were running */ }
+  await run("taskkill", ["/IM", "m9r-native-input-host.exe", "/F"], 2_000).catch(() => undefined);
 }
 
 /**
@@ -109,20 +140,24 @@ export function killStaleAgentCursorOverlayHosts(run: typeof spawnSync = spawnSy
  * kill without risking a live, in-use overlay. Call this from an existing interval; it does nothing
  * meaningful to call once at startup (see killStaleAgentCursorOverlayHosts for that case instead).
  */
-export function killOrphanedAgentCursorOverlayHosts(run: typeof spawnSync = spawnSync): void {
+export async function killOrphanedAgentCursorOverlayHosts(
+  run: (command: string, args: readonly string[], timeoutMs: number) => Promise<BoundedCommandResult> = runWindowsCommand,
+): Promise<void> {
   if (process.platform !== "win32") return;
   try {
-    const result = run("powershell.exe", [
+    const result = await run("powershell.exe", [
       "-NoProfile", "-Command",
       "Get-CimInstance Win32_Process -Filter \"Name='m9r-native-input-host.exe'\" | Select-Object ProcessId,ParentProcessId | ConvertTo-Json -Compress",
-    ], { stdio: ["ignore", "pipe", "ignore"], windowsHide: true });
-    const stdout = result.stdout?.toString().trim();
+    ], 1_500);
+    const stdout = result.timedOut ? "" : result.stdout.trim();
     if (!stdout) return;
     const parsed = JSON.parse(stdout) as { ProcessId: number; ParentProcessId: number } | { ProcessId: number; ParentProcessId: number }[];
     const rows = Array.isArray(parsed) ? parsed : [parsed];
     for (const row of rows) {
-      if (row.ParentProcessId === process.pid) continue;
-      try { run("taskkill", ["/PID", String(row.ProcessId), "/F"], { stdio: "ignore" }); } catch { /* already gone */ }
+      const pid = Number(row.ProcessId);
+      const parentPid = Number(row.ParentProcessId);
+      if (!Number.isSafeInteger(pid) || pid < 1 || !Number.isSafeInteger(parentPid) || parentPid === process.pid) continue;
+      await run("taskkill", ["/PID", String(pid), "/F"], 1_500).catch(() => undefined);
     }
   } catch { /* best-effort sweep; never affects overlay behavior */ }
 }
@@ -264,9 +299,16 @@ export function createAgentCursorOverlayHost(input: {
     });
     const deadlineTick = performance.now() + timeoutMs;
     const timer = setTimeout(() => {
-      debugLog("ready-timeout", { pid: process.pid, timeoutMs, msSinceSpawn: Date.now() - spawnStartedAt,
-        timerDelayMs: Math.max(0, performance.now() - deadlineTick) });
-      finishReady(false);
+      // When the broker event loop was previously delayed by synchronous WMI
+      // work, this timer could run before Node delivered the child's already
+      // written `ready` line. Give pending stream events one loop turn before
+      // deciding the healthy host failed to initialize.
+      setImmediate(() => {
+        if (settled) return;
+        debugLog("ready-timeout", { pid: process.pid, timeoutMs, msSinceSpawn: Date.now() - spawnStartedAt,
+          timerDelayMs: Math.max(0, performance.now() - deadlineTick) });
+        finishReady(false);
+      });
     }, timeoutMs);
     const result = await readiness;
     clearTimeout(timer);
