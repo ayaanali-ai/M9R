@@ -287,6 +287,8 @@ interface ComputerUseMcpDeps {
 
 type TextBlock = { type: "text"; text: string };
 type ImageBlock = { type: "image"; data: string; mimeType: "image/png" };
+type ImageEvidenceScope = "target" | "owned-popup" | "prior-popup";
+const imageEvidenceScope = new WeakMap<ImageBlock, ImageEvidenceScope>();
 type ToolResponse = ReturnType<typeof toolResponse>;
 type ComputerUseTimingPhase = "observationMs" | "routingMs" | "actionMs" | "verificationMs";
 type ComputerUseTimingRecorder = {
@@ -554,12 +556,15 @@ function boundedImageDelivery() {
 }
 
 function toolResponse(value: unknown, image?: ImageBlock, isError = false, includePopupImages = true,
-  delivery = boundedImageDelivery()) {
+  delivery = boundedImageDelivery(), primaryScope: ImageEvidenceScope = "target") {
+  if (image) imageEvidenceScope.set(image, primaryScope);
   delivery.append(image);
   const observation = recordOf(recordOf(value)?.observation);
   const popups = recordOf(observation?.capture)?.ownedPopups;
   if (includePopupImages && Array.isArray(popups)) for (const popup of popups.slice(0, 8)) {
-    delivery.append(dataUrlImage(recordOf(popup)?.dataUrl));
+    const popupImage = dataUrlImage(recordOf(popup)?.dataUrl);
+    if (popupImage) imageEvidenceScope.set(popupImage, "owned-popup");
+    delivery.append(popupImage);
   }
   const body = delivery.omitted > 0 && recordOf(value)
     ? { ...recordOf(value), imageDelivery: { status: "bounded", delivered: delivery.images.length, omitted: delivery.omitted, maxBytes: MAX_RESPONSE_IMAGE_BYTES } }
@@ -2161,7 +2166,8 @@ export function registerComputerUseTools(server: McpServer, deps: ComputerUseMcp
         updatedContext.height = 0;
         delete updatedContext.visualFrameId;
       }
-      const image = deliveryNeedsPixels ? updated?.image ?? dataUrlImage(capture?.dataUrl) ?? dataUrlImage(priorPopup?.dataUrl) : undefined;
+      const targetImage = deliveryNeedsPixels ? updated?.image ?? dataUrlImage(capture?.dataUrl) : undefined;
+      const image = targetImage ?? (deliveryNeedsPixels ? dataUrlImage(priorPopup?.dataUrl) : undefined);
       if (targetClosed) removeTarget(record.target.targetId);
       const nextStep = partialBatch
         ? "Text was entered, but Enter was not sent. Inspect the exact field before deciding whether to send Enter separately; do not replay this batch."
@@ -2180,7 +2186,7 @@ export function registerComputerUseTools(server: McpServer, deps: ComputerUseMcp
         } } : {}),
         ...(action.kind === "clipboard" && resultObject?.clipboard ? { clipboard: resultObject.clipboard, sharedClipboard: true } : {}),
         ...(updated ? { target: updated.record.target, observation: updated.observation } : {}), ...(nextStep ? { nextStep } : {}) },
-        image, Boolean(resultError), deliveryNeedsPixels);
+        image, Boolean(resultError), deliveryNeedsPixels, undefined, targetImage ? "target" : "prior-popup");
     }
 
     return refusal(action, action.targetId, "browser-route-retired", RETIRED_BROWSER_ROUTE);
@@ -2309,22 +2315,31 @@ export function registerComputerUseTools(server: McpServer, deps: ComputerUseMcp
     const identity = await deps.requireIdentity(token);
     const authToken = await deps.identityToken(identity, token);
     const delivery = boundedImageDelivery();
-    const evidence: Array<{ imageIndex: number; call: number; source: "observe" | "act"; targetId?: string; revision?: string; operationId?: string }> = [];
+    const evidence: Array<{ imageIndex: number; call: number; source: "observe" | "act"; scope: ImageEvidenceScope;
+      targetId?: string; revision?: string; operationId?: string; decodedBytes: number; base64Bytes: number }> = [];
+    const imageOmissions: Array<{ call: number; source: "observe" | "act"; omitted: number }> = [];
     let call = 0;
     let lastActionReceipt: Record<string, unknown> | undefined;
-    function preserveImages(response: ToolResponse, source: "observe" | "act", callIndex: number) {
+    function preserveImages(response: ToolResponse, source: "observe" | "act", callIndex: number, requestedAction?: Record<string, unknown>) {
       const body = response.structuredContent;
       const target = recordOf(body?.target);
       const result = recordOf(body?.result);
       const omitted = recordOf(body?.imageDelivery)?.omitted;
+      const previousOmitted = delivery.omitted;
       if (typeof omitted === "number") delivery.addOmitted(omitted);
       for (const block of response.content) if (block.type === "image") {
         const imageIndex = delivery.append(block);
-        if (imageIndex !== undefined) evidence.push({ imageIndex, call: callIndex, source,
-          ...(typeof target?.targetId === "string" ? { targetId: target.targetId } : {}),
-          ...(typeof target?.revision === "string" ? { revision: target.revision } : {}),
-          ...(typeof result?.operationId === "string" ? { operationId: result.operationId } : {}) });
+        if (imageIndex === undefined) continue;
+        const scope = imageEvidenceScope.get(block) ?? "target";
+        const targetId = scope === "prior-popup" ? result?.targetId ?? requestedAction?.targetId : target?.targetId ?? result?.targetId;
+        const revision = scope === "prior-popup" ? requestedAction?.targetRevision : target?.revision;
+        evidence.push({ imageIndex, call: callIndex, source, scope,
+          ...(typeof targetId === "string" ? { targetId } : {}),
+          ...(typeof revision === "string" ? { revision } : {}),
+          ...(typeof result?.operationId === "string" ? { operationId: result.operationId } : {}),
+          decodedBytes: Buffer.byteLength(block.data, "base64"), base64Bytes: block.data.length });
       }
+      if (delivery.omitted > previousOmitted) imageOmissions.push({ call: callIndex, source, omitted: delivery.omitted - previousOmitted });
       return body;
     }
     try {
@@ -2357,7 +2372,7 @@ export function registerComputerUseTools(server: McpServer, deps: ComputerUseMcp
         act: async (input) => {
           const callIndex = ++call;
           const response = await executeComputerAction({ token: authToken, action: input as unknown as ComputerUseAction }, timing, "program-action");
-          const body = preserveImages(response, "act", callIndex);
+          const body = preserveImages(response, "act", callIndex, input);
           const result = recordOf(body?.result);
           if (!body || !result) {
             throw new Error("Action returned no structured dispatch receipt. Inspect the target before sending more input.");
@@ -2373,11 +2388,11 @@ export function registerComputerUseTools(server: McpServer, deps: ComputerUseMcp
         sleep: async (ms) => { await new Promise<void>((resolve) => setTimeout(resolve, ms)); },
       });
       return toolResponse({ program: { value: program.value, calls: program.calls, elapsedMs: program.elapsedMs },
-        ...(evidence.length ? { imageEvidence: evidence } : {}) }, undefined, false, false, delivery);
+        ...(evidence.length ? { imageEvidence: evidence } : {}), ...(imageOmissions.length ? { imageOmissions } : {}) }, undefined, false, false, delivery);
     } catch (error) {
       return toolResponse({ error: error instanceof Error ? error.message : "The computer-use program failed.",
         ...(lastActionReceipt ? { lastActionReceipt } : {}),
-        ...(evidence.length ? { imageEvidence: evidence } : {}) }, undefined, true, false, delivery);
+        ...(evidence.length ? { imageEvidence: evidence } : {}), ...(imageOmissions.length ? { imageOmissions } : {}) }, undefined, true, false, delivery);
     }
   }, monotonicNow, deps.recordStageTiming, "program"));
 
