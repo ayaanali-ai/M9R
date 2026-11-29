@@ -603,3 +603,28 @@ real costs in T655/T654 (~15s and ~17s respectively) that Part 1-2 had
 flagged as an open disagreement. Do P1-6 (tracing spec) as part of §0
 itself, not after it. Treat P3-9 (grounding layer) as explicitly out of
 scope until a week of re-measurement under the recalibrated trigger exists.
+
+## Implementation ledger — 2026-11-29
+
+These are source commits only. No integrated build, install, or owner acceptance
+is claimed by this ledger.
+
+| Punch-list area | Commits | Source checkpoint |
+| --- | --- | --- |
+| §1a explicit recipient routing | `7b10be01` | Owner-selected recipients are authoritative and teammate assignment is fenced. |
+| §D P0-1 / §D P0-2 observation quality | `fe8cdc95`, `4a151a9e` | Screenshot fallback is calibrated; labels can be recovered from cached accessibility metadata. |
+| §D P0-3 / §D P0-4 revision and effect safety | `d5211b32` | Bounded revision history, same-context stale rebinding, useful refusal evidence, and invalid expected-effect preflight. |
+| §D P1-5 payload | `2f89a2b3` | Duplicate raw element list removed; compact structured observation remains canonical. |
+| §0 / §D P1-6 timing correlation | `ad184f44` | MCP call IDs flow through broker/native timing; event-loop delay and operation-store timing are recorded. Provider and stdio boundaries remain partially inferred. |
+| §1d store lock bound | `b3e9d1ff` | Atomic rename retry honors configured lock wait; the full JSON snapshot design is still being addressed. |
+| §2 blocking process sweeps and startup probe | `6a22db18`, `7d2c6e9f` | Broker cleanup and overlay process discovery are asynchronous and time-bounded. |
+| §1g duplicate surfaces and launch | `bda8d12d`, `96b786b7` | Unused remote workspace/chatter surfaces removed; app WebView is lazy; no-argument duplicate resident launch is ignored. |
+| §1h cursor overlay | `80c716fb` | Redraw is bounded to active graphics, idle polling is removed, and ACK queue lock is released before rendering. Mixed-DPI and CPU impact still require Windows acceptance. |
+| §D P2-8 orphan helper reaper | `a3e98e94`, `fbc2a617` | PID records are owner-scoped and require matching image path plus process-start generation; termination uses the verified process handle, and replacement waits for confirmed helper closure. Windows recovery remains unverified. |
+
+Still open: §1d high-churn store mitigation / SQLite decision, §1e reducing
+per-action observation work inside a verified batch, §0/P1-7 build-matched
+external hang capture (including the owner/admin WER setup boundary), plus the
+integrated Windows build, acceptance, crash/hang, performance, and clean-install
+pass. §P3-9 grounding remains deliberately deferred until measured evidence
+supports revisiting it.
