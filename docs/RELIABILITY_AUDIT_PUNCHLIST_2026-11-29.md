@@ -619,7 +619,8 @@ is claimed by this ledger.
 | §D P0-3 / §D P0-4 revision and effect safety | `d5211b32` | Bounded revision history, same-context stale rebinding, useful refusal evidence, and invalid expected-effect preflight. |
 | §D P1-5 payload | `2f89a2b3` | Duplicate raw element list removed; compact structured observation remains canonical. |
 | §0 / §D P1-6 timing correlation | `ad184f44` | MCP call IDs flow through broker/native timing; event-loop delay and operation-store timing are recorded. Provider and stdio boundaries remain partially inferred. |
-| §1d store write cost | `b3e9d1ff`, `73fc36a6`, `7e03f1a3` | Atomic rename retry honors the configured lock wait; stage timing batches share a nearby durable write or flush after 150 ms; receipt-only mutations clone only the changed receipt collection. Every durable update still serializes and atomically replaces the full JSON snapshot, so the main write-cost and SQLite decision remain open. |
+| §0 overlay logging and independent readiness | `d5211b32` | Bounded local overlay log records panic payload/location and WebView2 failures; heartbeat separates broker, UI, renderer, and frame progress so visibility is not inferred from one signal. |
+| §1d store write cost | `b3e9d1ff`, `73fc36a6`, `7e03f1a3`, `fe7e3a5a` | Atomic rename retry honors the configured lock wait; stage timing batches share a nearby durable write or flush after 150 ms; receipt-only mutations clone only the changed receipt collection; truncated-only temp recovery skips an empty full rewrite while preserving damaged evidence. Every ordinary durable update still serializes and atomically replaces the full JSON snapshot, so the main write-cost and SQLite decision remain open. |
 | §2 blocking process sweeps and startup probe | `6a22db18`, `7d2c6e9f` | Broker cleanup and overlay process discovery are asynchronous and time-bounded. |
 | §1g duplicate surfaces and launch | `bda8d12d`, `96b786b7` | Unused remote workspace/chatter surfaces removed; app WebView is lazy; no-argument duplicate resident launch is ignored. |
 | §1h cursor overlay | `80c716fb` | Redraw is bounded to active graphics, idle polling is removed, and ACK queue lock is released before rendering. Mixed-DPI and CPU impact still require Windows acceptance. |
@@ -628,8 +629,8 @@ is claimed by this ledger.
 | §1e exact button sequence | `3d1bfe21` | Exact background UIA button activation folds a separate HWND/PID inspection into the native invoke while checking process generation and UIA runtime ID. Per-step pre-read, post-action effect/popup evidence, receipts, and stop-on-uncertainty remain. Windows latency is unmeasured. |
 
 Still open: §1d full-snapshot serialization/write cost and the durable store
-migration decision (receipt cloning is a contained mitigation, not a row-level
-store);
+migration decision (receipt cloning and recovery coalescing are contained
+mitigations, not a row-level store);
 §0 crash-dump/WER owner setup, UI wait-chain and suspend/resume evidence;
 durable retention for direct-build symbol archives on ephemeral CI; §1e further observation reduction only
 where receipts show a safe duplicate (the extra HWND/PID check is removed for
