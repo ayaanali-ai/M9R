@@ -5,6 +5,8 @@ use serde_json::{json, Value};
 use std::io::{stdin, stdout, Read};
 
 mod cursor_overlay;
+#[cfg(windows)]
+mod stage_process_ownership;
 
 fn bounded_response_bytes(response: &Value, operation: Option<&str>) -> Result<Vec<u8>, String> {
     let bytes = serde_json::to_vec(response)
@@ -98,6 +100,14 @@ mod stage_cli_tests {
 fn run_desktop_stage_server() -> Result<(), String> {
     let mut input = stdin().lock();
     let mut output = stdout().lock();
+    #[cfg(windows)]
+    if !has_agent_context(|name| std::env::var_os(name)) {
+        if let Some(identity) = std::env::args().nth(2).and_then(|arg| arg.parse().ok())
+            .and_then(stage_process_ownership::stage_identity) {
+            let bytes = serde_json::to_vec(&identity).map_err(|error| error.to_string())?;
+            write_frame(&mut output, &bytes).map_err(|error| error.to_string())?;
+        }
+    }
     loop {
         let raw = match read_frame(&mut input) {
             Ok(Some(frame)) => frame,
@@ -540,6 +550,21 @@ fn main() {
         if let Err(error) = run_desktop_stage_server() {
             eprintln!("{error}");
             std::process::exit(2);
+        }
+        return;
+    }
+    #[cfg(windows)]
+    if std::env::args().nth(1).as_deref() == Some("--reap-stage-processes") {
+        if has_agent_context(|name| std::env::var_os(name)) {
+            eprintln!("agent context cannot reap owner desktop-stage helpers");
+            std::process::exit(1);
+        }
+        match stage_process_ownership::reap_stage_processes() {
+            Ok(report) => println!("{report}"),
+            Err(error) => {
+                eprintln!("{error}");
+                std::process::exit(2);
+            }
         }
         return;
     }

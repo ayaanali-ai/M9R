@@ -1,13 +1,13 @@
 import { randomUUID } from "node:crypto";
-import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
+import { execFile, spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, rmSync, statSync, unlinkSync, writeFileSync } from "node:fs";
+import { mkdir, open, opendir, rename, unlink, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
-import { join } from "node:path";
+import { join, win32 } from "node:path";
 import { renameStateFile } from "./atomic-file";
 import { isAgentContext } from "./approval-core";
 import { DesktopInputNotDispatchedError, DesktopInputOutcomeUnknownError } from "./desktop-input-errors";
 import { defaultStoreRoot } from "./local-store";
-import { isProcessAlive } from "./process-liveness";
 import { AsyncLocalStorage } from "node:async_hooks";
 import type { MultiplayerDispatchFence } from "./multiplayer-dispatch-fence";
 
@@ -202,6 +202,8 @@ export interface WindowsStageDependencies {
   platform?: NodeJS.Platform;
   root?: string;
   nativeHostPath?: string;
+  /** Keep resident broker recovery independent of standalone managers. */
+  stageProcessOwner?: "broker" | "manager";
   terminal?: boolean;
   env?: Record<string, string | undefined>;
   now?: () => Date;
@@ -504,15 +506,17 @@ export function createWindowsDesktopStageManager(deps: WindowsStageDependencies 
     targets: Map<string, { pid: number; windowId: string }>;
   }>();
   const foregroundOperations = new Set(["bringToForeground", "setWindowState", "sendClick", "sendDrag", "sendScroll", "sendKeyCombo", "sendText", "restoreCursorPosition", "restoreForegroundContext"]);
-  const liveStageChildPids = new Set<number>();
-  const trackStageChildPid = (pid: number | undefined, alive: boolean): void => {
-    if (typeof pid !== "number") return;
-    if (alive) liveStageChildPids.add(pid); else liveStageChildPids.delete(pid);
-    recordStageChildPids(root, [...liveStageChildPids]);
-  };
-  if (!deps.invokeNative && !deps.nativeHostFactory) reapOrphanStageChildren(root);
+  const nativeHostPath = deps.nativeHostPath ?? join(root, "bin", "m9r-native-input-host.exe");
+  const managerId = randomUUID();
+  const ownerKind = deps.stageProcessOwner ?? "manager";
+  const localHelper = platform === "win32" && process.platform === "win32" && !deps.invokeNative && !deps.nativeHostFactory
+    && !isAgentContext(deps.env ?? process.env);
+  if (localHelper) {
+    void reapOrphanStageChildren(root, nativeHostPath, ownerKind, managerId, deps.env)
+      .catch(() => stageReapLog("recovery-unavailable"));
+  }
   const hostFactory = deps.nativeHostFactory ?? (() => createPersistentWindowsStageHost(
-    deps.nativeHostPath ?? join(root, "bin", "m9r-native-input-host.exe"), trackStageChildPid, deps.env));
+    nativeHostPath, localHelper ? (processes) => recordStageProcess(root, { version: 1, managerId, ownerKind, ...processes }) : undefined, deps.env));
   const persistentHost = deps.invokeNative ? undefined : hostFactory();
   const streamHosts = new Map<string, ReturnType<typeof hostFactory>>();
   const foregroundMonitorLeases = new Map<string, Set<string>>();
@@ -1813,49 +1817,174 @@ interface PendingNativeStageRequest {
  * serialized by the queue and independently identified so acknowledgements
  * and responses can be correlated with their caller.
  */
-/**
- * A `--desktop-stage-server` child is spawned with no OS-level job/process-group tie to its Node
- * parent. A graceful parent exit kills it via `closeManager`, but `Stop-Process -Force` (TerminateProcess)
- * is not catchable, so the child is orphaned and runs forever -- confirmed live on 2026-11-13, where
- * every forced broker restart during install left its old `--desktop-stage-server` children running
- * alongside the new ones. Only one broker runs at a time by design, so every pid recorded here by a
- * *previous* manager instance is safe to kill the moment a new one starts up.
- */
-/** @internal exported for the orphan-reaping unit test only */
+interface StageProcessIdentity {
+  pid: number;
+  imagePath: string;
+  generation: string;
+}
+
+interface StageProcessOwnership {
+  owner: StageProcessIdentity;
+  child: StageProcessIdentity;
+}
+
+interface StageProcessRecord extends StageProcessOwnership {
+  version: 1;
+  managerId: string;
+  ownerKind: "broker" | "manager";
+}
+
+const STAGE_REAP_MAX_RECORDS = 32;
+const STAGE_REAP_MAX_FILES = 128;
+const STAGE_PROCESS_RECORD_BYTES = 8 * 1024;
+const isStagePid = (pid: unknown): pid is number => typeof pid === "number"
+  && Number.isInteger(pid) && pid > 0 && pid <= 0xffff_ffff;
+
+function stageProcessIdentity(value: unknown): StageProcessIdentity | undefined {
+  if (!value || typeof value !== "object") return undefined;
+  const { pid, imagePath, generation } = value as Record<string, unknown>;
+  if (!isStagePid(pid) || typeof imagePath !== "string" || !win32.isAbsolute(imagePath)
+    || Buffer.byteLength(imagePath, "utf8") > 2_048 || /[\u0000-\u001f]/.test(imagePath)
+    || typeof generation !== "string" || !/^[a-f0-9]{16}$/i.test(generation) || /^0+$/.test(generation)) return undefined;
+  return { pid, imagePath, generation };
+}
+
+function stageProcessOwnership(value: unknown): StageProcessOwnership | undefined {
+  if (!value || typeof value !== "object") return undefined;
+  const input = value as Record<string, unknown>;
+  const owner = stageProcessIdentity(input.owner);
+  const child = stageProcessIdentity(input.child);
+  return owner && child && owner.pid !== child.pid ? { owner, child } : undefined;
+}
+
+function stageReapLog(outcome: string, record?: StageProcessOwnership, pid?: number): void {
+  process.stderr.write(`[native-stage-reaper] ${JSON.stringify({
+    at: new Date().toISOString(), outcome, ownerPid: record?.owner.pid, childPid: record?.child.pid ?? pid,
+  })}\n`);
+}
+
+function stageProcessDirectory(root: string): string {
+  return join(root, "native-stage-children");
+}
+
+function stageProcessFileName(record: StageProcessRecord): string {
+  return `${record.ownerKind}-${record.managerId}-${record.child.pid}-${record.child.generation}.json`;
+}
+
+function recordStageProcess(root: string, record: StageProcessRecord): () => void {
+  const directory = stageProcessDirectory(root);
+  const destination = join(directory, stageProcessFileName(record));
+  const temporary = `${destination}.tmp`;
+  const saved = (async () => {
+    try {
+      await mkdir(directory, { recursive: true });
+      await writeFile(temporary, JSON.stringify(record), { flag: "wx" });
+      await rename(temporary, destination);
+      return true;
+    } catch {
+      stageReapLog("identity-persist-failed", record);
+      await unlink(temporary).catch(() => {});
+      return false;
+    }
+  })();
+  return () => { void saved.then((ok) => ok ? unlink(destination).catch(() => {}) : undefined); };
+}
+
+/** @internal Legacy shared PID records are readable only to explain why they were skipped. */
 export function orphanStagePidsPath(root: string): string {
   return join(root, "native-stage-children.json");
 }
 
-/** @internal exported for the orphan-reaping unit test only */
-export function reapOrphanStageChildren(root: string): void {
-  const path = orphanStagePidsPath(root);
-  let pids: unknown;
-  try { pids = JSON.parse(readFileSync(path, "utf8")); }
-  catch { return; }
-  if (!Array.isArray(pids)) return;
-  for (const pid of pids) {
-    if (typeof pid !== "number" || !Number.isInteger(pid)) continue;
-    try { if (isProcessAlive(pid)) process.kill(pid, "SIGKILL"); }
-    catch { /* already gone, or not killable -- either way it is not this manager's problem */ }
+async function readStageProcessRecord(path: string): Promise<unknown> {
+  const file = await open(path, "r");
+  try {
+    const buffer = Buffer.alloc(STAGE_PROCESS_RECORD_BYTES + 1);
+    const { bytesRead } = await file.read(buffer);
+    if (bytesRead > STAGE_PROCESS_RECORD_BYTES) throw new Error("stage process record exceeds limit");
+    return JSON.parse(buffer.toString("utf8", 0, bytesRead));
+  } finally {
+    await file.close();
   }
-  try { writeFileSync(path, "[]"); } catch { /* best-effort cleanup only */ }
 }
 
-/** @internal exported for the orphan-reaping unit test only */
-export function recordStageChildPids(root: string, pids: readonly number[]): void {
-  try { writeFileSync(orphanStagePidsPath(root), JSON.stringify(pids)); }
-  catch { /* best-effort: worst case a future manager instance finds a stale pid to skip */ }
+async function nativeStageReap(executable: string, records: readonly StageProcessRecord[], env?: Record<string, string | undefined>): Promise<unknown> {
+  return new Promise((resolve) => {
+    const helper = execFile(executable, ["--reap-stage-processes"], {
+      env: { ...process.env, ...(env ?? {}) }, encoding: "utf8", windowsHide: true, timeout: 3_000, maxBuffer: 32 * 1024,
+    }, (error, output) => {
+      if (error) { resolve(undefined); return; }
+      try { resolve(JSON.parse(output)); }
+      catch { resolve(undefined); }
+    });
+    helper.stdin?.on("error", () => {});
+    helper.stdin?.end(JSON.stringify(records));
+  });
 }
 
-function createPersistentWindowsStageHost(executable: string, trackPid?: (pid: number | undefined, alive: boolean) => void, hostEnv?: Record<string, string | undefined>) {
+const stageReapOutcomes = new Set([
+  "unverified-record", "unexpected-helper-image", "owner-unverifiable", "owner-identity-mismatch",
+  "owner-still-running", "child-already-exited", "child-unverifiable", "child-identity-mismatch",
+  "termination-refused", "termination-requested", "reaped",
+]);
+const retiredReapOutcomes = new Set(["child-already-exited", "child-identity-mismatch", "reaped"]);
+
+/** Owner-scoped recovery is best effort and never waits on the broker's main thread. */
+export async function reapOrphanStageChildren(root: string, executable?: string, ownerKind: StageProcessRecord["ownerKind"] = "manager",
+  managerId?: string, env?: Record<string, string | undefined>): Promise<void> {
+  try {
+    const legacy = await readStageProcessRecord(orphanStagePidsPath(root));
+    if (Array.isArray(legacy)) {
+      for (const pid of legacy.slice(0, STAGE_REAP_MAX_RECORDS)) stageReapLog("legacy-pid-unverifiable", undefined, isStagePid(pid) ? pid : undefined);
+      if (legacy.length > STAGE_REAP_MAX_RECORDS) stageReapLog("legacy-record-limit");
+    } else stageReapLog("legacy-record-unverifiable");
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "ENOENT") stageReapLog("legacy-record-unreadable");
+  }
+  if (!executable || process.platform !== "win32") return;
+
+  const directory = stageProcessDirectory(root);
+  const candidates: Array<{ record: StageProcessRecord; path: string }> = [];
+  try {
+    let scanned = 0;
+    for await (const entry of await opendir(directory)) {
+      if (++scanned > STAGE_REAP_MAX_FILES || candidates.length >= STAGE_REAP_MAX_RECORDS) {
+        stageReapLog("record-scan-limit");
+        break;
+      }
+      if (!entry.isFile() || !entry.name.startsWith(`${ownerKind}-`) || !entry.name.endsWith(".json")) continue;
+      const path = join(directory, entry.name);
+      try {
+        const raw = await readStageProcessRecord(path) as Partial<StageProcessRecord> | null;
+        const processes = stageProcessOwnership(raw);
+        if (raw?.version !== 1 || raw.ownerKind !== ownerKind || typeof raw.managerId !== "string"
+          || !UUID_RE.test(raw.managerId) || !processes) { stageReapLog("unverified-record"); continue; }
+        const record: StageProcessRecord = { version: 1, managerId: raw.managerId, ownerKind, ...processes };
+        if (stageProcessFileName(record) !== entry.name) { stageReapLog("record-name-mismatch", record); continue; }
+        if (record.managerId === managerId) { stageReapLog("current-manager", record); continue; }
+        candidates.push({ record, path });
+      } catch { stageReapLog("record-unreadable"); }
+    }
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "ENOENT") stageReapLog("record-directory-unreadable");
+  }
+  if (candidates.length === 0) return;
+  let outcomes: unknown;
+  try { outcomes = await nativeStageReap(executable, candidates.map((entry) => entry.record), env); }
+  catch { /* A failed reaper cannot authorize any cleanup. */ }
+  for (const [index, { record, path }] of candidates.entries()) {
+    const result = Array.isArray(outcomes) && outcomes.length === candidates.length ? outcomes[index] : undefined;
+    const outcome = typeof result === "string" && stageReapOutcomes.has(result) ? result : "native-verification-unavailable";
+    stageReapLog(outcome, record);
+    if (retiredReapOutcomes.has(outcome)) await unlink(path).catch(() => {});
+  }
+}
+
+function createPersistentWindowsStageHost(executable: string, recordProcess?: (processes: StageProcessOwnership) => () => void,
+  hostEnv?: Record<string, string | undefined>) {
   let child: ChildProcessWithoutNullStreams | undefined;
-  // The pid of a helper we have told to die but have not yet confirmed exited. `failAll()` drops `child`
-  // to `undefined` as soon as a kill is issued, not when the OS confirms the process is actually gone
-  // (TerminateProcess is not instantaneous, especially mid native UIA call) -- without this, the very next
-  // `ensureChild()` can spawn a second live helper while the first is still exiting, exactly as was
-  // confirmed live on 2026-11-10 (an old helper staying alive alongside a freshly spawned one after a
-  // timeout). `ensureChild()` force-confirms this pid is gone before ever spawning its replacement.
-  let terminatingPid: number | undefined;
+  // Keep the original child handle until its exit, even after its active
+  // request queue has failed. A replacement must never signal a recycled PID.
+  let terminatingChild: ChildProcessWithoutNullStreams | undefined;
   let closed = false;
   let buffer = Buffer.alloc(0);
   let stderrTail = "";
@@ -1873,7 +2002,7 @@ function createPersistentWindowsStageHost(executable: string, trackPid?: (pid: n
    * next `ensureChild()` can confirm it is actually gone before spawning a second live helper. */
   const terminate = (target: ChildProcessWithoutNullStreams | undefined): void => {
     if (!target) return;
-    if (typeof target.pid === "number") terminatingPid = target.pid;
+    terminatingChild = target;
     target.kill();
   };
 
@@ -1944,7 +2073,7 @@ function createPersistentWindowsStageHost(executable: string, trackPid?: (pid: n
     });
   };
 
-  const parseFrames = (): void => {
+  const parseFrames = (processIdentity: (input?: unknown) => void): void => {
     while (buffer.length >= 4) {
       const length = buffer.readUInt32LE(0);
       if (length < 1 || length > MAX_NATIVE_RESPONSE_BYTES) {
@@ -1965,6 +2094,11 @@ function createPersistentWindowsStageHost(executable: string, trackPid?: (pid: n
         return;
       }
       const response = parsed as NativeStageResponse;
+      if (response.type === "stage-process-identity") {
+        processIdentity(parsed);
+        continue;
+      }
+      processIdentity();
       const requestId = typeof (response as NativeStageResponse & { requestId?: unknown }).requestId === "string"
         ? (response as NativeStageResponse & { requestId: string }).requestId : undefined;
       if (!requestId) {
@@ -2032,26 +2166,16 @@ function createPersistentWindowsStageHost(executable: string, trackPid?: (pid: n
     }
   };
 
-  /** True if `pid` is still a live process. Windows reuses pids, but this is only ever checked for the
-   * brief window right after we asked that exact pid to terminate, so a false positive here only costs
-   * one extra, harmless kill attempt on a pid that has already been recycled. */
-  const isPidAlive = (pid: number): boolean => {
-    try { process.kill(pid, 0); return true; }
-    catch { return false; }
-  };
-
   const ensureChild = (): ChildProcessWithoutNullStreams => {
     if (closed) throw new Error("Native Windows stage helper is closed.");
     if (child) return child;
     if (!existsSync(executable)) throw new Error(`The native Windows stage helper is missing at ${executable}. Reinstall or rebuild the M9R Windows runtime first.`);
-    if (terminatingPid !== undefined) {
-      // A previous helper was told to die but may not have actually exited yet. Confirm it, and force it
-      // again if needed, before a second live helper is ever spawned alongside it.
-      if (isPidAlive(terminatingPid)) {
-        process.stderr.write(`[native-stage-helper-exit] pid=${terminatingPid} had not exited before its replacement was about to spawn; forcing it down now\n`);
-        try { process.kill(terminatingPid, "SIGKILL"); } catch { /* already gone, or not killable; either way we proceed */ }
+    if (terminatingChild) {
+      if (terminatingChild.exitCode === null && terminatingChild.signalCode === null) {
+        process.stderr.write(`[native-stage-helper-exit] pid=${terminatingChild.pid} had not exited before its replacement was about to spawn; retrying via the original child handle\n`);
+        try { terminatingChild.kill("SIGKILL"); } catch { /* The child may have exited. */ }
       }
-      terminatingPid = undefined;
+      terminatingChild = undefined;
     }
     // hostEnv already gates the JS-side assertOwner() check in the enclosing manager (isAgentContext(deps.env
     // ?? process.env)); without also passing it here, the spawned helper always inherited the real process.env
@@ -2059,20 +2183,34 @@ function createPersistentWindowsStageHost(executable: string, trackPid?: (pid: n
     // process's real CLAUDECODE/CODEX_*/OPENCODE* markers even when a caller explicitly overrode deps.env to
     // avoid that. This function has no `deps` in scope -- it is a standalone top-level factory, not a closure
     // inside createWindowsDesktopStageManager -- so the override must be threaded in as its own parameter.
-    const spawned = spawn(executable, ["--desktop-stage-server"],
+    const spawned = spawn(executable, ["--desktop-stage-server", ...(recordProcess ? [String(process.pid)] : [])],
       { stdio: ["pipe", "pipe", "pipe"], windowsHide: true, env: { ...process.env, ...(hostEnv ?? {}) } });
     child = spawned;
-    trackPid?.(spawned.pid, true);
+    let awaitingIdentity = Boolean(recordProcess);
+    let removeRecord: (() => void) | undefined;
+    const processIdentity = (input?: unknown): void => {
+      if (!awaitingIdentity) return;
+      awaitingIdentity = false;
+      const processes = stageProcessOwnership(input);
+      if (!processes || processes.owner.pid !== process.pid || processes.child.pid !== spawned.pid
+        || win32.resolve(executable).toLowerCase() !== win32.normalize(processes.child.imagePath).toLowerCase()) {
+        stageReapLog("startup-identity-unverifiable", undefined, spawned.pid);
+        return;
+      }
+      removeRecord = recordProcess?.(processes);
+    };
     spawned.stdout.on("data", (chunk: Buffer | string) => {
+      if (child !== spawned) return;
       buffer = Buffer.concat([buffer, Buffer.from(chunk)]);
-      parseFrames();
+      parseFrames(processIdentity);
     });
     spawned.stderr.on("data", (chunk: Buffer | string) => {
       stderrTail = `${stderrTail}${Buffer.from(chunk).toString("utf8")}`.slice(-8_192);
     });
     spawned.once("close", () => {
-      if (terminatingPid === spawned.pid) terminatingPid = undefined;
-      trackPid?.(spawned.pid, false);
+      if (terminatingChild === spawned) terminatingChild = undefined;
+      processIdentity();
+      removeRecord?.();
     });
     spawned.once("error", (error) => failAll(error,
       (request) => notDispatchedError(request, `Native Windows desktop-stage operation “${request.operation}” was not dispatched because the helper could not be started.`),

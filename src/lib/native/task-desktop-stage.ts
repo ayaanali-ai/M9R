@@ -361,7 +361,7 @@ export function createTaskDesktopStageService(input: {
   };
   const stageDeps = { nativeHostPath: existsSync(bundledHost) ? bundledHost : undefined, taskActive, ...input.stage, root, terminal: true };
   const ownsManager = !input.manager;
-  const manager = input.manager ?? createWindowsDesktopStageManager({ ...stageDeps, sharedWindowFence: input.mutationFence });
+  const manager = input.manager ?? createWindowsDesktopStageManager({ ...stageDeps, stageProcessOwner: "broker", sharedWindowFence: input.mutationFence });
   let nativeStageWarmPromise: Promise<void> | undefined;
   const warmNativeStageHost = (): Promise<void> => {
     if (isAgentContext(stageDeps.env ?? process.env)) return Promise.resolve();
