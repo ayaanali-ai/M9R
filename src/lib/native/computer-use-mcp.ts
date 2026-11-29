@@ -201,6 +201,7 @@ interface DesktopControl {
   depth?: number;
   role?: string;
   label?: string;
+  labelSource?: string;
   enabled?: boolean;
   selected?: boolean;
   actions?: string[];
@@ -1091,6 +1092,7 @@ export function registerComputerUseTools(server: McpServer, deps: ComputerUseMcp
         ...(Number.isSafeInteger(element.depth) && (element.depth as number) >= 0 ? { depth: element.depth as number } : {}),
         ...(typeof element.role === "string" ? { role: element.role.slice(0, 80) } : {}),
         ...(typeof element.label === "string" ? { label: element.label.slice(0, 160) } : {}),
+        ...(typeof element.labelSource === "string" ? { labelSource: element.labelSource.slice(0, 40) } : {}),
         ...(typeof element.enabled === "boolean" ? { enabled: element.enabled } : {}),
         ...(typeof element.selected === "boolean" ? { selected: element.selected } : {}),
         ...(actions.length ? { actions } : {}),
@@ -1204,8 +1206,9 @@ export function registerComputerUseTools(server: McpServer, deps: ComputerUseMcp
       fingerprint,
       ...(mutationRevision === undefined ? {} : { mutationRevision }),
     });
-    const publicElements = structuredControls.map(({ ref, parentRef, depth, role, label, enabled, selected, actions, canReplaceValue, rect }) => ({
+    const publicElements = structuredControls.map(({ ref, parentRef, depth, role, label, labelSource, enabled, selected, actions, canReplaceValue, rect }) => ({
       ref, ...(parentRef ? { parentRef } : {}), ...(depth !== undefined ? { depth } : {}), ...(role ? { role } : {}), ...(label ? { label } : {}),
+      ...(labelSource ? { labelSource } : {}),
       ...(!label ? { unlabeled: true } : {}),
       ...(enabled !== undefined ? { enabled } : {}), ...(selected !== undefined ? { selected } : {}), ...(actions ? { actions } : {}),
       ...(canReplaceValue ? { canReplaceValue: true } : {}),
@@ -1225,6 +1228,7 @@ export function registerComputerUseTools(server: McpServer, deps: ComputerUseMcp
           ...(Number.isSafeInteger(element.depth) && (element.depth as number) >= 0 ? { depth: element.depth as number } : {}),
           ...(typeof element.role === "string" ? { role: element.role.slice(0, 80) } : {}),
           ...(typeof element.label === "string" ? { label: element.label.slice(0, 160) } : {}),
+          ...(typeof element.labelSource === "string" ? { labelSource: element.labelSource.slice(0, 40) } : {}),
           ...(typeof element.enabled === "boolean" ? { enabled: element.enabled } : {}),
           ...(typeof element.selected === "boolean" ? { selected: element.selected } : {}),
           ...(Array.isArray(element.actions) ? { actions: element.actions.filter((action): action is string => typeof action === "string").slice(0, 16).map((action) => action.slice(0, 40)) } : {}),
@@ -1270,6 +1274,7 @@ export function registerComputerUseTools(server: McpServer, deps: ComputerUseMcp
       ...(control.depth !== undefined ? { depth: control.depth } : {}),
       ...(control.role ? { role: control.role } : {}),
       ...(control.label ? { label: control.label } : {}),
+      ...(control.labelSource ? { labelSource: control.labelSource } : {}),
       ...(!control.label ? { unlabeled: true } : {}),
       ...(control.enabled !== undefined ? { enabled: control.enabled } : {}),
       ...(control.selected !== undefined ? { selected: control.selected } : {}),

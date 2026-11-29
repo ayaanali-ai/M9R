@@ -254,6 +254,7 @@ export interface CuaStageStructure {
     depth?: number;
     role?: string;
     label?: string;
+    labelSource?: NativeWindowStructureElement["labelSource"];
     enabled?: boolean;
     selected?: boolean;
     focused?: boolean;
@@ -509,6 +510,15 @@ function normalizeAccessibleLabel(value: string | undefined, maxLength = 160): s
   if (typeof value !== "string") return undefined;
   const normalized = value.replace(/\s+/g, " ").trim();
   return normalized ? normalized.slice(0, maxLength) : undefined;
+}
+
+function humanizeAutomationId(value: string): string | undefined {
+  const raw = value.trim();
+  if (!raw || /^[{(]?[0-9a-f]{8}-[0-9a-f-]{27,}[)}]?$/i.test(raw)) return undefined;
+  const words = raw.replace(/([a-z0-9])([A-Z])/g, "$1 $2").replace(/[_.-]+/g, " ")
+    .replace(/\b\d{4,}\b/g, " ").replace(/\s+/g, " ").trim();
+  if (!/[a-z]{2}/i.test(words) || words.length > 120) return undefined;
+  return normalizeAccessibleLabel(words);
 }
 
 function aggregateDesktopCoverage(windows: readonly CuaDesktopStructureWindow[]): CuaContentCoverage {
@@ -2042,14 +2052,30 @@ async function driverInputAction(name: string, args: Record<string, unknown>, fa
           ...(element.actions?.readValue ? ["read_value"] : []),
           ...(element.actions?.scroll ? ["scroll"] : []),
         ];
+        const nativeLabel = normalizeAccessibleLabel(element.label);
+        const automationLabel = nativeLabel ? undefined : humanizeAutomationId(element.automationId);
+        const resolvedLabel = nativeLabel ?? automationLabel;
+        const labelSource = nativeLabel ? element.labelSource ?? "uia-name"
+          : automationLabel ? "automation-id" : "unavailable";
         const mapped = {
           elementToken: element.ref, elementIndex: BigInt(index),
           ...(parentIndex !== undefined ? { parentIndex } : {}),
-          depth: element.depth, role: element.role, label: normalizeAccessibleLabel(element.label) ?? "", enabled: element.enabled, actions,
+          depth: element.depth, role: element.role, label: resolvedLabel ?? "", enabled: element.enabled, actions,
           frame: { x: element.rect.x, y: element.rect.y, w: element.rect.width, h: element.rect.height },
         } as unknown as CuaWindowElement;
-        return { native: element, mapped };
+        return { native: element, mapped, resolvedLabel, labelSource };
       });
+      for (const item of elements) {
+        if (item.resolvedLabel) continue;
+        const textChildren = elements.filter((candidate) => candidate.mapped.parentIndex === item.mapped.elementIndex
+          && /^(?:text|image)$/i.test(candidate.native.role)
+          && Boolean(normalizeAccessibleLabel(candidate.native.label)));
+        if (textChildren.length === 1) {
+          item.resolvedLabel = normalizeAccessibleLabel(textChildren[0]!.native.label);
+          item.labelSource = item.resolvedLabel ? "single-text-child" : "unavailable";
+          item.mapped.label = item.resolvedLabel ?? "";
+        }
+      }
       pushObservationGeneration(observedElements, observationKey, new Map(elements.map(({ native, mapped }) => [native.ref, mapped])));
       pushObservationGeneration(nativeObservedElements, observationKey, new Map(structure.elements.map((element) => [element.ref, element])));
       nativeObservedComplete.set(observationKey, structure.status === "complete" && !structure.truncated);
@@ -2118,8 +2144,8 @@ async function driverInputAction(name: string, args: Record<string, unknown>, fa
         capturedAt: frame.capturedAt ?? now().toISOString(), screenRect: bounds,
         ...(stage.appId ? { appName: win32.basename(stage.appId) } : {}),
         ...(stage.roomWindowId ? { windowRef: stage.roomWindowId } : {}),
-        elements: elements.map(({ native, mapped }) => ({
-          ref: native.ref, depth: native.depth, role: native.role, label: normalizeAccessibleLabel(native.label) ?? "", enabled: native.enabled, focused: native.focused,
+        elements: elements.map(({ native, mapped, resolvedLabel, labelSource }) => ({
+          ref: native.ref, depth: native.depth, role: native.role, label: resolvedLabel ?? "", labelSource, enabled: native.enabled, focused: native.focused,
           ...(mapped.parentIndex !== undefined && refs.has(mapped.parentIndex) ? { parentRef: refs.get(mapped.parentIndex)! } : {}),
           ...(native.childrenTruncated ? { childrenTruncated: true } : {}),
           ...(typeof native.selected === "boolean" ? { selected: native.selected } : {}),

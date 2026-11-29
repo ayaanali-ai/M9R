@@ -168,6 +168,7 @@ export interface NativeDesktopStructure {
 
 export interface NativeWindowStructureElement extends NativeDesktopStructureElement {
   childrenTruncated?: true;
+  labelSource?: "uia-name" | "labeled-by" | "full-description" | "help-text" | "legacy-name" | "legacy-description" | "automation-id" | "single-text-child" | "unavailable";
   /** SelectionItem state, or on/off Toggle state; null/absent is unknown. */
   selected?: boolean | null;
   ref: string;

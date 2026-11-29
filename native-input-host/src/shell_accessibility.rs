@@ -9,14 +9,15 @@ use windows::Win32::{
     },
     UI::Accessibility::{
         CUIAutomation8, IUIAutomation, IUIAutomation2, IUIAutomationCacheRequest,
-        IUIAutomationElement, IUIAutomationInvokePattern, IUIAutomationLegacyIAccessiblePattern,
+        IUIAutomationElement, IUIAutomationElement6, IUIAutomationInvokePattern, IUIAutomationLegacyIAccessiblePattern,
         IUIAutomationScrollPattern, IUIAutomationSelectionItemPattern, IUIAutomationTogglePattern,
         IUIAutomationTreeWalker, IUIAutomationValuePattern, UIA_AutomationIdPropertyId,
         UIA_BoundingRectanglePropertyId, UIA_ButtonControlTypeId, UIA_CheckBoxControlTypeId,
         UIA_ClassNamePropertyId, UIA_ComboBoxControlTypeId, UIA_ControlTypePropertyId,
         UIA_EditControlTypeId, UIA_HasKeyboardFocusPropertyId, UIA_HyperlinkControlTypeId,
         UIA_InvokePatternId, UIA_IsControlElementPropertyId, UIA_IsEnabledPropertyId,
-        UIA_IsOffscreenPropertyId, UIA_IsPasswordPropertyId, UIA_LegacyIAccessibleDefaultActionPropertyId,
+        UIA_IsOffscreenPropertyId, UIA_IsPasswordPropertyId, UIA_LabeledByPropertyId, UIA_HelpTextPropertyId,
+        UIA_FullDescriptionPropertyId, UIA_LegacyIAccessibleDefaultActionPropertyId,
         UIA_LegacyIAccessiblePatternId, UIA_ListControlTypeId, UIA_ListItemControlTypeId,
         UIA_LocalizedControlTypePropertyId, UIA_MenuItemControlTypeId, UIA_NamePropertyId,
         UIA_RadioButtonControlTypeId, UIA_ScrollHorizontalScrollPercentPropertyId,
@@ -69,6 +70,9 @@ fn build_structure_cache_request(
         UIA_IsOffscreenPropertyId,
         UIA_BoundingRectanglePropertyId,
         UIA_NamePropertyId,
+        UIA_HelpTextPropertyId,
+        UIA_FullDescriptionPropertyId,
+        UIA_LabeledByPropertyId,
         UIA_ControlTypePropertyId,
         UIA_LocalizedControlTypePropertyId,
         UIA_ClassNamePropertyId,
@@ -596,10 +600,33 @@ fn walk_window_element(
     let visible = rect
         .as_ref()
         .is_some_and(|r| r.right > r.left && r.bottom > r.top);
-    let label = unsafe { element.CachedName() }
+    let uia_name = unsafe { element.CachedName() }
         .ok()
         .map(|v| v.to_string())
         .unwrap_or_default();
+    let labeled_by = unsafe { element.CachedLabeledBy() }.ok()
+        .and_then(|label| unsafe { label.CachedName() }.ok())
+        .map(|value| value.to_string()).unwrap_or_default();
+    let full_description = unsafe { element.cast::<IUIAutomationElement6>() }.ok()
+        .and_then(|element6| unsafe { element6.CachedFullDescription() }.ok())
+        .map(|value| value.to_string()).unwrap_or_default();
+    let help_text = unsafe { element.CachedHelpText() }.ok()
+        .map(|value| value.to_string()).unwrap_or_default();
+    let legacy_pattern = unsafe { element.GetCachedPatternAs::<IUIAutomationLegacyIAccessiblePattern>(UIA_LegacyIAccessiblePatternId) }.ok();
+    let legacy_name = legacy_pattern.as_ref().and_then(|pattern| unsafe { pattern.CachedName() }.ok())
+        .map(|value| value.to_string()).unwrap_or_default();
+    let legacy_description = legacy_pattern.as_ref().and_then(|pattern| unsafe { pattern.CachedDescription() }.ok())
+        .map(|value| value.to_string()).unwrap_or_default();
+    let (label, label_source) = [
+        ("uia-name", uia_name),
+        ("labeled-by", labeled_by),
+        ("full-description", full_description),
+        ("help-text", help_text),
+        ("legacy-name", legacy_name),
+        ("legacy-description", legacy_description),
+    ].into_iter().find(|(_, value)| !value.trim().is_empty())
+      .map(|(source, value)| (value, source))
+      .unwrap_or_else(|| (String::new(), "unavailable"));
     let control_type = unsafe { element.CachedControlType() }.ok();
     let localized_role = if control_type.and_then(canonical_control_type_name).is_none() {
         unsafe { element.CachedLocalizedControlType() }.ok().map(|value| value.to_string())
@@ -634,8 +661,7 @@ fn walk_window_element(
                 .and_then(|state| match state.0 { 0 => Some(false), 1 => Some(true), _ => None }));
         let supports_toggle = unsafe { element.GetCachedPatternAs::<IUIAutomationTogglePattern>(UIA_TogglePatternId) }
             .is_ok();
-        let supports_legacy = unsafe { element.GetCachedPatternAs::<IUIAutomationLegacyIAccessiblePattern>(UIA_LegacyIAccessiblePatternId) }
-            .ok()
+        let supports_legacy = legacy_pattern.as_ref()
             .and_then(|pattern| unsafe { pattern.CachedDefaultAction() }.ok())
             .is_some_and(|action| !action.to_string().trim().is_empty());
         let value_pattern = unsafe { element.GetCachedPatternAs::<IUIAutomationValuePattern>(UIA_ValuePatternId) }
@@ -662,6 +688,7 @@ fn walk_window_element(
             "ref": format!("window-ui-element-{}-{}", snapshot_id, next_ref),
             "path": path,
             "label": truncate_text(&label, 160),
+            "labelSource": label_source,
             "role": truncate_text(&role, 80),
             "className": truncate_text(&class_name, 120),
             "automationId": truncate_text(&automation_id, 256),
