@@ -3481,6 +3481,7 @@ export async function run(argv: string[], deps: CliDeps): Promise<number> {
     case "uninstall":
     case "send":
     case "pill-send":
+    case "pill-send-to":
     case "pill-decide":
     case "pill-note":
     case "pill-model":

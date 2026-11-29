@@ -26,7 +26,7 @@ import type { MultiplayerDispatchFence } from "./multiplayer-dispatch-fence";
 import { DEFAULT_BROKER_PORT } from "./web-broker-paths";
 import { isStageAppReference } from "./task-stage-apps";
 import { startOwnerPipe, type OwnerPipeRequest } from "./owner-pipe";
-import type { WebUiBridge } from "./web-ui-bridge";
+import { parseUiMessage, type WebUiBridge } from "./web-ui-bridge";
 import { canQueue } from "./codex-delivery-core";
 import { MAX_AGENT_REPLY_DEPTH, normalizeHandle } from "./inbox-core";
 import { createProtocolLedger, MAX_AWARE_PROTOCOL_FRAMES, type ProtocolMessage, type ProtocolMessageType } from "../../../packages/web-protocol-placeholder/src/index";
@@ -376,6 +376,9 @@ export function applyAgentMcpStoreMutation(
         replyDepth,
         ...(parent ? { standingRuleApplies: true, parentTaskId: parent.id } : {}),
       });
+      if (result.existingBroadcastAssignment) {
+        return { status: 409, body: { ok: false, error: `@${to} already holds owner assignment ${result.task.id} for this request. Use m9r_team_message to coordinate the shared task.` } };
+      }
       if (result.created && canQueue(result.task)) store.setDelivery(result.task.id, { state: "deferred" });
       return { status: 200, body: { ok: true, taskId: result.task.id, created: result.created } };
     }
@@ -593,12 +596,13 @@ export async function startWebBroker(options: WebBrokerServerOptions): Promise<{
       const keys = Object.keys(body);
       let message: unknown;
       if (request.path === "/web/ui/command") {
-        if (keys.some((key) => !["text", "context", "requestId"].includes(key)) || typeof body.text !== "string" || !body.text.trim() || body.text.length > 4_000
+        if (keys.some((key) => !["text", "context", "requestId", "recipients"].includes(key))
           || (body.requestId !== undefined && (typeof body.requestId !== "string" || !/^[a-zA-Z0-9._:-]{1,128}$/.test(body.requestId)))
           || (body.context !== undefined && (typeof body.context !== "object" || body.context === null || Array.isArray(body.context)))) {
           return ownerReply(false, { error: "desktop pill command is invalid" });
         }
-        message = { type: "ui-command", text: body.text, context: body.context ?? {}, ...(body.requestId ? { requestId: body.requestId } : {}) };
+        message = { ...body, type: "ui-command", context: body.context ?? {} };
+        if (!parseUiMessage(message)) return ownerReply(false, { error: "desktop pill command is invalid" });
       } else if (request.path === "/web/ui/approve" || request.path === "/web/ui/deny") {
         if (keys.length !== 1 || typeof body.id !== "string" || !body.id || body.id.length > 128) return ownerReply(false, { error: "desktop pill approval ID is invalid" });
         message = { type: request.path.endsWith("/approve") ? "ui-approve" : "ui-deny", id: body.id };

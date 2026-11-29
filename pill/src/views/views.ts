@@ -27,7 +27,7 @@ export interface ViewActions {
   /** approvalId defaults to the oldest pending approval; pass it explicitly when more than one
    * card can be on screen at once (the chat log can show several at a time). */
   decide(d: "allow" | "deny" | "allow_day", approvalId?: string): void;
-  send(text: string): Promise<string | void>;
+  send(text: string, recipients?: readonly string[]): Promise<string | void>;
   /** Present only when the host can save to shared memory (the in-page pill). */
   saveMemory?(text: string): Promise<void>;
   dismissTask?(taskId: string): Promise<void>;

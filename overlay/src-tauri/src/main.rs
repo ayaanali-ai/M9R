@@ -797,14 +797,17 @@ fn plain_id(s: &str) -> bool {
 /// recipient selection and the managed provider lifecycle; the pill never
 /// parses mentions or launches a provider-specific route itself.
 #[tauri::command]
-async fn send_message(text: String) -> Result<String, String> {
+async fn send_message(text: String, recipients: Option<Vec<String>>) -> Result<String, String> {
     if text.trim().is_empty() || text.chars().count() > 4000 {
         return Err("That message is empty or too long.".into());
     }
     let engine = find_engine().ok_or("The M9R engine was not found. Run setup again.")?;
-    tauri::async_runtime::spawn_blocking(move || engine_call(&engine, &["pill-send", &text]))
-        .await
-        .map_err(|e| e.to_string())?
+    tauri::async_runtime::spawn_blocking(move || match recipients.filter(|handles| !handles.is_empty()) {
+        Some(handles) => engine_call(&engine, &["pill-send-to", &handles.join(","), &text]),
+        None => engine_call(&engine, &["pill-send", &text]),
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 /// Persists and applies a provider-reported model through the resident owner

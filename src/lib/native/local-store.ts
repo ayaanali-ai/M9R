@@ -73,6 +73,33 @@ function setCoordinationCompletion(task: Task, completion: "pending" | "accepted
   if (task.coordination) task.coordination = { ...task.coordination, completion };
 }
 
+function isLiveAssignment(task: Task, at: number): boolean {
+  return canQueue(task) && isFreshInboxTask(task.createdAt, at)
+    && !task.resultSummary && !task.logicalContext?.supersededByTaskId
+    && !["completed", "canceled", "failed", "paused"].includes(task.receipt?.state ?? "")
+    && !["done", "failed"].includes(task.delivery?.state ?? "")
+    && !["completed", "failed"].includes(task.lifecycle?.state ?? "")
+    && !["completed", "failed"].includes(task.coordination?.completion ?? "");
+}
+
+function unfinishedAssignment(state: StoreState, parent: Task, at: number): string | undefined {
+  const session = parent.targetSession ?? parent.deliveredSession ?? parent.delivery?.threadId;
+  const rootIds = new Set([parent.id]);
+  if (parent.broadcastId) {
+    for (const task of state.tasks) {
+      if (task.broadcastId === parent.broadcastId && task.origin === "human_typed" && task.from === "you") rootIds.add(task.id);
+    }
+  }
+  const child = session && state.tasks.find((task) => task.origin === "agent_initiated" && !task.replyToTaskId
+    && task.fromSession === session && task.from === parent.to && isLiveAssignment(task, at)
+    && (task.a2a ? task.a2a.kind === "delegate" && task.a2a.taskId && rootIds.has(task.a2a.taskId) : task.parentTaskId === parent.id));
+  if (child) return child.id;
+  const context = state.multiplayerTaskContexts[parent.id];
+  if (!context || context.state === "completed" || context.state === "canceled") return undefined;
+  return context.assignments.find((assignment) => assignment.planRevision === context.planRevision
+    && (assignment.status === "proposed" || assignment.status === "claimed"))?.assignmentId;
+}
+
 function receiptStateForDelivery(task: Task, state: TaskDelivery["state"]): TaskReceiptState {
   if (state === "sending") return "dispatched";
   if (state === "queued") return "provider_received";
@@ -1345,7 +1372,7 @@ export function createLocalStore(root: string, deps: LocalStoreDeps = {}) {
     },
 
     /** Same idempotency key for the same recipient returns the existing task, so a repeated send delivers once. */
-    addTask(input: NewTaskInput): { task: Task; created: boolean } {
+    addTask(input: NewTaskInput): { task: Task; created: boolean; existingBroadcastAssignment?: boolean } {
       const scopedCwd = projectCwd(root, input.cwd);
       const { cwd: _ignoredInstallCwd, ...inputWithoutCwd } = input;
       const normalizedInput = {
@@ -1356,6 +1383,22 @@ export function createLocalStore(root: string, deps: LocalStoreDeps = {}) {
         to: normalizeHandle(input.to),
       };
       return update((s) => {
+        if (normalizedInput.origin === "agent_initiated" && normalizedInput.idempotencyKey.startsWith("mcp:")
+          && normalizedInput.parentTaskId && normalizedInput.fromSession) {
+          const parent = s.tasks.find((task) => task.id === normalizedInput.parentTaskId);
+          const room = normalizedInput.fromSession.startsWith("web-");
+          const handle = (value: string) => room ? normalizeHandle(value).replace(/^web-/, "") : normalizeHandle(value);
+          if (parent?.broadcastId && parent.from === "you" && parent.origin === "human_typed"
+            && handle(parent.to) === handle(normalizedInput.from)
+            && (parent.targetSession ?? parent.deliveredSession ?? parent.delivery?.threadId) === normalizedInput.fromSession) {
+            const recipient = handle(normalizedInput.to);
+            const at = now().getTime();
+            const existingAssignment = s.tasks.find((task) => task.broadcastId === parent.broadcastId
+              && task.from === "you" && task.origin === "human_typed" && handle(task.to) === recipient
+              && isLiveAssignment(task, at));
+            if (existingAssignment) return { task: existingAssignment, created: false, existingBroadcastAssignment: true };
+          }
+        }
         const existing = findByIdempotencyKey(s.tasks, normalizedInput.to, normalizedInput.idempotencyKey);
         // Idempotency dedup exists to collapse an accidental double-submit (a retried network
         // call sending the identical request twice within moments), not to permanently block a
@@ -3075,8 +3118,11 @@ export function createLocalStore(root: string, deps: LocalStoreDeps = {}) {
         if (!t) return undefined;
         if (t.receipt?.state === "completed" || t.receipt?.state === "canceled" || t.receipt?.state === "paused" || t.receipt?.state === "failed" || t.delivery?.state === "failed" || t.lifecycle?.state === "failed") return t;
         const clean = redactSecrets(summary.trim());
-        const at = now().toISOString();
-        const report = taskCompletionReport(clean, completionReport);
+        const timestamp = now();
+        const at = timestamp.toISOString();
+        let report = taskCompletionReport(clean, completionReport);
+        const unfinished = report.status === "completed" ? unfinishedAssignment(s, t, timestamp.getTime()) : undefined;
+        if (unfinished) report = { status: "incomplete", remainingWork: [`Wait for assignment ${unfinished} and verify its outcome.`] };
         t.completion = { ...report, summary: clean.slice(0, MAX_RESULT_SUMMARY_CHARS), updatedAt: at };
         if (report.status === "incomplete") {
           t.logicalContext ??= nextLogicalTaskContext(t);
@@ -3329,6 +3375,10 @@ export function createLocalStore(root: string, deps: LocalStoreDeps = {}) {
         }
         if (s.computerOperations.some((operation) => operation.taskId === id && operation.state === "running")) {
           return { ok: false, error: `Task ${id} still has an in-flight computer action; reconcile its receipt before completion.` };
+        }
+        const unfinished = report.status === "completed" ? unfinishedAssignment(s, task, now().getTime()) : undefined;
+        if (unfinished) {
+          return { ok: false, error: `Task ${id} still depends on assignment ${unfinished}. Wait for its result or report the remaining work as incomplete.` };
         }
         if (task.targetSession && task.targetSession === identity.sessionId) task.deliveredSession = identity.sessionId;
         const at = now().toISOString();

@@ -475,12 +475,10 @@ export function buildPrompt(actions: ViewActions, onHeightChange: () => void): V
   async function submit() {
     const typed = input.value.trim();
     if (!typed || sending || dictation?.listening) return;
-    // The logos are the address. A message that already names agents with @ keeps the owner's own routing.
-    const to = recipients();
-    const addressed = /(^|\s)@[A-Za-z0-9-]/.test(typed) || to.length === 0 ? typed : `${to.map((t) => `@${t.name}`).join(" ")} ${typed}`;
+    const to = recipients().map((task) => task.name);
     // Agents run on this machine, so a path is all they need to open the file.
     const files = State.pendingFiles;
-    const text = files.length ? `${addressed}${ATTACHED}${files.map((f) => f.path ?? f.name).join("\n")}` : addressed;
+    const text = files.length ? `${typed}${ATTACHED}${files.map((f) => f.path ?? f.name).join("\n")}` : typed;
     State.pendingFiles = [];
     syncFiles();
     input.value = "";
@@ -492,7 +490,7 @@ export function buildPrompt(actions: ViewActions, onHeightChange: () => void): V
     State.notify();
     onHeightChange();
     try {
-      await actions.send(text);
+      await actions.send(text, to);
       outgoing.delivery = "accepted";
     } catch (err) {
       if (outgoing.delivery === "accepted") return;

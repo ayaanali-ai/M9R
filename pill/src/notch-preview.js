@@ -84,7 +84,7 @@ $("form").onsubmit = async event => {
     input.disabled = true;
     sendStatus.textContent = "Sending…";
     try {
-      await host.send(addressMessage(draft, [...selected]));
+      await host.send(draft.trim(), [...selected]);
       input.value = "";
       sessionStorage.removeItem(draftKey);
       sendStatus.textContent = "Accepted";

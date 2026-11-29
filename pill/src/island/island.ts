@@ -296,7 +296,7 @@ export class Island {
         State.notify();
       },
       decide: (d, approvalId) => this.decide(d, approvalId),
-      send: (text) => this.transport.send(text),
+      send: (text, recipients) => this.transport.send(text, recipients),
       canAllowForADay: () => this.transport.capabilities?.allowForADay === true,
       dictation: this.transport.capabilities?.dictation
         ? () => this.transport.createDictationEnvironment?.() ?? browserSpeechEnv(() => this.transport.openMicSetup?.())

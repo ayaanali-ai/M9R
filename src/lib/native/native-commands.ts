@@ -916,12 +916,14 @@ async function runDesktopPillOwnerRequest(io: NativeIo, path: string, body: Reco
 }
 
 /** Route a desktop-pill message directly to the owner broker's UI bridge. */
-export function runPillSend(io: NativeIo, text: string): Promise<number> {
+export function runPillSend(io: NativeIo, text: string, recipients?: readonly string[]): Promise<number> {
   const message = text.trim();
   if (!message) { io.err("The desktop pill message is empty."); return Promise.resolve(1); }
   // Keep retries idempotent at the owner boundary. The id is transport-only;
   // it is never rendered, added to an M9R task, or sent to the provider.
-  return runDesktopPillOwnerRequest(io, "/web/ui/command", { text: message, context: {}, requestId: randomUUID() }, "message");
+  return runDesktopPillOwnerRequest(io, "/web/ui/command", {
+    text: message, context: {}, requestId: randomUUID(), ...(recipients?.length ? { recipients } : {}),
+  }, "message");
 }
 
 export function runPillDecision(io: NativeIo, approvalId: string, decision: string): Promise<number> {
@@ -1104,6 +1106,7 @@ export async function runNativeCommand(command: string, rest: string[], io: Nati
   if (command === "cloud") return runCloud(io, positionals, value("--url"));
   if (command === "send") return runSend(io, { to: positionals[0] ?? "", text: positionals.slice(1).join(" "), from: value("--from"), key: value("--key"), session: value("--session") });
   if (command === "pill-send") return runPillSend(io, rest.join(" "));
+  if (command === "pill-send-to") return runPillSend(io, rest.slice(1).join(" "), (rest[0] ?? "").split(","));
   if (command === "pill-decide") return runPillDecision(io, rest[0] ?? "", rest[1] ?? "");
   if (command === "pill-note") return runPillNote(io, rest.join(" "));
   if (command === "pill-work-mode") {

@@ -34,9 +34,9 @@ export interface PillTransport {
   linkSession?(offer: LinkOffer, toSession: string): Promise<void>;
   /** Starts delivering snapshots. The first call should arrive promptly with the current state. */
   subscribe(listener: (snapshot: PillSnapshot) => void): void | (() => void);
-  /** Owner typed a message; `@handle` mentions inside it address agents. */
+  /** Owner typed a message. Explicit @mentions override the composer selection. */
   /** May resolve to a short confirmation to show in the thread. Rejects with a sentence the owner can read. */
-  send(text: string): Promise<string | void>;
+  send(text: string, recipients?: readonly string[]): Promise<string | void>;
   decide(approvalId: string, decision: Decision): Promise<void>;
   /** Saves a reply to the team's shared memory. Only with `capabilities.saveMemory`. */
   saveMemory?(text: string): Promise<void>;
@@ -146,8 +146,8 @@ export function createMockTransport(): PillTransport {
     async checkForUpdate() { return params.has("update") ? "9.9.9" : null; },
     async applyUpdate() { /* dev mock: nothing to actually apply */ },
     subscribe(l) { listener = l; setTimeout(push, 0); },
-    async send(text) {
-      const target = /@(\w+)/.exec(text)?.[1] ?? "claude";
+    async send(text, recipients) {
+      const target = /@(\w+)/.exec(text)?.[1] ?? recipients?.[0] ?? "claude";
       snap.thread.push({ id: `t${snap.thread.length + 1}`, from: target, text: agentAck() });
       const agent = snap.agents.find((a) => a.handle === target);
       if (agent) { agent.state = "working"; agent.activity.push("Working on your message"); }

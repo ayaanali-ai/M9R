@@ -1029,6 +1029,9 @@ export function createM9rMcpServer(deps: McpServerDeps): McpServer {
           replyDepth,
           ...(parent ? { standingRuleApplies: true, parentTaskId: parent.id } : {}),
         });
+        if (result.existingBroadcastAssignment) {
+          throw new Error(`@${to} already holds owner assignment ${result.task.id} for this request. Use m9r_team_message to coordinate the shared task.`);
+        }
         if (result.created && canQueue(result.task)) deps.store.setDelivery(result.task.id, { state: "deferred" });
         taskId = result.task.id;
         created = result.created;

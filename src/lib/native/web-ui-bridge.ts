@@ -210,7 +210,7 @@ export interface UiState { type: "ui-state"; agents: UiAgent[]; thread: UiThread
 export interface UiPageContext { url?: string; title?: string; selection?: string }
 export type UiInbound =
   | { type: "ui-work-mode"; mode: OwnerWorkMode }
-  | { type: "ui-command"; text: string; context: UiPageContext; requestId?: string }
+  | { type: "ui-command"; text: string; context: UiPageContext; requestId?: string; recipients?: string[] }
   | { type: "ui-approve" | "ui-deny"; id: string }
   | { type: "ui-stop"; agent: string }
   | { type: "ui-stop-all" }
@@ -268,7 +268,10 @@ export function parseUiMessage(raw: unknown): UiInbound | null {
       if (typeof ctx.title === "string" && ctx.title.trim()) context.title = ctx.title.replace(/\s+/g, " ").trim().slice(0, 300);
       if (typeof ctx.selection === "string" && ctx.selection.trim()) context.selection = ctx.selection.trim().slice(0, MAX_SELECTION_CHARS);
       const requestId = typeof m.requestId === "string" && /^[a-zA-Z0-9._:-]{1,128}$/.test(m.requestId) ? m.requestId : undefined;
-      return { type: "ui-command", text: m.text.trim(), context, ...(requestId ? { requestId } : {}) };
+      if (m.recipients !== undefined && (!Array.isArray(m.recipients) || m.recipients.length < 1 || m.recipients.length > 64
+        || m.recipients.some((handle) => typeof handle !== "string" || !/^[A-Za-z][A-Za-z0-9_.-]{0,39}$/.test(handle)))) return null;
+      const recipients = Array.isArray(m.recipients) ? [...new Set(m.recipients.map((handle: string) => handle.toLowerCase()))] : undefined;
+      return { type: "ui-command", text: m.text.trim(), context, ...(requestId ? { requestId } : {}), ...(recipients ? { recipients } : {}) };
     }
     default:
       return null;
@@ -346,30 +349,21 @@ export function parseMentions(text: string): string[] {
   return out;
 }
 
-/** Words that mean the owner is naming the product/app/window, not addressing the agent ("open Claude desktop app"). */
-const PRODUCT_REFERENCE_WORDS = /^\s*(?:'s\s+)?(?:desktop|app|application|window|exe|icon|window'?s?|window titled)\b/i;
+function plainAddress(text: string, known: readonly string[]): { handle: string; instruction: string } | undefined {
+  const direct = /^\s*([A-Za-z][A-Za-z0-9_.-]{0,39})\s*(?:,|:(?=\s|$))/.exec(text);
+  const delegated = /^\s*(?:please\s+)?(?:ask|tell)\s+([A-Za-z][A-Za-z0-9_.-]{0,39})\s+to\b/i.exec(text);
+  const match = direct ?? delegated;
+  const handle = match?.[1]?.toLowerCase();
+  return match && handle && known.includes(handle) ? { handle, instruction: text.slice(match[0].length).trimStart() } : undefined;
+}
 
-/**
- * Who a message is for: every `@handle`, plus a known agent named in plain words ("take opencode with you"). Each agent appears
- * once however many times it is named, and a name inside a path, URL, email or longer word never counts -- nor does a name
- * immediately followed by a product-ish word ("open Claude desktop app"), which names the app, not the agent.
- */
-export function findAddressed(text: string, known: readonly string[]): string[] {
-  const out = parseMentions(text).filter((h) => known.includes(h));
-  for (const handle of known) {
-    if (out.includes(handle) || handle.length < 3) continue;
-    const escaped = handle.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-    const pattern = new RegExp(`(^|[^A-Za-z0-9_@./:-])${escaped}(?![A-Za-z0-9_@./:-])`, "gi");
-    let match: RegExpExecArray | null;
-    while ((match = pattern.exec(text))) {
-      const rest = text.slice(match.index + match[0].length);
-      if (!PRODUCT_REFERENCE_WORDS.test(rest)) {
-        out.push(handle);
-        break;
-      }
-    }
-  }
-  return out;
+/** Without explicit addresses, recognize only a leading direct address or an ask/tell instruction. */
+export function findAddressed(text: string, known: readonly string[], recipients?: readonly string[]): string[] {
+  const mentioned = parseMentions(text);
+  const explicit = mentioned.length ? mentioned : recipients;
+  if (explicit?.length) return explicit.filter((handle) => known.includes(handle));
+  const inferred = plainAddress(text, known);
+  return inferred ? [inferred.handle] : [];
 }
 
 /** What the agent receives: the owner's words, then the page context clearly marked as untrusted data. */
@@ -857,9 +851,16 @@ export function createWebUiBridge(options: { ownerWorkMode?: () => OwnerWorkMode
       while (seenCommandIds.size > 256) seenCommandIds.delete(seenCommandIds.keys().next().value!);
     }
     const known = sessions?.handles() ?? [];
-    const exactStop = /^\s*@([\w-]+)\s+(?:stop|pause)\s+(T[0-9]{1,12})[.!\s]*$/i.exec(message.text);
-    if (exactStop && sessions?.deliverOwnerTurn) {
-      const handle = exactStop[1]!.toLowerCase();
+    const typedMentions = parseMentions(message.text);
+    const selected = typedMentions.length ? [] : message.recipients ?? [];
+    const mentioned = typedMentions.length ? typedMentions : selected;
+    const unknown = mentioned.filter((h) => !known.includes(h) && h !== "all");
+    const everyone = mentioned.includes("all") && !known.includes("all");
+    const oneSelected = selected.length === 1 ? selected[0] : undefined;
+    const exactStop = /^\s*(?:@([\w-]+)\s+)?(?:stop|pause)\s+(T[0-9]{1,12})[.!\s]*$/i.exec(message.text);
+    const exactStopHandle = exactStop?.[1]?.toLowerCase() ?? oneSelected;
+    if (exactStop && exactStopHandle && sessions?.deliverOwnerTurn) {
+      const handle = exactStopHandle;
       const taskId = exactStop[2]!.toUpperCase();
       push({ kind: "say", agent: "you", provider: "you", to: handle, text: message.text });
       if (!known.includes(handle) || !sessions.stop(handle, taskId)) {
@@ -871,23 +872,28 @@ export function createWebUiBridge(options: { ownerWorkMode?: () => OwnerWorkMode
       return;
     }
     const control = parseOwnerControl(message.text, known);
-    if (control && known.length) {
+    if (control && known.length && !unknown.length) {
       push({ kind: "say", agent: "you", provider: "you", text: message.text });
+      const handles = !everyone && selected.length ? selected : control.handle ? [control.handle] : [];
       if (control.kind === "pause") {
-        for (const p of broker?.pendingApprovals() ?? []) if (!control.handle || p.actor === control.handle) broker?.decideApproval(p.id, "deny");
-        if (control.handle) {
-          sessions?.stop(control.handle);
-          system(`Paused @${control.handle}. M9R task state is kept; send the next instruction to redirect or continue.`, control.handle);
+        for (const p of broker?.pendingApprovals() ?? []) if (!handles.length || handles.includes(p.actor)) broker?.decideApproval(p.id, "deny");
+        if (handles.length) {
+          for (const handle of handles) {
+            sessions?.stop(handle);
+            system(`Paused @${handle}. M9R task state is kept; send the next instruction to redirect or continue.`, handle);
+          }
         } else {
           if (sessions?.pauseAll) sessions.pauseAll();
           else sessions?.stopAll();
           system(`Paused ${known.join(", ")} and withdrew anything waiting for approval. M9R task state is kept; message an agent to redirect or continue.`);
         }
-      } else if (control.handle) {
-        const resumed = sessions?.resume?.(control.handle);
-        system(resumed === false
-          ? `@${control.handle} is not paused. Send a new instruction when ready.`
-          : `Resumed @${control.handle}'s M9R control gate. Send the next instruction when ready.`, control.handle);
+      } else if (handles.length) {
+        for (const handle of handles) {
+          const resumed = sessions?.resume?.(handle);
+          system(resumed === false
+            ? `@${handle} is not paused. Send a new instruction when ready.`
+            : `Resumed @${handle}'s M9R control gate. Send the next instruction when ready.`, handle);
+        }
       } else {
         const resumed = sessions?.resume?.();
         system(resumed === false
@@ -897,17 +903,17 @@ export function createWebUiBridge(options: { ownerWorkMode?: () => OwnerWorkMode
       return;
     }
     // "@claude stop" names one agent, unlike a bare "stop" or "@all stop" (not a real handle): stop only that one.
-    const mentioned = parseMentions(message.text);
-    const unknown = mentioned.filter((h) => !known.includes(h) && h !== "all");
-    const named = mentioned.length === 1 && known.includes(mentioned[0]) ? mentioned[0] : undefined;
+    const named = mentioned.filter((handle) => known.includes(handle));
     const targetedStop = mentioned.length === 1 && /^\s*(?:please\s+)?(?:stop|halt)\s+@[\w-]+[.!\s]*$/i.test(message.text);
     if ((isStopCommand(message.text) || targetedStop) && known.length) {
       push({ kind: "say", agent: "you", provider: "you", text: message.text });
       if (unknown.length) { system(`There is no agent called @${unknown[0]} here.`); return; }
-      if (named) {
-        for (const p of broker?.pendingApprovals() ?? []) if (p.actor === named) broker?.decideApproval(p.id, "deny");
-        sessions?.stop(named);
-        system(`Paused @${named}. M9R task state is kept; send the next instruction to redirect or continue.`, named);
+      if (named.length && !everyone) {
+        for (const handle of named) {
+          for (const p of broker?.pendingApprovals() ?? []) if (p.actor === handle) broker?.decideApproval(p.id, "deny");
+          sessions?.stop(handle);
+          system(`Paused @${handle}. M9R task state is kept; send the next instruction to redirect or continue.`, handle);
+        }
         return;
       }
       // Stop pauses provider turns, and any action that was still waiting for
@@ -918,10 +924,10 @@ export function createWebUiBridge(options: { ownerWorkMode?: () => OwnerWorkMode
       system(`Paused ${known.join(", ")} and withdrew anything waiting for approval. M9R task state is kept; message any of them to redirect or continue.`);
       return;
     }
-    const everyone = mentioned.includes("all") && !known.includes("all");
-    let targets = everyone ? [...known] : findAddressed(message.text, known);
-    const intent = ownerTurnIntent(message.text);
-    const exactSteer = /^\s*@([\w-]+)\s+(?:update|change) task (T[0-9]{1,12}):/i.exec(message.text);
+    let targets = everyone ? [...known] : findAddressed(message.text, known, selected);
+    const intent = ownerTurnIntent((!mentioned.length && plainAddress(message.text, known)?.instruction) || message.text);
+    const steer = /^\s*(?:@([\w-]+)\s+)?(?:update|change) task (T[0-9]{1,12}):/i.exec(message.text);
+    const exactSteer = steer && (steer[1] || oneSelected) ? steer : null;
     const cancel = /^(?:@[\w-]+[\s,:]*)*(?:please\s+)?cancel(?: (?:the |this |current )?(?:task|work(?: item)?))?(?:\s+@[\w-]+)?[.!\s]*$/i.test(message.text);
     if (sessions?.deliverOwnerTurn && (intent === "steer" || intent === "status" || cancel)) {
       const explicit = parseMentions((/^\s*(?:@[\w-]+[\s,:]*)+/.exec(message.text)?.[0] ?? "").trim());
