@@ -1962,6 +1962,7 @@ async function driverInputAction(name: string, args: Record<string, unknown>, fa
     session: string;
     pid: number;
     windowId: bigint;
+    processGeneration?: string;
     captureFrame: () => Promise<CuaStageWindowFrame>;
     capture: () => Promise<CuaStageWindowFrame>;
     visualInputFrame: (captureId?: string) => Promise<CuaStageWindowFrame>;
@@ -2349,6 +2350,7 @@ async function driverInputAction(name: string, args: Record<string, unknown>, fa
 
     try {
       return await timingContext.run({ stageName: stage.name, afterDispatch: false, ...(verifyBrowserTab ? { verifyTarget: verifyBrowserTab } : {}) }, () => run({ driver, sdk, session, pid, windowId,
+        processGeneration: anchor.processGeneration,
         captureFrame: captureNativeFrame, capture, visualInputFrame, readStructure, elementAt, elementAtPoint: hitTarget,
         observedElementByToken, observedNativeElementByToken,
         observedNativeElements: () => nativeObservedComplete.get(observationKey)
@@ -3947,8 +3949,8 @@ async function driverInputAction(name: string, args: Record<string, unknown>, fa
   }
 
   async function clickElement(name: string, ref: string, cursorIdentity?: CuaAgentCursorIdentity,
-    options: CuaStageInputOptions & { captureOnSuccess?: boolean } = {}): Promise<CuaStageActionProof> {
-    return withRegisteredWindow(name, async ({ driver, sdk, session, pid, windowId, captureFrame, readStructure, elementByToken }) => {
+    options: CuaStageInputOptions & { captureOnSuccess?: boolean; exactBackgroundButton?: boolean } = {}): Promise<CuaStageActionProof> {
+    return withRegisteredWindow(name, async ({ driver, sdk, session, pid, windowId, processGeneration, captureFrame, readStructure, elementByToken }) => {
       const selected = await elementByToken(ref, { role: options.expectedRole, label: options.expectedLabel });
       if (!selected?.element.elementToken || selected.element.enabled === false) {
         throw new DesktopInputNotDispatchedError(options.expectedRole !== undefined || options.expectedLabel !== undefined
@@ -3971,6 +3973,11 @@ async function driverInputAction(name: string, args: Record<string, unknown>, fa
         && (selected.nativeElement.label.trim() || selected.nativeElement.automationId.trim())) {
         let semantic: Awaited<ReturnType<typeof manager.invokeWindowElement>>;
         try {
+          const exactIdentity = options.exactBackgroundButton && options.deliveryMode === "background"
+            && options.expectedRole?.toLowerCase() === "button" && options.expectedLabel?.trim()
+            && processGeneration && selected.nativeElement.runtimeId?.length
+            ? { expectedProcessGeneration: processGeneration, expectedRuntimeId: selected.nativeElement.runtimeId }
+            : {};
           semantic = await invokeWindowElementTimed(pid, windowId.toString(), {
             path: selected.nativeElement.path,
             action: "activate",
@@ -3978,6 +3985,7 @@ async function driverInputAction(name: string, args: Record<string, unknown>, fa
             expectedLabel: selected.nativeElement.label,
             expectedClassName: selected.nativeElement.className,
             expectedAutomationId: selected.nativeElement.automationId,
+            ...exactIdentity,
           });
         } catch (error) {
           if (error instanceof DesktopInputNotDispatchedError) throw error;

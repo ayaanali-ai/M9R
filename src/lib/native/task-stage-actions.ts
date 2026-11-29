@@ -388,7 +388,7 @@ export async function runTaskStageAction(driver: ReturnType<typeof createCuaStag
     case "hotkey": return popupTargeted ? driver.hotkeyPopup(name, action.keys, stageOptions({ confirmFocusForeground })!, identity)
       : desktopWide ? driver.hotkeyDesktop(name, action.keys, identity, stageOptions({ confirmFocusForeground })) : driver.hotkey(name, action.keys, identity, stageOptions({ confirmFocusForeground }));
     case "click_element": return driver.clickElement(name, action.ref, identity, stageOptions({ confirmFocusForeground, expectedRole: action.expectedRole, expectedLabel: action.expectedLabel,
-      captureOnSuccess: action.captureOnSuccess }));
+      captureOnSuccess: action.captureOnSuccess, ...(action.observationParent === "button-action" ? { exactBackgroundButton: true } : {}) }));
     case "scroll_element": return driver.scrollElement(name, action.ref, action.direction, identity,
       stageOptions({ confirmFocusForeground, expectedRole: action.expectedRole, expectedLabel: action.expectedLabel, granularity: action.granularity,
         semanticOnly: action.semanticOnly, captureOnSuccess: action.captureOnSuccess }));

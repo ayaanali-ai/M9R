@@ -178,10 +178,25 @@ pub fn handle_desktop_stage_request_with_drag_progress(value: &Value, _progress:
             }
         }
         #[cfg(windows)]
-        Some("invokeWindowElement") => {
+        Some(op @ ("invokeWindowElement" | "invokeExactWindowElement")) => {
             let result = parse_window_identity(value)
                 .map_err(crate::InputDispatchError::not_dispatched)
-                .and_then(|(_, _)| crate::shell_accessibility::invoke_window_element(value));
+                .and_then(|(pid, _)| {
+                    if op == "invokeExactWindowElement" {
+                        let expected = value["expectedProcessGeneration"].as_str().filter(|_| {
+                            value["action"] == "activate" && value["expectedRuntimeId"].is_array()
+                        });
+                        let Some(expected) = expected else {
+                            return Err(crate::InputDispatchError::not_dispatched(
+                                "The exact native activation requires a process generation and UIA runtime identity; no semantic input was sent",
+                            ));
+                        };
+                        return platform::with_matching_process_generation(pid, expected, || {
+                            crate::shell_accessibility::invoke_window_element(value)
+                        });
+                    }
+                    crate::shell_accessibility::invoke_window_element(value)
+                });
             match result {
                 Ok(semantic_action) => {
                     json!({"ok":true,"requestId":request_id,"semanticAction":semantic_action})
@@ -556,24 +571,53 @@ mod platform {
         fn GlobalFree(memory: *mut std::ffi::c_void) -> *mut std::ffi::c_void;
     }
 
-    pub(super) fn process_generation(pid: u32) -> Result<String, &'static str> {
+    struct OpenProcessHandle(*mut std::ffi::c_void);
+
+    impl Drop for OpenProcessHandle {
+        fn drop(&mut self) {
+            unsafe { CloseHandle(self.0) };
+        }
+    }
+
+    fn open_process_for_generation(pid: u32) -> Result<OpenProcessHandle, &'static str> {
         let handle = unsafe { OpenProcess(0x1000, 0, pid) }; // PROCESS_QUERY_LIMITED_INFORMATION
         if handle.is_null() {
             return Err("process generation is unavailable");
         }
+        Ok(OpenProcessHandle(handle))
+    }
+
+    fn read_process_generation(handle: &OpenProcessHandle) -> Result<String, &'static str> {
         let mut created = ProcessFileTime::default();
         let mut exited = ProcessFileTime::default();
         let mut kernel = ProcessFileTime::default();
         let mut user = ProcessFileTime::default();
         let ok =
-            unsafe { GetProcessTimes(handle, &mut created, &mut exited, &mut kernel, &mut user) };
-        unsafe {
-            CloseHandle(handle);
-        }
+            unsafe { GetProcessTimes(handle.0, &mut created, &mut exited, &mut kernel, &mut user) };
         if ok == 0 || (created.high == 0 && created.low == 0) {
             return Err("process generation is unavailable");
         }
         Ok(format!("{:08x}{:08x}", created.high, created.low))
+    }
+
+    pub(super) fn process_generation(pid: u32) -> Result<String, &'static str> {
+        read_process_generation(&open_process_for_generation(pid)?)
+    }
+
+    pub(super) fn with_matching_process_generation<T>(
+        pid: u32,
+        expected: &str,
+        run: impl FnOnce() -> Result<T, crate::InputDispatchError>,
+    ) -> Result<T, crate::InputDispatchError> {
+        let handle = open_process_for_generation(pid).map_err(crate::InputDispatchError::not_dispatched)?;
+        let actual = read_process_generation(&handle).map_err(crate::InputDispatchError::not_dispatched)?;
+        if !actual.eq_ignore_ascii_case(expected) {
+            return Err(crate::InputDispatchError::not_dispatched(
+                "The process generation changed; no semantic input was sent",
+            ));
+        }
+        // Keep the process object alive while UIA resolves and invokes the control.
+        run()
     }
 
     fn process_image_identity(pid: u32) -> Option<ProcessImageIdentity> {

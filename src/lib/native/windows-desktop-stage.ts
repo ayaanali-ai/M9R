@@ -929,7 +929,8 @@ export function createWindowsDesktopStageManager(deps: WindowsStageDependencies 
 
   async function invokeWindowElement(pid: number, windowId: string, input: {
     path: number[]; action: "activate" | "setValue" | "readValue" | "scroll"; expectedRole: string; expectedLabel: string;
-    expectedClassName: string; expectedAutomationId: string; expectedRuntimeId?: number[]; text?: string; direction?: "up" | "down" | "left" | "right";
+    expectedClassName: string; expectedAutomationId: string; expectedRuntimeId?: number[]; expectedProcessGeneration?: string;
+    text?: string; direction?: "up" | "down" | "left" | "right";
     granularity?: "small" | "large"; maxChars?: number; includeCaret?: boolean; appendedText?: string; includeEditPoint?: boolean;
   }): Promise<{ dispatched: boolean; mechanism?: string; reason?: string; valueConfirmed?: boolean;
     read?: boolean; value?: string; truncated?: boolean; redacted?: boolean;
@@ -942,6 +943,8 @@ export function createWindowsDesktopStageManager(deps: WindowsStageDependencies 
       || !input.expectedRole || (!input.expectedLabel && !input.expectedAutomationId && !input.expectedRuntimeId)
       || (input.expectedRuntimeId !== undefined && (!Array.isArray(input.expectedRuntimeId) || input.expectedRuntimeId.length < 1 || input.expectedRuntimeId.length > 128
         || input.expectedRuntimeId.some((part) => !Number.isInteger(part) || part < -2147483648 || part > 2147483647)))
+      || (input.expectedProcessGeneration !== undefined && (!/^[a-f0-9]{16}$/i.test(input.expectedProcessGeneration)
+        || input.action !== "activate" || !input.expectedRuntimeId))
       || (input.action === "setValue" && typeof input.text !== "string")
       || (input.action === "readValue" && input.maxChars !== undefined
         && (!Number.isSafeInteger(input.maxChars) || input.maxChars < 1 || input.maxChars > 4096))
@@ -949,20 +952,25 @@ export function createWindowsDesktopStageManager(deps: WindowsStageDependencies 
         || (input.granularity !== undefined && input.granularity !== "small" && input.granularity !== "large")))) {
       throw new Error("The native semantic action identity is invalid.");
     }
-    let inspected: NativeWindowStageInfo;
-    try { inspected = await inspectWindow(String(pid), windowId); }
-    catch (error) {
-      throw new DesktopInputNotDispatchedError(
-        `The native semantic target could not be revalidated; no input was sent. ${error instanceof Error ? error.message : String(error)}`,
-        "target-identity",
-      );
-    }
-    if (inspected.pid !== pid || inspected.windowId !== windowId) {
-      throw new DesktopInputNotDispatchedError("The native semantic target changed before dispatch; no semantic input was sent.", "target-identity");
+    const exactGeneration = input.expectedProcessGeneration !== undefined;
+    if (!exactGeneration) {
+      let inspected: NativeWindowStageInfo;
+      try { inspected = await inspectWindow(String(pid), windowId); }
+      catch (error) {
+        throw new DesktopInputNotDispatchedError(
+          `The native semantic target could not be revalidated; no input was sent. ${error instanceof Error ? error.message : String(error)}`,
+          "target-identity",
+        );
+      }
+      if (inspected.pid !== pid || inspected.windowId !== windowId) {
+        throw new DesktopInputNotDispatchedError("The native semantic target changed before dispatch; no semantic input was sent.", "target-identity");
+      }
     }
     let result: NativeStageResponse;
     try {
-      result = await invokeNative({ op: "invokeWindowElement", pid, windowId, ...input });
+      // The exact operation checks the generation in the same native request
+      // that resolves the HWND, control identity, and enabled state.
+      result = await invokeNative({ op: exactGeneration ? "invokeExactWindowElement" : "invokeWindowElement", pid, windowId, ...input });
     } catch (error) {
       if (error instanceof DesktopInputNotDispatchedError || error instanceof DesktopInputOutcomeUnknownError) throw error;
       throw new DesktopInputOutcomeUnknownError(
@@ -1992,7 +2000,7 @@ function createPersistentWindowsStageHost(executable: string, recordProcess?: (p
   const pending = new Map<string, PendingNativeStageRequest>();
   let activeRequestId: string | undefined;
   const startAcknowledgementTimeoutMs = 15_000;
-  const inputOperations = new Set(["sendClick", "postClickToWindow", "sendDrag", "sendScroll", "postScrollToWindow", "sendKeyCombo", "sendText", "sendTextToWindow", "postCloseWindow", "invokeWindowElement"]);
+  const inputOperations = new Set(["sendClick", "postClickToWindow", "sendDrag", "sendScroll", "postScrollToWindow", "sendKeyCombo", "sendText", "sendTextToWindow", "postCloseWindow", "invokeWindowElement", "invokeExactWindowElement"]);
 
 
   const notDispatchedError = (request: Pick<PendingNativeStageRequest, "operation">, message: string): Error => inputOperations.has(request.operation)
