@@ -1,0 +1,605 @@
+# Reliability/architecture punch list — merged, 2026-11-29
+
+Source: two independent read-only audits run the same day (a Claude Opus 5.5
+subagent audit of the full process/IPC/store/overlay architecture, and a
+separate Codex audit of the same Calculator receipts, hang evidence, and
+reference material). Neither audit edited, built, or installed anything.
+
+This list exists to reconcile the two, not replace either. Where they agree,
+treat it as confirmed by two independent readings. Where they disagree, that
+disagreement is itself a finding — see "Unresolved disagreement" below — and
+is not something to silently pick a side on.
+
+This overlaps with already-tracked work in
+`docs/COMPUTER_USE_EXECUTION_ORDER.md` (items 1-7, checkpoints committed
+through item 7 as of 2026-11-28) and `docs/M9R_SOURCE_OF_TRUTH_6.0_IMPLEMENTATION_ORDER.md`.
+Read this alongside those, not instead of them — some items below are new
+findings, others sharpen or add evidence to steps already in progress there.
+
+---
+
+## 0. Fix measurement and hang capture FIRST
+
+Both audits independently converged on this as step one, for the same
+reason: the two audits read the *same* T654/T655 receipts and reached
+*different* conclusions about why the first click took ~44 seconds (see
+"Unresolved disagreement" below). That disagreement is proof the current
+telemetry is too blurry to safely act on without better instrumentation.
+
+- Separate and timestamp distinctly: request received, provider response,
+  first observation, first dispatched input, verified effect, completion.
+  Carry one action/tool-call ID through the whole trace.
+- Stop conflating "provider-tool-event-gap" with model thinking time — it
+  currently includes tool execution time and is mislabeled in places as
+  "inter-action-think."
+- On the next overlay hang or crash: capture a build-matched crash dump, a
+  UI-thread wait-chain, the renderer pulse state, and suspend/resume
+  context, before restarting. Concretely:
+  - Add a file logger (`~/.m9r/overlay.log`) — the overlay currently has
+    `windows_subsystem = "windows"` (no console) and writes nothing; `panic
+    = "abort"` is set in both `overlay/src-tauri/Cargo.toml` and
+    `native-input-host/Cargo.toml`, so a Rust panic is an instant,
+    unexplained process kill (confirmed match to the Windows fail-fast
+    exception code 0xc0000409 seen twice on 11-22).
+  - Add `std::panic::set_hook` to log message + location before abort.
+  - Turn on WER LocalDumps for `m9r-overlay.exe` (registry change, needs
+    admin — owner action, not an agent action).
+  - Split readiness tracking for broker, renderer, and visible pill
+    separately (Codex's finding: the pill can report itself "visible" from
+    a background heartbeat file even when the actual UI render pulse is
+    stale — these are not the same signal today).
+
+---
+
+## 1. Confirmed by both audits — safe to fix now, no ambiguity
+
+### 1a. Agent-mention routing bug (confirmed independently, same incident)
+A single pill message with one explicitly-selected recipient (Codex) fanned
+out into a second task addressed to Claude, because the addressing layer
+scans the *whole message* for any known agent name as plain text, not just
+explicit @-mentions. "Claude on my desktop" matched; the escape list only
+covers the name immediately followed by `desktop|app|application|window|exe|icon`
+as the *very next word*, so "Claude **on my** desktop" slipped through.
+
+- `pill/src/core/address-message.ts:2-5` — turns the draft into a text
+  prefix (`"@codex …"`) with no structured recipient field.
+- `src/lib/native/web-ui-bridge.ts:357-373` (called at `:922`) —
+  `findAddressed()`, the plain-word scan; escape list at `:350`
+  (`PRODUCT_REFERENCE_WORDS`).
+- `src/lib/native/web-ui-bridge.ts:969-975` — two matched targets ⇒ a
+  broadcast ID and one task per target.
+- Result: Codex did the real work in ~190s (T650); Claude received the raw
+  text, saw "@codex" in it, and delegated right back, creating a duplicate
+  (T652) that sat queued ~179s doing no desktop action, then got
+  reconciled as a "shared request... two owner assignments" purely because
+  there were, mechanically, two recipients.
+- **Fix:**
+  1. If the message has any explicit @-mention (including the pill's own
+     auto-prefix), treat that as authoritative — stop unioning it with the
+     plain-word scan.
+  2. Only count a plain-word name match when it's in addressing position
+     ("claude, ...", "ask/tell claude to..."), never mid-sentence.
+  3. Send the pill's recipient as a structured field instead of baking it
+     into free text.
+  4. On `m9r_send`, refuse/merge when the target recipient already holds a
+     live task in the same broadcast, instead of creating a duplicate.
+  5. Reconcile the legacy task route and the structured multiplayer route
+     against the same assignment-completion logic (Codex's addition — they
+     currently don't agree on when a parent can be considered complete
+     while child work is pending).
+
+### 1b. Tool-name prefix bug under-reports real dispatches for Claude turns
+- `src/lib/native/managed-provider-owner.ts:790` checks tool-call names
+  with exact `includes()`; `:770` correctly handles the
+  `mcp__<server>__<tool>` prefix via regex. Claude reports MCP tools with
+  that prefix, so Claude-backend turns can fail to set
+  `realDispatchObserved` even when a real action happened, relying only on
+  a historical stageTiming fallback.
+- Same fix shape as 1a-regex: apply the `(?:^|__)` prefix-aware match at
+  `:790` too.
+
+### 1c. "No desktop action was observed" — confirmed mechanism
+- String built at `managed-provider-owner.ts:851`, appended when
+  `unverified` is true (`:824`): no real dispatch AND no historical
+  dispatch in stageTiming.
+- In the incident above it was *technically accurate* — the spurious
+  Claude branch (T651) only delegated and never touched the desktop, so it
+  correctly had nothing to verify. Fixing 1a removes the spurious branch
+  that triggers this message in the first place; fixing 1b removes the
+  separate latent under-reporting bug riding along with it.
+
+### 1d. state.json: synchronous whole-file rewrite on every write
+- `src/lib/native/local-store.ts:785-808` — every `update()` does a full
+  file lock, deep-clone of the entire state, `JSON.stringify`, synchronous
+  write, rename, and cache invalidation (next read re-parses the whole
+  file: `:594-607`, `:801-802`).
+- Current size: 4.26 MB / 449 tasks. Measured at 200-550ms per write,
+  ~16 writes for one simple calculator task (~5.5s of the ~78s total).
+- Already causing real production failures: 4 tasks (T319, T546, T579,
+  T611) failed outright with "the M9R local store is busy at ...
+  state.lock". Git history (`7ef81a8f`) confirms a broker watchdog was
+  added specifically because "the broker can wedge its own single request
+  thread behind a contested local-state write" (comment echoed at
+  `main.rs:634-640`).
+- Hard caps exist (`local-store.ts:115-130`: 10,000 receipts, 2,000 tasks,
+  16MB hard ceiling) — this is a ceiling the product will eventually hit
+  and then stop working (`LocalStateCapacityError`), not just a speed
+  problem.
+- Of 449 stored tasks, only 122 (27%) ever completed with a result; 101
+  are stuck `paused` ("the broker restarted with no live provider turn"),
+  meaning broker restarts currently abandon in-flight work outright.
+- Also: `renameWithRetry` uses a 10-second `Atomics.wait` lock
+  (`local-store.ts:422, 645-660`) that ignores the broker's own intended
+  400ms `lockWaitMs` (`m9r-web-broker.ts:130`) — one file-sharing
+  violation can freeze the broker for up to 10s on its own.
+- **Fix, short term:** move telemetry (stageTiming, stageTimingSummary,
+  computerOperations, terminal mutationReceipts/stageOperations) to an
+  append-only JSONL file beside state.json; drop receipt caps from 10,000
+  to low hundreds; archive terminal tasks older than 7 days; pass
+  `lockWaitMs` through to `renameWithRetry` instead of hardcoding 10s.
+- **Fix, real:** migrate to SQLite in WAL mode (`node:sqlite` on Node
+  22.13+, or better-sqlite3) — per-row writes, safe multi-process access,
+  no whole-file rewrites, no lock directory. Preserve task receipts,
+  mutation fences, and recovery semantics across the migration (Codex's
+  caution, worth keeping as an explicit constraint).
+
+### 1e. Too many sequential round-trips before the first action
+Both audits agree this is the dominant structural cost, even though they
+disagree on the exact cause of the T655 case specifically (see below).
+- T655: 12 sequential provider/tool round-trips before the first click;
+  measured tool time in that window is only ~10s, the rest (~30s) is
+  model-turn/think time with 1.1-7.2s gaps between tool events.
+- T655's successful 7-button batch took 32.4s inside one tool call for
+  presses that individually dispatch in 32-404ms — each press still runs a
+  pre-read, dispatch, post-read, an "owned popups" read, and up to 2 extra
+  verification probes.
+- **Fix:** let the model send multi-step plans as one call ("press
+  1,2,+,3,=") with cheap pre-checks per step, not a full
+  observe-act-verify round trip per step; cut to one verification read per
+  action, not three-plus.
+
+### 1f. Verification can check the wrong thing (Codex finding, concrete)
+- In T654, the expected effect of pressing the "1" button was matched
+  against the button's own label ("One") rather than against the
+  calculator's *display* actually changing to "1". That mismatch is a
+  false negative, not a redundant-but-harmless check, and it directly
+  caused extra visual probing.
+- **Fix:** verification must check the actual intended effect (e.g.
+  display state), not metadata of the control that was clicked.
+
+### 1g. Taskbar "web workspace" window — confirmed mechanism
+- Two separate launchers start the pill at every login: the
+  `HKCU\...\Run\M9R` registry entry (`native-commands.ts:685-691`) and a
+  "M9R Web Broker" scheduled task with a logon trigger
+  (`desktop-pill-presence.ts:83`, `m9r-web-broker.ts:200`). Whichever
+  launch arrives second hits the single-instance callback with no
+  arguments, which calls `show_workspace` (`main.rs:1398-1408`) — this
+  navigates a *different*, remote window
+  (`https://m9r.dev/dashboard/agents`) that has no `skipTaskbar` flag
+  (`tauri.conf.json`, workspace window entry) and is never unloaded once
+  shown (`main.rs:1533-1541` — Close only hides it). The code's own
+  comment (`main.rs:104-109`) records this page previously pegged a CPU
+  core at ~70% indefinitely.
+- Two Start-menu shortcuts also reach this path: `M9R Overlay.lnk` has no
+  launch arguments (hits the same no-arg branch), and a second shortcut
+  points at a path (`C:\RunLeak\runleak\m9r-overlay.exe`) that doesn't
+  exist at all.
+- This directly contradicts the already-locked "one surface" decision
+  (memory: one-surface pill decision, 2026-11-23) — the `workspace` window
+  should not exist as a separate surface at all.
+- **Fix:** pick exactly one launcher (keep the broker's spawn, delete the
+  Run-key autostart, or vice versa — not both). Change the no-argument
+  single-instance branch to show the pill / `open_app_window`, never
+  `show_workspace`. Delete the `workspace` window and `show_workspace`
+  entirely per the one-surface decision. Fix or delete both Start-menu
+  shortcuts.
+
+### 1h. Cursor overlay redraws the entire screen every frame
+- `cursor_overlay.rs` binds a Direct2D target to the *entire virtual
+  screen*, clears it, renders, and calls `UpdateLayeredWindow` with a
+  full-screen DIB every frame (`:828-837`, `:1301-1319`) — ~8MB/frame at
+  1080p, at 60fps while any marker/bubble/cue is visible (the 16ms timer
+  only stops when *nothing* is visible: `:1198-1203`).
+- Git history shows 4 separate fixes to this file in the last month
+  (`8110c868`/`68b0231d`, `66fafc55`, `3aa08008`, `abf43a8b`) that each
+  changed *when* it redraws but never *what* it redraws — the CPU-burn
+  complaint keeps recurring in a new shape because the actual full-screen
+  redraw was never addressed.
+- The render additionally holds the `pending_acks` lock across the whole
+  render+present (`:1184→1323`), and the stdin command reader needs that
+  same lock (`:1151`) — so commands queue behind frames; measured ack
+  delays of 279-1,651ms in `cursor-overlay-debug.log`.
+- **Fix:** size the layered window to the bounding box of active
+  markers/bubbles (plus padding) instead of the full screen, or use
+  `UpdateLayeredWindowIndirect` with `prcDirty` / move to
+  DirectComposition. Use one-shot timers only while something is actually
+  animating. Drain ack IDs before rendering, not under the same lock.
+  Dispatch input in parallel with the glide animation instead of waiting
+  on it (measured 160-455ms of avoidable serial delay per action).
+  **Do this only after shrinking the window** — adding richer idle/thinking
+  animation under the current full-screen design would reintroduce the
+  CPU burn in a new form, same as the last 4 attempts.
+
+---
+
+## 2. Found by the Opus audit, not covered in Codex's pass — still confirmed, just independently
+
+- **Overlay has zero logs/crash visibility** (see §0 — this is both the
+  first fix and a standalone finding).
+- **Broker event loop frozen by synchronous, untimed process checks.**
+  `execFileSync`/`spawnSync("powershell.exe", Get-CimInstance ...)` calls
+  with no timeout at all in the 5-minute orphan sweep
+  (`agent-cursor-overlay-host.ts:112-128`, scheduled at
+  `m9r-web-broker.ts:184`); a *timed* 5s version elsewhere still blocks the
+  only broker thread for up to 5s, 17 times observed timing out entirely
+  in `pill-startup.jsonl`. Measured broker freezes today: 22.6s and 21.4s
+  poll gaps with <1.2s of actual broker CPU in that window — i.e. blocking,
+  not computation.
+  - **Fix:** the overlay already writes its PID to `pill-desktop.json` —
+    use `process.kill(pid, 0)` instead of shelling out to PowerShell at
+    all. Make anything that must stay external truly async with a real
+    timeout.
+- **Every startup kills a healthy cursor-overlay host.** Node's timer
+  phase fires a 2s "not ready" check (`agent-cursor-overlay-host.ts:37,
+  265-270`) before the event loop gets back to reading the child's actual
+  "ready" line, after the broker was blocked ~6-9s by the above. Confirmed
+  7/7 recent startups.
+  - **Fix:** on the ready-timer firing, yield once
+    (`await new Promise(r => setImmediate(r))`) and re-check readiness
+    before killing and respawning.
+- **Six uncoordinated launchers/killers matching by process image name**,
+  fighting each other with no single owner: the Run key, the scheduled
+  task, the broker's own spawn, the overlay's broker-watchdog
+  (`schtasks /End` + `taskkill /IM ... /F` + re-run), the broker's
+  startup kill-all, and the broker's 5-min orphan sweep, plus a separate
+  PID-file reaper in the stage manager.
+  - **Latent, unconfirmed-live bug riding along with this:** the stage
+    manager's PID-file reaper (`windows-desktop-stage.ts:512, 1829-1841`)
+    SIGKILLs every PID in a *shared* `~/.m9r/native-stage-children.json` on
+    construction — so running the `m9r stage` CLI path while the broker is
+    mid-task could kill the broker's own live stage helpers. Not confirmed
+    to have fired; flagged as a real risk, not a proven incident.
+  - **Fix:** put every broker child in a Windows Job Object
+    (`JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`) so a crashed/killed broker takes
+    its whole tree with it in one clean step, and delete the image-name
+    kills/sweeps/reapers once that exists. Key the PID-file reaper to the
+    owning process, not a shared file.
+- **Hidden windows loaded for the app's entire lifetime, doing nothing
+  useful.** The `chatter` window is defined (`tauri.conf.json`) but nothing
+  in Rust ever references it. The `app` window loads `app.html` at startup
+  hidden off-screen and runs a 1s timer forever
+  (`app-main.ts:262`).
+  - **Fix:** delete the unused `chatter` window; make `app` lazy the same
+    way `workspace` should become lazy/removed per 1g.
+- **"Hovering shows just the notch" — mostly by design plus dead code,
+  not randomness.** After startup the island is only ever `petit` or
+  `home`; hover does nothing on `petit`, only a click expands it
+  (`fsm.ts:30-37, 63-67`). `forceHidden()` exists but is never called
+  anywhere. The intended "hidden → wake strip" hover affordance never
+  worked because the Tauri command it depends on
+  (`pill_set_collapsed`, called from `desktop.ts:211`) **is not
+  registered** in `main.rs`'s handler list — the call silently fails.
+  - Possible compounding desync (plausible, not confirmed live): hover
+    state is decided in JS from page mouse events, but Rust makes the
+    window click-through once the cursor leaves a 14px margin
+    (`main.rs:340-358`), after which the page gets no more mouse events —
+    so a missed `mouseout` can leave JS believing the cursor is still
+    inside indefinitely.
+  - **Fix:** decide hover/enter/leave in Rust and push events to JS instead
+    of trusting JS-side mouse tracking once the window goes click-through.
+    Either register `pill_set_collapsed` for real or remove the dead path
+    it's wired to.
+- **Idle CPU: ~40% of one core doing nothing**, from two WebView2
+  renderers (14.5%, 11.1%), the WebView2 GPU process (4.7%), the overlay
+  host (3.8%), and the broker (3.6%) — measured over a 10s idle window
+  with no task running. The pill window itself is sized ~94%x100% of the
+  screen (1440x900 logical, clamped to work area) while transparent and
+  always-on-top, as is the full-monitor screen-glow window.
+  - Not fully mapped to specific cause (acknowledged gap): which exact
+    renderer maps to which window wasn't determined statically; would need
+    `M9R_DEBUG=1` + DevTools Performance tab per window to pin down.
+  - **Fix:** shrink the pill window to the island's actual bounds instead
+    of near-full-screen — this also removes the need for the 20Hz
+    click-through polling thread.
+
+## 3. Found by Codex's pass, not covered (or covered less precisely) in the Opus audit
+
+- **Measurement-validity warning, apply everywhere:** "first visible
+  action" telemetry records the first provider *tool event*, which can be
+  an observation, not an input — don't read it as "time to first action"
+  at face value anywhere in the codebase or in future debugging.
+- **Pulse/heartbeat decoupling:** the pill can report itself "visible" via
+  a background heartbeat file even while the actual UI render pulse is
+  stale, and — importantly — during the Calculator run the UI pulse
+  stayed *fresh* despite a broker CPU burst. This means CPU overload alone
+  does not explain every observed stall; something else (scheduling,
+  disk/AV activity, a specific blocking call) can stall perceived
+  responsiveness independent of raw CPU load. Worth instrumenting
+  specifically, not assumed away.
+- **Caution on over-indexing on competitor products as architectural
+  models:** HeyClicky's changelog shows product *behavior* (recovery,
+  warm-up, responsiveness framing), not verified internal architecture —
+  useful for principles, not for copying implementation assumptions.
+- **Multi-window identity confusion beyond just the workspace bug:** pill,
+  `app`, and `workspace` windows share overlapping titles/launch paths in
+  a way that can produce confusing taskbar previews independent of the
+  specific "web workspace" incident in 1g — worth a identity/title audit
+  once 1g is fixed, to confirm nothing else is still ambiguous.
+
+---
+
+## 4. Unresolved disagreement — do not silently pick a side
+
+**Why did T655 take ~44 seconds before the first click?**
+
+- **Opus audit's read:** forced into screenshot/full-image-capture mode
+  because Calculator exposes unlabeled interactive controls (logs show
+  `request-reason=unlabeled-control; has-image=true`), causing 3 full
+  re-observations before acting.
+- **Codex's read:** an observation returned a display value without its
+  matching revision tag; combining it with a stale revision correctly
+  tripped a stale-action safety refusal, forcing a re-observe-and-retry
+  cycle; screenshots were specifically *not* the dominant cost in this
+  run.
+
+Both read the same receipts and reached different conclusions. Resolving
+this is exactly what §0 (fix measurement first) is for — do not implement
+a fix aimed at "the screenshot problem" or "the stale-revision problem"
+specifically until the improved tracing from §0 shows which one (or both,
+or neither) is actually true. Acting on the wrong theory here risks
+"fixing" something that wasn't the real cost and leaving the actual one
+in place.
+
+---
+
+## Suggested order
+
+1. §0 — measurement/tracing + overlay crash logging (unblocks honestly
+   resolving §4, and every future "why is this slow/why did this crash"
+   question).
+2. §1a/§1b/§1c — routing/addressing fix (contained, well-understood, high
+   user-visible impact, already confirmed independently twice).
+3. §1g — single launcher, remove the workspace window (contained,
+   confirmed mechanism, directly restores an already-locked design
+   decision).
+4. §1d — state.json telemetry-out + caps-down short-term fix (the SQLite
+   migration is a bigger lift; do the short-term mitigation first, migrate
+   later once §0's tracing proves how much it actually bought).
+5. §2 Job Object supervision — once this exists, delete the six
+   independent image-name killers/sweepers/reapers in the same change.
+6. §1h — shrink cursor/pill windows to content bounds (do this before any
+   new idle/thinking cursor animation work, or the CPU complaint returns
+   in a new shape, as it has 4 times already).
+7. §1e/§1f/§3 — task-loop round-trip reduction and the wrong-verification-
+   target bug, informed by whichever theory §0's tracing actually
+   confirms for §4.
+
+---
+
+## Part 3 — follow-up audit: screenshot fallback, grounding layer, and
+## remaining unconfirmed items (added 2026-11-29, third pass)
+
+A third read-only audit was run specifically to chase the items Parts 1-2
+left unconfirmed or untouched, and to answer directly: is the screenshot
+fallback a real information gap, and should a visual grounding/perception
+layer be added. New primary sources used that neither earlier pass touched:
+the raw Codex transcript for T654/T655
+(`~/.codex/sessions/2026/11/29/rollout-...01a22884....jsonl`), 28 saved raw
+`m9r_computer_observe` outputs, two overlay crash minidumps, the WER
+ReportArchive, and the overlay's own WebView2 History DB. Still fully
+read-only — nothing built, installed, changed, or sent to the live pill.
+
+### Corrections to Parts 1-2 (read these before acting on the originals)
+
+- **§4 (T655's 44s) is resolved — Codex's theory was right, not Opus's.**
+  The ~15s cost was a stale/mistyped revision token
+  (`146efe3c-05ca-4a00-…` sent back as `...4a0a-…`) correctly triggering the
+  stale-action refusal, plus a redundant second observation (~5.8s).
+  Screenshots across all three observations cost only ~1.3s total and
+  caused no re-observation. Do not aim a fix at "the screenshot problem"
+  for T655 specifically — aim at revision handling (P0-3 below).
+- **§1f (wrong verification target) is refined, not wrong:** the
+  verification logic itself was correct; the *model* supplied a bad
+  `expectedLabel` (the button's own label, "One", instead of the display
+  effect) and nothing rejected that before dispatch. Fix is input
+  validation (P0-4), not a verification-logic rewrite.
+- **§2's "idle CPU, renderer-to-window mapping not determined" gap is now
+  resolved and §1g is confirmed still live today:** client ID 10 (11.2%
+  CPU) is the hidden `workspace` window, confirmed by its creation
+  timestamp matching a `https://m9r.dev/dashboard/agents` history visit to
+  the second; client ID 5 (15.5% CPU) is the pill. The overlay's History DB
+  shows 330 separate loads of that URL, one on every single startup.
+- **§0 — crash dumps for the Nov 22 crashes already exist** (two
+  minidumps under `C:\Users\kaina\AppData\Local\CrashDumps\`), contradicting
+  the earlier assumption that none had been captured. Both show exception
+  `0xc0000409`/`FAST_FAIL_FATAL_APP_EXIT` on a **background thread**, ~1s
+  after process start, from a dev build — confirms `panic="abort"` as the
+  mechanism but the exact panicking function can't be named (no matching
+  PDB survives). The Nov 28 hang has no stack at all — LocalDumps only
+  captures crashes, not hangs, and there's currently no LocalDumps registry
+  key set at all. A separate mechanism is needed for hangs (P1-7).
+
+### A. The screenshot fallback is miscalibrated — confirmed, and it is NOT mostly a real vision gap
+
+Of 28 saved observations, 18 triggered a forced full-window screenshot. In
+9 of those 18, nothing the task actually needed was missing:
+- 6 were Calculator's unlabeled WinUI layout container (`role:"custom"`, no
+  label, no actions) — it has children, and every one of its 30+ real
+  buttons is already labeled ("One", "Multiply by", "Display is 0", …).
+  Pure false positive; fires on **every** Calculator observation.
+- 9 were tiny (3×3px to 40×23px) unlabeled shell/caption-bar buttons
+  forcing a full-desktop capture over something the task wasn't even
+  targeting.
+Only 4 of 18 were a genuine pixel-only surface (Paint's canvas). The
+remaining 5 were apps with 1-16 unlabeled controls out of 86-452 total
+(YouTube/Chrome, Claude desktop, Edge/ChatGPT, Windows Terminal) — a real
+gap, but a whole-window screenshot is the wrong-sized response to one
+missing label.
+
+Root cause (`src/lib/native/computer-use-mcp.ts:992-1019`): the whole
+observation is downgraded to "partial" if **any single** enabled element
+with a valid rect is an unlabeled button/edit/combobox/menuitem/checkbox/
+radiobutton/slider/custom/canvas — or is custom/canvas with no actions
+*even if it has a label* — with **no exception** for containers (elements
+with children), tiny/decorative elements, shell chrome when the task
+targets an app window, or what fraction of the tree is actually affected.
+`:1017` then overwrites the "partial" status back to "complete" once the
+screenshot is taken, so the model is handed an image with no reason given
+for why. Labels themselves come only from UIA's cached `Name` property
+(`native-input-host/src/shell_accessibility.rs:599-602`); HelpText,
+FullDescription, LegacyIAccessible Name/Description, and LabeledBy are
+never read, and AutomationId/ClassName are captured but dropped before
+reaching the label (`cua-stage-driver.ts:2122`) — so several free, no-model
+label-recovery paths are simply unused.
+
+Cost: ~0.35-0.7s per fallback (capture + full second tree-read + popup
+check) — real, but secondary to model round-trip time, not the dominant
+latency source.
+
+**Browser vs. native is a genuinely different problem, as suspected:**
+the DOM/CDP route was retired Nov 3 (`computer-use-mcp.ts:53,1275,1812`
+throw `RETIRED_BROWSER_ROUTE`; confirmed via `git log`) — browsers are now
+observed purely through the same Windows accessibility tree as native
+apps. Chrome/Electron expose rich trees (154-452 controls, nearly all
+labeled) — their screenshot problem is the same calibration bug, not a
+missing-DOM problem. The real gap (custom-drawn/canvas surfaces: Paint,
+terminals, games, canvas-based web content) is the same gap on both sides.
+Re-adding a CDP route is also constrained: Chrome 136+ ignores
+remote-debugging flags on the default profile, which would cost the
+owner's signed-in session — in tension with the "work stays signed as
+yours" identity direction.
+
+### B. Should a grounding/perception layer be added — direct answer
+
+**Not yet, and not on its own.** Fix the fallback miscalibration, revision
+handling, and payload size first (P0-1 through P0-5 below), instrument
+per-app/per-reason, re-measure for about a week, *then* decide.
+
+- License correction to `docs/m9r-cua-and-ship-plan.md:31` ("OmniParser —
+  AGPL, AVOID"): OmniParser's newer `icon_detect_v3` detector (YOLOv9-E) is
+  MIT-licensed; only the older Ultralytics-based `icon_detect` (YOLOv8) is
+  AGPL-3.0. The captioner (Florence-2) is MIT. The repo's own LICENSE file
+  says CC-BY-4.0 despite an MIT badge in the README — verify directly, not
+  through the README badge. Cua's own perception extension / `cua-som`
+  remain AGPL regardless — any integration must go directly against
+  OmniParser, never through Cua.
+- Cost if added: this hardware (i5-13420H, Intel UHD iGPU, 16GB) is far
+  below OmniParser's published A100/4090 numbers (0.6-0.8s/frame on real
+  GPUs) — CPU/DirectML inference would likely run several seconds for
+  detection+captioning, on top of a new process, a model download, a new
+  timeout budget, and new crash/hang surface. 7-8B grounding models aren't
+  practical locally on this hardware at all; they'd need a hosted GPU
+  (cost, screenshots leaving the machine, 1-3s/call).
+- Benefit if added: UFO2's own published ablation is the only grounded
+  number available — hybrid UIA+vision gets **24.5%→28.6%** on OSWorld-W,
+  roughly +4 points absolute. That's a modest, not transformative, gain,
+  and M9R's planner models (Claude/GPT) already ground from screenshots
+  today, so the marginal lift from a *separate* grounder is likely smaller
+  here than in papers built around weaker planners. No public benchmark
+  can tell us M9R's actual number — it has to be measured.
+- If built later: scope it narrowly — detection only (no captioning), run
+  only when the *recalibrated* trigger (P0-1) finds a large unlabeled leaf
+  region with no children (the real "canvas" class: Paint, terminals,
+  canvas-based web content), with a hard timeout that falls back to the
+  plain screenshot.
+
+**Plain-language bottom line for the owner's question:** adding vision
+now would not get you to "reliably any app/any website" — it treats a
+symptom while the two confirmed root causes of the actual slow/failing
+runs (a mistyped/stale revision token, and a check the agent was allowed
+to send that could never pass) are unrelated to missing visual
+information and go on being slow regardless. Vision only helps the minority
+case that really is pixels-only (canvas/terminal/game surfaces) — there,
+UFO2's own numbers say it's a real but modest (~4pt) improvement, not a
+fix. Websites are not meaningfully a vision problem at all right now:
+Chrome already exposes nearly every control by name; their fallback
+problem is the same miscalibrated trigger, not missing information.
+
+### C. Remaining unconfirmed items — resolved as far as read-only evidence allows
+
+- **Nov 22 crashes:** root mechanism confirmed (`panic=abort` via
+  `0xc0000409`/`FAST_FAIL_FATAL_APP_EXIT`, on a background thread, ~1s
+  after a dev-build process start) but the exact panicking function
+  remains unconfirmed — no matching PDB survives for that build. A
+  `RADAR_PRE_LEAK_64` report for the same process at 4:56pm the same day
+  was also found; significance unconfirmed.
+- **Nov 28 hang:** still unconfirmed — no stack captured (LocalDumps only
+  captures crashes). A separate, differently-signed hang from Nov 19 was
+  also found, suggesting hangs may not share one root cause.
+- **Stage-manager PID-reaper (`windows-desktop-stage.ts:1829-1841`):** no
+  evidence it has ever killed a live broker helper — no invocation of the
+  `m9r stage` CLI path appears anywhere in shell history or any agent
+  transcript searched. The latent risk itself is confirmed in code and
+  unchanged: it SIGKILLs any PID listed in a shared file with no check of
+  image name or process-start time, so a reused PID from an unrelated
+  process could be killed with zero logging. Separately: broker.log was
+  98.8% progress-watchdog spam until an installed fix (`75a7e505`) stopped
+  it on Nov 28 — this pushed all pre-Nov-28-06:48 log history out of the
+  file, which is why the Nov 22 crash window has no broker-log corroboration.
+- **WebView2 renderer-to-window mapping:** resolved — see correction above.
+
+### D. New/sharpened fix list for Codex (adds to, doesn't replace, Part 1-2's list)
+
+- **P0-1 — recalibrate the fallback trigger**
+  (`computer-use-mcp.ts:992-1019`): exclude custom/canvas elements that
+  have children (containers); ignore elements under ~8×8px and shell
+  elements when the task targets an app window; only mark "partial" when
+  unlabeled actionable leaves exceed ~10% of actionable leaves, OR a
+  childless custom/canvas leaf covers ≥25% of the window; for sparse
+  unlabeled controls send a crop or `unlabeled:true`+rect instead of a
+  whole-window capture; stop resetting status to "complete" at `:1017` —
+  report "partial" with its reason; split the fallback ledger by reason
+  and by app (it currently conflates tree-incomplete, truncated-tree,
+  popup-evidence, and `retainActionPixels` causes into one 37% figure).
+- **P0-2 — label recovery, no model needed:** add HelpText,
+  FullDescription, LegacyIAccessible Name/Description, and LabeledBy to the
+  cached UIA properties (`shell_accessibility.rs:66-91,599`); fall back to
+  a humanized AutomationId or a single text/image child's name
+  (`cua-stage-driver.ts:2122`); tag each label with its `labelSource` so
+  the recovery rate can actually be measured after the change.
+- **P0-3 — revision handling** (`:869`, `:2234-2237`): accept a superseded
+  revision when the underlying change fingerprint is unchanged
+  (`compareObservationFingerprint` already exists for this); otherwise
+  return a specific refusal code *with* the fresh observation attached
+  (today `latestEvidence` is left undefined on refusal); consider shorter
+  revision tokens to cut transcription errors like the one that cost T655
+  ~15s.
+- **P0-4 — input validation** (`:2207-2210`): refuse before dispatch when
+  `expectedLabel` equals the clicked control's own label or any button's
+  label (catches exactly the bad-input pattern that cost T654 ~17s);
+  error message should include a concrete example ("Display is 1").
+- **P1-5 — trim observation payload size:** the Calculator observation was
+  ~34K tokens and got truncated by Codex's exec gateway; drop the
+  duplicated bare `structure.elements` ref list and the repeated
+  capabilities text; use short refs.
+- **P1-6 — concrete §0 tracing spec:** one `[mcp-call]` log line per tool
+  call carrying `callId, tool, taskId, receivedAt, firstBrokerRequestAt,
+  lastBrokerResponseAt, respondedAt, outcome, refusalCode,
+  responseTextBytes, imageBlocks, issuedRevision, suppliedRevision`; split
+  refusal codes into `target-unknown / identity-mismatch / task-mismatch /
+  view-mode-mismatch / window-changed / revision-superseded (with issuing
+  + superseding call IDs) / revision-never-issued`; keep the last 16 issued
+  revisions per target to tell a typo apart from a stale-but-valid one;
+  carry `callId` through to broker stage-timing (observe calls currently
+  have no operation ID at all); have the broker record
+  `perf_hooks.monitorEventLoopDelay` plus local-store write duration per
+  `callId`.
+- **P1-7 — hang capture (separate from crash capture):** archive the PDB
+  alongside every build; on a stale `uiPulse`, have the broker trigger an
+  overlay minidump (`MiniDumpWriteDump` via native-input-host) before
+  restarting it, since LocalDumps won't catch a hang.
+- **P2-8 — reaper safety:** verify image name + process-start time before
+  the stage-manager's PID-file reaper kills anything; log every reap; key
+  the PID file to the owning broker process rather than a shared file.
+- **P3-9 — grounding layer:** deferred — see §B. Only revisit after P0-1
+  through P1-5 ship and are re-measured for about a week, per-app.
+
+### Updated suggested order (supersedes the Part 1-2 order for this slice)
+
+Insert P0-1 through P0-4 immediately after the original step 2 (§1a/§1b/§1c
+routing fix) and before step 3 — they're similarly contained, now have
+concrete file:line fixes, and P0-3/P0-4 directly address the two confirmed
+real costs in T655/T654 (~15s and ~17s respectively) that Part 1-2 had
+flagged as an open disagreement. Do P1-6 (tracing spec) as part of §0
+itself, not after it. Treat P3-9 (grounding layer) as explicitly out of
+scope until a week of re-measurement under the recalibrated trigger exists.
