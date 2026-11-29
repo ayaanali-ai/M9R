@@ -58,6 +58,13 @@ export async function runComputerUseProgram(input: ComputerUseProgramInput, api:
   const maxCalls = boundedInteger(input.maxCalls, DEFAULT_MAX_CALLS, MAX_MAX_CALLS);
   let calls = 0;
   let closed = false;
+  // Provider-authored programs can accidentally start multiple desktop
+  // capabilities at once (for example Promise.all([m9r.act(...),
+  // m9r.act(...)] )). A computer-use program is a stateful sequence: the
+  // second operation must not race the first against the same UI and stale
+  // revision. Preserve call order at the capability boundary. Independent
+  // read-only work inside the host remains concurrent where explicitly used.
+  let capabilityTail: Promise<void> = Promise.resolve();
   const started = performance.now();
   const count = () => {
     // Once the host has given up waiting and returned a timeout to its
@@ -72,14 +79,22 @@ export async function runComputerUseProgram(input: ComputerUseProgramInput, api:
     calls += 1;
     if (calls > maxCalls) throw new Error(`Program call budget exceeded (${maxCalls}).`);
   };
+  const serializeCapabilityCall = <T>(work: () => Promise<T>): Promise<T> => {
+    const result = capabilityTail.then(() => {
+      if (closed) throw new Error("Program has finished; queued m9r calls are not honored.");
+      return work();
+    });
+    capabilityTail = result.then(() => undefined, () => undefined);
+    return result;
+  };
   const exposed: ComputerUseProgramApi = Object.freeze({
-    observe: async (value: Record<string, unknown>) => { count(); return api.observe(value); },
-    act: async (value: Record<string, unknown>) => { count(); return api.act(value); },
-    sleep: async (ms: number) => {
+    observe: (value: Record<string, unknown>) => { count(); return serializeCapabilityCall(() => api.observe(value)); },
+    act: (value: Record<string, unknown>) => { count(); return serializeCapabilityCall(() => api.act(value)); },
+    sleep: (ms: number) => serializeCapabilityCall(async () => {
       count();
       if (!Number.isSafeInteger(ms) || ms < 0 || ms > 10_000) throw new Error("Program sleep must be an integer from 0 to 10000.");
       await new Promise<void>((resolve) => setTimeout(resolve, ms));
-    },
+    }),
   });
   const sandbox: Record<string, unknown> = {
     m9r: exposed,
@@ -105,7 +120,8 @@ export async function runComputerUseProgram(input: ComputerUseProgramInput, api:
   try {
     // Synchronous VM failure must also close capabilities; an async branch may
     // already have scheduled work before runInContext throws.
-    const promise = script.runInContext(sandbox, { timeout: timeoutMs }) as Promise<unknown>;
+    const promise = (script.runInContext(sandbox, { timeout: timeoutMs }) as Promise<unknown>)
+      .then(async (result) => { await capabilityTail; return result; });
     promise.catch(() => {});
     const timeoutPromise = new Promise<never>((_, reject) => {
       timeoutHandle = setTimeout(() => reject(new Error(`Program timed out after ${timeoutMs}ms.`)),
