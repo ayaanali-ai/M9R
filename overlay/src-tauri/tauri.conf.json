@@ -45,52 +45,6 @@
         "skipTaskbar": true,
         "focus": false,
         "visible": false
-      },
-      {
-        "label": "chatter",
-        "title": "M9R Agent Chatter",
-        "url": "chatter.html",
-        "width": 1,
-        "height": 1,
-        "resizable": false,
-        "maximizable": false,
-        "minimizable": false,
-        "decorations": false,
-        "transparent": true,
-        "shadow": false,
-        "alwaysOnTop": true,
-        "skipTaskbar": true,
-        "focus": false,
-        "visible": false
-      },
-      {
-        "label": "app",
-        "title": "M9R",
-        "url": "app.html",
-        "width": 1200,
-        "height": 800,
-        "minWidth": 760,
-        "minHeight": 480,
-        "x": -4000,
-        "y": -4000,
-        "resizable": true,
-        "decorations": true,
-        "transparent": false,
-        "alwaysOnTop": false,
-        "skipTaskbar": false,
-        "visible": false
-      },
-      {
-        "label": "workspace",
-        "title": "M9R",
-        "url": "about:blank",
-        "width": 1280,
-        "height": 800,
-        "minWidth": 960,
-        "minHeight": 640,
-        "resizable": true,
-        "decorations": true,
-        "visible": false
       }
     ],
     "security": { "csp": "default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self' ipc: http://ipc.localhost" }

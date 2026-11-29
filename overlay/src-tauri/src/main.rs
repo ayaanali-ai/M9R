@@ -28,7 +28,8 @@ use serde::{Deserialize, Serialize};
 use tauri::{
     menu::{CheckMenuItem, Menu, MenuItem},
     tray::TrayIconBuilder,
-    AppHandle, Emitter, LogicalSize, Manager, PhysicalPosition, PhysicalSize, State, WebviewWindow, WindowEvent,
+    AppHandle, Emitter, LogicalSize, Manager, PhysicalPosition, PhysicalSize, State, WebviewUrl, WebviewWindow,
+    WebviewWindowBuilder, WindowEvent,
 };
 use tauri_plugin_global_shortcut::{Code, GlobalShortcutExt, Modifiers, Shortcut, ShortcutState};
 
@@ -98,17 +99,6 @@ const SCREEN_GLOW: &str = "screen-glow";
 /// The full-window Clonk-style app, a real OS window (decorations, taskbar entry, resizable) --
 /// unlike the pill, closing it must never shut down the engine or the pill overlay.
 const APP_WINDOW: &str = "app";
-/// The real, live M9R workspace (agents, missions, memory, approvals, rooms) embedded as
-/// an ordinary native window -- the same data the web app already serves, not a reimplementation.
-const WORKSPACE: &str = "workspace";
-const WORKSPACE_URL: &str = "https://m9r.dev/dashboard/agents";
-/// tauri.conf.json points this window at "about:blank" instead of WORKSPACE_URL directly -- a window's
-/// `url` loads immediately at app startup regardless of its `visible: false`, so the real dashboard (a
-/// live external site, with its own polling/rendering) used to run fully loaded in the background for
-/// the app's entire lifetime even if the user never opened it. Confirmed live 2026-11-22: its renderer
-/// held open HTTPS connections and kept a CPU core ~70% busy indefinitely. Loading it lazily, the first
-/// time the user actually opens the workspace, means idle M9R costs nothing for a window nobody is using.
-static WORKSPACE_LOADED: AtomicBool = AtomicBool::new(false);
 const COLLAPSED_W: f64 = 220.0;
 const TOP_MARGIN: f64 = 0.0;
 
@@ -1313,16 +1303,25 @@ fn toggle_pill(app: &AppHandle) {
     }
 }
 
-/// Shows (and focuses) the full app window, which starts hidden far off-screen (see its
-/// tauri.conf.json x/y) so a hidden native window can never leave any compositor artifact near
-/// the pill. Centering only happens here, the first time it's actually opened -- after that its
-/// position is whatever the owner last moved it to, same as any real window.
+/// Create the full app window only when requested. Keeping an unshown WebView2
+/// alive for the entire pill session costs memory and CPU even when the owner
+/// never opens the full app.
 #[tauri::command]
 fn open_app_window(app: tauri::AppHandle) -> Result<(), String> {
-    let window = app.get_webview_window(APP_WINDOW).ok_or("the app window is not registered")?;
-    if !window.is_visible().unwrap_or(false) {
-        let _ = window.center();
-    }
+    let window = if let Some(window) = app.get_webview_window(APP_WINDOW) {
+        window
+    } else {
+        WebviewWindowBuilder::new(&app, APP_WINDOW, WebviewUrl::App("app.html".into()))
+            .title("M9R")
+            .inner_size(1200.0, 800.0)
+            .min_inner_size(760.0, 480.0)
+            .resizable(true)
+            .decorations(true)
+            .visible(false)
+            .build()
+            .map_err(|error| error.to_string())?
+    };
+    let _ = window.center();
     window.unminimize().map_err(|e| e.to_string())?;
     window.show().map_err(|e| e.to_string())?;
     window.set_focus().map_err(|e| e.to_string())?;
@@ -1413,22 +1412,6 @@ mod output_reference_tests {
     }
 }
 
-/// Shows and focuses the real workspace window, reusing the one created at startup (defined in
-/// tauri.conf.json, same pattern as the pill) rather than ever building a second instance of it.
-/// Navigates it to the real dashboard on first use only -- see WORKSPACE_LOADED.
-fn show_workspace(app: &AppHandle) {
-    if let Some(w) = app.get_webview_window(WORKSPACE) {
-        if !WORKSPACE_LOADED.swap(true, Ordering::SeqCst) {
-            if let Ok(url) = WORKSPACE_URL.parse() {
-                let _ = w.navigate(url);
-            }
-        }
-        let _ = w.show();
-        let _ = w.unminimize();
-        let _ = w.set_focus();
-    }
-}
-
 fn stop_engine() {
     BROKER_WATCHDOG_STOPPING.store(true, Ordering::SeqCst);
 }
@@ -1484,10 +1467,7 @@ fn main() {
             } else if has_open_app_argument(&args) {
                 let _ = open_app_window(app.clone());
             } else {
-                // The app already runs persistently in the background (tray + hidden pill), so a
-                // second launch is always a deliberate click on the app's icon -- the same gesture
-                // every other installed app treats as "open it," not "flash the pill."
-                show_workspace(app);
+                let _ = open_app_window(app.clone());
             }
         }))
         .plugin(
@@ -1608,8 +1588,8 @@ fn main() {
         .on_window_event(|window, event| {
             match event {
                 WindowEvent::Moved(pos) => {
-                    // Position persistence is pill-specific framing; the app and workspace windows
-                    // are ordinary resizable app windows with no saved-position concept.
+                    // Position persistence is pill-specific framing; the optional app window
+                    // is an ordinary resizable window with no saved-position concept.
                     if window.label() == PILL {
                         if let Ok(size) = window.outer_size() {
                             save_position(window.app_handle(), pos.x + size.width as i32 / 2, pos.y);
@@ -1619,9 +1599,11 @@ fn main() {
                 WindowEvent::CloseRequested { api, .. } => {
                     if window.label() == PILL {
                         shutdown_pill(window.app_handle());
+                    } else if window.label() == APP_WINDOW {
+                        // Closing the optional full app destroys its renderer;
+                        // the tray or a later explicit launch can recreate it.
                     } else {
-                        // Closing the app or workspace window should hide it, not quit the whole
-                        // app or destroy the window -- "Open M9R" from the tray must keep working.
+                        // Auxiliary native windows stay owned by the pill process.
                         api.prevent_close();
                         let _ = window.hide();
                     }
