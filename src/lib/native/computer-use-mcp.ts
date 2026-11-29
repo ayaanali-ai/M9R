@@ -2366,7 +2366,8 @@ export function registerComputerUseTools(server: McpServer, deps: ComputerUseMcp
         },
         actionCanContinue: (value) => {
           const result = recordOf(recordOf(value)?.result);
-          return !result?.error && (result?.dispatchStatus === "dispatched" || result?.effectStatus === "observed" || result?.effectStatus === "verified");
+          return !result?.error && result?.dispatchStatus === "dispatched"
+            && (result.effectStatus === "observed" || result.effectStatus === "verified");
         },
         sleep: async (ms) => { await new Promise<void>((resolve) => setTimeout(resolve, ms)); },
       });

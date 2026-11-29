@@ -113,8 +113,10 @@ These references inform the implementation; they do not prove universal capabili
    Keep the `m9r_computer_program` image-delivery path as a separate acceptance item.
    Its response assembles bounded images from both observe and act, indexes them by
    program call and revision, and records omissions. Verify receipt of those images
-   with a real provider session. Close the program queue before unresolved queued
-   calls can dispatch after a failure, exit, or deadline.
+   with a real provider session. Close the program queue on failure, exit, or
+   deadline. A program action continues only when its receipt confirms dispatch
+   and an observed or verified effect without an error. A refusal ends the
+   program and leaves its receipt available for inspection or reconciliation.
    Record the reason and parent of observation/capture events and measure generated
    captures separately from delivered images/bytes and provider usage. Retain evidence
    needed for ambiguity, owned dialogs, visual controls, or verification. Compare

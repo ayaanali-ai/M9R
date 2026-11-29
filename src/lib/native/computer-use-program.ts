@@ -59,7 +59,6 @@ export async function runComputerUseProgram(input: ComputerUseProgramInput, api:
   const maxCalls = boundedInteger(input.maxCalls, DEFAULT_MAX_CALLS, MAX_MAX_CALLS);
   let calls = 0;
   let closed = false;
-  let pending = 0;
   let pendingDesktop = 0;
   let capabilityFailure: { error: unknown } | undefined;
   // Provider-authored programs can accidentally start multiple desktop
@@ -94,7 +93,6 @@ export async function runComputerUseProgram(input: ComputerUseProgramInput, api:
       void refused.catch(() => {});
       return refused;
     }
-    pending++;
     if (desktop) pendingDesktop++;
     const result = capabilityTail.then(async () => {
       // Let an already-settled program body close the queue before a
@@ -104,11 +102,9 @@ export async function runComputerUseProgram(input: ComputerUseProgramInput, api:
       if (performance.now() - started >= timeoutMs) throw new Error(`Program timed out after ${timeoutMs}ms.`);
       return work();
     }).then(value => {
-      pending--;
       if (desktop) pendingDesktop--;
       return value;
     }, error => {
-      pending--;
       if (desktop) pendingDesktop--;
       if (!closed) {
         capabilityFailure = { error };
@@ -123,10 +119,10 @@ export async function runComputerUseProgram(input: ComputerUseProgramInput, api:
     observe: (value: Record<string, unknown>) => enqueueCapability(() => api.observe(value)),
     act: (value: Record<string, unknown>) => enqueueCapability(async () => {
       const result = await api.act(value);
-      // An awaited action may return a refusal the program can inspect.
-      // Calls already queued behind that refusal have not seen its receipt.
-      if (pending > 1 && api.actionCanContinue?.(result) === false && !closed) {
-        capabilityFailure = { error: new Error("An action did not confirm safe continuation. Queued m9r calls were stopped. Inspect its receipt.") };
+      // Return the receipt to the awaiting branch for inspection, while
+      // closing both queued and future capabilities before any more input.
+      if (api.actionCanContinue?.(result) === false && !closed) {
+        capabilityFailure = { error: new Error("An action did not confirm safe continuation. The program was closed. Inspect its receipt.") };
         closed = true;
       }
       return result;
