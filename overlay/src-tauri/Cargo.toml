@@ -55,7 +55,7 @@ windows = { version = "0.61", features = [
     # A bare Ctrl+Alt (no letter) hold-to-talk hotkey cannot be registered through Win32's
     # RegisterHotKey (which tauri-plugin-global-shortcut wraps) -- it requires a non-modifier
     # virtual key. ctrl_alt_hold.rs instead tracks raw key state through a WH_KEYBOARD_LL hook.
-    "Win32_Foundation", "Win32_UI_WindowsAndMessaging", "Win32_UI_Input_KeyboardAndMouse",
+    "Win32_Foundation", "Win32_System_Threading", "Win32_UI_WindowsAndMessaging", "Win32_UI_Input_KeyboardAndMouse",
     # suppress_alt_menu.rs uses SetWindowSubclass/DefSubclassProc (Comctl32 -- windows-rs puts
     # these under Win32_UI_Shell, not Win32_UI_Controls), not raw GWLP_WNDPROC replacement, so it
     # coexists safely with WebView2's own subclassing of the same window regardless of install
@@ -68,4 +68,5 @@ opt-level = "s"
 lto = true
 codegen-units = 1
 panic = "abort"
-strip = true
+debug = "line-tables-only"
+strip = "none"

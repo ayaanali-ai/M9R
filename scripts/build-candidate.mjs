@@ -80,6 +80,8 @@ let candidateRoot;
 let candidateId;
 let sourceCommit;
 let resumedRuntime;
+const overlaySymbolsPath = "symbols/m9r_overlay.pdb";
+let resumedSymbols;
 if (resumePath) {
   candidateRoot = resolve(resumePath);
   if (!candidateRoot.toLowerCase().startsWith(`${candidatesRoot}${sep}`.toLowerCase())) {
@@ -103,6 +105,14 @@ if (resumePath) {
     || priorBuildReceipt.sourceCommit !== sourceCommit
     || priorBuildReceipt.pillSha256 !== priorManifest.artifacts["m9r-overlay.exe"]) {
     throw new Error("Candidate build receipt does not match its runtime manifest; refusing to package it.");
+  }
+  if (priorBuildReceipt.overlaySymbols !== undefined) {
+    const symbols = priorBuildReceipt.overlaySymbols;
+    if (symbols?.path !== overlaySymbolsPath || !/^[a-f0-9]{64}$/.test(symbols.sha256 ?? "")
+      || createHash("sha256").update(readFileSync(join(candidateRoot, overlaySymbolsPath))).digest("hex") !== symbols.sha256) {
+      throw new Error("Candidate overlay symbols changed after the build receipt was written.");
+    }
+    resumedSymbols = symbols;
   }
 } else {
   const commitResult = spawnSync("git", ["rev-parse", "HEAD"], { cwd: root, encoding: "utf8" });
@@ -137,6 +147,7 @@ if (!resumePath) {
   runNodeScript("build-engine.mjs", {
     M9R_CLI_OUTPUT_DIR: cliOutput,
     M9R_ENGINE_OUTPUT_DIR: runtimeOutput,
+    M9R_CANDIDATE_ARCHIVE_SYMBOLS: "1",
   });
 }
 
@@ -151,6 +162,10 @@ if (!/^[a-f0-9]{64}$/.test(pillSha256 ?? "") || !existsSync(join(runtimeOutput, 
 if (createHash("sha256").update(readFileSync(join(runtimeOutput, "m9r-overlay.exe"))).digest("hex") !== pillSha256) {
   throw new Error("Candidate runtime pill hash does not match its complete runtime manifest.");
 }
+const overlaySymbols = resumePath ? resumedSymbols : {
+  path: overlaySymbolsPath,
+  sha256: createHash("sha256").update(readFileSync(join(candidateRoot, overlaySymbolsPath))).digest("hex"),
+};
 if (!resumePath) {
   const buildReceipt = {
     schemaVersion: 1,
@@ -159,6 +174,7 @@ if (!resumePath) {
     sourceCommit,
     runtimeBuildId: runtimeIdentity.buildId,
     pillSha256,
+    overlaySymbols,
   };
   writeFileSync(join(candidateRoot, "candidate-build.json"), `${JSON.stringify(buildReceipt, null, 2)}\n`);
 } else if (resumedRuntime?.buildId !== runtimeIdentity.buildId) {
@@ -196,6 +212,7 @@ const receipt = {
   runtimeBuildId: runtimeIdentity.buildId,
   sourceDirty: runtimeIdentity.source?.sourceDirty ?? null,
   pillSha256,
+  ...(overlaySymbols ? { overlaySymbols } : {}),
   package: {
     path: "package/m9r-engine-windows-x64.zip",
     sha256: zipHash,

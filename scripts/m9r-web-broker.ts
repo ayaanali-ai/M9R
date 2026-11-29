@@ -10,6 +10,7 @@
 import { createWriteStream } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { createBrokerHealthSampler } from "@/lib/native/broker-runtime-health";
+import { createOverlayHangCapture } from "@/lib/native/overlay-hang-capture";
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 import { createLocalStore, defaultStoreRoot } from "@/lib/native/local-store";
@@ -243,6 +244,7 @@ async function main(): Promise<void> {
   }, 1000);
   // One pill at a time: the desktop pill beats a heartbeat file; while it is running the in-page pill steps aside.
   const sampleHealth = createBrokerHealthSampler((sample) => process.stderr.write(`[runtime-health] ${JSON.stringify(sample)}\n`));
+  const captureOverlayHang = createOverlayHangCapture(root, verifiedRuntimeBuildId);
   let presenceRead: Promise<void> | undefined;
   let presenceStopped = false;
   let lastPresenceTick = performance.now();
@@ -256,6 +258,7 @@ async function main(): Promise<void> {
       if (presenceStopped) return;
       ui.setDesktopPill(desktopPillRunning(text, Date.now()));
       sampleHealth(text, maxTimerDelayMs);
+      captureOverlayHang(text);
       maxTimerDelayMs = 0;
     }).catch(() => { /* Presence and its diagnostics are best effort. */ })
       .finally(() => { presenceRead = undefined; });

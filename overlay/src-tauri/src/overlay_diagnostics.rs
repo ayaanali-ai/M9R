@@ -18,6 +18,26 @@ pub(crate) fn now_ms() -> u64 {
         .map(|elapsed| elapsed.as_millis() as u64).unwrap_or(0)
 }
 
+pub(crate) fn build_id() -> Option<&'static str> {
+    BUILD_ID.get().and_then(Option::as_deref)
+}
+
+#[cfg(windows)]
+pub(crate) fn process_generation() -> Option<String> {
+    use windows::Win32::Foundation::FILETIME;
+    use windows::Win32::System::Threading::{GetCurrentProcess, GetProcessTimes};
+    let mut created = FILETIME::default();
+    let mut exited = FILETIME::default();
+    let mut kernel = FILETIME::default();
+    let mut user = FILETIME::default();
+    unsafe { GetProcessTimes(GetCurrentProcess(), &mut created, &mut exited, &mut kernel, &mut user) }.ok()?;
+    if created.dwHighDateTime == 0 && created.dwLowDateTime == 0 { return None; }
+    Some(format!("{:08x}{:08x}", created.dwHighDateTime, created.dwLowDateTime))
+}
+
+#[cfg(not(windows))]
+pub(crate) fn process_generation() -> Option<String> { None }
+
 pub(crate) fn init(directory: PathBuf) {
     let _ = fs::create_dir_all(&directory);
     let _ = LOG_PATH.set(directory.join("overlay.log"));
@@ -60,7 +80,7 @@ pub(crate) fn record(event: &str, details: Value) {
     let Ok(mut line) = serde_json::to_vec(&json!({
         "at": now_ms(),
         "pid": std::process::id(),
-        "buildId": BUILD_ID.get().and_then(Option::as_deref),
+        "buildId": build_id(),
         "event": event,
         "details": details,
     })) else { return };

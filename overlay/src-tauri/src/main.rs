@@ -296,6 +296,7 @@ fn replace_heartbeat(tmp: &Path, path: &Path) {
 }
 
 fn spawn_heartbeat(app: AppHandle) {
+    let generation = overlay_diagnostics::process_generation();
     let window_pulse = Arc::new(Mutex::new(PillWindowPulse::default()));
     let pulse_pending = Arc::new(AtomicBool::new(false));
     let path = heartbeat_path();
@@ -341,6 +342,8 @@ fn spawn_heartbeat(app: AppHandle) {
             beat["windowVisible"] = serde_json::json!(window.visible);
             beat["rendererAt"] = serde_json::json!(renderer.map(|pulse| pulse.at));
             beat["frameAt"] = serde_json::json!(frame_at);
+            beat["processGeneration"] = serde_json::json!(generation);
+            beat["buildId"] = serde_json::json!(overlay_diagnostics::build_id());
             if visible {
                 if let Some((x, y)) = window.cursor_origin {
                     beat["cursorOrigin"] = serde_json::json!({ "x": x, "y": y });

@@ -13,7 +13,7 @@ use windows::Win32::System::Threading::{
 const MAX_REAP_RECORDS: usize = 32;
 const MAX_REAP_BYTES: usize = 256 * 1024;
 
-struct ProcessHandle(HANDLE);
+pub(crate) struct ProcessHandle(pub(crate) HANDLE);
 
 impl Drop for ProcessHandle {
     fn drop(&mut self) {
@@ -22,11 +22,11 @@ impl Drop for ProcessHandle {
 }
 
 impl ProcessHandle {
-    fn open(pid: u32, access: PROCESS_ACCESS_RIGHTS) -> windows::core::Result<Self> {
+    pub(crate) fn open(pid: u32, access: PROCESS_ACCESS_RIGHTS) -> windows::core::Result<Self> {
         unsafe { OpenProcess(access, false, pid).map(Self) }
     }
 
-    fn identity(&self) -> Option<(String, String)> {
+    pub(crate) fn identity(&self) -> Option<(String, String)> {
         let mut created = FILETIME::default();
         let mut exited = FILETIME::default();
         let mut kernel = FILETIME::default();

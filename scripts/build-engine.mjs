@@ -45,6 +45,8 @@ if (process.env.M9R_OVERLAY_EXE) {
   throw new Error("M9R_OVERLAY_EXE is not a supported build input. The pill is always built from overlay/ source.");
 }
 const overlayExe = join(root, "overlay", "src-tauri", "target", "release", "m9r-overlay.exe");
+const overlayPdbPaths = ["m9r_overlay.pdb", "m9r-overlay.pdb"].map((name) => join(dirname(overlayExe), name));
+const archiveCandidateSymbols = process.env.M9R_CANDIDATE_ARCHIVE_SYMBOLS === "1";
 const exeName = process.platform === "win32" ? "m9r-engine.exe" : "m9r-engine";
 const brokerBundle = join(cliOutput, "m9r-web-broker.cjs");
 const brokerExeName = process.platform === "win32" ? "m9r-web-broker.exe" : "m9r-web-broker";
@@ -243,9 +245,23 @@ if (process.platform === "win32") {
   // every other binary in this pipeline -- no committed binary, no separate
   // acceptance step that can silently fall out of sync with what's committed.
   rmSync(overlayExe, { force: true });
+  for (const path of overlayPdbPaths) rmSync(path, { force: true });
   const pillBuild = spawnSync("npm", ["run", "build"], { cwd: join(root, "overlay"), env: cargoEnv, stdio: "inherit", shell: true });
   if (pillBuild.error || pillBuild.status !== 0) throw new Error("The pill (overlay) build failed.", { cause: pillBuild.error });
   if (!existsSync(overlayExe)) throw new Error(`Pill build did not produce ${overlayExe}.`);
+  copyFileSync(overlayExe, join(out, "m9r-overlay.exe"));
+  if (archiveCandidateSymbols) {
+    const generated = overlayPdbPaths.filter((path) => existsSync(path));
+    if (generated.length !== 1) throw new Error("The candidate overlay build must produce exactly one fresh PDB.");
+    const symbols = join(work, "m9r_overlay.pdb");
+    copyFileSync(generated[0], symbols);
+    const verifiedSymbols = spawnSync(join(out, "m9r-native-input-host.exe"), [
+      "--verify-overlay-symbols", join(out, "m9r-overlay.exe"), symbols,
+    ], { stdio: "inherit", windowsHide: true, timeout: 15_000 });
+    if (verifiedSymbols.error || verifiedSymbols.status !== 0) {
+      throw new Error("The candidate overlay PDB does not have a verified GUID and age match.", { cause: verifiedSymbols.error });
+    }
+  }
 
   // Keep the JavaScript SDK and native bindings beside the executable, and include
   // Cua's separately built DPI-aware Windows daemon. M9R must use the daemon path
@@ -311,9 +327,6 @@ if (process.platform === "win32") {
     copyFileSync(source, join(binaryRoot, asset));
   }
 
-  // Keep engine/dist as the single runtime source used by local setup and release packaging.
-  // overlayExe was verified against the owner-accepted live runtime identity above.
-  copyFileSync(overlayExe, join(out, "m9r-overlay.exe"));
   console.log(`Packaged Cua Driver ${cuaDriverVersion} Windows standalone host (SHA-256 verified).`);
 }
 
@@ -321,6 +334,11 @@ writeRuntimeBuildManifest(out, undefined, provenance);
 const stagedIdentity = verifyRuntimeBuildManifest(out, { exact: true });
 const publishedIdentity = publishRuntimeBuild(out, output);
 if (publishedIdentity.buildId !== stagedIdentity.buildId) throw new Error("Published runtime identity differs from its staged artifact hashes.");
+if (process.platform === "win32" && archiveCandidateSymbols) {
+  const symbols = join(dirname(output), "symbols");
+  mkdirSync(symbols, { recursive: true });
+  copyFileSync(join(work, "m9r_overlay.pdb"), join(symbols, "m9r_overlay.pdb"));
+}
 console.log(`Built ${join(output, exeName)} (${Math.round(readFileSync(join(output, exeName)).length / 1e6)} MB)`);
 console.log(`Built ${join(output, brokerExeName)} (${Math.round(readFileSync(join(output, brokerExeName)).length / 1e6)} MB)`);
 console.log(`Runtime build identity ${publishedIdentity.buildId} verified across ${Object.keys(publishedIdentity.artifacts).length} files.`);

@@ -6,6 +6,8 @@ use std::io::{stdin, stdout, Read};
 
 mod cursor_overlay;
 #[cfg(windows)]
+mod overlay_minidump;
+#[cfg(windows)]
 mod stage_process_ownership;
 
 fn bounded_response_bytes(response: &Value, operation: Option<&str>) -> Result<Vec<u8>, String> {
@@ -492,6 +494,41 @@ fn run_spawn_foreground_typer() -> ! {
 }
 
 fn main() {
+    #[cfg(windows)]
+    if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--verify-overlay-symbols")) {
+        let args: Vec<_> = std::env::args_os().skip(2).take(3).collect();
+        if !matches!(args.as_slice(), [image, pdb] if overlay_minidump::symbols_match(std::path::Path::new(image), std::path::Path::new(pdb))) {
+            eprintln!("Overlay executable and PDB symbol identities could not be matched.");
+            std::process::exit(2);
+        }
+        return;
+    }
+    #[cfg(windows)]
+    if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--capture-overlay-dump")) {
+        if has_agent_context(|name| std::env::var_os(name)) {
+            std::process::exit(1);
+        }
+        // Keep a DbgHelp hang bounded even if the broker exits before its
+        // subprocess timeout can fire.
+        std::thread::spawn(|| {
+            std::thread::sleep(std::time::Duration::from_secs(15));
+            std::process::exit(3);
+        });
+        let args: Vec<_> = std::env::args_os().skip(2).take(5).collect();
+        let result = match args.as_slice() {
+            [pid, generation, image, output] => match (pid.to_str().and_then(|pid| pid.parse().ok()), generation.to_str()) {
+                (Some(pid), Some(generation)) => overlay_minidump::capture(
+                    pid, generation, std::path::Path::new(image), std::path::Path::new(output)),
+                _ => Err("invalid overlay dump arguments"),
+            },
+            _ => Err("invalid overlay dump arguments"),
+        };
+        if let Err(reason) = result {
+            eprintln!("{reason}");
+            std::process::exit(2);
+        }
+        return;
+    }
     if std::env::args().nth(1).as_deref() == Some("--spawn-test-window") {
         #[cfg(windows)]
         run_spawn_test_window(false);
