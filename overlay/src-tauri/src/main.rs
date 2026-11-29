@@ -1466,8 +1466,6 @@ fn main() {
                 shutdown_pill(app);
             } else if has_open_app_argument(&args) {
                 let _ = open_app_window(app.clone());
-            } else {
-                let _ = open_app_window(app.clone());
             }
         }))
         .plugin(
