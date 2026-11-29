@@ -316,6 +316,8 @@ interface StoreState {
   cursorColors: Record<string, string>;
 }
 
+type ReceiptCollection = "stageOperations" | "computerOperations" | "mutationReceipts";
+
 interface ActiveProviderTurn {
   handle: string;
   provider: string;
@@ -533,7 +535,7 @@ export function createLocalStore(root: string, deps: LocalStoreDeps = {}) {
     const count = pendingStageTiming.length;
     if (count === 0) return;
     try {
-      update(() => undefined, undefined, true);
+      update(() => undefined, undefined, "timing");
     } catch {
       // Timing evidence is best-effort. Only an explicit or timer-driven
       // flush drops a failed batch. An ordinary write leaves it for retry.
@@ -624,9 +626,8 @@ export function createLocalStore(root: string, deps: LocalStoreDeps = {}) {
 
   // Read-only: the returned object is the live cache entry itself, not a
   // copy. Every call site of readState() only reads fields off the result;
-  // the one call site that mutates (update(), below) clones explicitly
-  // before handing its callback a scratch copy to write into. Re-parsing and
-  // re-reconciling the whole file on every call -- or even just
+  // updates copy the fields the callback is allowed to mutate before handing
+  // it a draft. Re-parsing and re-reconciling the whole file on every call -- or even just
   // structuredClone()-ing a multi-MB result on every call -- was burning a
   // full CPU core continuously, since some callers poll every 150ms; skip
   // straight to the cached object when the file identity and metadata haven't
@@ -828,14 +829,15 @@ export function createLocalStore(root: string, deps: LocalStoreDeps = {}) {
   }
 
   /** Runs `fn` on the state under the lock and writes the result atomically. */
-  function update<T>(fn: (state: StoreState) => T, shouldPersist?: (result: T) => boolean, timingOnly = false): T {
+  function update<T>(fn: (state: StoreState) => T, shouldPersist?: (result: T) => boolean, scope?: "timing" | ReceiptCollection): T {
     const ownerName = acquire();
     try {
-      // readState() returns the shared cache entry; clone before mutating
-      // so concurrent read-only callers never see a partially-written state.
       recoverPendingSnapshots();
       const current = readState();
-      const state = timingOnly ? current : structuredClone(current);
+      const timingOnly = scope === "timing";
+      const state = timingOnly ? current
+        : scope ? { ...current, [scope]: structuredClone(current[scope]) }
+          : structuredClone(current);
       const out = fn(state);
       if (shouldPersist && !shouldPersist(out)) return out;
       const pendingCount = pendingStageTiming.length;
@@ -874,6 +876,14 @@ export function createLocalStore(root: string, deps: LocalStoreDeps = {}) {
       rmSync(join(lockPath, ownerName));
       try { rmdirSync(lockPath); } catch { /* never recursively remove a replacement lock */ }
     }
+  }
+
+  /** Receipt-only mutations can share the rest of the snapshot with the read cache. */
+  function updateReceipts<K extends ReceiptCollection, T>(
+    collection: K,
+    fn: (state: Pick<StoreState, K>, hasTask: (taskId: string) => boolean) => T,
+  ): T {
+    return update((state) => fn(state, (taskId) => state.tasks.some((task) => task.id === taskId)), undefined, collection);
   }
 
   /**
@@ -1099,7 +1109,7 @@ export function createLocalStore(root: string, deps: LocalStoreDeps = {}) {
         throw new Error("Invalid generic computer-use operation receipt identity.");
       }
       const key = computerOperationKey({ ...input, handle });
-      return update((s) => {
+      return updateReceipts("computerOperations", (s) => {
         const existing = s.computerOperations.find((record) => record.key === key);
         if (existing) {
           if (existing.fingerprint !== input.fingerprint) return { state: "conflict" };
@@ -1119,7 +1129,7 @@ export function createLocalStore(root: string, deps: LocalStoreDeps = {}) {
     /** Only a response explicitly proving no dispatch may release a generic receipt claim. */
     releaseComputerOperation(input: ComputerOperationInput): boolean {
       const key = computerOperationKey(input);
-      return update((s) => {
+      return updateReceipts("computerOperations", (s) => {
         const record = s.computerOperations.find((candidate) => candidate.key === key);
         if (!record || record.fingerprint !== input.fingerprint || record.state !== "running") return false;
         s.computerOperations = s.computerOperations.filter((candidate) => candidate !== record);
@@ -1130,7 +1140,7 @@ export function createLocalStore(root: string, deps: LocalStoreDeps = {}) {
     /** A completed or ambiguous operation is terminal for replay purposes; recovery must observe, not redispatch. */
     settleComputerOperation(input: ComputerOperationInput & { state: "applied" | "uncertain" }): boolean {
       const key = computerOperationKey(input);
-      return update((s) => {
+      return updateReceipts("computerOperations", (s) => {
         const record = s.computerOperations.find((candidate) => candidate.key === key);
         if (!record || record.fingerprint !== input.fingerprint) return false;
         if (record.state === input.state) return true;
@@ -1172,7 +1182,7 @@ export function createLocalStore(root: string, deps: LocalStoreDeps = {}) {
         throw new Error("Invalid multiplayer mutation receipt.");
       }
       const key = mutationReceiptKey({ runId, branchId, agentId, surfaceId, operationId });
-      return update((s) => {
+      return updateReceipts("mutationReceipts", (s) => {
         const existing = s.mutationReceipts.find((record) => record.key === key);
         if (existing) {
           // Receipts move forward only. A timed-out/uncertain operation may be
@@ -1223,7 +1233,7 @@ export function createLocalStore(root: string, deps: LocalStoreDeps = {}) {
         throw new Error("Invalid multiplayer mutation claim.");
       }
       const key = mutationReceiptKey({ runId, branchId, agentId, surfaceId, operationId });
-      return update((s) => {
+      return updateReceipts("mutationReceipts", (s) => {
         const existing = s.mutationReceipts.find((record) => record.key === key);
         if (existing) return { claimed: false, reason: "operation-exists", record: { ...existing } };
         const regionScoped = targetKey.includes("|region=");
@@ -1255,7 +1265,7 @@ export function createLocalStore(root: string, deps: LocalStoreDeps = {}) {
         || !Number.isSafeInteger(surfaceRevision) || surfaceRevision < 0) {
         throw new Error("Invalid multiplayer mutation reconciliation.");
       }
-      return update((s) => {
+      return updateReceipts("mutationReceipts", (s) => {
         let reconciled = 0;
         for (const receipt of s.mutationReceipts) {
           if (receipt.surfaceId !== normalizedSurfaceId || (receipt.status !== "claimed" && receipt.status !== "uncertain")) continue;
@@ -1278,7 +1288,7 @@ export function createLocalStore(root: string, deps: LocalStoreDeps = {}) {
     /** Remove only a claimed receipt that provably never dispatched; terminal receipts are never removed. */
     removeMutationReceipt(input: Pick<MutationReceiptInput, "runId" | "branchId" | "agentId" | "surfaceId" | "operationId">): boolean {
       const key = mutationReceiptKey(input);
-      return update((s) => {
+      return updateReceipts("mutationReceipts", (s) => {
         const record = s.mutationReceipts.find((candidate) => candidate.key === key);
         if (!record || record.status !== "claimed") return false;
         s.mutationReceipts = s.mutationReceipts.filter((candidate) => candidate !== record);
@@ -1294,7 +1304,7 @@ export function createLocalStore(root: string, deps: LocalStoreDeps = {}) {
     /** A typed pre-dispatch refusal may release its claim; ambiguous input never does. */
     releaseStageOperation(input: StageOperationInput): boolean {
       const key = stageOperationKey(input);
-      return update((s) => {
+      return updateReceipts("stageOperations", (s) => {
         const record = s.stageOperations.find((candidate) => candidate.key === key);
         if (!record || record.fingerprint !== input.fingerprint || record.state !== "running") return false;
         s.stageOperations = s.stageOperations.filter((candidate) => candidate !== record);
@@ -1310,7 +1320,7 @@ export function createLocalStore(root: string, deps: LocalStoreDeps = {}) {
         throw new Error("Invalid desktop-stage operation receipt identity.");
       }
       const key = stageOperationKey({ ...input, handle });
-      return update((s) => {
+      return updateReceipts("stageOperations", (s, hasTask) => {
         const existing = s.stageOperations.find((record) => record.key === key);
         if (existing) {
           if (existing.fingerprint !== input.fingerprint) return { state: "conflict" };
@@ -1319,7 +1329,7 @@ export function createLocalStore(root: string, deps: LocalStoreDeps = {}) {
             updatedAt: existing.updatedAt,
           };
         }
-        if (!s.tasks.some((task) => task.id === input.taskId)) throw new Error("The task for this desktop-stage operation no longer exists.");
+        if (!hasTask(input.taskId)) throw new Error("The task for this desktop-stage operation no longer exists.");
         if (s.stageOperations.length >= MAX_STAGE_OPERATION_RECEIPTS) {
           throw new Error(`The desktop-stage operation receipt store is at capacity (${MAX_STAGE_OPERATION_RECEIPTS}); no input was sent.`);
         }
@@ -1333,7 +1343,7 @@ export function createLocalStore(root: string, deps: LocalStoreDeps = {}) {
     /** Records whether a claimed input returned or became ambiguous after dispatch. */
     settleStageOperation(input: StageOperationInput & { state: "applied" | "uncertain" }): boolean {
       const key = stageOperationKey(input);
-      return update((s) => {
+      return updateReceipts("stageOperations", (s) => {
         const record = s.stageOperations.find((candidate) => candidate.key === key);
         if (!record || record.fingerprint !== input.fingerprint) return false;
         if (record.state === input.state) return true;
