@@ -54,6 +54,7 @@ const PARTIAL_TICK: Duration = Duration::from_millis(1_250);
 const PARTIAL_WINDOW_SECS: usize = 4;
 const MAX_PREVIEW_PASSES: usize = 2;
 const MAX_CAPTURE_SECONDS: usize = 46;
+const STOP_REPLY_TIMEOUT: Duration = Duration::from_secs(60);
 
 enum Command_ {
     Start { session_id: String, reply: Sender<Result<(), String>> },
@@ -72,6 +73,13 @@ static ACTIVE_SESSION: Mutex<Option<Session>> = Mutex::new(None);
 
 fn model_status(status: Result<(), String>) {
     *MODEL_READY.lock().unwrap_or_else(|e| e.into_inner()) = Some(status);
+}
+
+fn recognizer_stopped() -> String {
+    let error = "Windows dictation stopped before returning a transcript. Restart M9R to use dictation again.".to_string();
+    model_status(Err(error.clone()));
+    *ACTIVE_SESSION.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    error
 }
 
 #[derive(Clone, serde::Serialize)]
@@ -115,9 +123,15 @@ pub fn stop(session_id: String) -> Result<String, String> {
         }
     }
     let (reply, receive) = channel();
-    tx.send(Command_::Stop { session_id, reply }).map_err(|_| "Windows dictation stopped".to_string())?;
+    tx.send(Command_::Stop { session_id, reply }).map_err(|_| recognizer_stopped())?;
     // The result and completion travel together, so the final words cannot race an ended event.
-    receive.recv().map_err(|_| "Windows dictation stopped before returning a transcript".to_string())?
+    // Bound the caller's wait, but let the worker release the session after
+    // it finishes. A slow native call may still own capture or inference.
+    match receive.recv_timeout(STOP_REPLY_TIMEOUT) {
+        Ok(result) => result,
+        Err(RecvTimeoutError::Timeout) => Err("Windows dictation did not return a transcript in time. The recognizer is still busy. Try again later or restart M9R if it remains busy.".to_string()),
+        Err(RecvTimeoutError::Disconnected) => Err(recognizer_stopped()),
+    }
 }
 
 fn model_path() -> PathBuf {
