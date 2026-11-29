@@ -40,6 +40,7 @@ export function createOverlayHangCapture(root: string, verifiedBuildId?: string)
 
   async function capture(pid: number, generation: string, reason: string) {
     let partial: string | undefined;
+    let lastSuspendGap: { observedAt: number; durationMs: number } | undefined;
     try {
       const manifest = JSON.parse(await readFile(join(bin, "m9r-build-info.json"), "utf8")) as {
         buildId?: string; artifacts?: Record<string, string>; source?: RuntimeSourceProvenance;
@@ -52,14 +53,23 @@ export function createOverlayHangCapture(root: string, verifiedBuildId?: string)
       const [overlayActual, helperActual] = await Promise.all([fileHash(image), fileHash(helper)]);
       if (overlayActual !== overlayHash || helperActual !== helperHash) throw new Error("runtime-artifact-mismatch");
       const latestText = await readFile(desktopPillHeartbeatPath(root), "utf8");
-      const latest = desktopPillReadiness(latestText, Date.now());
-      const latestIdentity = JSON.parse(latestText) as { buildId?: string; processGeneration?: string } | null;
+      const sampledAt = Date.now();
+      const latest = desktopPillReadiness(latestText, sampledAt);
+      const latestIdentity = JSON.parse(latestText) as {
+        buildId?: string; processGeneration?: string; lastSuspendGap?: { observedAt?: unknown; durationMs?: unknown };
+      } | null;
       if (latest.pid !== pid || stalePulse(latest) !== reason
         || latestIdentity?.processGeneration !== generation || latestIdentity?.buildId !== verifiedBuildId) {
         // Do not leave a generation permanently ineligible if it recovered
         // while the artifact check was in flight.
         processAttempted = "";
         throw new Error("pulse-recovered-or-replaced");
+      }
+      const gap = latestIdentity.lastSuspendGap;
+      if (gap && typeof gap.observedAt === "number" && Number.isSafeInteger(gap.observedAt)
+        && gap.observedAt > 0 && gap.observedAt <= sampledAt + 2_000
+        && typeof gap.durationMs === "number" && Number.isSafeInteger(gap.durationMs) && gap.durationMs >= 1_000) {
+        lastSuspendGap = { observedAt: gap.observedAt, durationMs: gap.durationMs };
       }
       await mkdir(directory, { recursive: true, mode: 0o700 });
       if (!(await lstat(directory)).isDirectory()) throw new Error("dump-directory-unavailable");
@@ -83,11 +93,11 @@ export function createOverlayHangCapture(root: string, verifiedBuildId?: string)
       if (size < 32 || size > MAX_DUMP_BYTES) throw new Error("invalid-dump-size");
       await rename(partial, join(directory, name));
       partial = undefined;
-      process.stderr.write(`[overlay-hang] ${JSON.stringify({ pid, generation, buildId: verifiedBuildId, reason, outcome: "captured", name, size })}\n`);
+      process.stderr.write(`[overlay-hang] ${JSON.stringify({ pid, generation, buildId: verifiedBuildId, reason, lastSuspendGap, outcome: "captured", name, size })}\n`);
     } catch (error) {
       if (partial) await unlink(partial).catch(() => {});
       const outcome = error instanceof Error && /^[a-z-]{1,40}$/.test(error.message) ? error.message : "capture-unavailable";
-      process.stderr.write(`[overlay-hang] ${JSON.stringify({ pid, generation, buildId: verifiedBuildId, reason, outcome })}\n`);
+      process.stderr.write(`[overlay-hang] ${JSON.stringify({ pid, generation, buildId: verifiedBuildId, reason, lastSuspendGap, outcome })}\n`);
     }
   }
 

@@ -23,6 +23,29 @@ pub(crate) fn build_id() -> Option<&'static str> {
 }
 
 #[cfg(windows)]
+pub(crate) fn system_sleep_time_ms() -> Option<u64> {
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn GetTickCount64() -> u64;
+        fn QueryUnbiasedInterruptTime(unbiased_time: *mut u64) -> i32;
+    }
+
+    // Windows uptime includes sleep/hibernation. Unbiased interrupt time only
+    // counts awake time. Discard a sample if the reads straddle a long pause.
+    let mut awake_100ns = 0u64;
+    let before = unsafe { GetTickCount64() };
+    let ok = unsafe { QueryUnbiasedInterruptTime(&mut awake_100ns) };
+    let after = unsafe { GetTickCount64() };
+    if ok == 0 || after.saturating_sub(before) > 100 {
+        return None;
+    }
+    Some(after.saturating_sub(awake_100ns / 10_000))
+}
+
+#[cfg(not(windows))]
+pub(crate) fn system_sleep_time_ms() -> Option<u64> { None }
+
+#[cfg(windows)]
 pub(crate) fn process_generation() -> Option<String> {
     use windows::Win32::Foundation::FILETIME;
     use windows::Win32::System::Threading::{GetCurrentProcess, GetProcessTimes};

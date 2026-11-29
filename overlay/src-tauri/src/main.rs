@@ -301,6 +301,8 @@ fn spawn_heartbeat(app: AppHandle) {
     let pulse_pending = Arc::new(AtomicBool::new(false));
     let path = heartbeat_path();
     let tmp = path.with_extension("json.tmp");
+    let mut previous_sleep_ms = None;
+    let mut last_suspend_gap = None;
     std::thread::spawn(move || loop {
         // At most one pulse is queued. A blocked UI thread cannot build up a callback backlog.
         if !pulse_pending.swap(true, Ordering::AcqRel) {
@@ -329,6 +331,16 @@ fn spawn_heartbeat(app: AppHandle) {
             }
         }
         let at = overlay_diagnostics::now_ms();
+        if let Some(sleep_ms) = overlay_diagnostics::system_sleep_time_ms() {
+            if let Some(previous) = previous_sleep_ms.replace(sleep_ms) {
+                let duration_ms = sleep_ms.saturating_sub(previous);
+                if duration_ms >= 1_000 {
+                    let gap = serde_json::json!({ "observedAt": at, "durationMs": duration_ms });
+                    overlay_diagnostics::record("system-suspend-gap", gap.clone());
+                    last_suspend_gap = Some(gap);
+                }
+            }
+        }
         let window = window_pulse.lock().map(|pulse| *pulse).unwrap_or_default();
         let renderer = RENDERER_PULSE.lock().ok().and_then(|pulse| *pulse);
         let frame_at = renderer.and_then(|pulse| pulse.frame_at);
@@ -344,6 +356,9 @@ fn spawn_heartbeat(app: AppHandle) {
             beat["frameAt"] = serde_json::json!(frame_at);
             beat["processGeneration"] = serde_json::json!(generation);
             beat["buildId"] = serde_json::json!(overlay_diagnostics::build_id());
+            if let Some(gap) = &last_suspend_gap {
+                beat["lastSuspendGap"] = gap.clone();
+            }
             if visible {
                 if let Some((x, y)) = window.cursor_origin {
                     beat["cursorOrigin"] = serde_json::json!({ "x": x, "y": y });
