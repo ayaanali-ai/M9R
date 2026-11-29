@@ -624,12 +624,12 @@ is claimed by this ledger.
 | §1g duplicate surfaces and launch | `bda8d12d`, `96b786b7` | Unused remote workspace/chatter surfaces removed; app WebView is lazy; no-argument duplicate resident launch is ignored. |
 | §1h cursor overlay | `80c716fb` | Redraw is bounded to active graphics, idle polling is removed, and ACK queue lock is released before rendering. Mixed-DPI and CPU impact still require Windows acceptance. |
 | §D P2-8 orphan helper reaper | `a3e98e94`, `fbc2a617` | PID records are owner-scoped and require matching image path plus process-start generation; termination uses the verified process handle, and replacement waits for confirmed helper closure. Windows recovery remains unverified. |
-| §0 / P1-7 overlay hang diagnostics | `2d1d7822` | Repeated stale pulses trigger one bounded, identity/build-matched external minidump; candidate PDB GUID+age and SHA-256 are recorded outside the runtime ZIP. It does not restart the overlay or configure WER. Direct `build:engine` symbol archiving remains outside candidate provenance. |
+| §0 / P1-7 overlay hang diagnostics | `2d1d7822`, `43a38e28` | Repeated stale pulses trigger one bounded, identity/build-matched external minidump. Candidate PDBs are verified and recorded outside the runtime ZIP; direct Windows engine builds archive a fresh, PE-matched PDB with source/build/hash provenance outside runtime assets. It does not restart the overlay or configure WER. A hosted CI runner retains its direct-build archive only for that runner's lifetime. |
 | §1e exact button sequence | `3d1bfe21` | Exact background UIA button activation folds a separate HWND/PID inspection into the native invoke while checking process generation and UIA runtime ID. Per-step pre-read, post-action effect/popup evidence, receipts, and stop-on-uncertainty remain. Windows latency is unmeasured. |
 
 Still open: §1d full-snapshot/high-churn store mitigation and SQLite decision;
 §0 crash-dump/WER owner setup, UI wait-chain and suspend/resume evidence;
-direct `build:engine` PDB provenance; §1e further observation reduction only
+durable retention for direct-build symbol archives on ephemeral CI; §1e further observation reduction only
 where receipts show a safe duplicate (the extra HWND/PID check is removed for
 eligible exact-button activations); and integrated Windows build, acceptance,
 crash/hang, performance, and clean-install passes. The new dump capture and
