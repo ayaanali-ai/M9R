@@ -669,8 +669,8 @@ export function createLocalStore(root: string, deps: LocalStoreDeps = {}) {
   };
 
   /** Retry transient Windows sharing errors, but never replace atomic commit with an in-place copy. */
-  function renameWithRetry(from: string, to: string): void {
-    const deadline = Date.now() + LOCK_WAIT_MS;
+  function renameWithRetry(from: string, to: string, waitMs = lockWaitMs): void {
+    const deadline = Date.now() + Math.max(0, waitMs);
     let lastError: unknown;
     for (let attempt = 0; ; attempt += 1) {
       try { renameSync(from, to); return; } catch (error) {
@@ -800,7 +800,7 @@ export function createLocalStore(root: string, deps: LocalStoreDeps = {}) {
     if (serializedBytes > maxStateBytes) throw new LocalStateCapacityError(serializedBytes, maxStateBytes);
     const recoveryPath = `${statePath}.tmp-${process.pid}-${randomUUID()}`;
     writeFileSync(recoveryPath, serialized, "utf8");
-    renameWithRetry(recoveryPath, statePath);
+    renameWithRetry(recoveryPath, statePath, lockWaitMs);
     cachedState = undefined;
     cachedStateFingerprint = undefined;
     for (const path of recoveredPaths) {
@@ -823,7 +823,7 @@ export function createLocalStore(root: string, deps: LocalStoreDeps = {}) {
       if (serializedBytes > maxStateBytes) throw new LocalStateCapacityError(serializedBytes, maxStateBytes);
       const tmp = `${statePath}.tmp-${process.pid}-${randomUUID()}`;
       writeFileSync(tmp, serialized, "utf8");
-      renameWithRetry(tmp, statePath);
+      renameWithRetry(tmp, statePath, lockWaitMs);
       // Never reuse a pre-write snapshot, even if filesystem timestamps collide.
       cachedState = undefined;
       cachedStateFingerprint = undefined;
