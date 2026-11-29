@@ -7,6 +7,7 @@ import type { TaskStageMode } from "./task-desktop-stage";
 import type { MultiplayerA2ASendInput, MultiplayerDeliveryReceipt, MultiplayerSendResult } from "./multiplayer-runtime";
 import { parseA2AMessage, type A2AMessage } from "./multiplayer-contract";
 import { taskContextSchema, type TaskContext } from "./multiplayer-task-context";
+import { currentMcpCallId, markMcpBrokerRequest, markMcpBrokerResponse, MCP_CALL_ID_HEADER } from "./computer-use-latency";
 
 const MAX_STAGE_REQUEST_TIMEOUT_MS = 70_000;
 const CURSOR_PRIME_TIMEOUT_MS = 5_000;
@@ -160,9 +161,11 @@ async function taskStageRequest<T extends { ok: boolean; error?: string }>(input
   }
   let response: Response;
   try {
+    const callId = currentMcpCallId();
+    if (callId) markMcpBrokerRequest();
     response = await input.fetchImpl(input.url, {
       method: "POST",
-      headers: { "content-type": "application/json", "x-m9r-key": key },
+      headers: { "content-type": "application/json", "x-m9r-key": key, ...(callId ? { [MCP_CALL_ID_HEADER]: callId } : {}) },
       body: JSON.stringify(input.body),
       // Stage launch/actions may legitimately take longer than ordinary broker
       // RPCs while a native window is starting and being attached. Keep a hard
@@ -181,6 +184,8 @@ async function taskStageRequest<T extends { ok: boolean; error?: string }>(input
     result = await response.json();
   } catch {
     return { ok: false, error: `The local M9R web broker returned invalid JSON (HTTP ${response.status}).` } as T;
+  } finally {
+    markMcpBrokerResponse();
   }
   if (!result || typeof result !== "object" || typeof (result as { ok?: unknown }).ok !== "boolean") {
     return { ok: false, error: `The local M9R web broker returned an invalid stage response (HTTP ${response.status}).` } as T;

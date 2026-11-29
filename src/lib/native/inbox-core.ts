@@ -189,7 +189,7 @@ export type StageTimingPhase = "queue_wait" | "prepare" | "launch" | "action" | 
   | "window-capture" | "accessibility-read" | "target-resolution" | "input-dispatch" | "post-action-observation" | "desktop-observation" | "image-delivery"
   | "launch-discovery" | "app-resolve" | "stage-warm" | "window-inventory" | "window-bind" | "stage-inspect" | "approval-gate" | "operation-store"
   | "provider-acceptance" | "first-visible-action" | "completion" | "post-action-wrapup" | "inter-action-think"
-  | "provider-tool-event-gap" | "provider-last-tool-to-result";
+  | "provider-first-response-event" | "first-provider-tool-event" | "provider-tool-event-gap" | "provider-last-tool-to-result";
 
 /**
  * The single source of truth for every valid phase name, used by local-store's
@@ -210,7 +210,7 @@ export const ALL_STAGE_TIMING_PHASES: readonly StageTimingPhase[] = [
   "window-capture", "accessibility-read", "target-resolution", "input-dispatch", "post-action-observation", "desktop-observation", "image-delivery",
   "launch-discovery", "app-resolve", "stage-warm", "window-inventory", "window-bind", "stage-inspect", "approval-gate", "operation-store",
   "provider-acceptance", "first-visible-action", "completion", "post-action-wrapup", "inter-action-think",
-  "provider-tool-event-gap", "provider-last-tool-to-result",
+  "provider-first-response-event", "first-provider-tool-event", "provider-tool-event-gap", "provider-last-tool-to-result",
 ];
 
 /**

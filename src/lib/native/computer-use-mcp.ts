@@ -19,7 +19,7 @@ import {
 import { resolveUniversalIntent, type IntentObservationHint } from "./universal-intent-resolver";
 import { DesktopInputNotDispatchedError } from "./desktop-input-errors";
 import { preDispatchRetry, type ComputerUseRetry } from "./computer-use-recovery";
-import { recordComputerUseLatency } from "./computer-use-latency";
+import { bindMcpTimingTask, currentMcpCallId, recordComputerUseLatency, recordMcpRefusal } from "./computer-use-latency";
 import { calculatorMultiplyProgram, CALCULATOR_MULTIPLY_RECIPE, ownerRequestedCalculatorRecipe, runComputerUseProgram, type CalculatorMultiplyRecipe } from "./computer-use-program";
 import { compactObservationPayload } from "./observation-payload";
 import type { WorkflowPreferenceLedger } from "./workflow-preferences";
@@ -233,6 +233,7 @@ interface TargetRecord {
   work?: { taskId: string; workId: string; planRevision: number };
   fingerprintHash: string;
   fingerprintCompleteness: FingerprintCompleteness;
+  issuingCallId?: string;
 }
 
 interface IssuedTargetRevision {
@@ -244,6 +245,8 @@ interface IssuedTargetRevision {
   view?: "desktop" | "app";
   mode?: "owner-preview" | "background";
   windowRef?: string;
+  issuingCallId?: string;
+  supersedingCallId?: string;
 }
 
 type FingerprintCompleteness = "complete" | "partial" | "unavailable";
@@ -630,7 +633,7 @@ function createTimingRecorder(monotonicNow: () => number): ComputerUseTimingReco
       finally { record(phase, startedAt); }
     },
     markPriorReceiptFound() { foundPriorReceipt = true; },
-    bindTask(taskId) { tasks.add(taskId); },
+    bindTask(taskId) { tasks.add(bindMcpTimingTask(taskId)); },
     snapshot() { return { ...timings }; },
     priorReceiptFound() { return foundPriorReceipt; },
     taskId() { return tasks.size === 1 ? tasks.values().next().value : undefined; },
@@ -883,11 +886,13 @@ export function registerComputerUseTools(server: McpServer, deps: ComputerUseMcp
       logicalTargets.set(logicalKey, targetId);
     }
     const previous = records.get(targetId);
+    const issuingCallId = currentMcpCallId();
     if (previous) {
       const revisions = issuedTargetRevisions.get(targetId) ?? [];
       const context = previous.context;
       revisions.push({ revision: previous.target.revision, fingerprintHash: previous.fingerprintHash,
         completeness: previous.fingerprintCompleteness, taskId: context.taskId, kind: context.kind,
+        issuingCallId: previous.issuingCallId, supersedingCallId: issuingCallId,
         ...(context.kind === "desktop" ? { view: context.view, mode: context.mode, ...(context.windowRef ? { windowRef: context.windowRef } : {}) } : {}) });
       if (revisions.length > MAX_ISSUED_REVISIONS_PER_TARGET) revisions.splice(0, revisions.length - MAX_ISSUED_REVISIONS_PER_TARGET);
       issuedTargetRevisions.set(targetId, revisions);
@@ -927,6 +932,7 @@ export function registerComputerUseTools(server: McpServer, deps: ComputerUseMcp
       change,
       fingerprintHash: input.fingerprint.hash,
       fingerprintCompleteness: input.fingerprint.completeness,
+      issuingCallId,
       ...(previous?.pinnedRouteId ? { pinnedRouteId: previous.pinnedRouteId } : {}),
       ...(input.mutationRevision !== undefined ? { mutationRevision: input.mutationRevision }
         : previous?.mutationRevision !== undefined ? { mutationRevision: previous.mutationRevision } : {}),
@@ -1848,11 +1854,29 @@ export function registerComputerUseTools(server: McpServer, deps: ComputerUseMcp
     }, refreshed?.image, Boolean(errorCode));
   }
 
+  function traceStaleRevision(record: TargetRecord, suppliedRevision: string, currentCode = "stale-observation"): boolean {
+    if (record.target.revision === suppliedRevision) {
+      recordMcpRefusal(currentCode, record.issuingCallId);
+      return true;
+    }
+    const historical = issuedTargetRevisions.get(record.target.targetId)?.find((item) => item.revision === suppliedRevision);
+    const context = record.context;
+    if (!historical) recordMcpRefusal("revision-never-issued");
+    else {
+      const code = historical.taskId !== context.taskId ? "task-mismatch"
+        : historical.kind !== context.kind || (context.kind === "desktop" && (historical.view !== context.view || historical.mode !== context.mode))
+          ? "view-mode-mismatch"
+          : context.kind === "desktop" && historical.windowRef !== context.windowRef ? "window-changed" : "revision-superseded";
+      recordMcpRefusal(code, historical.issuingCallId, historical.supersedingCallId);
+    }
+    return Boolean(historical);
+  }
+
   async function refreshStaleTarget(action: ComputerUseAction, identity: VerifiedIdentity, record: TargetRecord, token: string,
-    timing: ComputerUseTimingRecorder, reason: string) {
+    timing: ComputerUseTimingRecorder, reason: string, currentCode?: string) {
+    const previouslyIssued = traceStaleRevision(record, action.targetRevision, currentCode);
     try {
       const refreshed = await timing.measure("observationMs", () => refreshRecord(record, token, identity, "stale-target", undefined, action.operationId));
-      const previouslyIssued = issuedTargetRevisions.get(action.targetId)?.some((item) => item.revision === action.targetRevision) ?? false;
       const result = createComputerUseResult({
         operationId: action.operationId,
         targetId: action.targetId,
@@ -1944,6 +1968,7 @@ export function registerComputerUseTools(server: McpServer, deps: ComputerUseMcp
     }
     const record = records.get(action.targetId);
     if (!record || record.identityKey !== identityKey(identity)) {
+      recordMcpRefusal(record ? "identity-mismatch" : "target-unknown");
       return refusal(action, action.targetId, "target-not-found", "This target is unknown to the current M9R session. Observe it again in this session.", "refresh-target");
     }
     if (record.context.kind === "browser") {
@@ -1951,7 +1976,10 @@ export function registerComputerUseTools(server: McpServer, deps: ComputerUseMcp
     }
     timing.bindTask(record.context.taskId);
     try {
-      if (record.context.taskId !== deps.resolveTaskId(identity)) return refusal(action, action.targetId, "task-context-changed", "This observation belongs to a prior M9R task turn. Re-observe under the current instruction.");
+      if (record.context.taskId !== deps.resolveTaskId(identity)) {
+        recordMcpRefusal("task-mismatch");
+        return refusal(action, action.targetId, "task-context-changed", "This observation belongs to a prior M9R task turn. Re-observe under the current instruction.");
+      }
     } catch {
       return refusal(action, action.targetId, "task-context-unavailable", "The current M9R work context cannot be verified; no input was sent.");
     }
@@ -2110,7 +2138,7 @@ export function registerComputerUseTools(server: McpServer, deps: ComputerUseMcp
         if (receiptInput) {
           try { deps.store.releaseComputerOperation(receiptInput); } catch { /* the running receipt still blocks replay */ }
         }
-        return refreshStaleTarget(action, identity, record, authToken, timing, response.error ?? "The target changed since it was observed.");
+        return refreshStaleTarget(action, identity, record, authToken, timing, response.error ?? "The target changed since it was observed.", "surface-mutation-revision");
       }
       const resultObject = recordOf(response.result);
       // A popup-local fallback is useful context for a human/agent, but its
@@ -2326,6 +2354,11 @@ export function registerComputerUseTools(server: McpServer, deps: ComputerUseMcp
       if (!record || record.identityKey !== identityKey(identity) || record.target.revision !== revision
         || record.context.kind !== "desktop" || record.context.taskId !== taskId || record.context.view !== "app" || record.context.mode !== "background"
         || !record.context.windowRef || (windowRef !== undefined && record.context.windowRef !== windowRef)) {
+        if (!record || record.identityKey !== identityKey(identity)) recordMcpRefusal(record ? "identity-mismatch" : "target-unknown");
+        else if (record.context.taskId !== taskId) recordMcpRefusal("task-mismatch");
+        else if (record.target.revision !== revision) traceStaleRevision(record, revision);
+        else if (record.context.kind !== "desktop" || record.context.view !== "app" || record.context.mode !== "background") recordMcpRefusal("view-mode-mismatch");
+        else recordMcpRefusal("window-changed");
         return stop("Refresh the same exact background app and inspect its state before continuing.");
       }
       timing.bindTask(taskId);
@@ -2521,9 +2554,12 @@ export function registerComputerUseTools(server: McpServer, deps: ComputerUseMcp
     const nowMs = now().getTime();
     if (!record || record.identityKey !== identityKey(identity) || record.target.revision !== targetRevision
       || !Number.isSafeInteger(nowMs) || nowMs < record.target.observedAt) {
+      if (!record || record.identityKey !== identityKey(identity)) recordMcpRefusal(record ? "identity-mismatch" : "target-unknown");
+      else traceStaleRevision(record, targetRevision);
       return toolResponse({ error: "stale-observation", nextStep: "Observe the same explicit target again before inspection or input." }, undefined, true);
     }
     if (record.context.taskId !== deps.resolveTaskId(identity)) {
+      recordMcpRefusal("task-mismatch");
       return toolResponse({ error: "task-context-changed", nextStep: "Observe the same exact target under the current work item." }, undefined, true);
     }
     const normalizedQuery = query?.trim().toLocaleLowerCase();

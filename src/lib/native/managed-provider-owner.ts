@@ -622,7 +622,7 @@ export function createManagedProviderOwner(deps: ManagedProviderOwnerDeps): Mana
   }
 
   /** Timing is diagnostic only; a broken state write must never change provider control flow. */
-  function recordTurnTiming(taskId: string, phase: StageTimingPhase, startedMs: number, endedMs: number,
+  function recordTurnTiming(taskId: string, runId: string, phase: StageTimingPhase, startedMs: number, endedMs: number,
     status: "ok" | "error", detail?: string, measuredDurationMs = endedMs - startedMs): void {
     try {
       deps.store.recordStageTiming?.(taskId, {
@@ -631,7 +631,7 @@ export function createManagedProviderOwner(deps: ManagedProviderOwnerDeps): Mana
         endedAt: timingStamp(Math.max(startedMs, endedMs)),
         durationMs: Math.max(0, measuredDurationMs),
         status,
-        operationId: taskId,
+        operationId: runId,
         ...(detail ? { detail } : {}),
       });
     } catch {
@@ -653,25 +653,14 @@ export function createManagedProviderOwner(deps: ManagedProviderOwnerDeps): Mana
     active.set(profile.connectionId, running);
     let accepted = false;
     let acceptanceRecorded = false;
-    let firstVisibleAction = false;
-    // Any MCP tool call sets firstVisibleAction, including m9r_result itself --
-    // so it cannot distinguish "the agent touched the real desktop" from "the
-    // agent reasoned to an answer and only called m9r_result." Track the
-    // actual desktop-dispatch tools separately so a completed result that
-    // never touched the desktop can be labeled, not presented as verified.
-    let realDispatchObserved = false;
+    let firstProviderResponse = false;
+    let desktopDispatchToolObserved = false;
     let completionRecorded = false;
     let terminalObserved = false;
     let conversationAnswered = false;
     let dispatchStartedMs: number | undefined;
     let dispatchStartedTick: number | undefined;
-    // The gap between the agent's last visible tool call and the provider's
-    // terminal "result" event is otherwise invisible: it's folded into the
-    // single "completion" span (turn start -> turn end), which already
-    // includes every tool call's own time. Tracking the LAST tool event lets
-    // us measure specifically how long the provider spends after its last
-    // action before it reports done -- the window that keeps the cursor
-    // overlay visible with nothing happening on screen.
+    // Provider events can arrive before or after tool execution.
     let lastToolEventMs: number | undefined;
     let lastToolEventTick: number | undefined;
     let latencyTemperature: LatencyTemperature = "cold";
@@ -683,20 +672,21 @@ export function createManagedProviderOwner(deps: ManagedProviderOwnerDeps): Mana
     let desktopTurn = /\b(?:desktop|background actions|foreground control|physical pointer)\b/i.test(storedTask?.goal ?? "");
     const createdMs = storedTask ? Date.parse(storedTask.createdAt) : Number.NaN;
     if (Number.isFinite(createdMs) && createdMs <= turnStartedMs) {
-      recordTurnTiming(taskId, "queue_wait", createdMs, turnStartedMs, "ok");
+      recordTurnTiming(taskId, runId, "queue_wait", createdMs, turnStartedMs, "ok");
     }
-    const recordCompletion = (status: "ok" | "error", detail?: string): void => {
+    const recordCompletion = (status: "ok" | "error", detail?: string,
+      terminal?: { at: number; tick: number; result: boolean }): void => {
       if (completionRecorded) return;
       completionRecorded = true;
-      const endedMs = Date.now();
-      const endedTick = performance.now();
-      recordTurnTiming(taskId, "completion", turnStartedMs, endedMs, status, detail, endedTick - turnStartedTick);
-      if (lastToolEventMs !== undefined && lastToolEventTick !== undefined) {
-        recordTurnTiming(taskId, "provider-last-tool-to-result", lastToolEventMs, endedMs, status, detail, endedTick - lastToolEventTick);
+      const endedMs = terminal?.at ?? Date.now();
+      const endedTick = terminal?.tick ?? performance.now();
+      recordTurnTiming(taskId, runId, "completion", turnStartedMs, endedMs, status, detail, endedTick - turnStartedTick);
+      if (terminal?.result && lastToolEventMs !== undefined && lastToolEventTick !== undefined) {
+        recordTurnTiming(taskId, runId, "provider-last-tool-to-result", lastToolEventMs, endedMs, status, undefined, endedTick - lastToolEventTick);
       }
-      if (dispatchStartedMs !== undefined && dispatchStartedTick !== undefined) {
+      if (terminal && dispatchStartedMs !== undefined && dispatchStartedTick !== undefined) {
         latencyTelemetry.record({
-          kind: "action_completion",
+          kind: "dispatch_to_provider_terminal",
           temperature: latencyTemperature,
           durationMs: endedTick - dispatchStartedTick,
           status,
@@ -712,10 +702,10 @@ export function createManagedProviderOwner(deps: ManagedProviderOwnerDeps): Mana
         const prior = supervisor.snapshots().find((candidate) => candidate.connectionId === profile.connectionId);
         latencyTemperature = prior && ["ready", "working", "paused"].includes(prior.status) ? "warm" : "cold";
         connection = await supervisor.ensureConnection(profile);
-        recordTurnTiming(taskId, "runtime-acquire", runtimeStartedMs, Date.now(), "ok", undefined, performance.now() - runtimeStartedTick);
+        recordTurnTiming(taskId, runId, "runtime-acquire", runtimeStartedMs, Date.now(), "ok", undefined, performance.now() - runtimeStartedTick);
       } catch (error) {
         const detail = errorText(error);
-        recordTurnTiming(taskId, "runtime-acquire", runtimeStartedMs, Date.now(), "error", detail, performance.now() - runtimeStartedTick);
+        recordTurnTiming(taskId, runId, "runtime-acquire", runtimeStartedMs, Date.now(), "error", detail, performance.now() - runtimeStartedTick);
         throw error;
       }
       emitState(profile);
@@ -745,20 +735,20 @@ export function createManagedProviderOwner(deps: ManagedProviderOwnerDeps): Mana
         // A provider can still flush queued events while that interruption
         // unwinds; those events must not reach the pill or close a paused task.
         if (fenced.has(taskId) || active.get(profile.connectionId)?.taskId !== taskId) continue;
+        const eventAt = Date.now();
+        const eventTick = performance.now();
+        if (!firstProviderResponse && (event.kind === "text" || event.kind === "tool" || event.kind === "result")) {
+          firstProviderResponse = true;
+          recordTurnTiming(taskId, runId, "provider-first-response-event", dispatchStart, eventAt, "ok", undefined, eventTick - dispatchStartTick);
+        }
         // A status event only describes the adapter's local state. It is not a
         // receipt: OpenCode, for example, can report "working" before its ACP
         // prompt has been submitted. Accept only an explicit transport receipt
         // (or a result, which proves the provider accepted the turn).
         if (!accepted && (event.kind === "accepted" || event.kind === "result")) {
-          try {
-            markQueued(profile, taskId, kind, context);
-          } catch (error) {
-            recordTurnTiming(taskId, "provider-acceptance", dispatchStart, Date.now(), "error", errorText(error), performance.now() - dispatchStartTick);
-            acceptanceRecorded = true;
-            throw error;
-          }
-          recordTurnTiming(taskId, "provider-acceptance", dispatchStart, Date.now(), "ok", undefined, performance.now() - dispatchStartTick);
+          recordTurnTiming(taskId, runId, "provider-acceptance", dispatchStart, eventAt, "ok", undefined, eventTick - dispatchStartTick);
           acceptanceRecorded = true;
+          markQueued(profile, taskId, kind, context);
           accepted = true;
           if (needsBootstrap) bootstrappedGenerations.set(profile.connectionId, generation);
         }
@@ -768,26 +758,17 @@ export function createManagedProviderOwner(deps: ManagedProviderOwnerDeps): Mana
           if (!desktopTurn) emit({ kind: "say", handle: profile.handle, provider: profile.provider, text: event.text, runId, ...(event.delta ? { delta: true } : {}) });
         } else if (event.kind === "tool") {
           if (/(?:^|__)m9r_(?:computer_|stage_|background_buttons)/.test(event.name)) desktopTurn = true;
-          if (!firstVisibleAction) {
-            firstVisibleAction = true;
-            const firstEventTick = performance.now();
-            recordTurnTiming(taskId, "first-visible-action", dispatchStart, Date.now(), "ok", undefined, firstEventTick - dispatchStartTick);
-            latencyTelemetry.record({ kind: "dispatch_to_first_action", temperature: latencyTemperature, durationMs: firstEventTick - dispatchStartTick, status: "ok" });
-          } else if (lastToolEventMs !== undefined && lastToolEventTick !== undefined) {
+          if (lastToolEventMs === undefined || lastToolEventTick === undefined) {
+            recordTurnTiming(taskId, runId, "first-provider-tool-event", dispatchStart, eventAt, "ok", undefined, eventTick - dispatchStartTick);
+            latencyTelemetry.record({ kind: "dispatch_to_first_tool_event", temperature: latencyTemperature, durationMs: eventTick - dispatchStartTick, status: "ok" });
+          } else {
             // This interval may contain tool execution. It is not a measure of model reasoning.
-            const eventTick = performance.now();
-            recordTurnTiming(taskId, "provider-tool-event-gap", lastToolEventMs, Date.now(), "ok", undefined, eventTick - lastToolEventTick);
+            recordTurnTiming(taskId, runId, "provider-tool-event-gap", lastToolEventMs, eventAt, "ok", undefined, eventTick - lastToolEventTick);
           }
-          lastToolEventMs = Date.now();
-          lastToolEventTick = performance.now();
-          // m9r_computer_action/m9r_computer_program are the public structured
-          // path and dispatch real desktop input exactly as much as the direct
-          // m9r_stage_action/m9r_stage_app tools do. Missing them here meant
-          // any task whose agent used the structured path exclusively (a
-          // common, legitimate choice) always tripped the "no desktop action
-          // was observed" warning below, regardless of how much real input it
-          // actually sent -- a false positive on every such run, not a signal.
-          if (/(?:^|__)m9r_(?:stage_(?:action|app)|computer_(?:action|program)|background_buttons)$/.test(event.name)) realDispatchObserved = true;
+          lastToolEventMs = eventAt;
+          lastToolEventTick = eventTick;
+          // A tool event is only evidence that a dispatch-capable tool was called.
+          if (/(?:^|__)m9r_(?:stage_(?:action|app)|computer_(?:action|program)|background_buttons)$/.test(event.name)) desktopDispatchToolObserved = true;
           emit({ kind: "tool", handle: profile.handle, provider: profile.provider, name: event.name, runId });
         }
         else if (event.kind === "result") {
@@ -810,7 +791,7 @@ export function createManagedProviderOwner(deps: ManagedProviderOwnerDeps): Mana
           // verified outcome -- this never blocks or alters the result itself.
           // Item #24, live 2026-11-13 (PROGRESS_NOTES.md 14.3 #5): this banner
           // fired on a task that clearly DID touch the desktop (typing into a
-          // sticky note, UIA-verified) -- realDispatchObserved alone only sees
+          // sticky note, UIA-verified) -- desktopDispatchToolObserved only sees
           // tool-call events from THIS turn's own event stream, but the real
           // dispatch evidence for this task can already be durably recorded in
           // its own stageTiming ("input-dispatch", phase ok) from earlier in
@@ -821,7 +802,7 @@ export function createManagedProviderOwner(deps: ManagedProviderOwnerDeps): Mana
           // closes exactly the "scoped across provider turns" gap traced then.
           const historicalDispatchObserved = freshTask?.stageTiming?.some((entry) =>
             entry.phase === "input-dispatch" && entry.status === "ok") ?? false;
-          const unverified = kind === "owner" && !event.isError && !realDispatchObserved && !historicalDispatchObserved;
+          const unverified = kind === "owner" && !event.isError && !desktopDispatchToolObserved && !historicalDispatchObserved;
           // The agent's own completion.status is self-reported and nothing in
           // the recording path (recordTaskResult / m9r_result) checks it
           // against what actually happened this turn. T317 reproduced this
@@ -867,7 +848,7 @@ export function createManagedProviderOwner(deps: ManagedProviderOwnerDeps): Mana
           }
           if (event.isError) {
             const reason = event.text.trim() || "Provider returned an error result.";
-            recordCompletion("error", reason);
+            recordCompletion("error", reason, { at: eventAt, tick: eventTick, result: true });
             if (kind === "owner" && !fenced.has(taskId)) {
               if (deps.store.recordTaskFailure) deps.store.recordTaskFailure(taskId, `Provider session failed: ${reason}`);
               else deps.store.setDelivery?.(taskId, { state: "failed", threadId: context.sessionId, failedAt: now().toISOString(), correlation: "internal-context", error: reason });
@@ -876,7 +857,7 @@ export function createManagedProviderOwner(deps: ManagedProviderOwnerDeps): Mana
             }
             accept(taskId, { ok: false, error: reason });
           } else {
-            recordCompletion("ok");
+            recordCompletion("ok", undefined, { at: eventAt, tick: eventTick, result: true });
           }
           if (kind === "owner" && !event.isError) {
             const current = deps.store.getTask?.(taskId);
@@ -894,7 +875,7 @@ export function createManagedProviderOwner(deps: ManagedProviderOwnerDeps): Mana
         } else if (event.kind === "error") {
           terminalObserved = true;
           const reason = event.error || "provider execution failed";
-          recordCompletion("error", reason);
+          recordCompletion("error", reason, { at: eventAt, tick: eventTick, result: false });
           emit({ kind: "system", handle: profile.handle, provider: profile.provider, text: reason, runId });
           if (kind === "owner" && !fenced.has(taskId)) {
             if (deps.store.recordTaskFailure) deps.store.recordTaskFailure(taskId, `Provider session failed: ${reason}`);
@@ -909,7 +890,7 @@ export function createManagedProviderOwner(deps: ManagedProviderOwnerDeps): Mana
       terminalObserved = true;
       const reason = errorText(error);
       if (!acceptanceRecorded) {
-        recordTurnTiming(taskId, "provider-acceptance", dispatchStartedMs ?? runtimeStartedMs, Date.now(), "error", reason,
+        recordTurnTiming(taskId, runId, "provider-acceptance", dispatchStartedMs ?? runtimeStartedMs, Date.now(), "error", reason,
           performance.now() - (dispatchStartedTick ?? runtimeStartedTick));
         acceptanceRecorded = true;
       }
@@ -929,7 +910,7 @@ export function createManagedProviderOwner(deps: ManagedProviderOwnerDeps): Mana
         catch (error) { emit({ kind: "system", handle: profile.handle, provider: profile.provider, text: `M9R could not record the conversation outcome: ${errorText(error)}` }); }
       }
       if (!acceptanceRecorded) {
-        recordTurnTiming(taskId, "provider-acceptance", dispatchStartedMs ?? runtimeStartedMs, Date.now(), "error", "provider ended before acceptance",
+        recordTurnTiming(taskId, runId, "provider-acceptance", dispatchStartedMs ?? runtimeStartedMs, Date.now(), "error", "provider ended before acceptance",
           performance.now() - (dispatchStartedTick ?? runtimeStartedTick));
       }
       recordCompletion(!fenced.has(taskId) && terminalObserved ? "ok" : "error",

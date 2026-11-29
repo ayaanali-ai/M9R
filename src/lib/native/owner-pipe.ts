@@ -6,6 +6,7 @@
  */
 import { chmodSync, existsSync, rmSync } from "node:fs";
 import { connect, createServer, type Server, type Socket } from "node:net";
+import { currentMcpCallId, markMcpBrokerRequest, markMcpBrokerResponse } from "./computer-use-latency";
 
 const MAX_FRAME_BYTES = 64 * 1024;
 const MAX_RESPONSE_BYTES = 4 * 1024 * 1024;
@@ -16,6 +17,7 @@ export interface OwnerPipeRequest {
   body?: unknown;
   /** Protected local owner credential. Agent routes continue to use session tokens. */
   ownerKey?: string;
+  callId?: string;
 }
 
 export interface OwnerPipeOptions {
@@ -79,6 +81,7 @@ export async function startOwnerPipe(options: OwnerPipeOptions): Promise<Server>
 }
 
 export function requestOwnerPipe<T = unknown>(path: string, request: OwnerPipeRequest, timeoutMs = 2_000): Promise<T | null> {
+  const callId = currentMcpCallId();
   return new Promise((resolve) => {
     const socket = connect(path);
     let buffer = "";
@@ -98,9 +101,13 @@ export function requestOwnerPipe<T = unknown>(path: string, request: OwnerPipeRe
       if (newline < 0) {
         return;
       }
+      if (callId) markMcpBrokerResponse();
       try { done(JSON.parse(buffer.slice(0, newline)) as T); }
       catch { done(null); }
     });
-    socket.on("connect", () => socket.write(`${JSON.stringify(request)}\n`));
+    socket.on("connect", () => {
+      if (callId) markMcpBrokerRequest();
+      socket.write(`${JSON.stringify(callId ? { ...request, callId } : request)}\n`);
+    });
   });
 }

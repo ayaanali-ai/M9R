@@ -1,6 +1,6 @@
 /** Phase 9 bounded latency telemetry. It stores durations only, never prompts or provider payloads. */
 
-export type LatencySampleKind = "dispatch_to_first_action" | "action_completion";
+export type LatencySampleKind = "dispatch_to_first_tool_event" | "dispatch_to_provider_terminal";
 export type LatencyTemperature = "cold" | "warm";
 
 export interface LatencySample {
@@ -17,8 +17,8 @@ export interface LatencyPercentiles {
 }
 
 export interface LatencyTelemetrySnapshot {
-  readonly dispatchToFirstAction: Readonly<Record<LatencyTemperature, LatencyPercentiles>>;
-  readonly actionCompletion: Readonly<Record<LatencyTemperature, LatencyPercentiles>>;
+  readonly dispatchToFirstToolEvent: Readonly<Record<LatencyTemperature, LatencyPercentiles>>;
+  readonly dispatchToProviderTerminal: Readonly<Record<LatencyTemperature, LatencyPercentiles>>;
 }
 
 export interface LatencyTelemetry {
@@ -28,7 +28,7 @@ export interface LatencyTelemetry {
 }
 
 const temperatures: readonly LatencyTemperature[] = ["cold", "warm"];
-const kinds: readonly LatencySampleKind[] = ["dispatch_to_first_action", "action_completion"];
+const kinds: readonly LatencySampleKind[] = ["dispatch_to_first_tool_event", "dispatch_to_provider_terminal"];
 
 function emptyPercentiles(): LatencyPercentiles {
   return { count: 0, p50Ms: null, p95Ms: null };
@@ -65,8 +65,8 @@ export function createLatencyTelemetry(options: { readonly maxSamples?: number }
     },
     snapshot() {
       return {
-        dispatchToFirstAction: { cold: read("dispatch_to_first_action", "cold"), warm: read("dispatch_to_first_action", "warm") },
-        actionCompletion: { cold: read("action_completion", "cold"), warm: read("action_completion", "warm") },
+        dispatchToFirstToolEvent: { cold: read("dispatch_to_first_tool_event", "cold"), warm: read("dispatch_to_first_tool_event", "warm") },
+        dispatchToProviderTerminal: { cold: read("dispatch_to_provider_terminal", "cold"), warm: read("dispatch_to_provider_terminal", "warm") },
       };
     },
     reset() { samples.clear(); },

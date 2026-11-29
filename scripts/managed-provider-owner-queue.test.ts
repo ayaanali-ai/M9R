@@ -305,7 +305,7 @@ test("an error result is durably failed and is not counted as a first action", a
     assert.equal(task.delivery?.state, "failed");
     assert.match(task.receipt?.error ?? "", /API rejected the tool schema/);
     assert.deepEqual(task.runtimeBuildIds, ["cd".repeat(32)], "the executing verified runtime is attached to task evidence");
-    assert.equal(task.stageTiming?.some((event) => event.phase === "first-visible-action"), false,
+    assert.equal(task.stageTiming?.some((event) => event.phase === "first-provider-tool-event"), false,
       "provider prose and a terminal result are not a UI action");
     assert.equal(task.stageTiming?.find((event) => event.phase === "completion")?.status, "error");
   } finally { await owner.shutdown(); rmSync(root, { recursive: true, force: true }); }
@@ -990,9 +990,9 @@ test("a mid-turn gap between two tool calls is recorded, not left as silence ind
     assert.equal(thinkEvents[0]!.status, "ok");
     assert.ok((thinkEvents[0]!.durationMs ?? 0) >= THINK_GAP_MS - 5,
       `the recorded gap (${thinkEvents[0]!.durationMs}ms) should be at least the real delay (${THINK_GAP_MS}ms)`);
-    const firstActionIndex = task.stageTiming!.findIndex((event) => event.phase === "first-visible-action");
+    const firstActionIndex = task.stageTiming!.findIndex((event) => event.phase === "first-provider-tool-event");
     const thinkIndex = task.stageTiming!.findIndex((event) => event.phase === "provider-tool-event-gap");
     assert.ok(firstActionIndex >= 0 && thinkIndex > firstActionIndex,
-      "the gap before the FIRST tool call stays attributed to first-visible-action only");
+      "the gap before the first tool event stays attributed to the first-provider-tool-event span");
   } finally { await owner.shutdown(); rmSync(root, { recursive: true, force: true }); }
 });

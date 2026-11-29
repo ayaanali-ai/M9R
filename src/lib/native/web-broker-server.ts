@@ -32,7 +32,7 @@ import { MAX_AGENT_REPLY_DEPTH, normalizeHandle } from "./inbox-core";
 import { createProtocolLedger, MAX_AWARE_PROTOCOL_FRAMES, type ProtocolMessage, type ProtocolMessageType } from "../../../packages/web-protocol-placeholder/src/index";
 import type { MultiplayerA2ASendInput, MultiplayerRuntime } from "./multiplayer-runtime";
 import type { TaskContext } from "./multiplayer-task-context";
-import { computerUseLatencySummary } from "./computer-use-latency";
+import { computerUseLatencySummary, createBrokerCallMonitor, MCP_CALL_ID_HEADER } from "./computer-use-latency";
 
 const MAX_BODY_BYTES = 16 * 1024;
 const LOCAL_AWARE_ROOM_ID = "room-local";
@@ -455,6 +455,7 @@ export function applyAgentMcpStoreMutation(
 
 export async function startWebBroker(options: WebBrokerServerOptions): Promise<{ port: number; close: () => Promise<void>; requestStageApproval: (request: StageApprovalRequest) => Promise<boolean> }> {
   const host = options.host ?? "127.0.0.1";
+  const callMonitor = createBrokerCallMonitor();
   const authority = options.authority;
   if (authority && options.authorityStore) authority.restore(options.authorityStore.load());
   const persistAuthority = () => {
@@ -785,7 +786,7 @@ export async function startWebBroker(options: WebBrokerServerOptions): Promise<{
         }
         return handleOwnerRequest(request);
       }
-      if (request.method === "POST" && request.path === "/web/mcp/store") {
+      if (request.method === "POST" && request.path === "/web/mcp/store") return callMonitor.run(request.callId, request.path, request.body, () => {
         if (!options.agentMcpStore) return { ok: false, error: "Owner-brokered M9R task state writes are unavailable." };
         const result = applyAgentMcpStoreMutation(options.agentMcpStore, request.body, options.multiplayerRuntime);
         const body = request.body && typeof request.body === "object" ? request.body as Record<string, unknown> : undefined;
@@ -794,9 +795,10 @@ export async function startWebBroker(options: WebBrokerServerOptions): Promise<{
           void Promise.resolve(options.onAgentTaskCreated?.(body.token, result.body.taskId)).catch(() => undefined);
         }
         return result.body;
-      }
+      });
       if (request.method === "POST" && request.path === ownerCursorPath) return handleAgentStage(request.path, request.body).then((result) => result.body);
-      if (request.method === "POST" && agentStagePaths.has(request.path)) return handleAgentStage(request.path, request.body).then((result) => result.body);
+      if (request.method === "POST" && agentStagePaths.has(request.path)) return callMonitor.run(request.callId, request.path, request.body,
+        () => handleAgentStage(request.path, request.body).then((result) => result.body));
       return ownerReply(false, { error: "the local pipe only accepts read-only status and authenticated agent task-state operations" });
     },
   }) : null;
@@ -820,7 +822,8 @@ export async function startWebBroker(options: WebBrokerServerOptions): Promise<{
         let body: unknown;
         try { body = JSON.parse(await readBody(req) || "null"); }
         catch (error) { return replyStageFailure(res, error, "Invalid stage JSON."); }
-        const result = await handleAgentStage(requestUrl.pathname, body);
+        const result = await callMonitor.run(req.headers[MCP_CALL_ID_HEADER], requestUrl.pathname, body,
+          () => handleAgentStage(requestUrl.pathname, body));
         return reply(res, result.status, result.body);
       }
       if (req.method === "GET" && requestUrl.pathname === "/web/status") {
@@ -1026,6 +1029,7 @@ export async function startWebBroker(options: WebBrokerServerOptions): Promise<{
   });
   const address = server.address();
   const port = typeof address === "object" && address ? address.port : options.port ?? DEFAULT_BROKER_PORT;
+  callMonitor.start();
 
   let closePromise: Promise<void> | null = null;
   const close = () => {
@@ -1035,7 +1039,7 @@ export async function startWebBroker(options: WebBrokerServerOptions): Promise<{
         ? new Promise<void>((done) => ownerServer.close(() => done()))
         : Promise.resolve();
       const httpClosed = new Promise<void>((done) => server.close(() => done()));
-      void Promise.allSettled([ownerClosed, httpClosed]).then(() => resolve());
+      void Promise.allSettled([ownerClosed, httpClosed]).then(() => { callMonitor.stop(); resolve(); });
       (ownerServer as (typeof ownerServer) & { closeAllConnections?: () => void } | null)?.closeAllConnections?.();
       server.closeAllConnections();
     });

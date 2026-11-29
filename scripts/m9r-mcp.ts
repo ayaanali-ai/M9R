@@ -5,8 +5,10 @@
  * retain the provider-binding and compatibility paths in mcp-server.ts.
  */
 import { homedir } from "node:os";
+import { join } from "node:path";
 import { createLocalStore, defaultStoreRoot } from "@/lib/native/local-store";
 import { createM9rMcpServer } from "@/lib/native/mcp-server";
+import { appendCappedLog } from "@/lib/native/capped-log";
 import { readM9rMcpConnectionConfig } from "@/lib/native/mcp-connection-env";
 import { createNetworkCoreClient, parseNetworkCredentials } from "@/lib/native/network-core-client";
 import { createWebBrokerClient } from "@/lib/native/web-broker-client";
@@ -28,6 +30,7 @@ async function main(): Promise<void> {
     store,
     web,
     networkCore,
+    logMcpCall: (line) => { setImmediate(() => appendCappedLog(join(root, "mcp-calls.log"), line)); },
     ...(Number.isSafeInteger(roomStartedAt) && roomStartedAt > 0 ? { roomStartedAt } : {}),
     ...(connection.provider ? { connectionProvider: connection.provider } : {}),
     ...(connection.bindingId ? { connectionBindingId: connection.bindingId } : {}),

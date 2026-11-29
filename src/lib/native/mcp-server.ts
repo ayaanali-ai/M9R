@@ -30,6 +30,7 @@ import { pushCloudNote } from "./cloud-memory";
 import { gitRead, readGovernedFile } from "../bridge/governed-agent-tools";
 import { prepareTaskStageNotice } from "./task-stage-notice";
 import { registerComputerUseTools } from "./computer-use-mcp";
+import { bindMcpTimingTask, correlateStageTiming, traceMcpCall } from "./computer-use-latency";
 import { createWorkflowPreferenceLedger } from "./workflow-preferences";
 import { createObservationModalityLedger } from "./observation-modality-ledger";
 import { createMemoryLog, type MemoryScope } from "./memory-log";
@@ -48,6 +49,7 @@ export interface McpServerDeps {
   now?: () => Date;
   /** Monotonic clock for computer-use latency telemetry; injectable for deterministic tests. */
   monotonicNow?: () => number;
+  logMcpCall?: (line: string) => void;
   /** Private provider-session binding resolved by the local hook/runtime. */
   connectionBindingId?: string;
   /** Provider parent process used to resolve a claim after hook/MCP startup races. */
@@ -117,6 +119,7 @@ class ProviderContextMcpServer extends McpServer {
   constructor(
     providerCallContext: AsyncLocalStorage<ProviderCallMetadata>,
     options: { name: string; version: string },
+    private readonly logMcpCall?: (line: string) => void,
   ) {
     super(options);
     this.providerCallContext = providerCallContext;
@@ -146,12 +149,12 @@ class ProviderContextMcpServer extends McpServer {
         codexThreadIdInvalid: codexThreadIdSupplied && !validCodexThreadId,
         ...(validCodexThreadId ? { codexThreadId: rawCodexThreadId } : {}),
       };
-      return this.providerCallContext.run(context, async () => {
+      return this.providerCallContext.run(context, () => traceMcpCall(name, args[0], async () => {
         const result = await Reflect.apply(callback, undefined, args);
         if (!this.afterTool) return result;
         try { return await this.afterTool(name, args[0], result); }
         catch { return result; } // Context presentation never changes an action outcome.
-      });
+      }, this.logMcpCall));
     }) as ToolCallback<InputArgs>;
     const tool = super.registerTool(name, config, contextualCallback);
     this.listedTools.set(name, tool);
@@ -194,7 +197,7 @@ function runtimeServerVersion(): string {
 
 export function createM9rMcpServer(deps: McpServerDeps): McpServer {
   const providerCallContext = new AsyncLocalStorage<ProviderCallMetadata>();
-  const server = new ProviderContextMcpServer(providerCallContext, { name: "m9r-mcp", version: runtimeServerVersion() });
+  const server = new ProviderContextMcpServer(providerCallContext, { name: "m9r-mcp", version: runtimeServerVersion() }, deps.logMcpCall);
   // Conversation context rides on normal tool boundaries. It neither interrupts
   // native input nor claims/finishes an inbox task or changes the current turn.
   const shownPeerMessages = new Set<string>();
@@ -661,18 +664,18 @@ export function createM9rMcpServer(deps: McpServerDeps): McpServer {
       const named = deps.store.getTask(taskId);
       if (named?.receipt?.state !== "paused") {
         if (pendingTasksFor(identity).some((task) => task.id === taskId)) selectedTaskBySession.set(sessionKey, taskId);
-        return taskId;
+        return bindMcpTimingTask(taskId);
       }
       const workId = named.logicalContext?.workId;
       const successors = workId && named.logicalContext?.supersededByTaskId
         ? pendingTasksFor(identity).filter((task) => task.logicalContext?.workId === workId) : [];
       if (successors.length !== 1 || !successors[0]) throw new Error(`Work item ${taskId} is paused and has no exact active successor in this session.`);
       selectedTaskBySession.set(sessionKey, successors[0].id);
-      return successors[0].id;
+      return bindMcpTimingTask(successors[0].id);
     }
     const pending = pendingTasksFor(identity);
     const selected = selectedTaskBySession.get(sessionKey);
-    if (selected && pending.some((task) => task.id === selected)) return selected;
+    if (selected && pending.some((task) => task.id === selected)) return bindMcpTimingTask(selected);
     selectedTaskBySession.delete(sessionKey);
     if (pending.length === 0) {
       throw new Error("A taskId is required: this session has no currently pending task. Pass the exact taskId you were given.");
@@ -683,7 +686,7 @@ export function createM9rMcpServer(deps: McpServerDeps): McpServer {
     // in-progress multi-call operation away from the task it started on; only once nothing has
     // been acted on yet does "newest created" decide.
     const active = deps.store.mostRecentlyActiveTaskId(identity.handle, identity.sessionId, pending.map((task) => task.id));
-    return active ?? pending[0].id;
+    return bindMcpTimingTask(active ?? pending[0].id);
   }
 
   function pendingTasksFor(identity: VerifiedIdentity) {
@@ -714,7 +717,7 @@ export function createM9rMcpServer(deps: McpServerDeps): McpServer {
 
   /** Resolve the current result target from trusted delivery state, not provider-visible metadata. */
   function resolveResultTaskId(identity: VerifiedIdentity, requestedTaskId?: string): string {
-    if (requestedTaskId) return requestedTaskId;
+    if (requestedTaskId) return bindMcpTimingTask(requestedTaskId);
     const handle = roomHandle(identity, identity.handle);
     const roomScoped = inRoom(identity);
     const candidates = (roomScoped ? deps.store.tasksFor(handle) : deps.store.tasksForSession(identity.handle, identity.sessionId))
@@ -738,7 +741,7 @@ export function createM9rMcpServer(deps: McpServerDeps): McpServer {
       if (roomScoped) throw new Error("This room has multiple open M9R work items; report the exact taskId for the result.");
       candidates.sort((left, right) => Date.parse(right.deliveredAt!) - Date.parse(left.deliveredAt!));
     }
-    return candidates[0]!.id;
+    return bindMcpTimingTask(candidates[0]!.id);
   }
 
   // The provider-neutral computer-use surface is registered on the same authenticated
@@ -746,7 +749,7 @@ export function createM9rMcpServer(deps: McpServerDeps): McpServer {
   // web broker and owner-launched desktop stage remain its only dispatch backends.
   const computerUseTools = registerComputerUseTools(server, {
     store: deps.store,
-    recordStageTiming: (taskId, event) => deps.store.recordStageTiming(taskId, event),
+    recordStageTiming: (taskId, event) => deps.store.recordStageTiming(taskId, correlateStageTiming(event)),
     web: deps.web,
     requireIdentity,
     identityToken: async (identity) => credentialForIdentity(identity),

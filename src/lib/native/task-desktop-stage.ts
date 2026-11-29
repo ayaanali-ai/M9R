@@ -42,6 +42,7 @@ import { createBrowserSpaceLedger, type BrowserSpaceLedger } from "./browser-spa
 import { agentInputStreamId, createAgentInputStreams, type InputStreamContext, type InputStreamIdentity } from "./agent-input-stream";
 import { uniqueActiveCursorIdentity } from "./multiplayer-cursor-chatter";
 import { createOwnerWorkPolicy } from "./owner-work-mode";
+import { correlateStageTiming, currentStageCallId, observeBrokerOperationStore } from "./computer-use-latency";
 
 export const TASK_STAGE_POLICY_FILE = "task-stage-policy.json";
 export type TaskStageMode = "background" | "owner-preview";
@@ -385,7 +386,7 @@ export function createTaskDesktopStageService(input: {
       process.stderr.write(`[native-stage-host-warm] ${error instanceof Error ? error.message : String(error)}\n`);
     });
   }
-  const activeTimingTasks = new Map<string, { taskId: string; operationId?: string; observationDetail?: string }>();
+  const activeTimingTasks = new Map<string, { taskId: string; operationId?: string; observationDetail?: string; callId?: string }>();
   const driver = input.driver ?? createCuaStageDriver({
     stage: stageDeps,
     manager,
@@ -401,6 +402,8 @@ export function createTaskDesktopStageService(input: {
       const observation = ["window-capture", "post-action-observation", "accessibility-read"].includes(event.phase);
       const detail = [event.detail, observation ? activeTimingTask?.observationDetail : undefined].filter(Boolean).join(";");
       process.stderr.write(`[stage-timing] ${JSON.stringify({ ...event, ...(detail ? { detail } : {}),
+        ...(activeTimingTask ? { taskId: activeTimingTask.taskId } : {}),
+        ...(activeTimingTask?.callId ? { callId: activeTimingTask.callId } : {}),
         ...(activeTimingTask?.operationId ? { operationId: activeTimingTask.operationId } : {}) })}\n`);
       if (!activeTimingTask) return;
       recordStageTiming(activeTimingTask.taskId, {
@@ -414,7 +417,7 @@ export function createTaskDesktopStageService(input: {
         ...(event.cached === undefined ? {} : { cached: event.cached }),
         ...(detail ? { detail } : {}),
         ...(event.images ? { images: event.images } : {}),
-      });
+      }, activeTimingTask.callId);
     },
   });
   const activeInputs = new Map<string, { controller: AbortController; taskId: string }>();
@@ -479,14 +482,14 @@ export function createTaskDesktopStageService(input: {
     operationId?: string;
     stageName?: string;
     detail?: string;
-  }): void {
-    try { input.store.recordStageTiming(taskId, event); } catch { /* telemetry must not alter control flow */ }
+  }, callId?: string): void {
+    try { input.store.recordStageTiming(taskId, correlateStageTiming(event, callId)); } catch { /* telemetry must not alter control flow */ }
   }
 
   async function withActiveTimingTask<T>(stageName: string, taskId: string, operationId: string | undefined, run: () => Promise<T>,
     observationDetail?: string): Promise<T> {
     const prior = activeTimingTasks.get(stageName);
-    activeTimingTasks.set(stageName, { taskId, operationId, observationDetail });
+    activeTimingTasks.set(stageName, { taskId, operationId, observationDetail, callId: currentStageCallId() });
     try { return await run(); }
     finally {
       if (prior === undefined) activeTimingTasks.delete(stageName);
@@ -522,8 +525,10 @@ export function createTaskDesktopStageService(input: {
       status = "ok";
       return result;
     } finally {
+      const durationMs = performance.now() - tick;
+      observeBrokerOperationStore(durationMs);
       recordStageTiming(taskId, { phase: "operation-store", operationId, startedAt, endedAt: new Date().toISOString(),
-        durationMs: performance.now() - tick, status, detail: `purpose=${purpose}` });
+        durationMs, status, detail: `purpose=${purpose}` });
     }
   }
 
