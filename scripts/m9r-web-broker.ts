@@ -320,13 +320,26 @@ async function main(): Promise<void> {
   process.on("SIGTERM", () => { void requestStop(); });
 }
 
-// A single failed background write must not take the owner's broker down in the middle of a demo.
-process.on("uncaughtException", (error) => { process.stderr.write(`M9R web broker: recovered from an unexpected error: ${error instanceof Error ? error.message : String(error)}
-`); });
-process.on("unhandledRejection", (error) => { process.stderr.write(`M9R web broker: recovered from an unhandled rejection: ${error instanceof Error ? error.message : String(error)}
-`); });
+// Handle stdio failures at the stream so reporting an error cannot feed it
+// back into the process-level handlers through a closed stderr pipe.
+let stderrFailed = false;
+const safeStderrWrite = (message: string): void => {
+  if (stderrFailed || process.stderr.destroyed || process.stderr.writableEnded) return;
+  try { process.stderr.write(message); } catch { stderrFailed = true; }
+};
+process.stderr.on("error", () => { stderrFailed = true; });
+process.stdout.on("error", (error: NodeJS.ErrnoException) => {
+  if (error.code === "EPIPE" || error.code === "ERR_STREAM_DESTROYED" || error.code === "ERR_STREAM_WRITE_AFTER_END") return;
+  safeStderrWrite(`M9R web broker stdout failed: ${error.message}\n`);
+});
+process.on("uncaughtException", (error) => {
+  safeStderrWrite(`M9R web broker: recovered from an unexpected error: ${error instanceof Error ? error.message : String(error)}\n`);
+});
+process.on("unhandledRejection", (error) => {
+  safeStderrWrite(`M9R web broker: recovered from an unhandled rejection: ${error instanceof Error ? error.message : String(error)}\n`);
+});
 
 main().catch((error) => {
-  process.stderr.write(`M9R web broker failed: ${error instanceof Error ? error.message : String(error)}\n`);
+  safeStderrWrite(`M9R web broker failed: ${error instanceof Error ? error.message : String(error)}\n`);
   process.exit(1);
 });
