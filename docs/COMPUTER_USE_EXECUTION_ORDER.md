@@ -226,11 +226,21 @@ SHA-256 is `546236294c2193b2fea7e710f422b9f238511ea02fdeb6f1ef1a308f6e549f61`.
 Separately, `cargo test --manifest-path native-input-host/Cargo.toml` passed all
 51 unit tests, including cursor movement and cleanup coverage.
 
-This is a verified candidate, not an owner-accepted install. No `release-*` tag
-was added and no installed runtime was replaced. The integrated Windows owner
-acceptance pass above remains open: existing/minimized browser selection, live
-browser verification and unfamiliar controls, mic permissions/shortcut/quick
-release/trailing words/first model load/draft latency, the Calculator recipe,
-Save As and Paint reopen checks, conflicting and independent parallel work,
-and matched resource measurements against T645. Promote only after those real
-Windows behaviors and task receipts are owner-verified.
+This is still a local candidate, not a stable/public release. After the owner
+requested installation for testing, local tag
+`release-20261128-computer-use-order-v1` was created on the exact source commit
+in the candidate receipt, and the normal consent-driven local-candidate installer
+completed. It installed to `%USERPROFILE%\.m9r\bin`, registered the managed
+broker and sign-in startup entry, and launched the desktop pill. The installed
+pill SHA-256 matches the candidate (`aa9129c477a5482d9230342a7966d36f9345e6057ea6e7697c3ef1f9af4455b3`);
+the installed runtime reports the candidate build ID and source commit. The
+installer reports the broker running and the pill startup record is `running`.
+
+The integrated Windows owner acceptance pass above remains open: visually verify
+the notch, existing/minimized browser selection, live browser verification and
+unfamiliar controls, mic permissions/shortcut/quick release/trailing words/first
+model load/draft latency, the Calculator recipe, Save As and Paint reopen checks,
+conflicting and independent parallel work, and matched resource measurements
+against T645. These tests happen against the installed local candidate before any
+stable/public promotion. The computer-use UI helper could not initialize in this
+session, so no screenshot-based visual confirmation is claimed here.
