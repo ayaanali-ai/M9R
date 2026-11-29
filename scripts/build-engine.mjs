@@ -4,9 +4,9 @@
 // The engine builder always regenerates its selected CLI input before bundling.
 // Output: engine/dist/m9r-engine.exe.
 
-import { copyFileSync, cpSync, existsSync, mkdirSync, rmSync, writeFileSync, readFileSync } from "node:fs";
+import { copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, renameSync, rmSync, writeFileSync, readFileSync } from "node:fs";
 import { createHash, randomUUID } from "node:crypto";
-import { dirname, join, resolve } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { spawnSync } from "node:child_process";
 import { build } from "esbuild";
@@ -46,6 +46,8 @@ if (process.env.M9R_OVERLAY_EXE) {
 }
 const overlayExe = join(root, "overlay", "src-tauri", "target", "release", "m9r-overlay.exe");
 const overlayPdbPaths = ["m9r_overlay.pdb", "m9r-overlay.pdb"].map((name) => join(dirname(overlayExe), name));
+const overlaySymbolsName = "m9r_overlay.pdb";
+const stagedOverlaySymbols = join(work, overlaySymbolsName);
 const archiveCandidateSymbols = process.env.M9R_CANDIDATE_ARCHIVE_SYMBOLS === "1";
 const exeName = process.platform === "win32" ? "m9r-engine.exe" : "m9r-engine";
 const brokerBundle = join(cliOutput, "m9r-web-broker.cjs");
@@ -182,6 +184,39 @@ function sourceProvenance() {
   return { sourceCommit, sourceDirty };
 }
 
+function archiveDirectBuildOverlaySymbols(manifest) {
+  const sha256 = (file) => createHash("sha256").update(readFileSync(file)).digest("hex");
+  const pdbSha256 = sha256(stagedOverlaySymbols);
+  // A subsequent build can replace the runtime output. Keep symbol pairs keyed
+  // by runtime identity and PDB digest in a sibling directory outside it.
+  const archiveRoot = join(dirname(output), `${basename(output)}-symbols`, manifest.buildId);
+  const archive = join(archiveRoot, pdbSha256);
+  const receiptName = "overlay-symbols.json";
+  const receipt = `${JSON.stringify({
+    schemaVersion: 1,
+    ...manifest.source,
+    runtimeBuildId: manifest.buildId,
+    pillSha256: manifest.artifacts["m9r-overlay.exe"],
+    overlaySymbols: { path: overlaySymbolsName, sha256: pdbSha256 },
+  }, null, 2)}\n`;
+  if (existsSync(archive)) {
+    if (readFileSync(join(archive, receiptName), "utf8") !== receipt || sha256(join(archive, overlaySymbolsName)) !== pdbSha256) {
+      throw new Error(`Existing overlay symbol archive differs from the verified build: ${archive}`);
+    }
+    return archive;
+  }
+  mkdirSync(archiveRoot, { recursive: true });
+  const pending = mkdtempSync(join(archiveRoot, ".pending-"));
+  try {
+    copyFileSync(stagedOverlaySymbols, join(pending, overlaySymbolsName));
+    writeFileSync(join(pending, receiptName), receipt);
+    renameSync(pending, archive);
+  } finally {
+    rmSync(pending, { recursive: true, force: true });
+  }
+  return archive;
+}
+
 // The dispatcher: SEA argv is [exe, exe, ...args]; shift so both programs see the argv they were written for.
 const mcpJs = join(stableCliOutput, "m9r-mcp.js").split(String.fromCharCode(92)).join("/");
 const devMcpJs = join(stableCliOutput, "dev-mcp-server.js").split(String.fromCharCode(92)).join("/");
@@ -250,17 +285,14 @@ if (process.platform === "win32") {
   if (pillBuild.error || pillBuild.status !== 0) throw new Error("The pill (overlay) build failed.", { cause: pillBuild.error });
   if (!existsSync(overlayExe)) throw new Error(`Pill build did not produce ${overlayExe}.`);
   copyFileSync(overlayExe, join(out, "m9r-overlay.exe"));
-  if (archiveCandidateSymbols) {
-    const generated = overlayPdbPaths.filter((path) => existsSync(path));
-    if (generated.length !== 1) throw new Error("The candidate overlay build must produce exactly one fresh PDB.");
-    const symbols = join(work, "m9r_overlay.pdb");
-    copyFileSync(generated[0], symbols);
-    const verifiedSymbols = spawnSync(join(out, "m9r-native-input-host.exe"), [
-      "--verify-overlay-symbols", join(out, "m9r-overlay.exe"), symbols,
-    ], { stdio: "inherit", windowsHide: true, timeout: 15_000 });
-    if (verifiedSymbols.error || verifiedSymbols.status !== 0) {
-      throw new Error("The candidate overlay PDB does not have a verified GUID and age match.", { cause: verifiedSymbols.error });
-    }
+  const generated = overlayPdbPaths.filter((path) => existsSync(path));
+  if (generated.length !== 1) throw new Error("The Windows overlay build must produce exactly one fresh PDB.");
+  copyFileSync(generated[0], stagedOverlaySymbols);
+  const verifiedSymbols = spawnSync(join(out, "m9r-native-input-host.exe"), [
+    "--verify-overlay-symbols", join(out, "m9r-overlay.exe"), stagedOverlaySymbols,
+  ], { stdio: "inherit", windowsHide: true, timeout: 15_000 });
+  if (verifiedSymbols.error || verifiedSymbols.status !== 0) {
+    throw new Error("The Windows overlay PDB does not have a verified GUID and age match.", { cause: verifiedSymbols.error });
   }
 
   // Keep the JavaScript SDK and native bindings beside the executable, and include
@@ -332,13 +364,17 @@ if (process.platform === "win32") {
 
 writeRuntimeBuildManifest(out, undefined, provenance);
 const stagedIdentity = verifyRuntimeBuildManifest(out, { exact: true });
+const directSymbolsArchive = process.platform === "win32" && !archiveCandidateSymbols
+  ? archiveDirectBuildOverlaySymbols(stagedIdentity)
+  : undefined;
 const publishedIdentity = publishRuntimeBuild(out, output);
 if (publishedIdentity.buildId !== stagedIdentity.buildId) throw new Error("Published runtime identity differs from its staged artifact hashes.");
 if (process.platform === "win32" && archiveCandidateSymbols) {
   const symbols = join(dirname(output), "symbols");
   mkdirSync(symbols, { recursive: true });
-  copyFileSync(join(work, "m9r_overlay.pdb"), join(symbols, "m9r_overlay.pdb"));
+  copyFileSync(stagedOverlaySymbols, join(symbols, overlaySymbolsName));
 }
+if (directSymbolsArchive) console.log(`Archived verified overlay symbols at ${directSymbolsArchive}.`);
 console.log(`Built ${join(output, exeName)} (${Math.round(readFileSync(join(output, exeName)).length / 1e6)} MB)`);
 console.log(`Built ${join(output, brokerExeName)} (${Math.round(readFileSync(join(output, brokerExeName)).length / 1e6)} MB)`);
 console.log(`Runtime build identity ${publishedIdentity.buildId} verified across ${Object.keys(publishedIdentity.artifacts).length} files.`);
