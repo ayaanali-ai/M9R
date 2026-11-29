@@ -41,7 +41,11 @@ const CHANGE_BASELINE_TTL_MS = 120_000;
  * fit this bounded budget; an oversized visual is reported as omitted instead of
  * silently turning one observation into an enormous provider turn.
  */
-const MAX_RESPONSE_IMAGE_BYTES = 512 * 1024;
+// A normal 1080p owner-desktop PNG can exceed 512 KiB even when it contains
+// only a few windows. Dropping it made the agent claim visual state it never
+// received. Keep a bounded payload, but allow one full-resolution evidence
+// image through (T646's Calculator capture was 1.69 MiB decoded).
+const MAX_RESPONSE_IMAGE_BYTES = 2 * 1024 * 1024;
 const MAX_RESPONSE_IMAGES = 4;
 const FINGERPRINT_SCHEMA_VERSION = 1;
 const BROWSER_REF = /^e[a-f0-9]{24}_\d{1,3}$/;

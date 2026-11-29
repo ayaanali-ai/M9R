@@ -7,7 +7,7 @@ import test from "node:test";
 import { brokerKeyPath } from "../src/lib/native/web-broker-paths";
 import { createLocalStore } from "../src/lib/native/local-store";
 import { runHookRequest } from "../src/lib/native/hook-run";
-import { explicitlyRequiresExistingWindow } from "../src/lib/native/task-stage-apps";
+import { explicitlyRequiresExistingWindow, resolveTaskStageMode } from "../src/lib/native/task-stage-apps";
 
 const SESSION = "claude-session-stage-proof";
 const STAGE = "agent-0123456789abcdef01234567";
@@ -17,10 +17,18 @@ test("explicit existing-window language blocks launch but leaves normal launch r
     "Go to the already open Chrome tab and open a new tab in YouTube.",
     "Use my existing browser window to search for the file.",
     "Continue in the currently open app.",
+    "Open the existing Calculator window, calculate 127 x 43, and report it.",
+    "Use the already-open Notepad window to finish the note.",
   ]) assert.equal(explicitlyRequiresExistingWindow(goal), true, goal);
   for (const goal of ["Open Chrome and go to YouTube.", "Open a new window for the report.", "Launch Calculator."]) {
     assert.equal(explicitlyRequiresExistingWindow(goal), false, goal);
   }
+});
+
+test("existing-window interaction defaults to owner-preview even when the agent requests background", () => {
+  assert.equal(resolveTaskStageMode("Open the existing Calculator window and calculate 127 x 43.", "background"), "owner-preview");
+  assert.equal(resolveTaskStageMode("Use my existing Chrome window, without interrupting me.", "background"), "background");
+  assert.equal(resolveTaskStageMode("Open Calculator and calculate 127 x 43.", "background"), "background");
 });
 
 test("task delivery describes actual stage modes and typed dispatch recovery", async () => {
@@ -67,6 +75,7 @@ test("task delivery describes actual stage modes and typed dispatch recovery", a
     const context = hookOutput.hookSpecificOutput?.additionalContext ?? "";
     assert.match(context, new RegExp(task.id));
     assert.match(context, /owner-preview/);
+    assert.match(context, /do not choose background merely because the window is minimized/);
     assert.match(context, /delivery has not started desktop work/);
     assert.match(context, /do not wait for the user to name tools or provide command syntax/);
     assert.match(context, /operation "select"[\s\S]*mode "background" to attach without activation/);

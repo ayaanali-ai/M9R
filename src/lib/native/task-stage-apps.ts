@@ -300,8 +300,22 @@ export function isStageAppReference(value: unknown): value is string {
 
 /** Explicit owner wording that requires attaching to an existing target. */
 export function explicitlyRequiresExistingWindow(goal: string): boolean {
-  return /\b(?:already[- ]open|currently[- ]open|existing)\s+(?:chrome|edge|browser|app|application|program|window|tab)\b/i.test(goal)
-    || /\b(?:use|go to|switch to|continue in|work in)\s+(?:the|my)\s+(?:already[- ]open|open|existing)\s+(?:chrome|edge|browser|app|application|program|window|tab)\b/i.test(goal);
+  const appOrWindow = "(?:[\\p{L}\\p{N}._()+-]+\\s+){0,5}(?:chrome|edge|browser|app|application|program|window|tab)";
+  return new RegExp(`\\b(?:already[- ]open|currently[- ]open|existing)\\s+${appOrWindow}\\b`, "iu").test(goal)
+    || new RegExp(`\\b(?:use|go to|switch to|continue in|work in)\\s+(?:the|my)\\s+(?:already[- ]open|open|existing)\\s+${appOrWindow}\\b`, "iu").test(goal);
+}
+
+/**
+ * Existing-window requests that require interaction should use the owner's
+ * visible desktop by default. An agent may request background mode, but that
+ * is only honored when the owner explicitly asked not to activate or focus
+ * the app. This prevents a minimized window from being selected in a mode
+ * that cannot restore it for ordinary keyboard/mouse work.
+ */
+export function resolveTaskStageMode(goal: string, requested: "background" | "owner-preview"): "background" | "owner-preview" {
+  if (!explicitlyRequiresExistingWindow(goal)) return requested;
+  const explicitlyBackground = /\b(?:without|avoid|don't|do not|never)\s+(?:interrupt(?:ing)?|disturb(?:ing)?|activat(?:e|ing)|focus(?:ing)?|bring(?:ing)? to foreground)\b|\bwithout (?:changing|taking) focus\b|\bin the background\b/i.test(goal);
+  return explicitlyBackground ? requested : "owner-preview";
 }
 
 /**

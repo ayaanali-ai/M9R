@@ -1134,7 +1134,7 @@ test("a session can switch background app targets without closing the previously
       { pid: 322, windowId: "790", processName: "chrome.exe", title: "Bilateral owner document - Google Chrome", width: 1200, height: 800 },
     ]);
     await f.service.launch(f.identity.token, f.task.id, "notepad", "background", "switch-notepad");
-    const followup = f.store.addTask({ from: "you", to: "codex", goal: "Continue in the existing browser", origin: "human_typed",
+    const followup = f.store.addTask({ from: "you", to: "codex", goal: "Continue in the existing browser without interrupting me", origin: "human_typed",
       idempotencyKey: "switch-to-chrome", targetSession: "session-one" }).task;
     await f.service.prepare(f.identity.token, followup.id, "background");
     const switched = await f.service.launch(f.identity.token, followup.id, "chrome", "background", "switch-chrome");

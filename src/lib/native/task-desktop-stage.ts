@@ -27,6 +27,7 @@ import {
   selectPersonalBrowserWindow,
   selectExistingPersonalBrowserWindow,
   selectTargetAppWindow,
+  resolveTaskStageMode,
   hasAmbiguousExistingPersonalBrowserWindow,
   stageAppLaunchCwd,
   stageBrowserKind,
@@ -1385,7 +1386,12 @@ export function createTaskDesktopStageService(input: {
 
   async function launch(token: string, taskId: string, appId: string, requestedMode?: TaskStageMode, operationId?: string,
     options?: { skipQueue?: boolean; selectExisting?: boolean }): Promise<StageLaunchResult> {
-    const mode = stageMode(requestedMode);
+    const requestedStageMode = stageMode(requestedMode);
+    // An agent must not downgrade an explicit "use the existing window" task
+    // into background mode merely because that window is minimized. Unless the
+    // owner explicitly asked us not to activate/focus it, restore the exact
+    // existing window through owner-preview so normal desktop input can work.
+    const mode = resolveTaskStageMode(input.store.getTask(taskId)?.goal ?? "", requestedStageMode);
     if (operationId !== undefined && !/^[a-zA-Z0-9._:-]{1,128}$/.test(operationId)) throw new Error("Invalid desktop-stage operation ID.");
     // Only used to route this call to its own stage's queue; run() below re-authorizes
     // at dequeue time, exactly as before this call existed.
