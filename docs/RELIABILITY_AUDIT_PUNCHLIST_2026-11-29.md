@@ -620,18 +620,21 @@ is claimed by this ledger.
 | §D P1-5 payload | `2f89a2b3` | Duplicate raw element list removed; compact structured observation remains canonical. |
 | §0 / §D P1-6 timing correlation | `ad184f44` | MCP call IDs flow through broker/native timing; event-loop delay and operation-store timing are recorded. Provider and stdio boundaries remain partially inferred. |
 | §0 overlay logging and independent readiness | `d5211b32` | Bounded local overlay log records panic payload/location and WebView2 failures; heartbeat separates broker, UI, renderer, and frame progress so visibility is not inferred from one signal. |
+| Broker diagnostics on closed pipes | `5b1fbd37` | Stdio errors are handled on their own streams. A failed stderr stream no longer feeds errors back through the broker's process-level handlers, which continue to report unrelated errors while stderr is available. |
+| Native dictation stop | `ecc97546` | Stop waits up to 60 seconds for a transcript. A timeout preserves the worker's session lease until actual completion. A disconnected worker clears the session and reports that dictation needs an overlay restart. |
 | §1d store write cost | `b3e9d1ff`, `73fc36a6`, `7e03f1a3`, `fe7e3a5a` | Atomic rename retry honors the configured lock wait; stage timing batches share a nearby durable write or flush after 150 ms; receipt-only mutations clone only the changed receipt collection; truncated-only temp recovery skips an empty full rewrite while preserving damaged evidence. Every ordinary durable update still serializes and atomically replaces the full JSON snapshot, so the main write-cost and SQLite decision remain open. |
 | §2 process checks and readiness race | `6a22db18`, `7d2c6e9f` | Broker cleanup and overlay process discovery are asynchronous and time-bounded; the cursor-host READY timer yields and rechecks before recovery. A complete Job Object owner is not in place, and image/PID sweepers remain active pending safe lifecycle coverage. |
 | §1g duplicate surfaces and launch | `bda8d12d`, `96b786b7` | Unused remote workspace/chatter surfaces removed; app WebView is lazy; no-argument duplicate resident launch is ignored. |
 | §1h cursor overlay | `80c716fb` | Redraw is bounded to active graphics, idle polling is removed, and ACK queue lock is released before rendering. Mixed-DPI and CPU impact still require Windows acceptance. |
 | §D P2-8 orphan helper reaper | `a3e98e94`, `fbc2a617` | PID records are owner-scoped and require matching image path plus process-start generation; termination uses the verified process handle, and replacement waits for confirmed helper closure. Windows recovery remains unverified. |
-| §0 / P1-7 overlay hang diagnostics | `2d1d7822`, `43a38e28` | Repeated stale pulses trigger one bounded, identity/build-matched external minidump. Candidate PDBs are verified and recorded outside the runtime ZIP; direct Windows engine builds archive a fresh, PE-matched PDB with source/build/hash provenance outside runtime assets. It does not restart the overlay or configure WER. A hosted CI runner retains its direct-build archive only for that runner's lifetime. |
+| §0 / P1-7 overlay hang diagnostics | `2d1d7822`, `43a38e28`, `613ae8dd` | Repeated stale pulses trigger one bounded, identity- and build-matched external minidump. Windows uptime and awake-time samples add the last detected sleep/hibernation gap to local diagnostics and hang capture logs. Candidate and direct Windows builds archive verified symbols and provenance outside runtime assets. Off-runner symbol retention requires a private destination because repository readers can download this public repository's workflow artifacts. |
 | §1e exact button sequence | `3d1bfe21` | Exact background UIA button activation folds a separate HWND/PID inspection into the native invoke while checking process generation and UIA runtime ID. Per-step pre-read, post-action effect/popup evidence, receipts, and stop-on-uncertainty remain. The delayed Calculator expression fixture requires a follow-up probe when the first complete read is early; immediate effects skip probes. Windows latency is unmeasured. |
 
 Still open: §1d full-snapshot serialization/write cost and the durable store
 migration decision (receipt cloning and recovery coalescing are contained
 mitigations, not a row-level store);
-§0 crash-dump/WER owner setup, UI wait-chain and suspend/resume evidence;
+§0 crash-dump/WER owner setup, UI wait-chain evidence and Windows acceptance
+of the suspend-gap signal;
 durable retention for direct-build symbol archives on ephemeral CI; §2 safe
 Job Object child ownership and retirement of image/PID sweepers (PID
 post-enrollment races and mixed child lifetimes remain); §1e further
