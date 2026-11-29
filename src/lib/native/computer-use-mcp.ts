@@ -2217,6 +2217,7 @@ export function registerComputerUseTools(server: McpServer, deps: ComputerUseMcp
     let completed = 0;
     let skippedFirst = false;
     let windowRef: string | undefined;
+    let lastVerified: { record: TargetRecord; expectedLabel: string } | undefined;
     const delivery = boundedImageDelivery();
     let latestEvidence: { target: unknown; observation: unknown } | undefined;
     const preserveEvidence = (response: ToolResponse) => {
@@ -2257,6 +2258,7 @@ export function registerComputerUseTools(server: McpServer, deps: ComputerUseMcp
         }
         skippedFirst = true;
         revision = fresh.record.target.revision;
+        lastVerified = { record: fresh.record, expectedLabel: step.expectedLabel };
         completed++;
         continue;
       }
@@ -2286,6 +2288,7 @@ export function registerComputerUseTools(server: McpServer, deps: ComputerUseMcp
           || current.context.kind !== "desktop" || current.context.windowRef !== windowRef) break;
         if (current.context.buttonEvidenceComplete && countButtonEffects(current.context.controls.values(), step.expectedLabel) === 1) {
           verified = true;
+          lastVerified = { record: current, expectedLabel: step.expectedLabel };
           break;
         }
         if (probe === 2) break;
@@ -2305,7 +2308,18 @@ export function registerComputerUseTools(server: McpServer, deps: ComputerUseMcp
       latestEvidence = undefined;
       completed++;
     }
-    return toolResponse({ sequence: { completed, total: steps.length, status: "verified", ...(skippedFirst ? { skippedFirst } : {}) } });
+    const verifiedRecord = lastVerified?.record;
+    if (verifiedRecord?.context.kind === "desktop") {
+      const context = verifiedRecord.context;
+      verifiedRecord.target.capabilities = capabilitiesForDesktop([...context.controls.values()], context.view,
+        context.inputSelectionConfirmed, false, context.structureStatus);
+      context.width = 0;
+      context.height = 0;
+      delete context.visualFrameId;
+    }
+    return toolResponse({ sequence: { completed, total: steps.length, status: "verified", ...(skippedFirst ? { skippedFirst } : {}) },
+      ...(lastVerified ? { target: lastVerified.record.target, lastEffect: { expectedLabel: lastVerified.expectedLabel,
+        revision: lastVerified.record.target.revision } } : {}) });
   }, monotonicNow, deps.recordStageTiming, "button-action"));
   server.registerTool("m9r_computer_program", {
     description: "Run a short broker-owned JavaScript program for a known observe, decide, act, and verify sequence. Pass exactly one of code or recipe. The versioned Calculator recipe requires a matching explicit owner request. Branch on the observed state and each action receipt. Call m9r.observe(), m9r.act(), and m9r.sleep() sequentially; never launch overlapping desktop calls or probe semantic and visual routes in parallel. Each action selects one route; the selected native adapter may use its guarded fallback only after it proves the semantic action was not dispatched. Use a new route/tool call only after an explicit not-dispatched receipt and a fresh observation that supports replanning; never replay after uncertain dispatch. Stop on ambiguity, stale revisions, uncertain dispatch or effect, or a missing expected outcome. Inspect before sending any more input. Each successful action returns a fresh observation; reuse it for the next decision instead of calling observe again unless its evidence is incomplete or the target changed. Use these capabilities within the existing task, permission, and operation-receipt checks. Program logic sees structured evidence; the MCP call returns visual attachments in imageEvidence order, indexed by observation/action call and revision. Use separate visual observation when pixels are needed to choose the next input. For Calculator, verify the expression after an operator and the display after Equals.",
@@ -2410,6 +2424,9 @@ export function registerComputerUseTools(server: McpServer, deps: ComputerUseMcp
       || !Number.isSafeInteger(nowMs) || nowMs < record.target.observedAt) {
       return toolResponse({ error: "stale-observation", nextStep: "Observe the same explicit target again before inspection or input." }, undefined, true);
     }
+    if (record.context.taskId !== deps.resolveTaskId(identity)) {
+      return toolResponse({ error: "task-context-changed", nextStep: "Observe the same exact target under the current work item." }, undefined, true);
+    }
     const normalizedQuery = query?.trim().toLocaleLowerCase();
     const boundedLimit = limit ?? 50;
     if (live) {
@@ -2436,13 +2453,27 @@ export function registerComputerUseTools(server: McpServer, deps: ComputerUseMcp
     const controls = record.context.kind === "browser" ? [...record.context.elements.values()].map(({ ref, parentRef, role, name, rect }) => ({ ref, parentRef, role, label: name, rect }))
       : [...record.context.controls.values()].map(({ ref, parentRef, role, label, rect }) => ({ ref, parentRef, role, label, rect }));
     if (rootRef && !controls.some((control) => control.ref === rootRef)) return toolResponse({ error: "unknown-element-ref", nextStep: "Use a ref from this exact observation or re-observe." }, undefined, true);
-    const descendants = new Set(rootRef ? [rootRef] : controls.map((control) => control.ref));
-    if (rootRef) for (let pass = 0; pass < controls.length; pass++) {
-      let added = false;
-      for (const control of controls) if (control.parentRef && descendants.has(control.parentRef) && !descendants.has(control.ref)) { descendants.add(control.ref); added = true; }
-      if (!added) break;
+    let descendants: Set<string> | undefined;
+    if (rootRef) {
+      const children = new Map<string, string[]>();
+      for (const { ref, parentRef } of controls) {
+        if (!parentRef) continue;
+        const siblings = children.get(parentRef);
+        if (siblings) siblings.push(ref);
+        else children.set(parentRef, [ref]);
+      }
+      descendants = new Set([rootRef]);
+      const pending = [rootRef];
+      for (const parent of pending) {
+        for (const child of children.get(parent) ?? []) {
+          if (descendants.has(child)) continue;
+          descendants.add(child);
+          pending.push(child);
+        }
+      }
     }
-    const matching = controls.filter((control) => descendants.has(control.ref) && (!normalizedQuery || `${control.role ?? ""} ${control.label ?? ""}`.toLocaleLowerCase().includes(normalizedQuery)));
+    const matching = controls.filter((control) => (!descendants || descendants.has(control.ref))
+      && (!normalizedQuery || `${control.role ?? ""} ${control.label ?? ""}`.toLocaleLowerCase().includes(normalizedQuery)));
     return toolResponse({ target: record.target, observation: { scope: "observed-subtree", snapshotId: record.target.revision,
       status: matching.length > boundedLimit ? "partial" : record.context.structureStatus ?? "unknown", absenceEvidence: "unknown",
       controls: matching.slice(0, boundedLimit), truncated: matching.length > boundedLimit } });

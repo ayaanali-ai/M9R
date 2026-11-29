@@ -110,9 +110,18 @@ These references inform the implementation; they do not prove universal capabili
    window observation and retain the general partial-tree status. Continue past an
    already satisfied first-step condition only after fresh same-window confirmation
    and an owned-dialog check. Each dispatched step still requires its own effect.
+   Return the final verified revision and effect so the caller can inspect its cached
+   subtree without paying for another full observation. Cached inspection keeps the
+   current task, target and revision binding. Use a bounded live subtree only when
+   the cached structure cannot answer the question. Existing change summaries report
+   bounded differences against the prior observation and keep action refs scoped to
+   the current revision.
    Keep the `m9r_computer_program` image-delivery path as a separate acceptance item.
-   Its response assembles bounded images from both observe and act, indexes them by
-   program call and revision, and records omissions. Verify receipt of those images
+   Its response assembles bounded images from both observe and act. Each attachment
+   maps to its call, evidence scope, available revision and byte counts. A prior-popup
+   capture is associated with the input revision rather than a later target revision.
+   Per-call omissions identify where the aggregate or inner budget was reached.
+   Verify receipt of those images
    with a real provider session. Close the program queue on failure, exit, or
    deadline. A program action continues only when its receipt confirms dispatch
    and an observed or verified effect without an error. A refusal ends the
@@ -201,6 +210,15 @@ for generated PNGs, and `image-delivery` for MCP attachments. Each reports count
 decoded bytes, base64 payload bytes, and omissions where applicable. Use the
 separate provider usage record for available token and cost counters. T645 did
 not record these measurements, so historical deltas are unavailable.
+
+In the integrated pass, compare a background button sequence against T648 and
+check the first-step skip, effect receipts, same-window binding, final revision
+reuse and any capture-fallback reasons. Confirm that an owned dialog or incomplete
+effect prevents automatic continuation and still supplies evidence when available.
+Exercise a program with both observe and act images. Match actual provider
+attachments to the MCP evidence indices and compare omission, generated capture
+and delivery totals separately from provider usage. Record missing provider
+counters as unavailable.
 
 Run the Windows scenarios solo before overlapping sessions. Retain the
 Calculator-to-Notepad transfer and compare the independently calculated value,
