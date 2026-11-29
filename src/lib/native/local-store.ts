@@ -650,10 +650,15 @@ export function createLocalStore(root: string, deps: LocalStoreDeps = {}) {
   }
 
   function parseAndReconcileState(path = statePath): StoreState {
-    let parsed: Record<string, unknown>;
+    let parsed: unknown;
     try { parsed = JSON.parse(readFileSync(path, "utf8")); }
     catch { throw new Error(`M9R local state at ${path} is invalid. The original file was preserved; restore a verified backup before retrying.`); }
-    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) throw new Error(`M9R local state at ${path} is invalid; the original file was preserved.`);
+    return reconcileState(parsed, path);
+  }
+
+  function reconcileState(value: unknown, path: string): StoreState {
+    if (!value || typeof value !== "object" || Array.isArray(value)) throw new Error(`M9R local state at ${path} is invalid; the original file was preserved.`);
+    const parsed = value as Record<string, unknown>;
     if (parsed.version !== 1) throw new Error(`M9R local state at ${path} has an unsupported version (${String(parsed.version)}). Use a compatible runtime; the original file was preserved.`);
     const defaults = emptyState();
     for (const [key, value] of Object.entries(defaults)) {
@@ -797,8 +802,8 @@ export function createLocalStore(root: string, deps: LocalStoreDeps = {}) {
       .sort((a, b) => statSync(a).mtimeMs - statSync(b).mtimeMs || a.localeCompare(b));
     if (pendingPaths.length === 0) return;
 
-    const base = existsSync(statePath) ? parseAndReconcileState(statePath) : emptyState();
-    let merged: StoreState = base;
+    let base: StoreState | undefined;
+    let merged: StoreState | undefined;
     const recoveredPaths: string[] = [];
     for (const path of pendingPaths) {
       const bytes = Number(statSync(path, { bigint: true }).size);
@@ -806,15 +811,20 @@ export function createLocalStore(root: string, deps: LocalStoreDeps = {}) {
       // A process can be interrupted while writing its unique temp file. Such
       // a truncated JSON file contains no recoverable snapshot; preserve it for
       // diagnosis but do not let it permanently prevent future valid writes.
-      try { JSON.parse(readFileSync(path, "utf8")); }
+      let parsed: unknown;
+      try { parsed = JSON.parse(readFileSync(path, "utf8")); }
       catch (error) {
         if (error instanceof SyntaxError) continue;
         throw error;
       }
-      const pending = parseAndReconcileState(path);
-      merged = mergeSnapshotValue(base, merged, pending, "") as StoreState;
+      base ??= existsSync(statePath) ? parseAndReconcileState(statePath) : emptyState();
+      const pending = reconcileState(parsed, path);
+      merged = mergeSnapshotValue(base, merged ?? base, pending, "") as StoreState;
       recoveredPaths.push(path);
     }
+    // Truncated files stay available for diagnosis without forcing a second
+    // full state write on every later mutation.
+    if (!merged) return;
     const serialized = JSON.stringify(merged);
     const serializedBytes = Buffer.byteLength(serialized, "utf8");
     if (serializedBytes > maxStateBytes) throw new LocalStateCapacityError(serializedBytes, maxStateBytes);
