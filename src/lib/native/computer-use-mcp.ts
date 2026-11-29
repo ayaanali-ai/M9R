@@ -823,7 +823,7 @@ export function registerComputerUseTools(server: McpServer, deps: ComputerUseMcp
         explicitVisual: state.explicitVisual + (outcome === "explicit-visual" ? 1 : 0),
         treeIncompleteFallback: state.treeIncompleteFallback + (outcome === "tree-incomplete-fallback" ? 1 : 0),
         treeOnly: state.treeOnly + (outcome === "tree-only" ? 1 : 0) }; },
-        snapshot() { return { ...state }; } }; })();
+        snapshot() { return { ...state }; }, details() { return { fallbackReasons: {}, fallbackApps: {} }; } }; })();
   const monotonicNow = deps.monotonicNow ?? (() => performance.now());
   const now = deps.now ?? (() => new Date());
   const inputSchemas = buildInputSchemas(deps.authField);
@@ -989,14 +989,44 @@ export function registerComputerUseTools(server: McpServer, deps: ComputerUseMcp
       structureStatus = "unknown";
     }
     if (!structure && capture && input.representation === "structured") structureStatus = "unavailable";
-    const unlabeledInteractive = Array.isArray(structure?.elements) && structure.elements.some((raw) => {
-      const element = recordOf(raw);
-      if (!element || element.enabled === false || !validRect(element.rect)) return false;
-      const role = typeof element.role === "string" ? element.role : "";
+    const structureElements = Array.isArray(structure?.elements)
+      ? structure.elements.map(recordOf).filter((value): value is Record<string, unknown> => Boolean(value)) : [];
+    const parentRefs = new Set(structureElements.flatMap((element) => typeof element.parentRef === "string" ? [element.parentRef] : []));
+    const structureBounds = validRect(structure?.screenRect) ? structure.screenRect : undefined;
+    const structureArea = structureBounds ? structureBounds.width * structureBounds.height : 0;
+    const actionableLeaves = structureElements.filter((element) => {
+      if (element.enabled === false || parentRefs.has(String(element.ref ?? "")) || !validRect(element.rect)) return false;
+      const rect = element.rect as { width: number; height: number };
+      if (rect.width < 8 || rect.height < 8) return false;
+      // App-window trees should describe the selected app. If a broker ever
+      // mixes desktop-shell nodes into one, do not let those unrelated nodes
+      // force a screenshot of the target application.
+      if (input.view === "app" && typeof structure?.windowRef === "string"
+        && typeof element.windowRef === "string" && element.windowRef !== structure.windowRef) return false;
+      const role = typeof element.role === "string" ? element.role.toLowerCase() : "";
       return /^(?:button|edit|textfield|combobox|menuitem|checkbox|radiobutton|slider|custom|canvas)$/i.test(role)
-        && (typeof element.label !== "string" || !element.label.trim()
-          || /^(?:custom|canvas)$/i.test(role) && (!Array.isArray(element.actions) || element.actions.length === 0));
+        || (Array.isArray(element.actions) && element.actions.some((action) =>
+          typeof action === "string" && /^(?:invoke|click|press|expand|toggle|select)$/i.test(action)));
     });
+    const unlabeledLeaves = actionableLeaves.filter((element) => {
+      const role = typeof element.role === "string" ? element.role.toLowerCase() : "";
+      const labelMissing = typeof element.label !== "string" || !element.label.trim();
+      const pixelSurface = /^(?:custom|canvas)$/.test(role)
+        && (!Array.isArray(element.actions) || element.actions.length === 0);
+      return labelMissing || pixelSurface;
+    });
+    const hasLargePixelSurface = structureArea > 0 && unlabeledLeaves.some((element) => {
+      const role = typeof element.role === "string" ? element.role.toLowerCase() : "";
+      const pixelSurface = /^(?:custom|canvas)$/.test(role)
+        && (!Array.isArray(element.actions) || element.actions.length === 0);
+      if (!pixelSurface || parentRefs.has(String(element.ref ?? "")) || !validRect(element.rect)) return false;
+      const rect = element.rect as { width: number; height: number };
+      return rect.width * rect.height >= structureArea * 0.25;
+    });
+    const unlabeledRatio = actionableLeaves.length === 0 ? 0 : unlabeledLeaves.length / actionableLeaves.length;
+    const unlabeledFallbackReason = hasLargePixelSurface ? "large-pixel-surface"
+      : actionableLeaves.length > 0 && unlabeledRatio > 0.1 ? "dense-unlabeled-actionable-leaves" : undefined;
+    const unlabeledInteractive = unlabeledFallbackReason !== undefined;
     if (structureStatus === "complete" && unlabeledInteractive) structureStatus = "partial";
     let visibleCapture = input.representation === "visual" || popupEvidenceNeeded
       || (input.retainActionPixels && typeof capture?.dataUrl === "string" && capture.dataUrl.length > 0) ? capture : undefined;
@@ -1014,7 +1044,8 @@ export function registerComputerUseTools(server: McpServer, deps: ComputerUseMcp
           mutationRevision = stageMutationRevision(fallback) ?? mutationRevision;
           visibleCapture = stageCapture(fallback);
           structure = recordOf(visibleCapture?.structure) ?? structure;
-          structureStatus = typeof structure?.status === "string" ? structure.status : structureStatus;
+          structureStatus = unlabeledFallbackReason ? "partial"
+            : typeof structure?.status === "string" ? structure.status : structureStatus;
         }
       }
     }
@@ -1175,6 +1206,7 @@ export function registerComputerUseTools(server: McpServer, deps: ComputerUseMcp
     });
     const publicElements = structuredControls.map(({ ref, parentRef, depth, role, label, enabled, selected, actions, canReplaceValue, rect }) => ({
       ref, ...(parentRef ? { parentRef } : {}), ...(depth !== undefined ? { depth } : {}), ...(role ? { role } : {}), ...(label ? { label } : {}),
+      ...(!label ? { unlabeled: true } : {}),
       ...(enabled !== undefined ? { enabled } : {}), ...(selected !== undefined ? { selected } : {}), ...(actions ? { actions } : {}),
       ...(canReplaceValue ? { canReplaceValue: true } : {}),
       ...(rect ? { rect } : {}),
@@ -1238,19 +1270,29 @@ export function registerComputerUseTools(server: McpServer, deps: ComputerUseMcp
       ...(control.depth !== undefined ? { depth: control.depth } : {}),
       ...(control.role ? { role: control.role } : {}),
       ...(control.label ? { label: control.label } : {}),
+      ...(!control.label ? { unlabeled: true } : {}),
       ...(control.enabled !== undefined ? { enabled: control.enabled } : {}),
       ...(control.selected !== undefined ? { selected: control.selected } : {}),
       ...(control.actions ? { actions: control.actions } : {}),
       ...(control.canReplaceValue ? { canReplaceValue: true } : {}),
       ...(control.rect ? { rect: control.rect } : {}),
     }));
-    observationModalityLedger.record(input.representation === "visual" ? "explicit-visual" : image ? "tree-incomplete-fallback" : "tree-only");
+    const modality = input.representation === "visual" ? "explicit-visual" : image ? "tree-incomplete-fallback" : "tree-only";
+    const modalityReason = input.representation === "visual" ? "visual-requested"
+      : popupEvidenceNeeded ? "popup-evidence"
+        : input.retainActionPixels && image ? "retained-action-pixels"
+          : unlabeledFallbackReason ?? (structure?.truncated === true ? "truncated-tree"
+            : structureStatus === "complete" ? "unspecified" : "tree-incomplete");
+    observationModalityLedger.record(modality, {
+      reason: modalityReason,
+      ...(typeof structure?.appName === "string" ? { appName: structure.appName } : {}),
+    });
     const at = now().toISOString();
     try {
       deps.recordStageTiming?.(input.taskId, { phase: "desktop-observation", startedAt, endedAt: at,
         durationMs: elapsedMs(startedTick, monotonicNow()), status: "ok",
         ...(input.operationId ? { operationId: input.operationId } : {}),
-        detail: `parent=${input.observationParent ?? "observe"};reason=${input.representation === "visual" ? "visual-requested" : popupEvidenceNeeded ? "popup-evidence" : exactButtonEvidence ? "exact-button-effect" : structureStatus === "complete" ? "structure-complete" : "structure-incomplete"};source=${input.captureOverride ? "action-observation" : "stage-read"};has-image=${Boolean(image)}` });
+        detail: `parent=${input.observationParent ?? "observe"};reason=${input.representation === "visual" ? "visual-requested" : popupEvidenceNeeded ? "popup-evidence" : exactButtonEvidence ? "exact-button-effect" : unlabeledFallbackReason ?? (structureStatus === "complete" ? "structure-complete" : "structure-incomplete")};source=${input.captureOverride ? "action-observation" : "stage-read"};has-image=${Boolean(image)}` });
     } catch { /* telemetry must not alter a tool response */ }
     const observation = input.representation === "structured"
       ? { representation: "structured", ...(structuredObservation ? { structure: structuredObservation } : {}), controls: publicControls,

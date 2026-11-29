@@ -148,7 +148,9 @@ export function runObservationStats(io: ApprovalIo, storeRoot: string): number {
     io.err("Observation-modality stats are available only to the owner at a terminal.");
     return 1;
   }
-  const stats = createObservationModalityLedger(storeRoot).snapshot();
+  const ledger = createObservationModalityLedger(storeRoot);
+  const stats = ledger.snapshot();
+  const details = ledger.details();
   if (stats.observations === 0) {
     io.out("No desktop observations recorded yet in this M9R local store.");
     return 0;
@@ -158,6 +160,12 @@ export function runObservationStats(io: ApprovalIo, storeRoot: string): number {
   io.out(`  tree-only (no screenshot needed):        ${stats.treeOnly} (${percent(stats.treeOnly)})`);
   io.out(`  tree-incomplete screenshot fallback:      ${stats.treeIncompleteFallback} (${percent(stats.treeIncompleteFallback)})`);
   io.out(`  explicit representation=visual requested: ${stats.explicitVisual} (${percent(stats.explicitVisual)})`);
+  for (const [reason, count] of Object.entries(details.fallbackReasons).sort(([a], [b]) => a.localeCompare(b))) {
+    io.out(`  fallback reason ${reason}: ${count}`);
+  }
+  for (const [app, count] of Object.entries(details.fallbackApps).sort(([a], [b]) => a.localeCompare(b))) {
+    io.out(`  fallback app ${app}: ${count}`);
+  }
   return 0;
 }
 
