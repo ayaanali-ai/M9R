@@ -149,6 +149,60 @@ These references inform the implementation; they do not prove universal capabili
    words, first model load, unavailable/denied input, and release-to-editable-draft
    latency. Tie feedback to real events.
 
+## Steps 4 and 5 follow-up: latency and runtime health
+
+T649's completed receipt verifies `127 × 43 = 5461` in the reused Calculator.
+The owner receipt covered about 95 seconds. The broker spent 13.49 seconds
+inside the phase labeled `launch`, even though it attached to an existing app.
+The provider's seven-button call took 51.66 seconds. The trace has 16 window
+accessibility reads, eight empty popup inventories (10.32 seconds of recorded
+accessibility work in total), seven UIA dispatches
+(2.57 seconds total), seven cursor-position calls (0.41 seconds total), and one
+initial generated/delivered screenshot. The seven clicks produced no screenshots.
+No alternate action route was used. T648 had nine generated captures and two
+delivered images, but also included an extra no-op batch. The two runs establish
+less capture work, without establishing a matched speed improvement.
+
+The existing-window path warms the native stage host, primes cursor presentation,
+claims a durable operation receipt, resolves the app, checks the live window
+inventory, attaches the uniquely identified window, and settles the receipt.
+Windows app discovery can run a PowerShell inventory on a cache miss. The old
+trace cannot tell how much of T649's selection time was spent there. New spans distinguish these
+boundaries and expose stage inspection and the approval gate within clicks.
+The element approval lookup reuses the stage's verified window binding while
+the click still re-inspects the window, resolves the live control, dispatches and
+checks its effect. Keep pre/post UIA reads and popup checks until an equivalent
+freshness and verification contract can be demonstrated.
+
+Task receipts now union retained stage timestamps. Retired or trimmed intervals
+are explicitly marked as missing or partial. Provider event gaps can include
+tool execution. Use the transcript efficiency report to separate tool wall time
+outside recorded stages from time with no attribution. These fields never
+imply that provider reasoning was measured.
+
+The cursor helper also logged a 2-second readiness deadline firing 8.76 seconds
+after spawn at 01:15 Central. The replacement reported ready 551 ms after its
+spawn. This preceded T649 by more than four minutes and does not explain the
+Calculator timings or the reported overlay hangs. The new helper logs separate
+timeout overshoot from spawn-to-timeout elapsed time and split slow stage-helper
+requests into queue, start acknowledgement and response intervals. Broker health records
+share the existing presence poll and retain throttled broker CPU/RSS, poll gaps,
+the last pill PID, heartbeat freshness and the Tauri main-thread pulse. The
+main-thread pulse is a liveness check, not a test that WebView painted a frame.
+No matching Windows hang dump was accessible for this run.
+
+For the integrated Windows acceptance pass, follow the locked build and install
+flow and record the installed build ID, owner receipt, provider transcript timing,
+broker and cursor logs, and the existing bounded process sampler output. Use
+matched cold and warm Calculator runs with the same visible/minimized state and
+the same provider/model. Verify the same window, complete result, no duplicate
+dispatch, screen-image counts, and stage coverage. Then verify the existing
+Notepad, popup, Paint and browser cases and the separate composed-program image
+delivery check. If the overlay becomes unresponsive, preserve the timestamp,
+heartbeat, main-thread pulse, process state, broker poll gap and available
+Windows Application/WER evidence before restarting. Treat unexplained hangs,
+missing runtime identity or unverified effects as incomplete acceptance.
+
 ## Explicitly deferred
 
 The owner accepted deferring item 8 and related capabilities until later: memory

@@ -159,6 +159,45 @@ test("desktop transport reports broker loss and rehydrates after a stale state",
   assert.equal(snapshots.at(-1)?.connection, "connected");
 });
 
+test("desktop state polling stays single-flight and reports a slow read without user content", async () => {
+  let releaseFirstRead!: () => void;
+  let activeReads = 0;
+  let maxActiveReads = 0;
+  let readCalls = 0;
+  const diagnostics: string[] = [];
+  const state = JSON.stringify({ agents: [], thread: [], approvals: [] });
+  const transport = createDesktopTransport(async (command, args) => {
+    if (command === "read_pill_state") {
+      readCalls++;
+      activeReads++;
+      maxActiveReads = Math.max(maxActiveReads, activeReads);
+      try {
+        if (readCalls === 1) await new Promise<void>((resolve) => { releaseFirstRead = resolve; });
+        return state;
+      } finally {
+        activeReads--;
+      }
+    }
+    if (command === "log_debug") diagnostics.push(String(args?.msg ?? ""));
+    return "";
+  });
+  const stop = transport.subscribe(() => {});
+  try {
+    await new Promise((resolve) => setTimeout(resolve, 1_100));
+    assert.equal(readCalls, 1, "a read slower than one poll interval must not start another native invoke");
+    assert.equal(maxActiveReads, 1);
+    await new Promise((resolve) => setTimeout(resolve, 600));
+  } finally {
+    releaseFirstRead();
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    stop?.();
+  }
+  assert.equal(diagnostics.length, 1, "a slow read emits one throttled diagnostic");
+  assert.match(diagnostics[0]!, /durationMs=/);
+  assert.match(diagnostics[0]!, /skippedTicks=\d+/);
+  assert.doesNotMatch(diagnostics[0]!, /agents|thread|approvals/);
+});
+
 test("undeliverable messages stay out of the live thread", () => {
   const snap = fromFeed({
     needsYou: [

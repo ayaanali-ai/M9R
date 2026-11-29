@@ -252,6 +252,8 @@ export function runTaskLog(io: ApprovalIo, storeRoot: string, rawId: string | un
       createdAt: task.createdAt,
       completedAt: task.lifecycle?.completedAt ?? task.completion?.updatedAt,
       stageTimingSummary,
+      stageTiming,
+      stageTimingSummaryMayBeIncomplete: task.stageTimingSummaryMayBeIncomplete,
     }),
     correlatedStoreEvents,
     retention: {

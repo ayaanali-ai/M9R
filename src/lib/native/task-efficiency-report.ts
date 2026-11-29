@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { reportedTurnUsage, type ReportedTurnUsage } from "./provider-usage-core";
-import { ALL_STAGE_TIMING_PHASES, TOP_LEVEL_STAGE_TIMING_PHASES, type Task } from "./inbox-core";
+import { ALL_STAGE_TIMING_PHASES, intervalUnionMs, TOP_LEVEL_STAGE_TIMING_PHASES, type Task } from "./inbox-core";
 
 type Json = Record<string, unknown>;
 const object = (value: unknown): Json => value !== null && typeof value === "object" && !Array.isArray(value) ? value as Json : {};
@@ -9,18 +9,7 @@ const hash = (value: unknown) => createHash("sha256").update(JSON.stringify(valu
 type Interval = [number, number];
 const usageKeys = ["inputTokens", "outputTokens", "cachedInputTokens", "cacheWriteInputTokens", "totalTokens"] as const;
 
-/** Wall-clock union, not the sum of overlapping agents or nested phases. */
-export function intervalUnionMs(intervals: readonly Interval[], from: number, to: number): number {
-  const sorted = intervals.map(([start, end]) => [Math.max(from, start), Math.min(to, end)] as Interval)
-    .filter(([start, end]) => Number.isFinite(start) && Number.isFinite(end) && end >= start).sort((a, b) => a[0] - b[0]);
-  let total = 0, start: number | undefined, end: number | undefined;
-  for (const [left, right] of sorted) {
-    if (start === undefined || end === undefined) { start = left; end = right; }
-    else if (left > end) { total += end - start; start = left; end = right; }
-    else end = Math.max(end, right);
-  }
-  return total + (start !== undefined && end !== undefined ? end - start : 0);
-}
+export { intervalUnionMs } from "./inbox-core";
 
 export interface EfficiencyReview {
   artifactCorrect: boolean | null;
@@ -232,19 +221,25 @@ export function createTaskEfficiencyReport(options: EfficiencyReportOptions) {
         largestResults.push({ callLine: call.line, tool: call.name, textBytes: result.textBytes, imageBlocks: result.imageBlocks });
       }
       const phases: Record<string, { events: number; intervalMs: number; recordedDurationMs: number | null; boundaryCrossingEvents: number; errors: number }> = Object.create(null);
+      const phaseIntervals = new Map<string, Interval[]>();
       const tasks = options.tasks?.filter(task => options.taskIds?.includes(task.id)) ?? [];
       for (const task of tasks) for (const event of task.stageTiming ?? []) {
         if (!ALL_STAGE_TIMING_PHASES.includes(event.phase)) continue;
         const start = Date.parse(event.startedAt), end = Date.parse(event.endedAt);
         if (!Number.isFinite(start) || !Number.isFinite(end) || end < start || end < from || start > to) continue;
         const phase = phases[event.phase] ??= { events: 0, intervalMs: 0, recordedDurationMs: 0, boundaryCrossingEvents: 0, errors: 0 };
-        phase.events++; phase.intervalMs += Math.max(0, Math.min(to, end) - Math.max(from, start));
+        phase.events++;
+        const intervals = phaseIntervals.get(event.phase) ?? [];
+        intervals.push([start, end]);
+        phaseIntervals.set(event.phase, intervals);
         const duration = number(event.durationMs);
         phase.recordedDurationMs = duration === null || phase.recordedDurationMs === null ? null : phase.recordedDurationMs + duration;
         if (start < from || end > to) phase.boundaryCrossingEvents++;
         if (event.status === "error") phase.errors++;
         if (TOP_LEVEL_STAGE_TIMING_PHASES.includes(event.phase)) topStageIntervals.push([start, end]);
       }
+      for (const [phase, intervals] of phaseIntervals) phases[phase]!.intervalMs = intervalUnionMs(intervals, from, to);
+      const stageMs = intervalUnionMs(topStageIntervals, from, to);
       const accounted = intervalUnionMs([...toolIntervals, ...topStageIntervals], from, to);
       const rate = options.rates;
       const completeForRates = usageUnits > 0 && ["inputTokens", "outputTokens", "cachedInputTokens", "cacheWriteInputTokens"].every(key => knownSamples[key] === usageUnits);
@@ -272,7 +267,8 @@ export function createTaskEfficiencyReport(options: EfficiencyReportOptions) {
           byTool, largestResults: largestResults.sort((a, b) => b.textBytes - a.textBytes).slice(0, 10),
           note: "Repeated arguments/operation IDs are candidates, not proof of wasted work or retry cause. Tool wait spans include transport and execution; unknown receipts are not success. Observed zero does not prove recording coverage." },
         timing: { toolWaitUnionMs: toolIntervals.length ? intervalUnionMs(toolIntervals, from, to) : null,
-          topStageUnionMs: topStageIntervals.length ? intervalUnionMs(topStageIntervals, from, to) : null,
+          topStageUnionMs: topStageIntervals.length ? stageMs : null,
+          toolWaitOutsideReportedStagesMs: toolIntervals.length ? accounted - stageMs : null,
           unattributedWallMs: to - from - accounted, phases, compactions,
           note: "Unattributed time includes thinking, queues, network, idle and missing evidence; it is not measured provider reasoning. Nested phase totals overlap and must not be added to tool wall time. Phase intervalMs is window-clipped; recordedDurationMs retains whole reported events including boundary crossers. Queue waits are not CPU execution time." },
         outcomes: { ownerReview: options.review ? { artifactCorrect: options.review.artifactCorrect, ownerInterventions: options.review.ownerInterventions,

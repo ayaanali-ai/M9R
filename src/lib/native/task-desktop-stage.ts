@@ -495,7 +495,7 @@ export function createTaskDesktopStageService(input: {
   }
 
   async function timedStagePhase<T>(taskId: string, phase: Exclude<StageTimingPhase, "queue_wait">,
-    operationId: string | undefined, run: () => Promise<T>): Promise<T> {
+    operationId: string | undefined, run: () => Promise<T>, detail?: string): Promise<T> {
     const startedMs = Date.now();
     const startedTick = performance.now();
     const startedAt = new Date(startedMs).toISOString();
@@ -503,13 +503,27 @@ export function createTaskDesktopStageService(input: {
       const result = await run();
       const endedMs = Date.now();
       recordStageTiming(taskId, { phase, operationId, startedAt, endedAt: new Date(endedMs).toISOString(),
-        durationMs: performance.now() - startedTick, status: "ok" });
+        durationMs: performance.now() - startedTick, status: "ok", ...(detail ? { detail } : {}) });
       return result;
     } catch (error) {
       const endedMs = Date.now();
       recordStageTiming(taskId, { phase, operationId, startedAt, endedAt: new Date(endedMs).toISOString(), durationMs: performance.now() - startedTick,
-        status: "error", detail: error instanceof Error ? error.message : String(error) });
+        status: "error", detail: detail ?? (error instanceof Error ? error.message : String(error)) });
       throw error;
+    }
+  }
+
+  function timedOperationStore<T>(taskId: string, operationId: string | undefined, purpose: "claim" | "settle", run: () => T): T {
+    const startedAt = new Date().toISOString();
+    const tick = performance.now();
+    let status: "ok" | "error" = "error";
+    try {
+      const result = run();
+      status = "ok";
+      return result;
+    } finally {
+      recordStageTiming(taskId, { phase: "operation-store", operationId, startedAt, endedAt: new Date().toISOString(),
+        durationMs: performance.now() - tick, status, detail: `purpose=${purpose}` });
     }
   }
 
@@ -973,7 +987,7 @@ export function createTaskDesktopStageService(input: {
       // verification failure. Re-prime immediately before the first real
       // desktop operation so cursor visibility is a current invariant, not a
       // stale promise from prepare().
-      await ensureCursorPrimed(name, identity, taskId);
+      await timedStagePhase(taskId, "cursor-visible", operationId, () => ensureCursorPrimed(name, identity, taskId), "purpose=ensure-cursor-primed");
       if (action.kind === "window_status") {
         const selected = ownedApps.get(name) ?? recoverPersistedApp(name, taskId);
         if (!selected) throw new Error("This session has no selected application window.");
@@ -1023,7 +1037,7 @@ export function createTaskDesktopStageService(input: {
       };
       let inspected: Awaited<ReturnType<typeof manager.inspectStage>>;
       try {
-        inspected = await manager.inspectStage(name);
+        inspected = await timedStagePhase(taskId, "stage-inspect", operationId, () => manager.inspectStage(name));
       } catch (error) {
         // Only a genuinely closed/gone window justifies launching a replacement.
         // A helper timeout or malformed response remains an error; it is never
@@ -1142,7 +1156,7 @@ export function createTaskDesktopStageService(input: {
         await moneyGate(name, identity, { x: action.x, y: action.y, visualFrameId: action.visualFrameId }, effectiveAction.view === "app" ? "background" : mode,
           effectiveAction.view === "popup");
       } else if (action.kind === "click_element") {
-        await moneyGate(name, identity, { ref: action.ref, expectedRole: action.expectedRole, expectedLabel: action.expectedLabel }, effectiveAction.view === "app" ? "background" : mode);
+        await timedStagePhase(taskId, "approval-gate", operationId, () => moneyGate(name, identity, { ref: action.ref, expectedRole: action.expectedRole, expectedLabel: action.expectedLabel }, effectiveAction.view === "app" ? "background" : mode, false, inspected), "purpose=element-approval");
       }
       // The approval wait above can outlast a revocation: recheck before anything executes.
       authorize(token, taskId, mode);
@@ -1164,7 +1178,7 @@ export function createTaskDesktopStageService(input: {
         })).digest("hex"),
       } : undefined;
       if (receiptInput) {
-        const claim = input.store.claimStageOperation(receiptInput);
+        const claim = timedOperationStore(taskId, operationId, "claim", () => input.store.claimStageOperation(receiptInput));
         if (claim.state === "conflict") throw new Error("This desktop-stage operation ID already belongs to a different stage action; no input was sent.");
         if (claim.state === "in_progress") return { operationReceipt: { operationId, status: "in_progress", updatedAt: claim.updatedAt }, actionExecuted: false };
         if (claim.state === "applied") return { operationReceipt: { operationId, status: "already_applied", updatedAt: claim.updatedAt }, actionExecuted: false };
@@ -1320,7 +1334,7 @@ export function createTaskDesktopStageService(input: {
       }
       if (!receiptInput) return withMutationRevision(result);
       try {
-        const settled = input.store.settleStageOperation({ ...receiptInput, state: "applied" });
+        const settled = timedOperationStore(taskId, operationId, "settle", () => input.store.settleStageOperation({ ...receiptInput, state: "applied" }));
         return settled
           ? { ...(result && typeof result === "object" ? result : { result }), operationReceipt: { operationId, status: "applied", driverReturned: true }, actionExecuted: true, ...(mutationRevision === undefined ? {} : { mutationRevision }) }
           : { ...(result && typeof result === "object" ? result : { result }), operationReceipt: { operationId, status: "uncertain", driverReturned: true }, actionExecuted: true, ...(mutationRevision === undefined ? {} : { mutationRevision }),
@@ -1357,11 +1371,11 @@ export function createTaskDesktopStageService(input: {
    */
   async function moneyGate(name: string, identity: { handle: string; sessionId: string; provider: string },
     clickTarget: { x: number; y: number; visualFrameId?: string } | { ref: string; expectedRole?: string; expectedLabel?: string }, mode: TaskStageMode,
-    popupTargeted = false): Promise<void> {
+    popupTargeted = false, inspected?: Awaited<ReturnType<typeof manager.inspectStage>>): Promise<void> {
     const described = "ref" in clickTarget
       // click_element has no coordinates at all -- it was skipping this gate
       // entirely before, a real security gap, not just a reliability one.
-      ? await driver.describeElementTarget(name, clickTarget.ref, { role: clickTarget.expectedRole, label: clickTarget.expectedLabel }, identity)
+      ? await driver.describeElementTarget(name, clickTarget.ref, { role: clickTarget.expectedRole, label: clickTarget.expectedLabel }, identity, inspected)
       : popupTargeted
         ? await driver.describePopupTarget(name, clickTarget.x, clickTarget.y, clickTarget.visualFrameId)
       : mode === "owner-preview"
@@ -1414,11 +1428,11 @@ export function createTaskDesktopStageService(input: {
       // Broker startup warming is intentionally asynchronous, but app launch
       // must not race that warm-up and accidentally make the first task pay
       // cold helper startup while other desktop requests are already queued.
-      await warmNativeStageHost();
+      await timedStagePhase(taskId, "stage-warm", operationId, warmNativeStageHost);
       // m9r_stage_app is itself a desktop operation and may be the first tool
       // call in a task. Establish the provider's visible overlay before any
       // window discovery, launch, or focus-related work begins.
-      await ensureCursorPrimed(name, identity, taskId);
+      await timedStagePhase(taskId, "cursor-visible", operationId, () => ensureCursorPrimed(name, identity, taskId), "purpose=ensure-cursor-primed");
       const receiptInput = operationId ? {
         handle: identity.handle,
         sessionId: identity.sessionId,
@@ -1428,7 +1442,7 @@ export function createTaskDesktopStageService(input: {
       } : undefined;
       const finishLaunch = (result: StageLaunchResult): StageLaunchResult => {
         if (!receiptInput) return result;
-        const settled = input.store.settleStageOperation({ ...receiptInput, state: "applied" });
+        const settled = timedOperationStore(taskId, operationId, "settle", () => input.store.settleStageOperation({ ...receiptInput, state: "applied" }));
         return settled
           ? { ...result, operationReceipt: { operationId, status: "applied", driverReturned: true }, actionExecuted: true }
           : { ...result, operationReceipt: { operationId, status: "uncertain", driverReturned: true }, actionExecuted: true,
@@ -1444,7 +1458,7 @@ export function createTaskDesktopStageService(input: {
         return focused.capture;
       };
       if (receiptInput) {
-        const claim = input.store.claimStageOperation(receiptInput);
+        const claim = timedOperationStore(taskId, operationId, "claim", () => input.store.claimStageOperation(receiptInput));
         if (claim.state === "conflict") throw new Error("This desktop-stage operation ID already belongs to a different launch; no app was started.");
         if (claim.state === "in_progress") return { operationReceipt: { operationId, status: "in_progress", updatedAt: claim.updatedAt }, actionExecuted: false };
         if (claim.state === "applied") return { operationReceipt: { operationId, status: "already_applied", updatedAt: claim.updatedAt }, actionExecuted: false };
@@ -1460,11 +1474,11 @@ export function createTaskDesktopStageService(input: {
         if (stageAccessMode(readPolicy(), identity.handle) !== "full") {
           throw new Error("This agent has not been granted task-stage access.");
         }
-        target = { app: await resolveStageLaunchApp(appId, {
+        target = { app: await timedStagePhase(taskId, "app-resolve", operationId, () => resolveStageLaunchApp(appId, {
           env: input.stage?.env ?? process.env,
           resolveDirect: () => resolveLaunchTarget(readPolicy(), identity.handle, appId, { env: input.stage?.env ?? process.env }).app,
           discoverInstalledApp: (name) => discoverInstalledWindowsApp(name),
-        }) };
+        }), "purpose=resolve-target") };
       }
       let approved = target.app;
       let rendererLookupAttempted = Boolean(approved.windowExecutable);
@@ -1513,7 +1527,7 @@ export function createTaskDesktopStageService(input: {
           // persisted stage anchor is not proof that this is still the app the
           // task selected. Recheck the app identity from the live native
           // inventory before treating a saved anchor as an already-open app.
-          const liveWindows = await manager.listOwnedWindowsForProcess(priorOwned.pid);
+          const liveWindows = await timedStagePhase(taskId, "window-inventory", operationId, () => manager.listOwnedWindowsForProcess(priorOwned.pid), "scope=selected-process");
           const live = liveWindows.find((window) => window.windowId.toLowerCase() === priorOwned.windowId.toLowerCase());
           sameWindowIsRunning = Boolean(live && stageWindowMatchesApp({
             pid: live.pid,
@@ -1766,8 +1780,6 @@ export function createTaskDesktopStageService(input: {
       }
       authorize(token, taskId, mode);
       if (!readPolicy().controlHandles?.includes(normalizeHandle(identity.handle))) throw new Error("Stage computer control was revoked.");
-      const browserKind = stageBrowserKind(approved.executable);
-      const personalBrowser = browserKind !== undefined;
       // Snapshot every visible window before launch. Packaged Windows apps and
       // launcher-style apps (Explorer, Notepad, Calculator, etc.) are allowed
       // to hand the request to another process and exit immediately; the new
@@ -1775,11 +1787,8 @@ export function createTaskDesktopStageService(input: {
       // A minimized existing target is still the user's app. Include it in
       // the pre-launch selection pass; never mistake it for a newly-created
       // window during the later visible-only launch poll.
-      const beforeLaunchWindows = await listVisibleWindows({ includeMinimized: true });
-      const beforeLaunchWindowKeys = new Set(beforeLaunchWindows.map(windowIdentityKey));
-      const beforeTargetWindows = await matchesLaunchedWindows(beforeLaunchWindows);
-      const beforeTargetWindowKeys = new Set(beforeTargetWindows.map(windowIdentityKey));
-      const beforeBrowserWindows = personalBrowser ? beforeLaunchWindowKeys : undefined;
+      const beforeLaunchWindows = await timedStagePhase(taskId, "window-inventory", operationId, () => listVisibleWindows({ includeMinimized: true }), "scope=desktop");
+      const beforeTargetWindows = await timedStagePhase(taskId, "app-resolve", operationId, () => matchesLaunchedWindows(beforeLaunchWindows), "purpose=match-existing");
       // Background mode only attaches to an existing, uniquely identified
       // app window. It never starts or presents a new app; owner-preview is
       // the explicit route for visible launch and target selection.
@@ -1793,7 +1802,7 @@ export function createTaskDesktopStageService(input: {
       if (!Number.isSafeInteger(existing.pid)) throw new DesktopInputNotDispatchedError(`The existing ${appId} window has no verified process identity. No new window was opened.`, "target-identity");
       authorize(token, taskId, mode);
       if (!readPolicy().controlHandles?.includes(normalizeHandle(identity.handle))) throw new Error("Stage computer control was revoked.");
-      await manager.attachWindow(name, String(existing.pid), existing.windowId, appId);
+      await timedStagePhase(taskId, "window-bind", operationId, () => manager.attachWindow(name, String(existing.pid), existing.windowId, appId));
       ownedApps.set(name, { taskId, appId, pid: existing.pid, windowId: existing.windowId, ownsProcess: false });
       bindBrowserSpace(name, approved.executable, existing.pid, existing.windowId);
       return finishLaunch({ name, taskId, appId, running: true, reused: true, view: "app", foregroundConfirmed: false });

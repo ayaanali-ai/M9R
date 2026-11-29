@@ -8,6 +8,8 @@
  * (nativeDesktopRoute) against the owner's own signed-in window.
  */
 import { createWriteStream } from "node:fs";
+import { readFile } from "node:fs/promises";
+import { createBrokerHealthSampler } from "@/lib/native/broker-runtime-health";
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 import { createLocalStore, defaultStoreRoot } from "@/lib/native/local-store";
@@ -22,7 +24,7 @@ import { createManagedProviderOwner } from "@/lib/native/managed-provider-owner"
 import { createWebUiBridge } from "@/lib/native/web-ui-bridge";
 import { createPageNotesStore } from "@/lib/native/page-notes-store";
 import { pullCloudNotes, pushCloudNote } from "@/lib/native/cloud-memory";
-import { startDesktopOverlay, readDesktopPillRunning } from "@/lib/native/desktop-pill-presence";
+import { startDesktopOverlay, desktopPillRunning, desktopPillHeartbeatPath } from "@/lib/native/desktop-pill-presence";
 import { DEFAULT_BROKER_PORT, brokerKeyPath, ownerPipePath } from "@/lib/native/web-broker-paths";
 import { loadOrCreateBrokerKey, startWebBroker } from "@/lib/native/web-broker-server";
 import type { StageApprovalRequest } from "@/lib/native/web-broker-core";
@@ -240,7 +242,24 @@ async function main(): Promise<void> {
     try { writeWebActivity(root, ui.recentWeb()); } catch { /* the pill feed is optional */ }
   }, 1000);
   // One pill at a time: the desktop pill beats a heartbeat file; while it is running the in-page pill steps aside.
-  const presenceTimer = setInterval(() => ui.setDesktopPill(readDesktopPillRunning(root)), 2000);
+  const sampleHealth = createBrokerHealthSampler((sample) => process.stderr.write(`[runtime-health] ${JSON.stringify(sample)}\n`));
+  let presenceRead: Promise<void> | undefined;
+  let presenceStopped = false;
+  let lastPresenceTick = performance.now();
+  let maxTimerDelayMs = 0;
+  const presenceTimer = setInterval(() => {
+    const tick = performance.now();
+    maxTimerDelayMs = Math.max(maxTimerDelayMs, tick - lastPresenceTick - 2_000);
+    lastPresenceTick = tick;
+    if (presenceRead) return;
+    presenceRead = readFile(desktopPillHeartbeatPath(root), "utf8").catch(() => null).then(text => {
+      if (presenceStopped) return;
+      ui.setDesktopPill(desktopPillRunning(text, Date.now()));
+      sampleHealth(text, maxTimerDelayMs);
+      maxTimerDelayMs = 0;
+    }).catch(() => { /* Presence and its diagnostics are best effort. */ })
+      .finally(() => { presenceRead = undefined; });
+  }, 2_000);
   // No execution-progress watchdog existed anywhere on the managed-provider path before this --
   // only receipt-transition history, which says a task entered a state, never whether it has
   // stalled since. Log-only for now (repair priority per the 2026-11-14 audit put result binding
@@ -268,6 +287,7 @@ async function main(): Promise<void> {
   const stop = (): Promise<void> => {
     if (stopPromise) return stopPromise;
     stopPillStartup();
+    presenceStopped = true;
     clearInterval(webTimer); clearInterval(presenceTimer); clearInterval(pillStateTimer); clearInterval(progressWatchdog); ui.close(); clearDesktopPillState(root);
     // Keep the broker listener alive until stage/runtime cleanup finishes. The authenticated
     // shutdown caller uses listener closure as its signal that owned resources have drained.

@@ -200,6 +200,8 @@
   "managed-provider-owner-queue.test.ts",
   "computer-use-recovery.test.ts",
   "task-desktop-stage.test.ts",
+  "task-think-time.test.ts",
+  "task-efficiency-report.test.ts",
   "native-feed.test.ts",
   "native-liveness.test.ts",
   "memory-hint.test.ts",

@@ -81,7 +81,19 @@ export function createDesktopTransport(invoke: Invoke): PillTransport {
     subscribe(listener) {
       let lastPillState = "";
       let connection: "connected" | "disconnected" = "disconnected";
+      let pollInFlight = false;
+      let skippedPollTicks = 0;
+      let lastPollStartedAt: number | null = null;
+      let lastSlowPollLogAt = 0;
       const tick = async () => {
+        const startedAt = performance.now();
+        const schedulerDelayMs = lastPollStartedAt === null ? 0 : Math.max(0, startedAt - lastPollStartedAt - POLL_MS);
+        lastPollStartedAt = startedAt;
+        if (pollInFlight) {
+          skippedPollTicks++;
+          return;
+        }
+        pollInFlight = true;
         try {
           // The resident owner broker publishes the only authoritative desktop
           // state envelope. Do not fall back to the historical session/feed
@@ -109,6 +121,18 @@ export function createDesktopTransport(invoke: Invoke): PillTransport {
             connection = "disconnected";
             lastPillState = "";
             listener({ agents: [], approvals: [], thread: [], connection, connectionOnly: true });
+          }
+        } finally {
+          pollInFlight = false;
+          const durationMs = performance.now() - startedAt;
+          const now = Date.now();
+          // This is a rare, content-free breadcrumb for diagnosing a blocked pill
+          // renderer or a slow native state read. Never emit once per poll.
+          if ((durationMs >= 1_500 || schedulerDelayMs >= 1_500 || skippedPollTicks > 0) && now - lastSlowPollLogAt >= 60_000) {
+            lastSlowPollLogAt = now;
+            const skipped = skippedPollTicks;
+            skippedPollTicks = 0;
+            void invoke("log_debug", { msg: `Pill state poll slow: durationMs=${Math.round(durationMs)} schedulerDelayMs=${Math.round(schedulerDelayMs)} skippedTicks=${skipped}` }).catch(() => {});
           }
         }
       };

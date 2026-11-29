@@ -446,7 +446,7 @@ type CursorPresentationWork = {
 
 export interface CuaStageTimingEvent {
   phase: "sdk-load" | "host-connect" | "runtime-acquire" | "session-start" | "cursor-motion" | "cursor-position" | "cursor-visible" | "cursor-overlay"
-    | "foreground-lease" | "background-dispatch" | "window-capture" | "accessibility-read" | "target-resolution"
+    | "foreground-lease" | "background-dispatch" | "window-capture" | "accessibility-read" | "target-resolution" | "stage-inspect"
     | "input-dispatch" | "post-action-observation";
   startedAt: string;
   endedAt: string;
@@ -1967,10 +1967,11 @@ async function driverInputAction(name: string, args: Record<string, unknown>, fa
       nativeElement?: NativeWindowStructureElement;
     } | undefined>;
     captureTarget: (x: number, y: number) => Promise<CuaStageTargetDescription | undefined>;
-  }) => Promise<T>, cursorIdentity?: CuaAgentCursorIdentity): Promise<T> {
+  }) => Promise<T>, cursorIdentity?: CuaAgentCursorIdentity,
+    priorInspection?: Awaited<ReturnType<typeof manager.inspectStage>>): Promise<T> {
     let inspected: Awaited<ReturnType<typeof manager.inspectStage>>;
     try {
-      inspected = await manager.inspectStage(nameInput);
+      inspected = priorInspection ?? await timed("stage-inspect", () => manager.inspectStage(nameInput), { detail: "scope=registered-window" });
     } catch (error) {
       if (error instanceof DesktopInputNotDispatchedError || error instanceof DesktopInputOutcomeUnknownError) throw error;
       // This is a read-only target preflight. If native inventory/helper access
@@ -2420,7 +2421,8 @@ async function driverInputAction(name: string, args: Record<string, unknown>, fa
    * was a real, confirmed security gap: an element-ref click or a middle click on
    * a payment-shaped control went through with no owner approval whatsoever.
    */
-  async function describeElementTarget(name: string, ref: string, expected: { role?: string; label?: string }, cursorIdentity?: CuaAgentCursorIdentity): Promise<CuaStageTargetDescription | undefined> {
+  async function describeElementTarget(name: string, ref: string, expected: { role?: string; label?: string }, cursorIdentity?: CuaAgentCursorIdentity,
+    priorInspection?: Awaited<ReturnType<typeof manager.inspectStage>>): Promise<CuaStageTargetDescription | undefined> {
     return withRegisteredWindow(name, async ({ observedElementByToken }) => {
       // The money gate is deciding whether this previously observed control
       // needs owner review. Its semantic label is already in the ref's
@@ -2435,7 +2437,8 @@ async function driverInputAction(name: string, args: Record<string, unknown>, fa
       const rect = element.frame;
       if (rect && rect.w > 0 && rect.h > 0) description.rect = { x: rect.x, y: rect.y, width: rect.w, height: rect.h };
       return description;
-    }, cursorIdentity);
+    // The approval lookup only reads the existing observation cache. The click independently re-inspects the window before dispatch.
+    }, cursorIdentity, priorInspection);
   }
 
   /** Only a direct ValuePattern mutation can safely reserve one control rather than its whole window. */

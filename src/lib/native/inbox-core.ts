@@ -187,8 +187,9 @@ export type StageTimingPhase = "queue_wait" | "prepare" | "launch" | "action" | 
   | "launch-preflight" | "stage-recovery"
   | "sdk-load" | "host-connect" | "runtime-acquire" | "session-start" | "cursor-motion" | "cursor-position" | "cursor-visible" | "cursor-overlay" | "foreground-lease" | "background-dispatch"
   | "window-capture" | "accessibility-read" | "target-resolution" | "input-dispatch" | "post-action-observation" | "desktop-observation" | "image-delivery"
-  | "launch-discovery"
-  | "provider-acceptance" | "first-visible-action" | "completion" | "post-action-wrapup" | "inter-action-think";
+  | "launch-discovery" | "app-resolve" | "stage-warm" | "window-inventory" | "window-bind" | "stage-inspect" | "approval-gate" | "operation-store"
+  | "provider-acceptance" | "first-visible-action" | "completion" | "post-action-wrapup" | "inter-action-think"
+  | "provider-tool-event-gap" | "provider-last-tool-to-result";
 
 /**
  * The single source of truth for every valid phase name, used by local-store's
@@ -207,8 +208,9 @@ export const ALL_STAGE_TIMING_PHASES: readonly StageTimingPhase[] = [
   "launch-preflight", "stage-recovery",
   "sdk-load", "host-connect", "runtime-acquire", "session-start", "cursor-motion", "cursor-position", "cursor-visible", "cursor-overlay", "foreground-lease", "background-dispatch",
   "window-capture", "accessibility-read", "target-resolution", "input-dispatch", "post-action-observation", "desktop-observation", "image-delivery",
-  "launch-discovery",
+  "launch-discovery", "app-resolve", "stage-warm", "window-inventory", "window-bind", "stage-inspect", "approval-gate", "operation-store",
   "provider-acceptance", "first-visible-action", "completion", "post-action-wrapup", "inter-action-think",
+  "provider-tool-event-gap", "provider-last-tool-to-result",
 ];
 
 /**
@@ -276,52 +278,56 @@ export function summarizeStageTimingEvents(events: readonly StageTimingEvent[]):
   return summary;
 }
 
-/**
- * The phases a timedStagePhase() call wraps end-to-end: each one spans the whole time a
- * desktop-stage request spent in that phase, including every finer sub-phase recorded inside it
- * (e.g. "action" already contains "input-dispatch", "accessibility-read", "cursor-motion", ...).
- * Summing these six is real, non-overlapping M9R-side time; summing every StageTimingPhase would
- * double-count every sub-phase against its own parent.
- */
+/** Stage intervals can overlap. Union their timestamps for wall-clock attribution. */
 export const TOP_LEVEL_STAGE_TIMING_PHASES: readonly StageTimingPhase[] = ["queue_wait", "prepare", "launch", "action", "close", "stop"];
 
-export interface TaskThinkTimeBreakdown {
-  /** Wall-clock span from task creation to task completion. */
-  totalElapsedMs: number;
-  /** Sum of the top-level (non-overlapping) stage-timing phases: real M9R dispatch/infra time. */
-  m9rInfraMs: number;
-  /** totalElapsedMs minus m9rInfraMs, floored at 0. Not a direct measurement -- the remainder
-   *  after subtracting every M9R-side phase we instrument. On a real task this is dominated by
-   *  the agent provider's own reasoning time between dispatched actions, which M9R does not (and
-   *  should not claim to) speed up; it can also include provider-side network/queueing time M9R
-   *  has no visibility into. Treat it as "time not accounted for by M9R's own pipeline," not as
-   *  a verified measurement of model think time specifically. */
-  inferredNonInfraMs: number;
-  /** m9rInfraMs as a share of totalElapsedMs, 0-100. */
-  m9rInfraSharePercent: number;
+/** Combine overlapping intervals and clip them to the task window. */
+export function intervalUnionMs(intervals: readonly (readonly [number, number])[], from: number, to: number): number {
+  const sorted = intervals.map(([start, end]) => [Math.max(from, start), Math.min(to, end)] as const)
+    .filter(([start, end]) => Number.isFinite(start) && Number.isFinite(end) && end >= start)
+    .sort((a, b) => a[0] - b[0]);
+  let total = 0;
+  let end = from;
+  for (const [start, nextEnd] of sorted) {
+    total += Math.max(0, nextEnd - Math.max(start, end));
+    end = Math.max(end, nextEnd);
+  }
+  return total;
 }
 
-/**
- * Splits a finished task's total wall-clock time into "M9R's own instrumented dispatch work" vs.
- * "everything else" (overwhelmingly the agent provider's own think time on a real task). Returns
- * null for a task with no completion timestamp yet (the total span is not closed) or where
- * completion is recorded before creation (clock skew / malformed data -- never report a negative
- * duration as if it were real).
- */
-export function summarizeTaskThinkTime(input: { createdAt: string; completedAt: string | undefined; stageTimingSummary: StageTimingSummary | undefined }): TaskThinkTimeBreakdown | null {
+export interface TaskThinkTimeBreakdown {
+  totalElapsedMs: number;
+  /** Wall time covered by retained stage intervals. */
+  m9rInfraMs: number;
+  /** Unattributed wall time includes uninstrumented runtime, provider waits and reasoning. */
+  inferredNonInfraMs: number;
+  m9rInfraSharePercent: number;
+  stageTimingCoverage: "retained" | "partial" | "missing";
+}
+
+export function summarizeTaskThinkTime(input: {
+  createdAt: string;
+  completedAt: string | undefined;
+  stageTimingSummary: StageTimingSummary | undefined;
+  stageTiming?: readonly StageTimingEvent[];
+  stageTimingSummaryMayBeIncomplete?: boolean;
+}): TaskThinkTimeBreakdown | null {
   if (!input.completedAt) return null;
   const startedMs = Date.parse(input.createdAt);
   const endedMs = Date.parse(input.completedAt);
   if (!Number.isFinite(startedMs) || !Number.isFinite(endedMs) || endedMs < startedMs) return null;
   const totalElapsedMs = endedMs - startedMs;
-  const summary = input.stageTimingSummary ?? {};
-  const m9rInfraMs = TOP_LEVEL_STAGE_TIMING_PHASES.reduce((total, phase) => total + (summary[phase]?.totalDurationMs ?? 0), 0);
-  const boundedInfraMs = Math.min(m9rInfraMs, totalElapsedMs);
+  const events = input.stageTiming ?? [];
+  const intervals = events.filter(event => TOP_LEVEL_STAGE_TIMING_PHASES.includes(event.phase));
+  const partial = input.stageTimingSummaryMayBeIncomplete || TOP_LEVEL_STAGE_TIMING_PHASES.some(phase =>
+    (input.stageTimingSummary?.[phase]?.count ?? 0) > intervals.filter(event => event.phase === phase).length);
+  const m9rInfraMs = intervalUnionMs(intervals.map(event => [Date.parse(event.startedAt), Date.parse(event.endedAt)]), startedMs, endedMs);
   return {
     totalElapsedMs,
-    m9rInfraMs: Math.round(boundedInfraMs * 100) / 100,
-    inferredNonInfraMs: Math.round((totalElapsedMs - boundedInfraMs) * 100) / 100,
-    m9rInfraSharePercent: totalElapsedMs > 0 ? Math.round((boundedInfraMs / totalElapsedMs) * 10000) / 100 : 0,
+    m9rInfraMs,
+    inferredNonInfraMs: totalElapsedMs - m9rInfraMs,
+    m9rInfraSharePercent: totalElapsedMs > 0 ? Math.round(m9rInfraMs / totalElapsedMs * 10000) / 100 : 0,
+    stageTimingCoverage: intervals.length === 0 ? "missing" : partial ? "partial" : "retained",
   };
 }
 

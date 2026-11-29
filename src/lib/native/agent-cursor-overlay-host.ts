@@ -148,7 +148,7 @@ export function createAgentCursorOverlayHost(input: {
   let ready: Promise<boolean> | undefined;
   let nextRequestId = 1;
   let closing: Promise<void> | undefined;
-  const pending = new Map<number, { resolve: (ok: boolean) => void; timer: NodeJS.Timeout }>();
+  const pending = new Map<number, { resolve: (ok: boolean) => void; timer: NodeJS.Timeout; sentTick: number }>();
   const visible = new Set<string>();
   // A missing ACK leaves presentation uncertain; it does not prove absence.
   const possiblyVisible = new Set<string>();
@@ -195,6 +195,10 @@ export function createAgentCursorOverlayHost(input: {
     if (!request) return;
     clearTimeout(request.timer);
     pending.delete(id);
+    const elapsedMs = performance.now() - request.sentTick;
+    if (elapsedMs >= 250 || message.ok !== true) {
+      debugLog("ack-slow-or-rejected", { pid: child?.pid, requestId: id, elapsedMs: Math.round(elapsedMs), ok: message.ok === true });
+    }
     request.resolve(message.ok === true);
   }
 
@@ -258,8 +262,10 @@ export function createAgentCursorOverlayHost(input: {
         possiblyVisible.clear();
       }
     });
+    const deadlineTick = performance.now() + timeoutMs;
     const timer = setTimeout(() => {
-      debugLog("ready-timeout", { pid: process.pid, timeoutMs });
+      debugLog("ready-timeout", { pid: process.pid, timeoutMs, msSinceSpawn: Date.now() - spawnStartedAt,
+        timerDelayMs: Math.max(0, performance.now() - deadlineTick) });
       finishReady(false);
     }, timeoutMs);
     const result = await readiness;
@@ -294,13 +300,15 @@ export function createAgentCursorOverlayHost(input: {
     }
     const line = `${JSON.stringify({ ...command, requestId })}\n`;
     const sentAt = Date.now();
+    const deadlineTick = performance.now() + ACK_TIMEOUT_MS;
     return new Promise<boolean>((resolve) => {
       const timer = setTimeout(() => {
-        debugLog("ack-timeout", { pid: process.pid, requestId, cmd: command.cmd, timeoutMs: ACK_TIMEOUT_MS });
+        debugLog("ack-timeout", { pid: process.pid, requestId, cmd: command.cmd, timeoutMs: ACK_TIMEOUT_MS,
+          elapsedMs: Date.now() - sentAt, timerDelayMs: Math.max(0, performance.now() - deadlineTick) });
         pending.delete(requestId);
         resolve(false);
       }, ACK_TIMEOUT_MS);
-      pending.set(requestId, { resolve, timer });
+      pending.set(requestId, { resolve, timer, sentTick: deadlineTick - ACK_TIMEOUT_MS });
       process.stdin.write(line, (error) => {
         if (!error) return;
         debugLog("stdin-write-error", { pid: process.pid, requestId, cmd: command.cmd, error: String(error), msSinceSent: Date.now() - sentAt });

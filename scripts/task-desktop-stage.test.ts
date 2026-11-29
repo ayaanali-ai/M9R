@@ -1109,6 +1109,11 @@ test("background launch attaches one exact existing app window without presentin
     const result = await f.service.launch(f.identity.token, f.task.id, "notepad", "background", "reuse-exact-window");
     assert.equal(result.reused, true);
     assert.deepEqual(f.presentedWindows, [], "background binding must not raise the existing target");
+    f.store.flushStageTiming();
+    const spans = f.store.getTask(f.task.id)?.stageTiming?.filter(event => event.operationId === "reuse-exact-window");
+    for (const phase of ["stage-warm", "cursor-visible", "window-inventory", "app-resolve", "window-bind", "operation-store", "launch"]) {
+      assert.ok(spans?.some(event => event.phase === phase), `existing-window selection records ${phase}`);
+    }
     const registry = JSON.parse(readFileSync(join(f.root, "windows-stages.json"), "utf8")) as {
       stages: Array<{ appId?: string; anchor?: { pid: number; windowId: string } }>;
     };

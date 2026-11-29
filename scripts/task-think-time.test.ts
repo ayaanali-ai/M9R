@@ -1,13 +1,15 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { summarizeTaskThinkTime, type StageTimingSummary } from "../src/lib/native/inbox-core";
+import { createBrokerHealthSampler } from "../src/lib/native/broker-runtime-health";
 
-// Item 5 of the latency plan: split a finished task's wall-clock time into real, non-overlapping
-// M9R-side dispatch time (the six top-level stage phases) vs. everything else -- overwhelmingly
-// the agent provider's own think time on a real task, which M9R has no visibility into and does
-// not claim to speed up.
+const interval = (phase: "queue_wait" | "prepare" | "action" | "input-dispatch", start: number, end: number) => ({
+  phase, startedAt: new Date(Date.parse("2026-11-11T12:00:00.000Z") + start).toISOString(),
+  endedAt: new Date(Date.parse("2026-11-11T12:00:00.000Z") + end).toISOString(),
+  durationMs: end - start, status: "ok" as const,
+});
 
-test("splits total elapsed time into M9R top-level phase time vs. the inferred remainder", () => {
+test("unions nested and overlapping stage time and leaves the remainder unattributed", () => {
   const summary: StageTimingSummary = {
     queue_wait: { count: 1, totalDurationMs: 50, maxDurationMs: 50, errorCount: 0 },
     prepare: { count: 1, totalDurationMs: 100, maxDurationMs: 100, errorCount: 0 },
@@ -20,12 +22,15 @@ test("splits total elapsed time into M9R top-level phase time vs. the inferred r
     createdAt: "2026-11-11T12:00:00.000Z",
     completedAt: "2026-11-11T12:00:05.000Z", // 5000ms total
     stageTimingSummary: summary,
+    stageTiming: [interval("queue_wait", 0, 50), interval("prepare", 25, 125), interval("action", 100, 175),
+      interval("action", 175, 250), interval("action", 250, 400), interval("input-dispatch", 125, 245)],
   });
   assert.ok(result);
   assert.equal(result!.totalElapsedMs, 5000);
-  assert.equal(result!.m9rInfraMs, 450); // 50 + 100 + 300, sub-phases excluded
-  assert.equal(result!.inferredNonInfraMs, 4550);
-  assert.equal(result!.m9rInfraSharePercent, 9);
+  assert.equal(result!.m9rInfraMs, 400);
+  assert.equal(result!.stageTimingCoverage, "retained");
+  assert.equal(result!.inferredNonInfraMs, 4600);
+  assert.equal(result!.m9rInfraSharePercent, 8);
 });
 
 test("returns null for an unfinished task (no completedAt yet)", () => {
@@ -49,9 +54,35 @@ test("never reports more M9R infra time than the task actually took", () => {
     createdAt: "2026-11-11T12:00:00.000Z",
     completedAt: "2026-11-11T12:00:01.000Z", // 1000ms total
     stageTimingSummary: summary,
+    stageTiming: [interval("action", -100, 10_001)],
   });
   assert.ok(result);
   assert.equal(result!.m9rInfraMs, 1000);
   assert.equal(result!.inferredNonInfraMs, 0);
   assert.equal(result!.m9rInfraSharePercent, 100);
+});
+
+test("marks counts without retained intervals as missing instead of adding their durations", () => {
+  const result = summarizeTaskThinkTime({ createdAt: "2026-11-11T12:00:00.000Z",
+    completedAt: "2026-11-11T12:00:01.000Z",
+    stageTimingSummary: { action: { count: 2, totalDurationMs: 1500, maxDurationMs: 750, errorCount: 0 } } });
+  assert.equal(result?.m9rInfraMs, 0);
+  assert.equal(result?.stageTimingCoverage, "missing");
+});
+
+test("broker health reports a live overlay separately from a stale UI pulse and omits payloads", () => {
+  const samples: Record<string, unknown>[] = [];
+  const sample = createBrokerHealthSampler((value) => { samples.push(value); });
+  const now = Date.now();
+  const beat = { pid: process.pid, at: now, uiAt: now - 10_000, cursorOrigin: { x: 44, y: 55 }, prompt: "private" };
+  sample(JSON.stringify(beat));
+  sample(JSON.stringify(beat));
+  sample(JSON.stringify({ ...beat, uiAt: Date.now() }));
+  assert.equal(samples.length, 2);
+  assert.equal(samples[0]?.overlayProcess, "present");
+  assert.equal(samples[0]?.heartbeat, "fresh");
+  assert.equal(samples[0]?.uiPulse, "stale");
+  assert.equal(samples[1]?.uiPulse, "fresh");
+  assert.equal(JSON.stringify(samples).includes("private"), false);
+  assert.equal(JSON.stringify(samples).includes("cursorOrigin"), false);
 });

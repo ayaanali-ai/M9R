@@ -1927,7 +1927,7 @@ function createPersistentWindowsStageHost(executable: string, trackPid?: (pid: n
       // the helper may have started it while its response pipe was unhealthy.
       // Keep that one result uncertain; later queued input is known not sent.
       const error = diagnosticError(`Native Windows desktop-stage operation “${request.operation}” (${request.requestId}) received no start acknowledgement within ${elapsedMs}ms; its outcome is uncertain and the helper was terminated.`);
-      process.stderr.write(`[native-stage-helper-no-start] operation=${request.operation}; requestId=${request.requestId}; elapsedMs=${elapsedMs}\n`);
+      process.stderr.write(`[native-stage-helper-no-start] operation=${request.operation}; requestId=${request.requestId}; elapsedMs=${elapsedMs}; timerOvershootMs=${Math.max(0, elapsedMs - startAcknowledgementTimeoutMs)}\n`);
       terminate(host);
       failAll(error,
         (queued) => notDispatchedError(queued, `Native Windows desktop-stage operation “${queued.operation}” was not dispatched because the preceding helper request never started.`),
@@ -2015,6 +2015,17 @@ function createPersistentWindowsStageHost(executable: string, trackPid?: (pid: n
       pending.delete(requestId);
       if (request.timeout) clearTimeout(request.timeout);
       activeRequestId = undefined;
+      const endedAt = Date.now();
+      if (endedAt - request.queuedAt >= 250 && request.sentAt !== undefined) {
+        const timing = {
+          at: new Date(endedAt).toISOString(), pid: child?.pid, operation: request.operation, requestId,
+          queueMs: request.sentAt - request.queuedAt,
+          startAckMs: request.startedAt === undefined ? null : request.startedAt - request.sentAt,
+          responseMs: request.startedAt === undefined ? null : endedAt - request.startedAt,
+          ok: response.ok,
+        };
+        process.stderr.write(`[native-stage-helper-timing] ${JSON.stringify(timing)}\n`);
+      }
       request.resolve(response);
       dispatchNext();
     }

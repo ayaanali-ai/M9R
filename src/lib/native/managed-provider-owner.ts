@@ -692,7 +692,7 @@ export function createManagedProviderOwner(deps: ManagedProviderOwnerDeps): Mana
       const endedTick = performance.now();
       recordTurnTiming(taskId, "completion", turnStartedMs, endedMs, status, detail, endedTick - turnStartedTick);
       if (lastToolEventMs !== undefined && lastToolEventTick !== undefined) {
-        recordTurnTiming(taskId, "post-action-wrapup", lastToolEventMs, endedMs, status, detail, endedTick - lastToolEventTick);
+        recordTurnTiming(taskId, "provider-last-tool-to-result", lastToolEventMs, endedMs, status, detail, endedTick - lastToolEventTick);
       }
       if (dispatchStartedMs !== undefined && dispatchStartedTick !== undefined) {
         latencyTelemetry.record({
@@ -774,17 +774,9 @@ export function createManagedProviderOwner(deps: ManagedProviderOwnerDeps): Mana
             recordTurnTiming(taskId, "first-visible-action", dispatchStart, Date.now(), "ok", undefined, firstEventTick - dispatchStartTick);
             latencyTelemetry.record({ kind: "dispatch_to_first_action", temperature: latencyTemperature, durationMs: firstEventTick - dispatchStartTick, status: "ok" });
           } else if (lastToolEventMs !== undefined && lastToolEventTick !== undefined) {
-            // The dispatch-to-first-action and last-action-to-completion gaps were
-            // already visible; a gap between two tool calls in the *middle* of the
-            // same turn had no timing phase at all -- just silence in stageTiming,
-            // indistinguishable from the broker itself being stuck. This is where a
-            // real, confirmed provider-side stall (a multi-second gap between two
-            // ordinary actions, with nothing on M9R's side to explain it -- the
-            // model is simply still generating) actually shows up. M9R cannot see
-            // or shorten that time; this only makes it visible as what it is
-            // instead of leaving it unaccounted for.
-            const thinkEventTick = performance.now();
-            recordTurnTiming(taskId, "inter-action-think", lastToolEventMs, Date.now(), "ok", undefined, thinkEventTick - lastToolEventTick);
+            // This interval may contain tool execution. It is not a measure of model reasoning.
+            const eventTick = performance.now();
+            recordTurnTiming(taskId, "provider-tool-event-gap", lastToolEventMs, Date.now(), "ok", undefined, eventTick - lastToolEventTick);
           }
           lastToolEventMs = Date.now();
           lastToolEventTick = performance.now();

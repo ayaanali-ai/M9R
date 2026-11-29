@@ -688,7 +688,7 @@ export class CodexAppServerAdapter implements InteractiveProviderAdapter {
           // invoked -- fell through both branches above with no event at all. That
           // silently dropped every "tool" event for a Codex turn whose actions are
           // MCP tool calls rather than shell commands or file edits, which is why
-          // first-visible-action/inter-action-think never recorded for such a turn
+          // first-visible-action/provider-tool-event-gap never recorded for such a turn
           // despite the dispatch itself succeeding. Emit a best-effort generic
           // activity instead of discarding the item, regardless of its exact kind
           // string, which this protocol does not document locally.

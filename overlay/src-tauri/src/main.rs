@@ -17,8 +17,8 @@ use std::{
     path::{Path, PathBuf},
     process::{Command, Stdio},
     sync::{
-        atomic::{AtomicBool, Ordering},
-        Mutex,
+        atomic::{AtomicBool, AtomicU64, Ordering},
+        Arc, Mutex,
     },
     time::{Duration, Instant, SystemTime},
 };
@@ -215,8 +215,12 @@ fn heartbeat_path() -> PathBuf {
     feed_path().parent().unwrap_or_else(|| Path::new(".")).join(HEARTBEAT_FILE)
 }
 
-fn heartbeat_json(at_ms: u128, visible: bool, pid: u32) -> String {
-    format!("{{\"pid\":{pid},\"at\":{at_ms},\"visible\":{visible}}}")
+fn heartbeat_json(at_ms: u128, visible: bool, pid: u32, ui_at: u64) -> String {
+    if ui_at == 0 {
+        format!("{{\"pid\":{pid},\"at\":{at_ms},\"visible\":{visible}}}")
+    } else {
+        format!("{{\"pid\":{pid},\"at\":{at_ms},\"visible\":{visible},\"uiAt\":{ui_at}}}")
+    }
 }
 
 /// Replace the heartbeat without leaving the previous generation in place.
@@ -237,14 +241,30 @@ fn replace_heartbeat(tmp: &Path, path: &Path) {
 }
 
 fn spawn_heartbeat(app: AppHandle) {
+    let ui_pulse = Arc::new(AtomicU64::new(0));
+    let pulse_pending = Arc::new(AtomicBool::new(false));
     std::thread::spawn(move || loop {
+        // At most one pulse is queued. A blocked UI thread cannot build up a callback backlog.
+        if !pulse_pending.swap(true, Ordering::AcqRel) {
+            let ui_pulse = Arc::clone(&ui_pulse);
+            let pending = Arc::clone(&pulse_pending);
+            if app.run_on_main_thread(move || {
+                let at = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH)
+                    .map(|duration| duration.as_millis() as u64).unwrap_or(0);
+                ui_pulse.store(at, Ordering::Release);
+                pending.store(false, Ordering::Release);
+            }).is_err() {
+                pulse_pending.store(false, Ordering::Release);
+            }
+        }
         if let Some(window) = app.get_webview_window(PILL) {
             let at = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).map(|d| d.as_millis()).unwrap_or(0);
             let visible = true;
             let path = heartbeat_path();
             // Write beside, then rename, so the broker never reads half a file.
             let tmp = path.with_extension("json.tmp");
-            let mut beat = heartbeat_json(at, visible, std::process::id());
+            let ui_at = ui_pulse.load(Ordering::Acquire);
+            let mut beat = heartbeat_json(at, visible, std::process::id(), ui_at);
             if window.is_visible().unwrap_or(false) {
                 if let (Ok(origin), Ok(scale)) = (window.inner_position(), window.scale_factor()) {
                     let rect = NEXT.lock().unwrap().rect;
@@ -1602,11 +1622,14 @@ mod one_pill_window_tests {
 
     #[test]
     fn the_heartbeat_is_the_json_the_broker_reads() {
-        let v: serde_json::Value = serde_json::from_str(&heartbeat_json(1_700_000_000_123, true, 42)).unwrap();
+        let v: serde_json::Value = serde_json::from_str(&heartbeat_json(1_700_000_000_123, true, 42, 1_700_000_000_120)).unwrap();
         assert_eq!(v["at"], 1_700_000_000_123u64);
         assert_eq!(v["visible"], true);
         assert_eq!(v["pid"], 42);
-        assert_eq!(serde_json::from_str::<serde_json::Value>(&heartbeat_json(1, false, 1)).unwrap()["visible"], false);
+        assert_eq!(v["uiAt"], 1_700_000_000_120u64);
+        let pending: serde_json::Value = serde_json::from_str(&heartbeat_json(1, false, 1, 0)).unwrap();
+        assert_eq!(pending["visible"], false);
+        assert!(pending.get("uiAt").is_none());
     }
 
     #[test]
