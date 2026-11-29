@@ -44,6 +44,7 @@ function fixture() {
   let activeTaskId = "T1";
   let nativeFocus: boolean | undefined;
   let selectedState: boolean | undefined;
+  let completeStructure = false;
   let clockMs: number | undefined;
   const imageDelivery: StageTimingEvent[] = [];
   const capture = () => ({ dataUrl: "data:image/png;base64,eA==", width: 300, height: 200, capturedAt: new Date().toISOString(),
@@ -52,7 +53,7 @@ function fixture() {
   const web: Pick<WebBrokerClient, "prepareTaskStage" | "taskStageAction"> = {
     prepareTaskStage: async () => ({ ok: true }),
     async taskStageAction(_token, _taskId, input, _mode, operationId) {
-      const action = input as { kind: string };
+      const action = input as { kind: string; preservePopupEvidence?: boolean };
       calls.push({ kind: action.kind, operationId });
       actionsSent.push(input);
       if (calculatorStep !== undefined && action.kind === "click_element") calculatorStep++;
@@ -60,6 +61,7 @@ function fixture() {
         const labels = ["Expression is 127 ×", "Display is 4", "Display is 43", "Display is 5,461"];
         const observedLabel = calculatorStep === 0 && delayedExpressionReads-- > 0 ? "Display is 127" : labels[calculatorStep];
         return { ok: true, result: { status: "complete", appName: "Calculator",
+          ...(action.preservePopupEvidence ? { ownedPopupsClear: true } : {}),
           windowRef: calculatorWindowDrift && calculatorStep >= 0 ? "calculator-replacement" : "calculator-original", capturedAt: new Date().toISOString(),
           elements: [
             ...["Four", "Three", "Equals", "Multiply by"].map((label, index) => ({ ref: `uia:${index + 1}`, label, role: "Button",
@@ -67,7 +69,7 @@ function fixture() {
             { ref: "uia:5", label: observedLabel ?? "Display is 127", role: "Text" },
           ] } };
       }
-      if (action.kind === "read_structure") return { ok: true, result: { status: unlabeled ? "complete" : "partial", capturedAt: new Date().toISOString(),
+      if (action.kind === "read_structure") return { ok: true, result: { status: unlabeled || completeStructure ? "complete" : "partial", capturedAt: new Date().toISOString(),
         ...(structureCoverage ? { coverage: structureCoverage } : {}),
         ...(structureScreenRect ? { screenRect: structureScreenRect } : {}),
         ...(desktopWindows ? { scope: "desktop", windows: desktopWindows } : {}),
@@ -96,6 +98,7 @@ function fixture() {
       resolveWorkIdentity: () => ({ workId: "work-original", planRevision: activeTaskId === "T1" ? 0 : 1 }),
       now: () => new Date(clockMs ?? Date.now()) });
   return { calls, actionsSent, imageDelivery, startCalculator: (fromOperand = false, expressionDelay = 1) => { calculatorStep = fromOperand ? -1 : 0; delayedExpressionReads = fromOperand ? expressionDelay : 0; }, setNativeFocus: (value: boolean) => { nativeFocus = value; }, setTask: (taskId: string) => { activeTaskId = taskId; }, setFailure: (value: typeof failure) => { failure = value; }, setUnlabeled: () => { unlabeled = true; },
+    setCompleteStructure: () => { completeStructure = true; },
     showPopup: () => { ownedPopup = true; },
     authorizeRecipe: (goal: string) => { recipeGoal = goal; },
     replaceCalculatorAfterClick: () => { calculatorWindowDrift = true; },
@@ -320,7 +323,8 @@ test("program observations return bounded image attachments and keep bytes out o
       [[1, 1, "observe"], [2, 1, "observe"], [3, 2, "observe"], [4, 2, "observe"]]);
     assert.deepEqual({ delivered: structuredContent.imageDelivery?.delivered, omitted: structuredContent.imageDelivery?.omitted }, { delivered: 4, omitted: 2 });
     assert.doesNotMatch(JSON.stringify(structuredContent.program?.value), /data:image|dataUrl/);
-    assert.deepEqual(f.imageDelivery.map(({ images }) => images), [{ count: 4, decodedBytes: 4, base64Bytes: 16, omitted: 2 }]);
+    assert.deepEqual(f.imageDelivery.filter(({ phase }) => phase === "image-delivery").map(({ images }) => images),
+      [{ count: 4, decodedBytes: 4, base64Bytes: 16, omitted: 2 }]);
   } finally { f.close(); }
 });
 
@@ -411,14 +415,15 @@ test("partial desktop evidence uses its same-capture fallback and recoverable po
   } finally { f.close(); }
 });
 
-test("desktop actions return a semantic change summary and only attach pixels when requested or structure is absent", async () => {
+test("desktop actions with complete structure return a semantic change summary and attach requested pixels", async () => {
   const f = fixture(); try {
+    f.setCompleteStructure();
     const observed = await f.call("m9r_computer_observe", { target: "app-window" });
     const action = click(observed.target, "desktop-click-summary", observed.observation.controls[0]!.ref);
     const normal = await f.callRaw("m9r_computer_action", { action });
     const normalBody = normal.structuredContent as unknown as { observation?: { structure?: unknown; change?: { summary?: string } } };
     assert.equal(typeof normalBody.observation?.change?.summary, "string");
-    assert.match(normalBody.observation!.change!.summary!, /structure|controls|changed|unchanged/i);
+    assert.match(normalBody.observation!.change!.summary!, /control changes|changed|unchanged/i);
     assert.equal(normal.content?.some((item) => item.type === "image"), false,
       `structured actions should not repeat a screenshot by default (structure=${Boolean(normalBody.observation?.structure)}, content=${JSON.stringify(normal.content?.map((item) => item.type))})`);
 
