@@ -1985,6 +1985,7 @@ function createPersistentWindowsStageHost(executable: string, recordProcess?: (p
   // Keep the original child handle until its exit, even after its active
   // request queue has failed. A replacement must never signal a recycled PID.
   let terminatingChild: ChildProcessWithoutNullStreams | undefined;
+  let terminationWait: Promise<void> | undefined;
   let closed = false;
   let buffer = Buffer.alloc(0);
   let stderrTail = "";
@@ -2170,13 +2171,7 @@ function createPersistentWindowsStageHost(executable: string, recordProcess?: (p
     if (closed) throw new Error("Native Windows stage helper is closed.");
     if (child) return child;
     if (!existsSync(executable)) throw new Error(`The native Windows stage helper is missing at ${executable}. Reinstall or rebuild the M9R Windows runtime first.`);
-    if (terminatingChild) {
-      if (terminatingChild.exitCode === null && terminatingChild.signalCode === null) {
-        process.stderr.write(`[native-stage-helper-exit] pid=${terminatingChild.pid} had not exited before its replacement was about to spawn; retrying via the original child handle\n`);
-        try { terminatingChild.kill("SIGKILL"); } catch { /* The child may have exited. */ }
-      }
-      terminatingChild = undefined;
-    }
+    if (terminatingChild) throw new Error("The previous native Windows stage helper has not closed.");
     // hostEnv already gates the JS-side assertOwner() check in the enclosing manager (isAgentContext(deps.env
     // ?? process.env)); without also passing it here, the spawned helper always inherited the real process.env
     // regardless of deps.env, so the native host's own agent-context guard (main.rs has_agent_context) saw this
@@ -2229,7 +2224,23 @@ function createPersistentWindowsStageHost(executable: string, recordProcess?: (p
     return spawned;
   };
 
-  const invoke = (request: Record<string, unknown>, dragProgress?: (x: number, y: number) => void): Promise<NativeStageResponse> => {
+  const waitForHelperClose = (target: ChildProcessWithoutNullStreams): Promise<void> => {
+    terminationWait ??= new Promise<void>((resolve, reject) => {
+      const onClose = () => { clearTimeout(timer); resolve(); };
+      const timer = setTimeout(() => {
+        target.removeListener("close", onClose);
+        reject(new Error("The previous native Windows stage helper did not close within 3 seconds."));
+      }, 3_000);
+      target.once("close", onClose);
+      if (target.exitCode === null && target.signalCode === null) {
+        process.stderr.write(`[native-stage-helper-exit] pid=${target.pid} still closing; retrying via the original child handle\n`);
+        try { target.kill("SIGKILL"); } catch { /* Wait for confirmed closure or the bounded timeout. */ }
+      }
+    }).finally(() => { terminationWait = undefined; });
+    return terminationWait;
+  };
+
+  const invoke = async (request: Record<string, unknown>, dragProgress?: (x: number, y: number) => void): Promise<NativeStageResponse> => {
     const operation = typeof request.op === "string" ? request.op : "unknown";
     const requestId = typeof request.requestId === "string" && request.requestId.length > 0 ? request.requestId : randomUUID();
     let payload: Buffer;
@@ -2240,6 +2251,13 @@ function createPersistentWindowsStageHost(executable: string, recordProcess?: (p
     }
     if (payload.length > 16 * 1024) {
       return Promise.reject(notDispatchedError({ operation }, `Native Windows desktop-stage operation “${operation}” was not dispatched because its request was invalid or too large.`));
+    }
+    if (terminatingChild) {
+      try { await waitForHelperClose(terminatingChild); }
+      catch (error) {
+        const reason = error instanceof Error ? error.message : String(error);
+        throw notDispatchedError({ operation }, `Native Windows desktop-stage operation “${operation}” was not dispatched because the helper is unavailable: ${reason}`);
+      }
     }
     return new Promise((resolve, reject) => {
       const frame = Buffer.allocUnsafe(4 + payload.length);
