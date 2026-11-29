@@ -972,8 +972,10 @@ export function registerComputerUseTools(server: McpServer, deps: ComputerUseMcp
     const windowRef = typeof structure?.windowRef === "string" ? structure.windowRef : undefined;
     const popupEvidenceNeeded = (Array.isArray(capture?.ownedPopups) && capture.ownedPopups.length > 0)
       || capture?.popupCaptureStatus === "unavailable";
+    const ownedPopupsClear = !popupEvidenceNeeded && (structure?.ownedPopupsClear === true
+      || (capture?.popupCaptureStatus === "complete" && Array.isArray(capture.ownedPopups) && capture.ownedPopups.length === 0));
     const buttonEvidenceComplete = structure?.status === "complete" && structure.truncated !== true
-      && typeof windowRef === "string" && !popupEvidenceNeeded
+      && typeof windowRef === "string" && ownedPopupsClear
       && Array.isArray(structure.elements) && structure.elements.length <= MAX_PUBLIC_CONTROLS;
     const exactButtonEvidence = buttonEvidenceComplete && input.exactButtonEffect !== undefined && input.exactButtonEffect.windowRef === windowRef
       && countButtonEffects(structure!.elements as unknown[], input.exactButtonEffect.expected) === 1;
@@ -1159,8 +1161,7 @@ export function registerComputerUseTools(server: McpServer, deps: ComputerUseMcp
       capabilities: capabilitiesForDesktop(controls, input.view, inputSelectionConfirmed, coordinateEvidence, structureStatus),
       context: { kind: "desktop", taskId: input.taskId, mode: input.mode, view: input.view, representation: contextRepresentation,
         ...(structureStatus ? { structureStatus } : {}), ...(windowRef ? { windowRef } : {}), buttonEvidenceComplete,
-        ownedPopupsClear: structure?.ownedPopupsClear === true || capture?.popupCaptureStatus === "complete"
-          && Array.isArray(capture.ownedPopups) && capture.ownedPopups.length === 0,
+        ownedPopupsClear,
         width: width ?? 0, height: height ?? 0,
         ...(typeof visibleCapture?.captureId === "string" ? { visualFrameId: visibleCapture.captureId } : {}),
         ...(popupFrame ? { popupFrame } : {}), controls: map, inputSelectionConfirmed },
