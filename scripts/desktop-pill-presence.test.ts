@@ -75,12 +75,12 @@ test("a running overlay process with no fresh heartbeat yet is reported pending,
   }
 });
 
-test("launchDesktopOverlayIfNeeded never throws when the overlay binary is missing, and is a no-op off Windows", () => {
+test("launchDesktopOverlayIfNeeded never rejects when the overlay binary is missing, and is a no-op off Windows", async () => {
   const root = mkdtempSync(join(tmpdir(), "m9r-presence-launch-"));
   try {
     // No bin/m9r-overlay.exe was ever written here, so this exercises the "nothing to launch" path on every
     // platform the test suite runs on, and the real win32-only launch path never fires off Windows.
-    assert.doesNotThrow(() => launchDesktopOverlayIfNeeded(root));
+    await assert.doesNotReject(launchDesktopOverlayIfNeeded(root));
   } finally {
     rmSync(root, { recursive: true, force: true });
   }

@@ -5,7 +5,7 @@
  */
 import { appendFileSync, existsSync, readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
-import { execFileSync, spawn } from "node:child_process";
+import { execFile, spawn } from "node:child_process";
 import { readRuntimeBuildIdentity } from "./runtime-build-identity";
 
 export const DESKTOP_PILL_FILE = "pill-desktop.json";
@@ -67,7 +67,7 @@ export function classifyOverlayProcesses(text: string, canonicalPath: string): "
  * Launch only the installed canonical overlay. Unknown process identity and other
  * generations fail closed and are recorded instead of silently looking successful.
  */
-export function launchDesktopOverlayIfNeeded(root: string): "running" | "pending" | "failed" | "unsupported" {
+export async function launchDesktopOverlayIfNeeded(root: string, canceled: () => boolean = () => false): Promise<"running" | "pending" | "failed" | "unsupported"> {
   if (process.platform !== "win32") return "unsupported";
   const exe = join(root, "bin", "m9r-overlay.exe");
   const report = (state: string, detail?: string) => {
@@ -79,9 +79,13 @@ export function launchDesktopOverlayIfNeeded(root: string): "running" | "pending
     if (!existsSync(exe)) throw new Error("Canonical overlay is missing");
     const identity = readRuntimeBuildIdentity(exe);
     if (identity.status !== "verified") throw new Error(`Canonical overlay integrity is not verified: ${identity.status}`);
-    const output = execFileSync("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command",
-      "@(Get-CimInstance Win32_Process -Filter \"Name='m9r-overlay.exe'\" -ErrorAction Stop | Select-Object ExecutablePath) | ConvertTo-Json -Compress"],
-    { encoding: "utf8", windowsHide: true, timeout: 5_000 });
+    const output = await new Promise<string>((resolveOutput, reject) => {
+      execFile("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command",
+        "@(Get-CimInstance Win32_Process -Filter \"Name='m9r-overlay.exe'\" -ErrorAction Stop | Select-Object ExecutablePath) | ConvertTo-Json -Compress"],
+      { encoding: "utf8", windowsHide: true, timeout: 2_000, maxBuffer: 64 * 1024 },
+      (error, stdout) => error ? reject(error) : resolveOutput(stdout));
+    });
+    if (canceled()) return "pending";
     const state = classifyOverlayProcesses(output.trim() || "[]", exe);
     if (state === "conflict") throw new Error("Another overlay generation is running; canonical startup was not attempted");
     if (state === "running") {
@@ -106,16 +110,19 @@ export function launchDesktopOverlayIfNeeded(root: string): "running" | "pending
 /** Retry only during startup, so intentionally quitting the pill stays respected. */
 export function startDesktopOverlay(root: string): () => void {
   let attempts = 0;
+  let stopped = false;
   let timer: ReturnType<typeof setTimeout> | undefined;
-  const attempt = () => {
+  const attempt = async () => {
+    if (stopped) return;
     attempts += 1;
-    const state = launchDesktopOverlayIfNeeded(root);
+    const state = await launchDesktopOverlayIfNeeded(root, () => stopped);
+    if (stopped) return;
     // Give the native window and renderer time to finish initialization.
     if ((state === "failed" || state === "pending") && attempts < 12) {
-      timer = setTimeout(attempt, 10_000);
+      timer = setTimeout(() => { void attempt(); }, 10_000);
       timer.unref();
     }
   };
-  attempt();
-  return () => { if (timer) clearTimeout(timer); };
+  void attempt();
+  return () => { stopped = true; if (timer) clearTimeout(timer); };
 }
