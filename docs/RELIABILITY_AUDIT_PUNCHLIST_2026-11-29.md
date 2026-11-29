@@ -32,9 +32,9 @@ telemetry is too blurry to safely act on without better instrumentation.
 - Stop conflating "provider-tool-event-gap" with model thinking time — it
   currently includes tool execution time and is mislabeled in places as
   "inter-action-think."
-- On the next overlay hang or crash: capture a build-matched crash dump, a
-  UI-thread wait-chain, the renderer pulse state, and suspend/resume
-  context, before restarting. Concretely:
+- On the next overlay hang or crash: capture build-matched diagnostics,
+  renderer pulse state, and suspend/resume context before any recovery.
+  Concretely:
   - Add a file logger (`~/.m9r/overlay.log`) — the overlay currently has
     `windows_subsystem = "windows"` (no console) and writes nothing; `panic
     = "abort"` is set in both `overlay/src-tauri/Cargo.toml` and
@@ -43,7 +43,8 @@ telemetry is too blurry to safely act on without better instrumentation.
     exception code 0xc0000409 seen twice on 11-22).
   - Add `std::panic::set_hook` to log message + location before abort.
   - Turn on WER LocalDumps for `m9r-overlay.exe` (registry change, needs
-    admin — owner action, not an agent action).
+    admin — owner action, not an agent action). No WER registry change is
+    included in the source implementation.
   - Split readiness tracking for broker, renderer, and visible pill
     separately (Codex's finding: the pill can report itself "visible" from
     a background heartbeat file even when the actual UI render pulse is
@@ -584,10 +585,12 @@ problem is the same miscalibrated trigger, not missing information.
   have no operation ID at all); have the broker record
   `perf_hooks.monitorEventLoopDelay` plus local-store write duration per
   `callId`.
-- **P1-7 — hang capture (separate from crash capture):** archive the PDB
-  alongside every build; on a stale `uiPulse`, have the broker trigger an
-  overlay minidump (`MiniDumpWriteDump` via native-input-host) before
-  restarting it, since LocalDumps won't catch a hang.
+- **P1-7 — hang capture (separate from crash capture):** retain symbols for
+  candidate builds; on repeated stale UI/renderer pulses, let the broker
+  trigger a bounded overlay-host minidump (`MiniDumpWriteDump` via
+  native-input-host). The implemented path is diagnostic-only; restart
+  policy, WER setup, WebView-child dumps, and wait-chain/suspend-resume
+  capture remain separate work.
 - **P2-8 — reaper safety:** verify image name + process-start time before
   the stage-manager's PID-file reaper kills anything; log every reap; key
   the PID file to the owning broker process rather than a shared file.
@@ -616,15 +619,20 @@ is claimed by this ledger.
 | §D P0-3 / §D P0-4 revision and effect safety | `d5211b32` | Bounded revision history, same-context stale rebinding, useful refusal evidence, and invalid expected-effect preflight. |
 | §D P1-5 payload | `2f89a2b3` | Duplicate raw element list removed; compact structured observation remains canonical. |
 | §0 / §D P1-6 timing correlation | `ad184f44` | MCP call IDs flow through broker/native timing; event-loop delay and operation-store timing are recorded. Provider and stdio boundaries remain partially inferred. |
-| §1d store lock bound | `b3e9d1ff` | Atomic rename retry honors configured lock wait; the full JSON snapshot design is still being addressed. |
+| §1d store lock bound and timing coalescing | `b3e9d1ff`, `73fc36a6` | Atomic rename retry honors the configured lock wait; stage timing batches share a nearby durable write or flush after 150 ms. Full JSON snapshot cost and SQLite decision remain open. |
 | §2 blocking process sweeps and startup probe | `6a22db18`, `7d2c6e9f` | Broker cleanup and overlay process discovery are asynchronous and time-bounded. |
 | §1g duplicate surfaces and launch | `bda8d12d`, `96b786b7` | Unused remote workspace/chatter surfaces removed; app WebView is lazy; no-argument duplicate resident launch is ignored. |
 | §1h cursor overlay | `80c716fb` | Redraw is bounded to active graphics, idle polling is removed, and ACK queue lock is released before rendering. Mixed-DPI and CPU impact still require Windows acceptance. |
 | §D P2-8 orphan helper reaper | `a3e98e94`, `fbc2a617` | PID records are owner-scoped and require matching image path plus process-start generation; termination uses the verified process handle, and replacement waits for confirmed helper closure. Windows recovery remains unverified. |
+| §0 / P1-7 overlay hang diagnostics | `2d1d7822` | Repeated stale pulses trigger one bounded, identity/build-matched external minidump; candidate PDB GUID+age and SHA-256 are recorded outside the runtime ZIP. It does not restart the overlay or configure WER. Direct `build:engine` symbol archiving remains outside candidate provenance. |
+| §1e exact button sequence | `3d1bfe21` | Exact background UIA button activation folds a separate HWND/PID inspection into the native invoke while checking process generation and UIA runtime ID. Per-step pre-read, post-action effect/popup evidence, receipts, and stop-on-uncertainty remain. Windows latency is unmeasured. |
 
-Still open: §1d high-churn store mitigation / SQLite decision, §1e reducing
-per-action observation work inside a verified batch, §0/P1-7 build-matched
-external hang capture (including the owner/admin WER setup boundary), plus the
-integrated Windows build, acceptance, crash/hang, performance, and clean-install
-pass. §P3-9 grounding remains deliberately deferred until measured evidence
-supports revisiting it.
+Still open: §1d full-snapshot/high-churn store mitigation and SQLite decision;
+§0 crash-dump/WER owner setup, UI wait-chain and suspend/resume evidence;
+direct `build:engine` PDB provenance; §1e further observation reduction only
+where receipts show a safe duplicate (the extra HWND/PID check is removed for
+eligible exact-button activations); and integrated Windows build, acceptance,
+crash/hang, performance, and clean-install passes. The new dump capture and
+the §1e optimization have source-level checks only; Windows runtime behavior
+and task latency are not yet verified. §P3-9 grounding remains deliberately
+deferred until measured evidence supports revisiting it.
