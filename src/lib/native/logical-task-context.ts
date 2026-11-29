@@ -56,7 +56,12 @@ export function ownerTurnIntent(text: string): OwnerTurnIntent {
   if (/^(?:no|nope|actually|instead|rather)[.!?\s]*$/i.test(body)) return "conversation";
   if (shouldReusePausedTask(body) || /^(?:only\b|use (?:that|this|the same)\b|skip (?:that|this|the first|the last)\b|make sure\b|before you continue\b|(?:update|change) (?:the current task|task T[0-9]{1,12}):|for (?:that|this|the current) (?:task|work)\b)/i.test(body)) return "steer";
   const request = body.replace(/^(?:can|could|would|will) you\s+/i, "");
-  if (/^(?:open|launch|find|search|look up|check|compare|verify|inspect|read|go(?: to)?|click|type|copy|paste|save|create|edit|update|change|fix|run|build|install|make|write|prepare|sort|move|add|remove|download|play|take|stop|pause|send|switch|set|turn|start|show me|use (?:the )?(?:computer|desktop|browser))\b/i.test(request)) return "work";
+  // `use` is a common imperative for computer tasks (“use the Calculator
+  // window”, “use the existing Chrome tab”). Restricting it to computer /
+  // desktop / browser misrouted ordinary app tasks into owner chat, where MCP
+  // intentionally refuses computer-use tools. Questions have already been
+  // classified above, and “use this/that” steering is handled earlier.
+  if (/^(?:open|launch|find|search|look up|check|compare|verify|inspect|read|go(?: to)?|click|type|copy|paste|save|create|edit|update|change|fix|run|build|install|make|write|prepare|sort|move|add|remove|download|play|take|stop|pause|send|switch|set|turn|start|show me|use|calculate|compute)\b/i.test(request)) return "work";
   return "conversation";
 }
 

@@ -4,7 +4,8 @@ import { mkdtempSync, rmSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { createLocalStore } from "../src/lib/native/local-store";
-import { logicalTaskHandoff, shouldReusePausedTask } from "../src/lib/native/logical-task-context";
+import { logicalTaskHandoff, ownerTurnIntent, shouldReusePausedTask } from "../src/lib/native/logical-task-context";
+import { findStalledProgressTasks } from "../src/lib/native/progress-watchdog";
 import { codexWorkerArgs, writeWebMcpConfig } from "../src/lib/native/web-live-sessions";
 import { workingContextRetentionIds, workingContextSchema, workingContextView } from "../src/lib/native/task-working-context";
 import { pruneTasks } from "../src/lib/native/inbox-core";
@@ -130,6 +131,30 @@ test("paused work is carried only by explicit continuation or redirect wording",
   assert.equal(shouldReusePausedTask("@codex go to Chrome and search YouTube"), false);
   assert.equal(shouldReusePausedTask("@codex continue where you left off"), true);
   assert.equal(shouldReusePausedTask("@codex actually, use Chrome instead"), true);
+});
+
+test("owner task routing treats imperative app use and calculations as work, not chat", () => {
+  assert.equal(ownerTurnIntent("Use the Calculator window that is already open, calculate 127 x 43, and verify the displayed result."), "work");
+  assert.equal(ownerTurnIntent("Calculate 127 x 43 in Calculator."), "work");
+  assert.equal(ownerTurnIntent("Compute 127 x 43 and report it."), "work");
+  assert.equal(ownerTurnIntent("What is a calculator?"), "conversation");
+  assert.equal(ownerTurnIntent("Can you explain how to use Calculator?"), "conversation");
+  assert.equal(ownerTurnIntent("Use this same window instead."), "steer");
+});
+
+test("progress watchdog ignores terminal/uncertain receipts and reports only stale in-flight receipts", () => {
+  const old = "2026-11-28T20:00:00.000Z";
+  const make = (id: string, state: "accepted" | "started" | "uncertain" | "retryable" | "completed", updates: Partial<import("../src/lib/native/inbox-core").Task> = {}) => ({
+    id, receipt: { state, updatedAt: old }, ...updates,
+  }) as import("../src/lib/native/inbox-core").Task;
+  const stalled = findStalledProgressTasks([
+    make("T1", "accepted"), make("T2", "started"), make("T3", "uncertain"), make("T4", "retryable"),
+    make("T5", "started", { resultSummary: "Done" }),
+    make("T6", "started", { lifecycle: { state: "completed" } as import("../src/lib/native/inbox-core").Task["lifecycle"] }),
+  ], Date.parse("2026-11-28T20:20:00.000Z"), 10 * 60_000);
+  assert.deepEqual(stalled.map(({ taskId }) => taskId), ["T1", "T2"]);
+  assert.equal(stalled[0]?.staleMs, 20 * 60_000);
+  assert.equal(stalled[0]?.receiptUpdatedAt, old);
 });
 
 test("legacy Codex thread selectors cannot resume a provider and MCP keeps internal identity", () => {

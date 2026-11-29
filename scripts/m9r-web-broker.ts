@@ -35,6 +35,7 @@ import { subscribeA2ACursorChatter } from "@/lib/native/multiplayer-cursor-chatt
 import type { MultiplayerRoster } from "@/lib/native/multiplayer-contract";
 import { clearDesktopPillState, writeDesktopPillState } from "@/lib/native/desktop-pill-state";
 import { readRuntimeBuildIdentity } from "@/lib/native/runtime-build-identity";
+import { findStalledProgressTasks } from "@/lib/native/progress-watchdog";
 
 async function main(): Promise<void> {
   const args = process.argv.slice(2);
@@ -246,17 +247,19 @@ async function main(): Promise<void> {
   // first): flag, never kill, any still-open task whose receipt has not advanced in a while, so a
   // real stall is visible in broker.log instead of indistinguishable from a long legitimate turn.
   const PROGRESS_STALL_MS = 10 * 60_000;
+  const reportedProgressStalls = new Map<string, string>();
   const progressWatchdog = setInterval(() => {
     try {
-      const now = Date.now();
-      for (const task of store.snapshot().tasks) {
-        if (task.resultSummary || !task.receipt) continue;
-        if (task.lifecycle?.state === "completed" || task.lifecycle?.state === "failed") continue;
-        if (task.receipt.state === "completed" || task.receipt.state === "canceled" || task.receipt.state === "failed" || task.receipt.state === "paused") continue;
-        const ageMs = now - Date.parse(task.receipt.updatedAt);
-        if (Number.isFinite(ageMs) && ageMs >= PROGRESS_STALL_MS) {
-          process.stderr.write(`[progress-watchdog] task=${task.id} receiptState=${task.receipt.state} staleMs=${ageMs}\n`);
-        }
+      const stalled = findStalledProgressTasks(store.snapshot().tasks, Date.now(), PROGRESS_STALL_MS);
+      const currentIds = new Set(stalled.map((entry) => entry.taskId));
+      for (const id of reportedProgressStalls.keys()) if (!currentIds.has(id)) reportedProgressStalls.delete(id);
+      for (const entry of stalled) {
+        // Receipt updatedAt is the diagnostic revision: repeat the warning only
+        // after a receipt transition, not every minute for the same old task.
+        const revision = `${entry.receiptState}:${entry.receiptUpdatedAt}`;
+        if (reportedProgressStalls.get(entry.taskId) === revision) continue;
+        reportedProgressStalls.set(entry.taskId, revision);
+        process.stderr.write(`[progress-watchdog] task=${entry.taskId} receiptState=${entry.receiptState} staleMs=${entry.staleMs}\n`);
       }
     } catch { /* diagnostic only; must never affect broker uptime */ }
   }, 60_000);
