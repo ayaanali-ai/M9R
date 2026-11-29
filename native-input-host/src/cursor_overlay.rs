@@ -29,6 +29,7 @@ impl PendingFrame {
     fn presented(&mut self) { self.0 = false; }
 }
 
+#[cfg(test)]
 fn presentation_snapshot(state: &SharedState, pending: &mut PendingFrame) -> HashMap<String, AgentState> {
     let guard = state.lock().unwrap_or_else(|poison| poison.into_inner());
     let snapshot = guard.clone();
@@ -37,11 +38,7 @@ fn presentation_snapshot(state: &SharedState, pending: &mut PendingFrame) -> Has
 }
 
 /// Set whenever a command actually changes presentation state (a new/moved
-/// marker, a chatter bubble, or a removal) and cleared after the tick that
-/// renders it. Lets the WM_TIMER loop below skip the render+blit entirely on
-/// a tick where nothing changed, instead of repainting an unchanged frame at
-/// the full 16ms timer rate for every agent that is simply sitting still
-/// between actions -- the bulk of a real task's wall-clock time.
+/// marker, a chatter bubble, or a removal) and consumed with the next snapshot.
 static PRESENTATION_DIRTY: AtomicBool = AtomicBool::new(true);
 
 pub const MARKER_SIZE: f32 = 30.0;
@@ -378,7 +375,7 @@ const FACE_PIVOT: (f32, f32) = (48.0, 52.0);
 pub mod win {
     use super::*;
     use std::mem::ManuallyDrop;
-    use windows::core::{w, Interface, PCWSTR};
+    use windows::core::{w, BOOL, Interface, PCWSTR};
     use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, POINT, RECT, SIZE, WPARAM};
     use windows::Win32::Graphics::Direct2D::Common::{
         D2D1_ALPHA_MODE_PREMULTIPLIED, D2D1_BEZIER_SEGMENT, D2D1_COLOR_F, D2D1_FILL_MODE_ALTERNATE, D2D1_COMPOSITE_MODE_SOURCE_OVER,
@@ -408,15 +405,17 @@ pub mod win {
     };
     use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM;
     use windows::Win32::Graphics::Gdi::{
-        CreateCompatibleDC, CreateDIBSection, DeleteDC, DeleteObject, SelectObject, AC_SRC_ALPHA,
+        CreateCompatibleDC, CreateDIBSection, DeleteDC, DeleteObject, EnumDisplayMonitors, SelectObject, AC_SRC_ALPHA,
         AC_SRC_OVER, BITMAPINFO, BITMAPINFOHEADER, BI_RGB, BLENDFUNCTION, DIB_RGB_COLORS, HBITMAP,
-        HDC, HGDIOBJ,
+        HDC, HGDIOBJ, HMONITOR,
     };
+    use windows::Win32::UI::Accessibility::{SetWinEventHook, UnhookWinEvent, HWINEVENTHOOK};
     use windows::Win32::UI::WindowsAndMessaging::{
         CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetMessageW,
         GetSystemMetrics, KillTimer, PostQuitMessage, PostThreadMessageW, RegisterClassW, SetTimer, TranslateMessage,
         UpdateLayeredWindow, MSG, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN,
-        SM_YVIRTUALSCREEN, ULW_ALPHA, WM_DESTROY, WM_QUIT, WM_TIMER, WNDCLASSW, WS_EX_LAYERED,
+        SM_YVIRTUALSCREEN, ULW_ALPHA, WINEVENT_OUTOFCONTEXT, EVENT_SYSTEM_FOREGROUND,
+        WM_DESTROY, WM_DISPLAYCHANGE, WM_DPICHANGED, WM_QUIT, WM_TIMER, WNDCLASSW, WS_EX_LAYERED,
         WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP, WS_VISIBLE,
         GetForegroundWindow, SetWindowPos, HWND_TOPMOST, SWP_NOACTIVATE, SWP_NOMOVE,
         SWP_NOSIZE, SWP_NOOWNERZORDER,
@@ -713,6 +712,50 @@ pub mod win {
         h: f32,
     }
 
+    impl TextBox {
+        fn ink_bounds(&self, x: f32, y: f32) -> R<D2D_RECT_F> {
+            unsafe {
+                let overhang = self.layout.GetOverhangMetrics()?;
+                Ok(D2D_RECT_F {
+                    left: x - overhang.left,
+                    top: y - overhang.top,
+                    right: x + self.layout.GetMaxWidth() + overhang.right,
+                    bottom: y + self.layout.GetMaxHeight() + overhang.bottom,
+                })
+            }
+        }
+    }
+
+    const CHIP_OFFSET_X: f32 = 30.0 * CHIP_OFFSET_SCALE;
+    const CHIP_OFFSET_Y: f32 = 44.0 * CHIP_OFFSET_SCALE;
+    const BUBBLE_PAD_X: f32 = 14.0;
+    const BUBBLE_PAD_Y: f32 = 10.0;
+    const BUBBLE_MAX_TEXT_W: f32 = 300.0;
+
+    struct FrameBubble {
+        text: TextBox,
+        w: f32,
+        h: f32,
+        opacity: f32,
+    }
+
+    struct FrameAgent<'a> {
+        agent: &'a AgentState,
+        label: TextBox,
+        chip_w: f32,
+        chip_h: f32,
+        bubble: Option<FrameBubble>,
+        bounds: D2D_RECT_F,
+    }
+
+    fn union(a: D2D_RECT_F, b: D2D_RECT_F) -> D2D_RECT_F {
+        D2D_RECT_F { left: a.left.min(b.left), top: a.top.min(b.top), right: a.right.max(b.right), bottom: a.bottom.max(b.bottom) }
+    }
+
+    fn padded(bounds: D2D_RECT_F, inset: f32) -> D2D_RECT_F {
+        D2D_RECT_F { left: bounds.left - inset, top: bounds.top - inset, right: bounds.right + inset, bottom: bounds.bottom + inset }
+    }
+
     /// Long-lived Direct2D/DirectWrite state. Geometry, stroke styles and
     /// text formats are device-independent and built once; brushes are
     /// cheap and created per draw against the bound DC render target.
@@ -823,9 +866,57 @@ pub mod win {
             }
         }
 
-        /// Render one complete frame of every agent into the DIB selected
-        /// into `hdc` (premultiplied BGRA, `w` x `h`).
+        fn prepare_agents<'a>(&self, agents: &'a HashMap<String, AgentState>, now: Instant) -> R<Vec<FrameAgent<'a>>> {
+            // Stable z-order regardless of HashMap iteration order.
+            let mut ids: Vec<&String> = agents.keys().collect();
+            ids.sort();
+            ids.into_iter().map(|id| &agents[id]).filter(|agent| agent.x.is_finite() && agent.y.is_finite())
+                .map(|agent| self.prepare_agent(agent, now)).collect()
+        }
+
+        fn prepare_agent<'a>(&self, agent: &'a AgentState, now: Instant) -> R<FrameAgent<'a>> {
+            let (x, y) = (agent.x, agent.y);
+            // Cover the full cue ring, marker shadow, and anti-alias fringe.
+            let mut bounds = padded(rect(x, y, MARKER_SIZE + 4.0, MARKER_SIZE + 6.0), 40.0);
+            let label = self.text(&agent.label, &self.fmt_chip, 400.0, 40.0)?;
+            let chip_w = (label.w + 20.0).ceil();
+            let chip_h = (label.h + 9.0).round();
+            let chip_x = x + CHIP_OFFSET_X;
+            let chip_y = y + CHIP_OFFSET_Y;
+            // The 7px Gaussian shadow and its offscreen target are larger than
+            // the painted chip. Include their padding and drop offset.
+            bounds = union(bounds, padded(rect(chip_x, chip_y, chip_w, chip_h), 50.0));
+            bounds = union(bounds, padded(label.ink_bounds(chip_x + 10.0, chip_y + (chip_h - label.h) / 2.0)?, 2.0));
+            let mut bubble = None;
+            if let Some(speech) = &agent.bubble {
+                let elapsed = now.saturating_duration_since(speech.started_at).as_millis() as f32;
+                if let Some(opacity) = bubble_opacity(elapsed).filter(|alpha| *alpha > 0.0) {
+                    let text = self.text(&speech.text, &self.fmt_msg, BUBBLE_MAX_TEXT_W, 40.0)?;
+                    unsafe {
+                        let ellipsis = self.dwrite.CreateEllipsisTrimmingSign(&self.fmt_msg)?;
+                        text.layout.SetTrimming(&DWRITE_TRIMMING {
+                            granularity: DWRITE_TRIMMING_GRANULARITY_CHARACTER, delimiter: 0, delimiterCount: 0,
+                        }, &ellipsis)?;
+                    }
+                    let w = (text.w.min(BUBBLE_MAX_TEXT_W) + BUBBLE_PAD_X * 2.0).max(64.0).ceil();
+                    let h = (text.h.max(18.0) + BUBBLE_PAD_Y * 2.0).ceil();
+                    let p = bubble_placement(x, y, h);
+                    let tail = rect(p.tail_tip_x - 14.0, p.tail_tip_y - 32.0, 30.0, 32.0);
+                    let ink = text.ink_bounds(p.left + BUBBLE_PAD_X, p.top + (h - text.h) / 2.0)?;
+                    bounds = union(bounds, padded(union(union(rect(p.left, p.top, w, h), tail), ink), 2.0));
+                    bubble = Some(FrameBubble { text, w, h, opacity });
+                }
+            }
+            Ok(FrameAgent { agent, label, chip_w, chip_h, bubble, bounds })
+        }
+
+        /// Render one complete frame into the selected premultiplied BGRA DIB.
         pub(crate) fn render(&self, hdc: HDC, w: i32, h: i32, agents: &HashMap<String, AgentState>, now: Instant) -> R<()> {
+            let agents = self.prepare_agents(agents, now)?;
+            self.render_frame(hdc, w, h, (0, 0), &agents, now)
+        }
+
+        fn render_frame(&self, hdc: HDC, w: i32, h: i32, origin: (i32, i32), agents: &[FrameAgent<'_>], now: Instant) -> R<()> {
             unsafe {
                 self.rt.BindDC(hdc, &RECT { left: 0, top: 0, right: w, bottom: h })?;
                 self.rt.BeginDraw();
@@ -835,12 +926,9 @@ pub mod win {
                 self.rt.SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
                 self.rt.SetTransform(&Matrix3x2::identity());
                 self.rt.Clear(Some(&col(BLACK, 0.0)));
-                // Stable z-order regardless of HashMap iteration order.
-                let mut ids: Vec<&String> = agents.keys().collect();
-                ids.sort();
                 let mut result = Ok(());
-                for id in ids {
-                    if let Err(e) = self.draw_agent(&agents[id], now) {
+                for agent in agents {
+                    if let Err(e) = self.draw_agent(agent, origin, now) {
                         result = Err(e);
                         break;
                     }
@@ -888,10 +976,11 @@ pub mod win {
             }
         }
 
-        fn draw_agent(&self, agent: &AgentState, now: Instant) -> R<()> {
+        fn draw_agent(&self, frame: &FrameAgent<'_>, origin: (i32, i32), now: Instant) -> R<()> {
             unsafe {
                 let rt: &ID2D1RenderTarget = &self.rt;
-                let (ox, oy) = (agent.x, agent.y);
+                let agent = frame.agent;
+                let (ox, oy) = (agent.x - origin.0 as f32, agent.y - origin.1 as f32);
                 if let Some(start) = agent.action_cue_at.filter(|start| *start <= now) {
                     let t = (now.saturating_duration_since(start).as_secs_f32() * 1000.0 / ACTION_CUE_MS as f32).min(1.0);
                     if t < 1.0 {
@@ -946,11 +1035,10 @@ pub mod win {
                 rt.SetTransform(&Matrix3x2::identity());
 
                 // --- label chip ---------------------------------------------
-                let chip_x = ox + 30.0 * CHIP_OFFSET_SCALE;
-                let chip_y = oy + 44.0 * CHIP_OFFSET_SCALE;
-                let label = self.text(&agent.label, &self.fmt_chip, 400.0, 40.0)?;
-                let chip_w = (label.w + 20.0).ceil();
-                let chip_h = (label.h + 9.0).round();
+                let chip_x = ox + CHIP_OFFSET_X;
+                let chip_y = oy + CHIP_OFFSET_Y;
+                let label = &frame.label;
+                let (chip_w, chip_h) = (frame.chip_w, frame.chip_h);
                 let chip = rrect(chip_x, chip_y, chip_w, chip_h, chip_h / 2.0);
                 self.shadow((chip_x, chip_y, chip_w, chip_h), 7.0, (0.0, 6.0), 0.25, |t, shift, b| {
                     t.SetTransform(&shift);
@@ -972,32 +1060,19 @@ pub mod win {
                 rt.DrawTextLayout(v2(chip_x + 10.0, chip_y + (chip_h - label.h) / 2.0), &label.layout, &white, D2D1_DRAW_TEXT_OPTIONS_NONE);
 
                 // --- chatter bubble -----------------------------------------
-                if let Some(bubble) = &agent.bubble {
-                    let elapsed = now.saturating_duration_since(bubble.started_at).as_millis() as f32;
-                    if let Some(opacity) = bubble_opacity(elapsed) {
-                        self.draw_bubble(agent, bubble, opacity)?;
-                    }
+                if let Some(bubble) = &frame.bubble {
+                    self.draw_bubble(ox, oy, agent.color, bubble)?;
                 }
                 Ok(())
             }
         }
 
-        fn draw_bubble(&self, agent: &AgentState, bubble: &Bubble, opacity: f32) -> R<()> {
+        fn draw_bubble(&self, x: f32, y: f32, color: Rgb, bubble: &FrameBubble) -> R<()> {
             unsafe {
                 let rt: &ID2D1RenderTarget = &self.rt;
-                const PAD_X: f32 = 14.0;
-                const PAD_Y: f32 = 10.0;
-                const MAX_TEXT_W: f32 = 300.0;
-                let msg = self.text(&bubble.text, &self.fmt_msg, MAX_TEXT_W, 40.0)?;
-                let ellipsis = self.dwrite.CreateEllipsisTrimmingSign(&self.fmt_msg)?;
-                msg.layout.SetTrimming(&DWRITE_TRIMMING {
-                    granularity: DWRITE_TRIMMING_GRANULARITY_CHARACTER,
-                    delimiter: 0,
-                    delimiterCount: 0,
-                }, &ellipsis)?;
-                let bw = (msg.w.min(MAX_TEXT_W) + PAD_X * 2.0).max(64.0).ceil();
-                let bh = (msg.h.max(18.0) + PAD_Y * 2.0).ceil();
-                let placement = bubble_placement(agent.x, agent.y, bh);
+                let msg = &bubble.text;
+                let (bw, bh) = (bubble.w, bubble.h);
+                let placement = bubble_placement(x, y, bh);
                 let bx = placement.left;
                 let by = placement.top;
                 let card = rrect(bx, by, bw, bh, 12.0);
@@ -1010,7 +1085,7 @@ pub mod win {
                     geometricMask: ManuallyDrop::new(None),
                     maskAntialiasMode: D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
                     maskTransform: Matrix3x2::identity(),
-                    opacity,
+                    opacity: bubble.opacity,
                     opacityBrush: ManuallyDrop::new(None),
                     layerOptions: D2D1_LAYER_OPTIONS_NONE,
                 };
@@ -1019,13 +1094,13 @@ pub mod win {
                 let body = (|| -> R<()> {
                     // The speaker's identity color fills both body and tail.
                     // The base is redrawn over the tail seam for one clean shape.
-                    let fill = rt.CreateSolidColorBrush(&col(agent.color, 1.0), None)?;
+                    let fill = rt.CreateSolidColorBrush(&col(color, 1.0), None)?;
                     rt.SetTransform(&(Matrix3x2::translation(placement.tail_tip_x - 14.0, placement.tail_tip_y - 32.0)));
                     rt.FillGeometry(&self.bubble_tail, &fill, None::<&ID2D1Brush>);
                     rt.SetTransform(&Matrix3x2::identity());
                     rt.FillRoundedRectangle(&card, &fill);
-                    let ink = rt.CreateSolidColorBrush(&col(bubble_ink_color(agent.color), 1.0), None)?;
-                    rt.DrawTextLayout(v2(bx + PAD_X, by + (bh - msg.h) / 2.0), &msg.layout, &ink, D2D1_DRAW_TEXT_OPTIONS_NONE);
+                    let ink = rt.CreateSolidColorBrush(&col(bubble_ink_color(color), 1.0), None)?;
+                    rt.DrawTextLayout(v2(bx + BUBBLE_PAD_X, by + (bh - msg.h) / 2.0), &msg.layout, &ink, D2D1_DRAW_TEXT_OPTIONS_NONE);
                     Ok(())
                 })();
                 rt.PopLayer();
@@ -1049,8 +1124,13 @@ pub mod win {
     }
 
     fn create_dib(w: i32, h: i32) -> DibBuffer {
+        try_create_dib(w, h).expect("creating the cursor-overlay DIB section")
+    }
+
+    fn try_create_dib(w: i32, h: i32) -> R<DibBuffer> {
         unsafe {
             let hdc = CreateCompatibleDC(None);
+            if hdc.is_invalid() { return Err(windows::core::Error::from_thread()); }
             let mut bmi = BITMAPINFO::default();
             bmi.bmiHeader = BITMAPINFOHEADER {
                 biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
@@ -1062,10 +1142,20 @@ pub mod win {
                 ..Default::default()
             };
             let mut bits: *mut core::ffi::c_void = std::ptr::null_mut();
-            let hbitmap = CreateDIBSection(Some(hdc), &bmi, DIB_RGB_COLORS, &mut bits, None, 0)
-                .expect("creating the cursor-overlay DIB section");
-            SelectObject(hdc, HGDIOBJ(hbitmap.0));
-            DibBuffer { hbitmap, hdc, bits: bits as *mut u8, w, h }
+            let hbitmap = match CreateDIBSection(Some(hdc), &bmi, DIB_RGB_COLORS, &mut bits, None, 0) {
+                Ok(bitmap) => bitmap,
+                Err(error) => {
+                    let _ = DeleteDC(hdc);
+                    return Err(error);
+                }
+            };
+            if SelectObject(hdc, HGDIOBJ(hbitmap.0)).is_invalid() {
+                let error = windows::core::Error::from_thread();
+                let _ = DeleteObject(HGDIOBJ(hbitmap.0));
+                let _ = DeleteDC(hdc);
+                return Err(error);
+            }
+            Ok(DibBuffer { hbitmap, hdc, bits: bits as *mut u8, w, h })
         }
     }
 
@@ -1078,67 +1168,230 @@ pub mod win {
         }
     }
 
+    fn virtual_screen() -> RECT {
+        unsafe {
+            // With no HDC, monitor rectangles use the virtual-screen origin.
+            // The manifest makes this process per-monitor DPI aware.
+            let mut bounds = None;
+            if EnumDisplayMonitors(None, None, Some(collect_monitor), LPARAM(&mut bounds as *mut Option<RECT> as isize)).as_bool() {
+                if let Some(bounds) = bounds { return bounds; }
+            }
+            let left = GetSystemMetrics(SM_XVIRTUALSCREEN);
+            let top = GetSystemMetrics(SM_YVIRTUALSCREEN);
+            RECT { left, top,
+                right: left + GetSystemMetrics(SM_CXVIRTUALSCREEN).max(1),
+                bottom: top + GetSystemMetrics(SM_CYVIRTUALSCREEN).max(1) }
+        }
+    }
+
+    unsafe extern "system" fn collect_monitor(_: HMONITOR, _: HDC, rect: *mut RECT, context: LPARAM) -> BOOL {
+        let bounds = &mut *(context.0 as *mut Option<RECT>);
+        if let Some(rect) = rect.as_ref().copied() {
+            *bounds = Some(bounds.map_or(rect, |old| union_screen_rects(old, rect)));
+        }
+        BOOL(1)
+    }
+
+    fn union_screen_rects(a: RECT, b: RECT) -> RECT {
+        RECT { left: a.left.min(b.left), top: a.top.min(b.top), right: a.right.max(b.right), bottom: a.bottom.max(b.bottom) }
+    }
+
+    fn clipped_rect(bounds: D2D_RECT_F, screen: RECT) -> Option<RECT> {
+        let rect = RECT {
+            left: (bounds.left.floor() as i32).max(screen.left),
+            top: (bounds.top.floor() as i32).max(screen.top),
+            right: (bounds.right.ceil() as i32).min(screen.right),
+            bottom: (bounds.bottom.ceil() as i32).min(screen.bottom),
+        };
+        (rect.right > rect.left && rect.bottom > rect.top).then_some(rect)
+    }
+
+    fn render_live_frame(renderer: &Renderer, buffer: &mut Option<DibBuffer>, screen: RECT,
+        snapshot: &HashMap<String, AgentState>, now: Instant) -> R<RECT> {
+        let mut agents = renderer.prepare_agents(snapshot, now)?;
+        let mut bounds: Option<RECT> = None;
+        agents.retain(|agent| {
+            let Some(rect) = clipped_rect(agent.bounds, screen) else { return false; };
+            bounds = Some(bounds.map_or(rect, |old| union_screen_rects(old, rect)));
+            true
+        });
+        // Replacing and shrinking the old HWND clears uncovered pixels. When
+        // the final marker disappears, present one transparent pixel first.
+        let bounds = bounds.unwrap_or(RECT {
+            left: screen.left, top: screen.top, right: screen.left + 1, bottom: screen.top + 1,
+        });
+        let w = bounds.right - bounds.left;
+        let h = bounds.bottom - bounds.top;
+        // Reuse a rounded-up DIB across nearby sizes while binding and presenting
+        // exactly the active rectangle. Drop surplus capacity after a big shrink.
+        let capacity = |size: i32| (size + 63) / 64 * 64;
+        let cap_w = capacity(w);
+        let cap_h = capacity(h);
+        if buffer.as_ref().is_none_or(|dib| dib.w < w || dib.h < h
+            || i64::from(dib.w) * i64::from(dib.h) > 4 * i64::from(cap_w) * i64::from(cap_h)) {
+            *buffer = Some(try_create_dib(cap_w, cap_h)?);
+        }
+        renderer.render_frame(buffer.as_ref().unwrap().hdc, w, h, (bounds.left, bounds.top), &agents, now)?;
+        Ok(bounds)
+    }
+
+    fn compose_live_frame(renderer: &mut Option<Renderer>, buffer: &mut Option<DibBuffer>, screen: RECT,
+        snapshot: &HashMap<String, AgentState>, now: Instant) -> R<RECT> {
+        if renderer.is_none() { *renderer = Some(Renderer::new()?); }
+        let first = render_live_frame(renderer.as_ref().unwrap(), buffer, screen, snapshot, now);
+        if first.is_ok() { return first; }
+        // D2D resources can be lost during a display change. Rebuild once
+        // immediately and leave the frame pending if the second try fails.
+        *renderer = None;
+        let rebuilt = Renderer::new()?;
+        let second = render_live_frame(&rebuilt, buffer, screen, snapshot, now);
+        if second.is_ok() { *renderer = Some(rebuilt); }
+        second
+    }
+
+    fn present(hwnd: HWND, dib: &DibBuffer, bounds: RECT) -> R<()> {
+        let size = SIZE { cx: bounds.right - bounds.left, cy: bounds.bottom - bounds.top };
+        let src_pt = POINT { x: 0, y: 0 };
+        let dst_pt = POINT { x: bounds.left, y: bounds.top };
+        let blend = BLENDFUNCTION {
+            BlendOp: AC_SRC_OVER as u8, BlendFlags: 0,
+            SourceConstantAlpha: 255, AlphaFormat: AC_SRC_ALPHA as u8,
+        };
+        unsafe { UpdateLayeredWindow(hwnd, None, Some(&dst_pt), Some(&size), Some(dib.hdc),
+            Some(&src_pt), COLORREF(0), Some(&blend), ULW_ALPHA) }
+    }
+
+    const CURSOR_WAKE: u32 = 0x8001;
+    const CURSOR_FOREGROUND: u32 = 0x8002;
+    const CURSOR_DISPLAY_CHANGED: u32 = 0x8003;
+    const FRAME_TIMER: usize = 1;
+    const FRAME_INTERVAL: Duration = Duration::from_millis(16);
+
+    #[derive(Default)]
+    struct PendingAcks {
+        queued: Vec<u64>,
+        outstanding: usize,
+    }
+
+    fn arm_frame(hwnd: HWND, armed: &mut Option<Instant>, deadline: Instant) {
+        if armed.is_some_and(|current| current <= deadline) { return; }
+        let delay = deadline.saturating_duration_since(Instant::now()).as_millis().saturating_add(1)
+            .clamp(1, u128::from(u32::MAX)) as u32;
+        if unsafe { SetTimer(Some(hwnd), FRAME_TIMER, delay, None) } != 0 {
+            *armed = Some(deadline);
+        }
+    }
+
+    fn advance_animations(agents: &mut HashMap<String, AgentState>, now: Instant) -> bool {
+        let mut changed = false;
+        for agent in agents.values_mut() {
+            if let Some(until) = agent.blink_until {
+                if now >= until {
+                    agent.blink_until = None;
+                    changed = true;
+                }
+            } else if now >= agent.next_blink_at {
+                agent.blink_until = Some(now + Duration::from_millis(100));
+                agent.next_blink_at = now + Duration::from_millis(
+                    EYE_BLINK_MIN_MS + (rand_u64() % (EYE_BLINK_MAX_MS - EYE_BLINK_MIN_MS)));
+                changed = true;
+            }
+            if agent.bubble.as_ref().is_some_and(|bubble|
+                now.saturating_duration_since(bubble.started_at).as_millis() as f32 >= BUBBLE_TOTAL_MS) {
+                agent.bubble = None;
+                changed = true;
+            }
+        }
+        changed
+    }
+
+    fn animation_needs_frame(agents: &HashMap<String, AgentState>, now: Instant, last_presented: Instant) -> bool {
+        agents.values().any(|agent| {
+            let moving = agent.anim_duration_ms > 0.0
+                && last_presented < agent.anim_start + Duration::from_secs_f32(agent.anim_duration_ms / 1000.0);
+            let cue = agent.action_cue_at.is_some_and(|start|
+                now >= start && last_presented < start + Duration::from_millis(ACTION_CUE_MS));
+            moving || cue || agent.bubble.as_ref().is_some_and(|bubble| bubble_animating(bubble, now, last_presented))
+        })
+    }
+
+    fn next_transition(agents: &HashMap<String, AgentState>, now: Instant) -> Option<Instant> {
+        agents.values().flat_map(|agent| {
+            let bubble_fade = agent.bubble.as_ref().map(|bubble|
+                bubble.started_at + Duration::from_millis((BUBBLE_FADE_IN_MS + BUBBLE_HOLD_MS) as u64))
+                .filter(|fade| *fade > now);
+            let cue_start = agent.action_cue_at.filter(|start| *start > now);
+            [Some(agent.blink_until.unwrap_or(agent.next_blink_at)), bubble_fade, cue_start].into_iter().flatten()
+        }).min()
+    }
+
+    unsafe extern "system" fn foreground_changed(_: HWINEVENTHOOK, _: u32, _: HWND, _: i32, _: i32, _: u32, _: u32) {
+        let _ = PostThreadMessageW(GetCurrentThreadId(), CURSOR_FOREGROUND, WPARAM(0), LPARAM(0));
+    }
+
+    fn refresh_z_order(hwnd: HWND, last: &mut HWND) {
+        unsafe {
+            let foreground = GetForegroundWindow();
+            if foreground != *last && SetWindowPos(hwnd, Some(HWND_TOPMOST), 0, 0, 0, 0,
+                SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE | SWP_NOOWNERZORDER).is_ok() {
+                *last = foreground;
+            }
+        }
+    }
+
     extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
         match msg {
             WM_DESTROY => unsafe {
                 PostQuitMessage(0);
                 LRESULT(0)
             },
+            WM_DISPLAYCHANGE | WM_DPICHANGED => unsafe {
+                // The renderer keeps one D2D unit per physical pixel at every
+                // DPI. Recompute screen bounds instead of applying a scaled HWND.
+                let _ = PostThreadMessageW(GetCurrentThreadId(), CURSOR_DISPLAY_CHANGED, WPARAM(0), LPARAM(0));
+                LRESULT(0)
+            },
             _ => unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) },
         }
     }
 
-    /// Live, Windows-only overlay: one borderless layered window spanning the
-    /// virtual screen, redrawn on a timer, driven entirely by stdin commands
+    /// Live, Windows-only overlay: one borderless layered window covering its
+    /// active graphics, driven entirely by stdin commands
     /// read on a background thread. Never receives input (WS_EX_TRANSPARENT
     /// + WS_EX_NOACTIVATE) and never focuses (WS_EX_NOACTIVATE) -- it cannot
     /// interfere with Cua's or anything else's real input dispatch.
     pub fn run() -> ! {
         let state: SharedState = Arc::new(Mutex::new(HashMap::new()));
         let output = Arc::new(Mutex::new(std::io::stdout()));
-        let pending_acks = Arc::new(Mutex::new(Vec::<u64>::new()));
+        let pending_acks = Arc::new(Mutex::new(PendingAcks::default()));
+        let wake_pending = Arc::new(AtomicBool::new(false));
 
         unsafe {
             let class_name = w!("M9RCursorOverlay");
             let wc = WNDCLASSW { lpfnWndProc: Some(wndproc), lpszClassName: class_name, ..Default::default() };
             RegisterClassW(&wc);
-
-            let x = GetSystemMetrics(SM_XVIRTUALSCREEN);
-            let y = GetSystemMetrics(SM_YVIRTUALSCREEN);
-            let w = GetSystemMetrics(SM_CXVIRTUALSCREEN);
-            let h = GetSystemMetrics(SM_CYVIRTUALSCREEN);
-
+            let mut screen = virtual_screen();
             let hwnd = CreateWindowExW(
                 WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_TOPMOST | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW,
-                class_name,
-                PCWSTR::null(),
-                // UpdateLayeredWindow paints the backing bitmap but does not
-                // make a hidden HWND visible. Keep the own-process marker
-                // click-through and non-activating while making it render.
-                WS_POPUP | WS_VISIBLE,
-                x, y, w, h,
+                class_name, PCWSTR::null(), WS_POPUP | WS_VISIBLE,
+                screen.left, screen.top, 1, 1,
                 None, None, None, None,
-            )
-            .expect("creating the cursor-overlay window");
+            ).expect("creating the cursor-overlay window");
+            let foreground_hook = SetWinEventHook(EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_FOREGROUND, None,
+                Some(foreground_changed), 0, 0, WINEVENT_OUTOFCONTEXT);
 
-            let dib = create_dib(w, h);
             let mut renderer = Renderer::new().ok();
-            // 33ms (~30fps) under-sampled the 140ms ease-out-cubic move
-            // animation (MOVE_ANIM_MS) -- only ~4 redraws across its whole
-            // duration, visibly steppy rather than smooth. 16ms (~60fps)
-            // matches standard display refresh and the sampling rate the
-            // tween curve was designed to be seen at.
-            SetTimer(Some(hwnd), 1, 16, None);
-            const CURSOR_WAKE: u32 = 0x8001;
-            let mut timer_running = true;
+            let mut dib = None;
+            let mut armed = None;
+            arm_frame(hwnd, &mut armed, Instant::now());
 
-            // The reader owns only the presentation command pipe. EOF means
-            // the broker has shut down; wake the UI thread so the layered
-            // window and process are always reaped instead of orphaned.
+            // EOF means the broker has shut down. Wake the UI thread so the
+            // window and process do not survive their command pipe.
             let ui_thread_id = GetCurrentThreadId();
             let reader_state = state.clone();
             let reader_output = output.clone();
             let reader_acks = pending_acks.clone();
+            let reader_wake = wake_pending.clone();
             std::thread::spawn(move || {
                 let stdin = stdin();
                 for line in stdin.lock().lines() {
@@ -1146,19 +1399,23 @@ pub mod win {
                     if line.trim().is_empty() { continue; }
                     let request_id = serde_json::from_str::<serde_json::Value>(&line).ok()
                         .and_then(|value| value.get("requestId").and_then(serde_json::Value::as_u64));
-                    // Lock order matches the presentation thread: requests,
-                    // then state. An ACK can only cover the snapshot it painted.
-                    let mut requests = reader_acks.lock().unwrap_or_else(|p| p.into_inner());
-                    let ok = requests.len() < 256 && apply_command(&reader_state, line.trim());
-                    if let Some(request_id) = request_id {
-                        if ok {
-                            requests.push(request_id);
-                        } else {
-                            protocol_line(&reader_output, serde_json::json!({ "event": "ack", "requestId": request_id, "ok": false }));
+                    let ok = {
+                        // Both threads take requests before state so a queued
+                        // ACK can only cover a snapshot that includes it.
+                        let mut requests = reader_acks.lock().unwrap_or_else(|p| p.into_inner());
+                        let ok = requests.outstanding < 256 && apply_command(&reader_state, line.trim());
+                        if let Some(request_id) = request_id.filter(|_| ok) {
+                            requests.queued.push(request_id);
+                            requests.outstanding += 1;
                         }
+                        ok
+                    };
+                    if let Some(request_id) = request_id.filter(|_| !ok) {
+                        protocol_line(&reader_output, serde_json::json!({ "event": "ack", "requestId": request_id, "ok": false }));
                     }
-                    if ok {
-                        let _ = PostThreadMessageW(ui_thread_id, CURSOR_WAKE, WPARAM(0), LPARAM(0));
+                    if ok && !reader_wake.swap(true, Ordering::AcqRel)
+                        && PostThreadMessageW(ui_thread_id, CURSOR_WAKE, WPARAM(0), LPARAM(0)).is_err() {
+                        reader_wake.store(false, Ordering::Release);
                     }
                 }
                 let _ = PostThreadMessageW(ui_thread_id, WM_QUIT, WPARAM(0), LPARAM(0));
@@ -1166,170 +1423,90 @@ pub mod win {
 
             let mut message = MSG::default();
             let mut ready_sent = false;
+            let mut frame_requests = Vec::new();
             let mut pending_frame = PendingFrame(true);
             let mut last_presented = Instant::now();
             let mut last_foreground = HWND::default();
+            let mut markers_presented = false;
             loop {
                 let got = GetMessageW(&mut message, None, 0, 0);
-                if got.0 <= 0 {
-                    break;
-                }
+                if got.0 <= 0 { break; }
                 let _ = TranslateMessage(&message);
                 DispatchMessageW(&message);
-                if message.message == CURSOR_WAKE && !timer_running {
-                    timer_running = SetTimer(Some(hwnd), 1, 16, None) != 0;
+                let now = Instant::now();
+                match message.message {
+                    CURSOR_WAKE => {
+                        wake_pending.store(false, Ordering::Release);
+                        arm_frame(hwnd, &mut armed, now + FRAME_INTERVAL);
+                        continue;
+                    }
+                    CURSOR_DISPLAY_CHANGED => {
+                        screen = virtual_screen();
+                        pending_frame.invalidate(true);
+                        arm_frame(hwnd, &mut armed, now + FRAME_INTERVAL);
+                        continue;
+                    }
+                    CURSOR_FOREGROUND => {
+                        if markers_presented { refresh_z_order(hwnd, &mut last_foreground); }
+                        continue;
+                    }
+                    WM_TIMER if message.hwnd == hwnd && message.wParam.0 == FRAME_TIMER
+                        && armed.is_some_and(|deadline| now >= deadline) => {
+                        // Win32 timers repeat by default. Disarm this one and
+                        // schedule only the next frame or timed visual change.
+                        let _ = KillTimer(Some(hwnd), FRAME_TIMER);
+                        armed = None;
+                    }
+                    _ => continue,
                 }
-                if message.message == WM_TIMER {
-                    let now = Instant::now();
+
+                let mut snapshot = {
                     let mut requests = pending_acks.lock().unwrap_or_else(|p| p.into_inner());
-                    // Expire finished bubbles and advance blink timers without
-                    // holding the lock across the (possibly slower) render.
-                    // Consume commands under the same lock as their snapshot.
-                    let mut snapshot = presentation_snapshot(&state, &mut pending_frame);
-                    let foreground = GetForegroundWindow();
-                    if !snapshot.is_empty() && foreground != last_foreground {
-                        // Reassert z-order only on a focus transition. This never
-                        // activates the overlay, moves it, or changes owner focus.
-                        if SetWindowPos(hwnd, Some(HWND_TOPMOST), 0, 0, 0, 0,
-                            SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE | SWP_NOOWNERZORDER).is_ok() {
-                            last_foreground = foreground;
-                        }
-                    }
-                    if snapshot.is_empty() && !pending_frame.needed(false) {
-                        // Idle only after the empty clearing frame was presented.
-                        if timer_running && KillTimer(Some(hwnd), 1).is_ok() {
-                            timer_running = false;
-                        }
-                        continue;
-                    }
-                    // `AgentState` stores physical screen coordinates. The
-                    // layered window's backing DIB starts at the virtual
-                    // desktop origin, which may be negative on multi-monitor
-                    // layouts; translate only the render snapshot.
-                    for agent in snapshot.values_mut() {
-                        let (current_x, current_y) = animated_position(agent, now);
-                        agent.x = current_x;
-                        agent.y = current_y;
-                        agent.x -= x as f32;
-                        agent.y -= y as f32;
-                    }
-                    let mut blink_changed = false;
-                    {
-                        let mut guard = state.lock().unwrap_or_else(|poison| poison.into_inner());
-                        for agent in guard.values_mut() {
-                            if now >= agent.next_blink_at && agent.blink_until.is_none() {
-                                agent.blink_until = Some(now + Duration::from_millis(100));
-                                agent.next_blink_at = now
-                                    + Duration::from_millis(
-                                        EYE_BLINK_MIN_MS
-                                            + (rand_u64() % (EYE_BLINK_MAX_MS - EYE_BLINK_MIN_MS)),
-                                    );
-                                blink_changed = true;
-                            } else if agent.blink_until.map(|u| now >= u).unwrap_or(false) {
-                                agent.blink_until = None;
-                                blink_changed = true;
-                            }
-                            if let Some(b) = &agent.bubble {
-                                let elapsed = now.duration_since(b.started_at).as_millis() as f32;
-                                if bubble_opacity(elapsed).is_none() {
-                                    agent.bubble = None;
-                                    blink_changed = true;
-                                }
-                            }
-                        }
-                    }
-                    // Continuous conditions that need every tick redrawn while
-                    // true: a position tween still in flight, or a chatter
-                    // bubble whose opacity is changing. The static bubble
-                    // hold needs no repeated full-screen redraw. Anything else
-                    // (idle, blink not yet due, no bubble) only needs a repaint
-                    // on the tick something actually changed (blink_changed
-                    // above, or an external command via PRESENTATION_DIRTY).
-                    let still_animating = snapshot.values().any(|agent| {
-                        agent.anim_duration_ms > 0.0
-                            && last_presented.saturating_duration_since(agent.anim_start).as_secs_f32() * 1000.0
-                                < agent.anim_duration_ms
-                    }) || snapshot.values().any(|agent| {
-                        agent.bubble.as_ref().is_some_and(|bubble| bubble_animating(bubble, now, last_presented))
-                            || agent.action_cue_at.is_some_and(|start|
-                                last_presented.saturating_duration_since(start) < Duration::from_millis(ACTION_CUE_MS))
-                    });
-                    if !pending_frame.needed(blink_changed || still_animating) {
-                        continue;
-                    }
-                    // Animation frames must also survive renderer/blit failure.
+                    let mut agents = state.lock().unwrap_or_else(|p| p.into_inner());
+                    pending_frame.invalidate(advance_animations(&mut agents, now));
+                    pending_frame.invalidate(PRESENTATION_DIRTY.swap(false, Ordering::AcqRel));
+                    frame_requests.append(&mut requests.queued);
+                    agents.clone()
+                };
+                if pending_frame.needed(animation_needs_frame(&snapshot, now, last_presented)) {
                     pending_frame.invalidate(true);
-                    if renderer.is_none() {
-                        renderer = Renderer::new().ok();
+                    for agent in snapshot.values_mut() {
+                        (agent.x, agent.y) = animated_position(agent, now);
                     }
-                    if let Some(r) = &renderer {
-                        // Any failure (e.g. D2DERR_RECREATE_TARGET after a
-                        // display change) drops the renderer. This previously
-                        // just `continue`d silently and waited for the next
-                        // tick to rebuild it -- but a tick only fires its
-                        // render step when something is dirty/animating
-                        // (see the empty-snapshot and !command_dirty &&
-                        // !blink_changed && !still_animating skips above), so
-                        // a renderer that fails while idle could stay broken
-                        // indefinitely with zero visible symptom and zero log
-                        // line: upstream upsert/say commands still ack
-                        // successfully (that only proves the state map
-                        // updated, not that a frame was painted). Log it and
-                        // rebuild immediately, in the same tick, instead of
-                        // hoping a future tick notices.
-                        if r.render(dib.hdc, w, h, &snapshot, now).is_err() {
-                            eprintln!("[cursor_overlay] render failed; rebuilding Direct2D target");
-                            renderer = Renderer::new().ok();
-                            match &renderer {
-                                Some(r) if r.render(dib.hdc, w, h, &snapshot, now).is_ok() => {}
-                                Some(_) => {
-                                    eprintln!("[cursor_overlay] render failed again immediately after rebuild");
-                                    renderer = None;
-                                    continue;
-                                }
-                                None => {
-                                    eprintln!("[cursor_overlay] failed to recreate Direct2D renderer");
-                                    continue;
-                                }
-                            }
-                        }
-                    } else {
-                        eprintln!("[cursor_overlay] no renderer available for this tick");
+                    if !snapshot.is_empty() { refresh_z_order(hwnd, &mut last_foreground); }
+                    let presented = compose_live_frame(&mut renderer, &mut dib, screen, &snapshot, now)
+                        .and_then(|bounds| present(hwnd, dib.as_ref().unwrap(), bounds));
+                    if let Err(error) = presented {
+                        eprintln!("[cursor_overlay] frame not presented: {error}");
+                        // Keep this snapshot's ACKs pending across render or
+                        // compositor failure, and let the reader keep queuing.
+                        arm_frame(hwnd, &mut armed, Instant::now() + Duration::from_millis(100));
                         continue;
                     }
 
-                    let size = SIZE { cx: w, cy: h };
-                    let src_pt = POINT { x: 0, y: 0 };
-                    let dst_pt = POINT { x, y };
-                    let blend = BLENDFUNCTION {
-                        BlendOp: AC_SRC_OVER as u8,
-                        BlendFlags: 0,
-                        SourceConstantAlpha: 255,
-                        AlphaFormat: AC_SRC_ALPHA as u8,
-                    };
-                    let presented = UpdateLayeredWindow(
-                        hwnd, None,
-                        Some(&dst_pt as *const POINT),
-                        Some(&size as *const SIZE),
-                        Some(dib.hdc),
-                        Some(&src_pt as *const POINT),
-                        COLORREF(0),
-                        Some(&blend as *const BLENDFUNCTION),
-                        ULW_ALPHA,
-                    ).is_ok();
-                    if presented {
-                        last_presented = now;
-                        pending_frame.presented();
-                        for request_id in requests.drain(..) {
-                            protocol_line(&output, serde_json::json!({ "event": "ack", "requestId": request_id, "ok": true }));
-                        }
-                        if !ready_sent {
-                            protocol_line(&output, serde_json::json!({ "event": "ready" }));
-                            ready_sent = true;
-                        }
+                    last_presented = now;
+                    markers_presented = !snapshot.is_empty();
+                    pending_frame.presented();
+                    {
+                        let mut requests = pending_acks.lock().unwrap_or_else(|p| p.into_inner());
+                        requests.outstanding -= frame_requests.len();
+                    }
+                    for request_id in frame_requests.drain(..) {
+                        protocol_line(&output, serde_json::json!({ "event": "ack", "requestId": request_id, "ok": true }));
+                    }
+                    if !ready_sent {
+                        protocol_line(&output, serde_json::json!({ "event": "ready" }));
+                        ready_sent = true;
                     }
                 }
+
+                if animation_needs_frame(&snapshot, now, last_presented) {
+                    arm_frame(hwnd, &mut armed, now + FRAME_INTERVAL);
+                } else if let Some(deadline) = next_transition(&snapshot, now) {
+                    arm_frame(hwnd, &mut armed, deadline);
+                }
             }
+            if !foreground_hook.is_invalid() { let _ = UnhookWinEvent(foreground_hook); }
             let _ = DestroyWindow(hwnd);
         }
         std::process::exit(0);
