@@ -488,38 +488,57 @@ export function createLocalStore(root: string, deps: LocalStoreDeps = {}) {
   const lockPath = join(root, "state.lock");
   const maxStateBytes = Math.min(MAX_LOCAL_STATE_BYTES, Math.max(1, Math.floor(deps.maxStateBytes ?? MAX_LOCAL_STATE_BYTES)));
 
-  // Stage timing is best-effort telemetry (see recordStageTiming's own doc
-  // comment), but was going through the same full clone+serialize+atomic-write
-  // pipeline as real task state on every single phase boundary -- 15-25 of
-  // these per action, each paying the full state.json round trip (measured
-  // 108-225ms against the real file). Batch same-tick events into one update()
-  // instead of one per event; this changes nothing about what gets stored or
-  // how task-log reads it, only how many disk round trips it costs to store it.
+  // Batch diagnostic timing and include it in the next durable update when
+  // one arrives before the timer. A timing-only flush still handles quiet
+  // intervals and explicit reads of otherwise buffered completion evidence.
   let pendingStageTiming: Array<{ taskId: string; event: StageTimingEvent }> = [];
   let pendingStageTimingFlush: ReturnType<typeof setTimeout> | undefined;
   const STAGE_TIMING_FLUSH_MS = 150;
+  function takePendingStageTiming(count: number): void {
+    pendingStageTiming = pendingStageTiming.slice(count);
+    if (pendingStageTiming.length === 0 && pendingStageTimingFlush) {
+      clearTimeout(pendingStageTimingFlush);
+      pendingStageTimingFlush = undefined;
+    }
+  }
+
+  function withPendingStageTiming(state: StoreState): StoreState {
+    if (pendingStageTiming.length === 0) return state;
+    const tasks = new Map(state.tasks.map((task) => [task.id, task]));
+    const changed = new Map<string, Task>();
+    for (const { taskId, event } of pendingStageTiming) {
+      const existing = changed.get(taskId) ?? tasks.get(taskId);
+      if (!existing) continue;
+      const task = changed.has(taskId) ? existing : {
+        ...existing,
+        stageTimingSummary: existing.stageTimingSummary && { ...existing.stageTimingSummary },
+      };
+      const prior = Array.isArray(task.stageTiming) ? task.stageTiming.slice(-MAX_STAGE_TIMING_EVENTS_PER_TASK) : [];
+      if (!task.stageTimingSummary) {
+        task.stageTimingSummary = summarizeStageTimingEvents(prior);
+        task.stageTimingSummaryStartedAt = prior[0]?.startedAt ?? event.startedAt;
+        task.stageTimingSummaryMayBeIncomplete = prior.length >= MAX_STAGE_TIMING_EVENTS_PER_TASK;
+      }
+      task.stageTimingSummary = addStageTimingToSummary(task.stageTimingSummary, event);
+      task.stageTiming = task.retiredAt ? [] : [...prior, event].slice(-MAX_STAGE_TIMING_EVENTS_PER_TASK);
+      changed.set(taskId, task);
+    }
+    if (changed.size === 0) return state;
+    return { ...state, tasks: state.tasks.map((task) => changed.get(task.id) ?? task) };
+  }
+
   function flushStageTiming(): void {
-    if (pendingStageTiming.length === 0) return;
-    const batch = pendingStageTiming;
-    pendingStageTiming = [];
+    if (pendingStageTimingFlush) clearTimeout(pendingStageTimingFlush);
     pendingStageTimingFlush = undefined;
+    const count = pendingStageTiming.length;
+    if (count === 0) return;
     try {
-      update((s) => {
-        for (const { taskId, event: stored } of batch) {
-          const task = s.tasks.find((candidate) => candidate.id === taskId);
-          if (!task) continue;
-          const prior = Array.isArray(task.stageTiming) ? task.stageTiming.slice(-MAX_STAGE_TIMING_EVENTS_PER_TASK) : [];
-          if (!task.stageTimingSummary) {
-            task.stageTimingSummary = summarizeStageTimingEvents(prior);
-            task.stageTimingSummaryStartedAt = prior[0]?.startedAt ?? stored.startedAt;
-            task.stageTimingSummaryMayBeIncomplete = prior.length >= MAX_STAGE_TIMING_EVENTS_PER_TASK;
-          }
-          task.stageTimingSummary = addStageTimingToSummary(task.stageTimingSummary, stored);
-          task.stageTiming = [...prior, stored].slice(-MAX_STAGE_TIMING_EVENTS_PER_TASK);
-        }
-        return true;
-      });
-    } catch { /* a dropped timing batch must never surface as a control-flow error */ }
+      update(() => undefined, undefined, true);
+    } catch {
+      // Timing evidence is best-effort. Only an explicit or timer-driven
+      // flush drops a failed batch. An ordinary write leaves it for retry.
+      takePendingStageTiming(count);
+    }
   }
 
   function acquire(): string {
@@ -809,21 +828,44 @@ export function createLocalStore(root: string, deps: LocalStoreDeps = {}) {
   }
 
   /** Runs `fn` on the state under the lock and writes the result atomically. */
-  function update<T>(fn: (state: StoreState) => T, shouldPersist?: (result: T) => boolean): T {
+  function update<T>(fn: (state: StoreState) => T, shouldPersist?: (result: T) => boolean, timingOnly = false): T {
     const ownerName = acquire();
     try {
       // readState() returns the shared cache entry; clone before mutating
       // so concurrent read-only callers never see a partially-written state.
       recoverPendingSnapshots();
-      const state = structuredClone(readState());
+      const current = readState();
+      const state = timingOnly ? current : structuredClone(current);
       const out = fn(state);
       if (shouldPersist && !shouldPersist(out)) return out;
-      const serialized = JSON.stringify(state);
-      const serializedBytes = Buffer.byteLength(serialized, "utf8");
+      const pendingCount = pendingStageTiming.length;
+      const timedState = withPendingStageTiming(state);
+      if (timingOnly && timedState === state) {
+        takePendingStageTiming(pendingCount);
+        return out;
+      }
+      let includesTiming = timedState !== state;
+      let serialized = JSON.stringify(timedState);
+      let serializedBytes = Buffer.byteLength(serialized, "utf8");
+      if (includesTiming && serializedBytes > maxStateBytes) {
+        // Diagnostic data can never prevent an otherwise valid durable write.
+        if (timingOnly) {
+          takePendingStageTiming(pendingCount);
+          return out;
+        }
+        includesTiming = false;
+        serialized = JSON.stringify(state);
+        serializedBytes = Buffer.byteLength(serialized, "utf8");
+      }
       if (serializedBytes > maxStateBytes) throw new LocalStateCapacityError(serializedBytes, maxStateBytes);
       const tmp = `${statePath}.tmp-${process.pid}-${randomUUID()}`;
+      // A failed rename can leave a recoverable temp snapshot. Hand ownership
+      // of the timing batch to that write attempt before its first disk I/O so
+      // recovery and a future flush cannot count the same batch twice.
+      if (includesTiming) takePendingStageTiming(pendingCount);
       writeFileSync(tmp, serialized, "utf8");
       renameWithRetry(tmp, statePath, lockWaitMs);
+      if (!includesTiming) takePendingStageTiming(pendingCount);
       // Never reuse a pre-write snapshot, even if filesystem timestamps collide.
       cachedState = undefined;
       cachedStateFingerprint = undefined;
