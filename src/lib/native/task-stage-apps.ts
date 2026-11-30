@@ -95,8 +95,18 @@ export function stageWindowMatchesApp(candidate: BrowserWindowCandidate, app: St
     // directly and expose no AppUserModelId on the window property store.
     // Their manifest gives us a stronger identity than a basename: an older
     // notepad.exe can otherwise be mistaken for the packaged Windows app.
-    return Boolean(app.windowExecutablePath && candidate.processPath
-      && normalizeWindowsImagePath(app.windowExecutablePath) === normalizeWindowsImagePath(candidate.processPath));
+    if (app.windowExecutablePath && candidate.processPath) {
+      return normalizeWindowsImagePath(app.windowExecutablePath) === normalizeWindowsImagePath(candidate.processPath);
+    }
+    // Neither side published a stronger identity to compare (no AppUserModelId
+    // pair, no windowExecutablePath/processPath pair) — this is missing data,
+    // not a contradiction. Fall back to the same basename match used for
+    // unpackaged apps below. This is still a weak signal shared by unrelated
+    // apps for a generic host, so it is excluded exactly like the non-packaged
+    // path; the caller only acts on it when it is the single visible window of
+    // that app, never when it is one of several ambiguous candidates.
+    if (["applicationframehost", "applicationframewindow"].includes(actual)) return false;
+    return expected === actual;
   }
   if (expected === actual) {
     // explorer.exe hosts both real folder windows and the shell's own permanent

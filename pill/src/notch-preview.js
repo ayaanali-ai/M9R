@@ -88,6 +88,12 @@ $("form").onsubmit = async event => {
       input.value = "";
       sessionStorage.removeItem(draftKey);
       sendStatus.textContent = "Accepted";
+      // A sent message's recipients do not carry forward: leaving every
+      // previously-toggled agent selected silently re-addresses the next,
+      // unrelated draft to agents the owner never meant to include this time.
+      selected.clear();
+      if (providers.length) selected.add(providers[0]);
+      renderTargets();
     } catch (error) { sendStatus.textContent = String(error); }
     finally { input.disabled = false; updateTargets(); input.focus(); }
     return;

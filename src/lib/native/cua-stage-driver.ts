@@ -853,14 +853,17 @@ function backgroundInputRefused(value: unknown): boolean {
   return /background[_ ](?:delivery|route).*?(?:unavailable|unsupported|refus|not available)|background_unavailable|target window class.*(?:background|input)|(?:background|posted) input.*(?:ignored|dropped)/i.test(message);
 }
 
-function observedBrowserTab(elements: Iterable<NativeWindowStructureElement>): string | undefined {
+type BrowserTabIdentity = { identity: string; path: number[]; runtimeId: number[] };
+
+function observedBrowserTab(elements: Iterable<NativeWindowStructureElement>): BrowserTabIdentity | undefined {
   const tree = [...elements];
   const documents = tree.filter((element) => element.role === "document").map((element) => element.path);
   const selected = tree.filter((element) => element.role === "tab item" && element.selected === true
     && !documents.some((path) => path.length < element.path.length && path.every((part, index) => part === element.path[index])));
   const shallowest = Math.min(...selected.map((element) => element.depth));
   const candidates = selected.filter((element) => element.depth === shallowest);
-  return candidates.length === 1 && candidates[0]!.runtimeId?.length ? JSON.stringify(candidates[0]!.runtimeId) : undefined;
+  const tab = candidates.length === 1 ? candidates[0] : undefined;
+  return tab?.runtimeId?.length ? { identity: JSON.stringify(tab.runtimeId), path: [...tab.path], runtimeId: [...tab.runtimeId] } : undefined;
 }
 
 function validPoint(x: number, y: number, capture: { width: number; height: number }): boolean {
@@ -1198,7 +1201,7 @@ export function createCuaStageDriver(deps: CuaStageDriverDependencies = {}) {
     }
   }
   const desktopCaptures = new Map<string, CachedDesktopCapture>();
-  const appVisualFrames = new Map<string, { id: string; bounds: CuaStageWindowBounds; capturedAtMs: number; browserTab?: string }>();
+  const appVisualFrames = new Map<string, { id: string; bounds: CuaStageWindowBounds; capturedAtMs: number; browserTab?: BrowserTabIdentity }>();
   const popupVisualFrames = new Map<string, { stage: string; pid: number; parentWindowId: bigint; popupWindowId: bigint;
     generation?: string; bounds: CuaStageWindowBounds; capturedAt: number }>();
 
@@ -2009,10 +2012,20 @@ async function driverInputAction(name: string, args: Record<string, unknown>, fa
     const observationKey = stage.name + "\0" + (cursorDetails?.key ?? session) + "\0" + pid + "\0" + windowId + "\0" + (anchor.processGeneration ?? "");
     const browserWindow = deps.isBrowserWindow?.(stage.name, pid, windowId.toString()) === true;
     let expectedBrowserTab = browserWindow ? observedBrowserTab(latestObservationGeneration(nativeObservedElements, observationKey)?.values() ?? []) : undefined;
-    const readBrowserTab = () => timed("accessibility-read", () => manager.windowStructure(pid, windowId.toString(), { maxElements: 512, maxDepth: 16, fresh: true })
-      .then((structure) => observedBrowserTab(structure.elements)).catch(() => undefined), { detail: "scope=browser-tab-identity" });
+    // Browser-tab identity is needed as a dispatch guard, but a full Chrome UIA
+    // traversal for every key press was taking 12–28 seconds on the owner's
+    // machine. The selected tab's RuntimeId and path came from the preceding
+    // complete observation, so revalidate only that exact tab item. The native
+    // helper verifies the root RuntimeId while walking to it and returns the
+    // selected state; a missing/replaced tab still fails closed.
+    const readBrowserTab = (expected: BrowserTabIdentity) => timed("accessibility-read", () => manager.windowStructure(pid, windowId.toString(), {
+      maxElements: 1, maxDepth: 0, root: { path: expected.path, runtimeId: expected.runtimeId }, fresh: true,
+    }).then((structure) => {
+      const current = observedBrowserTab(structure.elements);
+      return current?.identity === expected.identity ? current : undefined;
+    }).catch(() => undefined), { detail: "scope=browser-tab-identity;route=rooted-tab-item" });
     const verifyBrowserTab = browserWindow ? async () => {
-      if (!expectedBrowserTab || expectedBrowserTab !== await readBrowserTab()) throw new StaleBrowserTab();
+      if (!expectedBrowserTab || expectedBrowserTab.identity !== (await readBrowserTab(expectedBrowserTab))?.identity) throw new StaleBrowserTab();
     } : undefined;
 
     const readNativeElements = async () => {
@@ -2100,7 +2113,7 @@ async function driverInputAction(name: string, args: Record<string, unknown>, fa
     const captureNativeWindowWithStructure = async (reason?: string): Promise<{
       frame: CuaStageWindowFrame;
       observed?: Awaited<ReturnType<typeof readNativeElements>>;
-      browserTab?: string;
+      browserTab?: BrowserTabIdentity;
     }> => {
       // Both observations are read-only and independently anchored to the same
       // registered HWND. Start them together so a slow screenshot encoder does
@@ -2108,12 +2121,15 @@ async function driverInputAction(name: string, args: Record<string, unknown>, fa
       // while either observation is in flight; every mutating action re-resolves
       // its selected node immediately before dispatch, so this overlap does not
       // relax the stale-target guard.
-      const beforeTab = browserWindow ? await readBrowserTab() : undefined;
       const [imageFrame, observed] = await Promise.all([
         captureNativeFrame(reason),
         readNativeElements().catch(() => undefined),
       ]);
-      const afterTab = browserWindow ? await readBrowserTab() : undefined;
+      // The full window observation already identifies the selected tab. Check
+      // that one snapshot-qualified tab item once after capture instead of
+      // making two more full-window UIA walks around the capture.
+      const observedTab = browserWindow && observed ? observedBrowserTab(observed.structure.elements) : undefined;
+      const currentTab = observedTab ? await readBrowserTab(observedTab) : undefined;
       const bounds = imageFrame.windowBounds!;
       const image = { dataUrl: imageFrame.dataUrl, width: imageFrame.width, height: imageFrame.height };
       let controls: CuaStageTargetDescription[] = [];
@@ -2131,9 +2147,11 @@ async function driverInputAction(name: string, args: Record<string, unknown>, fa
         });
         controlsTruncated = observed.structure.truncated;
       }
+      if (observedTab?.identity === currentTab?.identity) expectedBrowserTab = currentTab;
+      else if (browserWindow) expectedBrowserTab = undefined;
       return { frame: { ...imageFrame, controls,
         ...(controlsTruncated ? { controlsTruncated: true as const } : {}),
-      }, ...(observed ? { observed } : {}), ...(beforeTab && beforeTab === afterTab ? { browserTab: beforeTab } : {}) };
+      }, ...(observed ? { observed } : {}), ...(observedTab?.identity === currentTab?.identity && currentTab ? { browserTab: currentTab } : {}) };
     };
     const projectStructure = (frame: Omit<CuaStageWindowFrame, "dataUrl">, observed: Awaited<ReturnType<typeof readNativeElements>>): Omit<CuaStageStructure, "fallbackCapture"> => {
       const bounds = frame.windowBounds!;
@@ -2161,7 +2179,7 @@ async function driverInputAction(name: string, args: Record<string, unknown>, fa
       };
     };
 
-    const rememberVisualFrame = (frame: CuaStageWindowFrame, browserTab?: string): CuaStageWindowFrame => {
+    const rememberVisualFrame = (frame: CuaStageWindowFrame, browserTab?: BrowserTabIdentity): CuaStageWindowFrame => {
       if (!frame.windowBounds || !frame.dataUrl) return frame;
       const id = randomUUID();
       appVisualFrames.delete(observationKey);
@@ -2277,8 +2295,9 @@ async function driverInputAction(name: string, args: Record<string, unknown>, fa
         || (expected?.label !== undefined && normalizedLabel !== expected.label)) return undefined;
       const { structure, elements } = await readNativeElements();
       if (browserWindow && generation) {
-        expectedBrowserTab = observedBrowserTab(generation.values());
-        if (!expectedBrowserTab || expectedBrowserTab !== observedBrowserTab(structure.elements)) return undefined;
+        const generationTab = observedBrowserTab(generation.values());
+        if (!generationTab || generationTab.identity !== observedBrowserTab(structure.elements)?.identity) return undefined;
+        expectedBrowserTab = generationTab;
       }
       const candidates = structure.elements.filter((candidate) => sameNativeControlEpoch(observed, candidate));
       const current = candidates.length === 1 ? candidates[0] : undefined;
