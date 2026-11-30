@@ -141,7 +141,7 @@ export function createDesktopTransport(invoke: Invoke): PillTransport {
       return () => clearInterval(timer);
     },
     async send(text, recipients) {
-      const reply = await invoke("send_message", { text, recipients });
+      const reply = await invoke("send_message", recipients === undefined ? { text } : { text, recipients });
       return typeof reply === "string" ? reply.trim().slice(0, 300) : undefined;
     },
     async selectModel(handle, model, effort) {
