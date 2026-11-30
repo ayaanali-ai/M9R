@@ -708,3 +708,116 @@ where providers do not emit compatible IDs; UI wait-chain capture; owner/admin
 WER LocalDumps configuration; private off-runner PDB retention (the GitHub
 repository is public); and Windows runtime acceptance of delayed effects,
 dictation recovery, process recovery, and cursor CPU/mixed-DPI behavior.
+
+## 2026-11-30 follow-up: the two dominant task-history failures
+
+Source: `docs/TASK_HISTORY_BUG_REPORT_2026-11-30.md`, cross-checked directly
+against the live `~/.m9r/state.json` (455 tasks). This entry covers both of
+that report's §1.1 and §1.2 findings; §1.1 (this section's own earlier
+reference at "broker restarts currently abandon in-flight work outright",
+line ~131) is investigated and deliberately **not** changed, with evidence;
+§1.2 is fixed.
+
+### §1.1 "broker restarted with no live provider turn" (93 occurrences) — investigated, left as-is on purpose
+
+The bug report's suggested fix was a "resume path": on broker restart,
+replay or reattach any task whose `receipt.state` was `dispatched`/
+`provider_received` instead of canceling it, modeled on
+`recoverPendingSnapshots` in `local-store.ts`. That model does not transfer:
+`recoverPendingSnapshots` recovers a **store write** that is idempotent by
+construction (the write either landed or didn't; replaying it is safe). A
+provider turn is not idempotent — replaying it means re-sending the task's
+goal text into a brand-new provider session and letting the model act again.
+
+Two things were checked directly, not assumed:
+
+1. **Is there ever a live process to reattach to?** No.
+   `managed-provider-supervisor.ts`'s `ensureConnection` always creates or
+   restarts a connection through `entry.connection.start(continuation)`; the
+   `entries` map is in-memory and empty on a fresh broker process. There is
+   no cross-process handle to an old provider subprocess, so "reattach"
+   (as opposed to "replay") is not an available operation in this
+   architecture today.
+2. **Is it safe to replay, i.e. does the stored receipt state prove nothing
+   real happened yet?** No. `TaskReceiptState` includes a `"started"` state
+   that would be the natural signal ("the provider began acting, don't
+   touch it"), but a full-codebase search confirms it is never actually
+   written anywhere (`recordTaskReceipt(..., { state: "started" }` has zero
+   call sites) — `dispatched`/`provider_received` is the only state logged
+   for a turn from claim through its entire active execution. Checked
+   against the live store: of the 93 orphaned tasks, 20 have a durable
+   `computerOperations` claim recorded for their task id, and several of
+   those (T301, T390, T504, T620, T626, T636, …) show **dozens of
+   `state: "applied"` real desktop operations** — actual clicks, drags,
+   typed text, and pastes across Notepad/Paint/Sticky Notes/Chrome/
+   Calculator — that executed before the broker died. Replaying those
+   tasks' original goal text into a fresh session would very likely redo
+   already-completed real-world actions.
+
+This matches, with concrete evidence, the reasoning already written into
+the code at `local-store.ts` (`reconcileOrphanedOwnerTasks`, "Cancel the
+abandoned work, not its historical input evidence") and
+`managed-provider-owner.ts:1185-1187` ("A prior broker may have died after
+claiming a task but before the provider acknowledged it... never replay
+them automatically"). The current cancel-and-require-explicit-continuation
+behavior is a deliberate safety choice, not an oversight, and no change was
+made to it. Implementing automatic replay as the bug report describes would
+reintroduce exactly the duplicate real-world-action risk that code was
+written to prevent, and nothing in this codebase currently distinguishes
+(durably, for every tool a provider can call, not just desktop input) "nothing
+happened yet" from "real actions already happened" well enough to automate
+that decision safely. This is left for a product decision backed by live
+testing, not a blind code change.
+
+### §1.2 "task aged out of live delivery... no result was ever recorded" (38 occurrences) — root-caused and fixed
+
+Checked directly against the 36 matching tasks still in the live store
+(the report counted 38 from history; some have since rolled off). The
+report's hypothesis — dispatch-side/provider-startup slowness — does not
+match the data:
+
+- **30 of 36 (83%) had already been successfully delivered** into the
+  recipient's session (`receipt.state` reached `provider_received`, via
+  `claimInboxTasks`'s "prompt" delivery path or the live-session bridge)
+  before the 30-minute aging window elapsed. 29 of those are
+  agent-initiated teammate messages (`a2a`/`replyToTaskId` blocker, edit-
+  confirmation, and handoff-report messages) — conversational deliveries
+  that, by this system's own design, never expect an individual
+  `m9r_result` call; delivery into the recipient's context *is* their whole
+  contract. `retireStaleTasks` was stamping all of them with "aged out of
+  live delivery... no result was ever recorded," which is false (delivery
+  succeeded) and reads as a failure that never occurred.
+- The remaining 6 of 36 genuinely never reached the recipient — 2 because
+  their approval window expired first (correct, if misleadingly worded),
+  and 4 because the recipient's own session never polled its inbox or the
+  task's approval stayed pending through the whole 30-minute window. This
+  is recipient-session/approval-gate inactivity, not provider or session
+  startup latency: measured accepted→delivered gaps for the 30 that *did*
+  get delivered ranged from under 2 seconds to about 18 minutes, and even
+  the slow end is inbox-poll timing, not provider launch time.
+
+**Fix (`src/lib/native/local-store.ts`, `retireStaleTasks`):** the aging-out
+transition now checks whether the task's receipt ever reached
+`provider_received`/`started` (i.e. was actually delivered) before choosing
+its error text. A delivered task is retired with an accurate message ("was
+delivered into the recipient's session, but no individual result was ever
+recorded for it before the delivery window closed"); a task that never
+reached the recipient keeps the original "aged out of live delivery...
+no result was ever recorded" wording, which is accurate for that case. No
+timeout value, retention cap, or retirement schedule was changed —
+lengthening `INBOX_MAX_AGE_MS` was considered and rejected: it would not
+fix the 83% majority (which isn't a timing problem) and it would directly
+work against §1d's already-documented goal of bounding `state.json`
+size/lock-hold time by retiring stale work promptly. Receipt state, retry
+behavior, and every other field this function writes are unchanged; only
+the stored diagnostic text for an already-terminal task was corrected.
+
+**Verification:** `npx tsc --noEmit --allowImportingTsExtensions` passes
+clean. `node --test ./scripts/stale-task-retirement.test.ts` passes all 6
+existing cases (none assert the exact error string, only receipt state and
+stageTiming trimming, so the conditional wording did not need new test
+coverage to stay green). No other file in the repo matches the old message
+text verbatim, so nothing else depended on it. Not run: a live broker
+restart/aging-out reproduction on the installed app (source-only change,
+per this repo's build/install flow — not built or installed as part of
+this pass).

@@ -2877,9 +2877,26 @@ export function createLocalStore(root: string, deps: LocalStoreDeps = {}) {
           // individually reported. Retirement already drops it from live delivery/discovery; leaving its
           // receipt looking like an in-flight turn is misleading once it can no longer ever be resolved.
           // "uncertain" is the same existing state used for a self-reported incomplete outcome.
+          //
+          // The message text must not claim delivery itself failed when it did not. Audited live on
+          // 2026-11-30 against 36 real occurrences of this transition: "provider_received"/"started"
+          // means the recipient's session actually read this task (claimInboxTasks or the live-session
+          // bridge already stamped a "prompt"/"provider-session" receipt event before this ever runs) --
+          // 30 of the 36 had reached that state, and 29 of those were agent-initiated teammate replies
+          // (a2a/replyToTaskId "blocker"/"edit-confirmation"/handoff reports) that never expect an
+          // individual m9r_result in the first place, since delivery into the recipient's context is
+          // their whole contract. The previous wording ("aged out of live delivery... no result was ever
+          // recorded") told the owner delivery never happened, which was false for those; it also made
+          // this look like the same bug as the broker-restart orphan case below, when the data shows a
+          // different cause (a conversational message with no individual result expected, not a stalled
+          // or slow dispatch -- the few that truly never reached the recipient were gated by approval
+          // (expired/pending) or recipient-inbox inactivity, not provider/session startup time).
           if (task.receipt && ["accepted", "dispatched", "provider_received", "started"].includes(task.receipt.state)) {
-            recordTaskReceipt(task, { state: "uncertain", at: atIso, source: "system",
-              error: "This task aged out of live delivery before any result was ever recorded for it." });
+            const delivered = task.receipt.state === "provider_received" || task.receipt.state === "started";
+            const error = delivered
+              ? "This task was delivered into the recipient's session, but no individual result was ever recorded for it before the delivery window closed."
+              : "This task aged out of live delivery before any result was ever recorded for it.";
+            recordTaskReceipt(task, { state: "uncertain", at: atIso, source: "system", error });
           }
           // The raw per-event stageTiming array is live diagnostic detail for a
           // task still in flight; once retired it never serves that purpose
