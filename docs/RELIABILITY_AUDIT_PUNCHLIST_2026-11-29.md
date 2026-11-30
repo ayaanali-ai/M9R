@@ -660,3 +660,48 @@ crash/hang, performance, and clean-install passes. The new dump capture and
 the §1e optimization have source-level checks only; Windows runtime behavior
 and task latency are not yet verified. §P3-9 grounding remains deliberately
 deferred until measured evidence supports revisiting it.
+
+### Installed candidate checkpoint (2026-11-29)
+
+The source-only checkpoint above was subsequently built and installed through
+the locked `BUILD_INSTALL_FLOW.md` path. The candidate gate's full-project
+typecheck and aggregate behavioral suite passed on the final clean source
+checkpoint. A prior sandboxed suite attempt was not treated as acceptance: it
+reported localhost `EACCES` and exposed three real regressions, all fixed in
+separate commits before the successful candidate run:
+
+- `b0a42910` removes a TypeScript constructor parameter property that Node's
+  native strip-only test loader cannot parse.
+- `07cf4d75` preserves structured observation control refs and reconstructs
+  compacted fields losslessly; the previous compaction broke MCP contracts.
+- `e50e26e2` omits an absent `recipients` field instead of serializing it as
+  `undefined`, which had failed a pill-shell test and left its polling interval
+  alive.
+
+Additional commits in the same pass:
+
+- `5b1fbd37` keeps broker error reporting from recursively writing to broken
+  stdio pipes.
+- `ecc97546` bounds dictation stop at 60 seconds while retaining the active
+  recognizer lease until the worker actually finishes or disconnects.
+- `613ae8dd` records Windows sleep/hibernation gaps beside same-process/build
+  overlay hang diagnostics.
+- `4f693799` reconciles the ledger with those changes and the suite findings.
+
+Candidate source commit: `4f69379974252b80099b3afadcc55572636047fd`.
+Runtime build ID: `1119df7aa9c8b4bf45e3dcdfe7e84dc8d4af8fca94d96e8267543b1aaa63dfb8`.
+Installer ZIP SHA-256: `4891869c4e9cb33084d8d8d6bceeff66935032026c7df038d94cc14d53ff07eb`.
+The local-only tag `release-20261129-reliability-candidate-v1` satisfies the
+installer's tag guard and was not pushed. Installation completed; the installer
+reported the managed broker running and the pill started. SHA-256 checks for
+the installed build-info, overlay, engine, broker, and native helper all match
+the candidate runtime. Owner-run live task acceptance, crash/hang reproduction,
+and latency comparison remain outstanding.
+
+The following are still not implemented or verified and are not implied by the
+successful install: SQLite/row-level state migration; full Windows Job Object
+ownership and removal of broad sweepers; provider/stdio call-ID correlation
+where providers do not emit compatible IDs; UI wait-chain capture; owner/admin
+WER LocalDumps configuration; private off-runner PDB retention (the GitHub
+repository is public); and Windows runtime acceptance of delayed effects,
+dictation recovery, process recovery, and cursor CPU/mixed-DPI behavior.
