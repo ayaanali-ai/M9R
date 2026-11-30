@@ -306,6 +306,8 @@ const CODEX_STAND_DOWN = [
  */
 const CODEX_PREFER_M9R_NATIVE = [
   "For any task on this computer -- a web page, a desktop app, opening a URL, clicking, typing, reading a page, searching -- use M9R's own tools (m9r_stage_app / m9r_stage_action / m9r_computer_action / m9r_computer_observe), not your own built-in browser or computer-use tool.",
+  "For a short, known sequence with clear checkpoints, prefer one m9r_computer_program call over one model/tool round trip per click. Keep it bounded, sequential, and stop on ambiguity or uncertain dispatch; do not parallelize desktop actions.",
+  "After a semantic UIA action, use its returned fresh structured observation for the next decision. Do not immediately observe the same window again unless the tree is incomplete, the target changed, or the next decision needs pixels. Request screenshots only when visual evidence is needed; coordinate actions, visual ambiguity, and incomplete-tree recovery still need pixels.",
   "Those M9R tools are visible to the person and to other connected agents; your own built-in browser/computer-use tool is not, and using it instead defeats the point of this connection.",
   "There is no separate m9r_web_* tool anymore -- if a tool by that name is missing, that is expected; use the M9R tools above instead, not your own provider's tool.",
 ].join("\n");

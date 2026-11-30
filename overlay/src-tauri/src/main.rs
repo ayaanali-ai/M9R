@@ -191,9 +191,17 @@ impl IslandRect {
 #[derive(Default)]
 struct NextPill {
     rect: IslandRect,
+    window_x: f64,
+    window_y: f64,
+    scale: f64,
 }
 
-static NEXT: Mutex<NextPill> = Mutex::new(NextPill { rect: IslandRect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 } });
+static NEXT: Mutex<NextPill> = Mutex::new(NextPill {
+    rect: IslandRect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 },
+    window_x: 0.0,
+    window_y: 0.0,
+    scale: 1.0,
+});
 
 // ── One pill at a time ──────────────────────────────────────────────────────────────────────────────────────────
 // The background heartbeat, main-thread window sample, and renderer sample
@@ -312,12 +320,20 @@ fn spawn_heartbeat(app: AppHandle) {
             if app.run_on_main_thread(move || {
                 if let Some(window) = handle.get_webview_window(PILL) {
                     let visible = window.is_visible().ok();
+                    let geometry = window.inner_position().ok().zip(window.scale_factor().ok());
+                    if let Some((origin, scale)) = geometry.as_ref() {
+                        if let Ok(mut next) = NEXT.lock() {
+                            next.window_x = origin.x as f64;
+                            next.window_y = origin.y as f64;
+                            next.scale = *scale;
+                        }
+                    }
                     let cursor_origin = if visible == Some(true) {
-                        window.inner_position().ok().zip(window.scale_factor().ok()).and_then(|(origin, scale)| {
+                        geometry.as_ref().and_then(|(origin, scale)| {
                             let rect = NEXT.lock().ok()?.rect;
                             (rect.w > 0.0 && rect.h > 0.0).then_some((
-                                origin.x as f64 + (rect.x + rect.w / 2.0) * scale,
-                                origin.y as f64 + (rect.y + rect.h) * scale,
+                                origin.x as f64 + (rect.x + rect.w / 2.0) * *scale,
+                                origin.y as f64 + (rect.y + rect.h) * *scale,
                             ))
                         })
                     } else { None };
@@ -382,7 +398,12 @@ fn pill_set_rect(window: WebviewWindow, x: f64, y: f64, width: f64, height: f64)
     let window_height = size.height as f64 / scale;
     let rect = IslandRect::checked(x, y, width, height, window_width, window_height)
         .ok_or_else(|| format!("pill hit area ({x}, {y}, {width}, {height}) is outside the {window_width} × {window_height} logical window at scale {scale}"))?;
-    NEXT.lock().unwrap().rect = rect;
+    let position = window.inner_position().map_err(|e| e.to_string())?;
+    let mut next = NEXT.lock().map_err(|_| "pill hit-area state is unavailable".to_string())?;
+    next.rect = rect;
+    next.window_x = position.x as f64;
+    next.window_y = position.y as f64;
+    next.scale = scale;
     Ok(())
 }
 
@@ -419,15 +440,20 @@ fn spawn_click_through_watcher(app: AppHandle) {
     std::thread::spawn(move || {
         let mut ignoring: Option<bool> = None;
         let mut toggle_failed = false;
+        let Some(window) = app.get_webview_window(PILL) else { return };
         loop {
-            // A 16 ms poll did the same window/cursor queries ~62 times a second even
-            // when the pointer was nowhere near the pill. 50 ms keeps hit testing
-            // responsive while cutting those idle wakeups by about 68%.
+            // Keep the lightweight pointer poll, but avoid three Tauri window queries
+            // on every tick. Geometry is refreshed by pill_set_rect and the heartbeat.
             std::thread::sleep(Duration::from_millis(50));
-            let Some(window) = app.get_webview_window(PILL) else { continue };
-            let rect = NEXT.lock().unwrap().rect;
-            let (Ok(cursor), Ok(pos), Ok(scale)) = (window.cursor_position(), window.inner_position(), window.scale_factor()) else { continue };
-            let inside = rect.hit(HIT_MARGIN, (cursor.x - pos.x as f64) / scale, (cursor.y - pos.y as f64) / scale);
+            let Some((cursor_x, cursor_y)) = cursor_screen_position(&window) else { continue };
+            let Ok(next) = NEXT.lock() else { continue };
+            let scale = next.scale;
+            let inside = scale.is_finite() && scale > 0.0 && next.rect.hit(
+                HIT_MARGIN,
+                (cursor_x - next.window_x) / scale,
+                (cursor_y - next.window_y) / scale,
+            );
+            drop(next);
             if ignoring != Some(!inside) {
                 match window.set_ignore_cursor_events(!inside) {
                     Ok(()) => {
@@ -444,6 +470,23 @@ fn spawn_click_through_watcher(app: AppHandle) {
             }
         }
     });
+}
+
+#[cfg(windows)]
+fn cursor_screen_position(_window: &WebviewWindow) -> Option<(f64, f64)> {
+    use windows::Win32::{Foundation::POINT, UI::WindowsAndMessaging::GetCursorPos};
+    let mut point = POINT::default();
+    // SAFETY: GetCursorPos writes one POINT to the valid stack pointer supplied here.
+    unsafe { GetCursorPos(&mut point) }.ok()?;
+    Some((point.x as f64, point.y as f64))
+}
+
+#[cfg(not(windows))]
+fn cursor_screen_position(window: &WebviewWindow) -> Option<(f64, f64)> {
+    let cursor = window.cursor_position().ok()?;
+    let origin = window.inner_position().ok()?;
+    let scale = window.scale_factor().ok()?;
+    Some((origin.x as f64 + cursor.x * scale, origin.y as f64 + cursor.y * scale))
 }
 
 /// Where the feed lives: `M9R_FEED` (tests and the mock), else `<M9R_HOME or ~/.m9r>/feed.json`.
@@ -1537,9 +1580,14 @@ fn main() {
                 // The one-pill UI is the root of the single canonical frontend bundle.
                 let _ = window.set_ignore_cursor_events(true);
                 place_next_pill(&window, &load_saved(app.handle()));
-                if let (Ok(size), Ok(scale)) = (window.inner_size(), window.scale_factor()) {
+                if let (Ok(size), Ok(scale), Ok(position)) = (window.inner_size(), window.scale_factor(), window.inner_position()) {
                     // The visible lip can receive its first click before WebView reports geometry.
-                    NEXT.lock().unwrap().rect = IslandRect::startup_lip(size.width as f64 / scale);
+                    if let Ok(mut next) = NEXT.lock() {
+                        next.rect = IslandRect::startup_lip(size.width as f64 / scale);
+                        next.window_x = position.x as f64;
+                        next.window_y = position.y as f64;
+                        next.scale = scale;
+                    }
                 }
                 match "http://tauri.localhost/index.html".parse() {
                     Ok(url) => { let _ = window.navigate(url); }
