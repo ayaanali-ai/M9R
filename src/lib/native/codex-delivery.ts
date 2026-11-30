@@ -75,7 +75,7 @@ export async function deliverToCodex(store: LocalStore, taskId: string, deps: De
   const candidate = store.getTask(taskId);
   if (!candidate || candidate.to !== "codex" || candidate.resultSummary) return { state: "skipped", reason: "not a pending Codex task" };
   if (!canQueue(candidate)) return { state: "skipped", reason: "waiting for approval" };
-  const claimed = store.claimCodexDelivery(taskId);
+  const claimed = await store.claimCodexDelivery(taskId);
   if (!claimed) return { state: "skipped", reason: "not eligible or already claimed for delivery" };
   let dispatched = false;
   const guardedDeps: DeliveryDeps = { ...deps, runCodex: async (command, args) => {
@@ -86,11 +86,11 @@ export async function deliverToCodex(store: LocalStore, taskId: string, deps: De
     return await deliverClaimedToCodex(store, taskId, guardedDeps, () => dispatched);
   } catch (error) {
     if (!dispatched && error instanceof DeferredDelivery) {
-      store.setDelivery(taskId, { state: "deferred", threadId: error.sessionId, error: undefined });
+      await store.setDelivery(taskId, { state: "deferred", threadId: error.sessionId, error: undefined });
       return { state: "deferred", reason: error.message };
     }
     const reason = error instanceof Error ? error.message : String(error);
-    store.setDelivery(taskId, { state: dispatched ? "uncertain" : "failed", error: reason });
+    await store.setDelivery(taskId, { state: dispatched ? "uncertain" : "failed", error: reason });
     return { state: "failed", reason };
   }
 }
@@ -117,7 +117,7 @@ async function deliverClaimedToCodex(store: LocalStore, taskId: string, deps: De
   // returned unchanged), so this is safe to call on every delivery attempt, including retries.
   if (task.origin === "human_typed" && !task.logicalContext) {
     const previous = shouldReusePausedTask(task.goal) ? pausedCodexTask(store, taskId, taskCwd) : undefined;
-    const withContext = store.prepareLogicalTaskContext(taskId, previous?.id, isLogicalContinuation(task.goal));
+    const withContext = await store.prepareLogicalTaskContext(taskId, previous?.id, isLogicalContinuation(task.goal));
     if (withContext) task = withContext;
   }
   // Give Codex what managed-provider-owner.ts already gives every other provider: the prior
@@ -141,15 +141,15 @@ async function deliverClaimedToCodex(store: LocalStore, taskId: string, deps: De
     : "") + buildQueueMessage(t);
 
   const attempts = task.delivery?.attempts ?? 1;
-  const fail = (reason: string): DeliveryOutcome => {
-    store.setDelivery(taskId, { state: wasDispatched() ? "uncertain" : "failed", attempts, error: reason });
+  const fail = async (reason: string): Promise<DeliveryOutcome> => {
+    await store.setDelivery(taskId, { state: wasDispatched() ? "uncertain" : "failed", attempts, error: reason });
     return { state: "failed", reason };
   };
   const queueMessageFor = async (sessionId: string): Promise<string | null> => {
     if (!deps.requireTargetIdentity) return queueMessage(task);
     const token = store.identityTokenFor("codex", sessionId);
     if (!token) return null;
-    if (!store.bindTaskToSession(taskId, token)) {
+    if (!await store.bindTaskToSession(taskId, token)) {
       const owner = task.targetSession ?? task.deliveredSession ?? task.delivery?.threadId;
       if ((!owner || owner === sessionId) && sessionHasUnfinishedDelivery(store, "codex", sessionId, taskId)) throw new DeferredDelivery(sessionId);
       throw new Error("This task's session ownership is ambiguous; no additional prompt was pushed.");
@@ -158,7 +158,7 @@ async function deliverClaimedToCodex(store: LocalStore, taskId: string, deps: De
     // context; the real user turn contains only the owner's task (plus, same as
     // the unauthenticated branch above, the owner's own prior-turn continuation
     // data -- never chat transcript or routing explanation).
-    store.setDelivery(taskId, { state: "sending", threadId: sessionId, correlation: "internal-context" });
+    await store.setDelivery(taskId, { state: "sending", threadId: sessionId, correlation: "internal-context" });
     return queueMessage(task);
   };
   const everySession = deps.requireTargetIdentity ? store.sessionsWithIdentity("codex") : store.sessionsFor("codex");
@@ -171,10 +171,10 @@ async function deliverClaimedToCodex(store: LocalStore, taskId: string, deps: De
     if (!message) return fail("The target Codex session has no active M9R token; reconnect it before delivery.");
     const command = deps.resolveCodex();
     if (!command) return fail("The codex command was not found on this machine.");
-    store.setDelivery(taskId, { state: "sending", threadId: linked.sessionId });
+    await store.setDelivery(taskId, { state: "sending", threadId: linked.sessionId });
     const outcome = interpretQueueExit(await deps.runCodex(command, queueArgs(linked.sessionId, message)));
     if (!outcome.ok) return fail(outcome.error ?? "codex queue failed");
-    store.setDelivery(taskId, { state: "queued", attempts, threadId: linked.sessionId, queuedAt: new Date().toISOString(), error: undefined });
+    await store.setDelivery(taskId, { state: "queued", attempts, threadId: linked.sessionId, queuedAt: new Date().toISOString(), error: undefined });
     return { state: "queued", threadId: linked.sessionId };
   }
 
@@ -197,7 +197,7 @@ async function deliverClaimedToCodex(store: LocalStore, taskId: string, deps: De
     : (deps.requireTargetIdentity ? "No Codex session with an active M9R identity is known. Start Codex with M9R enabled so it receives a SessionStart card, then retry." : "No Codex session is known. Start Codex, then retry."));
   if (choice.kind === "ambiguous") return fail(`${choice.sessions.length} Codex sessions are open here and M9R cannot tell which you mean, so it will show at the next prompt in whichever you use. To aim it: m9r-cli sessions, then m9r-cli send @codex --session <id> "..."`);
   // Rule 2: exactly one candidate was just resolved for a sender with a known session: remember it as an auto-link for next time.
-  if (task.fromSession) store.setLink(
+  if (task.fromSession) await store.setLink(
     { handle: task.from, sessionId: task.fromSession, cwd: taskCwd },
     { handle: "codex", sessionId: choice.session.sessionId, cwd: choice.session.cwd },
     "auto",
@@ -209,10 +209,10 @@ async function deliverClaimedToCodex(store: LocalStore, taskId: string, deps: De
   const command = deps.resolveCodex();
   if (!command) return fail("The codex command was not found on this machine.");
 
-  store.setDelivery(taskId, { state: "sending", threadId: endpoint.sessionId });
+  await store.setDelivery(taskId, { state: "sending", threadId: endpoint.sessionId });
   const outcome = interpretQueueExit(await deps.runCodex(command, queueArgs(endpoint.sessionId, message)));
   if (!outcome.ok) return fail(outcome.error ?? "codex queue failed");
-  store.setDelivery(taskId, { state: "queued", attempts, threadId: endpoint.sessionId, queuedAt: new Date().toISOString(), error: undefined });
+  await store.setDelivery(taskId, { state: "queued", attempts, threadId: endpoint.sessionId, queuedAt: new Date().toISOString(), error: undefined });
   return { state: "queued", threadId: endpoint.sessionId };
 }
 
@@ -234,12 +234,12 @@ export async function pushAnswerToCodex(store: LocalStore, taskId: string, deps:
   const message = `${M9R_PUSHED_RESULT_PREFIX}\n\n${task.resultSummary}`;
   const outcome = interpretQueueExit(await deps.runCodex(command, queueArgs(task.fromSession, message)));
   if (!outcome.ok) return { state: "failed", reason: outcome.error ?? "codex queue failed" };
-  store.setAnswerPushed(task.id);
+  await store.setAnswerPushed(task.id);
   return { state: "queued", threadId: task.fromSession };
 }
 
 /** Reads back answers for every pushed task that has none yet. Cheap when nothing is waiting (no file is opened). */
-export function collectCodexResults(store: LocalStore, deps: Pick<DeliveryDeps, "readRolloutTail">): number {
+export async function collectCodexResults(store: LocalStore, deps: Pick<DeliveryDeps, "readRolloutTail">): Promise<number> {
   let collected = 0;
   for (const task of store.awaitingResults("codex")) {
     if (task.delivery?.correlation === "internal-context") continue;
@@ -248,7 +248,7 @@ export function collectCodexResults(store: LocalStore, deps: Pick<DeliveryDeps, 
     const tail = deps.readRolloutTail(threadId);
     if (!tail) continue;
     const result = findQueuedResult(tail, task.id);
-    if (result.seen && task.delivery?.state !== "queued") store.setDelivery(task.id, {
+    if (result.seen && task.delivery?.state !== "queued") await store.setDelivery(task.id, {
       state: "queued", threadId, queuedAt: new Date().toISOString(), error: undefined,
     });
     if (result.done) {
@@ -258,7 +258,7 @@ export function collectCodexResults(store: LocalStore, deps: Pick<DeliveryDeps, 
       // (added 2026-11-01, task-completion-contract.ts) treated every one of
       // these as an unconfirmed outcome -- a Codex answer could never reach
       // "completed", only ever "uncertain", regardless of what it actually said.
-      store.setResult(task.id, resultSummary(task.id, result.message), { status: "completed", remainingWork: [] });
+      await store.setResult(task.id, resultSummary(task.id, result.message), { status: "completed", remainingWork: [] });
       collected += 1;
     }
   }

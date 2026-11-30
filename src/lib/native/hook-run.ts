@@ -170,7 +170,7 @@ export async function runHookRequest(req: HookRequest, runnerEntry: string, base
       if (token && web.primeAgentCursor) void web.primeAgentCursor(token, taskId).catch(() => undefined);
     },
     dispatch: (id) => { if (inProcess) void deliverToCodex(store, id, deps).catch(() => undefined); else spawnDeliveryRunner(runnerEntry, id, env); },
-    collect: () => { collectCodexResults(store, deps); },
+    collect: () => { void collectCodexResults(store, deps).catch(() => undefined); },
     lastAnswer: (i) => lastClaudeAnswer(i, env),
     answerBack: (id) => { if (inProcess) void pushAnswerToCodex(store, id, deps).catch(() => undefined); else spawnDeliveryRunner(runnerEntry, id, env, "answer"); },
   });

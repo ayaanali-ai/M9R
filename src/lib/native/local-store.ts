@@ -449,7 +449,11 @@ export function handleForProvider(provider: string): string {
 // freshly-created lock directory even when no other writer owns it. Keep the
 // lock bounded, but give that OS-level handle handoff enough time to settle.
 const LOCK_WAIT_MS = 10_000;
-const sleepSync = (ms: number) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+// Non-blocking: this suspends only the awaiting async call, not the process's
+// event loop, so a contended lock delays just the one caller waiting on it
+// while every other in-flight request (other HTTP requests, other agents'
+// tool calls, heartbeats) keeps running normally.
+const sleepAsync = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
 
 export interface LocalStoreDeps {
   now?: () => Date;
@@ -529,13 +533,13 @@ export function createLocalStore(root: string, deps: LocalStoreDeps = {}) {
     return { ...state, tasks: state.tasks.map((task) => changed.get(task.id) ?? task) };
   }
 
-  function flushStageTiming(): void {
+  async function flushStageTiming(): Promise<void> {
     if (pendingStageTimingFlush) clearTimeout(pendingStageTimingFlush);
     pendingStageTimingFlush = undefined;
     const count = pendingStageTiming.length;
     if (count === 0) return;
     try {
-      update(() => undefined, undefined, "timing");
+      await update(() => undefined, undefined, "timing");
     } catch {
       // Timing evidence is best-effort. Only an explicit or timer-driven
       // flush drops a failed batch. An ordinary write leaves it for retry.
@@ -543,7 +547,7 @@ export function createLocalStore(root: string, deps: LocalStoreDeps = {}) {
     }
   }
 
-  function acquire(): string {
+  async function acquire(): Promise<string> {
     mkdirSync(root, { recursive: true });
     const deadline = Date.now() + lockWaitMs;
     const nonce = randomUUID();
@@ -591,7 +595,7 @@ export function createLocalStore(root: string, deps: LocalStoreDeps = {}) {
                 throw error;
               }
             }
-            sleepSync(50);
+            await sleepAsync(50);
             continue;
           }
           try {
@@ -613,7 +617,7 @@ export function createLocalStore(root: string, deps: LocalStoreDeps = {}) {
           } catch { /* disappearance or an unknown owner is not permission to steal */ }
           // Age is not evidence of a crash. Never remove another writer's lock.
           if (Date.now() > deadline) throw new Error(`The M9R local store is busy at ${lockPath}. Its lock was preserved; check the recorded owner before recovering a crashed writer.`);
-          sleepSync(15);
+          await sleepAsync(15);
         }
       }
     } finally {
@@ -694,7 +698,7 @@ export function createLocalStore(root: string, deps: LocalStoreDeps = {}) {
   };
 
   /** Retry transient Windows sharing errors, but never replace atomic commit with an in-place copy. */
-  function renameWithRetry(from: string, to: string, waitMs = lockWaitMs): void {
+  async function renameWithRetry(from: string, to: string, waitMs = lockWaitMs): Promise<void> {
     const deadline = Date.now() + Math.max(0, waitMs);
     let lastError: unknown;
     for (let attempt = 0; ; attempt += 1) {
@@ -705,7 +709,7 @@ export function createLocalStore(root: string, deps: LocalStoreDeps = {}) {
           throw localStateCommitError(from, to, error);
         }
         if (Date.now() >= deadline) break;
-        Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, Math.min(250, 25 * (attempt + 1)));
+        await sleepAsync(Math.min(250, 25 * (attempt + 1)));
       }
     }
     throw localStateCommitError(from, to, lastError);
@@ -796,7 +800,7 @@ export function createLocalStore(root: string, deps: LocalStoreDeps = {}) {
     return incoming;
   }
 
-  function recoverPendingSnapshots(): void {
+  async function recoverPendingSnapshots(): Promise<void> {
     const prefix = `${basename(statePath)}.tmp-`;
     const pendingPaths = readdirSync(root).filter((name) => name.startsWith(prefix)).map((name) => join(root, name))
       .sort((a, b) => statSync(a).mtimeMs - statSync(b).mtimeMs || a.localeCompare(b));
@@ -830,7 +834,7 @@ export function createLocalStore(root: string, deps: LocalStoreDeps = {}) {
     if (serializedBytes > maxStateBytes) throw new LocalStateCapacityError(serializedBytes, maxStateBytes);
     const recoveryPath = `${statePath}.tmp-${process.pid}-${randomUUID()}`;
     writeFileSync(recoveryPath, serialized, "utf8");
-    renameWithRetry(recoveryPath, statePath, lockWaitMs);
+    await renameWithRetry(recoveryPath, statePath, lockWaitMs);
     cachedState = undefined;
     cachedStateFingerprint = undefined;
     for (const path of recoveredPaths) {
@@ -839,10 +843,10 @@ export function createLocalStore(root: string, deps: LocalStoreDeps = {}) {
   }
 
   /** Runs `fn` on the state under the lock and writes the result atomically. */
-  function update<T>(fn: (state: StoreState) => T, shouldPersist?: (result: T) => boolean, scope?: "timing" | ReceiptCollection): T {
-    const ownerName = acquire();
+  async function update<T>(fn: (state: StoreState) => T, shouldPersist?: (result: T) => boolean, scope?: "timing" | ReceiptCollection): Promise<T> {
+    const ownerName = await acquire();
     try {
-      recoverPendingSnapshots();
+      await recoverPendingSnapshots();
       const current = readState();
       const timingOnly = scope === "timing";
       const state = timingOnly ? current
@@ -876,7 +880,7 @@ export function createLocalStore(root: string, deps: LocalStoreDeps = {}) {
       // recovery and a future flush cannot count the same batch twice.
       if (includesTiming) takePendingStageTiming(pendingCount);
       writeFileSync(tmp, serialized, "utf8");
-      renameWithRetry(tmp, statePath, lockWaitMs);
+      await renameWithRetry(tmp, statePath, lockWaitMs);
       if (!includesTiming) takePendingStageTiming(pendingCount);
       // Never reuse a pre-write snapshot, even if filesystem timestamps collide.
       cachedState = undefined;
@@ -892,7 +896,7 @@ export function createLocalStore(root: string, deps: LocalStoreDeps = {}) {
   function updateReceipts<K extends ReceiptCollection, T>(
     collection: K,
     fn: (state: Pick<StoreState, K>, hasTask: (taskId: string) => boolean) => T,
-  ): T {
+  ): Promise<T> {
     return update((state) => fn(state, (taskId) => state.tasks.some((task) => task.id === taskId)), undefined, collection);
   }
 
@@ -983,17 +987,17 @@ export function createLocalStore(root: string, deps: LocalStoreDeps = {}) {
     },
 
     /** Atomically publish provider compatibility state under the same lock as tasks and bindings. */
-    saveProviderUpdateState(next: ProviderUpdateState): void {
+    saveProviderUpdateState(next: ProviderUpdateState): Promise<void> {
       const normalized = normalizeProviderUpdateState(next);
-      update((state) => { state.providerUpdates = normalized.providers; });
+      return update((state) => { state.providerUpdates = normalized.providers; });
     },
 
     /** Adds a line to the activity log shown as "Recent" on the pill. */
-    noteEvent(kind: EventRecord["kind"], text: string, taskId?: string): void {
-      update((s) => { pushEvent(s, { kind, text, ...(taskId ? { taskId } : {}) }); });
+    noteEvent(kind: EventRecord["kind"], text: string, taskId?: string): Promise<void> {
+      return update((s) => { pushEvent(s, { kind, text, ...(taskId ? { taskId } : {}) }); });
     },
 
-    registerEndpoint(input: { provider: string; sessionId?: string; cwd?: string; /** When it was really last active (from a file); default is now. */ seenAt?: string }): EndpointRecord {
+    registerEndpoint(input: { provider: string; sessionId?: string; cwd?: string; /** When it was really last active (from a file); default is now. */ seenAt?: string }): Promise<EndpointRecord> {
       const handle = handleForProvider(input.provider);
       return update((s) => {
         const previous = s.endpoints[handle];
@@ -1109,7 +1113,7 @@ export function createLocalStore(root: string, deps: LocalStoreDeps = {}) {
     },
 
     /** Atomically claims one generic computer-use mutation before it reaches a non-stage backend. */
-    claimComputerOperation(input: ComputerOperationInput): StageOperationClaim {
+    claimComputerOperation(input: ComputerOperationInput): Promise<StageOperationClaim> {
       const handle = normalizeHandle(input.handle);
       if (!handle || !input.sessionId || input.sessionId.length > 512
         || !input.targetId || input.targetId.length > 512
@@ -1137,7 +1141,7 @@ export function createLocalStore(root: string, deps: LocalStoreDeps = {}) {
     },
 
     /** Only a response explicitly proving no dispatch may release a generic receipt claim. */
-    releaseComputerOperation(input: ComputerOperationInput): boolean {
+    releaseComputerOperation(input: ComputerOperationInput): Promise<boolean> {
       const key = computerOperationKey(input);
       return updateReceipts("computerOperations", (s) => {
         const record = s.computerOperations.find((candidate) => candidate.key === key);
@@ -1148,7 +1152,7 @@ export function createLocalStore(root: string, deps: LocalStoreDeps = {}) {
     },
 
     /** A completed or ambiguous operation is terminal for replay purposes; recovery must observe, not redispatch. */
-    settleComputerOperation(input: ComputerOperationInput & { state: "applied" | "uncertain" }): boolean {
+    settleComputerOperation(input: ComputerOperationInput & { state: "applied" | "uncertain" }): Promise<boolean> {
       const key = computerOperationKey(input);
       return updateReceipts("computerOperations", (s) => {
         const record = s.computerOperations.find((candidate) => candidate.key === key);
@@ -1170,7 +1174,7 @@ export function createLocalStore(root: string, deps: LocalStoreDeps = {}) {
     },
 
     /** Persist one broker-owned mutation lease state without dispatching anything. */
-    recordMutationReceipt(input: MutationReceiptInput): MutationReceiptRecord {
+    recordMutationReceipt(input: MutationReceiptInput): Promise<MutationReceiptRecord> {
       const runId = input.runId.trim();
       const branchId = input.branchId.trim();
       const agentId = input.agentId.trim();
@@ -1222,7 +1226,7 @@ export function createLocalStore(root: string, deps: LocalStoreDeps = {}) {
     },
 
     /** Atomically reserve an operation and refuse any unresolved claim on its surface. */
-    claimMutationReceipt(input: Omit<MutationReceiptInput, "status">): MutationReceiptClaimResult {
+    claimMutationReceipt(input: Omit<MutationReceiptInput, "status">): Promise<MutationReceiptClaimResult> {
       const claim: MutationReceiptInput = { ...input, status: "claimed" };
       const runId = claim.runId.trim();
       const branchId = claim.branchId.trim();
@@ -1269,7 +1273,7 @@ export function createLocalStore(root: string, deps: LocalStoreDeps = {}) {
     },
 
     /** Mark claims on one surface reconciled only after a fresh target observation. */
-    reconcileMutationSurface(surfaceId: string, surfaceRevision: number): number {
+    reconcileMutationSurface(surfaceId: string, surfaceRevision: number): Promise<number> {
       const normalizedSurfaceId = surfaceId.trim();
       if (!/^[A-Za-z0-9][A-Za-z0-9._:%-]{0,127}$/.test(normalizedSurfaceId)
         || !Number.isSafeInteger(surfaceRevision) || surfaceRevision < 0) {
@@ -1296,7 +1300,7 @@ export function createLocalStore(root: string, deps: LocalStoreDeps = {}) {
     },
 
     /** Remove only a claimed receipt that provably never dispatched; terminal receipts are never removed. */
-    removeMutationReceipt(input: Pick<MutationReceiptInput, "runId" | "branchId" | "agentId" | "surfaceId" | "operationId">): boolean {
+    removeMutationReceipt(input: Pick<MutationReceiptInput, "runId" | "branchId" | "agentId" | "surfaceId" | "operationId">): Promise<boolean> {
       const key = mutationReceiptKey(input);
       return updateReceipts("mutationReceipts", (s) => {
         const record = s.mutationReceipts.find((candidate) => candidate.key === key);
@@ -1312,7 +1316,7 @@ export function createLocalStore(root: string, deps: LocalStoreDeps = {}) {
     },
 
     /** A typed pre-dispatch refusal may release its claim; ambiguous input never does. */
-    releaseStageOperation(input: StageOperationInput): boolean {
+    releaseStageOperation(input: StageOperationInput): Promise<boolean> {
       const key = stageOperationKey(input);
       return updateReceipts("stageOperations", (s) => {
         const record = s.stageOperations.find((candidate) => candidate.key === key);
@@ -1323,7 +1327,7 @@ export function createLocalStore(root: string, deps: LocalStoreDeps = {}) {
     },
 
     /** Atomically claims an operation before OS input is sent; the same request cannot be replayed. */
-    claimStageOperation(input: StageOperationInput): StageOperationClaim {
+    claimStageOperation(input: StageOperationInput): Promise<StageOperationClaim> {
       const handle = normalizeHandle(input.handle);
       if (!handle || !input.sessionId || !/^T[0-9]{1,12}$/.test(input.taskId)
         || !/^[a-zA-Z0-9._:-]{1,128}$/.test(input.operationId) || !/^[a-f0-9]{64}$/.test(input.fingerprint)) {
@@ -1351,7 +1355,7 @@ export function createLocalStore(root: string, deps: LocalStoreDeps = {}) {
     },
 
     /** Records whether a claimed input returned or became ambiguous after dispatch. */
-    settleStageOperation(input: StageOperationInput & { state: "applied" | "uncertain" }): boolean {
+    settleStageOperation(input: StageOperationInput & { state: "applied" | "uncertain" }): Promise<boolean> {
       const key = stageOperationKey(input);
       return updateReceipts("stageOperations", (s) => {
         const record = s.stageOperations.find((candidate) => candidate.key === key);
@@ -1404,7 +1408,10 @@ export function createLocalStore(root: string, deps: LocalStoreDeps = {}) {
       // without its closing evidence for the full debounce window.
       if (event.phase === "completion" || event.phase === "stop") {
         if (pendingStageTimingFlush) { clearTimeout(pendingStageTimingFlush); pendingStageTimingFlush = undefined; }
-        flushStageTiming();
+        // Fire-and-forget: recordStageTiming stays synchronous (telemetry must
+        // never alter a caller's control flow), and flushStageTiming() already
+        // swallows its own failures by re-queuing the batch for later retry.
+        void flushStageTiming();
         return true;
       }
       pendingStageTimingFlush ??= setTimeout(flushStageTiming, STAGE_TIMING_FLUSH_MS);
@@ -1415,15 +1422,15 @@ export function createLocalStore(root: string, deps: LocalStoreDeps = {}) {
     /** Force any buffered stage-timing events to disk now. Tests and callers
      * that need to read timing evidence immediately after recording it (task-log,
      * synchronous assertions) should call this instead of waiting out the debounce. */
-    flushStageTiming(): void {
+    flushStageTiming(): Promise<void> {
       if (pendingStageTimingFlush) { clearTimeout(pendingStageTimingFlush); pendingStageTimingFlush = undefined; }
-      flushStageTiming();
+      return flushStageTiming();
     },
 
     /** Associate an execution with the verified owner-runtime build without storing provider credentials or prompts. */
-    recordTaskRuntimeBuild(taskId: string, buildId: string): boolean {
+    recordTaskRuntimeBuild(taskId: string, buildId: string): Promise<boolean> {
       const normalizedBuildId = buildId.trim().toLowerCase();
-      if (!/^[a-f0-9]{64}$/.test(normalizedBuildId)) return false;
+      if (!/^[a-f0-9]{64}$/.test(normalizedBuildId)) return Promise.resolve(false);
       return update((s) => {
         const task = s.tasks.find((candidate) => candidate.id === taskId);
         if (!task) return false;
@@ -1434,7 +1441,7 @@ export function createLocalStore(root: string, deps: LocalStoreDeps = {}) {
     },
 
     /** Same idempotency key for the same recipient returns the existing task, so a repeated send delivers once. */
-    addTask(input: NewTaskInput): { task: Task; created: boolean; existingBroadcastAssignment?: boolean } {
+    addTask(input: NewTaskInput): Promise<{ task: Task; created: boolean; existingBroadcastAssignment?: boolean }> {
       const scopedCwd = projectCwd(root, input.cwd);
       const { cwd: _ignoredInstallCwd, ...inputWithoutCwd } = input;
       const normalizedInput = {
@@ -1502,9 +1509,9 @@ export function createLocalStore(root: string, deps: LocalStoreDeps = {}) {
     },
 
     /** Records that these tasks were shown to their target; the first time only. */
-    markDelivered(ids: readonly string[], sessionId?: string): void {
-      if (ids.length === 0) return;
-      update((s) => {
+    markDelivered(ids: readonly string[], sessionId?: string): Promise<void> {
+      if (ids.length === 0) return Promise.resolve();
+      return update((s) => {
         for (const id of ids) {
           const t = s.tasks.find((x) => x.id === id);
           if (!t || t.retiredAt) continue;
@@ -1544,14 +1551,14 @@ export function createLocalStore(root: string, deps: LocalStoreDeps = {}) {
       return readState().tasks.filter((t) => normalizeHandle(t.to) === normalizedHandle && t.deliveredAt && !t.resultSummary && (!(t.targetSession ?? t.deliveredSession) || (t.targetSession ?? t.deliveredSession) === sessionId) && Date.parse(t.deliveredAt) >= cutoff);
     },
 
-    setAnswerPushed(id: string): void {
-      update((s) => { const t = s.tasks.find((x) => x.id === id); if (t) t.answerPushedAt = now().toISOString(); });
+    setAnswerPushed(id: string): Promise<void> {
+      return update((s) => { const t = s.tasks.find((x) => x.id === id); if (t) t.answerPushedAt = now().toISOString(); });
     },
 
     /** Issues (or, for the same session, re-issues) an identity token. Old tokens for the SAME session are revoked, so a
      * session that starts again never has two live tokens. Active identities are never evicted by age/count; only
      * revoked history is bounded. Silently dropping an active credential makes a still-running agent unauthenticatable. */
-    issueIdentity(handle: string, provider: string, sessionId: string): IdentityToken {
+    issueIdentity(handle: string, provider: string, sessionId: string): Promise<IdentityToken> {
       return update((s) => {
         const at = now().toISOString();
         for (const t of s.identities) if (t.sessionId === sessionId && !t.revokedAt) t.revokedAt = at;
@@ -1597,10 +1604,10 @@ export function createLocalStore(root: string, deps: LocalStoreDeps = {}) {
      * process configuration, so the provider never needs to carry a token in
      * prompt text. A recorded revocation is authoritative and is never undone.
      */
-    ensureManagedIdentityCredential(provider: string, sessionId: string): { identity: VerifiedIdentity; token: string } | null {
+    ensureManagedIdentityCredential(provider: string, sessionId: string): Promise<{ identity: VerifiedIdentity; token: string } | null> {
       const normalizedProvider = provider.trim();
       const exactSession = sessionId.trim();
-      if (!normalizedProvider || !exactSession) return null;
+      if (!normalizedProvider || !exactSession) return Promise.resolve(null);
       return update((s) => {
         const matches = s.identities.filter((item) => item.sessionId === exactSession
           && sameConnectionProvider(item.provider, normalizedProvider));
@@ -1633,7 +1640,7 @@ export function createLocalStore(root: string, deps: LocalStoreDeps = {}) {
     },
 
     /** Bind direct delivery to one verified provider session before the provider receives its plain task. */
-    bindTaskToSession(id: string, token: string): boolean {
+    bindTaskToSession(id: string, token: string): Promise<boolean> {
       return update((s) => {
         const identity = s.identities.find((item) => item.token === token && !item.revokedAt);
         const task = s.tasks.find((item) => item.id === id);
@@ -1660,7 +1667,7 @@ export function createLocalStore(root: string, deps: LocalStoreDeps = {}) {
     },
 
     /** Atomically assign one explicitly deferred owner task to the configured resident provider worker. */
-    claimProviderDelivery(id: string, token: string, expected: { handle: string; provider: string; cwd: string }): Task | undefined {
+    claimProviderDelivery(id: string, token: string, expected: { handle: string; provider: string; cwd: string }): Promise<Task | undefined> {
       return update((s) => {
         const identity = s.identities.find((item) => item.token === token && !item.revokedAt);
         const task = s.tasks.find((item) => item.id === id);
@@ -1728,8 +1735,8 @@ export function createLocalStore(root: string, deps: LocalStoreDeps = {}) {
     },
 
     /** Ends a session's token early (the person revoked it from the pill, or the session closed). */
-    revokeIdentity(sessionId: string): void {
-      update((s) => {
+    revokeIdentity(sessionId: string): Promise<void> {
+      return update((s) => {
         const at = now().toISOString();
         for (const t of s.identities) if (t.sessionId === sessionId && !t.revokedAt) t.revokedAt = at;
         // A revoked provider session can never authenticate an MCP transport again. Remove its
@@ -1744,7 +1751,7 @@ export function createLocalStore(root: string, deps: LocalStoreDeps = {}) {
      * session are idempotent and refresh the provider parent PID, so an MCP worker can be
      * replaced without rotating a user-facing credential or selecting a different session.
      */
-    issueConnectionClaim(input: ConnectionClaimInput): ConnectionClaim {
+    issueConnectionClaim(input: ConnectionClaimInput): Promise<ConnectionClaim> {
       const handle = normalizeHandle(input.handle);
       const provider = input.provider.trim();
       if (!handle || !provider || !input.sessionId) throw new Error("A connection claim needs a provider, handle, and session.");
@@ -1808,14 +1815,14 @@ export function createLocalStore(root: string, deps: LocalStoreDeps = {}) {
      * a conversation selector. This is called only from a trusted prompt hook
      * after that exact session has an active identity and private claim.
      */
-    beginProviderTurn(input: { provider: string; sessionId: string; turnId?: string; cwd?: string; processId: number }): boolean {
+    beginProviderTurn(input: { provider: string; sessionId: string; turnId?: string; cwd?: string; processId: number }): Promise<boolean> {
       const provider = input.provider.trim();
       const sessionId = input.sessionId.trim();
       const handle = handleForProvider(provider);
       const turnId = input.turnId?.trim();
       if (!provider || !sessionId || sessionId.length > 256 || /[\u0000-\u001f\u007f]/.test(sessionId)
         || (turnId !== undefined && (!turnId || turnId.length > 256 || /[\u0000-\u001f\u007f]/.test(turnId)))
-        || !validConnectionProcessId(input.processId)) return false;
+        || !validConnectionProcessId(input.processId)) return Promise.resolve(false);
       return update((s) => {
         const at = now();
         const cwd = normalizeSessionFolder(projectCwd(root, input.cwd));
@@ -1854,13 +1861,13 @@ export function createLocalStore(root: string, deps: LocalStoreDeps = {}) {
     },
 
     /** Ends only the exact turn named by a trusted provider Stop event. */
-    endProviderTurn(input: { provider: string; sessionId: string; turnId?: string; processId: number }): void {
+    endProviderTurn(input: { provider: string; sessionId: string; turnId?: string; processId: number }): Promise<void> {
       const provider = input.provider.trim();
       const handle = handleForProvider(provider);
       const turnId = input.turnId?.trim();
       if (!provider || !input.sessionId || !validConnectionProcessId(input.processId)
-        || (input.turnId !== undefined && (!turnId || turnId.length > 256 || /[\u0000-\u001f\u007f]/.test(turnId)))) return;
-      update((s) => {
+        || (input.turnId !== undefined && (!turnId || turnId.length > 256 || /[\u0000-\u001f\u007f]/.test(turnId)))) return Promise.resolve();
+      return update((s) => {
         s.activeProviderTurns = s.activeProviderTurns.filter((turn) => !(turn.sessionId === input.sessionId
           && turn.processId === input.processId
           && (turnId === undefined || turn.turnId === turnId)
@@ -1874,11 +1881,12 @@ export function createLocalStore(root: string, deps: LocalStoreDeps = {}) {
      * It never chooses by most-recent timestamp: overlapping turns on the same
      * shared MCP host are ambiguous until the exact Stop hook closes one.
      */
-    bindActiveProviderTurn(expected: { provider: string; processId: number }):
+    bindActiveProviderTurn(expected: { provider: string; processId: number }): Promise<
       | { status: "none" | "ambiguous" | "unavailable" }
-      | { status: "resolved"; binding: ConnectionBinding } {
+      | { status: "resolved"; binding: ConnectionBinding }
+    > {
       const provider = expected.provider.trim();
-      if (!provider || !validConnectionProcessId(expected.processId)) return { status: "unavailable" };
+      if (!provider || !validConnectionProcessId(expected.processId)) return Promise.resolve({ status: "unavailable" });
       return update((s) => {
         const at = now();
         const atMs = at.getTime();
@@ -1931,7 +1939,7 @@ export function createLocalStore(root: string, deps: LocalStoreDeps = {}) {
     },
 
     /** Binds an explicit private claim. Once bound, worker restarts reuse the same binding idempotently. */
-    bindConnectionClaim(claimId: string, expected: BindConnectionInput = {}): ConnectionBinding | null {
+    bindConnectionClaim(claimId: string, expected: BindConnectionInput = {}): Promise<ConnectionBinding | null> {
       return update((s) => {
         const claim = s.connectionClaims.find((candidate) => candidate.claimId === claimId);
         if (!claim) return null;
@@ -1964,7 +1972,7 @@ export function createLocalStore(root: string, deps: LocalStoreDeps = {}) {
      * Resolves the one claim owned by a provider parent process. Multiple matching sessions
      * fail closed; M9R must never guess after a stale or duplicated runtime is present.
      */
-    bindConnectionForProcess(expected: BindConnectionInput): ConnectionBinding | null {
+    bindConnectionForProcess(expected: BindConnectionInput): Promise<ConnectionBinding | null> {
       return update((s) => {
         const provider = expected.provider?.trim();
         const processId = expected.processId;
@@ -2119,12 +2127,12 @@ export function createLocalStore(root: string, deps: LocalStoreDeps = {}) {
      * supplied) one explicit session id. Ambiguous or explicitly revoked
      * sessions remain fail-closed. Identity and claim values stay private.
      */
-    recoverProviderConnection(input: {
+    async recoverProviderConnection(input: {
       provider: string;
       cwd?: string;
       sessionId?: string;
       processId?: number;
-    }): ConnectionBinding | null {
+    }): Promise<ConnectionBinding | null> {
       const provider = input.provider.trim();
       if (!provider) return null;
       const handle = handleForProvider(provider);
@@ -2148,10 +2156,10 @@ export function createLocalStore(root: string, deps: LocalStoreDeps = {}) {
       // Each operation is atomic and idempotent. A racing worker either sees
       // the identity/claim just published or fails the same one-candidate
       // check; it never receives a guessed token or a second assignment.
-      this.registerEndpoint({ provider, sessionId: session.sessionId, cwd: folder, seenAt: new Date(at).toISOString() });
-      if (!this.identityTokenFor(handle, session.sessionId)) this.issueIdentity(handle, provider, session.sessionId);
+      await this.registerEndpoint({ provider, sessionId: session.sessionId, cwd: folder, seenAt: new Date(at).toISOString() });
+      if (!this.identityTokenFor(handle, session.sessionId)) await this.issueIdentity(handle, provider, session.sessionId);
       try {
-        this.issueConnectionClaim({ handle, provider, sessionId: session.sessionId, cwd: folder, ownerProcessId: input.processId });
+        await this.issueConnectionClaim({ handle, provider, sessionId: session.sessionId, cwd: folder, ownerProcessId: input.processId });
       } catch {
         return null;
       }
@@ -2170,12 +2178,12 @@ export function createLocalStore(root: string, deps: LocalStoreDeps = {}) {
      * week. This path therefore never chooses among stored sessions and never
      * accepts a project-wide or provider-wide fallback.
      */
-    reconcileLiveProviderConnection(input: {
+    async reconcileLiveProviderConnection(input: {
       provider: string;
       sessionId: string;
       cwd?: string;
       processId?: number;
-    }): ConnectionBinding | null {
+    }): Promise<ConnectionBinding | null> {
       const provider = input.provider.trim();
       const sessionId = input.sessionId.trim();
       if (!provider || !sessionId) return null;
@@ -2199,15 +2207,15 @@ export function createLocalStore(root: string, deps: LocalStoreDeps = {}) {
         && (input.processId === undefined || binding.ownerProcessId === input.processId));
       if (existing) return existing;
 
-      this.registerEndpoint({ provider, sessionId, ...(input.cwd ? { cwd: input.cwd } : {}) });
-      if (!this.identityTokenFor(handle, sessionId)) this.issueIdentity(handle, provider, sessionId);
+      await this.registerEndpoint({ provider, sessionId, ...(input.cwd ? { cwd: input.cwd } : {}) });
+      if (!this.identityTokenFor(handle, sessionId)) await this.issueIdentity(handle, provider, sessionId);
       let claim: ConnectionClaim;
       try {
         // This is a live provider observation, not a continuation guess. The
         // exact session id and current process are the ownership proof. Bind
         // the claim we just reconciled; provider-wide lookup can otherwise
         // return another active session's durable binding.
-        claim = this.issueConnectionClaim({
+        claim = await this.issueConnectionClaim({
           handle,
           provider,
           sessionId,
@@ -2218,7 +2226,7 @@ export function createLocalStore(root: string, deps: LocalStoreDeps = {}) {
         return null;
       }
       if (claim.sessionId !== sessionId) return null;
-      const binding = this.bindConnectionClaim(claim.claimId, {
+      const binding = await this.bindConnectionClaim(claim.claimId, {
         provider,
         ...(input.processId !== undefined ? { processId: input.processId } : {}),
       });
@@ -2277,7 +2285,7 @@ export function createLocalStore(root: string, deps: LocalStoreDeps = {}) {
     },
 
     /** Creates or replaces the one link a session may have with a given partner agent. */
-    setLink(aInput: SessionRef, bInput: SessionRef, origin: "auto" | "picked"): SessionLink {
+    setLink(aInput: SessionRef, bInput: SessionRef, origin: "auto" | "picked"): Promise<SessionLink> {
       return update((s) => {
         const at = now().toISOString();
         const a = projectSessionRef(root, aInput);
@@ -2296,15 +2304,15 @@ export function createLocalStore(root: string, deps: LocalStoreDeps = {}) {
       });
     },
 
-    removeLink(id: string): void {
-      update((s) => { s.links = s.links.filter((l) => l.id !== id); });
+    removeLink(id: string): Promise<void> {
+      return update((s) => { s.links = s.links.filter((l) => l.id !== id); });
     },
 
     allLinks(): SessionLink[] {
       return readState().links;
     },
 
-    addRule(input: { from: string; to: string; ttlMs: number; note?: string }): StandingRule {
+    addRule(input: { from: string; to: string; ttlMs: number; note?: string }): Promise<StandingRule> {
       return update((s) => {
         const created = now();
         const rule: StandingRule = { id: `R${s.nextRuleNo}`, from: input.from, to: input.to, createdAt: created.toISOString(), expiresAt: new Date(created.getTime() + input.ttlMs).toISOString(), note: input.note };
@@ -2315,7 +2323,7 @@ export function createLocalStore(root: string, deps: LocalStoreDeps = {}) {
       });
     },
 
-    revokeRule(id: string): boolean {
+    revokeRule(id: string): Promise<boolean> {
       return update((s) => {
         const before = s.rules.length;
         s.rules = s.rules.filter((r) => r.id !== id);
@@ -2330,9 +2338,9 @@ export function createLocalStore(root: string, deps: LocalStoreDeps = {}) {
     },
 
     /** Lets pending approvals older than the limit lapse. Cheap when nothing is pending. */
-    sweepExpired(ttlMs?: number): string[] {
+    sweepExpired(ttlMs?: number): Promise<string[]> {
       const current = readState();
-      if (!current.tasks.some((t) => t.approval === "pending")) return [];
+      if (!current.tasks.some((t) => t.approval === "pending")) return Promise.resolve([]);
       return update((s) => {
         const ids = lapsedPending(s.tasks, now(), ttlMs);
         for (const id of ids) {
@@ -2367,7 +2375,7 @@ export function createLocalStore(root: string, deps: LocalStoreDeps = {}) {
     },
 
     /** Persist one validated task context atomically; never evict active coordination state silently. */
-    setMultiplayerTaskContext(value: unknown): TaskContext {
+    setMultiplayerTaskContext(value: unknown): Promise<TaskContext> {
       const context = taskContextSchema.parse(value);
       return update((s) => {
         if (!Object.hasOwn(s.multiplayerTaskContexts, context.taskId)
@@ -2384,7 +2392,7 @@ export function createLocalStore(root: string, deps: LocalStoreDeps = {}) {
     },
 
     /** Trusted provider adapter evidence, once per dispatch; never model-authored task text. */
-    recordTaskProviderUsage(id: string, sample: TaskProviderUsageSample): boolean {
+    recordTaskProviderUsage(id: string, sample: TaskProviderUsageSample): Promise<boolean> {
       if (!/^[A-Za-z0-9._:-]{1,128}$/.test(sample.dispatchId) || !/^[A-Za-z0-9_-]{1,80}$/.test(sample.provider)
         || !Number.isFinite(Date.parse(sample.recordedAt)) || (sample.providerReportedCostUsd !== null
           && (!Number.isFinite(sample.providerReportedCostUsd) || sample.providerReportedCostUsd < 0))) throw new Error("Invalid provider usage evidence.");
@@ -2517,12 +2525,12 @@ export function createLocalStore(root: string, deps: LocalStoreDeps = {}) {
      * Existing known-provider assignments are migrated once to the approved fixed color; this
      * prevents an older local state file from silently preserving the previous rotating palette.
      */
-    colorFor(handle: string): string {
+    colorFor(handle: string): Promise<string> {
       const normalized = normalizeHandle(handle);
       const fixed = CURSOR_BRAND_COLORS[normalized];
       // Rendering an existing assignment must not acquire a write lock or rewrite state.
       const assigned = readState().cursorColors[normalized];
-      if (assigned && (!fixed || assigned === fixed)) return assigned;
+      if (assigned && (!fixed || assigned === fixed)) return Promise.resolve(assigned);
       return update((s) => {
         const existing = s.cursorColors[normalized];
         if (fixed) {
@@ -2605,10 +2613,10 @@ export function createLocalStore(root: string, deps: LocalStoreDeps = {}) {
      * The store lock covers ownership checks, delivery receipt, and cursor movement so concurrent
      * hooks or MCP inbox calls cannot hand the same task to two sessions.
      */
-    claimInboxTasks(handle: string, sessionId: string, ids: readonly string[], cwd?: string): Task[] {
-      if (!sessionId || ids.length === 0) return [];
+    claimInboxTasks(handle: string, sessionId: string, ids: readonly string[], cwd?: string): Promise<Task[]> {
+      if (!sessionId || ids.length === 0) return Promise.resolve([]);
       const wanted = new Set(ids.slice(0, 50));
-      if (wanted.size === 0) return [];
+      if (wanted.size === 0) return Promise.resolve([]);
       const normalizedHandle = normalizeHandle(handle);
       const folder = projectCwd(root, cwd);
       return update((s) => {
@@ -2680,7 +2688,7 @@ export function createLocalStore(root: string, deps: LocalStoreDeps = {}) {
       });
     },
 
-    setApproval(id: string, approval: Approval): Task | undefined {
+    setApproval(id: string, approval: Approval): Promise<Task | undefined> {
       return update((s) => {
         const t = s.tasks.find((x) => x.id === id);
         if (t) {
@@ -2707,7 +2715,7 @@ export function createLocalStore(root: string, deps: LocalStoreDeps = {}) {
     },
 
     /** Claim before any asynchronous provider work. An uncertain send must be reconciled, never replayed. */
-    claimCodexDelivery(id: string): Task | undefined {
+    claimCodexDelivery(id: string): Promise<Task | undefined> {
       return update((s) => {
         const task = s.tasks.find((item) => item.id === id);
         if (!task || task.to !== "codex" || task.resultSummary || task.deliveredAt || task.receipt?.state === "completed" || task.receipt?.state === "uncertain" || task.receipt?.state === "canceled" || task.receipt?.state === "paused" || !canQueue(task)
@@ -2738,7 +2746,7 @@ export function createLocalStore(root: string, deps: LocalStoreDeps = {}) {
     },
 
     /** Records how far native delivery got (queued, failed, done); attempts are counted for the ledger. */
-    setDelivery(id: string, patch: Partial<TaskDelivery> & Pick<TaskDelivery, "state">): Task | undefined {
+    setDelivery(id: string, patch: Partial<TaskDelivery> & Pick<TaskDelivery, "state">): Promise<Task | undefined> {
       return update((s) => {
         const t = s.tasks.find((x) => x.id === id);
         if (!t) return undefined;
@@ -2800,7 +2808,7 @@ export function createLocalStore(root: string, deps: LocalStoreDeps = {}) {
     },
 
     /** Called once before this broker starts providers. Close abandoned work without replaying input. */
-    reconcileOrphanedOwnerTasks(handles: string[]): number {
+    reconcileOrphanedOwnerTasks(handles: string[]): Promise<number> {
       const recipients = new Set(handles.map(normalizeHandle));
       return update((s) => {
         let changed = 0;
@@ -2831,7 +2839,7 @@ export function createLocalStore(root: string, deps: LocalStoreDeps = {}) {
       });
     },
 
-    retireStaleTasks(maxAgeMs = inboxMaxAgeMs()): number {
+    retireStaleTasks(maxAgeMs = inboxMaxAgeMs()): Promise<number> {
       if (!Number.isFinite(maxAgeMs) || maxAgeMs < 1) throw new Error("Invalid stale-task age.");
       return update((s) => {
         const at = now();
@@ -2907,7 +2915,7 @@ export function createLocalStore(root: string, deps: LocalStoreDeps = {}) {
      * This never retries or guesses a recipient: it only fences an old
      * `sending` claim as uncertain so the owner must inspect it explicitly.
      */
-    reconcileStaleDeliveries(maxAgeMs = 60_000): number {
+    reconcileStaleDeliveries(maxAgeMs = 60_000): Promise<number> {
       if (!Number.isFinite(maxAgeMs) || maxAgeMs < 1) throw new Error("Invalid stale-delivery age.");
       return update((s) => {
         const nowMs = now().getTime();
@@ -2942,7 +2950,7 @@ export function createLocalStore(root: string, deps: LocalStoreDeps = {}) {
     },
 
     /** Atomically claims one OpenCode task so independent pollers cannot inject the same turn twice. */
-    claimOpenCodeTask(id: string, input: { sessionId: string; identityToken: string; cwd?: string; activeWindowMs: number; maxAgeMs: number }): Task | undefined {
+    claimOpenCodeTask(id: string, input: { sessionId: string; identityToken: string; cwd?: string; activeWindowMs: number; maxAgeMs: number }): Promise<Task | undefined> {
       return update((s) => {
         const at = now();
         const handle = "opencode";
@@ -2999,7 +3007,7 @@ export function createLocalStore(root: string, deps: LocalStoreDeps = {}) {
     },
 
     /** Finalizes an already-claimed task. A failed or accepted task is never made pollable again. */
-    settleOpenCodeTask(id: string, sessionId: string, identityToken: string, outcome: { state: "queued" } | { state: "failed" | "uncertain"; error: string }): boolean {
+    settleOpenCodeTask(id: string, sessionId: string, identityToken: string, outcome: { state: "queued" } | { state: "failed" | "uncertain"; error: string }): Promise<boolean> {
       return update((s) => {
         const handle = "opencode";
         const identity = s.identities.find((item) => !item.revokedAt && item.token === identityToken
@@ -3064,7 +3072,7 @@ export function createLocalStore(root: string, deps: LocalStoreDeps = {}) {
     },
 
     /** Clears items from the overlay's "needs you" list. Never touches approval, delivery or results. */
-    dismiss(ids: readonly string[]): number {
+    dismiss(ids: readonly string[]): Promise<number> {
       return update((s) => {
         let n = 0;
         for (const id of ids) { const t = s.tasks.find((x) => x.id === id); if (t && !t.dismissedAt) { t.dismissedAt = now().toISOString(); n += 1; } }
@@ -3072,9 +3080,9 @@ export function createLocalStore(root: string, deps: LocalStoreDeps = {}) {
       });
     },
 
-    markResultShown(ids: readonly string[]): void {
-      if (ids.length === 0) return;
-      update((s) => {
+    markResultShown(ids: readonly string[]): Promise<void> {
+      if (ids.length === 0) return Promise.resolve();
+      return update((s) => {
         for (const id of ids) {
           const t = s.tasks.find((x) => x.id === id);
           if (t && !t.resultShownAt) t.resultShownAt = now().toISOString();
@@ -3087,7 +3095,7 @@ export function createLocalStore(root: string, deps: LocalStoreDeps = {}) {
      * The canonical receipt is the cancellation fence used by every delivery
      * claimant and by the provider-neutral delivery pump.
      */
-    cancelTask(id: string, reason = "Task canceled by the owner."): Task | undefined {
+    cancelTask(id: string, reason = "Task canceled by the owner."): Promise<Task | undefined> {
       return update((s) => {
         const task = s.tasks.find((candidate) => candidate.id === id);
         if (!task || task.resultSummary || task.receipt?.state === "completed" || task.receipt?.state === "canceled") return task;
@@ -3098,7 +3106,7 @@ export function createLocalStore(root: string, deps: LocalStoreDeps = {}) {
       });
     },
 
-    addOwnerConversationTurn(input: Pick<OwnerConversationTurn, "id" | "handle" | "fingerprint" | "relatedTaskId">): "created" | "duplicate" | "conflict" | "full" {
+    addOwnerConversationTurn(input: Pick<OwnerConversationTurn, "id" | "handle" | "fingerprint" | "relatedTaskId">): Promise<"created" | "duplicate" | "conflict" | "full"> {
       return update((s) => {
         const existing = s.ownerConversationTurns.find((turn) => turn.id === input.id);
         if (existing) return existing.fingerprint === input.fingerprint ? "duplicate" : "conflict";
@@ -3112,8 +3120,8 @@ export function createLocalStore(root: string, deps: LocalStoreDeps = {}) {
       }, (result) => result === "created");
     },
 
-    setOwnerConversationTurn(id: string, state: OwnerConversationTurn["state"], sessionId?: string): void {
-      update((s) => {
+    async setOwnerConversationTurn(id: string, state: OwnerConversationTurn["state"], sessionId?: string): Promise<void> {
+      await update((s) => {
         const turn = s.ownerConversationTurns.find((entry) => entry.id === id);
         if (!turn || ["completed", "canceled", "uncertain"].includes(turn.state)) return false;
         Object.assign(turn, { state, updatedAt: now().toISOString(), ...(sessionId ? { sessionId } : {}) });
@@ -3132,8 +3140,8 @@ export function createLocalStore(root: string, deps: LocalStoreDeps = {}) {
         || state.ownerConversationTurns.some((turn) => turn.id.startsWith(`conversation-${requestKey}-`));
     },
 
-    reconcileOwnerConversationTurns(): void {
-      update((s) => {
+    async reconcileOwnerConversationTurns(): Promise<void> {
+      await update((s) => {
         const interrupted = s.ownerConversationTurns.filter((turn) => ["queued", "dispatching", "received"].includes(turn.state));
         for (const turn of interrupted) {
           turn.state = turn.state === "queued" ? "canceled" : "uncertain";
@@ -3144,7 +3152,7 @@ export function createLocalStore(root: string, deps: LocalStoreDeps = {}) {
     },
 
     /** Link only an explicit owner turn to a paused M9R task; never queue or replay it. */
-    prepareLogicalTaskContext(id: string, previousId?: string, continuation = false): Task | undefined {
+    prepareLogicalTaskContext(id: string, previousId?: string, continuation = false): Promise<Task | undefined> {
       return update((s) => {
         const task = s.tasks.find((candidate) => candidate.id === id);
         if (!task || task.retiredAt || task.origin !== "human_typed") return undefined;
@@ -3163,7 +3171,7 @@ export function createLocalStore(root: string, deps: LocalStoreDeps = {}) {
     },
 
     /** Pause the provider turn while preserving M9R logical context for a cold follow-up. */
-    pauseTask(id: string): Task | undefined {
+    pauseTask(id: string): Promise<Task | undefined> {
       return update((s) => {
         const task = s.tasks.find((candidate) => candidate.id === id);
         if (!task || task.resultSummary || task.receipt?.state === "completed" || task.receipt?.state === "canceled" || task.receipt?.state === "paused") return task;
@@ -3174,7 +3182,7 @@ export function createLocalStore(root: string, deps: LocalStoreDeps = {}) {
       });
     },
 
-    setResult(id: string, summary: string, completionReport?: TaskCompletionReport): Task | undefined {
+    setResult(id: string, summary: string, completionReport?: TaskCompletionReport): Promise<Task | undefined> {
       return update((s) => {
         const t = s.tasks.find((x) => x.id === id);
         if (!t) return undefined;
@@ -3224,7 +3232,7 @@ export function createLocalStore(root: string, deps: LocalStoreDeps = {}) {
      * successful `resultSummary`, because the feed treats that field as an
      * answer and would hide the failed-delivery affordance.
      */
-    recordTaskFailure(id: string, error: string): Task | undefined {
+    recordTaskFailure(id: string, error: string): Promise<Task | undefined> {
       return update((s) => {
         const task = s.tasks.find((candidate) => candidate.id === id);
         if (!task || task.receipt?.state === "completed" || task.receipt?.state === "canceled" || task.receipt?.state === "paused") return task;
@@ -3258,13 +3266,13 @@ export function createLocalStore(root: string, deps: LocalStoreDeps = {}) {
     },
 
     /** Record an authenticated result once, in the same transaction that checks its session ownership. */
-    recordTaskResult(token: string, id: string, summary: string, completion?: TaskCompletionReport, handledPeerTaskIds: readonly string[] = [], replyMessageId?: string): {
+    async recordTaskResult(token: string, id: string, summary: string, completion?: TaskCompletionReport, handledPeerTaskIds: readonly string[] = [], replyMessageId?: string): Promise<{
       ok: boolean;
       error?: string;
       alreadyRecorded?: boolean;
       answerTaskId?: string;
       answerDelivery?: "queued" | "explicit-reply-queued" | "depth-limit" | "missing-sender-session" | "capacity" | "not-applicable" | "conflict";
-    } {
+    }> {
       const clean = redactSecrets(summary.trim());
       let report: TaskCompletionReport;
       try { report = taskCompletionReport(clean, completion); }
@@ -3495,8 +3503,8 @@ export function createLocalStore(root: string, deps: LocalStoreDeps = {}) {
       return readState().cursors[cursorKey(handle, sessionId, projectCwd(root, cwd))] ?? 0;
     },
 
-    setCursor(handle: string, sessionId: string | undefined, seq: number, cwd?: string): void {
-      update((s) => {
+    setCursor(handle: string, sessionId: string | undefined, seq: number, cwd?: string): Promise<void> {
+      return update((s) => {
         const key = cursorKey(handle, sessionId, projectCwd(root, cwd));
         if (seq > (s.cursors[key] ?? 0)) s.cursors[key] = seq;
       });

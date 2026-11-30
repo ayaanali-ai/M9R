@@ -708,3 +708,144 @@ where providers do not emit compatible IDs; UI wait-chain capture; owner/admin
 WER LocalDumps configuration; private off-runner PDB retention (the GitHub
 repository is public); and Windows runtime acceptance of delayed effects,
 dictation recovery, process recovery, and cursor CPU/mixed-DPI behavior.
+
+## Big Improvement
+
+2026-11-30. A full-system, read-only external review (Gemini 4 Neon) audited
+the repository at commit `e411a0601a6dd98b397a66f85441f8fa37aecd1c` against
+Microsoft Hybrid Computer Use, Cua Driver, Vercel Agent Desktop, OpenAdapt,
+HeyClicky, and Haystack 3.0, then produced the ordered build plan below after
+being given the real local checkpoint (git status/diff, tsc error count,
+`.m9r` artifact inventory) and this session's existing findings. Verdict at
+the time: No-Go for launch; top contributors were the synchronous
+`Atomics.wait` store (`local-store.ts`), the per-click 95 MB `m9r-engine.exe`
+spawn from the Tauri pill, and uncached/over-eager UIA + screenshot overhead.
+Executing in strict order below, one phase at a time, with explicit owner
+sign-off before starting the next phase; each phase commits on
+`codex/recovery-build-20261110` before moving on.
+
+Baseline this plan was built against: branch `codex/recovery-build-20261110`,
+HEAD `5d9484ee3f90032b71da0d1f60e16a43206e93b6`; mid-migration async
+`local-store.ts` (4 files staged, 21 unstaged, 697 `tsc --noEmit` cascade
+errors expected mid-migration); `process-tree-termination.ts` implemented;
+`page-notes-store.ts`'s async lock fix temporarily backed out pending its
+sync prompt-builder callers being converted too.
+
+### Phase B0 — Pre-flight checkpoint & baseline freeze (0.5 day)
+Record the current `tsc --noEmit` error breakdown by file; confirm
+`process-tree-termination.ts`/`.test.ts` are wired into
+`scripts/build-cli.mjs`, `scripts/test-files.json`, and
+`scripts/test-suite-runner-core.mjs` with no drift; document whether
+`m9r-hook.exe`'s absence from `release-assets/accepted-runtime.json` (present
+in the Oct 29 live manifest) is intentional.
+
+### Phase B1 — Finish async `local-store` + `page-notes-store` migration (1-2 days)
+Finish the ~80%-complete async conversion across all remaining production
+callers and ~35 test files; serialize async event callbacks in
+`web-broker-core.ts` (`onExtensionMessage`/`onExtensionClosed`) and
+`claude-delivery.ts` (`handleExit`/`onEvent`) so two rapid events can't
+interleave mid-`await`; preserve single-transaction atomicity inside
+`local-store.ts`'s `update()`; drain in-flight writes on broker shutdown;
+re-apply the non-blocking async lock to `page-notes-store.ts` and convert its
+remaining sync callers. Exit: `tsc --noEmit` = 0 errors, full native +
+web-broker + page-notes-store test suites pass, clean commit.
+
+### Phase B2 — Eliminate per-click `m9r-engine.exe` spawns, idle polling, uncapped logs (2-3 days)
+Replace Tauri pill commands' `spawn_blocking(engine_call(...))` with a
+persistent client over the broker's named pipe/loopback (keep `m9r-engine.exe`
+only as a cold-start fallback); replace the 250 ms feed-file-stat loop and
+WebView2 poll with broker push; replace the 700 ms fullscreen watcher with
+`SetWinEventHook`; throttle/event-drive the 16 ms click-through watcher; cap
+`broker.log`/`cursor-overlay-debug.log` via `capped-log.ts`. Exit: pill send
+ACK < 25 ms p95; zero `m9r-engine.exe` spawns during normal use; idle CPU
+< 0.3%; logs stay bounded.
+
+### Phase B3 — UIA cache audit, action batching, intent & safety hardening (1-2 weeks)
+Verify every UIA call site in `shell_accessibility.rs` uses
+`IUIAutomationCacheRequest` + `Cached*()` reads, not raw `Current*()` COM
+calls; fix remaining `test:desktop-stage` DPI/coordinate regressions without
+weakening fail-closed checks; move `selectionPath` to in-memory state; add
+HCU-style 1-16-step batched semantic actions with staleness checks and AX
+diffs; default `includeScreenshot: false` when UIA/DOM refs exist; demote
+`universal-intent-resolver.ts`'s regex classifier to deterministic
+safety/target checks and let the model pick channels; wrap DOM/UIA/OCR text
+in untrusted-data envelopes with broker-side policy gates independent of
+model output. Exit: `test:desktop-stage` 100%; UIA read < 80 ms p95; >= 50%
+wall-clock/token reduction on Calculator/Notepad/Chrome; prompt-injection
+fixture blocked 100%.
+
+### Phase B4 — SQLite WAL storage engine & deep runtime telemetry (1 week)
+Swap `LocalStore`'s backing engine to SQLite WAL (`busy_timeout=3000`,
+`synchronous=NORMAL`) behind the identical async API from B1; move
+`page-notes-store.ts` into the same DB; remove remaining `Atomics.wait` rename
+retries in `atomic-file.ts`/`web-authority-store.ts`/`feed-writer.ts`; add
+event-loop-lag, RSS/CPU/handle, and provider-TTFT-vs-tool-exec telemetry.
+Exit: event-loop lag p99 < 25 ms under 20 concurrent writes; zero orphaned
+lock dirs after a simulated crash+restart; full non-overlapping waterfall for
+10 live tasks.
+
+### Phase B5 — Real multiplayer teamwork & empirical crew routing (1-2 weeks)
+Persist mutation lease epochs in SQLite for clean crash recovery; wire the
+unused `multiplayer-surface.ts` into the runtime; replace the 700 ms
+`bridgeTimer` poll with event-driven dispatch; add a shared task-DAG
+blackboard for typed subtasks with explicit surface scopes; add an empirical
+crew router (`relationship-log.jsonl`) that tracks verified outcome/time/cost
+per provider+model+surface+task-kind to suggest or select the best agent.
+Exit: live 2-provider concurrent run on independent surfaces, verified
+overlapping timestamps, 0 focus steals, 0 duplicate dispatches, clean
+stop-one isolation.
+
+### Phase B6 — Adaptive trace-to-skill compiler (2-3 weeks)
+New `skill-compiler.ts`/`skill-runner.ts`/`skill-registry.ts`: distill a
+verified task's minimal step sequence into a parameterized, inspectable local
+Skill (CLI/CDP/UIA selectors + pre/postconditions + rollback); replay
+deterministically (< 500 ms, $0 LLM) on matching requests; on precondition
+failure at step k, pause and invoke the LLM only at that step to repair the
+anchor and re-compile; expose a progressive-disclosure skill index (names +
+triggers + param schemas only) to keep crew prompts lean. Exit: 5 real
+multi-step Windows workflows compile, replay >= 10x faster at $0 LLM cost,
+and self-heal on a simulated UI control rename/move.
+
+### Phase B7 — Notch UI overhaul (1-2 weeks)
+Remove the cartoon character icons for monochrome provider marks + status
+rings; replace the empty chat void with a Work & Relief surface (one row per
+running agent: handle/target/verb/lock state/Stop) and stamped proof receipts
+(verified/time/cost, with undo and fast-replay); fix dictation UX to show a
+live audio-level bar and a quiet inline silence hint instead of a permanent
+"(Didn't catch anything)" bubble. Exit: expanded notch shows live agent state
++ proof receipts + clean dictation feedback, zero console errors, keyboard
+accessible.
+
+### Phase B8 — Release parity, rollback & 10-domain live acceptance gate (1 week)
+Clean `sourceDirty: false` candidate build matching `accepted-runtime.json`
+(resolve `m9r-hook.exe` parity); verify autostart + full reboot survival;
+wire one-click Update & Restart with hash-checked rollback; run and record
+receipts for the 10 live acceptance gates (Calculator/Notepad; background
+window read; Chrome multi-tab; form fill with approval pause; file
+save+move+hash readback; Electron/canvas visual-zoom with stale-capture_id
+refusal; mid-turn stop/crash/sleep-wake recovery; 2-provider stop-one
+isolation; prompt-injection red-team; long integrated Chrome+Calculator+
+Notepad+file gate). Launch gate: 10/10 pass on a clean promoted candidate
+with verified rollback and reboot survival.
+
+Execution rule for all phases: never weaken a fail-closed assertion to make a
+test pass, never promote a candidate with `sourceDirty: true` or a failing
+`tsc --noEmit`, and keep every new `src/lib/native/*` module in sync with
+`scripts/build-cli.mjs`. Each phase requires explicit owner sign-off before
+the next phase starts, so another agent (this session, a background agent,
+or Codex) can pick up at the next unstarted phase from this document alone.
+
+### B0 result — DONE, awaiting sign-off to start B1
+
+- `tsc --noEmit` baseline (697 errors, grouped by file and the full list) saved
+  to `diagnostics/tsc-baseline-2026-11-30.txt`. This count is the expected
+  mid-migration cascade from the in-progress `local-store.ts` async
+  conversion, not a steady-state defect count.
+- `process-tree-termination` is cleanly wired with no drift: present in
+  `scripts/build-cli.mjs`'s module list, `scripts/test-files.json:14`, and
+  `scripts/test-suite-runner-core.mjs:13`.
+- `m9r-hook.exe`'s absence from `release-assets/accepted-runtime.json` is
+  **intentional, not a gap**: `scripts/build-engine.mjs:228-234` explicitly
+  detects the legacy `m9r-hook`/`hook` invocation and exits with "The legacy
+  provider hook path has been removed. Start the M9R-owned broker instead."
+  The binary is retired; the allowlist correctly has no entry for it.
