@@ -478,6 +478,7 @@ export function createM9rMcpServer(deps: McpServerDeps): McpServer {
   }
 
   async function waitForConnectionBinding(callSelector = codexCallSelector()): Promise<ConnectionBinding | null> {
+    const deadline = Date.now() + connectionWaitMs;
     if (callSelector.invalid) {
       setConnectionBindingProblem("the Codex host supplied an invalid per-call thread selector; refusing to choose a sibling session");
       return null;
@@ -526,20 +527,29 @@ export function createM9rMcpServer(deps: McpServerDeps): McpServer {
           });
         reconciliation.inFlight = inFlight;
       }
-      // reconciliation.inFlight is shared across calls and keeps running in the
-      // background regardless of how long this particular call waits for it, so
-      // bounding the wait here cannot lose the reconciliation: a timed-out call
-      // falls through to the ordinary resolve/poll path below, and the next
-      // call (or this task's own retry) picks up reconciliation.result once it
-      // lands. Waiting on it unboundedly let one slow provider health-check
-      // (observed up to ~30s under event-loop pressure) stall this call even
-      // though a capped poll loop a few lines below exists for exactly this.
-      const result = reconciliation.inFlight
-        ? await Promise.race([
-          reconciliation.inFlight,
-          sleepAsync(connectionWaitMs).then(() => reconciliation.result),
-        ])
-        : reconciliation.result;
+      // This optional observer may share one in-flight check across calls, but
+      // the caller must not wait beyond the same deadline used by the binding
+      // poll below. Keep the check alive for later callers while clearing the
+      // timeout as soon as it completes.
+      let result = reconciliation.result;
+      if (reconciliation.inFlight) {
+        const remainingMs = Math.max(0, deadline - Date.now());
+        if (remainingMs > 0) {
+          const completed = await new Promise<{ timedOut: true } | { timedOut: false; value: ProviderReconciliationResult }>((resolve) => {
+            const timer = setTimeout(() => resolve({ timedOut: true }), remainingMs);
+            timer.unref?.();
+            reconciliation.inFlight!.then((value) => {
+              clearTimeout(timer);
+              resolve({ timedOut: false, value });
+            }, () => {
+              clearTimeout(timer);
+              resolve({ timedOut: true });
+            });
+          });
+          if (!completed.timedOut) result = completed.value;
+          else setConnectionBindingProblem("provider live-session reconciliation did not finish before the connection deadline");
+        }
+      }
       const observedBinding = result?.healthy ? result.binding : undefined;
       if (observedBinding
         && observedBinding.provider.toLowerCase() === deps.connectionProvider.toLowerCase()
@@ -562,9 +572,8 @@ export function createM9rMcpServer(deps: McpServerDeps): McpServer {
       }
     }
 
-    if (connectionWaitMs === 0) return resolveConnectionBinding(callSelector);
+    if (Date.now() >= deadline) return resolveConnectionBinding(callSelector);
 
-    const deadline = Date.now() + connectionWaitMs;
     while (Date.now() < deadline) {
       await sleepAsync(Math.min(connectionPollMs, Math.max(1, deadline - Date.now())));
       const binding = resolveConnectionBinding(callSelector);

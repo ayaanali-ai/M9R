@@ -507,7 +507,6 @@ export async function startWebBroker(options: WebBrokerServerOptions): Promise<{
   let roomMode: RoomMode = "watch";
   try { if (options.modeFile) { const saved = readFileSync(options.modeFile, "utf8").trim() as RoomMode; if (ROOM_MODES.includes(saved)) roomMode = saved; } } catch { /* no saved mode yet */ }
   const broker = createWebBroker({
-    oneWriterPerTab: false,
     trustDeliveryReceipts: false,
     roomMode: () => roomMode,
     // Browser command delivery is retired. The core remains as the local

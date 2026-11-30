@@ -171,8 +171,6 @@ export function autoAllowedInMode(mode: RoomMode, request: { action: string; sel
 
 export interface WebBrokerDeps {
   send(message: unknown): boolean;
-  /** CDP input owns one pointer/focus per tab: serialize every writer through a tab lane. */
-  oneWriterPerTab?: boolean;
   trustDeliveryReceipts?: boolean;
   /** Current room mode; absent means every risky action asks (the original behavior). */
   roomMode?(): RoomMode;
@@ -971,12 +969,12 @@ export function createWebBroker(deps: WebBrokerDeps) {
     if (siteJump) return Promise.resolve(fail(siteJump));
 
     const scope = scopeFor(request);
-    const requestedScope: WebClaimScope | null = scope && deps.oneWriterPerTab ? { kind: "tab", key: "*" } : scope;
+    const requestedScope = scope;
     if (requestedScope && !(request.action === "open" && !crossOwner)) {
       const activeLane = [...turnLanes.values()].find((lane) => lane.tab === tab && lane.key !== turnContext?.laneKey && turnLaneIsBusy(lane) && scopesOverlap(lane.scope, requestedScope));
       const activeLaneClaim = activeLane ? claims.get(activeLane.key) : undefined;
       const mayShareActiveClaim = activeLaneClaim?.agent !== actor && activeLaneClaim?.sharedWith.has(actor) === true;
-      if (activeLane && (deps.oneWriterPerTab || !mayShareActiveClaim)) return queueTurnRequest(activeLane, request, actor);
+      if (activeLane && !mayShareActiveClaim) return queueTurnRequest(activeLane, request, actor);
     }
     if (requestedScope) {
       const conflicting = activeClaims(tab).find((claim) => scopesOverlap(claim.scope, requestedScope) && claim.agent !== actor && !claim.sharedWith.has(actor));
@@ -1135,7 +1133,6 @@ export function createWebBroker(deps: WebBrokerDeps) {
         ...(mutationRevision === undefined ? {} : { mutationRevision }),
         ...(mutationSurfaceId === undefined ? {} : { mutationSurfaceId }),
       });
-      if (deps.oneWriterPerTab && claimHolder && !turnContext) turnLaneForClaim(tab, claimHolder);
       let sent: boolean;
       try {
         sent = deps.send(message);
