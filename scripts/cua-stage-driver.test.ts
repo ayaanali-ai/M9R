@@ -2884,5 +2884,16 @@ test("a fixed browser HWND refuses point and key input after selection changes t
   const valid = await driver.capture("stage");
   await driver.click("stage", 42, 24, undefined, { visualFrameId: valid.captureId });
   assert.equal(fixture.calls.filter((call) => call.op === "postClickToWindow").length, 1);
+  const tabChecks = fixture.calls.filter((call) => call.op === "inspectWindowStructure" && call.maxElements === 1);
+  assert.ok(tabChecks.length >= 3, "browser dispatch and capture revalidate the selected tab through bounded rooted reads");
+  assert.ok(tabChecks.every((call) => {
+    const root = call.root as { path?: number[]; runtimeId?: number[] } | undefined;
+    const validIdentity = (JSON.stringify(root?.path) === "[0]" && JSON.stringify(root?.runtimeId) === "[42,1]")
+      || (JSON.stringify(root?.path) === "[1]" && JSON.stringify(root?.runtimeId) === "[42,2]");
+    return call.maxDepth === 0 && call.identityOnly === true && validIdentity;
+  }),
+  "tab identity checks must inspect only the observed tab item, not traverse the full Chrome tree");
+  assert.equal(fixture.calls.some((call) => call.op === "inspectWindowStructure" && call.maxElements === 512), false,
+    "browser tab safety checks must not issue the old 512-element whole-window traversal");
   await driver.shutdown();
 }));

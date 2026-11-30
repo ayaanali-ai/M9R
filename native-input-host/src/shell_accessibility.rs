@@ -50,22 +50,37 @@ fn create_non_focusing_automation() -> windows::core::Result<IUIAutomation> {
     Ok(automation)
 }
 
-/// Every full-tree walk (`desktop_structure`/`window_structure`) previously read
+/// Full-tree walks (`desktop_structure`/`window_structure`) previously read
 /// each element's properties one at a time through `Current*` getters, each a
 /// separate cross-process COM call to the target application -- roughly ten
 /// round trips per element, so a 4096-element window could cost ~45,000 of
 /// them. `IUIAutomationCacheRequest` lets UI Automation fetch every property
 /// (and pattern) listed here, for one element, in a single round trip; the
 /// walker then reads them back locally via the matching `Cached*` getters
-/// with no further cross-process calls. This changes nothing about which
-/// properties are read or how elements are filtered -- only how many network
-/// round trips it costs to read them.
+/// with no further cross-process calls. The dispatch-only identity check uses
+/// a deliberately smaller request because it needs only one selected tab's
+/// identity, role, and selected state.
 fn build_structure_cache_request(
     automation: &IUIAutomation,
+    identity_only: bool,
 ) -> windows::core::Result<IUIAutomationCacheRequest> {
     use windows::Win32::UI::Accessibility::UIA_TextPatternId;
     let request = unsafe { automation.CreateCacheRequest() }?;
-    for property in [
+    let identity_properties = [
+        UIA_IsControlElementPropertyId,
+        UIA_IsOffscreenPropertyId,
+        UIA_BoundingRectanglePropertyId,
+        UIA_NamePropertyId,
+        UIA_ControlTypePropertyId,
+        UIA_LocalizedControlTypePropertyId,
+        UIA_ClassNamePropertyId,
+        UIA_AutomationIdPropertyId,
+        UIA_IsEnabledPropertyId,
+        UIA_HasKeyboardFocusPropertyId,
+        UIA_SelectionItemIsSelectedPropertyId,
+        UIA_ToggleToggleStatePropertyId,
+    ];
+    let full_properties = [
         UIA_IsControlElementPropertyId,
         UIA_IsOffscreenPropertyId,
         UIA_BoundingRectanglePropertyId,
@@ -90,13 +105,20 @@ fn build_structure_cache_request(
         UIA_ScrollVerticalScrollPercentPropertyId,
         UIA_ScrollHorizontalViewSizePropertyId,
         UIA_ScrollVerticalViewSizePropertyId,
-    ] {
+    ];
+    let properties = if identity_only {
+        identity_properties.as_slice()
+    } else {
+        full_properties.as_slice()
+    };
+    for &property in properties {
         unsafe { request.AddProperty(property) }?;
     }
     // Requesting these patterns here (not just their properties above) is what
     // lets GetCachedPatternAs below avoid its own separate round trip just to
     // check whether an element supports the pattern at all.
-    for pattern in [
+    let identity_patterns = [UIA_SelectionItemPatternId, UIA_TogglePatternId];
+    let full_patterns = [
         UIA_InvokePatternId,
         UIA_SelectionItemPatternId,
         UIA_TogglePatternId,
@@ -104,7 +126,13 @@ fn build_structure_cache_request(
         UIA_ValuePatternId,
         UIA_TextPatternId,
         UIA_ScrollPatternId,
-    ] {
+    ];
+    let patterns = if identity_only {
+        identity_patterns.as_slice()
+    } else {
+        full_patterns.as_slice()
+    };
+    for &pattern in patterns {
         unsafe { request.AddPattern(pattern) }?;
     }
     Ok(request)
@@ -428,7 +456,7 @@ pub fn desktop_structure(value: &Value) -> Result<Value, String> {
     let root = unsafe { automation.GetRootElement() }.map_err(|e| e.to_string())?;
     let walker: IUIAutomationTreeWalker =
         unsafe { automation.ControlViewWalker() }.map_err(|e| e.to_string())?;
-    let cache_request = build_structure_cache_request(&automation).map_err(|e| e.to_string())?;
+    let cache_request = build_structure_cache_request(&automation, false).map_err(|e| e.to_string())?;
 
     let origin_x = unsafe { GetSystemMetrics(SM_XVIRTUALSCREEN) };
     let origin_y = unsafe { GetSystemMetrics(SM_YVIRTUALSCREEN) };
@@ -490,6 +518,11 @@ pub fn window_structure(value: &Value) -> Result<Value, String> {
         .and_then(Value::as_u64)
         .unwrap_or(MAX_DESKTOP_STRUCTURE_DEPTH as u64)
         .clamp(0, MAX_DESKTOP_STRUCTURE_DEPTH as u64) as usize;
+    let rooted = value.get("root").is_some();
+    let identity_only = value.get("identityOnly").and_then(Value::as_bool).unwrap_or(false);
+    if identity_only && (!rooted || max_elements != 1 || max_depth != 0) {
+        return Err("identity-only UI Automation reads must be one rooted element with depth zero".into());
+    }
     let snapshot_id = value
         .get("snapshotId")
         .and_then(Value::as_str)
@@ -512,11 +545,13 @@ pub fn window_structure(value: &Value) -> Result<Value, String> {
     let hwnd = HWND(handle as *mut core::ffi::c_void);
     let walker: IUIAutomationTreeWalker =
         unsafe { automation.ControlViewWalker() }.map_err(|e| e.to_string())?;
-    let cache_request = build_structure_cache_request(&automation).map_err(|e| e.to_string())?;
+    // Browser dispatch needs only the selected tab's role and RuntimeId. Avoid
+    // asking Chrome's UIA provider for rich descriptions and unrelated patterns
+    // on this hot safety-check path.
+    let cache_request = build_structure_cache_request(&automation, identity_only).map_err(|e| e.to_string())?;
     let mut root = unsafe { automation.ElementFromHandleBuildCache(hwnd, &cache_request) }
         .map_err(|e| e.to_string())?;
     let mut path = Vec::new();
-    let rooted = value.get("root").is_some();
     if let Some(requested_root) = value.get("root") {
         path = serde_json::from_value::<Vec<usize>>(requested_root["path"].clone())
             .map_err(|_| "Invalid UI Automation subtree path".to_string())?;

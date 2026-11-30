@@ -847,7 +847,7 @@ export function createWindowsDesktopStageManager(deps: WindowsStageDependencies 
   }
 
   async function windowStructure(pid: number, windowId: string,
-    options: { maxElements?: number; maxDepth?: number; root?: NativeWindowSubtreeRoot; fresh?: boolean } = {}): Promise<NativeWindowStructure> {
+    options: { maxElements?: number; maxDepth?: number; root?: NativeWindowSubtreeRoot; identityOnly?: boolean; fresh?: boolean } = {}): Promise<NativeWindowStructure> {
     assertWindows();
     assertOwner();
     parsePid(String(pid)); parseWindowId(windowId);
@@ -857,7 +857,10 @@ export function createWindowsDesktopStageManager(deps: WindowsStageDependencies 
       || !Number.isSafeInteger(maxDepth) || maxDepth < 0 || maxDepth > 64) {
       throw new Error("Windows window structure bounds are invalid.");
     }
-    if (options.root || options.fresh) return fetchWindowStructureUncached(pid, windowId, maxElements, maxDepth, options.root);
+    if (options.identityOnly && (!options.root || options.fresh !== true || maxElements !== 1 || maxDepth !== 0)) {
+      throw new Error("Identity-only UI Automation reads require one fresh, rooted element with depth zero.");
+    }
+    if (options.root || options.fresh) return fetchWindowStructureUncached(pid, windowId, maxElements, maxDepth, options.root, options.identityOnly);
     const key = windowStructureCacheKey(pid, windowId, maxElements, maxDepth);
     const cached = windowStructureCache.get(key);
     const cacheFresh = cached !== undefined && now().getTime() - cached.fetchedAtMs < UI_TREE_CACHE_TTL_MS;
@@ -886,11 +889,12 @@ export function createWindowsDesktopStageManager(deps: WindowsStageDependencies 
   }
 
   async function fetchWindowStructureUncached(pid: number, windowId: string, maxElements: number, maxDepth: number,
-    root?: NativeWindowSubtreeRoot): Promise<NativeWindowStructure> {
+    root?: NativeWindowSubtreeRoot, identityOnly = false): Promise<NativeWindowStructure> {
     const snapshotId = randomUUID();
     const inspected = await invokeNative({ op: "inspect", pid, windowId });
     if (!inspected.ok) throw new Error(inspected.error ?? "Windows could not inspect the target window.");
-    const result = await invokeNative({ op: "inspectWindowStructure", pid, windowId, maxElements, maxDepth, snapshotId, ...(root ? { root } : {}) });
+    const result = await invokeNative({ op: "inspectWindowStructure", pid, windowId, maxElements, maxDepth, snapshotId,
+      ...(root ? { root } : {}), ...(identityOnly ? { identityOnly: true } : {}) });
     if (!result.ok) throw new Error(result.error ?? "Windows UI Automation could not inspect the target window.");
     const structure = result.windowStructure;
     if (!structure || structure.scope !== "window" || structure.windowId !== windowId || (root && structure.rooted !== true)
