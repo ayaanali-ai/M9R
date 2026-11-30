@@ -585,12 +585,15 @@ problem is the same miscalibrated trigger, not missing information.
   have no operation ID at all); have the broker record
   `perf_hooks.monitorEventLoopDelay` plus local-store write duration per
   `callId`.
-- **P1-7 — hang capture (separate from crash capture):** retain symbols for
-  candidate builds; on repeated stale UI/renderer pulses, let the broker
-  trigger a bounded overlay-host minidump (`MiniDumpWriteDump` via
-  native-input-host). The implemented path is diagnostic-only; restart
-  policy, WER setup, WebView-child dumps, and wait-chain/suspend-resume
-  capture remain separate work.
+- **P1-7 — hang capture and recovery (separate from crash capture):** retain
+  symbols for candidate builds; on repeated stale UI/renderer pulses, let the
+  broker trigger a bounded overlay-host minidump (`MiniDumpWriteDump` via
+  native-input-host). The recovery path now waits for a sustained stall, checks
+  the same PID/image/start-time generation, relaunches the verified installed
+  overlay, and opens a circuit after three recoveries in ten minutes. WER
+  configuration, WebView-child dumps, and wait-chain/suspend-resume capture
+  remain separate work; source changes still require the locked build/install
+  flow and owner acceptance before being called live.
 - **P2-8 — reaper safety:** verify image name + process-start time before
   the stage-manager's PID-file reaper kills anything; log every reap; key
   the PID file to the owning broker process rather than a shared file.
@@ -627,7 +630,7 @@ is claimed by this ledger.
 | §1g duplicate surfaces and launch | `bda8d12d`, `96b786b7` | Unused remote workspace/chatter surfaces removed; app WebView is lazy; no-argument duplicate resident launch is ignored. |
 | §1h cursor overlay | `80c716fb` | Redraw is bounded to active graphics, idle polling is removed, and ACK queue lock is released before rendering. Mixed-DPI and CPU impact still require Windows acceptance. |
 | §D P2-8 orphan helper reaper | `a3e98e94`, `fbc2a617` | PID records are owner-scoped and require matching image path plus process-start generation; termination uses the verified process handle, and replacement waits for confirmed helper closure. Windows recovery remains unverified. |
-| §0 / P1-7 overlay hang diagnostics | `2d1d7822`, `43a38e28`, `613ae8dd` | Repeated stale pulses trigger one bounded, identity- and build-matched external minidump. Windows uptime and awake-time samples add the last detected sleep/hibernation gap to local diagnostics and hang capture logs. Candidate and direct Windows builds archive verified symbols and provenance outside runtime assets. Off-runner symbol retention requires a private destination because repository readers can download this public repository's workflow artifacts. |
+| §0 / P1-7 overlay hang diagnostics and recovery | `2d1d7822`, `43a38e28`, `613ae8dd`, `a59fe592` | Repeated stale pulses trigger a bounded, identity- and build-matched external minidump. Sustained stalls now trigger a same-generation termination and verified-overlay relaunch, capped at three recovery attempts per ten minutes. Windows uptime and awake-time samples add the last detected sleep/hibernation gap to local diagnostics. Candidate and direct Windows builds archive verified symbols and provenance outside runtime assets. WebView-child dumps, WER configuration, wait-chain capture, and live acceptance remain open. |
 | §1e exact button sequence | `3d1bfe21` | Exact background UIA button activation folds a separate HWND/PID inspection into the native invoke while checking process generation and UIA runtime ID. Per-step pre-read, post-action effect/popup evidence, receipts, and stop-on-uncertainty remain. The delayed Calculator expression fixture requires a follow-up probe when the first complete read is early; immediate effects skip probes. Windows latency is unmeasured. |
 
 ### Release-suite investigation
