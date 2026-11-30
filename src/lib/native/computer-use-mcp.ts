@@ -2118,6 +2118,19 @@ export function registerComputerUseTools(server: McpServer, deps: ComputerUseMcp
 
     if (record.context.kind === "desktop") {
       const desktopContext = record.context;
+      // Keep the observation policy aligned with the route dispatchDesktop will
+      // choose. The staged action itself is local to that dispatcher, so derive
+      // the semantic route from the original action and this exact snapshot.
+      const structuredSemanticAction = action.kind === "click" && !action.targetPopup
+        && desktopContext.view === "app" && action.locator.kind === "element" && action.button === "left" && action.count === 1
+        && (() => {
+          const control = desktopContext.controls.get(action.locator.ref);
+          return Boolean(control?.stageRef && control.enabled !== false
+            && control.actions?.some((name) => /^(?:click|invoke|press|expand|toggle|select)$/i.test(name)));
+        })()
+        || action.kind === "scroll" && Boolean(semanticScroll(record, action))
+        || action.kind === "text" && action.mode === "replace" && action.locator?.kind === "element"
+          && desktopContext.view === "app" && Boolean(desktopContext.controls.get(action.locator.ref)?.stageRef);
       let response: StageClientResult;
       try { response = await timing.measure("actionMs", () => dispatchDesktop(record, action, authToken, observationParent)); }
       catch (error) {
@@ -2179,8 +2192,6 @@ export function registerComputerUseTools(server: McpServer, deps: ComputerUseMcp
           : false;
       const pointAction = (action.kind === "click" && action.locator.kind === "point") || action.kind === "drag"
         || (action.kind === "scroll" && action.at?.kind === "point");
-      const structuredSemanticAction = stageAction.kind === "click_element" || stageAction.kind === "scroll_element"
-        || stageAction.kind === "replace_element" || stageAction.kind === "append_element";
       let updated: { record: TargetRecord; observation: Record<string, unknown>; image?: ImageBlock } | undefined;
       if (capture) {
         try {
