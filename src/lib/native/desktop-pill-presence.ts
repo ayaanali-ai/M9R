@@ -67,7 +67,7 @@ export function classifyOverlayProcesses(text: string, canonicalPath: string): "
  * Launch only the installed canonical overlay. Unknown process identity and other
  * generations fail closed and are recorded instead of silently looking successful.
  */
-export async function launchDesktopOverlayIfNeeded(root: string, canceled: () => boolean = () => false): Promise<"running" | "pending" | "failed" | "unsupported"> {
+export async function launchDesktopOverlayIfNeeded(root: string, canceled: () => boolean = () => false): Promise<"running" | "pending" | "launched" | "failed" | "unsupported"> {
   if (process.platform !== "win32") return "unsupported";
   const exe = join(root, "bin", "m9r-overlay.exe");
   const report = (state: string, detail?: string) => {
@@ -100,28 +100,81 @@ export async function launchDesktopOverlayIfNeeded(root: string, canceled: () =>
     child.once("error", (error) => report("failed", error.message));
     child.unref();
     report("pending");
-    return "pending";
+    return "launched";
   } catch (error) {
     report("failed", error instanceof Error ? error.message : String(error));
     return "failed";
   }
 }
 
-/** Retry only during startup, so intentionally quitting the pill stays respected. */
+/**
+ * Start the pill and keep supervising its liveness. A clean user close removes
+ * the heartbeat; a Windows AppHang close leaves a stale heartbeat behind, so
+ * that case is eligible for a verified relaunch even after broker startup.
+ */
 export function startDesktopOverlay(root: string): () => void {
-  let attempts = 0;
   let stopped = false;
   let timer: ReturnType<typeof setTimeout> | undefined;
+  let seenHeartbeat = false;
+  let intentionalClose = false;
+  let failureDelayMs = 10_000;
+  let circuitLogged = false;
+  const launchAttempts: number[] = [];
+  const retryWindowMs = 10 * 60_000;
+  const maxLaunchesPerWindow = 3;
+
+  const schedule = (delayMs = 10_000) => {
+    if (stopped) return;
+    timer = setTimeout(() => { void attempt(); }, delayMs);
+    timer.unref();
+  };
+
   const attempt = async () => {
     if (stopped) return;
-    attempts += 1;
+    let heartbeat: string | null = null;
+    try { heartbeat = readFileSync(desktopPillHeartbeatPath(root), "utf8"); } catch { /* no live pulse file */ }
+    if (heartbeat) {
+      seenHeartbeat = true;
+      intentionalClose = false;
+      const readiness = desktopPillReadiness(heartbeat, Date.now());
+      if (readiness.ready || readiness.heartbeat === "fresh") {
+        if (readiness.ready) failureDelayMs = 10_000;
+        schedule();
+        return;
+      }
+    }
+    // shutdown_pill removes this exact heartbeat before exiting. Keep watching
+    // so a later user launch can be supervised, but never undo their close.
+    if (!heartbeat && seenHeartbeat) intentionalClose = true;
+    if (intentionalClose || stopped) { schedule(); return; }
+
+    const now = Date.now();
+    while (launchAttempts.length && now - launchAttempts[0]! >= retryWindowMs) launchAttempts.shift();
+    if (launchAttempts.length >= maxLaunchesPerWindow) {
+      if (!circuitLogged) {
+        process.stderr.write(`[overlay-supervisor] ${JSON.stringify({ outcome: "launch-circuit-open", attempts: launchAttempts.length })}\n`);
+        circuitLogged = true;
+      }
+      schedule(retryWindowMs - (now - launchAttempts[0]!));
+      return;
+    }
+
     const state = await launchDesktopOverlayIfNeeded(root, () => stopped);
     if (stopped) return;
-    // Give the native window and renderer time to finish initialization.
-    if ((state === "failed" || state === "pending") && attempts < 12) {
-      timer = setTimeout(() => { void attempt(); }, 10_000);
-      timer.unref();
+    if (state === "launched") {
+      launchAttempts.push(now);
+      circuitLogged = false;
+      failureDelayMs = 10_000;
+    } else if (state === "failed") {
+      failureDelayMs = Math.min(60_000, failureDelayMs * 2);
+    } else if (state === "running") {
+      seenHeartbeat = true;
+      failureDelayMs = 10_000;
     }
+    // A stale heartbeat plus an absent process is relaunched here. A process
+    // still initializing or being recovered is left alone by the exact-path
+    // process check in launchDesktopOverlayIfNeeded.
+    schedule(failureDelayMs);
   };
   void attempt();
   return () => { stopped = true; if (timer) clearTimeout(timer); };
