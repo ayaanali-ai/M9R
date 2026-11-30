@@ -526,7 +526,20 @@ export function createM9rMcpServer(deps: McpServerDeps): McpServer {
           });
         reconciliation.inFlight = inFlight;
       }
-      const result = reconciliation.inFlight ? await reconciliation.inFlight : reconciliation.result;
+      // reconciliation.inFlight is shared across calls and keeps running in the
+      // background regardless of how long this particular call waits for it, so
+      // bounding the wait here cannot lose the reconciliation: a timed-out call
+      // falls through to the ordinary resolve/poll path below, and the next
+      // call (or this task's own retry) picks up reconciliation.result once it
+      // lands. Waiting on it unboundedly let one slow provider health-check
+      // (observed up to ~30s under event-loop pressure) stall this call even
+      // though a capped poll loop a few lines below exists for exactly this.
+      const result = reconciliation.inFlight
+        ? await Promise.race([
+          reconciliation.inFlight,
+          sleepAsync(connectionWaitMs).then(() => reconciliation.result),
+        ])
+        : reconciliation.result;
       const observedBinding = result?.healthy ? result.binding : undefined;
       if (observedBinding
         && observedBinding.provider.toLowerCase() === deps.connectionProvider.toLowerCase()
