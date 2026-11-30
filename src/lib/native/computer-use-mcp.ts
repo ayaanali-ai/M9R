@@ -1394,7 +1394,7 @@ export function registerComputerUseTools(server: McpServer, deps: ComputerUseMcp
     const direction = action.deltaX ? (action.deltaX < 0 ? "left" : "right") : (action.deltaY < 0 ? "up" : "down");
     return { kind: "scroll_element", view: "app", ref: control.stageRef, direction,
       granularity: action.unit === "page" ? "large" : "small", expectedRole: control.role, expectedLabel: control.label,
-      semanticOnly: true, captureOnSuccess: action.includeScreenshot === true };
+      semanticOnly: true, ...(action.includeScreenshot === true ? { captureOnSuccess: true } : {}) };
   }
 
   function actionPreflight(record: TargetRecord, action: ComputerUseAction): string | undefined {
@@ -1663,7 +1663,7 @@ export function registerComputerUseTools(server: McpServer, deps: ComputerUseMcp
             // A fresh, complete UIA tree is the default post-action evidence.
             // Pixels are opt-in for semantic actions; coordinate actions below
             // continue to retain them because their target is visual by nature.
-            captureOnSuccess: action.includeScreenshot === true,
+            ...(action.includeScreenshot === true ? { captureOnSuccess: true } : {}),
             ...(control.role !== undefined ? { expectedRole: control.role } : {}),
             ...(control.label !== undefined ? { expectedLabel: control.label } : {}),
             ...(confirmFocusForeground ? { confirmFocusForeground } : {}) };
