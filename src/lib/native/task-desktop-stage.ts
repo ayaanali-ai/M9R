@@ -1504,10 +1504,25 @@ export function createTaskDesktopStageService(input: {
         return matches;
       };
       if (selectExisting && mode === "owner-preview") {
-        const matches = await matchesLaunchedWindows(await listVisibleWindows({ includeMinimized: true }));
+        const visibleWindows = await listVisibleWindows({ includeMinimized: true });
+        const matches = await matchesLaunchedWindows(visibleWindows);
         const foreground = matches.length > 1 ? await manager.currentForegroundWindow().catch(() => undefined) : undefined;
         const selected = matches.length === 1 ? matches[0] : foreground?.visible && !foreground.minimized
           ? matches.find((window) => window.pid === foreground.pid && BigInt(window.windowId) === BigInt(foreground.windowId)) : undefined;
+        if (!selected) {
+          // "No existing window could be verified" previously gave no way to tell, after the
+          // fact, whether the window really wasn't there or the identity match was just too
+          // strict (e.g. a packaged app's live AppUserModelId not matching what was resolved
+          // for launch) -- confirmed live 2026-11-30 (T659) with no way to diagnose it from the
+          // receipt alone. Log exactly what was on screen and why each candidate was rejected.
+          console.error(`[window-match] no selection for appId=${appId} approved=${JSON.stringify({
+            executable: approved.executable, windowExecutable: approved.windowExecutable,
+            windowExecutablePath: approved.windowExecutablePath, appUserModelId: approved.appUserModelId,
+          })} candidates=${JSON.stringify(visibleWindows.map((window) => ({
+            title: window.title, appName: window.appName, pid: window.pid,
+            appUserModelId: window.appUserModelId, processPath: window.processPath,
+          })))} matchCount=${matches.length}`);
+        }
         if (!selected) throw new DesktopInputNotDispatchedError(matches.length ? `More than one existing ${appId} window matches and none is the exact foreground window. Select the intended window before retrying.`
           : `No existing ${appId} window could be verified.`, "target-identity");
         await manager.ensureStage(name);

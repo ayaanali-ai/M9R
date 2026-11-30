@@ -441,6 +441,21 @@ fn spawn_click_through_watcher(app: AppHandle) {
         let mut ignoring: Option<bool> = None;
         let mut toggle_failed = false;
         let Some(window) = app.get_webview_window(PILL) else { return };
+        // Tauri's setter waits on its event-loop proxy. Isolate that one call on
+        // a single worker and keep only one request in flight, so a wedged UI
+        // cannot block this watcher or create an unbounded thread per retry.
+        let (toggle_tx, toggle_rx) = std::sync::mpsc::sync_channel::<(
+            bool,
+            std::sync::mpsc::Sender<Result<(), String>>,
+        )>(1);
+        let toggle_window = window.clone();
+        std::thread::spawn(move || {
+            while let Ok((ignore, reply)) = toggle_rx.recv() {
+                let result = toggle_window.set_ignore_cursor_events(ignore).map_err(|error| error.to_string());
+                let _ = reply.send(result);
+            }
+        });
+        let mut pending: Option<(bool, Instant, std::sync::mpsc::Receiver<Result<(), String>>)> = None;
         loop {
             // Keep the lightweight pointer poll, but avoid three Tauri window queries
             // on every tick. Geometry is refreshed by pill_set_rect and the heartbeat.
@@ -454,18 +469,41 @@ fn spawn_click_through_watcher(app: AppHandle) {
                 (cursor_y - next.window_y) / scale,
             );
             drop(next);
-            if ignoring != Some(!inside) {
-                match window.set_ignore_cursor_events(!inside) {
-                    Ok(()) => {
-                        ignoring = Some(!inside);
+            if let Some((requested, started, reply_rx)) = pending.as_ref() {
+                match reply_rx.try_recv() {
+                    Ok(Ok(())) => {
+                        ignoring = Some(*requested);
+                        pending = None;
                         toggle_failed = false;
                     }
-                    Err(error) => {
+                    Ok(Err(error)) => {
                         if !toggle_failed {
                             eprintln!("M9R pill: could not change click-through: {error}");
                             toggle_failed = true;
                         }
+                        pending = None;
                     }
+                    Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                        if !toggle_failed {
+                            eprintln!("M9R pill: click-through worker stopped unexpectedly.");
+                            toggle_failed = true;
+                        }
+                        pending = None;
+                    }
+                    Err(std::sync::mpsc::TryRecvError::Empty) if started.elapsed() >= Duration::from_millis(500) => {
+                        if !toggle_failed {
+                            eprintln!("M9R pill: click-through toggle is still waiting on the UI thread.");
+                            toggle_failed = true;
+                        }
+                    }
+                    Err(std::sync::mpsc::TryRecvError::Empty) => {}
+                }
+            }
+            let desired = !inside;
+            if pending.is_none() && ignoring != Some(desired) {
+                let (reply_tx, reply_rx) = std::sync::mpsc::channel();
+                if toggle_tx.try_send((desired, reply_tx)).is_ok() {
+                    pending = Some((desired, Instant::now(), reply_rx));
                 }
             }
         }
