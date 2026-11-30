@@ -614,11 +614,11 @@ is claimed by this ledger.
 
 | Punch-list area | Commits | Source checkpoint |
 | --- | --- | --- |
-| §1a explicit recipient routing | `7b10be01` | Owner-selected recipients are authoritative and teammate assignment is fenced. |
+| §1a explicit recipient routing | `7b10be01`, `e50e26e2` | Owner-selected recipients are authoritative and teammate assignment is fenced. Desktop transport omits the optional recipient field when there is no selection. |
 | §D P0-1 / §D P0-2 observation quality | `fe8cdc95`, `4a151a9e` | Screenshot fallback is calibrated; labels can be recovered from cached accessibility metadata. |
 | §D P0-3 / §D P0-4 revision and effect safety | `d5211b32` | Bounded revision history, same-context stale rebinding, useful refusal evidence, and invalid expected-effect preflight. |
-| §D P1-5 payload | `2f89a2b3` | Duplicate raw element list removed; compact structured observation remains canonical. |
-| §0 / §D P1-6 timing correlation | `ad184f44` | MCP call IDs flow through broker/native timing; event-loop delay and operation-store timing are recorded. Provider and stdio boundaries remain partially inferred. |
+| §D P1-5 payload | `07cf4d75` | Observation compaction removes duplicate fields and keeps element refs, unmatched elements, and differing evidence available to clients. |
+| §0 / §D P1-6 timing correlation | `ad184f44`, `b0a42910` | MCP call IDs flow through broker/native timing, and event-loop delay and operation-store timing are recorded. Tracing loads under Node's native TypeScript stripping. Provider and stdio boundaries remain partially inferred. |
 | §0 overlay logging and independent readiness | `d5211b32` | Bounded local overlay log records panic payload/location and WebView2 failures; heartbeat separates broker, UI, renderer, and frame progress so visibility is not inferred from one signal. |
 | Broker diagnostics on closed pipes | `5b1fbd37` | Stdio errors are handled on their own streams. A failed stderr stream no longer feeds errors back through the broker's process-level handlers, which continue to report unrelated errors while stderr is available. |
 | Native dictation stop | `ecc97546` | Stop waits up to 60 seconds for a transcript. A timeout preserves the worker's session lease until actual completion. A disconnected worker clears the session and reports that dictation needs an overlay restart. |
@@ -629,6 +629,21 @@ is claimed by this ledger.
 | §D P2-8 orphan helper reaper | `a3e98e94`, `fbc2a617` | PID records are owner-scoped and require matching image path plus process-start generation; termination uses the verified process handle, and replacement waits for confirmed helper closure. Windows recovery remains unverified. |
 | §0 / P1-7 overlay hang diagnostics | `2d1d7822`, `43a38e28`, `613ae8dd` | Repeated stale pulses trigger one bounded, identity- and build-matched external minidump. Windows uptime and awake-time samples add the last detected sleep/hibernation gap to local diagnostics and hang capture logs. Candidate and direct Windows builds archive verified symbols and provenance outside runtime assets. Off-runner symbol retention requires a private destination because repository readers can download this public repository's workflow artifacts. |
 | §1e exact button sequence | `3d1bfe21` | Exact background UIA button activation folds a separate HWND/PID inspection into the native invoke while checking process generation and UIA runtime ID. Per-step pre-read, post-action effect/popup evidence, receipts, and stop-on-uncertainty remain. The delayed Calculator expression fixture requires a follow-up probe when the first complete read is early; immediate effects skip probes. Windows latency is unmeasured. |
+
+### Release-suite investigation
+
+The original suite timed out because a failing desktop transport assertion
+left its subscription interval active. After the transport fix, all 18
+pill-shell cases exited normally. Eight focused MCP and payload cases passed
+after the loader and payload corrections. The managed-provider queue failure
+did not reproduce in the focused run, which passed all 21 cases.
+
+The sandbox refused localhost TCP for four Mission Relay tests and three
+owner-pipe cases that also exercise HTTP. An authorized localhost rerun passed
+all 22 tests across both files. An authorized rerun of release batch 2 used
+the normal runner flags and passed all 574 tests across 42 files. The full
+release suite, candidate build, and install remain unverified at this
+checkpoint.
 
 Still open: §1d full-snapshot serialization/write cost and the durable store
 migration decision (receipt cloning and recovery coalescing are contained
