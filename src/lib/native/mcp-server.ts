@@ -114,15 +114,17 @@ type M9rRequestExtra = RequestHandlerExtra<ServerRequest, ServerNotification>;
 class ProviderContextMcpServer extends McpServer {
   afterTool?: (name: string, args: unknown, result: CallToolResult) => Promise<CallToolResult>;
   private readonly providerCallContext: AsyncLocalStorage<ProviderCallMetadata>;
+  private readonly logMcpCall?: (line: string) => void;
   private readonly listedTools = new Map<string, RegisteredTool>();
 
   constructor(
     providerCallContext: AsyncLocalStorage<ProviderCallMetadata>,
     options: { name: string; version: string },
-    private readonly logMcpCall?: (line: string) => void,
+    logMcpCall?: (line: string) => void,
   ) {
     super(options);
     this.providerCallContext = providerCallContext;
+    this.logMcpCall = logMcpCall;
   }
 
   override registerTool<OutputArgs extends ZodRawShapeCompat | AnySchema, InputArgs extends undefined | ZodRawShapeCompat | AnySchema = undefined>(
