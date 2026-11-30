@@ -2,13 +2,19 @@
 export function compactObservationPayload(observation: Record<string, unknown>): Record<string, unknown> {
   const structure = observation.structure as Record<string, unknown> | undefined;
   if (!structure || !Array.isArray(structure.elements) || !Array.isArray(observation.controls)) return observation;
-  // The provider already receives the actionable, M9R-scoped control records
-  // in `controls`. Sending every native element again in `structure.elements`
-  // duplicates the largest part of app-window observations and can push an
-  // otherwise simple observation over the model/gateway context limit. The
-  // controls array is the canonical, scoped action surface; structure retains
-  // its coverage metadata and the count, but not a second full element list.
-  if (structure.elements.length === 0) return observation;
-  return { ...observation, structure: { ...structure, elements: [], elementCount: structure.elements.length,
-    elementDetails: "The full native element list is omitted to keep this response compact. Use observation.controls for all scoped accessible controls and action refs; status, truncation and viewport metadata remain on structure." } };
+  const controls = new Map(observation.controls.filter(control => control && typeof control === "object")
+    .map(control => [control.ref, control as Record<string, unknown>]));
+  let removed = 0;
+  const elements = structure.elements.map(element => {
+    if (!element || typeof element !== "object") return element;
+    const control = controls.get(element.ref);
+    if (!control) return element;
+    return Object.fromEntries(Object.entries(element).filter(([key, value]) => {
+      if (key === "ref" || !(key in control) || JSON.stringify(value) !== JSON.stringify(control[key])) return true;
+      removed++;
+      return false;
+    }));
+  });
+  return removed ? { ...observation, structure: { ...structure, elements,
+    elementDetails: "Resolve elements[].ref in observation.controls; fields on an element override those control details." } } : observation;
 }
