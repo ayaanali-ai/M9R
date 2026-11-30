@@ -529,6 +529,29 @@ fn main() {
         }
         return;
     }
+    #[cfg(windows)]
+    if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--terminate-stalled-overlay")) {
+        if has_agent_context(|name| std::env::var_os(name)) {
+            std::process::exit(1);
+        }
+        let args: Vec<_> = std::env::args_os().skip(2).take(3).collect();
+        let result = match args.as_slice() {
+            [pid, generation, image] => match (pid.to_str().and_then(|pid| pid.parse().ok()), generation.to_str()) {
+                (Some(pid), Some(generation)) => overlay_minidump::terminate_stalled_overlay(
+                    pid, generation, std::path::Path::new(image)),
+                _ => Err("invalid overlay recovery arguments"),
+            },
+            _ => Err("invalid overlay recovery arguments"),
+        };
+        match result {
+            Ok(outcome) => println!("{outcome}"),
+            Err(reason) => {
+                eprintln!("{reason}");
+                std::process::exit(2);
+            }
+        }
+        return;
+    }
     if std::env::args().nth(1).as_deref() == Some("--spawn-test-window") {
         #[cfg(windows)]
         run_spawn_test_window(false);

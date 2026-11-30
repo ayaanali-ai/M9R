@@ -1,4 +1,4 @@
-import { execFile } from "node:child_process";
+import { execFile, spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import { createReadStream } from "node:fs";
 import { lstat, mkdir, readFile, readdir, rename, stat, unlink } from "node:fs/promises";
@@ -9,6 +9,9 @@ import { calculateRuntimeBuildId, type RuntimeSourceProvenance } from "./runtime
 const MAX_DUMP_BYTES = 16 * 1024 * 1024;
 const MAX_DUMPS = 3;
 const COOLDOWN_MS = 10 * 60_000;
+const RECOVERY_STALE_MS = 15_000;
+const RECOVERY_WINDOW_MS = 10 * 60_000;
+const MAX_RECOVERIES_PER_WINDOW = 3;
 const dumpName = /^overlay-\d{13}-[a-f0-9]{64}-\d{1,10}-[a-f0-9]{16}\.dmp$/;
 const hashPattern = /^[a-f0-9]{64}$/;
 
@@ -26,17 +29,92 @@ function stalePulse(readiness: ReturnType<typeof desktopPillReadiness>): string 
   return readiness.framePulse === "stale" ? "renderer-frame-stale" : undefined;
 }
 
-/** Capture diagnostics only. The broker and overlay remain responsible for their own lifecycles. */
+/** Capture bounded hang evidence, then recover only the verified stalled overlay generation. */
 export function createOverlayHangCapture(root: string, verifiedBuildId?: string) {
   let previous = "";
   let processAttempted = "";
-  let lastAttempt = -Infinity;
   let capturing = false;
+  const recoveryAttempts: number[] = [];
   if (process.platform !== "win32" || !verifiedBuildId || !hashPattern.test(verifiedBuildId)) return () => {};
   const bin = resolve(root, "bin");
   const image = join(bin, "m9r-overlay.exe");
   const helper = join(bin, "m9r-native-input-host.exe");
   const directory = resolve(root, "overlay-dumps");
+
+  async function recoverIfStillStalled(pid: number, generation: string, reason: string, overlayHash: string) {
+    const pulseKey = reason === "main-thread-stale" ? "uiAt"
+      : reason === "renderer-stale" ? "rendererAt" : "frameAt";
+    const readCurrent = async () => {
+      const text = await readFile(desktopPillHeartbeatPath(root), "utf8");
+      const readiness = desktopPillReadiness(text, Date.now());
+      const beat = JSON.parse(text) as Record<string, unknown> & { pid?: number; buildId?: string; processGeneration?: string };
+      const pulseAt = beat[pulseKey];
+      const stalledMs = typeof pulseAt === "number" && Number.isSafeInteger(pulseAt)
+        ? Date.now() - pulseAt : 0;
+      return { readiness, beat, stalledMs };
+    };
+    try {
+      let current = await readCurrent();
+      if (current.beat.pid !== pid || current.beat.processGeneration !== generation
+        || current.beat.buildId !== verifiedBuildId || stalePulse(current.readiness) !== reason) {
+        process.stderr.write(`[overlay-recovery] ${JSON.stringify({ pid, generation, reason, outcome: "stale-pulse-cleared" })}\n`);
+        return;
+      }
+      if (current.stalledMs < RECOVERY_STALE_MS) {
+        await new Promise<void>(resolveDelay => { setTimeout(resolveDelay, RECOVERY_STALE_MS - current.stalledMs); });
+        current = await readCurrent();
+      }
+      if (current.beat.pid !== pid || current.beat.processGeneration !== generation
+        || current.beat.buildId !== verifiedBuildId || stalePulse(current.readiness) !== reason
+        || current.stalledMs < RECOVERY_STALE_MS) {
+        process.stderr.write(`[overlay-recovery] ${JSON.stringify({ pid, generation, reason, outcome: "stale-pulse-cleared-before-recovery" })}\n`);
+        return;
+      }
+
+      const now = Date.now();
+      while (recoveryAttempts.length && now - recoveryAttempts[0]! >= RECOVERY_WINDOW_MS) recoveryAttempts.shift();
+      if (recoveryAttempts.length >= MAX_RECOVERIES_PER_WINDOW) {
+        process.stderr.write(`[overlay-recovery] ${JSON.stringify({ pid, generation, reason, outcome: "recovery-circuit-open", attempts: recoveryAttempts.length })}\n`);
+        return;
+      }
+
+      const actualHash = await fileHash(image);
+      if (actualHash !== overlayHash) throw new Error("overlay-artifact-changed");
+      const result = await new Promise<string>((resolveResult, reject) => {
+        execFile(helper, ["--terminate-stalled-overlay", String(pid), generation, image], {
+          windowsHide: true, timeout: 8_000, maxBuffer: 1024,
+        }, (error, stdout) => error ? reject(new Error("verified-termination-failed")) : resolveResult(stdout.trim()));
+      });
+      if (result !== "terminated" && result !== "already-exited") throw new Error("unexpected-termination-result");
+      recoveryAttempts.push(now);
+
+      // A concurrent legitimate relaunch can beat this recovery attempt. Honor its
+      // fresh heartbeat instead of creating a second UI process.
+      const afterTerminationText = await readFile(desktopPillHeartbeatPath(root), "utf8").catch(() => null);
+      const afterTermination = desktopPillReadiness(afterTerminationText, Date.now());
+      if (afterTerminationText) {
+        try {
+          const beat = JSON.parse(afterTerminationText) as { pid?: number; processGeneration?: string; buildId?: string };
+          if (beat.pid !== pid || beat.processGeneration !== generation || beat.buildId !== verifiedBuildId) {
+            const outcome = afterTermination.ready ? "relaunch-already-healthy" : "relaunch-already-started";
+            process.stderr.write(`[overlay-recovery] ${JSON.stringify({ pid, generation, reason, outcome })}\n`);
+            return;
+          }
+        } catch { /* A missing or malformed post-termination pulse permits one verified launch. */ }
+      }
+
+      const child = spawn(image, [], { detached: true, stdio: "ignore", windowsHide: false, cwd: bin });
+      await new Promise<void>((resolveSpawn, rejectSpawn) => {
+        child.once("spawn", () => resolveSpawn());
+        child.once("error", () => rejectSpawn(new Error("overlay-relaunch-failed")));
+      });
+      child.unref();
+      process.stderr.write(`[overlay-recovery] ${JSON.stringify({ pid, generation, reason, outcome: "relaunch-started", recoveryCount: recoveryAttempts.length })}\n`);
+    } catch (error) {
+      const outcome = error instanceof Error && /^[a-z-]{1,48}$/.test(error.message) ? error.message : "recovery-unavailable";
+      process.stderr.write(`[overlay-recovery] ${JSON.stringify({ pid, generation, reason, outcome })}\n`);
+    }
+  }
 
   async function capture(pid: number, generation: string, reason: string) {
     let partial: string | undefined;
@@ -80,7 +158,10 @@ export function createOverlayHangCapture(root: string, verifiedBuildId?: string)
         if (Date.now() - (await stat(path)).mtimeMs >= COOLDOWN_MS) await unlink(path);
       }
       const dumps = records.filter(name => dumpName.test(name)).sort();
-      if (dumps.some(name => name.endsWith(`-${verifiedBuildId}-${pid}-${generation}.dmp`))) return;
+      if (dumps.some(name => name.endsWith(`-${verifiedBuildId}-${pid}-${generation}.dmp`))) {
+        await recoverIfStillStalled(pid, generation, reason, overlayHash);
+        return;
+      }
       for (const name of dumps.slice(0, Math.max(0, dumps.length - MAX_DUMPS + 1))) await unlink(join(directory, name));
       const name = `overlay-${Date.now()}-${verifiedBuildId}-${pid}-${generation}.dmp`;
       partial = join(directory, `${name}.partial`);
@@ -94,6 +175,7 @@ export function createOverlayHangCapture(root: string, verifiedBuildId?: string)
       await rename(partial, join(directory, name));
       partial = undefined;
       process.stderr.write(`[overlay-hang] ${JSON.stringify({ pid, generation, buildId: verifiedBuildId, reason, lastSuspendGap, outcome: "captured", name, size })}\n`);
+      await recoverIfStillStalled(pid, generation, reason, overlayHash);
     } catch (error) {
       if (partial) await unlink(partial).catch(() => {});
       const outcome = error instanceof Error && /^[a-z-]{1,40}$/.test(error.message) ? error.message : "capture-unavailable";
@@ -105,19 +187,18 @@ export function createOverlayHangCapture(root: string, verifiedBuildId?: string)
     const readiness = desktopPillReadiness(text, now);
     const reason = stalePulse(readiness);
     const pid = readiness.pid;
-    if (!text || !reason || !pid || pid > 0xffff_ffff) { previous = ""; return; }
+    if (!text || !reason || !pid || pid > 0xffff_ffff) { previous = ""; processAttempted = ""; return; }
     let beat: { buildId?: string; processGeneration?: string };
-    try { beat = JSON.parse(text); } catch { previous = ""; return; }
+    try { beat = JSON.parse(text); } catch { previous = ""; processAttempted = ""; return; }
     const generation = beat.processGeneration;
     if (beat.buildId !== verifiedBuildId || typeof generation !== "string" || !/^[a-f0-9]{16}$/.test(generation)
-      || /^0+$/.test(generation)) { previous = ""; return; }
+      || /^0+$/.test(generation)) { previous = ""; processAttempted = ""; return; }
     const processKey = `${pid}:${generation}`;
     const sample = `${processKey}:${reason}`;
     const confirmed = sample === previous;
     previous = sample;
-    if (!confirmed || capturing || processAttempted === processKey || performance.now() - lastAttempt < COOLDOWN_MS) return;
-    processAttempted = processKey;
-    lastAttempt = performance.now();
+    if (!confirmed || capturing || processAttempted === sample) return;
+    processAttempted = sample;
     capturing = true;
     void capture(pid, generation, reason).finally(() => { capturing = false; });
   };

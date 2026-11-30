@@ -8,14 +8,17 @@ use std::{
     path::Path,
 };
 use windows::core::{BOOL, GUID, PCWSTR};
-use windows::Win32::Foundation::{E_FAIL, HANDLE, S_FALSE, S_OK};
+use windows::Win32::Foundation::{E_FAIL, HANDLE, S_FALSE, S_OK, WAIT_OBJECT_0, WAIT_TIMEOUT};
 use windows::Win32::System::Diagnostics::Debug::{
     IoFinishCallback, IoStartCallback, IoWriteAllCallback, MiniDumpFilterMemory,
     MiniDumpFilterModulePaths, MiniDumpWithThreadInfo, MiniDumpWithoutOptionalData,
     MiniDumpWriteDump, SymSrvGetFileIndexInfoW, MINIDUMP_CALLBACK_INFORMATION,
     MINIDUMP_CALLBACK_INPUT, MINIDUMP_CALLBACK_OUTPUT, SYMSRV_INDEX_INFOW,
 };
-use windows::Win32::System::Threading::{PROCESS_QUERY_INFORMATION, PROCESS_VM_READ};
+use windows::Win32::System::Threading::{
+    TerminateProcess, WaitForSingleObject, PROCESS_QUERY_INFORMATION, PROCESS_SYNCHRONIZE,
+    PROCESS_TERMINATE, PROCESS_VM_READ,
+};
 
 const MAX_DUMP_BYTES: u64 = 16 * 1024 * 1024;
 
@@ -147,4 +150,49 @@ pub(crate) fn capture(
         let _ = std::fs::remove_file(destination);
     }
     outcome
+}
+
+/// Terminate only the exact overlay process generation whose dump was just captured.
+/// The image path and creation-time generation are checked on the same native handle
+/// that is terminated, so PID reuse cannot redirect recovery to another process.
+pub(crate) fn terminate_stalled_overlay(
+    pid: u32,
+    generation: &str,
+    expected_image: &Path,
+) -> Result<&'static str, &'static str> {
+    if pid == 0
+        || pid == std::process::id()
+        || generation.len() != 16
+        || !generation.bytes().all(|byte| byte.is_ascii_hexdigit())
+        || !expected_image.is_absolute()
+        || !expected_image.file_name().is_some_and(|name| {
+            name.to_string_lossy()
+                .eq_ignore_ascii_case("m9r-overlay.exe")
+        })
+    {
+        return Err("invalid overlay recovery identity");
+    }
+    let process = ProcessHandle::open(
+        pid,
+        PROCESS_QUERY_INFORMATION | PROCESS_VM_READ | PROCESS_SYNCHRONIZE | PROCESS_TERMINATE,
+    )
+    .map_err(|_| "overlay process unavailable")?;
+    let (actual_image, actual_generation) =
+        process.identity().ok_or("overlay identity unavailable")?;
+    if !actual_image.eq_ignore_ascii_case(&expected_image.to_string_lossy())
+        || !actual_generation.eq_ignore_ascii_case(generation)
+    {
+        return Err("overlay process identity mismatch");
+    }
+    match unsafe { WaitForSingleObject(process.0, 0) } {
+        WAIT_OBJECT_0 => return Ok("already-exited"),
+        WAIT_TIMEOUT => (),
+        _ => return Err("overlay process state unavailable"),
+    }
+    unsafe { TerminateProcess(process.0, 1) }.map_err(|_| "overlay termination refused")?;
+    if unsafe { WaitForSingleObject(process.0, 5_000) } == WAIT_OBJECT_0 {
+        Ok("terminated")
+    } else {
+        Err("overlay termination did not complete")
+    }
 }
