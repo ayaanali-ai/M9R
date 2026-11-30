@@ -1,13 +1,15 @@
 import { execFile, spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import { createReadStream } from "node:fs";
-import { lstat, mkdir, readFile, readdir, rename, stat, unlink } from "node:fs/promises";
-import { join, resolve } from "node:path";
+import { lstat, mkdir, open as openFile, readFile, readdir, rename, stat, unlink, writeFile } from "node:fs/promises";
+import { basename, join, resolve } from "node:path";
 import { desktopPillHeartbeatPath, desktopPillReadiness } from "./desktop-pill-presence";
 import { calculateRuntimeBuildId, type RuntimeSourceProvenance } from "./runtime-build-identity";
 
 const MAX_DUMP_BYTES = 16 * 1024 * 1024;
 const MAX_DUMPS = 3;
+const MAX_LOG_TAIL_BYTES = 256 * 1024;
+const MAX_TIMING_EVENTS = 180;
 const COOLDOWN_MS = 10 * 60_000;
 const RECOVERY_STALE_MS = 15_000;
 const RECOVERY_WINDOW_MS = 10 * 60_000;
@@ -22,11 +24,102 @@ async function fileHash(path: string): Promise<string> {
 }
 
 function stalePulse(readiness: ReturnType<typeof desktopPillReadiness>): string | undefined {
+  // A hard UI/process stall also stops the background heartbeat. Its stale
+  // on-disk pulse still carries the last PID and generation, which lets the
+  // external broker capture the live process before recovery. An exited
+  // process simply yields a bounded capture failure and is relaunched by the
+  // supervisor.
+  if (readiness.heartbeat === "stale" && readiness.pid) return "heartbeat-stale";
   if (readiness.heartbeat !== "fresh") return undefined;
   if (readiness.uiPulse === "stale") return "main-thread-stale";
   if (readiness.window !== "visible") return undefined;
   if (readiness.rendererPulse === "stale") return "renderer-stale";
   return readiness.framePulse === "stale" ? "renderer-frame-stale" : undefined;
+}
+
+function selectedFields(value: Record<string, unknown>, fields: readonly string[]): Record<string, unknown> {
+  const result: Record<string, unknown> = {};
+  for (const field of fields) {
+    const item = value[field];
+    if (typeof item === "string" || typeof item === "number" || typeof item === "boolean" || item === null) result[field] = item;
+    else if (field === "eventLoopDelay" && item && typeof item === "object" && !Array.isArray(item)) {
+      result[field] = selectedFields(item as Record<string, unknown>, ["sampleCount", "p95Ms", "maxMs"]);
+    }
+  }
+  return result;
+}
+
+/** Keep only operational timings; never copy prompts, window titles, tool output, or screenshots. */
+async function recentOperationalEvents(path: string): Promise<Array<{ kind: string; data: Record<string, unknown> }>> {
+  let file;
+  try { file = await openFile(path, "r"); } catch { return []; }
+  try {
+    const info = await file.stat();
+    const length = Math.min(info.size, MAX_LOG_TAIL_BYTES);
+    const buffer = Buffer.alloc(length);
+    await file.read(buffer, 0, length, info.size - length);
+    const lines = buffer.toString("utf8").split(/\r?\n/);
+    const events: Array<{ kind: string; data: Record<string, unknown> }> = [];
+    const shape: Record<string, readonly string[]> = {
+      "stage-timing": ["phase", "startedAt", "endedAt", "durationMs", "status", "taskId", "operationId"],
+      "broker-call": ["route", "receivedAt", "handledAt", "durationMs", "outcome", "operationStoreMs", "operationStoreCalls", "eventLoopWindowMs", "eventLoopDelay", "taskId"],
+      "runtime-health": ["at", "brokerPid", "elapsedMs", "brokerCpuMs", "brokerRssBytes", "maxPollGapMs", "maxTimerDelayMs", "overlayPid", "overlayProcess", "heartbeat", "uiPulse", "rendererPulse", "framePulse", "overlayWindow", "pillVisible"],
+      "native-stage-helper-timing": ["at", "pid", "operation", "queueMs", "startAckMs", "responseMs", "ok"],
+      "overlay-hang": ["pid", "generation", "buildId", "reason", "outcome", "name", "size"],
+      "overlay-recovery": ["pid", "generation", "reason", "outcome", "recoveryCount"],
+    };
+    for (const line of lines) {
+      const match = /^\[([^\]]+)\] (\{.*\})$/.exec(line);
+      const fields = match?.[1] ? shape[match[1]] : undefined;
+      if (!match || !fields) continue;
+      try {
+        const value: unknown = JSON.parse(match[2]!);
+        if (value && typeof value === "object" && !Array.isArray(value)) events.push({ kind: match[1]!, data: selectedFields(value as Record<string, unknown>, fields) });
+      } catch { /* Ignore a partial line at the tail boundary. */ }
+    }
+    return events.slice(-MAX_TIMING_EVENTS);
+  } finally { await file.close(); }
+}
+
+async function writeIncidentSidecar(input: {
+  root: string; dumpPath: string; pid: number; generation: string; reason: string;
+  buildId: string; manifest: { source?: RuntimeSourceProvenance; artifacts?: Record<string, string> };
+  heartbeatText: string; readiness: ReturnType<typeof desktopPillReadiness>; lastSuspendGap?: { observedAt: number; durationMs: number };
+}) {
+  const dumpInfo = await stat(input.dumpPath);
+  const [dumpSha256, events] = await Promise.all([
+    fileHash(input.dumpPath), recentOperationalEvents(join(input.root, "broker.log")),
+  ]);
+  const symbolRoot = join(input.root, "overlay-diagnostics", "symbols", input.buildId);
+  let matchingSymbols: { pdbPath: string; pdbSha256: string } | undefined;
+  try {
+    const receipt = JSON.parse(await readFile(join(symbolRoot, "overlay-symbols.json"), "utf8")) as {
+      runtimeBuildId?: string; pillSha256?: string; pdbSha256?: string; file?: string;
+    };
+    const pdbPath = join(symbolRoot, "m9r_overlay.pdb");
+    if (receipt.runtimeBuildId === input.buildId && receipt.pillSha256 === input.manifest.artifacts?.["m9r-overlay.exe"]
+      && receipt.file === "m9r_overlay.pdb" && typeof receipt.pdbSha256 === "string" && hashPattern.test(receipt.pdbSha256)
+      && await fileHash(pdbPath) === receipt.pdbSha256) {
+      matchingSymbols = { pdbPath, pdbSha256: receipt.pdbSha256 };
+    }
+  } catch { /* The dump remains useful without private PDB installation. */ }
+  const beat = JSON.parse(input.heartbeatText) as Record<string, unknown>;
+  const incident = {
+    schemaVersion: 1,
+    capturedAt: new Date().toISOString(),
+    reason: input.reason,
+    process: { pid: input.pid, generation: input.generation, image: "m9r-overlay.exe", sha256: input.manifest.artifacts?.["m9r-overlay.exe"] },
+    runtime: { buildId: input.buildId, sourceCommit: input.manifest.source?.sourceCommit, sourceDirty: input.manifest.source?.sourceDirty, platform: process.platform, arch: process.arch },
+    dump: { file: basename(input.dumpPath), sizeBytes: dumpInfo.size, sha256: dumpSha256, minidumpType: "bounded thread/context/stack minidump; private process memory excluded" },
+    pulses: selectedFields(beat, ["at", "uiAt", "rendererAt", "frameAt", "visible", "windowVisible", "processGeneration", "buildId"]),
+    readiness: input.readiness,
+    ...(input.lastSuspendGap ? { lastSuspendGap: input.lastSuspendGap } : {}),
+    operationalEvents: events,
+    symbols: matchingSymbols ?? { note: "No verified matching PDB is installed; native symbols are required to resolve Rust frames." },
+    privacy: "This sidecar omits prompts, task text, screen images, window titles, and tool output. The minidump includes thread stacks and module/thread metadata but excludes private process memory.",
+  };
+  const sidecarPath = input.dumpPath.replace(/\.dmp$/i, ".incident.json");
+  await writeFile(sidecarPath, `${JSON.stringify(incident, null, 2)}\n`, { encoding: "utf8", mode: 0o600 });
 }
 
 /** Capture bounded hang evidence, then recover only the verified stalled overlay generation. */
@@ -42,7 +135,7 @@ export function createOverlayHangCapture(root: string, verifiedBuildId?: string)
   const directory = resolve(root, "overlay-dumps");
 
   async function recoverIfStillStalled(pid: number, generation: string, reason: string, overlayHash: string) {
-    const pulseKey = reason === "main-thread-stale" ? "uiAt"
+    const pulseKey = reason === "heartbeat-stale" ? "at" : reason === "main-thread-stale" ? "uiAt"
       : reason === "renderer-stale" ? "rendererAt" : "frameAt";
     const readCurrent = async () => {
       const text = await readFile(desktopPillHeartbeatPath(root), "utf8");
@@ -162,7 +255,10 @@ export function createOverlayHangCapture(root: string, verifiedBuildId?: string)
         await recoverIfStillStalled(pid, generation, reason, overlayHash);
         return;
       }
-      for (const name of dumps.slice(0, Math.max(0, dumps.length - MAX_DUMPS + 1))) await unlink(join(directory, name));
+      for (const name of dumps.slice(0, Math.max(0, dumps.length - MAX_DUMPS + 1))) {
+        await unlink(join(directory, name));
+        await unlink(join(directory, name.replace(/\.dmp$/i, ".incident.json"))).catch(() => {});
+      }
       const name = `overlay-${Date.now()}-${verifiedBuildId}-${pid}-${generation}.dmp`;
       partial = join(directory, `${name}.partial`);
       await new Promise<void>((done, reject) => {
@@ -175,6 +271,8 @@ export function createOverlayHangCapture(root: string, verifiedBuildId?: string)
       await rename(partial, join(directory, name));
       partial = undefined;
       process.stderr.write(`[overlay-hang] ${JSON.stringify({ pid, generation, buildId: verifiedBuildId, reason, lastSuspendGap, outcome: "captured", name, size })}\n`);
+      await writeIncidentSidecar({ root, dumpPath: join(directory, name), pid, generation, reason, buildId: verifiedBuildId, manifest, heartbeatText: latestText, readiness: latest, lastSuspendGap })
+        .catch(() => process.stderr.write(`[overlay-hang] ${JSON.stringify({ pid, generation, buildId: verifiedBuildId, reason, outcome: "incident-sidecar-unavailable" })}\n`));
       await recoverIfStillStalled(pid, generation, reason, overlayHash);
     } catch (error) {
       if (partial) await unlink(partial).catch(() => {});

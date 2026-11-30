@@ -11,7 +11,8 @@ use windows::core::{BOOL, GUID, PCWSTR};
 use windows::Win32::Foundation::{E_FAIL, HANDLE, S_FALSE, S_OK, WAIT_OBJECT_0, WAIT_TIMEOUT};
 use windows::Win32::System::Diagnostics::Debug::{
     IoFinishCallback, IoStartCallback, IoWriteAllCallback, MiniDumpFilterMemory,
-    MiniDumpFilterModulePaths, MiniDumpWithThreadInfo, MiniDumpWithoutOptionalData,
+    MiniDumpFilterModulePaths, MiniDumpWithFullMemoryInfo, MiniDumpWithThreadInfo,
+    MiniDumpWithUnloadedModules, MiniDumpWithoutOptionalData,
     MiniDumpWriteDump, SymSrvGetFileIndexInfoW, MINIDUMP_CALLBACK_INFORMATION,
     MINIDUMP_CALLBACK_INPUT, MINIDUMP_CALLBACK_OUTPUT, SYMSRV_INDEX_INFOW,
 };
@@ -121,6 +122,8 @@ pub(crate) fn capture(
             CallbackParam: (&mut file as *mut File).cast(),
         };
         let flags = MiniDumpWithThreadInfo
+            | MiniDumpWithFullMemoryInfo
+            | MiniDumpWithUnloadedModules
             | MiniDumpFilterMemory
             | MiniDumpFilterModulePaths
             | MiniDumpWithoutOptionalData;

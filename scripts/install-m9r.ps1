@@ -60,6 +60,7 @@ $script:TrustedRuntimePolicyPath = $null
 $script:ReleaseTag = $null
 $script:CandidateReceipt = $null
 $script:VerifiedCandidateReceiptPath = $null
+$script:VerifiedCandidateSymbolsPath = $null
 $script:PackageSha256 = $null
 $script:VerifiedZipPath = $null
 
@@ -240,6 +241,21 @@ function Assert-LocalCandidateReceipt($Runtime, [string]$PayloadRoot) {
     foreach ($field in @('runtimeManifest', 'exactRuntimeArtifactSet', 'acceptedPillHash', 'packageChecksum')) {
         if ($receipt.verified.$field -ne $true) { throw "The candidate receipt does not verify $field. Nothing was installed." }
     }
+    if ($receipt.overlaySymbols) {
+        $symbolRelativePath = [string]$receipt.overlaySymbols.path
+        if ($symbolRelativePath -match '(^[\\/]|^[A-Za-z]:|(^|[\\/])\.\.([\\/]|$))' -or
+            [string]$receipt.overlaySymbols.sha256 -notmatch '^[a-fA-F0-9]{64}$') {
+            throw 'The candidate overlay-symbol receipt is malformed. Nothing was installed.'
+        }
+        $symbolPath = [IO.Path]::GetFullPath((Join-Path $receiptRoot $symbolRelativePath.Replace('/', [IO.Path]::DirectorySeparatorChar)))
+        $receiptRootPrefix = [IO.Path]::GetFullPath($receiptRoot).TrimEnd([IO.Path]::DirectorySeparatorChar) + [IO.Path]::DirectorySeparatorChar
+        if (-not $symbolPath.StartsWith($receiptRootPrefix, [StringComparison]::OrdinalIgnoreCase) -or
+            -not (Test-Path -LiteralPath $symbolPath -PathType Leaf) -or
+            -not [string]::Equals((Get-FileHash -LiteralPath $symbolPath -Algorithm SHA256).Hash, [string]$receipt.overlaySymbols.sha256, [StringComparison]::OrdinalIgnoreCase)) {
+            throw 'The candidate PDB is missing or does not match its verified symbol hash. Nothing was installed.'
+        }
+        $script:VerifiedCandidateSymbolsPath = $symbolPath
+    }
     # Flow guard 5B: install only from a tagged release -- stricter than "any
     # ancestor of trunk". A local candidate's source commit must be pointed at
     # by an annotated or lightweight tag matching the release naming pattern,
@@ -254,6 +270,30 @@ function Assert-LocalCandidateReceipt($Runtime, [string]$PayloadRoot) {
     if ($releaseTags.Count -eq 0) {
         throw "Refusing to install candidate source commit ${sourceCommit}: it is not pointed at by any 'release-*' tag (flow guard 5B). Tag it first."
     }
+}
+
+function Install-OverlayDiagnosticSymbols {
+    if (-not $AllowLocalCandidate -or -not $script:VerifiedCandidateSymbolsPath) { return }
+    $buildId = [string]$script:CandidateReceipt.runtimeBuildId
+    $pillHash = [string]$script:CandidateReceipt.pillSha256
+    $pdbHash = [string]$script:CandidateReceipt.overlaySymbols.sha256
+    if ($buildId -notmatch '^[a-fA-F0-9]{64}$' -or $pillHash -notmatch '^[a-fA-F0-9]{64}$' -or $pdbHash -notmatch '^[a-fA-F0-9]{64}$') {
+        throw 'The verified candidate is missing diagnostic-symbol identity. Nothing was installed.'
+    }
+    $destinationRoot = Join-Path $env:M9R_HOME "overlay-diagnostics\symbols\$buildId"
+    [void](New-Item -ItemType Directory -Path $destinationRoot -Force)
+    $destinationPdb = Join-Path $destinationRoot 'm9r_overlay.pdb'
+    $temporaryPdb = "$destinationPdb.pending"
+    Copy-Item -LiteralPath $script:VerifiedCandidateSymbolsPath -Destination $temporaryPdb -Force
+    if (-not [string]::Equals((Get-FileHash -LiteralPath $temporaryPdb -Algorithm SHA256).Hash, $pdbHash, [StringComparison]::OrdinalIgnoreCase)) {
+        Remove-Item -LiteralPath $temporaryPdb -Force -ErrorAction SilentlyContinue
+        throw 'The installed diagnostic PDB failed its hash check.'
+    }
+    Move-Item -LiteralPath $temporaryPdb -Destination $destinationPdb -Force
+    $symbolReceipt = [ordered]@{ schemaVersion = 1; runtimeBuildId = $buildId; pillSha256 = $pillHash; file = 'm9r_overlay.pdb'; pdbSha256 = $pdbHash }
+    $json = $symbolReceipt | ConvertTo-Json -Depth 4
+    [IO.File]::WriteAllText((Join-Path $destinationRoot 'overlay-symbols.json'), $json + [Environment]::NewLine, [Text.UTF8Encoding]::new($false))
+    Write-Host "Installed verified M9R overlay symbols for future hang diagnostics at $destinationRoot" -ForegroundColor Green
 }
 
 function Assert-AcceptedRuntimePackage([string]$PayloadRoot) {
@@ -820,6 +860,7 @@ try {
         else { $env:M9R_INCLUDE_MANAGED_BROKER = $previousIncludeManagedBroker }
     }
     if ($setupExit -ne 0) { throw "M9R setup exited with code $setupExit. Review the engine output; do not rerun blindly." }
+    Install-OverlayDiagnosticSymbols
     $installedEngine = Join-Path $env:M9R_HOME 'bin\m9r-engine.exe'
     $brokerResumeEngine = $installedEngine
     Install-ManagedWebBroker $packageBroker
