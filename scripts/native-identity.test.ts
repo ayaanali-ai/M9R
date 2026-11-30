@@ -201,6 +201,39 @@ test("M9R provider-process bindings authenticate without exposing a token argume
   done();
 });
 
+test("provider connection reconciliation cannot hold identity resolution past the shared connection deadline", async () => {
+  const { store, done } = tempStore();
+  let reconciliationCalls = 0;
+  let finishReconciliation!: (result: { healthy: boolean; detail: string }) => void;
+  let reconciliationTimer: NodeJS.Timeout | undefined;
+  const reconciliation = new Promise<{ healthy: boolean; detail: string }>((resolve) => {
+    finishReconciliation = resolve;
+    reconciliationTimer = setTimeout(() => resolve({ healthy: false, detail: "test reconciliation completed" }), 1_500);
+    reconciliationTimer.unref?.();
+  });
+  const server = createM9rMcpServer({
+    store,
+    connectionProvider: "codex",
+    connectionProcessId: 4321,
+    connectionWaitMs: 35,
+    connectionPollMs: 10,
+    reconcileProviderConnection: async () => {
+      reconciliationCalls += 1;
+      return reconciliation;
+    },
+  });
+
+  const startedAt = performance.now();
+  await assert.rejects(() => callTool(server, "m9r_whoami"), /could not verify this agent connection/i);
+  const elapsedMs = performance.now() - startedAt;
+  assert.equal(reconciliationCalls, 1);
+  assert.ok(elapsedMs < 1_200, `identity resolution waited for the 1,500ms provider reconciliation (${elapsedMs.toFixed(1)}ms)`);
+  clearTimeout(reconciliationTimer);
+  finishReconciliation({ healthy: false, detail: "test reconciliation released after timeout" });
+  await reconciliation;
+  done();
+});
+
 test("an M9R-owned Codex session takes precedence over the provider's unrelated thread selector", async () => {
   const { store, done } = tempStore();
   const m9rSession = store.issueIdentity("codex", "codex", "m9r-owner-codex-test");
@@ -274,15 +307,18 @@ test("m9r_send creates a real inbox task the recipient can see, m9r_result recor
   const server = createM9rMcpServer({ store });
 
   const sent = await callTool(server, "m9r_send", { token: codex.token, to: "claude", goal: "check the build" });
-  assert.match(sent.content[0].text, /Sent to @claude as task T1/);
+  assert.match(sent.content[0].text, /awaiting owner approval and has not been sent yet/);
   assert.equal(store.getTask("T1")?.from, "codex");
+  assert.equal(store.getTask("T1")?.approval, "pending");
+  store.setApproval("T1", "approved");
 
   await assert.rejects(() => callTool(server, "m9r_result", { token: codex.token, taskId: "T1", summary: "done" }), /not sent to you/);
   const inbox = await callTool(server, "m9r_inbox", { token: claude.token });
   assert.match(inbox.content[0].text, /check the build/);
 
   const result = await callTool(server, "m9r_result", { token: claude.token, taskId: "T1", summary: "build is green" });
-  assert.match(result.content[0].text, /Recorded result for T1/);
-  assert.equal(store.getTask("T1")?.resultSummary, "build is green");
+  assert.match(result.content[0].text, /Recorded incomplete outcome/);
+  assert.equal(store.getTask("T1")?.completion?.status, "incomplete");
+  assert.equal(store.getTask("T1")?.completion?.summary, "build is green");
   done();
 });

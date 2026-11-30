@@ -512,6 +512,7 @@ export function createM9rMcpServer(deps: McpServerDeps): McpServer {
       providerReconciliations.set(reconciliationKey, reconciliation);
       if (!reconciliation.inFlight && (!reconciliation.result || now - reconciliation.startedAt >= 1_000)) {
         reconciliation.startedAt = now;
+        reconciliation.result = undefined;
         const inFlight = Promise.resolve().then(() => deps.reconcileProviderConnection!({
           provider: deps.connectionProvider!,
           ...(deps.connectionProcessId !== undefined ? { processId: deps.connectionProcessId } : {}),
@@ -535,17 +536,15 @@ export function createM9rMcpServer(deps: McpServerDeps): McpServer {
       if (reconciliation.inFlight) {
         const remainingMs = Math.max(0, deadline - Date.now());
         if (remainingMs > 0) {
-          const completed = await new Promise<{ timedOut: true } | { timedOut: false; value: ProviderReconciliationResult }>((resolve) => {
-            const timer = setTimeout(() => resolve({ timedOut: true }), remainingMs);
-            timer.unref?.();
-            reconciliation.inFlight!.then((value) => {
-              clearTimeout(timer);
-              resolve({ timedOut: false, value });
-            }, () => {
-              clearTimeout(timer);
-              resolve({ timedOut: true });
-            });
+          let timer: NodeJS.Timeout | undefined;
+          const timeout = new Promise<{ timedOut: true }>((resolve) => {
+            timer = setTimeout(() => resolve({ timedOut: true }), remainingMs);
           });
+          const completed = await Promise.race([
+            reconciliation.inFlight.then((value) => ({ timedOut: false as const, value })),
+            timeout,
+          ]);
+          if (timer) clearTimeout(timer);
           if (!completed.timedOut) result = completed.value;
           else setConnectionBindingProblem("provider live-session reconciliation did not finish before the connection deadline");
         }
