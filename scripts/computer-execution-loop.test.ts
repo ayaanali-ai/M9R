@@ -12,6 +12,7 @@ import type { StageTimingEvent } from "../src/lib/native/inbox-core";
 type Payload = { target: ComputerUseTarget; result: ComputerUseResult; observation: {
   elements: { ref: string }[];
   controls: { ref: string; label?: string }[];
+  trustBoundary?: { trust: string; instructionAuthority: string };
   structure?: { status: string };
   capture?: unknown;
 }; program?: { value: unknown }; imageEvidence?: Array<{ imageIndex: number; call: number; source: string; revision: string }>;
@@ -35,6 +36,7 @@ async function fixture() {
   let failure: "none" | "before" | "uncertain" = "none";
   let batchFailure: "none" | "partial" = "none";
   let unlabeled = false;
+  let observedLabel = "Action";
   let popupCaptureFallback = false;
   let ownedPopup = false;
   let structureCoverage: Record<string, unknown> | undefined;
@@ -73,7 +75,7 @@ async function fixture() {
         ...(structureCoverage ? { coverage: structureCoverage } : {}),
         ...(structureScreenRect ? { screenRect: structureScreenRect } : {}),
         ...(desktopWindows ? { scope: "desktop", windows: desktopWindows } : {}),
-        elements: [{ ref: "uia:1", label: unlabeled ? "" : "Action", role: nativeFocus === undefined ? "Button" : "Edit", focused: nativeFocus,
+        elements: [{ ref: "uia:1", label: unlabeled ? "" : observedLabel, role: nativeFocus === undefined ? "Button" : "Edit", focused: nativeFocus,
           enabled: true, ...(selectedState === undefined ? {} : { selected: selectedState }), actions: ["invoke"], rect: { x: 1, y: 2, width: 50, height: 20 } }], fallbackCapture: capture() } };
       if (failure === "before") return { ok: false, error: "Owner pointer is active", dispatchState: "not-dispatched", gateCode: "foreground-lease" };
       if (failure === "uncertain") throw new Error("Response lost after input");
@@ -97,7 +99,7 @@ async function fixture() {
       recordStageTiming: (_id, event) => { imageDelivery.push(event); return true; },
       resolveWorkIdentity: () => ({ workId: "work-original", planRevision: activeTaskId === "T1" ? 0 : 1 }),
       now: () => new Date(clockMs ?? Date.now()) });
-  return { calls, actionsSent, imageDelivery, startCalculator: (fromOperand = false, expressionDelay = 1) => { calculatorStep = fromOperand ? -1 : 0; delayedExpressionReads = fromOperand ? expressionDelay : 0; }, setNativeFocus: (value: boolean) => { nativeFocus = value; }, setTask: (taskId: string) => { activeTaskId = taskId; }, setFailure: (value: typeof failure) => { failure = value; }, setUnlabeled: () => { unlabeled = true; },
+  return { calls, actionsSent, imageDelivery, startCalculator: (fromOperand = false, expressionDelay = 1) => { calculatorStep = fromOperand ? -1 : 0; delayedExpressionReads = fromOperand ? expressionDelay : 0; }, setNativeFocus: (value: boolean) => { nativeFocus = value; }, setTask: (taskId: string) => { activeTaskId = taskId; }, setFailure: (value: typeof failure) => { failure = value; }, setUnlabeled: () => { unlabeled = true; }, setObservedLabel: (value: string) => { observedLabel = value; },
     setCompleteStructure: () => { completeStructure = true; },
     showPopup: () => { ownedPopup = true; },
     authorizeRecipe: (goal: string) => { recipeGoal = goal; },
@@ -143,6 +145,30 @@ test("selection verification distinguishes present, selected, and unknown withou
       assert.equal(result.result.effectStatus, state === undefined ? "unknown" : state ? "verified" : "mismatch");
     }
     assert.ok(f.actionsSent.every(action => (action as { kind: string }).kind === "read_structure"), "selection verification dispatches no input");
+  } finally { f.close(); }
+});
+
+test("computer observations label UIA/OCR text and pixels as untrusted evidence", async () => {
+  const f = await fixture(); try {
+    const observed = await f.call("m9r_computer_observe", { target: "app-window" });
+    const boundary = observed.observation.trustBoundary as { trust?: string; instructionAuthority?: string };
+    assert.equal(boundary.trust, "untrusted-observation");
+    assert.equal(boundary.instructionAuthority, "none");
+  } finally { f.close(); }
+});
+
+test("the broker blocks an injected Submit button despite model-provided intent", async () => {
+  const f = await fixture(); try {
+    f.setObservedLabel("Submit");
+    f.authorizeRecipe("Play the video and report its title");
+    const observed = await f.call("m9r_computer_observe", { target: "app-window" });
+    const result = await f.call("m9r_computer_action", { action: {
+      ...click(observed.target, "injected-submit", observed.observation.controls[0]!.ref),
+      intent: { mode: "submit", allowAdvance: true, allowSubmit: true },
+    } });
+    assert.equal(result.result.dispatchStatus, "not-dispatched");
+    assert.match(result.result.error?.message ?? "", /owner's task did not explicitly request/);
+    assert.equal(f.calls.filter(call => call.kind === "click_element").length, 0);
   } finally { f.close(); }
 });
 
@@ -507,7 +533,12 @@ test("background button sequence continues from the applied Calculator operator"
         { buttonLabel: "Equals", expectedLabel: "Display is 5,461" },
       ] };
     const result = await f.call("m9r_background_buttons", input);
-    assert.deepEqual((result as unknown as { sequence: unknown }).sequence, { completed: 3, total: 3, status: "verified" });
+    const sequence = (result as unknown as { sequence: { completed: number; total: number; status: string; stepChanges: Array<{ revision: string; axDiff: { status: string } }> } }).sequence;
+    assert.equal(sequence.completed, 3);
+    assert.equal(sequence.total, 3);
+    assert.equal(sequence.status, "verified");
+    assert.equal(sequence.stepChanges.length, 3);
+    assert.ok(sequence.stepChanges.every(step => step.revision && step.axDiff?.status), "each batched action includes its compact AX change summary and fresh revision");
     assert.equal(f.calls.filter(call => call.kind === "click_element").length, 3);
     await f.call("m9r_background_buttons", input);
     assert.equal(f.calls.filter(call => call.kind === "click_element").length, 3);
@@ -527,7 +558,11 @@ test("background Calculate waits for the operator effect without invoking it twi
         { buttonLabel: "Equals", expectedLabel: "Display is 5461" },
       ],
     });
-    assert.deepEqual((result as unknown as { sequence: unknown }).sequence, { completed: 4, total: 4, status: "verified" });
+    const sequence = (result as unknown as { sequence: { completed: number; total: number; status: string; stepChanges: Array<unknown> } }).sequence;
+    assert.equal(sequence.completed, 4);
+    assert.equal(sequence.total, 4);
+    assert.equal(sequence.status, "verified");
+    assert.equal(sequence.stepChanges.length, 4);
     assert.equal(f.calls.filter(call => call.kind === "click_element").length, 4);
   } finally { f.close(); }
 });

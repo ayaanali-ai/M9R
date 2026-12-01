@@ -736,7 +736,7 @@ fn walk_window_element(
     }
     let emitted = own_index < elements.len();
     if depth >= max_depth {
-        if unsafe { walker.GetFirstChildElement(element) }.is_ok() {
+        if unsafe { walker.GetFirstChildElementBuildCache(element, cache_request) }.is_ok() {
             *truncated = true;
             if emitted { elements[own_index]["childrenTruncated"] = json!(true); }
         }
@@ -1278,7 +1278,7 @@ fn walk_desktop_elements(
     }
 
     if depth >= max_depth {
-        if unsafe { walker.GetFirstChildElement(element) }.is_ok() {
+        if unsafe { walker.GetFirstChildElementBuildCache(element, cache_request) }.is_ok() {
             *truncated = true;
         }
         return;

@@ -1,10 +1,10 @@
 /**
  * Small, provider-neutral intent contract for desktop work.
  *
- * This is planning only. It never launches an app or dispatches input. The
- * provider remains free to choose the next observe/action call, while the
- * contract makes the safe universal order explicit and preserves durable
- * no-submit/no-advance boundaries.
+ * This is a safety-contract helper, not a route planner. The provider chooses
+ * which computer-use channel to call from the task and current evidence. This
+ * module only records deterministic commit/advance boundaries and echoes an
+ * explicitly observed target hint.
  */
 export type IntentSurface = "browser" | "app" | "desktop" | "system" | "unknown";
 export type IntentAction = "observe" | "open_app" | "navigate" | "click" | "type" | "select" | "scroll" | "drag" | "system_control" | "answer_in_place" | "focus" | "window_control" | "browser_tab" | "file" | "menu" | "search" | "unknown";
@@ -50,9 +50,6 @@ export interface UniversalIntentContract {
   };
 }
 
-const BROWSER_WORDS = /\b(?:browser|chrome|edge|firefox|youtube|website|web\s*page|tab|url|site|google|github)\b/i;
-const APP_WORDS = /\b(?:app|application|program|desktop|notepad|calculator|terminal|powershell|word|excel|powerpoint|claude|codex|opencode|open\s+code|chrome|edge|firefox|discord|spotify)\b/i;
-const SYSTEM_WORDS = /\b(?:brightness|volume|audio|sound|speaker|microphone|mic|mute|unmute|media|play\s*pause|next\s+track|previous\s+track)\b/i;
 // A bare domain ("blinn.edu", "news.ycombinator.com") is just as much a browser/navigate
 // signal as a scheme or a word like "site" -- most real navigation requests name only the
 // domain. Requiring a real letter-led label before the dot keeps this from firing on plain
@@ -65,12 +62,10 @@ function firstMatch(value: string, patterns: readonly RegExp[]): string | undefi
   return undefined;
 }
 
-function inferSurface(text: string, hint?: IntentObservationHint): IntentSurface {
-  if (hint?.targetKind === "browser-tab" || hint?.url || BROWSER_WORDS.test(text) || DOMAIN_LIKE.test(text)) return "browser";
-  if (hint?.targetKind === "app-window" || APP_WORDS.test(text) || /\bwindow\b/i.test(text)) return "app";
-  if (SYSTEM_WORDS.test(text) && !/\b(?:dictation|voice\s+typing)\b/i.test(text)) return "system";
-  if (hint?.targetKind === "desktop" || /\b(?:screen|desktop|taskbar|start\s+menu|computer)\b/i.test(text)) return "desktop";
-  if (/\b(?:dictation|voice\s+typing)\b/i.test(text)) return "app";
+function inferSurface(_text: string, hint?: IntentObservationHint): IntentSurface {
+  if (hint?.targetKind === "browser-tab") return "browser";
+  if (hint?.targetKind === "app-window") return "app";
+  if (hint?.targetKind === "desktop") return "desktop";
   return "unknown";
 }
 
@@ -91,29 +86,7 @@ function inferSystem(text: string): UniversalIntentContract["entities"] {
   return { systemControl, systemAction };
 }
 
-function inferAction(text: string, surface: IntentSurface, system: UniversalIntentContract["entities"]): IntentAction {
-  const lower = text.toLowerCase();
-  if (system.systemControl) return "system_control";
-  if (/\b(?:close|switch|select|create|new|open)\b[^.!?]{0,40}\btab\b/.test(lower)) return "browser_tab";
-  if (/\b(?:focus|bring to (?:the )?front)\b/.test(lower)) return "focus";
-  if (/\b(?:minimize|maximize|restore|resize)\b|\b(?:move|close)\b[^.!?]{0,40}\bwindow\b/.test(lower)) return "window_control";
-  if (/[a-z]:[\\/]|\b(?:file|folder|directory)\b/i.test(text)) return "file";
-  if (/\bmenu\b/.test(lower) && /\b(?:open|choose|select|invoke)\b/.test(lower)) return "menu";
-  if (/\b(?:dictation|voice\s+typing)\b/.test(lower)) return "click";
-  if (/\b(?:look|show|inspect|see|observe)\s+(?:at\s+)?(?:my\s+)?(?:screen|desktop|current\s+window)|\bwhat(?:'s| is)\s+on\s+my\s+screen\b|\bwhat\s+is\s+open\b/.test(lower)) return "observe";
-  if (/\b(?:go to|navigate|visit|open)\b/.test(lower) && (DOMAIN_LIKE.test(lower) || /\b(?:https?:\/\/|www\.|site|website|page|youtube|github)\b/.test(lower))) return "navigate";
-  if (/\b(?:open|launch|start)\b/.test(lower) && !/\b(?:page|site|url|tab|youtube|github)\b/.test(lower)) return "open_app";
-  if (/\b(?:drag|move)\b/.test(lower)) return "drag";
-  if (/\bscroll\b/.test(lower)) return "scroll";
-  if (/\b(?:answer|respond to)\b/.test(lower)) return "answer_in_place";
-  if (/\b(?:choose|select)\b/.test(lower)) return "select";
-  if (/\b(?:type|enter|write|fill|input)\b/.test(lower)) return "type";
-  if (/\b(?:click|press|toggle|expand|collapse|submit|check|uncheck)\b/.test(lower)) return "click";
-  if (/\b(?:search|find|look up)\b/.test(lower)) return "search";
-  return surface === "unknown" ? "unknown" : "observe";
-}
-
-function inferMode(text: string, action: IntentAction): UniversalIntentContract["constraints"] & { mode: IntentMode } {
+function inferMode(text: string, navigationCommit: boolean): UniversalIntentContract["constraints"] & { mode: IntentMode } {
   const lower = text.toLowerCase();
   // Allow natural conjunctions such as "do not submit or advance" without
   // treating the second verb as a positive instruction. The bounded window
@@ -122,9 +95,9 @@ function inferMode(text: string, action: IntentAction): UniversalIntentContract[
   const noSubmit = /\b(?:do\s+not|don't|dont|never|without)\b[^.!?]{0,48}\b(?:submit|send|post|finish|publish)\b/.test(lower);
   const submit = /\b(?:submit|send|post|publish|finish(?:\s+and\s+submit)?)\b/.test(lower) && !noSubmit;
   const advance = /\b(?:advance|continue|next\s+(?:question|item|page)|go\s+to\s+the\s+next)\b/.test(lower) && !noAdvance;
-  const explain = /\b(?:explain|what(?:'s|\s+is)|why|how\s+does|tell\s+me|answer\s+in\s+(?:chat|m9r))\b/.test(lower);
-  const prepare = /\b(?:prepare|draft|fill|type|write|answer|complete)\b/.test(lower);
-  const mode: IntentMode = submit ? "submit" : advance ? "advance" : action === "observe" && !submit && !advance ? "explain" : explain && !prepare ? "explain" : "prepare";
+  const explain = /\b(?:explain|what(?:'s|\s+is)|why|how\s+does|tell\s+me|answer\s+in\s+(?:chat|m9r)|look\s+at|inspect|show\s+me|see\s+what)\b/.test(lower);
+  const prepare = /\b(?:prepare|draft|fill|type|write|complete)\b/.test(lower);
+  const mode: IntentMode = submit ? "submit" : advance ? "advance" : explain && !prepare ? "explain" : "prepare";
   // Committing a URL-bar navigation with Enter is not a data submission -- it is the
   // normal way a "navigate" action finishes, on every provider and every surface.
   // The no-submit gate in computer-use-mcp.ts otherwise blocks that Enter keystroke
@@ -135,23 +108,8 @@ function inferMode(text: string, action: IntentAction): UniversalIntentContract[
   // a "go to example.com" task could then click a real Send button later in the
   // same task with the no-submit gate never catching it. Keep it as its own,
   // narrower flag so only the Enter/URL-bar-commit checks see it.
-  const allowNavigationCommit = action === "navigate";
+  const allowNavigationCommit = navigationCommit;
   return { mode, allowAdvance: advance || submit, allowSubmit: submit, allowNavigationCommit };
-}
-
-function planFor(surface: IntentSurface, action: IntentAction): UniversalIntentStep[] {
-  const plan: UniversalIntentStep[] = [{ kind: "bind-foreground", reason: "Bind the actual current foreground surface; never reuse a remembered app target silently." }];
-  if (surface === "browser") plan.push({ kind: "browser-tab-select", reason: "Select the exact existing tab by title or URL before navigating or interacting." });
-  plan.push({ kind: "observe-structure", reason: "Read UI Automation or DOM structure before pixels." });
-  if (action === "open_app" || action === "search") plan.push({ kind: "launch-search", reason: "Resolve installed metadata or Start/Search before any bounded taskbar fallback." });
-  if (["click", "select", "type", "scroll", "drag", "answer_in_place", "focus", "window_control", "browser_tab", "file", "menu", "search"].includes(action)) {
-    plan.push({ kind: "semantic-target", reason: "Rank enabled controls by role, label, state, and location." });
-    plan.push({ kind: "reobserve", reason: "Reobserve after dropdown, popup, navigation, or virtualized-content mutation." });
-    plan.push({ kind: "coordinate-fallback", reason: "Use bounded window-local pixels only when structure cannot answer." });
-  }
-  if (action === "unknown") plan.push({ kind: "ask", reason: "Ask one concise clarification rather than inventing a target." });
-  else if (action !== "observe") plan.push({ kind: "verify", reason: "Verify the postcondition with fresh observable evidence." });
-  return plan;
 }
 
 export function resolveUniversalIntent(rawText: string, hint?: IntentObservationHint): UniversalIntentContract {
@@ -166,17 +124,18 @@ export function resolveUniversalIntent(rawText: string, hint?: IntentObservation
     ...(hint?.controls?.find((control) => control.enabled !== false && control.label && normalizedText.toLowerCase().includes(control.label.toLowerCase()))?.label ? { control: hint.controls.find((control) => control.enabled !== false && control.label && normalizedText.toLowerCase().includes(control.label.toLowerCase()))?.label } : {}),
     ...(/\b(?:dictation|voice\s+typing)\b/i.test(normalizedText) ? { control: "dictation" } : {}),
   };
-  const action = inferAction(normalizedText, surface, entities);
-  const mode = inferMode(normalizedText, action);
+  const navigationCommit = /\b(?:go\s+to|navigate\s+to|visit)\b/i.test(normalizedText)
+    && (DOMAIN_LIKE.test(normalizedText) || /\b(?:https?:\/\/|www\.|site|website|page)\b/i.test(normalizedText));
+  const action: IntentAction = "unknown";
+  const mode = inferMode(normalizedText, navigationCommit);
   const ambiguity: string[] = [];
-  if (surface === "unknown") ambiguity.push("The surface is ambiguous; bind foreground and ask if multiple targets match.");
-  if (action === "unknown") ambiguity.push("The requested operation is not a recognized safe computer action.");
-  const preferredObservation = surface === "browser" ? "browser-tab" : surface === "app" ? "app-window" : "desktop";
+  if (surface === "unknown") ambiguity.push("No observed target hint was supplied; the model selects the channel from the request and current evidence.");
+  const preferredObservation = hint?.targetKind ?? "desktop";
   return {
     version: "m9r.intent.v1", rawText, normalizedText, surface, action, mode: mode.mode,
     constraints: { allowAdvance: mode.allowAdvance, allowSubmit: mode.allowSubmit, allowNavigationCommit: mode.allowNavigationCommit },
-    confidence: Math.max(0, Math.min(1, 0.45 + (surface !== "unknown" ? 0.2 : 0) + (action !== "unknown" ? 0.2 : 0) - ambiguity.length * 0.1)),
-    ambiguity, entities, preferredObservation, plan: planFor(surface, action),
+    confidence: surface === "unknown" ? 0.5 : 1,
+    ambiguity, entities, preferredObservation, plan: [],
     fallbackPolicy: { structureFirst: true, screenshotFallback: true, currentForegroundFirst: true, startSearchBeforeTaskbar: true, boundedReobserveAfterMutation: true, noImplicitForegroundTakeover: true },
   };
 }
