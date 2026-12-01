@@ -94,10 +94,10 @@ test("Bilateral: two agents edit separate Windows fixtures concurrently and pres
   withRoot(async (root) => {
     const store = createLocalStore(root);
     const { manager, service, cleanup } = realService(root, store);
-    const identityOne = store.issueIdentity("codex", "codex", "session-one");
-    const identityTwo = store.issueIdentity("claude", "claude-code", "session-two");
-    const taskOne = store.addTask({ from: "you", to: "codex", goal: "T1 window one", origin: "human_typed", idempotencyKey: "t1-one", targetSession: "session-one" }).task;
-    const taskTwo = store.addTask({ from: "you", to: "claude", goal: "T1 window two", origin: "human_typed", idempotencyKey: "t1-two", targetSession: "session-two" }).task;
+    const identityOne = await store.issueIdentity("codex", "codex", "session-one");
+    const identityTwo = await store.issueIdentity("claude", "claude-code", "session-two");
+    const taskOne = (await store.addTask({ from: "you", to: "codex", goal: "T1 window one", origin: "human_typed", idempotencyKey: "t1-one", targetSession: "session-one" })).task;
+    const taskTwo = (await store.addTask({ from: "you", to: "claude", goal: "T1 window two", origin: "human_typed", idempotencyKey: "t1-two", targetSession: "session-two" })).task;
     try {
 
       const launchedOne = await service.launch(identityOne.token, taskOne.id, "test-window", "background");
@@ -158,9 +158,9 @@ test("Phase 0 T2: two concurrent actions on the same real target are serialized,
   withRoot(async (root) => {
     const store = createLocalStore(root);
     const { manager, service, cleanup } = realService(root, store);
-    const identity = store.issueIdentity("codex", "codex", "session-same-target");
-    const taskA = store.addTask({ from: "you", to: "codex", goal: "T2 first write", origin: "human_typed", idempotencyKey: "t2-a", targetSession: "session-same-target" }).task;
-    const taskB = store.addTask({ from: "you", to: "codex", goal: "T2 second write", origin: "human_typed", idempotencyKey: "t2-b", targetSession: "session-same-target" }).task;
+    const identity = await store.issueIdentity("codex", "codex", "session-same-target");
+    const taskA = (await store.addTask({ from: "you", to: "codex", goal: "T2 first write", origin: "human_typed", idempotencyKey: "t2-a", targetSession: "session-same-target" })).task;
+    const taskB = (await store.addTask({ from: "you", to: "codex", goal: "T2 second write", origin: "human_typed", idempotencyKey: "t2-b", targetSession: "session-same-target" })).task;
     try {
 
       const launched = await service.launch(identity.token, taskA.id, "test-window", "background");

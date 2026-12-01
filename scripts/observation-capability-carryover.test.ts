@@ -18,11 +18,11 @@ import type { WebBrokerClient } from "../src/lib/native/web-broker-client";
 
 type Handler = (input: Record<string, unknown>) => Promise<{ structuredContent: Record<string, unknown> }>;
 
-function fixture() {
+async function fixture() {
   const temp = resolve(".test-tmp"); mkdirSync(temp, { recursive: true });
   const root = mkdtempSync(join(temp, "observation-carryover-"));
   const store = createLocalStore(root);
-  const token = store.issueIdentity("codex", "codex", "observation-carryover").token;
+  const token = (await store.issueIdentity("codex", "codex", "observation-carryover")).token;
   const identity = store.verifyIdentity(token)!;
   const handlers = new Map<string, Handler>();
   const capture = () => ({ dataUrl: "data:image/png;base64,eA==", width: 300, height: 200, capturedAt: new Date().toISOString() });
@@ -51,7 +51,7 @@ function fixture() {
 }
 
 test("a visual-only observation carries canReplaceValue/focused forward from the prior structured read of the same target", async () => {
-  const f = fixture();
+  const f = await fixture();
   try {
     const structured = await f.call("m9r_computer_observe", { target: "app-window" });
     const structuredObservation = structured.observation as Record<string, unknown>;
@@ -70,7 +70,7 @@ test("a visual-only observation carries canReplaceValue/focused forward from the
 });
 
 test("a visual-only observation of a target never seen structured carries nothing forward (no false positive)", async () => {
-  const f = fixture();
+  const f = await fixture();
   try {
     const visual = await f.call("m9r_computer_observe", { target: "app-window", representation: "visual" });
     const visualObservation = visual.observation as Record<string, unknown>;

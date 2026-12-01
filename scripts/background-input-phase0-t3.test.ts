@@ -226,8 +226,8 @@ test("Phase 0 T3: background typing never disturbs a real foreground typer, and 
     // path with no further Save As dialog (the document already has a name).
     writeFileSync(savePath, "");
     const { manager, driver, service, cleanup } = realService(root, store, savePath);
-    const identity = store.issueIdentity("codex", "codex", "session-t3");
-    const task = store.addTask({ from: "you", to: "codex", goal: "T3 dialog task", origin: "human_typed", idempotencyKey: "t3-a", targetSession: "session-t3" }).task;
+    const identity = await store.issueIdentity("codex", "codex", "session-t3");
+    const task = (await store.addTask({ from: "you", to: "codex", goal: "T3 dialog task", origin: "human_typed", idempotencyKey: "t3-a", targetSession: "session-t3" })).task;
     let typer: { pid: number; stop: () => void } | undefined;
     try {
       await ensureNoConflictingNotepadWindow(manager);
@@ -396,8 +396,8 @@ test("Phase 0 T3a (isolation): background WM_CHAR delivery sets a classic Edit c
   withRoot(async (root) => {
     const store = createLocalStore(root);
     const { manager, service, cleanup } = realTestWindowService(root, store);
-    const identity = store.issueIdentity("codex", "codex", "session-t3a");
-    const task = store.addTask({ from: "you", to: "codex", goal: "T3a classic control", origin: "human_typed", idempotencyKey: "t3a", targetSession: "session-t3a" }).task;
+    const identity = await store.issueIdentity("codex", "codex", "session-t3a");
+    const task = (await store.addTask({ from: "you", to: "codex", goal: "T3a classic control", origin: "human_typed", idempotencyKey: "t3a", targetSession: "session-t3a" })).task;
     try {
       const launched = await service.launch(identity.token, task.id, "test-window", "background");
       assert.ok(launched.name, "launch returned a real stage name");
@@ -428,8 +428,8 @@ test("Phase 0 T3b (isolation): UI Automation setValue against real Notepad's own
     const filePath = join(workDir, "t3b-target.txt");
     writeFileSync(filePath, "");
     const { manager, service, cleanup } = realService(root, store, filePath);
-    const identity = store.issueIdentity("codex", "codex", "session-t3b");
-    const task = store.addTask({ from: "you", to: "codex", goal: "T3b UIA setValue", origin: "human_typed", idempotencyKey: "t3b", targetSession: "session-t3b" }).task;
+    const identity = await store.issueIdentity("codex", "codex", "session-t3b");
+    const task = (await store.addTask({ from: "you", to: "codex", goal: "T3b UIA setValue", origin: "human_typed", idempotencyKey: "t3b", targetSession: "session-t3b" })).task;
     try {
       await ensureNoConflictingNotepadWindow(manager);
       const launched = await service.launch(identity.token, task.id, "test-window", "background");
@@ -515,8 +515,8 @@ test("Phase 0 T3c (isolation): background WM_CHAR delivery to Notepad's actual c
     const filePath = join(workDir, "t3c-target.txt");
     writeFileSync(filePath, "");
     const { manager, service, cleanup } = realService(root, store, filePath);
-    const identity = store.issueIdentity("codex", "codex", "session-t3c");
-    const task = store.addTask({ from: "you", to: "codex", goal: "T3c child Edit HWND", origin: "human_typed", idempotencyKey: "t3c", targetSession: "session-t3c" }).task;
+    const identity = await store.issueIdentity("codex", "codex", "session-t3c");
+    const task = (await store.addTask({ from: "you", to: "codex", goal: "T3c child Edit HWND", origin: "human_typed", idempotencyKey: "t3c", targetSession: "session-t3c" })).task;
     try {
       await ensureNoConflictingNotepadWindow(manager);
       const launched = await service.launch(identity.token, task.id, "test-window", "background");

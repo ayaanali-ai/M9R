@@ -96,10 +96,24 @@ async function main(): Promise<void> {
   const pageNotes = createPageNotesStore(root);
   // A note saved from the pill lands in the same project-room memory agents read at session start.
   const sessionOwner: { current?: ReturnType<typeof createManagedProviderOwner> } = {};
+  // colorStore.colorFor is async (it may persist a new assignment), but every UI snapshot that
+  // renders a color is synchronous. Cache resolved colors and backfill asynchronously; a handle's
+  // color is empty for one tick the first time it's ever seen, then stable from cache after.
+  const colorCache = new Map<string, string>();
+  const colorFor = (handle: string): string => {
+    const cached = colorCache.get(handle);
+    if (cached !== undefined) return cached;
+    colorCache.set(handle, "");
+    void colorStore.colorFor(handle).then((color) => {
+      colorCache.set(handle, color);
+      try { writeDesktopPillState(root, ui.snapshot()); } catch { /* the pill keeps its last good state */ }
+    });
+    return "";
+  };
   const ui = createWebUiBridge({
     ownerWorkMode: () => { try { return readOwnerWorkMode(root); } catch { return "working"; } },
     setOwnerWorkMode: (mode) => setOwnerWorkMode(root, mode),
-    colorFor: (handle) => colorStore.colorFor(handle),
+    colorFor,
     modelState: () => sessionOwner.current?.modelState(),
     selectModel: (handle, selection) => sessionOwner.current
       ? sessionOwner.current.selectModel(handle, selection)
@@ -107,8 +121,8 @@ async function main(): Promise<void> {
     onChange: () => {
       try { writeDesktopPillState(root, ui.snapshot()); } catch { /* the pill keeps its last good state */ }
     },
-    saveNote: (text) => {
-      const result = pageNotes.append({ room: projectRoomId(projectRoot), agent: "you", text, source: "agent" });
+    saveNote: async (text) => {
+      const result = await pageNotes.append({ room: projectRoomId(projectRoot), agent: "you", text, source: "agent" });
       if (result.ok) void pushCloudNote(root, text); // best effort: also appears in the team's dashboard when this machine is connected
       return result.ok ? { ok: true } : { ok: false, error: result.error };
     },
@@ -299,6 +313,7 @@ async function main(): Promise<void> {
       stopCursorChatter();
       await taskStages.close();
       await broker.close();
+      await store.flushStageTiming();
     })().catch((error: unknown) => {
       // A failed drain must leave the broker available so an authenticated retry can
       // attempt cleanup again. Keeping a rejected promise here would make every later

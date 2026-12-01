@@ -3,7 +3,7 @@
  * managed-provider-owner. Every provider turn starts cold; M9R owns durable
  * logical task context and room memory. Provider conversation resume is retired.
  */
-import { spawn as nodeSpawn, spawnSync, type ChildProcess } from "node:child_process";
+import { spawn as nodeSpawn, type ChildProcess } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { appendFileSync, chmodSync, existsSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
@@ -25,6 +25,7 @@ import { redactSession } from "../session-redaction";
 import { normalizeManagedProviderProfile, selectManagedProviderProfile, type ManagedProviderStatus } from "./managed-provider-contract";
 import { createManagedProviderRuntime } from "./managed-provider-runtime";
 import type { SessionEvent, SessionStatus, SessionsPort } from "./web-ui-bridge";
+import { terminateProcessTree } from "./process-tree-termination";
 
 export type WebAgentProvider = "claude-code" | "codex" | "opencode";
 export interface WebAgentConfig {
@@ -135,10 +136,10 @@ export function webAgentPrompt(handle: string, teammates: string[], roomId?: str
 // only from M9R's own task context (multiplayer-task-context.ts), never from
 // replaying a provider CLI's saved conversation/thread id.
 
-export function sharedProjectMemory(storeRoot: string, roomId: string): string {
-  const team = teamMemory(storeRoot, roomId);
+export async function sharedProjectMemory(storeRoot: string, roomId: string): Promise<string> {
+  const team = await teamMemory(storeRoot, roomId);
   try {
-    const result = createPageNotesStore(storeRoot).list(roomId);
+    const result = await createPageNotesStore(storeRoot).list(roomId);
     if (!result.ok) return [team, "M9R could not read the shared project memory; report that limitation rather than assuming it is empty."].filter(Boolean).join("\n");
     const notes = result.value.filter((note) => note.source === "agent").slice(0, 20);
     if (!notes.length) return [team, `No saved agent-authored shared memory yet for project room ${roomId}.`].filter(Boolean).join("\n");
@@ -160,11 +161,11 @@ export function sharedProjectMemory(storeRoot: string, roomId: string): string {
 }
 
 /** The team's notes from the dashboard (cloud.json joins this machine to them), minus any this machine already holds locally. */
-function teamMemory(storeRoot: string, roomId: string): string {
+async function teamMemory(storeRoot: string, roomId: string): Promise<string> {
   try {
     const cached = readCachedCloudNotes(storeRoot);
     if (!cached.length) return "";
-    const local = createPageNotesStore(storeRoot).list(roomId);
+    const local = await createPageNotesStore(storeRoot).list(roomId);
     const have = new Set(local.ok ? local.value.map((note) => note.text.trim()) : []);
     return renderCloudNotes(cached.filter((note) => !have.has(note.body.trim())));
   } catch { return ""; }
@@ -300,8 +301,8 @@ export interface WebLiveSessionsDeps {
   repoRoot: string;
   brokerPort: number;
   store: {
-    issueIdentity(handle: string, provider: string, sessionId: string): { token: string };
-    revokeIdentity(sessionId: string): void;
+    issueIdentity(handle: string, provider: string, sessionId: string): Promise<{ token: string }>;
+    revokeIdentity(sessionId: string): Promise<void>;
     /** The owner-pill path creates a durable human task before a managed provider turn starts. */
     addTask?(input: {
       from: string;
@@ -312,7 +313,7 @@ export interface WebLiveSessionsDeps {
       cwd?: string;
       broadcastId?: string;
       broadcastRecipients?: readonly string[];
-    }): { task: Task; created: boolean };
+    }): Promise<{ task: Task; created: boolean }>;
     /** The task methods let teammates in the room message each other directly; a store without them simply has no bridge. */
     tasksFor?(handle: string): Task[];
     tasksFrom?(handle: string): Task[];
@@ -321,36 +322,36 @@ export interface WebLiveSessionsDeps {
     /** Best-effort provider-turn timing evidence; never gates or replays a task. */
     recordStageTiming?(id: string, event: StageTimingEvent): boolean;
     /** Non-terminal stage-timing phases are batched to disk on a debounce timer; flush before reading task.stageTiming for a decision made moments after recording it. */
-    flushStageTiming?(): void;
+    flushStageTiming?(): Promise<void>;
     /** Attach a verified owner-runtime build identity to task evidence. */
-    recordTaskRuntimeBuild?(id: string, buildId: string): boolean;
-    recordTaskProviderUsage?(id: string, sample: import("./provider-usage-core").TaskProviderUsageSample): boolean;
+    recordTaskRuntimeBuild?(id: string, buildId: string): Promise<boolean>;
+    recordTaskProviderUsage?(id: string, sample: import("./provider-usage-core").TaskProviderUsageSample): Promise<boolean>;
     /** Close a room task when its provider reports a terminal failure before m9r_result can run. */
-    setResult?(id: string, summary: string): unknown;
+    setResult?(id: string, summary: string): Promise<unknown>;
     /** Record a terminal provider failure without mislabeling it as a completed result. */
-    recordTaskFailure?(id: string, error: string): unknown;
+    recordTaskFailure?(id: string, error: string): Promise<unknown>;
     /** Convert an abandoned sending claim to an explicit uncertain receipt on broker startup. */
-    reconcileStaleDeliveries?(maxAgeMs?: number): number;
+    reconcileStaleDeliveries?(maxAgeMs?: number): Promise<number>;
     /** Permanently remove expired work from delivery while preserving history. */
-    retireStaleTasks?(maxAgeMs?: number): number;
+    retireStaleTasks?(maxAgeMs?: number): Promise<number>;
     /** Fence an active task when the owner explicitly stops it. */
-    cancelTask?(id: string, reason?: string): unknown;
+    cancelTask?(id: string, reason?: string): Promise<unknown>;
     /** Pause only the active provider turn while retaining task and conversation history. */
-    pauseTask?(id: string): unknown;
-    prepareLogicalTaskContext?(id: string, previousId?: string, continuation?: boolean): Task | undefined;
+    pauseTask?(id: string): Promise<unknown>;
+    prepareLogicalTaskContext?(id: string, previousId?: string, continuation?: boolean): Promise<Task | undefined>;
     addOwnerConversationTurn?: import("./local-store").LocalStore["addOwnerConversationTurn"];
     setOwnerConversationTurn?: import("./local-store").LocalStore["setOwnerConversationTurn"];
     hasOwnerTurnRequest?: import("./local-store").LocalStore["hasOwnerTurnRequest"];
     reconcileOwnerConversationTurns?: import("./local-store").LocalStore["reconcileOwnerConversationTurns"];
     /** Owner-pilled tasks use one atomic state-store claim before a resident worker receives the task text. */
-    claimProviderDelivery?(id: string, token: string, expected: { handle: string; provider: string; cwd: string }): Task | undefined;
-    setDelivery?(id: string, patch: { state: "deferred" | "queued" | "failed" | "uncertain"; attempts?: number; threadId?: string; queuedAt?: string; failedAt?: string; uncertainAt?: string; correlation?: "internal-context"; error?: string }): Task | undefined;
-    reconcileOrphanedOwnerTasks?(handles: string[]): number;
-    recordTaskResult?(token: string, id: string, summary: string, completion?: import("./task-completion-contract").TaskCompletionReport): { ok: boolean; error?: string; alreadyRecorded?: boolean };
-    setApproval?(id: string, approval: Approval): unknown;
-    markDelivered?(ids: readonly string[], sessionId?: string): void;
-    setAnswerPushed?(id: string): void;
-    markResultShown?(ids: readonly string[]): void;
+    claimProviderDelivery?(id: string, token: string, expected: { handle: string; provider: string; cwd: string }): Promise<Task | undefined>;
+    setDelivery?(id: string, patch: { state: "deferred" | "queued" | "failed" | "uncertain"; attempts?: number; threadId?: string; queuedAt?: string; failedAt?: string; uncertainAt?: string; correlation?: "internal-context"; error?: string }): Promise<Task | undefined>;
+    reconcileOrphanedOwnerTasks?(handles: string[]): Promise<number>;
+    recordTaskResult?(token: string, id: string, summary: string, completion?: import("./task-completion-contract").TaskCompletionReport): Promise<{ ok: boolean; error?: string; alreadyRecorded?: boolean }>;
+    setApproval?(id: string, approval: Approval): Promise<unknown>;
+    markDelivered?(ids: readonly string[], sessionId?: string): Promise<void>;
+    setAnswerPushed?(id: string): Promise<void>;
+    markResultShown?(ids: readonly string[]): Promise<void>;
   };
   /** Re-check current AWARE authorization before pushing a queued room task into a provider session. */
   authorizeRoomMessage?: (sender: string, recipient: string) => Promise<{ ok: true } | { ok: false; error: string }>;
@@ -453,24 +454,34 @@ function clearProviderCooldown(storeRoot: string, handle: string): void {
   catch (error) { if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error; }
 }
 
+const treeKillRequested = new WeakSet<object>();
 function killTree(child: { pid?: number; kill(): unknown }): void {
-  if (process.platform === "win32" && child.pid) spawnSync("taskkill", ["/pid", String(child.pid), "/T", "/F"], { stdio: "ignore" });
-  else child.kill();
+  if (treeKillRequested.has(child)) return;
+  treeKillRequested.add(child);
+  const fallbackKill = child.kill.bind(child);
+  if (process.platform === "win32" && child.pid) terminateProcessTree(child.pid, fallbackKill);
+  else fallbackKill();
 }
 
 function defaultSpawnClaude(command: string, args: string[], cwd: string) {
   const child: ChildProcess = nodeSpawn(command, args, { cwd, stdio: ["pipe", "pipe", "pipe"], windowsHide: true });
   const proc = child as unknown as LiveProcess & { on(event: "exit", listener: (code: number | null) => void): unknown };
-  (proc as { kill: () => unknown }).kill = () => killTree(child);
+  const fallbackKill = child.kill.bind(child);
+  let killRequested = false;
+  (proc as { kill: () => unknown }).kill = () => {
+    if (killRequested) return true;
+    killRequested = true;
+    if (process.platform === "win32" && child.pid) terminateProcessTree(child.pid, fallbackKill);
+    else fallbackKill();
+    return true;
+  };
   child.stdin?.on("error", () => { /* the process went away; exit handling reports it */ });
   return proc;
 }
 
 function defaultSpawnWorker(command: string, args: string[], options: { cwd: string; env: Record<string, string | undefined> }): WorkerProcess {
   const child = nodeSpawn(command, args, { cwd: options.cwd, env: options.env as NodeJS.ProcessEnv, stdio: ["ignore", "pipe", "pipe"], windowsHide: true });
-  const proc = child as unknown as WorkerProcess;
-  (proc as { kill: () => unknown }).kill = () => killTree(child);
-  return proc;
+  return child as unknown as WorkerProcess;
 }
 
 const PERSISTENCE: Record<WebAgentProvider, string> = {
@@ -606,7 +617,7 @@ export function createWebLiveSessions(deps: WebLiveSessionsDeps) {
     return true;
   }
 
-  function markOwnerTaskQueued(slot: Slot): void {
+  async function markOwnerTaskQueued(slot: Slot): Promise<void> {
     const taskId = slot.ownerTaskId;
     if (!taskId) return;
     let current: Task | undefined;
@@ -614,7 +625,7 @@ export function createWebLiveSessions(deps: WebLiveSessionsDeps) {
     try {
       const queuedAt = now().toISOString();
       current = deps.store.getTask?.(taskId);
-      queued = deps.store.setDelivery?.(taskId, {
+      queued = await deps.store.setDelivery?.(taskId, {
         state: "queued",
         attempts: current?.delivery?.attempts ?? 1,
         threadId: slot.sessionId,
@@ -623,7 +634,7 @@ export function createWebLiveSessions(deps: WebLiveSessionsDeps) {
       });
     } catch {
       try {
-        deps.store.setDelivery?.(taskId, {
+        await deps.store.setDelivery?.(taskId, {
           state: "uncertain",
           attempts: current?.delivery?.attempts ?? 1,
           threadId: slot.sessionId,
@@ -637,7 +648,7 @@ export function createWebLiveSessions(deps: WebLiveSessionsDeps) {
     }
     if (!queued || (queued.delivery?.state !== "queued" && queued.delivery?.state !== "done" && !queued.resultSummary)) {
       try {
-        deps.store.setDelivery?.(taskId, {
+        await deps.store.setDelivery?.(taskId, {
           state: "uncertain",
           attempts: current?.delivery?.attempts ?? 1,
           threadId: slot.sessionId,
@@ -652,13 +663,13 @@ export function createWebLiveSessions(deps: WebLiveSessionsDeps) {
     settleOwnerDelivery(slot, { ok: true, sessionId: slot.sessionId! });
   }
 
-  function completeOwnerTask(slot: Slot, summary: string): void {
+  async function completeOwnerTask(slot: Slot, summary: string): Promise<void> {
     const taskId = slot.ownerTaskId;
     if (!taskId) { clearActiveTask(slot); return; }
     const existing = deps.store.getTask?.(taskId);
     if (existing?.resultSummary) { clearActiveTask(slot); return; }
     const token = slot.token;
-    const result = token ? deps.store.recordTaskResult?.(token, taskId, summary) : undefined;
+    const result = token ? await deps.store.recordTaskResult?.(token, taskId, summary) : undefined;
     if (result?.ok || result?.alreadyRecorded) {
       clearActiveTask(slot);
       return;
@@ -714,7 +725,7 @@ export function createWebLiveSessions(deps: WebLiveSessionsDeps) {
     return undefined;
   }
 
-  const promptFor = (slot: Slot) => `${webAgentPrompt(slot.config.handle, teammates(slot), roomId)}\n\n${sharedProjectMemory(deps.storeRoot, roomId)}`;
+  const promptFor = async (slot: Slot) => `${webAgentPrompt(slot.config.handle, teammates(slot), roomId)}\n\n${await sharedProjectMemory(deps.storeRoot, roomId)}`;
 
   function recordUsage(slot:Slot,usage:ReportedTurnUsage|null|undefined,source:string) {
     if(!usage)return;
@@ -724,10 +735,10 @@ export function createWebLiveSessions(deps: WebLiveSessionsDeps) {
     }catch{say(slot,"system","Provider usage was reported, but M9R could not save its usage receipt.");}
   }
 
-  function newIdentity(slot: Slot): void {
-    if (slot.sessionId) deps.store.revokeIdentity(slot.sessionId);
+  async function newIdentity(slot: Slot): Promise<void> {
+    if (slot.sessionId) await deps.store.revokeIdentity(slot.sessionId);
     slot.sessionId = `web-${slot.config.handle}-${randomBytes(6).toString("hex")}`;
-    slot.token = deps.store.issueIdentity(slot.config.handle, slot.config.provider, slot.sessionId).token;
+    slot.token = (await deps.store.issueIdentity(slot.config.handle, slot.config.provider, slot.sessionId)).token;
     if (!claimPendingOwnerTask(slot)) throw new Error("The owner task could not be claimed by this provider session.");
   }
 
@@ -744,8 +755,8 @@ export function createWebLiveSessions(deps: WebLiveSessionsDeps) {
 
   const teammates = (slot: Slot) => [...slots.keys()].filter((h) => h !== slot.config.handle);
 
-  function startClaude(slot: Slot): void {
-    newIdentity(slot);
+  async function startClaude(slot: Slot): Promise<void> {
+    await newIdentity(slot);
     const generation = beginGeneration(slot);
     claimRuntimeTask(slot);
     slot.initSeen = false;
@@ -758,7 +769,7 @@ export function createWebLiveSessions(deps: WebLiveSessionsDeps) {
       config: {
         cwd: slot.config.folder, profile: slot.config.profile ?? "web-only", mcpConfigPath: configPath,
         model: slot.config.model, effort: slot.config.effort, allowedTools: slot.config.allowedTools,
-        appendSystemPrompt: promptFor(slot),
+        appendSystemPrompt: await promptFor(slot),
       },
       env, allowApiKey: deps.allowApiKey,
       spawn: (command, args, cwd) => {
@@ -767,7 +778,7 @@ export function createWebLiveSessions(deps: WebLiveSessionsDeps) {
         child.on("exit", (code: number | null) => {
           if (!isCurrentGeneration(slot, generation)) return;
           slot.live = undefined;
-          if (slot.sessionId) deps.store.revokeIdentity(slot.sessionId);
+          if (slot.sessionId) void deps.store.revokeIdentity(slot.sessionId);
           if (isStopping(slot)) return state(slot, "stopped", "Stopped by you");
           const why = stderr.trim().split(/\r?\n/).pop()?.slice(0, 200);
           finalizeFailedTask(slot, why || "Claude session exited unexpectedly.");
@@ -789,7 +800,7 @@ export function createWebLiveSessions(deps: WebLiveSessionsDeps) {
               const ownerLive = slot.live;
               if (!ownerLive) throw new Error("Claude session transport was not ready after its identity event.");
               ownerLive.send(pendingText);
-              markOwnerTaskQueued(slot);
+              void markOwnerTaskQueued(slot);
               state(slot, "working", "Thinking");
             } catch (error) {
               finalizeFailedTask(slot, error instanceof Error ? error.message : String(error));
@@ -803,7 +814,7 @@ export function createWebLiveSessions(deps: WebLiveSessionsDeps) {
           recordUsage(slot,event.usage,"claude-result");
           if (slot.abortedResults > 0) { slot.abortedResults -= 1; return state(slot, "working", "Working on your new message"); }
           if (event.isError) finalizeFailedTask(slot, event.text || "Claude reported a provider failure.");
-          else completeOwnerTask(slot, event.text);
+          else void completeOwnerTask(slot, event.text);
           emit({ ...base, kind: "result", text: event.text, isError: event.isError });
           const finished = live.status === "idle";
           state(slot, finished ? "idle" : "working", finished ? `Done${PERSISTENCE[slot.config.provider]}` : "Working on your new message");
@@ -812,13 +823,13 @@ export function createWebLiveSessions(deps: WebLiveSessionsDeps) {
     });
   }
 
-  function startCodexWorker(slot: Slot, text: string): void {
+  async function startCodexWorker(slot: Slot, text: string): Promise<void> {
     if (slot.worker) { managedRuntime.beginStop(slot.connectionId); killTree(slot.worker as never); slot.worker = undefined; }
-    newIdentity(slot);
+    await newIdentity(slot);
     const generation = beginGeneration(slot);
     claimRuntimeTask(slot);
     const { launcher } = mcpFor(slot);
-    const prompt = `${CODEX_WEB_PREFACE}\n\n${promptFor(slot)}\n\nThe owner says:\n${text}`;
+    const prompt = `${CODEX_WEB_PREFACE}\n\n${await promptFor(slot)}\n\nThe owner says:\n${text}`;
     const spawnWorker = deps.spawnWorker ?? defaultSpawnWorker;
     const cli = (deps.codexCli ?? (() => codexCliPath(env)))();
     if (!cli) throw new Error("the Codex CLI was not found (set M9R_CODEX_CLI_JS)");
@@ -838,7 +849,7 @@ export function createWebLiveSessions(deps: WebLiveSessionsDeps) {
     const workerEnv = env;
     const child = spawnWorker(command, args, { cwd: slot.config.folder, env: workerEnv });
     slot.worker = child;
-    markOwnerTaskQueued(slot);
+    void markOwnerTaskQueued(slot);
     const base = { handle: slot.config.handle, provider: slot.config.provider };
     let buffer = "";
     let lastSay = "";
@@ -869,7 +880,7 @@ export function createWebLiveSessions(deps: WebLiveSessionsDeps) {
       slot.worker = undefined;
       if (isStopping(slot)) return state(slot, "stopped", "Stopped by you");
       if (code === 0) {
-        completeOwnerTask(slot, lastSay);
+        void completeOwnerTask(slot, lastSay);
         try { if (slot.sessionId) deps.store.revokeIdentity(slot.sessionId); } catch { /* a busy state file must not take the broker down */ }
         emit({ ...base, kind: "result", text: lastSay, isError: false });
         return state(slot, "idle", `Done${PERSISTENCE.codex}`);
@@ -899,7 +910,7 @@ export function createWebLiveSessions(deps: WebLiveSessionsDeps) {
 
   function revokeOpenCodeIdentity(slot: Slot): void {
     if (slot.sessionId) {
-      try { deps.store.revokeIdentity(slot.sessionId); } catch { /* revocation must not break cleanup */ }
+      void Promise.resolve(deps.store.revokeIdentity(slot.sessionId)).catch(() => { /* revocation must not break cleanup */ });
       slot.sessionId = undefined;
       slot.token = undefined;
     }
@@ -941,7 +952,7 @@ export function createWebLiveSessions(deps: WebLiveSessionsDeps) {
       if (!runtime) {
         const exe = (deps.opencodeExe ?? (() => opencodeExePath(env)))();
         if (!exe) throw new Error("OpenCode was not found (set M9R_OPENCODE_EXE)");
-        newIdentity(slot);
+        await newIdentity(slot);
         const { launcher } = mcpFor(slot);
         runtime = (deps.openCodeRuntime ?? createOpenCodeAcpRuntime)({
           exe,
@@ -964,7 +975,7 @@ export function createWebLiveSessions(deps: WebLiveSessionsDeps) {
         slot.openCodePendingText = undefined;
         const requestVersion = slot.openCodeRequestVersion;
         const includeBootstrap = slot.openCodePromptGeneration !== generation;
-        const prompt = `${includeBootstrap ? `${promptFor(slot)}\n\n` : ""}The owner says:\n${text}`;
+        const prompt = `${includeBootstrap ? `${await promptFor(slot)}\n\n` : ""}The owner says:\n${text}`;
         let answer = "";
         let failure = "";
         let completed = false;
@@ -973,7 +984,7 @@ export function createWebLiveSessions(deps: WebLiveSessionsDeps) {
         try {
           const response = runtime.prompt(prompt, { onRequestSubmitted: () => {
             if (includeBootstrap) slot.openCodePromptGeneration = generation;
-            markOwnerTaskQueued(slot);
+            void markOwnerTaskQueued(slot);
           } });
           let bootstrapObserved = false;
           for await (const event of response) {
@@ -1015,7 +1026,7 @@ export function createWebLiveSessions(deps: WebLiveSessionsDeps) {
           say(slot, "system", `@${slot.config.handle} could not complete the task: ${message}`);
           return;
         }
-        completeOwnerTask(slot, answer.trim());
+        void completeOwnerTask(slot, answer.trim());
         emit({ handle: slot.config.handle, provider: slot.config.provider, kind: "result", text: answer.trim(), isError: false });
         state(slot, "idle", `Done${PERSISTENCE.opencode}`);
       }
@@ -1062,7 +1073,7 @@ export function createWebLiveSessions(deps: WebLiveSessionsDeps) {
   // someone again (that is a real, deliberate resume, unlike a stale ask sitting in an inbox).
   let haltedByOwner = false;
 
-  function deliver(handle: string, text: string, taskId?: string, _broadcastId?: string): ReturnType<SessionsPort["deliver"]> {
+  async function deliver(handle: string, text: string, taskId?: string, _broadcastId?: string): Promise<Awaited<ReturnType<SessionsPort["deliver"]>>> {
     // This path never calls addTask itself (task creation happens upstream), so there is nothing
     // here to tag with broadcastId; the parameter only exists to satisfy the shared SessionsPort shape.
     const slot = slots.get(handle);
@@ -1088,7 +1099,7 @@ export function createWebLiveSessions(deps: WebLiveSessionsDeps) {
             slot.pendingOwnerText = text;
             waitingForOwnerSession = true;
           }
-          startClaude(slot);
+          await startClaude(slot);
           mode = "started";
         }
         const live = slot.live!;
@@ -1096,13 +1107,13 @@ export function createWebLiveSessions(deps: WebLiveSessionsDeps) {
         claimRuntimeTask(slot);
         if (mode !== "started" && live.state().status === "working") { live.interrupt(text); slot.abortedResults += 1; mode = "interrupted"; }
         else live.send(text);
-        markOwnerTaskQueued(slot);
+        void markOwnerTaskQueued(slot);
         if (slot.initSeen) state(slot, "working", mode === "interrupted" ? "Switching to your new message" : "Thinking");
         return { ok: true, mode };
       }
       if (slot.config.provider === "opencode") return { ok: true, mode: startOpenCode(slot, text) };
       const running = Boolean(slot.worker);
-      startCodexWorker(slot, text);
+      await startCodexWorker(slot, text);
       return { ok: true, mode: running ? "restarted-worker" : "started" };
     } catch (error) {
       if (taskId && slot.activeTaskId === taskId) slot.pendingOwnerText = undefined;
@@ -1239,8 +1250,8 @@ This is part of your ongoing group conversation. Discuss the plan, ask useful qu
             : `@${from.handle} messaged you (${ask.id}): ${ask.goal}
 
 Answer with m9r_result for ${ask.id}, in a sentence or two, so @${from.handle} sees it right away. Do not poll or send a follow-up just to acknowledge.`;
-          const sent = deliver(handle, text, ask.id);
-          if (sent.ok) { store.markDelivered([ask.id], slot.sessionId); exchangeWitnesses.set(witness, at); }
+          const sent = await deliver(handle, text, ask.id);
+          if (sent.ok) { await store.markDelivered([ask.id], slot.sessionId); exchangeWitnesses.set(witness, at); }
           continue;
         }
         // 2. The answer to something this agent asked a teammate.
@@ -1253,10 +1264,10 @@ Answer with m9r_result for ${ask.id}, in a sentence or two, so @${from.handle} s
           const text = `@${to.handle} answered ${asked.id}: ${asked.resultSummary}
 
 Continue the task with this result. Do not automatically send another teammate message. If a genuine dependency remains, send one concise message that reuses the same conversation/task identity and cites the new progress; otherwise continue independently.`;
-          const sent = deliver(handle, text);
+          const sent = await deliver(handle, text);
           const witness = `${normalizeHandle(handle)}\0${normalizeHandle(to.handle)}\0${asked.resultSummary}`;
           if (exchangeWitnesses.has(witness)) continue;
-          if (sent.ok) { store.setAnswerPushed(asked.id); store.markResultShown([asked.id]); exchangeWitnesses.set(witness, at); }
+          if (sent.ok) { await store.setAnswerPushed(asked.id); await store.markResultShown([asked.id]); exchangeWitnesses.set(witness, at); }
         }
       }
     } finally {
@@ -1346,11 +1357,12 @@ Continue the task with this result. Do not automatically send another teammate m
         slot.pendingOwnerTaskId = taskId;
       }
 
-      const result = deliver(handle, prompt, taskId);
-      if (!result.ok) {
-        slot.pendingOwnerTaskId = undefined;
-        settleOwnerDelivery(slot, result);
-      }
+      void Promise.resolve(deliver(handle, prompt, taskId)).then((result) => {
+        if (!result.ok) {
+          slot.pendingOwnerTaskId = undefined;
+          settleOwnerDelivery(slot, result);
+        }
+      });
     });
   }
 

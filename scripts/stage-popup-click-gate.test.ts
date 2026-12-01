@@ -110,8 +110,8 @@ async function withPopupStage(run: (input: {
     return typeof value === "function" ? (...args: unknown[]) => manager.withForegroundAuthorization(async () => {}, () => value(...args)) : value;
   } });
   const store = createLocalStore(root);
-  const identity = store.issueIdentity("codex", "codex", "session-popup");
-  const { task } = store.addTask({ from: "you", to: "codex", goal: "Save the note", origin: "human_typed", idempotencyKey: "popup-gate", targetSession: "session-popup" });
+  const identity = await store.issueIdentity("codex", "codex", "session-popup");
+  const { task } = await store.addTask({ from: "you", to: "codex", goal: "Save the note", origin: "human_typed", idempotencyKey: "popup-gate", targetSession: "session-popup" });
   const approvals: string[] = [];
   const service = createTaskDesktopStageService({ store, manager, driver, stage: stageDeps,
     readPolicy: () => ({ handles: ["codex"], controlHandles: ["codex"] }),

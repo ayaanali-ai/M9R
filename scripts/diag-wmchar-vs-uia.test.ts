@@ -27,8 +27,8 @@ test("diag: WM_CHAR typing + REAL Ctrl+W + REAL Enter", { timeout: 60_000 }, asy
     readPolicy: () => ({ handles: ["codex"], controlHandles: ["codex"] }),
     resolveStageAppForTest: () => ({ executable: "C:\\Windows\\explorer.exe", args: [savePath], windowExecutable: "Notepad.exe" }),
   });
-  const identity = store.issueIdentity("codex", "codex", "session-diag");
-  const task = store.addTask({ from: "you", to: "codex", goal: "diag", origin: "human_typed", idempotencyKey: "diag-a", targetSession: "session-diag" }).task;
+  const identity = await store.issueIdentity("codex", "codex", "session-diag");
+  const task = (await store.addTask({ from: "you", to: "codex", goal: "diag", origin: "human_typed", idempotencyKey: "diag-a", targetSession: "session-diag" })).task;
   try {
     const launched = await service.launch(identity.token, task.id, "test-window", "background");
     const stageName = launched.name!;

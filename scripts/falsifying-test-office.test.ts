@@ -71,8 +71,8 @@ test(
     }
     const store = createLocalStore(root);
     const { manager, service, cleanup } = realService(root, store);
-    const identity = store.issueIdentity("codex", "codex", "session-falsify-office");
-    const task = store.addTask({ from: "you", to: "codex", goal: "falsifying test office", origin: "human_typed", idempotencyKey: "falsify-office", targetSession: "session-falsify-office" }).task;
+    const identity = await store.issueIdentity("codex", "codex", "session-falsify-office");
+    const task = (await store.addTask({ from: "you", to: "codex", goal: "falsifying test office", origin: "human_typed", idempotencyKey: "falsify-office", targetSession: "session-falsify-office" })).task;
     const workDir = mkdtempSync(join(tmpdir(), "m9r-falsify-office-save-"));
     const savePath = join(workDir, "falsify-office.docx");
     let anchor: { pid: number; windowId: string; processGeneration?: string } | undefined;

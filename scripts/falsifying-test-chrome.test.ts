@@ -140,8 +140,8 @@ for (const scenario of SCENARIOS) {
       const page = await startReportingPage(scenario.bodyHtml, scenario.reportScript);
       const store = createLocalStore(root);
       const { manager, service, cleanup } = realService(root, store, page.url);
-      const identity = store.issueIdentity("codex", "codex", "session-falsify-chrome");
-      const task = store.addTask({ from: "you", to: "codex", goal: "falsifying test chrome", origin: "human_typed", idempotencyKey: `falsify-chrome-${scenario.name}`, targetSession: "session-falsify-chrome" }).task;
+      const identity = await store.issueIdentity("codex", "codex", "session-falsify-chrome");
+      const task = (await store.addTask({ from: "you", to: "codex", goal: "falsifying test chrome", origin: "human_typed", idempotencyKey: `falsify-chrome-${scenario.name}`, targetSession: "session-falsify-chrome" })).task;
       let anchor: { pid: number; windowId: string; processGeneration?: string } | undefined;
       try {
         const launched = await service.launch(identity.token, task.id, "test-window", "background");

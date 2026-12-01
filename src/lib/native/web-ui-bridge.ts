@@ -399,9 +399,9 @@ export interface SessionsPort {
   snapshot(): Array<{ handle: string; provider: string; folder: string; status: SessionStatus; doing: string; waitingOn?: string; activeTaskId?: string }>;
   /** broadcastId: shared across every recipient of one multi-agent owner message, so a later teammate
    * delegation can recognize the recipient already has equivalent work in flight. */
-  deliver(handle: string, text: string, taskId?: string, broadcastId?: string): { ok: true; mode: "sent" | "interrupted" | "started" | "restarted-worker" } | { ok: false; error: string };
+  deliver(handle: string, text: string, taskId?: string, broadcastId?: string): Promise<{ ok: true; mode: "sent" | "interrupted" | "started" | "restarted-worker" } | { ok: false; error: string }> | { ok: true; mode: "sent" | "interrupted" | "started" | "restarted-worker" } | { ok: false; error: string };
   deliverOwnerTurn?(input: { handle: string; text: string; intent: "conversation" | "work" | "steer"; requestId: string;
-    broadcastId?: string; broadcastRecipients?: readonly string[]; expectedTaskId?: string }): OwnerTurnDelivery;
+    broadcastId?: string; broadcastRecipients?: readonly string[]; expectedTaskId?: string }): Promise<OwnerTurnDelivery> | OwnerTurnDelivery;
   ownerTaskStatus?(handle: string): string;
   cancelOwnerTurn?(handle: string): boolean;
   hasOwnerTurnRequest?(requestId: string): boolean;
@@ -410,7 +410,7 @@ export interface SessionsPort {
   /** Pause active turns while keeping M9R task state available for follow-up. */
   pauseAll?(): void;
   /** Clear an owner pause gate; the next owner instruction starts/resumes work. */
-  resume?(handle?: string): boolean | void;
+  resume?(handle?: string): Promise<boolean | void> | boolean | void;
   stopAll(): void;
   /** Strings that must never reach the pill (session tokens, interrupt markers). */
   secrets(): string[];
@@ -444,7 +444,7 @@ const TOOL_WORDS: Record<string, string> = {
   m9r_result: "Reporting back",
 };
 
-export function createWebUiBridge(options: { ownerWorkMode?: () => OwnerWorkMode; setOwnerWorkMode?: (mode: OwnerWorkMode) => void; now?: () => number; debounceMs?: number; newId?: () => string; onChange?: () => void; colorFor?: (handle: string) => string; saveNote?: (text: string) => { ok: boolean; error?: string }; modelState?: () => ProviderModelUiState | undefined; selectModel?: (handle: string, selection: ProviderModelSelection) => Promise<ManagedProviderModelApply> | ManagedProviderModelApply } = {}) {
+export function createWebUiBridge(options: { ownerWorkMode?: () => OwnerWorkMode; setOwnerWorkMode?: (mode: OwnerWorkMode) => void; now?: () => number; debounceMs?: number; newId?: () => string; onChange?: () => void; colorFor?: (handle: string) => string; saveNote?: (text: string) => Promise<{ ok: boolean; error?: string }> | { ok: boolean; error?: string }; modelState?: () => ProviderModelUiState | undefined; selectModel?: (handle: string, selection: ProviderModelSelection) => Promise<ManagedProviderModelApply> | ManagedProviderModelApply } = {}) {
   const now = options.now ?? Date.now;
   const debounceMs = options.debounceMs ?? 100;
   const newId = options.newId ?? (() => randomUUID());
@@ -889,16 +889,18 @@ export function createWebUiBridge(options: { ownerWorkMode?: () => OwnerWorkMode
         }
       } else if (handles.length) {
         for (const handle of handles) {
-          const resumed = sessions?.resume?.(handle);
-          system(resumed === false
-            ? `@${handle} is not paused. Send a new instruction when ready.`
-            : `Resumed @${handle}'s M9R control gate. Send the next instruction when ready.`, handle);
+          void Promise.resolve(sessions?.resume?.(handle)).then((resumed) => {
+            system(resumed === false
+              ? `@${handle} is not paused. Send a new instruction when ready.`
+              : `Resumed @${handle}'s M9R control gate. Send the next instruction when ready.`, handle);
+          });
         }
       } else {
-        const resumed = sessions?.resume?.();
-        system(resumed === false
-          ? "No paused agents were found. Send a new instruction when ready."
-          : "Resumed M9R's control gate for all agents. Send the next instruction when ready.");
+        void Promise.resolve(sessions?.resume?.()).then((resumed) => {
+          system(resumed === false
+            ? "No paused agents were found. Send a new instruction when ready."
+            : "Resumed M9R's control gate for all agents. Send the next instruction when ready.");
+        });
       }
       return;
     }
@@ -977,19 +979,21 @@ export function createWebUiBridge(options: { ownerWorkMode?: () => OwnerWorkMode
     for (const handle of targets) {
       const text = composeAgentMessage(message.text, message.context, targets, handle, known);
       if (sessions?.deliverOwnerTurn) {
-        const outcome = sessions.deliverOwnerTurn({ handle, text, intent: intent === "status" ? "conversation" : intent, requestId, broadcastId,
-          ...(broadcastId ? { broadcastRecipients: targets } : {}), ...(exactSteer ? { expectedTaskId: exactSteer[2]!.toUpperCase() } : {}) });
-        if (!outcome.ok) system(`Couldn't reach @${handle}: ${outcome.error}`, handle);
-        else if (outcome.mode === "queued") system(outcome.taskId
-          ? `Queued work item ${outcome.taskId} for @${handle}.`
-          : `@${handle} will answer this message after the current turn.`, handle);
-        else if (outcome.mode === "redirecting") system(`Recorded the change as ${outcome.taskId}. @${handle}'s current turn is stopping before the change starts.`, handle);
+        void Promise.resolve(sessions.deliverOwnerTurn({ handle, text, intent: intent === "status" ? "conversation" : intent, requestId, broadcastId,
+          ...(broadcastId ? { broadcastRecipients: targets } : {}), ...(exactSteer ? { expectedTaskId: exactSteer[2]!.toUpperCase() } : {}) })).then((outcome) => {
+          if (!outcome.ok) system(`Couldn't reach @${handle}: ${outcome.error}`, handle);
+          else if (outcome.mode === "queued") system(outcome.taskId
+            ? `Queued work item ${outcome.taskId} for @${handle}.`
+            : `@${handle} will answer this message after the current turn.`, handle);
+          else if (outcome.mode === "redirecting") system(`Recorded the change as ${outcome.taskId}. @${handle}'s current turn is stopping before the change starts.`, handle);
+        });
         continue;
       }
-      const result = sessions!.deliver(handle, text, undefined, broadcastId);
-      if (!result.ok) system(`Couldn't reach @${handle}: ${result.error}`, handle);
-      else if (result.mode === "interrupted") system(`Interrupted @${handle} with your new message.`, handle);
-      else if (result.mode === "restarted-worker") system(`Stopped @${handle}'s current run and started again with your new message.`, handle);
+      void Promise.resolve(sessions!.deliver(handle, text, undefined, broadcastId)).then((result) => {
+        if (!result.ok) system(`Couldn't reach @${handle}: ${result.error}`, handle);
+        else if (result.mode === "interrupted") system(`Interrupted @${handle} with your new message.`, handle);
+        else if (result.mode === "restarted-worker") system(`Stopped @${handle}'s current run and started again with your new message.`, handle);
+      });
     }
   }
 
@@ -1033,8 +1037,17 @@ export function createWebUiBridge(options: { ownerWorkMode?: () => OwnerWorkMode
         system(`Paused @${message.agent}. M9R task state is kept; send the next instruction to redirect or continue.`, message.agent);
         return true;
       case "ui-save-note": {
-        const saved = options.saveNote ? options.saveNote(redactSecrets(message.text)) : { ok: false, error: "memory is not available here" };
-        system(saved.ok ? "Saved to shared memory." : `Could not save to memory: ${saved.error ?? "unknown error"}`);
+        if (!options.saveNote) {
+          system("Could not save to memory: memory is not available here");
+          return true;
+        }
+        void Promise.resolve(options.saveNote(redactSecrets(message.text))).then((saved) => {
+          system(saved.ok ? "Saved to shared memory." : `Could not save to memory: ${saved.error ?? "unknown error"}`);
+          changed();
+        }).catch(() => {
+          system("Could not save to memory: the page-notes store did not respond.");
+          changed();
+        });
         return true;
       }
       case "ui-select-model": {

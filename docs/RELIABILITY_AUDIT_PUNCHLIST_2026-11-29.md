@@ -750,6 +750,29 @@ re-apply the non-blocking async lock to `page-notes-store.ts` and convert its
 remaining sync callers. Exit: `tsc --noEmit` = 0 errors, full native +
 web-broker + page-notes-store test suites pass, clean commit.
 
+**B1 status: complete.** `tsc --noEmit` = 0; `test:web-broker` = 98/98;
+`process-tree-termination.test.ts` + `page-notes-store.test.ts` = 7/7; full
+`npm test` = 2919/2922 (3 pre-existing failures, verified via zero `git diff
+HEAD` on every production file each exercises, and left untouched as out of
+scope for this phase):
+- `scripts/task-evidence-runtime-build.test.ts` — "task evidence records only
+  validated build ids for the runtime that executed the task" (zero diff on
+  `approval-commands.ts`'s `runTaskLog`/`local-store.ts`'s evidence path).
+- `scripts/memory-injection.test.ts` (2 tests) — "SessionStart auto-injects
+  shared global memory..." and "the injected slice is a real bounded merge...";
+  both exercise `mergedMemory()`/`memory-log.ts`, neither touched by this
+  phase (`hook-handler.ts`'s only diff near this path is an added `await` on
+  `sweepExpired()`).
+
+Also fixed, as genuine regressions this phase's migration introduced (not
+pre-existing): a lost single-turn coalescing guarantee in
+`managed-provider-supervisor.ts`'s `ensureConnection` once `createConnection`
+could return a `Promise` (two concurrent callers could each construct their
+own connection before either landed in `entries`); an unhandled-rejection leak
+from a dangling `.finally()` on the same code path; and several
+`multiplayer-dispatch-fence.test.ts`/`multiplayer-runtime.test.ts`/
+`native-feed.test.ts` test files missing `await` on now-async store calls.
+
 ### Phase B2 — Eliminate per-click `m9r-engine.exe` spawns, idle polling, uncapped logs (2-3 days)
 Replace Tauri pill commands' `spawn_blocking(engine_call(...))` with a
 persistent client over the broker's named pipe/loopback (keep `m9r-engine.exe`

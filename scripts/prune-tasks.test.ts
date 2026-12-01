@@ -124,7 +124,7 @@ test("the local store backpressures new work at capacity without changing task i
   }
 });
 
-test("adding work contracts a 3,000-task file while retaining pending and unread user work", () => {
+test("adding work contracts a 3,000-task file while retaining pending and unread user work", async () => {
   const root = mkdtempSync(join(tmpdir(), "m9r-task-growth-"));
   try {
     const tasks = Array.from({ length: 3000 }, (_, index): Task => task({
@@ -150,7 +150,7 @@ test("adding work contracts a 3,000-task file while retaining pending and unread
     const beforeBytes = readFileSync(statePath).byteLength;
     const store = createLocalStore(root, { now: () => new Date(NOW) });
 
-    const added = store.addTask({ from: "codex", to: "claude", goal: "new room task", origin: "human_typed", idempotencyKey: "new-room-task" });
+    const added = await store.addTask({ from: "codex", to: "claude", goal: "new room task", origin: "human_typed", idempotencyKey: "new-room-task" });
     const afterBytes = readFileSync(statePath).byteLength;
     const retained = store.tasksFor("claude");
     assert.ok(beforeBytes > 800_000, `fixture should exercise a large full-state rewrite (${beforeBytes} bytes)`);

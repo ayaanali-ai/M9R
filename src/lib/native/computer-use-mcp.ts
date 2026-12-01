@@ -1777,9 +1777,9 @@ export function registerComputerUseTools(server: McpServer, deps: ComputerUseMcp
     };
   }
 
-  function settleReceipt(input: ComputerOperationInput, state: "applied" | "uncertain"): StageOperationClaim {
+  async function settleReceipt(input: ComputerOperationInput, state: "applied" | "uncertain"): Promise<StageOperationClaim> {
     try {
-      deps.store.settleComputerOperation({ ...input, state });
+      await deps.store.settleComputerOperation({ ...input, state });
       return deps.store.inspectComputerOperation(input) ?? { state: "in_progress" };
     } catch {
       // The running claim remains a replay barrier even when finalization itself fails.
@@ -2077,7 +2077,7 @@ export function registerComputerUseTools(server: McpServer, deps: ComputerUseMcp
 
     if (receiptInput) {
       let claim: StageOperationClaim;
-      try { claim = deps.store.claimComputerOperation(receiptInput); }
+      try { claim = await deps.store.claimComputerOperation(receiptInput); }
       catch (error) {
         return refusal(action, action.targetId, "operation-receipt-unavailable",
           error instanceof Error ? error.message : "The durable operation receipt could not be claimed; no input was sent.");
@@ -2140,10 +2140,10 @@ export function registerComputerUseTools(server: McpServer, deps: ComputerUseMcp
         // nothing to reconcile and no replay restriction is warranted. Only
         // an error from the RPC itself leaves a genuinely unknown outcome.
         if (error instanceof DesktopInputNotDispatchedError) {
-          if (receiptInput) { try { deps.store.releaseComputerOperation(receiptInput); } catch { /* the running receipt still blocks replay */ } }
+          if (receiptInput) { try { await deps.store.releaseComputerOperation(receiptInput); } catch { /* the running receipt still blocks replay */ } }
           return refusal(action, action.targetId, "not-dispatched", error.message);
         }
-        const receipt = receiptInput ? settleReceipt(receiptInput, "uncertain") : undefined;
+        const receipt = receiptInput ? await settleReceipt(receiptInput, "uncertain") : undefined;
         return reconcileOperation({ action, identity, receipt: receipt ?? { state: "uncertain" }, record, token: authToken,
           timing,
           reason: error instanceof Error ? error.message : "The desktop route outcome is unknown." });
@@ -2152,7 +2152,7 @@ export function registerComputerUseTools(server: McpServer, deps: ComputerUseMcp
       // fresh look at it. Take that look now and return it, instead of spending a provider turn asking.
       if (!response.ok && response.dispatchState === "not-dispatched" && response.gateCode === "mutation-revision") {
         if (receiptInput) {
-          try { deps.store.releaseComputerOperation(receiptInput); } catch { /* the running receipt still blocks replay */ }
+          try { await deps.store.releaseComputerOperation(receiptInput); } catch { /* the running receipt still blocks replay */ }
         }
         return refreshStaleTarget(action, identity, record, authToken, timing, response.error ?? "The target changed since it was observed.", "surface-mutation-revision");
       }
@@ -2215,11 +2215,11 @@ export function registerComputerUseTools(server: McpServer, deps: ComputerUseMcp
       if (receiptInput) {
         if (dispatchStatus === "not-dispatched") {
           try {
-            const released = deps.store.releaseComputerOperation(receiptInput);
+            const released = await deps.store.releaseComputerOperation(receiptInput);
             if (!released) operationReceipt = deps.store.inspectComputerOperation(receiptInput) ?? { state: "in_progress" };
           } catch { operationReceipt = { state: "in_progress" }; }
         } else {
-          operationReceipt = settleReceipt(receiptInput, dispatchStatus === "dispatched" ? "applied" : "uncertain");
+          operationReceipt = await settleReceipt(receiptInput, dispatchStatus === "dispatched" ? "applied" : "uncertain");
         }
       }
       const postconditionStatus = updated && action.postcondition

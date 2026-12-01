@@ -77,10 +77,10 @@ test("real native streams overlap SetValue calls to distinct controls of one HWN
   const driver = { ...nativeDriver, showAgentCursor: async () => ({ label: "fixture", visible: true }), closeAgentCursor: async () => undefined };
   const service = createTaskDesktopStageService({ store, manager, driver, mutationFence: fence, stage: { env: {} },
     readPolicy: () => ({ handles: ["codex", "claude"], controlHandles: ["codex", "claude"] }) });
-  const one = store.issueIdentity("codex", "codex", "stream-one");
-  const two = store.issueIdentity("claude", "claude", "stream-two");
-  const taskOne = store.addTask({ from: "you", to: "codex", targetSession: "stream-one", goal: "Write the title", origin: "human_typed", idempotencyKey: "one" }).task;
-  const taskTwo = store.addTask({ from: "you", to: "claude", targetSession: "stream-two", goal: "Write the caption", origin: "human_typed", idempotencyKey: "two" }).task;
+  const one = await store.issueIdentity("codex", "codex", "stream-one");
+  const two = await store.issueIdentity("claude", "claude", "stream-two");
+  const taskOne = (await store.addTask({ from: "you", to: "codex", targetSession: "stream-one", goal: "Write the title", origin: "human_typed", idempotencyKey: "one" })).task;
+  const taskTwo = (await store.addTask({ from: "you", to: "claude", targetSession: "stream-two", goal: "Write the caption", origin: "human_typed", idempotencyKey: "two" })).task;
   try {
     await assert.rejects(manager.inspectWindow(String(process.pid), "1"), /outside its own disposable form/,
       "the fixture protocol cannot target a user application");

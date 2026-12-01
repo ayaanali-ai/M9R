@@ -83,7 +83,7 @@ export async function prepareHookInboxTaskStageNotice(input: {
     // is not a discovery or recovery path.
     let token = input.store.identityTokenFor(input.handle, input.sessionId);
     if (!token && isSessionStartDelivery && !input.store.identityWasRevoked(input.handle, input.sessionId)) {
-      token = input.store.issueIdentity(input.handle, input.provider, input.sessionId).token;
+      token = (await input.store.issueIdentity(input.handle, input.provider, input.sessionId)).token;
     }
     if (!token) return "";
     const tasks = input.store.tasksForSession(input.handle, input.sessionId);

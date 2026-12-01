@@ -19,11 +19,11 @@ type Payload = { target: ComputerUseTarget; result: ComputerUseResult; observati
 type Handler = (input: Record<string, unknown>) => Promise<{ structuredContent: Payload; content?: { type: string }[] }>;
 const ref = `e${"a".repeat(24)}_1`;
 
-function fixture() {
+async function fixture() {
   const temp = resolve(".test-tmp"); mkdirSync(temp, { recursive: true });
   const root = mkdtempSync(join(temp, "execution-loop-"));
   const store = createLocalStore(root);
-  const token = store.issueIdentity("codex", "codex", "execution-loop").token;
+  const token = (await store.issueIdentity("codex", "codex", "execution-loop")).token;
   const identity = store.verifyIdentity(token)!;
   const handlers = new Map<string, Handler>();
   const calls: { kind: string; operationId?: string }[] = [];
@@ -129,7 +129,7 @@ test("compact observations reconstruct complete element details and preserve dif
 });
 
 test("selection verification distinguishes present, selected, and unknown without dispatching input", async () => {
-  const f = fixture(); try {
+  const f = await fixture(); try {
     for (const state of [undefined, false, true]) {
       f.setSelected(state);
       const observed = await f.call("m9r_computer_observe", { target: "app-window" });
@@ -146,11 +146,11 @@ test("selection verification distinguishes present, selected, and unknown withou
   } finally { f.close(); }
 });
 
-test("isolated-browser tools remain unregistered even if the retired opt-in variable is set", () => {
+test("isolated-browser tools remain unregistered even if the retired opt-in variable is set", async () => {
   const temp = resolve(".test-tmp"); mkdirSync(temp, { recursive: true });
   const root = mkdtempSync(join(temp, "execution-loop-default-"));
   const store = createLocalStore(root);
-  const token = store.issueIdentity("codex", "codex", "execution-loop-default").token;
+  const token = (await store.issueIdentity("codex", "codex", "execution-loop-default")).token;
   const identity = store.verifyIdentity(token)!;
   const handlers = new Map<string, Handler>();
   const priorOptIn = process.env.M9R_ENABLE_ISOLATED_BROWSER;
@@ -174,7 +174,7 @@ function click(target: ComputerUseTarget, operationId = "click-one", elementRef 
 }
 
 test("subtree inspection remains revision-qualified and missing partial evidence stays unknown", async () => {
-  const f = fixture(); try {
+  const f = await fixture(); try {
     const observed = await f.call("m9r_computer_observe", { target: "app-window" });
     const before = f.calls.length;
     const inspected = await f.call("m9r_computer_inspect", { targetId: observed.target.targetId, targetRevision: observed.target.revision,
@@ -186,7 +186,7 @@ test("subtree inspection remains revision-qualified and missing partial evidence
 });
 
 test("unlabeled controls qualify for the same-capture visual fallback even when the tree is complete", async () => {
-  const f = fixture(); try {
+  const f = await fixture(); try {
     f.setUnlabeled();
     const observed = await f.call("m9r_computer_observe", { target: "app-window" });
     assert.equal(observed.target.capabilities.includes("input.click.point"), true);
@@ -196,7 +196,7 @@ test("unlabeled controls qualify for the same-capture visual fallback even when 
 });
 
 test("desktop observation exposes only the bounded scroll-coverage contract", async () => {
-  const f = fixture(); try {
+  const f = await fixture(); try {
     f.setCoverage({ scope: "window", visibleViewport: "observed", scrollability: "indicated", offscreenContent: "possible",
       min: 0, max: 99, currentValue: "must-not-leak" });
     const observed = await f.call("m9r_computer_observe", { target: "app-window" });
@@ -208,7 +208,7 @@ test("desktop observation exposes only the bounded scroll-coverage contract", as
 });
 
 test("computer-use observation preserves absolute window bounds separately from screenshot-local bounds", async () => {
-  const f = fixture(); try {
+  const f = await fixture(); try {
     f.setDesktopWindows([{ ref: "desktop-window-1", appName: "editor.exe", title: "Document",
       rect: { x: 120, y: 20, width: 800, height: 600 },
       screenRect: { x: -1800, y: 60, width: 800, height: 600 },
@@ -222,7 +222,7 @@ test("computer-use observation preserves absolute window bounds separately from 
 });
 
 test("app observation exposes its absolute screen frame for later generic window placement", async () => {
-  const f = fixture(); try {
+  const f = await fixture(); try {
     f.setStructureScreenRect({ x: -1200, y: 40, width: 900, height: 700 });
     const observed = await f.call("m9r_computer_observe", { target: "app-window" });
     assert.deepEqual((observed.observation.structure as unknown as { screenRect: unknown }).screenRect,
@@ -231,7 +231,7 @@ test("app observation exposes its absolute screen frame for later generic window
 });
 
 test("computer-use resize result carries the requested and actual native frame", async () => {
-  const f = fixture(); try {
+  const f = await fixture(); try {
     f.setStructureScreenRect({ x: 100, y: 50, width: 700, height: 500 });
     const observed = await f.call("m9r_computer_observe", { target: "app-window" });
     const requested = { x: 120, y: 70, width: 1, height: 1 };
@@ -246,7 +246,7 @@ test("computer-use resize result carries the requested and actual native frame",
 });
 
 test("post-action pixel captures are paired with a fresh accessibility structure read", async () => {
-  const f = fixture(); try {
+  const f = await fixture(); try {
     const observed = await f.call("m9r_computer_observe", { target: "app-window" });
     const structureReadsBefore = f.calls.filter((call) => call.kind === "read_structure").length;
     const result = await f.call("m9r_computer_action", { action: click(observed.target, "post-action-uia-refresh", observed.observation.controls[0]!.ref) });
@@ -261,7 +261,7 @@ test("post-action pixel captures are paired with a fresh accessibility structure
 });
 
 test("popup field clicks select the owned modal and allow subsequent popup text insertion", async () => {
-  const f = fixture(); try {
+  const f = await fixture(); try {
     f.showPopup();
     const observed = await f.call("m9r_computer_observe", { target: "app-window" });
     const selected = await f.call("m9r_computer_action", { action: {
@@ -288,7 +288,7 @@ test("popup field clicks select the owned modal and allow subsequent popup text 
 });
 
 test("popup-local fallback pixels are never reused as a fresh app observation", async () => {
-  const f = fixture(); try {
+  const f = await fixture(); try {
     f.showPopup();
     const observed = await f.call("m9r_computer_observe", { target: "app-window" });
     const structureReadsBefore = f.calls.filter((call) => call.kind === "read_structure").length;
@@ -309,7 +309,7 @@ test("popup-local fallback pixels are never reused as a fresh app observation", 
 });
 
 test("program observations return bounded image attachments and keep bytes out of the VM data", async () => {
-  const f = fixture(); try {
+  const f = await fixture(); try {
     f.showPopup();
     const { content, structuredContent } = await f.callRaw("m9r_computer_program", { code: `
       const first = await m9r.observe({ target: "app-window", representation: "visual" });
@@ -329,7 +329,7 @@ test("program observations return bounded image attachments and keep bytes out o
 });
 
 test("a visual action reuses its returned read-back image and a program delivers it", async () => {
-  const f = fixture(); try {
+  const f = await fixture(); try {
     const { content, structuredContent } = await f.callRaw("m9r_computer_program", { code: `
       const observed = await m9r.observe({target: "app-window", representation: "visual"});
       const outcome = await m9r.act({ kind: "click", operationId: "program-pixel-click",
@@ -345,7 +345,7 @@ test("a visual action reuses its returned read-back image and a program delivers
 });
 
 test("the versioned Calculator recipe is owner-opt-in and verifies the expression and final display", async () => {
-  const f = fixture(); try {
+  const f = await fixture(); try {
     const recipe = { id: "calculator-multiply-v1", left: 127, right: 43 };
     const run = () => f.call("m9r_computer_program", { recipe });
     f.startCalculator(true, 0);
@@ -367,7 +367,7 @@ test("the versioned Calculator recipe is owner-opt-in and verifies the expressio
 });
 
 test("the Calculator recipe stops before sending another input if the expected read-back never appears", async () => {
-  const f = fixture(); try {
+  const f = await fixture(); try {
     f.authorizeRecipe("Run recipe calculator-multiply-v1 for 127 × 43");
     f.startCalculator(true, 20);
     const result = (await f.call("m9r_computer_program", { recipe: { id: "calculator-multiply-v1", left: 127, right: 43 } })).program?.value as Record<string, unknown>;
@@ -379,7 +379,7 @@ test("the Calculator recipe stops before sending another input if the expected r
 });
 
 test("the Calculator recipe stops if identical read-back appears in a replacement window", async () => {
-  const f = fixture(); try {
+  const f = await fixture(); try {
     f.authorizeRecipe("Run recipe calculator-multiply-v1 for 127 × 43");
     f.startCalculator(true, 0);
     f.replaceCalculatorAfterClick();
@@ -391,14 +391,14 @@ test("the Calculator recipe stops if identical read-back appears in a replacemen
 });
 
 test("retired browser targets fail explicitly instead of waiting for an extension", async () => {
-  const f = fixture(); try {
+  const f = await fixture(); try {
     const result = await f.callRaw("m9r_computer_observe", { target: "browser-tab", tab: "one" });
     assert.match(JSON.stringify(result), /extension-backed browser route is retired|stage_app/i);
   } finally { f.close(); }
 });
 
 test("partial desktop evidence uses its same-capture fallback and recoverable pointer refusals release claims", async () => {
-  const f = fixture(); try {
+  const f = await fixture(); try {
     const observed = await f.call("m9r_computer_observe", { target: "app-window" });
     const element = observed.observation.controls[0]!;
     const action = click(observed.target, "desktop-click", element.ref);
@@ -416,7 +416,7 @@ test("partial desktop evidence uses its same-capture fallback and recoverable po
 });
 
 test("desktop actions with complete structure return a semantic change summary and attach requested pixels", async () => {
-  const f = fixture(); try {
+  const f = await fixture(); try {
     f.setCompleteStructure();
     const observed = await f.call("m9r_computer_observe", { target: "app-window" });
     const action = click(observed.target, "desktop-click-summary", observed.observation.controls[0]!.ref);
@@ -436,7 +436,7 @@ test("desktop actions with complete structure return a semantic change summary a
 });
 
 test("observation refs expire on a new revision, not on wall-clock age", async () => {
-  const f = fixture(); try {
+  const f = await fixture(); try {
     const observed = await f.call("m9r_computer_observe", { target: "app-window" });
     f.setNow(observed.target.observedAt + 180_000);
     const result = await f.call("m9r_computer_action", { action: click(observed.target, "aged-but-current-ref", observed.observation.controls[0]!.ref) });
@@ -446,7 +446,7 @@ test("observation refs expire on a new revision, not on wall-clock age", async (
 });
 
 test("an unverified semantic click uses fresh native keyboard focus, never a requested focus flag, to select text input", async () => {
-  const f = fixture(); try {
+  const f = await fixture(); try {
     for (const focused of [false, true]) {
       f.setNativeFocus(focused);
       const observed = await f.call("m9r_computer_observe", { target: "app-window" });
@@ -461,7 +461,7 @@ test("an unverified semantic click uses fresh native keyboard focus, never a req
 });
 
 test("desktop text-then-Enter batches require a selected exact app target and never replay or bypass no-submit intent", async () => {
-  const f = fixture(); try {
+  const f = await fixture(); try {
     const observed = await f.call("m9r_computer_observe", { target: "app-window" });
     const selected = await f.call("m9r_computer_action", { action: click(observed.target, "batch-select", observed.observation.controls[0]!.ref) });
     const target = selected.target;
@@ -496,7 +496,7 @@ test("desktop text-then-Enter batches require a selected exact app target and ne
 });
 
 test("background button sequence continues from the applied Calculator operator", async () => {
-  const f = fixture();
+  const f = await fixture();
   try {
     f.startCalculator();
     const { target } = await f.call("m9r_computer_observe", { target: "app-window", mode: "background" });
@@ -514,7 +514,7 @@ test("background button sequence continues from the applied Calculator operator"
   } finally { f.close(); }
 });
 test("background Calculate waits for the operator effect without invoking it twice", async () => {
-  const f = fixture();
+  const f = await fixture();
   try {
     f.startCalculator(true);
     const { target } = await f.call("m9r_computer_observe", { target: "app-window", mode: "background" });
@@ -532,7 +532,7 @@ test("background Calculate waits for the operator effect without invoking it twi
   } finally { f.close(); }
 });
 test("missing Calculator expression stops the sequence without repeating Multiply or entering the next digit", async () => {
-  const f = fixture();
+  const f = await fixture();
   try {
     f.startCalculator(true, 20);
     const { target } = await f.call("m9r_computer_observe", { target: "app-window", mode: "background" });

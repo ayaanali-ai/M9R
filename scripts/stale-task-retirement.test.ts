@@ -7,25 +7,26 @@ import { renderInboxInjection, type Task } from "@/lib/native/inbox-core";
 import { canQueue } from "@/lib/native/codex-delivery-core";
 import { stateLabel } from "@/lib/native/approval-commands";
 
-test("stale queued, sending, and deferred work is permanently retired with history intact", () => {
+test("stale queued, sending, and deferred work is permanently retired with history intact", async () => {
   const fixture = join(process.cwd(), ".workcache", "native-test-fixtures");
   mkdirSync(fixture, { recursive: true });
   const root = mkdtempSync(join(fixture, "m9r-retire-"));
   let clock = new Date("2026-10-01T12:00:00Z");
   try {
     const store = createLocalStore(root, { now: () => clock });
-    const tasks = (["deferred", "sending", "queued"] as const).map((state, index) => {
-      const { task } = store.addTask({ from: "you", to: "codex", goal: `request ${index}`, origin: "human_typed", idempotencyKey: `retire-${index}` });
-      store.setDelivery(task.id, { state });
-      return store.getTask(task.id)!;
-    });
+    const tasks = [];
+    for (const [index, state] of (["deferred", "sending", "queued"] as const).entries()) {
+      const { task } = await store.addTask({ from: "you", to: "codex", goal: `request ${index}`, origin: "human_typed", idempotencyKey: `retire-${index}` });
+      await store.setDelivery(task.id, { state });
+      tasks.push(store.getTask(task.id)!);
+    }
     clock = new Date(clock.getTime() + 120_000);
-    assert.equal(store.retireStaleTasks(60_000), 3);
+    assert.equal(await store.retireStaleTasks(60_000), 3);
     const statePath = join(root, "state.json");
     const marker = new Date("2026-01-01T00:00:00Z");
     utimesSync(statePath, marker, marker);
     const before = statSync(statePath).mtimeMs;
-    assert.equal(store.retireStaleTasks(60_000), 0);
+    assert.equal(await store.retireStaleTasks(60_000), 0);
     assert.equal(statSync(statePath).mtimeMs, before, "no-op retirement leaves the state file untouched");
     const restarted = createLocalStore(root, { now: () => clock });
     for (const previous of tasks) {
@@ -41,9 +42,9 @@ test("stale queued, sending, and deferred work is permanently retired with histo
       assert.equal(task.receipt?.history.at(-1)?.source, "system");
       assert.equal(task.goal, previous.goal);
       assert.equal(canQueue(task), false);
-      assert.equal(restarted.claimCodexDelivery(task.id), undefined);
-      assert.deepEqual(restarted.claimInboxTasks("codex", "new-m9r-context", [task.id]), []);
-      restarted.setDelivery(task.id, { state: "deferred" });
+      assert.equal(await restarted.claimCodexDelivery(task.id), undefined);
+      assert.deepEqual(await restarted.claimInboxTasks("codex", "new-m9r-context", [task.id]), []);
+      await restarted.setDelivery(task.id, { state: "deferred" });
       assert.deepEqual(restarted.getTask(task.id)!.delivery, previous.delivery);
     }
     assert.equal(renderInboxInjection(restarted.snapshot().tasks, 0, { now: clock.getTime(), maxAgeMs: Infinity }).includedIds.length, 0);
@@ -51,25 +52,25 @@ test("stale queued, sending, and deferred work is permanently retired with histo
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
 
-test("a task already paused, retryable, failed, or canceled when it ages out keeps its own receipt state", () => {
+test("a task already paused, retryable, failed, or canceled when it ages out keeps its own receipt state", async () => {
   const fixture = join(process.cwd(), ".workcache", "native-test-fixtures");
   mkdirSync(fixture, { recursive: true });
   const root = mkdtempSync(join(fixture, "m9r-retire-terminal-"));
   let clock = new Date("2026-10-01T12:00:00Z");
   try {
     const store = createLocalStore(root, { now: () => clock });
-    const { task: pausedTask } = store.addTask({ from: "you", to: "codex", goal: "paused work", origin: "human_typed", idempotencyKey: "retire-paused" });
-    store.pauseTask(pausedTask.id);
-    const { task: failedTask } = store.addTask({ from: "you", to: "codex", goal: "failed work", origin: "human_typed", idempotencyKey: "retire-failed" });
-    store.recordTaskFailure(failedTask.id, "provider crashed");
+    const { task: pausedTask } = await store.addTask({ from: "you", to: "codex", goal: "paused work", origin: "human_typed", idempotencyKey: "retire-paused" });
+    await store.pauseTask(pausedTask.id);
+    const { task: failedTask } = await store.addTask({ from: "you", to: "codex", goal: "failed work", origin: "human_typed", idempotencyKey: "retire-failed" });
+    await store.recordTaskFailure(failedTask.id, "provider crashed");
     clock = new Date(clock.getTime() + 120_000);
-    assert.equal(store.retireStaleTasks(60_000), 2);
+    assert.equal(await store.retireStaleTasks(60_000), 2);
     assert.equal(store.getTask(pausedTask.id)?.receipt?.state, "paused");
     assert.equal(store.getTask(failedTask.id)?.receipt?.state, "failed");
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
 
-test("retiring a task drops its raw stageTiming detail but keeps the aggregate summary", () => {
+test("retiring a task drops its raw stageTiming detail but keeps the aggregate summary", async () => {
   // stageTiming is live diagnostic detail for a task still in flight; once
   // retired it never serves that purpose again, but nothing previously
   // stopped it from being written to disk forever. Confirmed live on
@@ -82,18 +83,18 @@ test("retiring a task drops its raw stageTiming detail but keeps the aggregate s
   let clock = new Date("2026-10-01T12:00:00Z");
   try {
     const store = createLocalStore(root, { now: () => clock });
-    const { task } = store.addTask({ from: "you", to: "codex", goal: "draw a shape", origin: "human_typed", idempotencyKey: "retire-stagetiming" });
-    store.setDelivery(task.id, { state: "deferred" });
+    const { task } = await store.addTask({ from: "you", to: "codex", goal: "draw a shape", origin: "human_typed", idempotencyKey: "retire-stagetiming" });
+    await store.setDelivery(task.id, { state: "deferred" });
     const at = clock.toISOString();
     store.recordStageTiming(task.id, { phase: "action", startedAt: at, endedAt: at, durationMs: 5, status: "error", detail: "a real action error" });
-    store.flushStageTiming();
+    await store.flushStageTiming();
     const beforeRetirement = store.getTask(task.id)!;
     assert.ok(beforeRetirement.stageTiming && beforeRetirement.stageTiming.length > 0, "the fixture must actually have raw stageTiming to prove it gets dropped");
     const summaryBefore = beforeRetirement.stageTimingSummary;
     assert.ok(summaryBefore?.action?.errorCount === 1, "the aggregate summary must already hold the same evidence the raw array holds");
 
     clock = new Date(clock.getTime() + 120_000);
-    assert.equal(store.retireStaleTasks(60_000), 1);
+    assert.equal(await store.retireStaleTasks(60_000), 1);
 
     const retired = store.getTask(task.id)!;
     assert.deepEqual(retired.stageTiming, [], "raw per-event detail is dropped on retirement");
@@ -101,7 +102,7 @@ test("retiring a task drops its raw stageTiming detail but keeps the aggregate s
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
 
-test("a completed task's raw stageTiming is trimmed once it ages out, without being retired", () => {
+test("a completed task's raw stageTiming is trimmed once it ages out, without being retired", async () => {
   // retireStaleTasks' main loop skips anything with resultSummary or a completed receipt (the
   // common, successful-turn case) before it ever reaches the stageTiming-drop logic -- so a
   // completed task's raw per-event array sat on disk uncapped forever. Confirmed live on
@@ -113,18 +114,18 @@ test("a completed task's raw stageTiming is trimmed once it ages out, without be
   let clock = new Date("2026-10-01T12:00:00Z");
   try {
     const store = createLocalStore(root, { now: () => clock });
-    const { task } = store.addTask({ from: "you", to: "codex", goal: "finish a thing", origin: "human_typed", idempotencyKey: "retire-completed" });
+    const { task } = await store.addTask({ from: "you", to: "codex", goal: "finish a thing", origin: "human_typed", idempotencyKey: "retire-completed" });
     const at = clock.toISOString();
     store.recordStageTiming(task.id, { phase: "action", startedAt: at, endedAt: at, durationMs: 5, status: "ok" });
-    store.flushStageTiming();
-    store.setResult(task.id, "done", { status: "completed", remainingWork: [] });
+    await store.flushStageTiming();
+    await store.setResult(task.id, "done", { status: "completed", remainingWork: [] });
     const completed = store.getTask(task.id)!;
     assert.ok(completed.resultSummary, "the fixture must actually complete to prove a completed task is handled");
     assert.ok(completed.stageTiming && completed.stageTiming.length > 0, "the fixture must carry raw stageTiming to prove it gets dropped");
     const summaryBefore = completed.stageTimingSummary;
 
     clock = new Date(clock.getTime() + 120_000);
-    assert.equal(store.retireStaleTasks(60_000), 1);
+    assert.equal(await store.retireStaleTasks(60_000), 1);
 
     const trimmed = store.getTask(task.id)!;
     assert.deepEqual(trimmed.stageTiming, [], "raw per-event detail is dropped once a completed task ages out");
@@ -134,7 +135,7 @@ test("a completed task's raw stageTiming is trimmed once it ages out, without be
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
 
-test("a task retired before this cleanup existed gets its stale stageTiming caught up too", () => {
+test("a task retired before this cleanup existed gets its stale stageTiming caught up too", async () => {
   // The main retirement loop skips anything with retiredAt already set, so a
   // task retired in a prior broker lifetime -- before the stageTiming-drop
   // fix landed -- would never reach the new cleanup through the normal path.
@@ -148,10 +149,10 @@ test("a task retired before this cleanup existed gets its stale stageTiming caug
   const clock = new Date("2026-10-01T12:00:00Z");
   try {
     const store = createLocalStore(root, { now: () => clock });
-    const { task } = store.addTask({ from: "you", to: "codex", goal: "already retired", origin: "human_typed", idempotencyKey: "retire-catchup" });
+    const { task } = await store.addTask({ from: "you", to: "codex", goal: "already retired", origin: "human_typed", idempotencyKey: "retire-catchup" });
     const at = clock.toISOString();
     store.recordStageTiming(task.id, { phase: "action", startedAt: at, endedAt: at, durationMs: 5, status: "ok" });
-    store.flushStageTiming();
+    await store.flushStageTiming();
 
     const statePath = join(root, "state.json");
     const state = JSON.parse(readFileSync(statePath, "utf8"));
@@ -163,7 +164,7 @@ test("a task retired before this cleanup existed gets its stale stageTiming caug
     const reopened = createLocalStore(root, { now: () => clock });
     assert.ok((reopened.getTask(task.id)!.stageTiming?.length ?? 0) > 0, "confirms the simulated pre-fix leftover actually loaded");
 
-    assert.equal(reopened.retireStaleTasks(60_000), 1, "the catch-up pass must report the cleanup it performed");
+    assert.equal(await reopened.retireStaleTasks(60_000), 1, "the catch-up pass must report the cleanup it performed");
     assert.deepEqual(reopened.getTask(task.id)!.stageTiming, []);
   } finally { rmSync(root, { recursive: true, force: true }); }
 });

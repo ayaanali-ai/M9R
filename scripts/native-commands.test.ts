@@ -563,11 +563,11 @@ test("m9r note saves to the project room's shared memory where agents read it, a
   mkdirSync(project, { recursive: true });
   s.io.env.M9R_PROJECT_ROOT = project;
   assert.equal(await s.run("note", ["Staging", "is", "at", "staging.example.com"]), 0);
-  const listed = createPageNotesStore(s.p.m9r).list(projectRoomId(project));
-  assert.ok(listed.ok && listed.value.some((n) => n.text === "Staging is at staging.example.com" && n.source === "agent"));
+  const listed = await createPageNotesStore(s.p.m9r).list(projectRoomId(project));
+  assert.ok(listed.ok && listed.value.some((n: { text: string; source: string }) => n.text === "Staging is at staging.example.com" && n.source === "agent"));
   assert.equal(await s.run("note", []), 1);
   assert.equal(await s.run("note", ["x".repeat(2_001)]), 1);
-  assert.equal(createPageNotesStore(s.p.m9r).list(projectRoomId(project)).ok, true);
+  assert.equal((await createPageNotesStore(s.p.m9r).list(projectRoomId(project))).ok, true);
   s.done();
 });
 

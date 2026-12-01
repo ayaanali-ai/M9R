@@ -15,58 +15,58 @@ import { deliveredTaskContext } from "../src/lib/native/task-execution-context";
 const checkpoint = { decisions: ["Use a blue house"], currentEditor: "codex", artifacts: [{ label: "Drawing", locator: "C:/work/house.png" }],
   observedState: [{ summary: "Save is not confirmed", outcome: "unknown" as const, evidence: null }], unresolved: ["Verify the saved image"], nextStep: "Inspect the saved artifact" };
 
-test("working snapshots survive reload, preserve unknowns, reject stale writers and recover through real session hooks", () => {
+test("working snapshots survive reload, preserve unknowns, reject stale writers and recover through real session hooks", async () => {
   const root = mkdtempSync(join(tmpdir(), "m9r-working-"));
   try {
     let store = createLocalStore(root);
-    const token = store.issueIdentity("codex", "codex", "one").token;
-    const other = store.issueIdentity("codex", "codex", "two").token;
-    const task = store.addTask({ from: "you", to: "codex", goal: "Draw a house", origin: "human_typed", idempotencyKey: "snapshot" }).task;
-    store.markDelivered([task.id], "one");
-    store.setDelivery(task.id, { state: "queued", threadId: "one", correlation: "internal-context" });
-    assert.equal(store.saveWorkingContext(token, task.id, 0, checkpoint).revision, 1);
-    assert.equal(store.saveWorkingContext(token, task.id, 0, checkpoint).revision, 1, "lost-response retry is idempotent");
-    assert.throws(() => store.saveWorkingContext(token, task.id, 0, { ...checkpoint, nextStep: "Different" }), /changed/);
-    assert.throws(() => store.saveWorkingContext(other, task.id, 1, checkpoint), /exact session/);
+    const token = (await store.issueIdentity("codex", "codex", "one")).token;
+    const other = (await store.issueIdentity("codex", "codex", "two")).token;
+    const task = (await store.addTask({ from: "you", to: "codex", goal: "Draw a house", origin: "human_typed", idempotencyKey: "snapshot" })).task;
+    await store.markDelivered([task.id], "one");
+    await store.setDelivery(task.id, { state: "queued", threadId: "one", correlation: "internal-context" });
+    assert.equal((await store.saveWorkingContext(token, task.id, 0, checkpoint)).revision, 1);
+    assert.equal((await store.saveWorkingContext(token, task.id, 0, checkpoint)).revision, 1, "lost-response retry is idempotent");
+    await assert.rejects(() => store.saveWorkingContext(token, task.id, 0, { ...checkpoint, nextStep: "Different" }), /changed/);
+    await assert.rejects(() => store.saveWorkingContext(other, task.id, 1, checkpoint), /exact session/);
     store = createLocalStore(root);
     const view = store.readWorkingContext(token, task.id);
     assert.ok("checkpoints" in view);
     assert.equal(view.checkpoints[0].snapshot.observedState[0].outcome, "unknown");
     assert.equal(store.getTask(task.id)?.resultSummary, undefined, "checkpoint does not complete work");
-    const hook = handleHookEvent({ hook_event_name: "SessionStart", session_id: "one", cwd: root }, { provider: "codex", store });
+    const hook = await handleHookEvent({ hook_event_name: "SessionStart", session_id: "one", cwd: root }, { provider: "codex", store });
     assert.match(JSON.stringify(hook), /Use a blue house/);
     assert.match(deliveredTaskContext(store, { handle: "codex", provider: "codex", sessionId: "one", prompt: task.goal }) ?? "", /Save is not confirmed/);
     assert.throws(() => workingContextSchema.parse({ ...checkpoint, observedState: [{ summary: "Saved", outcome: "verified", evidence: null }] }), /evidence locator/);
     assert.throws(() => workingContextSchema.parse({ ...checkpoint, nextStep: "x".repeat(241) }));
-    store.cancelTask(task.id);
-    assert.throws(() => store.saveWorkingContext(token, task.id, 1, { ...checkpoint, nextStep: "New" }), /no longer/);
+    await store.cancelTask(task.id);
+    await assert.rejects(() => store.saveWorkingContext(token, task.id, 1, { ...checkpoint, nextStep: "New" }), /no longer/);
     assert.ok("checkpoints" in store.readWorkingContext(token, task.id), "canceled history remains readable without reviving it");
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
 
-test("checkpoint views join broadcast/child/continuation lineage, retain independent reports and isolate unrelated work", () => {
+test("checkpoint views join broadcast/child/continuation lineage, retain independent reports and isolate unrelated work", async () => {
   const root = mkdtempSync(join(tmpdir(), "m9r-working-lineage-"));
   try {
     const store = createLocalStore(root);
-    const make = (to: string, key: string, broadcastId?: string) => store.addTask({ from: "you", to, goal: "Draw a house", origin: "human_typed", idempotencyKey: key, ...(broadcastId ? { broadcastId } : {}) }).task;
-    const first = make("codex", "first", "joint"), peer = make("claude", "peer", "joint"), unrelated = make("codex", "unrelated");
-    const token = store.issueIdentity("codex", "codex", "c").token, peerToken = store.issueIdentity("claude", "claude-code", "p").token;
-    store.markDelivered([first.id, unrelated.id], "c"); store.markDelivered([peer.id], "p");
-    store.prepareLogicalTaskContext(first.id);
-    store.saveWorkingContext(token, first.id, 0, checkpoint);
-    store.saveWorkingContext(peerToken, peer.id, 0, { ...checkpoint, currentEditor: "codex", nextStep: "Independently verify" });
-    store.pauseTask(first.id);
-    const next = make("codex", "next"); store.prepareLogicalTaskContext(next.id, first.id, true); store.markDelivered([next.id], "c");
+    const make = async (to: string, key: string, broadcastId?: string) => (await store.addTask({ from: "you", to, goal: "Draw a house", origin: "human_typed", idempotencyKey: key, ...(broadcastId ? { broadcastId } : {}) })).task;
+    const first = await make("codex", "first", "joint"), peer = await make("claude", "peer", "joint"), unrelated = await make("codex", "unrelated");
+    const token = (await store.issueIdentity("codex", "codex", "c")).token, peerToken = (await store.issueIdentity("claude", "claude-code", "p")).token;
+    await store.markDelivered([first.id, unrelated.id], "c"); await store.markDelivered([peer.id], "p");
+    await store.prepareLogicalTaskContext(first.id);
+    await store.saveWorkingContext(token, first.id, 0, checkpoint);
+    await store.saveWorkingContext(peerToken, peer.id, 0, { ...checkpoint, currentEditor: "codex", nextStep: "Independently verify" });
+    await store.pauseTask(first.id);
+    const next = await make("codex", "next"); await store.prepareLogicalTaskContext(next.id, first.id, true); await store.markDelivered([next.id], "c");
     const view = store.readWorkingContext(token, next.id);
     assert.ok("checkpoints" in view); assert.equal(view.checkpoints.length, 2);
     assert.equal(view.revision, 1, "child/continuation shares this author's workflow CAS revision");
-    assert.equal(store.saveWorkingContext(token, next.id, 1, { ...checkpoint, nextStep: "Verify roof" }).revision, 2);
+    assert.equal((await store.saveWorkingContext(token, next.id, 1, { ...checkpoint, nextStep: "Verify roof" })).revision, 2);
     const updated = store.readWorkingContext(token, next.id);
     assert.ok("revision" in updated); assert.equal(updated.revision, 2);
     assert.ok("evidence" in store.readWorkingContext(token, next.id, { evidenceTaskId: first.id }));
     assert.throws(() => store.readWorkingContext(token, next.id, { evidenceTaskId: unrelated.id }), /outside/);
-    store.pauseTask(next.id);
-    const redirect = make("codex", "redirect"); store.prepareLogicalTaskContext(redirect.id, next.id, false); store.markDelivered([redirect.id], "c");
+    await store.pauseTask(next.id);
+    const redirect = await make("codex", "redirect"); await store.prepareLogicalTaskContext(redirect.id, next.id, false); await store.markDelivered([redirect.id], "c");
     const redirected = store.readWorkingContext(token, redirect.id);
     assert.ok("checkpoints" in redirected);
     assert.ok(redirected.checkpoints.every(report => !report.matchesCurrentPlan), "earlier-plan reports are historical, not current-plan proof");
@@ -97,23 +97,23 @@ test("checkpoint views join broadcast/child/continuation lineage, retain indepen
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
 
-test("logical handoff survives store reload and never replays the paused receipt", () => {
+test("logical handoff survives store reload and never replays the paused receipt", async () => {
   const root = mkdtempSync(join(tmpdir(), "m9r-logical-"));
   try {
     let store = createLocalStore(root);
-    const first = store.addTask({ from: "you", to: "codex", goal: "Prepare a report", origin: "human_typed", idempotencyKey: "a" }).task;
-    store.prepareLogicalTaskContext(first.id);
-    store.pauseTask(first.id);
+    const first = (await store.addTask({ from: "you", to: "codex", goal: "Prepare a report", origin: "human_typed", idempotencyKey: "a" })).task;
+    await store.prepareLogicalTaskContext(first.id);
+    await store.pauseTask(first.id);
     store = createLocalStore(root);
-    const next = store.addTask({ from: "you", to: "codex", goal: "Only inspect the title", origin: "human_typed", idempotencyKey: "b" }).task;
-    const task = store.prepareLogicalTaskContext(next.id, first.id)!;
+    const next = (await store.addTask({ from: "you", to: "codex", goal: "Only inspect the title", origin: "human_typed", idempotencyKey: "b" })).task;
+    const task = (await store.prepareLogicalTaskContext(next.id, first.id))!;
     assert.equal(task.logicalContext?.workId, first.id);
     assert.equal(task.logicalContext?.planRevision, 1);
     assert.equal(task.logicalContext?.latestInstruction, "Only inspect the title");
     assert.equal(store.getTask(first.id)?.receipt?.state, "paused");
     assert.equal(store.getTask(first.id)?.logicalContext?.supersededByTaskId, next.id);
-    const third = store.addTask({ from: "you", to: "codex", goal: "continue", origin: "human_typed", idempotencyKey: "c" }).task;
-    assert.equal(store.prepareLogicalTaskContext(third.id, first.id, true), undefined, "a consumed handoff cannot be replayed");
+    const third = (await store.addTask({ from: "you", to: "codex", goal: "continue", origin: "human_typed", idempotencyKey: "c" })).task;
+    assert.equal(await store.prepareLogicalTaskContext(third.id, first.id, true), undefined, "a consumed handoff cannot be replayed");
     assert.ok(logicalTaskHandoff(task).length < 10000);
   } finally { rmSync(root, { recursive: true, force: true }); }
 });

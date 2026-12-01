@@ -18,7 +18,7 @@ export function createMultiplayerInboxDelivery(input: {
 }): MultiplayerDelivery {
   const profiles = new Map(input.agents.map((agent) => [agent.agentId, agent]));
 
-  return (message) => {
+  return async (message) => {
     const recipient = message.recipient.kind === "agent" ? profiles.get(message.recipient.agentId) : undefined;
     if (!recipient) return { ok: false, error: "The structured teammate recipient is not configured." };
     const sender = profiles.get(message.agentId);
@@ -34,7 +34,7 @@ export function createMultiplayerInboxDelivery(input: {
     // read it at tool boundaries; idle recipients use the normal owner queue.
     const senderSession = input.sessionIdOf?.(sender.handle);
     const recipientSession = input.sessionIdOf?.(recipient.handle);
-    const result = input.store.addTask({
+    const result = await input.store.addTask({
       to: recipient.handle,
       from: sender.handle,
       goal,
@@ -78,7 +78,7 @@ export function createMultiplayerInboxDelivery(input: {
       return { ok: false, taskId: task.id, created: false, state: "uncertain", error: "The existing recipient task has an uncertain delivery outcome; M9R did not create or dispatch a duplicate." };
     }
     if (task.approval === "pending") {
-      task = input.store.setApproval(task.id, "approved") ?? task;
+      task = (await input.store.setApproval(task.id, "approved")) ?? task;
       if (task.approval !== "approved") return { ok: false, taskId: task.id, created: false, error: "M9R could not authorize delivery of this roster-authenticated peer message." };
     }
     if (task.deliveredAt || task.delivery?.state === "sending" || task.delivery?.state === "queued") {
@@ -86,7 +86,7 @@ export function createMultiplayerInboxDelivery(input: {
     }
 
     if (!task.delivery || task.delivery.state === "failed") {
-      task = input.store.setDelivery(task.id, { state: "deferred" }) ?? task;
+      task = (await input.store.setDelivery(task.id, { state: "deferred" })) ?? task;
       if (task.delivery?.state !== "deferred") {
         return { ok: false, taskId: task.id, created: false, error: `M9R preserved ${task.id} but could not queue it for the recipient provider.` };
       }

@@ -38,12 +38,12 @@ test("verifyToken rejects a token presented with the wrong claimed session id", 
   assert.notEqual(verifyToken([issued], issued.token, "s1"), null);
 });
 
-test("sessionsWithIdentity drops an un-revoked identity once its session has gone quiet, so delivery stops guessing among ghosts", () => {
+test("sessionsWithIdentity drops an un-revoked identity once its session has gone quiet, so delivery stops guessing among ghosts", async () => {
   const root = mkdtempSync(join(tmpdir(), "m9r-identity-"));
   let clock = new Date("2026-01-01T00:00:00.000Z");
   const store = createLocalStore(root, { now: () => clock });
-  store.registerEndpoint({ provider: "codex", sessionId: "s1", cwd: "C:/repo" });
-  store.issueIdentity("codex", "codex", "s1");
+  await store.registerEndpoint({ provider: "codex", sessionId: "s1", cwd: "C:/repo" });
+  await store.issueIdentity("codex", "codex", "s1");
   assert.deepEqual(store.sessionsWithIdentity("codex").map((s) => s.sessionId), ["s1"],
     "a session just seen, with a live token, is a routing candidate");
 
@@ -55,21 +55,21 @@ test("sessionsWithIdentity drops an un-revoked identity once its session has gon
   rmSync(root, { recursive: true, force: true });
 });
 
-test("store.issueIdentity revokes any earlier live token for the same session before issuing a new one", () => {
+test("store.issueIdentity revokes any earlier live token for the same session before issuing a new one", async () => {
   const { store, done } = tempStore();
-  const first = store.issueIdentity("claude", "claude-code", "s1");
-  const second = store.issueIdentity("claude", "claude-code", "s1");
+  const first = await store.issueIdentity("claude", "claude-code", "s1");
+  const second = await store.issueIdentity("claude", "claude-code", "s1");
   assert.notEqual(first.token, second.token);
   assert.equal(store.verifyIdentity(first.token), null, "the old token for this session must no longer verify");
   assert.notEqual(store.verifyIdentity(second.token), null);
   done();
 });
 
-test("store.revokeIdentity invalidates the live token for a session", () => {
+test("store.revokeIdentity invalidates the live token for a session", async () => {
   const { store, done } = tempStore();
-  const issued = store.issueIdentity("codex", "codex", "s1");
+  const issued = await store.issueIdentity("codex", "codex", "s1");
   assert.notEqual(store.verifyIdentity(issued.token), null);
-  store.revokeIdentity("s1");
+  await store.revokeIdentity("s1");
   assert.equal(store.verifyIdentity(issued.token), null);
   done();
 });
@@ -84,7 +84,7 @@ async function callTool(server: ReturnType<typeof createM9rMcpServer>, name: str
 
 test("m9r_whoami refuses an invalid token and answers with the verified identity for a valid one, from one shared server", async () => {
   const { store, done } = tempStore();
-  const issued = store.issueIdentity("claude", "claude-code", "s1");
+  const issued = await store.issueIdentity("claude", "claude-code", "s1");
   const server = createM9rMcpServer({ store });
 
   const ok = await callTool(server, "m9r_whoami", { token: issued.token });
@@ -103,7 +103,7 @@ test("m9r_whoami refuses an invalid token and answers with the verified identity
 
 test("owner-managed MCP sessions authenticate from M9R's exact session identity and ignore stale credentials", async () => {
   const { store, done } = tempStore();
-  const issued = store.issueIdentity("claude", "claude-code", "m9r-owner-claude-test");
+  const issued = await store.issueIdentity("claude", "claude-code", "m9r-owner-claude-test");
   const stale = newToken();
   let dispatchedToken: string | undefined;
   const server = createM9rMcpServer({
@@ -152,8 +152,8 @@ test("M9R restores a missing managed-session credential internally without a tok
 
 test("M9R never restores a managed credential after explicit session revocation", async () => {
   const { store, done } = tempStore();
-  const issued = store.issueIdentity("claude", "claude-code", "m9r-managed-session-revoked");
-  store.revokeIdentity(issued.sessionId);
+  const issued = await store.issueIdentity("claude", "claude-code", "m9r-managed-session-revoked");
+  await store.revokeIdentity(issued.sessionId);
   const server = createM9rMcpServer({ store, connectionProvider: "claude-code", connectionSessionId: issued.sessionId });
 
   await assert.rejects(() => callTool(server, "m9r_whoami"), (error: unknown) => {
@@ -169,15 +169,15 @@ test("M9R never restores a managed credential after explicit session revocation"
 
 test("M9R provider-process bindings authenticate without exposing a token argument", async () => {
   const { store, done } = tempStore();
-  const issued = store.issueIdentity("codex", "codex", "m9r-process-bound-codex");
-  assert.ok(store.issueConnectionClaim({
+  const issued = await store.issueIdentity("codex", "codex", "m9r-process-bound-codex");
+  assert.ok(await store.issueConnectionClaim({
     handle: "codex",
     provider: "codex",
     sessionId: issued.sessionId,
     cwd: "C:/repo",
     ownerProcessId: 4321,
   }));
-  assert.equal(store.beginProviderTurn({
+  assert.equal(await store.beginProviderTurn({
     provider: "codex",
     sessionId: issued.sessionId,
     cwd: "C:/repo",
@@ -236,8 +236,8 @@ test("provider connection reconciliation cannot hold identity resolution past th
 
 test("an M9R-owned Codex session takes precedence over the provider's unrelated thread selector", async () => {
   const { store, done } = tempStore();
-  const m9rSession = store.issueIdentity("codex", "codex", "m9r-owner-codex-test");
-  const providerThread = store.issueIdentity("codex", "codex", "provider-thread-not-m9r-session");
+  const m9rSession = await store.issueIdentity("codex", "codex", "m9r-owner-codex-test");
+  const providerThread = await store.issueIdentity("codex", "codex", "provider-thread-not-m9r-session");
   const server = createM9rMcpServer({
     store,
     connectionProvider: "codex",
@@ -245,7 +245,7 @@ test("an M9R-owned Codex session takes precedence over the provider's unrelated 
   });
   const result = await callTool(server, "m9r_whoami", {}, { _meta: { threadId: providerThread.sessionId } });
   assert.match(result.content[0]!.text, /You are @codex \(codex\)/);
-  assert.equal(store.bindConnectionForProcess({ provider: "codex", sessionId: providerThread.sessionId }), null,
+  assert.equal(await store.bindConnectionForProcess({ provider: "codex", sessionId: providerThread.sessionId }), null,
     "M9R must not bind its internal session to a different Codex transport thread");
   done();
 });
@@ -263,10 +263,10 @@ test("production MCP connection config carries M9R's provider session and projec
   });
 });
 
-test("issuing new sessions never silently evicts an active identity", () => {
+test("issuing new sessions never silently evicts an active identity", async () => {
   const { store, done } = tempStore();
-  const first = store.issueIdentity("codex", "codex", "active-0");
-  for (let index = 1; index <= 220; index += 1) store.issueIdentity("codex", "codex", `active-${index}`);
+  const first = await store.issueIdentity("codex", "codex", "active-0");
+  for (let index = 1; index <= 220; index += 1) await store.issueIdentity("codex", "codex", `active-${index}`);
   assert.deepEqual(store.verifyIdentity(first.token), {
     handle: "codex", provider: "codex", sessionId: "active-0",
   });
@@ -275,7 +275,7 @@ test("issuing new sessions never silently evicts an active identity", () => {
 
 test("desktop stage rejects an invalid legacy credential without exposing internals or dispatching", async () => {
   const { store, done } = tempStore();
-  const issued = store.issueIdentity("codex", "codex", "s1");
+  const issued = await store.issueIdentity("codex", "codex", "s1");
   let brokerCalls = 0;
   const server = createM9rMcpServer({
     store,
@@ -302,8 +302,8 @@ test("desktop stage rejects an invalid legacy credential without exposing intern
 
 test("m9r_send creates a real inbox task the recipient can see, m9r_result records it and refuses a mismatched owner -- two callers, one shared server", async () => {
   const { store, done } = tempStore();
-  const codex = store.issueIdentity("codex", "codex", "s-codex");
-  const claude = store.issueIdentity("claude", "claude-code", "s-claude");
+  const codex = await store.issueIdentity("codex", "codex", "s-codex");
+  const claude = await store.issueIdentity("claude", "claude-code", "s-claude");
   const server = createM9rMcpServer({ store });
 
   const sent = await callTool(server, "m9r_send", { token: codex.token, to: "claude", goal: "check the build" });

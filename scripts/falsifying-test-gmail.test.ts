@@ -75,8 +75,8 @@ test(
   () => withRoot(async (root) => {
     const store = createLocalStore(root);
     const { manager, service, cleanup } = realService(root, store);
-    const identity = store.issueIdentity("codex", "codex", "session-falsify-gmail");
-    const task = store.addTask({ from: "you", to: "codex", goal: "falsifying test gmail", origin: "human_typed", idempotencyKey: "falsify-gmail", targetSession: "session-falsify-gmail" }).task;
+    const identity = await store.issueIdentity("codex", "codex", "session-falsify-gmail");
+    const task = (await store.addTask({ from: "you", to: "codex", goal: "falsifying test gmail", origin: "human_typed", idempotencyKey: "falsify-gmail", targetSession: "session-falsify-gmail" })).task;
     let anchor: { pid: number; windowId: string; processGeneration?: string } | undefined;
     try {
       const launched = await service.launch(identity.token, task.id, "test-window", "background");

@@ -23,16 +23,16 @@ function fakeDeps(over: Partial<DeliveryDeps> = {}): DeliveryDeps & { calls: str
   };
 }
 
-function seedCodex(store: ReturnType<typeof newStore>) {
-  store.registerEndpoint({ provider: "codex", sessionId: THREAD, cwd: "C:/p" });
+async function seedCodex(store: ReturnType<typeof newStore>) {
+  await store.registerEndpoint({ provider: "codex", sessionId: THREAD, cwd: "C:/p" });
 }
-const typed = (store: ReturnType<typeof newStore>, goal = "Review lease.ts", key = "k1") =>
-  store.addTask({ from: "claude", to: "codex", goal, origin: "human_typed", idempotencyKey: key }).task;
+const typed = async (store: ReturnType<typeof newStore>, goal = "Review lease.ts", key = "k1") =>
+  (await store.addTask({ from: "claude", to: "codex", goal, origin: "human_typed", idempotencyKey: key })).task;
 
 test("concurrent Codex dispatchers inject a task once", async () => {
   const store = newStore();
-  seedCodex(store);
-  const task = typed(store);
+  await seedCodex(store);
+  const task = await typed(store);
   let calls = 0;
   const deps = fakeDeps({ runCodex: async () => {
     calls += 1;
@@ -47,20 +47,20 @@ test("concurrent Codex dispatchers inject a task once", async () => {
 
 test("an ambiguous Codex dispatch failure is not injected again", async () => {
   const store = newStore();
-  seedCodex(store);
-  const task = typed(store);
+  await seedCodex(store);
+  const task = await typed(store);
   let calls = 0;
   const deps = fakeDeps({ runCodex: async () => { calls += 1; throw new Error("response lost"); } });
   assert.equal((await deliverToCodex(store, task.id, deps)).state, "failed");
   assert.equal(store.getTask(task.id)?.delivery?.state, "uncertain");
-  assert.deepEqual(store.claimInboxTasks("codex", THREAD, [task.id]), [], "inbox fallback must not replay an ambiguous push");
+  assert.deepEqual(await store.claimInboxTasks("codex", THREAD, [task.id]), [], "inbox fallback must not replay an ambiguous push");
   assert.equal((await deliverToCodex(store, task.id, deps)).state, "skipped");
   assert.equal(calls, 1);
   const tail = [
     { type: "response_item", payload: { role: "user", content: [{ type: "input_text", text: queueMarker(task.id) }] } },
     { type: "event_msg", payload: { type: "task_complete", last_agent_message: "Finished once" } },
   ].map((item) => JSON.stringify(item)).join("\n");
-  assert.equal(collectCodexResults(store, { readRolloutTail: () => tail }), 1);
+  assert.equal(await collectCodexResults(store, { readRolloutTail: () => tail }), 1);
   assert.equal(store.getTask(task.id)?.delivery?.state, "done", "observed rollout completion reconciles the lost response without replay");
 });
 
@@ -72,9 +72,13 @@ test("only tasks a human typed or approved may be queued; everything else is nev
   assert.equal(canQueue({ origin: "agent_initiated", approval: "expired" }), false);
 });
 
-test("the queue message carries the marker and the goal, and the arguments are a plain array", () => {
+test("the queue message carries the goal with no internal marker, and the arguments are a plain array", () => {
+  // buildQueueMessage()/visibleTaskText() deliberately omit the correlation marker now -- it
+  // is internal context, not visible task text (see codex-delivery-core.ts). The real `codex
+  // queue` path (codex-delivery.ts's queueMessage) prepends queueMarker() itself, since Codex
+  // has no out-of-band channel to carry correlation the way other providers do.
   const msg = buildQueueMessage({ id: "T7", from: "claude", goal: "Review lease.ts" });
-  assert.ok(msg.startsWith(queueMarker("T7")));
+  assert.ok(!msg.startsWith(queueMarker("T7")));
   assert.match(msg, /Review lease\.ts/);
   assert.deepEqual(queueArgs(THREAD, "a \"quoted\" message"), ["queue", "--thread", THREAD, "--message", "a \"quoted\" message"]);
   assert.equal(isThreadId(THREAD), true);
@@ -108,8 +112,8 @@ test("the rollout reader finds the answer to a marked task, not an earlier or la
 });
 
 test("a typed task is pushed once with the real thread id, and marked delivered", async () => {
-  const store = newStore(); seedCodex(store);
-  const t = typed(store);
+  const store = newStore(); await seedCodex(store);
+  const t = await typed(store);
   const deps = fakeDeps();
   const first = await deliverToCodex(store, t.id, deps);
   assert.deepEqual(first, { state: "queued", threadId: THREAD });
@@ -122,51 +126,54 @@ test("a typed task is pushed once with the real thread id, and marked delivered"
   assert.equal(deps.calls.length, 1, "a duplicate dispatch never queues a second prompt");
 });
 
-test("strict production delivery refuses missing identity and carries the existing token into the queued task", async () => {
+test("strict production delivery refuses missing identity and binds its existing token without exposing it in the queued turn", async () => {
   const store = newStore();
-  seedCodex(store);
-  const task = typed(store, "Review only the changed files", "strict-identity");
+  await seedCodex(store);
+  const task = await typed(store, "Review only the changed files", "strict-identity");
   const strictDeps = fakeDeps({ requireTargetIdentity: true });
   const refused = await deliverToCodex(store, task.id, strictDeps);
   assert.equal(refused.state, "failed");
   assert.match(refused.state === "failed" ? refused.reason : "", /active M9R identity/i);
   assert.equal(strictDeps.calls.length, 0);
 
-  const token = store.issueIdentity("codex", "codex", THREAD).token;
+  const token = (await store.issueIdentity("codex", "codex", THREAD)).token;
   const queued = await deliverToCodex(store, task.id, strictDeps);
   assert.deepEqual(queued, { state: "queued", threadId: THREAD });
   const message = strictDeps.calls[0]?.[strictDeps.calls[0].indexOf("--message") + 1] ?? "";
   assert.match(message, /Review only the changed files/);
-  assert.ok(message.includes(token), "Codex can call its governed MCP tools from the queued turn");
+  // Authentication is carried through the trusted hook context (the session already has an
+  // identity token from its SessionStart hook, which is why strict mode could bind it above),
+  // never embedded in the literal queued turn text.
+  assert.ok(!message.includes(token), "the session token is never placed in the queued user turn");
   assert.equal(store.verifyIdentity(token)?.sessionId, THREAD, "delivery does not revoke the existing token");
   assert.doesNotMatch(message, /Task from @claude|surrounding chat/i);
 });
 
 test("an unapproved agent-initiated task is never queued", async () => {
-  const store = newStore(); seedCodex(store);
-  const t = store.addTask({ from: "claude", to: "codex", goal: "Delete the build folder", origin: "agent_initiated", idempotencyKey: "a1" }).task;
+  const store = newStore(); await seedCodex(store);
+  const t = (await store.addTask({ from: "claude", to: "codex", goal: "Delete the build folder", origin: "agent_initiated", idempotencyKey: "a1" })).task;
   assert.equal(t.approval, "pending");
   const deps = fakeDeps();
   assert.deepEqual(await deliverToCodex(store, t.id, deps), { state: "skipped", reason: "waiting for approval" });
   assert.equal(deps.calls.length, 0);
-  store.setApproval(t.id, "approved");
+  await store.setApproval(t.id, "approved");
   assert.equal((await deliverToCodex(store, t.id, deps)).state, "queued");
 });
 
 test("failures fall back to the inbox: no session known, codex missing, queue error", async () => {
   const noSession = newStore();
-  const a = typed(noSession);
+  const a = await typed(noSession);
   assert.equal((await deliverToCodex(noSession, a.id, fakeDeps())).state, "failed");
   assert.equal(noSession.getTask(a.id)?.delivery?.state, "failed");
   assert.match(renderInboxInjection(noSession.tasksFor("codex"), 0).text, /Review lease\.ts/, "a failed push still shows at Codex's next prompt");
 
-  const missing = newStore(); seedCodex(missing);
-  const b = typed(missing);
+  const missing = newStore(); await seedCodex(missing);
+  const b = await typed(missing);
   const r = await deliverToCodex(missing, b.id, fakeDeps({ resolveCodex: () => null }));
   assert.match(r.state === "failed" ? r.reason : "", /not found/);
 
-  const broken = newStore(); seedCodex(broken);
-  const c = typed(broken);
+  const broken = newStore(); await seedCodex(broken);
+  const c = await typed(broken);
   const r2 = await deliverToCodex(broken, c.id, fakeDeps({ runCodex: async () => ({ code: 1, stderr: "thread not found\n" }) }));
   assert.match(r2.state === "failed" ? r2.reason : "", /thread not found/);
   assert.equal(interpretQueueExit({ code: null, stderr: "", spawnError: "ENOENT" }).ok, false);
@@ -174,55 +181,55 @@ test("failures fall back to the inbox: no session known, codex missing, queue er
 });
 
 test("a pushed task is not injected again by Codex's own hook, and its answer reaches the sender once", async () => {
-  const store = newStore(); seedCodex(store);
-  const t = typed(store);
+  const store = newStore(); await seedCodex(store);
+  const t = await typed(store);
   await deliverToCodex(store, t.id, fakeDeps());
   assert.equal(renderInboxInjection(store.tasksFor("codex"), 0).text, "", "the pushed prompt is the delivery; no second copy");
 
-  assert.equal(collectCodexResults(store, { readRolloutTail: () => "no marker here" }), 0);
+  assert.equal(await collectCodexResults(store, { readRolloutTail: () => "no marker here" }), 0);
   const tail = `${queueMarker(t.id)} Task\n${JSON.stringify({ payload: { type: "task_complete", last_agent_message: "Reviewed: one race in renew()." } })}`;
-  assert.equal(collectCodexResults(store, { readRolloutTail: () => tail }), 1);
+  assert.equal(await collectCodexResults(store, { readRolloutTail: () => tail }), 1);
   assert.equal(store.getTask(t.id)?.delivery?.state, "done");
   const shown = renderResultsInjection(store.tasksFrom("claude"), "claude");
   assert.match(shown.text, /finished by @codex\] Reviewed: one race in renew\(\)\./);
-  store.markResultShown(shown.ids);
+  await store.markResultShown(shown.ids);
   assert.equal(renderResultsInjection(store.tasksFrom("claude"), "claude").text, "");
-  assert.equal(collectCodexResults(store, { readRolloutTail: () => tail }), 0, "nothing left to collect");
+  assert.equal(await collectCodexResults(store, { readRolloutTail: () => tail }), 0, "nothing left to collect");
 });
 
-test("typing @codex in Claude dispatches the push exactly once, and the result comes back at Claude's next prompt", () => {
-  const store = newStore(); seedCodex(store);
+test("typing @codex in Claude dispatches the push exactly once, and the result comes back at Claude's next prompt", async () => {
+  const store = newStore(); await seedCodex(store);
   const dispatched: string[] = [];
   const ctx = { provider: "claude-code", store, pathExists: () => false, readIndex: () => null, dispatch: (id: string) => dispatched.push(id) };
   const input = { hook_event_name: "UserPromptSubmit", session_id: "cc-1", cwd: "C:/p", prompt: "@codex please review relay/lease.ts" };
-  const first = handleHookEvent(input, ctx);
+  const first = await handleHookEvent(input, ctx);
   assert.match(first?.hookSpecificOutput.additionalContext ?? "", /already sent your message to @codex/);
   assert.equal(dispatched.length, 1);
-  handleHookEvent(input, ctx);
+  await handleHookEvent(input, ctx);
   assert.equal(dispatched.length, 1, "the same prompt does not push twice");
 
   const id = dispatched[0];
-  store.setDelivery(id, { state: "queued", threadId: THREAD });
-  store.setResult(id, "Codex reviewed it: one race.");
-  const next = handleHookEvent({ hook_event_name: "UserPromptSubmit", session_id: "cc-1", cwd: "C:/p", prompt: "thanks" }, ctx);
+  await store.setDelivery(id, { state: "queued", threadId: THREAD });
+  await store.setResult(id, "Codex reviewed it: one race.");
+  const next = await handleHookEvent({ hook_event_name: "UserPromptSubmit", session_id: "cc-1", cwd: "C:/p", prompt: "thanks" }, ctx);
   assert.match(next?.hookSpecificOutput.additionalContext ?? "", /M9R results \(1\)[\s\S]*Codex reviewed it: one race\./);
-  assert.equal(handleHookEvent({ hook_event_name: "UserPromptSubmit", session_id: "cc-1", cwd: "C:/p", prompt: "thanks again" }, ctx), null);
+  assert.equal(await handleHookEvent({ hook_event_name: "UserPromptSubmit", session_id: "cc-1", cwd: "C:/p", prompt: "thanks again" }, ctx), null);
 });
 
-test("a handle inside pasted text is not a mention, so nothing is sent to that agent", () => {
-  const store = newStore(); seedCodex(store);
+test("a handle inside pasted text is not a mention, so nothing is sent to that agent", async () => {
+  const store = newStore(); await seedCodex(store);
   const dispatched: string[] = [];
   const ctx = { provider: "claude-code", store, pathExists: () => false, readIndex: () => null, dispatch: (id: string) => dispatched.push(id) };
   const prompt = "fix the notch " + '<pasted_content id="a1">@codex do the following: old test chatter</pasted_content id="a1">';
-  handleHookEvent({ hook_event_name: "UserPromptSubmit", session_id: "cc-9", cwd: "C:/p", prompt }, ctx);
+  await handleHookEvent({ hook_event_name: "UserPromptSubmit", session_id: "cc-9", cwd: "C:/p", prompt }, ctx);
   assert.equal(dispatched.length, 0);
 });
 
-test("a report another agent sends into the session never routes tasks, even when it names @codex", () => {
-  const store = newStore(); seedCodex(store);
+test("a report another agent sends into the session never routes tasks, even when it names @codex", async () => {
+  const store = newStore(); await seedCodex(store);
   const dispatched: string[] = [];
   const ctx = { provider: "claude-code", store, pathExists: () => false, readIndex: () => null, dispatch: (id: string) => dispatched.push(id) };
-  handleHookEvent({ hook_event_name: "UserPromptSubmit", session_id: "cc-8", cwd: "C:/p", prompt: '<agent-message from="a1"> the pill routes @codex inside code fences </agent-message>' }, ctx);
+  await handleHookEvent({ hook_event_name: "UserPromptSubmit", session_id: "cc-8", cwd: "C:/p", prompt: '<agent-message from="a1"> the pill routes @codex inside code fences </agent-message>' }, ctx);
   assert.equal(dispatched.length, 0);
 });
 
@@ -244,19 +251,19 @@ test("when Codex folds the queued task and the next prompt into one turn, the ta
   assert.deepEqual(findQueuedResult(noNextPrompt, "T1"), { seen: true, done: false }, "still working: no answer yet is not a result");
 });
 
-test("a prompt M9R pushed into Codex is not routed as a new mention (it names its sender), so Codex does the work instead of bouncing it back", () => {
-  const store = newStore(); seedCodex(store);
-  const task = typed(store, "Reply with only the word: live-ok");
+test("a prompt M9R pushed into Codex is not routed as a new mention (it names its sender), so Codex does the work instead of bouncing it back", async () => {
+  const store = newStore(); await seedCodex(store);
+  const task = await typed(store, "Reply with only the word: live-ok");
   const pushed = buildQueueMessage(task);
   assert.doesNotMatch(pushed, /@claude/, "the pushed text contains only the task text, not surrounding chat");
   const dispatched: string[] = [];
-  const out = handleHookEvent({ hook_event_name: "UserPromptSubmit", session_id: THREAD, cwd: "C:/p", prompt: pushed }, { provider: "codex", store, pathExists: () => false, readIndex: () => null, dispatch: (id) => dispatched.push(id) });
+  const out = await handleHookEvent({ hook_event_name: "UserPromptSubmit", session_id: THREAD, cwd: "C:/p", prompt: pushed }, { provider: "codex", store, pathExists: () => false, readIndex: () => null, dispatch: (id) => dispatched.push(id) });
   assert.equal(store.tasksFor("claude").length, 0, "no task was created for the sender");
   assert.equal(dispatched.length, 0);
   assert.doesNotMatch(out?.hookSpecificOutput.additionalContext ?? "", /already sent your message/, "Codex is not told to skip the work");
   // A person's own prompt with a mention still routes, so the guard is only for M9R's own pushed prompts.
   // @claude has no live session here, so the ack must say the task is held -- not pretend it was pushed.
-  const own = handleHookEvent({ hook_event_name: "UserPromptSubmit", session_id: THREAD, cwd: "C:/p", prompt: "@claude please look at this" }, { provider: "codex", store, pathExists: () => false, readIndex: () => null });
+  const own = await handleHookEvent({ hook_event_name: "UserPromptSubmit", session_id: THREAD, cwd: "C:/p", prompt: "@claude please look at this" }, { provider: "codex", store, pathExists: () => false, readIndex: () => null });
   assert.match(own?.hookSpecificOutput.additionalContext ?? "", /held your message to @claude/, "an unpushed mention must not promise immediate work");
   assert.match(own?.hookSpecificOutput.additionalContext ?? "", /no active session/, "the sender learns why it is waiting");
   assert.match(own?.hookSpecificOutput.additionalContext ?? "", /Do not do that work yourself/, "the held ack still stops the sender doing the work");
@@ -284,11 +291,11 @@ test("the session chooser never guesses between several: pinned, then the only o
 
 test("a task from a folder with no Codex session is never pushed into another folder's session; it falls back to the inbox and says how to aim it", async () => {
   const store = newStore();
-  store.registerEndpoint({ provider: "codex", sessionId: A, cwd: "C:/proj/a" });
-  store.registerEndpoint({ provider: "codex", sessionId: B, cwd: "C:/proj/b" });
+  await store.registerEndpoint({ provider: "codex", sessionId: A, cwd: "C:/proj/a" });
+  await store.registerEndpoint({ provider: "codex", sessionId: B, cwd: "C:/proj/b" });
   assert.equal(store.sessionsFor("codex").length, 2, "both sessions are remembered, the newer no longer hides the older");
   const deps = fakeDeps();
-  const t = store.addTask({ from: "claude", to: "codex", goal: "Review lease.ts", origin: "human_typed", idempotencyKey: "amb", cwd: "C:/elsewhere" }).task;
+  const t = (await store.addTask({ from: "claude", to: "codex", goal: "Review lease.ts", origin: "human_typed", idempotencyKey: "amb", cwd: "C:/elsewhere" })).task;
   const r = await deliverToCodex(store, t.id, deps);
   assert.equal(r.state, "failed");
   assert.match(r.state === "failed" ? r.reason : "", /No Codex session is open in C:\/elsewhere.*m9r-cli send @codex --session/);
@@ -298,28 +305,28 @@ test("a task from a folder with no Codex session is never pushed into another fo
 
 test("the sender's own folder aims the push, and --session pins it exactly", async () => {
   const store = newStore();
-  store.registerEndpoint({ provider: "codex", sessionId: A, cwd: "C:/proj/a" });
-  store.registerEndpoint({ provider: "codex", sessionId: B, cwd: "C:/proj/b" });
+  await store.registerEndpoint({ provider: "codex", sessionId: A, cwd: "C:/proj/a" });
+  await store.registerEndpoint({ provider: "codex", sessionId: B, cwd: "C:/proj/b" });
   const deps = fakeDeps();
-  const inA = store.addTask({ from: "claude", to: "codex", goal: "one", origin: "human_typed", idempotencyKey: "a", cwd: "C:/proj/a" }).task;
+  const inA = (await store.addTask({ from: "claude", to: "codex", goal: "one", origin: "human_typed", idempotencyKey: "a", cwd: "C:/proj/a" })).task;
   assert.deepEqual(await deliverToCodex(store, inA.id, deps), { state: "queued", threadId: A });
-  const pinned = store.addTask({ from: "claude", to: "codex", goal: "two", origin: "human_typed", idempotencyKey: "b", cwd: "C:/nowhere", targetSession: B.slice(0, 12) }).task;
+  const pinned = (await store.addTask({ from: "claude", to: "codex", goal: "two", origin: "human_typed", idempotencyKey: "b", cwd: "C:/nowhere", targetSession: B.slice(0, 12) })).task;
   assert.deepEqual(await deliverToCodex(store, pinned.id, deps), { state: "queued", threadId: B });
   assert.deepEqual(deps.calls.map((c) => c[2]), [A, B]);
 });
 
 test("the M9R install directory is not treated as a Codex project folder", async () => {
   const store = newStore();
-  store.registerEndpoint({ provider: "codex", sessionId: THREAD, cwd: "C:/runleak/runleak" });
+  await store.registerEndpoint({ provider: "codex", sessionId: THREAD, cwd: "C:/runleak/runleak" });
   const deps = fakeDeps();
-  const t = store.addTask({
+  const t = (await store.addTask({
     from: "you",
     to: "codex",
     goal: "Show one labeled M9R ghost cursor",
     origin: "human_typed",
     idempotencyKey: "install-cwd",
     cwd: join(store.root, "bin"),
-  }).task;
+  })).task;
 
   assert.deepEqual(await deliverToCodex(store, t.id, deps), { state: "queued", threadId: THREAD });
   assert.equal(deps.calls.length, 1, "a task created from the runtime install folder still reaches the live project session");
@@ -327,17 +334,17 @@ test("the M9R install directory is not treated as a Codex project folder", async
 
 test("Windows System32 is never treated as a Codex project folder", async () => {
   const store = newStore();
-  store.registerEndpoint({ provider: "codex", sessionId: THREAD, cwd: "C:/runleak/runleak" });
+  await store.registerEndpoint({ provider: "codex", sessionId: THREAD, cwd: "C:/runleak/runleak" });
   assert.equal(isWindowsSystemCwd("C:\\WINDOWS\\System32"), true);
   const deps = fakeDeps();
-  const task = store.addTask({
+  const task = (await store.addTask({
     from: "you",
     to: "codex",
     goal: "Show one labeled M9R ghost cursor",
     origin: "human_typed",
     idempotencyKey: "system32-cwd",
     cwd: "C:\\WINDOWS\\System32",
-  }).task;
+  })).task;
   assert.deepEqual(await deliverToCodex(store, task.id, deps), { state: "queued", threadId: THREAD });
   assert.equal(deps.calls.length, 1);
 });
@@ -348,8 +355,8 @@ test("`sessions` lists what was seen and how to aim a task", async () => {
   const out: string[] = [];
   const io = { homeDir: home, env: { M9R_HOME: join(home, ".m9r") }, out: (l: string) => out.push(l), err: (l: string) => out.push(l) };
   const s = createLocalStore(nativePaths(io).m9r);
-  s.registerEndpoint({ provider: "codex", sessionId: A, cwd: "C:/proj/a" });
-  s.registerEndpoint({ provider: "codex", sessionId: B, cwd: "C:/proj/b" });
+  await s.registerEndpoint({ provider: "codex", sessionId: A, cwd: "C:/proj/a" });
+  await s.registerEndpoint({ provider: "codex", sessionId: B, cwd: "C:/proj/b" });
   assert.equal(await runNativeCommand("sessions", ["@codex"], io), 0);
   const text = out.join("\n");
   assert.match(text, new RegExp(A));
@@ -371,51 +378,54 @@ test("open sessions are preferred when the machine can say which are open; other
 
 test("with two sessions the push goes to the one that is open, and the machine is asked only when there is a choice", async () => {
   const store = newStore();
-  store.registerEndpoint({ provider: "codex", sessionId: A, cwd: "C:/proj" });
-  store.registerEndpoint({ provider: "codex", sessionId: B, cwd: "C:/proj" });
+  await store.registerEndpoint({ provider: "codex", sessionId: A, cwd: "C:/proj" });
+  await store.registerEndpoint({ provider: "codex", sessionId: B, cwd: "C:/proj" });
   const asked: string[][] = [];
   const deps = fakeDeps({ sessionLiveness: async (ids) => { asked.push(ids); return { [A]: "live", [B]: "free" }; } });
-  const t = store.addTask({ from: "claude", to: "codex", goal: "Review lease.ts", origin: "human_typed", idempotencyKey: "live1", cwd: "C:/proj" }).task;
+  const t = (await store.addTask({ from: "claude", to: "codex", goal: "Review lease.ts", origin: "human_typed", idempotencyKey: "live1", cwd: "C:/proj" })).task;
   assert.deepEqual(await deliverToCodex(store, t.id, deps), { state: "queued", threadId: A });
   assert.equal(asked.length, 1);
-  const pinned = store.addTask({ from: "claude", to: "codex", goal: "two", origin: "human_typed", idempotencyKey: "live2", targetSession: B.slice(0, 12) }).task;
+  const pinned = (await store.addTask({ from: "claude", to: "codex", goal: "two", origin: "human_typed", idempotencyKey: "live2", targetSession: B.slice(0, 12) })).task;
   assert.deepEqual(await deliverToCodex(store, pinned.id, deps), { state: "queued", threadId: B });
   assert.equal(asked.length, 1, "a pinned push never asks");
-  const solo = newStore(); seedCodex(solo);
-  const t3 = typed(solo);
+  const solo = newStore(); await seedCodex(solo);
+  const t3 = await typed(solo);
   let soloAsked = 0;
   await deliverToCodex(solo, t3.id, fakeDeps({ sessionLiveness: async () => { soloAsked += 1; return {}; } }));
   assert.equal(soloAsked, 0, "one session: nothing to choose, so no check");
   const failing = newStore();
-  failing.registerEndpoint({ provider: "codex", sessionId: A, cwd: "C:/a" });
-  failing.registerEndpoint({ provider: "codex", sessionId: B, cwd: "C:/b" });
-  const t4 = failing.addTask({ from: "claude", to: "codex", goal: "x", origin: "human_typed", idempotencyKey: "f" }).task;
+  await failing.registerEndpoint({ provider: "codex", sessionId: A, cwd: "C:/a" });
+  await failing.registerEndpoint({ provider: "codex", sessionId: B, cwd: "C:/b" });
+  const t4 = (await failing.addTask({ from: "claude", to: "codex", goal: "x", origin: "human_typed", idempotencyKey: "f" })).task;
   const r = await deliverToCodex(failing, t4.id, fakeDeps({ sessionLiveness: async () => { throw new Error("powershell missing"); } }));
   assert.equal(r.state, "failed", "a failing liveness check falls back to the safe ambiguous path");
 });
 
-test("an older inbox item is not mixed into a prompt M9R pushed; it waits for the user's next real prompt", () => {
-  const store = newStore(); seedCodex(store);
-  const waiting = store.addTask({ from: "claude", to: "codex", goal: "Older item that fell back to the inbox", origin: "human_typed", idempotencyKey: "old" }).task;
-  store.setDelivery(waiting.id, { state: "failed", error: "ambiguous" });
-  const pushedTask = store.addTask({ from: "claude", to: "codex", goal: "Reply with only: pushed-one", origin: "human_typed", idempotencyKey: "new" }).task;
-  store.setDelivery(pushedTask.id, { state: "queued", threadId: THREAD });
+test("an older inbox item is not mixed into a prompt M9R pushed; it waits for the user's next real prompt", async () => {
+  const store = newStore(); await seedCodex(store);
+  const waiting = (await store.addTask({ from: "claude", to: "codex", goal: "Older item that fell back to the inbox", origin: "human_typed", idempotencyKey: "old" })).task;
+  await store.setDelivery(waiting.id, { state: "failed", error: "ambiguous" });
+  const pushedTask = (await store.addTask({ from: "claude", to: "codex", goal: "Reply with only: pushed-one", origin: "human_typed", idempotencyKey: "new" })).task;
+  await store.setDelivery(pushedTask.id, { state: "queued", threadId: THREAD });
   const ctx = { provider: "codex", store, pathExists: () => false, readIndex: () => null };
-  handleHookEvent({ hook_event_name: "SessionStart", session_id: THREAD, cwd: "C:/p" }, ctx);
-  const pushed = handleHookEvent({ hook_event_name: "UserPromptSubmit", session_id: THREAD, cwd: "C:/p", prompt: buildQueueMessage(pushedTask) }, ctx);
+  await handleHookEvent({ hook_event_name: "SessionStart", session_id: THREAD, cwd: "C:/p" }, ctx);
+  // The real queued turn (codex-delivery.ts's queueMessage) prepends the correlation marker that
+  // buildQueueMessage()/visibleTaskText() now deliberately omit -- Codex has no out-of-band
+  // channel, so isM9rPushedPrompt relies on this literal marker to recognize its own pushed text.
+  const pushed = await handleHookEvent({ hook_event_name: "UserPromptSubmit", session_id: THREAD, cwd: "C:/p", prompt: `${queueMarker(pushedTask.id)}\n${buildQueueMessage(pushedTask)}` }, ctx);
   assert.equal(pushed, null, "the pushed prompt gets nothing added");
-  const real = handleHookEvent({ hook_event_name: "UserPromptSubmit", session_id: THREAD, cwd: "C:/p", prompt: "what next?" }, ctx);
+  const real = await handleHookEvent({ hook_event_name: "UserPromptSubmit", session_id: THREAD, cwd: "C:/p", prompt: "what next?" }, ctx);
   assert.match(real?.hookSpecificOutput.additionalContext ?? "", /Older item that fell back to the inbox/, "it arrives at the user's own next prompt");
 });
 
 test("a task is only ever pushed into a Codex session in the sender's own folder: not a parent, not a child, not another project", async () => {
   const store = newStore();
-  store.registerEndpoint({ provider: "codex", sessionId: A, cwd: "C:/proj" });
-  store.registerEndpoint({ provider: "codex", sessionId: B, cwd: "C:/proj/term" });
+  await store.registerEndpoint({ provider: "codex", sessionId: A, cwd: "C:/proj" });
+  await store.registerEndpoint({ provider: "codex", sessionId: B, cwd: "C:/proj/term" });
   const deps = fakeDeps();
-  const inTerm = store.addTask({ from: "claude", to: "codex", goal: "one", origin: "human_typed", idempotencyKey: "t1", cwd: "C:/proj/term" }).task;
+  const inTerm = (await store.addTask({ from: "claude", to: "codex", goal: "one", origin: "human_typed", idempotencyKey: "t1", cwd: "C:/proj/term" })).task;
   assert.deepEqual(await deliverToCodex(store, inTerm.id, deps), { state: "queued", threadId: B });
-  const fresh = store.addTask({ from: "claude", to: "codex", goal: "two", origin: "human_typed", idempotencyKey: "t2", cwd: "C:/proj/demo" }).task;
+  const fresh = (await store.addTask({ from: "claude", to: "codex", goal: "two", origin: "human_typed", idempotencyKey: "t2", cwd: "C:/proj/demo" })).task;
   const r = await deliverToCodex(store, fresh.id, deps);
   assert.equal(r.state, "failed", "a clean folder with no Codex session yet does not fall back to the parent's old thread");
   assert.match(r.state === "failed" ? r.reason : "", /No Codex session is open in C:\/proj\/demo.*one message/);
@@ -426,25 +436,25 @@ test("Claude's finished turn answers the task it was shown, and the answer is pu
   const { handleHookEvent } = await import("../src/lib/native/hook-handler");
   const { pushAnswerToCodex } = await import("../src/lib/native/codex-delivery");
   const store = newStore();
-  store.registerEndpoint({ provider: "codex", sessionId: A, cwd: "C:/p" });
-  const asked = store.addTask({ from: "codex", to: "claude", goal: "Summarise a.txt", origin: "human_typed", idempotencyKey: "rev1", cwd: "C:/p", fromSession: A }).task;
+  await store.registerEndpoint({ provider: "codex", sessionId: A, cwd: "C:/p" });
+  const asked = (await store.addTask({ from: "codex", to: "claude", goal: "Summarise a.txt", origin: "human_typed", idempotencyKey: "rev1", cwd: "C:/p", fromSession: A })).task;
   const answered: string[] = [];
   const ctx = { provider: "claude-code", store, pathExists: () => false, readIndex: () => null, lastAnswer: () => "It says: PURPLE-ELEPHANT-42.", answerBack: (id: string) => answered.push(id) };
   // Before Claude has seen the task, a finished turn answers nothing.
-  handleHookEvent({ hook_event_name: "Stop", session_id: "cc-1" }, ctx);
+  await handleHookEvent({ hook_event_name: "Stop", session_id: "cc-1" }, ctx);
   assert.equal(answered.length, 0);
   // Claude sees it at its next prompt...
-  handleHookEvent({ hook_event_name: "UserPromptSubmit", session_id: "cc-1", cwd: "C:/p", prompt: "go" }, ctx);
+  await handleHookEvent({ hook_event_name: "UserPromptSubmit", session_id: "cc-1", cwd: "C:/p", prompt: "go" }, ctx);
   assert.equal(store.getTask(asked.id)?.deliveredSession, "cc-1");
   // ...and its finished turn is the answer.
-  handleHookEvent({ hook_event_name: "Stop", session_id: "cc-1" }, ctx);
+  await handleHookEvent({ hook_event_name: "Stop", session_id: "cc-1" }, ctx);
   assert.deepEqual(answered, [asked.id]);
   assert.equal(store.getTask(asked.id)?.resultSummary, "It says: PURPLE-ELEPHANT-42.");
   // A different Claude session's finished turn is not its answer.
   const other = newStore();
-  const t2 = other.addTask({ from: "codex", to: "claude", goal: "x", origin: "human_typed", idempotencyKey: "rev2", fromSession: A }).task;
-  handleHookEvent({ hook_event_name: "UserPromptSubmit", session_id: "cc-1", prompt: "go" }, { ...ctx, store: other });
-  handleHookEvent({ hook_event_name: "Stop", session_id: "cc-OTHER" }, { ...ctx, store: other, answerBack: (id: string) => answered.push("WRONG" + id) });
+  const t2 = (await other.addTask({ from: "codex", to: "claude", goal: "x", origin: "human_typed", idempotencyKey: "rev2", fromSession: A })).task;
+  await handleHookEvent({ hook_event_name: "UserPromptSubmit", session_id: "cc-1", prompt: "go" }, { ...ctx, store: other });
+  await handleHookEvent({ hook_event_name: "Stop", session_id: "cc-OTHER" }, { ...ctx, store: other, answerBack: (id: string) => answered.push("WRONG" + id) });
   assert.equal(other.getTask(t2.id)?.resultSummary, undefined);
 
   const deps = fakeDeps();
@@ -458,10 +468,10 @@ test("Claude's finished turn answers the task it was shown, and the answer is pu
 test("answer push refuses a same-id Codex session that is ambiguous across folders", async () => {
   const { pushAnswerToCodex } = await import("../src/lib/native/codex-delivery");
   const store = newStore();
-  store.registerEndpoint({ provider: "codex", sessionId: A, cwd: "C:/one" });
-  store.registerEndpoint({ provider: "codex", sessionId: A, cwd: "C:/two" });
-  const task = store.addTask({ from: "codex", to: "claude", goal: "review", origin: "human_typed", idempotencyKey: "same-id-answer", fromSession: A }).task;
-  store.setResult(task.id, "done", { status: "completed", remainingWork: [] });
+  await store.registerEndpoint({ provider: "codex", sessionId: A, cwd: "C:/one" });
+  await store.registerEndpoint({ provider: "codex", sessionId: A, cwd: "C:/two" });
+  const task = (await store.addTask({ from: "codex", to: "claude", goal: "review", origin: "human_typed", idempotencyKey: "same-id-answer", fromSession: A })).task;
+  await store.setResult(task.id, "done", { status: "completed", remainingWork: [] });
   const deps = fakeDeps();
   assert.deepEqual(await pushAnswerToCodex(store, task.id, deps), { state: "failed", reason: "the originating Codex session is ambiguous; no answer was pushed" });
   assert.equal(deps.calls.length, 0);
@@ -479,41 +489,41 @@ test("two threads in the same folder: the one in use right now wins only when it
 
 test("an explicit link always wins over folder and recency, and a resolved one-candidate push auto-links for next time", async () => {
   const store = newStore();
-  store.registerEndpoint({ provider: "codex", sessionId: A, cwd: "C:/proj" });
-  store.registerEndpoint({ provider: "codex", sessionId: B, cwd: "C:/elsewhere" });
-  store.setLink({ handle: "claude", sessionId: "cc-1" }, { handle: "codex", sessionId: B }, "picked");
+  await store.registerEndpoint({ provider: "codex", sessionId: A, cwd: "C:/proj" });
+  await store.registerEndpoint({ provider: "codex", sessionId: B, cwd: "C:/elsewhere" });
+  await store.setLink({ handle: "claude", sessionId: "cc-1" }, { handle: "codex", sessionId: B }, "picked");
   const deps = fakeDeps();
   // The sender's folder matches A, but the link to B wins.
-  const linked = store.addTask({ from: "claude", to: "codex", goal: "one", origin: "human_typed", idempotencyKey: "l1", cwd: "C:/proj", fromSession: "cc-1" }).task;
+  const linked = (await store.addTask({ from: "claude", to: "codex", goal: "one", origin: "human_typed", idempotencyKey: "l1", cwd: "C:/proj", fromSession: "cc-1" })).task;
   assert.deepEqual(await deliverToCodex(store, linked.id, deps), { state: "queued", threadId: B });
 
   // A different, unlinked Claude session resolves normally and then gets remembered.
-  const solo = newStore(); seedCodex(solo);
-  const t = solo.addTask({ from: "claude", to: "codex", goal: "two", origin: "human_typed", idempotencyKey: "l2", fromSession: "cc-2" }).task;
+  const solo = newStore(); await seedCodex(solo);
+  const t = (await solo.addTask({ from: "claude", to: "codex", goal: "two", origin: "human_typed", idempotencyKey: "l2", fromSession: "cc-2" })).task;
   const outcome = await deliverToCodex(solo, t.id, fakeDeps());
   assert.equal(outcome.state, "queued");
   assert.deepEqual(solo.linkedSession("claude", "cc-2", "codex"), { sessionId: THREAD, cwd: "c:/p" });
 });
 
-test("a link store entry is symmetric and replacing it removes the old one", () => {
+test("a link store entry is symmetric and replacing it removes the old one", async () => {
   const store = newStore();
-  const l1 = store.setLink({ handle: "claude", sessionId: "cc-1" }, { handle: "codex", sessionId: A }, "auto");
+  const l1 = await store.setLink({ handle: "claude", sessionId: "cc-1" }, { handle: "codex", sessionId: A }, "auto");
   assert.deepEqual(store.linkedSession("claude", "cc-1", "codex"), { sessionId: A });
   assert.deepEqual(store.linkedSession("codex", A, "claude"), { sessionId: "cc-1" }, "the link works from either side");
-  const l2 = store.setLink({ handle: "claude", sessionId: "cc-1" }, { handle: "codex", sessionId: B }, "picked");
+  const l2 = await store.setLink({ handle: "claude", sessionId: "cc-1" }, { handle: "codex", sessionId: B }, "picked");
   assert.notEqual(l1.id, l2.id);
   assert.deepEqual(store.linkedSession("claude", "cc-1", "codex"), { sessionId: B }, "the new link replaces the old one for this pair");
   assert.equal(store.allLinks().length, 1);
-  store.removeLink(l2.id);
+  await store.removeLink(l2.id);
   assert.equal(store.linkedSession("claude", "cc-1", "codex"), undefined);
 });
 
-test("links distinguish same provider session ids by folder and return no result when an unscoped lookup is ambiguous", () => {
+test("links distinguish same provider session ids by folder and return no result when an unscoped lookup is ambiguous", async () => {
   const store = newStore();
-  store.registerEndpoint({ provider: "codex", sessionId: A, cwd: "C:/proj/one" });
-  store.registerEndpoint({ provider: "codex", sessionId: B, cwd: "C:/proj/two" });
-  store.setLink({ handle: "claude", sessionId: "same", cwd: "C:/sender/one" }, { handle: "codex", sessionId: A, cwd: "C:/proj/one" }, "picked");
-  store.setLink({ handle: "claude", sessionId: "same", cwd: "C:/sender/two" }, { handle: "codex", sessionId: B, cwd: "C:/proj/two" }, "picked");
+  await store.registerEndpoint({ provider: "codex", sessionId: A, cwd: "C:/proj/one" });
+  await store.registerEndpoint({ provider: "codex", sessionId: B, cwd: "C:/proj/two" });
+  await store.setLink({ handle: "claude", sessionId: "same", cwd: "C:/sender/one" }, { handle: "codex", sessionId: A, cwd: "C:/proj/one" }, "picked");
+  await store.setLink({ handle: "claude", sessionId: "same", cwd: "C:/sender/two" }, { handle: "codex", sessionId: B, cwd: "C:/proj/two" }, "picked");
 
   assert.equal(store.allLinks().length, 2);
   assert.deepEqual(store.linkedSession("claude", "same", "codex", "C:/sender/one"), { sessionId: A, cwd: "c:/proj/one" });
@@ -522,10 +532,10 @@ test("links distinguish same provider session ids by folder and return no result
 
 test("a link whose stored session id is not a real Codex thread id is never used for the queue call; it falls through to the normal folder rules", async () => {
   const store = newStore();
-  store.registerEndpoint({ provider: "codex", sessionId: THREAD, cwd: "C:/p" });
+  await store.registerEndpoint({ provider: "codex", sessionId: THREAD, cwd: "C:/p" });
   store.setLink({ handle: "claude", sessionId: "cc-1" }, { handle: "codex", sessionId: "not-a-uuid" }, "picked");
   const deps = fakeDeps();
-  const t = store.addTask({ from: "claude", to: "codex", goal: "x", origin: "human_typed", idempotencyKey: "bad-link", cwd: "C:/p", fromSession: "cc-1" }).task;
+  const t = (await store.addTask({ from: "claude", to: "codex", goal: "x", origin: "human_typed", idempotencyKey: "bad-link", cwd: "C:/p", fromSession: "cc-1" })).task;
   assert.deepEqual(await deliverToCodex(store, t.id, deps), { state: "queued", threadId: THREAD }, "falls back to the folder match instead of calling codex queue with a bad id");
   assert.equal(deps.calls.length, 1);
   assert.equal(deps.calls[0][2], THREAD);

@@ -252,11 +252,11 @@ type AgentMcpStoreResult = {
  * broker verifies the same session token and performs these writes under its
  * own user ACL. This is intentionally not a generic store/RPC endpoint.
  */
-export function applyAgentMcpStoreMutation(
+export async function applyAgentMcpStoreMutation(
   store: Pick<LocalStore, "verifyIdentity" | "addTask" | "delegationParentFor" | "setCursor" | "getTask" | "setResult" | "setDelivery" | "claimInboxTasks" | "recordTaskResult" | "markResultShown">,
   input: unknown,
   multiplayerRuntime?: MultiplayerRuntime,
-): AgentMcpStoreResult {
+): Promise<AgentMcpStoreResult> {
   if (!input || typeof input !== "object" || Array.isArray(input)) return { status: 400, body: { ok: false, error: "request body must be an object" } };
   const value = input as Record<string, unknown>;
   if (typeof value.token !== "string" || !/^[A-Za-z0-9_-]{32}$/.test(value.token)) return { status: 400, body: { ok: false, error: "M9R session token is malformed." } };
@@ -366,7 +366,7 @@ export function applyAgentMcpStoreMutation(
       if (replyDepth > MAX_AGENT_REPLY_DEPTH) {
         return { status: 409, body: { ok: false, error: `M9R paused this teammate exchange at its bounded reply depth (${MAX_AGENT_REPLY_DEPTH}); start a new owner task instead of continuing the loop.` } };
       }
-      const result = store.addTask({
+      const result = await store.addTask({
         to: taskTo,
         from: taskFrom,
         goal: value.goal,
@@ -379,7 +379,7 @@ export function applyAgentMcpStoreMutation(
       if (result.existingBroadcastAssignment) {
         return { status: 409, body: { ok: false, error: `@${to} already holds owner assignment ${result.task.id} for this request. Use m9r_team_message to coordinate the shared task.` } };
       }
-      if (result.created && canQueue(result.task)) store.setDelivery(result.task.id, { state: "deferred" });
+      if (result.created && canQueue(result.task)) await store.setDelivery(result.task.id, { state: "deferred" });
       return { status: 200, body: { ok: true, taskId: result.task.id, created: result.created } };
     }
 
@@ -388,7 +388,7 @@ export function applyAgentMcpStoreMutation(
         || !Number.isSafeInteger(value.seq) || (value.seq as number) < 0) {
         return { status: 400, body: { ok: false, error: "Invalid M9R inbox cursor." } };
       }
-      store.setCursor(inboxHandle, inRoom ? undefined : identity.sessionId, value.seq as number);
+      await store.setCursor(inboxHandle, inRoom ? undefined : identity.sessionId, value.seq as number);
       return { status: 200, body: { ok: true } };
     }
 
@@ -398,7 +398,7 @@ export function applyAgentMcpStoreMutation(
         || value.taskIds.some((id) => typeof id !== "string" || !/^T[0-9]{1,12}$/.test(id))) {
         return { status: 400, body: { ok: false, error: "Invalid native M9R inbox claim." } };
       }
-      const tasks = store.claimInboxTasks(ownHandle, identity.sessionId, value.taskIds as string[]);
+      const tasks = await store.claimInboxTasks(ownHandle, identity.sessionId, value.taskIds as string[]);
       return { status: 200, body: { ok: true, taskIds: tasks.map((task) => task.id) } };
     }
 
@@ -418,7 +418,7 @@ export function applyAgentMcpStoreMutation(
           && Boolean(task.resultSummary || (task.completion?.status === "incomplete" && task.completion.summary));
       });
       if (!valid) return { status: 403, body: { ok: false, error: "A teammate result is not addressed to this provider session." } };
-      store.markResultShown(taskIds);
+      await store.markResultShown(taskIds);
       return { status: 200, body: { ok: true, taskIds } };
     }
 
@@ -432,7 +432,7 @@ export function applyAgentMcpStoreMutation(
           || value.handledPeerTaskIds.some(id => typeof id !== "string" || !/^T[0-9]{1,12}$/.test(id))))) {
         return { status: 400, body: { ok: false, error: "Invalid M9R task result." } };
       }
-      const recorded = store.recordTaskResult(value.token, value.taskId, value.summary,
+      const recorded = await store.recordTaskResult(value.token, value.taskId, value.summary,
         value.completion === undefined ? undefined : taskCompletionReportSchema.parse(value.completion), value.handledPeerTaskIds as string[] | undefined, value.replyMessageId as string | undefined);
       if (!recorded.ok) {
         const status = /No task/.test(recorded.error ?? "") ? 404
@@ -785,9 +785,9 @@ export async function startWebBroker(options: WebBrokerServerOptions): Promise<{
         }
         return handleOwnerRequest(request);
       }
-      if (request.method === "POST" && request.path === "/web/mcp/store") return callMonitor.run(request.callId, request.path, request.body, () => {
+      if (request.method === "POST" && request.path === "/web/mcp/store") return callMonitor.run(request.callId, request.path, request.body, async () => {
         if (!options.agentMcpStore) return { ok: false, error: "Owner-brokered M9R task state writes are unavailable." };
-        const result = applyAgentMcpStoreMutation(options.agentMcpStore, request.body, options.multiplayerRuntime);
+        const result = await applyAgentMcpStoreMutation(options.agentMcpStore, request.body, options.multiplayerRuntime);
         const body = request.body && typeof request.body === "object" ? request.body as Record<string, unknown> : undefined;
         if (result.body.ok && result.body.created === true && typeof result.body.taskId === "string"
           && body?.action === "send" && typeof body.token === "string") {

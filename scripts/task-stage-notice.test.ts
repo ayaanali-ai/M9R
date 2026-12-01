@@ -52,14 +52,14 @@ test("task delivery describes actual stage modes and typed dispatch recovery", a
 
     const store = createLocalStore(root);
     store.issueIdentity("claude", "claude-code", SESSION);
-    const task = store.addTask({
+    const task = (await store.addTask({
       from: "codex",
       to: "claude",
       goal: "Draft the launch post",
       origin: "human_typed",
       idempotencyKey: "stage-hook-task",
       targetSession: SESSION,
-    }).task;
+    })).task;
     writeFileSync(join(root, "task-stage-policy.json"), JSON.stringify({ version: 1, handles: ["claude"] }));
     const keyPath = brokerKeyPath(root);
     mkdirSync(dirname(keyPath), { recursive: true });

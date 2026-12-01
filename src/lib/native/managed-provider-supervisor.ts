@@ -35,7 +35,7 @@ export interface ManagedProviderContinuationStore {
 }
 
 export interface ManagedProviderSupervisorOptions {
-  createConnection(profile: ManagedProviderConnectionProfile): ManagedProviderConnection;
+  createConnection(profile: ManagedProviderConnectionProfile): Promise<ManagedProviderConnection> | ManagedProviderConnection;
   continuationStore?: ManagedProviderContinuationStore;
   /** Legacy provider-session continuation is opt-in for non-M9R compatibility tests only. */
   allowProviderContinuation?: boolean;
@@ -196,6 +196,10 @@ export function createManagedProviderSupervisor(options: ManagedProviderSupervis
   // provider adapter so one profile can never launch two runtimes for one
   // generation.
   const starting = new Map<string, Promise<ManagedProviderConnection>>();
+  // createConnection may now be async; coalesce concurrent first-time creations
+  // for the same connection ID so two simultaneous callers never both construct
+  // a connection before either one lands in `entries`.
+  const creating = new Map<string, Promise<ManagedProviderConnection>>();
   const store = options.continuationStore;
   const readinessCache = options.readinessCache ?? createRuntimeReadinessCache({ buildFingerprint: options.buildFingerprint });
   let draining = false;
@@ -249,10 +253,35 @@ export function createManagedProviderSupervisor(options: ManagedProviderSupervis
       if (!sameProfile(entry.profile, profile)) throw new Error(`managed provider connection ID is already bound to a different profile: ${profile.connectionId}`);
       profileForConnection(entry.connection, profile);
     } else {
-      const connection = options.createConnection(profile);
-      profileForConnection(connection, profile);
-      entry = { profile, connection };
-      entries.set(profile.connectionId, entry);
+      const inFlightCreate = creating.get(profile.connectionId);
+      let connection: ManagedProviderConnection;
+      if (inFlightCreate) {
+        connection = await inFlightCreate;
+      } else {
+        const created = options.createConnection(profile);
+        // A synchronous adapter (most tests, and anything that can construct
+        // the connection without I/O) must coalesce entirely within this same
+        // synchronous turn, exactly as it did before createConnection could
+        // return a Promise -- otherwise a second concurrent caller, running
+        // moments later, races the first one's await and builds its own
+        // connection before `entries` observes the first.
+        if (created && typeof (created as Promise<ManagedProviderConnection>).then === "function") {
+          const createPromise = created as Promise<ManagedProviderConnection>;
+          creating.set(profile.connectionId, createPromise);
+          createPromise.finally(() => creating.delete(profile.connectionId)).catch(() => undefined);
+          connection = await createPromise;
+        } else {
+          connection = created as ManagedProviderConnection;
+        }
+      }
+      entry = entries.get(profile.connectionId);
+      if (!entry) {
+        profileForConnection(connection, profile);
+        entry = { profile, connection };
+        entries.set(profile.connectionId, entry);
+      } else if (!sameProfile(entry.profile, profile)) {
+        throw new Error(`managed provider connection ID is already bound to a different profile: ${profile.connectionId}`);
+      }
     }
 
     const snapshot = snapshotForConnection(entry.connection, profile);

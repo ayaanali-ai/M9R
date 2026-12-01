@@ -150,8 +150,8 @@ test("KNOWN GAP (Package 2): a still-open uncertain delivery re-pings if the fee
 test("the writer writes an atomic feed and preserves corrupt state without inventing an empty roster", async () => {
   const root = mkdtempSync(join(tmpdir(), "m9r-feed-"));
   const store = createLocalStore(root);
-  store.registerEndpoint({ provider: "codex", sessionId: S1, cwd: "C:/p" });
-  store.addTask({ from: "claude", to: "codex", goal: "Review lease.ts", origin: "agent_initiated", idempotencyKey: "a" });
+  await store.registerEndpoint({ provider: "codex", sessionId: S1, cwd: "C:/p" });
+  await store.addTask({ from: "claude", to: "codex", goal: "Review lease.ts", origin: "agent_initiated", idempotencyKey: "a" });
   const deps = { now: () => NOW, claudeSessions: () => [], liveness: async () => ({ [S1]: "live" as const }), readRolloutTail: () => JSON.stringify({ payload: { type: "task_started" } }) };
   const written: Feed[] = [];
   const feed = await runFeed({ root, deps, onWrite: (f) => written.push(f) });
@@ -171,7 +171,7 @@ test("the writer writes an atomic feed and preserves corrupt state without inven
 test("web activity is persisted as a web surface and never mixed into the native feed", async () => {
   const root = mkdtempSync(join(tmpdir(), "m9r-feed-surfaces-"));
   const store = createLocalStore(root);
-  store.addTask({ from: "claude", to: "codex", goal: "Review lease.ts", origin: "agent_initiated", idempotencyKey: "surface" });
+  await store.addTask({ from: "claude", to: "codex", goal: "Review lease.ts", origin: "agent_initiated", idempotencyKey: "surface" });
   writeWebActivity(root, [{ at: NOW.toISOString(), agent: "codex", provider: "codex-cli", kind: "action", text: "Read the issue" }]);
 
   const native = await feedPass(root, { now: () => NOW }, {});
@@ -194,14 +194,14 @@ test("web activity is persisted as a web surface and never mixed into the native
 test("watch mode picks up a task created by a hook within about a second, then stops when told to", async () => {
   const root = mkdtempSync(join(tmpdir(), "m9r-feed-watch-"));
   const store = createLocalStore(root);
-  store.registerEndpoint({ provider: "codex", sessionId: S1, cwd: "C:/p" });
+  await store.registerEndpoint({ provider: "codex", sessionId: S1, cwd: "C:/p" });
   const controller = new AbortController();
   const seen: Feed[] = [];
   const deps = { liveness: async () => ({ [S1]: "live" as const }), readRolloutTail: () => JSON.stringify({ payload: { type: "task_complete" } }) };
   const done = runFeed({ root, watch: true, pollEveryMs: 50, probeEveryMs: 5000, deps, signal: controller.signal, onWrite: (f) => seen.push(f) });
   await new Promise((r) => setTimeout(r, 300));
   const before = Date.now();
-  store.addTask({ from: "claude", to: "codex", goal: "Review lease.ts", origin: "agent_initiated", idempotencyKey: "w" });
+  await store.addTask({ from: "claude", to: "codex", goal: "Review lease.ts", origin: "agent_initiated", idempotencyKey: "w" });
   while (!seen.some((f) => f.needsYou.length > 0) && Date.now() - before < 3000) await new Promise((r) => setTimeout(r, 25));
   const took = Date.now() - before;
   controller.abort();
@@ -214,15 +214,15 @@ test("watch mode picks up a task created by a hook within about a second, then s
 test("dismiss hides an item from the feed and changes nothing else about the task", async () => {
   const root = mkdtempSync(join(tmpdir(), "m9r-feed-dismiss-"));
   const store = createLocalStore(root, { now: () => NOW });
-  const { task: t } = store.addTask({ from: "claude", to: "codex", goal: "Review", origin: "human_typed", idempotencyKey: "d" });
-  const identity = store.issueIdentity("codex", "codex", S1);
-  store.setDelivery(t.id, { state: "queued", threadId: S1 });
-  store.markDelivered([t.id], S1);
-  assert.equal(store.recordTaskResult(identity.token, t.id, "Reviewed: fine.", { status: "completed", remainingWork: [] }).ok, true);
+  const { task: t } = await store.addTask({ from: "claude", to: "codex", goal: "Review", origin: "human_typed", idempotencyKey: "d" });
+  const identity = await store.issueIdentity("codex", "codex", S1);
+  await store.setDelivery(t.id, { state: "queued", threadId: S1 });
+  await store.markDelivered([t.id], S1);
+  assert.equal((await store.recordTaskResult(identity.token, t.id, "Reviewed: fine.", { status: "completed", remainingWork: [] })).ok, true);
   await feedPass(root, { now: () => NOW }, {});
   assert.equal((JSON.parse(readFileSync(join(root, "feed.json"), "utf8")) as Feed).needsYou.length, 1);
-  assert.equal(store.dismiss([t.id]), 1);
-  assert.equal(store.dismiss([t.id]), 0, "dismissing twice is harmless");
+  assert.equal(await store.dismiss([t.id]), 1);
+  assert.equal(await store.dismiss([t.id]), 0, "dismissing twice is harmless");
   await feedPass(root, { now: () => NOW }, {});
   assert.equal((JSON.parse(readFileSync(join(root, "feed.json"), "utf8")) as Feed).needsYou.length, 0);
   assert.equal(store.getTask(t.id)?.approval, "not_needed");
@@ -248,7 +248,7 @@ test("only one feed watcher may run: a live holder blocks a second, a dead one i
 test("a failed refresh cannot keep reporting the previous working probe", async () => {
   const root = mkdtempSync(join(tmpdir(), "m9r-feed-refresh-"));
   const store = createLocalStore(root);
-  store.registerEndpoint({ provider: "codex", sessionId: S1, cwd: "C:/p" });
+  await store.registerEndpoint({ provider: "codex", sessionId: S1, cwd: "C:/p" });
   const controller = new AbortController();
   const seen: Feed[] = [];
   let refreshes = 0;
@@ -291,7 +291,7 @@ test("Claude Code sessions come from Claude's own registry: open ones show as op
 
   const root = mkdtempSync(join(tmpdir(), "m9r-claude-feed-"));
   const store = createLocalStore(root);
-  store.registerEndpoint({ provider: "claude-code", sessionId: "old-hook-session", cwd: "C:/old" });
+  await store.registerEndpoint({ provider: "claude-code", sessionId: "old-hook-session", cwd: "C:/old" });
   const feed = await feedPass(root, { now: () => NOW, claudeSessions: () => open, liveness: async () => ({}) }, {}).then(() => null);
   void feed;
   const built = buildFeed(input({

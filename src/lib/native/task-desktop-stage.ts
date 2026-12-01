@@ -516,12 +516,12 @@ export function createTaskDesktopStageService(input: {
     }
   }
 
-  function timedOperationStore<T>(taskId: string, operationId: string | undefined, purpose: "claim" | "settle", run: () => T): T {
+  async function timedOperationStore<T>(taskId: string, operationId: string | undefined, purpose: "claim" | "settle", run: () => Promise<T>): Promise<T> {
     const startedAt = new Date().toISOString();
     const tick = performance.now();
     let status: "ok" | "error" = "error";
     try {
-      const result = run();
+      const result = await run();
       status = "ok";
       return result;
     } finally {
@@ -1183,7 +1183,7 @@ export function createTaskDesktopStageService(input: {
         })).digest("hex"),
       } : undefined;
       if (receiptInput) {
-        const claim = timedOperationStore(taskId, operationId, "claim", () => input.store.claimStageOperation(receiptInput));
+        const claim = await timedOperationStore(taskId, operationId, "claim", () => input.store.claimStageOperation(receiptInput));
         if (claim.state === "conflict") throw new Error("This desktop-stage operation ID already belongs to a different stage action; no input was sent.");
         if (claim.state === "in_progress") return { operationReceipt: { operationId, status: "in_progress", updatedAt: claim.updatedAt }, actionExecuted: false };
         if (claim.state === "applied") return { operationReceipt: { operationId, status: "already_applied", updatedAt: claim.updatedAt }, actionExecuted: false };
@@ -1210,19 +1210,19 @@ export function createTaskDesktopStageService(input: {
         if (mutating) {
           const priorDesktopEpoch = observedDesktopEpoch.get(name);
           if (fenceTarget.kind === "desktop-window" && priorDesktopEpoch !== undefined && priorDesktopEpoch !== desktopEpoch) {
-            if (receiptInput) input.store.releaseStageOperation(receiptInput);
+            if (receiptInput) await input.store.releaseStageOperation(receiptInput);
             throw new DesktopInputNotDispatchedError("Shared desktop input changed since this app observation. Observe the exact app again before sending input.", "mutation-revision");
           }
           const observedRegions = observedRegionRevisions.get(name);
           const expectedRegionRevision = mutationRegionId && observedRegions?.surfaceId === fenceTarget.surfaceId
             ? observedRegions.regions.get(mutationRegionId) : undefined;
           if (mutationRegionId && expectedRegionRevision === undefined) {
-            if (receiptInput) input.store.releaseStageOperation(receiptInput);
+            if (receiptInput) await input.store.releaseStageOperation(receiptInput);
             throw new DesktopInputNotDispatchedError("Read the app structure before independently changing this control; no input was sent.", "mutation-revision");
           }
           const observedRevision = expectedMutationRevision ?? observedSurfaceRevisions.get(name)?.get(fenceTarget.surfaceId)
             ?? (mutationRegionId ? observedRegions?.surfaceRevision : undefined);
-          const begun = input.mutationFence.begin({
+          const begun = await input.mutationFence.begin({
             agent: identity.handle,
             provider: identity.provider,
             sessionId: identity.sessionId,
@@ -1233,7 +1233,7 @@ export function createTaskDesktopStageService(input: {
           });
           if (!begun.ok) {
             // A typed pre-dispatch refusal may release the stage claim: no input reached the OS.
-            if (receiptInput) input.store.releaseStageOperation(receiptInput);
+            if (receiptInput) await input.store.releaseStageOperation(receiptInput);
             throw new DesktopInputNotDispatchedError(
               begun.error,
               begun.code === "stale-revision" || begun.code === "surface-unresolved" || begun.code === "already-claimed" ? "mutation-revision"
@@ -1246,7 +1246,7 @@ export function createTaskDesktopStageService(input: {
             // A still-claimed duplicate is another in-flight call for this exact
             // operation; leave its durable stage claim in place. Only a terminal
             // duplicate is safe to release, because no input is in flight then.
-            if (receiptInput && begun.receipt.status !== "claimed") input.store.releaseStageOperation(receiptInput);
+            if (receiptInput && begun.receipt.status !== "claimed") await input.store.releaseStageOperation(receiptInput);
             throw new DesktopInputNotDispatchedError(
               `This operation already has a ${begun.receipt.status} mutation receipt; it will not be replayed automatically.`,
               "dispatch-gate",
@@ -1278,14 +1278,14 @@ export function createTaskDesktopStageService(input: {
         result = await runTaskStageAction(driver, name, effectiveAction, identity, mode, controller.signal,
           { semanticOnly: Boolean(mutationRegionId) });
         if (fenceTransaction) {
-          const committed = fenceTransaction.commit({ status: "applied" });
+          const committed = await fenceTransaction.commit({ status: "applied" });
           mutationRevision = committed.surfaceRevision;
           if (committed.status !== "committed") {
             throw new Error("Desktop input may have been sent, but its mutation receipt is unresolved. Capture and inspect the target before another action.");
           }
         } else if (mutationSurfaceId && input.mutationFence
           && effectiveAction.view !== "popup" && (effectiveAction.kind === "capture" || effectiveAction.kind === "read_structure")) {
-          mutationRevision = input.mutationFence.observeSurface(mutationSurfaceId);
+          mutationRevision = await input.mutationFence.observeSurface(mutationSurfaceId);
         }
         if (mutationSurfaceId && mutationSurfaceId !== physicalSurfaceId && desktopEpoch !== undefined && effectiveAction.view === "app"
           && (fenceTransaction || effectiveAction.kind === "capture" || effectiveAction.kind === "read_structure")) {
@@ -1320,15 +1320,15 @@ export function createTaskDesktopStageService(input: {
         if (error instanceof StageInputNotDispatchedError || error instanceof DesktopInputNotDispatchedError) {
           // This typed gate proves the OS input driver was never called. Remove
           // the claim so the exact same operation ID can retry after the gate is fixed.
-          fenceTransaction?.release(error.message);
-          if (receiptInput) input.store.releaseStageOperation(receiptInput);
+          await fenceTransaction?.release(error.message);
+          if (receiptInput) await input.store.releaseStageOperation(receiptInput);
           throw error;
         }
         const detail = error instanceof Error ? error.message : String(error);
-        const aborted = fenceTransaction?.abort(detail, { status: "uncertain" });
+        const aborted = await fenceTransaction?.abort(detail, { status: "uncertain" });
         if (aborted) mutationRevision = aborted.surfaceRevision;
         if (receiptInput) {
-          try { input.store.settleStageOperation({ ...receiptInput, state: "uncertain" }); } catch { /* the durable running claim still blocks a replay */ }
+          try { await input.store.settleStageOperation({ ...receiptInput, state: "uncertain" }); } catch { /* the durable running claim still blocks a replay */ }
           throw new Error(`The desktop input outcome is uncertain; the operation will not be replayed automatically. Capture the stage before issuing a new action. ${detail}`, { cause: error });
         }
         throw error;
@@ -1339,7 +1339,7 @@ export function createTaskDesktopStageService(input: {
       }
       if (!receiptInput) return withMutationRevision(result);
       try {
-        const settled = timedOperationStore(taskId, operationId, "settle", () => input.store.settleStageOperation({ ...receiptInput, state: "applied" }));
+        const settled = await timedOperationStore(taskId, operationId, "settle", () => input.store.settleStageOperation({ ...receiptInput, state: "applied" }));
         return settled
           ? { ...(result && typeof result === "object" ? result : { result }), operationReceipt: { operationId, status: "applied", driverReturned: true }, actionExecuted: true, ...(mutationRevision === undefined ? {} : { mutationRevision }) }
           : { ...(result && typeof result === "object" ? result : { result }), operationReceipt: { operationId, status: "uncertain", driverReturned: true }, actionExecuted: true, ...(mutationRevision === undefined ? {} : { mutationRevision }),
@@ -1445,9 +1445,9 @@ export function createTaskDesktopStageService(input: {
         operationId,
         fingerprint: createHash("sha256").update(JSON.stringify({ mode, appId, ...(selectExisting ? { selectExisting: true } : {}) })).digest("hex"),
       } : undefined;
-      const finishLaunch = (result: StageLaunchResult): StageLaunchResult => {
+      const finishLaunch = async (result: StageLaunchResult): Promise<StageLaunchResult> => {
         if (!receiptInput) return result;
-        const settled = timedOperationStore(taskId, operationId, "settle", () => input.store.settleStageOperation({ ...receiptInput, state: "applied" }));
+        const settled = await timedOperationStore(taskId, operationId, "settle", () => input.store.settleStageOperation({ ...receiptInput, state: "applied" }));
         return settled
           ? { ...result, operationReceipt: { operationId, status: "applied", driverReturned: true }, actionExecuted: true }
           : { ...result, operationReceipt: { operationId, status: "uncertain", driverReturned: true }, actionExecuted: true,
@@ -1463,7 +1463,7 @@ export function createTaskDesktopStageService(input: {
         return focused.capture;
       };
       if (receiptInput) {
-        const claim = timedOperationStore(taskId, operationId, "claim", () => input.store.claimStageOperation(receiptInput));
+        const claim = await timedOperationStore(taskId, operationId, "claim", () => input.store.claimStageOperation(receiptInput));
         if (claim.state === "conflict") throw new Error("This desktop-stage operation ID already belongs to a different launch; no app was started.");
         if (claim.state === "in_progress") return { operationReceipt: { operationId, status: "in_progress", updatedAt: claim.updatedAt }, actionExecuted: false };
         if (claim.state === "applied") return { operationReceipt: { operationId, status: "already_applied", updatedAt: claim.updatedAt }, actionExecuted: false };
@@ -1829,10 +1829,10 @@ export function createTaskDesktopStageService(input: {
       } catch (error) {
         if (receiptInput) {
           if (error instanceof DesktopInputNotDispatchedError && !launchAttempted) {
-            input.store.releaseStageOperation(receiptInput);
+            await input.store.releaseStageOperation(receiptInput);
             throw error;
           }
-          try { input.store.settleStageOperation({ ...receiptInput, state: "uncertain" }); } catch { /* preserve the running receipt to block replay */ }
+          try { await input.store.settleStageOperation({ ...receiptInput, state: "uncertain" }); } catch { /* preserve the running receipt to block replay */ }
           const detail = error instanceof Error ? error.message : String(error);
           throw new Error(`The desktop launch outcome is uncertain; inspect the stage before issuing another launch. ${detail}`, { cause: error });
         }

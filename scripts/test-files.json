@@ -11,6 +11,8 @@
   "auth-integration.test.ts",
   "raw-trace-parser.test.ts",
   "agent-instructions.test.ts",
+  "process-tree-termination.test.ts",
+  "page-notes-store.test.ts",
   "agent-instruction-channel.test.ts",
   "v5-rules-loop.test.ts",
   "workspace-rules.test.ts",

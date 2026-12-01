@@ -74,14 +74,14 @@ test("owner broadcast, A2A handoffs, and plain result replies keep one window an
   assert.equal(coordinationRootKey(cycle[0], id => cycle.find(task => task.id === id)), "T9");
 });
 
-function fixture(control = false, resolveStageAppForTest?: (root: string, appId: string) => StageAppLaunchSpec,
+async function fixture(control = false, resolveStageAppForTest?: (root: string, appId: string) => StageAppLaunchSpec,
   readPolicyOverride?: () => ReturnType<typeof readTaskStagePolicy>, fenced = false,
   managerHooks?: { onCloseInputStream?: (streamId: string) => void; processAlive?: (pid: number) => boolean }, cursorMaxLifetimeMsForTest?: number) {
   const root = mkdtempSync(join(tmpdir(), "m9r-task-stage-"));
   setOwnerWorkMode(root, "agents-free"); // legacy-path regression fixture; safe-default coverage is separate
   const store = createLocalStore(root);
-  const identity = store.issueIdentity("codex", "codex", "session-one");
-  const { task } = store.addTask({ from: "you", to: "codex", goal: "Use a stage", origin: "human_typed", idempotencyKey: "stage-one", targetSession: "session-one" });
+  const identity = await store.issueIdentity("codex", "codex", "session-one");
+  const { task } = await store.addTask({ from: "you", to: "codex", goal: "Use a stage", origin: "human_typed", idempotencyKey: "stage-one", targetSession: "session-one" });
   const desktopActions: Array<{ kind: string; x?: number; y?: number }> = [];
   const retiredDesktopOps = new Set(["currentDesktop", "createDesktop", "inspectDesktop", "activateDesktop", "moveWindowToDesktop"]);
   let retiredDesktopOpCount = 0;
@@ -149,23 +149,23 @@ function fixture(control = false, resolveStageAppForTest?: (root: string, appId:
 }
 
 test("production desktop lifecycle retains one input stream across tasks and delivery modes", async () => {
-  const f = fixture(true);
+  const f = await fixture(true);
   try {
     await f.service.prepare(f.identity.token, f.task.id, "background");
     const first = f.service.inputStreamSnapshot()[0];
-    const followup = f.store.addTask({ from: "you", to: "codex", goal: "Follow-up desktop task", origin: "human_typed", idempotencyKey: "stream-followup", targetSession: "session-one" }).task;
+    const followup = (await f.store.addTask({ from: "you", to: "codex", goal: "Follow-up desktop task", origin: "human_typed", idempotencyKey: "stream-followup", targetSession: "session-one" })).task;
     await f.service.prepare(f.identity.token, followup.id, "owner-preview");
     const second = f.service.inputStreamSnapshot()[0];
     assert.equal(second?.streamId, first?.streamId);
     assert.equal(second?.nextSequence, 3);
     assert.equal(f.service.inputStreamSnapshot().length, 1);
-    f.store.flushStageTiming();
+    await f.store.flushStageTiming();
     assert.ok(f.store.getTask(followup.id)?.stageTiming?.some((event) => event.detail?.includes(`input-stream=${first?.streamId};sequence=2`)));
   } finally { await f.service.close(); f.cleanup(); }
 });
 
 test("owner-preview existing selection refuses ambiguous matches and presents only the exact existing HWND", async () => {
-  const f = fixture(true, () => ({ executable: "notepad.exe", args: [] }));
+  const f = await fixture(true, () => ({ executable: "notepad.exe", args: [] }));
   const first = { pid: 123, windowId: "456", title: "Notes", width: 600, height: 400, processName: "notepad.exe", zOrder: 0 };
   const second = { ...first, windowId: "789", title: "Draft", zOrder: 1 };
   try {
@@ -182,11 +182,11 @@ test("owner-preview existing selection refuses ambiguous matches and presents on
 });
 
 test("explicit background foreground-binding only observes and shares the exact HWND under the real fence", async () => {
-  const f = fixture(true, undefined, undefined, true);
+  const f = await fixture(true, undefined, undefined, true);
   try {
     const first = await f.service.prepare(f.identity.token, f.task.id, "background", { bindForeground: true });
-    const peer = f.store.issueIdentity("codex", "codex", "session-two");
-    const task = f.store.addTask({ from: "you", to: "codex", goal: "Other field", origin: "human_typed", idempotencyKey: "shared-field", targetSession: "session-two" }).task;
+    const peer = await f.store.issueIdentity("codex", "codex", "session-two");
+    const task = (await f.store.addTask({ from: "you", to: "codex", goal: "Other field", origin: "human_typed", idempotencyKey: "shared-field", targetSession: "session-two" })).task;
     const second = await f.service.prepare(peer.token, task.id, "background", { bindForeground: true });
     assert.equal(first.hasAnchor, true); assert.equal(second.hasAnchor, true);
     assert.notEqual(first.name, second.name);
@@ -205,7 +205,7 @@ test("explicit background foreground-binding only observes and shares the exact 
 });
 
 test("native stage revisions stay scoped to the observed surface and reject another agent's unseen edit", async () => {
-  const f = fixture(true, undefined, undefined, true, { processAlive: () => true });
+  const f = await fixture(true, undefined, undefined, true, { processAlive: () => true });
   let edits = 0;
   const proof = () => ({ capture: { dataUrl: "data:image/png;base64,eA==", width: 1280, height: 720, capturedAt: new Date().toISOString() },
     outcome: { status: "confirmed" as const } });
@@ -218,9 +218,9 @@ test("native stage revisions stay scoped to the observed surface and reject anot
     await edit();
     await f.service.act(f.identity.token, f.task.id, { kind: "capture", view: "desktop" }, "owner-preview");
     await edit(); // the desktop's revision must not replace the app's revision
-    const peer = f.store.issueIdentity("codex", "codex", "revision-peer");
-    const task = f.store.addTask({ from: "you", to: "codex", goal: "Edit the shared app", origin: "human_typed",
-      targetSession: "revision-peer", idempotencyKey: "revision-peer" }).task;
+    const peer = await f.store.issueIdentity("codex", "codex", "revision-peer");
+    const task = (await f.store.addTask({ from: "you", to: "codex", goal: "Edit the shared app", origin: "human_typed",
+      targetSession: "revision-peer", idempotencyKey: "revision-peer" })).task;
     await f.service.prepare(peer.token, task.id, "owner-preview", { bindForeground: true });
     await f.service.act(peer.token, task.id, { kind: "capture", view: "app" }, "owner-preview");
     await f.service.act(peer.token, task.id, { kind: "type", view: "app", text: "peer" }, "owner-preview");
@@ -234,7 +234,7 @@ test("native stage revisions stay scoped to the observed surface and reject anot
 
 test("transient cursor policy reads do not close the agent overlay until three consecutive failures", async () => {
   let policyUnavailable = false;
-  const f = fixture(false, undefined, () => {
+  const f = await fixture(false, undefined, () => {
     if (policyUnavailable) throw new Error("transient policy read failure");
     return { handles: ["codex"] };
   });
@@ -243,7 +243,7 @@ test("transient cursor policy reads do not close the agent overlay until three c
   // spans exactly one reconcile tick here.
   const waitForReaperTick = () => new Promise((resolve) => setTimeout(resolve, 300));
   try {
-    f.store.registerEndpoint({ provider: "codex", sessionId: "session-one" });
+    await f.store.registerEndpoint({ provider: "codex", sessionId: "session-one" });
     const shown = await f.service.primeCursor(f.identity.token, f.task.id);
     assert.equal(shown.shown, true);
     assert.deepEqual(f.cursorEvents, ["show:session-one"]);
@@ -264,12 +264,12 @@ test("sayAgentCursor resolves sender and recipient by handle alone when given no
   // A teammate message's own taskId is the sender's free-form A2A room label, never a real "T<number>"
   // M9R task id -- subscribeA2ACursorChatter never passes it through for exactly that reason, so this
   // must resolve correctly on handle alone when both agents have exactly one active cursor each.
-  const f = fixture(false, undefined, () => ({ handles: ["codex", "claude"] }));
+  const f = await fixture(false, undefined, () => ({ handles: ["codex", "claude"] }));
   try {
-    f.store.registerEndpoint({ provider: "codex", sessionId: "session-one" });
-    const claudeIdentity = f.store.issueIdentity("claude", "claude-code", "session-claude");
-    f.store.registerEndpoint({ provider: "claude-code", sessionId: "session-claude" });
-    const claudeTask = f.store.addTask({ from: "you", to: "claude", goal: "Other stage", origin: "human_typed", idempotencyKey: "claude-stage-one", targetSession: "session-claude" }).task;
+    await f.store.registerEndpoint({ provider: "codex", sessionId: "session-one" });
+    const claudeIdentity = await f.store.issueIdentity("claude", "claude-code", "session-claude");
+    await f.store.registerEndpoint({ provider: "claude-code", sessionId: "session-claude" });
+    const claudeTask = (await f.store.addTask({ from: "you", to: "claude", goal: "Other stage", origin: "human_typed", idempotencyKey: "claude-stage-one", targetSession: "session-claude" })).task;
     const primedCodex = await f.service.primeCursor(f.identity.token, f.task.id);
     const primedClaude = await f.service.primeCursor(claudeIdentity.token, claudeTask.id);
     assert.deepEqual(primedCodex, { shown: true, agent: "codex" }, "codex cursor must prime");
@@ -284,7 +284,7 @@ test("a cursor is force-reaped once it outlives the safety-net bound even if its
   // A task stuck forever in a non-terminal lifecycle state (e.g. "acknowledged" with no further
   // provider activity) never makes taskActive() go false, so the ordinary reap path above never fires.
   // The safety net must still close the cursor once it has clearly outlived any legitimate task.
-  const f = fixture(true, undefined, undefined, false, undefined, 300);
+  const f = await fixture(true, undefined, undefined, false, undefined, 300);
   const waitPastBound = () => new Promise((resolve) => setTimeout(resolve, 600));
   try {
     await f.service.prepare(f.identity.token, f.task.id, "owner-preview");
@@ -302,13 +302,13 @@ test("a cursor is reaped promptly once its receipt is paused/failed/uncertain, w
   // "paused"/"failed"/"uncertain" (none of which RECEIPT_TRANSITIONS ever lets resume active work --
   // inbox-core.ts) kept its cursor until the unrelated age-based safety net fired. The safety-net bound
   // here is deliberately huge so only the receipt-state check below can explain a prompt reap.
-  const f = fixture(true, undefined, undefined, false, undefined, 10_000_000);
+  const f = await fixture(true, undefined, undefined, false, undefined, 10_000_000);
   const waitForReaperTick = () => new Promise((resolve) => setTimeout(resolve, 600));
   try {
     await f.service.prepare(f.identity.token, f.task.id, "owner-preview");
     await f.service.act(f.identity.token, f.task.id, { kind: "cursor", x: 12, y: 15 }, "owner-preview");
     assert.deepEqual(f.cursorEvents, ["show:session-one"]);
-    f.store.pauseTask(f.task.id);
+    await f.store.pauseTask(f.task.id);
     await waitForReaperTick();
     assert.deepEqual(f.cursorEvents, ["show:session-one", "close:session-one"],
       "a paused receipt alone must reap the cursor well before the huge age safety net could ever fire");
@@ -316,14 +316,14 @@ test("a cursor is reaped promptly once its receipt is paused/failed/uncertain, w
 });
 
 test("a cursor is reaped promptly when its task authorization is revoked after priming", async () => {
-  const f = fixture(true, undefined, undefined, false, undefined, 10_000_000);
+  const f = await fixture(true, undefined, undefined, false, undefined, 10_000_000);
   const waitForReaperTick = () => new Promise((resolve) => setTimeout(resolve, 600));
   try {
     await f.service.prepare(f.identity.token, f.task.id, "owner-preview");
     await f.service.act(f.identity.token, f.task.id, { kind: "cursor", x: 12, y: 15 }, "owner-preview");
     assert.deepEqual(f.cursorEvents, ["show:session-one"]);
 
-    f.store.setApproval(f.task.id, "denied");
+    await f.store.setApproval(f.task.id, "denied");
     await waitForReaperTick();
     assert.deepEqual(f.cursorEvents, ["show:session-one", "close:session-one"],
       "revoking task approval must remove its presentation promptly instead of leaving it until the age safety net");
@@ -335,19 +335,19 @@ test("a cursor is never primed in the first place for a task whose receipt is al
   // reaper's own reference predicate, confirmed correct by the two tests above) also excludes "failed",
   // "uncertain", and "paused". Priming could show a cursor/chatter bubble for a task every other part of
   // the system -- window claims, action routing, the reaper itself -- already treated as dead.
-  const f = fixture(false);
+  const f = await fixture(false);
   try {
-    f.store.registerEndpoint({ provider: "codex", sessionId: "session-one" });
-    f.store.markDelivered([f.task.id], f.identity.sessionId);
-    f.store.pauseTask(f.task.id);
+    await f.store.registerEndpoint({ provider: "codex", sessionId: "session-one" });
+    await f.store.markDelivered([f.task.id], f.identity.sessionId);
+    await f.store.pauseTask(f.task.id);
     const paused = await f.service.primeCursor(f.identity.token, f.task.id);
     assert.equal(paused.shown, false);
     assert.deepEqual(f.cursorEvents, [], "a paused receipt must refuse the prime outright, not show then immediately reap");
 
-    const uncertainTask = f.store.addTask({ from: "you", to: "codex", goal: "Second stage", origin: "human_typed",
-      idempotencyKey: "uncertain-prime", targetSession: "session-one" }).task;
-    f.store.markDelivered([uncertainTask.id], f.identity.sessionId);
-    f.store.recordTaskResult(f.identity.token, uncertainTask.id, "Partial check.", { status: "incomplete", remainingWork: ["Finish."] });
+    const uncertainTask = (await f.store.addTask({ from: "you", to: "codex", goal: "Second stage", origin: "human_typed",
+      idempotencyKey: "uncertain-prime", targetSession: "session-one" })).task;
+    await f.store.markDelivered([uncertainTask.id], f.identity.sessionId);
+    await f.store.recordTaskResult(f.identity.token, uncertainTask.id, "Partial check.", { status: "incomplete", remainingWork: ["Finish."] });
     assert.equal(f.store.getTask(uncertainTask.id)?.receipt?.state, "uncertain");
     const uncertain = await f.service.primeCursor(f.identity.token, uncertainTask.id);
     assert.equal(uncertain.shown, false);
@@ -356,7 +356,7 @@ test("a cursor is never primed in the first place for a task whose receipt is al
 });
 
 test("re-priming the same still-running task does not reset the safety-net age, but a genuinely new task does", async () => {
-  const f = fixture(true, undefined, undefined, false, undefined, 300);
+  const f = await fixture(true, undefined, undefined, false, undefined, 300);
   const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
   try {
     await f.service.prepare(f.identity.token, f.task.id, "owner-preview");
@@ -372,7 +372,7 @@ test("re-priming the same still-running task does not reset the safety-net age, 
 
 test("task completion removes the persistent cursor but preserves the agent-session native input stream", async () => {
   const closedInputStreams: string[] = [];
-  const f = fixture(true, undefined, undefined, false, { onCloseInputStream: (streamId) => closedInputStreams.push(streamId) });
+  const f = await fixture(true, undefined, undefined, false, { onCloseInputStream: (streamId) => closedInputStreams.push(streamId) });
   const waitForReaperTick = () => new Promise((resolve) => setTimeout(resolve, 2_100));
   try {
     await f.service.prepare(f.identity.token, f.task.id, "owner-preview");
@@ -380,8 +380,8 @@ test("task completion removes the persistent cursor but preserves the agent-sess
     assert.deepEqual(f.cursorEvents, ["show:session-one"]);
     assert.equal(f.service.inputStreamSnapshot().length, 1);
 
-    f.store.markDelivered([f.task.id], f.identity.sessionId);
-    assert.equal(f.store.recordTaskResult(f.identity.token, f.task.id, "Done", { status: "completed", remainingWork: [] }).ok, true);
+    await f.store.markDelivered([f.task.id], f.identity.sessionId);
+    assert.equal((await f.store.recordTaskResult(f.identity.token, f.task.id, "Done", { status: "completed", remainingWork: [] })).ok, true);
     await waitForReaperTick();
 
     assert.deepEqual(f.cursorEvents, ["show:session-one", "close:session-one"],
@@ -392,7 +392,7 @@ test("task completion removes the persistent cursor but preserves the agent-sess
 });
 
 test("an old task's pending cursor hide cannot discard a follow-up task's cleanup ownership", async () => {
-  const f = fixture(true);
+  const f = await fixture(true);
   let release = () => {};
   let hiding = false;
   const gate = new Promise<void>(resolve => { release = resolve; });
@@ -405,59 +405,59 @@ test("an old task's pending cursor hide cannot discard a follow-up task's cleanu
   try {
     await f.service.prepare(f.identity.token, f.task.id, "owner-preview");
     await new Promise(resolve => setImmediate(resolve));
-    f.store.markDelivered([f.task.id], "session-one");
-    assert.equal(f.store.recordTaskResult(f.identity.token, f.task.id, "Done", { status: "completed", remainingWork: [] }).ok, true);
+    await f.store.markDelivered([f.task.id], "session-one");
+    assert.equal((await f.store.recordTaskResult(f.identity.token, f.task.id, "Done", { status: "completed", remainingWork: [] })).ok, true);
     for (let i = 0; i < 100 && !hiding; i++) await new Promise(resolve => setTimeout(resolve, 10));
     assert.equal(hiding, true);
-    const next = f.store.addTask({ from: "you", to: "codex", goal: "Follow-up", origin: "human_typed", targetSession: "session-one", idempotencyKey: "hide-race" }).task;
+    const next = (await f.store.addTask({ from: "you", to: "codex", goal: "Follow-up", origin: "human_typed", targetSession: "session-one", idempotencyKey: "hide-race" })).task;
     await f.service.prepare(f.identity.token, next.id, "owner-preview");
     await new Promise(resolve => setImmediate(resolve));
     release();
     await settle();
     assert.ok(f.cursorEvents.filter(event => event === "show:session-one").length >= 3, "a late hide reasserts the newer task's marker");
     assert.equal(f.cursorEvents.filter(event => event === "close:session-one").length, 1, "the active follow-up is not reaped");
-    f.store.markDelivered([next.id], "session-one");
-    assert.equal(f.store.recordTaskResult(f.identity.token, next.id, "Follow-up done", { status: "completed", remainingWork: [] }).ok, true);
+    await f.store.markDelivered([next.id], "session-one");
+    assert.equal((await f.store.recordTaskResult(f.identity.token, next.id, "Follow-up done", { status: "completed", remainingWork: [] })).ok, true);
     await settle();
     assert.equal(f.cursorEvents.filter(event => event === "close:session-one").length, 2, "the follow-up remains tracked and clears on completion");
   } finally { release(); await f.service.close(); f.cleanup(); }
 });
 
 test("one agent's completion clears only its cursor while its teammate continues", async () => {
-  const f = fixture(true, undefined, () => ({ handles: ["codex", "claude"], controlHandles: ["codex", "claude"] }));
+  const f = await fixture(true, undefined, () => ({ handles: ["codex", "claude"], controlHandles: ["codex", "claude"] }));
   try {
-    const peer = f.store.issueIdentity("claude", "claude-code", "claude-working");
-    const task = f.store.addTask({ from: "you", to: "claude", goal: "Keep working", origin: "human_typed", targetSession: "claude-working", idempotencyKey: "peer-working" }).task;
+    const peer = await f.store.issueIdentity("claude", "claude-code", "claude-working");
+    const task = (await f.store.addTask({ from: "you", to: "claude", goal: "Keep working", origin: "human_typed", targetSession: "claude-working", idempotencyKey: "peer-working" })).task;
     await f.service.prepare(f.identity.token, f.task.id, "owner-preview");
     await f.service.prepare(peer.token, task.id, "owner-preview");
     await new Promise(resolve => setImmediate(resolve));
-    f.store.markDelivered([f.task.id], "session-one");
-    f.store.recordTaskResult(f.identity.token, f.task.id, "Done", { status: "completed", remainingWork: [] });
+    await f.store.markDelivered([f.task.id], "session-one");
+    await f.store.recordTaskResult(f.identity.token, f.task.id, "Done", { status: "completed", remainingWork: [] });
     await new Promise(resolve => setTimeout(resolve, 600));
     assert.ok(f.cursorEvents.includes("close:session-one"));
     assert.equal(f.cursorEvents.includes("close:claude-working"), false);
-    f.store.markDelivered([task.id], "claude-working");
-    f.store.recordTaskResult(peer.token, task.id, "Done", { status: "completed", remainingWork: [] });
+    await f.store.markDelivered([task.id], "claude-working");
+    await f.store.recordTaskResult(peer.token, task.id, "Done", { status: "completed", remainingWork: [] });
     await new Promise(resolve => setTimeout(resolve, 600));
     assert.ok(f.cursorEvents.includes("close:claude-working"));
   } finally { await f.service.close(); f.cleanup(); }
 });
 
 test("a follow-up task re-shows its cursor after the prior task cleaned it up", async () => {
-  const f = fixture(true);
+  const f = await fixture(true);
   const waitForReaperTick = () => new Promise((resolve) => setTimeout(resolve, 2_100));
   try {
     await f.service.prepare(f.identity.token, f.task.id, "owner-preview");
     await new Promise((resolve) => setImmediate(resolve));
     assert.deepEqual(f.cursorEvents, ["show:session-one"]);
 
-    f.store.markDelivered([f.task.id], f.identity.sessionId);
-    assert.equal(f.store.recordTaskResult(f.identity.token, f.task.id, "Done", { status: "completed", remainingWork: [] }).ok, true);
+    await f.store.markDelivered([f.task.id], f.identity.sessionId);
+    assert.equal((await f.store.recordTaskResult(f.identity.token, f.task.id, "Done", { status: "completed", remainingWork: [] })).ok, true);
     await waitForReaperTick();
     assert.deepEqual(f.cursorEvents, ["show:session-one", "close:session-one"]);
 
-    const next = f.store.addTask({ from: "you", to: "codex", goal: "Next task", origin: "human_typed",
-      idempotencyKey: "cursor-follow-up", targetSession: "session-one" }).task;
+    const next = (await f.store.addTask({ from: "you", to: "codex", goal: "Next task", origin: "human_typed",
+      idempotencyKey: "cursor-follow-up", targetSession: "session-one" })).task;
     await f.service.prepare(f.identity.token, next.id, "owner-preview");
     await new Promise((resolve) => setImmediate(resolve));
     assert.deepEqual(f.cursorEvents, ["show:session-one", "close:session-one", "show:session-one"],
@@ -465,8 +465,8 @@ test("a follow-up task re-shows its cursor after the prior task cleaned it up", 
   } finally { await f.service.close(); f.cleanup(); }
 });
 
-test("task timing persists native subphase labels, operation correlation, and fractional duration", () => {
-  const f = fixture();
+test("task timing persists native subphase labels, operation correlation, and fractional duration", async () => {
+  const f = await fixture();
   try {
     const accepted = f.store.recordStageTiming(f.task.id, {
       phase: "input-dispatch",
@@ -480,7 +480,7 @@ test("task timing persists native subphase labels, operation correlation, and fr
       detail: "route=native",
     });
     assert.equal(accepted, true);
-    f.store.flushStageTiming();
+    await f.store.flushStageTiming();
     assert.deepEqual(f.store.getTask(f.task.id)?.stageTiming?.at(-1), {
       phase: "input-dispatch",
       startedAt: "2026-11-05T12:00:00.000Z",
@@ -495,8 +495,8 @@ test("task timing persists native subphase labels, operation correlation, and fr
   } finally { f.cleanup(); }
 });
 
-test("task timing persists cursor overlay host timings", () => {
-  const f = fixture();
+test("task timing persists cursor overlay host timings", async () => {
+  const f = await fixture();
   try {
     assert.equal(f.store.recordStageTiming(f.task.id, {
       phase: "cursor-overlay",
@@ -506,14 +506,14 @@ test("task timing persists cursor overlay host timings", () => {
       status: "ok",
       detail: "renderer=m9r;screenPoint=verified;visible=true",
     }), true);
-    f.store.flushStageTiming();
+    await f.store.flushStageTiming();
     assert.equal(f.store.getTask(f.task.id)?.stageTiming?.at(-1)?.phase, "cursor-overlay");
     assert.equal(f.store.getTask(f.task.id)?.stageTimingSummary?.["cursor-overlay"]?.totalDurationMs, 12);
   } finally { f.cleanup(); }
 });
 
-test("task timing keeps full per-phase aggregates after raw event history reaches its cap", () => {
-  const f = fixture();
+test("task timing keeps full per-phase aggregates after raw event history reaches its cap", async () => {
+  const f = await fixture();
   try {
     for (let i = 1; i <= 300; i++) {
       assert.equal(f.store.recordStageTiming(f.task.id, {
@@ -524,7 +524,7 @@ test("task timing keeps full per-phase aggregates after raw event history reache
         status: i % 10 === 0 ? "error" : "ok",
       }), true);
     }
-    f.store.flushStageTiming();
+    await f.store.flushStageTiming();
 
     const recorded = f.store.getTask(f.task.id)!;
     assert.equal(recorded.stageTiming?.length, 256, "raw event retention remains bounded");
@@ -541,7 +541,7 @@ test("task timing keeps full per-phase aggregates after raw event history reache
 });
 
 test("a stalled cursor compositor cannot delay stage preparation or dispatch", async () => {
-  const f = fixture(true);
+  const f = await fixture(true);
   try {
     f.driver.showAgentCursor = async () => new Promise<never>(() => {});
     await f.service.prepare(f.identity.token, f.task.id, "owner-preview");
@@ -559,7 +559,7 @@ test("a cursor the reaper deletes while ensureCursorPrimed's own show() is still
   // (the reaper already deleted it), it recorded nothing at all, leaving the cursor that just came
   // back visible from this call with no entry anywhere and nothing to ever reap it again -- the
   // reaper only iterates keys present in activeAgentCursors. Reproduce exactly that interleaving.
-  const f = fixture(true, undefined, undefined, false, undefined, 10_000_000);
+  const f = await fixture(true, undefined, undefined, false, undefined, 10_000_000);
   let resolveShow: (() => void) | undefined;
   f.driver.showAgentCursor = async (_stageName: string, cursorIdentity: { handle: string; sessionId: string }) => {
     f.cursorEvents.push(`show:${cursorIdentity.sessionId}`);
@@ -574,8 +574,8 @@ test("a cursor the reaper deletes while ensureCursorPrimed's own show() is still
     await new Promise((resolve) => setImmediate(resolve));
     assert.deepEqual(f.cursorEvents, ["show:session-one"]);
     // Task completes while showAgentCursor is still awaiting resolveShow above.
-    f.store.markDelivered([f.task.id], f.identity.sessionId);
-    assert.equal(f.store.recordTaskResult(f.identity.token, f.task.id, "Done", { status: "completed", remainingWork: [] }).ok, true);
+    await f.store.markDelivered([f.task.id], f.identity.sessionId);
+    assert.equal((await f.store.recordTaskResult(f.identity.token, f.task.id, "Done", { status: "completed", remainingWork: [] })).ok, true);
     await new Promise((resolve) => setTimeout(resolve, 400));
     assert.deepEqual(f.cursorEvents, ["show:session-one", "close:session-one"],
       "the reaper reaps the completed task's entry while show() is still in flight");
@@ -644,7 +644,7 @@ test("app launches use the task project cwd and never inherit Windows System32",
 });
 
 test("a native target inspection failure is returned immediately instead of becoming an approval wait", async () => {
-  const f = fixture(true);
+  const f = await fixture(true);
   const failure = new Error("get_window_state: native inspection failed");
   f.driver.describeDesktopTarget = async () => { throw failure; };
   try {
@@ -656,7 +656,7 @@ test("a native target inspection failure is returned immediately instead of beco
 });
 
 test("approved task preparation is idempotent and does not invoke Windows desktop APIs", async () => {
-  const f = fixture();
+  const f = await fixture();
   try {
     const [a, b] = await Promise.all([f.service.prepare(f.identity.token, f.task.id, "background"), f.service.prepare(f.identity.token, f.task.id, "background")]);
     assert.deepEqual(a, b);
@@ -668,7 +668,7 @@ test("approved task preparation is idempotent and does not invoke Windows deskto
 });
 
 test("omitted mode prepares owner-visible work without Windows desktop queries", async () => {
-  const f = fixture(true);
+  const f = await fixture(true);
   try {
     const prepared = await f.service.prepare(f.identity.token, f.task.id);
     assert.equal(prepared.mode, "owner-preview");
@@ -682,7 +682,7 @@ test("omitted mode prepares owner-visible work without Windows desktop queries",
 });
 
 test("a stage operation id makes a replay return its durable receipt without moving the cursor twice", async () => {
-  const f = fixture(true);
+  const f = await fixture(true);
   try {
     await f.service.prepare(f.identity.token, f.task.id, "owner-preview");
     const first = await f.service.act(f.identity.token, f.task.id, { kind: "cursor", x: 88, y: 144 }, "owner-preview", "mcp-test:cursor-1") as {
@@ -700,12 +700,12 @@ test("a stage operation id makes a replay return its durable receipt without mov
   } finally { f.cleanup(); }
 });
 
-test("same-size atomic state replacement cannot hide a settled operation behind a cached running receipt", () => {
-  const f = fixture(true);
+test("same-size atomic state replacement cannot hide a settled operation behind a cached running receipt", async () => {
+  const f = await fixture(true);
   try {
     const operation = { handle: "codex", sessionId: "session-one", taskId: f.task.id,
       operationId: "same-size-receipt", fingerprint: "a".repeat(64) };
-    f.store.claimStageOperation(operation);
+    await f.store.claimStageOperation(operation);
     const path = join(f.root, "state.json");
     const fixedTime = new Date("2026-11-16T00:00:00Z");
     utimesSync(path, fixedTime, fixedTime);
@@ -720,14 +720,14 @@ test("same-size atomic state replacement cannot hide a settled operation behind 
     assert.equal(statSync(path).mtimeMs, before.mtimeMs);
     assert.equal(statSync(path).size, before.size);
     assert.equal(f.store.inspectStageOperation(operation)?.state, "applied");
-    f.store.claimStageOperation(operation);
+    await f.store.claimStageOperation(operation);
     assert.equal(JSON.parse(readFileSync(path, "utf8")).stageOperations[0].state, "applied",
       "a subsequent write must not resurrect the cached running state");
   } finally { f.cleanup(); }
 });
 
 test("a stage operation id cannot be reused for a different action", async () => {
-  const f = fixture(true);
+  const f = await fixture(true);
   try {
     await f.service.prepare(f.identity.token, f.task.id, "owner-preview");
     await f.service.act(f.identity.token, f.task.id, { kind: "cursor", x: 88, y: 144 }, "owner-preview", "mcp-test:conflict");
@@ -740,7 +740,7 @@ test("a stage operation id cannot be reused for a different action", async () =>
 });
 
 test("an owner desktop app request reuses personal Chrome without creating another process or desktop", async () => {
-  const f = fixture(true, (root, appId) => {
+  const f = await fixture(true, (root, appId) => {
     assert.equal(appId, "chrome");
     return { executable: join(root, "chrome.exe"), args: [] };
   });
@@ -761,7 +761,7 @@ test("an owner desktop app request reuses personal Chrome without creating anoth
     await f.service.act(f.identity.token, f.task.id, { kind: "capture", view: "desktop" }, "owner-preview");
     assert.equal(f.desktopActions.length, 1);
     await f.service.act(f.identity.token, f.task.id, { kind: "capture", view: "app" }, "owner-preview");
-    const next = f.store.addTask({ from: "you", to: "codex", goal: "Next app task", origin: "human_typed", targetSession: "session-one", idempotencyKey: "next-app" }).task;
+    const next = (await f.store.addTask({ from: "you", to: "codex", goal: "Next app task", origin: "human_typed", targetSession: "session-one", idempotencyKey: "next-app" })).task;
     assert.equal((await f.service.prepare(f.identity.token, next.id, "owner-preview")).hasAnchor, true,
       "a newly authorized task in the same authenticated session retains its exact selected window");
     await f.service.act(f.identity.token, next.id, { kind: "capture", view: "app" }, "owner-preview");
@@ -770,33 +770,33 @@ test("an owner desktop app request reuses personal Chrome without creating anoth
 });
 
 test("a handoff and its plain result can join the owner's exact window across sessions", async () => {
-  const f = fixture(true, (root) => ({ executable: join(root, "chrome.exe"), args: [] }), undefined, true, { processAlive: () => true });
+  const f = await fixture(true, (root) => ({ executable: join(root, "chrome.exe"), args: [] }), undefined, true, { processAlive: () => true });
   try {
     f.setVisibleWindows([{ pid: 123, windowId: "456", processName: "chrome.exe", title: "Shared Chrome", width: 1280, height: 720 }]);
     await f.service.launch(f.identity.token, f.task.id, "chrome");
-    const peer = f.store.issueIdentity("codex", "codex", "handoff-session");
-    const handoff = f.store.addTask({ from: "claude", to: "codex", goal: "Continue on the shared window",
+    const peer = await f.store.issueIdentity("codex", "codex", "handoff-session");
+    const handoff = (await f.store.addTask({ from: "claude", to: "codex", goal: "Continue on the shared window",
       origin: "agent_initiated", targetSession: "handoff-session", standingRuleApplies: true, idempotencyKey: "window-handoff",
       a2a: { taskId: f.task.id, conversationId: "shared-conversation", messageId: "handoff-message",
-        senderAgentId: "agent-claude", recipientAgentId: "agent-codex", replyDepth: 0, kind: "surface-handoff", summary: "Your turn" } }).task;
+        senderAgentId: "agent-claude", recipientAgentId: "agent-codex", replyDepth: 0, kind: "surface-handoff", summary: "Your turn" } })).task;
     await f.service.launch(peer.token, handoff.id, "chrome");
-    const resultIdentity = f.store.issueIdentity("codex", "codex", "result-session");
-    const result = f.store.addTask({ from: "claude", to: "codex", goal: "The edit is ready to inspect",
+    const resultIdentity = await f.store.issueIdentity("codex", "codex", "result-session");
+    const result = (await f.store.addTask({ from: "claude", to: "codex", goal: "The edit is ready to inspect",
       origin: "agent_initiated", targetSession: "result-session", standingRuleApplies: true, idempotencyKey: "window-result",
-      parentTaskId: handoff.id, replyToTaskId: handoff.id }).task;
+      parentTaskId: handoff.id, replyToTaskId: handoff.id })).task;
     await f.service.launch(resultIdentity.token, result.id, "chrome");
     await f.service.act(resultIdentity.token, result.id, { kind: "capture", view: "app" }, "owner-preview");
     assert.deepEqual(f.presentedWindows, Array(3).fill({ pid: 123, windowId: "456" }));
     assert.equal(f.creations(), 0);
-    const unrelatedIdentity = f.store.issueIdentity("codex", "codex", "unrelated-session");
-    const unrelated = f.store.addTask({ from: "you", to: "codex", goal: "Unrelated work",
-      origin: "human_typed", targetSession: "unrelated-session", idempotencyKey: "unrelated-window-work" }).task;
+    const unrelatedIdentity = await f.store.issueIdentity("codex", "codex", "unrelated-session");
+    const unrelated = (await f.store.addTask({ from: "you", to: "codex", goal: "Unrelated work",
+      origin: "human_typed", targetSession: "unrelated-session", idempotencyKey: "unrelated-window-work" })).task;
     await assert.rejects(f.service.launch(unrelatedIdentity.token, unrelated.id, "chrome"), /claimed/);
   } finally { f.cleanup(); }
 });
 
 test("window_status reports native bounds for the exact selected window without relaunching it", async () => {
-  const f = fixture(true, (root, appId) => {
+  const f = await fixture(true, (root, appId) => {
     assert.equal(appId, "chrome");
     return { executable: join(root, "chrome.exe"), args: [] };
   });
@@ -816,7 +816,7 @@ test("window_status reports native bounds for the exact selected window without 
 });
 
 test("invalid stage modes fail closed instead of becoming background mode", async () => {
-  const f = fixture();
+  const f = await fixture();
   try {
     await assert.rejects(f.service.prepare(f.identity.token, f.task.id, "unexpected" as never), /Invalid task stage mode/);
     assert.equal(f.creations(), 0);
@@ -824,7 +824,7 @@ test("invalid stage modes fail closed instead of becoming background mode", asyn
 });
 
 test("owner-preview preparation uses only an M9R stage mapping", async () => {
-  const f = fixture();
+  const f = await fixture();
   try {
     const prepared = await f.service.prepare(f.identity.token, f.task.id, "owner-preview");
     assert.equal(prepared.mode, "owner-preview");
@@ -836,7 +836,7 @@ test("owner-preview preparation uses only an M9R stage mapping", async () => {
 });
 
 test("app view cannot use another task's stale registered window", async () => {
-  const f = fixture(true);
+  const f = await fixture(true);
   try {
     await f.service.prepare(f.identity.token, f.task.id);
     await assert.rejects(f.service.act(f.identity.token, f.task.id, { kind: "capture", view: "app" }), /no selected application window/);
@@ -844,20 +844,20 @@ test("app view cannot use another task's stale registered window", async () => {
 });
 
 test("revoked identities and different target sessions cannot provision stages", async () => {
-  const f = fixture();
+  const f = await fixture();
   try {
-    const other = f.store.issueIdentity("codex", "codex", "session-two");
+    const other = await f.store.issueIdentity("codex", "codex", "session-two");
     await assert.rejects(f.service.prepare(other.token, f.task.id), /does not belong/);
-    f.store.revokeIdentity("session-one");
+    await f.store.revokeIdentity("session-one");
     await assert.rejects(f.service.prepare(f.identity.token, f.task.id), /M9R could not authorize this desktop action/);
     assert.equal(f.creations(), 0);
   } finally { f.cleanup(); }
 });
 
 test("a stage broker with an unknown identity reports a safe authorization failure without echoing credentials", async () => {
-  const f = fixture();
+  const f = await fixture();
   const foreignRoot = mkdtempSync(join(tmpdir(), "m9r-stage-other-store-"));
-  const foreignToken = createLocalStore(foreignRoot).issueIdentity("codex", "codex", "session-one").token;
+  const foreignToken = (await createLocalStore(foreignRoot).issueIdentity("codex", "codex", "session-one")).token;
   try {
     await assert.rejects(f.service.prepare(foreignToken, f.task.id), (error: unknown) => {
       const message = String(error);
@@ -876,19 +876,19 @@ test("a stage broker with an unknown identity reports a safe authorization failu
 });
 
 test("pending and finished tasks cannot provision stages", async () => {
-  const f = fixture();
+  const f = await fixture();
   try {
-    const { task: pending } = f.store.addTask({ from: "claude", to: "codex", goal: "Pending", origin: "agent_initiated", idempotencyKey: "pending" });
+    const { task: pending } = await f.store.addTask({ from: "claude", to: "codex", goal: "Pending", origin: "agent_initiated", idempotencyKey: "pending" });
     await assert.rejects(f.service.prepare(f.identity.token, pending.id), /unfinished owner-authorized or approved/);
-    f.store.markDelivered([f.task.id], f.identity.sessionId);
-    assert.equal(f.store.recordTaskResult(f.identity.token, f.task.id, "Done", { status: "completed", remainingWork: [] }).ok, true);
+    await f.store.markDelivered([f.task.id], f.identity.sessionId);
+    assert.equal((await f.store.recordTaskResult(f.identity.token, f.task.id, "Done", { status: "completed", remainingWork: [] })).ok, true);
     await assert.rejects(f.service.prepare(f.identity.token, f.task.id), /unfinished owner-authorized or approved/);
     assert.equal(f.creations(), 0);
   } finally { f.cleanup(); }
 });
 
 test("stage permission is separate from task approval and denied by default", async () => {
-  const f = fixture();
+  const f = await fixture();
   try {
     assert.deepEqual(readTaskStagePolicy(f.root), { handles: [] });
     const denied = createTaskDesktopStageService({ store: f.store, stage: { env: {}, platform: "win32" } });
@@ -902,7 +902,7 @@ test("stage permission is separate from task approval and denied by default", as
 });
 
 test("an agent process cannot host the stage broker", async () => {
-  const f = fixture();
+  const f = await fixture();
   try {
     const service = createTaskDesktopStageService({ store: f.store, stage: { env: { CODEX_THREAD_ID: "agent" } } });
     await assert.rejects(service.prepare(f.identity.token, f.task.id), /owner-launched/);
@@ -910,11 +910,11 @@ test("an agent process cannot host the stage broker", async () => {
   } finally { f.cleanup(); }
 });
 
-function moneyFixture(label: string | undefined, verdict: boolean, manualRelease = false) {
+async function moneyFixture(label: string | undefined, verdict: boolean, manualRelease = false) {
   const root = mkdtempSync(join(tmpdir(), "m9r-stage-money-"));
   const store = createLocalStore(root);
-  const identity = store.issueIdentity("codex", "codex", "session-money");
-  const { task } = store.addTask({ from: "you", to: "codex", goal: "Use a stage", origin: "human_typed", idempotencyKey: `money-${label ?? "none"}-${verdict}-${Math.random()}` });
+  const identity = await store.issueIdentity("codex", "codex", "session-money");
+  const { task } = await store.addTask({ from: "you", to: "codex", goal: "Use a stage", origin: "human_typed", idempotencyKey: `money-${label ?? "none"}-${verdict}-${Math.random()}` });
   let control = true;
   const seen: StageApprovalRequest[] = [];
   const clicks: Array<{ x: number; y: number }> = [];
@@ -949,7 +949,7 @@ function moneyFixture(label: string | undefined, verdict: boolean, manualRelease
 }
 
 test("a money-like stage click waits for the owner and never executes on deny", async () => {
-  const f = moneyFixture("Pay $49 now", false);
+  const f = await moneyFixture("Pay $49 now", false);
   try {
     await f.service.prepare(f.identity.token, f.task.id, "background");
     assert.equal(f.nativeOps.some((op) => ["currentDesktop", "createDesktop", "inspectDesktop", "activateDesktop", "moveWindowToDesktop"].includes(op)), false,
@@ -965,7 +965,7 @@ test("a money-like stage click waits for the owner and never executes on deny", 
 });
 
 test("an unlabeled visual control carries no money signal, but background coordinates still cannot inject input", async () => {
-  const f = moneyFixture("", false);
+  const f = await moneyFixture("", false);
   try {
     await f.service.prepare(f.identity.token, f.task.id, "background");
     await assert.rejects(f.service.act(f.identity.token, f.task.id, { kind: "click", x: 2, y: 3 }, "background", "unlabeled-control"), /background-only delivery/);
@@ -975,7 +975,7 @@ test("an unlabeled visual control carries no money signal, but background coordi
 });
 
 test("an approved money-like stage click still requires explicit foreground confirmation", async () => {
-  const f = moneyFixture("Subscribe", true);
+  const f = await moneyFixture("Subscribe", true);
   try {
     await f.service.prepare(f.identity.token, f.task.id, "background");
     const result = await f.service.act(f.identity.token, f.task.id, { kind: "click", x: 10, y: 10, confirmFocusForeground: true }, "background") as { outcome: { status: string } };
@@ -986,7 +986,7 @@ test("an approved money-like stage click still requires explicit foreground conf
 });
 
 test("a benign coordinate click in background mode never takes foreground input", async () => {
-  const f = moneyFixture("Next", true);
+  const f = await moneyFixture("Next", true);
   try {
     await f.service.prepare(f.identity.token, f.task.id, "background");
     await assert.rejects(f.service.act(f.identity.token, f.task.id, { kind: "click", x: 10, y: 10 }, "background"), /background-only delivery/);
@@ -996,7 +996,7 @@ test("a benign coordinate click in background mode never takes foreground input"
 });
 
 test("an unlabeled coordinate click in background mode does not inject physical input", async () => {
-  const f = moneyFixture(undefined, false);
+  const f = await moneyFixture(undefined, false);
   try {
     await f.service.prepare(f.identity.token, f.task.id, "background");
     await assert.rejects(f.service.act(f.identity.token, f.task.id, { kind: "click", x: 10, y: 10 }, "background"), /background-only delivery/);
@@ -1006,7 +1006,7 @@ test("an unlabeled coordinate click in background mode does not inject physical 
 });
 
 test("revoking control while the owner decides stops the click even after approve", async () => {
-  const f = moneyFixture("Pay now", true, true);
+  const f = await moneyFixture("Pay now", true, true);
   try {
     await f.service.prepare(f.identity.token, f.task.id, "background");
     const pending = f.service.act(f.identity.token, f.task.id, { kind: "click", x: 10, y: 10 }, "background");
@@ -1085,7 +1085,7 @@ test("an enabled agent resolves any named or absolute app without per-app approv
 });
 
 test("owner-preview reuses the exact durable HWND without querying a Windows desktop", async () => {
-  const f = fixture(true, (root) => ({ executable: join(root, "chrome.exe"), args: [] }));
+  const f = await fixture(true, (root) => ({ executable: join(root, "chrome.exe"), args: [] }));
   try {
     f.setVisibleWindows([{ pid: 123, windowId: "456", processName: "chrome.exe", title: "Personal Chrome", width: 1280, height: 720 }]);
     await f.service.launch(f.identity.token, f.task.id, "chrome");
@@ -1103,13 +1103,13 @@ test("owner-preview reuses the exact durable HWND without querying a Windows des
 });
 
 test("background launch attaches one exact existing app window without presenting or starting another", async () => {
-  const f = fixture(true, (root) => ({ executable: join(root, "notepad.exe"), args: [] }));
+  const f = await fixture(true, (root) => ({ executable: join(root, "notepad.exe"), args: [] }));
   try {
     f.setVisibleWindows([{ pid: 321, windowId: "789", processName: "notepad.exe", title: "bilateral-native.txt - Notepad", width: 900, height: 600 }]);
     const result = await f.service.launch(f.identity.token, f.task.id, "notepad", "background", "reuse-exact-window");
     assert.equal(result.reused, true);
     assert.deepEqual(f.presentedWindows, [], "background binding must not raise the existing target");
-    f.store.flushStageTiming();
+    await f.store.flushStageTiming();
     const spans = f.store.getTask(f.task.id)?.stageTiming?.filter(event => event.operationId === "reuse-exact-window");
     for (const phase of ["stage-warm", "cursor-visible", "window-inventory", "app-resolve", "window-bind", "operation-store", "launch"]) {
       assert.ok(spans?.some(event => event.phase === phase), `existing-window selection records ${phase}`);
@@ -1132,15 +1132,15 @@ test("background launch attaches one exact existing app window without presentin
 });
 
 test("a session can switch background app targets without closing the previously attached window", async () => {
-  const f = fixture(true, (root, appId) => ({ executable: join(root, `${appId}.exe`), args: [] }));
+  const f = await fixture(true, (root, appId) => ({ executable: join(root, `${appId}.exe`), args: [] }));
   try {
     f.setVisibleWindows([
       { pid: 321, windowId: "789", processName: "notepad.exe", title: "bilateral-native.txt - Notepad", width: 900, height: 600 },
       { pid: 322, windowId: "790", processName: "chrome.exe", title: "Bilateral owner document - Google Chrome", width: 1200, height: 800 },
     ]);
     await f.service.launch(f.identity.token, f.task.id, "notepad", "background", "switch-notepad");
-    const followup = f.store.addTask({ from: "you", to: "codex", goal: "Continue in the existing browser without interrupting me", origin: "human_typed",
-      idempotencyKey: "switch-to-chrome", targetSession: "session-one" }).task;
+    const followup = (await f.store.addTask({ from: "you", to: "codex", goal: "Continue in the existing browser without interrupting me", origin: "human_typed",
+      idempotencyKey: "switch-to-chrome", targetSession: "session-one" })).task;
     await f.service.prepare(f.identity.token, followup.id, "background");
     const switched = await f.service.launch(f.identity.token, followup.id, "chrome", "background", "switch-chrome");
     assert.equal(switched.reused, true);
@@ -1154,7 +1154,7 @@ test("a session can switch background app targets without closing the previously
 });
 
 test("background launch refuses to guess among multiple existing app windows", async () => {
-  const f = fixture(true, (root) => ({ executable: join(root, "notepad.exe"), args: [] }));
+  const f = await fixture(true, (root) => ({ executable: join(root, "notepad.exe"), args: [] }));
   try {
     f.setVisibleWindows([
       { pid: 321, windowId: "789", processName: "notepad.exe", title: "first.txt - Notepad", width: 900, height: 600 },
@@ -1172,7 +1172,7 @@ test("background launch refuses to guess among multiple existing app windows", a
 });
 
 test("background launch refuses before process start when no exact existing app window is visible", async () => {
-  const f = fixture(true, (root) => ({ executable: join(root, "notepad.exe"), args: [] }));
+  const f = await fixture(true, (root) => ({ executable: join(root, "notepad.exe"), args: [] }));
   try {
     await assert.rejects(f.service.launch(f.identity.token, f.task.id, "notepad", "background", "missing-target"),
       (error) => error instanceof DesktopInputNotDispatchedError && error.code === "target-identity" && /No existing notepad window/.test(error.message));
@@ -1190,7 +1190,7 @@ test("a persisted ApplicationFrameHost HWND is not reused after Windows changes 
   const calculatorAumid = "Microsoft.WindowsCalculator_8wekyb3d8bbwe!App";
   const app: StageAppLaunchSpec = { executable: "C:\\Windows\\explorer.exe",
     args: [`shell:AppsFolder\\${settingsAumid}`], windowExecutable: "ApplicationFrameHost.exe", appUserModelId: settingsAumid };
-  const f = fixture(true, () => app);
+  const f = await fixture(true, () => app);
   const frame = (windowId: string, appUserModelId: string): TestVisibleWindow => ({ pid: 123, windowId,
     appName: "ApplicationFrameHost.exe", processName: "ApplicationFrameHost.exe", className: "ApplicationFrameWindow",
     appUserModelId, title: "Settings", width: 900, height: 700, zOrder: 0 });
@@ -1210,16 +1210,16 @@ test("a persisted ApplicationFrameHost HWND is not reused after Windows changes 
 });
 
 test("an unconfirmed cursor remains tracked for terminal-task cleanup", async () => {
-  const f = fixture(true);
+  const f = await fixture(true);
   try {
-    f.store.registerEndpoint({ provider: "codex", sessionId: "session-one" });
-    f.store.markDelivered([f.task.id], f.identity.sessionId);
+    await f.store.registerEndpoint({ provider: "codex", sessionId: "session-one" });
+    await f.store.markDelivered([f.task.id], f.identity.sessionId);
     f.driver.showAgentCursor = (async () => {
       f.cursorEvents.push("show:session-one");
       return { label: "Codex", visible: false };
     }) as never;
     assert.equal((await f.service.primeCursor(f.identity.token, f.task.id)).shown, false);
-    f.store.pauseTask(f.task.id);
+    await f.store.pauseTask(f.task.id);
     await new Promise(resolve => setTimeout(resolve, 600));
     assert.deepEqual(f.cursorEvents, ["show:session-one", "close:session-one"]);
   } finally { await f.service.close(); f.cleanup(); }

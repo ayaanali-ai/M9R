@@ -13,11 +13,11 @@ import type { WebBrokerClient } from "../src/lib/native/web-broker-client";
 
 type Handler = (input: Record<string, unknown>) => Promise<{ structuredContent: Record<string, unknown> }>;
 
-function fixture(structureStatus: "complete" | "partial", label: string) {
+async function fixture(structureStatus: "complete" | "partial", label: string) {
   const temp = resolve(".test-tmp"); mkdirSync(temp, { recursive: true });
   const root = mkdtempSync(join(temp, "observation-modality-"));
   const store = createLocalStore(root);
-  const token = store.issueIdentity("codex", "codex", "observation-modality").token;
+  const token = (await store.issueIdentity("codex", "codex", "observation-modality")).token;
   const identity = store.verifyIdentity(token)!;
   const handlers = new Map<string, Handler>();
   const capture = () => ({ dataUrl: "data:image/png;base64,eA==", width: 300, height: 200, capturedAt: new Date().toISOString() });
@@ -41,7 +41,7 @@ function fixture(structureStatus: "complete" | "partial", label: string) {
 }
 
 test("a complete, fully-labeled tree observation counts as tree-only -- no screenshot needed", async () => {
-  const f = fixture("complete", "Save");
+  const f = await fixture("complete", "Save");
   try {
     await f.call("m9r_computer_observe", { target: "app-window" });
     assert.deepEqual(f.stats(), { observations: 1, explicitVisual: 0, treeIncompleteFallback: 0, treeOnly: 1 });
@@ -49,7 +49,7 @@ test("a complete, fully-labeled tree observation counts as tree-only -- no scree
 });
 
 test("a partial tree observation counts as the tree-incomplete screenshot fallback", async () => {
-  const f = fixture("partial", "Save");
+  const f = await fixture("partial", "Save");
   try {
     await f.call("m9r_computer_observe", { target: "app-window" });
     assert.deepEqual(f.stats(), { observations: 1, explicitVisual: 0, treeIncompleteFallback: 1, treeOnly: 0 });
@@ -57,7 +57,7 @@ test("a partial tree observation counts as the tree-incomplete screenshot fallba
 });
 
 test("an explicit representation=visual request counts separately from a tree-driven fallback", async () => {
-  const f = fixture("complete", "Save");
+  const f = await fixture("complete", "Save");
   try {
     await f.call("m9r_computer_observe", { target: "app-window", representation: "visual" });
     assert.deepEqual(f.stats(), { observations: 1, explicitVisual: 1, treeIncompleteFallback: 0, treeOnly: 0 });
@@ -65,7 +65,7 @@ test("an explicit representation=visual request counts separately from a tree-dr
 });
 
 test("stats accumulate across multiple observations instead of resetting", async () => {
-  const f = fixture("complete", "Save");
+  const f = await fixture("complete", "Save");
   try {
     await f.call("m9r_computer_observe", { target: "app-window" });
     await f.call("m9r_computer_observe", { target: "app-window" });

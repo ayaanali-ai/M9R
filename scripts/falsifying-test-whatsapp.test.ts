@@ -110,8 +110,8 @@ test(
   () => withRoot(async (root) => {
     const store = createLocalStore(root);
     const { manager, service, cleanup } = realService(store, root);
-    const identity = store.issueIdentity("codex", "codex", "session-falsify-whatsapp");
-    const task = store.addTask({ from: "you", to: "codex", goal: "falsifying test whatsapp", origin: "human_typed", idempotencyKey: "falsify-whatsapp", targetSession: "session-falsify-whatsapp" }).task;
+    const identity = await store.issueIdentity("codex", "codex", "session-falsify-whatsapp");
+    const task = (await store.addTask({ from: "you", to: "codex", goal: "falsifying test whatsapp", origin: "human_typed", idempotencyKey: "falsify-whatsapp", targetSession: "session-falsify-whatsapp" })).task;
     try {
       // WhatsApp is a real, already-running, single-instance app: there is
       // no genuinely NEW window for service.launch()'s own discovery to

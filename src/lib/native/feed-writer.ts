@@ -141,10 +141,17 @@ export async function feedPass(root: string, deps: FeedDeps, probes: Record<stri
   // state snapshot from being evaluated against the wall clock halfway through
   // an answer/dismissal window.
   const store = createLocalStore(root, { now: () => now });
-  store.sweepExpired(PENDING_TTL_MS);
+  await store.sweepExpired(PENDING_TTL_MS);
   const snap = store.snapshot();
   const previous = readPrevious(path);
-  const feed = buildFeed({ now, endpoints: snap.endpoints, sessions: snap.sessions, tasks: snap.tasks, events: snap.events, probes, pendingIds: new Set(store.pendingApprovals().map((t) => t.id)), colorFor: (handle) => store.colorFor(handle) }, previous);
+  // buildFeed itself stays synchronous (feed-core.ts is pure and widely used
+  // that way), so resolve every handle's color up front -- colorFor only hits
+  // the write lock the first time a handle is seen, which is rare -- and hand
+  // buildFeed a plain synchronous lookup over the resolved map.
+  const colorHandles = new Set<string>(["claude", "codex", "opencode", ...snap.endpoints.map((e) => e.handle), ...snap.sessions.map((s) => s.handle)]);
+  const colorMap = new Map<string, string>();
+  for (const handle of colorHandles) colorMap.set(handle, await store.colorFor(handle));
+  const feed = buildFeed({ now, endpoints: snap.endpoints, sessions: snap.sessions, tasks: snap.tasks, events: snap.events, probes, pendingIds: new Set(store.pendingApprovals().map((t) => t.id)), colorFor: (handle) => colorMap.get(handle) ?? "" }, previous);
   if (previous && feedBody(previous) === feedBody(feed)) return null;
   mkdirSync(root, { recursive: true });
   writeAtomic(path, JSON.stringify(feed, null, 2) + "\n");
@@ -181,7 +188,7 @@ export async function runFeed(options: FeedRunOptions): Promise<Feed | null> {
     const watcher = options.codexWatcher;
     const safely = (fn: () => void) => { try { fn(); } catch { /* the watcher must never stop the feed */ } };
     if (watcher) safely(() => watcher.refresh());
-    const codexRead = watcher ? setInterval(() => safely(() => { watcher.tick(); }), 1500) : undefined;
+    const codexRead = watcher ? setInterval(() => { void watcher.tick().catch(() => undefined); }, 1500) : undefined;
     const codexFind = watcher ? setInterval(() => safely(() => watcher.refresh()), 10_000) : undefined;
     const deliveryTimer = options.deliveryPump ? setInterval(() => { void options.deliveryPump!.tick().catch(() => {}); }, 1500) : undefined;
     const stop = () => {

@@ -66,7 +66,7 @@ export async function runPurgeStaleApprovals(io: ApprovalIo, storeRoot: string, 
     io.out("Cancelled. Nothing was changed.");
     return 1;
   }
-  const expired = store.sweepExpired(PENDING_TTL_MS);
+  const expired = await store.sweepExpired(PENDING_TTL_MS);
   io.out(`Expired ${expired.length} stale approval(s). Task and audit history were retained.`);
   return 0;
 }
@@ -301,12 +301,12 @@ export async function runDecision(io: ApprovalIo, storeRoot: string, decision: "
   return 0;
 }
 
-export function runAllow(io: ApprovalIo, storeRoot: string, from: string | undefined, to: string | undefined, duration: string | undefined): number {
+export async function runAllow(io: ApprovalIo, storeRoot: string, from: string | undefined, to: string | undefined, duration: string | undefined): Promise<number> {
   if (!from || !to) { io.err("Usage: m9r-cli allow @<from> @<to> [--for 30m|2h|1d]"); return 1; }
   if (!isHuman(io)) { io.err(HUMAN_ONLY); return 1; }
   const ttlMs = parseDuration(duration);
   if (ttlMs == null) { io.err("Use a duration like 30m, 2h or 1d (at most one day)."); return 1; }
-  const rule = createLocalStore(storeRoot).addRule({ from: handleForProvider(from.replace(/^@/, "")), to: handleForProvider(to.replace(/^@/, "")), ttlMs });
+  const rule = await createLocalStore(storeRoot).addRule({ from: handleForProvider(from.replace(/^@/, "")), to: handleForProvider(to.replace(/^@/, "")), ttlMs });
   io.out(`Rule ${rule.id}: @${rule.from} may hand work to @${rule.to} without asking until ${rule.expiresAt}.`);
   io.out(`Protected actions (deleting, deploying or publishing, secrets, payments, messages to other people) still ask every time. Undo: m9r-cli revoke ${rule.id}`);
   return 0;
@@ -332,21 +332,21 @@ export function runSessionsJson(io: ApprovalIo, storeRoot: string, handle: strin
 }
 
 /** Links one session to another so a task from it always goes to that partner, overriding any guess. Symmetric: linking A to B also lets B reach A. */
-export function runLink(io: ApprovalIo, storeRoot: string, fromHandle: string | undefined, fromSession: string | undefined, toHandle: string | undefined, toSession: string | undefined): number {
+export async function runLink(io: ApprovalIo, storeRoot: string, fromHandle: string | undefined, fromSession: string | undefined, toHandle: string | undefined, toSession: string | undefined): Promise<number> {
   if (!isHuman(io)) { io.err(HUMAN_ONLY); return 1; }
   if (!fromHandle || !fromSession || !toHandle || !toSession) { io.err('Usage: m9r-cli link --from-handle @agent --from-session <id> --to-handle @agent --to-session <id>'); return 1; }
   const store = createLocalStore(storeRoot);
   const a = { handle: handleForProvider(fromHandle.replace(/^@/, "")), sessionId: fromSession };
   const b = { handle: handleForProvider(toHandle.replace(/^@/, "")), sessionId: toSession };
-  const link = store.setLink(a, b, "picked");
+  const link = await store.setLink(a, b, "picked");
   io.out(`Linked ${link.id}: @${a.handle} (${a.sessionId.slice(0, 8)}) <-> @${b.handle} (${b.sessionId.slice(0, 8)}). Undo: m9r-cli unlink ${link.id}`);
   return 0;
 }
 
-export function runUnlink(io: ApprovalIo, storeRoot: string, id: string | undefined): number {
+export async function runUnlink(io: ApprovalIo, storeRoot: string, id: string | undefined): Promise<number> {
   if (!isHuman(io)) { io.err(HUMAN_ONLY); return 1; }
   if (!id) { io.err("Usage: m9r-cli unlink <link id>"); return 1; }
-  createLocalStore(storeRoot).removeLink(id.toUpperCase());
+  await createLocalStore(storeRoot).removeLink(id.toUpperCase());
   io.out(`Removed link ${id.toUpperCase()}.`);
   return 0;
 }
@@ -358,9 +358,9 @@ export function runRules(io: ApprovalIo, storeRoot: string): number {
   return 0;
 }
 
-export function runRevoke(io: ApprovalIo, storeRoot: string, id: string | undefined): number {
+export async function runRevoke(io: ApprovalIo, storeRoot: string, id: string | undefined): Promise<number> {
   if (!id) { io.err("Usage: m9r-cli revoke <rule id>"); return 1; }
   if (!isHuman(io)) { io.err(HUMAN_ONLY); return 1; }
-  io.out(createLocalStore(storeRoot).revokeRule(id.toUpperCase()) ? `Revoked ${id}.` : `No rule ${id}. See: m9r-cli standing`);
+  io.out((await createLocalStore(storeRoot).revokeRule(id.toUpperCase())) ? `Revoked ${id}.` : `No rule ${id}. See: m9r-cli standing`);
   return 0;
 }

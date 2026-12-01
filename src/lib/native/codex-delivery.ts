@@ -7,7 +7,7 @@ import { spawn } from "node:child_process";
 import { closeSync, existsSync, openSync, readSync, readdirSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { delimiter, join } from "node:path";
-import { buildQueueMessage, canQueue, findQueuedResult, interpretQueueExit, isThreadId, isWindowsSystemCwd, M9R_PUSHED_RESULT_PREFIX, pickSession, nodeForCodex, normCwd, queueArgs, resolveCodexCommand, resultSummary, type CodexCommand } from "./codex-delivery-core";
+import { buildQueueMessage, canQueue, findQueuedResult, interpretQueueExit, isThreadId, isWindowsSystemCwd, M9R_PUSHED_RESULT_PREFIX, pickSession, nodeForCodex, normCwd, queueArgs, queueMarker, resolveCodexCommand, resultSummary, type CodexCommand } from "./codex-delivery-core";
 import { windowsFileHolderObservations, type FileHolderObservation, type Liveness } from "./codex-liveness";
 import type { LocalStore } from "./local-store";
 import { defaultStoreRoot } from "./local-store";
@@ -136,7 +136,12 @@ async function deliverClaimedToCodex(store: LocalStore, taskId: string, deps: De
   // literal user turn in the real transcript. Without the marker, every queued continuation looked
   // to the watcher like a brand-new human-typed prompt and triggered its own "new session" reaction
   // -- the session-injection contamination reported live 2026-11-23.
-  const queueMessage = (t: Task) => (t.logicalContext
+  // `codex queue` has no out-of-band correlation channel (see the long comment above): the
+  // marker must be the literal first text of the real user turn, or findQueuedResult() can
+  // never find this task's answer in the rollout. buildQueueMessage()/visibleTaskText() now
+  // deliberately omit it (other providers correlate through their own context channel), so
+  // Codex's queued message has to prepend it itself.
+  const queueMessage = (t: Task) => queueMarker(t.id) + "\n" + (t.logicalContext
     ? `${M9R_WORKSPACE_ENVELOPE_MARKER}\n${logicalTaskHandoff(t)}\n\n${COMPLETION_DISCIPLINE}\n\n`
     : "") + buildQueueMessage(t);
 

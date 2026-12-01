@@ -58,7 +58,7 @@ function gatedConnection(profile: ManagedProviderConnectionProfile) {
 }
 
 async function waitForOwnerTurn(predicate: () => boolean): Promise<void> {
-  for (let attempt = 0; attempt < 100 && !predicate(); attempt++) await new Promise(done => setTimeout(done, 10));
+  for (let attempt = 0; attempt < 500 && !predicate(); attempt++) await new Promise(done => setTimeout(done, 10));
   assert.ok(predicate(), "owner turn did not reach the expected state");
 }
 
@@ -67,11 +67,13 @@ test("the pill routes exact owner work, live status, and a waiting conversation 
   const store = createLocalStore(root);
   const ui = createWebUiBridge();
   const connections = new Map<string, ReturnType<typeof gatedConnection>>();
+  const sessions = new Map<string, string>();
   const interrupted: string[] = [];
   const owner = createManagedProviderOwner({
     agents: [{ handle: "codex", provider: "codex", folder: root }, { handle: "claude", provider: "claude-code", folder: root }],
     storeRoot: root, repoRoot: root, brokerPort: 0, store, env: {}, onEvent: ui.onSessionEvent,
-    createConnection: profile => {
+    createConnection: (profile, context) => {
+      sessions.set(profile.handle, context.sessionId);
       const gated = gatedConnection(profile);
       gated.connection.interrupt = async (id) => { interrupted.push(id); };
       connections.set(profile.handle, gated);
@@ -95,19 +97,19 @@ test("the pill routes exact owner work, live status, and a waiting conversation 
     assert.equal(store.snapshot().tasks.length, 1);
     assert.equal(codex.sent.length, 1);
     assert.deepEqual(interrupted, []);
-    assert.ok(ui.snapshot().thread.some((entry) => /@codex T1 is /.test(entry.text)));
-    assert.ok(ui.snapshot().thread.some((entry) => /answer this message after/.test(entry.text)));
+    await waitForOwnerTurn(() => ui.snapshot().thread.some((entry) => /@codex T1 is /.test(entry.text)));
+    await waitForOwnerTurn(() => ui.snapshot().thread.some((entry) => /answer this message after/.test(entry.text)));
     assert.equal(connections.has("claude"), false);
-    assert.equal(store.setResult("T1", "Opened the requested window.", { status: "completed", remainingWork: [] })?.receipt?.state, "completed");
+    assert.equal((await store.setResult("T1", "Opened the requested window.", { status: "completed", remainingWork: [] }))?.receipt?.state, "completed");
     codex.release();
     codex.holdOpen();
-    await waitForOwnerTurn(() => codex.sent.length === 2 && store.isOwnerConversationSession(owner.sessionIdOf("codex")!));
+    await waitForOwnerTurn(() => codex.sent.length === 2 && store.isOwnerConversationSession(sessions.get("codex")!));
     assert.match(codex.sent[1].prompt, /owner conversation message[\s\S]*what is an editor/);
-    server = createM9rMcpServer({ store, connectionProvider: "codex", connectionSessionId: owner.sessionIdOf("codex")! });
+    server = createM9rMcpServer({ store, connectionProvider: "codex", connectionSessionId: sessions.get("codex")! });
     const tools = (server as unknown as { _registeredTools: Record<string, { handler(args: unknown): Promise<unknown> }> })._registeredTools;
     await assert.rejects(tools.m9r_stage_action.handler({ taskId: "T1", action: { kind: "cursor", x: 1, y: 1 } }), /owner conversation turn/);
     codex.release();
-    await waitForOwnerTurn(() => !store.isOwnerConversationSession(owner.sessionIdOf("codex")!));
+    await waitForOwnerTurn(() => !store.isOwnerConversationSession(sessions.get("codex")!));
     const reconnectedUi = createWebUiBridge();
     reconnectedUi.attachSessions(owner);
     reconnectedUi.handleExtensionMessage({ type: "ui-command", text: "open Notepad", requestId: "work-one", context: {} });
@@ -135,12 +137,12 @@ test("owner steering changes the exact active work while independent work waits 
     } });
   const send = (text: string, intent: "work" | "steer", requestId: string) => owner.deliverOwnerTurn!({ handle: "codex", text, intent, requestId });
   try {
-    assert.deepEqual(send("Open Notepad", "work", "open"), { ok: true, mode: "started", taskId: "T1" });
+    assert.deepEqual(await send("Open Notepad", "work", "open"), { ok: true, mode: "started", taskId: "T1" });
     await waitForOwnerTurn(() => !!gated?.sent.length);
-    assert.deepEqual(send("New task: open Calculator", "work", "new"), { ok: true, mode: "queued", taskId: "T2" });
+    assert.deepEqual(await send("New task: open Calculator", "work", "new"), { ok: true, mode: "queued", taskId: "T2" });
     assert.deepEqual(interrupted, []);
-    assert.deepEqual(send("Actually use the Notepad window called Notes", "steer", "steer"), { ok: true, mode: "redirecting", taskId: "T3" });
-    assert.deepEqual(send("Actually use the Notepad window called Notes", "steer", "steer"), { ok: true, mode: "duplicate", taskId: "T3" });
+    assert.deepEqual(await send("Actually use the Notepad window called Notes", "steer", "steer"), { ok: true, mode: "redirecting", taskId: "T3" });
+    assert.deepEqual(await send("Actually use the Notepad window called Notes", "steer", "steer"), { ok: true, mode: "duplicate", taskId: "T3" });
     assert.equal(store.getTask("T1")?.receipt?.state, "paused");
     assert.deepEqual(interrupted, ["T1"]);
     gated!.release();
@@ -150,30 +152,36 @@ test("owner steering changes the exact active work while independent work waits 
     assert.equal(store.getTask("T3")?.logicalContext?.workId, "T1");
     assert.equal(store.getTask("T1")?.logicalContext?.supersededByTaskId, "T3");
     assert.equal(owner.cancelOwnerTurn?.("codex"), true);
-    assert.equal(store.getTask("T3")?.receipt?.state, "canceled");
+    await waitForOwnerTurn(() => store.getTask("T3")?.receipt?.state === "canceled");
     gated!.release();
     await waitForOwnerTurn(() => gated?.sent.length === 3);
     assert.equal(gated!.sent[2].taskId, "T2");
-    assert.equal(store.getTask("T2")?.logicalContext?.workId, "T2");
-  } finally { gated?.release(); await owner.shutdown(); rmSync(root, { recursive: true, force: true }); }
+    await waitForOwnerTurn(() => store.getTask("T2")?.logicalContext?.workId === "T2");
+  } finally {
+    gated?.release();
+    await owner.shutdown();
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    rmSync(root, { recursive: true, force: true });
+  }
 });
 
 test("busy agents exchange a verification request and answer without acknowledgement-only provider turns", async () => {
   const root = mkdtempSync(join(tmpdir(), "m9r-economical-team-"));
   const store = createLocalStore(root);
   const connections = new Map<string, ReturnType<typeof gatedConnection>>();
+  const sessions = new Map<string, string>();
   const agents = [{ handle: "codex", provider: "codex" as const, folder: root }, { handle: "claude", provider: "claude-code" as const, folder: root }];
   const owner = createManagedProviderOwner({ agents, storeRoot: root, repoRoot: root, brokerPort: 0, store, env: {},
-    createConnection: profile => { const connection = gatedConnection(profile); connections.set(profile.handle, connection); return connection.connection; } });
+    createConnection: (profile, context) => { sessions.set(profile.handle, context.sessionId); const connection = gatedConnection(profile); connections.set(profile.handle, connection); return connection.connection; } });
   const servers: ReturnType<typeof createM9rMcpServer>[] = [];
   try {
-    assert.equal(owner.deliver("claude", "Prepare and independently verify the shared artifact", undefined, "economical-team").ok, true);
-    assert.equal(owner.deliver("codex", "Prepare and independently verify the shared artifact", undefined, "economical-team").ok, true);
+    assert.equal((await owner.deliver("claude", "Prepare and independently verify the shared artifact", undefined, "economical-team")).ok, true);
+    assert.equal((await owner.deliver("codex", "Prepare and independently verify the shared artifact", undefined, "economical-team")).ok, true);
     for (let attempt = 0; attempt < 100 && [...connections.values()].filter(connection => connection.sent.length).length < 2; attempt++) await new Promise(done => setTimeout(done, 10));
     assert.equal([...connections.values()].filter(connection => connection.sent.length).length, 2);
     const runtime = createMultiplayerRuntime({ roster: { runId: "economical-team", agents: agents.map(agent => ({
       agentId: `agent-${agent.handle}`, branchId: `branch-${agent.handle}`, provider: agent.provider, handle: agent.handle })) },
-      delivery: createMultiplayerInboxDelivery({ store, agents: agents.map(agent => ({ handle: agent.handle, agentId: `agent-${agent.handle}` })), sessionIdOf: owner.sessionIdOf }) });
+      delivery: createMultiplayerInboxDelivery({ store, agents: agents.map(agent => ({ handle: agent.handle, agentId: `agent-${agent.handle}` })), sessionIdOf: (handle) => sessions.get(handle) }) });
     const claudeRoot = store.tasksFor("claude").find(task => task.origin === "human_typed")!;
     const codexRoot = store.tasksFor("codex").find(task => task.origin === "human_typed")!;
     const request = runtime.sendFromHandle("claude", "claude-code", { to: "codex", taskId: codexRoot.id, kind: "verification-request",
@@ -187,17 +195,37 @@ test("busy agents exchange a verification request and answer without acknowledge
       const server = servers[handle === "codex" ? 0 : 1] ?? createM9rMcpServer({ store });
       servers[handle === "codex" ? 0 : 1] = server;
       const tools = (server as unknown as { _registeredTools: Record<string, { handler(args: unknown): Promise<{ content: Array<{ text?: string }> }> }> })._registeredTools;
-      return tools[name].handler({ token: store.identityTokenFor(handle, owner.sessionIdOf(handle)!)!, ...args });
+      await waitForOwnerTurn(() => !!store.identityTokenFor(handle, sessions.get(handle)!));
+      return tools[name].handler({ token: store.identityTokenFor(handle, sessions.get(handle)!)!, ...args });
     };
+    // The "pending" delivery receipts returned by sendFromHandle above settle asynchronously
+    // into plain undelivered tasks in codex's session inbox (no durable taskId is exposed on
+    // the "pending" receipt itself). Any MCP tool call drains/marks those as shown as a
+    // side effect, so poll that non-consuming store read -- not the tool call itself -- until
+    // both teammate messages have actually landed, then call the tool exactly once.
+    const codexInbox = () => store.tasksForSession("codex", sessions.get("codex")!)
+      .filter((task) => Boolean(task.a2a) || (task.origin === "agent_initiated" && Boolean(task.replyToTaskId)));
+    await waitForOwnerTurn(() => {
+      const text = codexInbox().map((task) => task.a2a?.summary ?? task.goal).join("\n");
+      return /check the shared artifact independently/.test(text) && /saved file is on the desktop/.test(text);
+    });
+    // The "pending" receipt from sendFromHandle above never carried the real durable taskId
+    // for this message (that id only exists once the delivery settles), so resolve it from
+    // the now-settled inbox instead of trusting update.delivery.taskId.
+    const updateTaskId = codexInbox().find((task) => task.a2a?.kind === "update")!.id;
     const duringWork = JSON.stringify(await call("codex", "m9r_agents", { activeWindowMinutes: 10 }));
     assert.match(duringWork, /check the shared artifact independently/);
     assert.match(duringWork, /The saved file is on the desktop/);
     const answer = runtime.sendFromHandle("codex", "codex", { to: "claude", taskId: codexRoot.id, kind: "help-result",
       replyToMessageId: request.message.messageId, summary: "The synthetic verification is complete; here is the result", progressKind: "postcondition-verified", progressFingerprint: "artifact-checked" });
     assert.equal(answer.ok, true); if (!answer.ok) return;
-    await call("codex", "m9r_result", { taskId: codexRoot.id, summary: "Synthetic check completed", completion: { status: "completed", remainingWork: [] }, handledPeerTaskIds: [update.delivery.taskId] });
+    await call("codex", "m9r_result", { taskId: codexRoot.id, summary: "Synthetic check completed", completion: { status: "completed", remainingWork: [] }, handledPeerTaskIds: [updateTaskId] });
+    const claudeInbox = () => store.tasksForSession("claude", sessions.get("claude")!)
+      .filter((task) => Boolean(task.a2a) || (task.origin === "agent_initiated" && Boolean(task.replyToTaskId)));
+    await waitForOwnerTurn(() => /synthetic verification is complete/.test(claudeInbox().map((task) => task.a2a?.summary ?? task.goal).join("\n")));
+    const answerTaskId = claudeInbox().find((task) => task.a2a?.kind === "help-result")!.id;
     assert.match(JSON.stringify(await call("claude", "m9r_agents", { activeWindowMinutes: 10 })), /synthetic verification is complete/);
-    await call("claude", "m9r_result", { taskId: claudeRoot.id, summary: "Synthetic verification reviewed", completion: { status: "completed", remainingWork: [] }, handledPeerTaskIds: [answer.delivery.taskId] });
+    await call("claude", "m9r_result", { taskId: claudeRoot.id, summary: "Synthetic verification reviewed", completion: { status: "completed", remainingWork: [] }, handledPeerTaskIds: [answerTaskId] });
     for (const connection of connections.values()) connection.release();
     await new Promise(done => setTimeout(done, 400));
     assert.equal([...connections.values()].reduce((sum, connection) => sum + connection.sent.length, 0), 2, "one original provider turn per agent; no acknowledgement-only wakeups");
@@ -206,7 +234,9 @@ test("busy agents exchange a verification request and answer without acknowledge
   } finally {
     for (const connection of connections.values()) connection.release();
     for (const server of servers) if (server) await server.close();
-    await owner.shutdown(); rmSync(root, { recursive: true, force: true });
+    await owner.shutdown();
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    rmSync(root, { recursive: true, force: true });
   }
 });
 
@@ -218,7 +248,7 @@ test("a provider turn ending without a completion report preserves unfinished M9
   const owner = createManagedProviderOwner({ agents: [{ handle: "codex", provider: "codex", folder: root }], storeRoot: root,
     repoRoot: root, brokerPort: 0, store, env: {}, createConnection: (profile) => (gated = gatedConnection(profile)).connection });
   try {
-    assert.equal(owner.deliver("codex", goal).ok, true);
+    assert.equal((await owner.deliver("codex", goal)).ok, true);
     for (let attempt = 0; attempt < 100 && !gated?.sent.length; attempt++) await new Promise((done) => setTimeout(done, 10));
     gated!.release();
     for (let attempt = 0; attempt < 100 && store.getTask("T1")?.receipt?.state !== "uncertain"; attempt++) await new Promise((done) => setTimeout(done, 10));
@@ -252,17 +282,17 @@ test("provider turn usage reaches durable task state without claiming subscripti
       return connection;
     } });
   try {
-    assert.equal(owner.deliver("claude", "Inspect the fixture").ok, true);
+    assert.equal((await owner.deliver("claude", "Inspect the fixture")).ok, true);
     for (let attempt = 0; attempt < 100 && !store.getTask("T1")?.providerUsage; attempt++) await new Promise(done => setTimeout(done, 10));
     const usage = createLocalStore(root).getTask("T1")?.providerUsage;
     assert.equal(usage?.samples.length, 1); assert.equal(usage?.samples[0].counters?.cachedInputTokens, 100);
     assert.equal(usage?.samples[0].providerReportedCostUsd, 0);
     assert.equal(usage?.samples[0].counters?.cacheWriteInputTokens, null);
     const sample = usage!.samples[0];
-    store.recordTaskProviderUsage("T1", { ...sample, counters: { ...sample.counters!, outputTokens: 4 } });
+    await store.recordTaskProviderUsage("T1", { ...sample, counters: { ...sample.counters!, outputTokens: 4 } });
     assert.equal(store.getTask("T1")?.providerUsage?.samples.length, 1, "same dispatch updates rather than adds another charged turn");
     assert.equal(store.getTask("T1")?.providerUsage?.samples[0].counters?.outputTokens, 4);
-    for (let index = 0; index < 33; index++) store.recordTaskProviderUsage("T1", { ...sample, dispatchId: `extra-${index}`, counters: null, providerReportedCostUsd: null });
+    for (let index = 0; index < 33; index++) await store.recordTaskProviderUsage("T1", { ...sample, dispatchId: `extra-${index}`, counters: null, providerReportedCostUsd: null });
     assert.equal(store.getTask("T1")?.providerUsage?.samples.length, 32);
     assert.equal(store.getTask("T1")?.providerUsage?.droppedSamples, 2, "bounded raw history exposes lost coverage");
     assert.equal(store.getTask("T1")?.resultSummary, undefined, "usage evidence does not declare successful completion");
@@ -297,7 +327,7 @@ test("an error result is durably failed and is not counted as a first action", a
       return connection;
     } });
   try {
-    const delivery = owner.deliver("codex", "Run the assigned check.");
+    const delivery = await owner.deliver("codex", "Run the assigned check.");
     assert.equal(delivery.ok, true, JSON.stringify(delivery));
     for (let attempt = 0; attempt < 100 && store.getTask("T1")?.receipt?.state !== "failed"; attempt++) await new Promise((done) => setTimeout(done, 10));
     const task = store.getTask("T1")!;
@@ -314,7 +344,7 @@ test("an error result is durably failed and is not counted as a first action", a
 test("an A2A provider error is durably failed with build evidence, not left as accepted", async () => {
   const root = mkdtempSync(join(tmpdir(), "m9r-owner-room-error-"));
   const store = createLocalStore(root);
-  const task = store.addTask({ from: "web-codex", to: "claude", goal: "Calculate and report the result.", origin: "agent_initiated", idempotencyKey: "room-error" }).task;
+  const task = (await store.addTask({ from: "web-codex", to: "claude", goal: "Calculate and report the result.", origin: "agent_initiated", idempotencyKey: "room-error" })).task;
   const events: unknown[] = [];
   const owner = createManagedProviderOwner({
     agents: [{ handle: "claude", provider: "claude-code", folder: root }], storeRoot: root,
@@ -343,7 +373,7 @@ test("an A2A provider error is durably failed with build evidence, not left as a
     },
   });
   try {
-    assert.equal(owner.deliver("claude", "Run the assigned check.", task.id).ok, true);
+    assert.equal((await owner.deliver("claude", "Run the assigned check.", task.id)).ok, true);
     for (let attempt = 0; attempt < 100 && store.getTask(task.id)?.receipt?.state !== "failed"; attempt++) await new Promise((done) => setTimeout(done, 10));
     const failed = store.getTask(task.id)!;
     assert.equal(failed.receipt?.state, "failed", JSON.stringify({ failed, events }));
@@ -390,7 +420,7 @@ test("a task driven entirely through the structured computer-use tools is never 
       return connection;
     } });
   try {
-    assert.equal(owner.deliver("codex", "Draw and save a snowman.").ok, true);
+    assert.equal((await owner.deliver("codex", "Draw and save a snowman.")).ok, true);
     for (let attempt = 0; attempt < 100 && store.getTask("T1")?.receipt?.state !== "completed"; attempt++) await new Promise((done) => setTimeout(done, 10));
     const resultEvent = events.find((event): event is { kind: string; text?: string } =>
       typeof event === "object" && event !== null && (event as { kind?: string }).kind === "result") as { text?: string } | undefined;
@@ -441,7 +471,7 @@ test("a result turn with no tool calls of its own is not flagged unverified when
       return connection;
     } });
   try {
-    assert.equal(owner.deliver("codex", "Type into the sticky note.").ok, true);
+    assert.equal((await owner.deliver("codex", "Type into the sticky note.")).ok, true);
     for (let attempt = 0; attempt < 100 && store.getTask("T1")?.receipt?.state !== "uncertain"; attempt++) await new Promise((done) => setTimeout(done, 10));
     const resultEvent = events.find((event): event is { kind: string; text?: string } =>
       typeof event === "object" && event !== null && (event as { kind?: string }).kind === "result") as { text?: string } | undefined;
@@ -495,7 +525,7 @@ test("a task that hit an unresolved action error but still self-reports complete
       return connection;
     } });
   try {
-    assert.equal(owner.deliver("codex", "Draw and save a snowman.").ok, true);
+    assert.equal((await owner.deliver("codex", "Draw and save a snowman.")).ok, true);
     for (let attempt = 0; attempt < 100 && store.getTask("T1")?.receipt?.state !== "completed"; attempt++) await new Promise((done) => setTimeout(done, 10));
     const resultEvent = events.find((event): event is { kind: string; text?: string } =>
       typeof event === "object" && event !== null && (event as { kind?: string }).kind === "result") as { text?: string } | undefined;
@@ -554,16 +584,16 @@ test("managed provider bridge returns A2A results to the pinned sender session",
   };
   try {
     assert.deepEqual((await owner.start()).failures, []);
-    const request = store.addTask({
+    const request = (await store.addTask({
       from: "claude", to: "codex", goal: "Check the value and return it.", origin: "agent_initiated",
       fromSession: sessions.get("claude"), targetSession: sessions.get("codex"),
       standingRuleApplies: true, idempotencyKey: "managed-a2a-roundtrip",
-    }).task;
-    store.setDelivery(request.id, { state: "deferred" });
+    })).task;
+    await store.setDelivery(request.id, { state: "deferred" });
     await waitFor(() => !!store.getTask(request.id)?.deliveredAt, "the incoming teammate request to reach Codex");
     assert.match(prompts.get("codex")?.join("\n") ?? "", new RegExp(request.id));
 
-    const recorded = store.recordTaskResult(tokens.get("codex")!, request.id, "The value is 42.", {
+    const recorded = await store.recordTaskResult(tokens.get("codex")!, request.id, "The value is 42.", {
       status: "completed", remainingWork: [],
     });
     assert.equal(recorded.ok, true);
@@ -577,12 +607,12 @@ test("managed provider bridge returns A2A results to the pinned sender session",
       "answer presentation is recorded only after the exact pinned sender receives it");
     assert.equal(store.getTask(recorded.answerTaskId!)?.deliveredSession, sessions.get("claude"));
 
-    const wrongSession = store.addTask({
+    const wrongSession = (await store.addTask({
       from: "codex", to: "claude", goal: "Do not deliver to another session.", origin: "agent_initiated",
       fromSession: sessions.get("codex"), targetSession: "inactive-claude-session",
       standingRuleApplies: true, idempotencyKey: "managed-a2a-wrong-session",
-    }).task;
-    store.setDelivery(wrongSession.id, { state: "deferred" });
+    })).task;
+    await store.setDelivery(wrongSession.id, { state: "deferred" });
     await new Promise((resolve) => setTimeout(resolve, 350));
     assert.equal(store.getTask(wrongSession.id)?.deliveredAt, undefined,
       "a targeted teammate task waits instead of spilling into a different provider session");
@@ -603,15 +633,15 @@ test("an informational teammate update reaches the managed provider once with it
     const fullText = `I'm preparing the document. ${"The handoff will follow once the first part is ready. ".repeat(7)}`;
     const excerpt = `${fullText.slice(0, 277)}...`;
     const details = { messageText: fullText, artifact: "shared document" };
-    const candidate = store.addTask({ from: "codex", to: "claude", origin: "agent_initiated", standingRuleApplies: true,
+    const candidate = (await store.addTask({ from: "codex", to: "claude", origin: "agent_initiated", standingRuleApplies: true,
       fromSession: sessions.get("codex"), targetSession: sessions.get("claude"), idempotencyKey: "human-update",
       goal: `[M9R team conversation conversation-one; task T90; message message-one; kind update] @codex: ${excerpt}\nStructured details: ${JSON.stringify(details)}`,
       a2a: { taskId: "T90", conversationId: "conversation-one", messageId: "message-one", senderAgentId: "agent-codex",
         recipientAgentId: "agent-claude", replyDepth: 0, kind: "update", summary: excerpt,
         wireMessage: { schemaVersion: 1, runId: "run-one", branchId: "branch-codex", agentId: "agent-codex", taskId: "T90",
           conversationId: "conversation-one", messageId: "message-one", recipient: { kind: "agent", agentId: "agent-claude" },
-          kind: "update", priority: "normal", idempotencyKey: "human-update", createdAt: Date.now(), summary: excerpt, details, replyDepth: 0 } } }).task;
-    store.setDelivery(candidate.id, { state: "deferred" });
+          kind: "update", priority: "normal", idempotencyKey: "human-update", createdAt: Date.now(), summary: excerpt, details, replyDepth: 0 } } })).task;
+    await store.setDelivery(candidate.id, { state: "deferred" });
     for (let attempt = 0; attempt < 200 && !connections.get("claude")?.sent.length; attempt++) await new Promise(done => setTimeout(done, 10));
     const prompt = connections.get("claude")?.sent[0]?.prompt ?? "";
     assert.match(prompt, new RegExp(candidate.id));
@@ -621,12 +651,12 @@ test("an informational teammate update reaches the managed provider once with it
     assert.match(prompt, /shared task: T90/);
     assert.match(prompt, /message: message-one/);
     assert.match(prompt, /no reply is required/i);
-    const legacy = store.addTask({ from: "codex", to: "claude", origin: "agent_initiated", standingRuleApplies: true,
+    const legacy = (await store.addTask({ from: "codex", to: "claude", origin: "agent_initiated", standingRuleApplies: true,
       fromSession: sessions.get("codex"), targetSession: sessions.get("claude"), idempotencyKey: "legacy-message",
       goal: "Legacy full text with context that is absent from the short summary.",
       a2a: { taskId: "T90", conversationId: "conversation-one", messageId: "legacy-message", senderAgentId: "agent-codex",
-        recipientAgentId: "agent-claude", replyDepth: 0, kind: "delegate", summary: "Legacy short summary" } }).task;
-    store.setDelivery(legacy.id, { state: "deferred" });
+        recipientAgentId: "agent-claude", replyDepth: 0, kind: "delegate", summary: "Legacy short summary" } })).task;
+    await store.setDelivery(legacy.id, { state: "deferred" });
     for (let attempt = 0; attempt < 200 && (connections.get("claude")?.sent.length ?? 0) < 2; attempt++) await new Promise(done => setTimeout(done, 10));
     const legacyPrompt = connections.get("claude")?.sent[1]?.prompt ?? "";
     assert.match(legacyPrompt, /Legacy full text with context that is absent from the short summary/,
@@ -694,13 +724,13 @@ test("a teammate message between two already-authenticated managed sessions is d
     // approval "pending", exactly the shape produced when a sender session is
     // carrying more than one open task and delegationParentFor finds no single
     // unambiguous parent to inherit approval from.
-    const pending = store.addTask({
+    const pending = (await store.addTask({
       from: "codex", to: "claude", goal: "Wrote the first half; your turn to finish it.", origin: "agent_initiated",
       fromSession: sessions.get("codex"), targetSession: sessions.get("claude"),
       idempotencyKey: "managed-a2a-pending-promote",
-    }).task;
+    })).task;
     assert.equal(pending.approval, "pending", "this fixture must reproduce the exact pending shape seen live");
-    store.setDelivery(pending.id, { state: "deferred" });
+    await store.setDelivery(pending.id, { state: "deferred" });
 
     await waitFor(() => !!store.getTask(pending.id)?.deliveredAt, "the pending teammate message to be delivered to Claude");
     assert.equal(store.getTask(pending.id)?.approval, "approved", "bridgeOnce promoted the pending candidate instead of leaving it stuck");
@@ -808,18 +838,28 @@ test("explicit new work gets its own context and leaves the prior paused work in
   const owner = createManagedProviderOwner({ agents: [{ handle: "codex", provider: "codex", folder: root }], storeRoot: root,
     repoRoot: root, brokerPort: 0, store, env: {}, createConnection: (profile) => (gated = gatedConnection(profile)).connection });
   try {
-    owner.deliver("codex", "Inspect the report.");
+    const firstDeliver = owner.deliver("codex", "Inspect the report.");
     for (let attempt = 0; attempt < 100 && !gated?.sent.length; attempt++) await new Promise((done) => setTimeout(done, 10));
     owner.stop("codex"); gated!.release();
+    await firstDeliver;
     for (let attempt = 0; attempt < 100 && owner.snapshot()[0]?.status === "working"; attempt++) await new Promise((done) => setTimeout(done, 10));
+    // The pause flag (and the derived "idle" status above) flips synchronously, but the
+    // paused provider turn's own runTask() generator is still draining asynchronously --
+    // it only clears the owner's internal "active" bookkeeping for this connection once
+    // that finishes. deliver() reads that same bookkeeping to decide whether this is a
+    // fresh dispatch or a follow-up queued behind still-active work, so wait for the
+    // turn's own completion bookkeeping (recorded right before that bookkeeping clears)
+    // before starting the second turn.
+    await waitForOwnerTurn(() => (store.getTask("T1")?.stageTiming ?? []).some((event) => event.phase === "completion"));
     gated!.holdOpen();
-    owner.deliver("codex", "New task: inspect another document.");
+    const secondDeliver = owner.deliver("codex", "New task: inspect another document.");
     for (let attempt = 0; attempt < 100 && gated!.sent.length < 2; attempt++) await new Promise((done) => setTimeout(done, 10));
-    assert.equal(store.getTask("T2")?.logicalContext?.workId, "T2");
+    await secondDeliver;
+    await waitForOwnerTurn(() => store.getTask("T2")?.logicalContext?.workId === "T2");
     assert.equal(store.getTask("T2")?.logicalContext?.control, "new-task");
     assert.equal(store.getTask("T1")?.receipt?.state, "paused");
     gated!.release();
-  } finally { await owner.shutdown(); rmSync(root, { recursive: true, force: true }); }
+  } finally { await owner.shutdown(); await new Promise((resolve) => setTimeout(resolve, 20)); rmSync(root, { recursive: true, force: true }); }
 });
 
 test("stopping an agent drops its queued follow-up, so the very next message runs instead of a stale one", async () => {
@@ -886,22 +926,23 @@ test("explicit resume starts a new turn with durable M9R context and no provider
   const root = mkdtempSync(join(tmpdir(), "m9r-owner-resume-"));
   const store = createLocalStore(root);
   let gated: ReturnType<typeof gatedConnection> | undefined;
+  let codexSession: string | undefined;
   const owner = createManagedProviderOwner({
     agents: [{ handle: "codex", provider: "codex", folder: root }], storeRoot: root,
     repoRoot: root, brokerPort: 0, store, env: {},
-    createConnection: (profile) => (gated = gatedConnection(profile)).connection,
+    createConnection: (profile, context) => { codexSession = context.sessionId; return (gated = gatedConnection(profile)).connection; },
   });
   try {
-    assert.equal(owner.deliver("codex", "Inspect the report before changing anything.").ok, true);
-    await new Promise((resolve) => setTimeout(resolve, 20));
-    const token = store.identityTokenFor("codex", owner.sessionIdOf("codex")!)!;
-    store.saveWorkingContext(token, "T1", 0, { decisions: ["Keep the original report"], currentEditor: "codex", artifacts: [],
+    assert.equal((await owner.deliver("codex", "Inspect the report before changing anything.")).ok, true);
+    await waitForOwnerTurn(() => !!store.getTask("T1")?.deliveredAt);
+    const token = store.identityTokenFor("codex", codexSession!)!;
+    await store.saveWorkingContext(token, "T1", 0, { decisions: ["Keep the original report"], currentEditor: "codex", artifacts: [],
       observedState: [{ summary: "Report contents unknown", outcome: "unknown", evidence: null }], unresolved: ["Read report"], nextStep: "Inspect report contents" });
     owner.stop("codex");
     gated!.release();
     await new Promise((resolve) => setTimeout(resolve, 20));
     gated!.holdOpen();
-    assert.equal(owner.resume?.("codex"), true);
+    assert.equal(await owner.resume?.("codex"), true);
     await new Promise((resolve) => setTimeout(resolve, 20));
     const resumed = store.getTask("T2");
     assert.equal(resumed?.logicalContext?.workId, "T1");
@@ -922,21 +963,22 @@ test("a checkpointless provider continuation receives its own bounded team histo
   const root = mkdtempSync(join(tmpdir(), "m9r-owner-checkpointless-"));
   const store = createLocalStore(root);
   let gated: ReturnType<typeof gatedConnection> | undefined;
+  let codexSession: string | undefined;
   const owner = createManagedProviderOwner({ agents: [{ handle: "codex", provider: "codex", folder: root }], storeRoot: root,
-    repoRoot: root, brokerPort: 0, store, env: {}, createConnection: profile => (gated = gatedConnection(profile)).connection });
+    repoRoot: root, brokerPort: 0, store, env: {}, createConnection: (profile, context) => { codexSession = context.sessionId; return (gated = gatedConnection(profile)).connection; } });
   try {
-    assert.equal(owner.deliver("codex", "Work together on one document.").ok, true);
+    assert.equal((await owner.deliver("codex", "Work together on one document.")).ok, true);
     for (let attempt = 0; attempt < 100 && !gated?.sent.length; attempt++) await new Promise(done => setTimeout(done, 10));
     assert.ok(gated?.sent.length);
-    const session = owner.sessionIdOf("codex")!;
+    const session = codexSession!;
     const original = store.getTask("T1")!;
-    store.addTask({ from: "codex", to: "claude", goal: "I will wait for your handoff", origin: "agent_initiated",
+    await store.addTask({ from: "codex", to: "claude", goal: "I will wait for your handoff", origin: "agent_initiated",
       standingRuleApplies: true, fromSession: session, targetSession: "claude-session", replyToTaskId: original.id, idempotencyKey: "prior-note" });
     owner.stop("codex");
     gated!.release();
     for (let attempt = 0; attempt < 100 && store.getTask(original.id)?.receipt?.state !== "paused"; attempt++) await new Promise(done => setTimeout(done, 10));
     gated!.holdOpen();
-    assert.equal(owner.resume?.("codex"), true);
+    assert.equal(await owner.resume?.("codex"), true);
     for (let attempt = 0; attempt < 100 && gated!.sent.length < 2; attempt++) await new Promise(done => setTimeout(done, 10));
     assert.equal(gated!.sent.length, 2);
     assert.match(gated!.sent[1].prompt, /I will wait for your handoff/);
@@ -982,7 +1024,7 @@ test("a mid-turn gap between two tool calls is recorded, not left as silence ind
     },
   });
   try {
-    assert.equal(owner.deliver("codex", "Read the file, then update it.").ok, true);
+    assert.equal((await owner.deliver("codex", "Read the file, then update it.")).ok, true);
     for (let attempt = 0; attempt < 200 && store.getTask("T1")?.receipt?.state !== "uncertain"; attempt++) await new Promise((done) => setTimeout(done, 10));
     const task = store.getTask("T1")!;
     const thinkEvents = task.stageTiming?.filter((event) => event.phase === "provider-tool-event-gap") ?? [];

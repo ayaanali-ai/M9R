@@ -230,10 +230,10 @@ export async function reconcileProviderSessions(
   let exactBinding: ConnectionBinding | undefined;
   for (const session of sessions) {
     try {
-      const binding = store.reconcileLiveProviderConnection({
+      const binding = await store.reconcileLiveProviderConnection({
         ...session,
       });
-      const identity = binding ? store.verifyConnectionBinding(binding.bindingId) : null;
+      const identity = binding ? await store.verifyConnectionBinding(binding.bindingId) : null;
       if (identity
         && identity.sessionId === session.sessionId
         && identity.provider.toLowerCase() === session.provider.toLowerCase()) {

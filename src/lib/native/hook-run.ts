@@ -135,7 +135,7 @@ export async function runHookRequest(req: HookRequest, runnerEntry: string, base
     prompt: input.prompt,
     timeoutMs: 2_000,
   });
-  const result = handleHookEvent(input, {
+  const result = await handleHookEvent(input, {
     provider: req.provider,
     store,
     // Hooks are short-lived children of the provider host. Bind the private

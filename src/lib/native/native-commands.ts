@@ -824,7 +824,7 @@ export async function runSend(io: NativeIo, input: { to: string; text: string; f
         && !isWindowsSystemCwd(configured.projectRoot)) taskCwd = configured.projectRoot;
     } catch { /* no owner-configured project: keep the existing unscoped route */ }
   }
-  const { task, created } = store.addTask({ from: input.from ?? (human ? "you" : "agent"), to: handleForProvider(to), goal: input.text, origin: human ? "human_typed" : "agent_initiated", ...(taskCwd ? { cwd: taskCwd } : {}), idempotencyKey: input.key ?? randomUUID() });
+  const { task, created } = await store.addTask({ from: input.from ?? (human ? "you" : "agent"), to: handleForProvider(to), goal: input.text, origin: human ? "human_typed" : "agent_initiated", ...(taskCwd ? { cwd: taskCwd } : {}), idempotencyKey: input.key ?? randomUUID() });
   if (task.approval === "pending") {
     io.out(`Task ${task.id} to @${task.to} is waiting for the user's approval; nothing was delivered.`);
     io.out(`Tell the user to run: m9r-cli approve ${task.id}${isProtectedAction(task.goal) ? "  (it looks like a protected action, so a standing rule would not cover it)" : ""}`);
@@ -834,7 +834,7 @@ export async function runSend(io: NativeIo, input: { to: string; text: string; f
   // pump. It is written at task creation time, so enabling a new adapter can
   // never resurrect an older task that predates that hand-off.
   if (created && canQueue(task)) {
-    store.setDelivery(task.id, { state: "deferred" });
+    await store.setDelivery(task.id, { state: "deferred" });
   }
   const ownerTask = created && task.origin === "human_typed" && task.from === "you";
   const ownerPipe = ownerTask ? ownerPipePath(nativePaths(io).m9r) : undefined;
@@ -1026,7 +1026,7 @@ export async function runNote(io: NativeIo, text: string): Promise<number> {
   if (!folder) {
     try { folder = (JSON.parse(readFileSync(join(root, "broker-autostart.json"), "utf8").replace(/^﻿/, "")) as { projectRoot?: string }).projectRoot; } catch { /* no marker: fall back to the folder the command ran in */ }
   }
-  const result = createPageNotesStore(root).append({ room: projectRoomId(folder || io.cwd || process.cwd()), agent: "you", text: note, source: "agent" });
+  const result = await createPageNotesStore(root).append({ room: projectRoomId(folder || io.cwd || process.cwd()), agent: "you", text: note, source: "agent" });
   if (!result.ok) { io.err(result.error); return 1; }
   const sent = await pushCloudNote(root, note);
   io.out(sent.ok ? "Saved to shared memory and to your team's dashboard." : loadCloudConfig(root) ? `Saved here. The dashboard copy did not go through: ${sent.error}.` : "Saved to shared memory.");

@@ -12,8 +12,8 @@ test("m9r_memory is real, shared cross-agent memory -- not a fake/placeholder su
   const root = mkdtempSync(join(tmpdir(), "m9r-memory-mcp-"));
   try {
     const local = createLocalStore(root);
-    const codex = local.issueIdentity("codex", "codex", "session-codex");
-    const claude = local.issueIdentity("claude-code", "claude-code", "session-claude");
+    const codex = await local.issueIdentity("codex", "codex", "session-codex");
+    const claude = await local.issueIdentity("claude-code", "claude-code", "session-claude");
     const server = createM9rMcpServer({ store: local });
     const tool = (server as unknown as ToolServer)._registeredTools.m9r_memory;
     assert.ok(tool, "m9r_memory is registered");
@@ -65,8 +65,8 @@ test("m9r_memory's relate/relationship actions build pair history regardless of 
   const root = mkdtempSync(join(tmpdir(), "m9r-memory-mcp-"));
   try {
     const local = createLocalStore(root);
-    const codex = local.issueIdentity("codex", "codex", "session-codex");
-    const claude = local.issueIdentity("claude-code", "claude-code", "session-claude");
+    const codex = await local.issueIdentity("codex", "codex", "session-codex");
+    const claude = await local.issueIdentity("claude-code", "claude-code", "session-claude");
     const server = createM9rMcpServer({ store: local });
     const tool = (server as unknown as ToolServer)._registeredTools.m9r_memory;
     const call = (args: unknown) => tool.handler(args);
@@ -100,7 +100,7 @@ test("m9r_memory refuses invalid identity and empty text", async () => {
     const tool = (server as unknown as ToolServer)._registeredTools.m9r_memory;
     assert.ok(tool);
     await assert.rejects(tool.handler({ token: "invalid", action: "list" }), /could not verify this agent connection/);
-    const token = createLocalStore(root).issueIdentity("codex", "codex", "s").token;
+    const token = (await createLocalStore(root).issueIdentity("codex", "codex", "s")).token;
     const response = await tool.handler({ token, action: "add" });
     assert.equal(response.isError, true);
     assert.match(response.content[0].text, /text is required/);

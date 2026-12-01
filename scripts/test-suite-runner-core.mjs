@@ -10,6 +10,7 @@ export const NATIVE_TEST_FILES = Object.freeze([
   "native-hook-server.test.ts", "live-session-core.test.ts", "mcp-inbox.test.ts",
   "multiplayer-runtime.test.ts", "multiplayer-dispatch-fence.test.ts", "multiplayer-cursor-chatter.test.ts",
   "cua-stage-driver.test.ts", "windows-desktop-stage.test.ts", "task-stage-actions.test.ts",
+  "page-notes-store.test.ts", "process-tree-termination.test.ts",
 ]);
 
 export function requireNativeReleaseCoverage(files) {

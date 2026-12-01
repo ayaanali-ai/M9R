@@ -153,8 +153,8 @@ test("foreground denial, timeout and cancellation remove the real broker approva
 
 test("task service gates focus and new-process launch while semantic observation remains available", async () => {
   const root = mkdtempSync(join(tmpdir(), "m9r-work-stage-"));
-  const store = createLocalStore(root); const identity = store.issueIdentity("codex", "codex", "s1");
-  const task = store.addTask({ from: "you", to: "codex", targetSession: "s1", goal: "Use the app", origin: "human_typed", idempotencyKey: "one" }).task;
+  const store = createLocalStore(root); const identity = await store.issueIdentity("codex", "codex", "s1");
+  const task = (await store.addTask({ from: "you", to: "codex", targetSession: "s1", goal: "Use the app", origin: "human_typed", idempotencyKey: "one" })).task;
   const calls: string[] = []; let accepted = false; let promptCount = 0;
   let revokeAfterSpawn = false; let launchRevoked = false;
   const marker = join(root, "test-owned-launch.pid");

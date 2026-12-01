@@ -9,6 +9,17 @@ import { createLocalStore } from "../src/lib/native/local-store";
 import { renderA2AConversation } from "../src/lib/native/inbox-core";
 import { applyAgentMcpStoreMutation } from "../src/lib/native/web-broker-server";
 
+/** Delivery now resolves asynchronously (local-store's addTask is async); poll the runtime's receipt until it settles past "pending". */
+async function settledDelivery(runtime: ReturnType<typeof createMultiplayerRuntime>, messageId: string, timeoutMs = 5000) {
+  const deadline = Date.now() + timeoutMs;
+  for (;;) {
+    const receipt = runtime.deliveryFor(messageId);
+    if (receipt && receipt.state !== "pending") return receipt;
+    if (Date.now() > deadline) throw new Error(`delivery for ${messageId} did not settle in time (last state: ${receipt?.state})`);
+    await new Promise((resolve) => setTimeout(resolve, 5));
+  }
+}
+
 const roster = {
   runId: "run-runtime",
   agents: [
@@ -59,20 +70,20 @@ test("informational updates retain the existing no-progress and recovery guards"
   assert.equal(delivered.length, 1);
 });
 
-test("both delivered broadcast recipients start one durable conversation without weakening root and reply guards", () => {
+test("both delivered broadcast recipients start one durable conversation without weakening root and reply guards", async () => {
   const root = mkdtempSync(join(tmpdir(), "m9r-broadcast-conversation-"));
   try {
     const store = createLocalStore(root);
     const claudeIdentity = { handle: "claude", provider: "claude-code", sessionId: "claude-session" };
     const codexIdentity = { handle: "codex", provider: "codex", sessionId: "codex-session" };
-    const claudeToken = store.issueIdentity(claudeIdentity.handle, claudeIdentity.provider, claudeIdentity.sessionId).token;
-    const codexToken = store.issueIdentity(codexIdentity.handle, codexIdentity.provider, codexIdentity.sessionId).token;
-    const claude = store.addTask({ from: "you", to: "claude", goal: "Work together", origin: "human_typed", broadcastId: "shared", idempotencyKey: "claude" }).task;
-    const codex = store.addTask({ from: "you", to: "codex", goal: "Work together", origin: "human_typed", broadcastId: "shared", idempotencyKey: "codex" }).task;
+    const claudeToken = (await store.issueIdentity(claudeIdentity.handle, claudeIdentity.provider, claudeIdentity.sessionId)).token;
+    const codexToken = (await store.issueIdentity(codexIdentity.handle, codexIdentity.provider, codexIdentity.sessionId)).token;
+    const claude = (await store.addTask({ from: "you", to: "claude", goal: "Work together", origin: "human_typed", broadcastId: "shared", idempotencyKey: "claude" })).task;
+    const codex = (await store.addTask({ from: "you", to: "codex", goal: "Work together", origin: "human_typed", broadcastId: "shared", idempotencyKey: "codex" })).task;
     assert.equal(sharedBroadcastRoot(store.snapshot().tasks, claude.id, claudeIdentity, "codex"), undefined,
       "an undelivered owner task cannot be used to join a shared conversation");
-    store.markDelivered([claude.id], claudeIdentity.sessionId);
-    store.markDelivered([codex.id], codexIdentity.sessionId);
+    await store.markDelivered([claude.id], claudeIdentity.sessionId);
+    await store.markDelivered([codex.id], codexIdentity.sessionId);
     const delivery = createMultiplayerInboxDelivery({ store, agents: roster.agents.map(agent => ({ handle: agent.handle!, agentId: agent.agentId })),
       sessionIdOf: handle => handle === "claude" ? claudeIdentity.sessionId : codexIdentity.sessionId });
     const makeRuntime = () => createMultiplayerRuntime({ roster, delivery,
@@ -86,8 +97,8 @@ test("both delivered broadcast recipients start one durable conversation without
     const runtime = makeRuntime();
     const throughBroker = (token: string, message: typeof firstInput | typeof secondInput) =>
       applyAgentMcpStoreMutation(store, { action: "a2a", token, ...message }, runtime);
-    const firstResponse = throughBroker(claudeToken, firstInput);
-    const secondResponse = throughBroker(codexToken, secondInput);
+    const firstResponse = await throughBroker(claudeToken, firstInput);
+    const secondResponse = await throughBroker(codexToken, secondInput);
     assert.equal(firstResponse.status, 200);
     assert.equal(secondResponse.status, 200);
     const first = firstResponse.body as Extract<ReturnType<typeof runtime.send>, { ok: true }>;
@@ -96,7 +107,9 @@ test("both delivered broadcast recipients start one durable conversation without
     assert.equal(first.message.conversationId, second.message.conversationId);
     assert.equal(first.message.taskId, claude.id);
     assert.equal(second.message.taskId, claude.id);
-    assert.notEqual(first.delivery.taskId, second.delivery.taskId);
+    const firstSettled = await settledDelivery(runtime, first.message.messageId);
+    const secondSettled = await settledDelivery(runtime, second.message.messageId);
+    assert.notEqual(firstSettled.taskId, secondSettled.taskId);
     const third = runtime.send(codexIdentity, { ...secondInput, summary: "Another unrelated root", idempotencyKey: "third" });
     assert.equal(third.ok, false, "a participant cannot reset the thread by repeatedly starting roots");
     const restarted = makeRuntime();
@@ -121,9 +134,9 @@ test("both delivered broadcast recipients start one durable conversation without
       ? { ...task, a2a: { ...task.a2a, taskId: codex.id } } : task);
     assert.equal(sharedBroadcastRoot(legacy, codex.id, codexIdentity, "claude"), undefined,
       "a preexisting thread rooted at the other task is not silently migrated");
-    const other = store.addTask({ from: "you", to: "claude", goal: "Unrelated work", origin: "human_typed",
-      broadcastId: "other-broadcast", idempotencyKey: "unrelated" }).task;
-    store.markDelivered([other.id], claudeIdentity.sessionId);
+    const other = (await store.addTask({ from: "you", to: "claude", goal: "Unrelated work", origin: "human_typed",
+      broadcastId: "other-broadcast", idempotencyKey: "unrelated" })).task;
+    await store.markDelivered([other.id], claudeIdentity.sessionId);
     assert.equal(sharedBroadcastRoot(store.snapshot().tasks, other.id, claudeIdentity, "codex"), undefined,
       "an agent from another broadcast cannot be joined to this workflow");
   } finally { rmSync(root, { recursive: true, force: true }); }
@@ -351,11 +364,11 @@ test("legacy taskless messages can only continue through an exact known parent",
   assert.equal(newRoot.ok, false);
 });
 
-test("owner broker queues one durable peer conversation item and returns its real task id", () => {
+test("owner broker queues one durable peer conversation item and returns its real task id", async () => {
   const root = mkdtempSync(join(tmpdir(), "m9r-a2a-owner-"));
   const store = createLocalStore(root);
-  const identity = store.issueIdentity("codex", "codex", "codex-session");
-  const claudeIdentity = store.issueIdentity("claude", "claude-code", "claude-session");
+  const identity = await store.issueIdentity("codex", "codex", "codex-session");
+  const claudeIdentity = await store.issueIdentity("claude", "claude-code", "claude-session");
   let deliveryCount = 0;
   const inboxDelivery = createMultiplayerInboxDelivery({
     store,
@@ -383,14 +396,15 @@ test("owner broker queues one durable peer conversation item and returns its rea
       progressFingerprint: "owner-observed-1",
       progressKind: "observation",
     } as const;
-    const first = applyAgentMcpStoreMutation(store, input, runtime);
+    const first = await applyAgentMcpStoreMutation(store, input, runtime);
     assert.equal(first.status, 200);
     assert.equal(first.body.ok, true);
     assert.equal(first.body.duplicate, false);
     assert.deepEqual(first.body.recipientAgentIds, ["agent-claude"]);
     assert.equal(typeof (first.body.message as { messageId?: unknown } | undefined)?.messageId, "string");
-    assert.equal(first.body.taskId, "T1");
-    assert.deepEqual(first.body.delivery, { state: "queued", taskId: "T1", created: true });
+    const firstMessageId = (first.body.message as { messageId: string }).messageId;
+    const firstDelivery = await settledDelivery(runtime, firstMessageId);
+    assert.deepEqual(firstDelivery, { state: "queued", taskId: "T1", created: true });
     const stored = store.getTask("T1");
     assert.equal(stored?.coordination?.intent, "message");
     assert.equal(stored?.a2a?.conversationId, (first.body.message as { conversationId: string }).conversationId);
@@ -399,7 +413,7 @@ test("owner broker queues one durable peer conversation item and returns its rea
     assert.equal(stored?.delivery?.state, "deferred");
     assert.equal(stored?.a2a?.wireMessage?.details?.verified, true);
 
-    const claim = applyAgentMcpStoreMutation(store, {
+    const claim = await applyAgentMcpStoreMutation(store, {
       action: "claim_work",
       token: identity.token,
       taskId: "task-owner-1",
@@ -409,7 +423,7 @@ test("owner broker queues one durable peer conversation item and returns its rea
     }, runtime);
     assert.equal(claim.status, 200);
     assert.equal((claim.body.context as { assignments: Array<{ agentId: string; status: string }> }).assignments[0]?.agentId, "agent-codex");
-    const conflictingClaim = applyAgentMcpStoreMutation(store, {
+    const conflictingClaim = await applyAgentMcpStoreMutation(store, {
       action: "claim_work",
       token: claudeIdentity.token,
       taskId: "task-owner-1",
@@ -418,13 +432,13 @@ test("owner broker queues one durable peer conversation item and returns its rea
       summary: "Verify the same owner broker sidecar.",
     }, runtime);
     assert.equal(conflictingClaim.status, 409);
-    const sharedState = applyAgentMcpStoreMutation(store, { action: "task_state", token: claudeIdentity.token, taskId: "task-owner-1" }, runtime);
+    const sharedState = await applyAgentMcpStoreMutation(store, { action: "task_state", token: claudeIdentity.token, taskId: "task-owner-1" }, runtime);
     assert.equal(sharedState.status, 200);
     assert.equal((sharedState.body.context as { assignments: Array<{ assignmentId: string }> }).assignments[0]?.assignmentId, "sidecar-claim-1");
-    const replayed = inboxDelivery(first.body.message as import("../src/lib/native/multiplayer-contract").A2AMessage);
+    const replayed = await inboxDelivery(first.body.message as import("../src/lib/native/multiplayer-contract").A2AMessage);
     assert.deepEqual(replayed, { ok: true, taskId: "T1", created: false, state: "already-present" });
     const firstMessage = first.body.message as { messageId: string; conversationId: string };
-    const reply = applyAgentMcpStoreMutation(store, {
+    const reply = await applyAgentMcpStoreMutation(store, {
       action: "a2a",
       token: claudeIdentity.token,
       to: "codex",
@@ -437,8 +451,10 @@ test("owner broker queues one durable peer conversation item and returns its rea
       progressKind: "postcondition-verified",
     }, runtime);
     assert.equal(reply.status, 200);
-    assert.equal(reply.body.delivery?.state, "queued");
-    assert.equal(reply.body.taskId, "T2");
+    const replyMessageId = (reply.body.message as { messageId: string }).messageId;
+    const replyDelivery = await settledDelivery(runtime, replyMessageId);
+    assert.equal(replyDelivery.state, "queued");
+    assert.equal(replyDelivery.taskId, "T2");
     assert.equal(store.getTask("T2")?.fromSession, "claude-session");
     assert.equal(store.getTask("T2")?.a2a?.replyToMessageId, firstMessage.messageId);
     const claudeTranscript = renderA2AConversation(store.snapshot().tasks, stored!.a2a!.conversationId, { handle: "claude", sessionId: "claude-session" });
@@ -450,7 +466,7 @@ test("owner broker queues one durable peer conversation item and returns its rea
     assert.match(codexTranscript.text, /I verified the sidecar/);
     assert.equal(renderA2AConversation(store.snapshot().tasks, stored!.a2a!.conversationId, { handle: "opencode", sessionId: "opencode-session" }).count, 0);
 
-    const completedWork = applyAgentMcpStoreMutation(store, {
+    const completedWork = await applyAgentMcpStoreMutation(store, {
       action: "complete_work",
       token: identity.token,
       taskId: "task-owner-1",
@@ -458,7 +474,7 @@ test("owner broker queues one durable peer conversation item and returns its rea
     }, runtime);
     assert.equal(completedWork.status, 200);
     assert.equal((completedWork.body.context as { assignments: Array<{ status: string }> }).assignments[0]?.status, "completed");
-    const wrongOwnerRelease = applyAgentMcpStoreMutation(store, {
+    const wrongOwnerRelease = await applyAgentMcpStoreMutation(store, {
       action: "release_work",
       token: claudeIdentity.token,
       taskId: "task-owner-1",
@@ -466,7 +482,7 @@ test("owner broker queues one durable peer conversation item and returns its rea
     }, runtime);
     assert.equal(wrongOwnerRelease.status, 409);
 
-    const duplicate = applyAgentMcpStoreMutation(store, input, runtime);
+    const duplicate = await applyAgentMcpStoreMutation(store, input, runtime);
     assert.equal(duplicate.status, 200);
     assert.equal(duplicate.body.duplicate, true);
     assert.equal(duplicate.body.messageId, first.body.messageId);
@@ -512,7 +528,8 @@ test("owner broker queues one durable peer conversation item and returns its rea
     if (retryAfterRestart.ok) {
       assert.equal(retryAfterRestart.duplicate, true);
       assert.equal(retryAfterRestart.message.messageId, first.body.messageId);
-      assert.deepEqual(retryAfterRestart.delivery, { state: "already-present", taskId: "T1", created: false });
+      const retryDelivery = await settledDelivery(restoredRuntime, retryAfterRestart.message.messageId);
+      assert.deepEqual(retryDelivery, { state: "already-present", taskId: "T1", created: false });
     }
     assert.equal(store.snapshot().tasks.length, 2, "a broker restart retry must not create a second recipient turn");
   } finally {
@@ -520,7 +537,7 @@ test("owner broker queues one durable peer conversation item and returns its rea
   }
 });
 
-test("a delegation always has durable message identity instead of an inline turn on an unrelated active broadcast", () => {
+test("a delegation always has durable message identity instead of an inline turn on an unrelated active broadcast", async () => {
   const root = mkdtempSync(join(tmpdir(), "m9r-a2a-durable-"));
   const store = createLocalStore(root);
   let inlineTurns = 0;
@@ -529,14 +546,15 @@ test("a delegation always has durable message identity instead of an inline turn
     wakeRecipient: () => { inlineTurns++; return { ok: true }; } };
   const runtime = createMultiplayerRuntime({ roster, delivery: createMultiplayerInboxDelivery(options) });
   try {
-    const oldSender = store.addTask({ from: "you", to: "claude", goal: "Old shared work", origin: "human_typed", idempotencyKey: "old-sender", broadcastId: "old-broadcast" }).task;
-    const oldRecipient = store.addTask({ from: "you", to: "codex", goal: "Old shared work", origin: "human_typed", idempotencyKey: "old-recipient", broadcastId: "old-broadcast" }).task;
-    const current = store.addTask({ from: "you", to: "claude", goal: "Current independent work", origin: "human_typed", idempotencyKey: "current-sender", broadcastId: "current-broadcast" }).task;
+    const oldSender = (await store.addTask({ from: "you", to: "claude", goal: "Old shared work", origin: "human_typed", idempotencyKey: "old-sender", broadcastId: "old-broadcast" })).task;
+    const oldRecipient = (await store.addTask({ from: "you", to: "codex", goal: "Old shared work", origin: "human_typed", idempotencyKey: "old-recipient", broadcastId: "old-broadcast" })).task;
+    const current = (await store.addTask({ from: "you", to: "claude", goal: "Current independent work", origin: "human_typed", idempotencyKey: "current-sender", broadcastId: "current-broadcast" })).task;
     const sent = runtime.sendFromHandle("claude", "claude-code", { to: "codex", taskId: current.id, summary: "Please check this new result", kind: "delegate",
       progressFingerprint: "new-result", progressKind: "postcondition-verified" });
     assert.equal(sent.ok, true);
     if (!sent.ok) return;
-    const stored = store.getTask(sent.delivery.taskId!)!;
+    const sentDelivery = await settledDelivery(runtime, sent.message.messageId);
+    const stored = store.getTask(sentDelivery.taskId!)!;
     assert.equal(stored.a2a?.messageId, sent.message.messageId);
     assert.equal(stored.a2a?.taskId, current.id);
     assert.equal(stored.targetSession, "codex-session");
@@ -546,37 +564,42 @@ test("a delegation always has durable message identity instead of an inline turn
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
 
-test("a shared-broadcast conversation stays durable and retries do not create another message or assignment", () => {
+test("a shared-broadcast conversation stays durable and retries do not create another message or assignment", async () => {
   const root = mkdtempSync(join(tmpdir(), "m9r-a2a-broadcast-"));
   const store = createLocalStore(root);
   const runtime = createMultiplayerRuntime({ roster, delivery: createMultiplayerInboxDelivery({ store,
     agents: roster.agents.map(agent => ({ handle: agent.handle!, agentId: agent.agentId })),
     sessionIdOf: handle => handle === "codex" ? "codex-session" : "claude-session" }) });
   try {
-    const sender = store.addTask({ from: "you", to: "claude", goal: "Shared work", origin: "human_typed", idempotencyKey: "sender", broadcastId: "shared" }).task;
-    const recipient = store.addTask({ from: "you", to: "codex", goal: "Shared work", origin: "human_typed", idempotencyKey: "recipient", broadcastId: "shared" }).task;
+    const sender = (await store.addTask({ from: "you", to: "claude", goal: "Shared work", origin: "human_typed", idempotencyKey: "sender", broadcastId: "shared" })).task;
+    const recipient = (await store.addTask({ from: "you", to: "codex", goal: "Shared work", origin: "human_typed", idempotencyKey: "recipient", broadcastId: "shared" })).task;
     const message = { to: "codex", taskId: sender.id, summary: "Please verify the result independently", kind: "verification-request" as const,
       progressFingerprint: "artifact-ready", progressKind: "artifact-changed" as const, idempotencyKey: "one-check" };
     const sent = runtime.sendFromHandle("claude", "claude-code", message);
     assert.equal(sent.ok, true);
     if (!sent.ok) return;
-    assert.equal(sent.delivery.created, true);
-    assert.notEqual(sent.delivery.taskId, recipient.id);
-    const stored = store.getTask(sent.delivery.taskId!)!;
+    const sentDelivery = await settledDelivery(runtime, sent.message.messageId);
+    assert.equal(sentDelivery.created, true);
+    assert.notEqual(sentDelivery.taskId, recipient.id);
+    const stored = store.getTask(sentDelivery.taskId!)!;
     assert.equal(stored.coordination?.intent, "message", "the inbox record is conversation context, not a second ownership claim");
     assert.equal(stored.a2a?.taskId, sender.id);
     assert.equal(stored.delivery?.state, "deferred");
     assert.equal(stored.targetSession, "codex-session");
     const retry = runtime.sendFromHandle("claude", "claude-code", message);
     assert.equal(retry.ok, true);
-    if (retry.ok) { assert.equal(retry.duplicate, true); assert.equal(retry.delivery.taskId, stored.id); }
+    if (retry.ok) {
+      assert.equal(retry.duplicate, true);
+      const retryDelivery = await settledDelivery(runtime, retry.message.messageId);
+      assert.equal(retryDelivery.taskId, stored.id);
+    }
     assert.equal(store.tasksFor("codex").length, 2);
     assert.equal(store.getTask(recipient.id)?.resultSummary, undefined);
     assert.equal(store.getTask(recipient.id)?.deliveredAt, undefined, "persisting peer context does not start or replay the owner's assignment");
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
 
-test("a teammate delegation still creates a new task when the recipient has no matching broadcast", () => {
+test("a teammate delegation still creates a new task when the recipient has no matching broadcast", async () => {
   const root = mkdtempSync(join(tmpdir(), "m9r-a2a-no-broadcast-"));
   const store = createLocalStore(root);
   const inboxDelivery = createMultiplayerInboxDelivery({
@@ -588,7 +611,7 @@ test("a teammate delegation still creates a new task when the recipient has no m
   try {
     // Claude has an active broadcast-tagged task, but Codex was never part of that broadcast --
     // a genuine first-time delegation must still create a task for Codex, not be suppressed.
-    store.addTask({
+    await store.addTask({
       from: "you", to: "claude", goal: "solo broadcast", origin: "human_typed",
       idempotencyKey: "solo-claude-1", broadcastId: "bcast-solo",
     });
@@ -597,7 +620,10 @@ test("a teammate delegation still creates a new task when the recipient has no m
       progressFingerprint: "p-2", progressKind: "observation", idempotencyKey: "delegate-2",
     });
     assert.equal(result.ok, true);
-    if (result.ok) assert.equal(result.delivery.created, true);
+    if (result.ok) {
+      const resultDelivery = await settledDelivery(runtime, result.message.messageId);
+      assert.equal(resultDelivery.created, true);
+    }
     assert.equal(store.tasksFor("codex").length, 1);
   } finally {
     rmSync(root, { recursive: true, force: true });

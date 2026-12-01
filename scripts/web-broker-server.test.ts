@@ -19,25 +19,25 @@ import { createTestFixtureRoot, removeTestFixtureRoot } from "./test-fixture-tem
 type ToolResult = { content: Array<{ type: string; text: string }>; isError?: boolean };
 type ToolServer = { _registeredTools: Record<string, { handler: (args: unknown) => Promise<ToolResult> }> };
 
-test("agent message receipts distinguish full goals and results respect the receiving session", () => {
+test("agent message receipts distinguish full goals and results respect the receiving session", async () => {
   const root = createTestFixtureRoot("m9r-message-scope-");
   const store = createLocalStore(root);
   try {
-    const sender = store.issueIdentity("codex", "codex", "sender");
-    const recipient = store.issueIdentity("claude", "claude", "recipient");
-    const other = store.issueIdentity("claude", "claude", "other-recipient");
+    const sender = await store.issueIdentity("codex", "codex", "sender");
+    const recipient = await store.issueIdentity("claude", "claude", "recipient");
+    const other = await store.issueIdentity("claude", "claude", "other-recipient");
     const prefix = "x".repeat(200);
-    const send = (goal: string) => applyAgentMcpStoreMutation(store, { action: "send", token: sender.token, to: "claude", goal }).body;
-    const first = send(`${prefix} first`);
-    const second = send(`${prefix} second`);
+    const send = async (goal: string) => (await applyAgentMcpStoreMutation(store, { action: "send", token: sender.token, to: "claude", goal })).body;
+    const first = await send(`${prefix} first`);
+    const second = await send(`${prefix} second`);
     assert.equal(first.ok, true);
     assert.notEqual(first.taskId, second.taskId);
-    assert.equal(send(`${prefix} first`).taskId, first.taskId);
-    store.markDelivered([first.taskId!], "recipient");
-    const result = (token: string) => applyAgentMcpStoreMutation(store, { action: "result", token, taskId: first.taskId, summary: "checked" });
-    assert.equal(result(other.token).status, 403);
+    assert.equal((await send(`${prefix} first`)).taskId, first.taskId);
+    await store.markDelivered([first.taskId!], "recipient");
+    const result = async (token: string) => applyAgentMcpStoreMutation(store, { action: "result", token, taskId: first.taskId, summary: "checked" });
+    assert.equal((await result(other.token)).status, 403);
     assert.equal(store.getTask(first.taskId!)?.resultSummary, undefined);
-    assert.equal(result(recipient.token).status, 200);
+    assert.equal((await result(recipient.token)).status, 200);
   } finally { removeTestFixtureRoot(root); }
 });
 
@@ -132,16 +132,16 @@ test("health reports broker liveness without claiming desktop readiness", async 
 test("explicit structured result answers survive client and owner-pipe transport without another reply", async () => {
   const ctx = await setup();
   try {
-    const sender = ctx.store.issueIdentity("alice", "codex", "session-alice");
-    const recipient = ctx.store.issueIdentity("bob", "claude", "session-bob");
+    const sender = await ctx.store.issueIdentity("alice", "codex", "session-alice");
+    const recipient = await ctx.store.issueIdentity("bob", "claude", "session-bob");
     const web = createWebBrokerClient({ keyPath: brokerKeyPath(ctx.root), ownerPipePath: ownerPipePath(ctx.root), port: ctx.broker.port });
-    const request = ctx.store.addTask({ from: "alice", to: "bob", goal: "Check result", origin: "agent_initiated", standingRuleApplies: true,
+    const request = (await ctx.store.addTask({ from: "alice", to: "bob", goal: "Check result", origin: "agent_initiated", standingRuleApplies: true,
       fromSession: "session-alice", targetSession: "session-bob", idempotencyKey: "wire-question", a2a: { conversationId: "wire-answer", messageId: "wire-question",
-        senderAgentId: "alice", recipientAgentId: "bob", kind: "verification-request", replyDepth: 0, summary: "Check result" } }).task;
-    ctx.store.markDelivered([request.id], "session-bob");
-    const reply = ctx.store.addTask({ from: "bob", to: "alice", goal: "Checked result", origin: "agent_initiated", standingRuleApplies: true,
+        senderAgentId: "alice", recipientAgentId: "bob", kind: "verification-request", replyDepth: 0, summary: "Check result" } })).task;
+    await ctx.store.markDelivered([request.id], "session-bob");
+    const reply = (await ctx.store.addTask({ from: "bob", to: "alice", goal: "Checked result", origin: "agent_initiated", standingRuleApplies: true,
       fromSession: "session-bob", targetSession: "session-alice", idempotencyKey: "wire-answer", a2a: { conversationId: "wire-answer", messageId: "wire-answer", replyToMessageId: "wire-question",
-        senderAgentId: "bob", recipientAgentId: "alice", kind: "edit-confirmation", replyDepth: 1, summary: "Checked result" } }).task;
+        senderAgentId: "bob", recipientAgentId: "alice", kind: "edit-confirmation", replyDepth: 1, summary: "Checked result" } })).task;
     const denied = await web.recordAgentTaskResult!(recipient.token, request.id, "Checked", { status: "completed", remainingWork: [] }, [], "wrong-answer");
     assert.equal(denied.ok, false); assert.equal(ctx.store.getTask(request.id)?.resultSummary, undefined);
     const result = await web.recordAgentTaskResult!(recipient.token, request.id, "Checked", { status: "completed", remainingWork: [] }, [], "wire-answer");
@@ -154,9 +154,9 @@ test("explicit structured result answers survive client and owner-pipe transport
 test("restricted agent MCP writes go through the owner broker and are identity-scoped", async () => {
   const ctx = await setup();
   try {
-    const alice = ctx.store.issueIdentity("alice", "codex", "session-alice");
-    const bob = ctx.store.issueIdentity("bob", "claude", "session-bob");
-    const charlie = ctx.store.issueIdentity("charlie", "opencode", "session-charlie");
+    const alice = await ctx.store.issueIdentity("alice", "codex", "session-alice");
+    const bob = await ctx.store.issueIdentity("bob", "claude", "session-bob");
+    const charlie = await ctx.store.issueIdentity("charlie", "opencode", "session-charlie");
     const web = createWebBrokerClient({
       keyPath: brokerKeyPath(ctx.root), ownerPipePath: ownerPipePath(ctx.root), port: ctx.broker.port,
       fetchImpl: async () => { throw new Error("M9R agent task-state writes must not use loopback HTTP"); },
@@ -179,19 +179,19 @@ test("restricted agent MCP writes go through the owner broker and are identity-s
     const advanced = await web.advanceAgentInboxCursor!(bob.token, 17);
     assert.equal(advanced.ok, true);
     assert.equal(ctx.store.cursorFor("bob", "session-bob"), 17);
-    ctx.store.markDelivered([sent.taskId!], "session-bob");
+    await ctx.store.markDelivered([sent.taskId!], "session-bob");
 
     const denied = await web.recordAgentTaskResult!(charlie.token, sent.taskId!, "not my task");
     assert.equal(denied.ok, false);
     assert.match(denied.error ?? "", /not sent to you/);
     assert.equal(ctx.store.getTask(sent.taskId!)?.resultSummary, undefined);
 
-    const peer = ctx.store.addTask({ from: "alice", to: "bob", goal: "Check the second file too", origin: "agent_initiated",
+    const peer = (await ctx.store.addTask({ from: "alice", to: "bob", goal: "Check the second file too", origin: "agent_initiated",
       standingRuleApplies: true, targetSession: "session-bob", fromSession: "session-alice", idempotencyKey: "handled-peer-wire",
-      replyToTaskId: sent.taskId! }).task;
-    const foreign = ctx.store.addTask({ from: "alice", to: "bob", goal: "Other session's request", origin: "agent_initiated",
+      replyToTaskId: sent.taskId! })).task;
+    const foreign = (await ctx.store.addTask({ from: "alice", to: "bob", goal: "Other session's request", origin: "agent_initiated",
       standingRuleApplies: true, targetSession: "other-bob", fromSession: "session-alice", idempotencyKey: "foreign-peer-wire",
-      replyToTaskId: sent.taskId! }).task;
+      replyToTaskId: sent.taskId! })).task;
     const wrongPeer = await web.recordAgentTaskResult!(bob.token, sent.taskId!, "Reviewed the diff.", { status: "completed", remainingWork: [] }, [foreign.id]);
     assert.equal(wrongPeer.ok, false);
     assert.equal(ctx.store.getTask(sent.taskId!)?.resultSummary, undefined, "invalid peer resolution cannot partially complete the main task");
@@ -217,7 +217,7 @@ test("restricted agent MCP writes go through the owner broker and are identity-s
     assert.match(malformed.error ?? "", /malformed/);
     assert.doesNotMatch(malformed.error ?? "", /not-a-session-token/);
 
-    ctx.store.revokeIdentity("session-alice");
+    await ctx.store.revokeIdentity("session-alice");
     const revoked = await web.submitAgentTask!(alice.token, "bob", "revoked identity task");
     assert.equal(revoked.ok, false);
     assert.match(revoked.error ?? "", /not active/);
@@ -228,16 +228,16 @@ test("restricted agent MCP writes go through the owner broker and are identity-s
 test("owner broker atomically claims a native inbox task for one session", async () => {
   const ctx = await setup();
   try {
-    const sender = ctx.store.issueIdentity("codex", "codex", "claim-sender");
-    const first = ctx.store.issueIdentity("claude", "claude-code", "claim-recipient-a");
-    const second = ctx.store.issueIdentity("claude", "claude-code", "claim-recipient-b");
+    const sender = await ctx.store.issueIdentity("codex", "codex", "claim-sender");
+    const first = await ctx.store.issueIdentity("claude", "claude-code", "claim-recipient-a");
+    const second = await ctx.store.issueIdentity("claude", "claude-code", "claim-recipient-b");
     const web = createWebBrokerClient({
       keyPath: brokerKeyPath(ctx.root), ownerPipePath: ownerPipePath(ctx.root), port: ctx.broker.port,
       fetchImpl: async () => { throw new Error("task-state mutations must stay on the owner pipe"); },
     });
     const sent = await web.submitAgentTask!(sender.token, "claude", "continue the T37 diagnosis");
     assert.equal(sent.ok, true);
-    ctx.store.setApproval(sent.taskId!, "approved");
+    await ctx.store.setApproval(sent.taskId!, "approved");
 
     const claimedA = await web.claimAgentInbox!(first.token, [sent.taskId!]);
     assert.deepEqual(claimedA, { ok: true, taskIds: [sent.taskId!] });
@@ -256,17 +256,17 @@ test("owner broker atomically claims a native inbox task for one session", async
 test("owner broker acknowledges only teammate results for the exact sending session", async () => {
   const ctx = await setup();
   try {
-    const sender = ctx.store.issueIdentity("alice", "codex", "result-sender-session");
-    const otherSession = ctx.store.issueIdentity("alice", "codex", "other-sender-session");
-    const recipient = ctx.store.issueIdentity("bob", "claude", "result-recipient-session");
+    const sender = await ctx.store.issueIdentity("alice", "codex", "result-sender-session");
+    const otherSession = await ctx.store.issueIdentity("alice", "codex", "other-sender-session");
+    const recipient = await ctx.store.issueIdentity("bob", "claude", "result-recipient-session");
     const web = createWebBrokerClient({
       keyPath: brokerKeyPath(ctx.root), ownerPipePath: ownerPipePath(ctx.root), port: ctx.broker.port,
       fetchImpl: async () => { throw new Error("task-state mutations must stay on the owner pipe"); },
     });
-    const task = ctx.store.addTask({ from: "alice", to: "bob", goal: "Return the result.", origin: "agent_initiated",
+    const task = (await ctx.store.addTask({ from: "alice", to: "bob", goal: "Return the result.", origin: "agent_initiated",
       fromSession: "result-sender-session", targetSession: "result-recipient-session", standingRuleApplies: true,
-      idempotencyKey: "result-shown-session-fence" }).task;
-    ctx.store.markDelivered([task.id], "result-recipient-session");
+      idempotencyKey: "result-shown-session-fence" })).task;
+    await ctx.store.markDelivered([task.id], "result-recipient-session");
     assert.equal((await web.recordAgentTaskResult!(recipient.token, task.id, "verified answer")).ok, true);
 
     const denied = await web.markAgentResultsShown!(otherSession.token, [task.id]);
@@ -365,7 +365,7 @@ async function setup(options: { authority?: ReturnType<typeof createWebAuthority
     get broker() { return broker; },
     store,
     async issueIdentity(agent: string, provider: string, sessionId: string) {
-      const identity = store.issueIdentity(agent, provider, sessionId);
+      const identity = await store.issueIdentity(agent, provider, sessionId);
       const admitted = await ownerRequest(broker.port, key, "/web/aware/members/invite", "POST", { agent });
       if (admitted.status !== 200) throw new Error(`test fixture could not invite @${agent}: ${JSON.stringify(admitted.body)}`);
       return identity;
@@ -504,8 +504,8 @@ test("room m9r_send works for local agents with no admission step, and the autho
   // agent with no owner-facing way to admit them, and it was never on the requested work list.
   const t = await setup({ ownerId: "local-machine" });
   try {
-    const sender = t.store.issueIdentity("claude", "claude-code", "web-room-claude");
-    t.store.issueIdentity("codex", "codex", "web-room-codex");
+    const sender = await t.store.issueIdentity("claude", "claude-code", "web-room-claude");
+    await t.store.issueIdentity("codex", "codex", "web-room-codex");
     const send = () => t.call("m9r_send", { token: sender.token, to: "codex", goal: "Coordinate the shared browser task." });
 
     assert.equal((await ownerRequest(t.broker.port, undefined, "/web/aware/messages/authorize", "POST", { sender: "claude", recipient: "codex" })).status, 401);

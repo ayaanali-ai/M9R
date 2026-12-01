@@ -99,6 +99,8 @@ export interface MultiplayerRuntime {
   snapshot(): MultiplayerRuntimeSnapshot;
   subscribe(listener: (message: A2AMessage) => void): () => void;
   setDelivery(delivery: MultiplayerDelivery | undefined): void;
+  /** The delivery receipt for one message, including once an async delivery settles past the initial "pending" snapshot returned by send/sendFromHandle. */
+  deliveryFor(messageId: string): MultiplayerDeliveryReceipt | undefined;
 }
 
 function safeHandle(value: string): string {
@@ -441,6 +443,9 @@ export function createMultiplayerRuntime(input: {
       return sendFromHandle(identity.handle, identity.provider, inputValue, identity);
     },
     sendFromHandle,
+    deliveryFor(messageId) {
+      return deliveries.get(messageId);
+    },
     applyControl(control) {
       const context = contexts.get(control.taskId);
       if (!context) return { ok: false, error: `No active multiplayer task context exists for ${control.taskId}.` };
