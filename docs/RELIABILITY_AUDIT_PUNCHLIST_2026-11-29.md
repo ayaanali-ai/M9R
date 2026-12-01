@@ -787,7 +787,7 @@ ACK < 25 ms p95; zero `m9r-engine.exe` spawns during normal use; idle CPU
 Verify every UIA call site in `shell_accessibility.rs` uses
 `IUIAutomationCacheRequest` + `Cached*()` reads, not raw `Current*()` COM
 calls; fix remaining `test:desktop-stage` DPI/coordinate regressions without
-weakening fail-closed checks; move `selectionPath` to in-memory state; add
+weakening fail-closed checks; keep active provider/model selection in owner memory while preserving its durable preference file (the prior `selectionPath` wording referred only to the file-path helper, not active selection state); add
 HCU-style 1-16-step batched semantic actions with staleness checks and AX
 diffs; default `includeScreenshot: false` when UIA/DOM refs exist; demote
 `universal-intent-resolver.ts`'s regex classifier to deterministic

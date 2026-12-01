@@ -19,7 +19,7 @@ interface PersistedSelection {
   effort?: string;
 }
 
-function selectionPath(root: string, connectionId: string): string {
+function selectionFilePath(root: string, connectionId: string): string {
   const digest = createHash("sha256").update(connectionId, "utf8").digest("hex");
   return join(resolve(root), `${digest}.json`);
 }
@@ -57,7 +57,7 @@ export function createFileManagedProviderModelSelectionStore(root: string): Mana
   const directory = resolve(root);
   return {
     load(connectionId, profile) {
-      const path = selectionPath(directory, connectionId);
+      const path = selectionFilePath(directory, connectionId);
       if (!existsSync(path)) return undefined;
       try {
         const parsed = JSON.parse(readFileSync(path, "utf8")) as unknown;
@@ -69,7 +69,7 @@ export function createFileManagedProviderModelSelectionStore(root: string): Mana
     },
     save(connectionId, profile, selection) {
       const normalized = normalizedSelection(selection);
-      const path = selectionPath(directory, connectionId);
+      const path = selectionFilePath(directory, connectionId);
       if (!normalized.model && !normalized.effort) {
         rmSync(path, { force: true });
         return;

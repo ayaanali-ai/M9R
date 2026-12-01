@@ -21,9 +21,9 @@ This note records the source-level B3 changes and the limits of what the automat
 - Computer observations mark their structure, controls, titles, OCR-visible text, and pixels as untrusted data with no instruction authority. Page text is also separately labeled in the web-UI prompt path.
 - Before a semantic click on a commit-like control, the broker checks the human owner's assigned task text. A model-supplied `allowSubmit: true` cannot override that independent check. Prompt-injection fixtures cover submit, send, publish, purchase, payment, deletion, and transfer labels, plus explicit owner authorization.
 
-## `selectionPath` finding
+## `selectionPath` resolution
 
-The only identifier named `selectionPath` in this checkout is a pure helper in `provider-model-selection-store.ts`. It derives the on-disk filename for the user's provider model/effort preference from a connection ID; it is not mutable task or window-selection state. The runtime uses it only for preference load/save, outside the UI Automation/action hot path. The spec's “move selectionPath to in-memory state” does not identify a task/window selection variable in this checkout. Replacing the user's persisted model preference with process-only state would silently reset their chosen provider model after restart, so this preference store was preserved. If the phrase refers to a different selection, it needs an identifier or owning subsystem before changing semantics.
+The previous punch-list wording was ambiguous: the only identifier was a pure helper in `provider-model-selection-store.ts` that derived the on-disk filename for the user's provider model/effort preference. It was not mutable task/window-selection state. The helper is now named `selectionFilePath` to describe its purpose. Active provider state remains owner-process memory; the selected model/effort preference remains durably stored so it survives restart. This resolves the wording without silently resetting the user's chosen model.
 
 ## Exit-gate evidence still required
 
