@@ -130,6 +130,17 @@ These references inform the implementation; they do not prove universal capabili
    captures separately from delivered images/bytes and provider usage. Retain evidence
    needed for ambiguity, owned dialogs, visual controls, or verification. Compare
    matched tasks without regressing correctness and recovery.
+   Route choice must remain capability-driven per target/action/mode; do not make one
+   adapter globally mandatory. A typed refusal may justify at most one alternate
+   route only when it proves zero dispatch and fresh evidence independently advertises
+   that alternative for the same target. Never switch after uncertain dispatch. Owner
+   focus/input changes cancel further foreground mutations while preserving target
+   identity and receipts; continue only through a confirmed background-safe capability,
+   otherwise pause. Keep accessibility and screenshots complementary: one structured
+   read first when useful, paired or single bounded visual fallback when incomplete or
+   pixel evidence is needed, and no repeated unchanged reads/captures. Acceptance must
+   record image generation, delivered bytes, provider usage when available, route
+   attempts/refusals, and first-action latency separately.
 5. **Delivery, completion, recovery, and safe parallel work.** [M9R + HCU + AD]
    Verify solo first, one owner per conflicting edit, serialize shared focus/pointer/
    keyboard, allow independent-target concurrency, make stop/steer/blocked truthful,
