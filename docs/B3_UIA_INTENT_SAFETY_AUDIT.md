@@ -65,6 +65,21 @@ inspection, but does not persist the target HWND or whether that HWND was
 minimized at selection time, so minimized-window attachment is owner-reported
 and not independently proven by this receipt.
 
+### Owner acceptance run — T667 visible Calculator (2026-12-01)
+
+The owner reports this run used an already-open, visible Calculator and took
+about 62 seconds. The broker trace spans 59.9 seconds from first T667 request
+to final broker return, consistent with that estimate but still only a
+broker-side span. It records 7 input dispatches, 22 accessibility reads (455
+ms mean, 1,157 ms max), and 7 cursor-position events. This is 8.0 seconds
+shorter than T665 and 12.5 seconds shorter than T666, while retaining the
+same seven input dispatches and the same accessibility-read count as T665;
+the mean read time is higher than both prior runs. The trace therefore shows
+a faster overall run but no reduction in observation count or UIA read cost.
+The final `/web/mcp/store` return occurred 6.65 seconds after the last
+Calculator input dispatch, matching the owner's note about task finalization
+after the calculation. Screenshot count remains unavailable in this trace.
+
 For Phase B5 multiplayer acceptance, include agents collaborating on the same
 window/tab as well as independent surfaces. Permit parallel planning and
 non-mutating analysis on a shared surface; coordinate mutations through the
