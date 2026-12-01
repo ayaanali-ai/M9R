@@ -13,13 +13,13 @@ mod overlay_diagnostics;
 
 use std::{
     fs,
-    io::{Read, Write},
+    io::{BufRead, BufReader, Read, Write},
     net::TcpStream,
     path::{Path, PathBuf},
     process::{Command, Stdio},
     sync::{
         atomic::{AtomicBool, Ordering},
-        Arc, Mutex,
+        Arc, Mutex, OnceLock,
     },
     time::{Duration, Instant},
 };
@@ -93,6 +93,9 @@ impl HoldToTalkState {
 /// independent of this pill process, serving MCP for every agent session) -- so this flag only affects
 /// this process's own watchdog thread, nothing else keeps running or stops because of it.
 static BROKER_WATCHDOG_STOPPING: AtomicBool = AtomicBool::new(false);
+static COLD_ENGINE_FALLBACK_USED: AtomicBool = AtomicBool::new(false);
+static FULLSCREEN_EVENT_DIRTY: AtomicBool = AtomicBool::new(true);
+static OWNER_PIPE_SESSION: OnceLock<Mutex<Option<OwnerPipeSession>>> = OnceLock::new();
 
 pub(crate) const PILL: &str = "pill";
 const SCREEN_GLOW: &str = "screen-glow";
@@ -459,7 +462,9 @@ fn spawn_click_through_watcher(app: AppHandle) {
         loop {
             // Keep the lightweight pointer poll, but avoid three Tauri window queries
             // on every tick. Geometry is refreshed by pill_set_rect and the heartbeat.
-            std::thread::sleep(Duration::from_millis(50));
+            // The island hit area changes only on pointer boundary crossings;
+            // sample at 10 Hz rather than spending cycles on a 16 ms loop.
+            std::thread::sleep(Duration::from_millis(100));
             let Some((cursor_x, cursor_y)) = cursor_screen_position(&window) else { continue };
             let Ok(next) = NEXT.lock() else { continue };
             let scale = next.scale;
@@ -956,6 +961,148 @@ fn engine_call(engine: &PathBuf, args: &[&str]) -> Result<String, String> {
     }
 }
 
+struct OwnerPipeSession {
+    reader: BufReader<fs::File>,
+}
+
+#[derive(Debug)]
+enum OwnerPipeCallError {
+    Unavailable(String),
+    Request(String),
+}
+
+fn owner_pipe_path() -> PathBuf {
+    let user = std::env::var("USERNAME").unwrap_or_else(|_| "user".into());
+    let safe_user: String = user.chars().map(|c| if c.is_ascii_alphanumeric() || c == '_' || c == '-' { c } else { '_' }).collect();
+    let mut normalized = m9r_home().to_string_lossy().replace('/', "\\").to_lowercase();
+    while normalized.ends_with('\\') { normalized.pop(); }
+    let mut hash = 0x811c9dc5u32;
+    for byte in normalized.as_bytes() {
+        hash ^= *byte as u32;
+        hash = hash.wrapping_mul(0x01000193);
+    }
+    PathBuf::from(format!(r"\\.\pipe\m9r-owner-{safe_user}-{hash:08x}"))
+}
+
+fn read_owner_key() -> Result<String, OwnerPipeCallError> {
+    let path = m9r_home().join("web-broker.key");
+    let value = fs::read_to_string(path).map_err(|error| OwnerPipeCallError::Request(format!("owner credential is unavailable: {error}")))?;
+    let key = value.trim().to_string();
+    if key.len() < 32 {
+        return Err(OwnerPipeCallError::Request("owner credential is invalid".into()));
+    }
+    Ok(key)
+}
+
+/// Send owner-authorized pill commands over the resident broker's named pipe.
+/// A single serialized connection is retained across UI actions. The engine
+/// executable is used only once if the broker pipe is absent during cold start.
+fn owner_pipe_request(path: &str, body: serde_json::Value) -> Result<String, OwnerPipeCallError> {
+    let key = read_owner_key()?;
+    let mutex = OWNER_PIPE_SESSION.get_or_init(|| Mutex::new(None));
+    let mut guard = mutex.lock().map_err(|_| OwnerPipeCallError::Request("owner broker connection lock was poisoned".into()))?;
+    if guard.is_none() {
+        let pipe = std::fs::OpenOptions::new().read(true).write(true).open(owner_pipe_path())
+            .map_err(|error| {
+                if matches!(error.kind(), std::io::ErrorKind::NotFound | std::io::ErrorKind::WouldBlock) {
+                    OwnerPipeCallError::Unavailable(format!("owner broker pipe is not listening: {error}"))
+                } else {
+                    OwnerPipeCallError::Request(format!("owner broker pipe could not be opened: {error}"))
+                }
+            })?;
+        *guard = Some(OwnerPipeSession { reader: BufReader::new(pipe) });
+    }
+    let session = guard.as_mut().expect("owner pipe session initialized");
+    let request = serde_json::json!({ "method": "POST", "path": path, "body": body, "ownerKey": key });
+    let write = session.reader.get_mut().write_all(format!("{}\n", request).as_bytes())
+        .and_then(|_| session.reader.get_mut().flush());
+    if let Err(error) = write {
+        *guard = None;
+        return Err(OwnerPipeCallError::Request(format!("owner broker request could not be sent: {error}")));
+    }
+    let mut line = String::new();
+    match session.reader.read_line(&mut line) {
+        Ok(0) => {
+            *guard = None;
+            Err(OwnerPipeCallError::Request("owner broker closed the command connection before acknowledging it".into()))
+        }
+        Ok(_) => {
+            let value: serde_json::Value = match serde_json::from_str(&line) {
+                Ok(value) => value,
+                Err(error) => {
+                    *guard = None;
+                    return Err(OwnerPipeCallError::Request(format!("owner broker returned invalid JSON: {error}")));
+                }
+            };
+            if value.get("ok").and_then(serde_json::Value::as_bool) != Some(true) {
+                return Err(OwnerPipeCallError::Request(value.get("error").and_then(serde_json::Value::as_str).unwrap_or("owner broker rejected the command").to_string()));
+            }
+            Ok(value.get("result").and_then(serde_json::Value::as_str)
+                .or_else(|| value.get("message").and_then(serde_json::Value::as_str))
+                .unwrap_or("Accepted by the M9R owner broker.").to_string())
+        }
+        Err(error) => {
+            *guard = None;
+            Err(OwnerPipeCallError::Request(format!("owner broker response could not be read: {error}")))
+        }
+    }
+}
+
+fn pill_owner_action(path: &str, body: serde_json::Value, engine_args: &[&str]) -> Result<String, String> {
+    match owner_pipe_request(path, body) {
+        Ok(reply) => Ok(reply),
+        Err(OwnerPipeCallError::Unavailable(reason)) if !COLD_ENGINE_FALLBACK_USED.swap(true, Ordering::SeqCst) => {
+            let engine = find_engine().ok_or_else(|| format!("{reason}; the M9R engine was not found"))?;
+            engine_call(&engine, engine_args)
+        }
+        Err(OwnerPipeCallError::Unavailable(reason)) => Err(format!("{reason}; the cold-start engine fallback was already used")),
+        Err(OwnerPipeCallError::Request(reason)) => Err(reason),
+    }
+}
+
+fn pill_request_id() -> String {
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_millis();
+    format!("pill-{}-{now}", std::process::id())
+}
+
+#[cfg(windows)]
+fn spawn_owner_pipe_state_stream(app: AppHandle) {
+    std::thread::spawn(move || loop {
+        let key = match read_owner_key() {
+            Ok(key) => key,
+            Err(_) => { std::thread::sleep(Duration::from_secs(1)); continue; }
+        };
+        let mut pipe = match std::fs::OpenOptions::new().read(true).write(true).open(owner_pipe_path()) {
+            Ok(pipe) => pipe,
+            Err(_) => { std::thread::sleep(Duration::from_secs(1)); continue; }
+        };
+        let request = serde_json::json!({ "method": "GET", "path": "/web/ui/state", "ownerKey": key });
+        if writeln!(pipe, "{request}").is_err() || pipe.flush().is_err() {
+            std::thread::sleep(Duration::from_secs(1));
+            continue;
+        }
+        let mut reader = BufReader::new(pipe);
+        let mut line = String::new();
+        loop {
+            line.clear();
+            match reader.read_line(&mut line) {
+                Ok(0) | Err(_) => break,
+                Ok(_) => {
+                    if let Ok(value) = serde_json::from_str::<serde_json::Value>(&line) {
+                        if value.get("ok").and_then(serde_json::Value::as_bool) == Some(true) {
+                            if let Some(state) = value.get("state") {
+                                let _ = app.emit("pill-state", state.to_string());
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        let _ = app.emit("pill-state-disconnected", ());
+        std::thread::sleep(Duration::from_millis(500));
+    });
+}
+
 fn plain_id(s: &str) -> bool {
     !s.is_empty() && s.len() <= 40 && s.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
 }
@@ -968,10 +1115,15 @@ async fn send_message(text: String, recipients: Option<Vec<String>>) -> Result<S
     if text.trim().is_empty() || text.chars().count() > 4000 {
         return Err("That message is empty or too long.".into());
     }
-    let engine = find_engine().ok_or("The M9R engine was not found. Run setup again.")?;
-    tauri::async_runtime::spawn_blocking(move || match recipients.filter(|handles| !handles.is_empty()) {
-        Some(handles) => engine_call(&engine, &["pill-send-to", &handles.join(","), &text]),
-        None => engine_call(&engine, &["pill-send", &text]),
+    tauri::async_runtime::spawn_blocking(move || {
+        let mut args = vec!["pill-send".to_string(), text.clone()];
+        let mut body = serde_json::json!({ "text": text, "context": {}, "requestId": pill_request_id() });
+        if let Some(handles) = recipients.filter(|handles| !handles.is_empty()) {
+            args = vec!["pill-send-to".into(), handles.join(","), args[1].clone()];
+            body["recipients"] = serde_json::json!(handles);
+        }
+        let refs: Vec<&str> = args.iter().map(String::as_str).collect();
+        pill_owner_action("/web/ui/command", body, &refs)
     })
     .await
     .map_err(|e| e.to_string())?
@@ -988,25 +1140,23 @@ async fn select_model(handle: String, model: Option<String>, effort: Option<Stri
         || effort.as_ref().is_some_and(|value| value.trim().is_empty() || value.chars().count() > 160) {
         return Err("Bad provider model selection".into());
     }
-    let engine = find_engine().ok_or("The M9R engine was not found. Run setup again.")?;
     let handle = handle.trim().trim_start_matches('@').to_string();
-    let mut args = vec!["pill-model".to_string(), format!("@{handle}")];
-    if let Some(model) = model.filter(|value| !value.trim().is_empty()) { args.push(model); }
-    if let Some(effort) = effort.filter(|value| !value.trim().is_empty()) {
-        if args.len() == 2 { args.push(String::new()); }
-        args.push(effort);
-    }
     tauri::async_runtime::spawn_blocking(move || {
+        let mut args = vec!["pill-model".to_string(), format!("@{handle}")];
+        if let Some(value) = model.as_ref().filter(|value| !value.trim().is_empty()) { args.push(value.clone()); }
+        if let Some(value) = effort.as_ref().filter(|value| !value.trim().is_empty()) {
+            if args.len() == 2 { args.push(String::new()); }
+            args.push(value.clone());
+        }
         let refs: Vec<&str> = args.iter().map(String::as_str).collect();
-        engine_call(&engine, &refs)
+        pill_owner_action("/web/ui/model", serde_json::json!({ "handle": handle, "model": model, "effort": effort }), &refs)
     }).await.map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
 async fn set_owner_work_mode(mode: String) -> Result<String, String> {
     if mode != "working" && mode != "agents-free" { return Err("Invalid owner work mode".into()); }
-    let engine = find_engine().ok_or("The M9R engine was not found.")?;
-    tauri::async_runtime::spawn_blocking(move || engine_call(&engine, &["pill-work-mode", &mode]))
+    tauri::async_runtime::spawn_blocking(move || pill_owner_action("/web/ui/work-mode", serde_json::json!({ "mode": mode }), &["pill-work-mode", &mode]))
         .await.map_err(|error| error.to_string())?
 }
 
@@ -1018,8 +1168,10 @@ async fn pill_decide(approval_id: String, decision: String) -> Result<String, St
     if !plain_id(&approval_id) || !matches!(decision.as_str(), "allow" | "deny") {
         return Err("Bad desktop pill approval decision".into());
     }
-    let engine = find_engine().ok_or("The M9R engine was not found. Run setup again.")?;
-    tauri::async_runtime::spawn_blocking(move || engine_call(&engine, &["pill-decide", &approval_id, &decision]))
+    tauri::async_runtime::spawn_blocking(move || {
+        let path = if decision == "allow" { "/web/ui/approve" } else { "/web/ui/deny" };
+        pill_owner_action(path, serde_json::json!({ "id": approval_id }), &["pill-decide", &approval_id, &decision])
+    })
         .await
         .map_err(|e| e.to_string())?
 }
@@ -1048,8 +1200,7 @@ fn parse_mentions(text: &str) -> (Vec<String>, String) {
 /// pill's "Update available" button with a verified version comparison (see engine-update-core.ts).
 #[tauri::command]
 async fn check_for_update() -> Result<String, String> {
-    let engine = find_engine().ok_or("The M9R engine was not found. Run setup again.")?;
-    tauri::async_runtime::spawn_blocking(move || engine_call(&engine, &["update", "check"]))
+    tauri::async_runtime::spawn_blocking(move || pill_owner_action("/web/ui/update-check", serde_json::json!({}), &["update", "check"]))
         .await
         .map_err(|e| e.to_string())?
 }
@@ -1104,8 +1255,7 @@ async fn save_memory(text: String) -> Result<String, String> {
     if text.is_empty() || text.chars().count() > 2000 {
         return Err("That note is empty or too long.".into());
     }
-    let engine = find_engine().ok_or("The M9R engine was not found. Run setup again.")?;
-    tauri::async_runtime::spawn_blocking(move || engine_call(&engine, &["pill-note", &text]))
+    tauri::async_runtime::spawn_blocking(move || pill_owner_action("/web/ui/save-note", serde_json::json!({ "text": text }), &["pill-note", &text]))
         .await
         .map_err(|e| e.to_string())?
 }
@@ -1119,8 +1269,7 @@ async fn dismiss_task(task_id: String) -> Result<String, String> {
     if !plain_id(&task_id) {
         return Err("Bad task id".into());
     }
-    let engine = find_engine().ok_or("The M9R engine was not found. Run setup again.")?;
-    tauri::async_runtime::spawn_blocking(move || engine_call(&engine, &["dismiss", &task_id]))
+    tauri::async_runtime::spawn_blocking(move || pill_owner_action("/web/ui/dismiss", serde_json::json!({ "id": task_id }), &["dismiss", &task_id]))
         .await
         .map_err(|e| e.to_string())?
 }
@@ -1134,16 +1283,9 @@ async fn undo_task(task_id: String, apply: bool) -> Result<String, String> {
     if !plain_id(&task_id) {
         return Err("Bad task id".into());
     }
-    let engine = find_engine().ok_or("The M9R engine was not found. Run setup again.")?;
     tauri::async_runtime::spawn_blocking(move || {
-        if apply {
-            // The pill's own "Undo" click is the confirmation (it already showed the dry-run
-            // message first); `--yes` skips the CLI's interactive confirm(), which only a real
-            // terminal can answer.
-            engine_call(&engine, &["undo", &task_id, "--apply", "--yes"])
-        } else {
-            engine_call(&engine, &["undo", &task_id])
-        }
+        let args = if apply { vec!["undo", task_id.as_str(), "--apply", "--yes"] } else { vec!["undo", task_id.as_str()] };
+        pill_owner_action("/web/ui/undo", serde_json::json!({ "id": task_id, "apply": apply }), &args)
     })
     .await
     .map_err(|e| e.to_string())?
@@ -1160,8 +1302,7 @@ async fn reconnect_provider(provider: String) -> Result<String, String> {
     if !plain_id(&provider) {
         return Err("Bad provider name".into());
     }
-    let engine = find_engine().ok_or("The M9R engine was not found. Run setup again.")?;
-    tauri::async_runtime::spawn_blocking(move || engine_call(&engine, &["reconnect", &provider]))
+    tauri::async_runtime::spawn_blocking(move || pill_owner_action("/web/ui/reconnect", serde_json::json!({ "provider": provider }), &["reconnect", &provider]))
         .await
         .map_err(|e| e.to_string())?
 }
@@ -1358,10 +1499,48 @@ fn fullscreen_app_in_front(_pill_hwnd: isize) -> bool {
 /// Hides the pill while a fullscreen app has focus (a game, a video call, a presentation), and shows it again once that ends.
 /// Skips the check entirely when the person hid the pill themselves from the tray menu.
 fn spawn_fullscreen_watcher(app: AppHandle) {
+    #[cfg(windows)]
     std::thread::spawn(move || {
+        type WinEventProc = unsafe extern "system" fn(isize, u32, isize, i32, i32, u32, u32);
+        #[repr(C)]
+        struct NativeMsg { hwnd: isize, message: u32, wparam: usize, lparam: isize, time: u32, point: [i32; 2], private: u32 }
+        extern "system" {
+            fn SetWinEventHook(min: u32, max: u32, module: isize, callback: Option<WinEventProc>, process: u32, thread: u32, flags: u32) -> isize;
+            fn UnhookWinEvent(hook: isize) -> i32;
+            fn GetMessageW(message: *mut NativeMsg, window: isize, min: u32, max: u32) -> i32;
+            fn TranslateMessage(message: *const NativeMsg) -> i32;
+            fn DispatchMessageW(message: *const NativeMsg) -> isize;
+        }
+        unsafe extern "system" fn on_win_event(_hook: isize, event: u32, _hwnd: isize, object: i32, child: i32, _thread: u32, _time: u32) {
+            // Foreground changes always matter. For location changes, only
+            // window-frame changes matter; child accessibility objects are noise.
+            if event == 0x0003 || (event == 0x800B && object == -4 && child == 0) {
+                FULLSCREEN_EVENT_DIRTY.store(true, Ordering::Release);
+            }
+        }
+        let foreground_hook;
+        let location_hook;
+        unsafe {
+            foreground_hook = SetWinEventHook(0x0003, 0x0003, 0, Some(on_win_event), 0, 0, 0);
+            location_hook = SetWinEventHook(0x800B, 0x800B, 0, Some(on_win_event), 0, 0, 0);
+        }
+        if foreground_hook == 0 || location_hook == 0 {
+            eprintln!("M9R: SetWinEventHook could not watch fullscreen transitions; the pill will remain visible until the next foreground event.");
+            unsafe {
+                if foreground_hook != 0 { let _ = UnhookWinEvent(foreground_hook); }
+                if location_hook != 0 { let _ = UnhookWinEvent(location_hook); }
+            }
+            return;
+        }
         let mut hidden_for_fullscreen = false;
         loop {
-            std::thread::sleep(Duration::from_millis(700));
+            if !FULLSCREEN_EVENT_DIRTY.swap(false, Ordering::AcqRel) {
+                let mut message: NativeMsg = unsafe { std::mem::zeroed() };
+                let result = unsafe { GetMessageW(&mut message, 0, 0, 0) };
+                if result <= 0 { break; }
+                unsafe { TranslateMessage(&message); DispatchMessageW(&message); }
+                continue;
+            }
             let Some(window) = app.get_webview_window(PILL) else { continue };
             let user_hidden = !window.is_visible().unwrap_or(true);
             if user_hidden && !hidden_for_fullscreen {
@@ -1383,7 +1562,10 @@ fn spawn_fullscreen_watcher(app: AppHandle) {
                 }
             }
         }
+        unsafe { let _ = UnhookWinEvent(foreground_hook); let _ = UnhookWinEvent(location_hook); }
     });
+    #[cfg(not(windows))]
+    let _ = app;
 }
 
 /// Shows the pill if hidden, hides it if shown. The one manual control the person has over it, reachable from the tray
@@ -1632,6 +1814,8 @@ fn main() {
                     Err(e) => eprintln!("M9R: could not open the one-pill UI ({e})"),
                 }
                 spawn_click_through_watcher(app.handle().clone());
+                #[cfg(windows)]
+                spawn_owner_pipe_state_stream(app.handle().clone());
             } else {
                 place(&window, &load_saved(app.handle()));
             }

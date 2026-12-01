@@ -28,11 +28,7 @@ test("SessionStart auto-injects shared global memory and this agent's own person
     log.add("Deploys always go to staging first.", "global");
     log.add("Deep in the pill redesign this week.", "persona:claude", "claude");
     log.add("Unrelated note for a different agent entirely.", "persona:codex", "codex");
-    // add() persists asynchronously (so a capture call never waits on disk); the injection
-    // path below reads a fresh instance off disk, so it must wait for those writes to land.
-    await new Promise((resolve) => setTimeout(resolve, 0));
-
-    const out = handleHookEvent({ hook_event_name: "SessionStart", session_id: "s1", cwd: "/repo" }, { provider: "claude-code", store });
+    const out = await handleHookEvent({ hook_event_name: "SessionStart", session_id: "s1", cwd: "/repo" }, { provider: "claude-code", store });
     const text = ctxOf(out) ?? "";
     assert.match(text, /User prefers terse commit messages/);
     assert.match(text, /Deploys always go to staging first/);
@@ -44,20 +40,20 @@ test("SessionStart auto-injects shared global memory and this agent's own person
   }
 });
 
-test("SessionStart adds nothing memory-shaped when there is no memory yet", () => {
+test("SessionStart adds nothing memory-shaped when there is no memory yet", async () => {
   const { store, done } = tempStore();
   try {
-    const out = handleHookEvent({ hook_event_name: "SessionStart", session_id: "s1", cwd: "/repo" }, { provider: "claude-code", store });
+    const out = await handleHookEvent({ hook_event_name: "SessionStart", session_id: "s1", cwd: "/repo" }, { provider: "claude-code", store });
     assert.doesNotMatch(ctxOf(out) ?? "", /shared memory/);
   } finally {
     done();
   }
 });
 
-test("the injected slice is a real bounded merge, not the whole file: a persona-scoped test override limits what's shown", () => {
+test("the injected slice is a real bounded merge, not the whole file: a persona-scoped test override limits what's shown", async () => {
   const { store, done } = tempStore();
   try {
-    const out = handleHookEvent(
+    const out = await handleHookEvent(
       { hook_event_name: "SessionStart", session_id: "s1", cwd: "/repo" },
       { provider: "claude-code", store, memorySlice: () => [{ id: "x1", text: "Injected via explicit override.", scope: "global", createdAt: new Date().toISOString() }] },
     );

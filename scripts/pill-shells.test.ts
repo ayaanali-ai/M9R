@@ -144,58 +144,52 @@ test("desktop transport reports broker loss and rehydrates after a stale state",
   const snapshots: Array<{ connection?: string; connectionOnly?: boolean }> = [];
   let reads = 0;
   const state = JSON.stringify({ agents: [], thread: [], approvals: [] });
+  const handlers = new Map<string, (event: { payload?: string }) => void>();
+  const eventListen = ((event: string, handler: (event: { payload?: string }) => void) => {
+    handlers.set(event, handler);
+    return Promise.resolve(() => { handlers.delete(event); });
+  }) as never;
   const transport = createDesktopTransport(async (command) => {
     if (command !== "read_pill_state") return "";
     reads += 1;
-    return reads === 1 || reads >= 3 ? state : null;
-  });
+    return state;
+  }, eventListen);
   const stop = transport.subscribe((snapshot) => snapshots.push(snapshot));
-  await new Promise((resolve) => setTimeout(resolve, 1_050));
-  await new Promise((resolve) => setTimeout(resolve, 1_050));
-  await new Promise((resolve) => setTimeout(resolve, 50));
+  await new Promise((resolve) => setTimeout(resolve, 30));
+  handlers.get("pill-state-disconnected")?.({});
+  handlers.get("pill-state")?.({ payload: state });
   stop?.();
   assert.equal(snapshots[0]?.connection, "connected");
   assert.equal(snapshots.some((snapshot) => snapshot.connection === "disconnected" && snapshot.connectionOnly === true), true);
   assert.equal(snapshots.at(-1)?.connection, "connected");
+  assert.equal(reads, 1, "startup state is read once; recovery is pushed by the broker");
 });
 
-test("desktop state polling stays single-flight and reports a slow read without user content", async () => {
+test("desktop state uses one startup read and no periodic polling", async () => {
   let releaseFirstRead!: () => void;
-  let activeReads = 0;
-  let maxActiveReads = 0;
   let readCalls = 0;
-  const diagnostics: string[] = [];
   const state = JSON.stringify({ agents: [], thread: [], approvals: [] });
+  const eventListen = ((event: string) => Promise.resolve(() => { void event; })) as never;
   const transport = createDesktopTransport(async (command, args) => {
     if (command === "read_pill_state") {
       readCalls++;
-      activeReads++;
-      maxActiveReads = Math.max(maxActiveReads, activeReads);
-      try {
-        if (readCalls === 1) await new Promise<void>((resolve) => { releaseFirstRead = resolve; });
-        return state;
-      } finally {
-        activeReads--;
-      }
+      await new Promise<void>((resolve) => { releaseFirstRead = resolve; });
+      return state;
     }
-    if (command === "log_debug") diagnostics.push(String(args?.msg ?? ""));
+    void args;
     return "";
-  });
+  }, eventListen);
   const stop = transport.subscribe(() => {});
   try {
-    await new Promise((resolve) => setTimeout(resolve, 1_100));
-    assert.equal(readCalls, 1, "a read slower than one poll interval must not start another native invoke");
-    assert.equal(maxActiveReads, 1);
-    await new Promise((resolve) => setTimeout(resolve, 600));
-  } finally {
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    assert.equal(readCalls, 1, "subscribe takes exactly one startup snapshot");
     releaseFirstRead();
-    await new Promise((resolve) => setTimeout(resolve, 20));
+    await new Promise((resolve) => setTimeout(resolve, 1_100));
+    assert.equal(readCalls, 1, "state changes and recovery arrive on broker events, not a timer");
+  } finally {
+    if (releaseFirstRead) releaseFirstRead();
     stop?.();
   }
-  assert.equal(diagnostics.length, 1, "a slow read emits one throttled diagnostic");
-  assert.match(diagnostics[0]!, /durationMs=/);
-  assert.match(diagnostics[0]!, /skippedTicks=\d+/);
-  assert.doesNotMatch(diagnostics[0]!, /agents|thread|approvals/);
 });
 
 test("undeliverable messages stay out of the live thread", () => {

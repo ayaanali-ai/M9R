@@ -1,5 +1,6 @@
 [
   "usage-normalization.test.ts",
+  "capped-log.test.ts",
   "chain-of-custody.test.ts",
   "rule-engine.test.ts",
   "trace-upload.test.ts",

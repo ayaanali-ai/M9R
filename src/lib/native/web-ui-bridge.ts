@@ -469,6 +469,8 @@ export function createWebUiBridge(options: { ownerWorkMode?: () => OwnerWorkMode
   // bounded short-lived receipt so a lost owner-pipe response cannot inject
   // the same conversational turn twice. This id never enters the UI thread.
   const seenCommandIds = new Map<string, number>();
+  const stateSubscribers = new Set<(state: UiState) => void>();
+  let statePushTimer: ReturnType<typeof setTimeout> | null = null;
   let desktopPill = false;
   let changeSignals = 0;
   let deliveredStates = 0;
@@ -492,6 +494,17 @@ export function createWebUiBridge(options: { ownerWorkMode?: () => OwnerWorkMode
   function changed(): void {
     changeSignals += 1;
     options.onChange?.();
+    if (stateSubscribers.size && !statePushTimer) {
+      // Coalesce high-frequency token/activity events into a bounded stream;
+      // the desktop pill needs the latest state, not one full JSON snapshot per token.
+      statePushTimer = setTimeout(() => {
+        statePushTimer = null;
+        const current = snapshot();
+        for (const subscriber of stateSubscribers) {
+          try { subscriber(current); } catch { /* a disconnected pill must not affect broker state */ }
+        }
+      }, 30);
+    }
     if (!sink || timer) return;
     timer = setTimeout(() => {
       timer = null;
@@ -1087,6 +1100,11 @@ export function createWebUiBridge(options: { ownerWorkMode?: () => OwnerWorkMode
       }
     },
     snapshot,
+    subscribeState(listener: (state: UiState) => void) {
+      stateSubscribers.add(listener);
+      try { listener(snapshot()); } catch { /* initial delivery is best effort */ }
+      return () => stateSubscribers.delete(listener);
+    },
     /** The desktop pill started or stopped; subscribers get the new state at once, and only when it actually changed. */
     setDesktopPill(running: boolean) {
       if (desktopPill === running) return;
@@ -1097,7 +1115,11 @@ export function createWebUiBridge(options: { ownerWorkMode?: () => OwnerWorkMode
     recentWeb: (): FeedWebItem[] => web.map((w) => ({ ...w, surface: "web" })),
     /** Phase 9 diagnostics: counters contain no message text or provider data. */
     uiMetrics: () => ({ changeSignals, deliveredStates, coalescedStates }),
-    close() { if (timer) clearTimeout(timer); timer = null; sink = null; lastDeliveredFingerprint = null; },
+    close() {
+      if (timer) clearTimeout(timer);
+      if (statePushTimer) clearTimeout(statePushTimer);
+      timer = null; statePushTimer = null; sink = null; lastDeliveredFingerprint = null; stateSubscribers.clear();
+    },
   };
 }
 

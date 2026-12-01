@@ -5,10 +5,12 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import { connect } from "node:net";
+import { createInterface } from "node:readline";
+import { performance } from "node:perf_hooks";
 import { requestOwnerPipe, startOwnerPipe } from "@/lib/native/owner-pipe";
 import { brokerKeyPath, ownerPipePath } from "@/lib/native/web-broker-paths";
 import { runNativeCommand, type NativeIo } from "@/lib/native/native-commands";
-import type { WebUiBridge } from "@/lib/native/web-ui-bridge";
+import { createWebUiBridge, type WebUiBridge } from "@/lib/native/web-ui-bridge";
 import { createWebAuthority } from "@/lib/native/web-authority-core";
 import { startWebBroker } from "@/lib/native/web-broker-server";
 import { createWebBrokerClient } from "@/lib/native/web-broker-client";
@@ -32,6 +34,91 @@ test("additional socket data cannot dispatch an in-flight pipe request twice", a
     const reply = await new Promise<string>((resolve, reject) => { socket.once("data", (data) => resolve(data.toString())); socket.once("error", reject); });
     assert.equal(JSON.parse(reply).ok, true);
   } finally { release(); socket.destroy(); await new Promise<void>((resolve) => server.close(() => resolve())); rmSync(root, { recursive: true, force: true }); }
+});
+
+test("owner pipe reuses one connection for sequential broker requests", async () => {
+  const root = mkdtempSync(join(tmpdir(), "m9r-pipe-persistent-"));
+  let calls = 0;
+  const path = ownerPipePath(root);
+  const server = await startOwnerPipe({ path, handle: () => ({ ok: true, sequence: ++calls }) });
+  const socket = connect(path);
+  const lines = createInterface({ input: socket });
+  const iterator = lines[Symbol.asyncIterator]();
+  try {
+    await new Promise<void>((resolve, reject) => { socket.once("connect", resolve); socket.once("error", reject); });
+    socket.write(JSON.stringify({ method: "GET", path: "/web/one" }) + "\n");
+    assert.equal(JSON.parse((await iterator.next()).value!).sequence, 1);
+    socket.write(JSON.stringify({ method: "GET", path: "/web/two" }) + "\n");
+    assert.equal(JSON.parse((await iterator.next()).value!).sequence, 2);
+    assert.equal(calls, 2);
+  } finally { lines.close(); socket.destroy(); await new Promise<void>((resolve) => server.close(() => resolve())); rmSync(root, { recursive: true, force: true }); }
+});
+
+test("broker pushes desktop pill state over the authenticated owner pipe", async () => {
+  const root = mkdtempSync(join(tmpdir(), "m9r-pipe-pill-push-"));
+  const key = "push-test-owner-key-012345678901234567890123";
+  const ui = createWebUiBridge();
+  const broker = await startWebBroker({ key, port: 0, ownerPipePath: ownerPipePath(root), ui });
+  const socket = connect(ownerPipePath(root));
+  const lines = createInterface({ input: socket });
+  const iterator = lines[Symbol.asyncIterator]();
+  try {
+    await new Promise<void>((resolve, reject) => { socket.once("connect", resolve); socket.once("error", reject); });
+    socket.write(JSON.stringify({ method: "GET", path: "/web/ui/state", ownerKey: key }) + "\n");
+    const initial = JSON.parse((await iterator.next()).value!) as { ok: boolean; state?: { desktopPill?: boolean } };
+    assert.equal(initial.ok, true);
+    assert.equal(initial.state?.desktopPill, undefined);
+    const update = iterator.next();
+    ui.setDesktopPill(true);
+    const pushed = JSON.parse((await update).value!) as { ok: boolean; state?: { desktopPill?: boolean } };
+    assert.equal(pushed.ok, true);
+    assert.equal(pushed.state?.desktopPill, true);
+  } finally { lines.close(); socket.destroy(); await broker.close(); rmSync(root, { recursive: true, force: true }); }
+});
+
+test("broker shutdown closes persistent pill state subscriptions", async () => {
+  const root = mkdtempSync(join(tmpdir(), "m9r-pipe-close-push-"));
+  const key = "close-test-owner-key-012345678901234567890123";
+  const ui = createWebUiBridge();
+  const broker = await startWebBroker({ key, port: 0, ownerPipePath: ownerPipePath(root), ui });
+  const socket = connect(ownerPipePath(root));
+  const lines = createInterface({ input: socket });
+  const iterator = lines[Symbol.asyncIterator]();
+  try {
+    await new Promise<void>((resolve, reject) => { socket.once("connect", resolve); socket.once("error", reject); });
+    socket.write(`${JSON.stringify({ method: "GET", path: "/web/ui/state", ownerKey: key })}\n`);
+    assert.equal(JSON.parse((await iterator.next()).value!).ok, true);
+    await Promise.race([
+      broker.close(),
+      new Promise<never>((_, reject) => setTimeout(() => reject(new Error("broker close waited on a persistent pill subscription")), 1_000)),
+    ]);
+  } finally { lines.close(); socket.destroy(); await broker.close(); rmSync(root, { recursive: true, force: true }); }
+});
+
+test("persistent owner-pipe pill acknowledgements stay below 25ms p95", async () => {
+  const root = mkdtempSync(join(tmpdir(), "m9r-pipe-ack-bench-"));
+  const key = "ack-test-owner-key-012345678901234567890123";
+  const ui = createWebUiBridge();
+  const broker = await startWebBroker({ key, port: 0, ownerPipePath: ownerPipePath(root), ui });
+  const socket = connect(ownerPipePath(root));
+  const lines = createInterface({ input: socket });
+  const iterator = lines[Symbol.asyncIterator]();
+  try {
+    await new Promise<void>((resolve, reject) => { socket.once("connect", resolve); socket.once("error", reject); });
+    const samples: number[] = [];
+    for (let index = 0; index < 100; index += 1) {
+      const started = performance.now();
+      socket.write(`${JSON.stringify({ method: "POST", path: "/web/ui/approve", body: { id: `unknown-${index}` }, ownerKey: key })}\n`);
+      const line = (await iterator.next()).value;
+      assert.ok(line, "owner pipe should acknowledge each pill action");
+      assert.equal(JSON.parse(line).ok, true);
+      samples.push(performance.now() - started);
+    }
+    samples.sort((a, b) => a - b);
+    const p95Ms = samples[Math.ceil(samples.length * 0.95) - 1];
+    process.stdout.write(`PILL_ACK_P95_MS=${p95Ms.toFixed(2)} samples=${samples.length}\n`);
+    assert.ok(p95Ms < 25, `pill owner-pipe ACK p95 was ${p95Ms.toFixed(2)}ms`);
+  } finally { lines.close(); socket.destroy(); await broker.close(); rmSync(root, { recursive: true, force: true }); }
 });
 
 test("desktop IPC uses session authorization without reading the owner key or using HTTP", async () => {

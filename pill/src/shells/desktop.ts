@@ -20,9 +20,7 @@ export function tauriInvoke(): Invoke | null {
   return typeof internals?.invoke === "function" ? internals.invoke : null;
 }
 
-const POLL_MS = 1000;
-
-export function createDesktopTransport(invoke: Invoke): PillTransport {
+export function createDesktopTransport(invoke: Invoke, eventListen: typeof listen = listen): PillTransport {
   let nativeSpeechSession: { id: string; onInterim(text: string): void } | null = null;
   let nativeSpeechListeners: Promise<void> | null = null;
   let hitAreaError = "";
@@ -81,64 +79,35 @@ export function createDesktopTransport(invoke: Invoke): PillTransport {
     subscribe(listener) {
       let lastPillState = "";
       let connection: "connected" | "disconnected" = "disconnected";
-      let pollInFlight = false;
-      let skippedPollTicks = 0;
-      let lastPollStartedAt: number | null = null;
-      let lastSlowPollLogAt = 0;
-      const tick = async () => {
-        const startedAt = performance.now();
-        const schedulerDelayMs = lastPollStartedAt === null ? 0 : Math.max(0, startedAt - lastPollStartedAt - POLL_MS);
-        lastPollStartedAt = startedAt;
-        if (pollInFlight) {
-          skippedPollTicks++;
-          return;
-        }
-        pollInFlight = true;
-        try {
-          // The resident owner broker publishes the only authoritative desktop
-          // state envelope. Do not fall back to the historical session/feed
-          // transport: that path can resurrect stale provider-session state and
-          // make the pill appear to regress after a restart.
-          const pillState = (await invoke("read_pill_state")) as string | null;
-          if (!pillState) {
-            // A stale/missing envelope means the broker is no longer the
-            // authoritative owner. Emit a connection-only transition so the
-            // renderer cannot keep showing the last connected state forever.
-            if (connection !== "disconnected") {
-              connection = "disconnected";
-              lastPillState = "";
-              listener({ agents: [], approvals: [], thread: [], connection, connectionOnly: true });
-            }
-            return;
-          }
-          if (pillState !== lastPillState || connection !== "connected") {
-            lastPillState = pillState;
-            connection = "connected";
-            listener({ ...fromUiState(JSON.parse(pillState) as UiState), connection });
-          }
-        } catch {
-          if (connection !== "disconnected") {
-            connection = "disconnected";
-            lastPillState = "";
-            listener({ agents: [], approvals: [], thread: [], connection, connectionOnly: true });
-          }
-        } finally {
-          pollInFlight = false;
-          const durationMs = performance.now() - startedAt;
-          const now = Date.now();
-          // This is a rare, content-free breadcrumb for diagnosing a blocked pill
-          // renderer or a slow native state read. Never emit once per poll.
-          if ((durationMs >= 1_500 || schedulerDelayMs >= 1_500 || skippedPollTicks > 0) && now - lastSlowPollLogAt >= 60_000) {
-            lastSlowPollLogAt = now;
-            const skipped = skippedPollTicks;
-            skippedPollTicks = 0;
-            void invoke("log_debug", { msg: `Pill state poll slow: durationMs=${Math.round(durationMs)} schedulerDelayMs=${Math.round(schedulerDelayMs)} skippedTicks=${skipped}` }).catch(() => {});
-          }
-        }
+      let active = true;
+      const transitionDisconnected = () => {
+        if (!active || connection === "disconnected") return;
+        connection = "disconnected";
+        lastPillState = "";
+        listener({ agents: [], approvals: [], thread: [], connection, connectionOnly: true });
       };
-      void tick();
-      const timer = setInterval(() => void tick(), POLL_MS);
-      return () => clearInterval(timer);
+      const receive = (pillState: string | null) => {
+        if (!active || !pillState || (pillState === lastPillState && connection === "connected")) return;
+        lastPillState = pillState;
+        connection = "connected";
+        try { listener({ ...fromUiState(JSON.parse(pillState) as UiState), connection }); }
+        catch { transitionDisconnected(); }
+      };
+      const stateEvent = eventListen<string>("pill-state", ({ payload }) => receive(payload));
+      const disconnectedEvent = eventListen("pill-state-disconnected", transitionDisconnected);
+      // Subscribe to broker pushes first, then take one startup snapshot to close
+      // the small race before the native pipe listener is ready. There is no
+      // repeating invoke/file-stat poll in the steady state.
+      void Promise.all([stateEvent, disconnectedEvent]).then(async ([unlistenState, unlistenDisconnected]) => {
+        if (!active) { unlistenState(); unlistenDisconnected(); return; }
+        try { receive((await invoke("read_pill_state")) as string | null); }
+        catch { transitionDisconnected(); }
+      }).catch(() => transitionDisconnected());
+      return () => {
+        active = false;
+        void stateEvent.then((unlisten) => unlisten()).catch(() => undefined);
+        void disconnectedEvent.then((unlisten) => unlisten()).catch(() => undefined);
+      };
     },
     async send(text, recipients) {
       const reply = await invoke("send_message", recipients === undefined ? { text } : { text, recipients });

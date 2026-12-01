@@ -14,9 +14,11 @@ import { createOverlayHangCapture } from "@/lib/native/overlay-hang-capture";
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 import { createLocalStore, defaultStoreRoot } from "@/lib/native/local-store";
+import { runReconnectProvider, runUndoTask, type ApprovalIo } from "@/lib/native/approval-commands";
+import { checkEngineUpdate, parseUpdateConfig } from "@/lib/native/update-lifecycle";
 import { createTaskDesktopStageService } from "@/lib/native/task-desktop-stage";
 import { killOrphanedAgentCursorOverlayHosts, killStaleAgentCursorOverlayHosts } from "@/lib/native/agent-cursor-overlay-host";
-import { trimLogFileIfOversized } from "@/lib/native/capped-log";
+import { createCappedLogAppender } from "@/lib/native/capped-log";
 import { readOwnerWorkMode, setOwnerWorkMode } from "@/lib/native/owner-work-mode";
 import { writeWebActivity } from "@/lib/native/feed-writer";
 import { apiKeyLaunchBlock } from "@/lib/native/vendor-launch-core";
@@ -72,18 +74,17 @@ async function main(): Promise<void> {
   const brokerLogPath = join(root, "broker.log");
   try {
     const logStream = createWriteStream(brokerLogPath, { flags: "a" });
+    const maxBrokerLogBytes = 5 * 1024 * 1024;
+    const appendBrokerLog = createCappedLogAppender(brokerLogPath, logStream, maxBrokerLogBytes);
     for (const stream of [process.stdout, process.stderr] as const) {
       const originalWrite = stream.write.bind(stream);
       stream.write = ((chunk: unknown, ...rest: unknown[]) => {
-        try { logStream.write(chunk as never); } catch { /* the console output itself is unaffected */ }
+        try {
+          if (typeof chunk === "string" || chunk instanceof Uint8Array) appendBrokerLog(chunk);
+        } catch { /* the console output itself is unaffected */ }
         return (originalWrite as (...args: unknown[]) => boolean)(chunk, ...rest);
       }) as typeof stream.write;
     }
-    // broker.log is written in many small chunks (every stdout/stderr write); checking its size on
-    // every single one would be wasteful, so it rides the existing 5-minute cloud-notes interval
-    // instead of its own timer. See capped-log.ts -- this mirrors local-store.ts's bounded-retention
-    // pattern, previously applied nowhere for this file.
-    setInterval(() => trimLogFileIfOversized(brokerLogPath), 5 * 60_000).unref();
   } catch { /* logging to a file is best-effort; the broker must still start without it */ }
   const colorStore = createLocalStore(root);
   const key = loadOrCreateBrokerKey(brokerKeyPath(root));
@@ -96,6 +97,8 @@ async function main(): Promise<void> {
   const pageNotes = createPageNotesStore(root);
   // A note saved from the pill lands in the same project-room memory agents read at session start.
   const sessionOwner: { current?: ReturnType<typeof createManagedProviderOwner> } = {};
+  let desktopStateWriteTimer: ReturnType<typeof setTimeout> | null = null;
+  let scheduleDesktopStateWrite = () => {};
   // colorStore.colorFor is async (it may persist a new assignment), but every UI snapshot that
   // renders a color is synchronous. Cache resolved colors and backfill asynchronously; a handle's
   // color is empty for one tick the first time it's ever seen, then stable from cache after.
@@ -106,7 +109,7 @@ async function main(): Promise<void> {
     colorCache.set(handle, "");
     void colorStore.colorFor(handle).then((color) => {
       colorCache.set(handle, color);
-      try { writeDesktopPillState(root, ui.snapshot()); } catch { /* the pill keeps its last good state */ }
+      scheduleDesktopStateWrite();
     });
     return "";
   };
@@ -118,15 +121,23 @@ async function main(): Promise<void> {
     selectModel: (handle, selection) => sessionOwner.current
       ? sessionOwner.current.selectModel(handle, selection)
       : { ok: false as const, applies: "next-restart" as const, error: "M9R-owned provider supervisor is not ready" },
-    onChange: () => {
-      try { writeDesktopPillState(root, ui.snapshot()); } catch { /* the pill keeps its last good state */ }
-    },
+    onChange: () => scheduleDesktopStateWrite(),
     saveNote: async (text) => {
       const result = await pageNotes.append({ room: projectRoomId(projectRoot), agent: "you", text, source: "agent" });
       if (result.ok) void pushCloudNote(root, text); // best effort: also appears in the team's dashboard when this machine is connected
       return result.ok ? { ok: true } : { ok: false, error: result.error };
     },
   });
+  scheduleDesktopStateWrite = () => {
+    if (desktopStateWriteTimer) return;
+    // The owner pipe pushes live updates directly. Keep the disk snapshot only
+    // for startup recovery, coalescing streamed token/activity changes.
+    desktopStateWriteTimer = setTimeout(() => {
+      desktopStateWriteTimer = null;
+      try { writeDesktopPillState(root, ui.snapshot()); } catch { /* the pill keeps its last good state */ }
+    }, 150);
+    desktopStateWriteTimer.unref?.();
+  };
   // Keep a local copy of the team's saved notes fresh for the agents' session prompts (no-op until `m9r cloud connect`).
   void pullCloudNotes(root);
   setInterval(() => void pullCloudNotes(root), 5 * 60_000).unref();
@@ -203,12 +214,46 @@ async function main(): Promise<void> {
     roster: multiplayerRoster,
     sayAgentCursor: (fromHandle, toHandle, summary, taskId) => taskStages.sayAgentCursor(fromHandle, toHandle, summary, taskId),
   });
+  const pillActionIo = (output: string[], errors: string[]): ApprovalIo => ({
+    env: { ...process.env, M9R_SEND_AS_HUMAN: "1" },
+    out: (line) => { output.push(line); },
+    err: (line) => { errors.push(line); },
+    // The pill's explicit Undo click confirms the already-previewed operation.
+    confirm: async () => true,
+  });
   const broker = await startWebBroker({ key, port, taskStages, nativeDesktopRoute: true, agentMcpStore: store, mutationFence, multiplayerRuntime: multiplayer,
     onAgentTaskCreated: (token, taskId) => { void taskStages.primeCursor(token, taskId); },
     deliverOwnerTask: (taskId) => sessionOwner.current
       ? sessionOwner.current.deliverOwnerTask(taskId)
       : { ok: false, error: "M9R-owned provider supervisor is not ready" },
-    ownerId, authority, authorityStore, modeFile: join(root, "room-mode.txt"), ownerPipePath: ownerPipePath(root), ui, loopGuard: { repeat: 3, budget: 120, windowMs: 10 * 60_000 }, onShutdownRequested: () => requestShutdown() });
+    ownerId, authority, authorityStore, modeFile: join(root, "room-mode.txt"), ownerPipePath: ownerPipePath(root), ui,
+    pillActions: {
+      async dismiss(taskId) {
+        const count = await store.dismiss([taskId]);
+        return count ? `Cleared ${count} from the overlay list.` : "Nothing to clear.";
+      },
+      async undo(taskId, apply) {
+        const output: string[] = [], errors: string[] = [];
+        const code = await runUndoTask(pillActionIo(output, errors), root, taskId, apply, true);
+        const message = output.at(-1) ?? errors.at(-1);
+        if (code !== 0) throw new Error(message ?? "Undo did not complete.");
+        return message ?? "Undo completed.";
+      },
+      async reconnect(provider) {
+        const output: string[] = [], errors: string[] = [];
+        const code = runReconnectProvider(pillActionIo(output, errors), provider);
+        const message = output.at(-1) ?? errors.at(-1);
+        if (code !== 0) throw new Error(message ?? "Provider reconnect could not start.");
+        return message ?? "Provider sign-in opened.";
+      },
+      async checkForUpdate() {
+        const configPath = process.env.M9R_UPDATE_CONFIG?.trim() || join(root, "update-config.json");
+        const config = parseUpdateConfig(JSON.parse(await readFile(configPath, "utf8")) as unknown);
+        const result = await checkEngineUpdate({ currentVersion: process.env.M9R_RUNTIME_VERSION?.trim() || config.currentVersion, source: config.source });
+        return JSON.stringify({ phase: result.state.phase, currentVersion: result.state.currentVersion, availableVersion: result.state.availableVersion, checkedAt: result.state.checkedAt, error: result.state.error });
+      },
+    },
+    loopGuard: { repeat: 3, budget: 120, windowMs: 10 * 60_000 }, onShutdownRequested: () => requestShutdown() });
   stageApprovals.requestApproval = (request) => broker.requestStageApproval(request);
   // The broker already autostarts at login; piggyback the desktop pill's launch onto that same moment
   // with canonical-path checks, durable launch diagnostics and bounded startup retries.
@@ -235,13 +280,8 @@ async function main(): Promise<void> {
   }).catch((error: unknown) => {
     process.stderr.write(`M9R managed provider startup failed: ${error instanceof Error ? error.message : String(error)}\n`);
   });
-  // Keep the snapshot a live ownership signal. If the broker crashes, the
-  // canonical overlay rejects the stale file and returns to its disconnected
-  // state instead of displaying state whose owner pipe no longer exists.
-  const pillStateTimer = setInterval(() => {
-    try { writeDesktopPillState(root, ui.snapshot()); } catch { /* the last state remains readable */ }
-  }, 2_000);
-  pillStateTimer.unref();
+  // The pill receives live state over the owner pipe. The versioned file remains
+  // a one-shot startup snapshot, refreshed by actual state changes above.
   process.stdout.write(`M9R web broker listening on 127.0.0.1:${broker.port}\n`);
   process.stdout.write(`Project root: ${projectRoot}\n`);
   process.stdout.write(`Agents (${config.source === "default" ? "defaults; add agents.json to your M9R folder to change" : config.source}): ${config.agents.map((a) => `@${a.handle} (${a.provider}, ${a.folder})`).join(", ")}\n`);
@@ -305,7 +345,10 @@ async function main(): Promise<void> {
     if (stopPromise) return stopPromise;
     stopPillStartup();
     presenceStopped = true;
-    clearInterval(webTimer); clearInterval(presenceTimer); clearInterval(pillStateTimer); clearInterval(progressWatchdog); ui.close(); clearDesktopPillState(root);
+    clearInterval(webTimer); clearInterval(presenceTimer); clearInterval(progressWatchdog);
+    if (desktopStateWriteTimer) clearTimeout(desktopStateWriteTimer);
+    desktopStateWriteTimer = null;
+    ui.close(); clearDesktopPillState(root);
     // Keep the broker listener alive until stage/runtime cleanup finishes. The authenticated
     // shutdown caller uses listener closure as its signal that owned resources have drained.
     stopPromise = (async () => {

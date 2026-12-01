@@ -24,49 +24,100 @@ export interface OwnerPipeOptions {
   path: string;
   handle(request: OwnerPipeRequest): unknown | Promise<unknown>;
   requestTimeoutMs?(request: OwnerPipeRequest): number;
+  /** Optional long-lived push subscription. Return a disposer when the request is accepted. */
+  subscribe?(request: OwnerPipeRequest, send: (value: unknown) => void): (() => void) | null;
+}
+
+/** Local owner pipe server with an explicit way to release persistent clients during broker shutdown. */
+export interface OwnerPipeServer extends Server {
+  closeClients(): void;
 }
 
 function writeJson(socket: Socket, value: unknown): void {
   const encoded = JSON.stringify(value);
-  socket.end(`${Buffer.byteLength(encoded, "utf8") <= MAX_RESPONSE_BYTES ? encoded : JSON.stringify({ ok: false, error: "owner pipe response is too large; verify the operation before replay" })}\n`);
+  socket.write(`${Buffer.byteLength(encoded, "utf8") <= MAX_RESPONSE_BYTES ? encoded : JSON.stringify({ ok: false, error: "owner pipe response is too large; verify the operation before replay" })}\n`);
 }
 
-export async function startOwnerPipe(options: OwnerPipeOptions): Promise<Server> {
+export async function startOwnerPipe(options: OwnerPipeOptions): Promise<OwnerPipeServer> {
   if (process.platform !== "win32" && existsSync(options.path)) rmSync(options.path, { force: true });
+  const clients = new Set<Socket>();
   const server = createServer((socket) => {
+    clients.add(socket);
+    socket.once("close", () => clients.delete(socket));
     let buffer = "";
     let finished = false;
     let dispatched = false;
-    const finish = (value: unknown) => {
-      if (finished) return;
-      finished = true;
-      writeJson(socket, value);
-    };
-    socket.setTimeout(2_000, () => finish({ ok: false, error: "owner pipe request timed out" }));
+    let unsubscribe: (() => void) | null = null;
+    let requestGeneration = 0;
+    let requestTimer: NodeJS.Timeout | null = null;
     socket.on("error", () => undefined);
-    socket.on("data", (chunk) => {
-      if (finished || dispatched) return;
-      buffer += chunk.toString("utf8");
-      if (Buffer.byteLength(buffer, "utf8") > MAX_FRAME_BYTES) {
-        finish({ ok: false, error: "owner pipe request is too large" });
-        return;
+    socket.on("close", () => {
+      finished = true;
+      if (requestTimer) clearTimeout(requestTimer);
+      requestTimer = null;
+      unsubscribe?.();
+      unsubscribe = null;
+    });
+    const finish = (generation: number, value: unknown) => {
+      if (finished || !dispatched || generation !== requestGeneration) return;
+      if (requestTimer) clearTimeout(requestTimer);
+      requestTimer = null;
+      writeJson(socket, value);
+      if (!unsubscribe) {
+        dispatched = false;
+        dispatchNext();
       }
+    };
+    const dispatchNext = () => {
+      if (finished || dispatched) return;
       const newline = buffer.indexOf("\n");
       if (newline < 0) return;
+      const frame = buffer.slice(0, newline);
+      buffer = "";
+      dispatched = true;
+      const generation = ++requestGeneration;
       try {
-        const parsed = JSON.parse(buffer.slice(0, newline)) as OwnerPipeRequest;
+        const parsed = JSON.parse(frame) as OwnerPipeRequest;
         if (!parsed || (parsed.method !== "GET" && parsed.method !== "POST") || typeof parsed.path !== "string" || !parsed.path.startsWith("/web/")) {
-          finish({ ok: false, error: "invalid owner pipe request" });
+          finish(generation, { ok: false, error: "invalid owner pipe request" });
           return;
         }
-        dispatched = true;
-        socket.setTimeout(Math.min(70_000, Math.max(2_000, options.requestTimeoutMs?.(parsed) ?? 2_000)));
-        Promise.resolve(options.handle(parsed)).then(finish, () => finish({ ok: false, error: "owner pipe request failed; verify the operation before replay" }));
+        const send = (value: unknown) => writeJson(socket, value);
+        const dispose = options.subscribe?.(parsed, send) ?? null;
+        if (dispose) {
+          unsubscribe = dispose;
+          dispatched = true;
+          socket.setTimeout(0);
+          return;
+        }
+        requestTimer = setTimeout(() => finish(generation, { ok: false, error: "owner pipe request timed out; verify the operation before replay" }),
+          Math.min(70_000, Math.max(2_000, options.requestTimeoutMs?.(parsed) ?? 2_000)));
+        Promise.resolve(options.handle(parsed)).then(
+          (value) => finish(generation, value),
+          () => finish(generation, { ok: false, error: "owner pipe request failed; verify the operation before replay" }),
+        );
       } catch {
-        finish({ ok: false, error: "invalid owner pipe JSON" });
+        finish(generation, { ok: false, error: "invalid owner pipe JSON" });
       }
+    };
+    socket.on("data", (chunk) => {
+      if (finished || unsubscribe) return;
+      // Requests on one connection are serial. Discard pipelined bytes so a
+      // retry cannot race an in-flight mutation; clients send the next frame
+      // only after receiving this request's acknowledgement.
+      if (dispatched) return;
+      buffer += chunk.toString("utf8");
+      if (Buffer.byteLength(buffer, "utf8") > MAX_FRAME_BYTES) {
+        finished = true;
+        socket.end(`${JSON.stringify({ ok: false, error: "owner pipe request is too large" })}\n`);
+        return;
+      }
+      dispatchNext();
     });
-  });
+  }) as OwnerPipeServer;
+  server.closeClients = () => {
+    for (const socket of clients) socket.destroy();
+  };
   await new Promise<void>((resolve, reject) => {
     const onError = (error: Error) => { server.off("listening", onListening); reject(error); };
     const onListening = () => { server.off("error", onError); resolve(); };

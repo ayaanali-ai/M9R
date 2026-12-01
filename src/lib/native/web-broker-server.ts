@@ -199,6 +199,13 @@ export interface WebBrokerServerOptions {
   };
   /** The broker-owned desktop pill bridge (web-ui-bridge.ts). */
   ui?: WebUiBridge;
+  /** Native pill actions executed in the resident owner process, never through an engine subprocess. */
+  pillActions?: {
+    dismiss(taskId: string): Promise<string> | string;
+    undo(taskId: string, apply: boolean): Promise<string> | string;
+    reconnect(provider: string): Promise<string> | string;
+    checkForUpdate(): Promise<string> | string;
+  };
   /** Where the room mode (watch / ask / hands-off) is kept between runs. Defaults to watch. */
   modeFile?: string;
   /** Test seam for reporting a known process-start identity. Production uses the startup-captured executable identity. */
@@ -531,8 +538,9 @@ export async function startWebBroker(options: WebBrokerServerOptions): Promise<{
     "/web/actions/approve", "/web/actions/deny", "/web/aware/members/invite", "/web/aware/members/remove",
     "/web/aware/disclosures/decision", "/web/protocol",
     "/web/ui/command", "/web/ui/approve", "/web/ui/deny", "/web/ui/save-note", "/web/ui/model", "/web/ui/work-mode",
+    "/web/ui/dismiss", "/web/ui/undo", "/web/ui/reconnect", "/web/ui/update-check",
   ]);
-  const ownerPipeReadPaths = new Set(["/web/aware/members", "/web/aware/disclosures", "/web/diagnostics/latency"]);
+  const ownerPipeReadPaths = new Set(["/web/aware/members", "/web/aware/disclosures", "/web/diagnostics/latency", "/web/ui/state"]);
   const ownerReply = (ok: boolean, extra: Record<string, unknown> = {}): Record<string, unknown> => ({ ok, ...extra });
   function memberPrincipal(body: Record<string, unknown>): string | null {
     const agent = body.agent;
@@ -583,6 +591,9 @@ export async function startWebBroker(options: WebBrokerServerOptions): Promise<{
     if (request.path === "/web/diagnostics/latency" && request.method === "GET") {
       return ownerReply(true, { summary: computerUseLatencySummary() });
     }
+    if (request.path === "/web/ui/state" && request.method === "GET") {
+      return options.ui ? ownerReply(true, { state: options.ui.snapshot() }) : ownerReply(false, { error: "desktop pill state is unavailable" });
+    }
     if (request.path === "/web/protocol" && request.method === "POST") {
       if (typeof request.body !== "object" || request.body === null || Array.isArray(request.body)) return ownerReply(false, { error: "protocol message must be an object" });
       const accepted = acceptProtocolFrame(request.body as unknown as ProtocolMessage, ownerPrincipalId);
@@ -595,6 +606,26 @@ export async function startWebBroker(options: WebBrokerServerOptions): Promise<{
       const body = request.body as Record<string, unknown>;
       const keys = Object.keys(body);
       let message: unknown;
+      if (request.path === "/web/ui/dismiss") {
+        if (keys.length !== 1 || typeof body.id !== "string" || !/^T[0-9]{1,12}$/.test(body.id) || !options.pillActions) return ownerReply(false, { error: "desktop pill dismiss action is unavailable or invalid" });
+        try { return ownerReply(true, { result: await options.pillActions.dismiss(body.id) }); }
+        catch (error) { return ownerReply(false, { error: error instanceof Error ? error.message.slice(0, 500) : "desktop pill dismiss failed" }); }
+      }
+      if (request.path === "/web/ui/undo") {
+        if (keys.length !== 2 || typeof body.id !== "string" || !/^T[0-9]{1,12}$/.test(body.id) || typeof body.apply !== "boolean" || !options.pillActions) return ownerReply(false, { error: "desktop pill undo action is unavailable or invalid" });
+        try { return ownerReply(true, { result: await options.pillActions.undo(body.id, body.apply) }); }
+        catch (error) { return ownerReply(false, { error: error instanceof Error ? error.message.slice(0, 500) : "desktop pill undo failed" }); }
+      }
+      if (request.path === "/web/ui/reconnect") {
+        if (keys.length !== 1 || typeof body.provider !== "string" || !/^[A-Za-z0-9_-]{1,40}$/.test(body.provider) || !options.pillActions) return ownerReply(false, { error: "desktop pill reconnect action is unavailable or invalid" });
+        try { return ownerReply(true, { result: await options.pillActions.reconnect(body.provider) }); }
+        catch (error) { return ownerReply(false, { error: error instanceof Error ? error.message.slice(0, 500) : "desktop pill reconnect failed" }); }
+      }
+      if (request.path === "/web/ui/update-check") {
+        if (keys.length !== 0 || !options.pillActions) return ownerReply(false, { error: "desktop pill update check is unavailable or invalid" });
+        try { return ownerReply(true, { result: await options.pillActions.checkForUpdate() }); }
+        catch (error) { return ownerReply(false, { error: error instanceof Error ? error.message.slice(0, 500) : "desktop pill update check failed" }); }
+      }
       if (request.path === "/web/ui/command") {
         if (keys.some((key) => !["text", "context", "requestId", "recipients"].includes(key))
           || (body.requestId !== undefined && (typeof body.requestId !== "string" || !/^[a-zA-Z0-9._:-]{1,128}$/.test(body.requestId)))
@@ -756,6 +787,10 @@ export async function startWebBroker(options: WebBrokerServerOptions): Promise<{
   };
   const ownerServer = options.ownerPipePath ? await startOwnerPipe({
     path: options.ownerPipePath,
+    subscribe: (request, send) => {
+      if (request.method !== "GET" || request.path !== "/web/ui/state" || !sameSecret(request.ownerKey, options.key) || !options.ui) return null;
+      return options.ui.subscribeState((state) => send({ ok: true, state }));
+    },
     requestTimeoutMs: (request) => request.method === "POST" && agentStagePaths.has(request.path) ? (quickStagePath(request.path) ? 5_000 : 70_000)
       : request.method === "POST" && request.path === "/web/mcp/store" ? 15_000
       : request.method === "POST" && request.path === ownerCursorPath ? 5_000
@@ -824,6 +859,14 @@ export async function startWebBroker(options: WebBrokerServerOptions): Promise<{
         const result = await callMonitor.run(req.headers[MCP_CALL_ID_HEADER], requestUrl.pathname, body,
           () => handleAgentStage(requestUrl.pathname, body));
         return reply(res, result.status, result.body);
+      }
+      if (req.method === "POST" && requestUrl.pathname.startsWith("/web/ui/")) {
+        const bodyText = await readBody(req);
+        if (bodyText === null) return reply(res, 413, { ok: false, error: "desktop pill request is too large" });
+        let body: unknown;
+        try { body = JSON.parse(bodyText || "{}"); } catch { return reply(res, 400, { ok: false, error: "desktop pill request must be JSON" }); }
+        const result = await handleOwnerRequest({ method: "POST", path: requestUrl.pathname, body });
+        return reply(res, result.ok === true ? 200 : 400, result);
       }
       if (req.method === "GET" && requestUrl.pathname === "/web/status") {
         const nativeDesktopRoute = options.nativeDesktopRoute === true;
@@ -1039,7 +1082,7 @@ export async function startWebBroker(options: WebBrokerServerOptions): Promise<{
         : Promise.resolve();
       const httpClosed = new Promise<void>((done) => server.close(() => done()));
       void Promise.allSettled([ownerClosed, httpClosed]).then(() => { callMonitor.stop(); resolve(); });
-      (ownerServer as (typeof ownerServer) & { closeAllConnections?: () => void } | null)?.closeAllConnections?.();
+      ownerServer?.closeClients();
       server.closeAllConnections();
     });
     return closePromise;
