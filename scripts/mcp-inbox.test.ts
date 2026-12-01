@@ -600,13 +600,13 @@ test("conversation delivery does not repeat the desktop guide needed by a new as
     writeFileSync(join(t.store.root, "task-stage-policy.json"), JSON.stringify({ version: 1, handles: ["codex"] }));
     (await t.store.addTask({ from: "claude", to: "codex", goal: "Inspect the artifact", origin: "agent_initiated", standingRuleApplies: true,
       fromSession: "c1", targetSession: "x1", idempotencyKey: "new-assignment" }));
-    assert.match(await t.call("m9r_inbox", { token: t.codex, waitSeconds: 0 }), /M9R desktop tools are available/);
+    assert.match(await t.call("m9r_inbox", { token: t.codex, waitSeconds: 0 }), /Desktop tools are available for task T1/);
     (await t.store.addTask({ from: "claude", to: "codex", goal: "The artifact is ready for your check", origin: "agent_initiated", standingRuleApplies: true,
       fromSession: "c1", targetSession: "x1", idempotencyKey: "review-ready", a2a: { conversationId: "review", messageId: "review-ready",
         senderAgentId: "agent-claude", recipientAgentId: "agent-codex", kind: "verification-request", replyDepth: 0, summary: "The artifact is ready for your check" } }));
     const context = await t.call("m9r_inbox", { token: t.codex, waitSeconds: 0 });
     assert.match(context, /artifact is ready/);
-    assert.doesNotMatch(context, /M9R desktop tools are available|The normal mode is/);
+    assert.doesNotMatch(context, /Desktop tools are available for task|The normal mode is/);
   } finally { t.done(); }
 });
 

@@ -530,7 +530,7 @@ test("a task that hit an unresolved action error but still self-reports complete
     const resultEvent = events.find((event): event is { kind: string; text?: string } =>
       typeof event === "object" && event !== null && (event as { kind?: string }).kind === "result") as { text?: string } | undefined;
     assert.ok(resultEvent, JSON.stringify(events));
-    assert.match(resultEvent!.text ?? "", /reported completion, but 1 desktop stage failure had no later success/,
+    assert.match(resultEvent!.text ?? "", /Not verified: 1 desktop action failure had no later successful retry/,
       "a completed report with an unresolved action-phase error from this turn must carry an advisory, not be presented as a clean success");
   } finally { await owner.shutdown(); rmSync(root, { recursive: true, force: true }); }
 });
