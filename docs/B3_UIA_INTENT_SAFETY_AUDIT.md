@@ -51,6 +51,20 @@ actual HWND/app selected, first-action and completion times, action/read/capture
 counts, result verification, and any hang or recovery. The earlier T665 trace
 does not establish which starting state applied.
 
+### Owner acceptance run — T666 minimized Calculator (2026-12-01)
+
+The owner reports this run started with Calculator already open and minimized,
+and that the task completed in roughly the same time as T665. The broker trace
+measures 72.4 seconds from first T666 broker request to final recorded broker
+return (again, a lower bound on end-to-end time). It records 7 input
+dispatches, 25 accessibility reads (430 ms mean, 941 ms max), and 7
+cursor-position events. Compared with T665, the broker-observed span is 4.5
+seconds longer and there are 3 more accessibility reads. This is no measured
+latency improvement. The trace records registered-window and visual-evidence
+inspection, but does not persist the target HWND or whether that HWND was
+minimized at selection time, so minimized-window attachment is owner-reported
+and not independently proven by this receipt.
+
 For Phase B5 multiplayer acceptance, include agents collaborating on the same
 window/tab as well as independent surfaces. Permit parallel planning and
 non-mutating analysis on a shared surface; coordinate mutations through the
