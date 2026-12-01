@@ -832,10 +832,13 @@ export function createManagedProviderOwner(deps: ManagedProviderOwnerDeps): Mana
           const completionSuspect = kind === "owner" && !event.isError && unresolvedStageErrorCount > 0
             && freshTask?.completion?.status === "completed";
           const advisory = freshTask?.completion?.status === "incomplete"
-            ? "\n\n[M9R recorded this work item as incomplete. Remaining requirements are in its task receipt.]"
-            : unverified ? "\n\n[M9R: no desktop action was observed during this task -- this looks like the model's own answer, not something verified by opening or reading the app.]"
+            // The provider's incomplete result already carries its remaining
+            // work. Avoid appending a generic footer that points owners to a
+            // task receipt UI we do not currently expose.
+            ? ""
+            : unverified ? "\n\nNot verified in the desktop app: no desktop action was observed, so this may be the model's own answer rather than a result checked in the app."
             : completionSuspect
-              ? `\n\n[M9R: this task reported completion, but ${unresolvedStageErrorCount} desktop stage failure${unresolvedStageErrorCount === 1 ? "" : "s"} had no later success in the same phase. Check the result before relying on it.]`
+              ? `\n\nNot verified: ${unresolvedStageErrorCount} desktop action failure${unresolvedStageErrorCount === 1 ? "" : "s"} had no later successful retry. Check the result before relying on it.`
               : "";
           emit({ kind: "result", handle: profile.handle, provider: profile.provider,
             text: `${event.text}${advisory}`,

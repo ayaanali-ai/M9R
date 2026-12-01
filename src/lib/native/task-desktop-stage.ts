@@ -1815,8 +1815,8 @@ export function createTaskDesktopStageService(input: {
       if (beforeTargetWindows.length !== 1) {
         const reason = beforeTargetWindows.length > 1
           ? `More than one existing ${appId} window matches this background request. Select the exact target first.`
-          : `No existing ${appId} window matches this background request. Open or select the target first.`;
-        throw new DesktopInputNotDispatchedError(`${reason} Background mode will not open a new window.`, "target-identity");
+          : `No existing ${appId} window matches this background request.`;
+        throw new DesktopInputNotDispatchedError(`${reason} Background mode will not open a new window. If the user did not require an existing instance or prohibit activation, retry once with operation=launch and mode=owner-preview.`, "target-identity");
       }
       const existing = beforeTargetWindows[0]!;
       if (!Number.isSafeInteger(existing.pid)) throw new DesktopInputNotDispatchedError(`The existing ${appId} window has no verified process identity. No new window was opened.`, "target-identity");
