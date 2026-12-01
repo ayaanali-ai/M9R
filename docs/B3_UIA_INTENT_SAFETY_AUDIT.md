@@ -85,3 +85,31 @@ window/tab as well as independent surfaces. Permit parallel planning and
 non-mutating analysis on a shared surface; coordinate mutations through the
 surface lease, then verify no focus steals, duplicate/conflicting actions, or
 cross-agent stop failures.
+
+### Remaining B3 source closeout — 2026-12-01
+
+- Batched button-effect verification now makes at most one bounded follow-up
+  UIA structure read after the action's returned fresh observation. The fresh
+  read is checked immediately for the requested effect; it no longer waits for
+  a later poll iteration to recognize success. This reduces redundant full-tree
+  reads without removing the screenshot fallback or weakening revision/window
+  identity checks.
+- The legacy `m9r_stage_action` response now records a distinct
+  `image-delivery` stage event for images actually returned to the provider,
+  including count and encoded/decoded byte totals. This closes the telemetry
+  hole where stage captures could be returned as MCP image blocks but omitted
+  from delivered-image accounting.
+- Regression coverage asserts the bounded structure-read count and validates
+  legacy stage-action image-delivery accounting.
+- Verification: focused computer-execution/MCP tests 84/84; `npm run
+  check:native` typecheck clean and 470/470 tests; `npm run
+  test:desktop-stage` 203/203.
+
+These source changes do not, by themselves, satisfy the B3 installed-runtime
+exit gate. The remaining gates are measured against the installed candidate:
+UIA p95 below 80 ms, at least 50% wall-time and token reduction on the defined
+Calculator/Notepad/Chrome comparisons, and provider-run injection fixtures.
+The next integrated acceptance pass must record the installed build identity,
+task timing, route/action/read/capture/image-delivery counts, and outcome. Do not
+claim an improvement where provider token counters or an equivalent source of
+truth are unavailable.

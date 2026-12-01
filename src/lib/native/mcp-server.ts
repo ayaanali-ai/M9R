@@ -979,6 +979,13 @@ export function createM9rMcpServer(deps: McpServerDeps): McpServer {
     for (const popup of deliverScreenshot ? capture?.ownedPopups ?? [] : []) if (popup.dataUrl?.startsWith("data:image/png;base64,")) {
       content.push({ type: "image", data: popup.dataUrl.slice("data:image/png;base64,".length), mimeType: "image/png" });
     }
+    const deliveredImages = content.filter((block): block is { type: "image"; data: string; mimeType: string } => block.type === "image");
+    const deliveredBase64Bytes = deliveredImages.reduce((total, block) => total + block.data.length, 0);
+    const deliveryAt = new Date().toISOString();
+    deps.store.recordStageTiming(taskId, correlateStageTiming({ phase: "image-delivery", startedAt: deliveryAt, endedAt: deliveryAt,
+      durationMs: 0, status: "ok", detail: "parent=stage-action;reason=provider-response",
+      images: { count: deliveredImages.length, decodedBytes: deliveredImages.reduce((total, block) => total + Buffer.byteLength(block.data, "base64"), 0),
+        base64Bytes: deliveredBase64Bytes, omitted: 0 } }));
     return { content, isError: !response.ok };
   });
 

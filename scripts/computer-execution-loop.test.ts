@@ -582,5 +582,7 @@ test("missing Calculator expression stops the sequence without repeating Multipl
     assert.equal(sequence.completed, 0);
     assert.match(sequence.reason, /sent once/);
     assert.equal(f.calls.filter(call => call.kind === "click_element").length, 1);
+    assert.equal(f.calls.filter(call => call.kind === "read_structure").length, 3,
+      "use the initial read, action-returned read, and one bounded effect probe; do not poll the full tree repeatedly");
   } finally { f.close(); }
 });

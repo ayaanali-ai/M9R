@@ -1479,3 +1479,26 @@ test("a fresh explicitly selected observation can act despite an older task's op
     assert.deepEqual(dispatched, [current.id]);
   } finally { t.done(); }
 });
+
+test("legacy stage-action image attachments are counted separately from generated captures", async () => {
+  const t = await setup({ web: { taskStageAction: async () => ({ ok: true, result: { capture: {
+    dataUrl: "data:image/png;base64,AQID", width: 1, height: 1, capturedAt: new Date().toISOString(),
+  } } }) } });
+  try {
+    const task = (await t.store.addTask({ from: "you", to: "codex", goal: "Inspect the current window", origin: "human_typed",
+      idempotencyKey: "stage-action-image-delivery" })).task;
+    await t.store.markDelivered([task.id], "x1");
+    const handler = (t.server as unknown as ToolServer)._registeredTools.m9r_stage_action.handler;
+    const response = await handler({ token: t.codex, taskId: task.id, operationId: "stage-image-delivery", action: { kind: "capture" } }) as unknown as {
+      content: Array<{ type: string; data?: string; mimeType?: string }>;
+    };
+    const image = response.content.find(block => block.type === "image");
+    assert.deepEqual(image, { type: "image", data: "AQID", mimeType: "image/png" });
+    await t.store.flushStageTiming();
+    const delivery = t.store.getTask(task.id)?.stageTimingSummary?.["image-delivery"] as {
+      count?: number; images?: { count: number; decodedBytes: number; base64Bytes: number; omitted: number };
+    } | undefined;
+    assert.equal(delivery?.count, 1);
+    assert.deepEqual(delivery?.images, { count: 1, decodedBytes: 3, base64Bytes: 4, omitted: 0 });
+  } finally { t.done(); }
+});

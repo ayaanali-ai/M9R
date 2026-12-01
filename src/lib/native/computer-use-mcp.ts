@@ -34,6 +34,10 @@ import type { DesktopObservationParent } from "./task-stage-actions";
 import type { TaskStageAction } from "./task-stage-actions";
 
 const MAX_PUBLIC_CONTROLS = 2_000;
+// The action response already contains one fresh post-action structure. One
+// bounded follow-up read covers controls whose UIA state lags that response;
+// repeated full-tree probes multiply latency/usage without improving safety.
+const MAX_BUTTON_EFFECT_PROBES = 1;
 const MAX_TARGETS = 256;
 const MAX_ISSUED_REVISIONS_PER_TARGET = 16;
 const MAX_CHANGE_BASELINES = 256;
@@ -2462,7 +2466,7 @@ export function registerComputerUseTools(server: McpServer, deps: ComputerUseMcp
       revision = next.revision;
       let verified = false;
       let evidenceResponse = response;
-      for (let probe = 0; probe < 3; probe++) {
+      for (let probe = 0; probe < MAX_BUTTON_EFFECT_PROBES; probe++) {
         const current = records.get(targetId);
         if (!current || current.target.revision !== revision || current.identityKey !== identityKey(identity)
           || current.context.kind !== "desktop" || current.context.windowRef !== windowRef) break;
@@ -2480,6 +2484,13 @@ export function registerComputerUseTools(server: McpServer, deps: ComputerUseMcp
         revision = refreshed.record.target.revision;
         latestEvidence = { target: refreshed.record.target, observation: refreshed.observation };
         evidenceResponse = toolResponse({ observation: refreshed.observation }, refreshed.image);
+        if (refreshed.record.context.kind === "desktop" && refreshed.record.context.buttonEvidenceComplete
+          && refreshed.record.context.windowRef === windowRef
+          && countButtonEffects(refreshed.record.context.controls.values(), step.expectedLabel) === 1) {
+          verified = true;
+          lastVerified = { record: refreshed.record, expectedLabel: step.expectedLabel };
+          break;
+        }
       }
       if (!verified) {
         preserveEvidence(evidenceResponse);
