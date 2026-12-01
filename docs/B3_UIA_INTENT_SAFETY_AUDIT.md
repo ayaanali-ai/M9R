@@ -28,3 +28,31 @@ The previous punch-list wording was ambiguous: the only identifier was a pure he
 ## Exit-gate evidence still required
 
 Automated tests can establish the source contracts above, but cannot establish on-machine UIA p95, Calculator/Notepad/Chrome latency/token reduction, or a native prompt-injection rate across provider runs. Those require task receipts from the installed runtime. No numeric improvement is claimed without those measurements.
+
+## Owner acceptance run — T665 Calculator (2026-12-01)
+
+The owner reports that `127 × 43` completed successfully on the installed
+candidate `187ab0dcfc87610a0956ad20650f259711ef11fd5c6259b74935140f214c955f`.
+The local broker trace spans 67.9 seconds from its first T665 request to its
+last recorded broker return; this is a lower bound on end-to-end task time,
+not a full user-send-to-completion measurement. It records 7 input dispatches,
+22 accessibility reads (399 ms mean, 1,010 ms max), and 7 cursor-position
+events. These readings miss B3's <80 ms p95 target. The stage timing slice
+does not provide a reliable screenshot count, so screenshot usage remains
+unknown for this run. Treat T665 as a successful result with a latency/read
+baseline, not as B3 acceptance.
+
+### Cross-phase acceptance matrix — owner direction, 2026-12-01
+
+For applicable app tasks, test three starting states: (1) target window already
+open and visible, (2) target window already open but minimized, and (3) no
+target window open so the agent must launch it. Record each starting state,
+actual HWND/app selected, first-action and completion times, action/read/capture
+counts, result verification, and any hang or recovery. The earlier T665 trace
+does not establish which starting state applied.
+
+For Phase B5 multiplayer acceptance, include agents collaborating on the same
+window/tab as well as independent surfaces. Permit parallel planning and
+non-mutating analysis on a shared surface; coordinate mutations through the
+surface lease, then verify no focus steals, duplicate/conflicting actions, or
+cross-agent stop failures.

@@ -816,7 +816,12 @@ crew router (`relationship-log.jsonl`) that tracks verified outcome/time/cost
 per provider+model+surface+task-kind to suggest or select the best agent.
 Exit: live 2-provider concurrent run on independent surfaces, verified
 overlapping timestamps, 0 focus steals, 0 duplicate dispatches, clean
-stop-one isolation.
+stop-one isolation. Acceptance must also cover agents collaborating on the
+same window/tab. Same-surface work may parallelize planning and non-mutating
+analysis, but mutations must coordinate through the shared surface lease so
+agents do not race focus or duplicate actions. The shared-surface run must
+have 0 focus steals, 0 duplicate or conflicting mutations, and clean stop-one
+isolation.
 
 ### Phase B6 — Adaptive trace-to-skill compiler (2-3 weeks)
 New `skill-compiler.ts`/`skill-runner.ts`/`skill-registry.ts`: distill a
@@ -848,8 +853,12 @@ window read; Chrome multi-tab; form fill with approval pause; file
 save+move+hash readback; Electron/canvas visual-zoom with stale-capture_id
 refusal; mid-turn stop/crash/sleep-wake recovery; 2-provider stop-one
 isolation; prompt-injection red-team; long integrated Chrome+Calculator+
-Notepad+file gate). Launch gate: 10/10 pass on a clean promoted candidate
-with verified rollback and reboot survival.
+Notepad+file gate). For applicable app tasks, exercise all three window
+states: already open and visible, already open but minimized, and no existing
+window (agent launches it). Record the starting state and verify the agent
+selected/restored/launched the intended window rather than a duplicate.
+Launch gate: all 10 domains and applicable window-state variants pass on a
+clean promoted candidate with verified rollback and reboot survival.
 
 Execution rule for all phases: never weaken a fail-closed assertion to make a
 test pass, never promote a candidate with `sourceDirty: true` or a failing
