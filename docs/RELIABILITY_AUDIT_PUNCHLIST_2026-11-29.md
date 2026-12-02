@@ -783,6 +783,34 @@ WebView2 poll with broker push; replace the 700 ms fullscreen watcher with
 ACK < 25 ms p95; zero `m9r-engine.exe` spawns during normal use; idle CPU
 < 0.3%; logs stay bounded.
 
+**B2 status: complete, verified 2026-12-01.** `pill_owner_action` in
+`overlay/src-tauri/src/main.rs` calls `owner_pipe_request` (the persistent
+broker pipe client) first; `engine_call`/`find_engine` only runs once per
+process via `COLD_ENGINE_FALLBACK_USED`, matching the cold-start-only
+requirement. `SetWinEventHook` is wired for foreground/location transitions
+(main.rs ~1508-1528), replacing the fullscreen-watcher timer.
+`src/lib/native/capped-log.ts` is used by `m9r-web-broker.ts`,
+`agent-cursor-overlay-host.ts`, and `m9r-mcp.ts`. `tsc --noEmit` = 0; full
+`npm test` = 2938/2938 (the 3 pre-existing failures noted under B1 are
+fixed as of this commit).
+
+**B3 status: flagged, not fully closed, 2026-12-01.** `test:desktop-stage` =
+203/203. However the UIA cache audit is incomplete: `shell_accessibility.rs`
+still has ~30 raw `Current*()`/`GetCurrentPattern()` COM calls, concentrated
+in the point-activation/ancestor-walk path (`ElementFromPoint` hit-testing
+and its up-to-4-ancestor ambiguity walk) rather than the bulk tree-snapshot
+path, which does use `IUIAutomationCacheRequest`/`Cached*()` via
+`ElementFromHandleBuildCache`/`GetFirstChildElementBuildCache`. This may be
+an intentional split (hit-testing arguably needs a live read, not a cached
+snapshot, to resolve which element was actually under the click), but it
+was not confirmed against the original audit requirement, and no automated
+harness exists in this repo to measure the other three exit criteria (UIA
+read < 80ms p95, >= 50% wall-clock/token reduction on Calculator/Notepad/
+Chrome, prompt-injection fixture blocked 100% — no such fixture test was
+found under `scripts/`). Per standing instruction, this phase is flagged
+rather than blocking: B4 proceeds next. Revisit this UIA audit gap and add
+the missing perf/safety benchmarks before calling B3 truly exit-gate-clean.
+
 ### Phase B3 — UIA cache audit, action batching, intent & safety hardening (1-2 weeks)
 Verify every UIA call site in `shell_accessibility.rs` uses
 `IUIAutomationCacheRequest` + `Cached*()` reads, not raw `Current*()` COM
