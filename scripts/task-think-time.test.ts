@@ -86,3 +86,18 @@ test("broker health reports a live overlay separately from a stale UI pulse and 
   assert.equal(JSON.stringify(samples).includes("private"), false);
   assert.equal(JSON.stringify(samples).includes("cursorOrigin"), false);
 });
+
+test("broker health reports event-loop-delay percentiles and a handle count, not just the poll-timer proxy", () => {
+  const samples: Record<string, unknown>[] = [];
+  const sample = createBrokerHealthSampler((value) => { samples.push(value); });
+  const beat = { pid: process.pid, at: Date.now() };
+  sample(JSON.stringify(beat));
+  sample(JSON.stringify({ ...beat, at: Date.now() + 1 }));
+  assert.equal(samples.length, 1); // identical state within 30s coalesces to one emit
+  const sample0 = samples[0] as { eventLoopDelayMs?: { p50: number; p95: number; p99: number; max: number }; brokerHandleCount?: number };
+  assert.ok(sample0.eventLoopDelayMs, "a B4 exit-gate percentile histogram must be present, not just maxTimerDelayMs");
+  assert.ok(Number.isFinite(sample0.eventLoopDelayMs!.p50));
+  assert.ok(Number.isFinite(sample0.eventLoopDelayMs!.p95));
+  assert.ok(Number.isFinite(sample0.eventLoopDelayMs!.p99));
+  assert.ok(typeof sample0.brokerHandleCount === "number" && sample0.brokerHandleCount >= 0);
+});

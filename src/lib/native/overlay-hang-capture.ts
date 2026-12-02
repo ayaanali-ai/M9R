@@ -63,7 +63,7 @@ async function recentOperationalEvents(path: string): Promise<Array<{ kind: stri
     const shape: Record<string, readonly string[]> = {
       "stage-timing": ["phase", "startedAt", "endedAt", "durationMs", "status", "taskId", "operationId"],
       "broker-call": ["route", "receivedAt", "handledAt", "durationMs", "outcome", "operationStoreMs", "operationStoreCalls", "eventLoopWindowMs", "eventLoopDelay", "taskId"],
-      "runtime-health": ["at", "brokerPid", "elapsedMs", "brokerCpuMs", "brokerRssBytes", "maxPollGapMs", "maxTimerDelayMs", "overlayPid", "overlayProcess", "heartbeat", "uiPulse", "rendererPulse", "framePulse", "overlayWindow", "pillVisible"],
+      "runtime-health": ["at", "brokerPid", "elapsedMs", "brokerCpuMs", "brokerRssBytes", "brokerHandleCount", "maxPollGapMs", "maxTimerDelayMs", "eventLoopDelayMs", "overlayPid", "overlayProcess", "heartbeat", "uiPulse", "rendererPulse", "framePulse", "overlayWindow", "pillVisible"],
       "native-stage-helper-timing": ["at", "pid", "operation", "queueMs", "startAckMs", "responseMs", "ok"],
       "overlay-hang": ["pid", "generation", "buildId", "reason", "outcome", "name", "size"],
       "overlay-recovery": ["pid", "generation", "reason", "outcome", "recoveryCount"],
