@@ -246,5 +246,6 @@
   "memory-mcp.test.ts",
   "rollback.test.ts",
   "memory-injection.test.ts",
-  "candidate-retention.test.mjs"
+  "candidate-retention.test.mjs",
+  "local-store-sqlite.test.ts"
 ]

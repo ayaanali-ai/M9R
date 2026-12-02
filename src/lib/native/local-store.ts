@@ -19,6 +19,7 @@ import { issueIdentity, verifyToken, type IdentityToken, type VerifiedIdentity }
 import { CONNECTION_CLAIM_TTL_MS, MAX_CONNECTION_RECORDS, PROVIDER_SESSION_RECOVERY_TTL_MS, PROVIDER_TURN_TTL_MS, newConnectionId, sameConnectionCwd, sameConnectionProvider, usableConnectionClaim, validConnectionProcessId, type ConnectionBinding, type ConnectionClaim, type ConnectionClaimInput, type BindConnectionInput } from "./mcp-connection-core";
 import { createInitialProviderUpdateState, normalizeProviderUpdateState, type ProviderUpdateState } from "./provider-update-lifecycle-core";
 import { taskContextSchema, type TaskContext } from "./multiplayer-task-context";
+import { createSqliteStateEngine, type SqliteStateEngine } from "./local-store-sqlite";
 
 /**
  * Findings I/AD: this is the one place a native cursor/feed color is chosen for an agent handle.
@@ -473,6 +474,13 @@ export interface LocalStoreDeps {
    * connected, not just the one write. One-shot callers (hooks, CLI commands) keep the generous default.
    */
   lockWaitMs?: number;
+  /**
+   * B4: opt-in SQLite WAL backing engine, replacing the directory-lock-and-rename commit protocol
+   * ("file", the default) with SQLite's own cross-process locking (BEGIN IMMEDIATE + busy_timeout).
+   * Same StoreState shape, same update()/readState() surface; see local-store-sqlite.ts. Off by default
+   * so nothing about the existing file-engine tests or on-disk format changes until this is proven.
+   */
+  storageEngine?: "file" | "sqlite";
 }
 
 export function createLocalStore(root: string, deps: LocalStoreDeps = {}) {
@@ -493,6 +501,11 @@ export function createLocalStore(root: string, deps: LocalStoreDeps = {}) {
   const statePath = join(root, "state.json");
   const lockPath = join(root, "state.lock");
   const maxStateBytes = Math.min(MAX_LOCAL_STATE_BYTES, Math.max(1, Math.floor(deps.maxStateBytes ?? MAX_LOCAL_STATE_BYTES)));
+  let sqliteEngine: SqliteStateEngine | undefined;
+  if (deps.storageEngine === "sqlite") {
+    mkdirSync(root, { recursive: true });
+    sqliteEngine = createSqliteStateEngine(root, { busyTimeoutMs: lockWaitMs });
+  }
 
   // Batch diagnostic timing and include it in the next durable update when
   // one arrives before the timer. A timing-only flush still handles quiet
@@ -637,6 +650,7 @@ export function createLocalStore(root: string, deps: LocalStoreDeps = {}) {
   // straight to the cached object when the file identity and metadata haven't
   // moved. Same-size atomic replacements can retain the same mtime.
   function readState(): StoreState {
+    if (sqliteEngine) return readStateSqlite(sqliteEngine.readRaw());
     if (!existsSync(statePath)) {
       cachedState = undefined;
       cachedStateFingerprint = undefined;
@@ -650,6 +664,27 @@ export function createLocalStore(root: string, deps: LocalStoreDeps = {}) {
     const parsedState = parseAndReconcileState();
     cachedState = parsedState;
     cachedStateFingerprint = fingerprint;
+    return parsedState;
+  }
+
+  /** The sqlite engine's own fingerprint is the committed JSON string itself -- cheaper and more
+   *  precise than the file-engine's mtime/size heuristic, and correct by construction. */
+  function readStateSqlite(raw: string | null): StoreState {
+    if (raw === null) {
+      cachedState = undefined;
+      cachedStateFingerprint = undefined;
+      return emptyState();
+    }
+    const bytes = Buffer.byteLength(raw, "utf8");
+    if (bytes > maxStateBytes) throw new LocalStateCapacityError(bytes, maxStateBytes);
+    if (cachedState && cachedStateFingerprint === raw) return cachedState;
+    const dbPath = join(root, "state.db");
+    let parsed: unknown;
+    try { parsed = JSON.parse(raw); }
+    catch { throw new Error(`M9R local state at ${dbPath} is invalid. The committed row was preserved; restore a verified backup before retrying.`); }
+    const parsedState = reconcileState(parsed, dbPath);
+    cachedState = parsedState;
+    cachedStateFingerprint = raw;
     return parsedState;
   }
 
@@ -843,7 +878,50 @@ export function createLocalStore(root: string, deps: LocalStoreDeps = {}) {
   }
 
   /** Runs `fn` on the state under the lock and writes the result atomically. */
+  /**
+   * Same contract as update() below (read-modify-write under a single write lock, with the identical
+   * timing-batch/capacity-fallback logic), but committed through sqliteEngine.transact() -- SQLite's own
+   * BEGIN IMMEDIATE lock and busy_timeout -- instead of the directory-lock-and-rename protocol. No
+   * pending-snapshot recovery: a transaction either commits in full or never touches the row at all,
+   * so there is nothing partial left on disk to merge.
+   */
+  function updateSqlite<T>(engine: SqliteStateEngine, fn: (state: StoreState) => T, shouldPersist?: (result: T) => boolean, scope?: "timing" | ReceiptCollection): T {
+    return engine.transact((currentRaw) => {
+      const current = readStateSqlite(currentRaw);
+      const timingOnly = scope === "timing";
+      const state = timingOnly ? current
+        : scope ? { ...current, [scope]: structuredClone(current[scope]) }
+          : structuredClone(current);
+      const out = fn(state);
+      if (shouldPersist && !shouldPersist(out)) return { result: out };
+      const pendingCount = pendingStageTiming.length;
+      const timedState = withPendingStageTiming(state);
+      if (timingOnly && timedState === state) {
+        takePendingStageTiming(pendingCount);
+        return { result: out };
+      }
+      let includesTiming = timedState !== state;
+      let serialized = JSON.stringify(timedState);
+      let serializedBytes = Buffer.byteLength(serialized, "utf8");
+      if (includesTiming && serializedBytes > maxStateBytes) {
+        if (timingOnly) {
+          takePendingStageTiming(pendingCount);
+          return { result: out };
+        }
+        includesTiming = false;
+        serialized = JSON.stringify(state);
+        serializedBytes = Buffer.byteLength(serialized, "utf8");
+      }
+      if (serializedBytes > maxStateBytes) throw new LocalStateCapacityError(serializedBytes, maxStateBytes);
+      takePendingStageTiming(pendingCount);
+      cachedState = undefined;
+      cachedStateFingerprint = undefined;
+      return { nextRaw: serialized, result: out };
+    });
+  }
+
   async function update<T>(fn: (state: StoreState) => T, shouldPersist?: (result: T) => boolean, scope?: "timing" | ReceiptCollection): Promise<T> {
+    if (sqliteEngine) return updateSqlite(sqliteEngine, fn, shouldPersist, scope);
     const ownerName = await acquire();
     try {
       await recoverPendingSnapshots();
@@ -979,6 +1057,12 @@ export function createLocalStore(root: string, deps: LocalStoreDeps = {}) {
 
   return {
     root,
+
+    /** No-op for the default "file" engine. The sqlite engine holds an open DB handle (a real OS file
+     *  handle on Windows) that must be released before its directory can be removed, e.g. in tests. */
+    close(): void {
+      sqliteEngine?.close();
+    },
 
     /** Read provider compatibility state without exposing any local credentials. */
     providerUpdateState(): ProviderUpdateState {
