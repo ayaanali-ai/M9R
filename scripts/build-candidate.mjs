@@ -6,6 +6,7 @@ import { basename, dirname, join, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { spawnSync } from "node:child_process";
 import { verifyRuntimeBuildManifest } from "./engine-build-transaction.mjs";
+import { pruneOldCandidates } from "./candidate-retention.mjs";
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 
@@ -228,3 +229,4 @@ writeFileSync(join(candidateRoot, "candidate.json"), `${JSON.stringify(receipt, 
 console.log(`Candidate ready: ${candidateRoot}`);
 console.log(`Runtime build ID: ${runtimeIdentity.buildId}`);
 console.log(`Installer package SHA-256: ${zipHash}`);
+pruneOldCandidates(candidatesRoot, candidateId);
