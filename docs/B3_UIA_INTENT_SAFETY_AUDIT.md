@@ -42,6 +42,37 @@ does not provide a reliable screenshot count, so screenshot usage remains
 unknown for this run. Treat T665 as a successful result with a latency/read
 baseline, not as B3 acceptance.
 
+### m9r_computer_observe failure-rate finding — 2026-12-02
+
+Counting every `m9r_computer_observe` call logged in `mcp-calls.log` across
+every task since the last reinstall: **32 of 79 calls (40%) returned
+`outcome: "tool-error"`.** Two distinct failure shapes, both reproducible
+across multiple tasks and days (T656, T659, T663, T671, T672):
+
+1. **Fast-fail (~12-800ms, ~107-108 byte error).** No corresponding
+   `/web/stage/prepare` entry appears in `broker.log` for these calls at all,
+   meaning the throw happens before or very early inside
+   `observeDesktop()`/`prepare()` in `task-desktop-stage.ts` — most often the
+   very next tool call after `m9r_stage_app`, suggesting a race between the
+   stage finishing its own launch/attach bookkeeping and the immediate
+   follow-up `observe` call. The model always retries ~4 seconds later and
+   succeeds, so it is self-healing but burns a tool call, a retry round
+   trip, and provider latency on every occurrence.
+2. **Slow-fail (~2.2s, ~160 byte error).** Here the broker's own
+   `/web/stage/prepare` and `/web/stage/action` sub-calls both logged
+   `outcome: "ok"` with normal timings, so the throw happens *after* a
+   successful round trip, inside `computer-use-mcp.ts`'s own post-processing
+   in `observeDesktop()` (the actionable-leaves/structure-completeness
+   logic past the point this audit read to). Not yet root-caused.
+
+This was not previously measured anywhere in this file's acceptance runs
+(T665/T666/T667/T670/T671 above record UIA read latency and screenshot
+counts, not MCP-level tool-error outcomes). A 40% observe failure rate is a
+concrete, measured instance of the exit-gate's latency/reduction targets
+being missed, not just "not yet proven" — it is actively costing extra
+round trips on top of the already-missed `<80ms` p95. Recommend this be the
+first thing revisited when B3 work resumes.
+
 ### Cross-phase acceptance matrix — owner direction, 2026-12-01
 
 For applicable app tasks, test three starting states: (1) target window already
