@@ -4,7 +4,7 @@
 // The engine builder always regenerates its selected CLI input before bundling.
 // Output: engine/dist/m9r-engine.exe.
 
-import { copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, renameSync, rmSync, writeFileSync, readFileSync } from "node:fs";
+import { copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, renameSync, rmSync, writeFileSync, readFileSync } from "node:fs";
 import { createHash, randomUUID } from "node:crypto";
 import { basename, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -281,6 +281,22 @@ if (process.platform === "win32") {
   // acceptance step that can silently fall out of sync with what's committed.
   rmSync(overlayExe, { force: true });
   for (const path of overlayPdbPaths) rmSync(path, { force: true });
+  // Deleting the final .exe above forces a relink, but NOT a re-embed: Tauri reads
+  // frontendDist (the pill's fresh vite output) inside its own build-script/codegen step,
+  // and Cargo's incremental cache for that step does not reliably invalidate just because
+  // files under frontendDist changed on disk -- confirmed live, 2026-12-02: a real pill UI
+  // change (a new Settings section) built, installed, and ran with zero errors, while the
+  // compiled m9r-overlay.exe silently kept serving the PREVIOUS pill build. Force it by
+  // deleting this crate's own build-script output and fingerprint dirs so Cargo reruns
+  // codegen against the just-built frontendDist every time, without nuking the whole
+  // target/ dir (which would force a full relink of every dependency, not just this crate).
+  for (const cacheDir of ["build", ".fingerprint"]) {
+    const dir = join(root, "overlay", "src-tauri", "target", "release", cacheDir);
+    if (!existsSync(dir)) continue;
+    for (const entry of readdirSync(dir)) {
+      if (entry.startsWith("m9r-overlay-")) rmSync(join(dir, entry), { recursive: true, force: true });
+    }
+  }
   const pillBuild = spawnSync("npm", ["run", "build"], { cwd: join(root, "overlay"), env: cargoEnv, stdio: "inherit", shell: true });
   if (pillBuild.error || pillBuild.status !== 0) throw new Error("The pill (overlay) build failed.", { cause: pillBuild.error });
   if (!existsSync(overlayExe)) throw new Error(`Pill build did not produce ${overlayExe}.`);
