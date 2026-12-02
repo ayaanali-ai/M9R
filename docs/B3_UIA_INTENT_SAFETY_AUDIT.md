@@ -146,3 +146,36 @@ prove that T670's 155.4 seconds of provider-event gaps or 680 ms UIA p95 are
 resolved; those remain runtime acceptance measurements, and provider latency
 is not fully controlled by M9R. Re-run the same integrated task on the rebuilt
 installed candidate before claiming an end-to-end improvement.
+
+### T671 installed Calculator + Notepad follow-up — 2026-12-01
+
+The owner reports the task took roughly 2–3 minutes. The receipt completed in
+189.4 seconds on runtime build
+`dc7bd8e37931f89ebc5632104149786e516b6af99af010f641fa9719d70c0618`.
+Calculator displayed `5,461`; the agent found the exact requested text already
+in Notepad's unsaved tab, reused it, and did not create a duplicate. This is a
+successful state-reuse result.
+
+The trace also reproduced a source-level routing gap: the agent requested
+background launch for both apps even though the owner did not ask to avoid
+focus. Background launch is attach-only, so Calculator's first attempt spent
+23.2 seconds resolving/matching before refusing; Notepad repeated the pattern
+for 10.3 seconds. The task guidance said owner-preview was the normal mode, but
+`resolveTaskStageMode` only overrode the agent's preference when the goal
+explicitly required an existing window. Ordinary app tasks therefore still
+trusted a model-selected background route. The broker now keeps successful
+background attachment when an exact existing target is available. If a
+background launch proves there is no matching window, it releases the
+pre-dispatch claim and retries once in owner-preview inside the same broker
+call, unless the owner's task requires an existing instance or explicitly
+forbids activation. Tests cover those boundaries.
+
+The task still does not close B3's runtime gates: it recorded 28 UIA reads
+(12.55 seconds total; about 448 ms mean, so the `<80 ms` p95 gate is not met),
+10 action operations, 2 local captures, and zero image blocks delivered to the
+provider. Sixteen provider-tool-event gaps totaled 182.3 seconds; this metric
+is a wall-clock interval around provider tool events, not a direct measure of
+model reasoning. The source routing fix has only focused test evidence so far;
+it requires a fresh installed run to prove it removes the extra provider retry.
+Latency/token reduction and provider-run safety fixtures remain open. Do not
+mark B3 complete based on this source fix or T671's successful result.

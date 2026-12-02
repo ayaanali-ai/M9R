@@ -305,17 +305,31 @@ export function explicitlyRequiresExistingWindow(goal: string): boolean {
     || new RegExp(`\\b(?:use|go to|switch to|continue in|work in)\\s+(?:the|my)\\s+(?:already[- ]open|open|existing)\\s+${appOrWindow}\\b`, "iu").test(goal);
 }
 
+/** Explicit owner intent that forbids bringing an app into focus. */
+export function explicitlyRequestsBackground(goal: string): boolean {
+  return /\b(?:without|avoid|don't|do not|never)\s+(?:interrupt(?:ing)?|disturb(?:ing)?|activat(?:e|ing)|focus(?:ing)?|bring(?:ing)? to foreground)\b|\bwithout (?:changing|taking) focus\b|\bin the background\b/i.test(goal);
+}
+
 /**
- * Existing-window requests that require interaction should use the owner's
- * visible desktop by default. An agent may request background mode, but that
- * is only honored when the owner explicitly asked not to activate or focus
- * the app. This prevents a minimized window from being selected in a mode
- * that cannot restore it for ordinary keyboard/mouse work.
+ * The owner's task intent, rather than an agent-selected route, determines
+ * whether staging may activate an app. Ordinary app work uses owner-preview;
+ * background is reserved for an explicit owner request not to interrupt or
+ * focus the app. This also prevents a fresh launch from taking the attach-only
+ * background path and failing before the agent retries in owner-preview.
  */
 export function resolveTaskStageMode(goal: string, requested: "background" | "owner-preview"): "background" | "owner-preview" {
   if (!explicitlyRequiresExistingWindow(goal)) return requested;
-  const explicitlyBackground = /\b(?:without|avoid|don't|do not|never)\s+(?:interrupt(?:ing)?|disturb(?:ing)?|activat(?:e|ing)|focus(?:ing)?|bring(?:ing)? to foreground)\b|\bwithout (?:changing|taking) focus\b|\bin the background\b/i.test(goal);
-  return explicitlyBackground ? requested : "owner-preview";
+  return explicitlyRequestsBackground(goal) ? requested : "owner-preview";
+}
+
+/**
+ * If background attachment proves an app is absent, visible launch is safe
+ * only when the owner did not require an existing instance or explicitly ask
+ * to avoid activation. This prevents a needless model retry without changing
+ * the route when background attachment succeeds.
+ */
+export function shouldFallbackMissingBackgroundLaunch(goal: string, matchCount: number): boolean {
+  return matchCount === 0 && !explicitlyRequiresExistingWindow(goal) && !explicitlyRequestsBackground(goal);
 }
 
 /**

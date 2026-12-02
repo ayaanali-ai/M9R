@@ -7,7 +7,7 @@ import test from "node:test";
 import { brokerKeyPath } from "../src/lib/native/web-broker-paths";
 import { createLocalStore } from "../src/lib/native/local-store";
 import { runHookRequest } from "../src/lib/native/hook-run";
-import { explicitlyRequiresExistingWindow, resolveTaskStageMode } from "../src/lib/native/task-stage-apps";
+import { explicitlyRequiresExistingWindow, resolveTaskStageMode, shouldFallbackMissingBackgroundLaunch } from "../src/lib/native/task-stage-apps";
 
 const SESSION = "claude-session-stage-proof";
 const STAGE = "agent-0123456789abcdef01234567";
@@ -25,10 +25,17 @@ test("explicit existing-window language blocks launch but leaves normal launch r
   }
 });
 
-test("existing-window interaction defaults to owner-preview even when the agent requests background", () => {
+test("explicit existing-window interaction defaults to owner-preview unless the owner asks for background", () => {
   assert.equal(resolveTaskStageMode("Open the existing Calculator window and calculate 127 x 43.", "background"), "owner-preview");
   assert.equal(resolveTaskStageMode("Use my existing Chrome window, without interrupting me.", "background"), "background");
   assert.equal(resolveTaskStageMode("Open Calculator and calculate 127 x 43.", "background"), "background");
+});
+
+test("missing background launch falls back only when the owner permits activation", () => {
+  assert.equal(shouldFallbackMissingBackgroundLaunch("Open Calculator and calculate 127 x 43.", 0), true);
+  assert.equal(shouldFallbackMissingBackgroundLaunch("Open the existing Calculator window.", 0), false);
+  assert.equal(shouldFallbackMissingBackgroundLaunch("Use Calculator without interrupting me.", 0), false);
+  assert.equal(shouldFallbackMissingBackgroundLaunch("Open Calculator and calculate 127 x 43.", 2), false);
 });
 
 test("task delivery describes actual stage modes and typed dispatch recovery", async () => {

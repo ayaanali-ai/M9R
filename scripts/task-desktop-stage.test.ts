@@ -76,12 +76,13 @@ test("owner broadcast, A2A handoffs, and plain result replies keep one window an
 
 async function fixture(control = false, resolveStageAppForTest?: (root: string, appId: string) => StageAppLaunchSpec,
   readPolicyOverride?: () => ReturnType<typeof readTaskStagePolicy>, fenced = false,
-  managerHooks?: { onCloseInputStream?: (streamId: string) => void; processAlive?: (pid: number) => boolean }, cursorMaxLifetimeMsForTest?: number) {
+  managerHooks?: { onCloseInputStream?: (streamId: string) => void; processAlive?: (pid: number) => boolean }, cursorMaxLifetimeMsForTest?: number,
+  taskGoal = "Use a stage") {
   const root = mkdtempSync(join(tmpdir(), "m9r-task-stage-"));
   setOwnerWorkMode(root, "agents-free"); // legacy-path regression fixture; safe-default coverage is separate
   const store = createLocalStore(root);
   const identity = await store.issueIdentity("codex", "codex", "session-one");
-  const { task } = await store.addTask({ from: "you", to: "codex", goal: "Use a stage", origin: "human_typed", idempotencyKey: "stage-one", targetSession: "session-one" });
+  const { task } = await store.addTask({ from: "you", to: "codex", goal: taskGoal, origin: "human_typed", idempotencyKey: "stage-one", targetSession: "session-one" });
   const desktopActions: Array<{ kind: string; x?: number; y?: number }> = [];
   const retiredDesktopOps = new Set(["currentDesktop", "createDesktop", "inspectDesktop", "activateDesktop", "moveWindowToDesktop"]);
   let retiredDesktopOpCount = 0;
@@ -1172,7 +1173,8 @@ test("background launch refuses to guess among multiple existing app windows", a
 });
 
 test("background launch refuses before process start when no exact existing app window is visible", async () => {
-  const f = await fixture(true, (root) => ({ executable: join(root, "notepad.exe"), args: [] }));
+  const f = await fixture(true, (root) => ({ executable: join(root, "notepad.exe"), args: [] }), undefined, false, undefined, undefined,
+    "Use the existing Notepad window in the background without interrupting me.");
   try {
     await assert.rejects(f.service.launch(f.identity.token, f.task.id, "notepad", "background", "missing-target"),
       (error) => error instanceof DesktopInputNotDispatchedError && error.code === "target-identity" && /No existing notepad window/.test(error.message));

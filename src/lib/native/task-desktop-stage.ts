@@ -21,6 +21,7 @@ import {
 import {
   launchStageApp,
   explicitlyRequiresExistingWindow,
+  shouldFallbackMissingBackgroundLaunch,
   ownedBrowserLaunch,
   resolveUnlistedStageApp,
   resolveStageLaunchApp,
@@ -46,6 +47,10 @@ import { correlateStageTiming, currentStageCallId, observeBrokerOperationStore }
 
 export const TASK_STAGE_POLICY_FILE = "task-stage-policy.json";
 export type TaskStageMode = "background" | "owner-preview";
+
+/** Internal signal for a proven background-attach miss that may safely retry
+ * as owner-preview after the current per-stream stage queue has released. */
+class BackgroundLaunchTargetMissingError extends DesktopInputNotDispatchedError {}
 
 /**
  * Result of the delivery-time visual cursor prime.  This is deliberately a
@@ -1813,6 +1818,12 @@ export function createTaskDesktopStageService(input: {
       // app window. It never starts or presents a new app; owner-preview is
       // the explicit route for visible launch and target selection.
       if (beforeTargetWindows.length !== 1) {
+        if (shouldFallbackMissingBackgroundLaunch(task.goal, beforeTargetWindows.length)) {
+          // This is a proven pre-dispatch miss. The outer caller retries only
+          // after this queue/receipt is released, preserving launch coalescing.
+          throw new BackgroundLaunchTargetMissingError(
+            `No existing ${appId} window matches this background request.`, "target-identity");
+        }
         const reason = beforeTargetWindows.length > 1
           ? `More than one existing ${appId} window matches this background request. Select the exact target first.`
           : `No existing ${appId} window matches this background request.`;
@@ -1845,10 +1856,22 @@ export function createTaskDesktopStageService(input: {
     // because that turn is itself awaiting this call. A real, silent deadlock, not
     // slowness: this is what the ~70s timeouts actually were. skipQueue lets an
     // already-queued caller run this launch immediately instead of behind itself.
-    if (options?.skipQueue) return withActiveTimingTask(initial.name, taskId, operationId,
-      () => timedStagePhase(taskId, "launch", operationId, run)) as Promise<StageLaunchResult>;
-    return inInputStream(initial.identity, taskId, "launch", () =>
-      enqueueTimedStage(queueName, taskId, "launch", operationId, run, initial.name)) as Promise<StageLaunchResult>;
+    const pending = options?.skipQueue
+      ? withActiveTimingTask(initial.name, taskId, operationId,
+        () => timedStagePhase(taskId, "launch", operationId, run)) as Promise<StageLaunchResult>
+      : inInputStream(initial.identity, taskId, "launch", () =>
+        enqueueTimedStage(queueName, taskId, "launch", operationId, run, initial.name)) as Promise<StageLaunchResult>;
+    try {
+      return await pending;
+    } catch (error) {
+      if (error instanceof BackgroundLaunchTargetMissingError && !options?.skipQueue) {
+        // The failed attach has released its one-shot receipt in run()'s catch
+        // and its queue has now unwound. Retry through the normal owner-preview
+        // queue so same-intent agents still coalesce and cannot double-launch.
+        return launch(token, taskId, appId, "owner-preview", operationId);
+      }
+      throw error;
+    }
   }
 
   async function closeApp(token: string, taskId: string, requestedMode?: TaskStageMode) {
