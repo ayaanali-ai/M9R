@@ -874,7 +874,25 @@ export function createM9rMcpServer(deps: McpServerDeps): McpServer {
     const result = deps.web?.taskStageApp ? await deps.web.taskStageApp(authToken, taskId, appId, stageMode, operationId,
       operation === "select" || (operation === "launch" && stageMode === "background") ? { selectExisting: true } : undefined)
       : { ok: false, error: "The owner-launched stage broker is unavailable." };
-    return { content: [{ type: "text" as const, text: JSON.stringify(result) }], isError: !result.ok };
+    // Stage launch/select returns a native capture as a base64 data URL. That
+    // bitmap was being serialized into the text result (hundreds of KB) and
+    // then the agent immediately called observe to get structured controls.
+    // Return the compact selection receipt; observe is the single source of
+    // fresh UI evidence, with visual fallback still available there.
+    const stageResult = typeof result.result === "object" && result.result !== null && !Array.isArray(result.result)
+      ? result.result as Record<string, unknown> : undefined;
+    const stageFields = ["name", "taskId", "appId", "running", "reused", "foregroundConfirmed", "view",
+      "operationReceipt", "actionExecuted", "nextStep"] as const;
+    const compactStage = stageResult ? Object.fromEntries(stageFields
+      .filter((key) => stageResult[key] !== undefined).map((key) => [key, stageResult[key]])) : undefined;
+    const response = { ok: result.ok, ...(result.error ? { error: result.error } : {}),
+      ...(result.code ? { code: result.code } : {}), ...(result.gateCode ? { gateCode: result.gateCode } : {}),
+      ...(result.dispatchState ? { dispatchState: result.dispatchState } : {}),
+      ...(compactStage ? { result: compactStage } : {}),
+      ...(stageResult && Object.hasOwn(stageResult, "capture") ? { captureOmitted: true, observationRequired: true,
+        nextStep: "Observe the selected app window for fresh structured evidence; request pixels only if structure is incomplete or the next decision needs them." } : {}),
+      ...(!stageResult && result.nextStep ? { nextStep: result.nextStep } : {}) };
+    return { content: [{ type: "text" as const, text: JSON.stringify(response) }], isError: !result.ok };
   });
 
   server.registerTool("m9r_stage_action", {

@@ -452,12 +452,15 @@ test("desktop actions with complete structure return a semantic change summary a
     assert.match(normalBody.observation!.change!.summary!, /control changes|changed|unchanged/i);
     assert.equal(normal.content?.some((item) => item.type === "image"), false,
       `structured actions should not repeat a screenshot by default (structure=${Boolean(normalBody.observation?.structure)}, content=${JSON.stringify(normal.content?.map((item) => item.type))})`);
+    assert.equal(([...f.actionsSent].reverse().find((item) => (item as { kind?: string }).kind === "click_element") as { captureOnSuccess?: boolean } | undefined)?.captureOnSuccess, false,
+      "semantic clicks ask the native stage for structure-only proof instead of capturing and discarding a bitmap");
 
     const nextTarget = normal.structuredContent.target;
     const visualAction = click(nextTarget, "desktop-click-explicit-image", normal.structuredContent.observation.controls[0]!.ref);
     visualAction.includeScreenshot = true;
     const visual = await f.callRaw("m9r_computer_action", { action: visualAction });
     assert.equal(visual.content?.some((item) => item.type === "image"), true, "the caller can request a screenshot explicitly");
+    assert.equal(([...f.actionsSent].reverse().find((item) => (item as { kind?: string }).kind === "click_element") as { captureOnSuccess?: boolean } | undefined)?.captureOnSuccess, true);
   } finally { f.close(); }
 });
 
@@ -542,6 +545,19 @@ test("background button sequence continues from the applied Calculator operator"
     assert.equal(f.calls.filter(call => call.kind === "click_element").length, 3);
     await f.call("m9r_background_buttons", input);
     assert.equal(f.calls.filter(call => call.kind === "click_element").length, 3);
+  } finally { f.close(); }
+});
+test("background button refusal identifies the incompatible mode and forbids blind retry", async () => {
+  const f = await fixture();
+  try {
+    const { target } = await f.call("m9r_computer_observe", { target: "app-window", mode: "owner-preview" });
+    const result = await f.call("m9r_background_buttons", { targetId: target.targetId, targetRevision: target.revision,
+      sequenceId: "wrong-mode", steps: [{ buttonLabel: "One", expectedLabel: "Display is 1" }] });
+    const reason = (result as unknown as { sequence: { reason: string; completed: number } }).sequence;
+    assert.equal(reason.completed, 0);
+    assert.match(reason.reason, /not in background mode/i);
+    assert.match(reason.reason, /Do not retry/i);
+    assert.equal(f.calls.some((call) => call.kind === "click_element"), false);
   } finally { f.close(); }
 });
 test("background Calculate waits for the operator effect without invoking it twice", async () => {

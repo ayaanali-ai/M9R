@@ -183,9 +183,10 @@ test("approvals and results are stored, results are capped and redacted", async 
   assert.equal(store.getTask("T1")?.approval, "pending");
   await store.setApproval("T1", "approved");
   assert.equal(store.getTask("T1")?.approval, "approved");
-  await store.setResult("T1", "done, used token=abcdef123456 " + "z".repeat(600));
+  await store.setResult("T1", "done, used token=abcdef123456 " + "z".repeat(2_400), { status: "completed", remainingWork: [] });
   const r = store.getTask("T1")?.resultSummary ?? "";
-  assert.equal(r.length <= 400, true);
+  assert.equal(r.length <= 2_000, true);
+  assert.ok(r.length > 400, "the retained receipt preserves a bounded multi-step result summary");
   assert.doesNotMatch(r, /abcdef123456/);
   done();
 });

@@ -113,3 +113,36 @@ The next integrated acceptance pass must record the installed build identity,
 task timing, route/action/read/capture/image-delivery counts, and outcome. Do not
 claim an improvement where provider token counters or an equivalent source of
 truth are unavailable.
+
+### T670 integrated Calculator + Notepad evidence and follow-up source fixes — 2026-12-01
+
+The owner reports the installed candidate completed the multi-app task. The
+receipt identifies build `742f85fa171bdd1431a19aa60ab0df27a667de774e18d2db7e18a12d59d41e7e`.
+Task creation to completion was 162.3 seconds; first input dispatch began 53.0
+seconds after task creation. The task returned the verified Calculator result
+5,461, though the 400-character retained result summary cut off the Notepad
+portion. There were 19 provider-event gaps totaling 155.4 seconds (largest
+18.4 seconds), 22 window-scoped UIA reads (406 ms mean, 680 ms p95), 13 action
+operations, two app-stage calls, and two launches totaling 21.2 seconds.
+
+The task generated 12 captures (~1.10 MB decoded) but delivered zero image
+blocks to the provider. This exposed a source-level mismatch: semantic click,
+replace, and scroll dispatches had not set `captureOnSuccess: false` for the
+owner-preview route, so the native stage captured pixels which the semantic
+MCP adapter then omitted. The default is now explicitly structure-first;
+explicit screenshot requests, incomplete-structure recovery, and visual-only
+actions retain their existing pixel fallback. `m9r_stage_app` now returns a
+bounded app-selection receipt rather than serializing its native screenshot as
+hundreds of KB of base64 text; it directs the agent to one fresh observation.
+The retained task result cap is now 2,000 characters while automatic agent
+context injection remains independently capped. Route refusal text now names
+the incompatible background-mode case and explicitly prevents blind retries;
+MCP failure telemetry records only safe action kind and requested mode labels.
+The optional program tool now recommends batching deterministic, grounded short
+sequences without forcing that route for ambiguous or judgment-heavy work.
+
+These fixes address avoidable local capture/payload/retry costs. They do not
+prove that T670's 155.4 seconds of provider-event gaps or 680 ms UIA p95 are
+resolved; those remain runtime acceptance measurements, and provider latency
+is not fully controlled by M9R. Re-run the same integrated task on the rebuilt
+installed candidate before claiming an end-to-end improvement.

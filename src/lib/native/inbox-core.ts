@@ -11,7 +11,9 @@ import type { MemoryEntry } from "./memory-log";
 
 /** The existing goal cap from the network spec. */
 export const MAX_GOAL_CHARS = 2000;
-export const MAX_RESULT_SUMMARY_CHARS = 400;
+// Retained task receipts should preserve a compact multi-step outcome. Agent
+// context injection has its own smaller cap, so this does not inflate prompts.
+export const MAX_RESULT_SUMMARY_CHARS = 2_000;
 export const ENVELOPE_GOAL_CHARS = 600;
 export const MAX_POINTERS = 12;
 export const MAX_POINTER_CHARS = 200;

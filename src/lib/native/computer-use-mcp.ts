@@ -1423,7 +1423,7 @@ export function registerComputerUseTools(server: McpServer, deps: ComputerUseMcp
     const direction = action.deltaX ? (action.deltaX < 0 ? "left" : "right") : (action.deltaY < 0 ? "up" : "down");
     return { kind: "scroll_element", view: "app", ref: control.stageRef, direction,
       granularity: action.unit === "page" ? "large" : "small", expectedRole: control.role, expectedLabel: control.label,
-      semanticOnly: true, ...(action.includeScreenshot === true ? { captureOnSuccess: true } : {}) };
+      semanticOnly: true, captureOnSuccess: action.includeScreenshot === true };
   }
 
   function actionPreflight(record: TargetRecord, action: ComputerUseAction): string | undefined {
@@ -1695,7 +1695,10 @@ export function registerComputerUseTools(server: McpServer, deps: ComputerUseMcp
             // A fresh, complete UIA tree is the default post-action evidence.
             // Pixels are opt-in for semantic actions; coordinate actions below
             // continue to retain them because their target is visual by nature.
-            ...(action.includeScreenshot === true ? { captureOnSuccess: true } : {}),
+            // Stage capture defaults to pixels for owner-preview. Semantic
+            // actions should not pay for a bitmap that this route will omit;
+            // callers can still request one explicitly when visual proof helps.
+            captureOnSuccess: action.includeScreenshot === true,
             ...(control.role !== undefined ? { expectedRole: control.role } : {}),
             ...(control.label !== undefined ? { expectedLabel: control.label } : {}),
             ...(confirmFocusForeground ? { confirmFocusForeground } : {}) };
@@ -1736,7 +1739,7 @@ export function registerComputerUseTools(server: McpServer, deps: ComputerUseMcp
       if (!control || action.locator.snapshotId !== record.target.revision) throw new DesktopInputNotDispatchedError("The desktop control reference is stale.");
       if (control.stageRef && record.context.view === "app") {
         stageAction = { kind: "replace_element", ref: control.stageRef, text: action.text, view: "app",
-          ...(action.includeScreenshot === true ? { captureOnSuccess: true } : {}) };
+          captureOnSuccess: action.includeScreenshot === true };
       } else {
         const point = desktopPoint(record, action.locator);
         stageAction = { kind: "type", mode: "replace", ...point, expectedRole: control.role, ...(control.label !== undefined ? { expectedLabel: control.label } : {}),
@@ -2031,7 +2034,10 @@ export function registerComputerUseTools(server: McpServer, deps: ComputerUseMcp
       if (/stale|older observation|not present in this target observation/i.test(preflightError)) {
         return refreshStaleTarget(action, identity, record, authToken, timing, preflightError);
       }
-      return refusal(action, action.targetId, "unsupported-target-action", preflightError);
+      return refusal(action, action.targetId, "unsupported-target-action", preflightError, "refresh-target",
+        /does not support/i.test(preflightError)
+          ? "No input was sent. Re-observe the same target and select an action explicitly advertised by its current capabilities; do not retry this unsupported action."
+          : undefined);
     }
     const selection = timing.measureSync("routingMs", () => selectComputerUseRoute({
       sessionId: identity.sessionId,
@@ -2409,7 +2415,9 @@ export function registerComputerUseTools(server: McpServer, deps: ComputerUseMcp
         else if (record.target.revision !== revision) traceStaleRevision(record, revision);
         else if (record.context.kind !== "desktop" || record.context.view !== "app" || record.context.mode !== "background") recordMcpRefusal("view-mode-mismatch");
         else recordMcpRefusal("window-changed");
-        return stop("Refresh the same exact background app and inspect its state before continuing.");
+        return stop(record?.context.kind === "desktop" && record.context.view === "app" && record.context.mode !== "background"
+          ? "This target is not in background mode, so the background-button route cannot run. Do not retry it for this target; use a compatible action in its observed mode, or re-observe the exact app in background mode if the task permits it. No button was dispatched."
+          : "The exact background target or revision changed, so this sequence did not run. Re-observe the same app and inspect its current state before choosing a compatible route. No button was dispatched.");
       }
       timing.bindTask(taskId);
       windowRef ??= record.context.windowRef;
@@ -2515,7 +2523,7 @@ export function registerComputerUseTools(server: McpServer, deps: ComputerUseMcp
         revision: lastVerified.record.target.revision } } : {}) });
   }, monotonicNow, deps.recordStageTiming, "button-action"));
   server.registerTool("m9r_computer_program", {
-    description: "Optional path for a short mixed computer-use sequence that needs branching or explicit checkpoints, reducing separate model/tool turns. Do not use it just because a task has multiple steps: exact-button sequences and one-off/dynamic actions may fit their own surfaces better. Pass exactly one of code or recipe. The versioned Calculator recipe requires a matching explicit owner request. Branch on observed state and action receipts. Call observe/act sequentially; never overlap desktop mutations or probe semantic and visual routes in parallel. Keep visual fallback available when structure cannot answer the next decision. A route change is allowed only after a fresh, typed not-dispatched refusal and independent evidence that the same target supports the alternative; never replay after uncertain dispatch. Stop on ambiguity, stale revisions, uncertain dispatch/effect, or a missing expected outcome. Reuse each successful action's fresh observation; observe again only if the target changed or evidence is incomplete. Program logic uses structured evidence; MCP attachments are separately indexed by call and revision when pixels are returned.",
+    description: "Use this optional path to batch a short, deterministic sequence on one exact, already-observed target when the next actions and their checks are known. It can reduce serialized model/tool turns for simple multi-step work. Do not use it when the target is ambiguous, the sequence needs human judgment, an approval boundary, or dynamic replanning; use one-off actions or another compatible surface instead. Pass exactly one of code or recipe. The versioned Calculator recipe requires a matching explicit owner request. Branch on observed state and action receipts. Call observe/act sequentially; never overlap desktop mutations or probe semantic and visual routes in parallel. Keep visual fallback available when structure cannot answer the next decision. A route change is allowed only after a fresh, typed not-dispatched refusal and independent evidence that the same target supports the alternative; never replay after uncertain dispatch. Stop on ambiguity, stale revisions, uncertain dispatch/effect, or a missing expected outcome. Reuse each successful action's fresh observation; observe again only if the target changed or evidence is incomplete. Program logic uses structured evidence; MCP attachments are separately indexed by call and revision when pixels are returned.",
     inputSchema: inputSchemas.program,
     outputSchema: COMPUTER_USE_OUTPUT_SCHEMA,
   }, withComputerUseTelemetry<{ token?: unknown; code?: string; recipe?: CalculatorMultiplyRecipe; timeoutMs?: number; maxCalls?: number }>(async ({ token, code, recipe, timeoutMs, maxCalls }, timing) => {

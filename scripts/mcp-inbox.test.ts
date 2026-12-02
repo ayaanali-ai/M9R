@@ -162,6 +162,25 @@ test("an existing-window assignment cannot accidentally take the app launch path
   } finally { t.done(); }
 });
 
+test("stage app returns a compact selection receipt and omits its redundant serialized screenshot", async () => {
+  const t = await setup({ web: { taskStageApp: async () => ({ ok: true, result: {
+    name: "codex-stage", taskId: "T1", appId: "calculator", running: true, reused: true,
+    foregroundConfirmed: true, view: "app", capture: { dataUrl: `data:image/png;base64,${"x".repeat(400_000)}`, width: 1920, height: 1080 },
+  } }) } });
+  try {
+    const work = (await t.store.addTask({ from: "you", to: "codex", goal: "Use Calculator", origin: "human_typed", idempotencyKey: "compact-stage-app" })).task;
+    await t.store.markDelivered([work.id], "x1");
+    const handler = (t.server as unknown as ToolServer)._registeredTools.m9r_stage_app.handler;
+    const response = JSON.parse((await handler({ token: t.codex, taskId: work.id, operation: "select", appId: "calculator" }, { requestId: 154 })).content[0]!.text) as Record<string, unknown>;
+    assert.equal(response.captureOmitted, true);
+    assert.equal(response.observationRequired, true);
+    assert.doesNotMatch(JSON.stringify(response), /data:image|base64/);
+    assert.ok(JSON.stringify(response).length < 2_000);
+    assert.deepEqual(response.result, { name: "codex-stage", taskId: "T1", appId: "calculator", running: true,
+      reused: true, foregroundConfirmed: true, view: "app" });
+  } finally { t.done(); }
+});
+
 test("public stage-action schema exposes popup capture and native filename editing without enabling popup structure routing", async () => {
   const t = await setup();
   try {

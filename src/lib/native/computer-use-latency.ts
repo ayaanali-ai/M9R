@@ -68,6 +68,9 @@ export async function traceMcpCall(tool: string, args: unknown, run: () => Promi
   const input = fields(args);
   const rawRevision = input?.targetRevision ?? fields(input?.action)?.targetRevision;
   const suppliedRevision = revision(rawRevision);
+  const inputAction = fields(input?.action);
+  const actionKind = typeof inputAction?.kind === "string" && /^[a-z_]{1,40}$/.test(inputAction.kind) ? inputAction.kind : undefined;
+  const targetMode = typeof input?.mode === "string" && ["background", "owner-preview"].includes(input.mode) ? input.mode : undefined;
   return mcpCalls.run({ callId }, async () => {
     let result: CallToolResult | undefined;
     try {
@@ -99,6 +102,7 @@ export async function traceMcpCall(tool: string, args: unknown, run: () => Promi
           respondedAt: stamp(), durationMs: milliseconds(performance.now() - tick),
           outcome: !result ? "handler-error" : result.isError ? refusalCode ? "refused" : "tool-error" : "ok",
           refusalCode: refusalCode ?? null, responseTextBytes, imageBlocks, imageBase64Bytes,
+          ...(result?.isError && actionKind ? { actionKind } : {}), ...(result?.isError && targetMode ? { requestedMode: targetMode } : {}),
           ...(dispatchStatus ? { dispatchStatus } : {}), ...(effectStatus ? { effectStatus } : {}),
           issuedRevision: issuedRevision ?? null, suppliedRevision: suppliedRevision ?? null,
           ...(rawRevision !== undefined && !suppliedRevision ? { suppliedRevisionFormat: "invalid" } : {}),
