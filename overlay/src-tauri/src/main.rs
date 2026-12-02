@@ -1307,6 +1307,31 @@ async fn reconnect_provider(provider: String) -> Result<String, String> {
         .map_err(|e| e.to_string())?
 }
 
+/// Connects a brand-new, non-bundled (generic ACP) provider -- e.g. `gemini --acp` -- the same
+/// claim/approve/poll flow Claude/Codex/OpenCode already use, just not hardcoded in this engine
+/// build. Fire-and-forget like `reconnect_provider`: the owner approves in a real browser tab.
+/// Mirrors `m9r-cli init --agent-kind <provider> --adapter-command <command> --adapter-args <json>
+/// --adapter-shell` -- see `src/lib/oathlock-cli-core.ts`'s `connectOneAgent`.
+#[tauri::command]
+async fn connect_provider(provider: String, command: String, args: Vec<String>) -> Result<String, String> {
+    if !plain_id(&provider) {
+        return Err("Bad provider name".into());
+    }
+    if command.is_empty() || command.len() > 256 || args.len() > 16 || args.iter().any(|a| a.len() > 200) {
+        return Err("Bad adapter command".into());
+    }
+    let args_json = serde_json::to_string(&args).map_err(|e| e.to_string())?;
+    tauri::async_runtime::spawn_blocking(move || {
+        pill_owner_action(
+            "/web/ui/connect",
+            serde_json::json!({ "provider": provider, "command": command, "args": args }),
+            &["init", "--agent-kind", &provider, "--adapter-command", &command, "--adapter-args", &args_json, "--adapter-shell"],
+        )
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
 fn valid_glow_color(value: &str) -> bool {
     value.len() == 7 && value.starts_with('#') && value[1..].bytes().all(|byte| byte.is_ascii_hexdigit())
 }
@@ -1763,7 +1788,7 @@ fn main() {
         // merged-feed, provider-session linking, or compatibility decision
         // commands to the production window; those paths could resurrect
         // historical provider/session state after a restart.
-        .invoke_handler(tauri::generate_handler![resize_pill, read_pill_state, send_message, select_model, set_owner_work_mode, pill_decide, save_memory, dismiss_task, undo_task, reconnect_provider, start_dictation, stop_dictation, log_debug, pill_set_rect, pill_set_focus, pill_renderer_pulse, open_microphone_settings, open_app_window, app_window_action, open_output_reference, save_settings, load_settings, read_screen_glow, set_screen_glow, check_for_update, apply_update])
+        .invoke_handler(tauri::generate_handler![resize_pill, read_pill_state, send_message, select_model, set_owner_work_mode, pill_decide, save_memory, dismiss_task, undo_task, reconnect_provider, connect_provider, start_dictation, stop_dictation, log_debug, pill_set_rect, pill_set_focus, pill_renderer_pulse, open_microphone_settings, open_app_window, app_window_action, open_output_reference, save_settings, load_settings, read_screen_glow, set_screen_glow, check_for_update, apply_update])
         .setup(move |app| {
             // If no pill instance exists, the installer handoff can start this process. Exit
             // before creating the tray, heartbeat, feed watcher, or engine supervisor.

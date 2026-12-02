@@ -404,6 +404,52 @@ function renderProviders(): HTMLElement {
   return group;
 }
 
+type ConnectPhase = "idle" | "working" | "done" | "error";
+const connectState = new Map<string, { phase: ConnectPhase; message?: string }>();
+/** Providers with no bundled adapter -- connected through M9R's generic ACP path (the
+ * same claim/approve flow Claude/Codex/OpenCode use at first setup, not hardcoded here). */
+const CONNECT_PROVIDERS: ReadonlyArray<{ id: string; label: string; command: string; args: string[] }> = [
+  { id: "gemini", label: "Gemini", command: "gemini", args: ["--acp"] },
+];
+
+async function connectProvider(id: string, command: string, args: string[]): Promise<void> {
+  connectState.set(id, { phase: "working" });
+  render();
+  try {
+    const raw = await invoke<string>("connect_provider", { provider: id, command, args });
+    connectState.set(id, { phase: "done", message: raw || "Approve the connection in the browser tab that just opened." });
+  } catch (error) {
+    connectState.set(id, { phase: "error", message: error instanceof Error ? error.message : String(error) });
+  }
+  render();
+}
+
+/** Connects a new provider for the first time. It opens a browser tab for you to approve the
+ * connection, same as setting up Claude/Codex/OpenCode. */
+function renderConnect(): HTMLElement {
+  const group = el("section", "settings-group");
+  group.append(groupHead("Connect an agent", ""), el("p", "settings-note", "Connecting opens a browser tab for you to approve."));
+  for (const provider of CONNECT_PROVIDERS) {
+    const state = connectState.get(provider.id) ?? { phase: "idle" as ConnectPhase };
+    const row = el("div", "settings-row");
+    row.append(el("span", "settings-row-label", provider.label));
+    if (state.phase === "working") {
+      row.append(el("span", "settings-update-progress", "Connecting…"));
+    } else {
+      const button = el("button", "ds-chrome-button settings-check-button", state.phase === "done" ? "Connected" : "Connect");
+      button.type = "button";
+      button.dataset.key = `connect:${provider.id}`;
+      button.addEventListener("click", () => void connectProvider(provider.id, provider.command, provider.args));
+      row.append(button);
+    }
+    group.append(row);
+    if (state.message && (state.phase === "done" || state.phase === "error")) {
+      group.append(el("p", "settings-note", state.message));
+    }
+  }
+  return group;
+}
+
 function statusText(): string {
   if (saveState === "saved") return "Saved";
   if (saveState === "offline") return "Not saved — no desktop backend";
@@ -450,7 +496,7 @@ function render(): void {
   toolbar.append(el("span", "", "Notch"), el("span", "", "Voice"), el("span", "", "Glow"));
 
   const pane = el("div", "ds-window-pane settings-pane");
-  pane.append(renderSound(), renderVoice(), renderAutoClose(), renderGlow(), renderApprovalDefault(), renderProviders());
+  pane.append(renderSound(), renderVoice(), renderAutoClose(), renderGlow(), renderApprovalDefault(), renderProviders(), renderConnect());
   const updates = renderUpdates();
   if (updates) pane.append(updates);
 

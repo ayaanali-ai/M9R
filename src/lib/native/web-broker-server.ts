@@ -204,6 +204,7 @@ export interface WebBrokerServerOptions {
     dismiss(taskId: string): Promise<string> | string;
     undo(taskId: string, apply: boolean): Promise<string> | string;
     reconnect(provider: string): Promise<string> | string;
+    connect(provider: string, command: string, args: string[]): Promise<string> | string;
     checkForUpdate(): Promise<string> | string;
   };
   /** Where the room mode (watch / ask / hands-off) is kept between runs. Defaults to watch. */
@@ -620,6 +621,17 @@ export async function startWebBroker(options: WebBrokerServerOptions): Promise<{
         if (keys.length !== 1 || typeof body.provider !== "string" || !/^[A-Za-z0-9_-]{1,40}$/.test(body.provider) || !options.pillActions) return ownerReply(false, { error: "desktop pill reconnect action is unavailable or invalid" });
         try { return ownerReply(true, { result: await options.pillActions.reconnect(body.provider) }); }
         catch (error) { return ownerReply(false, { error: error instanceof Error ? error.message.slice(0, 500) : "desktop pill reconnect failed" }); }
+      }
+      if (request.path === "/web/ui/connect") {
+        const argsOk = Array.isArray(body.args) && body.args.length <= 16 && body.args.every((a) => typeof a === "string" && a.length <= 200);
+        if (
+          keys.length !== 3 ||
+          typeof body.provider !== "string" || !/^[A-Za-z0-9_-]{1,40}$/.test(body.provider) ||
+          typeof body.command !== "string" || !/^[A-Za-z0-9._\\/: -]{1,256}$/.test(body.command) ||
+          !argsOk || !options.pillActions
+        ) return ownerReply(false, { error: "desktop pill connect action is unavailable or invalid" });
+        try { return ownerReply(true, { result: await options.pillActions.connect(body.provider, body.command, body.args as string[]) }); }
+        catch (error) { return ownerReply(false, { error: error instanceof Error ? error.message.slice(0, 500) : "desktop pill connect failed" }); }
       }
       if (request.path === "/web/ui/update-check") {
         if (keys.length !== 0 || !options.pillActions) return ownerReply(false, { error: "desktop pill update check is unavailable or invalid" });

@@ -15,6 +15,8 @@ import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 import { createLocalStore, defaultStoreRoot } from "@/lib/native/local-store";
 import { runReconnectProvider, runUndoTask, type ApprovalIo } from "@/lib/native/approval-commands";
+import { connectOneAgent, parseArgs } from "@/lib/oathlock-cli-core";
+import { createNodeCliDeps } from "@/lib/native/node-cli-deps";
 import { checkEngineUpdate, parseUpdateConfig } from "@/lib/native/update-lifecycle";
 import { createTaskDesktopStageService } from "@/lib/native/task-desktop-stage";
 import { killOrphanedAgentCursorOverlayHosts, killStaleAgentCursorOverlayHosts } from "@/lib/native/agent-cursor-overlay-host";
@@ -245,6 +247,19 @@ async function main(): Promise<void> {
         const message = output.at(-1) ?? errors.at(-1);
         if (code !== 0) throw new Error(message ?? "Provider reconnect could not start.");
         return message ?? "Provider sign-in opened.";
+      },
+      // Connects a new generic (non-Claude/Codex/OpenCode) ACP-speaking provider, e.g.
+      // `gemini --acp`. Runs the same claim/approve/poll flow those three use, in-process
+      // (so it never carries this process's own identity -- see node-cli-deps.ts), and opens
+      // the approval page in the real browser for the owner to approve, same as first-time setup.
+      async connect(provider, command, args) {
+        const output: string[] = [], errors: string[] = [];
+        const deps = { ...createNodeCliDeps(root, process.env), out: (line: string) => output.push(line), err: (line: string) => errors.push(line) };
+        const parsed = parseArgs(["init", "--agent-kind", provider, "--adapter-command", command, "--adapter-args", JSON.stringify(args), "--adapter-shell"]);
+        const code = await connectOneAgent(deps, provider, parsed);
+        const message = output.at(-1) ?? errors.at(-1);
+        if (code !== 0) throw new Error(message ?? "Provider connection could not start.");
+        return message ?? "Approve the connection in the browser tab that just opened.";
       },
       async checkForUpdate() {
         const configPath = process.env.M9R_UPDATE_CONFIG?.trim() || join(root, "update-config.json");

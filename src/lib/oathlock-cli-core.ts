@@ -641,7 +641,7 @@ interface ParsedArgs {
   adapterShell: boolean;
 }
 
-function parseArgs(args: string[]): ParsedArgs {
+export function parseArgs(args: string[]): ParsedArgs {
   const positionals: string[] = [];
   let approved = false;
   let force = false;
@@ -1178,7 +1178,7 @@ async function cmdInit(deps: CliDeps, parsed: ParsedArgs): Promise<number> {
  * downstream (that's the one-time-consume claim token, unchanged here), so
  * looping this same sequence per detected kind introduces no new bypass.
  */
-async function connectOneAgent(
+export async function connectOneAgent(
   deps: CliDeps,
   agentKind: string,
   parsed: ParsedArgs,
