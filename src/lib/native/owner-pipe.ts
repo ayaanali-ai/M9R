@@ -131,12 +131,16 @@ export async function startOwnerPipe(options: OwnerPipeOptions): Promise<OwnerPi
   return server;
 }
 
+const OWNER_PIPE_CONNECT_ATTEMPTS = 3;
+const OWNER_PIPE_RETRY_DELAY_MS = 60;
+
 export function requestOwnerPipe<T = unknown>(path: string, request: OwnerPipeRequest, timeoutMs = 2_000): Promise<T | null> {
   const callId = currentMcpCallId();
-  return new Promise((resolve) => {
+  const attempt = (attemptNumber: number): Promise<T | null> => new Promise((resolve) => {
     const socket = connect(path);
     let buffer = "";
     let settled = false;
+    let connected = false;
     const done = (value: T | null) => {
       if (settled) return;
       settled = true;
@@ -144,7 +148,21 @@ export function requestOwnerPipe<T = unknown>(path: string, request: OwnerPipeRe
       resolve(value);
     };
     socket.setTimeout(timeoutMs, () => done(null));
-    socket.on("error", () => done(null));
+    socket.on("error", (error) => {
+      // A failure before "connect" fired never reached the server (most
+      // often transient named-pipe-instance contention right after a prior
+      // client's own connection just closed), so a retry cannot double-
+      // dispatch a mutation. Once connected, the request may already be
+      // in flight server-side -- never retry past that point.
+      if (!connected && attemptNumber < OWNER_PIPE_CONNECT_ATTEMPTS) {
+        settled = true;
+        try { socket.destroy(); } catch { /* already closed */ }
+        setTimeout(() => { attempt(attemptNumber + 1).then(resolve); }, OWNER_PIPE_RETRY_DELAY_MS);
+        return;
+      }
+      console.error(`[owner-pipe] connect failed after ${attemptNumber} attempt(s): ${error.message}`);
+      done(null);
+    });
     socket.on("data", (chunk) => {
       buffer += chunk.toString("utf8");
       if (Buffer.byteLength(buffer, "utf8") > MAX_RESPONSE_BYTES) { done(null); return; }
@@ -157,8 +175,10 @@ export function requestOwnerPipe<T = unknown>(path: string, request: OwnerPipeRe
       catch { done(null); }
     });
     socket.on("connect", () => {
+      connected = true;
       if (callId) markMcpBrokerRequest();
       socket.write(`${JSON.stringify(callId ? { ...request, callId } : request)}\n`);
     });
   });
+  return attempt(1);
 }

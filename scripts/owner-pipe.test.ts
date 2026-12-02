@@ -36,6 +36,47 @@ test("additional socket data cannot dispatch an in-flight pipe request twice", a
   } finally { release(); socket.destroy(); await new Promise<void>((resolve) => server.close(() => resolve())); rmSync(root, { recursive: true, force: true }); }
 });
 
+test("requestOwnerPipe retries a transient connect failure instead of failing the request", async () => {
+  const root = mkdtempSync(join(tmpdir(), "m9r-pipe-retry-"));
+  const path = ownerPipePath(root);
+  // No server is listening yet when the request starts, so the first connect
+  // attempt(s) fail the way transient named-pipe-instance contention does
+  // (ECONNREFUSED/ENOENT before "connect" ever fires). Starting the server
+  // shortly after, inside the retry backoff window, proves the retry -- not
+  // just luck -- is what lets the request still succeed.
+  const serverStarted = new Promise<void>((resolve) => {
+    setTimeout(async () => {
+      const server = await startOwnerPipe({ path, handle: async () => ({ ok: true }) });
+      servers.push(server);
+      resolve();
+    }, 70);
+  });
+  const servers: Array<{ close(cb: () => void): void }> = [];
+  try {
+    const [result] = await Promise.all([
+      requestOwnerPipe<{ ok: boolean }>(path, { method: "POST", path: "/web/ping" }),
+      serverStarted,
+    ]);
+    assert.equal(result?.ok, true, "a connect failure before the server starts must not fail the whole request when a retry can still succeed");
+  } finally {
+    for (const server of servers) await new Promise<void>((resolve) => server.close(() => resolve()));
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("requestOwnerPipe gives up and returns null after exhausting retries, not hanging forever", async () => {
+  const root = mkdtempSync(join(tmpdir(), "m9r-pipe-no-server-"));
+  const path = ownerPipePath(root);
+  try {
+    const startedAt = Date.now();
+    const result = await requestOwnerPipe<{ ok: boolean }>(path, { method: "POST", path: "/web/ping" }, 500);
+    assert.equal(result, null);
+    assert.ok(Date.now() - startedAt < 2000, "bounded retries must resolve quickly, not hang");
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
 test("owner pipe reuses one connection for sequential broker requests", async () => {
   const root = mkdtempSync(join(tmpdir(), "m9r-pipe-persistent-"));
   let calls = 0;
