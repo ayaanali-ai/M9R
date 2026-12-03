@@ -10,6 +10,7 @@ import { spawnSync } from "node:child_process";
 import { copyFileSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, rmdirSync, statSync, writeFileSync } from "node:fs";
 import { createHash, randomUUID } from "node:crypto";
 import { basename, dirname, join, resolve, sep } from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
 import {
   UnparseableConfigError,
   decideUninstall,
@@ -261,7 +262,7 @@ function runtimePlan(io: NativeIo): { needed: boolean; sourceDir: string; target
   return { needed: false, sourceDir: "", targetDir, missingSource: [] };
 }
 
-function replaceRuntimeFile(from: string, to: string): string[] {
+async function replaceRuntimeFile(from: string, to: string): Promise<string[]> {
   if (sameFile(from, to)) return [];
   const staged = `${to}.m9r-new-${process.pid}-${randomUUID()}`;
   try {
@@ -280,7 +281,7 @@ function replaceRuntimeFile(from: string, to: string): string[] {
         const retryable = process.platform === "win32"
           && (replaceError as NodeJS.ErrnoException)?.code === "EPERM";
         if (!retryable || attempt === attempts) break;
-        awaitDelay(250 * Math.min(attempt, 8));
+        await delay(250 * Math.min(attempt, 8));
       }
     }
     if (process.platform === "win32" && existsSync(to)) {
@@ -289,15 +290,6 @@ function replaceRuntimeFile(from: string, to: string): string[] {
     throw lastError;
   } finally {
     rmSync(staged, { force: true });
-  }
-}
-
-function awaitDelay(ms: number): void {
-  const wake = Date.now() + ms;
-  while (Date.now() < wake) {
-    // Atomics.wait provides a synchronous bounded sleep without opening a
-    // second event loop or allowing another installer transaction to overlap.
-    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, Math.max(1, wake - Date.now()));
   }
 }
 
@@ -345,7 +337,7 @@ function obsoleteOwnedRuntimeEntries(
   return { removeTargets, preservedEntries, staleEntries };
 }
 
-function copyRuntime(plan: { sourceDir: string; targetDir: string; engine?: { from: string; to: string }; shim?: { from: string; to: string }; nativeInputHost?: { from: string; to: string }; companions?: Array<{ from: string; to: string }> }, previousRuntimeFiles: readonly string[], io: NativeIo, reconcileObsolete: boolean): string[] {
+async function copyRuntime(plan: { sourceDir: string; targetDir: string; engine?: { from: string; to: string }; shim?: { from: string; to: string }; nativeInputHost?: { from: string; to: string }; companions?: Array<{ from: string; to: string }> }, previousRuntimeFiles: readonly string[], io: NativeIo, reconcileObsolete: boolean): Promise<string[]> {
   mkdirSync(plan.targetDir, { recursive: true });
   const desired = plannedRuntimeTargets(plan);
   const previousManifest = { runtimeFiles: [...previousRuntimeFiles] } as Manifest;
@@ -357,9 +349,9 @@ function copyRuntime(plan: { sourceDir: string; targetDir: string; engine?: { fr
     : { removeTargets: [], preservedEntries: [...previousRuntimeFiles], staleEntries: [] };
   const removeTargets = obsolete.removeTargets;
   if (plan.engine) {
-    recoverRuntimeTransactions(plan.targetDir, replaceRuntimeFile);
+    await recoverRuntimeTransactions(plan.targetDir, replaceRuntimeFile);
     const files = [plan.engine, ...(plan.shim ? [plan.shim] : []), ...(plan.nativeInputHost ? [plan.nativeInputHost] : []), ...(plan.companions ?? [])];
-    installRuntimeTransaction(plan.targetDir, files, replaceRuntimeFile, removeTargets);
+    await installRuntimeTransaction(plan.targetDir, files, replaceRuntimeFile, removeTargets);
     pruneCompletedRuntimeTransactions(plan.targetDir);
     return [...desired, ...obsolete.preservedEntries];
   }
@@ -586,7 +578,30 @@ async function ask(io: NativeIo, yes: boolean, question: string): Promise<boolea
   return io.confirm(question);
 }
 
-export async function runSetup(io: NativeIo, flags: { yes?: boolean; dryRun?: boolean; autostart?: boolean; agents?: readonly string[]; identityOnly?: boolean }): Promise<number> {
+const activeRuntimeChanges = new Set<string>();
+
+async function withRuntimeChange(io: NativeIo, action: () => Promise<number>): Promise<number> {
+  const root = resolve(nativePaths(io).m9r);
+  const key = process.platform === "win32" ? root.toLowerCase() : root;
+  if (activeRuntimeChanges.has(key)) {
+    io.err("Another M9R setup or uninstall is in progress for this installation.");
+    return 1;
+  }
+  activeRuntimeChanges.add(key);
+  try {
+    return await action();
+  } finally {
+    activeRuntimeChanges.delete(key);
+  }
+}
+
+type SetupFlags = { yes?: boolean; dryRun?: boolean; autostart?: boolean; agents?: readonly string[]; identityOnly?: boolean };
+
+export async function runSetup(io: NativeIo, flags: SetupFlags): Promise<number> {
+  return flags.dryRun ? setup(io, flags) : withRuntimeChange(io, () => setup(io, flags));
+}
+
+async function setup(io: NativeIo, flags: SetupFlags): Promise<number> {
   let files: PlannedFile[];
   try { files = plan(io, flags.agents); } catch (error) {
     if (error instanceof UnparseableConfigError) { io.err(error.message); io.err("Nothing was changed."); return 1; }
@@ -655,7 +670,7 @@ export async function runSetup(io: NativeIo, flags: { yes?: boolean; dryRun?: bo
   const manifest: Manifest = manifestBefore ?? { version: 1, installedAt: new Date().toISOString(), entries: [] };
   if (runtime.needed || obsoleteRuntime.staleEntries.length > 0) {
     if (runtime.engine) await stopResidentEngine(io);
-    manifest.runtimeFiles = [...new Set(copyRuntime(runtime, manifest.runtimeFiles ?? [], io, runtimeReconcileEnabled))];
+    manifest.runtimeFiles = [...new Set(await copyRuntime(runtime, manifest.runtimeFiles ?? [], io, runtimeReconcileEnabled))];
     if (obsoleteRuntime.staleEntries.length > 0) io.out(`[PASS] Reconciled the owned runtime list and removed ${obsoleteRuntime.removeTargets.length} obsolete runtime file(s).`);
   }
   if (modelRepair?.plan.status === "updated") {
@@ -716,7 +731,13 @@ function printOpenSteps(io: NativeIo): void {
   for (const s of USER_STEPS.filter((x) => x.id !== "install")) io.out(`  - ${s.title}${s.fix ? `: ${s.fix}` : ""}`);
 }
 
-export async function runUninstall(io: NativeIo, flags: { yes?: boolean; purge?: boolean }): Promise<number> {
+type UninstallFlags = { yes?: boolean; purge?: boolean };
+
+export async function runUninstall(io: NativeIo, flags: UninstallFlags): Promise<number> {
+  return withRuntimeChange(io, () => uninstall(io, flags));
+}
+
+async function uninstall(io: NativeIo, flags: UninstallFlags): Promise<number> {
   const p = nativePaths(io);
   const manifest = readManifest(p.manifest);
   // A standalone runtime install can legitimately have no profile/config

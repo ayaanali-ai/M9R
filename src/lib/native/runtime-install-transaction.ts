@@ -3,6 +3,7 @@ import { copyFileSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSy
 import { dirname, isAbsolute, join, relative, resolve } from "node:path";
 
 type RuntimeFile = { from: string; to: string };
+type ReplaceRuntimeFile = (from: string, to: string) => string[] | Promise<string[]>;
 const digest = (path: string) => createHash("sha256").update(readFileSync(path)).digest("hex");
 const DEFAULT_COMPLETED_TRANSACTION_RETENTION = 0;
 
@@ -247,8 +248,8 @@ export function pruneCompletedRuntimeTransactions(targetDir: string, keepCount =
 /** Stage and verify every file before replacing any; restore the entire prior set on failure.
  * Callers must quiesce their owned services first. This does not claim an atomic directory switch.
  */
-export function installRuntimeTransaction(targetDir: string, files: readonly RuntimeFile[],
-  replace: (from: string, to: string) => string[], removeTargets: readonly string[] = []): string[] {
+export async function installRuntimeTransaction(targetDir: string, files: readonly RuntimeFile[],
+  replace: ReplaceRuntimeFile, removeTargets: readonly string[] = []): Promise<string[]> {
   const root = resolve(targetDir);
   rejectRedirectedAncestors(root);
   rejectRedirectedAncestors(join(dirname(root), "runtime-backups"));
@@ -328,7 +329,7 @@ export function installRuntimeTransaction(targetDir: string, files: readonly Run
       applied.push(file);
       mkdirSync(dirname(file.to), { recursive: true });
       if (file.operation === "replace") {
-        retired.push(...replace(join(transaction, "next", file.path), file.to));
+        retired.push(...await replace(join(transaction, "next", file.path), file.to));
         if (digest(file.to) !== file.sha256) throw new Error("Installed runtime hash mismatch.");
       } else {
         unlinkSync(file.to);
@@ -347,7 +348,7 @@ export function installRuntimeTransaction(targetDir: string, files: readonly Run
       try {
         if (file.existed) {
           const previous = join(transaction, "previous", file.path);
-          replace(previous, file.to);
+          await replace(previous, file.to);
           if (digest(previous) !== digest(file.to)) throw new Error("Rollback hash mismatch.");
         } else rmSync(file.to, { force: true });
       } catch { failures.push(file.path); }
@@ -368,7 +369,7 @@ export function installRuntimeTransaction(targetDir: string, files: readonly Run
 }
 
 /** Recover an interrupted, fully staged update before another approved setup applies files. */
-export function recoverRuntimeTransactions(targetDir: string, replace: (from: string, to: string) => string[]): void {
+export async function recoverRuntimeTransactions(targetDir: string, replace: ReplaceRuntimeFile): Promise<void> {
   const root = resolve(targetDir);
   rejectRedirectedAncestors(root);
   const backupRoot = join(dirname(root), "runtime-backups");
@@ -409,7 +410,7 @@ export function recoverRuntimeTransactions(targetDir: string, replace: (from: st
     for (const file of files) {
       if (file.existed) {
         mkdirSync(dirname(file.target), { recursive: true });
-        replace(file.previous, file.target);
+        await replace(file.previous, file.target);
         if (digest(file.target) !== file.previousSha256) throw new Error("Runtime recovery did not restore the verified backup.");
       } else rmSync(file.target, { force: true });
     }

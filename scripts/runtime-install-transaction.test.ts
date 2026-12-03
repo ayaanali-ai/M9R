@@ -6,7 +6,7 @@ import test from "node:test";
 import { hasPendingRuntimeTransaction, installRuntimeTransaction, recoverRuntimeTransactions } from "@/lib/native/runtime-install-transaction";
 import { createHash, randomUUID } from "node:crypto";
 
-test("interrupted updates restore verified backups and reject tampering before replacement", () => {
+test("interrupted updates restore verified backups and reject tampering before replacement", async () => {
   const home = mkdtempSync(join(tmpdir(), "m9r-runtime-recovery-"));
   const bin = join(home, "bin"); mkdirSync(bin);
   const transaction = join(home, "runtime-backups", randomUUID());
@@ -20,16 +20,20 @@ test("interrupted updates restore verified backups and reject tampering before r
   try {
     assert.equal(hasPendingRuntimeTransaction(bin), true);
     writeFileSync(previous, "tampered");
-    assert.throws(() => recoverRuntimeTransactions(bin, () => { throw new Error("must not replace"); }), /backup hash mismatch/);
+    await assert.rejects(() => recoverRuntimeTransactions(bin, () => { throw new Error("must not replace"); }), /backup hash mismatch/);
     assert.equal(readFileSync(target, "utf8"), "new");
     writeFileSync(previous, "old");
-    recoverRuntimeTransactions(bin, (from, to) => { copyFileSync(from, to); return []; });
+    await recoverRuntimeTransactions(bin, async (from, to) => {
+      await Promise.resolve();
+      copyFileSync(from, to);
+      return [];
+    });
     assert.equal(readFileSync(target, "utf8"), "old");
     assert.equal(hasPendingRuntimeTransaction(bin), false);
   } finally { rmSync(home, { recursive: true, force: true }); }
 });
 
-test("a failed component replacement restores all previous runtime files", () => {
+test("a failed component replacement restores all previous runtime files", async () => {
   const home = mkdtempSync(join(tmpdir(), "m9r-runtime-rollback-"));
   const bin = join(home, "bin"); mkdirSync(bin);
   const files = ["engine", "broker", "new-host"].map((name) => ({ from: join(home, name), to: join(bin, name) }));
@@ -37,8 +41,11 @@ test("a failed component replacement restores all previous runtime files", () =>
   writeFileSync(files[0]!.to, "old-engine"); writeFileSync(files[1]!.to, "old-broker");
   let calls = 0;
   try {
-    assert.throws(() => installRuntimeTransaction(bin, files, (from, to) => {
-      copyFileSync(from, to); if (++calls === 3) throw new Error("simulated third-component failure"); return [];
+    await assert.rejects(() => installRuntimeTransaction(bin, files, async (from, to) => {
+      await Promise.resolve();
+      copyFileSync(from, to);
+      if (++calls === 3) throw new Error("simulated third-component failure");
+      return [];
     }), /previous runtime was restored/);
     assert.equal(readFileSync(files[0]!.to, "utf8"), "old-engine");
     assert.equal(readFileSync(files[1]!.to, "utf8"), "old-broker");
@@ -46,7 +53,7 @@ test("a failed component replacement restores all previous runtime files", () =>
   } finally { rmSync(home, { recursive: true, force: true }); }
 });
 
-test("runtime update replaces changed files, skips identical files, and removes obsolete owned files transactionally", () => {
+test("runtime update replaces changed files, skips identical files, and removes obsolete owned files transactionally", async () => {
   const home = mkdtempSync(join(tmpdir(), "m9r-runtime-reconcile-"));
   const bin = join(home, "bin"); mkdirSync(bin);
   const engineSource = join(home, "engine-source");
@@ -61,7 +68,7 @@ test("runtime update replaces changed files, skips identical files, and removes 
   writeFileSync(oldHook, "old-hook");
   const replaced: string[] = [];
   try {
-    const changed = installRuntimeTransaction(bin, [
+    const changed = await installRuntimeTransaction(bin, [
       { from: engineSource, to: engine },
       { from: brokerSource, to: broker },
     ], (from, to) => { replaced.push(to); copyFileSync(from, to); return []; }, [oldHook]);
@@ -74,7 +81,7 @@ test("runtime update replaces changed files, skips identical files, and removes 
   } finally { rmSync(home, { recursive: true, force: true }); }
 });
 
-test("a locked stable target aborts and rolls the full package back without creating retired siblings", () => {
+test("a locked stable target aborts and rolls the full package back without creating retired siblings", async () => {
   const home = mkdtempSync(join(tmpdir(), "m9r-runtime-locked-"));
   const bin = join(home, "bin"); mkdirSync(bin);
   const sourceA = join(home, "a-source"); const sourceB = join(home, "b-source");
@@ -83,7 +90,7 @@ test("a locked stable target aborts and rolls the full package back without crea
   writeFileSync(targetA, "old-a"); writeFileSync(targetB, "old-b");
   let replaceCalls = 0;
   try {
-    assert.throws(() => installRuntimeTransaction(bin, [
+    await assert.rejects(() => installRuntimeTransaction(bin, [
       { from: sourceA, to: targetA },
       { from: sourceB, to: targetB },
     ], (from, to) => {
@@ -99,7 +106,7 @@ test("a locked stable target aborts and rolls the full package back without crea
   } finally { rmSync(home, { recursive: true, force: true }); }
 });
 
-test("a stale target changed during staging is preserved and the package update rolls back", () => {
+test("a stale target changed during staging is preserved and the package update rolls back", async () => {
   const home = mkdtempSync(join(tmpdir(), "m9r-runtime-stale-race-"));
   const bin = join(home, "bin"); mkdirSync(bin);
   const source = join(home, "engine-source");
@@ -109,7 +116,7 @@ test("a stale target changed during staging is preserved and the package update 
   writeFileSync(engine, "old-engine");
   writeFileSync(obsolete, "M9R-owned-old-image");
   try {
-    assert.throws(() => installRuntimeTransaction(bin, [{ from: source, to: engine }], (from, to) => {
+    await assert.rejects(() => installRuntimeTransaction(bin, [{ from: source, to: engine }], (from, to) => {
       copyFileSync(from, to);
       writeFileSync(obsolete, "user-modified-after-plan");
       return [];
@@ -119,14 +126,14 @@ test("a stale target changed during staging is preserved and the package update 
   } finally { rmSync(home, { recursive: true, force: true }); }
 });
 
-test("invalid or missing sources cannot partially update a runtime", () => {
+test("invalid or missing sources cannot partially update a runtime", async () => {
   const home = mkdtempSync(join(tmpdir(), "m9r-runtime-preflight-"));
   const bin = join(home, "bin"); mkdirSync(bin);
   const from = join(home, "source"); const to = join(bin, "engine");
   writeFileSync(from, "new"); writeFileSync(to, "old");
   try {
-    assert.throws(() => installRuntimeTransaction(bin, [{ from, to }, { from: join(home, "missing"), to: join(bin, "broker") }], () => { throw new Error("must not replace"); }));
+    await assert.rejects(() => installRuntimeTransaction(bin, [{ from, to }, { from: join(home, "missing"), to: join(bin, "broker") }], () => { throw new Error("must not replace"); }));
     assert.equal(readFileSync(to, "utf8"), "old");
-    assert.throws(() => installRuntimeTransaction(bin, [{ from, to: join(home, "outside") }], () => []), /outside/);
+    await assert.rejects(() => installRuntimeTransaction(bin, [{ from, to: join(home, "outside") }], () => []), /outside/);
   } finally { rmSync(home, { recursive: true, force: true }); }
 });

@@ -341,6 +341,27 @@ test("without Codex installed, setup never creates its folder", async () => {
   s.done();
 });
 
+test("overlapping setup and uninstall are refused for the same installation", async () => {
+  const s = sandbox();
+  const engine = join(s.home, process.platform === "win32" ? "m9r-engine.exe" : "m9r-engine");
+  writeFileSync(engine, "new-engine");
+  s.io.env.M9R_ENGINE = engine;
+  let confirm!: (accepted: boolean) => void;
+  s.io.confirm = () => new Promise<boolean>((resolve) => { confirm = resolve; });
+  const setup = s.run("setup");
+  try {
+    assert.equal(typeof confirm, "function");
+    assert.equal(await s.run("setup", ["--yes"]), 1);
+    assert.equal(await s.run("uninstall", ["--yes"]), 1);
+    assert.equal(s.err.filter((message) => message.includes("in progress for this installation")).length, 2);
+    assert.equal(existsSync(s.p.manifest), false);
+  } finally {
+    confirm?.(false);
+    await setup;
+    s.done();
+  }
+});
+
 test("with the engine, setup copies it into M9R's folder and the hooks call it (no node needed), and uninstall removes it", async () => {
   const s = sandbox();
   const engine = join(s.home, "m9r-engine.exe");
