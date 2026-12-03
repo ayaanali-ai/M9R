@@ -540,24 +540,52 @@ export function createManagedProviderOwner(deps: ManagedProviderOwnerDeps): Mana
     return true;
   }
 
-  function requestPause(profile: ManagedProviderConnectionProfile, task: ActiveTask, requireReceipt = false): boolean {
+  function requestPause(profile: ManagedProviderConnectionProfile, task: ActiveTask): boolean {
     if (fenced.has(task.taskId)) return false;
-    let recorded = false;
+    const reportError = (error: unknown) => {
+      emit({ kind: "system", handle: profile.handle, provider: profile.provider, text: `M9R could not record the paused task: ${errorText(error)}` });
+    };
     try {
-      if (task.kind === "conversation") deps.store.setOwnerConversationTurn?.(task.taskId, "canceled");
-      else {
-        deps.store.pauseTask?.(task.taskId);
-        recorded = deps.store.getTask?.(task.taskId)?.receipt?.state === "paused";
-      }
+      const write = task.kind === "conversation"
+        ? deps.store.setOwnerConversationTurn?.(task.taskId, "canceled")
+        : deps.store.pauseTask?.(task.taskId);
+      void Promise.resolve(write).catch(reportError);
+    } catch (error) {
+      reportError(error);
     }
-    catch (error) { emit({ kind: "system", handle: profile.handle, provider: profile.provider, text: `M9R could not record the paused task: ${errorText(error)}` }); }
-    if (requireReceipt && !recorded) return false;
-    fenced.add(task.taskId);
-    accept(task.taskId, { ok: false, error: "The owner paused this task before provider acceptance." });
-    void supervisor.interrupt(profile.connectionId, task.taskId).catch((error) => {
+    void interruptPausedTask(profile, task).catch((error) => {
       emit({ kind: "system", handle: profile.handle, provider: profile.provider, text: `M9R could not interrupt the current provider turn: ${errorText(error)}` });
     });
     return true;
+  }
+
+  async function interruptPausedTask(profile: ManagedProviderConnectionProfile, task: ActiveTask): Promise<void> {
+    fenced.add(task.taskId);
+    accept(task.taskId, { ok: false, error: "The owner paused this task before provider acceptance." });
+    await supervisor.interrupt(profile.connectionId, task.taskId);
+  }
+
+  const exactPauses = new Map<string, Promise<boolean>>();
+
+  function pauseExactTask(profile: ManagedProviderConnectionProfile, task: ActiveTask): Promise<boolean> {
+    const pending = exactPauses.get(task.taskId);
+    if (pending) return pending;
+    const operation = Promise.resolve().then(async () => {
+      if (active.get(profile.connectionId) !== task) return false;
+      try { await deps.store.pauseTask?.(task.taskId); }
+      catch (error) { throw new Error(`M9R could not save the pause for ${task.taskId}: ${errorText(error)}`); }
+      if (deps.store.getTask?.(task.taskId)?.receipt?.state !== "paused") {
+        throw new Error(`M9R could not confirm that the pause for ${task.taskId} was saved.`);
+      }
+      if (active.get(profile.connectionId) === task && !fenced.has(task.taskId)) {
+        try { await interruptPausedTask(profile, task); }
+        catch (error) { throw new Error(`Pause saved for ${task.taskId}, but M9R could not confirm the provider interrupt: ${errorText(error)}`); }
+      }
+      emitState(profile);
+      return true;
+    }).finally(() => exactPauses.delete(task.taskId));
+    exactPauses.set(task.taskId, operation);
+    return operation;
   }
 
   // A stop/pause means "I want to redirect, not resume what was already queued": any owner
@@ -1285,9 +1313,7 @@ export function createManagedProviderOwner(deps: ManagedProviderOwnerDeps): Mana
         if (task?.kind !== "owner" || task.taskId !== expectedTaskId) return false;
         const durableTask = deps.store.getTask?.(task.taskId);
         if (!durableTask || durableTask.resultSummary || ["completed", "paused", "canceled", "failed"].includes(durableTask.receipt?.state ?? "")) return false;
-        if (!requestPause(profile, task, true)) return false;
-        emitState(profile);
-        return true;
+        return pauseExactTask(profile, task);
       }
       pausedConnections.add(profile.connectionId);
       dropQueuedOwnerPrompts(profile);

@@ -406,7 +406,7 @@ export interface SessionsPort {
   cancelOwnerTurn?(handle: string): boolean;
   hasOwnerTurnRequest?(requestId: string): boolean;
   /** Pause one active provider turn without closing M9R task state. */
-  stop(handle: string, expectedTaskId?: string): boolean;
+  stop(handle: string, expectedTaskId?: string): boolean | Promise<boolean>;
   /** Pause active turns while keeping M9R task state available for follow-up. */
   pauseAll?(): void;
   /** Clear an owner pause gate; the next owner instruction starts/resumes work. */
@@ -870,18 +870,31 @@ export function createWebUiBridge(options: { ownerWorkMode?: () => OwnerWorkMode
     const unknown = mentioned.filter((h) => !known.includes(h) && h !== "all");
     const everyone = mentioned.includes("all") && !known.includes("all");
     const oneSelected = selected.length === 1 ? selected[0] : undefined;
-    const exactStop = /^\s*(?:@([\w-]+)\s+)?(?:stop|pause)\s+(T[0-9]{1,12})[.!\s]*$/i.exec(message.text);
+    const exactStop = /^\s*(?:@([A-Za-z0-9][A-Za-z0-9_.-]{0,39})\s+)?(?:stop|pause)\s+(T[0-9]{1,12})[.!\s]*$/i.exec(message.text);
     const exactStopHandle = exactStop?.[1]?.toLowerCase() ?? oneSelected;
-    if (exactStop && exactStopHandle && sessions?.deliverOwnerTurn) {
+    const ownerSessions = sessions;
+    if (exactStop && exactStopHandle && ownerSessions?.deliverOwnerTurn) {
       const handle = exactStopHandle;
       const taskId = exactStop[2]!.toUpperCase();
       push({ kind: "say", agent: "you", provider: "you", to: handle, text: message.text });
-      if (!known.includes(handle) || !sessions.stop(handle, taskId)) {
-        system(`Pause did not apply because ${taskId} is no longer the active owner work item for @${handle}.`, handle);
-        return;
+      const approvalIds = (broker?.pendingApprovals() ?? []).filter((p) => p.actor === handle).map((p) => p.id);
+      const reportPause = (paused: boolean) => {
+        if (!paused) {
+          system(`Pause did not apply because ${taskId} is no longer the active owner work item for @${handle}.`, handle);
+          return;
+        }
+        for (const id of approvalIds) broker?.decideApproval(id, "deny");
+        system(`Pause saved for ${taskId}; the provider interrupt request was accepted. Any input already underway may need verification.`, handle);
+      };
+      try {
+        const result = known.includes(handle) && ownerSessions.stop(handle, taskId);
+        if (typeof result === "boolean") reportPause(result);
+        else void result.then(reportPause).catch((error) => {
+          system(error instanceof Error ? error.message : `M9R could not confirm the pause for ${taskId}. Check whether the agent is still working.`, handle);
+        });
+      } catch {
+        system(`M9R could not save the pause for ${taskId}. Try again if it is still running.`, handle);
       }
-      for (const p of broker?.pendingApprovals() ?? []) if (p.actor === handle) broker?.decideApproval(p.id, "deny");
-      system(`Pause recorded for ${taskId}. Any input already underway may need verification.`, handle);
       return;
     }
     const control = parseOwnerControl(message.text, known);
