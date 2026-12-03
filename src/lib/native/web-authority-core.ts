@@ -440,6 +440,10 @@ export function createWebAuthority(deps: AuthorityDeps) {
     revokeAll,
     check,
     recordActionDecision,
+    activeGrant(grantId: string): Grant | undefined {
+      const grant = grants.get(grantId);
+      return grant && grant.revokedAt === undefined && grant.expiresAt > now() ? grant : undefined;
+    },
     grants: () => [...grants.values()],
     audit: (): AuditEntry[] => log.map((entry) => ({ ...entry })),
     auditAnchor: (): AuditAnchor => ({ ...auditAnchor }),

@@ -425,7 +425,7 @@ export type SessionEvent =
 
 export interface BrokerPort {
   pendingApprovals(): Array<{ id: string; actor: string; action: string; tab?: string; selector?: string; targetLabel?: string; origin?: string }>;
-  decideApproval(id: string, decision: "approve" | "deny"): boolean;
+  decideApproval(id: string, decision: "approve" | "deny"): boolean | Promise<boolean>;
   /** URLs the owner typed to an agent become pages an agent may open directly. */
   noteOwnerUrls?(text: string): void;
 }
@@ -444,7 +444,7 @@ const TOOL_WORDS: Record<string, string> = {
   m9r_result: "Reporting back",
 };
 
-export function createWebUiBridge(options: { ownerWorkMode?: () => OwnerWorkMode; setOwnerWorkMode?: (mode: OwnerWorkMode) => void; now?: () => number; debounceMs?: number; newId?: () => string; onChange?: () => void; colorFor?: (handle: string) => string; saveNote?: (text: string) => Promise<{ ok: boolean; error?: string }> | { ok: boolean; error?: string }; modelState?: () => ProviderModelUiState | undefined; selectModel?: (handle: string, selection: ProviderModelSelection) => Promise<ManagedProviderModelApply> | ManagedProviderModelApply } = {}) {
+export function createWebUiBridge(options: { ownerWorkMode?: () => OwnerWorkMode; setOwnerWorkMode?: (mode: OwnerWorkMode) => void | Promise<void>; now?: () => number; debounceMs?: number; newId?: () => string; onChange?: () => void; colorFor?: (handle: string) => string; saveNote?: (text: string) => Promise<{ ok: boolean; error?: string }> | { ok: boolean; error?: string }; modelState?: () => ProviderModelUiState | undefined; selectModel?: (handle: string, selection: ProviderModelSelection) => Promise<ManagedProviderModelApply> | ManagedProviderModelApply } = {}) {
   const now = options.now ?? Date.now;
   const debounceMs = options.debounceMs ?? 100;
   const newId = options.newId ?? (() => randomUUID());
@@ -1018,8 +1018,9 @@ export function createWebUiBridge(options: { ownerWorkMode?: () => OwnerWorkMode
     switch (message.type) {
       case "ui-work-mode":
         if (!options.setOwnerWorkMode) return false;
-        try { options.setOwnerWorkMode(message.mode); system(message.mode === "working" ? "I'm Working: foreground turns need your approval." : "Agents Free: agents may use foreground input."); }
-        catch { system("The work mode could not be saved. Foreground access was not changed."); }
+        void Promise.resolve().then(() => options.setOwnerWorkMode!(message.mode)).then(() => {
+          system(message.mode === "working" ? "I'm Working: foreground turns need your approval." : "Agents Free: agents may use foreground input.");
+        }).catch(() => system("The work mode could not be saved. Foreground access was not changed."));
         return true;
       case "ui-subscribe":
         if (reply) {
@@ -1037,8 +1038,10 @@ export function createWebUiBridge(options: { ownerWorkMode?: () => OwnerWorkMode
       case "ui-approve":
       case "ui-deny": {
         const text = approvalText.get(message.id)?.text;
-        const ok = broker?.decideApproval(message.id, message.type === "ui-approve" ? "approve" : "deny") ?? false;
-        system(ok ? `You ${message.type === "ui-approve" ? "approved" : "denied"}: ${text ?? "the action"}.` : "That approval is no longer waiting (it may have timed out).");
+        const result = broker?.decideApproval(message.id, message.type === "ui-approve" ? "approve" : "deny") ?? false;
+        const report = (ok: boolean) => system(ok ? `You ${message.type === "ui-approve" ? "approved" : "denied"}: ${text ?? "the action"}.` : "That approval is no longer waiting (it may have timed out).");
+        if (typeof result === "boolean") report(result);
+        else void result.then(report);
         return true;
       }
       case "ui-stop":

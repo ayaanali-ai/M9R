@@ -176,7 +176,7 @@ export interface WebBrokerDeps {
   roomMode?(): RoomMode;
   ownerId?: string;
   authority?: WebAuthority;
-  onAuthorityChange?(): void;
+  onAuthorityChange?(): void | Promise<void>;
   now?: () => number;
   timeoutMs?: number;
   claimTtlMs?: number;
@@ -930,13 +930,19 @@ export function createWebBroker(deps: WebBrokerDeps) {
         selector: request.selector,
       });
       try {
-        deps.onAuthorityChange?.();
+        const persisted = deps.onAuthorityChange?.();
+        if (persisted) await persisted;
       } catch {
         return Promise.resolve(fail("web authority audit could not be persisted; the action was refused"));
       }
       if (!decision.allowed) return Promise.resolve(fail(decision.reason));
+      const grant = deps.authority.activeGrant(decision.grantId);
+      if (stopStateIsActive() || !grant ||
+          (request.action !== "open" && tabUrls.get(tab) !== currentUrl)) {
+        return fail("the web authority decision expired before dispatch");
+      }
       expectOrigin = origin;
-      expectPathPrefix = deps.authority.grants().find((grant) => grant.id === decision.grantId)?.pathPrefix;
+      expectPathPrefix = grant.pathPrefix;
     }
 
     if (request.action === "tabs") {
@@ -1170,7 +1176,7 @@ export function createWebBroker(deps: WebBrokerDeps) {
     });
   }
 
-  function submit(request: WebRequest): Promise<WebResponse> {
+  async function submit(request: WebRequest): Promise<WebResponse> {
     if (stopState.state === "stopped") return Promise.resolve(fail("browser actions are stopped by the owner; restart the local broker to resume"));
     const invalid = validateRequest(request);
     if (invalid) return Promise.resolve(fail(invalid));
@@ -1185,7 +1191,8 @@ export function createWebBroker(deps: WebBrokerDeps) {
     if (autoAllowedInMode(mode, request, risk)) {
       try {
         deps.authority?.recordActionDecision("action.approved", request.owner !== undefined && request.owner !== deps.ownerId ? `${request.agent}@${request.owner}` : request.agent, { action: request.action, origin: originOf(request.url) ?? undefined, selector: request.selector, detail: `auto-allowed in ${mode} mode: ${risk.category ?? "risky"}` });
-        deps.onAuthorityChange?.();
+        const persisted = deps.onAuthorityChange?.();
+        if (persisted) await persisted;
       } catch { /* the audit line is best effort here; the action still shows in the feed */ }
       return dispatch(request);
     }
@@ -1202,7 +1209,7 @@ export function createWebBroker(deps: WebBrokerDeps) {
     const createdAt = now();
     let resolveResponse: (response: WebResponse) => void = () => {};
     const result = new Promise<WebResponse>((resolve) => { resolveResponse = resolve; });
-    const onAudit = (kind: "action.requested" | "action.timed_out", detail: string): boolean => {
+    const onAudit = (kind: "action.requested" | "action.timed_out", detail: string): boolean | Promise<boolean> => {
       try {
         deps.authority!.recordActionDecision(kind, actor, {
           action: request.action,
@@ -1210,22 +1217,25 @@ export function createWebBroker(deps: WebBrokerDeps) {
           selector: request.selector,
           detail,
         });
-        deps.onAuthorityChange?.();
-        return true;
+        const persisted = deps.onAuthorityChange?.();
+        return persisted ? persisted.then(() => true, () => false) : true;
       } catch {
         return false;
       }
     };
-    if (!onAudit("action.requested", risk.category ?? "risky")) {
+    const requestPersisted = onAudit("action.requested", risk.category ?? "risky");
+    if (!(typeof requestPersisted === "boolean" ? requestPersisted : await requestPersisted) || stopStateIsActive()) {
       return Promise.resolve(fail("approval audit could not be persisted; the action was refused"));
     }
-    const timer = setTimeout(() => {
+    const remainingMs = createdAt + approvalTimeoutMs - now();
+    if (remainingMs <= 0) return fail("owner approval timed out; the action was not sent to the browser");
+    const timer = setTimeout(async () => {
       const entry = approvals.get(id);
       if (!entry) return;
       approvals.delete(id);
-      const persisted = onAudit("action.timed_out", risk.category ?? "risky");
+      const persisted = await onAudit("action.timed_out", risk.category ?? "risky");
       entry.resolve(fail(persisted ? "owner approval timed out; the action was not sent to the browser" : "approval timeout could not be audited; the action was refused"));
-    }, approvalTimeoutMs);
+    }, remainingMs);
     approvals.set(id, { id, actor, request: approvedRequest, risk: risk.category ?? "risky", origin, createdAt, expiresAt: createdAt + approvalTimeoutMs, resolve: resolveResponse, timer });
     advanceFeed();
     emit({ kind: "approval", id, agent: actor, provider: request.provider, step: narrateStep(request, "start") });
@@ -1243,7 +1253,7 @@ export function createWebBroker(deps: WebBrokerDeps) {
     }));
   }
 
-  function decideApproval(id: string, decision: "approve" | "deny"): boolean {
+  async function decideApproval(id: string, decision: "approve" | "deny"): Promise<boolean> {
     const entry = approvals.get(id);
     if (!entry || entry.expiresAt <= now()) return false;
     clearTimeout(entry.timer);
@@ -1257,9 +1267,16 @@ export function createWebBroker(deps: WebBrokerDeps) {
         selector: entry.request.selector,
         detail: entry.risk,
       });
-      deps.onAuthorityChange?.();
+      const persisted = deps.onAuthorityChange?.();
+      if (persisted) await persisted;
     } catch {
+      entry.onDecision?.("deny");
       entry.resolve(fail("approval decision could not be persisted; the action was refused"));
+      return false;
+    }
+    if (stopStateIsActive() || entry.expiresAt <= now()) {
+      entry.onDecision?.("deny");
+      entry.resolve(fail("approval ended before the decision was persisted"));
       return false;
     }
     if (entry.onDecision) {
@@ -1279,7 +1296,7 @@ export function createWebBroker(deps: WebBrokerDeps) {
    * The entry surfaces in the same pill approval list as web actions -- no pill changes needed --
    * and resolves true only on an explicit owner approve. Deny and timeout both resolve false.
    */
-  function requestStageApproval(request: StageApprovalRequest): Promise<boolean> {
+  async function requestStageApproval(request: StageApprovalRequest): Promise<boolean> {
     if (request.signal?.aborted) return Promise.resolve(false);
     if (stopState.state === "stopped") return Promise.resolve(false);
     const id = newId();
@@ -1287,11 +1304,11 @@ export function createWebBroker(deps: WebBrokerDeps) {
     const waitMs = Math.min(10 * 60_000, Math.max(1_000, request.timeoutMs ?? approvalTimeoutMs));
     let resolveDecision: (approved: boolean) => void = () => {};
     const decided = new Promise<boolean>((resolve) => { resolveDecision = resolve; });
-    const audit = (kind: "action.requested" | "action.timed_out" | "action.approved" | "action.denied", detail: string): boolean => {
+    const audit = (kind: "action.requested" | "action.timed_out" | "action.approved" | "action.denied", detail: string): boolean | Promise<boolean> => {
       try {
         deps.authority?.recordActionDecision(kind, request.agent, { action: request.action ?? "click", detail });
-        deps.onAuthorityChange?.();
-        return true;
+        const persisted = deps.onAuthorityChange?.();
+        return persisted ? persisted.then(() => true, () => false) : true;
       } catch {
         return false;
       }
@@ -1299,7 +1316,10 @@ export function createWebBroker(deps: WebBrokerDeps) {
     if (!deps.authority) return Promise.resolve(false);
     // The stage money carve-out arrives as money; unlisted-app launches arrive under their own name.
     const risk = request.risk ?? "money";
-    if (!audit("action.requested", risk)) return Promise.resolve(false);
+    const requestPersisted = audit("action.requested", risk);
+    if (!(typeof requestPersisted === "boolean" ? requestPersisted : await requestPersisted) || stopStateIsActive() || request.signal?.aborted) return false;
+    const remainingMs = createdAt + waitMs - now();
+    if (remainingMs <= 0) return false;
     const syntheticRequest: WebRequest = {
       agent: request.agent,
       provider: request.provider,
@@ -1314,7 +1334,7 @@ export function createWebBroker(deps: WebBrokerDeps) {
       audit("action.timed_out", risk);
       emit({ kind: "approvals-changed" });
       resolveDecision(false);
-    }, waitMs);
+    }, remainingMs);
     approvals.set(id, {
       id,
       actor: request.agent,
@@ -1326,7 +1346,7 @@ export function createWebBroker(deps: WebBrokerDeps) {
       timer,
       // decideApproval already audited, emitted, cleared the timer, and removed the entry above.
       onDecision: (decision) => {
-        resolveDecision(decision === "approve");
+        resolveDecision(decision === "approve" && !request.signal?.aborted);
       },
     });
     const cancel = () => {
@@ -1662,6 +1682,10 @@ export function createWebBroker(deps: WebBrokerDeps) {
     return true;
   }
 
+  function stopStateIsActive(): boolean {
+    return stopState.state === "stopped";
+  }
+
   function stopAll(owner: string): boolean {
     if (stopState.state === "stopped") return true;
     stopState = { state: "stopped", stoppedAt: now(), stoppedBy: owner.trim().slice(0, 80) || "owner" };
@@ -1694,10 +1718,12 @@ export function createWebBroker(deps: WebBrokerDeps) {
           selector: entry.request.selector,
           detail: "owner_stop_all",
         });
-        deps.onAuthorityChange?.();
+        const persisted = deps.onAuthorityChange?.();
+        void persisted?.catch(() => undefined);
       } catch {
         // The local kill switch remains active even if optional audit persistence fails.
       }
+      entry.onDecision?.("deny");
       entry.resolve(fail("owner stopped browser work before approval"));
     }
     return true;

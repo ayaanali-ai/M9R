@@ -530,7 +530,7 @@ test("stage inspection is local metadata and does not ask about Windows desktop 
   });
   const name = "preview-agent-0123456789abcdef01234567";
   await manager.ensureStage(name);
-  manager.assignAgent(name, { handle: "codex", sessionTag: "1234abcd" });
+  await manager.assignAgent(name, { handle: "codex", sessionTag: "1234abcd" });
   assert.deepEqual(await manager.inspectStage(name), { stage: manager.list()[0] });
   assert.deepEqual(requests, []);
 }));
@@ -543,7 +543,7 @@ test("reads old stage registries, drops OS desktop fields, and writes v6 when ch
   }), "utf8");
   const manager = createWindowsDesktopStageManager({ platform: "win32", root, terminal: true, env: {} });
   assert.equal(manager.list()[0]?.anchor?.pid, 4_321);
-  manager.forget("stage");
+  await manager.forget("stage");
   const migrated = readFileSync(path, "utf8");
   assert.match(migrated, /"version": 6/);
   assert.doesNotMatch(migrated, /returnToDesktopId|"desktopId"/);
@@ -637,7 +637,7 @@ test("fails closed on a corrupt registry and forgetting removes only the local m
   writeFileSync(path, "{broken", "utf8");
   assert.throws(() => manager.list(), /registry is corrupt/);
   writeFileSync(path, saved, "utf8");
-  const forgotten = manager.forget("stage");
+  const forgotten = await manager.forget("stage");
   assert.equal(forgotten.name, "stage");
   assert.deepEqual(manager.list(), []);
 }));

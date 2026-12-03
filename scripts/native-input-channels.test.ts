@@ -84,7 +84,7 @@ test("shared HWND binding requires the owner broker's mutation fence", async () 
     await exclusive.register("agent-one", "123", "456");
     await assert.rejects(exclusive.register("agent-two", "123", "456"), /already claimed/);
     await shared.ensureStage("agent-two");
-    shared.assignAgent("agent-two", { handle: "claude", sessionTag: "abcdef12", taskId: "T2" });
+    await shared.assignAgent("agent-two", { handle: "claude", sessionTag: "abcdef12", taskId: "T2" });
     await assert.rejects(shared.attachSharedWindow("agent-two", "123", "456"), /unfenced stage/);
     await shared.register("agent-one", "123", "456");
     await shared.attachSharedWindow("agent-two", "123", "456");

@@ -4,7 +4,8 @@
  * turn running) on a timer, off the UI path. Writes are atomic (temp file, then rename) and happen only when the content
  * changed, so the overlay never sees a half file and is not woken for nothing.
  */
-import { closeSync, existsSync, openSync, readFileSync, readSync, renameSync, rmSync, rmdirSync, readdirSync, statSync, writeFileSync, mkdirSync } from "node:fs";
+import { closeSync, existsSync, openSync, readFileSync, readSync, rename, renameSync, rmSync, rmdirSync, readdirSync, statSync, writeFileSync, mkdirSync } from "node:fs";
+import { promisify } from "node:util";
 import { execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { homedir } from "node:os";
@@ -54,21 +55,33 @@ function readPrevious(path: string): Feed | null {
   } catch { return null; }
 }
 
-function writeAtomic(path: string, text: string): void {
-  const tmp = `${path}.tmp-${process.pid}`;
-  writeFileSync(tmp, text, "utf8");
-  // Windows can refuse a rename onto a file another process is reading for a moment; retry briefly.
-  for (let i = 0; ; i += 1) {
-    try { renameSync(tmp, path); return; } catch (e) { if (i >= 5) throw e; Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 20); }
-  }
+const renameAsync = promisify(rename);
+
+const pendingAtomicWrites = new Map<string, Promise<void>>();
+
+function writeAtomic(path: string, text: string): Promise<void> {
+  const prior = pendingAtomicWrites.get(path) ?? Promise.resolve();
+  const pending = prior.catch(() => undefined).then(async () => {
+    const tmp = `${path}.tmp-${process.pid}-${randomUUID()}`;
+    try {
+      writeFileSync(tmp, text, "utf8");
+      // Windows can refuse a rename onto a file another process is reading for a moment; retry briefly.
+      for (let i = 0; ; i += 1) {
+        try { await renameAsync(tmp, path); return; } catch (e) { if (i >= 5) throw e; await new Promise<void>((resolve) => setTimeout(resolve, 20)); }
+      }
+    } finally { try { rmSync(tmp, { force: true }); } catch { /* preserve the write/rename failure */ } }
+  });
+  pendingAtomicWrites.set(path, pending);
+  void pending.finally(() => { if (pendingAtomicWrites.get(path) === pending) pendingAtomicWrites.delete(path); }).catch(() => undefined);
+  return pending;
 }
 
 /** Written by the web broker (scripts/m9r-web-broker.ts): its recent activity, newest first, already redacted. */
 export const WEB_ACTIVITY_FILE = "web-activity.json";
 
-export function writeWebActivity(root: string, items: readonly FeedWebActivityInput[]): void {
+export function writeWebActivity(root: string, items: readonly FeedWebActivityInput[]): Promise<void> {
   mkdirSync(root, { recursive: true });
-  writeAtomic(join(root, WEB_ACTIVITY_FILE), JSON.stringify({ version: 1, surface: "web", items: sanitizeWebActivity(items) }) + "\n");
+  return writeAtomic(join(root, WEB_ACTIVITY_FILE), JSON.stringify({ version: 1, surface: "web", items: sanitizeWebActivity(items) }) + "\n");
 }
 
 const TAIL_BYTES = 96 * 1024;
@@ -141,6 +154,7 @@ export async function feedPass(root: string, deps: FeedDeps, probes: Record<stri
   // state snapshot from being evaluated against the wall clock halfway through
   // an answer/dismissal window.
   const store = createLocalStore(root, { now: () => now });
+  try {
   await store.sweepExpired(PENDING_TTL_MS);
   const snap = store.snapshot();
   const previous = readPrevious(path);
@@ -154,13 +168,17 @@ export async function feedPass(root: string, deps: FeedDeps, probes: Record<stri
   const feed = buildFeed({ now, endpoints: snap.endpoints, sessions: snap.sessions, tasks: snap.tasks, events: snap.events, probes, pendingIds: new Set(store.pendingApprovals().map((t) => t.id)), colorFor: (handle) => colorMap.get(handle) ?? "" }, previous);
   if (previous && feedBody(previous) === feedBody(feed)) return null;
   mkdirSync(root, { recursive: true });
-  writeAtomic(path, JSON.stringify(feed, null, 2) + "\n");
+  await writeAtomic(path, JSON.stringify(feed, null, 2) + "\n");
   return feed;
+  } finally { store.close(); }
 }
 
 export async function runFeed(options: FeedRunOptions): Promise<Feed | null> {
   const deps = options.deps ?? {};
-  let probes = await probe(createLocalStore(options.root), deps);
+  const initialProbeStore = createLocalStore(options.root);
+  let probes: Record<string, SessionProbe>;
+  try { probes = await probe(initialProbeStore, deps); }
+  finally { initialProbeStore.close(); }
   let last = await feedPass(options.root, deps, probes);
   if (last) options.onWrite?.(last);
   if (!options.watch) return last;
@@ -175,8 +193,10 @@ export async function runFeed(options: FeedRunOptions): Promise<Feed | null> {
     busy = true;
     try {
       if (reprobe) {
-        try { probes = await probe(createLocalStore(options.root), deps); }
+        const probeStore = createLocalStore(options.root);
+        try { probes = await probe(probeStore, deps); }
         catch { probes = {}; /* stale successful activity is not current evidence */ }
+        finally { probeStore.close(); }
       }
       const wrote = await feedPass(options.root, deps, probes);
       if (wrote) { last = wrote; options.onWrite?.(wrote); }

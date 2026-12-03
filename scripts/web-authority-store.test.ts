@@ -10,12 +10,12 @@ import { createProtocolLedger, MAX_AWARE_PROTOCOL_FRAMES } from "../packages/web
 const bob = { owner: "bob", agent: "claude" };
 const site = "https://shop.example";
 
-function withStore(run: (root: string) => void): void {
+async function withStore(run: (root: string) => Promise<void>): Promise<void> {
   const fixtureRoot = resolve(process.cwd(), ".workcache", "native-test-fixtures");
   mkdirSync(fixtureRoot, { recursive: true });
   const root = mkdtempSync(join(fixtureRoot, "m9r-web-authority-"));
   try {
-    run(root);
+    await run(root);
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
@@ -54,17 +54,17 @@ function legacyAudit(count: number): AuditEntry[] {
   return entries;
 }
 
-test("authority store round-trips grants, pending requests, and the audit chain", () => {
-  withStore((root) => {
+test("authority store round-trips grants, pending requests, and the audit chain", async () => {
+  await withStore(async (root) => {
     const original = authority();
     const grantId = granted(original);
     const pending = original.requestGrant({ grantee: { owner: "carol", agent: "codex" }, origin: site, actions: ["read"] });
     assert.ok(pending.ok);
 
     const store = createWebAuthorityStore(root);
-    store.save(original.snapshot());
+    await store.save(original.snapshot());
     const restarted = authority();
-    restarted.restore(store.load());
+    restarted.restore(await store.load());
 
     assert.equal(restarted.grants().find((grant) => grant.id === grantId)?.origin, site);
     assert.equal(restarted.pendingRequests()[0]?.id, pending.request.id);
@@ -72,34 +72,52 @@ test("authority store round-trips grants, pending requests, and the audit chain"
   });
 });
 
-test("authority store rejects state growth over its byte budget without replacing valid state", () => {
-  withStore((root) => {
+test("overlapping authority writes preserve the newest revocation", async () => {
+  await withStore(async (root) => {
+    const auth = authority();
+    const grantId = granted(auth);
+    const store = createWebAuthorityStore(root);
+    const original = store.save(auth.snapshot());
+    assert.equal(auth.revoke(grantId), true);
+    const revocation = store.save(auth.snapshot());
+
+    await Promise.all([original, revocation]);
+
+    const restarted = authority();
+    restarted.restore(await store.load());
+    assert.equal(restarted.check({ grantee: bob, origin: site, action: "read" }).allowed, false);
+    assert.deepEqual(readdirSync(root), ["web-authority.json"]);
+  });
+});
+
+test("authority store rejects state growth over its byte budget without replacing valid state", async () => {
+  await withStore(async (root) => {
     const store = createWebAuthorityStore(root, { maxStateBytes: 128 });
     const base = authority().snapshot();
-    store.save(base);
+    await store.save(base);
     const path = join(root, "web-authority.json");
     const before = readFileSync(path, "utf8");
     const tooLarge = authority();
     const request = tooLarge.requestGrant({ grantee: bob, origin: site, actions: ["read"] });
     assert.ok(request.ok);
-    assert.throws(() => store.save(tooLarge.snapshot()), /capacity|byte limit/i);
+    await assert.rejects(() => store.save(tooLarge.snapshot()), /capacity|byte limit/i);
     assert.equal(readFileSync(path, "utf8"), before, "capacity failure preserves the last valid authority file");
   });
 });
 
-test("authority store refuses to load an over-budget file before parsing or modifying it", () => {
-  withStore((root) => {
+test("authority store refuses to load an over-budget file before parsing or modifying it", async () => {
+  await withStore(async (root) => {
     const path = join(root, "web-authority.json");
     const oversized = " ".repeat(129);
     writeFileSync(path, oversized, "utf8");
     const store = createWebAuthorityStore(root, { maxStateBytes: 128 });
-    assert.throws(() => store.load(), /capacity|byte limit/i);
+    await assert.rejects(() => store.load(), /capacity|byte limit/i);
     assert.equal(readFileSync(path, "utf8"), oversized, "the file is left intact for operator recovery");
   });
 });
 
-test("authority store preserves browser-action approval events across restart", () => {
-  withStore((root) => {
+test("authority store preserves browser-action approval events across restart", async () => {
+  await withStore(async (root) => {
     const original = authority();
     for (const kind of ["action.requested", "action.approved", "action.denied", "action.timed_out"] as const) {
       original.recordActionDecision(kind, "claude", {
@@ -107,63 +125,63 @@ test("authority store preserves browser-action approval events across restart", 
       });
     }
     const store = createWebAuthorityStore(root);
-    store.save(original.snapshot());
-    assert.deepEqual(store.load().audit.map((entry) => entry.kind), [
+    await store.save(original.snapshot());
+    assert.deepEqual((await store.load()).audit.map((entry) => entry.kind), [
       "action.requested", "action.approved", "action.denied", "action.timed_out",
     ]);
   });
 });
 
-test("a restart preserves a live grant and its later revocation", () => {
-  withStore((root) => {
+test("a restart preserves a live grant and its later revocation", async () => {
+  await withStore(async (root) => {
     const store = createWebAuthorityStore(root);
     const first = authority();
     const grantId = granted(first);
-    store.save(first.snapshot());
+    await store.save(first.snapshot());
 
     const second = authority();
-    second.restore(store.load());
+    second.restore(await store.load());
     assert.equal(second.check({ grantee: bob, action: "read", origin: site }).allowed, true);
     assert.equal(second.revoke(grantId), true);
-    store.save(second.snapshot());
+    await store.save(second.snapshot());
 
     const third = authority();
-    third.restore(store.load());
+    third.restore(await store.load());
     assert.equal(third.check({ grantee: bob, action: "read", origin: site }).allowed, false);
     assert.equal(third.grants()[0]?.revokedAt !== undefined, true);
     assert.ok(third.audit().some((entry) => entry.kind === "grant.revoked"));
   });
 });
 
-test("a tampered audit chain is quarantined and never restored", () => {
-  withStore((root) => {
+test("a tampered audit chain is quarantined and never restored", async () => {
+  await withStore(async (root) => {
     const store = createWebAuthorityStore(root);
     const original = authority();
     granted(original);
-    store.save(original.snapshot());
+    await store.save(original.snapshot());
     const path = join(root, "web-authority.json");
     const persisted = JSON.parse(readFileSync(path, "utf8")) as { audit: Array<{ actor: string }> };
     persisted.audit[0].actor = "attacker/changed";
     writeFileSync(path, JSON.stringify(persisted));
 
-    const loaded = store.load();
+    const loaded = await store.load();
     assert.deepEqual(loaded.audit, []);
     assert.deepEqual(loaded.grants, []);
     assert.ok(readdirSync(root).some((name) => /^web-authority\.json\.corrupt-\d+/.test(name)));
   });
 });
 
-test("a malformed authority file is quarantined without crashing", () => {
-  withStore((root) => {
+test("a malformed authority file is quarantined without crashing", async () => {
+  await withStore(async (root) => {
     writeFileSync(join(root, "web-authority.json"), "{ definitely not json");
-    const loaded = createWebAuthorityStore(root).load();
+    const loaded = await createWebAuthorityStore(root).load();
     assert.deepEqual(loaded, { version: 2, grants: [], requests: [], audit: [], auditAnchor: { sequence: 0, hash: "genesis" } });
     assert.ok(readdirSync(root).some((name) => /^web-authority\.json\.corrupt-\d+/.test(name)));
   });
 });
 
-test("oversized audit metadata is compacted with a digest and remains hash-verifiable within the persistence budget", () => {
-  withStore((root) => {
+test("oversized audit metadata is compacted with a digest and remains hash-verifiable within the persistence budget", async () => {
+  await withStore(async (root) => {
     const auth = authority();
     const originalActor = "actor/" + "x".repeat(1024 * 1024);
     const digest = createHash("sha256").update(JSON.stringify(originalActor), "utf8").digest("hex");
@@ -171,7 +189,7 @@ test("oversized audit metadata is compacted with a digest and remains hash-verif
       action: "click", origin: site, selector: "#submit", detail: "requested by owner",
     });
     const store = createWebAuthorityStore(root);
-    store.save(auth.snapshot());
+    await store.save(auth.snapshot());
 
     const path = join(root, "web-authority.json");
     const persisted = JSON.parse(readFileSync(path, "utf8")) as ReturnType<WebAuthority["snapshot"]>;
@@ -181,8 +199,8 @@ test("oversized audit metadata is compacted with a digest and remains hash-verif
   });
 });
 
-test("a live 20,000-event audit stays within count and byte budgets while preserving its current chain anchor", () => {
-  withStore((root) => {
+test("a live 20,000-event audit stays within count and byte budgets while preserving its current chain anchor", async () => {
+  await withStore(async (root) => {
     const auth = authority();
     for (let i = 0; i < 20_000; i += 1) {
       auth.recordActionDecision("action.requested", "alice/claude", {
@@ -197,13 +215,13 @@ test("a live 20,000-event audit stays within count and byte budgets while preser
     assert.ok(verifyAudit(snapshot.audit, snapshot.auditAnchor).ok);
 
     const store = createWebAuthorityStore(root);
-    store.save(snapshot);
+    await store.save(snapshot);
     assert.ok(statSync(join(root, "web-authority.json")).size < 512 * 1024 + 1024);
   });
 });
 
-test("a verified 20,000-entry legacy chain migrates to a bounded audit window with a valid recovery anchor", () => {
-  withStore((root) => {
+test("a verified 20,000-entry legacy chain migrates to a bounded audit window with a valid recovery anchor", async () => {
+  await withStore(async (root) => {
     const audit = legacyAudit(20_000);
     const path = join(root, "web-authority.json");
     const legacy = { version: 1, grants: [], requests: [], audit };
@@ -211,7 +229,7 @@ test("a verified 20,000-entry legacy chain migrates to a bounded audit window wi
     const legacyBytes = statSync(path).size;
     assert.ok(legacyBytes > 4_500_000 && legacyBytes < 5_500_000, `fixture should represent the observed 20,000-entry multi-megabyte legacy path (${legacyBytes} bytes)`);
 
-    const migrated = createWebAuthorityStore(root).load();
+    const migrated = await createWebAuthorityStore(root).load();
     const persisted = JSON.parse(readFileSync(path, "utf8")) as ReturnType<WebAuthority["snapshot"]>;
     assert.equal(migrated.version, 2);
     assert.ok(migrated.audit.length <= 2_048);
@@ -224,14 +242,14 @@ test("a verified 20,000-entry legacy chain migrates to a bounded audit window wi
   });
 });
 
-test("the AWARE protocol journal persists atomically under a strict byte/frame cap and quarantines corruption", () => {
-  withStore((root) => {
+test("the AWARE protocol journal persists atomically under a strict byte/frame cap and quarantines corruption", async () => {
+  await withStore(async (root) => {
     const store = createWebAuthorityStore(root);
     const frame = { protocol: "m9r-web/0", message_id: "member-1", message_type: "membership", payload: { member_id: "agent:alice/codex" } };
-    store.saveProtocolFrames([frame]);
+    await store.saveProtocolFrames([frame]);
     assert.deepEqual(createWebAuthorityStore(root).loadProtocolFrames(), [frame]);
     assert.ok(statSync(join(root, "web-aware-ledger.json")).size < 1_048_576);
-    assert.throws(() => store.saveProtocolFrames(["x".repeat(1_048_600)]), /over 1 MiB/);
+    await assert.rejects(() => store.saveProtocolFrames(["x".repeat(1_048_600)]), /over 1 MiB/);
 
     writeFileSync(join(root, "web-aware-ledger.json"), "{ invalid json", "utf8");
     assert.deepEqual(store.loadProtocolFrames(), []);
@@ -239,8 +257,8 @@ test("the AWARE protocol journal persists atomically under a strict byte/frame c
   });
 });
 
-test("the AWARE journal round-trips exactly one valid terminal stop-all overflow frame", () => {
-  withStore((root) => {
+test("the AWARE journal round-trips exactly one valid terminal stop-all overflow frame", async () => {
+  await withStore(async (root) => {
     const ordinary = Array.from({ length: MAX_AWARE_PROTOCOL_FRAMES }, (_, index) => ({
       protocol: "m9r-web/0",
       message_id: `ordinary-${index}`,
@@ -267,8 +285,8 @@ test("the AWARE journal round-trips exactly one valid terminal stop-all overflow
     };
     const frames = [...ordinary, stop];
     const store = createWebAuthorityStore(root);
-    store.saveProtocolFrames(frames);
-    assert.throws(() => store.saveProtocolFrames([...ordinary, { ...stop, payload: { reason: "" } }]), /oversized|terminal stop-all/i);
+    await store.saveProtocolFrames(frames);
+    await assert.rejects(() => store.saveProtocolFrames([...ordinary, { ...stop, payload: { reason: "" } }]), /oversized|terminal stop-all/i);
 
     const loaded = createWebAuthorityStore(root).loadProtocolFrames();
     assert.deepEqual(loaded, frames);
@@ -280,8 +298,8 @@ test("the AWARE journal round-trips exactly one valid terminal stop-all overflow
   });
 });
 
-test("the AWARE journal reserves bounded byte headroom for an emergency terminal stop-all", () => {
-  withStore((root) => {
+test("the AWARE journal reserves bounded byte headroom for an emergency terminal stop-all", async () => {
+  await withStore(async (root) => {
     const emptyFrames = Array.from({ length: MAX_AWARE_PROTOCOL_FRAMES }, (_, index) => ({
       protocol: "m9r-web/0",
       message_id: `ordinary-${index}`,
@@ -319,22 +337,22 @@ test("the AWARE journal reserves bounded byte headroom for an emergency terminal
     const serializedBytes = Buffer.byteLength(JSON.stringify(frames), "utf8");
     assert.ok(serializedBytes > 1_048_576 && serializedBytes <= 1_048_576 + 4_096);
     const store = createWebAuthorityStore(root);
-    store.saveProtocolFrames(frames);
+    await store.saveProtocolFrames(frames);
     assert.equal(statSync(join(root, "web-aware-ledger.json")).size, serializedBytes);
     assert.deepEqual(store.loadProtocolFrames(), frames);
 
     ordinary[0]!.payload.text += "x".repeat(4_097);
-    assert.throws(() => store.saveProtocolFrames([...ordinary, stop]), /over 1 MiB/);
+    await assert.rejects(() => store.saveProtocolFrames([...ordinary, stop]), /over 1 MiB/);
   });
 });
 
-test("the AWARE journal rejects and quarantines oversized forms other than a valid terminal stop-all", () => {
-  withStore((root) => {
+test("the AWARE journal rejects and quarantines oversized forms other than a valid terminal stop-all", async () => {
+  await withStore(async (root) => {
     const ordinary = Array.from({ length: MAX_AWARE_PROTOCOL_FRAMES }, (_, index) => ({ message_id: `ordinary-${index}` }));
     const regularOverflow = { message_id: "not-a-stop" };
     const store = createWebAuthorityStore(root);
-    assert.throws(() => store.saveProtocolFrames([...ordinary, regularOverflow]), /oversized|terminal stop-all/i);
-    assert.throws(() => store.saveProtocolFrames([...ordinary, regularOverflow, { message_id: "extra" }]), /oversized/i);
+    await assert.rejects(() => store.saveProtocolFrames([...ordinary, regularOverflow]), /oversized|terminal stop-all/i);
+    await assert.rejects(() => store.saveProtocolFrames([...ordinary, regularOverflow, { message_id: "extra" }]), /oversized/i);
 
     const path = join(root, "web-aware-ledger.json");
     const malformedStop = {

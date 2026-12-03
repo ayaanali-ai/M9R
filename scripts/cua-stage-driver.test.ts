@@ -811,7 +811,7 @@ async function registerOwnerPreview(root: string, identity = { handle: "codex", 
   const manager = createWindowsDesktopStageManager(stageDependencies(root));
   await manager.ensureStage("preview");
   const sessionTag = createHash("sha256").update(`${identity.handle}\0${identity.sessionId}`).digest("hex").slice(0, 8);
-  manager.assignAgent("preview", { handle: identity.handle, sessionTag });
+  await manager.assignAgent("preview", { handle: identity.handle, sessionTag });
 }
 
 function makeSdk(options: {

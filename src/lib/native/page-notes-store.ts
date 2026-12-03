@@ -1,11 +1,8 @@
-/** Append-only local event log for page notes. Clear/archive operations add events; they never rewrite note entries. */
-import { appendFileSync, existsSync, mkdirSync, readFileSync, rmSync, statSync } from "node:fs";
+/** Append-only page-note event history stored in the LocalStore SQLite WAL database. */
+import { existsSync, mkdirSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { createPageNotesCore, type PageNoteEvent, type PageNotesCoreOptions } from "./page-notes-core";
-
-const LOCK_WAIT_MS = 3_000;
-const LOCK_STALE_MS = 15_000;
-const sleepAsync = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
+import { createSqliteStateEngine } from "./local-store-sqlite";
 
 export type PageNotesStoreOptions = Omit<PageNotesCoreOptions, "events"> & { maxEventLogBytes?: number };
 
@@ -25,40 +22,15 @@ function isEvent(value: unknown): value is PageNoteEvent {
 }
 
 export function createPageNotesStore(root: string, options: PageNotesStoreOptions = {}) {
+  mkdirSync(root, { recursive: true });
   const eventPath = join(root, "page-notes.jsonl");
-  const lockPath = join(root, "page-notes.lock");
+  const sqlite = createSqliteStateEngine(root, { busyTimeoutMs: 3_000, migrateLegacyState: false });
+  const namespace = "page-notes.events";
   const maxEventLogBytes = Math.min(MAX_PAGE_NOTES_EVENT_LOG_BYTES, Math.max(1, Math.floor(options.maxEventLogBytes ?? MAX_PAGE_NOTES_EVENT_LOG_BYTES)));
 
-  async function acquire(): Promise<void> {
-    mkdirSync(root, { recursive: true });
-    const deadline = Date.now() + LOCK_WAIT_MS;
-    for (;;) {
-      try {
-        mkdirSync(lockPath);
-        return;
-      } catch (error) {
-        if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
-        try {
-          if (Date.now() - statSync(lockPath).mtimeMs > LOCK_STALE_MS) {
-            rmSync(lockPath, { recursive: true, force: true });
-            continue;
-          }
-        } catch { /* lock vanished; retry */ }
-        if (Date.now() > deadline) throw new Error("The M9R page-notes store is busy; try again.");
-        await sleepAsync(15);
-      }
-    }
-  }
-
-  function release(): void {
-    rmSync(lockPath, { recursive: true, force: true });
-  }
-
-  function readEvents(): PageNoteEvent[] {
-    if (!existsSync(eventPath)) return [];
-    const fileBytes = statSync(eventPath).size;
+  function parseEvents(raw: string): PageNoteEvent[] {
+    const fileBytes = Buffer.byteLength(raw, "utf8");
     if (fileBytes > maxEventLogBytes) throw new Error(`The M9R page-notes log is at or beyond its safe capacity (${fileBytes}/${maxEventLogBytes} bytes); refusing to read or overwrite it.`);
-    const raw = readFileSync(eventPath, "utf8");
     const events: PageNoteEvent[] = [];
     for (const [index, line] of raw.split(/\r?\n/).entries()) {
       if (!line.trim()) continue;
@@ -70,24 +42,51 @@ export function createPageNotesStore(root: string, options: PageNotesStoreOption
     return events;
   }
 
+  function readEvents(): PageNoteEvent[] {
+    const raw = sqlite.readNamespace(namespace);
+    return raw === null ? [] : parseStoredEvents(raw);
+  }
+
+  function parseStoredEvents(raw: string): PageNoteEvent[] {
+    let parsed: unknown;
+    try { parsed = JSON.parse(raw); } catch { throw new Error("The M9R page-notes database is corrupt; refusing to overwrite it."); }
+    if (!Array.isArray(parsed) || !parsed.every(isEvent)) throw new Error("The M9R page-notes database has invalid event history; refusing to overwrite it.");
+    if (Buffer.byteLength(raw, "utf8") > maxEventLogBytes) throw new Error("The M9R page-notes database is at or beyond its safe capacity; refusing to read or overwrite it.");
+    return parsed;
+  }
+
+  // Migrate the old append-only log once, preserving it as a readable backup.
+  // Parsing remains fail-closed: malformed history is never replaced by an empty database row.
+  try {
+    if (sqlite.readNamespace(namespace) === null && existsSync(eventPath)) {
+      const legacyBytes = statSync(eventPath).size;
+      if (legacyBytes > maxEventLogBytes) throw new Error(`The M9R page-notes log is at or beyond its safe capacity (${legacyBytes}/${maxEventLogBytes} bytes); refusing to read or overwrite it.`);
+      const legacy = parseEvents(readFileSync(eventPath, "utf8"));
+      const nextRaw = JSON.stringify(legacy);
+      if (Buffer.byteLength(nextRaw, "utf8") > maxEventLogBytes) throw new Error("The M9R page-notes history exceeds its safe SQLite capacity; refusing to migrate it.");
+      sqlite.transactNamespace(namespace, (current) => ({
+        ...(current === null ? { nextRaw } : {}),
+        result: undefined,
+      }));
+    }
+  } catch (error) { sqlite.close(); throw error; }
+
   async function run<T>(operation: (core: ReturnType<typeof createPageNotesCore>) => T): Promise<T> {
-    await acquire();
-    try {
-      const core = createPageNotesCore({ ...options, events: readEvents() });
+    return sqlite.transactNamespaceAsync(namespace, (raw) => {
+      const events = raw === null ? [] : parseStoredEvents(raw);
+      const core = createPageNotesCore({ ...options, events });
       const priorCount = core.events().length;
       const result = operation(core);
       const added = core.events().slice(priorCount);
       if (added.length) {
-        const serialized = `${added.map((event) => JSON.stringify(event)).join("\n")}\n`;
-        const currentBytes = existsSync(eventPath) ? statSync(eventPath).size : 0;
-        const nextBytes = currentBytes + Buffer.byteLength(serialized, "utf8");
+        const nextEvents = [...events, ...added];
+        const nextRaw = JSON.stringify(nextEvents);
+        const nextBytes = Buffer.byteLength(nextRaw, "utf8");
         if (nextBytes > maxEventLogBytes) throw new Error(`The M9R page-notes log reached its safe capacity (${nextBytes}/${maxEventLogBytes} bytes); the event was not persisted and existing history was left unchanged.`);
-        appendFileSync(eventPath, serialized, "utf8");
+        events.push(...added);
       }
-      return result;
-    } finally {
-      release();
-    }
+      return { ...(added.length ? { nextRaw: JSON.stringify(events) } : {}), result };
+    });
   }
 
   return {
@@ -95,11 +94,9 @@ export function createPageNotesStore(root: string, options: PageNotesStoreOption
     list: (room: string, sourceUrl?: string) => run((core) => core.list(room, sourceUrl)),
     clear: (room: string, sourceUrl?: string) => run((core) => core.clear(room, sourceUrl)),
     exportMarkdown: (room: string, sourceUrl?: string) => run((core) => core.exportMarkdown(room, sourceUrl)),
-    events: async () => {
-      await acquire();
-      try { return readEvents(); } finally { release(); }
-    },
+    events: async () => readEvents(),
     filePath: eventPath,
+    close: () => sqlite.close(),
   };
 }
 

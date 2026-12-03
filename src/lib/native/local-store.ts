@@ -474,18 +474,14 @@ export interface LocalStoreDeps {
    * connected, not just the one write. One-shot callers (hooks, CLI commands) keep the generous default.
    */
   lockWaitMs?: number;
-  /**
-   * B4: opt-in SQLite WAL backing engine, replacing the directory-lock-and-rename commit protocol
-   * ("file", the default) with SQLite's own cross-process locking (BEGIN IMMEDIATE + busy_timeout).
-   * Same StoreState shape, same update()/readState() surface; see local-store-sqlite.ts. Off by default
-   * so nothing about the existing file-engine tests or on-disk format changes until this is proven.
-   */
+  /** B4: SQLite WAL backing engine with the same StoreState and update/read surface. */
   storageEngine?: "file" | "sqlite";
 }
 
 export function createLocalStore(root: string, deps: LocalStoreDeps = {}) {
   const now = deps.now ?? (() => new Date());
-  const lockWaitMs = Math.max(0, Math.floor(deps.lockWaitMs ?? LOCK_WAIT_MS));
+  const storageEngine = deps.storageEngine ?? (process.env.M9R_STORAGE_ENGINE === "sqlite" ? "sqlite" : "file");
+  const lockWaitMs = Math.max(0, Math.floor(deps.lockWaitMs ?? (storageEngine === "sqlite" ? 3_000 : LOCK_WAIT_MS)));
   const isProcessAlive = deps.isProcessAlive ?? ((pid: number): boolean => {
     try {
       process.kill(pid, 0);
@@ -502,7 +498,7 @@ export function createLocalStore(root: string, deps: LocalStoreDeps = {}) {
   const lockPath = join(root, "state.lock");
   const maxStateBytes = Math.min(MAX_LOCAL_STATE_BYTES, Math.max(1, Math.floor(deps.maxStateBytes ?? MAX_LOCAL_STATE_BYTES)));
   let sqliteEngine: SqliteStateEngine | undefined;
-  if (deps.storageEngine === "sqlite") {
+  if (storageEngine === "sqlite") {
     mkdirSync(root, { recursive: true });
     sqliteEngine = createSqliteStateEngine(root, { busyTimeoutMs: lockWaitMs });
   }
@@ -880,13 +876,13 @@ export function createLocalStore(root: string, deps: LocalStoreDeps = {}) {
   /** Runs `fn` on the state under the lock and writes the result atomically. */
   /**
    * Same contract as update() below (read-modify-write under a single write lock, with the identical
-   * timing-batch/capacity-fallback logic), but committed through sqliteEngine.transact() -- SQLite's own
+   * timing-batch/capacity-fallback logic), but committed through the SQLite writer -- SQLite's own
    * BEGIN IMMEDIATE lock and busy_timeout -- instead of the directory-lock-and-rename protocol. No
    * pending-snapshot recovery: a transaction either commits in full or never touches the row at all,
    * so there is nothing partial left on disk to merge.
    */
-  function updateSqlite<T>(engine: SqliteStateEngine, fn: (state: StoreState) => T, shouldPersist?: (result: T) => boolean, scope?: "timing" | ReceiptCollection): T {
-    return engine.transact((currentRaw) => {
+  function updateSqlite<T>(engine: SqliteStateEngine, fn: (state: StoreState) => T, shouldPersist?: (result: T) => boolean, scope?: "timing" | ReceiptCollection): Promise<T> {
+    return engine.transactAsync((currentRaw) => {
       const current = readStateSqlite(currentRaw);
       const timingOnly = scope === "timing";
       const state = timingOnly ? current
@@ -1062,6 +1058,12 @@ export function createLocalStore(root: string, deps: LocalStoreDeps = {}) {
      *  handle on Windows) that must be released before its directory can be removed, e.g. in tests. */
     close(): void {
       sqliteEngine?.close();
+    },
+
+    /** Shared WAL-backed namespace for related local stores (e.g. page notes). */
+    sqliteNamespaceEngine() {
+      if (!sqliteEngine) throw new Error("The LocalStore SQLite namespace is unavailable; open LocalStore with storageEngine=sqlite.");
+      return sqliteEngine;
     },
 
     /** Read provider compatibility state without exposing any local credentials. */
@@ -3595,6 +3597,7 @@ export function createLocalStore(root: string, deps: LocalStoreDeps = {}) {
     },
   };
 }
+
 
 export type LocalStore = ReturnType<typeof createLocalStore>;
 

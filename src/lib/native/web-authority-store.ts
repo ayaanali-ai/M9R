@@ -1,4 +1,7 @@
-import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { randomUUID } from "node:crypto";
+import { mkdir, rename as renameAsync, rm, writeFile } from "node:fs/promises";
+import { setTimeout as delay } from "node:timers/promises";
+import { existsSync, readFileSync, renameSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { MAX_AWARE_PROTOCOL_FRAMES, validateProtocolMessage } from "../../../packages/web-protocol-placeholder/src/index";
@@ -13,26 +16,22 @@ const MAX_PROTOCOL_LEDGER_BYTES = 1_048_576;
 const EMERGENCY_STOP_RESERVED_BYTES = 4_096;
 const RENAME_RETRY_DELAYS_MS = [10, 20, 40, 80] as const;
 
-function waitSync(ms: number): void {
-  Atomics.wait(new Int32Array(new SharedArrayBuffer(Int32Array.BYTES_PER_ELEMENT)), 0, 0, ms);
-}
-
 /** Retry only OS-level transient destination locks; invalid paths, permissions and disk errors still fail closed. */
-export function renameWithRetry(
+export async function renameWithRetry(
   source: string,
   destination: string,
-  rename: (source: string, destination: string) => void = renameSync,
-  wait: (ms: number) => void = waitSync,
-): void {
+  rename: (source: string, destination: string) => void | Promise<void> = renameAsync,
+  wait: (ms: number) => void | Promise<void> = delay,
+): Promise<void> {
   for (let attempt = 0; ; attempt += 1) {
     try {
-      rename(source, destination);
+      await rename(source, destination);
       return;
     } catch (error) {
       const code = (error as NodeJS.ErrnoException | null)?.code;
       const retryable = code === "EPERM" || code === "EACCES" || code === "EBUSY";
       if (!retryable || attempt >= RENAME_RETRY_DELAYS_MS.length) throw error;
-      wait(RENAME_RETRY_DELAYS_MS[attempt]);
+      await wait(RENAME_RETRY_DELAYS_MS[attempt]);
     }
   }
 }
@@ -128,25 +127,39 @@ export function createWebAuthorityStore(root = defaultStoreRoot(homedir()), opti
   const protocolFilePath = join(root, PROTOCOL_FILE_NAME);
   const maxStateBytes = Math.min(MAX_WEB_AUTHORITY_STATE_BYTES, Math.max(1, Math.floor(options.maxStateBytes ?? MAX_WEB_AUTHORITY_STATE_BYTES)));
 
-  function saveSnapshot(snapshot: WebAuthoritySnapshot): void {
-    const validated = parseSnapshot(snapshot);
-    if (!validated) throw new Error("refusing to persist an invalid web authority snapshot");
-    const serialized = JSON.stringify(validated);
-    const serializedBytes = Buffer.byteLength(serialized, "utf8");
-    if (serializedBytes > maxStateBytes) throw new Error(`web authority state exceeds its safe capacity (${serializedBytes}/${maxStateBytes} bytes); the previous file was left unchanged`);
-    mkdirSync(root, { recursive: true });
-    const temporaryPath = `${filePath}.tmp-${process.pid}-${Date.now()}`;
+  let snapshotWrites = Promise.resolve();
+  let protocolWrites = Promise.resolve();
+
+  async function replaceStateFile(path: string, serialized: string): Promise<void> {
+    await mkdir(root, { recursive: true });
+    const temporaryPath = `${path}.tmp-${process.pid}-${randomUUID()}`;
     try {
-      writeFileSync(temporaryPath, serialized, { encoding: "utf8", mode: 0o600 });
-      renameWithRetry(temporaryPath, filePath);
+      await writeFile(temporaryPath, serialized, { encoding: "utf8", mode: 0o600 });
+      await renameWithRetry(temporaryPath, path);
     } catch (error) {
       try {
-        rmSync(temporaryPath, { force: true });
+        await rm(temporaryPath, { force: true });
       } catch {
         // Preserve the original write error; a leftover uniquely named temp file is recoverable.
       }
       throw error;
     }
+  }
+
+  function serializeSnapshot(snapshot: WebAuthoritySnapshot): string {
+    const validated = parseSnapshot(snapshot);
+    if (!validated) throw new Error("refusing to persist an invalid web authority snapshot");
+    const serialized = JSON.stringify(validated);
+    const serializedBytes = Buffer.byteLength(serialized, "utf8");
+    if (serializedBytes > maxStateBytes) throw new Error(`web authority state exceeds its safe capacity (${serializedBytes}/${maxStateBytes} bytes); the previous file was left unchanged`);
+    return serialized;
+  }
+
+  async function saveSnapshot(snapshot: WebAuthoritySnapshot): Promise<void> {
+    const serialized = serializeSnapshot(snapshot);
+    const write = snapshotWrites.then(() => replaceStateFile(filePath, serialized));
+    snapshotWrites = write.catch(() => undefined);
+    return write;
   }
 
   function quarantine(path: string): void {
@@ -157,41 +170,45 @@ export function createWebAuthorityStore(root = defaultStoreRoot(homedir()), opti
     renameSync(path, destination);
   }
 
-  return {
-    load(): WebAuthoritySnapshot {
-      if (!existsSync(filePath)) return { version: 2, grants: [], requests: [], audit: [], auditAnchor: { sequence: 0, hash: "genesis" } };
-      const fileBytes = statSync(filePath).size;
-      if (fileBytes > maxStateBytes) throw new Error(`web authority state exceeds its safe capacity (${fileBytes}/${maxStateBytes} bytes); file left untouched`);
-      let parsed: unknown;
-      try {
-        parsed = JSON.parse(readFileSync(filePath, "utf8"));
-      } catch {
-        // Quarantine malformed or unreadable state below; a fresh authority starts with no grants.
-        quarantine(filePath);
-        return { version: 2, grants: [], requests: [], audit: [], auditAnchor: { sequence: 0, hash: "genesis" } };
-      }
-      const snapshot = parseSnapshot(parsed);
-      if (snapshot) {
-        const parsedAnchor = isRecord(parsed) && isAuditAnchor(parsed.auditAnchor) ? parsed.auditAnchor : null;
-        const parsedAuditCount = isRecord(parsed) && Array.isArray(parsed.audit) ? parsed.audit.length : -1;
-        const needsRewrite = isRecord(parsed) && (parsed.version === 1 || snapshot.audit.length !== parsedAuditCount ||
-          !parsedAnchor || snapshot.auditAnchor.sequence !== parsedAnchor.sequence || snapshot.auditAnchor.hash !== parsedAnchor.hash);
-        if (needsRewrite) {
-          try {
-            saveSnapshot(snapshot);
-          } catch {
-            // Keep the valid legacy file recoverable; the in-memory migrated state is still safe to use.
-          }
-        }
-        return snapshot;
-      }
+  async function loadSnapshot(): Promise<WebAuthoritySnapshot> {
+    if (!existsSync(filePath)) return { version: 2, grants: [], requests: [], audit: [], auditAnchor: { sequence: 0, hash: "genesis" } };
+    const fileBytes = statSync(filePath).size;
+    if (fileBytes > maxStateBytes) throw new Error(`web authority state exceeds its safe capacity (${fileBytes}/${maxStateBytes} bytes); file left untouched`);
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(readFileSync(filePath, "utf8"));
+    } catch {
+      // Quarantine malformed or unreadable state below; a fresh authority starts with no grants.
       quarantine(filePath);
       return { version: 2, grants: [], requests: [], audit: [], auditAnchor: { sequence: 0, hash: "genesis" } };
+    }
+    const snapshot = parseSnapshot(parsed);
+    if (snapshot) {
+      const parsedAnchor = isRecord(parsed) && isAuditAnchor(parsed.auditAnchor) ? parsed.auditAnchor : null;
+      const parsedAuditCount = isRecord(parsed) && Array.isArray(parsed.audit) ? parsed.audit.length : -1;
+      const needsRewrite = isRecord(parsed) && (parsed.version === 1 || snapshot.audit.length !== parsedAuditCount ||
+        !parsedAnchor || snapshot.auditAnchor.sequence !== parsedAnchor.sequence || snapshot.auditAnchor.hash !== parsedAnchor.hash);
+      if (needsRewrite) {
+        try {
+          await replaceStateFile(filePath, serializeSnapshot(snapshot));
+        } catch {
+          // Keep the valid legacy file recoverable; the in-memory migrated state is still safe to use.
+        }
+      }
+      return snapshot;
+    }
+    quarantine(filePath);
+    return { version: 2, grants: [], requests: [], audit: [], auditAnchor: { sequence: 0, hash: "genesis" } };
+  }
+
+  return {
+    load(): Promise<WebAuthoritySnapshot> {
+      const load = snapshotWrites.then(loadSnapshot);
+      snapshotWrites = load.then(() => undefined, () => undefined);
+      return load;
     },
 
-    save(snapshot: WebAuthoritySnapshot): void {
-      saveSnapshot(snapshot);
-    },
+    save: saveSnapshot,
 
     loadProtocolFrames(): unknown[] {
       if (!existsSync(protocolFilePath)) return [];
@@ -214,21 +231,15 @@ export function createWebAuthorityStore(root = defaultStoreRoot(homedir()), opti
       return parsed;
     },
 
-    saveProtocolFrames(frames: readonly unknown[]): void {
+    async saveProtocolFrames(frames: readonly unknown[]): Promise<void> {
       if (!Array.isArray(frames) || !isWithinProtocolFrameLimit(frames)) {
         throw new Error("refusing to persist an oversized AWARE journal; overflow requires one valid terminal stop-all frame");
       }
       const serialized = JSON.stringify(frames);
       if (!isWithinProtocolByteLimit(frames, serialized)) throw new Error("refusing to persist an AWARE journal over 1 MiB plus the bounded reserved terminal stop-all space");
-      mkdirSync(root, { recursive: true });
-      const temporaryPath = `${protocolFilePath}.tmp-${process.pid}-${Date.now()}`;
-      try {
-        writeFileSync(temporaryPath, serialized, { encoding: "utf8", mode: 0o600 });
-        renameWithRetry(temporaryPath, protocolFilePath);
-      } catch (error) {
-        try { rmSync(temporaryPath, { force: true }); } catch { /* preserve the original persistence error */ }
-        throw error;
-      }
+      const write = protocolWrites.then(() => replaceStateFile(protocolFilePath, serialized));
+      protocolWrites = write.catch(() => undefined);
+      return write;
     },
   };
 }

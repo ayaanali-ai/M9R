@@ -1,12 +1,13 @@
-import { renameSync } from "node:fs";
+import { rename as renameCallback } from "node:fs";
+import { promisify } from "node:util";
 
 const WINDOWS_RENAME_RETRY_DELAYS_MS = [10, 30, 70] as const;
-const SLEEP_CELL = new Int32Array(new SharedArrayBuffer(Int32Array.BYTES_PER_ELEMENT));
+const renameAsync = promisify(renameCallback);
 
 interface AtomicRenameDependencies {
   platform?: NodeJS.Platform;
-  rename?: typeof renameSync;
-  wait?: (milliseconds: number) => void;
+  rename?: (source: string, destination: string) => void | Promise<void>;
+  wait?: (milliseconds: number) => void | Promise<void>;
 }
 
 /**
@@ -14,15 +15,15 @@ interface AtomicRenameDependencies {
  * replacement failures. Permanent ACL/path failures still surface after this
  * bounded window.
  */
-export function renameStateFile(source: string, destination: string, dependencies: AtomicRenameDependencies = {}): void {
+export async function renameStateFile(source: string, destination: string, dependencies: AtomicRenameDependencies = {}): Promise<void> {
   const platform = dependencies.platform ?? process.platform;
-  const rename = dependencies.rename ?? renameSync;
-  const wait = dependencies.wait ?? ((milliseconds: number) => { Atomics.wait(SLEEP_CELL, 0, 0, milliseconds); });
+  const rename = dependencies.rename ?? renameAsync;
+  const wait = dependencies.wait ?? ((milliseconds: number) => new Promise<void>((resolve) => setTimeout(resolve, milliseconds)));
   let retry = 0;
 
   while (true) {
     try {
-      rename(source, destination);
+      await rename(source, destination);
       return;
     } catch (error) {
       const code = (error as NodeJS.ErrnoException).code;
@@ -31,7 +32,7 @@ export function renameStateFile(source: string, destination: string, dependencie
         throw error;
       }
       retry += 1;
-      wait(delay);
+      await wait(delay);
     }
   }
 }

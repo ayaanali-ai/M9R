@@ -94,7 +94,7 @@ async function withPopupStage(run: (input: {
   const fixtureRoot = join(process.cwd(), ".workcache", "native-test-fixtures");
   mkdirSync(fixtureRoot, { recursive: true });
   const root = mkdtempSync(join(fixtureRoot, "m9r-popup-gate-"));
-  setOwnerWorkMode(root, "agents-free");
+  await setOwnerWorkMode(root, "agents-free");
   const calls: NativeCall[] = [];
   // The app starts in front with no dialog; the dialog opens mid-task below.
   const state: { popups: Array<{ pid: number; windowId: string }>; foreground: { pid: number; windowId: string } } = { popups: [], foreground: { ...APP } };

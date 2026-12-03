@@ -18,20 +18,20 @@ export function desktopPillStatePath(root: string): string {
   return join(root, DESKTOP_PILL_STATE_FILE);
 }
 
-function writeAtomic(path: string, text: string): void {
+async function writeAtomic(path: string, text: string): Promise<void> {
   mkdirSync(dirname(path), { recursive: true });
   const temporary = `${path}.tmp-${process.pid}-${randomUUID()}`;
   writeFileSync(temporary, text, { encoding: "utf8", flag: "wx" });
   try {
-    renameStateFile(temporary, path);
+    await renameStateFile(temporary, path);
   } finally {
     try { rmSync(temporary, { force: true }); } catch { /* the rename already consumed it */ }
   }
 }
 
 /** Publish the latest broker state without exposing provider credentials or session internals. */
-export function writeDesktopPillState(root: string, state: UiState): void {
-  writeAtomic(desktopPillStatePath(root), `${JSON.stringify({ version: 1, surface: "desktop-pill", state })}\n`);
+export function writeDesktopPillState(root: string, state: UiState): Promise<void> {
+  return writeAtomic(desktopPillStatePath(root), `${JSON.stringify({ version: 1, surface: "desktop-pill", state })}\n`);
 }
 
 export function clearDesktopPillState(root: string): void {

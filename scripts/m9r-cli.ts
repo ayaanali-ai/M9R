@@ -113,6 +113,7 @@ async function readNativeInputRegistration(key: string): Promise<string | null> 
   }
 }
 
+process.env.M9R_STORAGE_ENGINE = "sqlite";
 const argv = process.argv.slice(2);
 
 // One compatibility release reads OATHLOCK_* and copies old project/home
@@ -1401,16 +1402,16 @@ const writeManagedAtomic = async (path: string, value: string | Uint8Array) => {
   await writeFile(temporary, value);
   try {
     try {
-      renameStateFile(temporary, path);
+      await renameStateFile(temporary, path);
     } catch (error) {
       if (process.platform !== "win32" || !existsSync(path)) throw error;
-      renameStateFile(path, displaced);
+      await renameStateFile(path, displaced);
       try {
-        renameStateFile(temporary, path);
+        await renameStateFile(temporary, path);
         await unlink(displaced).catch(() => undefined);
       } catch (installError) {
         try {
-          if (!existsSync(path) && existsSync(displaced)) renameStateFile(displaced, path);
+          if (!existsSync(path) && existsSync(displaced)) await renameStateFile(displaced, path);
         } catch {
           // The original remains at `displaced` as the recoverable boundary.
           keepDisplaced = true;
@@ -2636,7 +2637,7 @@ async function runWebCli(args: string[]): Promise<number> {
     if (args[1] === "approve-app") throw new Error("Per-app catalog approvals are retired. Resolve installed apps by name; grant computer control once per agent.");
     if (["allow-agent", "allow-control", "allow-full", "revoke-agent"].includes(args[1] ?? "")) {
       const { setTaskStagePermission } = await import("../src/lib/native/task-desktop-stage");
-      const policy = setTaskStagePermission(defaultStoreRoot(homedir(), process.env), args[2] ?? "", args[1] !== "revoke-agent", {
+      const policy = await setTaskStagePermission(defaultStoreRoot(homedir(), process.env), args[2] ?? "", args[1] !== "revoke-agent", {
         terminal: Boolean(process.stdin.isTTY && process.stdout.isTTY) || (process.env.M9R_DESKTOP_PILL_OWNER_ACTION === "1" && !isAgentContext(process.env)), env: process.env,
       }, args[1] === "allow-control" || args[1] === "allow-full", args[1] === "allow-full" ? "full" : undefined);
       process.stdout.write(JSON.stringify({ ok: true, ...policy }) + "\n");

@@ -138,8 +138,9 @@ export function webAgentPrompt(handle: string, teammates: string[], roomId?: str
 
 export async function sharedProjectMemory(storeRoot: string, roomId: string): Promise<string> {
   const team = await teamMemory(storeRoot, roomId);
+  const pageNotes = createPageNotesStore(storeRoot);
   try {
-    const result = await createPageNotesStore(storeRoot).list(roomId);
+    const result = await pageNotes.list(roomId);
     if (!result.ok) return [team, "M9R could not read the shared project memory; report that limitation rather than assuming it is empty."].filter(Boolean).join("\n");
     const notes = result.value.filter((note) => note.source === "agent").slice(0, 20);
     if (!notes.length) return [team, `No saved agent-authored shared memory yet for project room ${roomId}.`].filter(Boolean).join("\n");
@@ -157,7 +158,7 @@ export async function sharedProjectMemory(storeRoot: string, roomId: string): Pr
     return [team, lines.join("\n")].filter(Boolean).join("\n\n");
   } catch {
     return [team, "M9R could not read the shared project memory; report that limitation rather than assuming it is empty."].filter(Boolean).join("\n");
-  }
+  } finally { pageNotes.close(); }
 }
 
 /** The team's notes from the dashboard (cloud.json joins this machine to them), minus any this machine already holds locally. */
@@ -165,9 +166,12 @@ async function teamMemory(storeRoot: string, roomId: string): Promise<string> {
   try {
     const cached = readCachedCloudNotes(storeRoot);
     if (!cached.length) return "";
-    const local = await createPageNotesStore(storeRoot).list(roomId);
-    const have = new Set(local.ok ? local.value.map((note) => note.text.trim()) : []);
-    return renderCloudNotes(cached.filter((note) => !have.has(note.body.trim())));
+    const pageNotes = createPageNotesStore(storeRoot);
+    try {
+      const local = await pageNotes.list(roomId);
+      const have = new Set(local.ok ? local.value.map((note) => note.text.trim()) : []);
+      return renderCloudNotes(cached.filter((note) => !have.has(note.body.trim())));
+    } finally { pageNotes.close(); }
   } catch { return ""; }
 }
 

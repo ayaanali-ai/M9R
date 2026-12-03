@@ -172,7 +172,7 @@ test("web activity is persisted as a web surface and never mixed into the native
   const root = mkdtempSync(join(tmpdir(), "m9r-feed-surfaces-"));
   const store = createLocalStore(root);
   await store.addTask({ from: "claude", to: "codex", goal: "Review lease.ts", origin: "agent_initiated", idempotencyKey: "surface" });
-  writeWebActivity(root, [{ at: NOW.toISOString(), agent: "codex", provider: "codex-cli", kind: "action", text: "Read the issue" }]);
+  await writeWebActivity(root, [{ at: NOW.toISOString(), agent: "codex", provider: "codex-cli", kind: "action", text: "Read the issue" }]);
 
   const native = await feedPass(root, { now: () => NOW }, {});
   assert.ok(native);

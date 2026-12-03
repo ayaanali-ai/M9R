@@ -192,10 +192,10 @@ export interface WebBrokerServerOptions {
   ownerId?: string;
   authority?: WebAuthority;
   authorityStore?: {
-    load(): WebAuthoritySnapshot;
-    save(snapshot: WebAuthoritySnapshot): void;
+    load(): WebAuthoritySnapshot | Promise<WebAuthoritySnapshot>;
+    save(snapshot: WebAuthoritySnapshot): void | Promise<void>;
     loadProtocolFrames?(): unknown[];
-    saveProtocolFrames?(frames: readonly unknown[]): void;
+    saveProtocolFrames?(frames: readonly unknown[]): void | Promise<void>;
   };
   /** The broker-owned desktop pill bridge (web-ui-bridge.ts). */
   ui?: WebUiBridge;
@@ -465,9 +465,9 @@ export async function startWebBroker(options: WebBrokerServerOptions): Promise<{
   const host = options.host ?? "127.0.0.1";
   const callMonitor = createBrokerCallMonitor();
   const authority = options.authority;
-  if (authority && options.authorityStore) authority.restore(options.authorityStore.load());
+  if (authority && options.authorityStore) authority.restore(await options.authorityStore.load());
   const persistAuthority = () => {
-    if (authority && options.authorityStore) options.authorityStore.save(authority.snapshot());
+    if (authority && options.authorityStore) return options.authorityStore.save(authority.snapshot());
   };
   let closeServer: () => Promise<void> = async () => undefined;
   const ownerId = options.ownerId ?? "local-machine";
@@ -478,19 +478,23 @@ export async function startWebBroker(options: WebBrokerServerOptions): Promise<{
   const protocolLedger = createProtocolLedger({ ownerId: ownerPrincipalId, maxFrames: MAX_AWARE_PROTOCOL_FRAMES });
   protocolLedger.restore(options.authorityStore?.loadProtocolFrames?.() ?? []);
   let protocolJournalPersisted = true;
-  function persistProtocolLedger(): boolean {
+  let protocolUpdates = Promise.resolve();
+  function updateProtocol<T>(update: () => Promise<T>): Promise<T> {
+    const result = protocolUpdates.then(update);
+    protocolUpdates = result.then(() => undefined, () => undefined);
+    return result;
+  }
+
+  async function persistProtocolLedger(): Promise<boolean> {
     if (!options.authorityStore?.saveProtocolFrames) return true;
     try {
-      options.authorityStore.saveProtocolFrames(protocolLedger.snapshot());
+      await options.authorityStore.saveProtocolFrames(protocolLedger.snapshot());
       protocolJournalPersisted = true;
       return true;
     } catch {
       protocolJournalPersisted = false;
       return false;
     }
-  }
-  function ensureProtocolJournalDurable(): boolean {
-    return protocolJournalPersisted || persistProtocolLedger();
   }
   function nextProtocolSequence(principalId: string): number {
     return protocolLedger.snapshot().reduce((max, frame) =>
@@ -506,10 +510,10 @@ export async function startWebBroker(options: WebBrokerServerOptions): Promise<{
       message_type: messageType, payload, signature: "local-reference",
     };
   }
-  function acceptProtocolFrame(frame: ProtocolMessage, principalId: string): { ok: true; message: ProtocolMessage } | { ok: false; error: string } {
+  async function acceptProtocolFrame(frame: ProtocolMessage, principalId: string): Promise<{ ok: true; message: ProtocolMessage } | { ok: false; error: string }> {
     const accepted = protocolLedger.accept(frame, { principalId });
     if (!accepted.ok) return accepted;
-    if (!persistProtocolLedger()) return { ok: false, error: "could not persist AWARE policy state; browser action is refused" };
+    if (!(await persistProtocolLedger())) return { ok: false, error: "could not persist AWARE policy state; browser action is refused" };
     return accepted;
   }
   let roomMode: RoomMode = "watch";
@@ -568,14 +572,14 @@ export async function startWebBroker(options: WebBrokerServerOptions): Promise<{
       }
     }, 0);
   }
-  function decideDisclosure(requestId: string, decision: "approve" | "deny"): { ok: true; receiptId: string } | { ok: false; error: string } {
+  async function decideDisclosure(requestId: string, decision: "approve" | "deny"): Promise<{ ok: true; receiptId: string } | { ok: false; error: string }> {
     const open = protocolLedger.pendingDisclosures(LOCAL_AWARE_ROOM_ID).find((frame) => frame.payload.request_id === requestId);
     if (!open) return { ok: false, error: "disclosure request was not found or has expired" };
     const receiptId = randomUUID();
     const frame = makeProtocolFrame("disclosure-decision", ownerPrincipalId, {
       request_id: requestId, decision, decided_by: ownerPrincipalId, receipt_id: receiptId,
     });
-    const result = acceptProtocolFrame(frame, ownerPrincipalId);
+    const result = await acceptProtocolFrame(frame, ownerPrincipalId);
     return result.ok ? { ok: true, receiptId } : result;
   }
   const handleOwnerRequest = async (request: OwnerPipeRequest): Promise<Record<string, unknown>> => {
@@ -597,7 +601,7 @@ export async function startWebBroker(options: WebBrokerServerOptions): Promise<{
     }
     if (request.path === "/web/protocol" && request.method === "POST") {
       if (typeof request.body !== "object" || request.body === null || Array.isArray(request.body)) return ownerReply(false, { error: "protocol message must be an object" });
-      const accepted = acceptProtocolFrame(request.body as unknown as ProtocolMessage, ownerPrincipalId);
+      const accepted = await updateProtocol(() => acceptProtocolFrame(request.body as unknown as ProtocolMessage, ownerPrincipalId));
       return accepted.ok ? ownerReply(true, { message: accepted.message }) : ownerReply(false, { error: accepted.error });
     }
     if (request.path.startsWith("/web/ui/")) {
@@ -672,21 +676,24 @@ export async function startWebBroker(options: WebBrokerServerOptions): Promise<{
       const principalId = memberPrincipal(body);
       if (!principalId) return ownerReply(false, { error: "agent and owner must be valid names" });
       const isInvite = request.path.endsWith("/invite");
-      const frame = makeProtocolFrame("membership", ownerPrincipalId, {
-        room_id: LOCAL_AWARE_ROOM_ID,
-        member_id: principalId,
-        state: isInvite ? "active" : "removed",
-        ...(isInvite ? { invited_by: ownerPrincipalId } : {}),
-        quiet_until_invited: !isInvite,
+      return updateProtocol(async () => {
+        const frame = makeProtocolFrame("membership", ownerPrincipalId, {
+          room_id: LOCAL_AWARE_ROOM_ID,
+          member_id: principalId,
+          state: isInvite ? "active" : "removed",
+          ...(isInvite ? { invited_by: ownerPrincipalId } : {}),
+          quiet_until_invited: !isInvite,
+        });
+        const result = await acceptProtocolFrame(frame, ownerPrincipalId);
+        return result.ok ? ownerReply(true, { member: result.message.payload, principalId }) : ownerReply(false, { error: result.error });
       });
-      const result = acceptProtocolFrame(frame, ownerPrincipalId);
-      return result.ok ? ownerReply(true, { member: result.message.payload, principalId }) : ownerReply(false, { error: result.error });
     }
     if (request.path === "/web/aware/disclosures/decision") {
       if (request.method !== "POST" || typeof request.body !== "object" || request.body === null || Array.isArray(request.body)) return ownerReply(false, { error: "request body must be an object" });
       const body = request.body as Record<string, unknown>;
       if (typeof body.requestId !== "string" || !body.requestId || (body.decision !== "approve" && body.decision !== "deny")) return ownerReply(false, { error: "requestId and approve|deny decision are required" });
-      const result = decideDisclosure(body.requestId, body.decision);
+      const { requestId, decision } = body;
+      const result = await updateProtocol(() => decideDisclosure(requestId, decision));
       return result.ok ? ownerReply(true, { decision: body.decision, receiptId: result.receiptId }) : ownerReply(false, { error: result.error });
     }
     if (request.path === "/web/mode") {
@@ -710,11 +717,11 @@ export async function startWebBroker(options: WebBrokerServerOptions): Promise<{
     if (!authority) return ownerReply(false, { error: "web authority is not configured" });
     if (request.method !== "POST" || typeof request.body !== "object" || request.body === null || Array.isArray(request.body)) return ownerReply(false, { error: "request body must be an object" });
     const body = request.body as Record<string, unknown>;
-    const persist = (): boolean => { try { persistAuthority(); return true; } catch { return false; } };
+    const persist = async (): Promise<boolean> => { try { await persistAuthority(); return true; } catch { return false; } };
     if (request.path === "/web/actions/approve" || request.path === "/web/actions/deny") {
       if (typeof body.id !== "string" || !body.id) return ownerReply(false, { error: "id is required" });
       const decision = request.path.endsWith("/approve") ? "approve" : "deny";
-      if (!broker.decideApproval(body.id, decision)) return ownerReply(false, { error: "pending action was not found or has expired" });
+      if (!(await broker.decideApproval(body.id, decision))) return ownerReply(false, { error: "pending action was not found or has expired" });
       return ownerReply(true, { decision });
     }
     if (request.path === "/web/approve") {
@@ -727,7 +734,7 @@ export async function startWebBroker(options: WebBrokerServerOptions): Promise<{
         ...(typeof body.ttlMs === "number" ? { ttlMs: body.ttlMs } : {}),
         ...(typeof body.maxUses === "number" ? { maxUses: body.maxUses } : {}),
       });
-      if (!persist()) return ownerReply(false, { error: "could not persist web authority state" });
+      if (!(await persist())) return ownerReply(false, { error: "could not persist web authority state" });
       if (result.ok) return result;
       return ownerReply(false, { error: result.error });
     }
@@ -735,11 +742,11 @@ export async function startWebBroker(options: WebBrokerServerOptions): Promise<{
       if (typeof body.id !== "string" || !body.id) return ownerReply(false, { error: "id is required" });
       const changed = request.path === "/web/deny" ? authority.deny(body.id) : authority.revoke(body.id);
       if (!changed) return ownerReply(false, { error: "request or grant not found" });
-      if (!persist()) return ownerReply(false, { error: "could not persist web authority state" });
+      if (!(await persist())) return ownerReply(false, { error: "could not persist web authority state" });
       return ownerReply(true);
     }
     const revoked = authority.revokeAll();
-    if (!persist()) return ownerReply(false, { error: "could not persist web authority state" });
+    if (!(await persist())) return ownerReply(false, { error: "could not persist web authority state" });
     return ownerReply(true, { revoked });
   };
   const agentStagePaths = new Set(["/web/stage/prepare", "/web/stage/launch", "/web/stage/close", "/web/stage/action", "/web/stage/prime-cursor"]);
@@ -938,17 +945,21 @@ export async function startWebBroker(options: WebBrokerServerOptions): Promise<{
         return reply(res, 200, { ok: true });
       }
       if (req.method === "POST" && requestUrl.pathname === "/web/protocol") {
-        if (!ensureProtocolJournalDurable()) return reply(res, 503, { ok: false, error: "AWARE policy state is not durable; refusing protocol updates" });
         const bodyText = await readBody(req);
         if (bodyText === null) return reply(res, 413, { ok: false, error: "protocol message exceeds broker limit" });
         let frame: unknown;
         try { frame = JSON.parse(bodyText) as unknown; }
         catch { return reply(res, 400, { ok: false, error: "protocol message is not valid JSON" }); }
-        const accepted = protocolLedger.accept(frame, { principalId: `owner:${ownerId}` });
-        if (!accepted.ok) return reply(res, 400, { ok: false, error: accepted.error });
-        if (!persistProtocolLedger()) return reply(res, 503, { ok: false, error: "could not persist AWARE policy state" });
-        // The accepted frame is returned and retained in the local protocol feed for subscribers.
-        return reply(res, 200, { ok: true, message: accepted.message });
+        return await updateProtocol(async () => {
+          if (!protocolJournalPersisted && !(await persistProtocolLedger())) {
+            return reply(res, 503, { ok: false, error: "AWARE policy state is not durable; refusing protocol updates" });
+          }
+          const accepted = protocolLedger.accept(frame, { principalId: `owner:${ownerId}` });
+          if (!accepted.ok) return reply(res, 400, { ok: false, error: accepted.error });
+          if (!(await persistProtocolLedger())) return reply(res, 503, { ok: false, error: "could not persist AWARE policy state" });
+          // The accepted frame is returned and retained in the local protocol feed for subscribers.
+          return reply(res, 200, { ok: true, message: accepted.message });
+        });
       }
       if (req.method === "POST" && ["/web/aware/members/invite", "/web/aware/members/remove", "/web/aware/disclosures/decision"].includes(requestUrl.pathname)) {
         const bodyText = await readBody(req);
@@ -1027,9 +1038,9 @@ export async function startWebBroker(options: WebBrokerServerOptions): Promise<{
       } catch {
         return reply(res, 400, { ok: false, error: "invalid json object" });
       }
-      const persist = (): boolean => {
+      const persist = async (): Promise<boolean> => {
         try {
-          persistAuthority();
+          await persistAuthority();
           return true;
         } catch {
           reply(res, 500, { ok: false, error: "could not persist web authority state" });
@@ -1039,7 +1050,7 @@ export async function startWebBroker(options: WebBrokerServerOptions): Promise<{
       if (requestUrl.pathname === "/web/actions/approve" || requestUrl.pathname === "/web/actions/deny") {
         if (typeof body.id !== "string" || !body.id) return reply(res, 400, { ok: false, error: "id is required" });
         const decision = requestUrl.pathname.endsWith("/approve") ? "approve" : "deny";
-        if (!broker.decideApproval(body.id, decision)) return reply(res, 404, { ok: false, error: "pending action was not found or has expired" });
+        if (!(await broker.decideApproval(body.id, decision))) return reply(res, 404, { ok: false, error: "pending action was not found or has expired" });
         return reply(res, 200, { ok: true, decision });
       }
       if (requestUrl.pathname === "/web/approve") {
@@ -1054,18 +1065,18 @@ export async function startWebBroker(options: WebBrokerServerOptions): Promise<{
           ...(typeof body.ttlMs === "number" ? { ttlMs: body.ttlMs } : {}),
           ...(typeof body.maxUses === "number" ? { maxUses: body.maxUses } : {}),
         });
-        if (!persist()) return;
+        if (!(await persist())) return;
         return result.ok ? reply(res, 200, result) : reply(res, 404, { ok: false, error: result.error });
       }
       if (requestUrl.pathname === "/web/deny" || requestUrl.pathname === "/web/revoke") {
         if (typeof body.id !== "string" || !body.id) return reply(res, 400, { ok: false, error: "id is required" });
         const changed = requestUrl.pathname === "/web/deny" ? authority.deny(body.id) : authority.revoke(body.id);
         if (!changed) return reply(res, 404, { ok: false, error: "request or grant not found" });
-        if (!persist()) return;
+        if (!(await persist())) return;
         return reply(res, 200, { ok: true });
       }
       const revoked = authority.revokeAll();
-      if (!persist()) return;
+      if (!(await persist())) return;
       return reply(res, 200, { ok: true, revoked });
     }
     // These legacy command routes once waited for a browser extension. Return

@@ -45,6 +45,7 @@ import { readRuntimeBuildIdentity } from "@/lib/native/runtime-build-identity";
 import { findStalledProgressTasks } from "@/lib/native/progress-watchdog";
 
 async function main(): Promise<void> {
+  process.env.M9R_STORAGE_ENGINE = "sqlite";
   const args = process.argv.slice(2);
   // The broker owns provider work through the managed adapters. Codex's
   // persistent app-server is selected by the managed owner; the user's
@@ -88,12 +89,12 @@ async function main(): Promise<void> {
       }) as typeof stream.write;
     }
   } catch { /* logging to a file is best-effort; the broker must still start without it */ }
-  const colorStore = createLocalStore(root);
+  const colorStore = createLocalStore(root, { lockWaitMs: 3_000 });
   const key = loadOrCreateBrokerKey(brokerKeyPath(root));
   const ownerId = process.env.M9R_OWNER_ID?.trim() || "local-machine";
   const authorityStore = createWebAuthorityStore(root);
   const authority = createWebAuthority({ ownerId });
-  authority.restore(authorityStore.load());
+  authority.restore(await authorityStore.load());
   const port = Number(process.env.M9R_WEB_BROKER_PORT) || DEFAULT_BROKER_PORT;
   // The in-page pill: agents the owner types to, one M9R-owned connection per agent and folder.
   const pageNotes = createPageNotesStore(root);
@@ -136,7 +137,7 @@ async function main(): Promise<void> {
     // for startup recovery, coalescing streamed token/activity changes.
     desktopStateWriteTimer = setTimeout(() => {
       desktopStateWriteTimer = null;
-      try { writeDesktopPillState(root, ui.snapshot()); } catch { /* the pill keeps its last good state */ }
+      void writeDesktopPillState(root, ui.snapshot()).catch(() => { /* the pill keeps its last good state */ });
     }, 150);
     desktopStateWriteTimer.unref?.();
   };
@@ -152,10 +153,10 @@ async function main(): Promise<void> {
   // One owner-owned store instance is shared by the broker, stage service, and M9R-owned provider supervisor.
   // Restricted MCP child processes use the broker's narrow token-checked write endpoint instead of taking the
   // state.lock directory themselves; the owner-only store ACL stays intact.
-  // The broker answers every connected agent's /health and every other request from this one thread, so it
-  // cannot afford the generous default lock wait a one-shot hook or CLI call can: a single contested write
-  // would otherwise stall the whole broker (and everyone's "is M9R alive" check) for up to LOCK_WAIT_MS.
-  const store = createLocalStore(root, { lockWaitMs: 400 });
+  // The broker answers every connected agent's /health and every other request from this one thread.
+  // SQLite write-lock waits happen in the dedicated writer thread, so the broker can keep the same
+  // bounded 3-second cross-process recovery window without stalling health checks or UI responses.
+  const store = createLocalStore(root, { lockWaitMs: 3_000 });
   const config = loadAgentsConfig(root, { cwd: projectRoot });
   const multiplayerRoster: MultiplayerRoster = {
     runId: "m9r-owner",
@@ -280,7 +281,7 @@ async function main(): Promise<void> {
   });
   sessionOwner.current = providerSessions;
   ui.attachSessions(providerSessions);
-  writeDesktopPillState(root, ui.snapshot());
+  await writeDesktopPillState(root, ui.snapshot());
   // The broker is the M9R owner boundary for the desktop path. Restore every
   // configured logical provider connection as soon as the broker is alive so
   // the pill does not depend on a provider app, a provider hook, or an inbox
@@ -291,7 +292,7 @@ async function main(): Promise<void> {
     for (const failure of startup.failures) {
       process.stderr.write(`M9R managed provider @${failure.handle} did not start: ${failure.error}\n`);
     }
-    try { writeDesktopPillState(root, ui.snapshot()); } catch { /* the broker remains usable */ }
+    void writeDesktopPillState(root, ui.snapshot()).catch(() => { /* the broker remains usable */ });
   }).catch((error: unknown) => {
     process.stderr.write(`M9R managed provider startup failed: ${error instanceof Error ? error.message : String(error)}\n`);
   });
@@ -309,7 +310,7 @@ async function main(): Promise<void> {
     const body = JSON.stringify(ui.recentWeb());
     if (body === lastWeb) return;
     lastWeb = body;
-    try { writeWebActivity(root, ui.recentWeb()); } catch { /* the pill feed is optional */ }
+    void writeWebActivity(root, ui.recentWeb()).catch(() => { /* the pill feed is optional */ });
   }, 1000);
   // One pill at a time: the desktop pill beats a heartbeat file; while it is running the in-page pill steps aside.
   const sampleHealth = createBrokerHealthSampler((sample) => process.stderr.write(`[runtime-health] ${JSON.stringify(sample)}\n`));
@@ -372,6 +373,9 @@ async function main(): Promise<void> {
       await taskStages.close();
       await broker.close();
       await store.flushStageTiming();
+      pageNotes.close();
+      colorStore.close();
+      store.close();
     })().catch((error: unknown) => {
       // A failed drain must leave the broker available so an authenticated retry can
       // attempt cleanup again. Keeping a rejected promise here would make every later

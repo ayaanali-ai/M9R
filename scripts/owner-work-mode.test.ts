@@ -55,13 +55,13 @@ test("safe default, scoped approvals and Agents Free guard the actual native for
       assert.equal(approvals.length, 2, "one approval authorizes this turn and exact target plus necessary restore");
       await manager.sendText(123, "789", "other target");
       assert.equal(approvals.length, 3, "another target asks again");
-      setOwnerWorkMode(root, "agents-free"); setOwnerWorkMode(root, "working");
+      await setOwnerWorkMode(root, "agents-free"); await setOwnerWorkMode(root, "working");
       await manager.sendText(123, "456", "renewed approval");
       assert.equal(approvals.length, 4, "returning to Working invalidates a grant even inside the same operation");
     });
     await turn("T2", () => manager.sendText(123, "456", "next task"));
     assert.equal(approvals.length, 5, "a grant never leaks to the next task/operation");
-    setOwnerWorkMode(root, "agents-free"); accepted = false;
+    await setOwnerWorkMode(root, "agents-free"); accepted = false;
     await turn("T3", () => manager.sendText(123, "456", "legacy path"));
     assert.equal(approvals.length, 5);
     writeFileSync(join(root, "owner-work-mode.json"), '{"version":1,"mode":"invalid"}');
@@ -113,7 +113,7 @@ test("foreground context restoration is limited to the exact approved HWND and c
         { restoreOwnerContext: true, retainOwnerInputMonitor: true }, "decimal and hexadecimal spellings of the same HWND share the one target grant");
       assert.deepEqual(await policy.authorize({ op: "restoreForegroundContext", pid: 123, windowId: "789" }),
         { restoreOwnerContext: false, retainOwnerInputMonitor: false }, "a different HWND is outside the approved foreground turn");
-      setOwnerWorkMode(root, "agents-free");
+      await setOwnerWorkMode(root, "agents-free");
       assert.deepEqual(await policy.authorize({ op: "restoreForegroundContext", pid: 123, windowId: "456" }),
         { restoreOwnerContext: false }, "switching to Agents Free invalidates the pending restore");
     });
@@ -146,7 +146,7 @@ test("foreground denial, timeout and cancellation remove the real broker approva
     await canceledCheck; assert.equal(sent, 0); assert.equal(broker.pendingApprovals().length, 0);
     const freeTurn = run();
     await waitForApproval();
-    setOwnerWorkMode(root, "agents-free"); await freeTurn;
+    await setOwnerWorkMode(root, "agents-free"); await freeTurn;
     assert.equal(sent, 1); assert.equal(broker.pendingApprovals().length, 0, "switching to Agents Free releases and removes the waiting prompt");
   } finally { broker.stopAll("owner"); rmSync(root, { recursive: true, force: true }); }
 });
@@ -169,7 +169,7 @@ test("task service gates focus and new-process launch while semantic observation
     if (request.op === "releaseForegroundContextMonitor") return { ok: true, released: true };
     if (request.op === "inspect" || request.op === "presentOwnerWindow") return { ok: true, window: { pid: Number(request.pid), windowId: String(request.windowId) } };
     if (request.op === "listVisibleWindows") {
-      if (revokeAfterSpawn && launched() && !launchRevoked) { launchRevoked = true; setOwnerWorkMode(root, "working"); accepted = false; }
+      if (revokeAfterSpawn && launched() && !launchRevoked) { launchRevoked = true; await setOwnerWorkMode(root, "working"); accepted = false; }
       return { ok: true, windows: launched() ? [{ pid: launched()!, windowId: "789", title: "Disposable launcher fixture",
         appName: basename(process.execPath), processName: basename(process.execPath), processPath: process.execPath, width: 500, height: 400 }] : [] };
     }
@@ -202,13 +202,13 @@ test("task service gates focus and new-process launch while semantic observation
     assert.equal(promptCount - beforeLaunch, 1, "one launch approval covers only the exact system-resolved new HWND and its initial focus");
     await delay(1700); rmSync(marker, { force: true });
     await service.closeApp(identity.token, task.id);
-    accepted = false; setOwnerWorkMode(root, "agents-free");
+    accepted = false; await setOwnerWorkMode(root, "agents-free");
     const beforeFree = promptCount;
     const free = await service.launch(identity.token, task.id, "fixture");
     assert.equal(free.running, true); assert.ok(launched(), "Agents Free preserves the existing new-process launch path");
     assert.equal(promptCount, beforeFree);
     await delay(1700); rmSync(marker, { force: true }); await service.closeApp(identity.token, task.id);
-    setOwnerWorkMode(root, "working"); accepted = true; revokeAfterSpawn = true;
+    await setOwnerWorkMode(root, "working"); accepted = true; revokeAfterSpawn = true;
     await assert.rejects(service.launch(identity.token, task.id, "fixture", "owner-preview", "post-spawn-denial"), /launch outcome is uncertain/);
     assert.ok(launchRevoked && launched(), "the refusal happened after a real disposable process was launched");
     const replay = await service.launch(identity.token, task.id, "fixture", "owner-preview", "post-spawn-denial");

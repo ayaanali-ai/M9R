@@ -62,10 +62,10 @@ test("foreground approval persists across task actions and expires on input, mod
     await run({ op: "sendClick", pid: 123, windowId: "456" });
     assert.equal(approvalCount, 3, "a revoked task grant cannot be reused");
 
-    setOwnerWorkMode(root, "agents-free");
+    await setOwnerWorkMode(root, "agents-free");
     policy.reapRevokedGrants();
     assert.equal(monitorActive, false, "changing modes reaps the old foreground monitor");
-    setOwnerWorkMode(root, "working");
+    await setOwnerWorkMode(root, "working");
     await run({ op: "sendClick", pid: 123, windowId: "456" });
     assert.equal(approvalCount, 4, "returning to Working does not resurrect a prior foreground grant");
 

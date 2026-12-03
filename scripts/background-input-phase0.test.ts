@@ -63,8 +63,8 @@ function withRoot<T>(run: (root: string) => Promise<T>): Promise<T> {
   return run(root).finally(() => rmSync(root, { recursive: true, force: true }));
 }
 
-function realService(root: string, store: ReturnType<typeof createLocalStore>) {
-  setOwnerWorkMode(root, "agents-free"); // permit disposable fixture startup; measured writes remain background-only
+async function realService(root: string, store: ReturnType<typeof createLocalStore>) {
+  await setOwnerWorkMode(root, "agents-free"); // permit disposable fixture startup; measured writes remain background-only
   const manager = createWindowsDesktopStageManager({ nativeHostPath: NATIVE_HOST, root, terminal: true, env: {} });
   const driver = createCuaStageDriver({ manager });
   const service = createTaskDesktopStageService({
@@ -93,7 +93,7 @@ function actionTimings(store: ReturnType<typeof createLocalStore>, taskId: strin
 test("Bilateral: two agents edit separate Windows fixtures concurrently and preserve foreground and pointer", { timeout: 60_000 }, () =>
   withRoot(async (root) => {
     const store = createLocalStore(root);
-    const { manager, service, cleanup } = realService(root, store);
+    const { manager, service, cleanup } = await realService(root, store);
     const identityOne = await store.issueIdentity("codex", "codex", "session-one");
     const identityTwo = await store.issueIdentity("claude", "claude-code", "session-two");
     const taskOne = (await store.addTask({ from: "you", to: "codex", goal: "T1 window one", origin: "human_typed", idempotencyKey: "t1-one", targetSession: "session-one" })).task;
@@ -157,7 +157,7 @@ test("Bilateral: two agents edit separate Windows fixtures concurrently and pres
 test("Phase 0 T2: two concurrent actions on the same real target are serialized, not raced", { timeout: 60_000 }, () =>
   withRoot(async (root) => {
     const store = createLocalStore(root);
-    const { manager, service, cleanup } = realService(root, store);
+    const { manager, service, cleanup } = await realService(root, store);
     const identity = await store.issueIdentity("codex", "codex", "session-same-target");
     const taskA = (await store.addTask({ from: "you", to: "codex", goal: "T2 first write", origin: "human_typed", idempotencyKey: "t2-a", targetSession: "session-same-target" })).task;
     const taskB = (await store.addTask({ from: "you", to: "codex", goal: "T2 second write", origin: "human_typed", idempotencyKey: "t2-b", targetSession: "session-same-target" })).task;

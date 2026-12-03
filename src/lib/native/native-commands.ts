@@ -446,7 +446,7 @@ function planNativeOpenCodeModelRepair(io: NativeIo, selectedAgents: readonly st
 }
 
 /** Replace a managed state file with a same-directory temporary file, retaining the old bytes separately first. */
-function applyNativeOpenCodeModelRepair(repair: NativeOpenCodeModelRepair): string | null {
+async function applyNativeOpenCodeModelRepair(repair: NativeOpenCodeModelRepair): Promise<string | null> {
   if (repair.plan.status !== "updated" || !repair.plan.state) return null;
   const backupPath = `${repair.statePath}.m9r-backup-${randomUUID()}.json`;
   const temporaryPath = `${repair.statePath}.m9r-next-${process.pid}-${randomUUID()}.tmp`;
@@ -455,18 +455,18 @@ function applyNativeOpenCodeModelRepair(repair: NativeOpenCodeModelRepair): stri
   try {
     writeFileSync(temporaryPath, JSON.stringify(repair.plan.state, null, 2) + "\n", "utf8");
     try {
-      renameStateFile(temporaryPath, repair.statePath);
+      await renameStateFile(temporaryPath, repair.statePath);
     } catch (error) {
       // Node's Windows rename does not replace an existing file. Move the
       // original only after the rollback copy exists, then install the staged
       // replacement and restore the original if the second move fails.
       if (process.platform !== "win32" || !existsSync(repair.statePath)) throw error;
-      renameStateFile(repair.statePath, displacedPath);
+      await renameStateFile(repair.statePath, displacedPath);
       try {
-        renameStateFile(temporaryPath, repair.statePath);
+        await renameStateFile(temporaryPath, repair.statePath);
         rmSync(displacedPath, { force: true });
       } catch (installError) {
-        try { if (!existsSync(repair.statePath) && existsSync(displacedPath)) renameStateFile(displacedPath, repair.statePath); } catch { /* backupPath remains the recovery boundary */ }
+        try { if (!existsSync(repair.statePath) && existsSync(displacedPath)) await renameStateFile(displacedPath, repair.statePath); } catch { /* backupPath remains the recovery boundary */ }
         throw installError;
       }
     }
@@ -659,7 +659,7 @@ export async function runSetup(io: NativeIo, flags: { yes?: boolean; dryRun?: bo
     if (obsoleteRuntime.staleEntries.length > 0) io.out(`[PASS] Reconciled the owned runtime list and removed ${obsoleteRuntime.removeTargets.length} obsolete runtime file(s).`);
   }
   if (modelRepair?.plan.status === "updated") {
-    const backupPath = applyNativeOpenCodeModelRepair(modelRepair);
+    const backupPath = await applyNativeOpenCodeModelRepair(modelRepair);
     if (backupPath) io.out(`[PASS] OpenCode model selection repaired using the cached provider catalog; rollback kept at ${backupPath}`);
   }
   const stamp = new Date().toISOString().replace(/[:.]/g, "-");
@@ -1026,7 +1026,10 @@ export async function runNote(io: NativeIo, text: string): Promise<number> {
   if (!folder) {
     try { folder = (JSON.parse(readFileSync(join(root, "broker-autostart.json"), "utf8").replace(/^﻿/, "")) as { projectRoot?: string }).projectRoot; } catch { /* no marker: fall back to the folder the command ran in */ }
   }
-  const result = await createPageNotesStore(root).append({ room: projectRoomId(folder || io.cwd || process.cwd()), agent: "you", text: note, source: "agent" });
+  const pageNotes = createPageNotesStore(root);
+  let result: Awaited<ReturnType<typeof pageNotes.append>>;
+  try { result = await pageNotes.append({ room: projectRoomId(folder || io.cwd || process.cwd()), agent: "you", text: note, source: "agent" }); }
+  finally { pageNotes.close(); }
   if (!result.ok) { io.err(result.error); return 1; }
   const sent = await pushCloudNote(root, note);
   io.out(sent.ok ? "Saved to shared memory and to your team's dashboard." : loadCloudConfig(root) ? `Saved here. The dashboard copy did not go through: ${sent.error}.` : "Saved to shared memory.");

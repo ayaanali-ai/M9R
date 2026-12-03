@@ -587,24 +587,24 @@ test("a cursor the reaper deletes while ensureCursorPrimed's own show() is still
   } finally { await f.service.close(); f.cleanup(); }
 });
 
-test("state file replacement retries transient Windows sharing errors, but surfaces persistent failures", () => {
+test("state file replacement retries transient Windows sharing errors, but surfaces persistent failures", async () => {
   let calls = 0;
   const waits: number[] = [];
-  renameStateFile("stage.tmp", "stage.json", {
+  await renameStateFile("stage.tmp", "stage.json", {
     platform: "win32",
-    rename: () => {
+    rename: async () => {
       calls += 1;
       if (calls < 3) throw Object.assign(new Error("temporary sharing lock"), { code: "EPERM" });
     },
-    wait: (milliseconds) => waits.push(milliseconds),
+    wait: async (milliseconds) => { waits.push(milliseconds); },
   });
   assert.equal(calls, 3);
   assert.deepEqual(waits, [10, 30]);
 
-  assert.throws(() => renameStateFile("stage.tmp", "stage.json", {
+  await assert.rejects(() => renameStateFile("stage.tmp", "stage.json", {
     platform: "win32",
-    rename: () => { throw Object.assign(new Error("missing source"), { code: "ENOENT" }); },
-    wait: () => assert.fail("permanent failures must not be retried"),
+    rename: async () => { throw Object.assign(new Error("missing source"), { code: "ENOENT" }); },
+    wait: async () => assert.fail("permanent failures must not be retried"),
   }), /missing source/);
 });
 
@@ -717,7 +717,7 @@ test("same-size atomic state replacement cannot hide a settled operation behind 
     const replacement = join(f.root, "replacement.json");
     writeFileSync(replacement, JSON.stringify(next));
     utimesSync(replacement, fixedTime, fixedTime);
-    renameStateFile(replacement, path);
+    await renameStateFile(replacement, path);
     assert.equal(statSync(path).mtimeMs, before.mtimeMs);
     assert.equal(statSync(path).size, before.size);
     assert.equal(f.store.inspectStageOperation(operation)?.state, "applied");
@@ -894,10 +894,10 @@ test("stage permission is separate from task approval and denied by default", as
     assert.deepEqual(readTaskStagePolicy(f.root), { handles: [] });
     const denied = createTaskDesktopStageService({ store: f.store, stage: { env: {}, platform: "win32" } });
     await assert.rejects(denied.prepare(f.identity.token, f.task.id), /has not enabled/);
-    assert.throws(() => setTaskStagePermission(f.root, "codex", true, { terminal: true, env: { CODEX_THREAD_ID: "agent" } }), /Only the owner/);
-    setTaskStagePermission(f.root, "@codex", true, { terminal: true, env: {} });
+    await assert.rejects(() => setTaskStagePermission(f.root, "codex", true, { terminal: true, env: { CODEX_THREAD_ID: "agent" } }), /Only the owner/);
+    await setTaskStagePermission(f.root, "@codex", true, { terminal: true, env: {} });
     assert.deepEqual(readTaskStagePolicy(f.root), { handles: ["codex"] });
-    setTaskStagePermission(f.root, "codex", false, { terminal: true, env: {} });
+    await setTaskStagePermission(f.root, "codex", false, { terminal: true, env: {} });
     assert.deepEqual(readTaskStagePolicy(f.root), { handles: [] });
   } finally { f.cleanup(); }
 });
@@ -1023,21 +1023,21 @@ test("revoking control while the owner decides stops the click even after approv
 test("enabled agents use any installed app; legacy access modes do not restore per-app gates", async () => {
   const root = mkdtempSync(join(tmpdir(), "m9r-stage-modes-"));
   try {
-    setTaskStagePermission(root, "codex", true, { terminal: true, env: {} }, true, "full");
+    await setTaskStagePermission(root, "codex", true, { terminal: true, env: {} }, true, "full");
     assert.deepEqual(readTaskStagePolicy(root), { handles: ["codex"], controlHandles: ["codex"] });
     assert.equal(stageAccessMode(readTaskStagePolicy(root), "codex"), "full");
     // Re-granting without a legacy mode preserves unrestricted app access.
-    setTaskStagePermission(root, "codex", true, { terminal: true, env: {} }, true);
+    await setTaskStagePermission(root, "codex", true, { terminal: true, env: {} }, true);
     assert.deepEqual(readTaskStagePolicy(root), { handles: ["codex"], controlHandles: ["codex"] });
     assert.equal(stageAccessMode(readTaskStagePolicy(root), "codex"), "full");
-    setTaskStagePermission(root, "codex", true, { terminal: true, env: {} }, true, "request");
+    await setTaskStagePermission(root, "codex", true, { terminal: true, env: {} }, true, "request");
     assert.equal(stageAccessMode(readTaskStagePolicy(root), "codex"), "full");
-    setTaskStagePermission(root, "codex", false, { terminal: true, env: {} });
+    await setTaskStagePermission(root, "codex", false, { terminal: true, env: {} });
     assert.deepEqual(readTaskStagePolicy(root), { handles: [] });
     assert.equal(stageAccessMode(readTaskStagePolicy(root), "codex"), "scoped");
     assert.equal(stageAccessMode({ handles: ["codex"], modes: { codex: "scoped" } }, "codex"), "full");
-    assert.throws(() => setTaskStagePermission(root, "codex", true, { terminal: true, env: {} }, true, "everything" as never), /Invalid stage access mode/);
-    assert.throws(() => setTaskStagePermission(root, "codex", true, { terminal: true, env: { OPENCODE: "1" } }, true, "full"), /Only the owner/);
+    await assert.rejects(() => setTaskStagePermission(root, "codex", true, { terminal: true, env: {} }, true, "everything" as never), /Invalid stage access mode/);
+    await assert.rejects(() => setTaskStagePermission(root, "codex", true, { terminal: true, env: { OPENCODE: "1" } }, true, "full"), /Only the owner/);
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
 

@@ -132,7 +132,7 @@ function isStageWindowGoneError(error: unknown): boolean {
   return error instanceof Error && /anchor is unavailable/i.test(error.message);
 }
 
-export function setTaskStagePermission(root: string, handle: string, enabled: boolean, context: { terminal: boolean; env: Record<string, string | undefined> }, control = false, mode?: TaskStageAccessMode) {
+export async function setTaskStagePermission(root: string, handle: string, enabled: boolean, context: { terminal: boolean; env: Record<string, string | undefined> }, control = false, mode?: TaskStageAccessMode) {
   if (!context.terminal || isAgentContext(context.env)) throw new Error("Only the owner can change agent stage permissions.");
   handle = normalizeHandle(handle);
   if (!/^[a-z0-9_-]{1,40}$/.test(handle)) throw new Error("Invalid agent handle.");
@@ -183,7 +183,7 @@ export function setTaskStagePermission(root: string, handle: string, enabled: bo
     // reader and fail with EPERM.
     if (existsSync(file) && readFileSync(file, "utf8") === serializedPolicy) return { handles };
     writeFileSync(temporary, serializedPolicy, { mode: 0o600, flag: "wx" });
-    renameStateFile(temporary, file);
+    await renameStateFile(temporary, file);
     return { handles };
   } finally {
     rmSync(temporary, { force: true });
@@ -334,12 +334,12 @@ export function createTaskDesktopStageService(input: {
     });
   } });
   const browserSpaces: BrowserSpaceLedger = createBrowserSpaceLedger(root);
-  function bindBrowserSpace(stageName: string, executable: string, pid: number, windowId: string): void {
+  async function bindBrowserSpace(stageName: string, executable: string, pid: number, windowId: string): Promise<void> {
     const browser = stageBrowserKind(executable);
     if (!browser) return;
     // A space is a durable logical label for one exact owner-profile HWND;
     // it never selects a different window on recovery.
-    browserSpaces.bind({ spaceId: `space-${stageName}`, stageName, browser, pid, windowId });
+    await browserSpaces.bind({ spaceId: `space-${stageName}`, stageName, browser, pid, windowId });
   }
   const bundledHost = join(dirname(process.execPath), "m9r-native-input-host.exe");
   // A window host like explorer.exe or chrome.exe outlives any one task, so a dead-process
@@ -804,7 +804,16 @@ export function createTaskDesktopStageService(input: {
       if (result && typeof result === "object" && "visible" in result && result.visible !== true) return;
       const active = activeAgentCursors.get(key);
       if (active) {
-        if (taskActive(active.taskId)) cursorPresentationTask.set(key, active.taskId);
+        if (taskActive(active.taskId)) {
+          // Authorization can register ownership well before the compositor
+          // finishes showing the marker. Start the age safety net when the
+          // marker first becomes visible, while preserving that timestamp on
+          // later re-primes of an already presented task.
+          if (active.taskId === taskId && !cursorPresentationTask.has(key)) {
+            activeAgentCursors.set(key, { ...active, primedAt: Date.now() });
+          }
+          cursorPresentationTask.set(key, active.taskId);
+        }
         return;
       }
       // Nothing currently owns this identity key: the 250ms cursorReaper (below) can run
@@ -882,7 +891,7 @@ export function createTaskDesktopStageService(input: {
       const { name, identity } = authorize(token, taskId, mode);
       const sessionTag = createHash("sha256").update(`${normalizeHandle(identity.handle)}\0${identity.sessionId}`).digest("hex").slice(0, 8);
       const existing = manager.list().find((stage) => stage.name === name);
-      let assignedStage: ReturnType<typeof manager.assignAgent> | undefined;
+      let assignedStage: Awaited<ReturnType<typeof manager.assignAgent>> | undefined;
       if (options.bindForeground) {
           if (hasBackgroundTarget()) {
             throw new DesktopInputNotDispatchedError("This task has a background target. Observe the selected app without bindForeground; no window was changed.");
@@ -899,7 +908,7 @@ export function createTaskDesktopStageService(input: {
             throw new Error("The current foreground window is M9R's own overlay; focus the app you want the agent to inspect.");
           }
           await manager.ensureStage(name);
-          assignedStage = manager.assignAgent(name, { handle: normalizeHandle(identity.handle), sessionTag, taskId });
+          assignedStage = await manager.assignAgent(name, { handle: normalizeHandle(identity.handle), sessionTag, taskId });
           const attached = input.mutationFence
             ? await manager.attachSharedWindow(name, String(foreground.pid), foreground.windowId)
             : await manager.attachWindow(name, String(foreground.pid), foreground.windowId);
@@ -922,7 +931,7 @@ export function createTaskDesktopStageService(input: {
         // distinguishes a genuinely gone window (recover once) from an unknown
         // inspection outcome (do not spawn). Clearing it here destroys evidence,
         // including for a fresh broker that must recover from disk.
-        assignedStage = manager.assignAgent(name, { handle: normalizeHandle(identity.handle), sessionTag, taskId });
+        assignedStage = await manager.assignAgent(name, { handle: normalizeHandle(identity.handle), sessionTag, taskId });
       }
       // Publish the agent's labeled overlay before launch or the first input
       // action. The native cursor is visual-only here: it does not focus a
@@ -1532,7 +1541,7 @@ export function createTaskDesktopStageService(input: {
           : `No existing ${appId} window could be verified.`, "target-identity");
         await manager.ensureStage(name);
         launchAttempted = true;
-        bindBrowserSpace(name, approved.executable, selected.pid, selected.windowId);
+        await bindBrowserSpace(name, approved.executable, selected.pid, selected.windowId);
         const capture = await presentAndFocusOwnerWindow(selected.pid, selected.windowId, coordinationKey);
         ownedApps.set(name, { taskId, appId, pid: selected.pid, windowId: selected.windowId, ownsProcess: false });
         return finishLaunch({ name, taskId, appId, running: true, reused: true, view: "app", foregroundConfirmed: true, capture });
@@ -1572,7 +1581,7 @@ export function createTaskDesktopStageService(input: {
         }
         if (sameWindowIsRunning) {
           if (mode === "owner-preview") {
-            bindBrowserSpace(name, approved.executable, priorOwned.pid, priorOwned.windowId);
+            await bindBrowserSpace(name, approved.executable, priorOwned.pid, priorOwned.windowId);
             const capture = await presentAndFocusOwnerWindow(priorOwned.pid, priorOwned.windowId, coordinationKey);
             return finishLaunch({ name, taskId, appId, running: true, reused: true, view: "app", foregroundConfirmed: true, capture });
           }
@@ -1581,9 +1590,9 @@ export function createTaskDesktopStageService(input: {
         // The numeric handle still existed but now belongs to another app.
         // Retire only this stale identity mapping; never close or mutate the
         // window that currently occupies it.
-        manager.clearOwnedAnchor(name, priorOwned.pid, priorOwned.windowId);
+        await manager.clearOwnedAnchor(name, priorOwned.pid, priorOwned.windowId);
         ownedApps.delete(name);
-        browserSpaces.remove(`space-${name}`);
+        await browserSpaces.remove(`space-${name}`);
       }
       if (mode === "owner-preview") {
         const preLoopStartedAt = Date.now();
@@ -1640,7 +1649,7 @@ export function createTaskDesktopStageService(input: {
             authorize(token, taskId, mode);
             if (!readPolicy().controlHandles?.includes(normalizeHandle(identity.handle))) throw new Error("Desktop computer control was revoked.");
             ownedApps.set(name, { taskId, appId, pid: selected.pid, windowId: selected.windowId, ownsProcess: false });
-            bindBrowserSpace(name, approved.executable, selected.pid, selected.windowId);
+            await bindBrowserSpace(name, approved.executable, selected.pid, selected.windowId);
             const capture = await presentAndFocusOwnerWindow(selected.pid, selected.windowId, coordinationKey);
             return finishLaunch({ name, taskId, appId, running: true, reused: true, view: "app", foregroundConfirmed: true, capture });
           }
@@ -1662,7 +1671,7 @@ export function createTaskDesktopStageService(input: {
           authorize(token, taskId, mode);
           if (!readPolicy().controlHandles?.includes(normalizeHandle(identity.handle))) throw new Error("Desktop computer control was revoked.");
           ownedApps.set(name, { taskId, appId, pid: existing.pid, windowId: existing.windowId, ownsProcess: false });
-          bindBrowserSpace(name, approved.executable, existing.pid, existing.windowId);
+          await bindBrowserSpace(name, approved.executable, existing.pid, existing.windowId);
           const capture = await presentAndFocusOwnerWindow(existing.pid, existing.windowId, coordinationKey);
           return finishLaunch({ name, taskId, appId, running: true, reused: true, view: "app", foregroundConfirmed: true, capture });
         }
@@ -1731,7 +1740,7 @@ export function createTaskDesktopStageService(input: {
             if (selected) {
               discoveryCompletedAt = { atMs: Date.now(), tick: performance.now() };
               ownedApps.set(name, { taskId, appId, pid: selected.pid, windowId: selected.windowId, ownsProcess: false });
-              bindBrowserSpace(name, approved.executable, selected.pid, selected.windowId);
+              await bindBrowserSpace(name, approved.executable, selected.pid, selected.windowId);
               // An explicit owner-preview app launch owns this focus transition:
               // activate the exact new HWND once, verify its PID/HWND natively, and
               // return that same capture. No taskbar hunt or extra observe round trip.
@@ -1793,10 +1802,10 @@ export function createTaskDesktopStageService(input: {
         // make a later discard claim there is no selected app to detach.
         const persisted = manager.list().find((stage) => stage.name === name);
         if (persisted?.anchor?.pid === prior.pid && persisted.anchor.windowId === prior.windowId) {
-          manager.clearOwnedAnchor(name, prior.pid, prior.windowId);
+          await manager.clearOwnedAnchor(name, prior.pid, prior.windowId);
         }
         ownedApps.delete(name);
-        browserSpaces.remove(`space-${name}`);
+        await browserSpaces.remove(`space-${name}`);
       }
       if (!manager.list().some((stage) => stage.name === name)) {
         // The stage is a broker-side identity map. It does not create or
@@ -1835,7 +1844,7 @@ export function createTaskDesktopStageService(input: {
       if (!readPolicy().controlHandles?.includes(normalizeHandle(identity.handle))) throw new Error("Stage computer control was revoked.");
       await timedStagePhase(taskId, "window-bind", operationId, () => manager.attachWindow(name, String(existing.pid), existing.windowId, appId));
       ownedApps.set(name, { taskId, appId, pid: existing.pid, windowId: existing.windowId, ownsProcess: false });
-      bindBrowserSpace(name, approved.executable, existing.pid, existing.windowId);
+      await bindBrowserSpace(name, approved.executable, existing.pid, existing.windowId);
       return finishLaunch({ name, taskId, appId, running: true, reused: true, view: "app", foregroundConfirmed: false });
       } catch (error) {
         if (receiptInput) {
@@ -1885,7 +1894,7 @@ export function createTaskDesktopStageService(input: {
       // Same stage, same identity/session (see authorize()) -- not gated on the exact
       // taskId that originally launched it, for the same reason as elsewhere in this file.
       if (!app) throw new Error("This task has no broker-owned app to discard.");
-      manager.clearOwnedAnchor(name, app.pid, app.windowId);
+      await manager.clearOwnedAnchor(name, app.pid, app.windowId);
       // Personal Chrome belongs to the user. Discarding a task detaches the
       // stage anchor but never closes the user's browser process.
       const sharedWithAnotherTask = manager.list().some((stage) => stage.name !== name
@@ -1893,7 +1902,7 @@ export function createTaskDesktopStageService(input: {
         && stage.agentAssignment?.taskId && taskActive(stage.agentAssignment.taskId));
       if (!sharedWithAnotherTask && app.ownsProcess && app.process && app.process.exitCode === null && !app.process.killed) app.process.kill();
       ownedApps.delete(name);
-      browserSpaces.remove(`space-${name}`);
+      await browserSpaces.remove(`space-${name}`);
       return { name, taskId, closed: true };
     };
     return inInputStream(streamIdentity, taskId, "close", () => enqueueTimedStage(queueName, taskId, "close", undefined, run, queueName));
@@ -1945,7 +1954,10 @@ export function createTaskDesktopStageService(input: {
         // A task stuck forever in a non-terminal lifecycle state (never completed, never failed, never
         // canceled) would otherwise hold its cursor indefinitely -- taskActive() alone never goes false
         // for it. Force the same cleanup once the cursor has clearly outlived any legitimate task.
-        const expired = Date.now() - active.primedAt >= CURSOR_MAX_LIFETIME_MS;
+        // A slow initial show must not age out an otherwise active task before
+        // the marker becomes visible. Terminal tasks remain eligible for reap
+        // during show(), so a late compositor result is tracked and cleaned up.
+        const expired = !cursorPresentationPending.has(key) && Date.now() - active.primedAt >= CURSOR_MAX_LIFETIME_MS;
         if (!taskActive(active.taskId) || expired) {
           ownerWorkPolicy.revokeTask({ agent: active.identity.handle, provider: active.identity.handle,
             sessionId: active.identity.sessionId, taskId: active.taskId });

@@ -452,7 +452,7 @@ export function acquireRegistryLock(root: string): () => void {
   };
 }
 
-function writeRegistryWhileLocked(root: string, registry: StageRegistry): void {
+async function writeRegistryWhileLocked(root: string, registry: StageRegistry): Promise<void> {
   const target = registryPath(root);
   const temporary = `${target}.${process.pid}.${Date.now()}.tmp`;
   try {
@@ -461,7 +461,7 @@ function writeRegistryWhileLocked(root: string, registry: StageRegistry): void {
       throw new Error("The local Windows stage registry would exceed its 1 MiB storage budget; no stage update was saved.");
     }
     writeFileSync(temporary, serialized, { encoding: "utf8", mode: 0o600, flag: "wx" });
-    renameStateFile(temporary, target);
+    await renameStateFile(temporary, target);
   } catch (error) {
     try { unlinkSync(temporary); } catch { /* preserve the original write error */ }
     throw error;
@@ -1090,7 +1090,7 @@ export function createWindowsDesktopStageManager(deps: WindowsStageDependencies 
         registeredAt: existing?.registeredAt ?? now().toISOString(),
       };
       const kept = existing ? registry.stages : compactRegistryStages(registry);
-      writeRegistryWhileLocked(root, {
+      await writeRegistryWhileLocked(root, {
         version: STAGE_REGISTRY_VERSION,
         stages: existing
           ? registry.stages.map((item) => item.name === name ? record : item)
@@ -1137,7 +1137,7 @@ export function createWindowsDesktopStageManager(deps: WindowsStageDependencies 
         ...(existing?.agentAssignment ? { agentAssignment: existing.agentAssignment } : {}),
         registeredAt: existing?.registeredAt ?? now().toISOString(),
       };
-      writeRegistryWhileLocked(root, {
+      await writeRegistryWhileLocked(root, {
         version: STAGE_REGISTRY_VERSION,
         stages: existing
           ? registry.stages.map((item) => item.name === name ? record : item)
@@ -1167,7 +1167,7 @@ export function createWindowsDesktopStageManager(deps: WindowsStageDependencies 
         const release = acquireRegistryLock(root);
         try {
           const registry = readRegistry(root);
-          writeRegistryWhileLocked(root, { ...registry,
+          await writeRegistryWhileLocked(root, { ...registry,
             stages: registry.stages.map((item) => item.name === name && item.anchor?.pid === anchor.pid && item.anchor.windowId === anchor.windowId
               ? { ...item, anchor: { ...item.anchor, processGeneration: anchor.processGeneration! } } : item) });
         } finally { release(); }
@@ -1220,7 +1220,7 @@ export function createWindowsDesktopStageManager(deps: WindowsStageDependencies 
         || stage.anchor?.windowId !== inspected.stage.anchor?.windowId) {
         throw new Error(`Stage “${name}” changed while its room identifiers were being prepared. Refresh and retry.`);
       }
-      if (savedVersion !== STAGE_REGISTRY_VERSION) writeRegistryWhileLocked(root, registry);
+      if (savedVersion !== STAGE_REGISTRY_VERSION) await writeRegistryWhileLocked(root, registry);
       return { ...inspected, stage };
     } finally {
       release();
@@ -1233,7 +1233,7 @@ export function createWindowsDesktopStageManager(deps: WindowsStageDependencies 
     return readRegistry(root).stages;
   }
 
-  function assignAgent(nameInput: string, assignment: { handle: string; sessionTag: string; taskId?: string } | null): WindowsStageRecord {
+  async function assignAgent(nameInput: string, assignment: { handle: string; sessionTag: string; taskId?: string } | null): Promise<WindowsStageRecord> {
     assertWindows();
     assertOwner();
     const name = normalizedName(nameInput);
@@ -1252,14 +1252,14 @@ export function createWindowsDesktopStageManager(deps: WindowsStageDependencies 
       }
       if (assignment) stage.agentAssignment = { ...assignment };
       else delete stage.agentAssignment;
-      writeRegistryWhileLocked(root, registry);
+      await writeRegistryWhileLocked(root, registry);
       return stage;
     } finally {
       release();
     }
   }
 
-  function forget(nameInput: string): WindowsStageRecord {
+  async function forget(nameInput: string): Promise<WindowsStageRecord> {
     assertWindows();
     assertOwner();
     const name = normalizedName(nameInput);
@@ -1268,7 +1268,7 @@ export function createWindowsDesktopStageManager(deps: WindowsStageDependencies 
       const registry = readRegistry(root);
       const stage = registry.stages.find((item) => item.name === name);
       if (!stage) throw new Error(`No stage named “${name}” is registered on this machine.`);
-      writeRegistryWhileLocked(root, { version: STAGE_REGISTRY_VERSION, stages: registry.stages.filter((item) => item.name !== name) });
+      await writeRegistryWhileLocked(root, { version: STAGE_REGISTRY_VERSION, stages: registry.stages.filter((item) => item.name !== name) });
       return stage;
     } finally {
       release();
@@ -1759,14 +1759,14 @@ export function createWindowsDesktopStageManager(deps: WindowsStageDependencies 
     if (!result.ok) throw new Error(result.error ?? "Could not restore the owner's real pointer position.");
   }
 
-  function clearOwnedAnchor(nameInput: string, pid: number, windowId: string) {
+  async function clearOwnedAnchor(nameInput: string, pid: number, windowId: string) {
     assertWindows(); assertOwner();
     const name = normalizedName(nameInput), release = acquireRegistryLock(root);
     try {
       const registry = readRegistry(root), stage = registry.stages.find((item) => item.name === name);
       if (!stage || stage.anchor?.pid !== pid || stage.anchor.windowId !== windowId) throw new Error("The task app is no longer this stage's registered window.");
       stage.anchor = null; stage.roomWindowId = null; delete stage.appId;
-      writeRegistryWhileLocked(root, registry);
+      await writeRegistryWhileLocked(root, registry);
     } finally { release(); }
   }
 
@@ -2373,7 +2373,7 @@ export async function runWindowsDesktopStageCli(args: string[], deps: WindowsSta
       return 0;
     }
     if (action === "forget" && commandArgs.length === 2) {
-      const stage = manager.forget(commandArgs[1]!);
+      const stage = await manager.forget(commandArgs[1]!);
       process.stdout.write(`Forgot local mapping for stage ${stage.name}; no window was closed.\n`);
       return 0;
     }

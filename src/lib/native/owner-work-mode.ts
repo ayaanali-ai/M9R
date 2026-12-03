@@ -1,5 +1,5 @@
 import { AsyncLocalStorage } from "node:async_hooks";
-import { existsSync, readFileSync, writeFileSync, mkdirSync } from "node:fs";
+import { existsSync, readFileSync, writeFileSync, mkdirSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { randomUUID } from "node:crypto";
 import { performance } from "node:perf_hooks";
@@ -31,12 +31,21 @@ export function readOwnerWorkPreference(root: string): { mode: OwnerWorkMode; re
   return { mode: value.mode, revision: value.revision ?? "legacy" };
 }
 export function readOwnerWorkMode(root: string): OwnerWorkMode { return readOwnerWorkPreference(root).mode; }
-export function setOwnerWorkMode(root: string, mode: OwnerWorkMode): void {
+const pendingOwnerWorkModeWrites = new Map<string, Promise<void>>();
+export async function setOwnerWorkMode(root: string, mode: OwnerWorkMode): Promise<void> {
   if (!isOwnerWorkMode(mode)) throw new Error("Invalid owner work mode.");
   mkdirSync(root, { recursive: true });
-  const temporary = join(root, `owner-work-mode.${randomUUID()}.tmp`);
-  writeFileSync(temporary, JSON.stringify({ version: 1, mode, revision: randomUUID() }), { encoding: "utf8", mode: 0o600, flag: "wx" });
-  renameStateFile(temporary, join(root, "owner-work-mode.json"));
+  const path = join(root, "owner-work-mode.json");
+  const prior = pendingOwnerWorkModeWrites.get(path) ?? Promise.resolve();
+  const pending = prior.catch(() => undefined).then(async () => {
+    const temporary = join(root, `owner-work-mode.${randomUUID()}.tmp`);
+    try {
+      writeFileSync(temporary, JSON.stringify({ version: 1, mode, revision: randomUUID() }), { encoding: "utf8", mode: 0o600, flag: "wx" });
+      await renameStateFile(temporary, path);
+    } finally { try { rmSync(temporary, { force: true }); } catch { /* best effort cleanup */ } }
+  });
+  pendingOwnerWorkModeWrites.set(path, pending);
+  try { await pending; } finally { if (pendingOwnerWorkModeWrites.get(path) === pending) pendingOwnerWorkModeWrites.delete(path); }
 }
 
 interface ForegroundGrant { revision: string; ownerInputEpoch?: number }

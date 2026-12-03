@@ -13,6 +13,7 @@ import { createWebBrokerClient } from "@/lib/native/web-broker-client";
 import { brokerKeyPath, ownerPipePath } from "@/lib/native/web-broker-paths";
 import { createWebAuthority, verifyAudit } from "@/lib/native/web-authority-core";
 import { createWebAuthorityStore, renameWithRetry } from "@/lib/native/web-authority-store";
+import { createWebBroker } from "@/lib/native/web-broker-core";
 import { applyAgentMcpStoreMutation, loadOrCreateBrokerKey, startWebBroker, tightenKeyFileAcl } from "@/lib/native/web-broker-server";
 import { createTestFixtureRoot, removeTestFixtureRoot } from "./test-fixture-temp.ts";
 
@@ -297,21 +298,37 @@ test("task stage preparation requires the broker key and refuses browser origins
   } finally { await broker.close(); }
 });
 
-test("authority snapshot replacement retries transient file locks but fails closed on permanent errors", () => {
+test("authority snapshot replacement retries transient file locks but fails closed on permanent errors", async () => {
   let attempts = 0;
   const waits: number[] = [];
-  renameWithRetry("temporary", "snapshot", () => {
+  await renameWithRetry("temporary", "snapshot", () => {
     attempts += 1;
     if (attempts < 3) throw Object.assign(new Error("target is temporarily locked"), { code: "EPERM" });
-  }, (ms) => waits.push(ms));
+  }, (ms) => { waits.push(ms); });
   assert.equal(attempts, 3);
   assert.deepEqual(waits, [10, 20]);
 
   const permanentError = Object.assign(new Error("disk is read-only"), { code: "EROFS" });
-  assert.throws(() => renameWithRetry("temporary", "snapshot", () => { throw permanentError; }, () => assert.fail("permanent errors must not be retried")), permanentError);
+  await assert.rejects(() => renameWithRetry("temporary", "snapshot", () => { throw permanentError; }, () => assert.fail("permanent errors must not be retried")), permanentError);
 });
 
-test("legacy authority snapshots migrate to a bounded v2 audit chain and persist the migration", () => {
+test("a stage approval fails closed when its decision cannot be persisted", { timeout: 1_000 }, async () => {
+  let failWrite = false;
+  const broker = createWebBroker({
+    send: () => false,
+    authority: createWebAuthority({ ownerId: "alice" }),
+    onAuthorityChange: () => failWrite ? Promise.reject(new Error("read-only authority state")) : undefined,
+  });
+  const approval = broker.requestStageApproval({ agent: "codex", provider: "codex", sessionId: "work", step: "Click Pay" });
+  const pending = broker.pendingApprovals()[0];
+  assert.ok(pending);
+
+  failWrite = true;
+  assert.equal(await broker.decideApproval(pending.id, "approve"), false);
+  assert.equal(await approval, false);
+});
+
+test("legacy authority snapshots migrate to a bounded v2 audit chain and persist the migration", async () => {
   const root = createTestFixtureRoot("m9r-audit-migration-");
   const filePath = join(root, "web-authority.json");
   try {
@@ -322,7 +339,7 @@ test("legacy authority snapshots migrate to a bounded v2 audit chain and persist
     writeFileSync(filePath, JSON.stringify(legacy), "utf8");
 
     const store = createWebAuthorityStore(root);
-    const migrated = store.load();
+    const migrated = await store.load();
     assert.equal(migrated.version, 2);
     assert.deepEqual(migrated.auditAnchor, { sequence: 0, hash: "genesis" });
     assert.deepEqual(verifyAudit(migrated.audit, migrated.auditAnchor), { ok: true });
@@ -339,7 +356,7 @@ async function setup(options: { authority?: ReturnType<typeof createWebAuthority
   const key = randomBytes(32).toString("hex");
   writeFileSync(brokerKeyPath(root), `${key}\n`, "utf8");
   const authorityStore = createWebAuthorityStore(root);
-  if (authorityStore && options.authority) authorityStore.save(options.authority.snapshot());
+  if (authorityStore && options.authority) await authorityStore.save(options.authority.snapshot());
   const store = createLocalStore(root);
   const startBroker = () => startWebBroker({
     key,

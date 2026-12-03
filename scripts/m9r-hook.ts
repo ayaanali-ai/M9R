@@ -12,6 +12,7 @@ import { armRawMentionHookCapture, runHookRequest } from "@/lib/native/hook-run"
 import { deliverToCodex, pushAnswerToCodex, realDeps } from "@/lib/native/codex-delivery";
 
 async function main() {
+  process.env.M9R_STORAGE_ENGINE = "sqlite";
   const [event, provider = "claude-code", extra] = process.argv.slice(2);
   if (event === "arm-raw-mention-capture") {
     if (isAgentContext(process.env) || !process.stdin.isTTY || !process.stdout.isTTY) {

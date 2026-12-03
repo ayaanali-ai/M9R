@@ -169,8 +169,8 @@ function withRoot<T>(run: (root: string) => Promise<T>): Promise<T> {
   return run(root).finally(() => rmSync(root, { recursive: true, force: true }));
 }
 
-function realService(root: string, store: ReturnType<typeof createLocalStore>, filePath: string) {
-  setOwnerWorkMode(root, "agents-free"); // owner explicitly permits this foreground dialog acceptance harness
+async function realService(root: string, store: ReturnType<typeof createLocalStore>, filePath: string) {
+  await setOwnerWorkMode(root, "agents-free"); // owner explicitly permits this foreground dialog acceptance harness
   const manager = createWindowsDesktopStageManager({ nativeHostPath: NATIVE_HOST, root, terminal: true, env: {} });
   const driver = createCuaStageDriver({ manager });
   const service = createTaskDesktopStageService({
@@ -225,7 +225,7 @@ test("Phase 0 T3: background typing never disturbs a real foreground typer, and 
     // "Save" on the unsaved-changes dialog writes directly to this exact
     // path with no further Save As dialog (the document already has a name).
     writeFileSync(savePath, "");
-    const { manager, driver, service, cleanup } = realService(root, store, savePath);
+    const { manager, driver, service, cleanup } = await realService(root, store, savePath);
     const identity = await store.issueIdentity("codex", "codex", "session-t3");
     const task = (await store.addTask({ from: "you", to: "codex", goal: "T3 dialog task", origin: "human_typed", idempotencyKey: "t3-a", targetSession: "session-t3" })).task;
     let typer: { pid: number; stop: () => void } | undefined;
@@ -376,8 +376,8 @@ function readTestWindowModified(windowId: string): string {
   }
 }
 
-function realTestWindowService(root: string, store: ReturnType<typeof createLocalStore>) {
-  setOwnerWorkMode(root, "agents-free");
+async function realTestWindowService(root: string, store: ReturnType<typeof createLocalStore>) {
+  await setOwnerWorkMode(root, "agents-free");
   const manager = createWindowsDesktopStageManager({ nativeHostPath: NATIVE_HOST, root, terminal: true, env: {} });
   const driver = createCuaStageDriver({ manager });
   const service = createTaskDesktopStageService({
@@ -395,7 +395,7 @@ test("Phase 0 T3a (isolation): background WM_CHAR delivery sets a classic Edit c
   { timeout: 60_000 }, () =>
   withRoot(async (root) => {
     const store = createLocalStore(root);
-    const { manager, service, cleanup } = realTestWindowService(root, store);
+    const { manager, service, cleanup } = await realTestWindowService(root, store);
     const identity = await store.issueIdentity("codex", "codex", "session-t3a");
     const task = (await store.addTask({ from: "you", to: "codex", goal: "T3a classic control", origin: "human_typed", idempotencyKey: "t3a", targetSession: "session-t3a" })).task;
     try {
@@ -427,7 +427,7 @@ test("Phase 0 T3b (isolation): UI Automation setValue against real Notepad's own
     const workDir = mkdtempSync(join(tmpdir(), "m9r-phase0-t3b-"));
     const filePath = join(workDir, "t3b-target.txt");
     writeFileSync(filePath, "");
-    const { manager, service, cleanup } = realService(root, store, filePath);
+    const { manager, service, cleanup } = await realService(root, store, filePath);
     const identity = await store.issueIdentity("codex", "codex", "session-t3b");
     const task = (await store.addTask({ from: "you", to: "codex", goal: "T3b UIA setValue", origin: "human_typed", idempotencyKey: "t3b", targetSession: "session-t3b" })).task;
     try {
@@ -514,7 +514,7 @@ test("Phase 0 T3c (isolation): background WM_CHAR delivery to Notepad's actual c
     const workDir = mkdtempSync(join(tmpdir(), "m9r-phase0-t3c-"));
     const filePath = join(workDir, "t3c-target.txt");
     writeFileSync(filePath, "");
-    const { manager, service, cleanup } = realService(root, store, filePath);
+    const { manager, service, cleanup } = await realService(root, store, filePath);
     const identity = await store.issueIdentity("codex", "codex", "session-t3c");
     const task = (await store.addTask({ from: "you", to: "codex", goal: "T3c child Edit HWND", origin: "human_typed", idempotencyKey: "t3c", targetSession: "session-t3c" })).task;
     try {
