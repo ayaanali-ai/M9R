@@ -35,13 +35,11 @@ use tauri_plugin_global_shortcut::{Code, GlobalShortcutExt, Modifiers, Shortcut,
 
 /// The one manual way to show or hide the pill that does not depend on finding the tray icon (Windows tucks a new tray
 /// icon into the hidden/overflow drawer by default, so a person can easily have no visible way to reach it otherwise).
-// Plain Alt+Shift collides with Windows' own built-in input-language-switch hotkey on most systems with more than
-// one keyboard layout installed (confirmed 2026-09-22: it's a low-level system hook, not a RegisterHotKey caller,
-// so it can consume the chord before this app ever sees it -- flaky in practice even though a synthetic SendKeys
-// test bypasses that layer and looks fine). Four modifiers is not a real Windows default for anything.
-const TOGGLE_HOTKEY_MODS: Modifiers = Modifiers::CONTROL.union(Modifiers::ALT).union(Modifiers::SHIFT);
+// Keep Alt out of hide/show: Ctrl+Alt is the separate modifier-only hold-to-talk gesture, and
+// sharing that prefix could start dictation before the hide/show chord is complete.
+const TOGGLE_HOTKEY_MODS: Modifiers = Modifiers::CONTROL.union(Modifiers::SHIFT);
 const TOGGLE_HOTKEY_CODE: Code = Code::KeyM;
-const TOGGLE_HOTKEY_LABEL: &str = "Ctrl+Alt+Shift+M";
+const TOGGLE_HOTKEY_LABEL: &str = "Ctrl+Shift+M";
 /// Hold Ctrl+Alt (no letter) to open the message pill and dictate into its draft field.
 ///
 /// Win32's RegisterHotKey -- which tauri-plugin-global-shortcut wraps -- cannot register a
@@ -1599,7 +1597,7 @@ fn spawn_fullscreen_watcher(app: AppHandle) {
 }
 
 /// Shows the pill if hidden, hides it if shown. The one manual control the person has over it, reachable from the tray
-/// menu and from a global hotkey (Ctrl+Alt+Shift+M) so it works even if the tray icon is tucked into Windows' overflow drawer,
+/// menu and from a global hotkey (Ctrl+Shift+M) so it works even if the tray icon is tucked into Windows' overflow drawer,
 /// which is where a new icon lands by default and easy to never notice.
 fn toggle_pill(app: &AppHandle) {
     if let Some(w) = app.get_webview_window(PILL) {
