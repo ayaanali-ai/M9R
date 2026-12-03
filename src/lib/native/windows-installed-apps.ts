@@ -55,20 +55,23 @@ const NORMALIZED_APP_ALIASES = new Map<string, readonly string[]>(
  */
 export const WINDOWS_RENDERER_DISCOVERY_SCRIPT = String.raw`
 $ErrorActionPreference = 'Stop'
-$launcher = Get-Item -LiteralPath $env:M9R_APP_LAUNCHER
-function Key([string] $value) { ($value.ToLowerInvariant() -replace '\.exe$', '' -replace '[^\p{L}\p{N}]', '') }
-$description = [string] $launcher.VersionInfo.FileDescription
-$names = @($launcher.BaseName, $description)
-# Windows compatibility stubs commonly retain the OS brand in FileDescription
-# while StartApps exposes the same registered product without that brand.
-if ($description -match '^Windows\s+(.+)$') { $names += $Matches[1] }
-$keys = @($names | Where-Object { $_ } | ForEach-Object { Key $_ })
-$shell = New-Object -ComObject Shell.Application
-$item = $shell.Namespace($launcher.DirectoryName).ParseName($launcher.Name)
-$aumid = if ($env:M9R_APP_AUMID) { $env:M9R_APP_AUMID } else { [string] $item.ExtendedProperty('System.AppUserModel.ID') }
+$appIds = @($env:M9R_APP_AUMID)
+if (-not $env:M9R_APP_AUMID) {
+  $launcher = Get-Item -LiteralPath $env:M9R_APP_LAUNCHER
+  function Key([string] $value) { ($value.ToLowerInvariant() -replace '\.exe$', '' -replace '[^\p{L}\p{N}]', '') }
+  $description = [string] $launcher.VersionInfo.FileDescription
+  $names = @($launcher.BaseName, $description)
+  # The launcher description can include the Windows prefix absent in StartApps.
+  if ($description -match '^Windows\s+(.+)$') { $names += $Matches[1] }
+  $keys = @($names | Where-Object { $_ } | ForEach-Object { Key $_ })
+  $shell = New-Object -ComObject Shell.Application
+  $item = $shell.Namespace($launcher.DirectoryName).ParseName($launcher.Name)
+  $aumid = [string] $item.ExtendedProperty('System.AppUserModel.ID')
+  $appIds = @(Get-StartApps | Where-Object { ($keys -contains (Key $_.Name)) -or ($aumid -and $_.AppID -eq $aumid) } | ForEach-Object { $_.AppID })
+}
 $found = @()
-foreach ($app in @(Get-StartApps | Where-Object { if ($env:M9R_APP_AUMID) { $_.AppID -eq $aumid } else { ($keys -contains (Key $_.Name)) -or ($aumid -and $_.AppID -eq $aumid) } })) {
-  if ($app.AppID -notmatch '^([^!]+)!([^!]+)$') { continue }
+foreach ($appId in $appIds) {
+  if ($appId -notmatch '^([A-Za-z0-9.\-]+_[A-Za-z0-9]+)!([A-Za-z0-9_.-]+)$') { continue }
   $family = $Matches[1]; $id = $Matches[2]
   $packageName = $family.Substring(0, $family.LastIndexOf('_'))
   foreach ($package in @(Get-AppxPackage -Name $packageName | Where-Object PackageFamilyName -eq $family)) {
@@ -116,22 +119,15 @@ export async function discoverInstalledWindowExecutable(executable: string,
       { windowsHide: true, timeout: 15_000, maxBuffer: 64 * 1024, env: { ...process.env, ...env } },
       (error, stdout) => error ? reject(new Error("Windows renderer identity lookup failed; no mismatched window was adopted.")) : resolve(stdout));
   }));
-  try {
-    const parsed: unknown = JSON.parse((await run(WINDOWS_RENDERER_DISCOVERY_SCRIPT, { M9R_APP_LAUNCHER: executable,
-      M9R_APP_AUMID: appUserModelId ?? "" })).replace(/^\uFEFF/, ""));
-    const result = !Array.isArray(parsed) || parsed.some((path) => typeof path !== "string" || !isAbsolute(path) || !/\.exe$/i.test(path))
-      ? undefined
-      : (() => {
-        const paths = [...new Map((parsed as string[]).map((path) => [path.toLowerCase(), path])).values()];
-        return paths.length === 1 ? paths[0] : undefined;
-      })();
-    if (cacheKey) windowExecutableCache.set(cacheKey, { value: result, expiresAt: Date.now() + DISCOVERY_CACHE_TTL_MS });
-    return result;
-  } catch (error) {
-    const normalized = error instanceof Error ? error : new Error(String(error));
-    if (cacheKey) windowExecutableCache.set(cacheKey, { error: normalized, expiresAt: Date.now() + DISCOVERY_CACHE_TTL_MS });
-    throw normalized;
+  const parsed: unknown = JSON.parse((await run(WINDOWS_RENDERER_DISCOVERY_SCRIPT, { M9R_APP_LAUNCHER: executable,
+    M9R_APP_AUMID: appUserModelId ?? "" })).replace(/^\uFEFF/, ""));
+  if (!Array.isArray(parsed) || parsed.some((path) => typeof path !== "string" || !isAbsolute(path) || !/\.exe$/i.test(path))) {
+    return undefined;
   }
+  const paths = [...new Map((parsed as string[]).map((path) => [path.toLowerCase(), path])).values()];
+  const result = paths.length === 1 ? paths[0] : undefined;
+  if (cacheKey) windowExecutableCache.set(cacheKey, { value: result, expiresAt: Date.now() + DISCOVERY_CACHE_TTL_MS });
+  return result;
 }
 
 function appNameKey(value: string): string {
@@ -177,7 +173,13 @@ foreach ($root in @('HKCU:\Software\Microsoft\Windows\CurrentVersion\App Paths',
 # HWND) still gets resolved later by the lazy renderer lookup in
 # task-desktop-stage.ts, which calls discoverInstalledWindowExecutable only
 # when the cheap AUMID match actually fails.
-$packagedMatches = @(Get-StartApps | Where-Object { Matches $_.Name })
+$packagedMatches = @(Get-StartApps | Where-Object { (Matches $_.Name) -and $_.AppID -match '^[^!]+![^!]+$' } | Sort-Object -Property AppID -Unique)
+# Only the built-in Notepad compatibility launchers may collapse against the
+# exact Windows Notepad package. Keep any other App Paths hit for disambiguation.
+if ($packagedMatches.Count -eq 1 -and $packagedMatches[0].AppID -match '^Microsoft\.WindowsNotepad_8wekyb3d8bbwe![A-Za-z0-9_.-]+$') {
+  $notepadStubs = @((Join-Path $env:SystemRoot 'notepad.exe'), (Join-Path $env:SystemRoot 'System32\notepad.exe'), (Join-Path $env:SystemRoot 'SysWOW64\notepad.exe'))
+  $found = @($found | Where-Object { $notepadStubs -notcontains $_.executable })
+}
 $needsExactIdentity = ($found.Count -gt 0) -or ($packagedMatches.Count -gt 1)
 foreach ($app in $packagedMatches) {
   if ($app.AppID -notmatch '^([^!]+)!([^!]+)$') { continue }
@@ -261,14 +263,14 @@ export async function discoverInstalledWindowsApp(
       : unique.length > 1
         ? (() => {
           const candidates = unique.slice(0, 10).map((app) => app.executable).join("; ");
-          throw new Error(`Windows found multiple installed apps named "${name}" (${candidates}); select the intended app.`);
+          const error = new Error(`Windows found multiple installed apps named "${name}" (${candidates}); select the intended app.`);
+          if (cacheKey) installedAppCache.set(cacheKey, { error, expiresAt: Date.now() + DISCOVERY_CACHE_TTL_MS });
+          throw error;
         })()
         : unique[0];
     if (cacheKey) installedAppCache.set(cacheKey, { value: resolved, expiresAt: Date.now() + DISCOVERY_CACHE_TTL_MS });
     return resolved;
   } catch (error) {
-    const normalized = error instanceof Error ? error : new Error(String(error));
-    if (cacheKey) installedAppCache.set(cacheKey, { error: normalized, expiresAt: Date.now() + DISCOVERY_CACHE_TTL_MS });
-    throw normalized;
+    throw error instanceof Error ? error : new Error(String(error));
   }
 }

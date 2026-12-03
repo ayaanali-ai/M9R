@@ -1015,6 +1015,18 @@ export function createTaskDesktopStageService(input: {
           ? { windowState }
           : { windowState, frame: await manager.windowRect(selected.pid, selected.windowId) };
       }
+      const explicitDesktopObservation = mode === "owner-preview" && action.view === "desktop"
+        && (action.kind === "read_structure" || action.kind === "capture");
+      if (explicitDesktopObservation) {
+        const anchor = manager.list().find((stage) => stage.name === name)?.anchor;
+        if (anchor) {
+          // Desktop recovery must work even if the selected HWND can no longer
+          // be inspected. Preserve the selection independently of this view.
+          const selected = ownedApps.get(name) ?? recoverPersistedApp(name, taskId);
+          if (selected) ownedApps.set(name, selected);
+          await manager.clearOwnedAnchor(name, anchor.pid, anchor.windowId);
+        }
+      }
       const rePresentLiveWindow = async (selected: OwnedStageApp): Promise<Awaited<ReturnType<typeof manager.inspectStage>>> => {
         const previousStage = manager.list().find((stage) => stage.name === name);
         const coordinationKey = previousStage?.coordinationKey;
@@ -1209,6 +1221,7 @@ export function createTaskDesktopStageService(input: {
       let mutationSurfaceId: string | undefined;
       let mutationRegionId: string | undefined;
       let fenceTransaction: MutationFenceTransaction | undefined;
+      let finishObservation: (() => Promise<number>) | undefined;
       const desktopEpoch = input.mutationFence?.surfaceRevision(physicalSurfaceId);
       if (input.mutationFence) {
         if ((effectiveAction.kind === "replace_element" || effectiveAction.kind === "append_element") && effectiveAction.view === "app" && selected
@@ -1216,8 +1229,8 @@ export function createTaskDesktopStageService(input: {
           mutationRegionId = await driver.valueMutationRegion(name, effectiveAction.ref,
             { role: effectiveAction.expectedRole, label: effectiveAction.expectedLabel }, identity);
         }
-        const fenceTarget = action.kind !== "system_control" && (effectiveAction.view === "app" || effectiveAction.view === "popup") && selected
-          ? desktopWindowMutationTarget({ pid: selected.pid, windowId: selected.windowId, processGeneration: inspected.anchor?.processGeneration,
+        const fenceTarget = action.kind !== "system_control" && (effectiveAction.view === "app" || effectiveAction.view === "popup") && inspected.anchor
+          ? desktopWindowMutationTarget({ pid: inspected.anchor.pid, windowId: inspected.anchor.windowId, processGeneration: inspected.anchor.processGeneration,
             ...(mutationRegionId ? { regionId: mutationRegionId } : {}) })
           : desktopMutationTarget();
         mutationSurfaceId = fenceTarget.surfaceId;
@@ -1270,6 +1283,11 @@ export function createTaskDesktopStageService(input: {
           mutationRevision = begun.surfaceRevision;
         } else {
           mutationRevision = input.mutationFence.surfaceRevision(fenceTarget.surfaceId);
+          if (effectiveAction.view !== "popup" && effectiveAction.kind === "capture"
+            && (fenceTarget.kind === "desktop-window" || mode === "owner-preview")) {
+            finishObservation = input.mutationFence.beginDesktopObservation(fenceTarget,
+              fenceTarget.kind === "desktop" && effectiveAction.kind === "capture" ? manager.isWindowIdentityGone : undefined);
+          }
         }
       }
       const withMutationRevision = (value: unknown): unknown => mutationRevision === undefined
@@ -1287,19 +1305,28 @@ export function createTaskDesktopStageService(input: {
         } catch (error) { controller.abort(error); }
       }, 50);
       cancellationPoll.unref();
+      // A live broker heartbeat can renew a stuck driver's lease indefinitely.
+      // Request cancellation without releasing the fence or abandoning the driver.
+      const dispatchDeadline = mutating ? setTimeout(() => controller.abort(new Error("Desktop input exceeded its 60-second execution deadline.")), 60_000) : undefined;
+      dispatchDeadline?.unref();
       try {
         dispatchStarted = mutating;
-        result = await runTaskStageAction(driver, name, effectiveAction, identity, mode, controller.signal,
+        const execute = () => runTaskStageAction(driver, name, effectiveAction, identity, mode, controller.signal,
           { semanticOnly: Boolean(mutationRegionId) });
+        result = mutating && typeof manager.withInputCancellation === "function"
+          ? await manager.withInputCancellation(controller.signal, execute) : await execute();
+        if (dispatchDeadline) {
+          clearTimeout(dispatchDeadline);
+          controller.signal.throwIfAborted();
+        }
         if (fenceTransaction) {
           const committed = await fenceTransaction.commit({ status: "applied" });
           mutationRevision = committed.surfaceRevision;
           if (committed.status !== "committed") {
             throw new Error("Desktop input may have been sent, but its mutation receipt is unresolved. Capture and inspect the target before another action.");
           }
-        } else if (mutationSurfaceId && input.mutationFence
-          && effectiveAction.view !== "popup" && (effectiveAction.kind === "capture" || effectiveAction.kind === "read_structure")) {
-          mutationRevision = await input.mutationFence.observeSurface(mutationSurfaceId);
+        } else if (finishObservation) {
+          mutationRevision = await finishObservation();
         }
         if (mutationSurfaceId && mutationSurfaceId !== physicalSurfaceId && desktopEpoch !== undefined && effectiveAction.view === "app"
           && (fenceTransaction || effectiveAction.kind === "capture" || effectiveAction.kind === "read_structure")) {
@@ -1331,7 +1358,7 @@ export function createTaskDesktopStageService(input: {
           if (current) ownedApps.set(name, { ...current, lastKnownWindowTitle: observedTitle });
         }
       } catch (error) {
-        if (error instanceof StageInputNotDispatchedError || error instanceof DesktopInputNotDispatchedError) {
+        if (!controller.signal.aborted && (error instanceof StageInputNotDispatchedError || error instanceof DesktopInputNotDispatchedError)) {
           // This typed gate proves the OS input driver was never called. Remove
           // the claim so the exact same operation ID can retry after the gate is fixed.
           await fenceTransaction?.release(error.message);
@@ -1349,6 +1376,7 @@ export function createTaskDesktopStageService(input: {
       } finally {
         streamSignal?.removeEventListener("abort", streamAborted);
         clearInterval(cancellationPoll);
+        if (dispatchDeadline) clearTimeout(dispatchDeadline);
         if (activeInputs.get(name)?.controller === controller) activeInputs.delete(name);
       }
       if (!receiptInput) return withMutationRevision(result);
@@ -1467,10 +1495,17 @@ export function createTaskDesktopStageService(input: {
           : { ...result, operationReceipt: { operationId, status: "uncertain", driverReturned: true }, actionExecuted: true,
             nextStep: "The launch completed, but its durable receipt could not be finalized; inspect the stage before issuing another launch." };
       };
+      let launchOrFocusMayHaveDispatched = false;
       const presentAndFocusOwnerWindow = async (pid: number, windowId: string, coordinationKey?: string, launched = false) => {
         authorize(token, taskId, mode);
         if (!readPolicy().controlHandles?.includes(normalizeHandle(identity.handle))) throw new Error("Desktop computer control was revoked.");
-        await manager.presentOwnerWindow(name, pid, windowId, coordinationKey);
+        const alreadyDispatched = launchOrFocusMayHaveDispatched;
+        try {
+          await manager.presentOwnerWindow(name, pid, windowId, coordinationKey, () => { launchOrFocusMayHaveDispatched = true; });
+        } catch (error) {
+          if (error instanceof DesktopInputNotDispatchedError) launchOrFocusMayHaveDispatched = alreadyDispatched;
+          throw error;
+        }
         await manager.attachWindow(name, String(pid), windowId, appId, coordinationKey);
         if (launched) ownerWorkPolicy.carryLaunchGrant(appId, pid, windowId);
         const focused = await driver.focusWindow(name, identity);
@@ -1484,7 +1519,6 @@ export function createTaskDesktopStageService(input: {
         if (claim.state === "uncertain") return { operationReceipt: { operationId, status: "uncertain", updatedAt: claim.updatedAt }, actionExecuted: false,
           nextStep: "Inspect the stage before issuing another launch; the previous launch outcome is not replayable." };
       }
-      let launchAttempted = false;
       try {
       let target: StageLaunchTarget;
       if (input.resolveStageAppForTest) {
@@ -1540,7 +1574,6 @@ export function createTaskDesktopStageService(input: {
         if (!selected) throw new DesktopInputNotDispatchedError(matches.length ? `More than one existing ${appId} window matches and none is the exact foreground window. Select the intended window before retrying.`
           : `No existing ${appId} window could be verified.`, "target-identity");
         await manager.ensureStage(name);
-        launchAttempted = true;
         await bindBrowserSpace(name, approved.executable, selected.pid, selected.windowId);
         const capture = await presentAndFocusOwnerWindow(selected.pid, selected.windowId, coordinationKey);
         ownedApps.set(name, { taskId, appId, pid: selected.pid, windowId: selected.windowId, ownsProcess: false });
@@ -1685,8 +1718,9 @@ export function createTaskDesktopStageService(input: {
           ? ownedBrowserLaunch(root, name, approved)
           : approved;
         await ownerWorkPolicy.authorize({ op: "launch", windowId: `app:${appId}` });
-        launchAttempted = true;
-        const child = launchStageApp(launchSpec, { windowsHide: false, cwd: stageAppLaunchCwd(task.cwd) });
+        const cwd = stageAppLaunchCwd(task.cwd);
+        launchOrFocusMayHaveDispatched = true;
+        const child = launchStageApp(launchSpec, { windowsHide: false, cwd });
         let launchError: Error | undefined;
         child.on("error", (error) => { launchError = error; });
         try {
@@ -1847,11 +1881,12 @@ export function createTaskDesktopStageService(input: {
       await bindBrowserSpace(name, approved.executable, existing.pid, existing.windowId);
       return finishLaunch({ name, taskId, appId, running: true, reused: true, view: "app", foregroundConfirmed: false });
       } catch (error) {
+        if (!launchOrFocusMayHaveDispatched) {
+          if (receiptInput) await input.store.releaseStageOperation(receiptInput);
+          if (error instanceof DesktopInputNotDispatchedError || error instanceof StageInputNotDispatchedError) throw error;
+          throw new StageInputNotDispatchedError(error instanceof Error ? error.message : "The app launch failed before dispatch.", { cause: error });
+        }
         if (receiptInput) {
-          if (error instanceof DesktopInputNotDispatchedError && !launchAttempted) {
-            await input.store.releaseStageOperation(receiptInput);
-            throw error;
-          }
           try { await input.store.settleStageOperation({ ...receiptInput, state: "uncertain" }); } catch { /* preserve the running receipt to block replay */ }
           const detail = error instanceof Error ? error.message : String(error);
           throw new Error(`The desktop launch outcome is uncertain; inspect the stage before issuing another launch. ${detail}`, { cause: error });

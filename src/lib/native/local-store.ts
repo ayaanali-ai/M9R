@@ -1358,8 +1358,8 @@ export function createLocalStore(root: string, deps: LocalStoreDeps = {}) {
       });
     },
 
-    /** Mark claims on one surface reconciled only after a fresh target observation. */
-    reconcileMutationSurface(surfaceId: string, surfaceRevision: number): Promise<number> {
+    /** Mark claims on one surface reconciled after fresh evidence about that target. */
+    reconcileMutationSurface(surfaceId: string, surfaceRevision: number, evidence?: "window-identity-gone"): Promise<number> {
       const normalizedSurfaceId = surfaceId.trim();
       if (!/^[A-Za-z0-9][A-Za-z0-9._:%-]{0,127}$/.test(normalizedSurfaceId)
         || !Number.isSafeInteger(surfaceRevision) || surfaceRevision < 0) {
@@ -1371,7 +1371,8 @@ export function createLocalStore(root: string, deps: LocalStoreDeps = {}) {
           if (receipt.surfaceId !== normalizedSurfaceId || (receipt.status !== "claimed" && receipt.status !== "uncertain")) continue;
           receipt.status = "reconciled";
           receipt.surfaceRevision = surfaceRevision;
-          receipt.detail = "Reconciled after a fresh observation of the target surface.";
+          receipt.detail = evidence === "window-identity-gone" ? "Reconciled after verifying the original window identity is gone."
+            : "Reconciled after a fresh observation of the target surface.";
           receipt.updatedAt = now().toISOString();
           reconciled += 1;
         }
