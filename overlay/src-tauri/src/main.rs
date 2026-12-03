@@ -1307,26 +1307,31 @@ async fn reconnect_provider(provider: String) -> Result<String, String> {
         .map_err(|e| e.to_string())?
 }
 
-/// Connects a brand-new, non-bundled (generic ACP) provider -- e.g. `gemini --acp` -- the same
-/// claim/approve/poll flow Claude/Codex/OpenCode already use, just not hardcoded in this engine
-/// build. Fire-and-forget like `reconnect_provider`: the owner approves in a real browser tab.
-/// Mirrors `m9r-cli init --agent-kind <provider> --adapter-command <command> --adapter-args <json>
-/// --adapter-shell` -- see `src/lib/oathlock-cli-core.ts`'s `connectOneAgent`.
+/// Connects a provider through the shared M9R claim/approve flow. Bundled providers use their
+/// native setup; generic ACP providers supply an adapter command and arguments.
 #[tauri::command]
-async fn connect_provider(provider: String, command: String, args: Vec<String>) -> Result<String, String> {
+async fn connect_provider(provider: String, command: Option<String>, args: Option<Vec<String>>) -> Result<String, String> {
     if !plain_id(&provider) {
         return Err("Bad provider name".into());
     }
-    if command.is_empty() || command.len() > 256 || args.len() > 16 || args.iter().any(|a| a.len() > 200) {
+    if command.is_some() != args.is_some() {
+        return Err("Adapter command and arguments must be provided together".into());
+    }
+    let command = command.unwrap_or_default();
+    let args = args.unwrap_or_default();
+    if command.len() > 256 || args.len() > 16 || args.iter().any(|a| a.len() > 200) {
         return Err("Bad adapter command".into());
     }
     let args_json = serde_json::to_string(&args).map_err(|e| e.to_string())?;
+    let mut body = serde_json::json!({ "provider": provider });
+    let mut argv = vec!["init", "--agent-kind", provider.as_str()];
+    if !command.is_empty() {
+        body["command"] = serde_json::json!(command);
+        body["args"] = serde_json::json!(args);
+        argv.extend(["--adapter-command", command.as_str(), "--adapter-args", args_json.as_str(), "--adapter-shell"]);
+    }
     tauri::async_runtime::spawn_blocking(move || {
-        pill_owner_action(
-            "/web/ui/connect",
-            serde_json::json!({ "provider": provider, "command": command, "args": args }),
-            &["init", "--agent-kind", &provider, "--adapter-command", &command, "--adapter-args", &args_json, "--adapter-shell"],
-        )
+        pill_owner_action("/web/ui/connect", body, &argv)
     })
     .await
     .map_err(|e| e.to_string())?

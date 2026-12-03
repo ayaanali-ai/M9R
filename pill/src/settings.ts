@@ -359,91 +359,53 @@ function renderUpdates(): HTMLElement | null {
   return group;
 }
 
-type ReconnectPhase = "idle" | "working" | "done" | "error";
-const reconnectState = new Map<string, { phase: ReconnectPhase; message?: string }>();
-const RECONNECT_PROVIDERS: ReadonlyArray<{ id: string; label: string }> = [
-  { id: "claude", label: "Claude Code" },
+type ProviderPhase = "idle" | "working" | "done" | "error";
+const providerState = new Map<string, { phase: ProviderPhase; message?: string }>();
+const PROVIDERS: ReadonlyArray<{ id: string; label: string; command?: string; args?: string[] }> = [
+  { id: "claude-code", label: "Claude Code" },
   { id: "codex", label: "Codex" },
-];
-
-async function reconnectProvider(id: string): Promise<void> {
-  reconnectState.set(id, { phase: "working" });
-  render();
-  try {
-    const raw = await invoke<string>("reconnect_provider", { provider: id });
-    reconnectState.set(id, { phase: "done", message: raw || "Opening sign-in…" });
-  } catch (error) {
-    reconnectState.set(id, { phase: "error", message: error instanceof Error ? error.message : String(error) });
-  }
-  render();
-}
-
-/** A sign-in only goes stale when a provider's own OAuth token expires or is revoked --
- * this re-opens that provider's own browser flow, no terminal needed. */
-function renderProviders(): HTMLElement {
-  const group = el("section", "settings-group");
-  group.append(groupHead("Providers", ""), el("p", "settings-note", "If an agent's sign-in expires, reconnect it here instead of opening a terminal."));
-  for (const provider of RECONNECT_PROVIDERS) {
-    const state = reconnectState.get(provider.id) ?? { phase: "idle" as ReconnectPhase };
-    const row = el("div", "settings-row");
-    row.append(el("span", "settings-row-label", provider.label));
-    if (state.phase === "working") {
-      row.append(el("span", "settings-update-progress", "Opening sign-in…"));
-    } else {
-      const button = el("button", "ds-chrome-button settings-check-button", "Reconnect");
-      button.type = "button";
-      button.dataset.key = `reconnect:${provider.id}`;
-      button.addEventListener("click", () => void reconnectProvider(provider.id));
-      row.append(button);
-    }
-    group.append(row);
-    if (state.message && (state.phase === "done" || state.phase === "error")) {
-      group.append(el("p", "settings-note", state.message));
-    }
-  }
-  return group;
-}
-
-type ConnectPhase = "idle" | "working" | "done" | "error";
-const connectState = new Map<string, { phase: ConnectPhase; message?: string }>();
-/** Providers with no bundled adapter -- connected through M9R's generic ACP path (the
- * same claim/approve flow Claude/Codex/OpenCode use at first setup, not hardcoded here). */
-const CONNECT_PROVIDERS: ReadonlyArray<{ id: string; label: string; command: string; args: string[] }> = [
+  { id: "opencode", label: "OpenCode" },
   { id: "gemini", label: "Gemini", command: "gemini", args: ["--acp"] },
 ];
 
-async function connectProvider(id: string, command: string, args: string[]): Promise<void> {
-  connectState.set(id, { phase: "working" });
+async function connectProvider(provider: typeof PROVIDERS[number]): Promise<void> {
+  const { id } = provider;
+  providerState.set(id, { phase: "working", message: "Opening the connection approval flow…" });
   render();
   try {
-    const raw = await invoke<string>("connect_provider", { provider: id, command, args });
-    connectState.set(id, { phase: "done", message: raw || "Approve the connection in the browser tab that just opened." });
+    const raw = await invoke<string>("connect_provider", {
+      provider: id,
+      command: provider.command ?? null,
+      args: provider.args ?? null,
+    });
+    providerState.set(id, { phase: "done", message: raw || "M9R connection setup completed. Start the provider to verify it is ready." });
   } catch (error) {
-    connectState.set(id, { phase: "error", message: error instanceof Error ? error.message : String(error) });
+    providerState.set(id, { phase: "error", message: error instanceof Error ? error.message : String(error) });
   }
   render();
 }
 
-/** Connects a new provider for the first time. It opens a browser tab for you to approve the
- * connection, same as setting up Claude/Codex/OpenCode. */
-function renderConnect(): HTMLElement {
+/** A single provider list uses the native M9R setup flow for bundled agents and ACP for Gemini. */
+function renderProviders(): HTMLElement {
   const group = el("section", "settings-group");
-  group.append(groupHead("Connect an agent", ""), el("p", "settings-note", "Connecting opens a browser tab for you to approve."));
-  for (const provider of CONNECT_PROVIDERS) {
-    const state = connectState.get(provider.id) ?? { phase: "idle" as ConnectPhase };
+  group.append(groupHead("Agents", ""), el("p", "settings-note", "Connect an agent to M9R. You’ll approve the connection in your browser."));
+  for (const provider of PROVIDERS) {
+    const state = providerState.get(provider.id) ?? { phase: "idle" as ProviderPhase };
     const row = el("div", "settings-row");
     row.append(el("span", "settings-row-label", provider.label));
     if (state.phase === "working") {
-      row.append(el("span", "settings-update-progress", "Connecting…"));
+      row.append(el("span", "settings-update-progress", "Waiting for approval…"));
+    } else if (state.phase === "done") {
+      row.append(el("span", "settings-update-progress", "M9R set up"));
     } else {
-      const button = el("button", "ds-chrome-button settings-check-button", state.phase === "done" ? "Connected" : "Connect");
+      const button = el("button", "ds-chrome-button settings-check-button", state.phase === "error" ? "Try again" : "Connect");
       button.type = "button";
-      button.dataset.key = `connect:${provider.id}`;
-      button.addEventListener("click", () => void connectProvider(provider.id, provider.command, provider.args));
+      button.dataset.key = `provider-connect:${provider.id}`;
+      button.addEventListener("click", () => void connectProvider(provider));
       row.append(button);
     }
     group.append(row);
-    if (state.message && (state.phase === "done" || state.phase === "error")) {
+    if (state.message && state.phase !== "idle") {
       group.append(el("p", "settings-note", state.message));
     }
   }
@@ -496,7 +458,7 @@ function render(): void {
   toolbar.append(el("span", "", "Notch"), el("span", "", "Voice"), el("span", "", "Glow"));
 
   const pane = el("div", "ds-window-pane settings-pane");
-  pane.append(renderSound(), renderVoice(), renderAutoClose(), renderGlow(), renderApprovalDefault(), renderProviders(), renderConnect());
+  pane.append(renderSound(), renderVoice(), renderAutoClose(), renderGlow(), renderApprovalDefault(), renderProviders());
   const updates = renderUpdates();
   if (updates) pane.append(updates);
 

@@ -204,7 +204,7 @@ export interface WebBrokerServerOptions {
     dismiss(taskId: string): Promise<string> | string;
     undo(taskId: string, apply: boolean): Promise<string> | string;
     reconnect(provider: string): Promise<string> | string;
-    connect(provider: string, command: string, args: string[]): Promise<string> | string;
+    connect(provider: string, command?: string, args?: string[]): Promise<string> | string;
     checkForUpdate(): Promise<string> | string;
   };
   /** Where the room mode (watch / ask / hands-off) is kept between runs. Defaults to watch. */
@@ -623,14 +623,18 @@ export async function startWebBroker(options: WebBrokerServerOptions): Promise<{
         catch (error) { return ownerReply(false, { error: error instanceof Error ? error.message.slice(0, 500) : "desktop pill reconnect failed" }); }
       }
       if (request.path === "/web/ui/connect") {
-        const argsOk = Array.isArray(body.args) && body.args.length <= 16 && body.args.every((a) => typeof a === "string" && a.length <= 200);
+        const nativeProvider = body.command == null && body.args == null;
+        const argsOk = nativeProvider || (Array.isArray(body.args) && body.args.length <= 16 && body.args.every((a) => typeof a === "string" && a.length <= 200));
+        const keysOk = keys.every((key) => ["provider", "command", "args"].includes(key))
+          && keys.includes("provider")
+          && (nativeProvider ? keys.length === 1 || keys.length === 3 : keys.length === 3);
         if (
-          keys.length !== 3 ||
+          !keysOk ||
           typeof body.provider !== "string" || !/^[A-Za-z0-9_-]{1,40}$/.test(body.provider) ||
-          typeof body.command !== "string" || !/^[A-Za-z0-9._\\/: -]{1,256}$/.test(body.command) ||
+          (!nativeProvider && (typeof body.command !== "string" || !/^[A-Za-z0-9._\\/: -]{1,256}$/.test(body.command))) ||
           !argsOk || !options.pillActions
         ) return ownerReply(false, { error: "desktop pill connect action is unavailable or invalid" });
-        try { return ownerReply(true, { result: await options.pillActions.connect(body.provider, body.command, body.args as string[]) }); }
+        try { return ownerReply(true, { result: await options.pillActions.connect(body.provider, nativeProvider ? undefined : body.command as string, nativeProvider ? undefined : body.args as string[]) }); }
         catch (error) { return ownerReply(false, { error: error instanceof Error ? error.message.slice(0, 500) : "desktop pill connect failed" }); }
       }
       if (request.path === "/web/ui/update-check") {

@@ -248,18 +248,28 @@ async function main(): Promise<void> {
         if (code !== 0) throw new Error(message ?? "Provider reconnect could not start.");
         return message ?? "Provider sign-in opened.";
       },
-      // Connects a new generic (non-Claude/Codex/OpenCode) ACP-speaking provider, e.g.
-      // `gemini --acp`. Runs the same claim/approve/poll flow those three use, in-process
-      // (so it never carries this process's own identity -- see node-cli-deps.ts), and opens
-      // the approval page in the real browser for the owner to approve, same as first-time setup.
+      // Use the same first-connection claim flow for bundled agents and generic ACP providers.
+      // Bundled adapters need no terminal command; Gemini uses its ACP entry point.
       async connect(provider, command, args) {
+        const nativeProviders = new Set(["claude-code", "codex", "opencode"]);
+        const genericProvider = provider === "gemini" && command === "gemini" && Array.isArray(args) && args.length === 1 && args[0] === "--acp";
+        if (!nativeProviders.has(provider) && !genericProvider) throw new Error("Choose a supported provider: Claude Code, Codex, OpenCode, or Gemini.");
         const output: string[] = [], errors: string[] = [];
         const deps = { ...createNodeCliDeps(root, process.env), out: (line: string) => output.push(line), err: (line: string) => errors.push(line) };
-        const parsed = parseArgs(["init", "--agent-kind", provider, "--adapter-command", command, "--adapter-args", JSON.stringify(args), "--adapter-shell"]);
+        const cliArgs = ["init", "--agent-kind", provider];
+        if (genericProvider) cliArgs.push("--adapter-command", command, "--adapter-args", JSON.stringify(args), "--adapter-shell");
+        const parsed = parseArgs(cliArgs);
         const code = await connectOneAgent(deps, provider, parsed);
-        const message = output.at(-1) ?? errors.at(-1);
-        if (code !== 0) throw new Error(message ?? "Provider connection could not start.");
-        return message ?? "Approve the connection in the browser tab that just opened.";
+        if (code !== 0) {
+          const error = errors.at(-1) ?? "M9R could not complete this connection. Check that the provider is installed, then try again.";
+          if (output.some((line) => line.includes("could not verify it as active"))) {
+            throw new Error("M9R could not verify this saved connection. Sign in again to the provider, then try connecting once more.");
+          }
+          throw new Error(error.replace(/\s*npx m9r-cli[^\n]*/g, ""));
+        }
+        if (output.some((line) => line.includes("a real provider authentication was observed by the server"))) return "M9R has verified this agent connection.";
+        if (output.some((line) => line.includes("no provider process has authenticated yet"))) return "The M9R connection exists. Start this agent and send an M9R task to verify it is ready.";
+        return "Connection approved and saved. Start this agent and send an M9R task to verify it is ready.";
       },
       async checkForUpdate() {
         const configPath = process.env.M9R_UPDATE_CONFIG?.trim() || join(root, "update-config.json");
