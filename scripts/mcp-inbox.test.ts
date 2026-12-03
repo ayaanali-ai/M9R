@@ -20,7 +20,7 @@ test("managed agents discover broker teammates without legacy endpoint heartbeat
     const text = await t.call("m9r_agents", { token: managed.token, activeWindowMinutes: 10 });
     assert.match(text, /@claude/);
     assert.doesNotMatch(text, /@codex|No other agents active/);
-  } finally { t.done(); }
+  } finally { await t.done(); }
 });
 
 type ToolServer = { _registeredTools: Record<string, { handler: (args: unknown, extra?: { requestId: number }) => Promise<{ content: Array<{ type: string; text: string }>; isError?: boolean }>; inputSchema: unknown; description?: string }> };
@@ -29,15 +29,22 @@ async function setup(options: { allowRule?: boolean; web?: WebBrokerClient; room
   const root = mkdtempSync(join(tmpdir(), "m9r-inbox-"));
   const store = createLocalStore(root, { now: options.now });
   if (options.allowRule !== false) await store.addRule({ from: "claude", to: "codex", ttlMs: 3_600_000 });
+  const servers = new Set<ReturnType<typeof createM9rMcpServer>>();
   const server = createM9rMcpServer({ store, web: options.web, roomStartedAt: options.roomStartedAt, now: options.now });
+  servers.add(server);
   const call = async (name: string, args: unknown) => (await (server as unknown as ToolServer)._registeredTools[name].handler(args)).content[0].text;
   return {
     store,
     server,
+    addServer: <T extends ReturnType<typeof createM9rMcpServer>>(extra: T) => { servers.add(extra); return extra; },
     call,
     claude: (await store.issueIdentity("claude", "claude-code", "c1")).token,
     codex: (await store.issueIdentity("codex", "codex", "x1")).token,
-    done: () => rmSync(root, { recursive: true, force: true }),
+    done: async () => {
+      await Promise.all([...servers].map((item) => item.close()));
+      store.close();
+      rmSync(root, { recursive: true, force: true });
+    },
   };
 }
 
@@ -59,7 +66,7 @@ test("working context is exposed over MCP, delivered once per change and recover
     await t.store.markDelivered([peer.id], "c1");
     t.store.saveWorkingContext(t.claude, peer.id, 0, { ...checkpoint, nextStep: "Peer will check the roof" });
     assert.match(JSON.stringify(await handler({ token: t.codex, activeWindowMinutes: 10 })), /Peer will check the roof/, "peer changes reach the active agent at its next normal boundary");
-    const replacement = createM9rMcpServer({ store: createLocalStore(t.store.root) });
+    const replacement = t.addServer(createM9rMcpServer({ store: createLocalStore(t.store.root) }));
     const recovered = await (replacement as unknown as ToolServer)._registeredTools.m9r_working_context.handler({ ...args, action: "read" });
     assert.match(recovered.content[0].text, /Save outcome unknown/);
     const evidence = JSON.parse(await t.call("m9r_working_context", { ...args, action: "evidence", evidenceTaskId: work.id }));
@@ -81,7 +88,7 @@ test("working context is exposed over MCP, delivered once per change and recover
         ...args, action: "save", expectedRevision: 3, checkpoint: { ...checkpoint, nextStep: "x".repeat(241) } } });
       assert.equal(tooLarge.isError, true);
     } finally { await transport.client.close(); await transport.server.close(); }
-  } finally { t.done(); }
+  } finally { await t.done(); }
 });
 
 test("a new handoff recovers bounded session-specific team history even when nobody saved a checkpoint", async () => {
@@ -125,7 +132,7 @@ test("a new handoff recovers bounded session-specific team history even when nob
     assert.doesNotMatch(JSON.stringify(await boundary({ token: t.codex, activeWindowMinutes: 10 })), /Updated durable working context|One new sent note/,
       "changing recent history alone does not repeat checkpoints or duplicate the sender's message at every tool boundary");
     assert.equal(t.store.getTask(owner.id)?.resultSummary, undefined, "reading history never changes completion");
-  } finally { t.done(); }
+  } finally { await t.done(); }
 });
 
 test("desktop stage MCP tools default to the current owner desktop", async () => {
@@ -137,7 +144,7 @@ test("desktop stage MCP tools default to the current owner desktop", async () =>
       assert.equal(shape?.mode?.parse(undefined), name === "m9r_stage_prepare" ? "owner-preview" : undefined);
       assert.match(tools[name]?.description ?? "", /owner-preview/);
     }
-  } finally { t.done(); }
+  } finally { await t.done(); }
 });
 
 test("an existing-window assignment cannot accidentally take the app launch path", async () => {
@@ -159,7 +166,7 @@ test("an existing-window assignment cannot accidentally take the app launch path
     await handler({ token: t.codex, taskId: work.id, operation: "select", mode: "background", appId: "chrome" }, { requestId: 153 });
     assert.deepEqual(calls, [{ mode: "owner-preview", selectExisting: true }, { mode: "background", selectExisting: true }],
       "both modes preserve the attach-only request across the MCP boundary");
-  } finally { t.done(); }
+  } finally { await t.done(); }
 });
 
 test("stage app returns a compact selection receipt and omits its redundant serialized screenshot", async () => {
@@ -178,7 +185,7 @@ test("stage app returns a compact selection receipt and omits its redundant seri
     assert.ok(JSON.stringify(response).length < 2_000);
     assert.deepEqual(response.result, { name: "codex-stage", taskId: "T1", appId: "calculator", running: true,
       reused: true, foregroundConfirmed: true, view: "app" });
-  } finally { t.done(); }
+  } finally { await t.done(); }
 });
 
 test("public stage-action schema exposes popup capture and native filename editing without enabling popup structure routing", async () => {
@@ -197,7 +204,7 @@ test("public stage-action schema exposes popup capture and native filename editi
     assert.match(tools["m9r_stage_action"]?.description ?? "", /prefer current tree actions[\s\S]*semantic UIA and WM_CHAR routes run in the background first/);
     assert.match(tools["m9r_stage_action"]?.description ?? "", /approval applies to the same task and target until owner input, mode, task, or session changes/);
     assert.match(tools["m9r_stage_action"]?.description ?? "", /Explicit background mode never falls back to physical input or activates a window/);
-  } finally { t.done(); }
+  } finally { await t.done(); }
 });
 
 test("desktop stage input derives a private one-shot receipt ID from the MCP request identity", async () => {
@@ -219,7 +226,7 @@ test("desktop stage input derives a private one-shot receipt ID from the MCP req
     assert.match(result.content[0]?.text ?? "", /"status":"applied"/);
     await handler({ token: t.codex, taskId: "T1", operationId: "task1-click1", action: { kind: "cursor", x: 2, y: 3 } }, { requestId: 18 });
     assert.equal(receivedOperationId, "task1-click1", "an explicit operation identity survives a new MCP request");
-  } finally { t.done(); }
+  } finally { await t.done(); }
 });
 
 test("stage press_key with modifiers dispatches the same exact-window hotkey contract", async () => {
@@ -233,7 +240,7 @@ test("stage press_key with modifiers dispatches the same exact-window hotkey con
     assert.equal(schema.safeParse(args).success, true, "the public schema accepts the rehearsal's modifier syntax");
     await t.call("m9r_stage_action", args);
     assert.deepEqual(actions, [{ kind: "hotkey", keys: ["Ctrl", "o"], view: "app" }]);
-  } finally { t.done(); }
+  } finally { await t.done(); }
 });
 
 test("legacy stage images are optional without suppressing error recovery evidence", async () => {
@@ -251,7 +258,7 @@ test("legacy stage images are optional without suppressing error recovery eviden
     assert.match(compact.content[0].text, /not-requested/);
     ok = false;
     assert.equal((await handler({ ...args, includeScreenshot: false })).content.filter(block => block.type === "image").length, 2);
-  } finally { t.done(); }
+  } finally { await t.done(); }
 });
 
 test("native stage actions leave surface-scoped revision tracking to the owner broker", async () => {
@@ -279,7 +286,7 @@ test("native stage actions leave surface-scoped revision tracking to the owner b
     assert.equal(receivedRevisions[1], undefined, "a prior app revision must not be sent as a desktop revision");
     await handler({ token: t.codex, taskId: work.id, operationId: "stage-rev-3", action: { kind: "cursor", x: 3, y: 3 } }, { requestId: 3 });
     assert.equal(receivedRevisions[2], undefined, "the broker owns the native surface ledger");
-  } finally { t.done(); }
+  } finally { await t.done(); }
 });
 
 test("an app observation requests capture only once when the broker returns no pixels", async () => {
@@ -298,7 +305,7 @@ test("an app observation requests capture only once when the broker returns no p
     await t.store.markDelivered([task.id], "x1");
     await t.call("m9r_computer_observe", { token: t.codex, taskId: task.id, target: "app-window" });
     assert.deepEqual(actions, ["read_structure", "capture"]);
-  } finally { t.done(); }
+  } finally { await t.done(); }
 });
 
 test("public app observation and append keep the broker-selected background target after a refusal", async () => {
@@ -335,7 +342,7 @@ test("public app observation and append keep the broker-selected background targ
     await t.call("m9r_stage_action", { ...scope, operationId: "append", action: { kind: "append_element", view: "app", ref, text: "New line", separator: "newline" } });
     assert.deepEqual(calls, [["notepad", "background"], ["press_key", "background"], ["prepare", undefined],
       ["read_structure", "background"], ["append_element", "background"]]);
-  } finally { t.done(); }
+  } finally { await t.done(); }
 });
 
 test("structured observation refs work in stage actions without losing native identity or the observed mutation fence", async () => {
@@ -390,7 +397,7 @@ test("structured observation refs work in stage actions without losing native id
     await t.store.markDelivered([next.id], "x1");
     await assert.rejects(act(t.codex, freshRef, next.id), /structured control reference/);
     assert.equal(sent.length, 5, "a control from another task must not dispatch");
-  } finally { t.done(); }
+  } finally { await t.done(); }
 });
 
 test("fresh visual control references click their observed bounds without inventing a native token", async () => {
@@ -412,7 +419,7 @@ test("fresh visual control references click their observed bounds without invent
     await assert.rejects(t.call("m9r_stage_action", { ...args, action: { ...args.action, expectedLabel: "Different control" } }), /structured control reference/);
     await assert.rejects(t.call("m9r_stage_action", { ...args, action: { kind: "replace_element", view: "app", ref, text: "No native field" } }), /structured control reference/);
     assert.equal(sent.length, 1);
-  } finally { t.done(); }
+  } finally { await t.done(); }
 });
 
 test("a paused task ID resolves only to its exact active successor", async () => {
@@ -437,7 +444,7 @@ test("a paused task ID resolves only to its exact active successor", async () =>
       args: unknown, extra: { requestId: string | number }) => Promise<unknown>;
     await handler(action, { requestId: 1 });
     assert.equal(receivedTaskId, next.id);
-  } finally { t.done(); }
+  } finally { await t.done(); }
 });
 
 test("a serial provider session reports the newest delivered result when an older turn was abandoned", async () => {
@@ -450,7 +457,7 @@ test("a serial provider session reports the newest delivered result when an olde
     assert.match(await t.call("m9r_result", { token: t.codex, summary: "Current work is complete", completion: { status: "completed", remainingWork: [] } }), /Recorded result/);
     assert.equal(t.store.getTask(latest.id)?.resultSummary, "Current work is complete");
     assert.equal(t.store.getTask(first.id)?.resultSummary, undefined);
-  } finally { t.done(); }
+  } finally { await t.done(); }
 });
 
 test("m9r_result nudges toward m9r_memory only on a genuine completion, not on incomplete work", async () => {
@@ -465,7 +472,7 @@ test("m9r_result nudges toward m9r_memory only on a genuine completion, not on i
     await t.store.markDelivered([completed.id], "x1");
     const completedReply = await t.call("m9r_result", { token: t.codex, taskId: completed.id, summary: "Done.", completion: { status: "completed", remainingWork: [] } });
     assert.match(completedReply, /m9r_memory/);
-  } finally { t.done(); }
+  } finally { await t.done(); }
 });
 
 test("m9r_result automatically logs a handoff when a task from another AGENT completes, never for a human-sent task", async () => {
@@ -489,7 +496,7 @@ test("m9r_result automatically logs a handoff when a task from another AGENT com
     await t.call("m9r_result", { token: t.codex, taskId: incompletePeer.id, summary: "Blocked.", completion: { status: "incomplete", remainingWork: ["needs input"] } });
     const summaryAfterIncomplete = await t.call("m9r_memory", { token: t.codex, action: "relationship", with: "claude" });
     assert.match(summaryAfterIncomplete, /handoffs: 1, corrections: 0, praise: 0, friction: 0/, "incomplete work is never logged as a handoff");
-  } finally { t.done(); }
+  } finally { await t.done(); }
 });
 
 async function connectMcp(store: ReturnType<typeof createLocalStore>, name: string) {
@@ -525,7 +532,7 @@ test("each inbox check shows only messages not seen before, then reports empty",
   const later = await t.call("m9r_inbox", { token: t.codex });
   assert.match(later, /third finding/);
   assert.doesNotMatch(later, /first finding|second finding/);
-  t.done();
+  await t.done();
 });
 
 test("waitSeconds returns as soon as a message arrives instead of running out the clock", async () => {
@@ -536,7 +543,7 @@ test("waitSeconds returns as soon as a message arrives instead of running out th
   const text = await waiting;
   assert.match(text, /late finding/);
   assert.ok(Date.now() - started < 3_000, "it did not wait the full ten seconds");
-  t.done();
+  await t.done();
 });
 
 test("an exact task wait receives a structured reply without waiting for formal completion or claiming unrelated work", async () => {
@@ -559,7 +566,7 @@ test("an exact task wait receives a structured reply without waiting for formal 
     assert.equal(t.store.getTask(unrelated.id)?.deliveredAt, undefined);
     assert.equal(t.store.getTask(sent.id)?.resultSummary, undefined, "a conversational answer does not fabricate task completion");
     assert.doesNotMatch(await t.call("m9r_inbox", { token: t.claude, taskId: sent.id, waitSeconds: 0 }), /green door/, "the exact reply is not redelivered");
-  } finally { t.done(); }
+  } finally { await t.done(); }
 });
 
 test("a structured reply wakes an exact wait during an unfinished teammate task", async () => {
@@ -577,7 +584,7 @@ test("a structured reply wakes an exact wait during an unfinished teammate task"
     assert.match(await waiting, /Let's use blue/);
     assert.ok(Date.now() - started < 3000, "returns on the answer instead of spending the full wait budget");
     assert.equal(t.store.getTask(request.id)?.resultSummary, undefined);
-  } finally { if (timer) clearTimeout(timer); t.done(); }
+  } finally { if (timer) clearTimeout(timer); await t.done(); }
 });
 
 test("an explicitly selected structured answer prevents a duplicate result reply and survives retry", async () => {
@@ -601,7 +608,7 @@ test("an explicitly selected structured answer prevents a duplicate result reply
     await t.call("m9r_result", args);
     assert.equal(t.store.tasksFrom("codex").length, 1, "an omitted field on a same-result retry does not generate an automatic answer");
     assert.equal(t.store.getTask(request.id)?.resultReplyMessageId, "explicit-answer");
-  } finally { t.done(); }
+  } finally { await t.done(); }
 });
 
 test("with nothing to deliver, waitSeconds waits about that long and then says the inbox is empty", async () => {
@@ -610,7 +617,7 @@ test("with nothing to deliver, waitSeconds waits about that long and then says t
   assert.equal(await t.call("m9r_inbox", { token: t.codex, waitSeconds: 1 }), "Inbox is empty.");
   const elapsed = Date.now() - started;
   assert.ok(elapsed >= 900 && elapsed < 3_000, `waited ${elapsed}ms`);
-  t.done();
+  await t.done();
 });
 
 test("conversation delivery does not repeat the desktop guide needed by a new assignment", async () => {
@@ -626,7 +633,7 @@ test("conversation delivery does not repeat the desktop guide needed by a new as
     const context = await t.call("m9r_inbox", { token: t.codex, waitSeconds: 0 });
     assert.match(context, /artifact is ready/);
     assert.doesNotMatch(context, /Desktop tools are available for task|The normal mode is/);
-  } finally { t.done(); }
+  } finally { await t.done(); }
 });
 
 test("an explicit inbox check shows a long message in full, while the automatic injection still clips it", async () => {
@@ -639,7 +646,7 @@ test("an explicit inbox check shows a long message in full, while the automatic 
 
   const automatic = renderInboxInjection(t.store.tasksFor("codex"), 0);
   assert.ok(!automatic.text.includes("END"), "the hook's own injection keeps its short cap");
-  t.done();
+  await t.done();
 });
 
 test("one task is claimed by one provider session and another session cannot take or answer it", async () => {
@@ -651,7 +658,7 @@ test("one task is claimed by one provider session and another session cannot tak
   await assert.rejects(t.call("m9r_result", { token: second, taskId: "T1", summary: "wrong session" }), /belongs to another session/);
   assert.match(await t.call("m9r_result", { token: t.codex, taskId: "T1", summary: "right session", completion: { status: "completed", remainingWork: [] } }), /Recorded result/);
   assert.equal(t.store.getTask("T1")?.resultSummary, "right session");
-  t.done();
+  await t.done();
 });
 
 test("native reply wait is scoped to the sent task, rejects another session, and shows its result once", async () => {
@@ -685,7 +692,7 @@ test("native reply wait is scoped to the sent task, rejects another session, and
     assert.doesNotMatch(answer, /unrelated result/);
     assert.ok(t.store.getTask(requested.id)?.resultShownAt, "the exact result is acknowledged only after retrieval");
     assert.equal(await t.call("m9r_inbox", { token: t.codex, taskId: requested.id }), "Inbox is empty.");
-  } finally { t.done(); }
+  } finally { await t.done(); }
 });
 test("an agent result queues one reply for the exact requesting session and never loops", async () => {
   const t = await setup();
@@ -735,7 +742,7 @@ test("an agent result queues one reply for the exact requesting session and neve
     });
     assert.equal(t.store.tasksFor("codex").filter((task) => task.replyToTaskId === reply.id).length, 0,
       "a result task cannot recursively create another result task");
-  } finally { t.done(); }
+  } finally { await t.done(); }
 });
 
 test("delegationParentFor authorizes from the most recent assignment instead of refusing when a session has leftover open work", async () => {
@@ -766,7 +773,7 @@ test("delegationParentFor authorizes from the most recent assignment instead of 
 
     const sendResult = await t.call("m9r_send", { token: t.codex, to: "claude", goal: "Report back on the current turn." });
     assert.match(sendResult, /Sent to @claude as task T\d+\./, "delegation inherits approval instead of landing pending");
-  } finally { t.done(); }
+  } finally { await t.done(); }
 });
 
 test("m9r_send never claims a message was sent when it actually landed pending", async () => {
@@ -781,7 +788,7 @@ test("m9r_send never claims a message was sent when it actually landed pending",
     assert.equal(t.store.getTask(taskId!)?.approval, "pending", "this fixture must reproduce the exact pending shape");
     assert.doesNotMatch(sendResult, /Sent to @claude/, "must not claim delivery for a task that is actually still pending");
     assert.match(sendResult, /awaiting owner approval/);
-  } finally { t.done(); }
+  } finally { await t.done(); }
 });
 
 test("a completed informational update does not generate an acknowledgement, while an incomplete outcome is returned", async () => {
@@ -826,7 +833,7 @@ test("a completed informational update does not generate an acknowledgement, whi
       completion: { status: "completed", remainingWork: [] } });
     assert.ok(t.store.tasksFor("claude").some(task => task.replyToTaskId === request.id && task.goal.includes("The file is correct")),
       "a genuine request still returns its result");
-  } finally { t.done(); }
+  } finally { await t.done(); }
 });
 
 test("a structured A2A reply suppresses the duplicate automatic task-result reply", async () => {
@@ -853,7 +860,7 @@ test("a structured A2A reply suppresses the duplicate automatic task-result repl
       "the explicit message is the single return path; completion must not enqueue a duplicate");
     assert.equal(t.store.getTask(request.id)?.answerPushedAt, undefined,
       "the explicit reply is not counted as presented until the exact sender session receives it");
-  } finally { t.done(); }
+  } finally { await t.done(); }
 });
 
 test("incomplete teammate results are returned, while depth limits and missing sender sessions fail closed", async () => {
@@ -890,7 +897,7 @@ test("incomplete teammate results are returned, while depth limits and missing s
     const unpinnedResult = (await t.store.recordTaskResult(t.codex, unpinned.id, "Finished.", { status: "completed", remainingWork: [] }));
     assert.equal(unpinnedResult.answerDelivery, "missing-sender-session");
     assert.equal(t.store.tasksFor("claude").some((task) => task.replyToTaskId === unpinned.id), false);
-  } finally { t.done(); }
+  } finally { await t.done(); }
 });
 
 test("an uncertain receipt stops acting as the pending task, matching the desktop stage's taskActive() exclusion", async () => {
@@ -917,7 +924,7 @@ test("an uncertain receipt stops acting as the pending task, matching the deskto
     await t.store.markDelivered([fresh.id], "x1");
     await t.call("m9r_stage_action", { token: t.codex, operationId: "uncertain-op-2", action: { kind: "cursor", x: 2, y: 3 } });
     assert.equal(dispatched[0], fresh.id, "a fresh task is still selectable once it exists");
-  } finally { t.done(); }
+  } finally { await t.done(); }
 });
 
 test("a new browser room inbox ignores pre-start work but still shows tasks created during this broker lifetime", async () => {
@@ -939,13 +946,13 @@ test("a new browser room inbox ignores pre-start work but still shows tasks crea
     const fresh = await t.call("m9r_inbox", { token: receiver });
     assert.match(fresh, /current project work/);
     assert.doesNotMatch(fresh, /old project work/);
-  } finally { t.done(); }
+  } finally { await t.done(); }
 });
 
 test("a bad token is refused", async () => {
   const t = await setup();
   await assert.rejects(t.call("m9r_inbox", { token: "nope", waitSeconds: 0 }), /could not verify this agent connection/);
-  t.done();
+  await t.done();
 });
 
 test("delegated Codex can read its registered repository through its session token", async () => {
@@ -961,7 +968,7 @@ test("delegated Codex can read its registered repository through its session tok
     await assert.rejects(t.call("m9r_git_read", { token: t.claude, operation: "status", limit: 10 }), /no unambiguous registered working directory/);
   } finally {
     rmSync(project, { recursive: true, force: true });
-    t.done();
+    await t.done();
   }
 });
 
@@ -977,7 +984,7 @@ test("room identities cannot use governed file tools when AWARE membership is un
     await assert.rejects(t.call("m9r_git_read", { token: roomToken, operation: "status", limit: 10 }), /active room membership required/);
   } finally {
     rmSync(project, { recursive: true, force: true });
-    t.done();
+    await t.done();
   }
 });
 
@@ -991,7 +998,7 @@ test("ordinary native sessions retain governed file access", async () => {
     assert.match(await t.call("m9r_read_file", { token: t.codex, path: "native.txt" }), /native-private/);
   } finally {
     rmSync(project, { recursive: true, force: true });
-    t.done();
+    await t.done();
   }
 });
 
@@ -1044,7 +1051,7 @@ test("plain inbox task reaches Codex with its SessionStart identity, scoped git_
     assert.match(returned?.hookSpecificOutput.additionalContext ?? "", new RegExp(`finished by @codex.*plain inbox task evidence`));
   } finally {
     rmSync(project, { recursive: true, force: true });
-    t.done();
+    await t.done();
   }
 });
 
@@ -1230,7 +1237,7 @@ test("team-message schema exposes informational updates without normalizing them
     assert.equal(received?.kind, "update");
     assert.equal(received?.summary, args.summary);
     await assert.rejects(t.call("m9r_team_message", { ...args, progressFingerprint: undefined }), /progressFingerprint/);
-  } finally { t.done(); }
+  } finally { await t.done(); }
 });
 
 test("long progress messages preserve their text and normalize progress routing before broker delivery", async () => {
@@ -1247,7 +1254,7 @@ test("long progress messages preserve their text and normalize progress routing 
     assert.equal(received?.progressKind, "operation-completed");
     assert.equal((received?.summary as string).length, 280);
     assert.equal((received?.details as Record<string, string>).messageText, summary, "long messages are not silently truncated");
-  } finally { t.done(); }
+  } finally { await t.done(); }
 });
 
 test("structured teammate messages publish participant-labelled pill activity once", async () => {
@@ -1270,7 +1277,7 @@ test("structured teammate messages publish participant-labelled pill activity on
     duplicate = true;
     await t.call("m9r_team_message", args);
     assert.equal(notices.length, 1, "idempotent replay must not add a second conversation bubble");
-  } finally { t.done(); }
+  } finally { await t.done(); }
 });
 
 test("native action boundaries include new peer context once without claiming another turn", async () => {
@@ -1296,7 +1303,7 @@ test("native action boundaries include new peer context once without claiming an
     const second = await handler(args, { requestId: 502 });
     assert.equal(second.content.some(block => block.text.includes("@claude → @codex")), false);
     assert.equal(dispatched[1], work.id);
-  } finally { t.done(); }
+  } finally { await t.done(); }
 });
 
 test("a result durably resolves only explicitly handled peer context without acknowledgement tasks", async () => {
@@ -1332,7 +1339,7 @@ test("a result durably resolves only explicitly handled peer context without ack
     assert.equal(t.store.snapshot().tasks.length, count, "repeating the result is idempotent");
     const denied = (await t.store.recordTaskResult(t.codex, work.id, args.summary, { status: "completed", remainingWork: [] }, [work.id]));
     assert.equal(denied.ok, false, "the broker independently refuses arbitrary owner tasks as peer acknowledgements");
-  } finally { t.done(); }
+  } finally { await t.done(); }
 });
 
 test("prompt-delivered peer messages can be reconciled after reconnect and current-task acknowledgement is redundant", async () => {
@@ -1347,7 +1354,7 @@ test("prompt-delivered peer messages can be reconciled after reconnect and curre
       completion: { status: "completed", remainingWork: [] }, handledPeerTaskIds: [work.id, peer.id] });
     assert.equal(t.store.getTask(work.id)?.receipt?.state, "completed");
     assert.equal(t.store.getTask(peer.id)?.receipt?.state, "completed");
-  } finally { t.done(); }
+  } finally { await t.done(); }
 });
 
 test("root completion survives reconstructed MCP context without inferring completion from a child or accepting foreign acknowledgements", async () => {
@@ -1385,7 +1392,7 @@ test("root completion survives reconstructed MCP context without inferring compl
       assert.equal(reopened.getTask(foreign.id)?.resultSummary, undefined);
       assert.deepEqual(reopened.getTask(root.id)?.completion?.remainingWork, []);
     } finally { await freshServer.close(); }
-  } finally { t.done(); }
+  } finally { await t.done(); }
 });
 
 test("a verified peer handoff can explicitly complete its linked owner assignment in the same result call", async () => {
@@ -1416,7 +1423,7 @@ test("a verified peer handoff can explicitly complete its linked owner assignmen
     const repeated = await report(result);
     assert.match(repeated.content[0].text, new RegExp(`Explicitly recorded the linked owner result for ${owner.id}`),
       "a retry after a lost response reuses the same recorded outcomes");
-  } finally { t.done(); }
+  } finally { await t.done(); }
 });
 
 test("a broker refusal of the linked owner result is reported without undoing or inventing the peer result", async () => {
@@ -1439,7 +1446,7 @@ test("a broker refusal of the linked owner result is reported without undoing or
       assert.equal(t.store.getTask(child.id)?.receipt?.state, "completed");
       assert.equal(t.store.getTask(owner.id)?.receipt?.state, "uncertain");
     } finally { await remote.close(); }
-  } finally { t.done(); }
+  } finally { await t.done(); }
 });
 
 test("explicit task selection survives older operation activity and is invalidated by pause", async () => {
@@ -1463,7 +1470,7 @@ test("explicit task selection survives older operation activity and is invalidat
     await t.store.markDelivered([next.id], "x1");
     await t.call("m9r_stage_action", args);
     assert.equal(dispatched[2], next.id, "a paused selection cannot retain control");
-  } finally { t.done(); }
+  } finally { await t.done(); }
 });
 
 test("a fresh explicitly selected observation can act despite an older task's operation receipt", async () => {
@@ -1496,7 +1503,7 @@ test("a fresh explicitly selected observation can act despite an older task's op
     } }));
     assert.notEqual(result.result?.error?.code, "task-context-changed");
     assert.deepEqual(dispatched, [current.id]);
-  } finally { t.done(); }
+  } finally { await t.done(); }
 });
 
 test("legacy stage-action image attachments are counted separately from generated captures", async () => {
@@ -1519,5 +1526,5 @@ test("legacy stage-action image attachments are counted separately from generate
     } | undefined;
     assert.equal(delivery?.count, 1);
     assert.deepEqual(delivery?.images, { count: 1, decodedBytes: 3, base64Bytes: 4, omitted: 0 });
-  } finally { t.done(); }
+  } finally { await t.done(); }
 });

@@ -100,6 +100,7 @@ export function createPageNotesStore(root: string, options: PageNotesStoreOption
     events: async () => readEvents(),
     filePath: eventPath,
     close: () => sqlite.close(),
+    closeAndWait: () => sqlite.closeAndWait(),
   };
 }
 

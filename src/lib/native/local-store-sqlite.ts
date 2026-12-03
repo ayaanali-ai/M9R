@@ -88,6 +88,7 @@ export interface SqliteStateEngine {
   transactNamespace<T>(namespace: string, fn: (currentRaw: string | null) => { nextRaw?: string; result: T }): T;
   transactNamespaceAsync<T>(namespace: string, fn: Mutation<T>): Promise<T>;
   close(): void;
+  closeAndWait(): Promise<void>;
 }
 
 function migrateLegacyStateJson(db: InstanceType<typeof DatabaseSync>, statePath: string): void {
@@ -161,6 +162,7 @@ export function createSqliteStateEngine(root: string, options: { busyTimeoutMs: 
   let closed = false;
   let pending: { resolve: (response: WriteResponse) => void; reject: (error: Error) => void } | undefined;
   let writeTail = Promise.resolve();
+  let closePromise: Promise<void> | undefined;
 
   function send(request: WriteRequest): Promise<WriteResponse> {
     if (workerFailure) return Promise.reject(workerFailure);
@@ -218,11 +220,19 @@ export function createSqliteStateEngine(root: string, options: { busyTimeoutMs: 
     if (closed) return;
     closed = true;
     try { db.close(); } catch { /* already closed */ }
-    void writeTail.then(() => worker?.terminate());
+    closePromise = writeTail.then(async () => {
+      if (worker) await worker.terminate();
+    });
+    void closePromise.catch(() => {});
+  }
+
+  async function closeAndWait(): Promise<void> {
+    close();
+    await closePromise;
   }
 
   return {
-    readRaw, transact, readNamespace, transactNamespace, close,
+    readRaw, transact, readNamespace, transactNamespace, close, closeAndWait,
     transactAsync: (fn) => enqueueWrite(fn),
     transactNamespaceAsync: (namespace, fn) => enqueueWrite(fn, namespace),
   };

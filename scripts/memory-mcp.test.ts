@@ -10,11 +10,13 @@ type ToolServer = { _registeredTools: Record<string, { handler: (args: unknown) 
 
 test("m9r_memory is real, shared cross-agent memory -- not a fake/placeholder surface", async () => {
   const root = mkdtempSync(join(tmpdir(), "m9r-memory-mcp-"));
+  const servers: ReturnType<typeof createM9rMcpServer>[] = [];
   try {
     const local = createLocalStore(root);
     const codex = await local.issueIdentity("codex", "codex", "session-codex");
     const claude = await local.issueIdentity("claude-code", "claude-code", "session-claude");
     const server = createM9rMcpServer({ store: local });
+    servers.push(server);
     const tool = (server as unknown as ToolServer)._registeredTools.m9r_memory;
     assert.ok(tool, "m9r_memory is registered");
     const call = (args: unknown) => tool.handler(args);
@@ -53,21 +55,24 @@ test("m9r_memory is real, shared cross-agent memory -- not a fake/placeholder su
 
     // Persists to the real store root (survives a fresh server instance against the same root).
     const reopened = createM9rMcpServer({ store: createLocalStore(root) });
+    servers.push(reopened);
     const reopenedTool = (reopened as unknown as ToolServer)._registeredTools.m9r_memory;
     const stillThere = await reopenedTool.handler({ token: codex.token, action: "list", scope: "persona:claude-code" });
     assert.match(stillThere.content[0].text, /Deep in the pill redesign/);
   } finally {
+    await Promise.all(servers.map((server) => server.close()));
     rmSync(root, { recursive: true, force: true });
   }
 });
 
 test("m9r_memory's relate/relationship actions build pair history regardless of who asks", async () => {
   const root = mkdtempSync(join(tmpdir(), "m9r-memory-mcp-"));
+  let server: ReturnType<typeof createM9rMcpServer> | undefined;
   try {
     const local = createLocalStore(root);
     const codex = await local.issueIdentity("codex", "codex", "session-codex");
     const claude = await local.issueIdentity("claude-code", "claude-code", "session-claude");
-    const server = createM9rMcpServer({ store: local });
+    server = createM9rMcpServer({ store: local });
     const tool = (server as unknown as ToolServer)._registeredTools.m9r_memory;
     const call = (args: unknown) => tool.handler(args);
 
@@ -89,14 +94,16 @@ test("m9r_memory's relate/relationship actions build pair history regardless of 
     const selfPair = await call({ token: codex.token, action: "relate", with: "codex", kind: "praise", note: "x" });
     assert.equal(selfPair.isError, true);
   } finally {
+    await server?.close();
     rmSync(root, { recursive: true, force: true });
   }
 });
 
 test("m9r_memory refuses invalid identity and empty text", async () => {
   const root = mkdtempSync(join(tmpdir(), "m9r-memory-mcp-"));
+  let server: ReturnType<typeof createM9rMcpServer> | undefined;
   try {
-    const server = createM9rMcpServer({ store: createLocalStore(root) });
+    server = createM9rMcpServer({ store: createLocalStore(root) });
     const tool = (server as unknown as ToolServer)._registeredTools.m9r_memory;
     assert.ok(tool);
     await assert.rejects(tool.handler({ token: "invalid", action: "list" }), /could not verify this agent connection/);
@@ -105,6 +112,7 @@ test("m9r_memory refuses invalid identity and empty text", async () => {
     assert.equal(response.isError, true);
     assert.match(response.content[0].text, /text is required/);
   } finally {
+    await server?.close();
     rmSync(root, { recursive: true, force: true });
   }
 });

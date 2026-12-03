@@ -235,26 +235,29 @@ test("native stage revisions stay scoped to the observed surface and reject anot
 
 test("transient cursor policy reads do not close the agent overlay until three consecutive failures", async () => {
   let policyUnavailable = false;
+  let failedPolicyReads = 0;
+  let closedTooEarly = false;
   const f = await fixture(false, undefined, () => {
-    if (policyUnavailable) throw new Error("transient policy read failure");
+    if (policyUnavailable) {
+      failedPolicyReads += 1;
+      if (failedPolicyReads < 3 && f.cursorEvents.includes("close:session-one")) closedTooEarly = true;
+      throw new Error("transient policy read failure");
+    }
     return { handles: ["codex"] };
   });
-  // The cursor-hide reconcile loop runs on its own 250ms timer (split from the
-  // unrelated, slower reapRevokedGrants() timer), so one 300ms wait reliably
-  // spans exactly one reconcile tick here.
-  const waitForReaperTick = () => new Promise((resolve) => setTimeout(resolve, 300));
   try {
     await f.store.registerEndpoint({ provider: "codex", sessionId: "session-one" });
     const shown = await f.service.primeCursor(f.identity.token, f.task.id);
     assert.equal(shown.shown, true);
     assert.deepEqual(f.cursorEvents, ["show:session-one"]);
     policyUnavailable = true;
-    await waitForReaperTick();
-    assert.deepEqual(f.cursorEvents, ["show:session-one"]);
-    await waitForReaperTick();
-    assert.deepEqual(f.cursorEvents, ["show:session-one"]);
-    await waitForReaperTick();
+    const deadline = Date.now() + 5_000;
+    while (!f.cursorEvents.includes("close:session-one") && Date.now() < deadline) {
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    }
     assert.deepEqual(f.cursorEvents, ["show:session-one", "close:session-one"]);
+    assert.equal(failedPolicyReads, 3, "the marker closes on the third consecutive policy failure");
+    assert.equal(closedTooEarly, false, "transient policy failures do not close the marker early");
   } finally {
     await f.service.close();
     f.cleanup();
