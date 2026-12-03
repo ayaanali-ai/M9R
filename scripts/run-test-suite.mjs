@@ -47,7 +47,10 @@ if (!files.length) throw new Error(`No test files selected for ${suite}.`);
 if (suite === "all") requireNativeReleaseCoverage(files);
 
 // All named suites use bounded process-isolated batching, like the release gate.
-const batches = splitTestFilesIntoBatches(files);
+// Event-loop latency is the measurement under test in this file; keep other
+// test-file worker processes from adding unrelated scheduler delay to its p99.
+const isolatedFiles = files.includes("local-store-sqlite.test.ts") ? ["local-store-sqlite.test.ts"] : [];
+const batches = splitTestFilesIntoBatches(files, { isolatedFiles });
 const started = performance.now();
 let failedBatches = 0;
 const totals = { tests: 0, pass: 0, fail: 0, skipped: 0 };

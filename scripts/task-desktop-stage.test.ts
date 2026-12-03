@@ -288,14 +288,16 @@ test("a cursor is force-reaped once it outlives the safety-net bound even if its
   // A task stuck forever in a non-terminal lifecycle state (e.g. "acknowledged" with no further
   // provider activity) never makes taskActive() go false, so the ordinary reap path above never fires.
   // The safety net must still close the cursor once it has clearly outlived any legitimate task.
-  const f = await fixture(true, undefined, undefined, false, undefined, 300);
-  const waitPastBound = () => new Promise((resolve) => setTimeout(resolve, 600));
+  const f = await fixture(true, undefined, undefined, false, undefined, 5_000);
   try {
     await f.service.prepare(f.identity.token, f.task.id, "owner-preview");
     await f.service.act(f.identity.token, f.task.id, { kind: "cursor", x: 12, y: 15 }, "owner-preview");
     assert.deepEqual(f.cursorEvents, ["show:session-one"]);
     // The task is left deliberately unfinished: no markDelivered/recordTaskResult, so taskActive() stays true.
-    await waitPastBound();
+    const deadline = Date.now() + 7_000;
+    while (!f.cursorEvents.includes("close:session-one") && Date.now() < deadline) {
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    }
     assert.deepEqual(f.cursorEvents, ["show:session-one", "close:session-one"],
       "the stuck task's cursor is reaped by age alone, independent of its lifecycle state");
   } finally { await f.service.close(); f.cleanup(); }

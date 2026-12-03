@@ -61,11 +61,16 @@ export function splitTestFilesIntoBatches(files, options = {}) {
   if (!Number.isSafeInteger(maxArgumentChars) || maxArgumentChars < 1) throw new Error("The test runner argument budget must be a positive integer.");
 
   const validated = validateTestFileManifest(files, files);
+  const isolatedFiles = new Set(options.isolatedFiles ?? []);
+  for (const file of isolatedFiles) {
+    if (!validated.includes(file)) throw new Error(`Cannot isolate a test file that is not in the selected suite: ${file}`);
+    if (`./scripts/${file}`.length > maxArgumentChars) throw new Error(`Test file argument exceeds the test runner argument budget: ${file}`);
+  }
   const batches = [];
   let batch = [];
   let batchChars = 0;
 
-  for (const file of validated) {
+  for (const file of validated.filter((item) => !isolatedFiles.has(item))) {
     const argument = `./scripts/${file}`;
     if (argument.length > maxArgumentChars) throw new Error(`Test file argument exceeds the test runner argument budget: ${file}`);
     const nextChars = batchChars + argument.length + (batch.length === 0 ? 0 : 1);
@@ -80,5 +85,6 @@ export function splitTestFilesIntoBatches(files, options = {}) {
   }
 
   if (batch.length > 0) batches.push(batch);
+  for (const file of validated) if (isolatedFiles.has(file)) batches.push([file]);
   return batches;
 }
