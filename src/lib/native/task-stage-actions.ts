@@ -100,6 +100,7 @@ const KEY_NAMES = new Set([
   "Ctrl", "Control", "Alt", "Shift", "Meta", "Win", "Enter", "Return", "Escape", "Esc", "Tab", "Space",
   "Backspace", "Delete", "Insert", "Home", "End", "PageUp", "PageDown", "ArrowUp", "ArrowDown", "ArrowLeft",
   "ArrowRight", "Up", "Down", "Left", "Right", "CapsLock", "PrintScreen",
+  "Multiply", "NumpadMultiply",
 ]);
 const CANONICAL_KEYS = new Map([...KEY_NAMES].map((key) => [key.toLowerCase(), key]));
 
@@ -111,7 +112,7 @@ function validKey(value: unknown): value is string {
   // (e.g. Ctrl+/, Ctrl+-) unavailable even though nothing downstream rejects
   // them.
   return typeof value === "string" && value.length <= 20
-    && (/^[a-z0-9;=,\-./`[\]\\']$/i.test(value) || /^F(?:[1-9]|1[0-9]|2[0-4])$/i.test(value) || CANONICAL_KEYS.has(value.toLowerCase()));
+    && (/^[a-z0-9;=,\-./`[\]\\'*]$/i.test(value) || /^F(?:[1-9]|1[0-9]|2[0-4])$/i.test(value) || CANONICAL_KEYS.has(value.toLowerCase()));
 }
 
 /** Reject extra fields so an action cannot carry a desktop name, HWND, or command. */

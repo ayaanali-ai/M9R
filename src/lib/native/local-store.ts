@@ -5,7 +5,7 @@
  *
  * Local first: nothing here needs the network or an account (design section 1, principle 7).
  */
-import { nextLogicalTaskContext } from "./logical-task-context";
+import { isResumableLogicalTask, nextLogicalTaskContext } from "./logical-task-context";
 import { reportedTurnUsage, type TaskProviderUsageSample } from "./provider-usage-core";
 import { renderWorkingContext, workingContextKey, workingContextRetentionIds, workingContextSchema, workingContextView } from "./task-working-context";
 import { taskCompletionReport, type TaskCompletionReport } from "./task-completion-contract";
@@ -3235,7 +3235,7 @@ export function createLocalStore(root: string, deps: LocalStoreDeps = {}) {
       }, Boolean);
     },
 
-    /** Link only an explicit owner turn to a paused M9R task; never queue or replay it. */
+    /** Link only an explicit owner continuation to paused/incomplete M9R work; never replay it. */
     prepareLogicalTaskContext(id: string, previousId?: string, continuation = false): Promise<Task | undefined> {
       return update((s) => {
         const task = s.tasks.find((candidate) => candidate.id === id);
@@ -3243,7 +3243,7 @@ export function createLocalStore(root: string, deps: LocalStoreDeps = {}) {
         if (task.logicalContext) return task;
         const previous = previousId ? s.tasks.find((candidate) => candidate.id === previousId) : undefined;
         if (previousId && (!previous || previous.id === id || previous.to !== task.to || normCwd(previous.cwd ?? "") !== normCwd(task.cwd ?? "")
-          || previous.retiredAt || previous.receipt?.state !== "paused" || previous.logicalContext?.supersededByTaskId)) return undefined;
+          || !isResumableLogicalTask(previous))) return undefined;
         task.logicalContext = nextLogicalTaskContext(task, previous, continuation);
         if (previous) {
           previous.logicalContext ??= nextLogicalTaskContext(previous);

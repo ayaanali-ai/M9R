@@ -82,6 +82,19 @@ export function nextLogicalTaskContext(task: Task, previous?: Task, continuation
   };
 }
 
+/**
+ * An explicit continuation may reuse either an owner-paused task or a provider
+ * turn that honestly reported incomplete work. The latter is stored with an
+ * uncertain receipt so the same task can still accept a later verified result;
+ * it must not be selected for actions implicitly.
+ */
+export function isResumableLogicalTask(task: Task): boolean {
+  if (task.retiredAt || task.resultSummary || task.logicalContext?.supersededByTaskId) return false;
+  return task.receipt?.state === "paused"
+    || (task.receipt?.state === "uncertain" && task.completion?.status === "incomplete"
+      && task.logicalContext?.state === "paused");
+}
+
 /** A peer task can carry evidence, but the owner-addressed branches own completion. */
 export function ownerBroadcastProgress(task: Task, tasks: readonly Task[]): { id: string; completed: number; expected: number } | undefined {
   const root = tasks.find((entry) => entry.id === task.logicalContext?.workId) ?? task;

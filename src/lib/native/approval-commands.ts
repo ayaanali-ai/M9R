@@ -35,9 +35,9 @@ export function stateLabel(t: Task): string {
   if (t.receipt?.state === "failed") return "failed";
   if (t.receipt?.state === "paused") return t.completion?.status === "incomplete" ? "paused; incomplete" : "paused";
   if (t.receipt?.state === "completed") return "answered";
+  if (t.completion?.status === "incomplete") return "incomplete; remaining work saved for continuation";
   if (t.receipt?.state === "uncertain") return "outcome uncertain; inspect before retrying";
   if (t.receipt?.state === "retryable") return "retryable; waiting for delivery";
-  if (t.completion?.status === "incomplete") return "paused; incomplete";
   if (t.completion?.status === "completed" || t.resultSummary !== undefined || t.lifecycle?.state === "completed" || t.delivery?.state === "done") return "answered";
   if (t.lifecycle?.state === "failed") return "failed";
   if (t.delivery?.state === "queued") return "accepted by the session; waiting for a result";

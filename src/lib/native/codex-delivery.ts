@@ -15,7 +15,7 @@ import { createWebBrokerClient } from "./web-broker-client";
 import { brokerKeyPath, ownerPipePath } from "./web-broker-paths";
 import { prepareTaskStageNotice } from "./task-stage-notice";
 import { sessionHasUnfinishedDelivery } from "./task-delivery-pump";
-import { shouldReusePausedTask, isLogicalContinuation, logicalTaskHandoff, COMPLETION_DISCIPLINE } from "./logical-task-context";
+import { shouldReusePausedTask, isLogicalContinuation, isResumableLogicalTask, logicalTaskHandoff, COMPLETION_DISCIPLINE } from "./logical-task-context";
 import { M9R_WORKSPACE_ENVELOPE_MARKER } from "./m9r-prompt-markers";
 import { captureSnapshotForTask, createRollbackLedger } from "./rollback";
 import type { Task } from "./inbox-core";
@@ -48,16 +48,16 @@ export type DeliveryOutcome =
   | { state: "deferred"; reason: string }
   | { state: "skipped"; reason: string };
 
-/** The most recent paused owner task Codex itself left behind in this folder, if any -- the
- * same lookup managed-provider-owner.ts's pausedOwnerTask() does for its own provider turns.
+/** The most recent paused or incomplete owner task Codex left behind in this folder, if any --
+ * the same lookup managed-provider-owner.ts uses for its own provider turns.
  * Codex was never given this: buildQueueMessage() only ever sends the raw goal text, so a
  * paused task's remainingWork/priorOutcome was computed and stored but never actually reached
  * Codex, and the next message started it completely cold -- relaunching from scratch instead of
  * continuing, which is why a multi-step task looked like it "gave up" after step one. */
-function pausedCodexTask(store: LocalStore, taskId: string, taskCwd: string | undefined): Task | undefined {
+function resumableCodexTask(store: LocalStore, taskId: string, taskCwd: string | undefined): Task | undefined {
   return store.tasksFor("codex")
     .filter((candidate) => candidate.origin === "human_typed" && candidate.id !== taskId && !candidate.retiredAt
-      && candidate.receipt?.state === "paused" && !candidate.logicalContext?.supersededByTaskId
+      && isResumableLogicalTask(candidate)
       && (!candidate.cwd || normCwd(candidate.cwd) === normCwd(taskCwd ?? "")))
     .sort((a, b) => b.seq - a.seq)[0];
 }
@@ -116,7 +116,7 @@ async function deliverClaimedToCodex(store: LocalStore, taskId: string, deps: De
   // prepareLogicalTaskContext() is idempotent (a task that already has a logicalContext is
   // returned unchanged), so this is safe to call on every delivery attempt, including retries.
   if (task.origin === "human_typed" && !task.logicalContext) {
-    const previous = shouldReusePausedTask(task.goal) ? pausedCodexTask(store, taskId, taskCwd) : undefined;
+    const previous = shouldReusePausedTask(task.goal) ? resumableCodexTask(store, taskId, taskCwd) : undefined;
     const withContext = await store.prepareLogicalTaskContext(taskId, previous?.id, isLogicalContinuation(task.goal));
     if (withContext) task = withContext;
   }

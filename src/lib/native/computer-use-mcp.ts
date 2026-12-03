@@ -312,7 +312,8 @@ function sequenceAXDiff(value: unknown): SequenceAXDiff | undefined {
 
 interface ComputerUseMcpDeps {
   web?: WebBrokerClient;
-  store: Pick<LocalStore, "claimComputerOperation" | "inspectComputerOperation" | "releaseComputerOperation" | "settleComputerOperation">;
+  store: Pick<LocalStore, "claimComputerOperation" | "inspectComputerOperation" | "releaseComputerOperation" | "settleComputerOperation">
+    & Partial<Pick<LocalStore, "flushStageTiming">>;
   recordStageTiming?: (taskId: string, event: StageTimingEvent) => boolean;
   requireIdentity(token?: unknown): Promise<VerifiedIdentity>;
   identityToken(identity: VerifiedIdentity, presented?: unknown): Promise<string>;
@@ -688,6 +689,26 @@ function withComputerUseTelemetry<Args>(
     const timing = createTimingRecorder(monotonicNow);
     const response = await handler(args, timing);
     const taskId = timing.taskId();
+    const body = recordOf(response.structuredContent);
+    const result = deliveryParent === "action" ? recordOf(body?.result)
+      : deliveryParent === "program" ? recordOf(body?.lastActionReceipt)
+        : deliveryParent === "button-action" ? recordOf(recordOf(body?.sequence)?.receipt) : undefined;
+    const resultError = recordOf(result?.error);
+    const actionFailed = Boolean(result && (resultError || result.dispatchStatus === "not-dispatched"
+      || result.dispatchStatus === "unknown" || result.effectStatus === "mismatch" || result.effectStatus === "unknown"));
+    if (taskId && result && actionFailed) {
+      const at = new Date().toISOString();
+      const operationId = typeof result.operationId === "string" ? result.operationId : undefined;
+      try {
+        const recorded = recordStageTiming?.(taskId, { phase: "action", startedAt: at, endedAt: at, durationMs: 0, status: "error",
+          ...(operationId ? { operationId } : {}),
+          detail: `computer-use: dispatch=${String(result.dispatchStatus ?? "unknown")}; effect=${String(result.effectStatus ?? "unknown")}; code=${String(resultError?.code ?? "unverified")}` });
+        // Persist before returning the refusal so an immediate m9r_result can
+        // see it. This remains advisory evidence; a failed action does not
+        // disable the current task's recovery path or any later task.
+        if (recorded) await deps.store.flushStageTiming?.();
+      } catch { /* evidence persistence must not change the action response */ }
+    }
     const images = response.content.filter((block): block is ImageBlock => block.type === "image");
     const omitted = recordOf(response.structuredContent?.imageDelivery)?.omitted;
     if (taskId) {

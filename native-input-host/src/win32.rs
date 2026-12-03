@@ -283,6 +283,7 @@ pub fn vk_for_key_name(name: &str) -> Option<(u16, bool)> {
             '\\' => 0xDC,
             ']' => 0xDD,
             '\'' => 0xDE,
+            '*' => 0x6A,
             _ => return None,
         };
         return Some((oem, false));
@@ -315,6 +316,7 @@ pub fn vk_for_key_name(name: &str) -> Option<(u16, bool)> {
         "arrowleft" | "left" => (0x25, true),
         "arrowright" | "right" => (0x27, true),
         "capslock" => (0x14, false),
+        "multiply" | "numpadmultiply" => (0x6A, false),
         "printscreen" => (0x2C, true),
         _ => return None,
     })

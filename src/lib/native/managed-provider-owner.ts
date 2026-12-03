@@ -1,4 +1,4 @@
-import { isLogicalContinuation, shouldReusePausedTask, logicalTaskHandoff, ownerBroadcastProgress, COMPLETION_DISCIPLINE } from "./logical-task-context";
+import { isLogicalContinuation, shouldReusePausedTask, isResumableLogicalTask, logicalTaskHandoff, ownerBroadcastProgress, COMPLETION_DISCIPLINE } from "./logical-task-context";
 import { spawn as nodeSpawn, type ChildProcess } from "node:child_process";
 import { performance } from "node:perf_hooks";
 import { createHash, randomUUID } from "node:crypto";
@@ -488,10 +488,9 @@ export function createManagedProviderOwner(deps: ManagedProviderOwnerDeps): Mana
     return id;
   }
 
-  function pausedOwnerTask(profile: ManagedProviderConnectionProfile): Task | undefined {
+  function resumableOwnerTask(profile: ManagedProviderConnectionProfile): Task | undefined {
     return deps.store.tasksFor?.(profile.handle).filter((task) => task.origin === "human_typed"
-      && (!task.cwd || normCwd(task.cwd) === normCwd(profile.cwd)) && !task.retiredAt && task.receipt?.state === "paused"
-      && !task.logicalContext?.supersededByTaskId)
+      && (!task.cwd || normCwd(task.cwd) === normCwd(profile.cwd)) && isResumableLogicalTask(task))
       .sort((a, b) => b.seq - a.seq)[0];
   }
 
@@ -501,7 +500,7 @@ export function createManagedProviderOwner(deps: ManagedProviderOwnerDeps): Mana
   }
 
   async function ownerTurnPrompt(profile: ManagedProviderConnectionProfile, taskId: string, text: string, predecessor?: string | null): Promise<string> {
-    const previousId = predecessor === null ? undefined : predecessor ?? (shouldReusePausedTask(text) ? pausedOwnerTask(profile)?.id : undefined);
+    const previousId = predecessor === null ? undefined : predecessor ?? (shouldReusePausedTask(text) ? resumableOwnerTask(profile)?.id : undefined);
     const task = await deps.store.prepareLogicalTaskContext?.(taskId, previousId, isLogicalContinuation(text));
     if (deps.store.prepareLogicalTaskContext && !task) throw new Error("M9R could not preserve the logical task handoff; no provider turn was started.");
     // Connection bootstrap instructions are added once by runTask after the
@@ -854,6 +853,9 @@ export function createManagedProviderOwner(deps: ManagedProviderOwnerDeps): Mana
             } else if (entry.status === "ok") stageErrorsByPhase.delete(entry.phase);
           }
           const unresolvedStageErrorCount = [...stageErrorsByPhase.values()].reduce((sum, count) => sum + count, 0);
+          const computerUseActionFailureCount = (freshTask?.stageTiming ?? []).filter((entry) =>
+            Date.parse(entry.startedAt) >= turnStartedMs && entry.phase === "action" && entry.status === "error"
+              && entry.detail?.startsWith("computer-use: ")).length;
           // Only second-guess a claimed "completed" -- an honest "incomplete"
           // report already carries its own remainingWork, so the ledger's
           // errors are already acknowledged and need no second warning.
@@ -867,6 +869,8 @@ export function createManagedProviderOwner(deps: ManagedProviderOwnerDeps): Mana
             : unverified ? "\n\nNot verified in the desktop app: no desktop action was observed, so this may be the model's own answer rather than a result checked in the app."
             : completionSuspect
               ? `\n\nNot verified: ${unresolvedStageErrorCount} desktop action failure${unresolvedStageErrorCount === 1 ? "" : "s"} had no later successful retry. Check the result before relying on it.`
+              : kind === "owner" && !event.isError && computerUseActionFailureCount > 0
+                ? `\n\nNot verified: ${computerUseActionFailureCount} computer-use action${computerUseActionFailureCount === 1 ? " was" : "s were"} refused or had an uncertain effect during this turn. Check the final app state before relying on the result.`
               : "";
           emit({ kind: "result", handle: profile.handle, provider: profile.provider,
             text: `${event.text}${advisory}`,
@@ -981,7 +985,7 @@ export function createManagedProviderOwner(deps: ManagedProviderOwnerDeps): Mana
     if (queue.length >= 8) return { ok: false, error: `@${profile.handle} already has eight messages waiting.` };
     try {
       if (input.intent === "conversation") {
-        const related = current?.kind === "owner" ? current.taskId : pausedOwnerTask(profile)?.id;
+        const related = current?.kind === "owner" ? current.taskId : resumableOwnerTask(profile)?.id;
         const taskId = `conversation-${requestKey}-${recipientKey}`;
         const recorded = await deps.store.addOwnerConversationTurn?.({ id: taskId, handle: profile.handle, fingerprint: safeHash(input.text), ...(related ? { relatedTaskId: related } : {}) });
         if (recorded === "duplicate") return { ok: true, mode: "duplicate" };
@@ -999,8 +1003,9 @@ export function createManagedProviderOwner(deps: ManagedProviderOwnerDeps): Mana
       let broadcastId = input.broadcastId;
       let broadcastRecipients = input.broadcastRecipients;
       if (input.intent === "steer") {
-        const exact = current?.kind === "owner" ? deps.store.getTask?.(current.taskId) : pausedOwnerTask(profile);
-        if (!exact || exact.resultSummary || ["completed", "canceled", "failed", "uncertain"].includes(exact.receipt?.state ?? "")) {
+        const exact = current?.kind === "owner" ? deps.store.getTask?.(current.taskId) : resumableOwnerTask(profile);
+        if (!exact || exact.resultSummary || ["completed", "canceled", "failed"].includes(exact.receipt?.state ?? "")
+          || (exact.receipt?.state === "uncertain" && !isResumableLogicalTask(exact))) {
           return { ok: false, error: `@${profile.handle} has no active or paused owner work to update.` };
         }
         if (input.expectedTaskId && exact.id !== input.expectedTaskId) return { ok: false, error: `${input.expectedTaskId} is no longer the selected owner work item.` };
@@ -1278,7 +1283,8 @@ export function createManagedProviderOwner(deps: ManagedProviderOwnerDeps): Mana
         .sort((a, b) => b.seq - a.seq)[0];
       const task = current?.kind === "owner" ? deps.store.getTask?.(current.taskId) : latest;
       if (!task) return "No recorded owner work item.";
-      const receipt = task.receipt?.state ?? "accepted";
+      const receipt = task.completion?.status === "incomplete" ? "incomplete; remaining work saved for continuation"
+        : task.receipt?.state ?? "accepted";
       const remaining = task.completion?.remainingWork?.length ? ` Remaining work: ${task.completion.remainingWork.join("; ").slice(0, 300)}` : "";
       const workflow = broadcastProgress(task);
       const shared = workflow ? ` ${workflow.completed} of ${workflow.expected} owner assignments have recorded completion.` : "";
@@ -1288,7 +1294,7 @@ export function createManagedProviderOwner(deps: ManagedProviderOwnerDeps): Mana
       const profile = resolveProfile(handle);
       if (!profile) return false;
       const current = active.get(profile.connectionId);
-      const task = current?.kind === "owner" ? deps.store.getTask?.(current.taskId) : pausedOwnerTask(profile);
+      const task = current?.kind === "owner" ? deps.store.getTask?.(current.taskId) : resumableOwnerTask(profile);
       if (!task || ["completed", "canceled"].includes(task.receipt?.state ?? "") || !deps.store.cancelTask) return false;
       deps.store.cancelTask(task.id, "Owner canceled this work item.");
       if (current?.taskId === task.id) {
@@ -1329,7 +1335,7 @@ export function createManagedProviderOwner(deps: ManagedProviderOwnerDeps): Mana
       })() : profiles;
       let resumed = false;
       for (const profile of selected) {
-        const pausedTask = pausedOwnerTask(profile);
+        const pausedTask = resumableOwnerTask(profile);
         if (!pausedConnections.has(profile.connectionId) && !pausedTask) continue;
         if (!pausedTask) {
           pausedConnections.delete(profile.connectionId);
