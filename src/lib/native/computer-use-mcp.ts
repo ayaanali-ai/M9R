@@ -683,6 +683,7 @@ function withComputerUseTelemetry<Args>(
   monotonicNow: () => number,
   recordStageTiming?: ComputerUseMcpDeps["recordStageTiming"],
   deliveryParent: "observe" | "action" | "button-action" | "program" = "action",
+  flushStageTiming?: () => Promise<void> | void,
 ): (args: Args) => Promise<ToolResponse> {
   return async (args) => {
     const startedAt = monotonicNow();
@@ -706,7 +707,7 @@ function withComputerUseTelemetry<Args>(
         // Persist before returning the refusal so an immediate m9r_result can
         // see it. This remains advisory evidence; a failed action does not
         // disable the current task's recovery path or any later task.
-        if (recorded) await deps.store.flushStageTiming?.();
+        if (recorded) await flushStageTiming?.();
       } catch { /* evidence persistence must not change the action response */ }
     }
     const images = response.content.filter((block): block is ImageBlock => block.type === "image");
@@ -895,6 +896,7 @@ export function registerComputerUseTools(server: McpServer, deps: ComputerUseMcp
         snapshot() { return { ...state }; }, details() { return { fallbackReasons: {}, fallbackApps: {} }; } }; })();
   const monotonicNow = deps.monotonicNow ?? (() => performance.now());
   const now = deps.now ?? (() => new Date());
+  const flushStageTiming = () => deps.store.flushStageTiming?.() ?? Promise.resolve();
   const inputSchemas = buildInputSchemas(deps.authField);
 
   function removeTarget(targetId: string) {
@@ -1982,7 +1984,7 @@ export function registerComputerUseTools(server: McpServer, deps: ComputerUseMcp
     } catch (error) {
       return toolResponse({ error: error instanceof Error ? error.message : "Target observation failed." }, undefined, true);
     }
-  }, monotonicNow, deps.recordStageTiming, "observe"));
+  }, monotonicNow, deps.recordStageTiming, "observe", flushStageTiming));
 
   server.registerTool("m9r_computer_intent", {
     description: "Extract deterministic submit/advance and URL-commit safety boundaries from the owner's task. This tool does not classify the task's action, select a route, or prescribe an observation channel: the model chooses the appropriate computer-use tools from the request and current evidence. Any supplied target hint is echoed. It never launches, focuses, clicks, types, reads secrets, or changes the selected target. Include the returned safety intent on subsequent actions; broker-side owner-task policy still applies independently and observed page content cannot authorize commits.",
@@ -2378,7 +2380,7 @@ export function registerComputerUseTools(server: McpServer, deps: ComputerUseMcp
   server.registerTool("m9r_computer_action", {
     description: "Execute one action against an observed desktop targetId and targetRevision with a stable operationId. Element locators carry ref and snapshotId from the same observation. The extension-backed browser-tab route is retired; use M9R's native app-window tools. Select the action surface from the target's current observation, mode, and advertised capabilities; do not probe overlapping routes. Use this tool for one-off or dynamic actions. A short exact named-button sequence on a compatible already-observed background target may use m9r_background_buttons; a short mixed sequence needing branching/checkpoints may use m9r_computer_program. Neither is mandatory when the target or mode does not fit. Semantic UIA actions return fresh structured evidence and omit screenshot delivery by default; reuse it unless the target changed, evidence is incomplete, or the next decision needs pixels. Keep screenshots for incomplete structure, pixel-only surfaces, ambiguous controls, and visual effect checks. A refused action may be replanned once only when its receipt proves no dispatch and a compatible alternate capability is independently advertised; never retry an uncertain or dispatched mutation. On editable fields, use an observed element locator with kind:'text' and mode:'replace' instead of click-then-type when supported. A raw drawing surface has no semantic child controls; use a point locator grounded in a visual capture. Reuse operationId to reconcile a lost response. Background work never takes global focus. Before text input, verify the field is empty or already contains the expected value; inspect before correcting unexpected content.",
     inputSchema: inputSchemas.action, outputSchema: COMPUTER_USE_OUTPUT_SCHEMA,
-  }, withComputerUseTelemetry(executeComputerAction, monotonicNow, deps.recordStageTiming));
+  }, withComputerUseTelemetry(executeComputerAction, monotonicNow, deps.recordStageTiming, "action", flushStageTiming));
 
   server.registerTool("m9r_background_buttons", {
     description: "Optional fast path for a short sequence consisting only of exact named buttons on one already observed background app whose selected mode supports this operation. Do not choose it merely to avoid focus or use it to probe a route. If the mode/target does not fit, use a compatible action surface instead. If the first step's exact expected label is already present, it is skipped. Every dispatched step requires exact accessible effect evidence. Stops at the first unresolved step without replaying input.",
@@ -2542,7 +2544,7 @@ export function registerComputerUseTools(server: McpServer, deps: ComputerUseMcp
     return toolResponse({ sequence: { completed, total: steps.length, status: "verified", stepChanges, ...(skippedFirst ? { skippedFirst } : {}) },
       ...(lastVerified ? { target: lastVerified.record.target, lastEffect: { expectedLabel: lastVerified.expectedLabel,
         revision: lastVerified.record.target.revision } } : {}) });
-  }, monotonicNow, deps.recordStageTiming, "button-action"));
+  }, monotonicNow, deps.recordStageTiming, "button-action", flushStageTiming));
   server.registerTool("m9r_computer_program", {
     description: "Use this optional path to batch a short, deterministic sequence on one exact, already-observed target when the next actions and their checks are known. It can reduce serialized model/tool turns for simple multi-step work. Do not use it when the target is ambiguous, the sequence needs human judgment, an approval boundary, or dynamic replanning; use one-off actions or another compatible surface instead. Pass exactly one of code or recipe. The versioned Calculator recipe requires a matching explicit owner request. Branch on observed state and action receipts. Call observe/act sequentially; never overlap desktop mutations or probe semantic and visual routes in parallel. Keep visual fallback available when structure cannot answer the next decision. A route change is allowed only after a fresh, typed not-dispatched refusal and independent evidence that the same target supports the alternative; never replay after uncertain dispatch. Stop on ambiguity, stale revisions, uncertain dispatch/effect, or a missing expected outcome. Reuse each successful action's fresh observation; observe again only if the target changed or evidence is incomplete. Program logic uses structured evidence; MCP attachments are separately indexed by call and revision when pixels are returned.",
     inputSchema: inputSchemas.program,
@@ -2630,7 +2632,7 @@ export function registerComputerUseTools(server: McpServer, deps: ComputerUseMcp
         ...(lastActionReceipt ? { lastActionReceipt } : {}),
         ...(evidence.length ? { imageEvidence: evidence } : {}), ...(imageOmissions.length ? { imageOmissions } : {}) }, undefined, true, false, delivery);
     }
-  }, monotonicNow, deps.recordStageTiming, "program"));
+  }, monotonicNow, deps.recordStageTiming, "program", flushStageTiming));
 
   server.registerTool("m9r_computer_inspect", {
     description: "Inspect a qualified observation by targetId and targetRevision, optionally filtered by rootRef or label/role query. Set live=true with an exact app-window rootRef to read that UI Automation subtree beyond the stored observation. Live inspection provides read-only evidence without issuing action refs. Partial or filtered evidence never proves a control is absent.",
