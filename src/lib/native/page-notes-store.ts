@@ -92,6 +92,9 @@ export function createPageNotesStore(root: string, options: PageNotesStoreOption
   return {
     append: (input: Parameters<ReturnType<typeof createPageNotesCore>["append"]>[0]) => run((core) => core.append(input)),
     list: (room: string, sourceUrl?: string) => run((core) => core.list(room, sourceUrl)),
+    // Prompt assembly only needs the current projection. Expired entries are
+    // hidden by the core, while the ordinary list/write paths record archival.
+    listSnapshot: (room: string) => createPageNotesCore({ ...options, events: readEvents() }).list(room),
     clear: (room: string, sourceUrl?: string) => run((core) => core.clear(room, sourceUrl)),
     exportMarkdown: (room: string, sourceUrl?: string) => run((core) => core.exportMarkdown(room, sourceUrl)),
     events: async () => readEvents(),

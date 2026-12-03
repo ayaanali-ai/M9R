@@ -57,6 +57,21 @@ test("a valid legacy JSONL history migrates once and remains as an untouched bac
   }
 });
 
+test("prompt snapshots read page notes without writing archival events", async () => {
+  const root = mkdtempSync(join(tmpdir(), "m9r-notes-snapshot-"));
+  const store = createPageNotesStore(root, { now: () => 10_000, newId: () => "snapshot-note" });
+  try {
+    await store.append({ room: "repo", agent: "codex", text: "Room memory", source: "agent" });
+    const before = await store.events();
+    const snapshot = store.listSnapshot("repo");
+    assert.equal(value(snapshot)[0]?.text, "Room memory");
+    assert.deepEqual(await store.events(), before, "a prompt read does not enqueue a SQLite write transaction");
+  } finally {
+    store.close();
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
 test("a malformed append-only log fails closed instead of being replaced", async () => {
   const root = mkdtempSync(join(tmpdir(), "m9r-notes-store-corrupt-"));
   try {

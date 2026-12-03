@@ -297,8 +297,10 @@ test("OpenCode keeps one ACP process/session across turns, streams Done, and car
     opencodeExe: () => "opencode.exe",
     openCodeRuntime: openCodeRuntime as never,
   });
+  let notes: ReturnType<typeof createPageNotesStore> | undefined;
   try {
-    createPageNotesStore(t.root).append({ room: projectRoomId(process.cwd()), agent: "codex", text: "Shared finding: the room's memory persists across provider runs.", source: "agent" });
+    notes = createPageNotesStore(t.root);
+    await notes.append({ room: projectRoomId(process.cwd()), agent: "codex", text: "Shared finding: the room's memory persists across provider runs.", source: "agent" });
     assert.equal((await t.sessions.deliver("opencode", "first")).ok, true);
     await new Promise((resolve) => setTimeout(resolve, 0));
     assert.equal(launches.length, 1, "one persistent ACP process is created for this web-agent session");
@@ -328,7 +330,7 @@ test("OpenCode keeps one ACP process/session across turns, streams Done, and car
     t.sessions.close();
     assert.equal(runtimes[0].close instanceof Function, true);
     assert.equal(t.revoked.length, 1, "closing the persistent session revokes its scoped identity");
-  } finally { t.done(); }
+  } finally { notes?.close(); t.done(); }
 });
 
 test("a new OpenCode message cancels the active turn and continues in the same provider session", async () => {
@@ -785,6 +787,9 @@ test("a stopped agent is still woken by a teammate's ask, not just by the owner"
     await new Promise((r) => setTimeout(r, 50));
     assert.equal(sessions.stop("claude"), true);
     assert.equal(sessions.snapshot().find((s) => s.handle === "claude")?.status, "stopped");
+    // Stop ends the persistent provider process. A teammate's queued ask must
+    // then create a fresh, cold process and deliver the ask to that process.
+    claude.spawned[0].exit(null);
     tasks.push({ id: "T1", from: "opencode", fromSession: "web-opencode-test", to: "claude", goal: "What did you find?", origin: "agent_initiated", approval: "pending", createdAt: new Date().toISOString() });
     await new Promise((r) => setTimeout(r, 1000));
     assert.equal(claude.spawned.length, 2, "the stopped agent was started again by the teammate's ask");
@@ -820,6 +825,7 @@ test("Stop All is not undone by an ask that was already queued: the bridge stays
     await new Promise((r) => setTimeout(r, 50));
     tasks.push({ id: "T1", from: "opencode", fromSession: "web-opencode-test", to: "claude", goal: "queued right before stop", origin: "agent_initiated", approval: "pending", createdAt: new Date().toISOString() });
     sessions.stopAll();
+    claude.spawned[0].exit(null);
     await new Promise((r) => setTimeout(r, 1800));
     assert.equal(claude.spawned.length, 1, "the halted room does not re-spawn the agent it just stopped");
     assert.ok(!tasks[0].deliveredAt, "the queued ask was not delivered into the halt");
