@@ -132,20 +132,18 @@ try {
     @'
 M9R standalone Windows engine package
 
-Requirements: 64-bit Windows and PowerShell 5.1 or newer. Node.js and npm are not required. M9R's verified native Windows cursor host is bundled for local agent cursors and window-targeted stage actions.
+Install M9R
 
-Before extracting, verify the ZIP hash against m9r-engine-windows-x64.zip.sha256:
-  Get-FileHash .\m9r-engine-windows-x64.zip -Algorithm SHA256
+1. Download m9r-engine-windows-x64.zip from https://github.com/ayaanali-ai/M9R/releases/latest.
+2. In File Explorer, right-click the ZIP, choose Extract All, then open the extracted folder.
+3. Double-click install-m9r.cmd.
+4. Review the setup window and click Install M9R, or click Cancel.
 
-The executables and the M9R desktop pill are currently unsigned; a matching SHA-256 checksum detects corruption but does not prove publisher identity. After verifying and extracting the archive, review install-m9r.ps1. If Windows marks it as downloaded, use the file's Properties > Unblock control, then double-click install-m9r.cmd (or run the PowerShell script normally; do not pipe downloaded code into PowerShell). To install the exact ZIP you verified, point -PackagePath at it; otherwise the script fetches the latest stable release and verifies that download itself:
-  .\install-m9r.ps1 -PackagePath ..\m9r-engine-windows-x64.zip
+The installer uses the ZIP you just extracted and downloads only the small release verification files; it does not download the large ZIP a second time. It verifies the release before changing your computer. You do not need to check a hash, open PowerShell, or install Node.js or npm. M9R installs for your Windows account and does not ask for administrator access. The desktop pill starts when you sign in by default.
 
-The installer shows the engine's exact local setup plan and asks before editing agent configuration. It adds the M9R desktop pill to this Windows user's sign-in startup by default; pass -NoAutostart to opt out. The pill supervises the local engine. The installer honors M9R_HOME consistently for the engine, broker, setup, and uninstall.
+Windows may say the publisher is unknown because M9R's Windows files are not code-signed yet. The installer's release checks verify the package contents but do not identify its publisher. Publisher signing is being evaluated. If you do not trust the release source, cancel and do not run it.
 
-Uninstall the managed setup (review the plan before confirming):
-  .\install-m9r.ps1 -Uninstall
-
-This package does not request administrator privileges. Setup changes are recorded by the engine for reversible removal. It does not purge local M9R data.
+If setup does not finish, follow the retry steps in the message, then run install-m9r.cmd again from this folder. If the message names a file in use, close M9R and retry. Keep the full error message if the same problem happens again.
 '@ | Set-Content -LiteralPath (Join-Path $stage 'INSTALLATION.txt') -Encoding UTF8
 
     Add-Type -AssemblyName System.IO.Compression.FileSystem
