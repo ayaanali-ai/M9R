@@ -1321,15 +1321,16 @@ async fn connect_provider(provider: String, command: Option<String>, args: Optio
         return Err("Bad adapter command".into());
     }
     let args_json = serde_json::to_string(&args).map_err(|e| e.to_string())?;
-    let mut body = serde_json::json!({ "provider": provider });
-    let mut argv = vec!["init", "--agent-kind", provider.as_str()];
+    let mut body = serde_json::json!({ "provider": provider.clone() });
+    let mut argv = vec!["init".to_string(), "--agent-kind".to_string(), provider];
     if !command.is_empty() {
-        body["command"] = serde_json::json!(command);
+        body["command"] = serde_json::json!(command.clone());
         body["args"] = serde_json::json!(args);
-        argv.extend(["--adapter-command", command.as_str(), "--adapter-args", args_json.as_str(), "--adapter-shell"]);
+        argv.extend(["--adapter-command".to_string(), command, "--adapter-args".to_string(), args_json, "--adapter-shell".to_string()]);
     }
     tauri::async_runtime::spawn_blocking(move || {
-        pill_owner_action("/web/ui/connect", body, &argv)
+        let argv_refs = argv.iter().map(String::as_str).collect::<Vec<_>>();
+        pill_owner_action("/web/ui/connect", body, &argv_refs)
     })
     .await
     .map_err(|e| e.to_string())?
