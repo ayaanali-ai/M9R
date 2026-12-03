@@ -100,6 +100,37 @@ const DISCOVERY_CACHE_TTL_MS = 10 * 60_000;
 interface DiscoveryCacheEntry<T> { readonly value?: T; readonly error?: Error; readonly expiresAt: number; }
 const windowExecutableCache = new Map<string, DiscoveryCacheEntry<string>>();
 const installedAppCache = new Map<string, DiscoveryCacheEntry<InstalledWindowsApp>>();
+const installedAppQueries = new Map<string, Promise<InstalledWindowsApp | undefined>>();
+const NOTEPAD_AUMID = "Microsoft.WindowsNotepad_8wekyb3d8bbwe!App";
+const NOTEPAD_IDENTITY_SCRIPT = String.raw`
+$ErrorActionPreference = 'Stop'
+$package = Get-AppxPackage -Name Microsoft.WindowsNotepad |
+  Where-Object PackageFamilyName -eq 'Microsoft.WindowsNotepad_8wekyb3d8bbwe' |
+  Select-Object -First 1
+if (-not $package) { exit 0 }
+$entry = ($package | Get-AppxPackageManifest).Package.Applications.Application |
+  Where-Object Id -eq 'App' | Select-Object -First 1
+if (-not $entry.Executable) { exit 0 }
+$image = [IO.Path]::GetFullPath((Join-Path $package.InstallLocation ([string] $entry.Executable)))
+if ($image.StartsWith($package.InstallLocation.TrimEnd('\') + '\', [StringComparison]::OrdinalIgnoreCase) -and
+    $image.EndsWith('\Notepad.exe', [StringComparison]::OrdinalIgnoreCase)) { $image }
+`;
+
+async function resolveRegisteredNotepad(powershell: string): Promise<InstalledWindowsApp | undefined> {
+  const image = await new Promise<string | undefined>((resolve) => {
+    execFile(powershell, ["-NoLogo", "-NoProfile", "-NonInteractive", "-Command", NOTEPAD_IDENTITY_SCRIPT], {
+      windowsHide: true, timeout: 2_000, maxBuffer: 16 * 1024,
+    }, (error, stdout) => resolve(error ? undefined : stdout.replace(/^\uFEFF/, "").trim()));
+  });
+  if (!image || /[\u0000-\u001f]/.test(image) || !isAbsolute(image) || !/\\Notepad\.exe$/i.test(image)) return undefined;
+  return {
+    executable: join(process.env.SystemRoot ?? "C:\\Windows", "explorer.exe"),
+    args: [`shell:AppsFolder\\${NOTEPAD_AUMID}`],
+    appUserModelId: NOTEPAD_AUMID,
+    windowExecutable: "Notepad.exe",
+    windowExecutablePath: image,
+  };
+}
 
 export async function discoverInstalledWindowExecutable(executable: string,
   query?: (script: string, env: Record<string, string>) => Promise<string>,
@@ -224,7 +255,7 @@ export async function discoverInstalledWindowsApp(
   query?: (script: string, env: Record<string, string>) => Promise<string>,
 ): Promise<InstalledWindowsApp | undefined> {
   if (!query && process.platform !== "win32") return undefined;
-  const cacheKey = query ? undefined : appNameKey(name.trim());
+  const cacheKey = query ? undefined : windowsAppSearchNames(name).map(appNameKey).sort().join("\0");
   if (cacheKey) {
     const cached = installedAppCache.get(cacheKey);
     if (cached && cached.expiresAt > Date.now()) {
@@ -232,8 +263,29 @@ export async function discoverInstalledWindowsApp(
       return cached.value;
     }
   }
+  if (cacheKey === undefined) return queryInstalledWindowsApp(name, query);
+  const pending = installedAppQueries.get(cacheKey);
+  if (pending) return pending;
+  const lookup = queryInstalledWindowsApp(name, query, cacheKey)
+    .finally(() => installedAppQueries.delete(cacheKey));
+  installedAppQueries.set(cacheKey, lookup);
+  return lookup;
+}
+
+async function queryInstalledWindowsApp(
+  name: string,
+  query?: (script: string, env: Record<string, string>) => Promise<string>,
+  cacheKey?: string,
+): Promise<InstalledWindowsApp | undefined> {
   try {
     const executable = join(process.env.SystemRoot ?? "C:\\Windows", "System32", "WindowsPowerShell", "v1.0", "powershell.exe");
+    if (!query && ["notepad", "windowsnotepad"].includes(appNameKey(name.trim()))) {
+      const notepad = await resolveRegisteredNotepad(executable);
+      if (notepad) {
+        if (cacheKey) installedAppCache.set(cacheKey, { value: notepad, expiresAt: Date.now() + DISCOVERY_CACHE_TTL_MS });
+        return notepad;
+      }
+    }
     const env = { M9R_APP_QUERY_NAMES: JSON.stringify(windowsAppSearchNames(name)) };
     const output = query
       ? await query(WINDOWS_APP_DISCOVERY_SCRIPT, env)

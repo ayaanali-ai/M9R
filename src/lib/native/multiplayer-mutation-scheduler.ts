@@ -120,6 +120,7 @@ export interface MultiplayerMutationScheduler {
   renew(operationId: string): boolean;
   /** Advance the surface epoch after a fresh observation resolves an uncertain dispatch. */
   advanceSurfaceRevision(surfaceId: string): number | undefined;
+  restoreSurfaceRevision(surfaceId: string, revision: number): void;
   receipt(operationId: string): MutationReceipt | undefined;
   sweepExpired(): readonly MutationReceipt[];
   snapshot(): MutationSchedulerSnapshot;
@@ -445,6 +446,12 @@ export function createMultiplayerMutationScheduler(
       });
       notify();
       return true;
+    },
+
+    restoreSurfaceRevision(surfaceId, revision) {
+      if (!Number.isSafeInteger(revision) || revision <= currentSurfaceRevision(surfaceId)) return;
+      surfaceRevisions.set(surfaceId, revision);
+      surfaceMutationRevisions.set(surfaceId, Math.max(currentSurfaceMutationRevision(surfaceId), revision));
     },
 
     advanceSurfaceRevision(surfaceId) {

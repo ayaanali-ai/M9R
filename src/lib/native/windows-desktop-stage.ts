@@ -2048,7 +2048,7 @@ function createPersistentWindowsStageHost(executable: string, recordProcess?: (p
   /** Kill a helper that is being replaced (not one being shut down for good) and remember its pid so the
    * next `ensureChild()` can confirm it is actually gone before spawning a second live helper. */
   const terminate = (target: ChildProcessWithoutNullStreams | undefined): void => {
-    if (!target || terminatingChild === target) return;
+    if (!target || terminatingChild === target || target.exitCode !== null || target.signalCode !== null) return;
     terminatingChild = target;
     try { target.kill(); } catch { /* Exit confirmation still gates settlement. */ }
     const retry = setTimeout(() => {
@@ -2092,11 +2092,17 @@ function createPersistentWindowsStageHost(executable: string, recordProcess?: (p
       if (request.timeout) clearTimeout(request.timeout);
       const wasSent = request.requestId === failedActiveRequestId;
       const failure = request.startedAt ? error : wasSent ? activeUnstartedError(request) : unstartedError(request);
-      // Each stream owns a helper. Settling the sent request before confirmed
-      // closure would let another stream reconcile and dispatch while this
-      // child could still execute the timed-out operation.
-      if (wasSent && closingHost) closingHost.once("close", () => request.reject(failure));
-      else request.reject(failure);
+      // The owned process must exit before another stream can reconcile. Its
+      // stdio can remain open after exit and cannot execute another request.
+      if (wasSent && closingHost && closingHost.exitCode === null && closingHost.signalCode === null) {
+        const settle = () => {
+          closingHost.removeListener("exit", settle);
+          closingHost.removeListener("close", settle);
+          request.reject(failure);
+        };
+        closingHost.once("exit", settle);
+        closingHost.once("close", settle);
+      } else request.reject(failure);
     }
     activeRequestId = undefined;
     child = undefined;
@@ -2268,6 +2274,13 @@ function createPersistentWindowsStageHost(executable: string, recordProcess?: (p
       processIdentity();
       removeRecord?.();
     });
+    spawned.once("exit", () => {
+      if (terminatingChild !== spawned) return;
+      terminatingChild = undefined;
+      spawned.stdin.destroy();
+      spawned.stdout.destroy();
+      spawned.stderr.destroy();
+    });
     spawned.on("error", (error) => {
       if (child !== spawned) return;
       const started = spawned.pid !== undefined;
@@ -2290,14 +2303,21 @@ function createPersistentWindowsStageHost(executable: string, recordProcess?: (p
     return spawned;
   };
 
-  const waitForHelperClose = (target: ChildProcessWithoutNullStreams): Promise<void> => {
+  const waitForHelperExit = (target: ChildProcessWithoutNullStreams): Promise<void> => {
+    if (target.exitCode !== null || target.signalCode !== null) return Promise.resolve();
     terminationWait ??= new Promise<void>((resolve, reject) => {
-      const onClose = () => { clearTimeout(timer); resolve(); };
+      const cleanup = () => {
+        clearTimeout(timer);
+        target.removeListener("exit", onExit);
+        target.removeListener("close", onExit);
+      };
+      const onExit = () => { cleanup(); resolve(); };
       const timer = setTimeout(() => {
-        target.removeListener("close", onClose);
-        reject(new Error("The previous native Windows stage helper did not close within 3 seconds."));
+        cleanup();
+        reject(new Error("Windows has not confirmed that the previous desktop helper exited. Input remains blocked while the helper may still be running."));
       }, 3_000);
-      target.once("close", onClose);
+      target.once("exit", onExit);
+      target.once("close", onExit);
       if (target.exitCode === null && target.signalCode === null) {
         process.stderr.write(`[native-stage-helper-exit] pid=${target.pid} still closing; retrying via the original child handle\n`);
         try { target.kill("SIGKILL"); } catch { /* Wait for confirmed closure or the bounded timeout. */ }
@@ -2319,7 +2339,7 @@ function createPersistentWindowsStageHost(executable: string, recordProcess?: (p
       return Promise.reject(notDispatchedError({ operation }, `Native Windows desktop-stage operation “${operation}” was not dispatched because its request was invalid or too large.`));
     }
     if (terminatingChild) {
-      try { await waitForHelperClose(terminatingChild); }
+      try { await waitForHelperExit(terminatingChild); }
       catch (error) {
         const reason = error instanceof Error ? error.message : String(error);
         throw notDispatchedError({ operation }, `Native Windows desktop-stage operation “${operation}” was not dispatched because the helper is unavailable: ${reason}`);

@@ -51,13 +51,47 @@ test("an uncertain action requires a scoped observation after restart and the ol
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
 
-test("a hung dispatch whose lease expires does not block refresh/observe forever -- only until a bounded staleness window passes", async () => {
+for (const storageEngine of ["file", "sqlite"] as const) {
+  test(`terminal mutation compaction preserves replay protection and surface revisions in ${storageEngine}`, async () => {
+    const root = mkdtempSync(join(tmpdir(), "m9r-mutation-retention-"));
+    let clock = Date.UTC(2026, 0, 1);
+    const options = { storageEngine, now: () => new Date(clock) };
+    let store = createLocalStore(root, options);
+    try {
+      const target = desktopMutationTarget();
+      const request = { target, agent: "codex", provider: "codex", sessionId: "one", operationId: "old" };
+      const fence = createMultiplayerDispatchFence({ store, now: () => clock });
+      const original = await fence.begin(request);
+      assert.ok(original.ok && !original.duplicate);
+      const applied = await original.transaction.commit({ status: "applied" });
+      const revision = applied.surfaceRevision;
+      assert.ok(revision > 0);
+      clock += 31 * 24 * 60 * 60_000;
+      const newAction = await fence.begin({ ...request, operationId: "new" });
+      assert.ok(newAction.ok && !newAction.duplicate);
+      await newAction.transaction.release("test cleanup");
+      store.close();
+      store = createLocalStore(root, options);
+      assert.equal(store.listMutationReceipts().some((receipt) => receipt.operationId === "old"), false);
+      const restored = createMultiplayerDispatchFence({ store });
+      assert.equal(restored.surfaceRevision(target.surfaceId), revision);
+      const replay = await restored.begin(request);
+      assert.ok(!replay.ok && replay.code === "already-terminal");
+    } finally {
+      store.close();
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+}
+
+test("an expired desktop dispatch stays fenced until it settles and is observed", async () => {
   const root = mkdtempSync(join(tmpdir(), "m9r-fence-"));
   let clock = 0;
   const store = createLocalStore(root, { now: () => new Date(clock) });
   const leaseTtlMs = 300;
   const fence = createMultiplayerDispatchFence({ store, now: () => clock, leaseTtlMs });
   const target = desktopMutationTarget();
+  const beginAgain = () => fence.begin({ agent: "codex", provider: "codex", sessionId: "s1", operationId: "op-3", target });
 
   try {
     // Begin a mutating action and never commit or abort it -- this simulates a true hang in the
@@ -80,15 +114,19 @@ test("a hung dispatch whose lease expires does not block refresh/observe forever
     const revisionBefore = fence.surfaceRevision(target.surfaceId);
     assert.equal(await fence.observeSurface(target.surfaceId), revisionBefore, "too soon after lease expiry: observe must not clear it yet");
 
-    // Once comfortably past the bounded staleness window (5x the lease TTL), a fresh observation
-    // must be able to recover the surface -- otherwise a genuinely hung driver blocks every future
-    // action on that surface forever, with no way out short of restarting the whole broker.
     clock += leaseTtlMs * 6;
+    assert.equal(await fence.observeSurface(target.surfaceId), revisionBefore, "age does not prove desktop input stopped");
+    assert.ok(begun.ok && !begun.duplicate);
+    await begun.transaction.abort("the driver settled after cancellation", { status: "uncertain" });
+    const beforeObservation = await beginAgain();
+    assert.ok(!beforeObservation.ok && beforeObservation.code === "surface-unresolved");
     const revisionAfter = await fence.observeSurface(target.surfaceId);
-    assert.notEqual(revisionAfter, revisionBefore, "past the staleness window, observe must advance the surface and release it");
+    assert.notEqual(revisionAfter, revisionBefore, "observation recovers once dispatch has settled");
 
-    const recovered = await fence.begin({ agent: "codex", provider: "codex", sessionId: "s1", operationId: "op-3", target });
+    const recovered = await beginAgain();
     assert.equal(recovered.ok, true, "a new action on the surface must be allowed once the stale hang has been recovered from");
+    if (recovered.ok && !recovered.duplicate) await recovered.transaction.release("test cleanup");
+
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
@@ -143,6 +181,9 @@ test("an uncertain hung field does not reserve another independent field, and ke
     assert.equal((await fence.begin({ agent: "claude", provider: "claude", sessionId: "two", operationId: "title-retry", target: title })).ok, false);
     assert.equal(await fence.observeSurface(title.surfaceId), 0, "a live uncertain dispatch is not cleared by an early observation");
     clock += ttl * 6;
+    assert.equal(await fence.observeSurface(title.surfaceId), 0, "aging does not clear a desktop dispatch");
+    assert.ok(first.ok && !first.duplicate);
+    await first.transaction.abort("the driver settled after cancellation", { status: "uncertain" });
     assert.equal(await fence.observeSurface(title.surfaceId), 1);
   } finally {
     if (first.ok && !first.duplicate) await first.transaction.abort("test cleanup");

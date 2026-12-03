@@ -148,8 +148,10 @@ export const MAX_STAGE_TIMING_EVENTS_PER_TASK = 256;
 const MAX_STAGE_TIMING_DETAIL_CHARS = 240;
 /** Keep generic computer-use receipts across broker/client restarts; fail closed rather than evicting replay protection. */
 const MAX_COMPUTER_OPERATION_RECEIPTS = 10_000;
-/** Keep broker-owned multiplayer mutation receipts bounded; fail closed rather than evicting a terminal lease. */
+/** Keep up to 30 days of terminal detail, with earlier compaction at capacity. */
 const MAX_MUTATION_RECEIPTS = 10_000;
+const MUTATION_RECEIPT_RETENTION_MS = 30 * 24 * 60 * 60_000;
+const MUTATION_RECEIPT_COMPACTION_BATCH = 500;
 /** Shared task coordination remains durable across owner-broker restarts. */
 const MAX_MULTIPLAYER_TASK_CONTEXTS = 512;
 /** Hard ceiling for the complete local snapshot, including extensible cursor and rule maps. */
@@ -184,6 +186,13 @@ export class LocalStateCapacityError extends Error {
   constructor(bytes: number, limit: number) {
     super(`The local state file exceeds its safe capacity (${bytes}/${limit} bytes); it was left unchanged.`);
     this.name = "LocalStateCapacityError";
+  }
+}
+
+export class MutationReceiptCapacityError extends Error {
+  constructor() {
+    super(`Action history is full (${MAX_MUTATION_RECEIPTS} receipts) and has no terminal detail available to compact. No input was sent. Capture and inspect unresolved targets to free space. If the block persists, preserve history and contact support.`);
+    this.name = "MutationReceiptCapacityError";
   }
 }
 
@@ -245,7 +254,8 @@ export interface MutationReceiptRecord extends MutationReceiptInput {
 
 export type MutationReceiptClaimResult =
   | { claimed: true; record: MutationReceiptRecord }
-  | { claimed: false; reason: "operation-exists" | "surface-unresolved"; record: MutationReceiptRecord };
+  | { claimed: false; reason: "operation-exists" | "surface-unresolved"; record: MutationReceiptRecord }
+  | { claimed: false; reason: "operation-archived" };
 
 interface ComputerOperationRecord extends ComputerOperationInput {
   key: string;
@@ -274,7 +284,7 @@ export interface OwnerConversationTurn {
 }
 
 interface StoreState {
-  version: 1;
+  version: 1 | 2;
   nextTaskNo: number;
   nextSeq: Record<string, number>;
   tasks: Task[];
@@ -296,6 +306,8 @@ interface StoreState {
   computerOperations: ComputerOperationRecord[];
   /** Durable claimed/terminal receipts for broker-owned multiplayer mutation leases. */
   mutationReceipts: MutationReceiptRecord[];
+  archivedMutationReceiptKeys: Record<string, true>;
+  archivedMutationSurfaceRevisions: Record<string, number>;
   /** Durable shared work ownership, progress and turn-taking state, keyed by task ID. */
   multiplayerTaskContexts: Record<string, TaskContext>;
   /** Private provider-to-MCP claims; never rendered in provider prompts or tool arguments. */
@@ -339,7 +351,7 @@ export interface SessionLink {
   updatedAt: string;
 }
 
-const emptyState = (): StoreState => ({ version: 1, nextTaskNo: 1, nextSeq: {}, tasks: [], cursors: {}, endpoints: {}, events: [], rules: [], nextRuleNo: 1, sessions: [], links: [], nextLinkNo: 1, identities: [], stageOperations: [], computerOperations: [], mutationReceipts: [], multiplayerTaskContexts: {}, connectionClaims: [], connectionBindings: [], activeProviderTurns: [], ownerConversationTurns: [], providerUpdates: createInitialProviderUpdateState().providers, cursorColors: {} });
+const emptyState = (): StoreState => ({ version: 1, nextTaskNo: 1, nextSeq: {}, tasks: [], cursors: {}, endpoints: {}, events: [], rules: [], nextRuleNo: 1, sessions: [], links: [], nextLinkNo: 1, identities: [], stageOperations: [], computerOperations: [], mutationReceipts: [], archivedMutationReceiptKeys: {}, archivedMutationSurfaceRevisions: {}, multiplayerTaskContexts: {}, connectionClaims: [], connectionBindings: [], activeProviderTurns: [], ownerConversationTurns: [], providerUpdates: createInitialProviderUpdateState().providers, cursorColors: {} });
 
 const stageOperationKey = (input: StageOperationInput): string => createHash("sha256")
   .update(JSON.stringify([normalizeHandle(input.handle), input.sessionId, input.taskId, input.operationId]))
@@ -694,17 +706,32 @@ export function createLocalStore(root: string, deps: LocalStoreDeps = {}) {
   function reconcileState(value: unknown, path: string): StoreState {
     if (!value || typeof value !== "object" || Array.isArray(value)) throw new Error(`M9R local state at ${path} is invalid; the original file was preserved.`);
     const parsed = value as Record<string, unknown>;
-    if (parsed.version !== 1) throw new Error(`M9R local state at ${path} has an unsupported version (${String(parsed.version)}). Use a compatible runtime; the original file was preserved.`);
+    if (parsed.version !== 1 && parsed.version !== 2) throw new Error(`M9R local state at ${path} has an unsupported version (${String(parsed.version)}). Use a compatible runtime; the original file was preserved.`);
     const defaults = emptyState();
     for (const [key, value] of Object.entries(defaults)) {
       const stored = parsed[key];
-      if (stored === undefined) continue; // Fields added to version 1 remain backwards compatible.
+      if (stored === undefined) {
+        if (parsed.version === 2 && (key === "archivedMutationReceiptKeys" || key === "archivedMutationSurfaceRevisions")) {
+          throw new Error(`M9R local state at ${path} is missing ${key}; the original state was preserved.`);
+        }
+        continue;
+      }
       const valid = Array.isArray(value) ? Array.isArray(stored)
         : typeof value === "number" ? Number.isSafeInteger(stored) && Number(stored) >= 1
         : stored !== null && typeof stored === "object" && !Array.isArray(stored);
       if (!valid) throw new Error(`M9R local state at ${path} is invalid (${key}); the original file was preserved.`);
     }
     const state = normalizeStoredScopes(root, { ...defaults, ...parsed } as StoreState);
+    for (const [key, archived] of Object.entries(state.archivedMutationReceiptKeys)) {
+      if (!/^[a-f0-9]{64}$/.test(key) || archived !== true) {
+        throw new Error(`M9R local state at ${path} has an invalid archived mutation receipt key; the original state was preserved.`);
+      }
+    }
+    for (const [surfaceId, revision] of Object.entries(state.archivedMutationSurfaceRevisions)) {
+      if (!/^[A-Za-z0-9][A-Za-z0-9._:%-]{0,127}$/.test(surfaceId) || !Number.isSafeInteger(revision) || revision < 0) {
+        throw new Error(`M9R local state at ${path} has an invalid archived mutation revision; the original state was preserved.`);
+      }
+    }
     // A provider turn can be paused or canceled while a native request is still
     // in flight. Such a request must remain non-replayable, but it must not stay
     // "running" forever and block later completion or claim reconciliation.
@@ -813,7 +840,8 @@ export function createLocalStore(root: string, deps: LocalStoreDeps = {}) {
           // snapshots. For every other field, the newest complete snapshot is
           // authoritative; in particular, do not resurrect revoked identities,
           // removed rules, or retired connection grants from an older branch.
-          result[key] = ["tasks", "events", "nextTaskNo", "nextRuleNo", "nextLinkNo", "nextSeq", "cursors"].includes(key)
+          result[key] = ["version", "tasks", "events", "nextTaskNo", "nextRuleNo", "nextLinkNo", "nextSeq", "cursors",
+            "archivedMutationReceiptKeys", "archivedMutationSurfaceRevisions"].includes(key)
             ? mergeSnapshotValue(baseObject[key], result[key], value, key)
             : value;
         } else {
@@ -821,6 +849,10 @@ export function createLocalStore(root: string, deps: LocalStoreDeps = {}) {
         }
       }
       return result;
+    }
+    if (typeof incoming === "number" && typeof merged === "number"
+      && (path === "version" || path.startsWith("archivedMutationSurfaceRevisions."))) {
+      return Math.max(merged, incoming);
     }
     if (typeof incoming === "number" && typeof merged === "number"
       && (/^next(?:TaskNo|RuleNo|LinkNo)$/.test(path) || path.startsWith("nextSeq.") || path.startsWith("cursors."))) {
@@ -972,6 +1004,45 @@ export function createLocalStore(root: string, deps: LocalStoreDeps = {}) {
     fn: (state: Pick<StoreState, K>, hasTask: (taskId: string) => boolean) => T,
   ): Promise<T> {
     return update((state) => fn(state, (taskId) => state.tasks.some((task) => task.id === taskId)), undefined, collection);
+  }
+
+  function compactMutationReceipts(state: StoreState): void {
+    const cutoff = now().getTime() - MUTATION_RECEIPT_RETENTION_MS;
+    const receipts = state.mutationReceipts;
+    const compactable = new Set<number>();
+    const recent: Array<{ index: number; updatedAt: number }> = [];
+    for (const [index, receipt] of receipts.entries()) {
+      const updatedAt = Date.parse(receipt.updatedAt);
+      if (!["aborted", "committed", "conflict", "expired", "reconciled", "stale"].includes(receipt.status)
+        || !Number.isFinite(updatedAt) || new Date(updatedAt).toISOString() !== receipt.updatedAt
+        || !/^[a-f0-9]{64}$/.test(receipt.key)
+        || !/^[A-Za-z0-9][A-Za-z0-9._:%-]{0,127}$/.test(receipt.surfaceId)
+        || !Number.isSafeInteger(receipt.surfaceRevision) || receipt.surfaceRevision < 0) continue;
+      if (updatedAt < cutoff) compactable.add(index);
+      else if (receipts.length >= MAX_MUTATION_RECEIPTS) recent.push({ index, updatedAt });
+    }
+    if (receipts.length - compactable.size >= MAX_MUTATION_RECEIPTS) {
+      recent.sort((left, right) => left.updatedAt - right.updatedAt || left.index - right.index);
+      const needed = receipts.length - compactable.size - MAX_MUTATION_RECEIPTS + MUTATION_RECEIPT_COMPACTION_BATCH;
+      for (const { index } of recent.slice(0, needed)) compactable.add(index);
+    }
+    if (!compactable.size) return;
+    const archivedKeys = { ...state.archivedMutationReceiptKeys };
+    const archivedRevisions = { ...state.archivedMutationSurfaceRevisions };
+    for (const index of compactable) {
+      const receipt = receipts[index];
+      archivedKeys[receipt.key] = true;
+      archivedRevisions[receipt.surfaceId] = Math.max(
+        Object.hasOwn(archivedRevisions, receipt.surfaceId) ? archivedRevisions[receipt.surfaceId] : 0,
+        receipt.surfaceRevision,
+      );
+    }
+    // A pre-archive runtime must refuse this state instead of ignoring old
+    // operation digests and potentially dispatching the same input again.
+    state.version = 2;
+    state.archivedMutationReceiptKeys = archivedKeys;
+    state.archivedMutationSurfaceRevisions = archivedRevisions;
+    state.mutationReceipts = receipts.filter((_, index) => !compactable.has(index));
   }
 
   /**
@@ -1282,7 +1353,8 @@ export function createLocalStore(root: string, deps: LocalStoreDeps = {}) {
         throw new Error("Invalid multiplayer mutation receipt.");
       }
       const key = mutationReceiptKey({ runId, branchId, agentId, surfaceId, operationId });
-      return updateReceipts("mutationReceipts", (s) => {
+      return update((s) => {
+        if (Object.hasOwn(s.archivedMutationReceiptKeys, key)) throw new Error("This operation's receipt was archived and cannot be replayed.");
         const existing = s.mutationReceipts.find((record) => record.key === key);
         if (existing) {
           // Receipts move forward only. A timed-out/uncertain operation may be
@@ -1298,8 +1370,9 @@ export function createLocalStore(root: string, deps: LocalStoreDeps = {}) {
           existing.updatedAt = now().toISOString();
           return { ...existing };
         }
+        compactMutationReceipts(s);
         if (s.mutationReceipts.length >= MAX_MUTATION_RECEIPTS) {
-          throw new Error(`The multiplayer mutation receipt store is at capacity (${MAX_MUTATION_RECEIPTS}); the mutation was refused.`);
+          throw new MutationReceiptCapacityError();
         }
         const record: MutationReceiptRecord = { key, runId, branchId, agentId, handle, provider, operationId, surfaceId, targetKey,
           status: input.status, surfaceRevision: input.surfaceRevision,
@@ -1308,7 +1381,7 @@ export function createLocalStore(root: string, deps: LocalStoreDeps = {}) {
           updatedAt: now().toISOString() };
         s.mutationReceipts.push(record);
         return { ...record };
-      });
+      }, undefined, "mutationReceipts");
     },
 
     /** Atomically reserve an operation and refuse any unresolved claim on its surface. */
@@ -1333,7 +1406,9 @@ export function createLocalStore(root: string, deps: LocalStoreDeps = {}) {
         throw new Error("Invalid multiplayer mutation claim.");
       }
       const key = mutationReceiptKey({ runId, branchId, agentId, surfaceId, operationId });
-      return updateReceipts("mutationReceipts", (s) => {
+      return update((s): MutationReceiptClaimResult => {
+        compactMutationReceipts(s);
+        if (Object.hasOwn(s.archivedMutationReceiptKeys, key)) return { claimed: false, reason: "operation-archived" };
         const existing = s.mutationReceipts.find((record) => record.key === key);
         if (existing) return { claimed: false, reason: "operation-exists", record: { ...existing } };
         const regionScoped = targetKey.includes("|region=");
@@ -1344,7 +1419,7 @@ export function createLocalStore(root: string, deps: LocalStoreDeps = {}) {
           && (!regionScoped || !record.targetKey.includes("|region=") || record.targetKey === targetKey));
         if (unresolved) return { claimed: false, reason: "surface-unresolved", record: { ...unresolved } };
         if (s.mutationReceipts.length >= MAX_MUTATION_RECEIPTS) {
-          throw new Error(`The multiplayer mutation receipt store is at capacity (${MAX_MUTATION_RECEIPTS}); the mutation was refused.`);
+          throw new MutationReceiptCapacityError();
         }
         const record: MutationReceiptRecord = {
           key, runId, branchId, agentId, handle, provider, operationId, surfaceId, targetKey,
@@ -1355,7 +1430,7 @@ export function createLocalStore(root: string, deps: LocalStoreDeps = {}) {
         };
         s.mutationReceipts.push(record);
         return { claimed: true, record: { ...record } };
-      });
+      }, undefined, "mutationReceipts");
     },
 
     /** Mark claims on one surface reconciled after fresh evidence about that target. */
@@ -1400,6 +1475,10 @@ export function createLocalStore(root: string, deps: LocalStoreDeps = {}) {
     /** Bounded durable history used to restore surface epochs after an owner-broker restart. */
     listMutationReceipts(): MutationReceiptRecord[] {
       return readState().mutationReceipts.map((record) => ({ ...record }));
+    },
+
+    listArchivedMutationSurfaceRevisions(): Readonly<Record<string, number>> {
+      return { ...readState().archivedMutationSurfaceRevisions };
     },
 
     /** A typed pre-dispatch refusal may release its claim; ambiguous input never does. */

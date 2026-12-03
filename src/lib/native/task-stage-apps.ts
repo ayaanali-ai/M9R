@@ -259,11 +259,7 @@ export function isPackageManagerShimPath(executable: string, env: Record<string,
   return parts.some((part, index) => part === "node_modules" && parts[index + 1] === ".bin");
 }
 
-/**
- * Resolve a GUI app from Windows' installed-app inventory when the short name
- * finds no direct executable or only finds a global package-manager shim.
- * A detected shim is never launched as if it were the requested desktop app.
- */
+/** Resolve a launch target while preserving registered identities for packaged apps. */
 export async function resolveStageLaunchApp(appId: string, input: {
   env?: Record<string, string | undefined>;
   resolveDirect: () => StageAppLaunchSpec;
@@ -273,6 +269,17 @@ export async function resolveStageLaunchApp(appId: string, input: {
   let direct: StageAppLaunchSpec | undefined;
   let directError: unknown;
   try { direct = input.resolveDirect(); } catch (error) { directError = error; }
+  const canonical = appId.trim().toLowerCase().replace(/\.exe$/, "");
+  const directName = canonical === "google chrome" ? "chrome"
+    : canonical === "microsoft edge" ? "msedge" : canonical;
+  const packageShim = direct !== undefined && isPackageManagerShimPath(direct.executable, env);
+  // Canonical browser names at their standard install paths already have an
+  // exact identity. PATH results and aliases with packaged variants still
+  // need Windows registration discovery.
+  const resolvedImage = direct && normalizeWindowsImagePath(direct.executable);
+  if (direct && !packageShim && !direct.args.length
+    && wellKnownCandidates(directName, programRoots(env)).some((candidate) =>
+      normalizeWindowsImagePath(candidate) === resolvedImage)) return direct;
   // A friendly app name is not an instruction to launch whichever executable
   // happens to win PATH/App-Paths lookup. Windows often exposes a legacy
   // compatibility stub beside the packaged app (Notepad is the common case),
@@ -282,10 +289,8 @@ export async function resolveStageLaunchApp(appId: string, input: {
   const explicitPath = isAbsolute(appId);
   const installed = explicitPath ? undefined : await input.discoverInstalledApp(appId);
   if (installed) return installed;
-  const packageShim = direct !== undefined && isPackageManagerShimPath(direct.executable, env);
   if (direct && !packageShim) return direct;
 
-  if (installed) return installed;
   if (packageShim) {
     throw new Error(`The app name "${appId}" resolved to a package-manager command shim, but Windows did not find a registered installed desktop app; the command shim was not launched.`);
   }
