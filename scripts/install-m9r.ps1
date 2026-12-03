@@ -925,7 +925,7 @@ try {
         $previousErrorActionPreference = $ErrorActionPreference
         try {
             $ErrorActionPreference = 'Continue'
-            & $engine @applyArgs
+            $setupOutput = @(& $engine @applyArgs 2>&1)
             $setupExit = $LASTEXITCODE
         } finally {
             $ErrorActionPreference = $previousErrorActionPreference
@@ -936,7 +936,11 @@ try {
         if ($null -eq $previousIncludeManagedBroker) { Remove-Item Env:M9R_INCLUDE_MANAGED_BROKER -ErrorAction SilentlyContinue }
         else { $env:M9R_INCLUDE_MANAGED_BROKER = $previousIncludeManagedBroker }
     }
-    if ($setupExit -ne 0) { throw "M9R setup exited with code $setupExit. Review the engine output; do not rerun blindly." }
+    if ($setupExit -ne 0) {
+        $setupDetails = ($setupOutput | ForEach-Object { [string]$_ }) -join [Environment]::NewLine
+        if ($setupDetails.Length -gt 3000) { $setupDetails = $setupDetails.Substring($setupDetails.Length - 3000) }
+        throw "M9R setup stopped with exit code $setupExit.`r`n$setupDetails"
+    }
     Install-OverlayDiagnosticSymbols
     $installedEngine = Join-Path $env:M9R_HOME 'bin\m9r-engine.exe'
     $brokerResumeEngine = $installedEngine
