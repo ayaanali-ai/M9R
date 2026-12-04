@@ -20,7 +20,7 @@ import { resolveUniversalIntent, type IntentObservationHint } from "./universal-
 import { DesktopInputNotDispatchedError } from "./desktop-input-errors";
 import { preDispatchRetry, type ComputerUseRetry } from "./computer-use-recovery";
 import { bindMcpTimingTask, currentMcpCallId, recordComputerUseLatency, recordMcpRefusal } from "./computer-use-latency";
-import { calculatorMultiplyProgram, CALCULATOR_MULTIPLY_RECIPE, ownerRequestedCalculatorRecipe, runComputerUseProgram, type CalculatorMultiplyRecipe } from "./computer-use-program";
+import { runComputerUseProgram } from "./computer-use-program";
 import { compactObservationPayload } from "./observation-payload";
 import { observedCommitPolicyError } from "./computer-use-policy";
 import type { WorkflowPreferenceLedger } from "./workflow-preferences";
@@ -183,10 +183,7 @@ function buildInputSchemas(authField: ComputerUseMcpDeps["authField"]) {
     action: { ...tokenField, action: computerUseActionWireSchema },
     program: {
       ...tokenField,
-      code: z.string().min(1).max(64 * 1024).optional(),
-      recipe: z.object({ id: z.literal(CALCULATOR_MULTIPLY_RECIPE), left: z.number().int().min(1).max(99_999),
-        right: z.number().int().min(1).max(99) }).strict().optional()
-        .describe("Only when the owner explicitly requested 'Run recipe calculator-multiply-v1 for LEFT × RIGHT'. Requires the exact Calculator already selected in background, with LEFT on its display and no current operation."),
+      code: z.string().min(1).max(64 * 1024),
       timeoutMs: z.number().int().min(1).max(120_000).optional(),
       maxCalls: z.number().int().min(1).max(512).optional(),
     },
@@ -327,7 +324,7 @@ interface ComputerUseMcpDeps {
   identityToken(identity: VerifiedIdentity, presented?: unknown): Promise<string>;
   /** Resolve the internal stage task only when the provider omitted it. */
   resolveTaskId(identity: VerifiedIdentity, taskId?: string): string;
-  ownerRecipeGoal?(taskId: string): string | undefined;
+  ownerTaskGoal?(taskId: string): string | undefined;
   resolveWorkIdentity?(taskId: string): { workId: string; planRevision: number };
   now?: () => Date;
   monotonicNow?: () => number;
@@ -1486,7 +1483,7 @@ export function registerComputerUseTools(server: McpServer, deps: ComputerUseMcp
     const controlText = action.kind === "click" && action.locator.kind === "element"
       ? (record.context.kind === "desktop" ? record.context.controls.get(action.locator.ref)?.label : record.context.elements.get(action.locator.ref)?.name)
       : undefined;
-    const ownerGoal = deps.ownerRecipeGoal?.(record.context.taskId);
+    const ownerGoal = deps.ownerTaskGoal?.(record.context.taskId);
     const commitPolicyError = observedCommitPolicyError(ownerGoal, controlText);
     if (commitPolicyError) return commitPolicyError;
     if (intent && action.kind !== "observe") {
@@ -2658,10 +2655,10 @@ export function registerComputerUseTools(server: McpServer, deps: ComputerUseMcp
         revision: lastVerified.record.target.revision } } : {}) });
   }, monotonicNow, deps.recordStageTiming, "button-action", flushStageTiming));
   server.registerTool("m9r_computer_program", {
-    description: "Use this optional path to batch a short, deterministic sequence on one exact, already-observed target when the next actions and their checks are known. It can reduce serialized model/tool turns for simple multi-step work. Do not use it when the target is ambiguous, the sequence needs human judgment, an approval boundary, or dynamic replanning; use one-off actions or another compatible surface instead. Pass exactly one of code or recipe. The versioned Calculator recipe requires a matching explicit owner request. Branch on observed state and action receipts. Call observe/act sequentially; never overlap desktop mutations or probe semantic and visual routes in parallel. Keep visual fallback available when structure cannot answer the next decision. A route change is allowed only after a fresh, typed not-dispatched refusal and independent evidence that the same target supports the alternative; never replay after uncertain dispatch. Stop on ambiguity, stale revisions, uncertain dispatch/effect, or a missing expected outcome. Reuse each successful action's fresh observation; observe again only if the target changed or evidence is incomplete. Program logic uses structured evidence; MCP attachments are separately indexed by call and revision when pixels are returned.",
+    description: "Use this optional path to batch a short, deterministic sequence on one exact, already-observed target when the next actions and their checks are known. It can reduce serialized model/tool turns for simple multi-step work. Do not use it when the target is ambiguous, the sequence needs human judgment, an approval boundary, or dynamic replanning; use one-off actions or another compatible surface instead. Provide a program in code. Branch on observed state and action receipts. Call observe/act sequentially; never overlap desktop mutations or probe semantic and visual routes in parallel. Keep visual fallback available when structure cannot answer the next decision. A route change is allowed only after a fresh, typed not-dispatched refusal and independent evidence that the same target supports the alternative; never replay after uncertain dispatch. Stop on ambiguity, stale revisions, uncertain dispatch/effect, or a missing expected outcome. Reuse each successful action's fresh observation; observe again only if the target changed or evidence is incomplete. Program logic uses structured evidence; MCP attachments are separately indexed by call and revision when pixels are returned.",
     inputSchema: inputSchemas.program,
     outputSchema: COMPUTER_USE_OUTPUT_SCHEMA,
-  }, withComputerUseTelemetry<{ token?: unknown; code?: string; recipe?: CalculatorMultiplyRecipe; timeoutMs?: number; maxCalls?: number }>(async ({ token, code, recipe, timeoutMs, maxCalls }, timing) => {
+  }, withComputerUseTelemetry<{ token?: unknown; code: string; timeoutMs?: number; maxCalls?: number }>(async ({ token, code, timeoutMs, maxCalls }, timing) => {
     const identity = await deps.requireIdentity(token);
     const authToken = await deps.identityToken(identity, token);
     const delivery = boundedImageDelivery();
@@ -2693,19 +2690,13 @@ export function registerComputerUseTools(server: McpServer, deps: ComputerUseMcp
       return body;
     }
     try {
-      if (Boolean(code) === Boolean(recipe)) throw new Error("Pass exactly one of program code or an owner-requested recipe.");
-      const recipeTaskId = recipe ? deps.resolveTaskId(identity) : undefined;
-      const recipeGoal = recipeTaskId ? deps.ownerRecipeGoal?.(recipeTaskId) : undefined;
-      if (recipe && (!recipeTaskId || !recipeGoal || !ownerRequestedCalculatorRecipe(recipeGoal, recipe))) {
-        throw new Error("The active owner work item does not authorize this recipe and these operands. No recipe action was sent.");
-      }
-      const input = recipe && recipeTaskId ? calculatorMultiplyProgram(recipeTaskId, recipe) : { code: code!, timeoutMs, maxCalls };
+      const input = { code, timeoutMs, maxCalls };
       const program = await runComputerUseProgram(input, {
         observe: async (input) => {
           const callIndex = ++call;
           const target = input.target;
           if (target !== "desktop" && target !== "app-window") throw new Error("Program observations support desktop or app-window targets only; browser extension routes are retired.");
-          const resolvedTaskId = recipeTaskId ?? deps.resolveTaskId(identity, typeof input.taskId === "string" ? input.taskId : undefined);
+          const resolvedTaskId = deps.resolveTaskId(identity, typeof input.taskId === "string" ? input.taskId : undefined);
           timing.bindTask(resolvedTaskId);
           const observed = await timing.measure("observationMs", () => observeDesktop({
             token: authToken,

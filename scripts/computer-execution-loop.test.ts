@@ -30,9 +30,8 @@ async function fixture() {
   const calls: { kind: string; operationId?: string }[] = [];
   const actionsSent: unknown[] = [];
   let calculatorStep: number | undefined;
-  let recipeGoal: string | undefined;
-  let calculatorWindowDrift = false;
   let delayedExpressionReads = 0;
+  let ownerGoal: string | undefined;
   let failure: "none" | "before" | "uncertain" = "none";
   let batchFailure: "none" | "partial" = "none";
   let unlabeled = false;
@@ -64,14 +63,15 @@ async function fixture() {
       if (calculatorStep !== undefined && action.kind === "click_element") calculatorStep++;
       if (calculatorStep !== undefined && action.kind === "read_structure") {
         const labels = ["Expression is 127 ×", "Display is 4", "Display is 43", "Display is 5,461"];
-        const observedLabel = calculatorStep === 0 && delayedExpressionReads-- > 0 ? "Display is 127" : labels[calculatorStep];
+        const label = calculatorStep === 0 && delayedExpressionReads-- > 0 ? "Display is 127" : labels[calculatorStep];
         return { ok: true, result: { status: "complete", appName: "Calculator",
           ...(action.preservePopupEvidence ? { ownedPopupsClear: true } : {}),
-          windowRef: calculatorWindowDrift && calculatorStep >= 0 ? "calculator-replacement" : "calculator-original", capturedAt: new Date().toISOString(),
+          windowRef: "calculator-fixture-window",
+          capturedAt: new Date().toISOString(),
           elements: [
             ...["Four", "Three", "Equals", "Multiply by"].map((label, index) => ({ ref: `uia:${index + 1}`, label, role: "Button",
               enabled: true, actions: ["invoke"], rect: { x: 1 + index * 52, y: 2, width: 50, height: 20 } })),
-            { ref: "uia:5", label: observedLabel ?? "Display is 127", role: "Text" },
+            { ref: "uia:5", label: label ?? "Display is 127", role: "Text" },
           ] } };
       }
       if (action.kind === "read_structure") return { ok: true, result: { status: unlabeled || completeStructure ? "complete" : "partial", capturedAt: new Date().toISOString(),
@@ -98,15 +98,14 @@ async function fixture() {
   };
   registerComputerUseTools({ registerTool(name: string, _descriptor: unknown, handler: Handler) { handlers.set(name, handler); } } as never,
     { store, web: web as WebBrokerClient, requireIdentity: async () => identity, identityToken: async () => token, resolveTaskId: () => activeTaskId,
-      ownerRecipeGoal: () => recipeGoal,
+      ownerTaskGoal: () => ownerGoal,
       recordStageTiming: (_id, event) => { imageDelivery.push(event); return true; },
       resolveWorkIdentity: () => ({ workId: "work-original", planRevision: activeTaskId === "T1" ? 0 : 1 }),
       now: () => new Date(clockMs ?? Date.now()) });
   return { calls, actionsSent, imageDelivery, startCalculator: (fromOperand = false, expressionDelay = 1) => { calculatorStep = fromOperand ? -1 : 0; delayedExpressionReads = fromOperand ? expressionDelay : 0; }, setNativeFocus: (value: boolean) => { nativeFocus = value; }, setTask: (taskId: string) => { activeTaskId = taskId; }, setFailure: (value: typeof failure) => { failure = value; }, setUnlabeled: () => { unlabeled = true; }, setObservedLabel: (value: string) => { observedLabel = value; },
     setCompleteStructure: () => { completeStructure = true; },
     showPopup: () => { ownedPopup = true; },
-    authorizeRecipe: (goal: string) => { recipeGoal = goal; },
-    replaceCalculatorAfterClick: () => { calculatorWindowDrift = true; },
+    setOwnerGoal: (goal: string) => { ownerGoal = goal; },
     setPopupCaptureFallback: () => { popupCaptureFallback = true; },
     setSelected: (value: boolean | undefined) => { selectedState = value; },
     setControlType: (role: string, actions = ["invoke"]) => { controlRole = role; controlActions = actions; },
@@ -165,7 +164,7 @@ test("computer observations label UIA/OCR text and pixels as untrusted evidence"
 test("the broker blocks an injected Submit button despite model-provided intent", async () => {
   const f = await fixture(); try {
     f.setObservedLabel("Submit");
-    f.authorizeRecipe("Play the video and report its title");
+    f.setOwnerGoal("Play the video and report its title");
     const observed = await f.call("m9r_computer_observe", { target: "app-window" });
     const result = await f.call("m9r_computer_action", { action: {
       ...click(observed.target, "injected-submit", observed.observation.controls[0]!.ref),
@@ -464,52 +463,6 @@ test("a visual action reuses its returned read-back image and a program delivers
     assert.deepEqual(f.calls.map(({ kind }) => kind), ["capture", "click"]);
     assert.equal(content?.filter((block) => block.type === "image").length, 2);
     assert.deepEqual(structuredContent.imageEvidence?.map(({ source }) => source), ["observe", "act"]);
-  } finally { f.close(); }
-});
-
-test("the versioned Calculator recipe is owner-opt-in and verifies the expression and final display", async () => {
-  const f = await fixture(); try {
-    const recipe = { id: "calculator-multiply-v1", left: 127, right: 43 };
-    const run = () => f.call("m9r_computer_program", { recipe });
-    f.startCalculator(true, 0);
-    const unauthorized = await run();
-    assert.match(JSON.stringify(unauthorized), /does not authorize this recipe/);
-    assert.equal(f.calls.length, 0);
-    f.authorizeRecipe("@codex Run recipe calculator-multiply-v1 for 127 × 43");
-    const wrong = await f.call("m9r_computer_program", { recipe: { ...recipe, right: 42 } });
-    assert.match(JSON.stringify(wrong), /does not authorize this recipe/);
-    assert.equal(f.calls.length, 0);
-    const result = (await run()).program?.value as Record<string, unknown>;
-    assert.equal(result.status, "verified");
-    assert.equal(result.result, 5461);
-    assert.deepEqual(f.calls.filter((call) => call.kind === "click_element").map((call) => call.operationId),
-      ["T1:calculator-multiply-v1:127:43:0", "T1:calculator-multiply-v1:127:43:1", "T1:calculator-multiply-v1:127:43:2", "T1:calculator-multiply-v1:127:43:3"]);
-    assert.equal(((await run()).program?.value as Record<string, unknown>).status, "stopped");
-    assert.equal(f.calls.filter((call) => call.kind === "click_element").length, 4, "running the recipe again after the display changed cannot repeat input");
-  } finally { f.close(); }
-});
-
-test("the Calculator recipe stops before sending another input if the expected read-back never appears", async () => {
-  const f = await fixture(); try {
-    f.authorizeRecipe("Run recipe calculator-multiply-v1 for 127 × 43");
-    f.startCalculator(true, 20);
-    const result = (await f.call("m9r_computer_program", { recipe: { id: "calculator-multiply-v1", left: 127, right: 43 } })).program?.value as Record<string, unknown>;
-    assert.equal(result.status, "stopped");
-    assert.equal(result.completedSteps, 0);
-    assert.match(String(result.reason), /read-back did not appear/);
-    assert.equal(f.calls.filter((call) => call.kind === "click_element").length, 1);
-  } finally { f.close(); }
-});
-
-test("the Calculator recipe stops if identical read-back appears in a replacement window", async () => {
-  const f = await fixture(); try {
-    f.authorizeRecipe("Run recipe calculator-multiply-v1 for 127 × 43");
-    f.startCalculator(true, 0);
-    f.replaceCalculatorAfterClick();
-    const result = (await f.call("m9r_computer_program", { recipe: { id: "calculator-multiply-v1", left: 127, right: 43 } })).program?.value as Record<string, unknown>;
-    assert.equal(result.status, "stopped");
-    assert.equal(result.completedSteps, 0);
-    assert.equal(f.calls.filter((call) => call.kind === "click_element").length, 1);
   } finally { f.close(); }
 });
 
