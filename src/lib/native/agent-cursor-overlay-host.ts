@@ -88,16 +88,41 @@ function debugLogPath(logRoot: string | undefined): string {
   return join(logRoot ?? defaultStoreRoot(homedir(), process.env), "cursor-overlay-debug.log");
 }
 
-/**
- * Kills any m9r-native-input-host.exe left running from a PREVIOUS broker process -- the broker is a
- * singleton (one per machine), so at the moment a new broker starts, before it has created any session's
- * overlay host, every instance of this image is necessarily an orphan: either the prior broker exited
- * ungracefully (crash, SIGKILL, taskkill /F) and skipped AgentCursorOverlayHost.close()'s own kill, or it
- * never got the chance to spawn one that then outlived it. Safe to call unconditionally at broker startup,
- * and nowhere else -- once real sessions exist this would kill their live overlay too. Windows-only like
- * the host itself; a no-op everywhere else.
- */
 type BoundedCommandResult = { stdout: string; timedOut: boolean };
+
+function nativeHostPath(): string {
+  return join(defaultStoreRoot(homedir(), process.env), "bin", "m9r-native-input-host.exe");
+}
+
+function powershellLiteral(value: string): string {
+  return `'${value.replace(/'/g, "''")}'`;
+}
+
+/**
+ * Build one PowerShell sweep which only terminates a helper instance when its
+ * PID, exact executable path, parent PID, and creation timestamp still match
+ * the discovered instance. A helper whose parent is alive is never considered
+ * stale; this keeps a second broker startup from killing another live broker's
+ * cursor or native-stage helper.
+ */
+function orphanSweepScript(expectedExecutablePath: string): string {
+  return [
+    "$ErrorActionPreference = 'SilentlyContinue'",
+    `$expectedPath = ${powershellLiteral(expectedExecutablePath)}`,
+    "$rows = @(Get-CimInstance Win32_Process -Filter \"Name='m9r-native-input-host.exe'\" | Select-Object ProcessId,ParentProcessId,ExecutablePath,CreationDate)",
+    "foreach ($row in $rows) {",
+    "  $pidToCheck = [uint32]$row.ProcessId; $parentPid = [uint32]$row.ParentProcessId; $created = [string]$row.CreationDate",
+    "  if (-not [string]::Equals([string]$row.ExecutablePath, $expectedPath, [System.StringComparison]::OrdinalIgnoreCase)) { continue }",
+    "  if (Get-CimInstance Win32_Process -Filter \"ProcessId = $parentPid\") { continue }",
+    "  $current = Get-CimInstance Win32_Process -Filter \"ProcessId = $pidToCheck\"",
+    "  if (-not $current -or [uint32]$current.ParentProcessId -ne $parentPid) { continue }",
+    "  if (-not [string]::Equals([string]$current.ExecutablePath, $expectedPath, [System.StringComparison]::OrdinalIgnoreCase)) { continue }",
+    "  if ([string]$current.CreationDate -ne $created) { continue }",
+    "  if (Get-CimInstance Win32_Process -Filter \"ProcessId = $parentPid\") { continue }",
+    "  $null = $current.Terminate(1)",
+    "}",
+  ].join("; ");
+}
 
 function runWindowsCommand(command: string, args: readonly string[], timeoutMs: number): Promise<BoundedCommandResult> {
   return new Promise((resolve) => {
@@ -127,40 +152,24 @@ function runWindowsCommand(command: string, args: readonly string[], timeoutMs: 
 }
 
 export async function killStaleAgentCursorOverlayHosts(
+  executablePath = nativeHostPath(),
   run: (command: string, args: readonly string[], timeoutMs: number) => Promise<BoundedCommandResult> = runWindowsCommand,
 ): Promise<void> {
   if (process.platform !== "win32") return;
-  await run("taskkill", ["/IM", "m9r-native-input-host.exe", "/F"], 2_000).catch(() => undefined);
+  await run("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", orphanSweepScript(executablePath)], 2_000).catch(() => undefined);
 }
 
 /**
- * Periodic counterpart to killStaleAgentCursorOverlayHosts, safe to call repeatedly from a running
- * broker (unlike that one): spawn() makes every live overlay host's child a direct child of THIS
- * process, so its ParentProcessId always equals process.pid while it's genuinely in use. Anything
- * else with this image name -- orphaned by a crashed earlier instance of this same broker process,
- * e.g. a reload that didn't go through close() -- has a different (or dead) parent and is safe to
- * kill without risking a live, in-use overlay. Call this from an existing interval; it does nothing
- * meaningful to call once at startup (see killStaleAgentCursorOverlayHosts for that case instead).
+ * Periodic counterpart to the startup sweep. It uses the same exact-path and
+ * per-instance revalidation before terminating a helper whose parent has exited.
  */
 export async function killOrphanedAgentCursorOverlayHosts(
+  executablePath = nativeHostPath(),
   run: (command: string, args: readonly string[], timeoutMs: number) => Promise<BoundedCommandResult> = runWindowsCommand,
 ): Promise<void> {
   if (process.platform !== "win32") return;
   try {
-    const result = await run("powershell.exe", [
-      "-NoProfile", "-Command",
-      "Get-CimInstance Win32_Process -Filter \"Name='m9r-native-input-host.exe'\" | Select-Object ProcessId,ParentProcessId | ConvertTo-Json -Compress",
-    ], 1_500);
-    const stdout = result.timedOut ? "" : result.stdout.trim();
-    if (!stdout) return;
-    const parsed = JSON.parse(stdout) as { ProcessId: number; ParentProcessId: number } | { ProcessId: number; ParentProcessId: number }[];
-    const rows = Array.isArray(parsed) ? parsed : [parsed];
-    for (const row of rows) {
-      const pid = Number(row.ProcessId);
-      const parentPid = Number(row.ParentProcessId);
-      if (!Number.isSafeInteger(pid) || pid < 1 || !Number.isSafeInteger(parentPid) || parentPid === process.pid) continue;
-      await run("taskkill", ["/PID", String(pid), "/F"], 1_500).catch(() => undefined);
-    }
+    await run("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", orphanSweepScript(executablePath)], 2_000);
   } catch { /* best-effort sweep; never affects overlay behavior */ }
 }
 

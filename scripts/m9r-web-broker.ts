@@ -200,16 +200,11 @@ async function main(): Promise<void> {
   // desktop stage service. Both dispatch real input from this process, so this
   // is the only place a shared lease can arbitrate same-target contention.
   const mutationFence = createMultiplayerDispatchFence({ store });
-  // The broker is a singleton; anything still running under this image name at this exact moment,
-  // before any session of THIS broker has created its own overlay host, is necessarily an orphan
-  // left by a previous broker that exited ungracefully (crash/SIGKILL) rather than through stop()'s
-  // own cleanup. See killStaleAgentCursorOverlayHosts's own comment for why this is safe here only.
-  await killStaleAgentCursorOverlayHosts();
-  // Startup-only cleanup above only ever catches an orphan already present the moment this broker
-  // starts; a run that crashes later and leaves a stray child mid-session wasn't caught again until
-  // the NEXT restart. This sweep is safe to repeat because it only kills instances whose parent
-  // isn't this process (see killOrphanedAgentCursorOverlayHosts's own comment).
-  setInterval(() => { void killOrphanedAgentCursorOverlayHosts(); }, 5 * 60_000).unref();
+  const nativeInputHostPath = join(root, "bin", "m9r-native-input-host.exe");
+  // Sweeps only exact-path helper instances whose recorded parent has exited;
+  // a second broker startup cannot terminate a helper owned by a live broker.
+  await killStaleAgentCursorOverlayHosts(nativeInputHostPath);
+  setInterval(() => { void killOrphanedAgentCursorOverlayHosts(nativeInputHostPath); }, 5 * 60_000).unref();
   const taskStages = createTaskDesktopStageService({ store, mutationFence, approvals: () => stageApprovals.requestApproval ? { requestApproval: stageApprovals.requestApproval } : undefined });
   const stopCursorChatter = subscribeA2ACursorChatter({
     multiplayer,

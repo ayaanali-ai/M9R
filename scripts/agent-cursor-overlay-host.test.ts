@@ -4,7 +4,7 @@ import { PassThrough } from "node:stream";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
-import { createAgentCursorOverlayHost, killStaleAgentCursorOverlayHosts } from "../src/lib/native/agent-cursor-overlay-host";
+import { createAgentCursorOverlayHost, killOrphanedAgentCursorOverlayHosts, killStaleAgentCursorOverlayHosts } from "../src/lib/native/agent-cursor-overlay-host";
 
 // Without this the host's debug log falls back to the real ~/.m9r -- every run of this
 // file used to spam the developer's own live cursor-overlay-debug.log with real entries.
@@ -176,18 +176,34 @@ test("shutdown while an initial marker is queued finishes without respawning it"
   assert.ok(launched.every(child => child.exitCode !== null));
 });
 
-test("killStaleAgentCursorOverlayHosts force-kills the native host image by name asynchronously, and is a no-op off Windows", async () => {
+test("cursor-helper sweeps target an exact process instance and are no-ops off Windows", async () => {
   const calls: Array<{ command: string; args: readonly string[] }> = [];
   const fakeRun = async (command: string, args: readonly string[]) => { calls.push({ command, args }); return { stdout: "", timedOut: false }; };
+  const expectedPath = "C:\\Users\\Owner\\.m9r\\bin\\m9r-native-input-host.exe";
   const originalPlatform = process.platform;
   try {
     Object.defineProperty(process, "platform", { value: "win32" });
-    await killStaleAgentCursorOverlayHosts(fakeRun);
-    assert.deepEqual(calls, [{ command: "taskkill", args: ["/IM", "m9r-native-input-host.exe", "/F"] }]);
+    await killStaleAgentCursorOverlayHosts(expectedPath, fakeRun);
+    await killOrphanedAgentCursorOverlayHosts(expectedPath, fakeRun);
+    assert.equal(calls.length, 2);
+    for (const call of calls) {
+      assert.equal(call.command, "powershell.exe");
+      assert.equal(call.args[0], "-NoProfile");
+      const script = call.args.at(-1) ?? "";
+      assert.match(script, /m9r-native-input-host\.exe/);
+      assert.match(script, /ExecutablePath/);
+      assert.match(script, /CreationDate/);
+      assert.match(script, /Terminate\(1\)/);
+      assert.equal(script.match(/Get-CimInstance Win32_Process -Filter "ProcessId = \$parentPid"/g)?.length, 2,
+        "the parent must be checked before and immediately before terminating the same PID");
+      assert.ok(script.includes(expectedPath));
+      assert.doesNotMatch(script, /taskkill/i);
+    }
 
     calls.length = 0;
     Object.defineProperty(process, "platform", { value: "linux" });
-    await killStaleAgentCursorOverlayHosts(fakeRun);
+    await killStaleAgentCursorOverlayHosts(expectedPath, fakeRun);
+    await killOrphanedAgentCursorOverlayHosts(expectedPath, fakeRun);
     assert.deepEqual(calls, [], "never runs off Windows -- the host itself only exists there");
   } finally {
     Object.defineProperty(process, "platform", { value: originalPlatform });
