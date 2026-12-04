@@ -7,7 +7,7 @@ import test from "node:test";
 import { brokerKeyPath } from "../src/lib/native/web-broker-paths";
 import { createLocalStore } from "../src/lib/native/local-store";
 import { runHookRequest } from "../src/lib/native/hook-run";
-import { explicitlyRequiresExistingWindow, resolveTaskStageMode, shouldFallbackMissingBackgroundLaunch } from "../src/lib/native/task-stage-apps";
+import { existingWindowRequiredForApp, explicitlyRequiresExistingWindow, resolveTaskStageMode, shouldFallbackMissingBackgroundLaunch } from "../src/lib/native/task-stage-apps";
 
 const SESSION = "claude-session-stage-proof";
 const STAGE = "agent-0123456789abcdef01234567";
@@ -29,6 +29,15 @@ test("explicit existing-window interaction defaults to owner-preview unless the 
   assert.equal(resolveTaskStageMode("Open the existing Calculator window and calculate 127 x 43.", "background"), "owner-preview");
   assert.equal(resolveTaskStageMode("Use my existing Chrome window, without interrupting me.", "background"), "background");
   assert.equal(resolveTaskStageMode("Open Calculator and calculate 127 x 43.", "background"), "background");
+});
+
+test("an existing Chrome window requirement does not force Calculator into attach mode", () => {
+  const goal = "Go to Google Chrome, the already open window and then go to YouTube. Then open Calculator and calculate 33 times 33 plus 101.";
+  assert.equal(existingWindowRequiredForApp(goal, "chrome.exe"), true);
+  assert.equal(existingWindowRequiredForApp(goal, "calculator"), false);
+  assert.equal(resolveTaskStageMode(goal, "background", "calculator"), "background");
+  assert.equal(shouldFallbackMissingBackgroundLaunch(goal, 0, "calculator"), true);
+  assert.equal(existingWindowRequiredForApp("Open the existing Calculator window.", "calc.exe"), true);
 });
 
 test("missing background launch falls back only when the owner permits activation", () => {

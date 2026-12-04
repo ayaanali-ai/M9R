@@ -22,7 +22,7 @@ import type { VerifiedIdentity } from "./identity-core";
 import type { WebBrokerClient } from "./web-broker-client";
 import { createPageNotesStore, type PageNotesStore } from "./page-notes-store";
 import { workingContextSchema } from "./task-working-context";
-import { explicitlyRequiresExistingWindow, isStageAppReference } from "./task-stage-apps";
+import { existingWindowRequiredForApp, isStageAppReference } from "./task-stage-apps";
 import type { NetworkCoreClient } from "./network-core-client";
 import { registerNetworkCoreTools } from "./network-core-mcp-tools";
 import type { ConnectionBinding } from "./mcp-connection-core";
@@ -863,7 +863,7 @@ export function createM9rMcpServer(deps: McpServerDeps): McpServer {
     const taskId = resolveTaskId(identity, requestedTaskId);
     if ((operation !== "discard") !== (appId !== undefined)) throw new Error("Select and launch require an app ID. Discard takes no app ID.");
     const assignedGoal = deps.store.getTask(taskId)?.goal ?? "";
-    if (operation === "launch" && explicitlyRequiresExistingWindow(assignedGoal)) {
+    if (operation === "launch" && appId !== undefined && existingWindowRequiredForApp(assignedGoal, appId)) {
       const result = { ok: false, error: "The assigned task explicitly requires an already-open app, window, or tab. No app was launched. Use operation=select and continue in that existing target; create a new tab inside it only if the task asks for one." };
       return { content: [{ type: "text" as const, text: JSON.stringify(result) }], isError: true };
     }
@@ -888,6 +888,9 @@ export function createM9rMcpServer(deps: McpServerDeps): McpServer {
     const response = { ok: result.ok, ...(result.error ? { error: result.error } : {}),
       ...(result.code ? { code: result.code } : {}), ...(result.gateCode ? { gateCode: result.gateCode } : {}),
       ...(result.dispatchState ? { dispatchState: result.dispatchState } : {}),
+      ...(result.failureKind ? { failureKind: result.failureKind } : {}),
+      ...(result.driverError ? { driverError: result.driverError } : {}),
+      ...(result.causes ? { causes: result.causes } : {}),
       ...(compactStage ? { result: compactStage } : {}),
       ...(stageResult && Object.hasOwn(stageResult, "capture") ? { captureOmitted: true, observationRequired: true,
         nextStep: "Observe the selected app window for fresh structured evidence; request pixels only if structure is incomplete or the next decision needs them." } : {}),

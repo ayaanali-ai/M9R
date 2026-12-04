@@ -110,39 +110,12 @@ function reply(res: ServerResponse, status: number, body: unknown): void {
 }
 
 function stageFailure(error: unknown, fallback: string): Record<string, unknown> {
-  if (error instanceof DesktopInputNotDispatchedError) return {
-    ok: false,
-    code: "desktop-input-not-dispatched",
-    gateCode: error.code,
-    dispatchState: "not-dispatched",
-    error: error.message,
+  return {
+    ...serializeStageFailure(error, fallback),
+    ...(error instanceof StageInputNotDispatchedError || error instanceof DesktopInputNotDispatchedError
+      ? { code: "desktop-input-not-dispatched" } : {}),
+    ...(error instanceof DesktopInputNotDispatchedError ? { gateCode: error.code } : {}),
   };
-  if (error instanceof StageInputNotDispatchedError) {
-    // Preserve the typed, non-dispatched recovery payload (especially a fresh
-    // desktop capture) instead of collapsing it into the generic uncertain
-    // error that made providers abandon the remainder of a task.
-    return {
-      ...serializeStageFailure(error, fallback),
-      code: "desktop-input-not-dispatched",
-    };
-  }
-  if (typeof error === "object" && error !== null && "inner" in error) {
-    const inner = (error as { inner?: unknown }).inner;
-    if (typeof inner === "object" && inner !== null) {
-      const detail = inner as Record<string, unknown>;
-      if (typeof detail.tool === "string" && typeof detail.message === "string" && typeof detail.errorCode === "string") {
-        const tool = detail.tool.slice(0, 120);
-        const message = detail.message.slice(0, 2_000);
-        const errorCode = detail.errorCode.slice(0, 120);
-        return {
-          ok: false,
-          error: `${tool} (${errorCode}): ${message}`,
-          driverError: { tool, errorCode, message },
-        };
-      }
-    }
-  }
-  return { ok: false, error: error instanceof Error ? error.message : fallback };
 }
 
 function replyStageFailure(res: ServerResponse, error: unknown, fallback: string): void {

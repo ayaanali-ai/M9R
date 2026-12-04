@@ -4,6 +4,7 @@ import { requestOwnerPipe } from "./owner-pipe";
 import { DEFAULT_BROKER_PORT } from "./web-broker-paths";
 import type { TaskCompletionReport } from "./task-completion-contract";
 import type { TaskStageMode } from "./task-desktop-stage";
+import type { SerializedStageFailure } from "./stage-errors";
 import type { MultiplayerA2ASendInput, MultiplayerDeliveryReceipt, MultiplayerSendResult } from "./multiplayer-runtime";
 import { parseA2AMessage, type A2AMessage } from "./multiplayer-contract";
 import { taskContextSchema, type TaskContext } from "./multiplayer-task-context";
@@ -15,7 +16,7 @@ const CURSOR_PRIME_TIMEOUT_MS = 5_000;
 const AGENT_STORE_REQUEST_TIMEOUT_MS = 15_000;
 
 /** Common response envelope for stage operations and the provider-neutral computer-use adapter. */
-export interface StageClientResult {
+export interface StageClientResult extends Pick<Partial<SerializedStageFailure>, "failureKind" | "driverError" | "causes"> {
   ok: boolean;
   result?: unknown;
   data?: unknown;

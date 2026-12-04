@@ -1,7 +1,7 @@
 import { spawn, type ChildProcess } from "node:child_process";
 import { existsSync, statSync } from "node:fs";
 import { homedir } from "node:os";
-import { basename, isAbsolute, join, relative, resolve, sep } from "node:path";
+import { basename, isAbsolute, join, relative, resolve, sep, win32 } from "node:path";
 
 export interface StageAppLaunchSpec {
   executable: string;
@@ -305,6 +305,21 @@ export function explicitlyRequiresExistingWindow(goal: string): boolean {
     || new RegExp(`\\b(?:use|go to|switch to|continue in|work in)\\s+(?:the|my)\\s+(?:already[- ]open|open|existing)\\s+${appOrWindow}\\b`, "iu").test(goal);
 }
 
+/** Apply a named existing-window requirement only to that app's launch. */
+export function existingWindowRequiredForApp(goal: string, appId: string): boolean {
+  const app = win32.basename(appId).replace(/\.exe$/i, "").toLowerCase();
+  const names = /^(?:google chrome|chrome)$/.test(app) ? ["google chrome", "chrome", "browser"]
+    : /^(?:microsoft edge|edge|msedge)$/.test(app) ? ["microsoft edge", "edge", "msedge", "browser"]
+      : /^(?:windows calculator|calculator|calculatorapp|calc)$/.test(app) ? ["windows calculator", "calculator", "calculatorapp", "calc"]
+        : [app];
+  const appName = "(?:" + names.map((name) => name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&").replace(/\s+/g, "\\s+")).join("|") + ")";
+  const existing = "(?:already[- ]open|currently[- ]open|existing)";
+  const window = "(?:app|application|program|window|tab)";
+  return new RegExp("\\b" + existing + "\\s+" + appName + "(?![\\p{L}\\p{N}_])", "iu").test(goal)
+    || new RegExp("(?<![\\p{L}\\p{N}_])" + appName + "(?:\\s*,\\s*|\\s*\\(\\s*)(?:(?:the|an?)\\s+)?" + existing + "\\s+" + window + "\\b", "iu").test(goal)
+    || new RegExp("\\b(?:open|use|go to|switch to|continue in|work in)\\s+(?:the|my)\\s+" + existing + "\\s+" + window + "\\b", "iu").test(goal);
+}
+
 /** Explicit owner intent that forbids bringing an app into focus. */
 export function explicitlyRequestsBackground(goal: string): boolean {
   return /\b(?:without|avoid|don't|do not|never)\s+(?:interrupt(?:ing)?|disturb(?:ing)?|activat(?:e|ing)|focus(?:ing)?|bring(?:ing)? to foreground)\b|\bwithout (?:changing|taking) focus\b|\bin the background\b/i.test(goal);
@@ -317,8 +332,8 @@ export function explicitlyRequestsBackground(goal: string): boolean {
  * focus the app. This also prevents a fresh launch from taking the attach-only
  * background path and failing before the agent retries in owner-preview.
  */
-export function resolveTaskStageMode(goal: string, requested: "background" | "owner-preview"): "background" | "owner-preview" {
-  if (!explicitlyRequiresExistingWindow(goal)) return requested;
+export function resolveTaskStageMode(goal: string, requested: "background" | "owner-preview", appId?: string): "background" | "owner-preview" {
+  if (!(appId ? existingWindowRequiredForApp(goal, appId) : explicitlyRequiresExistingWindow(goal))) return requested;
   return explicitlyRequestsBackground(goal) ? requested : "owner-preview";
 }
 
@@ -328,8 +343,9 @@ export function resolveTaskStageMode(goal: string, requested: "background" | "ow
  * to avoid activation. This prevents a needless model retry without changing
  * the route when background attachment succeeds.
  */
-export function shouldFallbackMissingBackgroundLaunch(goal: string, matchCount: number): boolean {
-  return matchCount === 0 && !explicitlyRequiresExistingWindow(goal) && !explicitlyRequestsBackground(goal);
+export function shouldFallbackMissingBackgroundLaunch(goal: string, matchCount: number, appId?: string): boolean {
+  const requiresExisting = appId ? existingWindowRequiredForApp(goal, appId) : explicitlyRequiresExistingWindow(goal);
+  return matchCount === 0 && !requiresExisting && !explicitlyRequestsBackground(goal);
 }
 
 /**

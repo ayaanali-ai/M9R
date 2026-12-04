@@ -1172,6 +1172,22 @@ test("background launch refuses to guess among multiple existing app windows", a
   } finally { f.cleanup(); }
 });
 
+test("the existing Chrome requirement does not override an independent Calculator stage mode", async () => {
+  const f = await fixture(true, (root, appId) => ({ executable: join(root, `${appId}.exe`), args: [] }),
+    undefined, false, undefined, undefined,
+    "Go to Google Chrome, the already open window and then go to YouTube. Then open Calculator and calculate 33 times 33 plus 101.");
+  try {
+    f.setVisibleWindows([
+      { pid: 123, windowId: "456", processName: "chrome.exe", title: "YouTube - Google Chrome", width: 1200, height: 800 },
+      { pid: 321, windowId: "789", processName: "calculator.exe", title: "Calculator", width: 500, height: 600 },
+    ]);
+    const result = await f.service.launch(f.identity.token, f.task.id, "calculator", "background", "attach-calculator");
+    assert.equal(result.reused, true);
+    assert.equal(result.foregroundConfirmed, false);
+    assert.deepEqual(f.presentedWindows, []);
+  } finally { f.cleanup(); }
+});
+
 test("background launch refuses before process start when no exact existing app window is visible", async () => {
   const f = await fixture(true, (root) => ({ executable: join(root, "notepad.exe"), args: [] }), undefined, false, undefined, undefined,
     "Use the existing Notepad window in the background without interrupting me.");

@@ -89,31 +89,34 @@ test("mutating stage requests require an operation receipt before the broker dis
   } finally { await broker.close(); }
 });
 
-test("task stage action responses preserve structured Cua Driver tool failures", async () => {
+test("task stage launch and action responses preserve nested Cua Driver failures and uncertainty", async () => {
   const key = randomBytes(32).toString("hex");
   const driverFailure = Object.assign(new Error("DriverError.Tool"), {
     inner: { tool: "getDesktopState", message: "The active desktop could not be captured.", errorCode: "desktop_unavailable" },
   });
+  const uncertain = new Error("The desktop operation outcome is uncertain. Inspect the stage before trying again.", { cause: driverFailure });
   const broker = await startWebBroker({ key, port: 0, taskStages: {
     prepare: async () => ({}),
-    act: async () => { throw driverFailure; },
+    act: async () => { throw uncertain; },
+    launch: async () => { throw uncertain; },
   } });
   try {
-    const response = await fetch(`http://127.0.0.1:${broker.port}/web/stage/action`, {
-      method: "POST",
-      headers: { "content-type": "application/json", "x-m9r-key": key },
-      body: JSON.stringify({ token: "session-token", taskId: "T28", action: { kind: "capture" }, mode: "owner-preview" }),
-    });
-    const body = await response.json() as { error?: string; driverError?: { tool?: string; errorCode?: string; message?: string } };
-    assert.equal(response.status, 502);
-    assert.match(body.error ?? "", /getDesktopState/);
-    assert.match(body.error ?? "", /desktop_unavailable/);
-    assert.match(body.error ?? "", /active desktop could not be captured/);
-    assert.deepEqual(body.driverError, {
-      tool: "getDesktopState",
-      errorCode: "desktop_unavailable",
-      message: "The active desktop could not be captured.",
-    });
+    for (const [route, payload] of [
+      ["action", { action: { kind: "capture" } }],
+      ["launch", { appId: "calculator", operationId: "launch-calculator" }],
+    ] as const) {
+      const response = await fetch(`http://127.0.0.1:${broker.port}/web/stage/${route}`, {
+        method: "POST",
+        headers: { "content-type": "application/json", "x-m9r-key": key },
+        body: JSON.stringify({ token: "session-token", taskId: "T28", mode: "owner-preview", ...payload }),
+      });
+      const body = await response.json() as { error: string; dispatchState?: string; driverError?: unknown };
+      assert.equal(response.status, 502);
+      assert.match(body.error, /outcome is uncertain/);
+      assert.match(body.error, /getDesktopState \(desktop_unavailable\): The active desktop could not be captured/);
+      assert.equal(body.dispatchState, undefined);
+      assert.deepEqual(body.driverError, driverFailure.inner);
+    }
   } finally { await broker.close(); }
 });
 
