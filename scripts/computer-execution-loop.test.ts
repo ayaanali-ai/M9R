@@ -460,6 +460,23 @@ test("popup field clicks select the owned modal and allow subsequent popup text 
   } finally { f.close(); }
 });
 
+test("capability refusal reports only alternatives observed on the same stable control or target", async () => {
+  const f = await fixture(); try {
+    const observed = await f.call("m9r_computer_observe", { target: "app-window" });
+    const callsBefore = f.actionsSent.length;
+    const refused = await f.callRaw("m9r_computer_action", { action: {
+      kind: "text", mode: "replace", text: "replacement", operationId: "unsupported-replace",
+      targetId: observed.target.targetId, targetRevision: observed.target.revision,
+      locator: { kind: "element", ref: observed.observation.controls[0]!.ref, snapshotId: observed.target.revision },
+    } });
+    const response = JSON.stringify(refused.structuredContent);
+    assert.match(response, /same enabled control/);
+    assert.match(response, /advertises keyboard input/);
+    assert.match(response, /preserve the requested replace-versus-insert behavior/);
+    assert.equal(f.actionsSent.length, callsBefore, "alternatives are surfaced for re-planning and are not silently substituted");
+  } finally { f.close(); }
+});
+
 test("popup-local fallback pixels are never reused as a fresh app observation", async () => {
   const f = await fixture(); try {
     f.showPopup();

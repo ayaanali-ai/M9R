@@ -1494,6 +1494,44 @@ export function registerComputerUseTools(server: McpServer, deps: ComputerUseMcp
     return undefined;
   }
 
+  function capabilityAlternativeGuidance(record: TargetRecord, action: ComputerUseAction): string | undefined {
+    if (record.context.kind !== "desktop") return undefined;
+    const desktopContext = record.context;
+    const locators: ComputerUseLocator[] = action.kind === "text" && action.mode === "replace" && action.locator ? [action.locator]
+      : action.kind === "click" ? [action.locator]
+        : action.kind === "scroll" && action.at ? [action.at] : [];
+    const candidates: DesktopControl[] = [];
+    for (const locator of locators) {
+      if (locator.kind !== "element") continue;
+      const observed = desktopContext.controls.get(locator.ref);
+      if (!observed) continue;
+      const sameIdentity = observed.stableIdentity
+        ? [...desktopContext.controls.values()].filter((control) => control.stableIdentity === observed.stableIdentity)
+        : [observed];
+      if (sameIdentity.length === 1 && sameIdentity[0]!.enabled === true) candidates.push(sameIdentity[0]!);
+    }
+    const notes: string[] = [];
+    const control = candidates.length === 1 ? candidates[0] : undefined;
+    if (action.kind === "text" && action.mode === "replace" && control && !control.canReplaceValue) {
+      const clickAvailable = Boolean(control.stageRef && control.actions?.some((name) => /^(?:click|invoke|press)$/i.test(name)));
+      if (clickAvailable) notes.push(`The same enabled control (${control.ref}) supports a click/focus interaction.`);
+      if (record.target.capabilities.includes("input.key") && desktopContext.view === "app") {
+        notes.push("The exact app window advertises keyboard input, which still requires fresh focus confirmation.");
+      }
+      const otherEditable = [...desktopContext.controls.values()].filter((candidate) => candidate !== control
+        && candidate.enabled === true && candidate.canReplaceValue && candidate.stableIdentity
+        && [...desktopContext.controls.values()].filter((item) => item.stableIdentity === candidate.stableIdentity).length === 1);
+      if (otherEditable.length) notes.push(`The observation also has ${otherEditable.length} uniquely identified editable control${otherEditable.length === 1 ? "" : "s"} with replacement support; use one only if it is the intended target.`);
+      if (notes.length) return `No input was sent. I checked the same uniquely identified control and the current target for alternate capabilities. ${notes.join(" ")} Re-observe after any focus action, and preserve the requested replace-versus-insert behavior and current-value safeguards.`;
+    }
+    if (action.kind === "scroll" && action.unit === "pixel" && desktopContext.view === "app") {
+      const supportedUnits = record.target.capabilities.filter((capability) => capability.startsWith("input.scroll.line.")
+        || capability.startsWith("input.scroll.page."));
+      if (supportedUnits.length) return `No input was sent. This exact app target advertises ${supportedUnits.join(", ")}; choose an appropriate supported scroll unit and re-observe before continuing.`;
+    }
+    return undefined;
+  }
+
   function semanticScroll(record: TargetRecord, action: Extract<ComputerUseAction, { kind: "scroll" }>):
     Extract<TaskStageAction, { kind: "scroll_element" }> | undefined {
     if (record.context.kind !== "desktop" || record.context.view !== "app" || action.at?.kind !== "element"
@@ -2170,8 +2208,9 @@ export function registerComputerUseTools(server: McpServer, deps: ComputerUseMcp
         return refreshStaleTarget(action, identity, record, authToken, timing, preflightError);
       }
       return refusal(action, action.targetId, "unsupported-target-action", preflightError, "refresh-target",
-        /does not support/i.test(preflightError)
-          ? "No input was sent. Re-observe the same target and inspect its current capabilities. If the requested operation is unavailable, consider another currently supported interaction on the observed target, such as an equivalent control or a keyboard action when the target is confirmed focused. Do not repeat an unsupported action or guess coordinates; report the capability gap if no safe alternative is evidenced."
+        /(?:does not support|does not advertise|not observed to support|currently exposes|supports at most)/i.test(preflightError)
+          ? capabilityAlternativeGuidance(record, action)
+            ?? "No input was sent. Re-observe the same target and inspect current capabilities. Check for an equivalent observed control or supported keyboard route before giving up; use a keyboard route only after confirming the exact target and focus, and do not change replace/append or commit semantics."
           : undefined);
     }
     const selection = timing.measureSync("routingMs", () => selectComputerUseRoute({
@@ -2205,7 +2244,8 @@ export function registerComputerUseTools(server: McpServer, deps: ComputerUseMcp
         : selection.code === "owner-input-lease-required"
           ? "Check for an advertised semantic action on an exact control. Request a foreground lease only if the owner allows foreground input."
           : selection.code === "unsupported-target-capability" || selection.code === "no-compatible-route"
-            ? "The action was not dispatched. Re-observe and consider another currently advertised control or a keyboard interaction on a confirmed focused target; proceed only when fresh evidence supports that alternative."
+            ? capabilityAlternativeGuidance(record, action)
+              ?? "The action was not dispatched. Re-observe and check for an equivalent currently advertised control or a supported keyboard route; proceed only when fresh evidence identifies the intended target and confirms focus."
             : undefined;
       return refusal(action, action.targetId, selection.code, `${detail}${nextRoute}`, preDispatchRetry(selection.code), nextStep);
     }
