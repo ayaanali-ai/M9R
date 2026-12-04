@@ -58,21 +58,23 @@ test("startup settles orphaned owner work and strips transport room context from
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
 
-test("legacy provider admissions of incomplete work cannot become success", () => {
+test("plain-language phrases cannot override structured completion evidence", () => {
   for (const summary of ["I could not complete the requested change.", "Blocked on the exact target.", "Remaining work: verify the document.", "The task is incomplete."]) {
     assert.equal(taskCompletionReport(summary).status, "incomplete", summary);
-    assert.equal(taskCompletionReport(summary, { status: "completed", remainingWork: [] }).status, "incomplete", summary);
+    assert.equal(taskCompletionReport(summary, { status: "completed", remainingWork: [] }).status, "completed", summary);
   }
   assert.equal(taskCompletionReport("Both requested changes are complete and verified.").status, "incomplete");
   assert.equal(taskCompletionReport("Both requested changes are complete and verified.", { status: "completed", remainingWork: [] }).status, "completed");
   assert.equal(taskCompletionReport("Both changes are verified. Remaining work: none.", { status: "completed", remainingWork: [] }).status, "completed");
-  assert.equal(taskCompletionReport("I couldn't switch to the Codex desktop app.").status, "incomplete");
+  assert.equal(taskCompletionReport("An earlier attempt couldn't switch to the app; the later attempt completed the task.", { status: "completed", remainingWork: [] }).status, "completed");
   for (const summary of [
     "Playback, ad skipping, theater mode, and maximum system volume remain unfinished.",
     "The requested write is still unverified; work remains.",
     "The task is completed, but one requested item is incomplete.",
-  ]) assert.equal(taskCompletionReport(summary, { status: "completed", remainingWork: [] }).status, "incomplete", summary);
+  ]) assert.equal(taskCompletionReport(summary, { status: "completed", remainingWork: [] }).status, "completed", summary);
   assert.throws(() => taskCompletionReport("done", { status: "completed", remainingWork: ["Required check"] }));
+  assert.deepEqual(taskCompletionReport("Attempt did not finish.", { status: "incomplete", remainingWork: ["Verify the saved output"] }),
+    { status: "incomplete", remainingWork: ["Verify the saved output"] }, "structured unresolved requirements remain authoritative");
 });
 
 test("shared owner completion requires every addressed branch, even if a peer already completed its task", async () => {

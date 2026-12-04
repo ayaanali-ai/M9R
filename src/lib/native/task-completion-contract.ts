@@ -7,21 +7,14 @@ export const taskCompletionReportSchema = z.object({
   "Completed work cannot have remaining requirements.");
 export type TaskCompletionReport = z.infer<typeof taskCompletionReportSchema>;
 
-/** Older adapters report plain text. An explicit admission of unfinished work
- * must never become a completed task just because the provider turn ended. */
-export function taskCompletionReport(summary: string, report?: TaskCompletionReport): TaskCompletionReport {
+/** A structured remaining-work report is the source of truth. Plain text may
+ * contain stale or quoted failure language from an earlier attempt, so it
+ * cannot downgrade a later structured completion report. */
+export function taskCompletionReport(_summary: string, report?: TaskCompletionReport): TaskCompletionReport {
   const parsed = report ? taskCompletionReportSchema.parse(report) : undefined;
-  // Structured status cannot override an explicit admission in the same result
-  // that required work remains. This catches contradictory reports such as
-  // “completed” followed by “playback and volume remain unfinished.”
-  const currentClaims = summary.replace(/\b(?:no|without) (?:remaining|unfinished) work\b/gi, "")
-    .replace(/\bremaining work:\s*(?:none\b|nothing\b|n\/a\b|0\b)/gi, "");
-  const incomplete = /\b(?:task (?:is |remains )?(?:incomplete|unfinished)|not (?:yet )?completed|could(?:n't| not) (?:finish|complete|verify|access)|(?:unable|not able) to (?:finish|complete|verify|access)|blocked (?:by|on|because)|still (?:need|needs|have) to|(?:remain|remains|are|is) (?:unfinished|incomplete|unverified)|work remains|remaining work|unfinished work)\b/i.test(currentClaims);
-  if (parsed && parsed.status === "incomplete") return parsed;
-  if (parsed && !incomplete) return parsed;
-  if (incomplete) return {
-    status: "incomplete", remainingWork: [summary.slice(0, 1_000)],
-  };
+  if (parsed) return parsed;
+  // Plain-text-only providers cannot identify which owner requirements remain.
+  // Keep the result uncompleted rather than infer state from substring matches.
   return {
     status: "incomplete",
     remainingWork: ["No structured completion report was received. Verify the remaining requirements and report through m9r_result."],

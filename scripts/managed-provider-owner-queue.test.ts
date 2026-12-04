@@ -492,18 +492,21 @@ test("computer-use refusals cannot look like clean completion or block a later t
         start: async () => ({ connectionId: profile.connectionId, generation: 1 }),
         send: async function* (task) {
           yield { kind: "accepted" };
-          if (task.taskId === "T1") {
-            yield { kind: "tool", name: "m9r_computer_action" };
-            const now = new Date();
-            store.recordStageTiming("T1", { phase: "action", startedAt: now.toISOString(), endedAt: now.toISOString(),
-              durationMs: 0, status: "error", detail: "computer-use: dispatch=not-dispatched; effect=not-checked; code=desktop-input-not-dispatched" });
-            await store.flushStageTiming();
-            await store.recordTaskResult(context.token, "T1", "Calculated 177 × 83 = 14,691.", { status: "completed", remainingWork: [] });
-            yield { kind: "result", text: "Calculated 177 × 83 = 14,691.", isError: false };
-            return;
+          yield { kind: "tool", name: "m9r_computer_action" };
+          const failedAt = new Date();
+          store.recordStageTiming(task.taskId, { phase: "action", startedAt: failedAt.toISOString(), endedAt: failedAt.toISOString(),
+            durationMs: 0, status: "error", operationId: `${task.taskId}-failed`,
+            detail: "computer-use: dispatch=not-dispatched; effect=not-checked; code=desktop-input-not-dispatched" });
+          if (task.taskId === "T2") {
+            const recoveredAt = new Date(failedAt.getTime() + 1);
+            store.recordStageTiming(task.taskId, { phase: "action", startedAt: recoveredAt.toISOString(), endedAt: recoveredAt.toISOString(),
+              durationMs: 0, status: "ok", operationId: `${task.taskId}-recovered`, detail: "later action succeeded" });
           }
-          await store.recordTaskResult(context.token, task.taskId, "The follow-up task is complete.", { status: "completed", remainingWork: [] });
-          yield { kind: "result", text: "The follow-up task is complete.", isError: false };
+          await store.flushStageTiming();
+          const summary = task.taskId === "T1" ? "Calculated 177 × 83 = 14,691."
+            : "An earlier attempt was refused; a later action recovered and completed the task.";
+          await store.recordTaskResult(context.token, task.taskId, summary, { status: "completed", remainingWork: [] });
+          yield { kind: "result", text: summary, isError: false };
         },
         interrupt: async () => undefined,
         cancel: async () => undefined,
@@ -539,6 +542,8 @@ test("computer-use refusals cannot look like clean completion or block a later t
     const resultEvents = events.filter((event): event is { kind: string; text?: string; completedTaskId?: string } =>
       typeof event === "object" && event !== null && (event as { kind?: string }).kind === "result");
     assert.equal(resultEvents[1]?.completedTaskId, "T2", "a clean later task still gets normal completion reporting");
+    assert.doesNotMatch(resultEvents[1]?.text ?? "", /Not verified:/,
+      "a later successful action clears an earlier same-turn action failure warning");
   } finally { await owner.shutdown(); rmSync(root, { recursive: true, force: true }); }
 });
 

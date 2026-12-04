@@ -846,16 +846,22 @@ export function createManagedProviderOwner(deps: ManagedProviderOwnerDeps): Mana
           // ledger shows an action-phase failure the agent never retried
           // successfully afterward.
           const stageErrorsByPhase = new Map<string, number>();
+          let unresolvedComputerUseActionFailures = 0;
           for (const entry of freshTask?.stageTiming ?? []) {
             if (!(Date.parse(entry.startedAt) >= turnStartedMs)) continue;
             if (entry.status === "error") {
               stageErrorsByPhase.set(entry.phase, (stageErrorsByPhase.get(entry.phase) ?? 0) + 1);
-            } else if (entry.status === "ok") stageErrorsByPhase.delete(entry.phase);
+              if (entry.phase === "action" && entry.detail?.startsWith("computer-use: ")) unresolvedComputerUseActionFailures += 1;
+            } else if (entry.status === "ok") {
+              stageErrorsByPhase.delete(entry.phase);
+              // A later successful action is concrete evidence that execution
+              // recovered. Earlier action telemetry must not keep the final
+              // result marked suspect after that recovery.
+              if (entry.phase === "action") unresolvedComputerUseActionFailures = 0;
+            }
           }
           const unresolvedStageErrorCount = [...stageErrorsByPhase.values()].reduce((sum, count) => sum + count, 0);
-          const computerUseActionFailureCount = (freshTask?.stageTiming ?? []).filter((entry) =>
-            Date.parse(entry.startedAt) >= turnStartedMs && entry.phase === "action" && entry.status === "error"
-              && entry.detail?.startsWith("computer-use: ")).length;
+          const computerUseActionFailureCount = unresolvedComputerUseActionFailures;
           // Only second-guess a claimed "completed" -- an honest "incomplete"
           // report already carries its own remainingWork, so the ledger's
           // errors are already acknowledged and need no second warning.
