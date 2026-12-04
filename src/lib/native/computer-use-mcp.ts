@@ -38,7 +38,6 @@ const MAX_PUBLIC_CONTROLS = 2_000;
 // The action response already contains one fresh post-action structure. One
 // bounded follow-up read covers controls whose UIA state lags that response;
 // repeated full-tree probes multiply latency/usage without improving safety.
-const MAX_BUTTON_EFFECT_PROBES = 1;
 const MAX_CONSECUTIVE_ACTION_FAILURES = 3;
 const MAX_TARGETS = 256;
 const MAX_ISSUED_REVISIONS_PER_TARGET = 16;
@@ -2584,7 +2583,7 @@ export function registerComputerUseTools(server: McpServer, deps: ComputerUseMcp
   }, withComputerUseTelemetry(executeComputerAction, monotonicNow, deps.recordStageTiming, "action", flushStageTiming));
 
   server.registerTool("m9r_background_buttons", {
-    description: "Optional fast path for a short sequence consisting only of exact named buttons on one already observed background app whose selected mode supports this operation. Do not choose it merely to avoid focus or use it to probe a route. If the mode/target does not fit, use a compatible action surface instead. If the first step's exact expected label is already present, it is skipped. Every dispatched step requires exact accessible effect evidence. Stops at the first unresolved step without replaying input.",
+    description: "Optional fast path for a short sequence consisting only of exact named buttons on one already observed background app whose selected mode supports this operation. Do not choose it merely to avoid focus or use it to probe a route. If the mode/target does not fit, use a compatible action surface instead. If the first step's expected state is already present, it is skipped. Each dispatched step continues only after a fresh observation that does not contradict the action; exact effect evidence is reported as verified, otherwise as observed. Stops on dispatch errors, contradictory state, or missing fresh observation without replaying input.",
     inputSchema: {
       ...(deps.authField ?? LEGACY_TOKEN_FIELD_FALLBACK),
       targetId: z.string().min(1).max(512),
@@ -2603,8 +2602,9 @@ export function registerComputerUseTools(server: McpServer, deps: ComputerUseMcp
     let completed = 0;
     let skippedFirst = false;
     let windowRef: string | undefined;
-    let lastVerified: { record: TargetRecord; expectedLabel: string } | undefined;
-    const stepChanges: Array<{ expectedLabel: string; revision: string; axDiff?: SequenceAXDiff }> = [];
+    let lastAccepted: { record: TargetRecord; expectedLabel: string; effectStatus: "observed" | "verified" } | undefined;
+    let allStepsVerified = true;
+    const stepChanges: Array<{ expectedLabel: string; revision: string; effectStatus: "observed" | "verified"; axDiff?: SequenceAXDiff }> = [];
     const delivery = boundedImageDelivery();
     let latestEvidence: { target: unknown; observation: unknown } | undefined;
     const preserveEvidence = (response: ToolResponse) => {
@@ -2648,13 +2648,6 @@ export function registerComputerUseTools(server: McpServer, deps: ComputerUseMcp
       const exactButtonEffect = { expected: step.expectedLabel, windowRef };
       const operationId = `${sequenceId}:${completed}`;
       const controls = [...record.context.controls.values()];
-      const normalizedExpected = step.expectedLabel.trim().replace(/\s+/g, " ").toLowerCase();
-      const normalizedButton = step.buttonLabel.trim().replace(/\s+/g, " ").toLowerCase();
-      const currentButtonLabels = controls.filter((control) => control.role?.toLowerCase() === "button" && typeof control.label === "string")
-        .map((control) => control.label!.trim().replace(/\s+/g, " ").toLowerCase());
-      if (normalizedExpected === normalizedButton || currentButtonLabels.includes(normalizedExpected)) {
-        return stop(`Expected evidence must describe the resulting app state, not a button label. For Calculator, use “Display is 1” after pressing “One”.`);
-      }
       const priorEffects = countButtonEffects(controls, step.expectedLabel);
       if (priorEffects > 1) return stop("The expected evidence is ambiguous in the current background app.");
       if (priorEffects === 1) {
@@ -2672,9 +2665,9 @@ export function registerComputerUseTools(server: McpServer, deps: ComputerUseMcp
         }
         skippedFirst = true;
         revision = fresh.record.target.revision;
-        lastVerified = { record: fresh.record, expectedLabel: step.expectedLabel };
+        lastAccepted = { record: fresh.record, expectedLabel: step.expectedLabel, effectStatus: "verified" };
         const axDiff = sequenceAXDiff(recordOf(fresh.observation)?.change);
-        stepChanges.push({ expectedLabel: step.expectedLabel, revision, ...(axDiff ? { axDiff } : {}) });
+        stepChanges.push({ expectedLabel: step.expectedLabel, revision, effectStatus: "verified", ...(axDiff ? { axDiff } : {}) });
         completed++;
         continue;
       }
@@ -2696,55 +2689,36 @@ export function registerComputerUseTools(server: McpServer, deps: ComputerUseMcp
         return stop("The step has no confirmed dispatch or current observation. Inspect before sending further input.", receipt);
       }
       revision = next.revision;
-      let verified = false;
-      let evidenceResponse = response;
-      for (let probe = 0; probe < MAX_BUTTON_EFFECT_PROBES; probe++) {
-        const current = records.get(targetId);
-        if (!current || current.target.revision !== revision || current.identityKey !== identityKey(identity)
-          || current.context.kind !== "desktop" || current.context.windowRef !== windowRef) break;
-        if (current.context.buttonEvidenceComplete && countButtonEffects(current.context.controls.values(), step.expectedLabel) === 1) {
-          verified = true;
-          lastVerified = { record: current, expectedLabel: step.expectedLabel };
-          break;
-        }
-        if (probe === 2) break;
-        await new Promise<void>(resolve => setTimeout(resolve, 75));
-        if (records.get(targetId) !== current) break;
-        const refreshed = await timing.measure("observationMs", () => refreshRecord(current, authToken, identity,
-          "button-effect-probe", exactButtonEffect, operationId)).catch(() => undefined);
-        if (!refreshed || refreshed.record.target.targetId !== targetId) break;
-        revision = refreshed.record.target.revision;
-        latestEvidence = { target: refreshed.record.target, observation: refreshed.observation };
-        evidenceResponse = toolResponse({ observation: refreshed.observation }, refreshed.image);
-        if (refreshed.record.context.kind === "desktop" && refreshed.record.context.buttonEvidenceComplete
-          && refreshed.record.context.windowRef === windowRef
-          && countButtonEffects(refreshed.record.context.controls.values(), step.expectedLabel) === 1) {
-          verified = true;
-          lastVerified = { record: refreshed.record, expectedLabel: step.expectedLabel };
-          break;
-        }
+      const current = records.get(targetId);
+      const receiptError = recordOf(receipt?.error);
+      const observedEffect = receipt?.effectStatus === "observed" || receipt?.effectStatus === "verified";
+      if (response.isError || receiptError || !observedEffect || !current || current.target.revision !== revision
+        || current.identityKey !== identityKey(identity) || current.context.kind !== "desktop" || current.context.windowRef !== windowRef) {
+        preserveEvidence(response);
+        return stop("The dispatch did not produce a fresh, non-contradictory observation in the same background app. Inspect before continuing.", receipt);
       }
-      if (!verified) {
-        preserveEvidence(evidenceResponse);
-        return stop("The action was sent once, but the expected change was not observed. Inspect the app before continuing.", receipt);
-      }
-      const axDiff = sequenceAXDiff(recordOf(evidenceResponse.structuredContent?.observation)?.change);
-      stepChanges.push({ expectedLabel: step.expectedLabel, revision, ...(axDiff ? { axDiff } : {}) });
+      const exactEffectVerified = current.context.buttonEvidenceComplete
+        && countButtonEffects(current.context.controls.values(), step.expectedLabel) === 1;
+      const effectStatus = exactEffectVerified ? "verified" as const : "observed" as const;
+      if (effectStatus !== "verified") allStepsVerified = false;
+      lastAccepted = { record: current, expectedLabel: step.expectedLabel, effectStatus };
+      const axDiff = sequenceAXDiff(recordOf(body?.observation)?.change);
+      stepChanges.push({ expectedLabel: step.expectedLabel, revision, effectStatus, ...(axDiff ? { axDiff } : {}) });
       latestEvidence = undefined;
       completed++;
     }
-    const verifiedRecord = lastVerified?.record;
-    if (verifiedRecord?.context.kind === "desktop") {
-      const context = verifiedRecord.context;
-      verifiedRecord.target.capabilities = capabilitiesForDesktop([...context.controls.values()], context.view,
+    const acceptedRecord = lastAccepted?.record;
+    if (acceptedRecord?.context.kind === "desktop") {
+      const context = acceptedRecord.context;
+      acceptedRecord.target.capabilities = capabilitiesForDesktop([...context.controls.values()], context.view,
         context.inputSelectionConfirmed, false, context.structureStatus);
       context.width = 0;
       context.height = 0;
       delete context.visualFrameId;
     }
-    return toolResponse({ sequence: { completed, total: steps.length, status: "verified", stepChanges, ...(skippedFirst ? { skippedFirst } : {}) },
-      ...(lastVerified ? { target: lastVerified.record.target, lastEffect: { expectedLabel: lastVerified.expectedLabel,
-        revision: lastVerified.record.target.revision } } : {}) });
+    return toolResponse({ sequence: { completed, total: steps.length, status: allStepsVerified ? "verified" : "observed", stepChanges, ...(skippedFirst ? { skippedFirst } : {}) },
+      ...(lastAccepted ? { target: lastAccepted.record.target, lastEffect: { expectedLabel: lastAccepted.expectedLabel,
+        effectStatus: lastAccepted.effectStatus, revision: lastAccepted.record.target.revision } } : {}) });
   }, monotonicNow, deps.recordStageTiming, "button-action", flushStageTiming));
   server.registerTool("m9r_computer_program", {
     description: "Use this optional path to batch a short, deterministic sequence on one exact, already-observed target when the next actions and their checks are known. It can reduce serialized model/tool turns for simple multi-step work. Do not use it when the target is ambiguous, the sequence needs human judgment, an approval boundary, or dynamic replanning; use one-off actions or another compatible surface instead. Provide a program in code. Branch on observed state and action receipts. Call observe/act sequentially; never overlap desktop mutations or probe semantic and visual routes in parallel. Keep visual fallback available when structure cannot answer the next decision. A route change is allowed only after a fresh, typed not-dispatched refusal and independent evidence that the same target supports the alternative; never replay after uncertain dispatch. Stop on ambiguity, stale revisions, uncertain dispatch/effect, or a missing expected outcome. Reuse each successful action's fresh observation; observe again only if the target changed or evidence is incomplete. Program logic uses structured evidence; MCP attachments are separately indexed by call and revision when pixels are returned.",
