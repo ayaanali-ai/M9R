@@ -147,7 +147,9 @@ not blocking it.
   to localhost; a sandbox `EACCES` is not a passing result.
 - `run-test-suite.mjs` batches named profiles with the same process isolation,
   concurrency bound and Windows argument-size bound as the full suite. It reports
-  batch and total durations. The release manifest must include every critical
+  batch and total durations. The owner-pipe ACK latency benchmark runs in its
+  own test process with test concurrency set to one, so unrelated test workers
+  cannot skew its wall-clock measurement. The release manifest must include every critical
   native test named by `NATIVE_TEST_FILES`; deleting one fails the gate.
 - Native Rust or pill changes still require the appropriate component checks.
   This workflow does not reuse or install component binaries, remove full gates,

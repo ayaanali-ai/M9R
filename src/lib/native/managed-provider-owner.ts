@@ -859,7 +859,8 @@ export function createManagedProviderOwner(deps: ManagedProviderOwnerDeps): Mana
           // Only second-guess a claimed "completed" -- an honest "incomplete"
           // report already carries its own remainingWork, so the ledger's
           // errors are already acknowledged and need no second warning.
-          const completionSuspect = kind === "owner" && !event.isError && unresolvedStageErrorCount > 0
+          const completionSuspect = kind === "owner" && !event.isError
+            && (unresolvedStageErrorCount > 0 || computerUseActionFailureCount > 0)
             && freshTask?.completion?.status === "completed";
           const advisory = freshTask?.completion?.status === "incomplete"
             // The provider's incomplete result already carries its remaining
@@ -868,9 +869,9 @@ export function createManagedProviderOwner(deps: ManagedProviderOwnerDeps): Mana
             ? ""
             : unverified ? "\n\nNot verified in the desktop app: no desktop action was observed, so this may be the model's own answer rather than a result checked in the app."
             : completionSuspect
-              ? `\n\nNot verified: ${unresolvedStageErrorCount} desktop action failure${unresolvedStageErrorCount === 1 ? "" : "s"} had no later successful retry. Check the result before relying on it.`
-              : kind === "owner" && !event.isError && computerUseActionFailureCount > 0
-                ? `\n\nNot verified: ${computerUseActionFailureCount} computer-use action${computerUseActionFailureCount === 1 ? " was" : "s were"} refused or had an uncertain effect during this turn. Check the final app state before relying on the result.`
+              ? computerUseActionFailureCount > 0
+                ? `\n\nNot verified: ${computerUseActionFailureCount} computer-use action${computerUseActionFailureCount === 1 ? " was" : "s were"} refused or had an uncertain effect during this turn. Check the final app state before relying on it.`
+                : `\n\nNot verified: ${unresolvedStageErrorCount} desktop action failure${unresolvedStageErrorCount === 1 ? "" : "s"} had no later successful retry. Check the result before relying on it.`
               : "";
           emit({ kind: "result", handle: profile.handle, provider: profile.provider,
             text: `${event.text}${advisory}`,

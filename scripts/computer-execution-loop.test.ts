@@ -432,6 +432,9 @@ test("partial desktop evidence uses its same-capture fallback and recoverable po
     const refused = await f.call("m9r_computer_action", { action });
     assert.equal(refused.result.deliveryReceipt?.delivery, "not-delivered");
     assert.equal(refused.result.error?.retry, "refresh-target");
+    const refusedActionEvidence = f.imageDelivery.find((event) => event.phase === "action" && event.status === "error");
+    assert.match(refusedActionEvidence?.detail ?? "", /computer-use: dispatch=not-dispatched; effect=not-checked/,
+      "a refused computer-use action must be recorded so a later completion cannot hide it");
     f.setFailure("none");
     const fresh = await f.call("m9r_computer_observe", { target: "app-window" });
     const success = await f.call("m9r_computer_action", { action: click(fresh.target, "desktop-click", fresh.observation.controls[0]!.ref) });

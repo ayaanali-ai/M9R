@@ -59,6 +59,7 @@ export function validateTestFileManifest(files, availableFiles) {
 export function splitTestFilesIntoBatches(files, options = {}) {
   const maxArgumentChars = options.maxArgumentChars ?? 8000;
   if (!Number.isSafeInteger(maxArgumentChars) || maxArgumentChars < 1) throw new Error("The test runner argument budget must be a positive integer.");
+  const isolatedFiles = new Set(options.isolateFiles ?? []);
 
   const validated = validateTestFileManifest(files, files);
   const batches = [];
@@ -68,6 +69,15 @@ export function splitTestFilesIntoBatches(files, options = {}) {
   for (const file of validated) {
     const argument = `./scripts/${file}`;
     if (argument.length > maxArgumentChars) throw new Error(`Test file argument exceeds the test runner argument budget: ${file}`);
+    if (isolatedFiles.has(file)) {
+      if (batch.length > 0) {
+        batches.push(batch);
+        batch = [];
+        batchChars = 0;
+      }
+      batches.push([file]);
+      continue;
+    }
     const nextChars = batchChars + argument.length + (batch.length === 0 ? 0 : 1);
     if (batch.length > 0 && nextChars > maxArgumentChars) {
       batches.push(batch);

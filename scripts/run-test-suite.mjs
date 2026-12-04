@@ -47,19 +47,23 @@ if (!files.length) throw new Error(`No test files selected for ${suite}.`);
 if (suite === "all") requireNativeReleaseCoverage(files);
 
 // All named suites use bounded process-isolated batching, like the release gate.
-const batches = splitTestFilesIntoBatches(files);
+// This file contains a wall-clock ACK benchmark. Keep it in the release gate,
+// but run it alone so unrelated test workers do not distort its latency sample.
+const isolatedPerformanceFiles = new Set(["owner-pipe.test.ts"]);
+const batches = splitTestFilesIntoBatches(files, { isolateFiles: [...isolatedPerformanceFiles] });
 const started = performance.now();
 let failedBatches = 0;
 const totals = { tests: 0, pass: 0, fail: 0, skipped: 0 };
 for (const [index, batch] of batches.entries()) {
   const batchStarted = performance.now();
-  const result = spawnSync(process.execPath, testNodeArgs(batch), {
+  const isolated = batch.length === 1 && isolatedPerformanceFiles.has(batch[0]);
+  const result = spawnSync(process.execPath, testNodeArgs(batch, isolated ? 1 : 8), {
     cwd: repoRoot, encoding: "utf8", windowsHide: true, timeout: 600_000, maxBuffer: 64 * 1024 * 1024,
   });
   const output = String(result.stdout ?? "") + "\n" + String(result.stderr ?? "");
   const summary = testSummary(output);
   for (const key of Object.keys(totals)) totals[key] += summary[key];
-  process.stdout.write(`TEST_BATCH ${index + 1}/${batches.length} suite=${suite} files=${batch.length} tests=${summary.tests} pass=${summary.pass} fail=${summary.fail} skipped=${summary.skipped} elapsedMs=${Math.round(performance.now() - batchStarted)} exit=${result.status ?? "spawn-error-or-timeout"}\n`);
+  process.stdout.write(`TEST_BATCH ${index + 1}/${batches.length} suite=${suite} files=${batch.length} isolated=${isolated} tests=${summary.tests} pass=${summary.pass} fail=${summary.fail} skipped=${summary.skipped} elapsedMs=${Math.round(performance.now() - batchStarted)} exit=${result.status ?? "spawn-error-or-timeout"}\n`);
   if (result.status !== 0 || result.error) {
     failedBatches++;
     const marker = output.lastIndexOf("✖ failing tests:");

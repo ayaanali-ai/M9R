@@ -35,6 +35,12 @@ test("test batching keeps a filename that fits exactly and rejects an oversized 
   assert.throws(() => splitTestFilesIntoBatches(["an-excessively-long-test-name.test.ts"], { maxArgumentChars: 10 }), /exceeds the test runner argument budget/);
 });
 
+test("selected timing benchmarks run in their own test process", () => {
+  assert.deepEqual(splitTestFilesIntoBatches(["one.test.ts", "owner-pipe.test.ts", "two.test.ts"], {
+    isolateFiles: ["owner-pipe.test.ts"],
+  }), [["one.test.ts"], ["owner-pipe.test.ts"], ["two.test.ts"]]);
+});
+
 test("test batching rejects unsafe or duplicate manifest entries", () => {
   assert.throws(() => splitTestFilesIntoBatches(["../outside.test.ts"]), /Invalid test file name/);
   assert.throws(() => splitTestFilesIntoBatches(["one.test.ts", "one.test.ts"]), /Duplicate test file/);

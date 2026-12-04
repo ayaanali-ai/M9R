@@ -481,14 +481,7 @@ test("a result turn with no tool calls of its own is not flagged unverified when
   } finally { await owner.shutdown(); rmSync(root, { recursive: true, force: true }); }
 });
 
-test("a task that hit an unresolved action error but still self-reports completed is flagged for the owner", async () => {
-  // Reproduces T317 directly: the agent's plan hit a real, recoverable
-  // action-phase error mid-task ("the stage click target could not be
-  // resolved"), it skipped the rest of the plan instead of retrying, then
-  // called m9r_result with completion.status "completed" anyway. Nothing in
-  // recordTaskResult checks the task's own stage ledger before accepting
-  // that -- this is the advisory signal that catches it without blocking or
-  // altering the recorded result.
+test("computer-use refusals cannot look like clean completion or block a later task", async () => {
   const root = mkdtempSync(join(tmpdir(), "m9r-owner-completion-honesty-"));
   const store = createLocalStore(root);
   const events: unknown[] = [];
@@ -497,18 +490,20 @@ test("a task that hit an unresolved action error but still self-reports complete
       const connection: ManagedProviderConnection = {
         profile,
         start: async () => ({ connectionId: profile.connectionId, generation: 1 }),
-        send: async function* () {
+        send: async function* (task) {
           yield { kind: "accepted" };
-          yield { kind: "tool", name: "m9r_computer_action" };
-          const now = new Date();
-          store.recordStageTiming("T1", { phase: "action", startedAt: now.toISOString(), endedAt: now.toISOString(),
-            durationMs: 5, status: "error", detail: "The stage click target could not be resolved from the last observation." });
-          store.recordStageTiming("T1", { phase: "launch", startedAt: now.toISOString(), endedAt: now.toISOString(),
-            durationMs: 5, status: "error", detail: "The app was not ready." });
-          store.recordStageTiming("T1", { phase: "launch", startedAt: now.toISOString(), endedAt: now.toISOString(),
-            durationMs: 5, status: "ok" });
-          store.recordTaskResult(context.token, "T1", "Drew the snowman and saved the file.", { status: "completed", remainingWork: [] });
-          yield { kind: "result", text: "Drew the snowman and saved the file.", isError: false };
+          if (task.taskId === "T1") {
+            yield { kind: "tool", name: "m9r_computer_action" };
+            const now = new Date();
+            store.recordStageTiming("T1", { phase: "action", startedAt: now.toISOString(), endedAt: now.toISOString(),
+              durationMs: 0, status: "error", detail: "computer-use: dispatch=not-dispatched; effect=not-checked; code=desktop-input-not-dispatched" });
+            await store.flushStageTiming();
+            await store.recordTaskResult(context.token, "T1", "Calculated 177 × 83 = 14,691.", { status: "completed", remainingWork: [] });
+            yield { kind: "result", text: "Calculated 177 × 83 = 14,691.", isError: false };
+            return;
+          }
+          await store.recordTaskResult(context.token, task.taskId, "The follow-up task is complete.", { status: "completed", remainingWork: [] });
+          yield { kind: "result", text: "The follow-up task is complete.", isError: false };
         },
         interrupt: async () => undefined,
         cancel: async () => undefined,
@@ -525,13 +520,25 @@ test("a task that hit an unresolved action error but still self-reports complete
       return connection;
     } });
   try {
-    assert.equal((await owner.deliver("codex", "Draw and save a snowman.")).ok, true);
+    assert.equal((await owner.deliver("codex", "Use Calculator to calculate 177 × 83.")).ok, true);
     for (let attempt = 0; attempt < 100 && store.getTask("T1")?.receipt?.state !== "completed"; attempt++) await new Promise((done) => setTimeout(done, 10));
-    const resultEvent = events.find((event): event is { kind: string; text?: string } =>
-      typeof event === "object" && event !== null && (event as { kind?: string }).kind === "result") as { text?: string } | undefined;
-    assert.ok(resultEvent, JSON.stringify(events));
-    assert.match(resultEvent!.text ?? "", /Not verified: 1 desktop action failure had no later successful retry/,
-      "a completed report with an unresolved action-phase error from this turn must carry an advisory, not be presented as a clean success");
+    const firstResult = events.find((event): event is { kind: string; text?: string; completedTaskId?: string } =>
+      typeof event === "object" && event !== null && (event as { kind?: string }).kind === "result") as { text?: string; completedTaskId?: string } | undefined;
+    assert.ok(firstResult, JSON.stringify(events));
+    assert.match(firstResult.text ?? "", /Not verified: 1 computer-use action was refused or had an uncertain effect/);
+    assert.equal(firstResult.completedTaskId, undefined, "a refused action must not be surfaced as a verified completed task");
+
+    assert.equal((await owner.deliver("codex", "Do a separate follow-up task.")).ok, true);
+    for (let attempt = 0; attempt < 100; attempt++) {
+      const resultCount = events.filter((event) => typeof event === "object" && event !== null
+        && (event as { kind?: string }).kind === "result").length;
+      if (store.getTask("T2")?.receipt?.state === "completed" && resultCount >= 2) break;
+      await new Promise((done) => setTimeout(done, 10));
+    }
+    assert.equal(store.getTask("T2")?.receipt?.state, "completed", "an action refusal in T1 must not poison the next task");
+    const resultEvents = events.filter((event): event is { kind: string; text?: string; completedTaskId?: string } =>
+      typeof event === "object" && event !== null && (event as { kind?: string }).kind === "result");
+    assert.equal(resultEvents[1]?.completedTaskId, "T2", "a clean later task still gets normal completion reporting");
   } finally { await owner.shutdown(); rmSync(root, { recursive: true, force: true }); }
 });
 
