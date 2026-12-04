@@ -1532,8 +1532,7 @@ export function createTaskDesktopStageService(input: {
         const visibleWindows = await listVisibleWindows({ includeMinimized: true });
         const matches = await matchesLaunchedWindows(visibleWindows);
         const foreground = matches.length > 1 ? await manager.currentForegroundWindow().catch(() => undefined) : undefined;
-        const selected = matches.length === 1 ? matches[0] : foreground?.visible && !foreground.minimized
-          ? matches.find((window) => window.pid === foreground.pid && BigInt(window.windowId) === BigInt(foreground.windowId)) : undefined;
+        const selected = selectTargetAppWindow(matches, foreground);
         if (!selected) {
           // "No existing window could be verified" previously gave no way to tell, after the
           // fact, whether the window really wasn't there or the identity match was just too
@@ -1548,8 +1547,7 @@ export function createTaskDesktopStageService(input: {
             appUserModelId: window.appUserModelId, processPath: window.processPath,
           })))} matchCount=${matches.length}`);
         }
-        if (!selected) throw new DesktopInputNotDispatchedError(matches.length ? `More than one existing ${appId} window matches and none is the exact foreground window. Select the intended window before retrying.`
-          : `No existing ${appId} window could be verified.`, "target-identity");
+        if (!selected) throw new DesktopInputNotDispatchedError(`No existing ${appId} window could be verified. Re-observe the available windows and confirm the requested target.`, "target-identity");
         await manager.ensureStage(name);
         launchAttempted = true;
         bindBrowserSpace(name, approved.executable, selected.pid, selected.windowId);
@@ -1834,22 +1832,25 @@ export function createTaskDesktopStageService(input: {
       // window during the later visible-only launch poll.
       const beforeLaunchWindows = await timedStagePhase(taskId, "window-inventory", operationId, () => listVisibleWindows({ includeMinimized: true }), "scope=desktop");
       const beforeTargetWindows = await timedStagePhase(taskId, "app-resolve", operationId, () => matchesLaunchedWindows(beforeLaunchWindows), "purpose=match-existing");
-      // Background mode only attaches to an existing, uniquely identified
-      // app window. It never starts or presents a new app; owner-preview is
-      // the explicit route for visible launch and target selection.
-      if (beforeTargetWindows.length !== 1) {
+      // Background mode only attaches to an exact matching app window and
+      // selects the most recently active one when several matches exist. It
+      // never starts or presents a new app; owner-preview is the explicit
+      // route for visible launch and target selection.
+      if (beforeTargetWindows.length === 0) {
         if (!selectExisting && shouldFallbackMissingBackgroundLaunch(task.goal, beforeTargetWindows.length, appId)) {
           // This is a proven pre-dispatch miss. The outer caller retries only
           // after this queue/receipt is released, preserving launch coalescing.
           throw new BackgroundLaunchTargetMissingError(
             `No existing ${appId} window matches this background request.`, "target-identity");
         }
-        const reason = beforeTargetWindows.length > 1
-          ? `More than one existing ${appId} window matches this background request. Select the exact target first.`
-          : `No existing ${appId} window matches this background request.`;
+        const reason = `No existing ${appId} window matches this background request.`;
         throw new DesktopInputNotDispatchedError(`${reason} Background mode will not open a new window. If the user did not require an existing instance or prohibit activation, retry once with operation=launch and mode=owner-preview.`, "target-identity");
       }
-      const existing = beforeTargetWindows[0]!;
+      const foreground = beforeTargetWindows.length > 1
+        ? await manager.currentForegroundWindow().catch(() => undefined)
+        : undefined;
+      const existing = selectTargetAppWindow(beforeTargetWindows, foreground);
+      if (!existing) throw new DesktopInputNotDispatchedError(`No existing ${appId} window could be selected from the current window inventory. Re-observe before retrying.`, "target-identity");
       if (!Number.isSafeInteger(existing.pid)) throw new DesktopInputNotDispatchedError(`The existing ${appId} window has no verified process identity. No new window was opened.`, "target-identity");
       authorize(token, taskId, mode);
       if (!readPolicy().controlHandles?.includes(normalizeHandle(identity.handle))) throw new Error("Stage computer control was revoked.");

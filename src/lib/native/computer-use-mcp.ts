@@ -2111,7 +2111,7 @@ export function registerComputerUseTools(server: McpServer, deps: ComputerUseMcp
       }
       return refusal(action, action.targetId, "unsupported-target-action", preflightError, "refresh-target",
         /does not support/i.test(preflightError)
-          ? "No input was sent. Re-observe the same target and select an action explicitly advertised by its current capabilities; do not retry this unsupported action."
+          ? "No input was sent. Re-observe the same target and inspect its current capabilities. If the requested operation is unavailable, consider another currently supported interaction on the observed target, such as an equivalent control or a keyboard action when the target is confirmed focused. Do not repeat an unsupported action or guess coordinates; report the capability gap if no safe alternative is evidenced."
           : undefined);
     }
     const selection = timing.measureSync("routingMs", () => selectComputerUseRoute({
@@ -2132,19 +2132,21 @@ export function registerComputerUseTools(server: McpServer, deps: ComputerUseMcp
           ? "This action requires an explicit, visible owner input lease; no shared OS input was sent. Other advertised actions on this window may have background routes."
           : selection.code === "pinned-route-unavailable"
             ? "The route pinned for this target is unavailable; the router refused to switch routes silently."
-            : selection.code === "no-compatible-route"
+              : selection.code === "no-compatible-route"
               ? "No registered adapter supports this target kind and action capability."
               : `No safe compatible route was selected (${selection.code}).`;
       const nextRoute = browserWindowFallback
         ? " Browser-page click input is unavailable. Use m9r_stage_app to select or restore the existing browser, then call m9r_computer_observe with target 'app-window' for a fresh platform-accessibility/screenshot observation; this is a new explicit route, not an automatic retry."
         : selection.code === "owner-input-lease-required"
           ? " For background-only work, select an advertised semantic action on an exact control. Foreground input requires the owner to authorize it."
-          : " Choose a target or action with an advertised capability.";
+          : " Re-observe the same target and inspect its current capabilities. If the requested operation is unavailable, consider another currently supported interaction on the observed target, such as an equivalent control or a keyboard action when focus is confirmed. Do not probe unsupported routes or guess input; report the capability gap if no safe alternative is evidenced.";
       const nextStep = browserWindowFallback
         ? "The browser click was not dispatched. Use m9r_stage_app to select or restore the existing browser, then call m9r_computer_observe for target 'app-window' and re-plan the click using its fresh exact-window observation. No automatic retry occurred."
         : selection.code === "owner-input-lease-required"
           ? "Check for an advertised semantic action on an exact control. Request a foreground lease only if the owner allows foreground input."
-          : undefined;
+          : selection.code === "unsupported-target-capability" || selection.code === "no-compatible-route"
+            ? "The action was not dispatched. Re-observe and consider another currently advertised control or a keyboard interaction on a confirmed focused target; proceed only when fresh evidence supports that alternative."
+            : undefined;
       return refusal(action, action.targetId, selection.code, `${detail}${nextRoute}`, preDispatchRetry(selection.code), nextStep);
     }
     record.pinnedRouteId = selection.routeId;

@@ -165,7 +165,7 @@ test("production desktop lifecycle retains one input stream across tasks and del
   } finally { await f.service.close(); f.cleanup(); }
 });
 
-test("owner-preview existing selection refuses ambiguous matches and presents only the exact existing HWND", async () => {
+test("owner-preview existing selection prefers the matching foreground HWND, then the topmost matching window", async () => {
   const f = await fixture(true, () => ({ executable: "notepad.exe", args: [] }));
   const first = { pid: 123, windowId: "456", title: "Notes", width: 600, height: 400, processName: "notepad.exe", zOrder: 0 };
   const second = { ...first, windowId: "789", title: "Draft", zOrder: 1 };
@@ -173,12 +173,16 @@ test("owner-preview existing selection refuses ambiguous matches and presents on
     f.setVisibleWindows([first, second]);
     f.setForegroundWindow(100, "999");
     const select = (operationId: string) => f.service.launch(f.identity.token, f.task.id, "notepad", "owner-preview", operationId, { selectExisting: true });
-    await assert.rejects(select("multiple-notepad"), /none is the exact foreground window/);
-    assert.deepEqual(f.presentedWindows, []);
+    const topmost = await select("multiple-notepad");
+    assert.equal(topmost.reused, true);
+    assert.deepEqual(f.presentedWindows, [{ pid: first.pid, windowId: first.windowId }], "without a matching foreground window, the topmost exact match is selected");
+    f.setForegroundWindow(second.pid, second.windowId);
+    await select("foreground-notepad");
+    assert.deepEqual(f.presentedWindows.at(-1), { pid: second.pid, windowId: second.windowId }, "a matching foreground window is the most recently active candidate");
     f.setVisibleWindows([{ ...second, minimized: true }]);
     const result = await select("minimized-notepad");
     assert.equal(result.reused, true);
-    assert.deepEqual(f.presentedWindows, [{ pid: second.pid, windowId: second.windowId }]);
+    assert.deepEqual(f.presentedWindows.at(-1), { pid: second.pid, windowId: second.windowId });
   } finally { await f.service.close(); f.cleanup(); }
 });
 
@@ -1154,21 +1158,26 @@ test("a session can switch background app targets without closing the previously
   } finally { f.cleanup(); }
 });
 
-test("background launch refuses to guess among multiple existing app windows", async () => {
+test("background launch selects the most recently active matching window when several exist", async () => {
   const f = await fixture(true, (root) => ({ executable: join(root, "notepad.exe"), args: [] }));
   try {
     f.setVisibleWindows([
-      { pid: 321, windowId: "789", processName: "notepad.exe", title: "first.txt - Notepad", width: 900, height: 600 },
-      { pid: 322, windowId: "790", processName: "notepad.exe", title: "second.txt - Notepad", width: 900, height: 600 },
+      { pid: 321, windowId: "789", processName: "notepad.exe", title: "first.txt - Notepad", width: 900, height: 600, zOrder: 1 },
+      { pid: 322, windowId: "790", processName: "notepad.exe", title: "second.txt - Notepad", width: 900, height: 600, zOrder: 0 },
     ]);
-    await assert.rejects(f.service.launch(f.identity.token, f.task.id, "notepad", "background", "ambiguous-target"),
-      (error) => error instanceof DesktopInputNotDispatchedError && error.code === "target-identity" && /More than one existing notepad window/.test(error.message));
-    assert.deepEqual(f.presentedWindows, [], "an ambiguous background target must not be presented or launched");
+    f.setForegroundWindow(322, "790");
+    const selected = await f.service.launch(f.identity.token, f.task.id, "notepad", "background", "ambiguous-target");
+    assert.equal(selected.reused, true);
+    assert.deepEqual(f.presentedWindows, []);
+    const registry = JSON.parse(readFileSync(join(f.root, "windows-stages.json"), "utf8")) as {
+      stages: Array<{ anchor?: { pid: number; windowId: string } | null }>;
+    };
+    assert.deepEqual(registry.stages[0]?.anchor, { pid: 322, windowId: "790" }, "the matching foreground window is selected without taking focus");
     assert.equal(Boolean(f.store.getTask(f.task.id)?.stageTiming?.some((event) => event.phase === "launch-discovery")), false,
-      "ambiguity must be resolved before process launch or new-window polling");
+      "window selection completes before process launch or new-window polling");
     const state = JSON.parse(readFileSync(join(f.root, "state.json"), "utf8")) as { stageOperations: Array<{ taskId: string }> };
-    assert.equal(state.stageOperations.some((operation) => operation.taskId === f.task.id), false,
-      "a pre-dispatch target refusal releases its receipt instead of leaving an uncertain operation");
+    assert.equal(state.stageOperations.some((operation) => operation.taskId === f.task.id), true,
+      "the selected target is recorded as a completed operation");
   } finally { f.cleanup(); }
 });
 
