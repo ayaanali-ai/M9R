@@ -874,6 +874,10 @@ function publicStageCapture(capture: Record<string, unknown>) {
  */
 export function registerComputerUseTools(server: McpServer, deps: ComputerUseMcpDeps) {
   const records = new Map<string, TargetRecord>();
+  // A returned post-action capture is useful evidence, but must not itself
+  // authorize another mutation. Require an explicit fresh observe call (or a
+  // verified postcondition) before the next action can dispatch.
+  const pendingActionReview = new Set<string>();
   const issuedTargetRevisions = new Map<string, IssuedTargetRevision[]>();
   const logicalTargets = new Map<string, string>();
   const changeBaselines = new Map<string, StoredObservationFingerprint>();
@@ -1686,6 +1690,12 @@ export function registerComputerUseTools(server: McpServer, deps: ComputerUseMcp
       && (condition.label === undefined || control.label === condition.label)) ? "verified" : "unknown";
   }
 
+  function isEffectPostcondition(condition: ComputerUsePostcondition | undefined): condition is ComputerUsePostcondition {
+    // Presence alone proves only that a control still exists; it does not prove
+    // that an input changed the UI. State predicates are usable effect checks.
+    return condition !== undefined && condition.kind !== "accessible-control-present";
+  }
+
   async function dispatchDesktop(record: TargetRecord, action: ComputerUseAction, token: string,
     observationParent: DesktopObservationParent): Promise<StageClientResult> {
     if (record.context.kind !== "desktop" || !deps.web?.taskStageAction) throw new DesktopInputNotDispatchedError("The owner-launched desktop stage broker is unavailable.");
@@ -1980,6 +1990,7 @@ export function registerComputerUseTools(server: McpServer, deps: ComputerUseMcp
       timing.bindTask(resolvedTaskId);
       const observed = await timing.measure("observationMs", () => observeDesktop({ token: authToken, identity, taskId: resolvedTaskId, mode: mode ?? "owner-preview", view: target === "app-window" ? "app" : "desktop",
         representation: resolvedRepresentation, bindForeground: bindForeground === true, resolveSelectedMode: mode === undefined && target === "app-window" }));
+      pendingActionReview.delete(`${observed.record.identityKey}\0${observed.record.scopeKey}`);
       return toolResponse({ target: observed.record.target, observation: observed.observation }, observed.image);
     } catch (error) {
       return toolResponse({ error: error instanceof Error ? error.message : "Target observation failed." }, undefined, true);
@@ -2032,6 +2043,7 @@ export function registerComputerUseTools(server: McpServer, deps: ComputerUseMcp
       recordMcpRefusal(record ? "identity-mismatch" : "target-unknown");
       return refusal(action, action.targetId, "target-not-found", "This target is unknown to the current M9R session. Observe it again in this session.", "refresh-target");
     }
+    const actionReviewKey = `${record.identityKey}\0${record.scopeKey}`;
     if (record.context.kind === "browser") {
       return refusal(action, action.targetId, "browser-route-retired", RETIRED_BROWSER_ROUTE);
     }
@@ -2048,6 +2060,11 @@ export function registerComputerUseTools(server: McpServer, deps: ComputerUseMcp
     pruneTargets(nowMs);
     if (!records.has(action.targetId) || record.target.revision !== action.targetRevision) {
       return refreshStaleTarget(action, identity, record, authToken, timing, "The action does not match the latest target revision.");
+    }
+    if (pendingActionReview.has(actionReviewKey) && action.kind !== "observe") {
+      return refusal(action, action.targetId, "post-action-review-required",
+        "The prior input was dispatched but has not been explicitly reviewed. Observe this target and verify its current state before sending another action.",
+        "refresh-target", "No input was sent. Call m9r_computer_observe for this target, inspect the fresh evidence, and then plan one new action.");
     }
     if (!Number.isSafeInteger(nowMs) || !Number.isSafeInteger(record.target.observedAt) || nowMs < record.target.observedAt) {
       return refreshStaleTarget(action, identity, record, authToken, timing, "The target observation timestamp is invalid or from the future.");
@@ -2149,6 +2166,14 @@ export function registerComputerUseTools(server: McpServer, deps: ComputerUseMcp
       }
     }
 
+    // A newer observation may arrive while the durable operation claim is
+    // being acquired. Never dispatch against the record that lost that race.
+    if (action.kind !== "observe" && (records.get(action.targetId) !== record || record.target.revision !== action.targetRevision)) {
+      if (receiptInput) { try { await deps.store.releaseComputerOperation(receiptInput); } catch { /* retain the replay barrier */ } }
+      return refreshStaleTarget(action, identity, record, authToken, timing,
+        "The target changed while the action was being prepared; no input was sent.", "surface-mutation-revision");
+    }
+
     if (action.kind === "observe") {
       try {
         const refreshed = await timing.measure("observationMs", () => record.context.kind === "browser"
@@ -2159,6 +2184,7 @@ export function registerComputerUseTools(server: McpServer, deps: ComputerUseMcp
         const effectStatus = action.postcondition
           ? timing.measureSync("verificationMs", () => verifyPostcondition(refreshed.record, action.postcondition!))
           : "observed";
+        if (!action.postcondition || effectStatus === "verified") pendingActionReview.delete(actionReviewKey);
         const result = createComputerUseResult({
           operationId: action.operationId,
           targetId: action.targetId,
@@ -2225,7 +2251,6 @@ export function registerComputerUseTools(server: McpServer, deps: ComputerUseMcp
       const capture = captureScope === "app" ? stageCapture(response) : undefined;
       const priorPopup = captureScope === "popup" ? stageCapture(response) : undefined;
       const responseMutationRevision = mutationRevisionOf(resultObject?.mutationRevision);
-      if (responseMutationRevision !== undefined) record.mutationRevision = responseMutationRevision;
       const outcome = recordOf(resultObject?.outcome);
       const nativeWindowFrame = recordOf(outcome?.windowFrame);
       const requestedWindowFrame = recordOf(nativeWindowFrame?.requested);
@@ -2286,6 +2311,19 @@ export function registerComputerUseTools(server: McpServer, deps: ComputerUseMcp
       const postconditionStatus = updated && action.postcondition
         ? timing.measureSync("verificationMs", () => verifyPostcondition(updated.record, action.postcondition!))
         : undefined;
+      const requiresActionReview = observationParent === "action"
+        && ["click", "key", "text", "text_then_enter", "drag", "scroll"].includes(action.kind);
+      const effectPostconditionStatus = isEffectPostcondition(action.postcondition) ? postconditionStatus : undefined;
+      const postActionReviewRequired = dispatchStatus !== "not-dispatched" && requiresActionReview
+        && effectPostconditionStatus !== "verified";
+      if (postActionReviewRequired) pendingActionReview.add(actionReviewKey);
+      else if (dispatchStatus === "dispatched" && effectPostconditionStatus === "verified") pendingActionReview.delete(actionReviewKey);
+      if (dispatchStatus !== "not-dispatched" && requiresActionReview && !updated) {
+        // A missing read-back must retire the old actionable revision. Keep the
+        // operation receipt for reconciliation, but require a new observation.
+        removeTarget(action.targetId);
+        pendingActionReview.add(actionReviewKey);
+      }
       const systemControl = response.ok && dispatchStatus === "dispatched" && action.kind === "system_control"
         ? systemControlEvidence(action, resultObject, now().getTime()) : undefined;
       const effectStatus: ComputerUseResult["effectStatus"] = dispatchStatus === "not-dispatched"
@@ -2293,7 +2331,7 @@ export function registerComputerUseTools(server: McpServer, deps: ComputerUseMcp
         : targetClosed && !action.postcondition ? "verified"
           : systemControl?.verification === "readback" && !action.postcondition && action.kind === "system_control"
             ? action.action === "get" ? "observed" : "verified"
-            : postconditionStatus ?? (dispatchStatus === "dispatched" && updated ? "observed" : "unknown");
+            : effectPostconditionStatus ?? (dispatchStatus === "dispatched" && updated ? "observed" : "unknown");
       const notDispatchedRetry = preDispatchRetry(response.gateCode ?? response.code ?? "desktop-action-failed");
       const partialBatch = batchOutcomeRecord?.status === "partial";
       const resultError = partialBatch
@@ -2307,6 +2345,11 @@ export function registerComputerUseTools(server: McpServer, deps: ComputerUseMcp
           ? { code: "dispatch-outcome-unknown", message: "The desktop broker did not return a conclusive dispatch receipt. Reconcile with the same operation ID before doing anything else.", retry: "same-operation-id" as const }
           : dispatchStatus === "dispatched" && !updated && !targetClosed && !systemControl
             ? { code: "post-action-observation-failed", message: "Input was dispatched, but no fresh desktop observation is available. Reconcile with the same operation ID before another input.", retry: "same-operation-id" as const }
+            : postActionReviewRequired
+              ? { code: effectPostconditionStatus === "mismatch" ? "postcondition-mismatch" : "post-action-review-required",
+                  message: effectPostconditionStatus === "mismatch" ? "The fresh desktop observation did not match the requested postcondition. Replan before any further input."
+                    : "Input was dispatched, but the supplied postcondition did not verify an effect. Inspect the fresh target in a separate observation before sending another action.",
+                  retry: "refresh-target" as const }
             : action.postcondition && effectStatus !== "verified"
               ? { code: effectStatus === "mismatch" ? "postcondition-mismatch" : "postcondition-unverified",
                   message: "The fresh desktop observation did not verify the requested postcondition.", retry: "refresh-target" as const }
@@ -2339,7 +2382,8 @@ export function registerComputerUseTools(server: McpServer, deps: ComputerUseMcp
       const verifiedButtonEffect = exactButtonEffect && updatedContext?.kind === "desktop"
         && updatedContext.buttonEvidenceComplete && updatedContext.windowRef === exactButtonEffect.windowRef
         && countButtonEffects(updatedContext.controls.values(), exactButtonEffect.expected) === 1;
-      const deliveryNeedsPixels = action.includeScreenshot === true || Boolean(resultError) || pointAction
+      const deliveryNeedsPixels = action.includeScreenshot === true
+        || Boolean(resultError && resultError.code !== "post-action-review-required") || pointAction
         || (!verifiedButtonEffect && (updatedStructure?.status !== "complete"
           || (!structuredSemanticAction && desktopContext.representation === "visual")))
         || (updatedContext?.kind === "desktop" && updatedContext.popupFrame !== undefined)
@@ -2358,6 +2402,8 @@ export function registerComputerUseTools(server: McpServer, deps: ComputerUseMcp
         ? "Text was entered, but Enter was not sent. Inspect the exact field before deciding whether to send Enter separately; do not replay this batch."
         : response.nextStep ?? (targetClosed ? "The exact window is verified closed; observe a new target before further input." : dispatchStatus === "unknown"
         ? "Reconcile with the same operation ID; do not send a second input."
+        : postActionReviewRequired
+          ? "No further input is allowed on this target until you observe and inspect its current state."
         : systemControl && !action.postcondition ? undefined
         : dispatchStatus === "dispatched" && !action.postcondition
           ? updated ? "Inspect the fresh desktop observation before reporting task success; the effect is observed, not verified." : "Reconcile with the same operation ID to obtain a fresh observation."
@@ -2378,7 +2424,7 @@ export function registerComputerUseTools(server: McpServer, deps: ComputerUseMcp
   }
 
   server.registerTool("m9r_computer_action", {
-    description: "Execute one action against an observed desktop targetId and targetRevision with a stable operationId. Element locators carry ref and snapshotId from the same observation. The extension-backed browser-tab route is retired; use M9R's native app-window tools. Select the action surface from the target's current observation, mode, and advertised capabilities; do not probe overlapping routes. Use this tool for one-off or dynamic actions. A short exact named-button sequence on a compatible already-observed background target may use m9r_background_buttons; a short mixed sequence needing branching/checkpoints may use m9r_computer_program. Neither is mandatory when the target or mode does not fit. Semantic UIA actions return fresh structured evidence and omit screenshot delivery by default; reuse it unless the target changed, evidence is incomplete, or the next decision needs pixels. Keep screenshots for incomplete structure, pixel-only surfaces, ambiguous controls, and visual effect checks. A refused action may be replanned once only when its receipt proves no dispatch and a compatible alternate capability is independently advertised; never retry an uncertain or dispatched mutation. On editable fields, use an observed element locator with kind:'text' and mode:'replace' instead of click-then-type when supported. A raw drawing surface has no semantic child controls; use a point locator grounded in a visual capture. Reuse operationId to reconcile a lost response. Background work never takes global focus. Before text input, verify the field is empty or already contains the expected value; inspect before correcting unexpected content.",
+    description: "Execute one action against an observed desktop targetId and targetRevision with a stable operationId. Element locators carry ref and snapshotId from the same observation. After any click, key, text, drag, or scroll input, make a separate m9r_computer_observe call and inspect its fresh state before another action; a dispatched receipt or action-returned capture alone does not prove the intended effect. When possible, attach a postcondition so M9R can verify it and stop on mismatch. The extension-backed browser-tab route is retired; use M9R's native app-window tools. Select the action surface from the target's current observation, mode, and advertised capabilities; do not probe overlapping routes. Use this tool for one-off or dynamic actions. A short exact named-button sequence on a compatible already-observed background target may use m9r_background_buttons; a short mixed sequence needing branching/checkpoints may use m9r_computer_program. Neither is mandatory when the target or mode does not fit. Semantic UIA actions return fresh structured evidence and omit screenshot delivery by default; keep screenshots for incomplete structure, pixel-only surfaces, ambiguous controls, and visual effect checks. A refused action may be replanned once only when its receipt proves no dispatch and a compatible alternate capability is independently advertised; never retry an uncertain or dispatched mutation. On editable fields, use an observed element locator with kind:'text' and mode:'replace' instead of click-then-type when supported. A raw drawing surface has no semantic child controls; use a point locator grounded in a visual capture. Reuse operationId to reconcile a lost response. Background work never takes global focus. Before text input, verify the field is empty or already contains the expected value; inspect before correcting unexpected content.",
     inputSchema: inputSchemas.action, outputSchema: COMPUTER_USE_OUTPUT_SCHEMA,
   }, withComputerUseTelemetry(executeComputerAction, monotonicNow, deps.recordStageTiming, "action", flushStageTiming));
 
@@ -2716,15 +2762,18 @@ export function registerComputerUseTools(server: McpServer, deps: ComputerUseMcp
       for (const record of records.values()) {
         if (record.identityKey !== identityKey(identity) || record.context.kind !== "desktop"
           || record.context.taskId !== taskId || (mode !== undefined && record.context.mode !== mode)
-          || view !== "app" || record.context.view !== "app") continue;
+          || view !== "app" || record.context.view !== "app"
+          || logicalTargets.get(record.logicalKey) !== record.target.targetId) continue;
         const control = record.context.controls.get(ref);
         if (!control) continue;
         const work = deps.resolveWorkIdentity?.(taskId);
         if (work && (record.work?.workId !== work.workId || record.work.planRevision !== work.planRevision)) break;
         if (control.stageRef) return { ref: control.stageRef, mutationRevision: record.mutationRevision, mode: record.context.mode };
-        if (kind === "click_element" && control.enabled !== false && control.rect) {
+        if (kind === "click_element" && control.enabled !== false && control.rect
+          && record.context.representation === "visual" && record.context.visualFrameId) {
           if ((expected.role !== undefined && expected.role !== control.role) || (expected.label !== undefined && expected.label !== control.label)) break;
-          return { point: { x: control.rect.x + control.rect.width / 2, y: control.rect.y + control.rect.height / 2 }, mutationRevision: record.mutationRevision, mode: record.context.mode };
+          return { point: { x: control.rect.x + control.rect.width / 2, y: control.rect.y + control.rect.height / 2 },
+            visualFrameId: record.context.visualFrameId, mutationRevision: record.mutationRevision, mode: record.context.mode };
         }
       }
       throw new DesktopInputNotDispatchedError("This structured control reference is no longer available for this task, session, and app view. Observe the app again before acting; no input was sent.");

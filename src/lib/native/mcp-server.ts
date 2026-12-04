@@ -966,6 +966,7 @@ export function createM9rMcpServer(deps: McpServerDeps): McpServer {
         { role: action.expectedRole, label: action.expectedLabel })
       : undefined;
     const translatedAction = reference?.point ? { kind: "click" as const, view: "app" as const, ...reference.point,
+      ...(reference.visualFrameId ? { visualFrameId: reference.visualFrameId } : {}),
       ...("confirmFocusForeground" in action && action.confirmFocusForeground ? { confirmFocusForeground: true } : {}) }
       : reference?.ref ? { ...action, ref: reference.ref } : action;
     const semanticAction = translatedAction.kind === "click_element" || translatedAction.kind === "replace_element"

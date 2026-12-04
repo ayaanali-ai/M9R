@@ -396,8 +396,9 @@ test("structured observation refs work in stage actions without losing native id
 test("fresh visual control references click their observed bounds without inventing a native token", async () => {
   const sent: unknown[] = [];
   const t = await setup({ web: { prepareTaskStage: async () => ({ ok: true }), taskStageAction: async (_token, _taskId, action) => {
-    if ((action as { kind: string }).kind === "capture") return { ok: true, result: { mutationRevision: 4, capture: { dataUrl: "data:image/png;base64,eA==",
-      capturedAt: new Date().toISOString(), width: 300, height: 200, controls: [{ label: "Resize and skew", role: "button", rect: { x: 20, y: 30, width: 40, height: 20 } }] } } };
+    if ((action as { kind: string }).kind === "capture") return { ok: true, result: { mutationRevision: 4, capture: { captureId: "visual-frame-1",
+      dataUrl: "data:image/png;base64,eA==", capturedAt: new Date().toISOString(), width: 300, height: 200,
+      controls: [{ label: "Resize and skew", role: "button", rect: { x: 20, y: 30, width: 40, height: 20 } }] } } };
     sent.push(action); return { ok: true };
   } } });
   try {
@@ -408,7 +409,7 @@ test("fresh visual control references click their observed bounds without invent
     const args = { token: t.codex, taskId: work.id, mode: "owner-preview", action: { kind: "click_element", view: "app", ref,
       expectedRole: "button", expectedLabel: "Resize and skew", confirmFocusForeground: true }, operationId: "resize-visual" };
     await t.call("m9r_stage_action", args);
-    assert.deepEqual(sent, [{ kind: "click", view: "app", x: 40, y: 40, confirmFocusForeground: true }]);
+    assert.deepEqual(sent, [{ kind: "click", view: "app", x: 40, y: 40, visualFrameId: "visual-frame-1", confirmFocusForeground: true }]);
     await assert.rejects(t.call("m9r_stage_action", { ...args, action: { ...args.action, expectedLabel: "Different control" } }), /structured control reference/);
     await assert.rejects(t.call("m9r_stage_action", { ...args, action: { kind: "replace_element", view: "app", ref, text: "No native field" } }), /structured control reference/);
     assert.equal(sent.length, 1);

@@ -286,6 +286,25 @@ test("post-action pixel captures are paired with a fresh accessibility structure
   } finally { f.close(); }
 });
 
+test("an input dispatch blocks further actions until the target is explicitly observed", async () => {
+  const f = await fixture(); try {
+    const observed = await f.call("m9r_computer_observe", { target: "app-window" });
+    const clickResult = await f.call("m9r_computer_action", { action: click(observed.target, "review-gate-click", observed.observation.controls[0]!.ref) });
+    assert.equal(clickResult.result.dispatchStatus, "dispatched");
+    assert.equal(clickResult.result.error?.code, "post-action-review-required", JSON.stringify(clickResult));
+    const sentAfterFirstAction = f.actionsSent.length;
+
+    const refused = await f.call("m9r_computer_action", { action: click(clickResult.target, "review-gate-refused", clickResult.observation.controls[0]!.ref) });
+    assert.equal(refused.result.dispatchStatus, "not-dispatched");
+    assert.equal(refused.result.error?.code, "post-action-review-required");
+    assert.equal(f.actionsSent.length, sentAfterFirstAction, "no follow-up input is sent before an explicit new observation");
+
+    const fresh = await f.call("m9r_computer_observe", { target: "app-window" });
+    const continued = await f.call("m9r_computer_action", { action: click(fresh.target, "review-gate-resolved", fresh.observation.controls[0]!.ref) });
+    assert.equal(continued.result.dispatchStatus, "dispatched");
+  } finally { f.close(); }
+});
+
 test("popup field clicks select the owned modal and allow subsequent popup text insertion", async () => {
   const f = await fixture(); try {
     f.showPopup();
@@ -294,7 +313,8 @@ test("popup field clicks select the owned modal and allow subsequent popup text 
       kind: "click", operationId: "save-dialog-field", targetId: observed.target.targetId, targetRevision: observed.target.revision,
       locator: { kind: "point", x: 46, y: 18, coordinateSpace: "target-local" }, targetPopup: true,
     } });
-    const freshTarget = selected.target;
+    const freshTarget = (await f.call("m9r_computer_action", { action: { kind: "observe", operationId: "save-dialog-reobserve",
+      targetId: selected.target.targetId, targetRevision: selected.target.revision } })).target;
     const entered = await f.call("m9r_computer_action", { action: {
       kind: "text", mode: "insert", text: "M9R-demo-smoke.txt", targetPopup: true,
       operationId: "save-dialog-filename", targetId: freshTarget.targetId, targetRevision: freshTarget.revision,
@@ -458,8 +478,9 @@ test("desktop actions with complete structure return a semantic change summary a
     assert.equal(([...f.actionsSent].reverse().find((item) => (item as { kind?: string }).kind === "click_element") as { captureOnSuccess?: boolean } | undefined)?.captureOnSuccess, false,
       "semantic clicks ask the native stage for structure-only proof instead of capturing and discarding a bitmap");
 
-    const nextTarget = normal.structuredContent.target;
-    const visualAction = click(nextTarget, "desktop-click-explicit-image", normal.structuredContent.observation.controls[0]!.ref);
+    const reviewed = await f.call("m9r_computer_action", { action: { kind: "observe", operationId: "desktop-click-explicit-image-review",
+      targetId: normal.structuredContent.target.targetId, targetRevision: normal.structuredContent.target.revision } });
+    const visualAction = click(reviewed.target, "desktop-click-explicit-image", reviewed.observation.controls[0]!.ref);
     visualAction.includeScreenshot = true;
     const visual = await f.callRaw("m9r_computer_action", { action: visualAction });
     assert.equal(visual.content?.some((item) => item.type === "image"), true, "the caller can request a screenshot explicitly");
@@ -484,8 +505,10 @@ test("an unverified semantic click uses fresh native keyboard focus, never a req
       const observed = await f.call("m9r_computer_observe", { target: "app-window" });
       const selected = await f.call("m9r_computer_action", { action: { ...click(observed.target, `focus-${focused}`, observed.observation.controls[0]!.ref),
         postcondition: undefined, confirmFocusForeground: !focused } });
+      const reviewed = await f.call("m9r_computer_action", { action: { kind: "observe", operationId: `focus-review-${focused}`,
+        targetId: selected.target.targetId, targetRevision: selected.target.revision } });
       const text = await f.call("m9r_computer_action", { action: { kind: "text_then_enter", operationId: `query-${focused}`,
-        targetId: selected.target.targetId, targetRevision: selected.target.revision, text: "A search query" } });
+        targetId: reviewed.target.targetId, targetRevision: reviewed.target.revision, text: "A search query" } });
       assert.equal(text.result.dispatchStatus, focused ? "dispatched" : "not-dispatched");
     }
     assert.equal(f.calls.filter(call => call.kind === "type_then_enter").length, 1);
@@ -496,7 +519,8 @@ test("desktop text-then-Enter batches require a selected exact app target and ne
   const f = await fixture(); try {
     const observed = await f.call("m9r_computer_observe", { target: "app-window" });
     const selected = await f.call("m9r_computer_action", { action: click(observed.target, "batch-select", observed.observation.controls[0]!.ref) });
-    const target = selected.target;
+    const target = (await f.call("m9r_computer_action", { action: { kind: "observe", operationId: "batch-select-review",
+      targetId: selected.target.targetId, targetRevision: selected.target.revision } })).target;
     const action = { kind: "text_then_enter", operationId: "text-enter-once", targetId: target.targetId, targetRevision: target.revision, text: "bounded query" };
     const completed = await f.call("m9r_computer_action", { action });
     assert.equal(completed.result.dispatchStatus, "dispatched");
@@ -506,8 +530,10 @@ test("desktop text-then-Enter batches require a selected exact app target and ne
 
     const after = await f.call("m9r_computer_observe", { target: "app-window" });
     const selectedAgain = await f.call("m9r_computer_action", { action: click(after.target, "batch-select-no-submit", after.observation.controls[0]!.ref) });
-    const noSubmitAction = { kind: "text_then_enter", operationId: "text-enter-forbidden", targetId: selectedAgain.target.targetId,
-      targetRevision: selectedAgain.target.revision, text: "must stay local", intent: { mode: "prepare", allowAdvance: false, allowSubmit: false } };
+    const selectedAgainReviewed = await f.call("m9r_computer_action", { action: { kind: "observe", operationId: "batch-select-no-submit-review",
+      targetId: selectedAgain.target.targetId, targetRevision: selectedAgain.target.revision } });
+    const noSubmitAction = { kind: "text_then_enter", operationId: "text-enter-forbidden", targetId: selectedAgainReviewed.target.targetId,
+      targetRevision: selectedAgainReviewed.target.revision, text: "must stay local", intent: { mode: "prepare", allowAdvance: false, allowSubmit: false } };
     const beforeForbidden = f.calls.filter((call) => call.kind === "type_then_enter").length;
     const refused = await f.call("m9r_computer_action", { action: noSubmitAction });
     assert.equal(refused.result.dispatchStatus, "not-dispatched");
@@ -516,8 +542,10 @@ test("desktop text-then-Enter batches require a selected exact app target and ne
 
     const fresh = await f.call("m9r_computer_observe", { target: "app-window" });
     const selectedPartial = await f.call("m9r_computer_action", { action: click(fresh.target, "batch-select-partial", fresh.observation.controls[0]!.ref) });
-    const partialAction = { kind: "text_then_enter", operationId: "text-enter-partial", targetId: selectedPartial.target.targetId,
-      targetRevision: selectedPartial.target.revision, text: "already inserted" };
+    const selectedPartialReviewed = await f.call("m9r_computer_action", { action: { kind: "observe", operationId: "batch-select-partial-review",
+      targetId: selectedPartial.target.targetId, targetRevision: selectedPartial.target.revision } });
+    const partialAction = { kind: "text_then_enter", operationId: "text-enter-partial", targetId: selectedPartialReviewed.target.targetId,
+      targetRevision: selectedPartialReviewed.target.revision, text: "already inserted" };
     f.setBatchFailure("partial");
     const partial = await f.call("m9r_computer_action", { action: partialAction });
     assert.equal(partial.result.dispatchStatus, "dispatched", "the text step was delivered");
