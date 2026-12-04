@@ -1,5 +1,11 @@
 import type { ComputerUseResult } from "./computer-use-contract";
 
+export function isOrdinaryReversibleAction(action: { kind: string; intent?: { allowSubmit?: boolean; allowNavigationCommit?: boolean } }): boolean {
+  return ["click", "key", "text", "drag", "scroll"].includes(action.kind)
+    && action.kind !== "text_then_enter"
+    && action.intent?.allowSubmit !== true && action.intent?.allowNavigationCommit !== true;
+}
+
 /**
  * Classify whether a dispatched, ordinary action has enough current evidence
  * to let the caller continue. Observation is deliberately weaker than proof:

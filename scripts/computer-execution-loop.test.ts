@@ -330,6 +330,19 @@ test("a button click still enforces an explicit effect postcondition", async () 
   } finally { f.close(); }
 });
 
+test("an unsupported optional postcondition is reported as observed when dispatch and fresh state are available", async () => {
+  const f = await fixture(); try {
+    const observed = await f.call("m9r_computer_observe", { target: "app-window" });
+    const result = await f.call("m9r_computer_action", { action: {
+      ...click(observed.target, "unsupported-proof-format", observed.observation.controls[0]!.ref),
+      postcondition: { kind: "visible-text-contains", text: "a browser-only text observation" },
+    } });
+    assert.equal(result.result.dispatchStatus, "dispatched");
+    assert.equal(result.result.effectStatus, "observed");
+    assert.equal(result.result.error, undefined);
+  } finally { f.close(); }
+});
+
 test("ordinary text field and toggle clicks continue from a fresh non-contradictory observation", async (t) => {
   for (const [role, action] of [["Edit", "invoke"], ["Button", "toggle"]] as const) {
     await t.test(`${role} (${action})`, async () => {

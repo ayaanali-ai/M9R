@@ -23,7 +23,7 @@ import { bindMcpTimingTask, currentMcpCallId, recordComputerUseLatency, recordMc
 import { runComputerUseProgram } from "./computer-use-program";
 import { compactObservationPayload } from "./observation-payload";
 import { observedCommitPolicyError } from "./computer-use-policy";
-import { ordinaryActionEffectStatus, ordinaryActionMayContinue } from "./action-evidence";
+import { isOrdinaryReversibleAction, ordinaryActionEffectStatus, ordinaryActionMayContinue } from "./action-evidence";
 import type { WorkflowPreferenceLedger } from "./workflow-preferences";
 import type { ObservationModalityLedger } from "./observation-modality-ledger";
 import { requestedActionDelivery, selectActionDelivery, selectComputerUseRoute, type ComputerUseRouteDescriptor } from "./computer-use-router";
@@ -1465,6 +1465,7 @@ export function registerComputerUseTools(server: McpServer, deps: ComputerUseMcp
   }
 
   function actionPreflight(record: TargetRecord, action: ComputerUseAction): string | undefined {
+    const ordinaryReversibleAction = isOrdinaryReversibleAction(action);
     if ((action.kind === "click" || action.kind === "key" || action.kind === "text") && action.targetPopup
       && (record.context.kind !== "desktop" || !record.context.popupFrame)) {
       return "Popup input requires a fresh visual observation showing exactly one owned dialog. No input was sent.";
@@ -1507,10 +1508,12 @@ export function registerComputerUseTools(server: McpServer, deps: ComputerUseMcp
         ? undefined
         : "Standalone focus is available only for one exact observed app window; browser tabs and desktop-wide views have no bounded OS focus target.";
     }
-    if (action.postcondition && !["accessible-control-present", "accessible-control-selected"].includes(action.postcondition.kind) && record.context.kind !== "browser") {
+    if (action.postcondition && !ordinaryReversibleAction
+      && !["accessible-control-present", "accessible-control-selected"].includes(action.postcondition.kind) && record.context.kind !== "browser") {
       return `The ${action.postcondition.kind} postcondition requires a browser-tab observation.`;
     }
-    if (action.postcondition?.kind === "accessible-control-present" && record.context.kind === "desktop" && record.context.controls.size === 0) {
+    if (!ordinaryReversibleAction && action.postcondition?.kind === "accessible-control-present"
+      && record.context.kind === "desktop" && record.context.controls.size === 0) {
       return "This desktop target did not expose accessible controls, so the requested postcondition cannot be verified; no action was sent.";
     }
     if (action.kind === "click") {
@@ -2391,9 +2394,7 @@ export function registerComputerUseTools(server: McpServer, deps: ComputerUseMcp
         && refreshedContext.windowRef === desktopContext.windowRef
         && [...refreshedContext.controls.values()].some((control) =>
           control.stageRef === actionControl.stageRef && isEnabledPushButton(control));
-      const ordinaryReversibleAction = ["click", "key", "text", "drag", "scroll"].includes(action.kind)
-        && action.kind !== "text_then_enter"
-        && action.intent?.allowSubmit !== true && action.intent?.allowNavigationCommit !== true;
+      const ordinaryReversibleAction = isOrdinaryReversibleAction(action);
       const ordinaryContinuation = ordinaryReversibleAction && ordinaryActionMayContinue({
         dispatchStatus, responseOk: response.ok, hasFreshObservation: Boolean(updated),
         contradiction: postconditionStatus === "mismatch" || actionControlContradicted, approvalGated,
