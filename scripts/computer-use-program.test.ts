@@ -18,6 +18,20 @@ test("computer-use programs compose broker-scoped observations and actions", asy
   assert.deepEqual(result.value, { first: { targetId: "target-1", targetRevision: "rev-1" }, second: { ok: true } });
 });
 
+test("program continuation receives the action and accepts a fresh observed receipt without a postcondition", async () => {
+  let continuedAction: Record<string, unknown> | undefined;
+  const result = await runComputerUseProgram({ code: `return await m9r.act({ kind: "click", targetRevision: "rev-1" });` }, {
+    async observe() { return {}; },
+    async act() { return { result: { dispatchStatus: "dispatched", effectStatus: "observed" },
+      target: { targetId: "target-1", revision: "rev-2" }, observation: { controls: [] } }; },
+    actionCanContinue(_receipt, action) { continuedAction = action; return true; },
+    async sleep() {},
+  });
+  assert.deepEqual(JSON.parse(JSON.stringify(continuedAction)), { kind: "click", targetRevision: "rev-1" });
+  assert.deepEqual(result.value, { result: { dispatchStatus: "dispatched", effectStatus: "observed" },
+    target: { targetId: "target-1", revision: "rev-2" }, observation: { controls: [] } });
+});
+
 test("computer-use programs enforce a bounded call budget", async () => {
   await assert.rejects(
     runComputerUseProgram({ maxCalls: 1, code: `await m9r.observe({ target: "desktop" }); await m9r.observe({ target: "desktop" });` }, {

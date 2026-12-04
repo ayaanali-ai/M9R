@@ -13,7 +13,7 @@ export interface ComputerUseProgramApi {
   observe(input: Record<string, unknown>): Promise<unknown>;
   act(input: Record<string, unknown>, deadline: { signal: AbortSignal; expiresAt: number }): Promise<unknown>;
   sleep(ms: number): Promise<void>;
-  actionCanContinue?(result: unknown): boolean;
+  actionCanContinue?(result: unknown, action: Record<string, unknown>): boolean;
 }
 
 export interface ComputerUseProgramInput {
@@ -129,7 +129,7 @@ export async function runComputerUseProgram(input: ComputerUseProgramInput, api:
       const result = await api.act(value, deadline);
       // Return the receipt to the awaiting branch for inspection, while
       // closing both queued and future capabilities before any more input.
-      if (api.actionCanContinue?.(result) === false && !closed) {
+      if (api.actionCanContinue?.(result, value) === false && !closed) {
         capabilityFailure = { error: new Error("An action did not confirm safe continuation. The program was closed. Inspect its receipt.") };
         closed = true;
       }

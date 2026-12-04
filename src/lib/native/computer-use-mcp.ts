@@ -2787,9 +2787,25 @@ export function registerComputerUseTools(server: McpServer, deps: ComputerUseMcp
           lastActionReceipt = result;
           return { ...body, result, target: body.target ?? null, observation: body.observation ?? null };
         },
-        actionCanContinue: (value) => {
-          const result = recordOf(recordOf(value)?.result);
-          return !result?.error && result?.dispatchStatus === "dispatched"
+        actionCanContinue: (value, actionValue) => {
+          const body = recordOf(value);
+          const result = recordOf(body?.result);
+          const action = recordOf(actionValue);
+          if (!result || result.error) return false;
+          if (action && isOrdinaryReversibleAction({ kind: String(action.kind ?? ""), intent: recordOf(action.intent) })) {
+            const target = recordOf(body?.target);
+            const observation = recordOf(body?.observation);
+            const effectObservation = recordOf(result.observation);
+            return ordinaryActionMayContinue({
+              dispatchStatus: result.dispatchStatus as ComputerUseResult["dispatchStatus"],
+              responseOk: true,
+              hasFreshObservation: Boolean(target && observation && typeof target.revision === "string"
+                && typeof target.targetId === "string" && effectObservation?.revision === target.revision),
+              contradiction: result.effectStatus === "mismatch",
+              approvalGated: result.approvalGated === true,
+            });
+          }
+          return result.dispatchStatus === "dispatched"
             && (result.effectStatus === "observed" || result.effectStatus === "verified");
         },
         sleep: async (ms) => { await new Promise<void>((resolve) => setTimeout(resolve, ms)); },
