@@ -209,6 +209,7 @@ interface BrowserElement {
 interface DesktopControl {
   ref: string;
   stageRef?: string;
+  stableIdentity?: string;
   parentRef?: string;
   depth?: number;
   role?: string;
@@ -265,6 +266,9 @@ interface IssuedTargetRevision {
   windowRef?: string;
   issuingCallId?: string;
   supersedingCallId?: string;
+  /** Bounded locator-to-identity map retained only for safe stale-reference rebasing. */
+  controlIdentities?: Map<string, string>;
+  mutationRevision?: number;
 }
 
 type FingerprintCompleteness = "complete" | "partial" | "unavailable";
@@ -960,6 +964,9 @@ export function registerComputerUseTools(server: McpServer, deps: ComputerUseMcp
       revisions.push({ revision: previous.target.revision, fingerprintHash: previous.fingerprintHash,
         completeness: previous.fingerprintCompleteness, taskId: context.taskId, kind: context.kind,
         issuingCallId: previous.issuingCallId, supersedingCallId: issuingCallId,
+        ...(previous.context.kind === "desktop" ? { controlIdentities: new Map([...previous.context.controls]
+          .flatMap(([ref, control]) => control.stableIdentity ? [[ref, control.stableIdentity] as const] : [])),
+          ...(previous.mutationRevision === undefined ? {} : { mutationRevision: previous.mutationRevision }) } : {}),
         ...(context.kind === "desktop" ? { view: context.view, mode: context.mode, ...(context.windowRef ? { windowRef: context.windowRef } : {}) } : {}) });
       if (revisions.length > MAX_ISSUED_REVISIONS_PER_TARGET) revisions.splice(0, revisions.length - MAX_ISSUED_REVISIONS_PER_TARGET);
       issuedTargetRevisions.set(targetId, revisions);
@@ -1188,6 +1195,8 @@ export function registerComputerUseTools(server: McpServer, deps: ComputerUseMcp
       controls.push({
         ref,
         stageRef: element.ref,
+        ...(typeof element.stableIdentity === "string" && /^[a-f0-9]{64}$/i.test(element.stableIdentity)
+          ? { stableIdentity: element.stableIdentity.toLowerCase() } : {}),
         ...(typeof element.parentRef === "string" && stageRefMap.has(element.parentRef) ? { parentRef: stageRefMap.get(element.parentRef)! } : {}),
         ...(Number.isSafeInteger(element.depth) && (element.depth as number) >= 0 ? { depth: element.depth as number } : {}),
         ...(typeof element.role === "string" ? { role: element.role.slice(0, 80) } : {}),
@@ -1449,6 +1458,41 @@ export function registerComputerUseTools(server: McpServer, deps: ComputerUseMcp
     if (locator.snapshotId !== record.target.revision) return "The element reference belongs to an older observation; observe the target again.";
     const elements = record.context.kind === "browser" ? record.context.elements : record.context.controls;
     return elements.has(locator.ref) ? undefined : "The element reference was not present in this target observation.";
+  }
+
+  function rebaseStaleElementAction(action: ComputerUseAction, record: TargetRecord): ComputerUseAction | undefined {
+    if (record.context.kind !== "desktop" || record.context.view !== "app") return undefined;
+    const locators: ComputerUseLocator[] = action.kind === "click" ? [action.locator]
+      : action.kind === "text" && action.mode === "replace" && action.locator ? [action.locator]
+        : action.kind === "scroll" && action.at ? [action.at]
+          : action.kind === "drag" ? [action.from, action.to] : [];
+    if (!locators.length || locators.some((locator) => locator.kind !== "element")) return undefined;
+    const historical = issuedTargetRevisions.get(record.target.targetId)?.find((item) => item.revision === action.targetRevision);
+    if (!historical || historical.taskId !== record.context.taskId || historical.kind !== "desktop"
+      || historical.view !== record.context.view || historical.mode !== record.context.mode
+      || !historical.windowRef || historical.windowRef !== record.context.windowRef
+      || historical.mutationRevision !== record.mutationRevision || !historical.controlIdentities) return undefined;
+    const currentRefs: string[] = [];
+    for (const locator of locators) {
+      if (locator.kind !== "element" || locator.snapshotId !== action.targetRevision) return undefined;
+      const stableIdentity = historical.controlIdentities.get(locator.ref);
+      if (!stableIdentity) return undefined;
+      const matches = [...record.context.controls.values()].filter((control) => control.stableIdentity === stableIdentity);
+      if (matches.length !== 1 || matches[0]!.enabled !== true || !matches[0]!.stageRef) return undefined;
+      currentRefs.push(matches[0]!.ref);
+    }
+    let index = 0;
+    const update = (locator: ComputerUseLocator): ComputerUseLocator => {
+      if (locator.kind !== "element") return locator;
+      return { ...locator, ref: currentRefs[index++]!, snapshotId: record.target.revision };
+    };
+    if (action.kind === "click") return { ...action, targetRevision: record.target.revision, locator: update(action.locator) };
+    if (action.kind === "text" && action.mode === "replace" && action.locator) {
+      return { ...action, targetRevision: record.target.revision, locator: update(action.locator) };
+    }
+    if (action.kind === "scroll" && action.at) return { ...action, targetRevision: record.target.revision, at: update(action.at) };
+    if (action.kind === "drag") return { ...action, targetRevision: record.target.revision, from: update(action.from), to: update(action.to) };
+    return undefined;
   }
 
   function semanticScroll(record: TargetRecord, action: Extract<ComputerUseAction, { kind: "scroll" }>):
@@ -2104,8 +2148,14 @@ export function registerComputerUseTools(server: McpServer, deps: ComputerUseMcp
     }
     const nowMs = now().getTime();
     pruneTargets(nowMs);
-    if (!records.has(action.targetId) || record.target.revision !== action.targetRevision) {
-      return refreshStaleTarget(action, identity, record, authToken, timing, "The action does not match the latest target revision.");
+    if (!records.has(action.targetId)) {
+      return refreshStaleTarget(action, identity, record, authToken, timing, "The action target is no longer current.");
+    }
+    if (record.target.revision !== action.targetRevision) {
+      const rebased = rebaseStaleElementAction(action, record);
+      if (!rebased) return refreshStaleTarget(action, identity, record, authToken, timing,
+        "The action's control could not be uniquely re-resolved as the same enabled control in the same task, window, and mutation epoch.");
+      action = rebased;
     }
     if (pendingActionReview.has(actionReviewKey) && action.kind !== "observe") {
       return refusal(action, action.targetId, "post-action-review-required",

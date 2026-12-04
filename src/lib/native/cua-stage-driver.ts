@@ -20,6 +20,7 @@ import { nativeDocumentAncestor, nativeValueControlRegion, sameNativeControlEpoc
 import { createAgentCursorOverlayHost, type AgentCursorOverlayHost } from "./agent-cursor-overlay-host";
 
 const CUA_PACKAGE = "@trycua/cua-driver";
+const nativeControlIdentitySalt = randomUUID();
 const PUBLIC_CURSOR_LABEL_MAX_LENGTH = 28;
 const MAX_IMAGE_DIMENSION = 2048;
 // Keep the base64 JSON response comfortably below the native pill's 4 MiB stdout cap.
@@ -249,6 +250,8 @@ export interface CuaStageStructure {
   windowTitle?: string;
   elements: Array<{
     ref: string;
+    /** Opaque, process/window-scoped UIA identity for safe re-resolution across snapshots. */
+    stableIdentity?: string;
     parentRef?: string;
     childrenTruncated?: true;
     depth?: number;
@@ -2164,7 +2167,10 @@ async function driverInputAction(name: string, args: Record<string, unknown>, fa
         ...(stage.appId ? { appName: win32.basename(stage.appId) } : {}),
         ...(stage.roomWindowId ? { windowRef: stage.roomWindowId } : {}),
         elements: elements.map(({ native, mapped, resolvedLabel, labelSource }) => ({
-          ref: native.ref, depth: native.depth, role: native.role, label: resolvedLabel ?? "", labelSource, enabled: native.enabled, focused: native.focused,
+          ref: native.ref,
+          ...(native.runtimeId?.length && anchor.processGeneration ? { stableIdentity: createHash("sha256")
+            .update(`${nativeControlIdentitySalt}\0${anchor.processGeneration}\0${pid}\0${windowId}\0${JSON.stringify(native.runtimeId)}`).digest("hex") } : {}),
+          depth: native.depth, role: native.role, label: resolvedLabel ?? "", labelSource, enabled: native.enabled, focused: native.focused,
           ...(mapped.parentIndex !== undefined && refs.has(mapped.parentIndex) ? { parentRef: refs.get(mapped.parentIndex)! } : {}),
           ...(native.childrenTruncated ? { childrenTruncated: true } : {}),
           ...(typeof native.selected === "boolean" ? { selected: native.selected } : {}),

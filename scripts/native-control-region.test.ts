@@ -22,6 +22,12 @@ test("RuntimeId is a live epoch, while the canonical semantic region survives a 
   assert.equal(sameNativeControlEpoch(observed, recreated), false);
   assert.equal(sameNativeControlEpoch(observed, { ...observed, path: [3], ref: "new-snapshot" }), true);
 });
+test("a stable RuntimeId survives a changed UIA label, role, and path across snapshots", () => {
+  const observed = field("title", [0], [42, 1]);
+  const refreshed = { ...observed, ref: "snapshot-b", path: [3], role: "text", label: "Updated title" };
+  assert.equal(sameNativeControlEpoch(observed, refreshed), true);
+  assert.equal(sameNativeControlEpoch(observed, { ...refreshed, runtimeId: [42, 2] }), false);
+});
 test("partial, weak, or ambiguous control identities keep the whole-window fence", () => {
   const title = field("title", [0], [42, 1]);
   assert.equal(nativeValueControlRegion(title, [title], false), undefined);

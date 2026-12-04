@@ -26,18 +26,17 @@ export function nativeValueControlRegion(element: NativeWindowStructureElement,
 }
 
 export function sameNativeControlEpoch(observed: NativeWindowStructureElement, current: NativeWindowStructureElement): boolean {
-  const sameEpoch = observed.runtimeId?.length
-    ? JSON.stringify(observed.runtimeId) === JSON.stringify(current.runtimeId)
-    : JSON.stringify(observed.path) === JSON.stringify(current.path);
-  if (!sameEpoch || current.role !== observed.role || current.className !== observed.className
-    || current.automationId !== observed.automationId) return false;
-  // The control's display label can legitimately change (a document title's
-  // unsaved-state marker, a live counter, status text) without the control
-  // itself changing identity. A stable automationId is a stronger, non-mutable
-  // identity signal; only fall back to requiring an exact label match when no
-  // automationId is available to lean on.
-  if (observed.automationId.trim()) return true;
-  return current.label === observed.label;
+  // RuntimeId is scoped by the caller to the same process generation and exact
+  // window. When it is available, it is the identity; mutable role metadata,
+  // automation names, labels, and tree positions must not veto a same-element
+  // re-resolution. Enabled state is checked by the dispatch caller.
+  if (observed.runtimeId?.length) return JSON.stringify(observed.runtimeId) === JSON.stringify(current.runtimeId);
+  // Providers without RuntimeId have only weak evidence. Retain the full
+  // semantic/path comparison there and never pretend a mutable label is a
+  // strong identity by itself.
+  return JSON.stringify(observed.path) === JSON.stringify(current.path)
+    && current.role === observed.role && current.className === observed.className
+    && current.automationId === observed.automationId && current.label === observed.label;
 }
 
 /** The nearest exposed document owns the field even when one window hosts several documents. */

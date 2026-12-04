@@ -49,6 +49,7 @@ async function fixture() {
   let controlEnabled = true;
   let selectedState: boolean | undefined;
   let completeStructure = false;
+  let structureReadCount = 0;
   let clockMs: number | undefined;
   const imageDelivery: StageTimingEvent[] = [];
   const capture = () => ({ dataUrl: "data:image/png;base64,eA==", width: 300, height: 200, capturedAt: new Date().toISOString(),
@@ -74,11 +75,13 @@ async function fixture() {
             { ref: "uia:5", label: label ?? "Display is 127", role: "Text" },
           ] } };
       }
-      if (action.kind === "read_structure") return { ok: true, result: { status: unlabeled || completeStructure ? "complete" : "partial", capturedAt: new Date().toISOString(),
+      if (action.kind === "read_structure") return { ok: true, result: { status: unlabeled || completeStructure ? "complete" : "partial",
+        windowRef: "fixture-window", capturedAt: new Date().toISOString(),
         ...(structureCoverage ? { coverage: structureCoverage } : {}),
         ...(structureScreenRect ? { screenRect: structureScreenRect } : {}),
         ...(desktopWindows ? { scope: "desktop", windows: desktopWindows } : {}),
-        elements: [{ ref: "uia:1", label: unlabeled ? "" : observedLabel, role: controlRole ?? (nativeFocus === undefined ? "Button" : "Edit"), focused: nativeFocus,
+        elements: [{ ref: `uia:${++structureReadCount}`, stableIdentity: "a".repeat(64), label: unlabeled ? "" : observedLabel,
+          role: controlRole ?? (nativeFocus === undefined ? "Button" : "Edit"), focused: nativeFocus,
           enabled: controlEnabled, ...(selectedState === undefined ? {} : { selected: selectedState }), actions: controlActions, rect: { x: 1, y: 2, width: 50, height: 20 } }], fallbackCapture: capture() } };
       if (failure === "before") return { ok: false, error: "Owner pointer is active", dispatchState: "not-dispatched", gateCode: "foreground-lease" };
       if (failure === "uncertain") throw new Error("Response lost after input");
@@ -287,6 +290,23 @@ test("post-action pixel captures are paired with a fresh accessibility structure
     assert.equal(result.observation.controls.some((control: { label?: string }) => control.label === "Action"), true,
       "fresh semantic controls remain available for the next decision");
     assert.ok(result.observation.capture, "the refreshed tree retains its same-read screenshot fallback");
+  } finally { f.close(); }
+});
+
+test("a stale element reference rebases only to the same unique enabled control in the same window", async () => {
+  const f = await fixture(); try {
+    const observed = await f.call("m9r_computer_observe", { target: "app-window" });
+    const refreshed = await f.call("m9r_computer_action", { action: { kind: "observe", operationId: "stable-control-refresh",
+      targetId: observed.target.targetId, targetRevision: observed.target.revision } });
+    assert.notEqual(refreshed.target.revision, observed.target.revision);
+    const result = await f.call("m9r_computer_action", { action: click(observed.target, "stable-control-rebase", observed.observation.controls[0]!.ref) });
+    assert.equal(result.result.dispatchStatus, "dispatched");
+    assert.equal(result.result.error, undefined);
+    const dispatchedClick = [...f.actionsSent].reverse().find((entry) => (entry as { kind?: string }).kind === "click_element") as { ref?: string } | undefined;
+    assert.equal(dispatchedClick?.ref, "uia:2",
+      "dispatch must use the current native locator resolved from stable identity");
+    assert.notEqual(result.target.revision, observed.target.revision,
+      "the action response should carry a fresh post-dispatch observation revision");
   } finally { f.close(); }
 });
 
