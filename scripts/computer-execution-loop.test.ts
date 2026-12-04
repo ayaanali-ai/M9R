@@ -305,6 +305,33 @@ test("an input dispatch blocks further actions until the target is explicitly ob
   } finally { f.close(); }
 });
 
+test("ordinary input calls stop after repeated refusals and resume only after a verified replan", async () => {
+  const f = await fixture(); try {
+    const observed = await f.call("m9r_computer_observe", { target: "app-window" });
+    f.setFailure("before");
+    let last = observed.target;
+    for (let attempt = 1; attempt <= 3; attempt++) {
+      const refused = await f.call("m9r_computer_action", { action: click(last, `breaker-refusal-${attempt}`, observed.observation.controls[0]!.ref) });
+      assert.equal(refused.result.dispatchStatus, "not-dispatched");
+      if (refused.target) last = refused.target;
+      if (attempt === 3) assert.equal(refused.result.error?.code, "action-safety-breaker-open");
+    }
+    const callsAtBreaker = f.calls.length;
+    const blocked = await f.call("m9r_computer_action", { action: click(last, "breaker-blocked", observed.observation.controls[0]!.ref) });
+    assert.equal(blocked.result.error?.code, "action-safety-breaker-open");
+    assert.equal(f.calls.length, callsAtBreaker, "the open breaker refuses before another stage request");
+
+    f.setSelected(true);
+    const verified = await f.call("m9r_computer_action", { action: { kind: "observe", operationId: "breaker-verified-replan",
+      targetId: last.targetId, targetRevision: last.revision,
+      postcondition: { kind: "accessible-control-selected", label: "Action", selected: true } } });
+    assert.equal(verified.result.effectStatus, "verified");
+    f.setFailure("none");
+    const resumed = await f.call("m9r_computer_action", { action: click(verified.target, "breaker-resumed", verified.observation.controls[0]!.ref) });
+    assert.equal(resumed.result.dispatchStatus, "dispatched");
+  } finally { f.close(); }
+});
+
 test("popup field clicks select the owned modal and allow subsequent popup text insertion", async () => {
   const f = await fixture(); try {
     f.showPopup();
