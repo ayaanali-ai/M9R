@@ -15,7 +15,8 @@ test("health-aware native deadlines scale with recent lag and remain bounded", (
     eventLoopDelayMs: { p95: 12, max: 20 } };
   const loaded: BrokerRuntimeHealthSnapshot = { sampledAt: now, maxPollGapMs: 3_500, maxTimerDelayMs: 600,
     eventLoopDelayMs: { p95: 700, max: 1_200 } };
-  assert.equal(healthAdjustedTimeoutMs(900, healthy), 900);
+  assert.equal(healthAdjustedTimeoutMs(900, healthy), 918,
+    "20 ms of measured lag widens the base window by 2%");
   assert.equal(healthAdjustedTimeoutMs(900, loaded), 2_250, "the measured 1.5 s maximum lag produces a 2.5x ACK window");
   assert.equal(healthAdjustedTimeoutMs(15_000, loaded), 37_500);
   assert.equal(healthAdjustedTimeoutMs(30_000, { ...loaded, eventLoopDelayMs: { p95: 10_000, max: 10_000 } }), 90_000,

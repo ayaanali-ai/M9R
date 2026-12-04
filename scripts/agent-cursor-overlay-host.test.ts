@@ -11,6 +11,7 @@ import type { BrokerRuntimeHealthSnapshot } from "../src/lib/native/broker-runti
 // Without this the host's debug log falls back to the real ~/.m9r -- every run of this
 // file used to spam the developer's own live cursor-overlay-debug.log with real entries.
 const TEST_LOG_ROOT = join(tmpdir(), "m9r-test-agent-cursor-overlay-host");
+mkdirSync(TEST_LOG_ROOT, { recursive: true });
 
 function createTestOverlayHost(input: Parameters<typeof createAgentCursorOverlayHost>[0]) {
   return createAgentCursorOverlayHost({ ...input, recentBrokerHealth: () => undefined });
