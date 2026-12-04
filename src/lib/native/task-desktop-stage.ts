@@ -1167,11 +1167,12 @@ export function createTaskDesktopStageService(input: {
       // Recheck after inspection and at dequeue time: queued work cannot survive revocation.
       authorize(token, taskId, mode);
       if (!readPolicy().controlHandles?.includes(normalizeHandle(identity.handle))) throw new Error("Stage computer control was revoked.");
+      let approvalGated = false;
       if (action.kind === "click" || action.kind === "double_click" || action.kind === "right_click" || action.kind === "middle_click") {
-        await moneyGate(name, identity, { x: action.x, y: action.y, visualFrameId: action.visualFrameId }, effectiveAction.view === "app" ? "background" : mode,
+        approvalGated = await moneyGate(name, identity, { x: action.x, y: action.y, visualFrameId: action.visualFrameId }, effectiveAction.view === "app" ? "background" : mode,
           effectiveAction.view === "popup");
       } else if (action.kind === "click_element") {
-        await timedStagePhase(taskId, "approval-gate", operationId, () => moneyGate(name, identity, { ref: action.ref, expectedRole: action.expectedRole, expectedLabel: action.expectedLabel }, effectiveAction.view === "app" ? "background" : mode, false, inspected), "purpose=element-approval");
+        approvalGated = await timedStagePhase(taskId, "approval-gate", operationId, () => moneyGate(name, identity, { ref: action.ref, expectedRole: action.expectedRole, expectedLabel: action.expectedLabel }, effectiveAction.view === "app" ? "background" : mode, false, inspected), "purpose=element-approval");
       }
       // The approval wait above can outlast a revocation: recheck before anything executes.
       authorize(token, taskId, mode);
@@ -1357,15 +1358,19 @@ export function createTaskDesktopStageService(input: {
         clearInterval(cancellationPoll);
         if (activeInputs.get(name)?.controller === controller) activeInputs.delete(name);
       }
-      if (!receiptInput) return withMutationRevision(result);
+      const withApprovalGate = (value: unknown): unknown => approvalGated
+        ? { ...(value && typeof value === "object" ? value : { result: value }), approvalGated: true }
+        : value;
+      if (!receiptInput) return withMutationRevision(withApprovalGate(result));
       try {
         const settled = await timedOperationStore(taskId, operationId, "settle", () => input.store.settleStageOperation({ ...receiptInput, state: "applied" }));
         return settled
-          ? { ...(result && typeof result === "object" ? result : { result }), operationReceipt: { operationId, status: "applied", driverReturned: true }, actionExecuted: true, ...(mutationRevision === undefined ? {} : { mutationRevision }) }
-          : { ...(result && typeof result === "object" ? result : { result }), operationReceipt: { operationId, status: "uncertain", driverReturned: true }, actionExecuted: true, ...(mutationRevision === undefined ? {} : { mutationRevision }),
+          ? { ...(withApprovalGate(result) && typeof withApprovalGate(result) === "object" ? withApprovalGate(result) as Record<string, unknown> : { result: withApprovalGate(result) }), operationReceipt: { operationId, status: "applied", driverReturned: true }, actionExecuted: true, ...(mutationRevision === undefined ? {} : { mutationRevision }) }
+          : { ...(withApprovalGate(result) && typeof withApprovalGate(result) === "object" ? withApprovalGate(result) as Record<string, unknown> : { result: withApprovalGate(result) }), operationReceipt: { operationId, status: "uncertain", driverReturned: true }, actionExecuted: true, ...(mutationRevision === undefined ? {} : { mutationRevision }),
             nextStep: "The input was sent, but its receipt could not be finalized; capture and inspect before issuing another action." };
       } catch (error) {
-        return { ...(result && typeof result === "object" ? result : { result }), operationReceipt: { operationId, status: "uncertain", driverReturned: true }, actionExecuted: true, ...(mutationRevision === undefined ? {} : { mutationRevision }),
+        const approvedResult = withApprovalGate(result);
+        return { ...(approvedResult && typeof approvedResult === "object" ? approvedResult : { result: approvedResult }), operationReceipt: { operationId, status: "uncertain", driverReturned: true }, actionExecuted: true, ...(mutationRevision === undefined ? {} : { mutationRevision }),
           receiptError: error instanceof Error ? error.message.slice(0, 180) : "The durable operation receipt could not be finalized.",
           nextStep: "The input was sent; capture and inspect before issuing another action." };
       }
@@ -1399,7 +1404,7 @@ export function createTaskDesktopStageService(input: {
    */
   async function moneyGate(name: string, identity: { handle: string; sessionId: string; provider: string },
     clickTarget: { x: number; y: number; visualFrameId?: string } | { ref: string; expectedRole?: string; expectedLabel?: string }, mode: TaskStageMode,
-    popupTargeted = false, inspected?: Awaited<ReturnType<typeof manager.inspectStage>>): Promise<void> {
+    popupTargeted = false, inspected?: Awaited<ReturnType<typeof manager.inspectStage>>): Promise<boolean> {
     const described = "ref" in clickTarget
       // click_element has no coordinates at all -- it was skipping this gate
       // entirely before, a real security gap, not just a reliability one.
@@ -1415,7 +1420,7 @@ export function createTaskDesktopStageService(input: {
       "The stage click target could not be resolved from the current observation; refresh the exact app structure or capture and try again. No input was sent.",
     );
     const gate = stageClickNeedsApproval(described);
-    if (!gate.hold) return;
+    if (!gate.hold) return false;
     const approvals = input.approvals?.();
     const target = gate.label ? `“${gate.label}”` : "the unlabeled control in the exact current visual observation";
     if (!approvals) throw new DesktopInputNotDispatchedError(`This click targets ${target}, which requires owner review, and this broker has no owner approval route attached; no input was sent.`);
@@ -1430,6 +1435,7 @@ export function createTaskDesktopStageService(input: {
       timeoutMs: 55_000,
     });
     if (!approved) throw new DesktopInputNotDispatchedError(`The owner did not approve clicking ${target}; the action was not sent. Ask them to approve it in the pill, then try again.`);
+    return true;
   }
 
   async function launch(token: string, taskId: string, appId: string, requestedMode?: TaskStageMode, operationId?: string,

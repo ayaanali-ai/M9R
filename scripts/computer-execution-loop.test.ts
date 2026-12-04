@@ -330,7 +330,7 @@ test("a button click still enforces an explicit effect postcondition", async () 
   } finally { f.close(); }
 });
 
-test("text field and toggle clicks block further actions until the target is explicitly observed", async (t) => {
+test("ordinary text field and toggle clicks continue from a fresh non-contradictory observation", async (t) => {
   for (const [role, action] of [["Edit", "invoke"], ["Button", "toggle"]] as const) {
     await t.test(`${role} (${action})`, async () => {
       const f = await fixture(); try {
@@ -338,17 +338,12 @@ test("text field and toggle clicks block further actions until the target is exp
         const observed = await f.call("m9r_computer_observe", { target: "app-window" });
         const clickResult = await f.call("m9r_computer_action", { action: click(observed.target, "review-gate-click", observed.observation.controls[0]!.ref) });
         assert.equal(clickResult.result.dispatchStatus, "dispatched");
-        assert.equal(clickResult.result.error?.code, "post-action-review-required", JSON.stringify(clickResult));
-        const sentAfterFirstAction = f.actionsSent.length;
-
-        const refused = await f.call("m9r_computer_action", { action: click(clickResult.target, "review-gate-refused", clickResult.observation.controls[0]!.ref) });
-        assert.equal(refused.result.dispatchStatus, "not-dispatched");
-        assert.equal(refused.result.error?.code, "post-action-review-required");
-        assert.equal(f.actionsSent.length, sentAfterFirstAction, "no follow-up input is sent before an explicit new observation");
-
-        const fresh = await f.call("m9r_computer_observe", { target: "app-window" });
-        const continued = await f.call("m9r_computer_action", { action: click(fresh.target, "review-gate-resolved", fresh.observation.controls[0]!.ref) });
+        assert.equal(clickResult.result.effectStatus, "observed");
+        assert.equal(clickResult.result.error, undefined, JSON.stringify(clickResult));
+        const continued = await f.call("m9r_computer_action", { action: click(clickResult.target, "review-gate-resolved", clickResult.observation.controls[0]!.ref) });
         assert.equal(continued.result.dispatchStatus, "dispatched");
+        assert.equal(f.calls.filter((call) => call.kind === "click_element").length, 2,
+          "a fresh observation is enough without a control-specific postcondition recipe");
       } finally { f.close(); }
     });
   }

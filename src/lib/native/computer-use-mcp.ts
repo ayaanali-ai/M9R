@@ -23,6 +23,7 @@ import { bindMcpTimingTask, currentMcpCallId, recordComputerUseLatency, recordMc
 import { runComputerUseProgram } from "./computer-use-program";
 import { compactObservationPayload } from "./observation-payload";
 import { observedCommitPolicyError } from "./computer-use-policy";
+import { ordinaryActionEffectStatus, ordinaryActionMayContinue } from "./action-evidence";
 import type { WorkflowPreferenceLedger } from "./workflow-preferences";
 import type { ObservationModalityLedger } from "./observation-modality-ledger";
 import { requestedActionDelivery, selectActionDelivery, selectComputerUseRoute, type ComputerUseRouteDescriptor } from "./computer-use-router";
@@ -2353,18 +2354,39 @@ export function registerComputerUseTools(server: McpServer, deps: ComputerUseMcp
       const requiresActionReview = observationParent === "action"
         && ["click", "key", "text", "text_then_enter", "drag", "scroll"].includes(action.kind);
       const effectPostconditionStatus = isEffectPostcondition(action.postcondition) ? postconditionStatus : undefined;
-      const clickedControl = structuredSemanticAction && action.kind === "click" && action.locator.kind === "element"
-        ? desktopContext.controls.get(action.locator.ref) : undefined;
+      const actionControl = structuredSemanticAction && action.kind === "click" && action.locator.kind === "element"
+        ? desktopContext.controls.get(action.locator.ref)
+        : structuredSemanticAction && action.kind === "text" && action.locator?.kind === "element"
+          ? desktopContext.controls.get(action.locator.ref) : undefined;
       const refreshedContext = updated?.record.context;
+      const refreshedControls = refreshedContext?.kind === "desktop" ? [...refreshedContext.controls.values()] : [];
+      const exactActionControl = actionControl
+        ? refreshedControls.find((control) => control.stageRef === actionControl.stageRef) : undefined;
+      const labelIdentityMatches = actionControl?.role?.trim() && actionControl.label?.trim()
+        ? refreshedControls.filter((control) => control.role?.trim().toLowerCase() === actionControl.role!.trim().toLowerCase()
+          && control.label?.trim().replace(/\s+/g, " ").toLowerCase() === actionControl.label!.trim().replace(/\s+/g, " ").toLowerCase())
+        : [];
+      const actionControlStillPresent = exactActionControl ?? (labelIdentityMatches.length === 1 ? labelIdentityMatches[0] : undefined);
+      const actionControlContradicted = Boolean(actionControl && refreshedContext?.kind === "desktop"
+        && (actionControlStillPresent?.enabled === false
+          || (!actionControlStillPresent && refreshedContext.structureStatus === "complete")));
       // For a push button, successful dispatch and a fresh observation of the
       // same enabled control satisfy review. Explicit effect checks still apply.
-      const buttonReviewSatisfied = response.ok && dispatchStatus === "dispatched"
+      const approvalGated = resultObject?.approvalGated === true;
+      const buttonReviewSatisfied = response.ok && dispatchStatus === "dispatched" && !approvalGated
         && (!action.postcondition || (action.postcondition.kind === "accessible-control-present" && postconditionStatus === "verified"))
-        && isEnabledPushButton(clickedControl) && refreshedContext?.kind === "desktop"
+        && isEnabledPushButton(actionControl) && refreshedContext?.kind === "desktop"
         && refreshedContext.windowRef === desktopContext.windowRef
         && [...refreshedContext.controls.values()].some((control) =>
-          control.stageRef === clickedControl.stageRef && isEnabledPushButton(control));
-      const actionReviewSatisfied = effectPostconditionStatus === "verified" || buttonReviewSatisfied;
+          control.stageRef === actionControl.stageRef && isEnabledPushButton(control));
+      const ordinaryReversibleAction = ["click", "key", "text", "drag", "scroll"].includes(action.kind)
+        && action.kind !== "text_then_enter"
+        && action.intent?.allowSubmit !== true && action.intent?.allowNavigationCommit !== true;
+      const ordinaryContinuation = ordinaryReversibleAction && ordinaryActionMayContinue({
+        dispatchStatus, responseOk: response.ok, hasFreshObservation: Boolean(updated),
+        contradiction: postconditionStatus === "mismatch" || actionControlContradicted, approvalGated,
+      });
+      const actionReviewSatisfied = effectPostconditionStatus === "verified" || buttonReviewSatisfied || ordinaryContinuation;
       const postActionReviewRequired = dispatchStatus !== "not-dispatched" && requiresActionReview
         && !actionReviewSatisfied;
       const ordinaryDispatchRefused = dispatchStatus === "not-dispatched" && requiresActionReview;
@@ -2387,7 +2409,10 @@ export function registerComputerUseTools(server: McpServer, deps: ComputerUseMcp
       }
       const systemControl = response.ok && dispatchStatus === "dispatched" && action.kind === "system_control"
         ? systemControlEvidence(action, resultObject, now().getTime()) : undefined;
-      const effectStatus: ComputerUseResult["effectStatus"] = dispatchStatus === "not-dispatched"
+      const effectStatus: ComputerUseResult["effectStatus"] = ordinaryReversibleAction
+        ? ordinaryActionEffectStatus({ dispatchStatus, hasFreshObservation: Boolean(updated),
+          contradiction: postconditionStatus === "mismatch" || actionControlContradicted, verified: effectPostconditionStatus === "verified" })
+        : dispatchStatus === "not-dispatched"
         ? "not-checked"
         : targetClosed && !action.postcondition ? "verified"
           : systemControl?.verification === "readback" && !action.postcondition && action.kind === "system_control"
@@ -2415,7 +2440,7 @@ export function registerComputerUseTools(server: McpServer, deps: ComputerUseMcp
                   message: effectPostconditionStatus === "mismatch" ? "The fresh desktop observation did not match the requested postcondition. Replan before any further input."
                     : "Input was dispatched, but the supplied postcondition did not verify an effect. Inspect the fresh target in a separate observation before sending another action.",
                   retry: "refresh-target" as const }
-            : action.postcondition && effectStatus !== "verified"
+            : action.postcondition && effectStatus !== "verified" && !ordinaryContinuation
               ? { code: effectStatus === "mismatch" ? "postcondition-mismatch" : "postcondition-unverified",
                   message: "The fresh desktop observation did not verify the requested postcondition.", retry: "refresh-target" as const }
               : undefined;
@@ -2472,7 +2497,7 @@ export function registerComputerUseTools(server: McpServer, deps: ComputerUseMcp
         : systemControl && !action.postcondition ? undefined
         : dispatchStatus === "dispatched" && !action.postcondition
           ? updated ? "Inspect the fresh desktop observation before reporting task success; the effect is observed, not verified." : "Reconcile with the same operation ID to obtain a fresh observation."
-          : action.postcondition && effectStatus !== "verified" ? "Refresh and inspect the target; do not report success until the postcondition is verified." : undefined);
+          : action.postcondition && effectStatus !== "verified" ? "The action was observed, but its requested postcondition was not verified; do not report task completion until the effect is checked." : undefined);
       return toolResponse({ result, ...(nativePostcondition ? { nativePostcondition } : {}), ...(operationReceipt ? { operationReceipt: { status: operationReceipt.state, ...(operationReceipt.updatedAt ? { updatedAt: operationReceipt.updatedAt } : {}) } } : {}),
         ...(priorPopup ? { priorPopup: { ...publicStageCapture(priorPopup), scope: "prior-popup" } } : {}),
         ...(action.kind === "focus" || ("confirmFocusForeground" in action && action.confirmFocusForeground) ? { sharedInput: {
