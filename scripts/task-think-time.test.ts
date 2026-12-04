@@ -1,12 +1,27 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { summarizeTaskThinkTime, type StageTimingSummary } from "../src/lib/native/inbox-core";
-import { createBrokerHealthSampler } from "../src/lib/native/broker-runtime-health";
+import { createBrokerHealthSampler, healthAdjustedTimeoutMs, type BrokerRuntimeHealthSnapshot } from "../src/lib/native/broker-runtime-health";
 
 const interval = (phase: "queue_wait" | "prepare" | "action" | "input-dispatch", start: number, end: number) => ({
   phase, startedAt: new Date(Date.parse("2026-11-11T12:00:00.000Z") + start).toISOString(),
   endedAt: new Date(Date.parse("2026-11-11T12:00:00.000Z") + end).toISOString(),
   durationMs: end - start, status: "ok" as const,
+});
+
+test("health-aware native deadlines scale with recent lag and remain bounded", () => {
+  const now = Date.now();
+  const healthy: BrokerRuntimeHealthSnapshot = { sampledAt: now, maxPollGapMs: 2_000, maxTimerDelayMs: 15,
+    eventLoopDelayMs: { p95: 12, max: 20 } };
+  const loaded: BrokerRuntimeHealthSnapshot = { sampledAt: now, maxPollGapMs: 3_500, maxTimerDelayMs: 600,
+    eventLoopDelayMs: { p95: 700, max: 1_200 } };
+  assert.equal(healthAdjustedTimeoutMs(900, healthy), 900);
+  assert.equal(healthAdjustedTimeoutMs(900, loaded), 2_250, "the measured 1.5 s maximum lag produces a 2.5x ACK window");
+  assert.equal(healthAdjustedTimeoutMs(15_000, loaded), 37_500);
+  assert.equal(healthAdjustedTimeoutMs(30_000, { ...loaded, eventLoopDelayMs: { p95: 10_000, max: 10_000 } }), 90_000,
+    "severe lag cannot expand a timeout beyond three times its baseline");
+  assert.equal(healthAdjustedTimeoutMs(900, { ...loaded, sampledAt: now - 60_001 }), 900,
+    "stale health samples do not influence current timeouts");
 });
 
 test("unions nested and overlapping stage time and leaves the remainder unattributed", () => {

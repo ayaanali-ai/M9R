@@ -8,6 +8,7 @@ import { renameStateFile } from "./atomic-file";
 import { isAgentContext } from "./approval-core";
 import { DesktopInputNotDispatchedError, DesktopInputOutcomeUnknownError } from "./desktop-input-errors";
 import { defaultStoreRoot } from "./local-store";
+import { getRecentBrokerRuntimeHealth, healthAdjustedTimeoutMs, type BrokerRuntimeHealthSnapshot } from "./broker-runtime-health";
 import { AsyncLocalStorage } from "node:async_hooks";
 import type { MultiplayerDispatchFence } from "./multiplayer-dispatch-fence";
 
@@ -207,6 +208,8 @@ export interface WindowsStageDependencies {
   terminal?: boolean;
   env?: Record<string, string | undefined>;
   now?: () => Date;
+  /** Optional health source seam for deterministic timeout tests. */
+  recentBrokerHealth?: () => BrokerRuntimeHealthSnapshot | undefined;
   invokeNative?: (request: Record<string, unknown>, dragProgress?: (x: number, y: number) => void) => Promise<NativeStageResponse>;
   /** The owner broker supplies the real shared mutation fence before allowing shared HWND mappings. */
   sharedWindowFence?: Pick<MultiplayerDispatchFence, "begin">;
@@ -224,6 +227,15 @@ export interface WindowsStageDependencies {
    * never frees a finished task's claim on it. Defaults to always-active (preserves prior
    * behavior) when the caller has no task store to check against, e.g. in tests. */
   taskActive?: (taskId: string) => boolean;
+}
+
+export function windowsStageOperationTimeoutMs(operation: string,
+  adjust: (baseTimeoutMs: number) => number = healthAdjustedTimeoutMs): number {
+  const baseTimeoutMs = ["inspectDesktopStructure", "inspectWindowStructure", "captureWindow", "captureDesktop", "pointControl", "inspectPointControl", "invokePointControl"].includes(operation)
+    ? 30_000
+    : operation === "listVisibleWindows" ? 12_000
+      : operation === "foregroundWindow" || operation === "bringToForeground" ? 3_000 : 15_000;
+  return adjust(baseTimeoutMs);
 }
 
 export interface NativeWindowTextDispatchReceipt {
@@ -489,6 +501,8 @@ export function createWindowsDesktopStageManager(deps: WindowsStageDependencies 
   const platform = deps.platform ?? process.platform;
   const root = deps.root ?? defaultStoreRoot(homedir(), deps.env ?? process.env);
   const now = deps.now ?? (() => new Date());
+  const recentBrokerHealth = deps.recentBrokerHealth ?? getRecentBrokerRuntimeHealth;
+  const adaptTimeout = (baseTimeoutMs: number) => healthAdjustedTimeoutMs(baseTimeoutMs, recentBrokerHealth());
   const processAlive = deps.processAlive ?? defaultProcessAlive;
   const taskActive = deps.taskActive ?? (() => true);
   /** Compact dead anchors and expired empty cursor-stage records before adding one. */
@@ -516,7 +530,7 @@ export function createWindowsDesktopStageManager(deps: WindowsStageDependencies 
       .catch(() => stageReapLog("recovery-unavailable"));
   }
   const hostFactory = deps.nativeHostFactory ?? (() => createPersistentWindowsStageHost(
-    nativeHostPath, localHelper ? (processes) => recordStageProcess(root, { version: 1, managerId, ownerKind, ...processes }) : undefined, deps.env));
+    nativeHostPath, localHelper ? (processes) => recordStageProcess(root, { version: 1, managerId, ownerKind, ...processes }) : undefined, deps.env, adaptTimeout));
   const persistentHost = deps.invokeNative ? undefined : hostFactory();
   const streamHosts = new Map<string, ReturnType<typeof hostFactory>>();
   const foregroundMonitorLeases = new Map<string, Set<string>>();
@@ -1992,7 +2006,7 @@ export async function reapOrphanStageChildren(root: string, executable?: string,
 }
 
 function createPersistentWindowsStageHost(executable: string, recordProcess?: (processes: StageProcessOwnership) => () => void,
-  hostEnv?: Record<string, string | undefined>) {
+  hostEnv?: Record<string, string | undefined>, adaptTimeout: (baseTimeoutMs: number) => number = healthAdjustedTimeoutMs) {
   let child: ChildProcessWithoutNullStreams | undefined;
   // Keep the original child handle until its exit, even after its active
   // request queue has failed. A replacement must never signal a recycled PID.
@@ -2003,7 +2017,6 @@ function createPersistentWindowsStageHost(executable: string, recordProcess?: (p
   let stderrTail = "";
   const pending = new Map<string, PendingNativeStageRequest>();
   let activeRequestId: string | undefined;
-  const startAcknowledgementTimeoutMs = 15_000;
   const inputOperations = new Set(["sendClick", "postClickToWindow", "sendDrag", "sendScroll", "postScrollToWindow", "sendKeyCombo", "sendText", "sendTextToWindow", "postCloseWindow", "invokeWindowElement", "invokeExactWindowElement"]);
 
 
@@ -2031,12 +2044,7 @@ function createPersistentWindowsStageHost(executable: string, recordProcess?: (p
     return new Error(detail ? `${message} Native helper stderr: ${detail}` : message);
   };
 
-  const operationTimeoutMs = (operation: string): number => {
-    if (["inspectDesktopStructure", "inspectWindowStructure", "captureWindow", "captureDesktop", "pointControl", "inspectPointControl", "invokePointControl"].includes(operation)) return 30_000;
-    if (operation === "listVisibleWindows") return 12_000;
-    if (operation === "foregroundWindow" || operation === "bringToForeground") return 3_000;
-    return 15_000;
-  };
+  const operationTimeoutMs = (operation: string): number => windowsStageOperationTimeoutMs(operation, adaptTimeout);
 
   const failAll = (
     error: Error,
@@ -2064,6 +2072,7 @@ function createPersistentWindowsStageHost(executable: string, recordProcess?: (p
     const host = child;
     request.sentAt = Date.now();
     activeRequestId = request.requestId;
+    const startAcknowledgementTimeoutMs = adaptTimeout(15_000);
     request.timeout = setTimeout(() => {
       const elapsedMs = Date.now() - request.sentAt!;
       // No acknowledgement does not prove the active operation was not run:

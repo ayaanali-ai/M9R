@@ -3,10 +3,20 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "nod
 import { join, resolve } from "node:path";
 import test from "node:test";
 import { spawn } from "node:child_process";
-import { createWindowsDesktopStageManager as createManager, formatWindowsStageRoomKeys, orphanStagePidsPath, reapOrphanStageChildren } from "../src/lib/native/windows-desktop-stage";
+import { createWindowsDesktopStageManager as createManager, formatWindowsStageRoomKeys, orphanStagePidsPath, reapOrphanStageChildren, windowsStageOperationTimeoutMs } from "../src/lib/native/windows-desktop-stage";
 import { DesktopInputNotDispatchedError, DesktopInputOutcomeUnknownError } from "../src/lib/native/desktop-input-errors";
+import { healthAdjustedTimeoutMs, type BrokerRuntimeHealthSnapshot } from "../src/lib/native/broker-runtime-health";
 
 const roomId = "3ecb4a09-87d4-4f8b-9fd1-48bc9d8c14ae";
+
+test("native stage dispatch limits use the bounded recent-health multiplier", () => {
+  const health: BrokerRuntimeHealthSnapshot = { sampledAt: Date.now(), maxPollGapMs: 3_500, maxTimerDelayMs: 600,
+    eventLoopDelayMs: { p95: 700, max: 1_200 } };
+  const adjust = (base: number) => healthAdjustedTimeoutMs(base, health);
+  assert.equal(windowsStageOperationTimeoutMs("sendClick", adjust), 37_500);
+  assert.equal(windowsStageOperationTimeoutMs("foregroundWindow", adjust), 7_500);
+  assert.equal(windowsStageOperationTimeoutMs("inspectWindowStructure", adjust), 75_000);
+});
 // These tests exercise already owner-authorized foreground delivery/error
 // classification. Unscoped refusal is tested in owner-work-mode.test.ts.
 function createWindowsDesktopStageManager(...args: Parameters<typeof createManager>): ReturnType<typeof createManager> {

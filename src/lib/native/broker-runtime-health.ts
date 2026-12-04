@@ -1,6 +1,33 @@
 import { monitorEventLoopDelay } from "node:perf_hooks";
 import { desktopPillReadiness } from "./desktop-pill-presence";
 
+export interface BrokerRuntimeHealthSnapshot {
+  sampledAt: number;
+  maxPollGapMs: number;
+  maxTimerDelayMs: number;
+  eventLoopDelayMs: { p95: number; max: number };
+}
+
+let latestBrokerRuntimeHealth: BrokerRuntimeHealthSnapshot | undefined;
+
+/** Return a recent in-process copy of the same health sample written to runtime-health logs. */
+export function getRecentBrokerRuntimeHealth(now = Date.now()): BrokerRuntimeHealthSnapshot | undefined {
+  const sample = latestBrokerRuntimeHealth;
+  if (!sample || now < sample.sampledAt || now - sample.sampledAt > 60_000) return undefined;
+  return { ...sample, eventLoopDelayMs: { ...sample.eventLoopDelayMs } };
+}
+
+/** Widen a bounded timeout according to recent broker lag; never exceed 3x its configured baseline. */
+export function healthAdjustedTimeoutMs(baseTimeoutMs: number,
+  sample: BrokerRuntimeHealthSnapshot | undefined = getRecentBrokerRuntimeHealth()): number {
+  if (!Number.isFinite(baseTimeoutMs) || baseTimeoutMs < 1) return 1;
+  if (!sample || Date.now() < sample.sampledAt || Date.now() - sample.sampledAt > 60_000) return Math.round(baseTimeoutMs);
+  const pollGapExcess = Math.max(0, sample.maxPollGapMs - 2_000);
+  const lagMs = Math.max(0, sample.eventLoopDelayMs.p95, sample.eventLoopDelayMs.max, sample.maxTimerDelayMs, pollGapExcess);
+  const multiplier = 1 + Math.min(2, lagMs / 1_000);
+  return Math.round(baseTimeoutMs * multiplier);
+}
+
 /**
  * Piggyback on the 2 s presence poll. Keep one aggregate and emit on a state change or every 30 s.
  * `maxTimerDelayMs` (the caller's own setInterval lateness) is a crude single-timer proxy for event-loop
@@ -40,13 +67,17 @@ export function createBrokerHealthSampler(emit: (sample: Record<string, unknown>
       const percentile = (p: number) => { const value = eventLoopDelay.percentile(p) / 1e6; return Number.isFinite(value) ? Math.round(value * 100) / 100 : 0; };
       let handleCount: number | undefined;
       try { handleCount = process.getActiveResourcesInfo().length; } catch { handleCount = undefined; }
-      emit({ at: new Date(now).toISOString(), brokerPid: process.pid, elapsedMs: Math.round(elapsedMs),
+      const eventLoopDelayMs = { p50: percentile(50), p95: percentile(95), p99: percentile(99), max: percentile(100) };
+      const sample = { at: new Date(now).toISOString(), brokerPid: process.pid, elapsedMs: Math.round(elapsedMs),
         brokerCpuMs: Math.round((cpu.user - previousCpu.user + cpu.system - previousCpu.system) / 1000),
         brokerRssBytes: process.memoryUsage.rss(), brokerHandleCount: handleCount,
         maxPollGapMs: Math.round(maxPollGapMs), maxTimerDelayMs: Math.round(maxTimerDelayMs),
-        eventLoopDelayMs: { p50: percentile(50), p95: percentile(95), p99: percentile(99), max: percentile(100) },
+        eventLoopDelayMs,
         overlayPid: lastPid, overlayProcess: processState,
-        heartbeat, uiPulse, rendererPulse, framePulse, overlayWindow: window, pillVisible: visible });
+        heartbeat, uiPulse, rendererPulse, framePulse, overlayWindow: window, pillVisible: visible };
+      latestBrokerRuntimeHealth = { sampledAt: now, maxPollGapMs: sample.maxPollGapMs, maxTimerDelayMs: sample.maxTimerDelayMs,
+        eventLoopDelayMs: { p95: eventLoopDelayMs.p95, max: eventLoopDelayMs.max } };
+      emit(sample);
       previousState = state;
       previousReport = tick;
       previousCpu = cpu;

@@ -6,6 +6,7 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 import { defaultStoreRoot } from "./local-store";
 import { appendCappedLog } from "./capped-log";
+import { getRecentBrokerRuntimeHealth, healthAdjustedTimeoutMs, type BrokerRuntimeHealthSnapshot } from "./broker-runtime-health";
 
 type Rgb = readonly [number, number, number];
 
@@ -183,9 +184,12 @@ export function createAgentCursorOverlayHost(input: {
   pathExists?: (path: string) => boolean;
   /** Root directory for this host's own debug log; defaults to the real ~/.m9r. Tests should pass a tmp dir. */
   logRoot?: string;
+  /** Optional test seam; production reads the owner's latest broker health sample. */
+  recentBrokerHealth?: () => BrokerRuntimeHealthSnapshot | undefined;
 }): AgentCursorOverlayHost {
   const spawnProcess = input.spawnProcess ?? spawn;
   const pathExists = input.pathExists ?? existsSync;
+  const recentBrokerHealth = input.recentBrokerHealth ?? getRecentBrokerRuntimeHealth;
   const logPath = debugLogPath(input.logRoot);
   function debugLog(event: string, detail: Record<string, unknown> = {}): void {
     appendCappedLog(logPath, `${new Date().toISOString()} ${event} ${JSON.stringify(detail)}`);
@@ -353,15 +357,16 @@ export function createAgentCursorOverlayHost(input: {
     }
     const line = `${JSON.stringify({ ...command, requestId })}\n`;
     const sentAt = Date.now();
-    const deadlineTick = performance.now() + ACK_TIMEOUT_MS;
+    const ackTimeoutMs = healthAdjustedTimeoutMs(ACK_TIMEOUT_MS, recentBrokerHealth());
+    const deadlineTick = performance.now() + ackTimeoutMs;
     return new Promise<boolean>((resolve) => {
       const timer = setTimeout(() => {
-        debugLog("ack-timeout", { pid: process.pid, requestId, cmd: command.cmd, timeoutMs: ACK_TIMEOUT_MS,
+        debugLog("ack-timeout", { pid: process.pid, requestId, cmd: command.cmd, timeoutMs: ackTimeoutMs,
           elapsedMs: Date.now() - sentAt, timerDelayMs: Math.max(0, performance.now() - deadlineTick) });
         pending.delete(requestId);
         resolve(false);
-      }, ACK_TIMEOUT_MS);
-      pending.set(requestId, { resolve, timer, sentTick: deadlineTick - ACK_TIMEOUT_MS });
+      }, ackTimeoutMs);
+      pending.set(requestId, { resolve, timer, sentTick: deadlineTick - ackTimeoutMs });
       process.stdin.write(line, (error) => {
         if (!error) return;
         debugLog("stdin-write-error", { pid: process.pid, requestId, cmd: command.cmd, error: String(error), msSinceSent: Date.now() - sentAt });
