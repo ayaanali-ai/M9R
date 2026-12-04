@@ -1256,13 +1256,13 @@ export function createCuaStageDriver(deps: CuaStageDriverDependencies = {}) {
     try { deps.onTiming?.(event); } catch { /* diagnostics must never affect desktop control */ }
   }
 
-  async function updateM9rCursorOverlay(session: AgentCursorSession | string, x: number, y: number, cue?: "edit" | "click", dragSample?: true): Promise<boolean> {
+  async function updateM9rCursorOverlay(session: AgentCursorSession | string, x: number, y: number, cue?: "edit" | "click", dragSample?: true, snap?: true): Promise<boolean> {
     const presentation = cursorOverlayPresentations.get(typeof session === "string" ? session : session.session);
     if (!cursorOverlayHost || !presentation) return false;
     const startedAt = performance.now();
     let visible = false;
     try {
-      visible = await cursorOverlayHost.upsert({ ...presentation, x, y, ...(cue ? { cue } : {}), ...(dragSample ? { dragSample } : {}) });
+      visible = await cursorOverlayHost.upsert({ ...presentation, x, y, ...(cue ? { cue } : {}), ...(dragSample ? { dragSample } : {}), ...(snap ? { snap } : {}) });
     } catch { /* presentation must never change the input action result */ }
     if (!dragSample) {
       const stageName = timingContext.getStore()?.stageName;
@@ -1916,9 +1916,9 @@ async function driverInputAction(name: string, args: Record<string, unknown>, fa
   }
 
   async function presentM9rCursor(session: AgentCursorSession | string, key: string, screenPoint: { x: number; y: number },
-    requireProof: boolean, detail: string, stageName?: string): Promise<boolean> {
+    requireProof: boolean, detail: string, stageName?: string, snap = false): Promise<boolean> {
     const present = async () => {
-      if (!await updateM9rCursorOverlay(session, screenPoint.x, screenPoint.y)) {
+      if (!await updateM9rCursorOverlay(session, screenPoint.x, screenPoint.y, undefined, undefined, snap ? true : undefined)) {
         throw new DesktopInputNotDispatchedError("M9R's cursor overlay did not acknowledge the requested screen position.", "overlay-not-visible");
       }
     };
@@ -1939,7 +1939,7 @@ async function driverInputAction(name: string, args: Record<string, unknown>, fa
   }
 
   async function moveAndVerifyCursor(input: { session: string; pid: number; windowId: bigint },
-    x: number, y: number, frame: CuaStageWindowFrame, requireProof = false): Promise<CuaStageCursorProof> {
+    x: number, y: number, frame: CuaStageWindowFrame, requireProof = false, snapBeforeAction = false): Promise<CuaStageCursorProof> {
     if (![x, y, frame.width, frame.height].every(Number.isFinite) || frame.width < 1 || frame.height < 1
       || x < 0 || y < 0 || x >= frame.width || y >= frame.height) {
       throw new DesktopInputNotDispatchedError("The cursor point is outside the current stage capture; no cursor position was confirmed.", "position-unconfirmed");
@@ -1956,7 +1956,7 @@ async function driverInputAction(name: string, args: Record<string, unknown>, fa
       if (requireProof) throw new DesktopInputNotDispatchedError("The M9R agent cursor identity is not registered; no cursor position was confirmed.", "target-identity");
       return { x, y, screenX: screenPoint.x, screenY: screenPoint.y, enabled: false, visible: false };
     }
-    const visible = await presentM9rCursor(cursor, cursor.key, screenPoint, requireProof, "scope=registered-window", timingContext.getStore()?.stageName);
+    const visible = await presentM9rCursor(cursor, cursor.key, screenPoint, requireProof, "scope=registered-window", timingContext.getStore()?.stageName, snapBeforeAction);
     return { x, y, screenX: screenPoint.x, screenY: screenPoint.y, enabled: visible, visible };
   }
   async function withRegisteredWindow<T>(nameInput: string, run: (input: {
@@ -3053,7 +3053,7 @@ async function driverInputAction(name: string, args: Record<string, unknown>, fa
     return withRegisteredWindow(name, async ({ driver, sdk, session, pid, windowId, visualInputFrame, capture: captureWindow }) => {
       const before = await visualInputFrame(options.visualFrameId);
       if (!validPoint(x, y, before)) throw new DesktopInputNotDispatchedError("Click coordinates must fall inside the current stage window snapshot.");
-      if (cursorIdentity) await moveAndVerifyCursor({ session, pid, windowId }, x, y, before);
+      if (cursorIdentity) await moveAndVerifyCursor({ session, pid, windowId }, x, y, before, false, true);
       // A coordinate click means the observed point, not the smallest
       // accessibility rectangle that overlaps it. Overlapping UIA siblings
       // (autocomplete popups, menus, embedded browser views) can make a tree
@@ -3144,7 +3144,7 @@ async function driverInputAction(name: string, args: Record<string, unknown>, fa
         : undefined;
       if (cursorIdentity && selected?.field) {
         const point = desktopPointInWindow(selected.field, before);
-        await moveAndVerifyCursor({ session, pid, windowId }, point.x, point.y, before);
+        await moveAndVerifyCursor({ session, pid, windowId }, point.x, point.y, before, false, true);
       }
       const outcome = await driverInputAction("press_key", {
         pid, window_id: Number(windowId), key, session,
@@ -3167,7 +3167,7 @@ async function driverInputAction(name: string, args: Record<string, unknown>, fa
         : undefined;
       if (cursorIdentity && selected?.field) {
         const point = desktopPointInWindow(selected.field, before);
-        await moveAndVerifyCursor({ session, pid, windowId }, point.x, point.y, before);
+        await moveAndVerifyCursor({ session, pid, windowId }, point.x, point.y, before, false, true);
       }
       const outcome = await driverInputAction("hotkey", {
         pid, window_id: Number(windowId), keys, session,
@@ -3799,7 +3799,7 @@ async function driverInputAction(name: string, args: Record<string, unknown>, fa
           || (options.expectedLabel !== undefined && element.label !== options.expectedLabel)) {
           throw new DesktopInputNotDispatchedError("The field at the given point could not be confirmed as the same one you observed; no text was sent.");
         }
-        if (cursorIdentity) await moveAndVerifyCursor({ session, pid, windowId }, options.x, options.y, before);
+        if (cursorIdentity) await moveAndVerifyCursor({ session, pid, windowId }, options.x, options.y, before, false, true);
         let selected = await elementByToken(element.elementToken, { role: element.role, label: element.label });
         if (!selected?.nativeElement) {
           // A host app can reflow its own UI tree (e.g. Notepad adding a tab)
@@ -3857,7 +3857,7 @@ async function driverInputAction(name: string, args: Record<string, unknown>, fa
       let refocusScreenPoint: { x: number; y: number } | undefined;
       if (cursorIdentity && selected?.field) {
         const point = desktopPointInWindow(selected.field, before);
-        await moveAndVerifyCursor({ session, pid, windowId }, point.x, point.y, before);
+        await moveAndVerifyCursor({ session, pid, windowId }, point.x, point.y, before, false, true);
         // Re-derive the screen point from the reprojected local point (not
         // selected.field directly) so a window that moved between the click
         // and this type action still gets refocused at the right spot.
@@ -3883,7 +3883,7 @@ async function driverInputAction(name: string, args: Record<string, unknown>, fa
       const y = yInput ?? Math.floor(before.height / 2);
       const amount = Math.min(50, Math.max(1, Math.round(options.amount ?? 3)));
       if (!validPoint(x, y, before)) throw new DesktopInputNotDispatchedError("Scroll coordinates must fall inside the current stage window snapshot.");
-      if (cursorIdentity) await moveAndVerifyCursor({ session, pid, windowId }, x, y, before);
+      if (cursorIdentity) await moveAndVerifyCursor({ session, pid, windowId }, x, y, before, false, true);
       const screen = await localToScreenPoint(pid, windowId, x, y, before.width, before.height, before.windowBounds, true);
       const outcome = await driverInputAction("scroll", {
         pid, window_id: Number(windowId), x, y,
@@ -3905,7 +3905,7 @@ async function driverInputAction(name: string, args: Record<string, unknown>, fa
       if (!validPoint(fromX, fromY, before) || !validPoint(toX, toY, before)) {
         throw new DesktopInputNotDispatchedError("Both drag points must fall inside the current stage window snapshot.");
       }
-      if (cursorIdentity) await moveAndVerifyCursor({ session, pid, windowId }, fromX, fromY, before);
+      if (cursorIdentity) await moveAndVerifyCursor({ session, pid, windowId }, fromX, fromY, before, false, true);
       const outcome = await driverInputAction("drag", {
         pid, window_id: Number(windowId), from_x: fromX, from_y: fromY, to_x: toX, to_y: toY,
         duration_ms: options.durationMs ?? 500, steps: 10, session,
@@ -3921,7 +3921,7 @@ async function driverInputAction(name: string, args: Record<string, unknown>, fa
       // The native pointer ends at the drop point. Keep the presentation cursor
       // there as well so a successful drag does not leave the agent marker at
       // its old start position after the owner's physical pointer is restored.
-      if (cursorIdentity) await moveAndVerifyCursor({ session, pid, windowId }, toX, toY, before);
+      if (cursorIdentity) await moveAndVerifyCursor({ session, pid, windowId }, toX, toY, before, false, true);
       return { capture: stageCapture(await captureWindow(), now), outcome };
     }, cursorIdentity);
   }
@@ -3964,7 +3964,7 @@ async function driverInputAction(name: string, args: Record<string, unknown>, fa
     if (!cursor) return;
     // Cursor presence is a visual aid. If its compositor is temporarily
     // unavailable, keep the actual semantic action independent of rendering.
-    await presentM9rCursor(cursor, cursor.key, point, false, "target=ui-automation-bounds", timingContext.getStore()?.stageName);
+    await presentM9rCursor(cursor, cursor.key, point, false, "target=ui-automation-bounds", timingContext.getStore()?.stageName, true);
   }
 
   async function clickElement(name: string, ref: string, cursorIdentity?: CuaAgentCursorIdentity,
@@ -4234,7 +4234,7 @@ async function driverInputAction(name: string, args: Record<string, unknown>, fa
       const x = xInput ?? Math.floor(before.width / 2);
       const y = yInput ?? Math.floor(before.height / 2);
       if (!validPoint(x, y, before)) throw new DesktopInputNotDispatchedError("Scroll coordinates must fall inside the current stage window snapshot.");
-      if (cursorIdentity) await moveAndVerifyCursor({ session, pid, windowId }, x, y, before);
+      if (cursorIdentity) await moveAndVerifyCursor({ session, pid, windowId }, x, y, before, false, true);
       const screen = await localToScreenPoint(pid, windowId, x, y, before.width, before.height, before.windowBounds, true);
       const signedAmount = (scroll.direction === "up" || scroll.direction === "right") ? scroll.amount : -scroll.amount;
       const axis = (scroll.direction === "left" || scroll.direction === "right") ? "horizontal" : "vertical";

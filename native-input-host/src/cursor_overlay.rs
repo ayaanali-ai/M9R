@@ -246,13 +246,14 @@ pub fn apply_command_at(state: &SharedState, line: &str, now: Instant) -> bool {
                 return true;
             }
             let drag_sample = value.get("dragSample").and_then(Value::as_bool) == Some(true);
+            let snap = value.get("snap").and_then(Value::as_bool) == Some(true);
             guard
                 .entry(id)
                 .and_modify(|a| {
-                    if drag_sample || a.target_x != x || a.target_y != y {
-                        // Native drag progress already supplies the stroke's intermediate points.
-                        let (current_x, current_y) = if drag_sample { (x, y) } else { animated_position(a, now) };
-                        let (control_x, control_y, duration_ms) = if drag_sample { (x, y, 0.0) }
+                    if drag_sample || snap || a.target_x != x || a.target_y != y {
+                        // Drag samples and pre-action snaps already supply exact screen positions.
+                        let (current_x, current_y) = if drag_sample || snap { (x, y) } else { animated_position(a, now) };
+                        let (control_x, control_y, duration_ms) = if drag_sample || snap { (x, y, 0.0) }
                             else { movement_profile(current_x, current_y, x, y) };
                         a.x = current_x;
                         a.y = current_y;

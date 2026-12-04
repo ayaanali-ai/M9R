@@ -17,6 +17,8 @@ export interface AgentCursorOverlayPoint {
   y: number;
   cue?: "edit" | "click";
   dragSample?: true;
+  /** Place action feedback at its target before dispatch instead of gliding there. */
+  snap?: true;
   prime?: true;
 }
 
