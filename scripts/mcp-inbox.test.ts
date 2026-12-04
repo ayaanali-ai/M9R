@@ -147,7 +147,7 @@ test("an existing-window assignment cannot accidentally take the app launch path
     return { ok: true };
   } } });
   try {
-    const work = (await t.store.addTask({ from: "you", to: "codex", goal: "Go to Google Chrome, the already open window and then go to YouTube. Then open Calculator and calculate 33 times 33 plus 101.",
+    const work = (await t.store.addTask({ from: "you", to: "codex", goal: "Go to Chrome, the already open window and then go to YouTube. Then open Calculator and calculate 33 times 33 plus 101.",
       origin: "human_typed", idempotencyKey: "existing-browser-target" })).task;
     await t.store.markDelivered([work.id], "x1");
     const handler = (t.server as unknown as ToolServer)._registeredTools.m9r_stage_app.handler;

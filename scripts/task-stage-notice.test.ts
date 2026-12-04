@@ -32,12 +32,22 @@ test("explicit existing-window interaction defaults to owner-preview unless the 
 });
 
 test("an existing Chrome window requirement does not force Calculator into attach mode", () => {
-  const goal = "Go to Google Chrome, the already open window and then go to YouTube. Then open Calculator and calculate 33 times 33 plus 101.";
+  const goal = "Go to Chrome, the already open window and then go to YouTube. Then open Calculator and calculate 33 times 33 plus 101.";
   assert.equal(existingWindowRequiredForApp(goal, "chrome.exe"), true);
   assert.equal(existingWindowRequiredForApp(goal, "calculator"), false);
   assert.equal(resolveTaskStageMode(goal, "background", "calculator"), "background");
   assert.equal(shouldFallbackMissingBackgroundLaunch(goal, 0, "calculator"), true);
-  assert.equal(existingWindowRequiredForApp("Open the existing Calculator window.", "calc.exe"), true);
+});
+
+test("existing-window intent is scoped to executable and registered app identities", () => {
+  for (const name of ["Orchid Canvas", "Ω Studio (Local)", "Lumen+Notes"]) {
+    const app = { executable: "C:\\Programs\\draw.exe", args: [], registeredNames: [name] };
+    assert.equal(existingWindowRequiredForApp("Use my open " + name + " window.", "draw.exe", app), true);
+    assert.equal(existingWindowRequiredForApp("Use the existing window for " + name + ", then launch Ledger.", "Ledger"), false);
+    assert.equal(existingWindowRequiredForApp("Use the existing window for " + name + ", then launch Ledger.", "draw", app), true);
+    assert.equal(existingWindowRequiredForApp("Use the existing " + name + "Pro window.", name), false);
+    assert.equal(existingWindowRequiredForApp("Use the existing window. Then start Ledger.", "Ledger"), false);
+  }
 });
 
 test("missing background launch falls back only when the owner permits activation", () => {

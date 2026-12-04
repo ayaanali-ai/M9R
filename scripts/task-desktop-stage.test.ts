@@ -10,7 +10,7 @@ import { coordinationRootKey, createTaskDesktopStageService, ownerPreviewLaunchQ
 import { createWindowsDesktopStageManager, type WindowsStageDependencies } from "../src/lib/native/windows-desktop-stage";
 import { DesktopInputNotDispatchedError } from "../src/lib/native/desktop-input-errors";
 import { resolveUnlistedStageApp, isStageAppReference, stageAppLaunchCwd, stageWindowMatchesApp, type StageAppLaunchSpec } from "../src/lib/native/task-stage-apps";
-import { windowsAppSearchNames, WINDOWS_APP_DISCOVERY_SCRIPT, discoverInstalledWindowsApp } from "../src/lib/native/windows-installed-apps";
+import { WINDOWS_APP_DISCOVERY_SCRIPT, discoverInstalledWindowsApp } from "../src/lib/native/windows-installed-apps";
 import type { createCuaStageDriver } from "../src/lib/native/cua-stage-driver";
 import type { StageApprovalRequest } from "../src/lib/native/web-broker-core";
 import { createMultiplayerDispatchFence } from "../src/lib/native/multiplayer-dispatch-fence";
@@ -615,16 +615,8 @@ test("state file replacement retries transient Windows sharing errors, but surfa
 test("app names and renderer aliases are targeting references, not an app catalog", () => {
   for (const value of ["terminal", "MSI Center", "Microsoft PowerPoint", "C:\\Windows\\System32\\cmd.exe"]) assert.equal(isStageAppReference(value), true);
   for (const value of ["cmd && echo bad", "chrome\n--flag", "", "cmd;whoami"]) assert.equal(isStageAppReference(value), false);
-  assert.equal(stageWindowMatchesApp({ pid: 1, windowId: "2", appName: "WindowsTerminal.exe", title: "Windows PowerShell" }, { executable: "C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe", args: [] }), true);
+  assert.equal(stageWindowMatchesApp({ pid: 1, windowId: "2", appName: "WindowsTerminal.exe", title: "Windows PowerShell" }, { executable: "C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe", args: [] }), false);
   assert.equal(stageWindowMatchesApp({ pid: 1, windowId: "2", appName: "Other.exe", title: "Windows PowerShell" }, { executable: "powershell.exe", args: [] }), false);
-});
-
-test("common terminal and browser names search Windows' friendly installed-app registrations", () => {
-  assert.deepEqual(windowsAppSearchNames("terminal"), ["Terminal"]);
-  assert.deepEqual(windowsAppSearchNames("Windows Terminal"), ["Terminal"]);
-  assert.deepEqual(windowsAppSearchNames("wt"), ["Terminal"]);
-  assert.deepEqual(windowsAppSearchNames("Google Chrome"), ["Google Chrome", "chrome"]);
-  assert.deepEqual(windowsAppSearchNames("MSI Center"), ["MSI Center"]);
 });
 
 test("Windows app discovery searches pinned taskbar shortcuts", () => {
@@ -1045,13 +1037,13 @@ test("enabled agents use any installed app; legacy access modes do not restore p
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
 
-test("installed app resolution probes standard locations and explicitly supplied executable paths", async () => {
+test("installed app resolution uses PATH and explicitly supplied executable paths", async () => {
   const root = mkdtempSync(join(tmpdir(), "m9r-stage-resolve-"));
   try {
     const exe = join(root, "app.exe");
     writeFileSync(exe, "fake exe bytes");
-    const env = { ProgramFiles: root, "ProgramFiles(x86)": root, LocalAppData: root };
-    assert.throws(() => resolveUnlistedStageApp("chrome", { allowAbsolutePath: true, env, exists: () => false }), /not installed at any of its standard locations/);
+    const env = { Path: root };
+    assert.equal(resolveUnlistedStageApp("app", { allowAbsolutePath: true, env }).executable, exe);
     assert.throws(() => resolveUnlistedStageApp("notepad", { allowAbsolutePath: true, env }), /not installed or could not be resolved/);
     assert.throws(() => resolveUnlistedStageApp(exe, { allowAbsolutePath: false, env }), /not installed or could not be resolved/, "the broker controls whether absolute paths are resolved");
     const resolved = resolveUnlistedStageApp(exe, { allowAbsolutePath: true, env });
@@ -1067,7 +1059,7 @@ test("an enabled agent resolves any named or absolute app without per-app approv
   try {
     const exe = join(root, "toollauncher.exe");
     writeFileSync(exe, "fake exe bytes");
-    const chromeExe = join(root, "Google", "Chrome", "Application", "chrome.exe");
+    const chromeExe = join(root, "chrome.exe");
     const full = { handles: ["codex"], controlHandles: ["codex"], modes: { codex: "full" as const } };
     const scoped = { handles: ["codex"], controlHandles: ["codex"], modes: { codex: "scoped" as const } };
     const request = { handles: ["codex"], controlHandles: ["codex"], modes: { codex: "request" as const } };
@@ -1075,14 +1067,13 @@ test("an enabled agent resolves any named or absolute app without per-app approv
     assert.equal(decided.app.executable, exe);
     assert.deepEqual(resolveLaunchTarget(scoped, "codex", exe).app, decided.app);
     assert.deepEqual(resolveLaunchTarget(request, "codex", exe).app, decided.app);
-    // Legacy policy modes are read for migration but never restore app-level gates.
-    mkdirSync(join(root, "Google", "Chrome", "Application"), { recursive: true });
+    // Resolve a registered command through PATH; resolution does not depend on
+    // a vendor-specific install directory.
     writeFileSync(chromeExe, "fake chrome bytes");
-    const installed = (p: string) => p === chromeExe;
-    const held = resolveLaunchTarget(request, "codex", "chrome", { env: { ProgramFiles: root }, exists: installed });
+    const held = resolveLaunchTarget(request, "codex", "chrome", { env: { Path: root } });
     assert.equal(held.app.executable, chromeExe);
     assert.equal("needsApproval" in held, false);
-    const direct = resolveLaunchTarget(full, "codex", "chrome", { env: { ProgramFiles: root }, exists: installed });
+    const direct = resolveLaunchTarget(full, "codex", "chrome", { env: { Path: root } });
     assert.equal(direct.app.executable, chromeExe);
     assert.equal("needsApproval" in direct, false);
     assert.throws(() => resolveLaunchTarget({ handles: [] }, "codex", exe), /not been granted task-stage access/);
@@ -1195,6 +1186,21 @@ test("the existing Chrome requirement does not override an independent Calculato
     assert.equal(result.foregroundConfirmed, false);
     assert.deepEqual(f.presentedWindows, []);
   } finally { f.cleanup(); }
+});
+
+test("a registered display name makes an existing-window request attach-only", async () => {
+  const executable = "C:\\Installed\\render.exe";
+  const f = await fixture(true, () => ({ executable, args: [], registeredNames: ["Orchid Canvas"] }),
+    undefined, false, undefined, undefined, "Continue in the existing Orchid Canvas window.");
+  try {
+    f.setVisibleWindows([
+      { pid: 99, windowId: "999", processName: "render.exe", processPath: "C:\\Other\\render.exe", title: "Orchid Canvas", width: 800, height: 600, zOrder: 0 },
+      { pid: 123, windowId: "456", processName: "render.exe", processPath: executable, title: "Untitled", width: 800, height: 600, zOrder: 1 },
+    ]);
+    const result = await f.service.launch(f.identity.token, f.task.id, "render", "owner-preview", "registered-name");
+    assert.equal(result.reused, true);
+    assert.deepEqual(f.presentedWindows, [{ pid: 123, windowId: "456" }]);
+  } finally { await f.service.close(); f.cleanup(); }
 });
 
 test("background launch refuses before process start when no exact existing app window is visible", async () => {

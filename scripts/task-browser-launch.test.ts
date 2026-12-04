@@ -1,8 +1,8 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { join } from "node:path";
-import { hasAmbiguousExistingPersonalBrowserWindow, isPackageManagerShimPath, ownedBrowserLaunch,
-  resolveStageLaunchApp, selectExistingPersonalBrowserWindow, selectPersonalBrowserWindow, selectTargetAppWindow, stageWindowMatchesApp } from "../src/lib/native/task-stage-apps";
+import { isPackageManagerShimPath, ownedBrowserLaunch,
+  resolveStageLaunchApp, selectTargetAppWindow, stageWindowMatchesApp } from "../src/lib/native/task-stage-apps";
 
 test("personal browser launch uses the user's profile and asks Chrome for a new window", () => {
   const app = { executable: join("browser", "chrome.exe"), args: [] };
@@ -10,62 +10,11 @@ test("personal browser launch uses the user's profile and asks Chrome for a new 
   const second = ownedBrowserLaunch("root", "preview-agent-1123456789abcdef01234567", app);
   assert.deepEqual(first.args, ["--new-window"]);
   assert.deepEqual(second.args, ["--new-window"]);
+  assert.equal(first.launchMayDelegateToExistingProcess, true);
   assert.deepEqual(app.args, []);
   const explicit = { ...app, args: ["--owner-configured"] };
   assert.equal(ownedBrowserLaunch("root", "agent-0123456789abcdef01234567", explicit), explicit);
   assert.throws(() => ownedBrowserLaunch("root", "../escape", app), /Invalid browser stage/);
-});
-
-test("personal browser adoption chooses only a newly-created Chrome window", () => {
-  const before = new Set(["100:0x10"]);
-  const candidate = { pid: 100, windowId: "0x11", appName: "chrome.exe", title: "New Tab" };
-  assert.deepEqual(selectPersonalBrowserWindow("chrome", [candidate], before), candidate);
-  assert.equal(selectPersonalBrowserWindow("chrome", [{ ...candidate, windowId: "0x10" }], before), undefined);
-  assert.deepEqual(selectPersonalBrowserWindow("chrome", [candidate, { ...candidate, windowId: "0x12" }], before), candidate,
-    "native EnumWindows order provides a deterministic fallback among exact fresh browser windows");
-  const second = { ...candidate, windowId: "0x12", zOrder: 1 };
-  const top = { ...candidate, zOrder: 0 };
-  assert.deepEqual(selectPersonalBrowserWindow("chrome", [second, top], before), top,
-    "the OS topmost exact browser window wins when several are created together");
-  assert.equal(selectPersonalBrowserWindow("chrome", [{ ...candidate, appName: "msedge.exe" }], new Set()), undefined);
-  assert.deepEqual(selectPersonalBrowserWindow("chrome", [{ ...candidate, appName: "Chrome_WidgetWin_1" }], new Set()), { ...candidate, appName: "Chrome_WidgetWin_1" });
-});
-
-test("personal browser adoption ignores hidden helpers but can reuse a minimized app window", () => {
-  const visible = { pid: 100, windowId: "0x11", appName: "chrome.exe", title: "New Tab", isOnScreen: true, minimized: false, width: 1200, height: 800 };
-  const helper = { ...visible, windowId: "0x12", isOnScreen: false, title: "Chrome helper" };
-  const minimized = { ...visible, windowId: "0x13", minimized: true };
-  const legacyOffDesktopFlag = { ...visible, windowId: "0x14", onCurrentSpace: false };
-  assert.deepEqual(selectPersonalBrowserWindow("chrome", [helper, minimized, visible], new Set()), visible);
-  assert.deepEqual(selectPersonalBrowserWindow("chrome", [legacyOffDesktopFlag], new Set()), legacyOffDesktopFlag,
-    "legacy desktop-affinity metadata cannot hide a valid exact browser HWND");
-  assert.deepEqual(selectExistingPersonalBrowserWindow("chrome", [helper, minimized, visible]), visible);
-  assert.deepEqual(selectExistingPersonalBrowserWindow("chrome", [{ ...minimized, isOnScreen: false }]), { ...minimized, isOnScreen: false },
-    "a unique minimized Chrome window is an existing target and can be restored by owner-preview");
-  assert.equal(selectExistingPersonalBrowserWindow("chrome", [visible, { ...visible, windowId: "0x15", title: "Second tab window" }]), undefined,
-    "multiple eligible personal windows require the actual foreground identity");
-});
-
-test("multiple personal browser windows bind to the exact active HWND and never to a title, size, or stale desktop guess", () => {
-  const first = { pid: 100, windowId: "0x11", appName: "chrome.exe", title: "Work", isOnScreen: true, minimized: false, onCurrentSpace: true, width: 1400, height: 900, zIndex: "2" };
-  const active = { ...first, pid: 200, windowId: "0x22", title: "Personal", width: 800, height: 600, zIndex: "1" };
-  const windows = [first, active];
-  assert.equal(hasAmbiguousExistingPersonalBrowserWindow("chrome", windows), true);
-  assert.deepEqual(selectExistingPersonalBrowserWindow("chrome", windows,
-    { pid: 200, windowId: "0x22", visible: true, minimized: false }), active);
-  assert.deepEqual(selectExistingPersonalBrowserWindow("chrome", windows,
-    { pid: 999, windowId: "0x99", visible: true, minimized: false }), first,
-    "an unrelated foreground app may fall back to the uniquely topmost eligible Chrome window");
-  const noZOrder = windows.map(({ zIndex: _zIndex, ...window }) => window);
-  assert.equal(selectExistingPersonalBrowserWindow("chrome", noZOrder,
-    { pid: 200, windowId: "0x22", visible: true, minimized: true }), undefined);
-  assert.equal(selectExistingPersonalBrowserWindow("chrome", noZOrder,
-    { pid: 200, windowId: "0x22", visible: false, minimized: false }), undefined);
-  assert.deepEqual(selectExistingPersonalBrowserWindow("chrome", windows), first,
-    "when foreground identity does not identify a browser window, use a unique topmost window, never size or enumeration order");
-  assert.equal(selectExistingPersonalBrowserWindow("chrome", [first, { ...active, zIndex: "2" }]), undefined,
-    "tied or missing z-order is still ambiguous");
-  assert.equal(selectExistingPersonalBrowserWindow("chrome", [{ ...first, zIndex: undefined }, { ...active, zIndex: undefined }]), undefined);
 });
 
 test("exact app windows use foreground identity, then the native top-to-bottom order", () => {
@@ -75,6 +24,24 @@ test("exact app windows use foreground identity, then the native top-to-bottom o
     "EnumWindows order is the deterministic fallback when foreground metadata is unavailable");
   assert.deepEqual(selectTargetAppWindow([top, foreground], { pid: 11, windowId: "0x11", visible: true, minimized: false }), foreground,
     "an exact foreground target wins when the app has multiple windows");
+});
+
+test("native window identity distinguishes arbitrary apps with the same image name", () => {
+  for (const image of ["Orchid-Canvas", "LumenNotes", "Ω Studio"]) {
+    const executable = "C:\\Installed\\" + image + ".exe";
+    const app = { executable, args: [] };
+    const target = { pid: 14, windowId: "0x3", appName: image + ".exe", title: "Independent window title",
+      processPath: executable.toUpperCase().replaceAll("\\", "/") };
+    assert.equal(stageWindowMatchesApp(target, app), true);
+    assert.equal(stageWindowMatchesApp({ ...target, processPath: "C:\\Other\\" + image + ".exe" }, app), false);
+    assert.equal(stageWindowMatchesApp({ ...target, processPath: undefined, processName: "other.exe", title: image }, app), false);
+    assert.equal(stageWindowMatchesApp({ ...target, className: "Progman" }, app), false);
+
+    const shortcut = { executable: "C:\\Windows\\explorer.exe", args: ["C:\\Shortcuts\\" + image + ".lnk"],
+      windowExecutable: image + ".exe", windowExecutablePath: executable };
+    assert.equal(stageWindowMatchesApp(target, shortcut), true);
+    assert.equal(stageWindowMatchesApp({ ...target, processPath: undefined }, shortcut), false);
+  }
 });
 
 test("desktop app launch resolution prefers Windows-installed apps over package-manager shims", async () => {

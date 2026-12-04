@@ -1,5 +1,5 @@
 import { execFile } from "node:child_process";
-import { join, isAbsolute } from "node:path";
+import { join, win32 } from "node:path";
 
 export interface InstalledWindowsApp {
   executable: string;
@@ -9,45 +9,8 @@ export interface InstalledWindowsApp {
   windowExecutablePath?: string;
   /** Exact AppsFolder identity used to distinguish generic frame-host HWNDs. */
   appUserModelId?: string;
+  registeredNames?: string[];
 }
-
-const APP_ALIASES: Record<string, readonly string[]> = {
-  chrome: ["chrome", "Google Chrome"],
-  "google chrome": ["chrome", "Google Chrome"],
-  edge: ["edge", "Microsoft Edge", "msedge"],
-  "microsoft edge": ["edge", "Microsoft Edge", "msedge"],
-  explorer: ["explorer", "File Explorer", "Windows Explorer"],
-  "file explorer": ["explorer", "File Explorer", "Windows Explorer"],
-  // Windows 11 registers the modern packaged editor as either "Notepad" or
-  // "Windows Notepad" depending on the installed package generation. Keep
-  // the explicit legacy executable fallback below; this only broadens the
-  // StartApps names considered before that fallback is selected.
-  notepad: ["Notepad", "Windows Notepad"],
-  "windows notepad": ["Notepad", "Windows Notepad"],
-  powershell: ["powershell", "Windows PowerShell", "PowerShell"],
-  "windows powershell": ["powershell", "Windows PowerShell", "PowerShell"],
-};
-
-const WINDOWS_TERMINAL_NAMES = new Set(["terminal", "windowsterminal", "wt"]);
-const WINDOWS_TERMINAL_REGISTERED_NAME = "Terminal";
-
-// APP_ALIASES' own keys (e.g. "google chrome", "windows notepad") are raw,
-// space-containing strings, but windowsAppSearchNames() looks them up by the
-// same stripped/lowercased key (appNameKey) it uses for everything else --
-// which never contains a space. A lookup by that stripped key against these
-// raw multi-word keys always misses; only the single-word keys ("chrome",
-// "edge") ever matched this way. The exact-raw-lowercase fallback below used
-// to paper over the common case ("Google Chrome" typed exactly), but any
-// other spacing or punctuation ("GoogleChrome", "google  chrome",
-// "google-chrome") resolved zero aliases and fell straight through to
-// whatever direct/PATH executable happened to match the literal name -- the
-// exact legacy-compatibility-stub problem this alias table exists to avoid
-// (see resolveStageLaunchApp's comment on Notepad). Normalize the alias
-// table's own keys the same way once, so every alias matches regardless of
-// how its name is spaced or punctuated, not just an exact literal copy.
-const NORMALIZED_APP_ALIASES = new Map<string, readonly string[]>(
-  Object.entries(APP_ALIASES).map(([aliasKey, names]) => [appNameKey(aliasKey), names]),
-);
 
 /** Resolve compatibility launchers through Windows' installed app metadata.
  * No per-app renderer aliases, title substring guesses, or unrelated fresh HWNDs.
@@ -119,7 +82,7 @@ export async function discoverInstalledWindowExecutable(executable: string,
   try {
     const parsed: unknown = JSON.parse((await run(WINDOWS_RENDERER_DISCOVERY_SCRIPT, { M9R_APP_LAUNCHER: executable,
       M9R_APP_AUMID: appUserModelId ?? "" })).replace(/^\uFEFF/, ""));
-    const result = !Array.isArray(parsed) || parsed.some((path) => typeof path !== "string" || !isAbsolute(path) || !/\.exe$/i.test(path))
+    const result = !Array.isArray(parsed) || parsed.some((path) => typeof path !== "string" || !win32.isAbsolute(path) || !/\.exe$/i.test(path))
       ? undefined
       : (() => {
         const paths = [...new Map((parsed as string[]).map((path) => [path.toLowerCase(), path])).values()];
@@ -138,31 +101,22 @@ function appNameKey(value: string): string {
   return value.toLowerCase().replace(/\.exe$/, "").replace(/[^\p{L}\p{N}]/gu, "");
 }
 
-/** Windows registers friendly app names differently from common task phrasing. */
-export function windowsAppSearchNames(value: string): string[] {
-  const key = appNameKey(value.trim());
-  // Resolve these aliases to the packaged app's exact registered name. The
-  // generic "terminal" and "wt" searches also find unrelated registrations,
-  // turning one ordinary Windows Terminal request into a false ambiguity.
-  if (WINDOWS_TERMINAL_NAMES.has(key)) return [WINDOWS_TERMINAL_REGISTERED_NAME];
-  const aliases = NORMALIZED_APP_ALIASES.get(key);
-  const candidates = [value.trim(), ...(aliases ?? [])].filter(Boolean);
-  return [...new Map(candidates.map((candidate) => [appNameKey(candidate), candidate])).values()];
-}
-
 // Read Windows' own registrations and user shortcuts. The requested name is
 // data in an environment variable, never interpolated into PowerShell code.
 export const WINDOWS_APP_DISCOVERY_SCRIPT = String.raw`
 $ErrorActionPreference = 'Stop'
 function Key([string] $value) { ($value.ToLowerInvariant() -replace '\.exe$', '' -replace '[^\p{L}\p{N}]', '') }
-$queryKeys = @((ConvertFrom-Json -InputObject $env:M9R_APP_QUERY_NAMES) | ForEach-Object { Key ([string] $_) })
-function Matches([string] $value) { $queryKeys -contains (Key $value) }
+$queryKey = Key $env:M9R_APP_QUERY_NAME
+function Matches([string] $value) { $queryKey -eq (Key $value) }
 $found = @()
 foreach ($root in @('HKCU:\Software\Microsoft\Windows\CurrentVersion\App Paths', 'HKLM:\Software\Microsoft\Windows\CurrentVersion\App Paths', 'HKLM:\Software\WOW6432Node\Microsoft\Windows\CurrentVersion\App Paths')) {
   foreach ($key in @(Get-ChildItem -LiteralPath $root -ErrorAction SilentlyContinue)) {
     if (Matches $key.PSChildName) {
       $target = $key.GetValue('')
-      if ($target -and (Test-Path -LiteralPath $target)) { $found += @{ executable = $target; args = @() } }
+      if ($target -and (Test-Path -LiteralPath $target -PathType Leaf)) {
+        $version = (Get-Item -LiteralPath $target -ErrorAction SilentlyContinue).VersionInfo
+        $found += @{ executable = $target; args = @(); registeredNames = @(@([string] $version.FileDescription, [string] $version.ProductName) | Where-Object { $_ } | Sort-Object -Unique) }
+      }
     }
   }
 }
@@ -177,13 +131,13 @@ foreach ($root in @('HKCU:\Software\Microsoft\Windows\CurrentVersion\App Paths',
 # HWND) still gets resolved later by the lazy renderer lookup in
 # task-desktop-stage.ts, which calls discoverInstalledWindowExecutable only
 # when the cheap AUMID match actually fails.
-$packagedMatches = @(Get-StartApps | Where-Object { Matches $_.Name })
+$packagedMatches = @(Get-StartApps | Where-Object { (Matches $_.Name) -or ($_.Name -match '^Windows\s+(.+)$' -and (Matches $Matches[1])) })
 $needsExactIdentity = ($found.Count -gt 0) -or ($packagedMatches.Count -gt 1)
 foreach ($app in $packagedMatches) {
   if ($app.AppID -notmatch '^([^!]+)!([^!]+)$') { continue }
   $family = $Matches[1]; $id = $Matches[2]
   if (-not $needsExactIdentity) {
-    $found += @{ executable = (Join-Path $env:SystemRoot 'explorer.exe'); args = @('shell:AppsFolder\' + $app.AppID); appUserModelId = [string] $app.AppID }
+    $found += @{ executable = (Join-Path $env:SystemRoot 'explorer.exe'); args = @('shell:AppsFolder\' + $app.AppID); appUserModelId = [string] $app.AppID; registeredNames = @([string] $app.Name) }
     continue
   }
   $packageName = $family.Substring(0, $family.LastIndexOf('_'))
@@ -192,7 +146,7 @@ foreach ($app in $packagedMatches) {
   $manifest = $package | Get-AppxPackageManifest
   $entry = $manifest.Package.Applications.Application | Where-Object Id -eq $id | Select-Object -First 1
   if (-not $entry.Executable) { continue }
-  $found += @{ executable = (Join-Path $env:SystemRoot 'explorer.exe'); args = @('shell:AppsFolder\' + $app.AppID); windowExecutable = [IO.Path]::GetFileName($entry.Executable); windowExecutablePath = [IO.Path]::GetFullPath((Join-Path $package.InstallLocation ([string] $entry.Executable))); appUserModelId = [string] $app.AppID }
+  $found += @{ executable = (Join-Path $env:SystemRoot 'explorer.exe'); args = @('shell:AppsFolder\' + $app.AppID); windowExecutable = [IO.Path]::GetFileName($entry.Executable); windowExecutablePath = [IO.Path]::GetFullPath((Join-Path $package.InstallLocation ([string] $entry.Executable))); appUserModelId = [string] $app.AppID; registeredNames = @([string] $app.Name) }
 }
 if ($found.Count -gt 0) {
   ConvertTo-Json -InputObject @($found) -Compress -Depth 3
@@ -209,8 +163,8 @@ foreach ($root in $roots) {
     if (-not (Matches $file.BaseName) -and -not (Matches ([IO.Path]::GetFileName($link.TargetPath)))) { continue }
     if ($link.TargetPath -match '\.exe$' -and (Test-Path -LiteralPath $link.TargetPath)) {
       if ($link.Arguments) {
-        $found += @{ executable = (Join-Path $env:SystemRoot 'explorer.exe'); args = @($file.FullName); windowExecutable = [IO.Path]::GetFileName($link.TargetPath) }
-      } else { $found += @{ executable = $link.TargetPath; args = @() } }
+        $found += @{ executable = (Join-Path $env:SystemRoot 'explorer.exe'); args = @($file.FullName); windowExecutable = [IO.Path]::GetFileName($link.TargetPath); windowExecutablePath = $link.TargetPath; registeredNames = @($file.BaseName) }
+      } else { $found += @{ executable = $link.TargetPath; args = @(); registeredNames = @($file.BaseName) } }
     }
   }
 }
@@ -232,7 +186,7 @@ export async function discoverInstalledWindowsApp(
   }
   try {
     const executable = join(process.env.SystemRoot ?? "C:\\Windows", "System32", "WindowsPowerShell", "v1.0", "powershell.exe");
-    const env = { M9R_APP_QUERY_NAMES: JSON.stringify(windowsAppSearchNames(name)) };
+    const env = { M9R_APP_QUERY_NAME: name.trim() };
     const output = query
       ? await query(WINDOWS_APP_DISCOVERY_SCRIPT, env)
       : await new Promise<string>((resolve, reject) => {
@@ -244,12 +198,14 @@ export async function discoverInstalledWindowsApp(
     const parsed: unknown = JSON.parse(output.replace(/^\uFEFF/, ""));
     if (!Array.isArray(parsed)) throw new Error("Windows app discovery returned an invalid inventory.");
     const apps = parsed.filter((app): app is InstalledWindowsApp => app && typeof app.executable === "string"
-      && isAbsolute(app.executable) && /\.exe$/i.test(app.executable) && Array.isArray(app.args)
+      && win32.isAbsolute(app.executable) && /\.exe$/i.test(app.executable) && Array.isArray(app.args)
       && (app.args.length === 0 || (app.args.length === 1 && typeof app.args[0] === "string"
-        && (/^shell:AppsFolder\\[A-Za-z0-9_.-]+![A-Za-z0-9_.-]+$/.test(app.args[0]) || (isAbsolute(app.args[0]) && /\.lnk$/i.test(app.args[0]) && !/[\u0000-\u001f]/.test(app.args[0])))))
+        && (/^shell:AppsFolder\\[A-Za-z0-9_.-]+![A-Za-z0-9_.-]+$/.test(app.args[0]) || (win32.isAbsolute(app.args[0]) && /\.lnk$/i.test(app.args[0]) && !/[\u0000-\u001f]/.test(app.args[0])))))
       && (app.windowExecutable === undefined || /^[^\\/]+\.exe$/i.test(app.windowExecutable))
-      && (app.windowExecutablePath === undefined || (isAbsolute(app.windowExecutablePath) && /\.exe$/i.test(app.windowExecutablePath)))
-      && (app.appUserModelId === undefined || /^[A-Za-z0-9_.-]+![A-Za-z0-9_.-]+$/.test(app.appUserModelId)));
+      && (app.windowExecutablePath === undefined || (win32.isAbsolute(app.windowExecutablePath) && /\.exe$/i.test(app.windowExecutablePath)))
+      && (app.appUserModelId === undefined || /^[A-Za-z0-9_.-]+![A-Za-z0-9_.-]+$/.test(app.appUserModelId))
+      && (app.registeredNames === undefined || (Array.isArray(app.registeredNames) && app.registeredNames.length <= 16
+        && app.registeredNames.every((value: unknown) => typeof value === "string" && value.length <= 300 && !/[\u0000-\u001f]/.test(value)))));
     const unique = [...new Map(apps.map((app) => [`${app.executable.toLowerCase()}\0${app.args.join("\0")}`, app])).values()];
     const packaged = unique.filter((app) => app.args[0]?.startsWith("shell:AppsFolder\\"));
     // Windows ships compatibility stubs beside the registered packaged app

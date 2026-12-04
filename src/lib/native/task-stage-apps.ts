@@ -1,7 +1,7 @@
 import { spawn, type ChildProcess } from "node:child_process";
 import { existsSync, statSync } from "node:fs";
 import { homedir } from "node:os";
-import { basename, isAbsolute, join, relative, resolve, sep, win32 } from "node:path";
+import { isAbsolute, join, relative, resolve, sep, win32 } from "node:path";
 
 export interface StageAppLaunchSpec {
   executable: string;
@@ -10,12 +10,16 @@ export interface StageAppLaunchSpec {
   /** Exact image path used to distinguish a packaged app from a same-named legacy executable. */
   windowExecutablePath?: string;
   appUserModelId?: string;
+  /** Display names reported by the Windows registration used to resolve this launch. */
+  registeredNames?: string[];
+  /** The launcher can delegate to an existing owner process, so a failed window search must not kill it. */
+  launchMayDelegateToExistingProcess?: boolean;
 }
 
-/** The browser executable family that the stage broker knows how to attach. */
+/** Browser adapters with a verified personal-profile new-window launch contract. Windows has no generic browser CLI for requesting a new top-level window. */
 export type StageBrowserKind = "chrome" | "msedge";
 
-export interface BrowserWindowCandidate {
+export interface StageAppWindowCandidate {
   pid: number;
   windowId: string;
   appName: string;
@@ -25,6 +29,7 @@ export interface BrowserWindowCandidate {
   appUserModelId?: string | null;
   /** Full process image path supplied by the native Windows inventory. */
   processPath?: string | null;
+  className?: string | null;
   title: string;
   /** Native window eligibility metadata. Older test/adaptor callers may omit it. */
   isOnScreen?: boolean;
@@ -34,13 +39,6 @@ export interface BrowserWindowCandidate {
   zOrder?: number;
   width?: number;
   height?: number;
-}
-
-export interface ForegroundBrowserWindowIdentity {
-  pid: number;
-  windowId: string;
-  visible: boolean;
-  minimized: boolean;
 }
 
 /**
@@ -56,96 +54,52 @@ export function ownedBrowserLaunch(
   options: { startUrl?: string } = {},
 ): StageAppLaunchSpec {
   if (!/^(?:preview-)?agent-[a-f0-9]{24}$/.test(stageName)) throw new Error("Invalid browser stage name.");
-  if (app.args.length || !/^(?:chrome|msedge)\.exe$/i.test(basename(app.executable))) return app;
+  if (app.args.length || !stageBrowserKind(app.windowExecutablePath ?? app.executable)) return app;
   void root;
-  // Chrome hands a personal launch to its existing browser process. Always
-  // request a new window so the broker can identify the window created for the
-  // task without stealing an already-open window the owner is using.
-  return { ...app, args: ["--new-window", ...(options.startUrl ? [options.startUrl] : [])] };
+  // These adapters may delegate a launch to a process that already owns the
+  // profile. Their documented flag requests a new top-level window without
+  // changing the identity-matching rules used for every app.
+  return { ...app, args: ["--new-window", ...(options.startUrl ? [options.startUrl] : [])], launchMayDelegateToExistingProcess: true };
 }
 
 export function stageBrowserKind(executable: string): StageBrowserKind | undefined {
-  const name = basename(executable).toLowerCase();
+  // These are the browser adapters with a supported personal-profile launch flag.
+  const name = win32.basename(executable).toLowerCase();
   if (name === "chrome.exe") return "chrome";
   if (name === "msedge.exe") return "msedge";
   return undefined;
 }
 
-/** Match Windows' renderer HWND, including the normal terminal host for console apps. */
-export function stageWindowMatchesApp(candidate: BrowserWindowCandidate, app: StageAppLaunchSpec): boolean {
-  const key = (value: string) => basename(value).toLowerCase().replace(/\.exe$/, "");
-  const expected = key(app.windowExecutable ?? app.executable);
-  const actual = key(candidate.appName);
-  // Packaged Windows apps are launched through explorer.exe and are hosted in
-  // an ApplicationFrameHost top-level HWND. The host, not the inner XAML
-  // child, is the focusable/foreground identity the native stage can own.
-  // Accept a packaged wrapper only when Windows reports the exact AppsFolder
-  // identity. ApplicationFrameHost and ApplicationFrameWindow are generic
-  // hosts shared by unrelated apps; a nonempty title is not app identity.
-  const packagedActivation = app.args.some((arg) => /^shell:AppsFolder\\[^!]+![^!]+$/i.test(arg));
-  if (packagedActivation) {
-    if (["applicationframehost", "applicationframewindow"].includes(actual)) {
-      return Boolean(app.appUserModelId && candidate.appUserModelId
-        && app.appUserModelId.toLowerCase() === candidate.appUserModelId.toLowerCase());
-    }
-    if (candidate.appUserModelId && app.appUserModelId) {
-      return candidate.appUserModelId.toLowerCase() === app.appUserModelId.toLowerCase();
-    }
-    // Some packaged Win32 apps (including current Notepad) own their HWND
-    // directly and expose no AppUserModelId on the window property store.
-    // Their manifest gives us a stronger identity than a basename: an older
-    // notepad.exe can otherwise be mistaken for the packaged Windows app.
-    return Boolean(app.windowExecutablePath && candidate.processPath
-      && normalizeWindowsImagePath(app.windowExecutablePath) === normalizeWindowsImagePath(candidate.processPath));
+/** Match the identity exposed by the actual top-level HWND. */
+export function stageWindowMatchesApp(candidate: StageAppWindowCandidate, app: StageAppLaunchSpec): boolean {
+  const imageName = (value: string) => win32.basename(value).toLowerCase().replace(/\.exe$/, "");
+  const actual = imageName(candidate.processPath ?? candidate.processName ?? candidate.appName);
+  const windowClass = candidate.className?.toLowerCase();
+  // These Win32 classes identify the desktop and taskbar, which also have HWNDs.
+  if (windowClass && /^(?:progman|workerw|shell_(?:secondary)?traywnd)$/.test(windowClass)) return false;
+  const appUserModelId = app.appUserModelId ?? /^shell:AppsFolder\\([^!]+![^!]+)$/i.exec(app.args[0] ?? "")?.[1];
+  if (appUserModelId && candidate.appUserModelId) {
+    return appUserModelId.toLowerCase() === candidate.appUserModelId.toLowerCase();
   }
-  if (expected === actual) {
-    // explorer.exe hosts both real folder windows and the shell's own permanent
-    // desktop/taskbar window (title "Program Manager"), which always exists whether
-    // or not a folder window is open. Matching on process name alone let a stale or
-    // nonexistent "Explorer" request silently reuse that desktop window forever
-    // instead of ever launching a real folder window.
-    if (actual === "explorer" && /^\s*$|^program manager$/i.test(candidate.title)) return false;
-    return true;
+  // Windows shares these frame hosts across packages. Their process image
+  // identifies the host only. The window must publish the requested AUMID.
+  if (windowClass === "applicationframewindow" || /^(?:applicationframehost|applicationframewindow)$/.test(actual)) return false;
+  const expectedPath = app.windowExecutablePath
+    ?? (!appUserModelId && !app.windowExecutable && (isAbsolute(app.executable) || win32.isAbsolute(app.executable))
+      ? app.executable : undefined);
+  if (expectedPath && candidate.processPath) {
+    return normalizeWindowsImagePath(expectedPath) === normalizeWindowsImagePath(candidate.processPath);
   }
-  if (!["windowsterminal", "openconsole", "conhost"].includes(actual)) return false;
-  if (expected === "powershell" || expected === "pwsh") return /powershell/i.test(candidate.title);
-  if (expected === "cmd") return /(?:command prompt|cmd\.exe)/i.test(candidate.title);
-  return false;
+  // A package that owns its HWND directly may omit its AUMID. In that case
+  // use its manifest image (above), since a legacy executable can share its name.
+  if (appUserModelId || app.windowExecutablePath) return false;
+  // A console host can have several sessions and lets them set the window title.
+  // Its own process image cannot identify the executable running in a session.
+  return actual === imageName(app.windowExecutable ?? app.executable);
 }
 
 function normalizeWindowsImagePath(value: string): string {
-  return value.replaceAll("/", "\\").replace(/\\+/g, "\\").toLowerCase();
-}
-
-function browserWindowMatches(candidate: BrowserWindowCandidate, kind: StageBrowserKind): boolean {
-  const app = `${candidate.appName} ${candidate.title}`;
-  if (kind === "chrome") return /(?:^|[\\/ _])(?:chrome|google chrome|chrome_widgetwin_1)(?:\.exe)?(?:$|[\\/ _])/.test(app.toLowerCase())
-    && !/(?:edge|msedge)/i.test(app);
-  return /(?:^|[\\/ ])(?:msedge|microsoft edge)(?:\.exe)?(?:$|[\\/ ])/.test(app.toLowerCase());
-}
-
-function eligibleBrowserWindow(candidate: BrowserWindowCandidate, includeMinimized = false): boolean {
-  // Include minimized app windows in the existing-window selection pass:
-  // owner-preview can restore and focus that exact HWND. Hidden windows and
-  // tiny helper HWNDs remain ineligible.
-  if (candidate.isOnScreen === false && !(includeMinimized && candidate.minimized === true)) return false;
-  if (!includeMinimized && candidate.minimized === true) return false;
-  if (candidate.width !== undefined && candidate.width < 80) return false;
-  if (candidate.height !== undefined && candidate.height < 60) return false;
-  return true;
-}
-
-function rankBrowserWindows(candidates: readonly BrowserWindowCandidate[]): BrowserWindowCandidate[] {
-  return [...candidates].sort((left, right) => {
-    if (left.zOrder !== undefined && right.zOrder !== undefined && left.zOrder !== right.zOrder) return left.zOrder - right.zOrder;
-    const leftZ = left.zIndex === undefined ? null : Number(left.zIndex);
-    const rightZ = right.zIndex === undefined ? null : Number(right.zIndex);
-    if (leftZ !== null && rightZ !== null && Number.isFinite(leftZ) && Number.isFinite(rightZ) && leftZ !== rightZ) return rightZ - leftZ;
-    const leftArea = (left.width ?? 0) * (left.height ?? 0);
-    const rightArea = (right.width ?? 0) * (right.height ?? 0);
-    if (leftArea !== rightArea) return rightArea - leftArea;
-    return `${left.pid}:${left.windowId}`.localeCompare(`${right.pid}:${right.windowId}`);
-  });
+  return win32.normalize(value).toLowerCase();
 }
 
 /**
@@ -155,7 +109,7 @@ function rankBrowserWindows(candidates: readonly BrowserWindowCandidate[]): Brow
  * fallback. Multiple windows belonging to one exact app are not app-identity
  * ambiguity and must not make app launch fail.
  */
-export function selectTargetAppWindow<T extends BrowserWindowCandidate>(
+export function selectTargetAppWindow<T extends StageAppWindowCandidate>(
   candidates: readonly T[],
   foreground?: { pid: number; windowId: string; visible?: boolean; minimized?: boolean },
 ): T | undefined {
@@ -171,72 +125,6 @@ export function selectTargetAppWindow<T extends BrowserWindowCandidate>(
     if (leftZ !== null && rightZ !== null && Number.isFinite(leftZ) && Number.isFinite(rightZ) && leftZ !== rightZ) return rightZ - leftZ;
     return 0;
   })[0];
-}
-
-/**
- * Return only a newly-created personal browser window. A pre-existing window
- * is never guessed when more than one candidate exists; the caller can keep
- * polling while Chrome finishes delegating the launch to its browser process.
- */
-export function selectPersonalBrowserWindow(
-  kind: StageBrowserKind,
-  windows: readonly BrowserWindowCandidate[],
-  beforeKeys: ReadonlySet<string>,
-): BrowserWindowCandidate | undefined {
-  const matches = rankBrowserWindows(windows.filter((candidate) => browserWindowMatches(candidate, kind) && eligibleBrowserWindow(candidate)));
-  const fresh = matches.filter((candidate) => !beforeKeys.has(`${candidate.pid}:${candidate.windowId}`));
-  if (fresh.length === 1) return fresh[0];
-  // All candidates are exact Chrome windows created after this launch. Prefer
-  // the topmost fresh HWND rather than treating browser helper/window records
-  // as an app-level ambiguity.
-  if (fresh.length > 1) return selectTargetAppWindow(fresh);
-  // If the browser was not running before launch, one visible candidate is a
-  // safe adoption even when the platform did not expose a stable before-list.
-  if (beforeKeys.size === 0 && matches.length === 1) return matches[0];
-  return undefined;
-}
-
-/**
- * Adopt the user's already-open personal browser for an owner-visible preview.
- * The broker never guesses between multiple windows: the caller must either
- * close the extra windows or use an explicit window-selection flow.
- */
-export function selectExistingPersonalBrowserWindow(
-  kind: StageBrowserKind,
-  windows: readonly BrowserWindowCandidate[],
-  foreground?: ForegroundBrowserWindowIdentity,
-): BrowserWindowCandidate | undefined {
-  const candidates = windows.filter((candidate) => browserWindowMatches(candidate, kind) && eligibleBrowserWindow(candidate, true));
-  // Prefer any ordinary visible browser window. A minimized helper should not
-  // make a single usable Chrome target look ambiguous. If no visible browser
-  // exists, a minimized user window is still selectable by its exact HWND.
-  const visible = candidates.filter((candidate) => candidate.minimized !== true && candidate.isOnScreen !== false);
-  const matches = rankBrowserWindows(visible.length ? visible : candidates);
-  if (matches.length === 1) return matches[0];
-  // When several personal windows exist, the actual foreground HWND is the
-  // user's current selection. Match its process and window identity exactly;
-  // z-order, size, title, or enumeration order are not substitutes for that.
-  if (matches.length > 1 && foreground && foreground.visible && !foreground.minimized) {
-    const active = matches.filter((candidate) => candidate.pid === foreground.pid
-      && candidate.windowId.toLowerCase() === foreground.windowId.toLowerCase());
-    if (active.length === 1) return active[0];
-  }
-  // If another app is foreground, a unique topmost eligible browser HWND is
-  // still a stable active-window choice. Never fall back to area or list order.
-  if (matches.length > 1 && matches.every((candidate) => candidate.zOrder !== undefined
-    || (candidate.zIndex !== undefined && Number.isFinite(Number(candidate.zIndex))))) {
-    if (matches.every((candidate) => candidate.zOrder !== undefined)) return selectTargetAppWindow(matches);
-    const highest = Math.max(...matches.map((candidate) => Number(candidate.zIndex)));
-    const frontmost = matches.filter((candidate) => Number(candidate.zIndex) === highest);
-    if (frontmost.length === 1) return frontmost[0];
-  }
-  return undefined;
-}
-
-export function hasAmbiguousExistingPersonalBrowserWindow(kind: StageBrowserKind, windows: readonly BrowserWindowCandidate[]): boolean {
-  const candidates = windows.filter((candidate) => browserWindowMatches(candidate, kind) && eligibleBrowserWindow(candidate, true));
-  const visible = candidates.filter((candidate) => candidate.minimized !== true && candidate.isOnScreen !== false);
-  return (visible.length || candidates.length) > 1;
 }
 
 function isWithinDirectory(directory: string, candidate: string): boolean {
@@ -279,13 +167,12 @@ export async function resolveStageLaunchApp(appId: string, input: {
   // and the stub can open the wrong window class or bypass the app's registered
   // activation route. Ask the installed-app inventory first for names; only an
   // explicit absolute executable path keeps the direct route authoritative.
-  const explicitPath = isAbsolute(appId);
+  const explicitPath = isAbsolute(appId) || win32.isAbsolute(appId);
   const installed = explicitPath ? undefined : await input.discoverInstalledApp(appId);
   if (installed) return installed;
   const packageShim = direct !== undefined && isPackageManagerShimPath(direct.executable, env);
   if (direct && !packageShim) return direct;
 
-  if (installed) return installed;
   if (packageShim) {
     throw new Error(`The app name "${appId}" resolved to a package-manager command shim, but Windows did not find a registered installed desktop app; the command shim was not launched.`);
   }
@@ -295,29 +182,45 @@ export async function resolveStageLaunchApp(appId: string, input: {
 export function isStageAppReference(value: unknown): value is string {
   return typeof value === "string" && value.length > 0 && value.length <= 1024
     && !/[\u0000-\u001f\u007f]/.test(value)
-    && (/^[\p{L}\p{N}][\p{L}\p{N} ._()+-]{0,159}$/u.test(value) || (isAbsolute(value) && /\.exe$/i.test(value)));
+    && (/^[\p{L}\p{N}][\p{L}\p{N} ._()+-]{0,159}$/u.test(value) || ((isAbsolute(value) || win32.isAbsolute(value)) && /\.exe$/i.test(value)));
 }
+
+const existingWindowMarker = "(?:already[- ]open|currently[- ]open|existing)";
+const stageWindowNoun = "(?:browser|app|application|program|window|tab)";
+const existingWindowAction = "(?:open|use|go to|switch to|continue in|work in)";
+const targetStart = "(?<![\\p{L}\\p{N}_])";
+const targetEnd = "(?![\\p{L}\\p{N}_]|[.\\-+][\\p{L}\\p{N}])";
 
 /** Explicit owner wording that requires attaching to an existing target. */
 export function explicitlyRequiresExistingWindow(goal: string): boolean {
-  const appOrWindow = "(?:[\\p{L}\\p{N}._()+-]+\\s+){0,5}(?:chrome|edge|browser|app|application|program|window|tab)";
-  return new RegExp(`\\b(?:already[- ]open|currently[- ]open|existing)\\s+${appOrWindow}\\b`, "iu").test(goal)
-    || new RegExp(`\\b(?:use|go to|switch to|continue in|work in)\\s+(?:the|my)\\s+(?:already[- ]open|open|existing)\\s+${appOrWindow}\\b`, "iu").test(goal);
+  const appOrWindow = "(?:[\\p{L}\\p{N}._()+-]+\\s+){0,5}" + stageWindowNoun;
+  return new RegExp("\\b" + existingWindowMarker + "\\s+" + appOrWindow + "\\b", "iu").test(goal)
+    || new RegExp("\\b" + existingWindowAction + "\\s+(?:the|my)\\s+(?:" + existingWindowMarker + "|open)\\s+" + appOrWindow + "\\b", "iu").test(goal);
 }
 
 /** Apply a named existing-window requirement only to that app's launch. */
-export function existingWindowRequiredForApp(goal: string, appId: string): boolean {
-  const app = win32.basename(appId).replace(/\.exe$/i, "").toLowerCase();
-  const names = /^(?:google chrome|chrome)$/.test(app) ? ["google chrome", "chrome", "browser"]
-    : /^(?:microsoft edge|edge|msedge)$/.test(app) ? ["microsoft edge", "edge", "msedge", "browser"]
-      : /^(?:windows calculator|calculator|calculatorapp|calc)$/.test(app) ? ["windows calculator", "calculator", "calculatorapp", "calc"]
-        : [app];
-  const appName = "(?:" + names.map((name) => name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&").replace(/\s+/g, "\\s+")).join("|") + ")";
-  const existing = "(?:already[- ]open|currently[- ]open|existing)";
-  const window = "(?:app|application|program|window|tab)";
-  return new RegExp("\\b" + existing + "\\s+" + appName + "(?![\\p{L}\\p{N}_])", "iu").test(goal)
-    || new RegExp("(?<![\\p{L}\\p{N}_])" + appName + "(?:\\s*,\\s*|\\s*\\(\\s*)(?:(?:the|an?)\\s+)?" + existing + "\\s+" + window + "\\b", "iu").test(goal)
-    || new RegExp("\\b(?:open|use|go to|switch to|continue in|work in)\\s+(?:the|my)\\s+" + existing + "\\s+" + window + "\\b", "iu").test(goal);
+export function existingWindowRequiredForApp(goal: string, appId: string, app?: StageAppLaunchSpec): boolean {
+  const reference = (value: string) => win32.basename(value.trim()).replace(/\.exe$/i, "");
+  const requested = reference(appId);
+  const names = new Set([requested, appId.trim(), ...(app?.registeredNames ?? [])]);
+  if (app?.windowExecutablePath || app?.windowExecutable || (app && !app.appUserModelId)) {
+    names.add(reference(app.windowExecutablePath ?? app.windowExecutable ?? app.executable));
+  }
+  const patterns = [...names].map((name) => name.trim().replace(/[.*+?^${}()|[\]\\]/g, "\\$&").replace(/\s+/g, "\\s+")).filter(Boolean);
+  if (patterns.length === 0) return false;
+  const appName = "(?:" + patterns.join("|") + ")(?:\\.exe)?" + targetEnd;
+  const noun = stageWindowNoun + targetEnd;
+  const qualifiesTarget = "\\s+(?:for|of|in)\\s+";
+  const action = "\\b" + existingWindowAction + "\\s+(?:the|my)\\s+";
+  const open = "(?:" + existingWindowMarker + "|open)\\s+";
+  const namedExisting = new RegExp("\\b" + existingWindowMarker + "\\s+" + appName, "iu").test(goal)
+    || new RegExp(action + open + appName, "iu").test(goal)
+    || new RegExp(targetStart + appName + "(?:\\s*,\\s*|\\s*\\(\\s*)(?:(?:the|an?)\\s+)?" + open + noun, "iu").test(goal)
+    || new RegExp(action + open + noun + qualifiesTarget + appName, "iu").test(goal);
+  if (namedExisting) return true;
+  const unnamedExisting = new RegExp(action + open + noun + "(?!(?:\\s+(?:window|tab))?" + qualifiesTarget + ")", "iu").test(goal);
+  const separatelyNamed = new RegExp("\\b(?:launch|open|start)\\s+(?:(?:the|my)\\s+)?" + appName, "iu").test(goal);
+  return unnamedExisting && !separatelyNamed;
 }
 
 /** Explicit owner intent that forbids bringing an app into focus. */
@@ -380,35 +283,12 @@ export function launchStageApp(app: StageAppLaunchSpec, options: { windowsHide?:
 
 /**
  * An agent names an installed app, and the broker resolves it to an exact executable without
- * accepting agent-supplied flags or shell syntax. Local apps are resolved from standard install
- * roots, PATH, Windows registrations, and Start menu shortcuts.
+ * accepting agent-supplied flags or shell syntax. Local apps are resolved from
+ * PATH, Windows registrations, Start menu shortcuts, and explicit paths.
  */
 export interface ResolvedUnlistedApp extends StageAppLaunchSpec {
   /** False when the agent named an absolute path; always audited at launch. */
   wellKnown: boolean;
-}
-
-const WINDOWS_PROGRAM_ROOTS = ["ProgramFiles", "ProgramFiles(x86)", "LocalAppData", "ProgramW6432"] as const;
-
-function programRoots(env: Record<string, string | undefined>): string[] {
-  const roots: string[] = [];
-  for (const key of WINDOWS_PROGRAM_ROOTS) {
-    const value = env[key]?.trim();
-    if (value && isAbsolute(value)) roots.push(value);
-  }
-  return [...new Set(roots)];
-}
-
-function wellKnownCandidates(id: string, roots: string[]): string[] {
-  const at = (...parts: string[]) => roots.map((root) => join(root, ...parts));
-  switch (id) {
-    case "chrome": return at("Google", "Chrome", "Application", "chrome.exe");
-    case "msedge": return at("Microsoft", "Edge", "Application", "msedge.exe");
-    case "firefox": return [
-      ...roots.map((root) => join(root, "Mozilla Firefox", "firefox.exe")),
-    ];
-    default: return [];
-  }
 }
 
 function pathCandidates(id: string, env: Record<string, string | undefined>): string[] {
@@ -426,24 +306,13 @@ function pathCandidates(id: string, env: Record<string, string | undefined>): st
 export function resolveUnlistedStageApp(appId: string, input: { allowAbsolutePath: boolean; env?: Record<string, string | undefined>; exists?: (path: string) => boolean } = { allowAbsolutePath: false }): ResolvedUnlistedApp {
   const env = input.env ?? process.env;
   const exists = input.exists ?? existsSync;
-  const aliases: Record<string, string> = { terminal: "wt", "windows terminal": "wt", "google chrome": "chrome", "microsoft edge": "msedge", "file explorer": "explorer", "windows powershell": "powershell" };
-  appId = aliases[appId.trim().toLowerCase()] ?? appId.trim();
-  if (appId === "powershell" && (env.SystemRoot ?? env.WINDIR)) {
-    const candidate = join((env.SystemRoot ?? env.WINDIR)!, "System32", "WindowsPowerShell", "v1.0", "powershell.exe");
-    if (exists(candidate)) return { ...resolvedStageAppShape(candidate), wellKnown: true };
-  }
-  const wellKnown = wellKnownCandidates(appId, programRoots(env));
-  for (const candidate of wellKnown) {
-    if (!exists(candidate)) continue;
-    return { ...resolvedStageAppShape(candidate), ...(appId === "wt" ? { windowExecutable: "WindowsTerminal.exe" } : {}), wellKnown: true };
-  }
+  appId = appId.trim();
   for (const candidate of pathCandidates(appId, env)) {
     if (!exists(candidate)) continue;
-    return { ...resolvedStageAppShape(candidate), ...(appId === "wt" ? { windowExecutable: "WindowsTerminal.exe" } : {}), wellKnown: true };
+    return { ...resolvedStageAppShape(candidate), wellKnown: true };
   }
-  if (wellKnown.length > 0) throw new Error(`The app "${appId}" is not installed at any of its standard locations or PATH.`);
   // Absolute paths are accepted only when explicitly supplied as a bounded app reference.
-  if (input.allowAbsolutePath && isAbsolute(appId) && /\.exe$/i.test(appId) && exists(appId)) {
+  if (input.allowAbsolutePath && (isAbsolute(appId) || win32.isAbsolute(appId)) && /\.exe$/i.test(appId) && exists(appId)) {
     return { ...resolvedStageAppShape(appId), wellKnown: false };
   }
   throw new Error(`The app "${appId}" is not installed or could not be resolved on this machine.`);

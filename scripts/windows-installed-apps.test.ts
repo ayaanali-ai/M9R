@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { stageWindowMatchesApp } from "../src/lib/native/task-stage-apps";
-import { discoverInstalledWindowExecutable, discoverInstalledWindowsApp, WINDOWS_APP_DISCOVERY_SCRIPT, WINDOWS_RENDERER_DISCOVERY_SCRIPT, windowsAppSearchNames } from "../src/lib/native/windows-installed-apps";
+import { discoverInstalledWindowExecutable, discoverInstalledWindowsApp, WINDOWS_APP_DISCOVERY_SCRIPT, WINDOWS_RENDERER_DISCOVERY_SCRIPT } from "../src/lib/native/windows-installed-apps";
 
 const LEGACY_NOTEPAD = { executable: "C:\\Windows\\System32\\notepad.exe", args: [] as string[] };
 const PACKAGED_NOTEPAD = {
@@ -28,27 +28,15 @@ test("still resolves a packaged app when no legacy App Paths stub exists for it"
   assert.deepEqual(app, PACKAGED_NOTEPAD);
 });
 
-test("queries both modern Notepad registration names before falling back to the legacy executable", () => {
-  assert.deepEqual(windowsAppSearchNames("notepad").map((name) => name.toLowerCase()), ["notepad", "windows notepad"]);
-});
-
-test("a multi-word alias still resolves when spaced, punctuated, or cased differently than its exact table entry", () => {
-  // APP_ALIASES is keyed by raw strings like "google chrome", but every name
-  // this function actually compares against is first stripped to letters and
-  // digits only (appNameKey). A lookup by that stripped key against the raw,
-  // space-containing table key always missed; only the exact literal spelling
-  // ("Google Chrome", via the lowercase-exact fallback) ever found its alias.
-  // Any other spacing/punctuation/casing resolved zero aliases and fell
-  // straight through to whatever happened to match the literal name --
-  // exactly the legacy-stub problem this alias table exists to prevent.
-  for (const variant of ["Google Chrome", "GoogleChrome", "google  chrome", "google-chrome", "GOOGLE CHROME"]) {
-    assert.deepEqual(windowsAppSearchNames(variant).map((name) => name.toLowerCase()), ["google chrome", "chrome"],
-      `"${variant}" must resolve the same chrome alias as the exact table entry`);
-  }
-  for (const variant of ["File Explorer", "FileExplorer", "file  explorer"]) {
-    assert.deepEqual(windowsAppSearchNames(variant).map((name) => name.toLowerCase()), ["file explorer", "explorer", "windows explorer"],
-      `"${variant}" must resolve the same explorer aliases as the exact table entry`);
-  }
+test("shortcut discovery preserves an arbitrary app's registered name and exact renderer", async () => {
+  const target = { executable: "C:\\Windows\\explorer.exe", args: ["C:\\Shortcuts\\Orchid Canvas.lnk"],
+    windowExecutable: "render.exe", windowExecutablePath: "C:\\Installed\\Orchid\\render.exe", registeredNames: ["Orchid Canvas"] };
+  const discovered = await discoverInstalledWindowsApp("Orchid Canvas", async (script, env) => {
+    assert.deepEqual(env, { M9R_APP_QUERY_NAME: "Orchid Canvas" });
+    assert.match(script, /windowExecutablePath\s*=\s*\$link\.TargetPath/);
+    return JSON.stringify([target]);
+  });
+  assert.deepEqual(discovered, target);
 });
 
 test("the discovery script collects App Paths matches without exiting before the packaged-app lookup runs", () => {

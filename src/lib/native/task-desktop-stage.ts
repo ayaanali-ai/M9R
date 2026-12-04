@@ -25,15 +25,11 @@ import {
   ownedBrowserLaunch,
   resolveUnlistedStageApp,
   resolveStageLaunchApp,
-  selectPersonalBrowserWindow,
-  selectExistingPersonalBrowserWindow,
   selectTargetAppWindow,
   resolveTaskStageMode,
-  hasAmbiguousExistingPersonalBrowserWindow,
   stageAppLaunchCwd,
   stageBrowserKind,
   stageWindowMatchesApp,
-  type BrowserWindowCandidate,
   type StageAppLaunchSpec,
 } from "./task-stage-apps";
 import type { ChildProcess } from "node:child_process";
@@ -438,6 +434,8 @@ export function createTaskDesktopStageService(input: {
         // views are commonly hosted by ApplicationFrameHost.exe while their
         // top-level class is only ApplicationFrameWindow.
         appName: window.processName ?? window.className ?? "",
+        processName: window.processName,
+        className: window.className,
         processPath: window.processPath ?? undefined,
         appUserModelId: window.appUserModelId ?? undefined,
         zOrder: window.zOrder,
@@ -1511,7 +1509,8 @@ export function createTaskDesktopStageService(input: {
         }), "purpose=resolve-target") };
       }
       let approved = target.app;
-      let rendererLookupAttempted = Boolean(approved.windowExecutable);
+      const requiresExisting = selectExisting || existingWindowRequiredForApp(task.goal, appId, approved);
+      let rendererLookupAttempted = Boolean(approved.windowExecutablePath);
       const matchesLaunchedWindows = async (windows: Parameters<typeof stageWindowMatchesApp>[0][]) => {
         let matches = windows.filter((window) => stageWindowMatchesApp(window, approved));
         if (!matches.length && windows.length && !rendererLookupAttempted) {
@@ -1528,7 +1527,7 @@ export function createTaskDesktopStageService(input: {
         }
         return matches;
       };
-      if (selectExisting && mode === "owner-preview") {
+      if (requiresExisting && mode === "owner-preview") {
         const visibleWindows = await listVisibleWindows({ includeMinimized: true });
         const matches = await matchesLaunchedWindows(visibleWindows);
         const foreground = matches.length > 1 ? await manager.currentForegroundWindow().catch(() => undefined) : undefined;
@@ -1577,6 +1576,7 @@ export function createTaskDesktopStageService(input: {
             windowId: live.windowId,
             appName: live.processName ?? live.className ?? "",
             processName: live.processName,
+            className: live.className,
             processPath: live.processPath,
             appUserModelId: live.appUserModelId,
             title: live.title,
@@ -1622,7 +1622,7 @@ export function createTaskDesktopStageService(input: {
           ...(operationId ? { operationId } : {}),
           detail: `visibleWindows=${before.length}`,
         });
-        const kind = stageBrowserKind(approved.executable);
+        const existingMatches = await matchesLaunchedWindows(before);
         // A same-intent task from another provider may already have selected
         // this exact window. Join that durable coordination group instead of
         // launching a second Calculator/Notepad/Explorer window. The registry
@@ -1663,19 +1663,16 @@ export function createTaskDesktopStageService(input: {
             return finishLaunch({ name, taskId, appId, running: true, reused: true, view: "app", foregroundConfirmed: true, capture });
           }
         }
-        const existingMatches = kind ? undefined : await matchesLaunchedWindows(before);
         let foreground: Awaited<ReturnType<typeof manager.currentForegroundWindow>> | undefined;
-        if ((existingMatches?.length ?? 0) > 1 || (kind && hasAmbiguousExistingPersonalBrowserWindow(kind, before))) {
+        if (existingMatches.length > 1) {
           try { foreground = await manager.currentForegroundWindow(); } catch { /* Exact candidates and native Z order remain available. */ }
         }
         // Windows can recycle an ApplicationFrameWindow HWND while switching
         // the hosted app view. Track the target app identity before launch,
         // rather than every HWND, so a reused frame can still prove that the
         // requested app appeared with its exact AUMID after activation.
-        const beforeTargetWindowKeys = new Set((existingMatches ?? []).map(windowIdentityKey));
-        const existing = kind
-          ? selectExistingPersonalBrowserWindow(kind, before, foreground)
-          : selectTargetAppWindow(existingMatches ?? [], foreground);
+        const beforeTargetWindowKeys = new Set(existingMatches.map(windowIdentityKey));
+        const existing = selectTargetAppWindow(existingMatches, foreground);
         if (existing) {
           authorize(token, taskId, mode);
           if (!readPolicy().controlHandles?.includes(normalizeHandle(identity.handle))) throw new Error("Desktop computer control was revoked.");
@@ -1684,15 +1681,9 @@ export function createTaskDesktopStageService(input: {
           const capture = await presentAndFocusOwnerWindow(existing.pid, existing.windowId, coordinationKey);
           return finishLaunch({ name, taskId, appId, running: true, reused: true, view: "app", foregroundConfirmed: true, capture });
         }
-        // Normal profile, normal executable, fixed owner-resolved arguments.
-        // If no existing personal browser window was discoverable, open a fresh same-profile
-        // window with no forced start URL, so it looks like Chrome actually opening -- its own
-        // real new-tab page, the way a human opening Chrome sees it. Existing personal windows
-        // are adopted above and are never replaced by this fallback.
-        const beforeKeys = new Set(before.map(windowIdentityKey));
-        const launchSpec = kind
-          ? ownedBrowserLaunch(root, name, approved)
-          : approved;
+        // Use the resolved launcher. Supported browser adapters request a
+        // normal-profile window when no existing exact match can be reused.
+        const launchSpec = ownedBrowserLaunch(root, name, approved);
         await ownerWorkPolicy.authorize({ op: "launch", windowId: `app:${appId}` });
         launchAttempted = true;
         const child = launchStageApp(launchSpec, { windowsHide: false, cwd: stageAppLaunchCwd(task.cwd) });
@@ -1735,17 +1726,11 @@ export function createTaskDesktopStageService(input: {
             // exact window of the resolved executable, never the launcher stub.
             const appMatches = await matchesLaunchedWindows(windows);
             const matches = appMatches.filter((window) => !beforeTargetWindowKeys.has(windowIdentityKey(window)));
-            // Chromium can briefly expose several delegated HWND records for
-            // one --new-window launch (renderer/helper/host). Use the same
-            // eligibility/ranking policy as existing-browser adoption instead
-            // of treating the broad launch inventory as user ambiguity.
             let currentForeground: Awaited<ReturnType<typeof manager.currentForegroundWindow>> | undefined;
             if (matches.length > 1) {
               try { currentForeground = await manager.currentForegroundWindow(); } catch { /* Exact identity and z-order determine the fallback. */ }
             }
-            const selected = kind
-              ? selectPersonalBrowserWindow(kind, matches, beforeKeys)
-              : selectTargetAppWindow(matches, currentForeground);
+            const selected = selectTargetAppWindow(matches, currentForeground);
             if (selected) {
               discoveryCompletedAt = { atMs: Date.now(), tick: performance.now() };
               ownedApps.set(name, { taskId, appId, pid: selected.pid, windowId: selected.windowId, ownsProcess: false });
@@ -1777,7 +1762,7 @@ export function createTaskDesktopStageService(input: {
           // app behind. Personal browser launches are delegation stubs and are
           // safe to leave only when they have already exited; never terminate a
           // pre-existing owner browser process.
-          if (child.exitCode === null && !child.killed && !kind) child.kill();
+          if (child.exitCode === null && !child.killed && !launchSpec.launchMayDelegateToExistingProcess) child.kill();
           throw error;
         }
       }
@@ -1837,7 +1822,7 @@ export function createTaskDesktopStageService(input: {
       // never starts or presents a new app; owner-preview is the explicit
       // route for visible launch and target selection.
       if (beforeTargetWindows.length === 0) {
-        if (!selectExisting && shouldFallbackMissingBackgroundLaunch(task.goal, beforeTargetWindows.length, appId)) {
+        if (!requiresExisting && shouldFallbackMissingBackgroundLaunch(task.goal, beforeTargetWindows.length, appId)) {
           // This is a proven pre-dispatch miss. The outer caller retries only
           // after this queue/receipt is released, preserving launch coalescing.
           throw new BackgroundLaunchTargetMissingError(
