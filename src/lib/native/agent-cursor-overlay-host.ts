@@ -101,26 +101,28 @@ function powershellLiteral(value: string): string {
 
 /**
  * Build one PowerShell sweep which only terminates a helper instance when its
- * PID, exact executable path, parent PID, and creation timestamp still match
- * the discovered instance. A helper whose parent is alive is never considered
- * stale; this keeps a second broker startup from killing another live broker's
- * cursor or native-stage helper.
+ * PID, exact executable path, cursor-renderer command line, parent PID, and
+ * creation timestamp still match the discovered instance. A helper whose
+ * parent is alive is never considered stale; stage-server instances of the
+ * same executable are never candidates for this cursor-only cleanup.
  */
 function orphanSweepScript(expectedExecutablePath: string): string {
   return [
     "$ErrorActionPreference = 'SilentlyContinue'",
     `$expectedPath = ${powershellLiteral(expectedExecutablePath)}`,
-    "$rows = @(Get-CimInstance Win32_Process -Filter \"Name='m9r-native-input-host.exe'\" | Select-Object ProcessId,ParentProcessId,ExecutablePath,CreationDate)",
+    "$rows = @(Get-CimInstance Win32_Process -Filter \"Name='m9r-native-input-host.exe'\" | Select-Object ProcessId,ParentProcessId,ExecutablePath,CreationDate,CommandLine)",
     "foreach ($row in $rows) {",
     "  $pidToCheck = [uint32]$row.ProcessId; $parentPid = [uint32]$row.ParentProcessId; $created = [string]$row.CreationDate",
     "  if (-not [string]::Equals([string]$row.ExecutablePath, $expectedPath, [System.StringComparison]::OrdinalIgnoreCase)) { continue }",
+    "  if ([string]$row.CommandLine -notmatch '(?:^|\\s)--spawn-cursor-overlay(?:\\s|$)') { continue }",
     "  if (Get-CimInstance Win32_Process -Filter \"ProcessId = $parentPid\") { continue }",
     "  $current = Get-CimInstance Win32_Process -Filter \"ProcessId = $pidToCheck\"",
     "  if (-not $current -or [uint32]$current.ParentProcessId -ne $parentPid) { continue }",
     "  if (-not [string]::Equals([string]$current.ExecutablePath, $expectedPath, [System.StringComparison]::OrdinalIgnoreCase)) { continue }",
+    "  if ([string]$current.CommandLine -notmatch '(?:^|\\s)--spawn-cursor-overlay(?:\\s|$)') { continue }",
     "  if ([string]$current.CreationDate -ne $created) { continue }",
     "  if (Get-CimInstance Win32_Process -Filter \"ProcessId = $parentPid\") { continue }",
-    "  $null = $current.Terminate(1)",
+    "  $null = Invoke-CimMethod -InputObject $current -MethodName Terminate -Arguments @{ Reason = 1 }",
     "}",
   ].join("; ");
 }

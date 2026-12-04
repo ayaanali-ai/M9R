@@ -215,7 +215,10 @@ test("cursor-helper sweeps target an exact process instance and are no-ops off W
       assert.match(script, /m9r-native-input-host\.exe/);
       assert.match(script, /ExecutablePath/);
       assert.match(script, /CreationDate/);
-      assert.match(script, /Terminate\(1\)/);
+      assert.match(script, /CommandLine/);
+      assert.match(script, /--spawn-cursor-overlay/);
+      assert.match(script, /Invoke-CimMethod -InputObject \$current -MethodName Terminate/);
+      assert.doesNotMatch(script, /\$current\.Terminate/);
       assert.equal(script.match(/Get-CimInstance Win32_Process -Filter "ProcessId = \$parentPid"/g)?.length, 2,
         "the parent must be checked before and immediately before terminating the same PID");
       assert.ok(script.includes(expectedPath));
