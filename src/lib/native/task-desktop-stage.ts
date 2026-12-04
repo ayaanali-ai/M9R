@@ -20,13 +20,11 @@ import {
 } from "./multiplayer-dispatch-fence";
 import {
   launchStageApp,
-  existingWindowRequiredForApp,
   shouldFallbackMissingBackgroundLaunch,
   ownedBrowserLaunch,
   resolveUnlistedStageApp,
   resolveStageLaunchApp,
   selectTargetAppWindow,
-  resolveTaskStageMode,
   stageAppLaunchCwd,
   stageBrowserKind,
   stageWindowMatchesApp,
@@ -1445,7 +1443,7 @@ export function createTaskDesktopStageService(input: {
     // into background mode merely because that window is minimized. Unless the
     // owner explicitly asked us not to activate/focus it, restore the exact
     // existing window through owner-preview so normal desktop input can work.
-    const mode = resolveTaskStageMode(input.store.getTask(taskId)?.goal ?? "", requestedStageMode, appId);
+    const mode = requestedStageMode;
     if (operationId !== undefined && !/^[a-zA-Z0-9._:-]{1,128}$/.test(operationId)) throw new Error("Invalid desktop-stage operation ID.");
     // Only used to route this call to its own stage's queue; run() below re-authorizes
     // at dequeue time, exactly as before this call existed.
@@ -1456,7 +1454,7 @@ export function createTaskDesktopStageService(input: {
     const queueName = mode === "owner-preview" ? ownerPreviewLaunchQueueKey(coordinationRootKey(initial.task, id => input.store.getTask(id)), appId) : initial.name;
     const run = async () => {
       const { name, identity, task } = authorize(token, taskId, mode);
-      const selectExisting = options?.selectExisting === true || existingWindowRequiredForApp(task.goal, appId);
+      const selectExisting = options?.selectExisting === true;
       const coordinationKey = mode === "owner-preview" ? stageCoordinationKey(coordinationRootKey(task, id => input.store.getTask(id))) : undefined;
       if (!readPolicy().controlHandles?.includes(normalizeHandle(identity.handle))) throw new Error("The owner has not enabled stage computer control for this agent.");
       // Broker startup warming is intentionally asynchronous, but app launch
@@ -1515,7 +1513,7 @@ export function createTaskDesktopStageService(input: {
         }), "purpose=resolve-target") };
       }
       let approved = target.app;
-      const requiresExisting = selectExisting || existingWindowRequiredForApp(task.goal, appId, approved);
+      const requiresExisting = selectExisting;
       let rendererLookupAttempted = Boolean(approved.windowExecutablePath);
       const matchesLaunchedWindows = async (windows: Parameters<typeof stageWindowMatchesApp>[0][]) => {
         let matches = windows.filter((window) => stageWindowMatchesApp(window, approved));
@@ -1828,7 +1826,7 @@ export function createTaskDesktopStageService(input: {
       // never starts or presents a new app; owner-preview is the explicit
       // route for visible launch and target selection.
       if (beforeTargetWindows.length === 0) {
-        if (!requiresExisting && shouldFallbackMissingBackgroundLaunch(task.goal, beforeTargetWindows.length, appId)) {
+        if (!requiresExisting && shouldFallbackMissingBackgroundLaunch(task.goal, beforeTargetWindows.length, requiresExisting)) {
           // This is a proven pre-dispatch miss. The outer caller retries only
           // after this queue/receipt is released, preserving launch coalescing.
           throw new BackgroundLaunchTargetMissingError(

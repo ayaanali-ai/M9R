@@ -185,59 +185,15 @@ export function isStageAppReference(value: unknown): value is string {
     && (/^[\p{L}\p{N}][\p{L}\p{N} ._()+-]{0,159}$/u.test(value) || ((isAbsolute(value) || win32.isAbsolute(value)) && /\.exe$/i.test(value)));
 }
 
-const existingWindowMarker = "(?:already[- ]open|currently[- ]open|existing)";
-const stageWindowNoun = "(?:browser|app|application|program|window|tab)";
-const existingWindowAction = "(?:open|use|go to|switch to|continue in|work in)";
-const targetStart = "(?<![\\p{L}\\p{N}_])";
-const targetEnd = "(?![\\p{L}\\p{N}_]|[.\\-+][\\p{L}\\p{N}])";
+export type ExistingTargetIntent = "prefer-existing" | "require-existing";
 
-/** Explicit owner wording that requires attaching to an existing target. */
-export function explicitlyRequiresExistingWindow(goal: string): boolean {
-  const appOrWindow = "(?:[\\p{L}\\p{N}._()+-]+\\s+){0,5}" + stageWindowNoun;
-  return new RegExp("\\b" + existingWindowMarker + "\\s+" + appOrWindow + "\\b", "iu").test(goal)
-    || new RegExp("\\b" + existingWindowAction + "\\s+(?:the|my)\\s+(?:" + existingWindowMarker + "|open)\\s+" + appOrWindow + "\\b", "iu").test(goal);
+/** This structured intent is scoped by the caller to its exact appId target. */
+export function requiresExistingTarget(intent: ExistingTargetIntent | undefined): boolean {
+  return intent === "require-existing";
 }
-
-/** Apply a named existing-window requirement only to that app's launch. */
-export function existingWindowRequiredForApp(goal: string, appId: string, app?: StageAppLaunchSpec): boolean {
-  const reference = (value: string) => win32.basename(value.trim()).replace(/\.exe$/i, "");
-  const requested = reference(appId);
-  const names = new Set([requested, appId.trim(), ...(app?.registeredNames ?? [])]);
-  if (app?.windowExecutablePath || app?.windowExecutable || (app && !app.appUserModelId)) {
-    names.add(reference(app.windowExecutablePath ?? app.windowExecutable ?? app.executable));
-  }
-  const patterns = [...names].map((name) => name.trim().replace(/[.*+?^${}()|[\]\\]/g, "\\$&").replace(/\s+/g, "\\s+")).filter(Boolean);
-  if (patterns.length === 0) return false;
-  const appName = "(?:" + patterns.join("|") + ")(?:\\.exe)?" + targetEnd;
-  const noun = stageWindowNoun + targetEnd;
-  const qualifiesTarget = "\\s+(?:for|of|in)\\s+";
-  const action = "\\b" + existingWindowAction + "\\s+(?:the|my)\\s+";
-  const open = "(?:" + existingWindowMarker + "|open)\\s+";
-  const namedExisting = new RegExp("\\b" + existingWindowMarker + "\\s+" + appName, "iu").test(goal)
-    || new RegExp(action + open + appName, "iu").test(goal)
-    || new RegExp(targetStart + appName + "(?:\\s*,\\s*|\\s*\\(\\s*)(?:(?:the|an?)\\s+)?" + open + noun, "iu").test(goal)
-    || new RegExp(action + open + noun + qualifiesTarget + appName, "iu").test(goal);
-  if (namedExisting) return true;
-  const unnamedExisting = new RegExp(action + open + noun + "(?!(?:\\s+(?:window|tab))?" + qualifiesTarget + ")", "iu").test(goal);
-  const separatelyNamed = new RegExp("\\b(?:launch|open|start)\\s+(?:(?:the|my)\\s+)?" + appName, "iu").test(goal);
-  return unnamedExisting && !separatelyNamed;
-}
-
 /** Explicit owner intent that forbids bringing an app into focus. */
 export function explicitlyRequestsBackground(goal: string): boolean {
   return /\b(?:without|avoid|don't|do not|never)\s+(?:interrupt(?:ing)?|disturb(?:ing)?|activat(?:e|ing)|focus(?:ing)?|bring(?:ing)? to foreground)\b|\bwithout (?:changing|taking) focus\b|\bin the background\b/i.test(goal);
-}
-
-/**
- * The owner's task intent, rather than an agent-selected route, determines
- * whether staging may activate an app. Ordinary app work uses owner-preview;
- * background is reserved for an explicit owner request not to interrupt or
- * focus the app. This also prevents a fresh launch from taking the attach-only
- * background path and failing before the agent retries in owner-preview.
- */
-export function resolveTaskStageMode(goal: string, requested: "background" | "owner-preview", appId?: string): "background" | "owner-preview" {
-  if (!(appId ? existingWindowRequiredForApp(goal, appId) : explicitlyRequiresExistingWindow(goal))) return requested;
-  return explicitlyRequestsBackground(goal) ? requested : "owner-preview";
 }
 
 /**
@@ -246,8 +202,7 @@ export function resolveTaskStageMode(goal: string, requested: "background" | "ow
  * to avoid activation. This prevents a needless model retry without changing
  * the route when background attachment succeeds.
  */
-export function shouldFallbackMissingBackgroundLaunch(goal: string, matchCount: number, appId?: string): boolean {
-  const requiresExisting = appId ? existingWindowRequiredForApp(goal, appId) : explicitlyRequiresExistingWindow(goal);
+export function shouldFallbackMissingBackgroundLaunch(goal: string, matchCount: number, requiresExisting: boolean): boolean {
   return matchCount === 0 && !requiresExisting && !explicitlyRequestsBackground(goal);
 }
 

@@ -140,7 +140,7 @@ test("desktop stage MCP tools default to the current owner desktop", async () =>
   } finally { t.done(); }
 });
 
-test("an existing-window assignment cannot accidentally take the app launch path", async () => {
+test("existing-window intent is explicit and scoped to the selected app", async () => {
   const calls: Array<{ mode: string; selectExisting?: boolean }> = [];
   const t = await setup({ web: { taskStageApp: async (_token, _taskId, _appId, mode, _operationId, options) => {
     calls.push({ mode: mode ?? "owner-preview", selectExisting: options?.selectExisting });
@@ -151,17 +151,18 @@ test("an existing-window assignment cannot accidentally take the app launch path
       origin: "human_typed", idempotencyKey: "existing-browser-target" })).task;
     await t.store.markDelivered([work.id], "x1");
     const handler = (t.server as unknown as ToolServer)._registeredTools.m9r_stage_app.handler;
-    const result = await handler({ token: t.codex, taskId: work.id, operation: "launch", appId: "chrome" }, { requestId: 151 });
-    assert.equal(result.isError, true);
-    assert.match(result.content[0]?.text ?? "", /explicitly requires an already-open app[\s\S]*No app was launched/);
-    assert.deepEqual(calls, []);
+    const ordinaryLaunch = await handler({ token: t.codex, taskId: work.id, operation: "launch", appId: "chrome" }, { requestId: 151 });
+    assert.equal(ordinaryLaunch.isError, false, "task wording does not silently infer a hard existing-window constraint");
+    assert.deepEqual(calls, [{ mode: "owner-preview", selectExisting: undefined }]);
+    await handler({ token: t.codex, taskId: work.id, operation: "launch", appId: "chrome", existingTargetIntent: "require-existing" }, { requestId: 154 });
+    assert.deepEqual(calls.at(-1), { mode: "owner-preview", selectExisting: true }, "explicit intent binds the same appId passed in this request");
     await handler({ token: t.codex, taskId: work.id, operation: "select", appId: "chrome" }, { requestId: 152 });
     await handler({ token: t.codex, taskId: work.id, operation: "select", mode: "background", appId: "chrome" }, { requestId: 153 });
-    assert.deepEqual(calls, [{ mode: "owner-preview", selectExisting: true }, { mode: "background", selectExisting: true }],
+    assert.deepEqual(calls.slice(-2), [{ mode: "owner-preview", selectExisting: true }, { mode: "background", selectExisting: true }],
       "both modes preserve the attach-only request across the MCP boundary");
     const calculator = await handler({ token: t.codex, taskId: work.id, operation: "launch", appId: "calculator" }, { requestId: 155 });
     assert.equal(calculator.isError, false);
-    assert.deepEqual(calls.at(-1), { mode: "owner-preview", selectExisting: undefined });
+    assert.deepEqual(calls.at(-1), { mode: "owner-preview", selectExisting: undefined }, "Chrome intent does not leak to the later Calculator target");
   } finally { t.done(); }
 });
 

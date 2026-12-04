@@ -22,7 +22,7 @@ import type { VerifiedIdentity } from "./identity-core";
 import type { WebBrokerClient } from "./web-broker-client";
 import { createPageNotesStore, type PageNotesStore } from "./page-notes-store";
 import { workingContextSchema } from "./task-working-context";
-import { existingWindowRequiredForApp, isStageAppReference } from "./task-stage-apps";
+import { isStageAppReference, requiresExistingTarget } from "./task-stage-apps";
 import type { NetworkCoreClient } from "./network-core-client";
 import { registerNetworkCoreTools } from "./network-core-mcp-tools";
 import type { ConnectionBinding } from "./mcp-connection-core";
@@ -856,23 +856,20 @@ export function createM9rMcpServer(deps: McpServerDeps): McpServer {
     return { content: [{ type: "text", text: JSON.stringify(asset) }] };
   });
   server.registerTool("m9r_stage_app", {
-    description: "Use operation=select only when the user explicitly wants an already-open app or window. Owner-preview may restore and focus the exact selected existing window. Background attaches to one unambiguous existing window without activating it, without starting, presenting, or focusing an app. Select never launches. If the user asks to use an app but does not require an existing instance, first inspect the inventory; when no instance exists, use operation=launch with mode=owner-preview and continue the task in the launched app. Do not stop and ask the user to open it. Operation=launch in owner-preview may open a new window or reuse the existing one. mode=background, operation=launch is attach-only: it never launches a process, and refuses when there are zero or multiple matches. If this attach-only route refuses because the app is absent, retry once with owner-preview unless the user explicitly prohibited activation or required an existing instance. Background actions use supported UI Automation routes without taking focus. M9R does not create, switch, or move Windows Task View desktops.",
-    inputSchema: { ...AUTH_FIELD, taskId: z.string().regex(/^T[0-9]{1,12}$/).optional().describe("Omit to use this session's current pending task."), operation: z.enum(["select", "launch", "discard"]), mode: z.enum(["background", "owner-preview"]).optional().describe("Defaults to owner-preview. Use background to attach without activation."), appId: STAGE_APP_REF.optional().describe("The app to select or launch."), operationId: z.string().regex(/^[a-zA-Z0-9._:-]{1,128}$/).optional() },
-  }, async ({ token, taskId: requestedTaskId, operation, mode, appId, operationId: requestedOperationId }, extra) => {
+    description: "Use operation=select only when the user explicitly wants an already-open app or window. For operation=launch, existingTargetIntent applies only to the exact appId in this call: use require-existing when the task explicitly requires reusing an already-open matching target; otherwise use prefer-existing (the default behavior still reuses a matching window when available and launches only when none exists). If several exact app matches exist, M9R selects the current foreground match or the most recently active matching window. Owner-preview may restore and focus the exact selected existing window. Background attaches to one unambiguous existing window without activating it, without starting, presenting, or focusing an app. Select never launches. If the user asks to use an app but does not require an existing instance, inspect the inventory; when no instance exists, use operation=launch with mode=owner-preview and continue the task in the launched app. Do not stop and ask the user to open it. Operation=launch in owner-preview may open a new window or reuse the existing one. mode=background, operation=launch is attach-only: it never launches a process, and refuses when there are zero or multiple matches. If this attach-only route refuses because the app is absent, retry once with owner-preview unless the user explicitly prohibited activation or required an existing instance. Background actions use supported UI Automation routes without taking focus. M9R does not create, switch, or move Windows Task View desktops.",
+    inputSchema: { ...AUTH_FIELD, taskId: z.string().regex(/^T[0-9]{1,12}$/).optional().describe("Omit to use this session's current pending task."), operation: z.enum(["select", "launch", "discard"]), mode: z.enum(["background", "owner-preview"]).optional().describe("Defaults to owner-preview. Use background to attach without activation."), appId: STAGE_APP_REF.optional().describe("The app to select or launch."), existingTargetIntent: z.enum(["prefer-existing", "require-existing"]).optional().describe("Applies only to this exact appId. Defaults to prefer-existing; require-existing forbids launching if no matching window exists."), operationId: z.string().regex(/^[a-zA-Z0-9._:-]{1,128}$/).optional() },
+  }, async ({ token, taskId: requestedTaskId, operation, mode, appId, existingTargetIntent, operationId: requestedOperationId }, extra) => {
     const { identity, token: authToken } = await authenticate(token);
     const taskId = resolveTaskId(identity, requestedTaskId);
     if ((operation !== "discard") !== (appId !== undefined)) throw new Error("Select and launch require an app ID. Discard takes no app ID.");
-    const assignedGoal = deps.store.getTask(taskId)?.goal ?? "";
-    if (operation === "launch" && appId !== undefined && existingWindowRequiredForApp(assignedGoal, appId)) {
-      const result = { ok: false, error: "The assigned task explicitly requires an already-open app, window, or tab. No app was launched. Use operation=select and continue in that existing target; create a new tab inside it only if the task asks for one." };
-      return { content: [{ type: "text" as const, text: JSON.stringify(result) }], isError: true };
-    }
     const stageMode = mode ?? "owner-preview";
+    const selectExisting = operation === "select" || (operation === "launch" &&
+      (stageMode === "background" || requiresExistingTarget(existingTargetIntent)));
     const operationId = operation !== "discard"
       ? (requestedOperationId ?? createHash("sha256").update(`${operationNamespace}\0stage-app\0${String(extra.requestId)}`).digest("hex"))
       : undefined;
     const result = deps.web?.taskStageApp ? await deps.web.taskStageApp(authToken, taskId, appId, stageMode, operationId,
-      operation === "select" || (operation === "launch" && stageMode === "background") ? { selectExisting: true } : undefined)
+      selectExisting ? { selectExisting: true } : undefined)
       : { ok: false, error: "The owner-launched stage broker is unavailable." };
     // Stage launch/select returns a native capture as a base64 data URL. That
     // bitmap was being serialized into the text result (hundreds of KB) and

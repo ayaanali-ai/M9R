@@ -7,54 +7,23 @@ import test from "node:test";
 import { brokerKeyPath } from "../src/lib/native/web-broker-paths";
 import { createLocalStore } from "../src/lib/native/local-store";
 import { runHookRequest } from "../src/lib/native/hook-run";
-import { existingWindowRequiredForApp, explicitlyRequiresExistingWindow, resolveTaskStageMode, shouldFallbackMissingBackgroundLaunch } from "../src/lib/native/task-stage-apps";
+import { requiresExistingTarget, shouldFallbackMissingBackgroundLaunch } from "../src/lib/native/task-stage-apps";
 
 const SESSION = "claude-session-stage-proof";
 const STAGE = "agent-0123456789abcdef01234567";
 
-test("explicit existing-window language blocks launch but leaves normal launch requests alone", () => {
-  for (const goal of [
-    "Go to the already open Chrome tab and open a new tab in YouTube.",
-    "Use my existing browser window to search for the file.",
-    "Continue in the currently open app.",
-    "Open the existing Calculator window, calculate 127 x 43, and report it.",
-    "Use the already-open Notepad window to finish the note.",
-  ]) assert.equal(explicitlyRequiresExistingWindow(goal), true, goal);
-  for (const goal of ["Open Chrome and go to YouTube.", "Open a new window for the report.", "Launch Calculator."]) {
-    assert.equal(explicitlyRequiresExistingWindow(goal), false, goal);
-  }
-});
-
-test("explicit existing-window interaction defaults to owner-preview unless the owner asks for background", () => {
-  assert.equal(resolveTaskStageMode("Open the existing Calculator window and calculate 127 x 43.", "background"), "owner-preview");
-  assert.equal(resolveTaskStageMode("Use my existing Chrome window, without interrupting me.", "background"), "background");
-  assert.equal(resolveTaskStageMode("Open Calculator and calculate 127 x 43.", "background"), "background");
-});
-
-test("an existing Chrome window requirement does not force Calculator into attach mode", () => {
-  const goal = "Go to Chrome, the already open window and then go to YouTube. Then open Calculator and calculate 33 times 33 plus 101.";
-  assert.equal(existingWindowRequiredForApp(goal, "chrome.exe"), true);
-  assert.equal(existingWindowRequiredForApp(goal, "calculator"), false);
-  assert.equal(resolveTaskStageMode(goal, "background", "calculator"), "background");
-  assert.equal(shouldFallbackMissingBackgroundLaunch(goal, 0, "calculator"), true);
-});
-
-test("existing-window intent is scoped to executable and registered app identities", () => {
-  for (const name of ["Orchid Canvas", "Ω Studio (Local)", "Lumen+Notes"]) {
-    const app = { executable: "C:\\Programs\\draw.exe", args: [], registeredNames: [name] };
-    assert.equal(existingWindowRequiredForApp("Use my open " + name + " window.", "draw.exe", app), true);
-    assert.equal(existingWindowRequiredForApp("Use the existing window for " + name + ", then launch Ledger.", "Ledger"), false);
-    assert.equal(existingWindowRequiredForApp("Use the existing window for " + name + ", then launch Ledger.", "draw", app), true);
-    assert.equal(existingWindowRequiredForApp("Use the existing " + name + "Pro window.", name), false);
-    assert.equal(existingWindowRequiredForApp("Use the existing window. Then start Ledger.", "Ledger"), false);
-  }
+test("existing-target intent is structured and never inferred from task wording", () => {
+  assert.equal(requiresExistingTarget("require-existing"), true);
+  assert.equal(requiresExistingTarget("prefer-existing"), false);
+  assert.equal(requiresExistingTarget(undefined), false);
 });
 
 test("missing background launch falls back only when the owner permits activation", () => {
-  assert.equal(shouldFallbackMissingBackgroundLaunch("Open Calculator and calculate 127 x 43.", 0), true);
-  assert.equal(shouldFallbackMissingBackgroundLaunch("Open the existing Calculator window.", 0), false);
-  assert.equal(shouldFallbackMissingBackgroundLaunch("Use Calculator without interrupting me.", 0), false);
-  assert.equal(shouldFallbackMissingBackgroundLaunch("Open Calculator and calculate 127 x 43.", 2), false);
+  assert.equal(shouldFallbackMissingBackgroundLaunch("Open Calculator and calculate 127 x 43.", 0, false), true);
+  assert.equal(shouldFallbackMissingBackgroundLaunch("Open the existing Calculator window.", 0, true), false,
+    "the structured intent blocks visible-launch fallback regardless of task phrase");
+  assert.equal(shouldFallbackMissingBackgroundLaunch("Use Calculator without interrupting me.", 0, false), false);
+  assert.equal(shouldFallbackMissingBackgroundLaunch("Open Calculator and calculate 127 x 43.", 2, false), false);
 });
 
 test("task delivery describes actual stage modes and typed dispatch recovery", async () => {
@@ -112,6 +81,9 @@ test("task delivery describes actual stage modes and typed dispatch recovery", a
     assert.match(context, /view "app" for the selected app window and view "desktop" for desktop-wide inspection or interaction/);
     assert.match(context, /continue from that exact result instead of assuming the app was already selected/);
     assert.match(context, /If a suitable window of the requested app is already open, prefer selecting and reusing it/);
+    assert.match(context, /existingTargetIntent "require-existing" only when the task explicitly requires an already-open matching target/);
+    assert.match(context, /this intent applies only to the appId in that call/);
+    assert.match(context, /Do not infer a hard reuse requirement from task wording with a phrase rule/);
     assert.match(context, /If an action is refused because its capability is unavailable, re-observe and check whether the same goal can be achieved through another currently evidenced interaction/);
     assert.match(context, /matching foreground window[\s\S]*topmost matching window from the current window inventory as the most recently active candidate/);
     assert.match(context, /clearly dismissible transient UI such as an ad overlay or cookie banner/);
