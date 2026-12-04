@@ -93,6 +93,8 @@ impl HoldToTalkState {
 static BROKER_WATCHDOG_STOPPING: AtomicBool = AtomicBool::new(false);
 static COLD_ENGINE_FALLBACK_USED: AtomicBool = AtomicBool::new(false);
 static FULLSCREEN_EVENT_DIRTY: AtomicBool = AtomicBool::new(true);
+#[cfg(windows)]
+static FOREGROUND_EVENT_DIRTY: AtomicBool = AtomicBool::new(true);
 static OWNER_PIPE_SESSION: OnceLock<Mutex<Option<OwnerPipeSession>>> = OnceLock::new();
 
 pub(crate) const PILL: &str = "pill";
@@ -1520,6 +1522,36 @@ fn fullscreen_app_in_front(pill_hwnd: isize) -> bool {
         rect == info.monitor
     }
 }
+
+/// Reorder visible overlay HWNDs inside the topmost band after another app
+/// becomes foreground. Tao's set_always_on_top(true) may skip the native call
+/// when its cached flag is already true, so use SetWindowPos directly here.
+#[cfg(windows)]
+fn reassert_visible_overlay_z_order(app: &AppHandle) {
+    extern "system" {
+        fn IsWindowVisible(hwnd: isize) -> i32;
+        fn SetWindowPos(hwnd: isize, insert_after: isize, x: i32, y: i32, width: i32, height: i32, flags: u32) -> i32;
+    }
+    const HWND_TOPMOST: isize = -1;
+    const SWP_NOSIZE: u32 = 0x0001;
+    const SWP_NOMOVE: u32 = 0x0002;
+    const SWP_NOACTIVATE: u32 = 0x0010;
+    const SWP_NOOWNERZORDER: u32 = 0x0200;
+    unsafe fn raise(hwnd: isize, flags: u32) {
+        if hwnd != 0 && IsWindowVisible(hwnd) != 0 {
+            let _ = SetWindowPos(hwnd, HWND_TOPMOST, 0, 0, 0, 0, flags);
+        }
+    }
+
+    let flags = SWP_NOSIZE | SWP_NOMOVE | SWP_NOACTIVATE | SWP_NOOWNERZORDER;
+    if let Some(glow) = app.get_webview_window(SCREEN_GLOW) {
+        if let Ok(hwnd) = glow.hwnd() { unsafe { raise(hwnd.0 as isize, flags); } }
+    }
+    if let Some(pill) = app.get_webview_window(PILL) {
+        if let Ok(hwnd) = pill.hwnd() { unsafe { raise(hwnd.0 as isize, flags); } }
+    }
+}
+
 #[cfg(not(windows))]
 fn fullscreen_app_in_front(_pill_hwnd: isize) -> bool {
     false
@@ -1543,7 +1575,10 @@ fn spawn_fullscreen_watcher(app: AppHandle) {
         unsafe extern "system" fn on_win_event(_hook: isize, event: u32, _hwnd: isize, object: i32, child: i32, _thread: u32, _time: u32) {
             // Foreground changes always matter. For location changes, only
             // window-frame changes matter; child accessibility objects are noise.
-            if event == 0x0003 || (event == 0x800B && object == -4 && child == 0) {
+            if event == 0x0003 {
+                FOREGROUND_EVENT_DIRTY.store(true, Ordering::Release);
+                FULLSCREEN_EVENT_DIRTY.store(true, Ordering::Release);
+            } else if event == 0x800B && object == -4 && child == 0 {
                 FULLSCREEN_EVENT_DIRTY.store(true, Ordering::Release);
             }
         }
@@ -1571,6 +1606,7 @@ fn spawn_fullscreen_watcher(app: AppHandle) {
                 continue;
             }
             let Some(window) = app.get_webview_window(PILL) else { continue };
+            let foreground_changed = FOREGROUND_EVENT_DIRTY.swap(false, Ordering::AcqRel);
             let user_hidden = !window.is_visible().unwrap_or(true);
             if user_hidden && !hidden_for_fullscreen {
                 continue; // the person hid it on purpose; leave it alone
@@ -1589,6 +1625,9 @@ fn spawn_fullscreen_watcher(app: AppHandle) {
                 if let Ok(snapshot) = app.state::<ScreenGlowState>().0.lock().map(|state| state.clone()) {
                     let _ = apply_screen_glow_window(&app, &snapshot);
                 }
+            }
+            if foreground_changed && !fullscreen && !hidden_for_fullscreen {
+                reassert_visible_overlay_z_order(&app);
             }
         }
         unsafe { let _ = UnhookWinEvent(foreground_hook); let _ = UnhookWinEvent(location_hook); }
