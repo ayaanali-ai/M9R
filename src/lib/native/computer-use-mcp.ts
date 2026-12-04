@@ -886,6 +886,7 @@ export function registerComputerUseTools(server: McpServer, deps: ComputerUseMcp
   const pendingActionReview = new Set<string>();
   const consecutiveActionRefusals = new Map<string, number>();
   const consecutiveVerificationFailures = new Map<string, number>();
+  const lastContradictingPostcondition = new Map<string, ComputerUsePostcondition>();
   const consecutiveFailureCount = (key: string) => (consecutiveActionRefusals.get(key) ?? 0)
     + (consecutiveVerificationFailures.get(key) ?? 0);
   const issuedTargetRevisions = new Map<string, IssuedTargetRevision[]>();
@@ -2018,8 +2019,14 @@ export function registerComputerUseTools(server: McpServer, deps: ComputerUseMcp
       const observed = await timing.measure("observationMs", () => observeDesktop({ token: authToken, identity, taskId: resolvedTaskId, mode: mode ?? "owner-preview", view: target === "app-window" ? "app" : "desktop",
         representation: resolvedRepresentation, bindForeground: bindForeground === true, resolveSelectedMode: mode === undefined && target === "app-window" }));
       const observedReviewKey = `${observed.record.identityKey}\0${observed.record.scopeKey}`;
-      pendingActionReview.delete(observedReviewKey);
       consecutiveActionRefusals.delete(observedReviewKey);
+      const priorPostcondition = lastContradictingPostcondition.get(observedReviewKey);
+      const priorConflict = priorPostcondition && verifyPostcondition(observed.record, priorPostcondition) === "mismatch";
+      if (!priorConflict) {
+        pendingActionReview.delete(observedReviewKey);
+        consecutiveVerificationFailures.delete(observedReviewKey);
+        lastContradictingPostcondition.delete(observedReviewKey);
+      }
       return toolResponse({ target: observed.record.target, observation: observed.observation }, observed.image);
     } catch (error) {
       return toolResponse({ error: error instanceof Error ? error.message : "Target observation failed." }, undefined, true);
@@ -2222,9 +2229,14 @@ export function registerComputerUseTools(server: McpServer, deps: ComputerUseMcp
         const effectStatus = action.postcondition
           ? timing.measureSync("verificationMs", () => verifyPostcondition(refreshed.record, action.postcondition!))
           : "observed";
-        if (!action.postcondition || effectStatus === "verified") pendingActionReview.delete(actionReviewKey);
-        consecutiveActionRefusals.delete(actionReviewKey);
-        if (action.postcondition && effectStatus === "verified") consecutiveVerificationFailures.delete(actionReviewKey);
+        const priorPostcondition = lastContradictingPostcondition.get(actionReviewKey);
+        const priorConflict = priorPostcondition ? verifyPostcondition(refreshed.record, priorPostcondition) === "mismatch" : false;
+        if ((!action.postcondition || effectStatus === "verified") && !priorConflict) pendingActionReview.delete(actionReviewKey);
+        if (!priorConflict) consecutiveActionRefusals.delete(actionReviewKey);
+        if (!priorConflict && effectStatus !== "mismatch") {
+          consecutiveVerificationFailures.delete(actionReviewKey);
+          lastContradictingPostcondition.delete(actionReviewKey);
+        }
         const result = createComputerUseResult({
           operationId: action.operationId,
           targetId: action.targetId,
@@ -2392,14 +2404,16 @@ export function registerComputerUseTools(server: McpServer, deps: ComputerUseMcp
       const ordinaryDispatchRefused = dispatchStatus === "not-dispatched" && requiresActionReview;
       if (postActionReviewRequired) pendingActionReview.add(actionReviewKey);
       else if (dispatchStatus === "dispatched" && actionReviewSatisfied) pendingActionReview.delete(actionReviewKey);
-      const postconditionFailed = isEffectPostcondition(action.postcondition) && effectPostconditionStatus !== "verified";
+      const postconditionFailed = isEffectPostcondition(action.postcondition) && effectPostconditionStatus === "mismatch";
       if (postconditionFailed && consecutiveFailureCount(actionReviewKey) < MAX_CONSECUTIVE_ACTION_FAILURES) {
         consecutiveVerificationFailures.set(actionReviewKey, (consecutiveVerificationFailures.get(actionReviewKey) ?? 0) + 1);
+        if (action.postcondition) lastContradictingPostcondition.set(actionReviewKey, action.postcondition);
       } else if (ordinaryDispatchRefused && consecutiveFailureCount(actionReviewKey) < MAX_CONSECUTIVE_ACTION_FAILURES) {
         consecutiveActionRefusals.set(actionReviewKey, (consecutiveActionRefusals.get(actionReviewKey) ?? 0) + 1);
       } else if (dispatchStatus === "dispatched" && actionReviewSatisfied) {
         consecutiveActionRefusals.delete(actionReviewKey);
         consecutiveVerificationFailures.delete(actionReviewKey);
+        lastContradictingPostcondition.delete(actionReviewKey);
       }
       if (dispatchStatus !== "not-dispatched" && requiresActionReview && !updated) {
         // A missing read-back must retire the old actionable revision. Keep the

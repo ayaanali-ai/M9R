@@ -376,6 +376,29 @@ test("ordinary input calls stop after repeated refusals and resume only after a 
   } finally { f.close(); }
 });
 
+test("a fresh non-contradictory observation clears verification failures while a concrete mismatch keeps the review latch", async () => {
+  const f = await fixture(); try {
+    f.setSelected(false);
+    const observed = await f.call("m9r_computer_observe", { target: "app-window" });
+    const mismatched = await f.call("m9r_computer_action", { action: {
+      ...click(observed.target, "mismatch-before-recovery", observed.observation.controls[0]!.ref),
+      postcondition: { kind: "accessible-control-selected", label: "Action", selected: true },
+    } });
+    assert.equal(mismatched.result.effectStatus, "mismatch");
+
+    const stillContradictory = await f.call("m9r_computer_observe", { target: "app-window" });
+    const blocked = await f.call("m9r_computer_action", { action: click(stillContradictory.target, "mismatch-still-blocks", stillContradictory.observation.controls[0]!.ref) });
+    assert.equal(blocked.result.dispatchStatus, "not-dispatched");
+    assert.equal(blocked.result.error?.code, "post-action-review-required");
+
+    f.setSelected(true);
+    const recovered = await f.call("m9r_computer_observe", { target: "app-window" });
+    const resumed = await f.call("m9r_computer_action", { action: click(recovered.target, "clean-observation-resumes", recovered.observation.controls[0]!.ref) });
+    assert.equal(resumed.result.dispatchStatus, "dispatched");
+    assert.equal(resumed.result.error, undefined);
+  } finally { f.close(); }
+});
+
 test("popup field clicks select the owned modal and allow subsequent popup text insertion", async () => {
   const f = await fixture(); try {
     f.showPopup();
