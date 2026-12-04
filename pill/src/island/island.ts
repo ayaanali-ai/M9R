@@ -119,6 +119,7 @@ export class Island {
   private settingsHost!: ViewHost;
   private settingsOverlayEl!: HTMLElement;
   private updatingOverlayEl!: HTMLElement;
+  private notchUpdateButton!: HTMLButtonElement;
 
   private width = new Tracked(LIP_W);
   private height = new Tracked(0);
@@ -177,17 +178,43 @@ export class Island {
   /** Set by a periodic check_for_update poll; null means nothing to offer. */
   private updateAvailableVersion: string | null = null;
 
+  private updateInProgress = false;
+
   private pollForUpdate() {
     if (!this.transport.capabilities?.update || !this.transport.checkForUpdate) return;
     const check = () => {
       void this.transport.checkForUpdate!().then((version) => {
         if (version === this.updateAvailableVersion) return;
         this.updateAvailableVersion = version;
+        this.syncNotchUpdateButton();
         this.sidebar?.sync();
       });
     };
     check();
     setInterval(check, 60 * 60 * 1000);
+  }
+
+  private syncNotchUpdateButton() {
+    if (!this.notchUpdateButton) return;
+    const available = !!this.updateAvailableVersion && !!this.transport.applyUpdate;
+    this.notchUpdateButton.hidden = !available;
+    this.notchUpdateButton.title = available ? `Install M9R ${this.updateAvailableVersion}` : "";
+    this.notchUpdateButton.setAttribute("aria-label", available ? `Install M9R ${this.updateAvailableVersion}` : "Update unavailable");
+  }
+
+  private applyAvailableUpdate() {
+    const version = this.updateAvailableVersion;
+    if (!version || !this.transport.applyUpdate || this.updateInProgress) return;
+    this.updateInProgress = true;
+    this.notchUpdateButton.disabled = true;
+    if (State.mode !== "expanded") this.setMode("expanded");
+    this.updatingOverlayEl.classList.add("on");
+    void this.transport.applyUpdate(version).catch(() => {
+      this.updateInProgress = false;
+      this.notchUpdateButton.disabled = false;
+      // If the host call fails, return the pill to its normal state so the owner can retry.
+      this.updatingOverlayEl.classList.remove("on");
+    });
   }
 
   /** Fill the whole pill window (the native window is the hard ceiling), or restore the previous size. */
@@ -332,15 +359,7 @@ export class Island {
       isMaximized: () => this.preMaximize !== null,
       updateAvailable: this.transport.capabilities?.update ? () => this.updateAvailableVersion : undefined,
       applyUpdate: this.transport.capabilities?.update && this.transport.applyUpdate
-        ? () => {
-          if (State.mode !== "expanded") this.setMode("expanded");
-          this.updatingOverlayEl.classList.add("on");
-          void this.transport.applyUpdate!(this.updateAvailableVersion!).catch(() => {
-            // The host is about to stop and relaunch this very process; if the call itself
-            // fails instead, drop back so the owner isn't stuck staring at a stalled overlay.
-            this.updatingOverlayEl.classList.remove("on");
-          });
-        }
+        ? () => this.applyAvailableUpdate()
         : undefined,
       toggleSettings: () => {
         State.settingsOpen = !State.settingsOpen;
@@ -353,6 +372,23 @@ export class Island {
     this.markEl = h("div", { id: "mark" });
     this.miniGrid = h("div", { id: "mini-grid" });
     this.countdown = h("div", { id: "countdown" });
+    this.notchUpdateButton = h("button", {
+      class: "notch-update-button",
+      type: "button",
+      hidden: true,
+      "aria-label": "Update unavailable",
+      title: "",
+      text: "Update",
+    });
+    this.notchUpdateButton.addEventListener("mousedown", (event) => {
+      event.preventDefault();
+      event.stopPropagation();
+    });
+    this.notchUpdateButton.addEventListener("click", (event) => {
+      event.preventDefault();
+      event.stopPropagation();
+      this.applyAvailableUpdate();
+    });
 
     this.header = buildHeader(actions);
     // Agent identity lives at the top, centred (Muse's avatar slot), as a drum of every agent.
@@ -387,7 +423,7 @@ export class Island {
         "data-edge": edge,
       })),
     );
-    this.islandEl = h("div", { id: "island" }, this.clipEl, this.markGlow, this.markEl, this.miniGrid, this.countdown, resizeHandles);
+    this.islandEl = h("div", { id: "island" }, this.clipEl, this.markGlow, this.markEl, this.miniGrid, this.countdown, this.notchUpdateButton, resizeHandles);
     this.wireResize(resizeHandles);
 
     // The collapsed pill's top corners arch outward into the surrounding window margin,

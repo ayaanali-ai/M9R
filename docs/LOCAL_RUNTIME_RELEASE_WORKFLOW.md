@@ -32,7 +32,11 @@ Promotion means copying the reviewed candidate's `runtime/m9r-build-info.json` t
 
 The standalone installer previews and verifies the package, stops M9R-owned pill and broker services, applies the runtime file transaction, then starts the broker again. It does not kill provider work by process name. If Windows reports a locked executable, the update fails closed and names the exact file. Close the owning M9R/provider process and retry; no second installed runtime is created.
 
-The runtime transaction is now verified in source and tests. A user-facing “Update and restart” control is a separate integration step: `m9r-cli update check` can check release metadata, but no pill/app command currently installs a runtime package. The older `managed-runtime-update.ts` coordinator is not wired and uses a provider supervisor/session model; do not connect it to M9R's direct provider-process architecture.
+The pill checks for an accepted release at startup and hourly. When one is available, it offers an **Update** button in the compact notch and an update action in the expanded sidebar. Both call the desktop host's `apply_update` command, which launches the tagged-release installer with the exact version; that installer verifies the release package and accepted runtime identity before changing installed files. The update overlay appears while the host hands off to the installer, which stops the pill and relaunches it after installation.
+
+The installer handoff currently reports that it started, not that the full update later succeeded. If the detached installer fails after launch, the current pill has no in-app recovery message; improving that handoff and recovery UX remains follow-up work. The older `managed-runtime-update.ts` coordinator is not wired and uses a provider supervisor/session model; do not connect it to M9R's direct provider-process architecture.
+
+**Open release evaluation:** decide whether M9R needs a publisher code-signing identity and signed Windows binaries before public distribution. Check certificate acquisition and renewal, signing and timestamping in the release pipeline, and the first-run SmartScreen experience. Until that is evaluated, the release package's SHA-256 and accepted-runtime checks remain the current integrity controls; they identify and validate package contents but do not establish a Windows publisher identity.
 
 ## OpenCode comparison
 
