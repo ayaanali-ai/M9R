@@ -45,6 +45,9 @@ async function fixture() {
   let stageWindowFrame: { requested: { x: number; y: number; width: number; height: number }; actual: { x: number; y: number; width: number; height: number }; verified: boolean } | undefined;
   let activeTaskId = "T1";
   let nativeFocus: boolean | undefined;
+  let controlRole: string | undefined;
+  let controlActions = ["invoke"];
+  let controlEnabled = true;
   let selectedState: boolean | undefined;
   let completeStructure = false;
   let clockMs: number | undefined;
@@ -75,8 +78,8 @@ async function fixture() {
         ...(structureCoverage ? { coverage: structureCoverage } : {}),
         ...(structureScreenRect ? { screenRect: structureScreenRect } : {}),
         ...(desktopWindows ? { scope: "desktop", windows: desktopWindows } : {}),
-        elements: [{ ref: "uia:1", label: unlabeled ? "" : observedLabel, role: nativeFocus === undefined ? "Button" : "Edit", focused: nativeFocus,
-          enabled: true, ...(selectedState === undefined ? {} : { selected: selectedState }), actions: ["invoke"], rect: { x: 1, y: 2, width: 50, height: 20 } }], fallbackCapture: capture() } };
+        elements: [{ ref: "uia:1", label: unlabeled ? "" : observedLabel, role: controlRole ?? (nativeFocus === undefined ? "Button" : "Edit"), focused: nativeFocus,
+          enabled: controlEnabled, ...(selectedState === undefined ? {} : { selected: selectedState }), actions: controlActions, rect: { x: 1, y: 2, width: 50, height: 20 } }], fallbackCapture: capture() } };
       if (failure === "before") return { ok: false, error: "Owner pointer is active", dispatchState: "not-dispatched", gateCode: "foreground-lease" };
       if (failure === "uncertain") throw new Error("Response lost after input");
       if (action.kind === "type_then_enter") return { ok: true, result: { capture: capture(), outcome: { status: "confirmed" },
@@ -106,6 +109,8 @@ async function fixture() {
     replaceCalculatorAfterClick: () => { calculatorWindowDrift = true; },
     setPopupCaptureFallback: () => { popupCaptureFallback = true; },
     setSelected: (value: boolean | undefined) => { selectedState = value; },
+    setControlType: (role: string, actions = ["invoke"]) => { controlRole = role; controlActions = actions; },
+    disableControl: () => { controlEnabled = false; },
     setCoverage: (value: Record<string, unknown>) => { structureCoverage = value; },
     setDesktopWindows: (value: Array<Record<string, unknown>>) => { desktopWindows = value; },
     setStructureScreenRect: (value: Record<string, number>) => { structureScreenRect = value; },
@@ -286,23 +291,68 @@ test("post-action pixel captures are paired with a fresh accessibility structure
   } finally { f.close(); }
 });
 
-test("an input dispatch blocks further actions until the target is explicitly observed", async () => {
+test("a button that remains enabled after dispatch allows the next action using the refreshed revision", async () => {
   const f = await fixture(); try {
     const observed = await f.call("m9r_computer_observe", { target: "app-window" });
-    const clickResult = await f.call("m9r_computer_action", { action: click(observed.target, "review-gate-click", observed.observation.controls[0]!.ref) });
-    assert.equal(clickResult.result.dispatchStatus, "dispatched");
-    assert.equal(clickResult.result.error?.code, "post-action-review-required", JSON.stringify(clickResult));
-    const sentAfterFirstAction = f.actionsSent.length;
+    const first = await f.call("m9r_computer_action", { action: {
+      ...click(observed.target, "button-review-first", observed.observation.controls[0]!.ref), postcondition: undefined,
+    } });
+    assert.equal(first.result.dispatchStatus, "dispatched");
+    assert.equal(first.result.effectStatus, "observed");
+    assert.equal(first.result.error, undefined);
 
-    const refused = await f.call("m9r_computer_action", { action: click(clickResult.target, "review-gate-refused", clickResult.observation.controls[0]!.ref) });
-    assert.equal(refused.result.dispatchStatus, "not-dispatched");
-    assert.equal(refused.result.error?.code, "post-action-review-required");
-    assert.equal(f.actionsSent.length, sentAfterFirstAction, "no follow-up input is sent before an explicit new observation");
-
-    const fresh = await f.call("m9r_computer_observe", { target: "app-window" });
-    const continued = await f.call("m9r_computer_action", { action: click(fresh.target, "review-gate-resolved", fresh.observation.controls[0]!.ref) });
-    assert.equal(continued.result.dispatchStatus, "dispatched");
+    const second = await f.call("m9r_computer_action", { action: click(first.target, "button-review-second", first.observation.controls[0]!.ref) });
+    assert.equal(second.result.dispatchStatus, "dispatched");
+    assert.equal(second.result.error, undefined);
+    assert.equal(f.calls.filter(call => call.kind === "click_element").length, 2);
   } finally { f.close(); }
+});
+
+test("a button click still requires review if the control becomes disabled", async () => {
+  const f = await fixture(); try {
+    const observed = await f.call("m9r_computer_observe", { target: "app-window" });
+    f.disableControl();
+    const result = await f.call("m9r_computer_action", { action: click(observed.target, "button-review-disabled", observed.observation.controls[0]!.ref) });
+    assert.equal(result.result.dispatchStatus, "dispatched");
+    assert.equal(result.result.error?.code, "post-action-review-required");
+  } finally { f.close(); }
+});
+
+test("a button click still enforces an explicit effect postcondition", async () => {
+  const f = await fixture(); try {
+    f.setSelected(false);
+    const observed = await f.call("m9r_computer_observe", { target: "app-window" });
+    const result = await f.call("m9r_computer_action", { action: {
+      ...click(observed.target, "button-review-mismatch", observed.observation.controls[0]!.ref),
+      postcondition: { kind: "accessible-control-selected", label: "Action", selected: true },
+    } });
+    assert.equal(result.result.dispatchStatus, "dispatched");
+    assert.equal(result.result.error?.code, "postcondition-mismatch");
+  } finally { f.close(); }
+});
+
+test("text field and toggle clicks block further actions until the target is explicitly observed", async (t) => {
+  for (const [role, action] of [["Edit", "invoke"], ["Button", "toggle"]] as const) {
+    await t.test(`${role} (${action})`, async () => {
+      const f = await fixture(); try {
+        f.setControlType(role, [action]);
+        const observed = await f.call("m9r_computer_observe", { target: "app-window" });
+        const clickResult = await f.call("m9r_computer_action", { action: click(observed.target, "review-gate-click", observed.observation.controls[0]!.ref) });
+        assert.equal(clickResult.result.dispatchStatus, "dispatched");
+        assert.equal(clickResult.result.error?.code, "post-action-review-required", JSON.stringify(clickResult));
+        const sentAfterFirstAction = f.actionsSent.length;
+
+        const refused = await f.call("m9r_computer_action", { action: click(clickResult.target, "review-gate-refused", clickResult.observation.controls[0]!.ref) });
+        assert.equal(refused.result.dispatchStatus, "not-dispatched");
+        assert.equal(refused.result.error?.code, "post-action-review-required");
+        assert.equal(f.actionsSent.length, sentAfterFirstAction, "no follow-up input is sent before an explicit new observation");
+
+        const fresh = await f.call("m9r_computer_observe", { target: "app-window" });
+        const continued = await f.call("m9r_computer_action", { action: click(fresh.target, "review-gate-resolved", fresh.observation.controls[0]!.ref) });
+        assert.equal(continued.result.dispatchStatus, "dispatched");
+      } finally { f.close(); }
+    });
+  }
 });
 
 test("ordinary input calls stop after repeated refusals and resume only after a verified replan", async () => {

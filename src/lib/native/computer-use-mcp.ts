@@ -225,6 +225,13 @@ interface DesktopControl {
   rect?: { x: number; y: number; width: number; height: number };
 }
 
+function isEnabledPushButton(control: DesktopControl | undefined): control is DesktopControl {
+  return control?.enabled === true
+    && /^(?:button|push\s?button|axbutton)$/i.test(control.role?.trim() ?? "")
+    && !control.canReplaceValue
+    && !control.actions?.some((action) => /^toggle$/i.test(action));
+}
+
 type TargetContext =
   | { kind: "desktop"; taskId: string; mode: "owner-preview" | "background"; view: "desktop" | "app"; representation: "structured" | "visual";
       structureStatus?: string; windowRef?: string; buttonEvidenceComplete?: boolean; ownedPopupsClear?: boolean;
@@ -2347,17 +2354,29 @@ export function registerComputerUseTools(server: McpServer, deps: ComputerUseMcp
       const requiresActionReview = observationParent === "action"
         && ["click", "key", "text", "text_then_enter", "drag", "scroll"].includes(action.kind);
       const effectPostconditionStatus = isEffectPostcondition(action.postcondition) ? postconditionStatus : undefined;
+      const clickedControl = structuredSemanticAction && action.kind === "click" && action.locator.kind === "element"
+        ? desktopContext.controls.get(action.locator.ref) : undefined;
+      const refreshedContext = updated?.record.context;
+      // For a push button, successful dispatch and a fresh observation of the
+      // same enabled control satisfy review. Explicit effect checks still apply.
+      const buttonReviewSatisfied = response.ok && dispatchStatus === "dispatched"
+        && (!action.postcondition || (action.postcondition.kind === "accessible-control-present" && postconditionStatus === "verified"))
+        && isEnabledPushButton(clickedControl) && refreshedContext?.kind === "desktop"
+        && refreshedContext.windowRef === desktopContext.windowRef
+        && [...refreshedContext.controls.values()].some((control) =>
+          control.stageRef === clickedControl.stageRef && isEnabledPushButton(control));
+      const actionReviewSatisfied = effectPostconditionStatus === "verified" || buttonReviewSatisfied;
       const postActionReviewRequired = dispatchStatus !== "not-dispatched" && requiresActionReview
-        && effectPostconditionStatus !== "verified";
+        && !actionReviewSatisfied;
       const ordinaryDispatchRefused = dispatchStatus === "not-dispatched" && requiresActionReview;
       if (postActionReviewRequired) pendingActionReview.add(actionReviewKey);
-      else if (dispatchStatus === "dispatched" && effectPostconditionStatus === "verified") pendingActionReview.delete(actionReviewKey);
+      else if (dispatchStatus === "dispatched" && actionReviewSatisfied) pendingActionReview.delete(actionReviewKey);
       const postconditionFailed = isEffectPostcondition(action.postcondition) && effectPostconditionStatus !== "verified";
       if (postconditionFailed && consecutiveFailureCount(actionReviewKey) < MAX_CONSECUTIVE_ACTION_FAILURES) {
         consecutiveVerificationFailures.set(actionReviewKey, (consecutiveVerificationFailures.get(actionReviewKey) ?? 0) + 1);
       } else if (ordinaryDispatchRefused && consecutiveFailureCount(actionReviewKey) < MAX_CONSECUTIVE_ACTION_FAILURES) {
         consecutiveActionRefusals.set(actionReviewKey, (consecutiveActionRefusals.get(actionReviewKey) ?? 0) + 1);
-      } else if (dispatchStatus === "dispatched" && effectPostconditionStatus === "verified") {
+      } else if (dispatchStatus === "dispatched" && actionReviewSatisfied) {
         consecutiveActionRefusals.delete(actionReviewKey);
         consecutiveVerificationFailures.delete(actionReviewKey);
       }
@@ -2374,7 +2393,8 @@ export function registerComputerUseTools(server: McpServer, deps: ComputerUseMcp
         : targetClosed && !action.postcondition ? "verified"
           : systemControl?.verification === "readback" && !action.postcondition && action.kind === "system_control"
             ? action.action === "get" ? "observed" : "verified"
-            : effectPostconditionStatus ?? (dispatchStatus === "dispatched" && updated ? "observed" : "unknown");
+            : (buttonReviewSatisfied ? postconditionStatus : effectPostconditionStatus)
+              ?? (dispatchStatus === "dispatched" && updated ? "observed" : "unknown");
       const notDispatchedRetry = preDispatchRetry(response.gateCode ?? response.code ?? "desktop-action-failed");
       const partialBatch = batchOutcomeRecord?.status === "partial";
       const resultError = partialBatch
@@ -2470,7 +2490,7 @@ export function registerComputerUseTools(server: McpServer, deps: ComputerUseMcp
   }
 
   server.registerTool("m9r_computer_action", {
-    description: "Execute one action against an observed desktop targetId and targetRevision with a stable operationId. Element locators carry ref and snapshotId from the same observation. After any click, key, text, drag, or scroll input, make a separate m9r_computer_observe call and inspect its fresh state before another action; a dispatched receipt or action-returned capture alone does not prove the intended effect. When possible, attach a postcondition so M9R can verify it and stop on mismatch. The extension-backed browser-tab route is retired; use M9R's native app-window tools. Select the action surface from the target's current observation, mode, and advertised capabilities; do not probe overlapping routes. Use this tool for one-off or dynamic actions. A short exact named-button sequence on a compatible already-observed background target may use m9r_background_buttons; a short mixed sequence needing branching/checkpoints may use m9r_computer_program. Neither is mandatory when the target or mode does not fit. Semantic UIA actions return fresh structured evidence and omit screenshot delivery by default; keep screenshots for incomplete structure, pixel-only surfaces, ambiguous controls, and visual effect checks. A refused action may be replanned once only when its receipt proves no dispatch and a compatible alternate capability is independently advertised; never retry an uncertain or dispatched mutation. On editable fields, use an observed element locator with kind:'text' and mode:'replace' instead of click-then-type when supported. A raw drawing surface has no semantic child controls; use a point locator grounded in a visual capture. Reuse operationId to reconcile a lost response. Background work never takes global focus. Before text input, verify the field is empty or already contains the expected value; inspect before correcting unexpected content.",
+    description: "Execute one action against an observed desktop targetId and targetRevision with a stable operationId. Element locators carry ref and snapshotId from the same observation. Inspect the refreshed observation after an input. A successfully dispatched element click on an ordinary button can proceed from the returned revision when the same button remains enabled. If the result requires post-action review, call m9r_computer_observe and inspect the fresh state before another action. When possible, attach a postcondition so M9R can verify it and stop on mismatch. The extension-backed browser-tab route is retired; use M9R's native app-window tools. Select the action surface from the target's current observation, mode, and advertised capabilities; do not probe overlapping routes. Use this tool for one-off or dynamic actions. A short exact named-button sequence on a compatible already-observed background target may use m9r_background_buttons; a short mixed sequence needing branching/checkpoints may use m9r_computer_program. Neither is mandatory when the target or mode does not fit. Semantic UIA actions return fresh structured evidence and omit screenshot delivery by default; keep screenshots for incomplete structure, pixel-only surfaces, ambiguous controls, and visual effect checks. A refused action may be replanned once only when its receipt proves no dispatch and a compatible alternate capability is independently advertised; never retry an uncertain or dispatched mutation. On editable fields, use an observed element locator with kind:'text' and mode:'replace' instead of click-then-type when supported. A raw drawing surface has no semantic child controls; use a point locator grounded in a visual capture. Reuse operationId to reconcile a lost response. Background work never takes global focus. Before text input, verify the field is empty or already contains the expected value; inspect before correcting unexpected content.",
     inputSchema: inputSchemas.action, outputSchema: COMPUTER_USE_OUTPUT_SCHEMA,
   }, withComputerUseTelemetry(executeComputerAction, monotonicNow, deps.recordStageTiming, "action", flushStageTiming));
 
