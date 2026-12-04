@@ -937,7 +937,8 @@ export function createTaskDesktopStageService(input: {
     return inInputStream(streamIdentity, taskId, "prepare", () => enqueueTimedStage(queueName, taskId, "prepare", undefined, run, queueName));
   }
 
-  async function act(token: string, taskId: string, value: unknown, requestedMode?: TaskStageMode, operationId?: string, expectedMutationRevision?: number) {
+  async function act(token: string, taskId: string, value: unknown, requestedMode?: TaskStageMode, operationId?: string, expectedMutationRevision?: number,
+    programDeadlineAt?: number) {
     const defaultMode = stageMode(requestedMode);
     let action: ReturnType<typeof parseTaskStageAction>;
     try { action = parseTaskStageAction(value); }
@@ -957,6 +958,12 @@ export function createTaskDesktopStageService(input: {
     // below arbitrates only their actual conflicting mutations.
     const queueName = stageName;
     let streamSignal: AbortSignal | undefined;
+    const assertProgramDeadline = () => {
+      if (programDeadlineAt !== undefined && Date.now() >= programDeadlineAt) {
+        throw new StageInputNotDispatchedError("The program deadline expired before desktop input was sent.");
+      }
+    };
+    assertProgramDeadline();
     if (action.kind === "stop") {
       const startedMs = Date.now();
       stoppedTaskInputs.add(`${stageName}\0${taskId}`);
@@ -1267,6 +1274,11 @@ export function createTaskDesktopStageService(input: {
         ? value
         : { ...(value && typeof value === "object" ? value : { result: value }), mutationRevision };
       const controller = new AbortController();
+      let programNativeInputSent = false;
+      const deadlineTimer = programDeadlineAt === undefined ? undefined : setTimeout(
+        () => controller.abort(new Error("The computer-use program deadline expired.")),
+        Math.max(0, programDeadlineAt - Date.now()));
+      deadlineTimer?.unref();
       const streamAborted = () => controller.abort(streamSignal?.reason);
       if (streamSignal?.aborted) streamAborted();
       else streamSignal?.addEventListener("abort", streamAborted, { once: true });
@@ -1279,9 +1291,12 @@ export function createTaskDesktopStageService(input: {
       }, 50);
       cancellationPoll.unref();
       try {
+        assertProgramDeadline();
         dispatchStarted = mutating;
-        result = await runTaskStageAction(driver, name, effectiveAction, identity, mode, controller.signal,
+        const runAction = () => runTaskStageAction(driver, name, effectiveAction, identity, mode, controller.signal,
           { semanticOnly: Boolean(mutationRegionId) });
+        result = programDeadlineAt === undefined ? await runAction()
+          : await manager.withProgramDeadline(programDeadlineAt, controller.signal, runAction, () => { programNativeInputSent = true; });
         if (fenceTransaction) {
           const committed = await fenceTransaction.commit({ status: "applied" });
           mutationRevision = committed.surfaceRevision;
@@ -1322,7 +1337,8 @@ export function createTaskDesktopStageService(input: {
           if (current) ownedApps.set(name, { ...current, lastKnownWindowTitle: observedTitle });
         }
       } catch (error) {
-        if (error instanceof StageInputNotDispatchedError || error instanceof DesktopInputNotDispatchedError) {
+        if ((error instanceof StageInputNotDispatchedError || error instanceof DesktopInputNotDispatchedError)
+          && !(programNativeInputSent && (controller.signal.aborted || (programDeadlineAt !== undefined && Date.now() >= programDeadlineAt)))) {
           // This typed gate proves the OS input driver was never called. Remove
           // the claim so the exact same operation ID can retry after the gate is fixed.
           await fenceTransaction?.release(error.message);
@@ -1338,6 +1354,7 @@ export function createTaskDesktopStageService(input: {
         }
         throw error;
       } finally {
+        clearTimeout(deadlineTimer);
         streamSignal?.removeEventListener("abort", streamAborted);
         clearInterval(cancellationPoll);
         if (activeInputs.get(name)?.controller === controller) activeInputs.delete(name);
@@ -1356,7 +1373,10 @@ export function createTaskDesktopStageService(input: {
       }
     };
     const guardedRun = async () => {
-      try { return await run(); }
+      try {
+        assertProgramDeadline();
+        return await run();
+      }
       catch (error) {
         if (!dispatchStarted && !(error instanceof StageInputNotDispatchedError) && !(error instanceof DesktopInputNotDispatchedError)) {
           throw new StageInputNotDispatchedError(error instanceof Error ? error.message : "The stage refused before dispatch.", { cause: error });

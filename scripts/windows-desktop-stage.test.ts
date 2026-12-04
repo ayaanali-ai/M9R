@@ -73,6 +73,47 @@ test("exact-window mouse message failures preserve not-dispatched versus uncerta
   } finally { manager.close(); }
 }));
 
+test("native mutations refuse an expired program without disabling subsequent dispatch", async () => withRoot(async (root) => {
+  const requests: Record<string, unknown>[] = [];
+  const manager = createManager({ platform: "win32", root, terminal: true, env: {}, invokeNative: async request => {
+    requests.push(request);
+    return { ok: true, dispatchState: "dispatched", route: "PostMessageW", target: "exact-window" };
+  } });
+  const controller = new AbortController();
+  try {
+    await assert.rejects(() => manager.withProgramDeadline(Date.now() - 1, controller.signal,
+      () => manager.postClickToWindow(anchor.pid, anchor.windowId, 20, 30)), DesktopInputNotDispatchedError);
+    controller.abort();
+    await assert.rejects(() => manager.withProgramDeadline(Date.now() + 1000, controller.signal,
+      () => manager.postClickToWindow(anchor.pid, anchor.windowId, 20, 30)), DesktopInputNotDispatchedError);
+    assert.equal(requests.length, 0);
+    await manager.postClickToWindow(anchor.pid, anchor.windowId, 20, 30);
+    assert.equal(requests.length, 1);
+  } finally { manager.close(); }
+}));
+
+test("native stage hosts receive deadline cancellation after dispatch starts", async () => withRoot(async (root) => {
+  const controller = new AbortController();
+  let started = false;
+  const manager = createManager({ platform: "win32", root, terminal: true, env: {}, nativeHostFactory: () => ({
+    invoke(_request, _dragProgress, deadline) {
+      started = true;
+      return new Promise((_resolve, reject) => {
+        if (!deadline) return reject(new Error("deadline was not propagated"));
+        deadline.signal.addEventListener("abort", () => reject(deadline.signal.reason), { once: true });
+      });
+    },
+    close() {},
+  }) });
+  try {
+    const dispatch = manager.withProgramDeadline(Date.now() + 10_000, controller.signal,
+      () => manager.postClickToWindow(anchor.pid, anchor.windowId, 20, 30));
+    while (!started) await new Promise(resolve => setImmediate(resolve));
+    controller.abort(new Error("program deadline expired"));
+    await assert.rejects(dispatch, /program deadline expired/);
+  } finally { manager.close(); }
+}));
+
 test("window frame accepts every positive size exposed by the action contract and returns Windows' actual bounds", async () => withRoot(async (root) => {
   const requests: Record<string, unknown>[] = [];
   const actual = { x: -120, y: 40, width: 240, height: 180 };

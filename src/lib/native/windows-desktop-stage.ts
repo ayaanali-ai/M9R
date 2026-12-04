@@ -25,6 +25,21 @@ const WINDOW_ID_RE = /^(?:0[xX][0-9a-f]+|[0-9]+)$/;
 const MACHINE_ID_FILE = "windows-stage-machine-id";
 const COORDINATION_KEY_RE = /^[a-f0-9]{64}$/;
 
+type ProgramDeadline = { expiresAt: number; signal: AbortSignal; onDispatch: () => void };
+
+function assertProgramInputDeadline(deadline?: ProgramDeadline): void {
+  if (deadline && (deadline.signal.aborted || Date.now() >= deadline.expiresAt)) {
+    throw new DesktopInputNotDispatchedError("The program deadline expired before native dispatch. No target input was sent.", "native-dispatch-unavailable");
+  }
+}
+
+const programMutationOperations = new Set([
+  "bringToForeground", "setWindowState", "setWindowFrame", "sendClick", "postClickToWindow",
+  "sendDrag", "sendScroll", "postScrollToWindow", "sendKeyCombo", "sendText", "sendTextToWindow",
+  "postCloseWindow", "invokeWindowElement", "invokeExactWindowElement", "invokePointControl",
+  "systemControl", "clipboardWrite",
+]);
+
 export interface WindowsStageRecord {
   name: string;
   /** Stable logical app reference used to recover the selected window after a broker restart. */
@@ -214,7 +229,8 @@ export interface WindowsStageDependencies {
   /** The owner broker supplies the real shared mutation fence before allowing shared HWND mappings. */
   sharedWindowFence?: Pick<MultiplayerDispatchFence, "begin">;
   /** Test-only transport seam; production creates one persistent native process per stream. */
-  nativeHostFactory?: (streamId?: string) => { invoke(request: Record<string, unknown>, dragProgress?: (x: number, y: number) => void): Promise<NativeStageResponse>; close(): void };
+  nativeHostFactory?: (streamId?: string) => { invoke(request: Record<string, unknown>, dragProgress?: (x: number, y: number) => void,
+    deadline?: ProgramDeadline): Promise<NativeStageResponse>; close(): void };
   /** Internal API-call evidence. This callback never changes an action's outcome. */
   onNativeDispatch?: (evidence: NativeDispatchEvidence) => void;
   /** Safe foreground restoration outcome; diagnostics only, never changes action success. */
@@ -510,6 +526,10 @@ export function createWindowsDesktopStageManager(deps: WindowsStageDependencies 
     return withoutStaleOwnerPreviewStages(registry.stages, processAlive, taskActive, now().getTime());
   }
   const streamContext = new AsyncLocalStorage<string>();
+  const programDeadlineContext = new AsyncLocalStorage<ProgramDeadline>();
+  function withProgramDeadline<T>(expiresAt: number, signal: AbortSignal, run: () => Promise<T>, onDispatch = () => {}): Promise<T> {
+    return programDeadlineContext.run({ expiresAt, signal, onDispatch }, run);
+  }
   const foregroundAuthority = new AsyncLocalStorage<(request: Record<string, unknown>) => Promise<{
     restoreOwnerContext: boolean; ownerInputEpoch?: number; retainOwnerInputMonitor?: boolean;
   } | void>>();
@@ -590,11 +610,14 @@ export function createWindowsDesktopStageManager(deps: WindowsStageDependencies 
       }
     }
     const streamId = streamContext.getStore();
+    const deadline = programMutationOperations.has(operation) ? programDeadlineContext.getStore() : undefined;
+    assertProgramInputDeadline(deadline);
+    if (deps.invokeNative || deps.nativeHostFactory) deadline?.onDispatch();
     const result = deps.invokeNative ? await deps.invokeNative(request, dragProgress) : !streamId
-      ? await persistentHost!.invoke(request, dragProgress)
+      ? await persistentHost!.invoke(request, dragProgress, deadline)
       : await (streamHosts.get(streamId) ?? (() => {
         const host = hostFactory(streamId); streamHosts.set(streamId, host); return host;
-      })()).invoke(request, dragProgress);
+      })()).invoke(request, dragProgress, deadline);
     const monitorKey = monitorHostKey(streamId);
     if (operation === "captureForegroundContext" && result.ok) activeForegroundMonitorHosts.add(monitorKey);
     if (operation === "releaseForegroundContextMonitor" && result.ok) {
@@ -1786,7 +1809,7 @@ export function createWindowsDesktopStageManager(deps: WindowsStageDependencies 
 
   return { inspectWindow, windowAtPoint, pointControl, desktopStructure, windowStructure, invalidateWindowStructureCache, uiTreeCacheStats, invokeWindowElement, captureWindow, captureDesktop, register, create, ensureStage, inspectStage, resolveWindowReplacement, attachWindow, roomKeys, list, assignAgent, forget, listOwnedWindows, listOwnedWindowsForProcess, listVisibleWindows, presentOwnerWindow, clearOwnedAnchor, getOwnerCursorPosition, restoreOwnerCursorPosition, windowStatus, foregroundWindow, currentForegroundWindow, physicalInputEpoch, captureOwnerInputEpoch, releaseOwnerInputMonitor, systemControl, setWindowState, setWindowFrame, clipboardRead, clipboardWrite, ownedPopups, warm,
     close: closeManager,
-    withInputStream, closeInputStream, attachSharedWindow, withForegroundAuthorization,
+    withInputStream, closeInputStream, attachSharedWindow, withForegroundAuthorization, withProgramDeadline,
     bringToForeground, sendClick, postClickToWindow, sendDrag, sendScroll, postScrollToWindow, sendKeyCombo, sendText, sendTextToWindow, postCloseWindow, findEditChildWindow, listChildWindowClasses, getWindowText, windowRect, workArea };
 }
 
@@ -1830,6 +1853,8 @@ interface PendingNativeStageRequest {
   readonly timeoutMs: number;
   readonly frame: Buffer;
   readonly dragProgress?: (x: number, y: number) => void;
+  readonly deadline?: ProgramDeadline;
+  removeAbortListener?: () => void;
   sentAt?: number;
   startedAt?: number;
   timeout?: ReturnType<typeof setTimeout>;
@@ -2055,6 +2080,7 @@ function createPersistentWindowsStageHost(executable: string, recordProcess?: (p
     const active = [...pending.values()];
     pending.clear();
     for (const request of active) {
+      request.removeAbortListener?.();
       if (request.timeout) clearTimeout(request.timeout);
       request.reject(request.startedAt ? error
         : request.requestId === failedActiveRequestId ? activeUnstartedError(request) : unstartedError(request));
@@ -2067,7 +2093,19 @@ function createPersistentWindowsStageHost(executable: string, recordProcess?: (p
 
   const dispatchNext = (): void => {
     if (closed || !child || activeRequestId) return;
-    const request = [...pending.values()].find((candidate) => candidate.sentAt === undefined);
+    let request: PendingNativeStageRequest | undefined;
+    for (const candidate of pending.values()) {
+      if (candidate.sentAt !== undefined) continue;
+      try { assertProgramInputDeadline(candidate.deadline); }
+      catch (error) {
+        pending.delete(candidate.requestId);
+        candidate.removeAbortListener?.();
+        candidate.reject(error as Error);
+        continue;
+      }
+      request = candidate;
+      break;
+    }
     if (!request) return;
     const host = child;
     request.sentAt = Date.now();
@@ -2085,6 +2123,7 @@ function createPersistentWindowsStageHost(executable: string, recordProcess?: (p
         (queued) => notDispatchedError(queued, `Native Windows desktop-stage operation “${queued.operation}” was not dispatched because the preceding helper request never started.`),
         () => error);
     }, startAcknowledgementTimeoutMs);
+    request.deadline?.onDispatch();
     host.stdin.write(request.frame, (writeError) => {
       if (!writeError) return;
       const error = diagnosticError(`Native Windows stage request ${request.operation} (${request.requestId}) could not be written; its outcome is uncertain${writeError.message ? `: ${writeError.message}` : "."}`);
@@ -2261,7 +2300,8 @@ function createPersistentWindowsStageHost(executable: string, recordProcess?: (p
     return terminationWait;
   };
 
-  const invoke = async (request: Record<string, unknown>, dragProgress?: (x: number, y: number) => void): Promise<NativeStageResponse> => {
+  const invoke = async (request: Record<string, unknown>, dragProgress?: (x: number, y: number) => void, deadline?: ProgramDeadline): Promise<NativeStageResponse> => {
+    assertProgramInputDeadline(deadline);
     const operation = typeof request.op === "string" ? request.op : "unknown";
     const requestId = typeof request.requestId === "string" && request.requestId.length > 0 ? request.requestId : randomUUID();
     let payload: Buffer;
@@ -2280,6 +2320,7 @@ function createPersistentWindowsStageHost(executable: string, recordProcess?: (p
         throw notDispatchedError({ operation }, `Native Windows desktop-stage operation “${operation}” was not dispatched because the helper is unavailable: ${reason}`);
       }
     }
+    assertProgramInputDeadline(deadline);
     return new Promise((resolve, reject) => {
       const frame = Buffer.allocUnsafe(4 + payload.length);
       frame.writeUInt32LE(payload.length, 0);
@@ -2290,7 +2331,34 @@ function createPersistentWindowsStageHost(executable: string, recordProcess?: (p
         reject(notDispatchedError({ operation }, `Native Windows desktop-stage operation “${operation}” was not dispatched because the helper is unavailable: ${reason}.`));
         return;
       }
-      pending.set(requestId, { requestId, operation, resolve, reject, queuedAt: Date.now(), timeoutMs: operationTimeoutMs(operation), frame, dragProgress });
+      const entry: PendingNativeStageRequest = {
+        requestId, operation, resolve, reject, queuedAt: Date.now(),
+        timeoutMs: operationTimeoutMs(operation), frame, dragProgress, deadline,
+      };
+      pending.set(requestId, entry);
+      if (deadline) {
+        const onAbort = () => {
+          if (pending.get(requestId) !== entry) return;
+          if (entry.sentAt !== undefined) {
+            // Windows input already written to the helper cannot be rolled
+            // back. Terminate that helper so the native operation cannot keep
+            // running or accept later steps; the caller receives an uncertain
+            // receipt because some input may already have reached the target.
+            const error = new Error("The computer-use program deadline expired after native dispatch started; the helper was terminated and the action outcome is uncertain.");
+            terminate(child);
+            failAll(error,
+              (queued) => notDispatchedError(queued, `Native Windows desktop-stage operation “${queued.operation}” was not dispatched because the program deadline expired during a preceding action.`),
+              () => error);
+            return;
+          }
+          pending.delete(requestId);
+          entry.removeAbortListener?.();
+          reject(new DesktopInputNotDispatchedError("The program deadline expired in the native queue. No target input was sent.", "native-dispatch-unavailable"));
+        };
+        entry.removeAbortListener = () => deadline.signal.removeEventListener("abort", onAbort);
+        deadline.signal.addEventListener("abort", onAbort, { once: true });
+        if (deadline.signal.aborted) onAbort();
+      }
       dispatchNext();
     });
   };

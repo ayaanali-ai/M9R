@@ -50,7 +50,7 @@ export interface WebBrokerClient {
     answerDelivery?: "queued" | "explicit-reply-queued" | "depth-limit" | "missing-sender-session" | "capacity" | "not-applicable" | "conflict";
   }>;
   taskStageApp?(token: string, taskId: string, appId?: string, mode?: TaskStageMode, operationId?: string, options?: { selectExisting?: boolean }): Promise<StageClientResult>;
-  taskStageAction?(token: string, taskId: string, action: unknown, mode?: TaskStageMode, operationId?: string, expectedMutationRevision?: number): Promise<StageClientResult>;
+  taskStageAction?(token: string, taskId: string, action: unknown, mode?: TaskStageMode, operationId?: string, expectedMutationRevision?: number, programDeadlineAt?: number): Promise<StageClientResult>;
   prepareTaskStage?(token: string, taskId: string, mode?: TaskStageMode, timeoutMs?: number, options?: { bindForeground?: boolean }): Promise<{ ok: boolean; stage?: unknown; error?: string }>;
   /** Best-effort delivery-time cursor prime; never blocks the task transport. */
   primeAgentCursor?(token: string, taskId: string): Promise<StageClientResult>;
@@ -291,10 +291,11 @@ export function createWebBrokerClient(options: WebBrokerClientOptions): WebBroke
           ...(stageOptions?.selectExisting && appId !== undefined ? { selectExisting: true } : {}) },
         timeoutMs: 70_000, ...(operationId ? { operationId } : {}) });
     },
-    async taskStageAction(token, taskId, action, mode, operationId, expectedMutationRevision) {
+    async taskStageAction(token, taskId, action, mode, operationId, expectedMutationRevision, programDeadlineAt) {
       return taskStageRequest({ fetchImpl: doFetch, keyPath: options.keyPath, ownerPipePath: options.ownerPipePath, url: `${baseUrl}/web/stage/action`,
         body: { token, taskId, action, mode, ...(operationId ? { operationId } : {}),
-          ...(expectedMutationRevision === undefined ? {} : { expectedMutationRevision }) },
+          ...(expectedMutationRevision === undefined ? {} : { expectedMutationRevision }),
+          ...(programDeadlineAt === undefined ? {} : { programDeadlineAt }) },
         timeoutMs: 70_000, ...(operationId ? { operationId } : {}) });
     },
     async prepareTaskStage(token, taskId, mode, timeoutMs = 15_000, prepareOptions) {

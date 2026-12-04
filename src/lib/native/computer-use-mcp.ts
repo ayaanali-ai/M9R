@@ -1702,7 +1702,7 @@ export function registerComputerUseTools(server: McpServer, deps: ComputerUseMcp
   }
 
   async function dispatchDesktop(record: TargetRecord, action: ComputerUseAction, token: string,
-    observationParent: DesktopObservationParent): Promise<StageClientResult> {
+    observationParent: DesktopObservationParent, deadline?: { signal: AbortSignal; expiresAt: number }): Promise<StageClientResult> {
     if (record.context.kind !== "desktop" || !deps.web?.taskStageAction) throw new DesktopInputNotDispatchedError("The owner-launched desktop stage broker is unavailable.");
     const visualFrame = record.context.visualFrameId ? { visualFrameId: record.context.visualFrameId } : {};
     const popupFrame = record.context.popupFrame ? { visualFrameId: record.context.popupFrame.id } : {};
@@ -1809,8 +1809,11 @@ export function registerComputerUseTools(server: McpServer, deps: ComputerUseMcp
     } else {
       throw new DesktopInputNotDispatchedError(`The desktop route does not support ${action.kind}.`);
     }
+    if (deadline && (deadline.signal.aborted || Date.now() >= deadline.expiresAt)) {
+      throw new DesktopInputNotDispatchedError("The program deadline expired before dispatch.");
+    }
     return deps.web.taskStageAction(token, record.context.taskId, { ...stageAction, observationParent }, record.context.mode, action.operationId,
-      record.mutationRevision);
+      record.mutationRevision, deadline?.expiresAt);
   }
 
   function refusal(action: ComputerUseAction, targetId: string, code: string, message: string,
@@ -2041,7 +2044,8 @@ export function registerComputerUseTools(server: McpServer, deps: ComputerUseMcp
 
   async function executeComputerAction({ token, action: actionValue }: ComputerUseActionArgs, timing: ComputerUseTimingRecorder,
     observationParent: DesktopObservationParent = "action",
-    exactButtonEffect?: { expected: string; windowRef: string }): Promise<ToolResponse> {
+    exactButtonEffect?: { expected: string; windowRef: string },
+    deadline?: { signal: AbortSignal; expiresAt: number }): Promise<ToolResponse> {
     const identity = await deps.requireIdentity(token);
     const authToken = await deps.identityToken(identity, token);
     let action: ComputerUseAction;
@@ -2248,7 +2252,7 @@ export function registerComputerUseTools(server: McpServer, deps: ComputerUseMcp
         || action.kind === "text" && action.mode === "replace" && action.locator?.kind === "element"
           && desktopContext.view === "app" && Boolean(desktopContext.controls.get(action.locator.ref)?.stageRef);
       let response: StageClientResult;
-      try { response = await timing.measure("actionMs", () => dispatchDesktop(record, action, authToken, observationParent)); }
+      try { response = await timing.measure("actionMs", () => dispatchDesktop(record, action, authToken, observationParent, deadline)); }
       catch (error) {
         // A DesktopInputNotDispatchedError means dispatchDesktop's own
         // pre-RPC validation refused the action (a stale/unknown ref, an
@@ -2695,9 +2699,9 @@ export function registerComputerUseTools(server: McpServer, deps: ComputerUseMcp
           }));
           return preserveImages(toolResponse({ target: observed.record.target, observation: observed.observation }, observed.image), "observe", callIndex);
         },
-        act: async (input) => {
+        act: async (input, deadline) => {
           const callIndex = ++call;
-          const response = await executeComputerAction({ token: authToken, action: input as unknown as ComputerUseAction }, timing, "program-action");
+          const response = await executeComputerAction({ token: authToken, action: input as unknown as ComputerUseAction }, timing, "program-action", undefined, deadline);
           const body = preserveImages(response, "act", callIndex, input);
           const result = recordOf(body?.result);
           if (!body || !result) {

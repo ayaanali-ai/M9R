@@ -11,7 +11,7 @@ import { performance } from "node:perf_hooks";
  */
 export interface ComputerUseProgramApi {
   observe(input: Record<string, unknown>): Promise<unknown>;
-  act(input: Record<string, unknown>): Promise<unknown>;
+  act(input: Record<string, unknown>, deadline: { signal: AbortSignal; expiresAt: number }): Promise<unknown>;
   sleep(ms: number): Promise<void>;
   actionCanContinue?(result: unknown): boolean;
 }
@@ -69,6 +69,14 @@ export async function runComputerUseProgram(input: ComputerUseProgramInput, api:
   // read-only work inside the host remains concurrent where explicitly used.
   let capabilityTail: Promise<void> = Promise.resolve();
   const started = performance.now();
+  const controller = new AbortController();
+  const deadline = { signal: controller.signal, expiresAt: Date.now() + timeoutMs };
+  const expire = () => {
+    closed = true;
+    const error = new Error(`Program timed out after ${timeoutMs}ms.`);
+    controller.abort(error);
+    return error;
+  };
   const count = () => {
     // Once the host has given up waiting and returned a timeout to its
     // caller, the script's own async IIFE keeps running underneath (vm's
@@ -99,7 +107,7 @@ export async function runComputerUseProgram(input: ComputerUseProgramInput, api:
       // fire-and-forget call can reach the desktop.
       await new Promise<void>(resolve => setImmediate(resolve));
       if (closed) throw new Error("Program has finished; queued m9r calls are not honored.");
-      if (performance.now() - started >= timeoutMs) throw new Error(`Program timed out after ${timeoutMs}ms.`);
+      if (performance.now() - started >= timeoutMs) throw expire();
       return work();
     }).then(value => {
       if (desktop) pendingDesktop--;
@@ -115,10 +123,10 @@ export async function runComputerUseProgram(input: ComputerUseProgramInput, api:
     capabilityTail = result.then(() => undefined, () => undefined);
     return result;
   };
-  const exposed: ComputerUseProgramApi = Object.freeze({
+  const exposed = Object.freeze({
     observe: (value: Record<string, unknown>) => enqueueCapability(() => api.observe(value)),
     act: (value: Record<string, unknown>) => enqueueCapability(async () => {
-      const result = await api.act(value);
+      const result = await api.act(value, deadline);
       // Return the receipt to the awaiting branch for inspection, while
       // closing both queued and future capabilities before any more input.
       if (api.actionCanContinue?.(result) === false && !closed) {
@@ -174,7 +182,7 @@ export async function runComputerUseProgram(input: ComputerUseProgramInput, api:
       });
     promise.catch(() => {});
     const timeoutPromise = new Promise<never>((_, reject) => {
-      timeoutHandle = setTimeout(() => reject(new Error(`Program timed out after ${timeoutMs}ms.`)),
+      timeoutHandle = setTimeout(() => reject(expire()),
         Math.max(0, timeoutMs - (performance.now() - started)));
     });
     value = await Promise.race([promise, timeoutPromise]);

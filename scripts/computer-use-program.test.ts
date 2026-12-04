@@ -79,6 +79,35 @@ test("computer-use programs do not receive Node ambient capabilities", async () 
   assert.deepEqual(result.value, { process: "undefined", require: "undefined", fetch: "undefined" });
 });
 
+test("the program deadline aborts an already admitted action before pending dispatch", async () => {
+  let admitted = false;
+  let cancelled = false;
+  let dispatched = false;
+  await assert.rejects(runComputerUseProgram({
+    timeoutMs: 500,
+    code: `await m9r.act({ kind: "click" });`,
+  }, {
+    async observe() { return {}; },
+    async act(_input, { signal, expiresAt }) {
+      admitted = true;
+      assert.ok(expiresAt > Date.now());
+      await new Promise<void>((resolve, reject) => {
+        const timer = setTimeout(resolve, 1_000);
+        signal.addEventListener("abort", () => {
+          clearTimeout(timer);
+          cancelled = true;
+          reject(signal.reason);
+        }, { once: true });
+      });
+      dispatched = true;
+    },
+    async sleep() {},
+  }), /Program timed out/);
+  assert.equal(admitted, true);
+  assert.equal(cancelled, true);
+  assert.equal(dispatched, false);
+});
+
 test("a returned program cannot leave a background continuation that dispatches later input", async () => {
   const calls: string[] = [];
   const result = await runComputerUseProgram({ code: `
