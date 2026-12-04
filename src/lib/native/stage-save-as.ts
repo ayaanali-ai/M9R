@@ -15,6 +15,9 @@ export interface SaveAsControl {
   automationId: string;
   enabled: boolean;
   actions?: { invoke?: boolean; legacy?: boolean; setValue?: boolean };
+  runtimeId?: readonly number[] | null;
+  path?: readonly number[];
+  className?: string;
 }
 
 function normalizeSaveLabel(value: string): string {
@@ -55,16 +58,22 @@ export function resolveSaveAsTarget(input: string, pathApi: typeof win32 = win32
   return { path: canonical, directory, fileName };
 }
 
-/** Resolve exactly one current, enabled Windows Save As name field. */
+function saveControlIdentity(control: SaveAsControl): string | undefined {
+  if (control.runtimeId?.length) return `runtime:${JSON.stringify(control.runtimeId)}`;
+  if (control.automationId.trim()) return `automation:${control.role.toLocaleLowerCase("en-US")}\0${control.className ?? ""}\0${control.automationId}`;
+  if (control.path?.length) return `path:${control.role.toLocaleLowerCase("en-US")}\0${control.className ?? ""}\0${JSON.stringify(control.path)}`;
+  return undefined;
+}
+
+/** Resolve one uniquely identified editable control in the current owned dialog. */
 export function findSaveAsNameField<T extends SaveAsControl>(controls: readonly T[]): T | undefined {
   const editable = controls.filter((control) => control.enabled
     && /^(?:edit|combobox)$/i.test(control.role)
-    && control.actions?.setValue === true);
-  const labeled = editable.filter((control) => /^(?:file name|filename)$/i.test(normalizeSaveLabel(control.label)));
-  if (labeled.length === 1) return labeled[0];
-  if (labeled.length > 1) return undefined;
-  const identified = editable.filter((control) => /^(?:filename|filenamecontrolhost|1001)$/i.test(control.automationId));
-  return identified.length === 1 ? identified[0] : undefined;
+    && control.actions?.setValue === true && saveControlIdentity(control) !== undefined);
+  if (editable.length !== 1) return undefined;
+  const identity = saveControlIdentity(editable[0]!);
+  return identity && controls.filter((control) => saveControlIdentity(control) === identity).length === 1
+    ? editable[0] : undefined;
 }
 
 /** Resolve one explicit Save button, never a coincidental toolbar or menu item. */

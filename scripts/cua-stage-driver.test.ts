@@ -2656,7 +2656,7 @@ test("generic Save As creates only the requested parent folder and verifies the 
   const popup = { pid: 4321, windowId: "1234" };
   const noPopups = { ok: true, windows: [] };
   const elements = [
-    { role: "Edit", label: "File name", className: "Edit", automationId: "FileName", enabled: true,
+    { role: "Edit", label: "Nom du fichier", className: "Edit", automationId: "NameField", enabled: true,
       actions: ["set_value"], rect: { x: 320, y: 250, width: 220, height: 24 } },
     { role: "Button", label: "&Save", className: "Button", automationId: "1", enabled: true,
       actions: ["invoke"], rect: { x: 500, y: 550, width: 80, height: 28 } },

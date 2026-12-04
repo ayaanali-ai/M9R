@@ -24,7 +24,7 @@ test("Save As target parsing rejects relative paths, directories, and invalid Wi
 
 test("Save As control resolution requires one accessible editable name field and one Save action", () => {
   const controls = [
-    { role: "Edit", label: "File name", automationId: "", enabled: true, actions: { setValue: true } },
+    { role: "Edit", label: "File name", automationId: "", enabled: true, runtimeId: [7, 1], path: [0], className: "Edit", actions: { setValue: true } },
     { role: "Button", label: "&Save", automationId: "1", enabled: true, actions: { invoke: true } },
     { role: "Button", label: "Cancel", automationId: "2", enabled: true, actions: { invoke: true } },
   ];
@@ -33,6 +33,16 @@ test("Save As control resolution requires one accessible editable name field and
   assert.equal(findSaveAsNameField([...controls, { ...controls[0] }]), undefined);
   assert.equal(findSaveAsButton([...controls, { ...controls[1] }]), undefined);
   assert.equal(findSaveAsNameField([{ ...controls[0], actions: { setValue: false } }]), undefined);
+});
+
+test("Save As filename resolution is independent of localized labels and requires a unique stable editable identity", () => {
+  const localized = { role: "ComboBox", label: "Nom du fichier", automationId: "FileNameControlHost", enabled: true,
+    className: "ComboBox", runtimeId: [12, 4], path: [2, 1], actions: { setValue: true } };
+  assert.equal(findSaveAsNameField([localized]), localized);
+  assert.equal(findSaveAsNameField([{ ...localized, runtimeId: undefined, automationId: "", path: undefined }]), undefined,
+    "a localized label alone is not treated as stable control identity");
+  assert.equal(findSaveAsNameField([localized, { ...localized, runtimeId: [12, 5], path: [2, 2], automationId: "Location" }]), undefined,
+    "multiple enabled editable value controls are ambiguous even if their identities differ");
 });
 
 test("overwrite prompts are handled only when they name the requested target and the policy allows it", () => {
