@@ -101,6 +101,9 @@ test("task delivery describes actual stage modes and typed dispatch recovery", a
     assert.match(context, /reads and preserves the current complete value/);
     assert.match(context, /view "app" for the selected app window and view "desktop" for desktop-wide inspection or interaction/);
     assert.match(context, /continue from that exact result instead of assuming the app was already selected/);
+    assert.match(context, /If a suitable window of the requested app is already open, prefer selecting and reusing it/);
+    assert.match(context, /clearly dismissible transient UI such as an ad overlay or cookie banner/);
+    assert.match(context, /Do not accept optional permissions or consent, subscribe, purchase/);
     assert.match(context, /background[\s\S]*never creates or switches a Windows virtual desktop/);
     assert.match(context, /A fresh capture by itself does not establish whether the preceding input was sent/);
     assert.match(context, /never blindly replay a possibly delivered action/);
