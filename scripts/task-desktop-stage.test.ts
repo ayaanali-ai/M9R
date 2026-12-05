@@ -17,7 +17,8 @@ import { createMultiplayerDispatchFence } from "../src/lib/native/multiplayer-di
 import { setOwnerWorkMode } from "../src/lib/native/owner-work-mode";
 
 type TestVisibleWindow = { pid: number; windowId: string; title: string; width: number; height: number;
-  appName?: string; processName?: string | null; className?: string; zOrder?: number; processPath?: string | null; appUserModelId?: string | null; minimized?: boolean };
+  appName?: string; processName?: string | null; className?: string; zOrder?: number; processPath?: string | null; appUserModelId?: string | null; minimized?: boolean;
+  processGeneration?: string };
 
 test("owner-preview launch queues coalesce same-app joins without blocking different apps", () => {
   const goal = "Work together: Codex handles Calculator while Claude handles Edge";
@@ -122,7 +123,11 @@ async function fixture(control = false, resolveStageAppForTest?: (root: string, 
       if (request.op === "windowRect") return { ok: true, rect: { x: -120, y: 40, width: 640, height: 480 } };
       if (request.op === "presentOwnerWindow") { presentedWindows.push({ pid: Number(request.pid), windowId: String(request.windowId) });
         return { ok: true, window: { pid: Number(request.pid), windowId: String(request.windowId) } }; }
-      if (request.op === "inspect") return { ok: true, window: { pid: Number(request.pid), windowId: String(request.windowId) } };
+      if (request.op === "inspect") {
+        const observed = visibleWindows.find((window) => window.pid === Number(request.pid) && window.windowId === String(request.windowId));
+        return { ok: true, window: { pid: Number(request.pid), windowId: String(request.windowId),
+          ...(observed?.processGeneration ? { processGeneration: observed.processGeneration } : {}) } };
+      }
       throw new Error("Unexpected native operation; preparation must not move or activate windows.");
     },
   };
@@ -838,6 +843,33 @@ test("app view cannot use another task's stale registered window", async () => {
     await f.service.prepare(f.identity.token, f.task.id);
     await assert.rejects(f.service.act(f.identity.token, f.task.id, { kind: "capture", view: "app" }), /no selected application window/);
   } finally { f.cleanup(); }
+});
+
+test("an invoked control's unique same-process sibling window is foregrounded and rebound", async () => {
+  const generation = "0123456789abcdef";
+  const f = await fixture(true, (root, appId) => ({ executable: join(root, `${appId}.exe`), args: [] }),
+    undefined, false, undefined, undefined, "Use the existing workspace window.");
+  try {
+    const original = { pid: 321, windowId: "789", processName: "workspace.exe", title: "Workspace",
+      width: 900, height: 600, processGeneration: generation };
+    const sibling = { ...original, windowId: "790", title: "New document" };
+    f.setVisibleWindows([original]);
+    await f.service.launch(f.identity.token, f.task.id, "workspace", "background", "attach-workspace");
+    f.driver.describeElementTarget = async () => ({ label: "Create", role: "button" }) as never;
+    f.driver.clickElement = async () => {
+      f.setVisibleWindows([original, sibling]);
+      return { capture: { dataUrl: "data:image/png;base64,eA==", width: 900, height: 600, capturedAt: new Date().toISOString() },
+        outcome: { status: "unverified", uiaMechanism: "invoke-pattern" } } as never;
+    };
+    const result = await f.service.act(f.identity.token, f.task.id, { kind: "click_element", ref: "control", view: "app" },
+      "background", "invoke-created-sibling") as { foregroundSiblingWindow?: boolean };
+    assert.equal(result.foregroundSiblingWindow, true);
+    assert.deepEqual(f.presentedWindows.at(-1), { pid: 321, windowId: "790" });
+    const registry = JSON.parse(readFileSync(join(f.root, "windows-stages.json"), "utf8")) as {
+      stages: Array<{ anchor?: { pid: number; windowId: string } }>;
+    };
+    assert.deepEqual(registry.stages[0]?.anchor, { pid: 321, windowId: "790", processGeneration: generation });
+  } finally { await f.service.close(); f.cleanup(); }
 });
 
 test("revoked identities and different target sessions cannot provision stages", async () => {

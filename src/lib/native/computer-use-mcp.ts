@@ -2396,6 +2396,8 @@ export function registerComputerUseTools(server: McpServer, deps: ComputerUseMcp
       const priorPopup = captureScope === "popup" ? stageCapture(response) : undefined;
       const responseMutationRevision = mutationRevisionOf(resultObject?.mutationRevision);
       const outcome = recordOf(resultObject?.outcome);
+      const stateVerification = recordOf(outcome?.stateVerification);
+      const stateVerificationMismatch = stateVerification?.status === "mismatch";
       const nativeWindowFrame = recordOf(outcome?.windowFrame);
       const requestedWindowFrame = recordOf(nativeWindowFrame?.requested);
       const actualWindowFrame = recordOf(nativeWindowFrame?.actual);
@@ -2486,15 +2488,17 @@ export function registerComputerUseTools(server: McpServer, deps: ComputerUseMcp
       const ordinaryReversibleAction = isOrdinaryReversibleAction(action);
       const ordinaryContinuation = ordinaryReversibleAction && ordinaryActionMayContinue({
         dispatchStatus, responseOk: response.ok, hasFreshObservation: Boolean(updated),
-        contradiction: postconditionStatus === "mismatch" || actionControlContradicted, approvalGated,
+        contradiction: postconditionStatus === "mismatch" || actionControlContradicted || stateVerificationMismatch, approvalGated,
       });
-      const actionReviewSatisfied = effectPostconditionStatus === "verified" || buttonReviewSatisfied || ordinaryContinuation;
+      const actionReviewSatisfied = !stateVerificationMismatch
+        && (effectPostconditionStatus === "verified" || buttonReviewSatisfied || ordinaryContinuation);
       const postActionReviewRequired = dispatchStatus !== "not-dispatched" && requiresActionReview
         && !actionReviewSatisfied;
       const ordinaryDispatchRefused = dispatchStatus === "not-dispatched" && requiresActionReview;
       if (postActionReviewRequired) pendingActionReview.add(actionReviewKey);
       else if (dispatchStatus === "dispatched" && actionReviewSatisfied) pendingActionReview.delete(actionReviewKey);
-      const postconditionFailed = isEffectPostcondition(action.postcondition) && effectPostconditionStatus === "mismatch";
+      const postconditionFailed = (isEffectPostcondition(action.postcondition) && effectPostconditionStatus === "mismatch")
+        || stateVerificationMismatch;
       if (postconditionFailed && consecutiveFailureCount(actionReviewKey) < MAX_CONSECUTIVE_ACTION_FAILURES) {
         consecutiveVerificationFailures.set(actionReviewKey, (consecutiveVerificationFailures.get(actionReviewKey) ?? 0) + 1);
         if (action.postcondition) lastContradictingPostcondition.set(actionReviewKey, action.postcondition);
@@ -2515,7 +2519,8 @@ export function registerComputerUseTools(server: McpServer, deps: ComputerUseMcp
         ? systemControlEvidence(action, resultObject, now().getTime()) : undefined;
       const effectStatus: ComputerUseResult["effectStatus"] = ordinaryReversibleAction
         ? ordinaryActionEffectStatus({ dispatchStatus, hasFreshObservation: Boolean(updated),
-          contradiction: postconditionStatus === "mismatch" || actionControlContradicted, verified: effectPostconditionStatus === "verified" })
+          contradiction: postconditionStatus === "mismatch" || actionControlContradicted || stateVerificationMismatch,
+          verified: effectPostconditionStatus === "verified" || stateVerification?.status === "verified" })
         : dispatchStatus === "not-dispatched"
         ? "not-checked"
         : targetClosed && !action.postcondition ? "verified"

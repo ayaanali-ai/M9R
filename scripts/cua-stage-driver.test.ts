@@ -67,6 +67,26 @@ test("native refs survive token-prefix rotation and revalidate changed control i
   await driver.shutdown();
 }));
 
+test("semantic activation carries state-pattern readback and marks a no-op as a mismatch", async () => withRoot(async root => {
+  await registerStage(root);
+  const element = { elementIndex: BigInt(0), elementToken: "walk1:0", role: "Button", depth: 1, label: "Expand",
+    enabled: true, actions: ["invoke"], frame: { x: 120, y: 70, w: 40, h: 20 } };
+  const state = { pid: 4321, windowId: BigInt(windowId), screenshotFrameValid: true, screenshotWidth: 200, screenshotHeight: 100,
+    windowBounds: { x: 100, y: 50, width: 400, height: 200 }, elements: [element],
+    stateVerification: { pattern: "expand-collapse", status: "mismatch", before: 0, after: 0 },
+    images: [{ mimeType: "image/png", dataBase64: imageData }] };
+  setNativeFixture(root, { state });
+  const driver = createCuaStageDriver({ stage: stageDependencies(root),
+    loadSdk: async () => makeSdk({ testRoot: root, calls: [], state }) as never });
+  try {
+    const observation = await driver.readStructure("stage");
+    const proof = await driver.clickElement("stage", observation.elements[0]!.ref);
+    assert.equal(proof.outcome.uiaMechanism, "test-uia");
+    assert.deepEqual(proof.outcome.stateVerification, state.stateVerification);
+    assert.equal(proof.outcome.status, "suspected-noop");
+  } finally { await driver.shutdown(); }
+}));
+
 test("a ref survives a few intervening reads of the same window, not just the single latest one", async () => withRoot(async root => {
   // Regression for a real click-target-resolution refusal (T324): refs are
   // snapshot-local, and each window's observation cache used to hold only its
@@ -748,6 +768,9 @@ function stageDependencies(root: string): NonNullable<CuaStageDriverDependencies
         if (canRun && input.action === "setValue" && element?.caret) element.accessibleValue = input.text;
         return canRun
           ? { ok: true, semanticAction: { dispatched: true, mechanism: "test-uia",
+            ...(fixture.state?.stateVerification ? { stateVerification: fixture.state.stateVerification as {
+              pattern: string; status: "verified" | "mismatch"; before: unknown; after: unknown;
+            } } : {}),
             ...(input.action === "setValue" ? { valueConfirmed: fixture.state?.valueConfirmed !== false } : {}),
             ...(input.action === "scroll" ? { scrollBefore: { horizontal: null, vertical: Number(fixture.state?.scrollBeforePercent ?? 20) },
               scrollAfter: { horizontal: null, vertical: Number(fixture.state?.scrollAfterPercent ?? 25) }, moved: fixture.state?.scrollMoved !== false } : {}) } }

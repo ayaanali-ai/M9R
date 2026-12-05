@@ -9,7 +9,7 @@ use windows::Win32::{
     },
     UI::Accessibility::{
         CUIAutomation8, IUIAutomation, IUIAutomation2, IUIAutomationCacheRequest,
-        IUIAutomationElement, IUIAutomationElement6, IUIAutomationInvokePattern, IUIAutomationLegacyIAccessiblePattern,
+        IUIAutomationElement, IUIAutomationElement6, IUIAutomationExpandCollapsePattern, IUIAutomationInvokePattern, IUIAutomationLegacyIAccessiblePattern,
         IUIAutomationScrollPattern, IUIAutomationSelectionItemPattern, IUIAutomationTogglePattern,
         IUIAutomationTreeWalker, IUIAutomationValuePattern, UIA_AutomationIdPropertyId,
         UIA_BoundingRectanglePropertyId, UIA_ButtonControlTypeId, UIA_CheckBoxControlTypeId,
@@ -17,7 +17,7 @@ use windows::Win32::{
         UIA_EditControlTypeId, UIA_HasKeyboardFocusPropertyId, UIA_HyperlinkControlTypeId,
         UIA_InvokePatternId, UIA_IsControlElementPropertyId, UIA_IsEnabledPropertyId,
         UIA_IsOffscreenPropertyId, UIA_IsPasswordPropertyId, UIA_LabeledByPropertyId, UIA_HelpTextPropertyId,
-        UIA_FullDescriptionPropertyId, UIA_LegacyIAccessibleDefaultActionPropertyId,
+        UIA_ExpandCollapsePatternId, UIA_FullDescriptionPropertyId, UIA_LegacyIAccessibleDefaultActionPropertyId,
         UIA_LegacyIAccessiblePatternId, UIA_ListControlTypeId, UIA_ListItemControlTypeId,
         UIA_LocalizedControlTypePropertyId, UIA_MenuItemControlTypeId, UIA_NamePropertyId,
         UIA_RadioButtonControlTypeId, UIA_ScrollHorizontalScrollPercentPropertyId,
@@ -48,6 +48,73 @@ fn create_non_focusing_automation() -> windows::core::Result<IUIAutomation> {
         automation2.SetAutoSetFocus(false)?;
     }
     Ok(automation)
+}
+
+/// Read only UIA state patterns that can prove an activation changed the
+/// control's state. The state is sampled on the same live element immediately
+/// before and after dispatch; a fresh window observation remains a separate
+/// required part of the caller's action review.
+fn activation_state(element: &IUIAutomationElement) -> Value {
+    use windows::Win32::UI::Accessibility::{
+        IUIAutomationSelectionItemPattern, IUIAutomationTogglePattern,
+        UIA_SelectionItemPatternId, UIA_TogglePatternId,
+    };
+    let toggle = unsafe { element.GetCurrentPattern(UIA_TogglePatternId) }
+        .and_then(|pattern| pattern.cast::<IUIAutomationTogglePattern>())
+        .ok()
+        .and_then(|pattern| unsafe { pattern.CurrentToggleState() }.ok())
+        .map(|state| state.0);
+    let selected = unsafe { element.GetCurrentPattern(UIA_SelectionItemPatternId) }
+        .and_then(|pattern| pattern.cast::<IUIAutomationSelectionItemPattern>())
+        .ok()
+        .and_then(|pattern| unsafe { pattern.CurrentIsSelected() }.ok())
+        .map(|state| state.as_bool());
+    let expanded = unsafe { element.GetCurrentPattern(UIA_ExpandCollapsePatternId) }
+        .and_then(|pattern| pattern.cast::<IUIAutomationExpandCollapsePattern>())
+        .ok()
+        .and_then(|pattern| unsafe { pattern.CurrentExpandCollapseState() }.ok())
+        .map(|state| state.0);
+    json!({ "toggleState": toggle, "selected": selected, "expandCollapseState": expanded })
+}
+
+/// Select the state property relevant to the dispatch path and report whether
+/// the control reached the expected state. Ordinary controls without one of
+/// these usable state properties continue through the caller's existing
+/// observed/no-contradiction path.
+fn activation_state_verification(mechanism: &str, before: &Value, after: &Value) -> Option<Value> {
+    let toggle_before = before.get("toggleState").and_then(Value::as_i64);
+    let toggle_after = after.get("toggleState").and_then(Value::as_i64);
+    let selected_before = before.get("selected").and_then(Value::as_bool);
+    let selected_after = after.get("selected").and_then(Value::as_bool);
+    let expand_before = before.get("expandCollapseState").and_then(Value::as_i64);
+    let expand_after = after.get("expandCollapseState").and_then(Value::as_i64);
+
+    let (pattern, before_state, after_state, matches_expected) = match mechanism {
+        "toggle-pattern" => ("toggle", before.get("toggleState")?.clone(), after.get("toggleState")?.clone(),
+            toggle_before.zip(toggle_after).is_some_and(|(old, new)| old != new)),
+        "selection-pattern" => ("selection", before.get("selected")?.clone(), after.get("selected")?.clone(),
+            selected_after == Some(true)),
+        "expand-collapse-pattern" => {
+            let old = expand_before?;
+            // UIA LeafNode controls do not have an expandable state transition.
+            if old == 3 { return None; }
+            let expected = expand_after.is_some_and(|new| if old == 0 { new == 1 || new == 2 } else { new == 0 });
+            ("expand-collapse", before.get("expandCollapseState")?.clone(), after.get("expandCollapseState").cloned().unwrap_or(Value::Null), expected)
+        }
+        _ if expand_before.is_some() => {
+            let old = expand_before?;
+            if old == 3 { return None; }
+            let expected = expand_after.is_some_and(|new| if old == 0 { new == 1 || new == 2 } else { new == 0 });
+            ("expand-collapse", before.get("expandCollapseState")?.clone(), after.get("expandCollapseState").cloned().unwrap_or(Value::Null), expected)
+        }
+        _ if toggle_before.is_some() => ("toggle", before.get("toggleState")?.clone(), after.get("toggleState").cloned().unwrap_or(Value::Null),
+            toggle_before.zip(toggle_after).is_some_and(|(old, new)| old != new)),
+        _ if selected_before.is_some() => ("selection", before.get("selected")?.clone(), after.get("selected").cloned().unwrap_or(Value::Null),
+            selected_after == Some(true)),
+        _ => return None,
+    };
+    Some(json!({ "pattern": pattern, "status": if matches_expected { "verified" } else { "mismatch" },
+        "before": before_state, "after": after_state }))
 }
 
 /// Full-tree walks (`desktop_structure`/`window_structure`) previously read
@@ -346,6 +413,8 @@ pub fn control_at_point(value: &Value, invoke: bool) -> Result<Value, crate::Inp
     }
     let mut confirmed = false;
     let mut dispatch_accepted = false;
+    let mut mechanism: Option<&str> = None;
+    let mut state_verification = None;
     if invoke {
         // Reinspection binds invocation to the previously inspected label and PID;
         // a changing taskbar cannot silently redirect the authorized action.
@@ -362,28 +431,47 @@ pub fn control_at_point(value: &Value, invoke: bool) -> Result<Value, crate::Inp
                 "The accessibility control changed before invocation; no input was sent".into(),
             );
         }
+        let state_before = activation_state(&element);
         if let Ok(pattern) = unsafe { element.GetCurrentPattern(UIA_InvokePatternId) }
             .and_then(|p| p.cast::<IUIAutomationInvokePattern>())
         {
             unsafe { pattern.Invoke() }
                 .map_err(|e| crate::InputDispatchError::uncertain(e.to_string()))?;
             dispatch_accepted = true;
+            mechanism = Some("invoke-pattern");
         } else if let Ok(pattern) = unsafe { element.GetCurrentPattern(UIA_TogglePatternId) }
             .and_then(|p| p.cast::<IUIAutomationTogglePattern>())
         {
-            let before = unsafe { pattern.CurrentToggleState() }.map_err(|e| e.to_string())?;
             unsafe { pattern.Toggle() }
                 .map_err(|e| crate::InputDispatchError::uncertain(e.to_string()))?;
             dispatch_accepted = true;
-            confirmed = unsafe { pattern.CurrentToggleState() }
-                .map_err(|e| crate::InputDispatchError::uncertain(e.to_string()))?
-                != before;
+            mechanism = Some("toggle-pattern");
         } else if let Ok(pattern) = unsafe { element.GetCurrentPattern(UIA_SelectionItemPatternId) }
             .and_then(|p| p.cast::<IUIAutomationSelectionItemPattern>())
         {
             unsafe { pattern.Select() }
                 .map_err(|e| crate::InputDispatchError::uncertain(e.to_string()))?;
             dispatch_accepted = true;
+            mechanism = Some("selection-pattern");
+        } else if let Ok(pattern) = unsafe { element.GetCurrentPattern(UIA_ExpandCollapsePatternId) }
+            .and_then(|p| p.cast::<IUIAutomationExpandCollapsePattern>())
+        {
+            use windows::Win32::UI::Accessibility::{ExpandCollapseState_Collapsed, ExpandCollapseState_Expanded,
+                ExpandCollapseState_LeafNode, ExpandCollapseState_PartiallyExpanded};
+            let state = unsafe { pattern.CurrentExpandCollapseState() }
+                .map_err(|e| crate::InputDispatchError::not_dispatched(e.to_string()))?;
+            let dispatch = if state == ExpandCollapseState_Collapsed {
+                unsafe { pattern.Expand() }
+            } else if state == ExpandCollapseState_Expanded || state == ExpandCollapseState_PartiallyExpanded {
+                unsafe { pattern.Collapse() }
+            } else if state == ExpandCollapseState_LeafNode {
+                return Err(crate::InputDispatchError::not_dispatched("The UI Automation control is a leaf and has no expandable state"));
+            } else {
+                return Err(crate::InputDispatchError::not_dispatched("The UI Automation control has an unknown expand/collapse state"));
+            };
+            dispatch.map_err(|e| crate::InputDispatchError::uncertain(e.to_string()))?;
+            dispatch_accepted = true;
+            mechanism = Some("expand-collapse-pattern");
         } else {
             // Windows taskbar buttons expose the older accessibility default
             // action rather than InvokePattern. Both are semantic operations;
@@ -397,6 +485,13 @@ pub fn control_at_point(value: &Value, invoke: bool) -> Result<Value, crate::Inp
             unsafe { pattern.DoDefaultAction() }
                 .map_err(|e| crate::InputDispatchError::uncertain(e.to_string()))?;
             dispatch_accepted = true;
+            mechanism = Some("legacy-default-action");
+        }
+        let state_after = activation_state(&element);
+        if let Some(mechanism) = mechanism {
+            state_verification = activation_state_verification(mechanism, &state_before, &state_after);
+            confirmed = state_verification.as_ref().and_then(|evidence| evidence.get("status"))
+                .and_then(Value::as_str) == Some("verified");
         }
     }
     let supports_invoke = unsafe { element.GetCurrentPattern(UIA_InvokePatternId) }
@@ -422,7 +517,7 @@ pub fn control_at_point(value: &Value, invoke: bool) -> Result<Value, crate::Inp
         })?
         .as_bool();
     Ok(
-        json!({"label":label,"class":class,"pid":pid,"windowId":(root.0 as u64).to_string(),"windowPid":root_pid,"supportsInvoke":supports_invoke,"supportsSelect":supports_select,"defaultAction":default_action,"focused":focused,"rect":{"x":rect.left,"y":rect.top,"width":rect.right-rect.left,"height":rect.bottom-rect.top},"invoked":invoke,"confirmed":confirmed}),
+        json!({"label":label,"class":class,"pid":pid,"windowId":(root.0 as u64).to_string(),"windowPid":root_pid,"supportsInvoke":supports_invoke,"supportsSelect":supports_select,"defaultAction":default_action,"mechanism":mechanism,"stateVerification":state_verification,"focused":focused,"rect":{"x":rect.left,"y":rect.top,"width":rect.right-rect.left,"height":rect.bottom-rect.top},"invoked":invoke,"confirmed":confirmed}),
     )
 }
 
@@ -789,11 +884,13 @@ pub fn invoke_window_element(value: &Value) -> Result<Value, crate::InputDispatc
     use windows::Win32::Foundation::HWND;
     use windows::Win32::System::Com::{CoInitializeEx, CoUninitialize, COINIT_MULTITHREADED};
     use windows::Win32::UI::Accessibility::{
-        IUIAutomationElement, IUIAutomationInvokePattern, IUIAutomationLegacyIAccessiblePattern,
+        ExpandCollapseState_Collapsed, ExpandCollapseState_Expanded, ExpandCollapseState_LeafNode,
+        ExpandCollapseState_PartiallyExpanded, IUIAutomationElement, IUIAutomationExpandCollapsePattern,
+        IUIAutomationInvokePattern, IUIAutomationLegacyIAccessiblePattern,
         IUIAutomationScrollPattern, IUIAutomationSelectionItemPattern, IUIAutomationTogglePattern,
         IUIAutomationTreeWalker, IUIAutomationValuePattern, ScrollAmount_LargeDecrement,
         ScrollAmount_LargeIncrement, ScrollAmount_NoAmount, ScrollAmount_SmallDecrement,
-        ScrollAmount_SmallIncrement, UIA_InvokePatternId, UIA_LegacyIAccessiblePatternId,
+        ScrollAmount_SmallIncrement, UIA_ExpandCollapsePatternId, UIA_InvokePatternId, UIA_LegacyIAccessiblePatternId,
         UIA_ScrollPatternId, UIA_SelectionItemPatternId, UIA_TogglePatternId, UIA_ValuePatternId,
     };
     use windows::Win32::UI::WindowsAndMessaging::{GetWindowThreadProcessId, IsWindow};
@@ -1096,28 +1193,43 @@ pub fn invoke_window_element(value: &Value) -> Result<Value, crate::InputDispatc
             "unsupported native semantic action",
         ));
     }
+    let state_before = activation_state(&element);
+    let mechanism;
     if let Ok(pattern) = (unsafe { element.GetCurrentPattern(UIA_InvokePatternId) })
         .and_then(|pattern| pattern.cast::<IUIAutomationInvokePattern>())
     {
         unsafe { pattern.Invoke() }
             .map_err(|error| crate::InputDispatchError::uncertain(error.to_string()))?;
-        return Ok(json!({"dispatched":true,"mechanism":"invoke-pattern"}));
-    }
-    if let Ok(pattern) = (unsafe { element.GetCurrentPattern(UIA_SelectionItemPatternId) })
+        mechanism = "invoke-pattern";
+    } else if let Ok(pattern) = (unsafe { element.GetCurrentPattern(UIA_SelectionItemPatternId) })
         .and_then(|pattern| pattern.cast::<IUIAutomationSelectionItemPattern>())
     {
         unsafe { pattern.Select() }
             .map_err(|error| crate::InputDispatchError::uncertain(error.to_string()))?;
-        return Ok(json!({"dispatched":true,"mechanism":"selection-pattern"}));
-    }
-    if let Ok(pattern) = (unsafe { element.GetCurrentPattern(UIA_TogglePatternId) })
+        mechanism = "selection-pattern";
+    } else if let Ok(pattern) = (unsafe { element.GetCurrentPattern(UIA_TogglePatternId) })
         .and_then(|pattern| pattern.cast::<IUIAutomationTogglePattern>())
     {
         unsafe { pattern.Toggle() }
             .map_err(|error| crate::InputDispatchError::uncertain(error.to_string()))?;
-        return Ok(json!({"dispatched":true,"mechanism":"toggle-pattern"}));
-    }
-    if let Ok(pattern) = (unsafe { element.GetCurrentPattern(UIA_LegacyIAccessiblePatternId) })
+        mechanism = "toggle-pattern";
+    } else if let Ok(pattern) = (unsafe { element.GetCurrentPattern(UIA_ExpandCollapsePatternId) })
+        .and_then(|pattern| pattern.cast::<IUIAutomationExpandCollapsePattern>())
+    {
+        let state = unsafe { pattern.CurrentExpandCollapseState() }
+            .map_err(|error| crate::InputDispatchError::not_dispatched(error.to_string()))?;
+        let result = if state == ExpandCollapseState_Collapsed {
+            unsafe { pattern.Expand() }
+        } else if state == ExpandCollapseState_Expanded || state == ExpandCollapseState_PartiallyExpanded {
+            unsafe { pattern.Collapse() }
+        } else if state == ExpandCollapseState_LeafNode {
+            return Ok(json!({"dispatched":false,"reason":"control-has-no-expandable-state"}));
+        } else {
+            return Ok(json!({"dispatched":false,"reason":"control-has-unknown-expandable-state"}));
+        };
+        result.map_err(|error| crate::InputDispatchError::uncertain(error.to_string()))?;
+        mechanism = "expand-collapse-pattern";
+    } else if let Ok(pattern) = (unsafe { element.GetCurrentPattern(UIA_LegacyIAccessiblePatternId) })
         .and_then(|pattern| pattern.cast::<IUIAutomationLegacyIAccessiblePattern>())
     {
         if unsafe { pattern.CurrentDefaultAction() }
@@ -1126,10 +1238,16 @@ pub fn invoke_window_element(value: &Value) -> Result<Value, crate::InputDispatc
         {
             unsafe { pattern.DoDefaultAction() }
                 .map_err(|error| crate::InputDispatchError::uncertain(error.to_string()))?;
-            return Ok(json!({"dispatched":true,"mechanism":"legacy-default-action"}));
+            mechanism = "legacy-default-action";
+        } else {
+            return Ok(json!({"dispatched":false,"reason":"activation-pattern-unavailable"}));
         }
+    } else {
+        return Ok(json!({"dispatched":false,"reason":"activation-pattern-unavailable"}));
     }
-    Ok(json!({"dispatched":false,"reason":"activation-pattern-unavailable"}))
+    let state_after = activation_state(&element);
+    let state_verification = activation_state_verification(mechanism, &state_before, &state_after);
+    Ok(json!({"dispatched":true,"mechanism":mechanism,"stateVerification":state_verification}))
 }
 
 fn finite_scroll_percent(value: windows::core::Result<f64>) -> Option<f64> {
@@ -1327,6 +1445,27 @@ fn uia_control_type_name(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn activation_state_readback_checks_expected_state_and_preserves_controls_without_patterns() {
+        let before = json!({ "toggleState": 0, "selected": false, "expandCollapseState": 0 });
+        let expanded = json!({ "toggleState": 0, "selected": false, "expandCollapseState": 1 });
+        assert_eq!(activation_state_verification("invoke-pattern", &before, &expanded).unwrap()["status"], "verified");
+
+        let unchanged = json!({ "toggleState": 0, "selected": false, "expandCollapseState": 0 });
+        assert_eq!(activation_state_verification("invoke-pattern", &before, &unchanged).unwrap()["status"], "mismatch");
+
+        let toggle_before = json!({ "toggleState": 0 });
+        let toggle_after = json!({ "toggleState": 1 });
+        assert_eq!(activation_state_verification("toggle-pattern", &toggle_before, &toggle_after).unwrap()["status"], "verified");
+
+        let selected_before = json!({ "selected": false });
+        let selected_after = json!({ "selected": true });
+        assert_eq!(activation_state_verification("selection-pattern", &selected_before, &selected_after).unwrap()["status"], "verified");
+
+        assert!(activation_state_verification("invoke-pattern", &json!({}), &json!({})).is_none(),
+            "controls with no exposed state-bearing pattern remain on the existing observation path");
+    }
 
     #[test]
     fn dispatch_role_matches_observation_for_long_tail_uia_controls() {

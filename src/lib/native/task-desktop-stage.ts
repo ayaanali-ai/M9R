@@ -1287,6 +1287,13 @@ export function createTaskDesktopStageService(input: {
         } catch (error) { controller.abort(error); }
       }, 50);
       cancellationPoll.unref();
+      // Keep a before-image of the selected process's top-level HWNDs for
+      // semantic clicks. This is only consumed when native UIA reports that
+      // InvokePattern actually dispatched.
+      const windowsBeforeInvoke = selected && effectiveAction.view === "app"
+        && (["click", "click_element", "invoke_menu", "save_as"].includes(effectiveAction.kind))
+        ? await manager.listOwnedWindowsForProcess(selected.pid).catch(() => undefined)
+        : undefined;
       try {
         assertProgramDeadline();
         dispatchStarted = mutating;
@@ -1303,6 +1310,42 @@ export function createTaskDesktopStageService(input: {
         } else if (mutationSurfaceId && input.mutationFence
           && effectiveAction.view !== "popup" && (effectiveAction.kind === "capture" || effectiveAction.kind === "read_structure")) {
           mutationRevision = await input.mutationFence.observeSurface(mutationSurfaceId);
+        }
+        const proof = result && typeof result === "object" ? result as Record<string, unknown> : undefined;
+        const actionOutcome = proof?.outcome && typeof proof.outcome === "object" ? proof.outcome as Record<string, unknown> : undefined;
+        if (windowsBeforeInvoke && selected && inspected.anchor?.processGeneration
+          && actionOutcome?.uiaMechanism === "invoke-pattern") {
+          const previousIds = new Set(windowsBeforeInvoke.map((window) => window.windowId));
+          let newWindows: Awaited<ReturnType<typeof manager.listOwnedWindowsForProcess>> = [];
+          // UIA Invoke may return before the application processes its window
+          // creation message. Give that same process a short bounded interval
+          // to publish the sibling HWND without delaying ordinary non-invoke
+          // actions or waiting indefinitely on a slow provider.
+          for (let attempt = 0; attempt < 4; attempt++) {
+            const windowsAfterInvoke = await manager.listOwnedWindowsForProcess(selected.pid).catch(() => []);
+            newWindows = windowsAfterInvoke.filter((window) => !previousIds.has(window.windowId));
+            if (newWindows.length > 0 || attempt === 3) break;
+            await new Promise((resolve) => setTimeout(resolve, 40));
+          }
+          // Only transfer focus when the invoke created one unambiguous HWND
+          // from the exact process generation already bound to this stage.
+          if (newWindows.length === 1) {
+            const sibling = await manager.inspectWindow(String(selected.pid), newWindows[0]!.windowId).catch(() => undefined);
+            if (sibling?.pid === selected.pid && sibling.processGeneration === inspected.anchor.processGeneration) {
+              authorize(token, taskId, mode);
+              if (!readPolicy().controlHandles?.includes(normalizeHandle(identity.handle))) throw new Error("Desktop computer control was revoked.");
+              await manager.presentOwnerWindow(name, selected.pid, sibling.windowId);
+              await manager.attachWindow(name, String(selected.pid), sibling.windowId, selected.appId || undefined);
+              const focused = await driver.focusWindow(name, identity);
+              ownedApps.set(name, { ...selected, windowId: sibling.windowId });
+              result = { ...proof, capture: focused.capture, foregroundSiblingWindow: true };
+              if (input.mutationFence) {
+                mutationSurfaceId = desktopWindowMutationTarget({ pid: selected.pid, windowId: sibling.windowId,
+                  processGeneration: sibling.processGeneration }).surfaceId;
+                mutationRevision = await input.mutationFence.observeSurface(mutationSurfaceId);
+              }
+            }
+          }
         }
         if (mutationSurfaceId && mutationSurfaceId !== physicalSurfaceId && desktopEpoch !== undefined && effectiveAction.view === "app"
           && (fenceTransaction || effectiveAction.kind === "capture" || effectiveAction.kind === "read_structure")) {

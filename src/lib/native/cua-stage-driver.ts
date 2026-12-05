@@ -175,6 +175,10 @@ export interface CuaStageActionOutcome {
   };
   /** The target window was explicitly brought to the OS foreground before delivery. */
   foregroundConfirmed?: true;
+  /** Native semantic activation route, retained for generic stage follow-up. */
+  uiaMechanism?: string;
+  /** Read-back of a state-bearing UIA pattern, independent of the fresh capture. */
+  stateVerification?: { pattern: string; status: "verified" | "mismatch"; before: unknown; after: unknown };
 }
 
 export interface CuaStageActionProof {
@@ -2673,7 +2677,10 @@ async function driverInputAction(name: string, args: Record<string, unknown>, fa
         if (activated.confirmed === true && point.nativeKeyboardWindow === true) rememberDesktopInputTarget(name, identity, point.target);
         // Invocation is acknowledged, but the changed desktop capture proves
         // whether the app opened. Never bind keyboard input to the taskbar.
-        return { status: "unverified" as const, summary: "Windows acknowledged exact shell control invocation; verify the returned capture." };
+        return { status: activated.stateVerification?.status === "verified" ? "confirmed"
+          : activated.stateVerification?.status === "mismatch" ? "suspected-noop" as const : "unverified" as const,
+          summary: "Windows acknowledged exact shell control invocation; verify the returned capture.",
+          uiaMechanism: activated.mechanism, ...(activated.stateVerification ? { stateVerification: activated.stateVerification } : {}) };
       }
       if (!options.confirmFocusForeground && (options.button === undefined || options.button === "left") && (options.count ?? 1) === 1) {
         // UIA's point hit-test is authoritative for a coordinate action. A
@@ -2697,8 +2704,10 @@ async function driverInputAction(name: string, args: Record<string, unknown>, fa
               (result) => result.invoked === true);
             if (invoked.invoked) {
               rememberDesktopInputTarget(name, identity, point.target);
-              return { status: "unverified" as const,
-                summary: "Native UI Automation invoked the exact control under the observed point; the refreshed desktop capture is the separate effect check." };
+              return { status: invoked.stateVerification?.status === "verified" ? "confirmed"
+                : invoked.stateVerification?.status === "mismatch" ? "suspected-noop" as const : "unverified" as const,
+                summary: "Native UI Automation invoked the exact control under the observed point; the refreshed desktop capture is the separate effect check.",
+                uiaMechanism: invoked.mechanism, ...(invoked.stateVerification ? { stateVerification: invoked.stateVerification } : {}) };
             }
           } catch (error) {
             // Retry through physical input only when the native layer proved
@@ -3086,8 +3095,10 @@ async function driverInputAction(name: string, args: Record<string, unknown>, fa
               (result) => result.invoked === true);
             if (invoked.invoked) {
               return { capture: stageCapture(await captureWindow(), now), outcome: {
-                status: "unverified" as const,
+                status: invoked.stateVerification?.status === "verified" ? "confirmed"
+                  : invoked.stateVerification?.status === "mismatch" ? "suspected-noop" as const : "unverified" as const,
                 summary: "Native UI Automation activated the exact control at the observed point; the refreshed window capture is the separate effect check.",
+                uiaMechanism: invoked.mechanism, ...(invoked.stateVerification ? { stateVerification: invoked.stateVerification } : {}),
               } };
             }
           } catch (error) {
@@ -3687,6 +3698,12 @@ async function driverInputAction(name: string, args: Record<string, unknown>, fa
       const outcome: CuaStageActionOutcome = persisted
         ? { status: "confirmed", summary: "The exact requested file path exists after the owned Save As dialog closed. This confirms path persistence, not document-content correctness; reopen and inspect the saved output before reporting the task complete." }
         : { status: "partial", summary: "The Save control was dispatched, but M9R could not confirm that the exact requested file exists after the dialog closed. Inspect the current app and owned dialogs before retrying." };
+      outcome.uiaMechanism = saveDispatch.mechanism;
+      if (saveDispatch.stateVerification) outcome.stateVerification = saveDispatch.stateVerification;
+      if (saveDispatch.stateVerification?.status === "mismatch") {
+        outcome.status = "suspected-noop";
+        outcome.summary = `The Save control was dispatched, but its ${saveDispatch.stateVerification.pattern} state did not reach the expected value.`;
+      }
       if (beforeVersion && persisted) outcome.summary = `The exact requested file path was updated${conflictHandled ? " after an explicitly authorized overwrite prompt" : " under the explicit replacement authorization"}, and the owned Save As dialog closed. Reopen and inspect the saved output before reporting the task complete.`;
       const result = await captureAfterPopupDispatch(name, before, outcome);
       return { ...result, saveAs: { ...baseEvidence, persisted, ...(targetStat ? { sizeBytes: String(targetStat.size) } : {}), ...(directoryCreated ? { directoryCreated } : {}) } };
@@ -4024,7 +4041,12 @@ async function driverInputAction(name: string, args: Record<string, unknown>, fa
             || (options.deliveryMode === "background" && options.captureOnSuccess !== true);
           return {
             capture: await captureWithStructure(() => readStructure(structureFirst, structureFirst), now),
-            outcome: { status: "unverified", summary: `Native UI Automation dispatched ${semantic.mechanism ?? "the control action"}; inspect the refreshed observation to verify the effect.` },
+            outcome: { status: semantic.stateVerification?.status === "verified" ? "confirmed"
+              : semantic.stateVerification?.status === "mismatch" ? "suspected-noop" : "unverified",
+              summary: semantic.stateVerification?.status === "mismatch"
+                ? `Native UI Automation dispatched ${semantic.mechanism ?? "the control action"}, but the ${semantic.stateVerification.pattern} state did not reach the expected value.`
+                : `Native UI Automation dispatched ${semantic.mechanism ?? "the control action"}; inspect the refreshed observation to verify the effect.`,
+              uiaMechanism: semantic.mechanism, ...(semantic.stateVerification ? { stateVerification: semantic.stateVerification } : {}) },
           };
         }
       }
@@ -4346,6 +4368,7 @@ async function driverInputAction(name: string, args: Record<string, unknown>, fa
         throw new DesktopInputNotDispatchedError("The menu path is empty or invalid; no menu action was sent.", "target-identity");
       }
       let completedSegments = 0;
+      let menuStateVerification: CuaStageActionOutcome["stateVerification"];
       try {
         // UIA menu invocation is resolved afresh at each level. This avoids
         // holding a stale COM element across a menu opening and works for
@@ -4369,9 +4392,18 @@ async function driverInputAction(name: string, args: Record<string, unknown>, fa
               `Menu path stopped after ${completedSegments} segment(s); inspect the current menu before retrying.`);
             throw new DesktopInputNotDispatchedError(`Windows did not confirm menu segment “${segment}”; inspect the window before retrying.`, "driver-refused");
           }
+          menuStateVerification = result.stateVerification;
           completedSegments++;
+          if (menuStateVerification?.status === "mismatch") {
+            const outcome: CuaStageActionOutcome = { status: "suspected-noop",
+              summary: `Native UI Automation dispatched a menu action but its ${menuStateVerification.pattern} state did not reach the expected value.`,
+              uiaMechanism: result.mechanism ?? "invoke-pattern", stateVerification: menuStateVerification };
+            return { capture: stageCapture(await captureWindow(), now), outcome };
+          }
         }
-        const outcome: CuaStageActionOutcome = { status: "unverified", summary: "Native UI Automation invoked each menu path segment; the refreshed capture is the semantic verification." };
+        const outcome: CuaStageActionOutcome = { status: "unverified", summary: "Native UI Automation invoked each menu path segment; the refreshed capture is the semantic verification.",
+          ...(completedSegments > 0 ? { uiaMechanism: "invoke-pattern" } : {}),
+          ...(menuStateVerification ? { stateVerification: menuStateVerification } : {}) };
         return { capture: stageCapture(await captureWindow(), now), outcome };
       } catch (error) {
         if (completedSegments > 0 && !(error instanceof DesktopInputOutcomeUnknownError)) {

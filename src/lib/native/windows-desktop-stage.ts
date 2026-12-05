@@ -102,6 +102,7 @@ interface NativeStageResponse {
   desktopStructure?: NativeDesktopStructure;
   windowStructure?: NativeWindowStructure;
   semanticAction?: { dispatched: boolean; mechanism?: string; reason?: string; valueConfirmed?: boolean;
+    stateVerification?: { pattern: string; status: "verified" | "mismatch"; before: unknown; after: unknown };
     read?: boolean; value?: string; truncated?: boolean; redacted?: boolean;
     caret?: { x: number; y: number };
     editPoint?: { x: number; y: number };
@@ -148,6 +149,8 @@ export interface NativePointControl {
   rect: { x: number; y: number; width: number; height: number };
   invoked: boolean;
   confirmed?: boolean;
+  mechanism?: string;
+  stateVerification?: { pattern: string; status: "verified" | "mismatch"; before: unknown; after: unknown };
   // Reported by the uninvoked inspection call (shell_accessibility.rs). A
   // control without InvokePattern will always fail an invoke attempt, not
   // sometimes -- treating that failure as "uncertain" (T276) blocks a safe
@@ -762,7 +765,12 @@ export function createWindowsDesktopStageManager(deps: WindowsStageDependencies 
     if (!control || typeof control.label !== "string" || !control.label.trim() || !Number.isSafeInteger(control.pid) || control.pid < 1
       || typeof control.windowId !== "string" || !WINDOW_ID_RE.test(control.windowId) || !Number.isSafeInteger(control.windowPid) || control.windowPid < 1
       || !control.rect || !Object.values(control.rect).every(Number.isFinite) || control.rect.width <= 0 || control.rect.height <= 0
-      || control.invoked !== Boolean(expected)) {
+      || control.invoked !== Boolean(expected)
+      || (control.mechanism !== undefined && typeof control.mechanism !== "string")
+      || (control.stateVerification !== undefined && (!control.stateVerification
+        || typeof control.stateVerification.pattern !== "string"
+        || !["verified", "mismatch"].includes(control.stateVerification.status)
+        || !Object.hasOwn(control.stateVerification, "before") || !Object.hasOwn(control.stateVerification, "after")))) {
       if (expected) throw new DesktopInputOutcomeUnknownError("Windows returned an invalid accessibility invocation result; inspect the target before retrying.");
       throw new Error("Windows returned an invalid accessibility control.");
     }
@@ -974,6 +982,7 @@ export function createWindowsDesktopStageManager(deps: WindowsStageDependencies 
     text?: string; direction?: "up" | "down" | "left" | "right";
     granularity?: "small" | "large"; maxChars?: number; includeCaret?: boolean; appendedText?: string; includeEditPoint?: boolean;
   }): Promise<{ dispatched: boolean; mechanism?: string; reason?: string; valueConfirmed?: boolean;
+    stateVerification?: { pattern: string; status: "verified" | "mismatch"; before: unknown; after: unknown };
     read?: boolean; value?: string; truncated?: boolean; redacted?: boolean;
     caret?: { x: number; y: number };
     editPoint?: { x: number; y: number };
@@ -1024,6 +1033,10 @@ export function createWindowsDesktopStageManager(deps: WindowsStageDependencies 
       || (semanticAction.mechanism !== undefined && typeof semanticAction.mechanism !== "string")
       || (semanticAction.reason !== undefined && typeof semanticAction.reason !== "string")
       || (semanticAction.valueConfirmed !== undefined && typeof semanticAction.valueConfirmed !== "boolean")
+      || (semanticAction.stateVerification !== undefined && (!semanticAction.stateVerification
+        || typeof semanticAction.stateVerification.pattern !== "string"
+        || !["verified", "mismatch"].includes(semanticAction.stateVerification.status)
+        || !Object.hasOwn(semanticAction.stateVerification, "before") || !Object.hasOwn(semanticAction.stateVerification, "after")))
       || (semanticAction.read !== undefined && typeof semanticAction.read !== "boolean")
       // Rust limits Unicode scalar values; JavaScript counts UTF-16 code units,
       // so supplementary characters can occupy two units each.
