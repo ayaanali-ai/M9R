@@ -953,7 +953,12 @@ export function createWebUiBridge(options: { ownerWorkMode?: () => OwnerWorkMode
       return;
     }
     let targets = everyone ? [...known] : findAddressed(message.text, known, selected);
-    const intent = ownerTurnIntent((!mentioned.length && plainAddress(message.text, known)?.instruction) || message.text);
+    // Composer-selected recipients (chips) fill `mentioned` from message.recipients even when the
+    // owner typed no literal @mention, but the typed text can still carry a plain-name address
+    // ("Codex, open Calculator...") -- that leading address is still routing clutter for intent
+    // classification. Gate on typedMentions (actual @-syntax in the text), not mentioned, so a
+    // chip-selected send doesn't suppress stripping a plain-name prefix the owner actually typed.
+    const intent = ownerTurnIntent((!typedMentions.length && plainAddress(message.text, known)?.instruction) || message.text);
     const steer = /^\s*(?:@([\w-]+)\s+)?(?:update|change) task (T[0-9]{1,12}):/i.exec(message.text);
     const exactSteer = steer && (steer[1] || oneSelected) ? steer : null;
     const cancel = /^(?:@[\w-]+[\s,:]*)*(?:please\s+)?cancel(?: (?:the |this |current )?(?:task|work(?: item)?))?(?:\s+@[\w-]+)?[.!\s]*$/i.test(message.text);
