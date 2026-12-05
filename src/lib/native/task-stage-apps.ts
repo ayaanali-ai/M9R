@@ -12,6 +12,7 @@ export interface StageAppLaunchSpec {
   appUserModelId?: string;
   /** Display names reported by the Windows registration used to resolve this launch. */
   registeredNames?: string[];
+  launchRoute?: "packaged" | "shortcut";
   /** The launcher can delegate to an existing owner process, so a failed window search must not kill it. */
   launchMayDelegateToExistingProcess?: boolean;
 }

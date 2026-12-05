@@ -6,6 +6,8 @@ use std::io::{stdin, stdout, Read};
 
 mod cursor_overlay;
 #[cfg(windows)]
+mod installed_apps;
+#[cfg(windows)]
 mod overlay_minidump;
 #[cfg(windows)]
 mod stage_process_ownership;
@@ -494,6 +496,33 @@ fn run_spawn_foreground_typer() -> ! {
 }
 
 fn main() {
+    #[cfg(windows)]
+    if let Some(operation) = std::env::args_os().nth(1) {
+        if let Some(operation @ ("--installed-app-inventory" |
+            "--activate-installed-app" | "--launch-installed-shortcut")) = operation.to_str() {
+            if has_agent_context(|name| std::env::var_os(name)) {
+                eprintln!("agent context cannot perform owner installed-app operations");
+                std::process::exit(1);
+            }
+            let mut args = std::env::args_os().skip(2);
+            let target = args.next();
+            let result = match (target.as_deref().and_then(std::ffi::OsStr::to_str), args.next()) {
+                (None, None) if operation == "--installed-app-inventory" =>
+                    installed_apps::command(operation, ""),
+                (Some(target), None) if !target.is_empty() && target.len() <= 131_072 =>
+                    installed_apps::command(operation, target),
+                _ => Err("invalid installed-app arguments".into()),
+            };
+            match result {
+                Ok(response) => println!("{response}"),
+                Err(error) => {
+                    eprintln!("{error}");
+                    std::process::exit(2);
+                }
+            }
+            return;
+        }
+    }
     #[cfg(windows)]
     if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--verify-overlay-symbols")) {
         let args: Vec<_> = std::env::args_os().skip(2).take(3).collect();

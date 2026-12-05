@@ -1,7 +1,10 @@
 import assert from "node:assert/strict";
+import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import test from "node:test";
 import { stageWindowMatchesApp } from "../src/lib/native/task-stage-apps";
-import { discoverInstalledWindowExecutable, discoverInstalledWindowsApp, WINDOWS_APP_DISCOVERY_SCRIPT, WINDOWS_RENDERER_DISCOVERY_SCRIPT } from "../src/lib/native/windows-installed-apps";
+import { createWindowsInstalledAppInventory, discoverInstalledWindowExecutable, discoverInstalledWindowsApp, WINDOWS_APP_DISCOVERY_SCRIPT, WINDOWS_RENDERER_DISCOVERY_SCRIPT } from "../src/lib/native/windows-installed-apps";
 
 const LEGACY_NOTEPAD = { executable: "C:\\Windows\\System32\\notepad.exe", args: [] as string[] };
 const PACKAGED_NOTEPAD = {
@@ -90,4 +93,31 @@ test("packaged windows without AUMID require the resolved renderer's exact path"
   const resolved = { ...app, windowExecutable: renderer, windowExecutablePath: renderer };
   assert.equal(stageWindowMatchesApp(window, resolved), true);
   assert.equal(stageWindowMatchesApp({ ...window, processPath: "C:\\Other\\Drawing.exe" }, resolved), false);
+});
+
+test("native installed-app inventory persists a snapshot and serves later lookups without rescanning", async () => {
+  const root = await mkdtemp(join(tmpdir(), "m9r-installed-apps-"));
+  const snapshot = { version: 1, appPaths: [], packaged: [{ ...PACKAGED_NOTEPAD, registeredNames: ["Orchid Canvas"], launchRoute: "packaged" }], shortcuts: [] };
+  let firstCalls = 0;
+  try {
+    const first = createWindowsInstalledAppInventory({ root, nativeHostPath: "native-host.exe", env: { M9R_WINDOWS_APP_DISCOVERY_POWERSHELL: "1" },
+      runNative: async () => { firstCalls++; return JSON.stringify(snapshot); } });
+    assert.deepEqual(await first.discover("Orchid Canvas"), snapshot.packaged[0]);
+    assert.equal(firstCalls, 1);
+    const saved = JSON.parse(await readFile(join(root, "windows-installed-apps-v1.json"), "utf8"));
+    assert.equal(saved.version, 1);
+
+    const second = createWindowsInstalledAppInventory({ root, nativeHostPath: "native-host.exe", env: {},
+      runNative: async () => { throw new Error("snapshot lookup unexpectedly rescanned synchronously"); } });
+    assert.deepEqual(await second.discover("Orchid Canvas"), snapshot.packaged[0]);
+  } finally { await rm(root, { recursive: true, force: true }); }
+});
+
+test("native installed-app discovery failure does not invoke PowerShell unless explicitly enabled", async () => {
+  const root = await mkdtemp(join(tmpdir(), "m9r-installed-apps-"));
+  try {
+    const inventory = createWindowsInstalledAppInventory({ root, nativeHostPath: "native-host.exe", env: {},
+      runNative: async () => { throw new Error("native enumeration unavailable"); } });
+    await assert.rejects(inventory.discover("Canvas"), /native enumeration unavailable/);
+  } finally { await rm(root, { recursive: true, force: true }); }
 });

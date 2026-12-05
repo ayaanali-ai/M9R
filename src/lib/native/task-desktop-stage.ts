@@ -32,7 +32,7 @@ import {
 } from "./task-stage-apps";
 import type { ChildProcess } from "node:child_process";
 import { setTimeout as delay } from "node:timers/promises";
-import { discoverInstalledWindowsApp, discoverInstalledWindowExecutable } from "./windows-installed-apps";
+import { createWindowsInstalledAppInventory } from "./windows-installed-apps";
 import { createBrowserSpaceLedger, type BrowserSpaceLedger } from "./browser-space-ledger";
 import { agentInputStreamId, createAgentInputStreams, type InputStreamContext, type InputStreamIdentity } from "./agent-input-stream";
 import { uniqueActiveCursorIdentity } from "./multiplayer-cursor-chatter";
@@ -359,6 +359,10 @@ export function createTaskDesktopStageService(input: {
       && task!.delivery?.state !== "done";
   };
   const stageDeps = { nativeHostPath: existsSync(bundledHost) ? bundledHost : undefined, taskActive, ...input.stage, root, terminal: true };
+  const installedApps = createWindowsInstalledAppInventory({
+    root, nativeHostPath: stageDeps.nativeHostPath ?? join(root, "bin", "m9r-native-input-host.exe"),
+    env: stageDeps.env ?? process.env,
+  });
   const ownsManager = !input.manager;
   const manager = input.manager ?? createWindowsDesktopStageManager({ ...stageDeps, stageProcessOwner: "broker", sharedWindowFence: input.mutationFence });
   let nativeStageWarmPromise: Promise<void> | undefined;
@@ -379,6 +383,7 @@ export function createTaskDesktopStageService(input: {
     return nativeStageWarmPromise;
   };
   if (ownsManager && stageDeps.nativeHostPath && !isAgentContext(stageDeps.env ?? process.env)) {
+    installedApps.warm();
     // Start the persistent helper during broker initialization so the first
     // owner task does not pay process startup and UIA DLL load latency.
     void warmNativeStageHost().catch((error) => {
@@ -1552,7 +1557,7 @@ export function createTaskDesktopStageService(input: {
         target = { app: await timedStagePhase(taskId, "app-resolve", operationId, () => resolveStageLaunchApp(appId, {
           env: input.stage?.env ?? process.env,
           resolveDirect: () => resolveLaunchTarget(readPolicy(), identity.handle, appId, { env: input.stage?.env ?? process.env }).app,
-          discoverInstalledApp: (name) => discoverInstalledWindowsApp(name),
+          discoverInstalledApp: installedApps.discover,
         }), "purpose=resolve-target") };
       }
       let approved = target.app;
@@ -1566,7 +1571,7 @@ export function createTaskDesktopStageService(input: {
           const windowExecutable = input.resolveWindowExecutable
             ? await input.resolveWindowExecutable(approved.executable)
             : input.resolveStageAppForTest ? undefined
-              : await discoverInstalledWindowExecutable(approved.executable, undefined, approved.appUserModelId);
+              : await installedApps.resolveWindowExecutable(approved.executable, approved.appUserModelId);
           if (windowExecutable) {
             approved = { ...approved, windowExecutable, windowExecutablePath: windowExecutable };
             matches = windows.filter((window) => stageWindowMatchesApp(window, approved));
@@ -1733,10 +1738,12 @@ export function createTaskDesktopStageService(input: {
         const launchSpec = ownedBrowserLaunch(root, name, approved);
         await ownerWorkPolicy.authorize({ op: "launch", windowId: `app:${appId}` });
         launchAttempted = true;
-        const child = launchStageApp(launchSpec, { windowsHide: false, cwd: stageAppLaunchCwd(task.cwd) });
+        const child = launchSpec.launchRoute ? undefined
+          : launchStageApp(launchSpec, { windowsHide: false, cwd: stageAppLaunchCwd(task.cwd) });
         let launchError: Error | undefined;
-        child.on("error", (error) => { launchError = error; });
+        child?.on("error", (error) => { launchError = error; });
         try {
+          if (launchSpec.launchRoute) await installedApps.activate(launchSpec);
           const pollStartedAt = Date.now();
           // Window enumeration can be slow while Windows is creating a packaged
           // ApplicationFrameHost view or delegating a browser launch. Use an
@@ -1809,7 +1816,7 @@ export function createTaskDesktopStageService(input: {
           // app behind. Personal browser launches are delegation stubs and are
           // safe to leave only when they have already exited; never terminate a
           // pre-existing owner browser process.
-          if (child.exitCode === null && !child.killed && !launchSpec.launchMayDelegateToExistingProcess) child.kill();
+          if (child && child.exitCode === null && !child.killed && !launchSpec.launchMayDelegateToExistingProcess) child.kill();
           throw error;
         }
       }
