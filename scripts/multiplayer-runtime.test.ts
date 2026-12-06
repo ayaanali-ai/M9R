@@ -73,8 +73,8 @@ test("informational updates retain the existing no-progress and recovery guards"
 
 test("both delivered broadcast recipients start one durable conversation without weakening root and reply guards", async () => {
   const root = mkdtempSync(join(tmpdir(), "m9r-broadcast-conversation-"));
+  const store = createLocalStore(root);
   try {
-    const store = createLocalStore(root);
     const claudeIdentity = { handle: "claude", provider: "claude-code", sessionId: "claude-session" };
     const codexIdentity = { handle: "codex", provider: "codex", sessionId: "codex-session" };
     const claudeToken = (await store.issueIdentity(claudeIdentity.handle, claudeIdentity.provider, claudeIdentity.sessionId)).token;
@@ -140,7 +140,7 @@ test("both delivered broadcast recipients start one durable conversation without
     await store.markDelivered([other.id], claudeIdentity.sessionId);
     assert.equal(sharedBroadcastRoot(store.snapshot().tasks, other.id, claudeIdentity, "codex"), undefined,
       "an agent from another broadcast cannot be joined to this workflow");
-  } finally { rmSync(root, { recursive: true, force: true }); }
+  } finally { store.close(); rmSync(root, { recursive: true, force: true }); }
 });
 
 test("owner runtime accepts one structured teammate message and invokes delivery once", async () => {
@@ -411,9 +411,11 @@ test("legacy taskless messages can only continue through an exact known parent",
 test("owner broker queues one durable peer conversation item and returns its real task id", async () => {
   const root = mkdtempSync(join(tmpdir(), "m9r-a2a-owner-"));
   const store = createLocalStore(root);
+  let restartedStore: ReturnType<typeof createLocalStore> | undefined;
   const identity = await store.issueIdentity("codex", "codex", "codex-session");
   const claudeIdentity = await store.issueIdentity("claude", "claude-code", "claude-session");
   const outsiderIdentity = await store.issueIdentity("opencode", "opencode", "opencode-session");
+  let taskClock = Date.now();
   let deliveryCount = 0;
   const inboxDelivery = createMultiplayerInboxDelivery({
     store,
@@ -422,6 +424,7 @@ test("owner broker queues one durable peer conversation item and returns its rea
   });
   const runtime = createMultiplayerRuntime({
     roster,
+    now: () => taskClock,
     initialTaskContexts: store.listMultiplayerTaskContexts(),
     persistTaskContext: (context) => store.setMultiplayerTaskContext(context),
     delivery: (message, context) => {
@@ -540,7 +543,7 @@ test("owner broker queues one durable peer conversation item and returns its rea
       taskId: "task-owner-1",
       intent: "Inspect the shared output",
       goal: "Confirm the result and report evidence",
-      lease: { operation: "claim", surfaceId: "surface-stable-1", label: "Main work surface", ttlMs: 30_000 },
+      lease: { operation: "claim", surfaceId: "surface-stable-1", label: "Main work surface", ttlMs: 60_000 },
       result: { resultId: "result-1", summary: "The output matches the requested value." },
     }, runtime);
     assert.equal(boardUpdate.status, 200);
@@ -556,6 +559,35 @@ test("owner broker queues one durable peer conversation item and returns its rea
     assert.equal(parallelInterest.status, 200, "advisory window interest does not become a dispatch lock");
     assert.equal((parallelInterest.body.context as import("../src/lib/native/multiplayer-task-context").TaskContext).windowLeases.length, 2,
       "the board makes concurrent interest in one surface visible to both agents");
+    const surfaceId = "surface-stable-1";
+    const write = (agent: typeof identity, surface = surfaceId) => runtime.beginWindowWrite(agent, "task-owner-1", surface);
+    const updateWriter = (agent: typeof identity, writer: import("../src/lib/native/multiplayer-task-context").WindowWriterRequest) =>
+      applyAgentMcpStoreMutation(store, { action: "task_update", token: agent.token, taskId: "task-owner-1", writer }, runtime);
+    assert.equal(write(identity).ok, false, "co-editors must acquire the writer before dispatch");
+    assert.equal(write(claudeIdentity, "another-window").ok, true, "separate windows remain independent");
+    const unobserved = await applyAgentMcpStoreMutation(store, { action: "task_update", token: identity.token, taskId: "task-owner-1",
+      writer: { operation: "request", surfaceId } }, runtime, () => false);
+    assert.equal(unobserved.status, 409, "an interest alone cannot request a writer without an observed attachment");
+    assert.equal((await updateWriter(identity, { operation: "request", surfaceId })).status, 200);
+    assert.equal((await updateWriter(claudeIdentity, { operation: "request", surfaceId })).status, 200);
+    assert.equal(write(claudeIdentity).ok, false, "a pending request does not confer write access");
+    assert.equal(write({ ...identity, sessionId: "other-session" }).ok, false, "another session cannot borrow the writer");
+    const currentWrite = write(identity);
+    assert.ok(currentWrite.ok && currentWrite.finish);
+    assert.equal((await updateWriter(identity, { operation: "grant", surfaceId, agentId: "agent-claude" })).status, 409);
+    currentWrite.finish();
+    assert.equal((await updateWriter(identity, { operation: "grant", surfaceId, agentId: "agent-claude" })).status, 200);
+    assert.equal(write(identity).ok, false, "the previous writer cannot continue editing");
+    const nextWrite = write(claudeIdentity);
+    assert.ok(nextWrite.ok && nextWrite.finish);
+    nextWrite.finish();
+    assert.equal(runtime.readTaskContext(identity, "task-owner-1").context?.windowWriters?.[0]?.agentId, "agent-claude");
+    assert.equal((await updateWriter(claudeIdentity, { operation: "release", surfaceId })).status, 200);
+    assert.equal(write(claudeIdentity).ok, false);
+    assert.equal((await updateWriter(claudeIdentity, { operation: "request", surfaceId })).status, 200);
+    taskClock += 30_001;
+    assert.equal(write(claudeIdentity).ok, false, "the pen expires while the window interests are still live");
+    assert.deepEqual(runtime.readTaskContext(claudeIdentity, "task-owner-1").context?.windowWriters, []);
     const outsiderRead = await applyAgentMcpStoreMutation(store, { action: "task_state", token: outsiderIdentity.token, taskId: "task-owner-1" }, runtime);
     assert.equal(outsiderRead.status, 404, "a configured roster agent cannot inspect a task until it has joined that task");
     const outsiderUpdate = await applyAgentMcpStoreMutation(store, {
@@ -563,7 +595,7 @@ test("owner broker queues one durable peer conversation item and returns its rea
     }, runtime);
     assert.equal(outsiderUpdate.status, 409, "unjoined agents cannot mutate the task board");
 
-    const restartedStore = createLocalStore(root);
+    const reopened = restartedStore = createLocalStore(root);
     const persistedTasks = restartedStore.snapshot().tasks;
     const restartedInboxDelivery = createMultiplayerInboxDelivery({
       store: restartedStore,
@@ -573,7 +605,7 @@ test("owner broker queues one durable peer conversation item and returns its rea
     const restoredRuntime = createMultiplayerRuntime({
       roster,
       initialTaskContexts: restartedStore.listMultiplayerTaskContexts(),
-      persistTaskContext: (context) => restartedStore.setMultiplayerTaskContext(context),
+      persistTaskContext: (context) => reopened.setMultiplayerTaskContext(context),
       knownMessages: persistedTasks.flatMap((task) => task.a2a?.wireMessage ? [task.a2a.wireMessage] : []),
       knownMessageReferences: persistedTasks.flatMap((task) => task.a2a ? [{
         messageId: task.a2a.messageId,
@@ -609,6 +641,8 @@ test("owner broker queues one durable peer conversation item and returns its rea
     }
     assert.equal(store.snapshot().tasks.length, 2, "a broker restart retry must not create a second recipient turn");
   } finally {
+    restartedStore?.close();
+    store.close();
     rmSync(root, { recursive: true, force: true });
   }
 });
@@ -637,7 +671,7 @@ test("a delegation always has durable message identity instead of an inline turn
     assert.equal(inlineTurns, 0);
     assert.equal(store.getTask(oldRecipient.id)?.deliveredAt, undefined);
     assert.equal(store.getTask(oldSender.id)?.resultSummary, undefined);
-  } finally { rmSync(root, { recursive: true, force: true }); }
+  } finally { store.close(); rmSync(root, { recursive: true, force: true }); }
 });
 
 test("a shared-broadcast conversation stays durable and retries do not create another message or assignment", async () => {
@@ -672,7 +706,7 @@ test("a shared-broadcast conversation stays durable and retries do not create an
     assert.equal(store.tasksFor("codex").length, 2);
     assert.equal(store.getTask(recipient.id)?.resultSummary, undefined);
     assert.equal(store.getTask(recipient.id)?.deliveredAt, undefined, "persisting peer context does not start or replay the owner's assignment");
-  } finally { rmSync(root, { recursive: true, force: true }); }
+  } finally { store.close(); rmSync(root, { recursive: true, force: true }); }
 });
 
 test("a teammate delegation still creates a new task when the recipient has no matching broadcast", async () => {
@@ -702,6 +736,7 @@ test("a teammate delegation still creates a new task when the recipient has no m
     }
     assert.equal(store.tasksFor("codex").length, 1);
   } finally {
+    store.close();
     rmSync(root, { recursive: true, force: true });
   }
 });

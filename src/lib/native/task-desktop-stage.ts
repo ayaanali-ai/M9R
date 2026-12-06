@@ -37,6 +37,8 @@ import { agentInputStreamId, createAgentInputStreams, type InputStreamContext, t
 import { uniqueActiveCursorIdentity } from "./multiplayer-cursor-chatter";
 import { createOwnerWorkPolicy } from "./owner-work-mode";
 import { correlateStageTiming, currentStageCallId, observeBrokerOperationStore } from "./computer-use-latency";
+import type { MultiplayerRuntime } from "./multiplayer-runtime";
+import type { VerifiedIdentity } from "./identity-core";
 
 export const TASK_STAGE_POLICY_FILE = "task-stage-policy.json";
 export type TaskStageMode = "background" | "owner-preview";
@@ -313,6 +315,7 @@ export function createTaskDesktopStageService(input: {
    * verified HWND must contend on one lease. Absent keeps the current behavior.
    */
   mutationFence?: MultiplayerDispatchFence;
+  beginWindowWrite?: MultiplayerRuntime["beginWindowWrite"];
   /** Test seam: overrides the stuck-task cursor safety net's bound (production default is 30 minutes). */
   cursorMaxLifetimeMsForTest?: number;
 }) {
@@ -1293,9 +1296,12 @@ export function createTaskDesktopStageService(input: {
           mutationRevision = input.mutationFence.surfaceRevision(fenceTarget.surfaceId);
         }
       }
-      const withMutationRevision = (value: unknown): unknown => mutationRevision === undefined
+      const windowSurfaceId = selected && inspected.anchor
+        ? desktopWindowMutationTarget({ ...selected, processGeneration: inspected.anchor.processGeneration }).surfaceId : undefined;
+      const withMutationRevision = (value: unknown): unknown => mutationRevision === undefined && !windowSurfaceId
         ? value
-        : { ...(value && typeof value === "object" ? value : { result: value }), mutationRevision };
+        : { ...(value && typeof value === "object" ? value : { result: value }),
+          ...(mutationRevision === undefined ? {} : { mutationRevision }), ...(windowSurfaceId ? { surfaceId: windowSurfaceId } : {}) };
       const controller = new AbortController();
       let programNativeInputSent = false;
       const deadlineTimer = programDeadlineAt === undefined ? undefined : setTimeout(
@@ -1317,8 +1323,14 @@ export function createTaskDesktopStageService(input: {
         && ["click", "click_element", "invoke_menu", "save_as"].includes(effectiveAction.kind)
         ? await manager.listOwnedWindowsForProcess(selected.pid).catch(() => undefined)
         : undefined;
+      let finishWindowWrite: (() => void) | undefined;
       try {
         assertProgramDeadline();
+        if (windowSurfaceId && mutating && !["cursor", "focus", "window_frame", "window_state", "snap", "system_control", "clipboard_read", "clipboard_write"].includes(action.kind)) {
+          const writer = input.beginWindowWrite?.(identity, taskId, windowSurfaceId);
+          if (writer && !writer.ok) throw new DesktopInputNotDispatchedError(writer.error, "dispatch-gate");
+          finishWindowWrite = writer?.finish;
+        }
         dispatchStarted = mutating;
         const runAction = () => runTaskStageAction(driver, name, effectiveAction, identity, mode, controller.signal,
           { semanticOnly: Boolean(mutationRegionId) });
@@ -1407,6 +1419,7 @@ export function createTaskDesktopStageService(input: {
         }
         throw error;
       } finally {
+        finishWindowWrite?.();
         clearTimeout(deadlineTimer);
         streamSignal?.removeEventListener("abort", streamAborted);
         clearInterval(cancellationPoll);
@@ -2065,5 +2078,11 @@ export function createTaskDesktopStageService(input: {
     }
   }
 
-  return { prepare, primeCursor, primeCursorForOwner, act, launch, closeApp, sayAgentCursor, close, inputStreamSnapshot: inputStreams.snapshot };
+  function hasObservedWindow(identity: VerifiedIdentity, surfaceId: string): boolean {
+    return [...attachmentsForScope(identity, "background"), ...attachmentsForScope(identity, "owner-preview")]
+      .some((attachment) => desktopWindowMutationTarget(attachment).surfaceId === surfaceId
+        && observedSurfaceRevisions.get(attachment.stageName)?.has(surfaceId));
+  }
+
+  return { prepare, primeCursor, primeCursorForOwner, act, launch, closeApp, sayAgentCursor, close, hasObservedWindow, inputStreamSnapshot: inputStreams.snapshot };
 }

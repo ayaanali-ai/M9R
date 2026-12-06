@@ -475,10 +475,8 @@ export interface LocalStoreDeps {
    */
   lockWaitMs?: number;
   /**
-   * B4: opt-in SQLite WAL backing engine, replacing the directory-lock-and-rename commit protocol
-   * ("file", the default) with SQLite's own cross-process locking (BEGIN IMMEDIATE + busy_timeout).
-   * Same StoreState shape, same update()/readState() surface; see local-store-sqlite.ts. Off by default
-   * so nothing about the existing file-engine tests or on-disk format changes until this is proven.
+   * Selects the local storage engine. SQLite WAL is the default; "file" remains available for
+   * compatibility and focused regression coverage of the legacy state.json/lock protocol.
    */
   storageEngine?: "file" | "sqlite";
 }
@@ -502,7 +500,7 @@ export function createLocalStore(root: string, deps: LocalStoreDeps = {}) {
   const lockPath = join(root, "state.lock");
   const maxStateBytes = Math.min(MAX_LOCAL_STATE_BYTES, Math.max(1, Math.floor(deps.maxStateBytes ?? MAX_LOCAL_STATE_BYTES)));
   let sqliteEngine: SqliteStateEngine | undefined;
-  if (deps.storageEngine === "sqlite") {
+  if ((deps.storageEngine ?? "sqlite") === "sqlite") {
     mkdirSync(root, { recursive: true });
     sqliteEngine = createSqliteStateEngine(root, { busyTimeoutMs: lockWaitMs });
   }
@@ -1058,8 +1056,7 @@ export function createLocalStore(root: string, deps: LocalStoreDeps = {}) {
   return {
     root,
 
-    /** No-op for the default "file" engine. The sqlite engine holds an open DB handle (a real OS file
-     *  handle on Windows) that must be released before its directory can be removed, e.g. in tests. */
+    /** No-op for the explicit legacy "file" engine. SQLite connections are scoped to individual operations. */
     close(): void {
       sqliteEngine?.close();
     },

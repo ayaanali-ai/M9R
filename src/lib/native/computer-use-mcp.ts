@@ -1057,6 +1057,11 @@ export function registerComputerUseTools(server: McpServer, deps: ComputerUseMcp
     const startedTick = monotonicNow();
     let capture = input.captureOverride;
     let mutationRevision = input.mutationRevision;
+    let surfaceId: string | undefined;
+    const noteWindowSurface = (value: unknown) => {
+      const observed = recordOf(value)?.surfaceId;
+      if (input.view === "app" && typeof observed === "string") surfaceId = observed;
+    };
     let structure = recordOf(capture?.structure);
     let captureRequested = false;
     if (!capture && input.view === "desktop") {
@@ -1078,6 +1083,7 @@ export function registerComputerUseTools(server: McpServer, deps: ComputerUseMcp
       if (replacement) throw new AppWindowAttachmentChangedError(response.error ?? "The app attachment changed.", replacement);
       if (response.ok) {
         mutationRevision = stageMutationRevision(response) ?? mutationRevision;
+        noteWindowSurface(response.result);
         const candidate = recordOf(response.result);
         structure = candidate && (typeof candidate.status === "string" || candidate.scope === "desktop" || Array.isArray(candidate.elements))
           ? candidate : undefined;
@@ -1096,6 +1102,7 @@ export function registerComputerUseTools(server: McpServer, deps: ComputerUseMcp
         if (!structure && !capture) throw new Error(response.error ?? "The desktop capture failed.");
       } else {
         mutationRevision = stageMutationRevision(response) ?? mutationRevision;
+        noteWindowSurface(response.result);
         capture = stageCapture(response);
         structure = recordOf(capture?.structure) ?? structure;
       }
@@ -1441,7 +1448,7 @@ export function registerComputerUseTools(server: McpServer, deps: ComputerUseMcp
           ...(visibleCapture ? { capture: publicStageCapture(visibleCapture) } : {}), controls: publicControls };
     return {
       record,
-      observation: compactObservationPayload(observation),
+      observation: { ...compactObservationPayload(observation), ...(surfaceId ? { surfaceId } : {}) },
       ...(image ? { image } : {}),
     };
   }

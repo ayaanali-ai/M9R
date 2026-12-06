@@ -16,6 +16,7 @@ import {
   type TaskAssignment,
   type TaskParticipant,
   type TaskProgressWitness,
+  type WindowWriterRequest,
 } from "./multiplayer-task-context";
 import {
   parseA2AMessage,
@@ -95,6 +96,8 @@ export interface MultiplayerRuntime {
   recordProgress(taskId: string, witness: TaskProgressWitness): { ok: boolean; error?: string; context?: TaskContext };
   readTaskContext(identity: VerifiedIdentity, taskId: string): { ok: boolean; error?: string; context?: TaskContext };
   updateTaskBoard(identity: VerifiedIdentity, input: { taskId: string; intent?: string; goal?: string; lease?: { operation: "claim" | "release"; surfaceId: string; label?: string; ttlMs?: number }; result?: { resultId: string; summary: string } }): { ok: boolean; error?: string; context?: TaskContext };
+  updateWindowWriter(identity: VerifiedIdentity, taskId: string, request: WindowWriterRequest): { ok: boolean; error?: string; context?: TaskContext };
+  beginWindowWrite(identity: VerifiedIdentity, taskId: string, surfaceId: string): { ok: true; finish?: () => void } | { ok: false; error: string };
   flushTaskContext(taskId: string): Promise<{ ok: boolean; error?: string }>;
   claimWork(identity: VerifiedIdentity, input: { taskId: string; assignmentId: string; workKey: string; summary: string }): { ok: boolean; error?: string; duplicate?: boolean; context?: TaskContext };
   completeWork(identity: VerifiedIdentity, taskId: string, assignmentId: string): { ok: boolean; error?: string; duplicate?: boolean; context?: TaskContext };
@@ -480,6 +483,38 @@ export function createMultiplayerRuntime(input: {
     return taskId;
   };
 
+  const writerTtl = 30_000;
+  type WriterIdentity = { agentId: string; sessionId: string; expiresAt: number };
+  const writers = new Map<string, { taskId: string; planRevision: number; holder: WriterIdentity; pending: Map<string, WriterIdentity>; inFlight: number }>();
+  const writerKey = (taskId: string, surfaceId: string) => `${taskId}\0${surfaceId}`;
+  const interestedAgents = (context: TaskContext, surfaceId: string) => new Set(context.windowLeases
+    .filter((lease) => lease.surfaceId === surfaceId && lease.expiresAt > now())
+    .map((lease) => lease.agentId));
+  function liveWriter(taskId: string, surfaceId: string) {
+    const key = writerKey(taskId, surfaceId);
+    const writer = writers.get(key);
+    if (!writer) return undefined;
+    const context = contexts.get(writer.taskId)?.snapshot();
+    if (writer.inFlight === 0 && (writer.holder.expiresAt <= now() || !context || context.state !== "active"
+      || context.planRevision !== writer.planRevision || !interestedAgents(context, surfaceId).has(writer.holder.agentId))) {
+      writers.delete(key);
+      return undefined;
+    }
+    for (const [agentId, pending] of writer.pending) if (pending.expiresAt <= now()) writer.pending.delete(agentId);
+    return writer;
+  }
+  function writerSnapshot(context: TaskContext): TaskContext {
+    const windowWriters: NonNullable<TaskContext["windowWriters"]> = [];
+    for (const [key, candidate] of writers) {
+      if (candidate.taskId !== context.taskId) continue;
+      const writer = liveWriter(candidate.taskId, key.slice(candidate.taskId.length + 1));
+      if (!writer) continue;
+      windowWriters.push({ surfaceId: key.slice(candidate.taskId.length + 1), agentId: writer.holder.agentId,
+        expiresAt: writer.holder.expiresAt, pendingAgentIds: [...writer.pending.keys()] });
+    }
+    return { ...context, windowWriters: windowWriters.slice(-32) };
+  }
+
   return {
     runId: roster.runId,
     roster,
@@ -512,7 +547,62 @@ export function createMultiplayerRuntime(input: {
       if (!sender || !context || !context.snapshot().members.includes(sender.agentId)) {
         return { ok: false, error: `No shared task state is available to this agent for ${taskId}.` };
       }
-      return { ok: true, context: context.snapshot() };
+      return { ok: true, context: writerSnapshot(context.snapshot()) };
+    },
+    updateWindowWriter(identity, taskId, request) {
+      const sender = resolveSender(identity.handle, identity.provider);
+      const context = contexts.get(contextIdFor(identity, taskId))?.snapshot();
+      if (!sender || !context || context.state !== "active" || !context.members.includes(sender.agentId)) {
+        return { ok: false, error: "An active shared task membership is required to request or transfer the writer." };
+      }
+      const { surfaceId } = request;
+      const key = writerKey(context.taskId, surfaceId);
+      const interested = interestedAgents(context, surfaceId);
+      const writer = liveWriter(context.taskId, surfaceId);
+      const caller = { agentId: sender.agentId, sessionId: identity.sessionId, expiresAt: now() + writerTtl };
+      const ownsWriter = writer?.holder.agentId === caller.agentId && writer.holder.sessionId === caller.sessionId;
+      if (request.operation === "release") {
+        if (!writer || !ownsWriter) return { ok: false, error: "Only the current writer session can release the writer." };
+        if (writer.inFlight) return { ok: false, error: "Wait for the current write to finish before releasing the writer." };
+        if (writer.pending.size) return { ok: false, error: "A teammate has requested the writer. Grant their request to hand it off." };
+        writers.delete(key);
+      } else {
+        if (interested.size < 2 || !interested.has(sender.agentId)) {
+          return { ok: false, error: "At least two joined agents must claim interest in this same observed window before using writer handoff." };
+        }
+        if (request.operation === "request") {
+          if (!writer) writers.set(key, { taskId: context.taskId, planRevision: context.planRevision, holder: caller, pending: new Map(), inFlight: 0 });
+          else if (ownsWriter) writer.holder.expiresAt = caller.expiresAt;
+          else if (writer.holder.agentId === caller.agentId) return { ok: false, error: "Another session of this agent holds the writer." };
+          else writer.pending.set(caller.agentId, caller);
+        } else {
+          if (!writer || !ownsWriter) return { ok: false, error: "Only the current writer session can grant a handoff." };
+          if (writer.inFlight) return { ok: false, error: "Wait for the current write to finish before granting the handoff." };
+          const recipient = writer.pending.get(request.agentId);
+          if (!recipient || !interested.has(recipient.agentId)) return { ok: false, error: "The recipient needs a live request and interest in this window." };
+          writer.holder = { ...recipient, expiresAt: now() + writerTtl };
+          writer.pending.delete(recipient.agentId);
+        }
+      }
+      return { ok: true, context: writerSnapshot(context) };
+    },
+    beginWindowWrite(identity, taskId, surfaceId) {
+      const sender = resolveSender(identity.handle, identity.provider);
+      const context = contexts.get(contextIdFor(identity, taskId))?.snapshot();
+      // A writer marker only gates participants that have both joined this task and
+      // explicitly expressed live interest in the same window. Other task/window use
+      // does not inherit this task's handoff state.
+      if (!sender || !context || context.state !== "active" || !context.members.includes(sender.agentId)
+        || interestedAgents(context, surfaceId).size < 2) return { ok: true };
+      const writer = liveWriter(context.taskId, surfaceId);
+      if (!writer || writer.planRevision !== context.planRevision
+        || writer.holder.expiresAt <= now() || writer.holder.agentId !== sender?.agentId || writer.holder.sessionId !== identity.sessionId) {
+        const holder = writer?.holder.agentId;
+        return { ok: false, error: `Shared window ${surfaceId} ${holder ? `has active writer ${holder}` : "requires an active writer"}. Use m9r_task_update writer.request and wait for the handoff before writing.` };
+      }
+      writer.inFlight++;
+      let finished = false;
+      return { ok: true, finish: () => { if (!finished) { finished = true; writer.inFlight--; } } };
     },
     updateTaskBoard(identity, request) {
       const sender = resolveSender(identity.handle, identity.provider);

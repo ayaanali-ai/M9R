@@ -31,7 +31,7 @@ import { canQueue } from "./codex-delivery-core";
 import { MAX_AGENT_REPLY_DEPTH, normalizeHandle } from "./inbox-core";
 import { createProtocolLedger, MAX_AWARE_PROTOCOL_FRAMES, type ProtocolMessage, type ProtocolMessageType } from "../../../packages/web-protocol-placeholder/src/index";
 import type { MultiplayerA2ASendInput, MultiplayerRuntime } from "./multiplayer-runtime";
-import type { TaskContext } from "./multiplayer-task-context";
+import { windowWriterRequestSchema, type TaskContext } from "./multiplayer-task-context";
 import { computerUseLatencySummary, createBrokerCallMonitor, MCP_CALL_ID_HEADER } from "./computer-use-latency";
 
 const MAX_BODY_BYTES = 16 * 1024;
@@ -150,6 +150,7 @@ export interface WebBrokerServerOptions {
   taskStages?: { prepare(token: string, taskId: string, mode?: "background" | "owner-preview", options?: { bindForeground?: boolean }): Promise<unknown>; act?(token: string, taskId: string, action: unknown, mode?: "background" | "owner-preview", operationId?: string, expectedMutationRevision?: number, programDeadlineAt?: number, appWindowHandle?: string): Promise<unknown>;
     launch?(token: string, taskId: string, appId: string, mode?: "background" | "owner-preview", operationId?: string, options?: { selectExisting?: boolean }): Promise<unknown>; closeApp?(token: string, taskId: string, mode?: "background" | "owner-preview", appWindowHandle?: string): Promise<unknown>;
     primeCursor?(token: string, taskId: string): Promise<unknown>;
+    hasObservedWindow?(identity: VerifiedIdentity, surfaceId: string): boolean;
     primeCursorForOwner?(taskId: string): Promise<unknown> };
   /** The owner process applies narrowly scoped MCP mutations after verifying the per-session token. */
   agentMcpStore?: Pick<LocalStore, "verifyIdentity" | "addTask" | "delegationParentFor" | "setCursor" | "getTask" | "setResult" | "setDelivery" | "claimInboxTasks" | "recordTaskResult" | "markResultShown">;
@@ -237,6 +238,7 @@ export async function applyAgentMcpStoreMutation(
   store: Pick<LocalStore, "verifyIdentity" | "addTask" | "delegationParentFor" | "setCursor" | "getTask" | "setResult" | "setDelivery" | "claimInboxTasks" | "recordTaskResult" | "markResultShown">,
   input: unknown,
   multiplayerRuntime?: MultiplayerRuntime,
+  hasObservedWindow?: (identity: VerifiedIdentity, surfaceId: string) => boolean,
 ): Promise<AgentMcpStoreResult> {
   if (!input || typeof input !== "object" || Array.isArray(input)) return { status: 400, body: { ok: false, error: "request body must be an object" } };
   const value = input as Record<string, unknown>;
@@ -309,6 +311,18 @@ export async function applyAgentMcpStoreMutation(
     if (value.action === "task_update") {
       const lease = value.lease;
       const resultReport = value.result;
+      if (value.writer !== undefined) {
+        const writer = windowWriterRequestSchema.safeParse(value.writer);
+        if (!multiplayerRuntime || !writer.success || typeof value.taskId !== "string" || !/^[A-Za-z0-9][A-Za-z0-9._:%-]{0,127}$/.test(value.taskId)
+          || Object.keys(value).some((key) => !["action", "token", "taskId", "writer"].includes(key))) {
+          return { status: 400, body: { ok: false, error: "Send a writer request, grant, or release as its own task update." } };
+        }
+        if (writer.data.operation === "request" && hasObservedWindow && !hasObservedWindow(identity, writer.data.surfaceId)) {
+          return { status: 409, body: { ok: false, error: "Observe this window through your own current app attachment before requesting the writer." } };
+        }
+        const result = multiplayerRuntime.updateWindowWriter(identity, value.taskId, writer.data);
+        return { status: result.ok ? 200 : 409, body: result };
+      }
       const validLease = lease === undefined || (!!lease && typeof lease === "object" && !Array.isArray(lease)
         && Object.keys(lease).every((key) => ["operation", "surfaceId", "label", "ttlMs"].includes(key))
         && ((lease as Record<string, unknown>).operation === "claim" || (lease as Record<string, unknown>).operation === "release")
@@ -863,7 +877,7 @@ export async function startWebBroker(options: WebBrokerServerOptions): Promise<{
       }
       if (request.method === "POST" && request.path === "/web/mcp/store") return callMonitor.run(request.callId, request.path, request.body, async () => {
         if (!options.agentMcpStore) return { ok: false, error: "Owner-brokered M9R task state writes are unavailable." };
-        const result = await applyAgentMcpStoreMutation(options.agentMcpStore, request.body, options.multiplayerRuntime);
+        const result = await applyAgentMcpStoreMutation(options.agentMcpStore, request.body, options.multiplayerRuntime, options.taskStages?.hasObservedWindow);
         const body = request.body && typeof request.body === "object" ? request.body as Record<string, unknown> : undefined;
         if (result.body.ok && result.body.created === true && typeof result.body.taskId === "string"
           && body?.action === "send" && typeof body.token === "string") {

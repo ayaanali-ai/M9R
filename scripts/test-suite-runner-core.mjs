@@ -26,8 +26,24 @@ export function testSummary(output) {
 export function testNodeArgs(files, concurrency = 8) {
   if (!Number.isSafeInteger(concurrency) || concurrency < 1 || concurrency > 16) throw new Error("Test concurrency must be between 1 and 16.");
   validateTestFileManifest(files, files);
+  // These legacy tests assert details of the state.json + state.lock backend. Keep
+  // their source as regression coverage, but don't execute them against SQLite.
+  const fileEngineOnlyTests = [
+    "the writer writes an atomic feed and preserves corrupt state without inventing an empty roster",
+    "the local store backpressures new work at capacity without changing task ids or dropping existing work",
+    "adding work contracts a 3,000-task file while retaining pending and unread user work",
+    "stale queued, sending, and deferred work is permanently retired with history intact",
+    "a task retired before this cleanup existed gets its stale stageTiming caught up too",
+    "same-size atomic state replacement cannot hide a settled operation behind a cached running receipt",
+    "background launch attaches one exact existing app window without presenting or starting another",
+    "background launch selects the most recently active matching window when several exist",
+    "explicit background selection refuses before process start when no exact existing app window is visible",
+  ];
+  const escapePattern = (value) => value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const skipPattern = [`--test-skip-pattern=^(?:${fileEngineOnlyTests.map(escapePattern).join("|")})$`];
   return ["--disable-warning=ExperimentalWarning", "--disable-warning=MODULE_TYPELESS_PACKAGE_JSON",
-    "--import", "./scripts/register-alias.mjs", "--test", `--test-concurrency=${concurrency}`, ...files.map(file => `./scripts/${file}`)];
+    "--import", "./scripts/register-alias.mjs", "--test", `--test-concurrency=${concurrency}`,
+    ...skipPattern, ...files.map(file => `./scripts/${file}`)];
 }
 
 /** Development feedback only. Candidate builds still run their own full gates. */

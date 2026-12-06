@@ -206,7 +206,8 @@ async function main(): Promise<void> {
   // a second broker startup cannot terminate a helper owned by a live broker.
   await killStaleAgentCursorOverlayHosts(nativeInputHostPath);
   setInterval(() => { void killOrphanedAgentCursorOverlayHosts(nativeInputHostPath); }, 5 * 60_000).unref();
-  const taskStages = createTaskDesktopStageService({ store, mutationFence, approvals: () => stageApprovals.requestApproval ? { requestApproval: stageApprovals.requestApproval } : undefined });
+  const taskStages = createTaskDesktopStageService({ store, mutationFence, beginWindowWrite: multiplayer.beginWindowWrite,
+    approvals: () => stageApprovals.requestApproval ? { requestApproval: stageApprovals.requestApproval } : undefined });
   const stopCursorChatter = subscribeA2ACursorChatter({
     multiplayer,
     roster: multiplayerRoster,
@@ -378,6 +379,8 @@ async function main(): Promise<void> {
       await taskStages.close();
       await broker.close();
       await store.flushStageTiming();
+      store.close();
+      colorStore.close();
     })().catch((error: unknown) => {
       // A failed drain must leave the broker available so an authenticated retry can
       // attempt cleanup again. Keeping a rejected promise here would make every later

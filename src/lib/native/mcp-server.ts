@@ -22,6 +22,7 @@ import type { VerifiedIdentity } from "./identity-core";
 import type { WebBrokerClient } from "./web-broker-client";
 import { createPageNotesStore, type PageNotesStore } from "./page-notes-store";
 import { workingContextSchema } from "./task-working-context";
+import { windowWriterRequestSchema } from "./multiplayer-task-context";
 import { isStageAppReference } from "./task-stage-apps";
 import type { NetworkCoreClient } from "./network-core-client";
 import { registerNetworkCoreTools } from "./network-core-mcp-tools";
@@ -1212,7 +1213,7 @@ export function createM9rMcpServer(deps: McpServerDeps): McpServer {
   server.registerTool(
     "m9r_task_state",
     {
-      description: "Read the broker-owned coordination snapshot for a task: each joined agent's current intent and goal, short-lived advisory window interests, active work claims, recent agent-reported results, broker-recorded artifacts, progress, task state, and plan revision. This is one read, not a polling endpoint. Window interests are coordination hints only; they do not grant or fence computer input. Use m9r_claim_work before starting an independent work slice.",
+      description: "Read the broker-owned coordination snapshot, including window interests, active writers and their pending handoff requests, work claims, results, and progress. For a window deliberately shared in this task, check windowWriters before editing. Use m9r_claim_work before starting an independent work slice.",
       inputSchema: {
         ...AUTH_FIELD,
         taskId: z.string().min(1).max(128).describe("The exact shared taskId from the teammate conversation."),
@@ -1241,6 +1242,7 @@ export function createM9rMcpServer(deps: McpServerDeps): McpServer {
         members: context.members,
         agentStatuses: context.agentStatuses,
         windowLeases: context.windowLeases.filter((lease) => lease.expiresAt > Date.now()),
+        windowWriters: context.windowWriters ?? [],
         reportedResults: context.resultReports.slice(-8),
         observations: context.observations.slice(-8),
         artifacts: context.artifacts.slice(-16),
@@ -1253,7 +1255,7 @@ export function createM9rMcpServer(deps: McpServerDeps): McpServer {
   server.registerTool(
     "m9r_task_update",
     {
-      description: "Update your compact status on a shared task. Set a short current intent or goal, claim/release an advisory interest in an observed opaque surfaceId (expires automatically; this is not an input lock), or append an agent-reported result. Results are explicitly labeled agent-reported; only broker-recorded artifacts are separate evidence.",
+      description: "Update your status, claim or release interest in an observed window, or append a result. For deliberate co-editing, have both agents claim interest in the same window surfaceId. In a separate update, send writer operation=request to take a vacant writer slot, renew your slot, or request a handoff. The holder can grant a waiting agent or release an unrequested slot. A writer expires after 30 seconds unless renewed. Observe again after receiving the writer before editing.",
       inputSchema: {
         ...AUTH_FIELD,
         taskId: z.string().min(1).max(128),
@@ -1265,10 +1267,11 @@ export function createM9rMcpServer(deps: McpServerDeps): McpServer {
           label: z.string().min(1).max(280).optional(),
           ttlMs: z.number().int().min(1_000).max(300_000).optional().describe("Advisory lease lifetime, capped at five minutes."),
         }).strict().optional(),
+        writer: windowWriterRequestSchema.optional(),
         result: z.object({ resultId: z.string().min(1).max(128), summary: z.string().min(1).max(280) }).strict().optional(),
       },
     },
-    async ({ token, taskId, intent, goal, lease, result: resultReport }) => {
+    async ({ token, taskId, intent, goal, lease, writer, result: resultReport }) => {
       const { token: authToken } = await authenticate(token);
       if (!deps.web?.updateMultiplayerTaskBoard) throw new Error("The owner broker's shared task-board service is unavailable.");
       const updated = await deps.web.updateMultiplayerTaskBoard(authToken, {
@@ -1276,6 +1279,7 @@ export function createM9rMcpServer(deps: McpServerDeps): McpServer {
         ...(intent ? { intent } : {}),
         ...(goal ? { goal } : {}),
         ...(lease ? { lease } : {}),
+        ...(writer ? { writer } : {}),
         ...(resultReport ? { result: resultReport } : {}),
       });
       if (!updated.ok || !updated.context) throw new Error(updated.error ?? "M9R could not update shared task state.");
@@ -1283,6 +1287,7 @@ export function createM9rMcpServer(deps: McpServerDeps): McpServer {
         taskId,
         agentStatuses: updated.context.agentStatuses,
         windowLeases: updated.context.windowLeases.filter((item) => item.expiresAt > Date.now()),
+        windowWriters: updated.context.windowWriters ?? [],
         reportedResults: updated.context.resultReports.slice(-8),
       }) }] };
     },

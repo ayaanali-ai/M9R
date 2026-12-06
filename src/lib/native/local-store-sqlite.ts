@@ -1,7 +1,7 @@
 /**
- * B4: SQLite WAL storage engine for LocalStore, behind `deps.storageEngine === "sqlite"` in
- * createLocalStore (local-store.ts). Opt-in and new: the default ("file") engine, its directory-lock
- * protocol, and its crash-recovery (.tmp-* merge) logic are completely untouched by this module.
+ * SQLite WAL storage engine for LocalStore, selected by default in createLocalStore
+ * (local-store.ts). The legacy "file" engine, its directory-lock protocol, and its crash-recovery
+ * (.tmp-* merge) logic remain available for compatibility and targeted regression coverage.
  *
  * This replaces local-store.ts's whole directory-lock-and-rename commit protocol with SQLite's own
  * cross-process file locking (BEGIN IMMEDIATE acquires the write lock; busy_timeout governs how long a
@@ -37,42 +37,68 @@ function migrateLegacyStateJson(db: InstanceType<typeof DatabaseSync>, statePath
   // recovery comments in local-store.ts). It is not read again after this.
   let legacy: string;
   try { legacy = readFileSync(statePath, "utf8"); } catch { return; }
-  db.prepare("INSERT INTO kv (id, value) VALUES (1, ?)").run(legacy);
+  // Caller holds the initialization write transaction, so two first-open processes cannot both
+  // seed different snapshots or race the one-time migration.
+  db.prepare("INSERT INTO kv (id, value) VALUES (1, ?) ON CONFLICT(id) DO NOTHING").run(legacy);
 }
 
 export function createSqliteStateEngine(root: string, options: { busyTimeoutMs: number }): SqliteStateEngine {
   const dbPath = join(root, "state.db");
-  const db = new DatabaseSync(dbPath);
-  db.exec("PRAGMA journal_mode = WAL");
-  db.exec("PRAGMA synchronous = NORMAL");
-  db.exec(`PRAGMA busy_timeout = ${Math.max(0, Math.floor(options.busyTimeoutMs))}`);
-  db.exec("CREATE TABLE IF NOT EXISTS kv (id INTEGER PRIMARY KEY, value TEXT NOT NULL)");
-  migrateLegacyStateJson(db, join(root, "state.json"));
-
-  const selectStmt = db.prepare("SELECT value FROM kv WHERE id = 1");
-  const upsertStmt = db.prepare("INSERT INTO kv (id, value) VALUES (1, ?) ON CONFLICT(id) DO UPDATE SET value = excluded.value");
+  const openDatabase = () => {
+    const db = new DatabaseSync(dbPath);
+    try {
+      db.exec(`PRAGMA busy_timeout = ${Math.max(0, Math.floor(options.busyTimeoutMs))}`);
+      db.exec("PRAGMA synchronous = NORMAL");
+      return db;
+    } catch (error) {
+      db.close();
+      throw error;
+    }
+  };
+  const db = openDatabase();
+  try {
+    db.exec("PRAGMA journal_mode = WAL");
+    db.exec("BEGIN IMMEDIATE");
+    try {
+      db.exec("CREATE TABLE IF NOT EXISTS kv (id INTEGER PRIMARY KEY, value TEXT NOT NULL)");
+      migrateLegacyStateJson(db, join(root, "state.json"));
+      db.exec("COMMIT");
+    } catch (error) {
+      try { db.exec("ROLLBACK"); } catch { /* initialization failed before a transaction was active */ }
+      throw error;
+    }
+  } finally {
+    db.close();
+  }
 
   function readRaw(): string | null {
-    const row = selectStmt.get() as { value: string } | undefined;
-    return row?.value ?? null;
+    const connection = openDatabase();
+    try {
+      const row = connection.prepare("SELECT value FROM kv WHERE id = 1").get() as { value: string } | undefined;
+      return row?.value ?? null;
+    } finally { connection.close(); }
   }
 
   function transact<T>(fn: (currentRaw: string | null) => { nextRaw?: string; result: T }): T {
-    db.exec("BEGIN IMMEDIATE");
+    const connection = openDatabase();
     try {
-      const current = readRaw();
+      connection.exec("BEGIN IMMEDIATE");
+      const row = connection.prepare("SELECT value FROM kv WHERE id = 1").get() as { value: string } | undefined;
+      const current = row?.value ?? null;
       const { nextRaw, result } = fn(current);
-      if (nextRaw !== undefined) upsertStmt.run(nextRaw);
-      db.exec("COMMIT");
+      if (nextRaw !== undefined) connection.prepare("INSERT INTO kv (id, value) VALUES (1, ?) ON CONFLICT(id) DO UPDATE SET value = excluded.value").run(nextRaw);
+      connection.exec("COMMIT");
       return result;
     } catch (error) {
-      try { db.exec("ROLLBACK"); } catch { /* the failed transaction already released its lock */ }
+      try { connection.exec("ROLLBACK"); } catch { /* the failed transaction already released its lock */ }
       throw error;
+    } finally {
+      connection.close();
     }
   }
 
   function close(): void {
-    try { db.close(); } catch { /* already closed */ }
+    // Connections close after every operation; retain this method for the LocalStore lifecycle contract.
   }
 
   return { readRaw, transact, close };

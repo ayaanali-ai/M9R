@@ -126,6 +126,13 @@ export const taskWindowLeaseSchema = z.object({
   updatedAt: z.number().int().min(0).max(Number.MAX_SAFE_INTEGER),
 }).strict();
 
+export const windowWriterRequestSchema = z.discriminatedUnion("operation", [
+  z.object({ operation: z.literal("request"), surfaceId: identifier }).strict(),
+  z.object({ operation: z.literal("grant"), surfaceId: identifier, agentId: identifier }).strict(),
+  z.object({ operation: z.literal("release"), surfaceId: identifier }).strict(),
+]);
+export type WindowWriterRequest = z.infer<typeof windowWriterRequestSchema>;
+
 /** Agent supplied results are kept distinct from broker-recorded artifacts. */
 export const taskResultReportSchema = z.object({
   resultId: identifier,
@@ -157,6 +164,12 @@ export const taskContextSchema = z.object({
   members: z.array(identifier).max(MAX_ACTIVE_AGENTS).default([]),
   agentStatuses: z.array(taskAgentStatusSchema).max(MAX_ACTIVE_AGENTS).default([]),
   windowLeases: z.array(taskWindowLeaseSchema).max(64).default([]),
+  windowWriters: z.array(z.object({
+    surfaceId: identifier,
+    agentId: identifier,
+    expiresAt: z.number().int().nonnegative(),
+    pendingAgentIds: z.array(identifier).max(MAX_ACTIVE_AGENTS),
+  }).strict()).max(32).optional(),
   resultReports: z.array(taskResultReportSchema).max(32).default([]),
   assignments: z.array(taskAssignmentSchema).max(128),
   observations: z.array(taskObservationSchema).max(128),
