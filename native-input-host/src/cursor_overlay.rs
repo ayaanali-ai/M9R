@@ -55,6 +55,8 @@ const BUBBLE_FADE_OUT_MS: f32 = 700.0;
 const BUBBLE_TOTAL_MS: f32 = BUBBLE_FADE_IN_MS + BUBBLE_HOLD_MS + BUBBLE_FADE_OUT_MS;
 const BUBBLE_MAX_CHARS: usize = 48;
 const ACTION_CUE_MS: u64 = 280;
+const THINKING_DELAY: Duration = Duration::from_millis(650);
+const THINKING_FRAME_INTERVAL: Duration = Duration::from_millis(80);
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Rgb(pub u8, pub u8, pub u8);
@@ -73,7 +75,10 @@ pub fn normalize_bubble_text(text: &str) -> String {
     let mut chars = line.chars();
     let bounded = chars.by_ref().take(BUBBLE_MAX_CHARS).collect::<String>();
     if chars.next().is_some() {
-        let mut shortened = bounded.chars().take(BUBBLE_MAX_CHARS - 1).collect::<String>();
+        let prefix = bounded.chars().take(BUBBLE_MAX_CHARS - 1).collect::<String>();
+        let mut shortened = prefix.rsplit_once(' ')
+            .map_or(prefix.as_str(), |(words, _)| words)
+            .trim_end().to_string();
         shortened.push('…');
         shortened
     } else { bounded }
@@ -126,6 +131,24 @@ pub struct AgentState {
     pub blink_until: Option<Instant>,
     pub bubble: Option<Bubble>,
     pub action_cue_at: Option<Instant>,
+    pub last_action_at: Instant,
+}
+
+fn thinking_start(agent: &AgentState) -> Instant {
+    let arrival = agent.anim_start + Duration::from_secs_f32(agent.anim_duration_ms / 1000.0);
+    let cue_end = agent.action_cue_at.map_or(arrival, |start| start + Duration::from_millis(ACTION_CUE_MS));
+    arrival.max(cue_end).max(agent.last_action_at) + THINKING_DELAY
+}
+
+fn thinking_frame_at(agent: &AgentState, last_presented: Instant) -> Instant {
+    let starts = thinking_start(agent);
+    if last_presented < starts { starts } else { last_presented + THINKING_FRAME_INTERVAL }
+}
+
+fn position_frame(agents: &mut HashMap<String, AgentState>, now: Instant) {
+    for agent in agents.values_mut() {
+        (agent.x, agent.y) = animated_position(agent, now);
+    }
 }
 
 /// Eased position along the current cursor glide. Uses monotonic time so
@@ -246,14 +269,13 @@ pub fn apply_command_at(state: &SharedState, line: &str, now: Instant) -> bool {
                 return true;
             }
             let drag_sample = value.get("dragSample").and_then(Value::as_bool) == Some(true);
-            let snap = value.get("snap").and_then(Value::as_bool) == Some(true);
             guard
                 .entry(id)
                 .and_modify(|a| {
-                    if drag_sample || snap || a.target_x != x || a.target_y != y {
-                        // Drag samples and pre-action snaps already supply exact screen positions.
-                        let (current_x, current_y) = if drag_sample || snap { (x, y) } else { animated_position(a, now) };
-                        let (control_x, control_y, duration_ms) = if drag_sample || snap { (x, y, 0.0) }
+                    if drag_sample || a.target_x != x || a.target_y != y {
+                        // Drag samples follow the in-progress stroke at its actual position.
+                        let (current_x, current_y) = if drag_sample { (x, y) } else { animated_position(a, now) };
+                        let (control_x, control_y, duration_ms) = if drag_sample { (x, y, 0.0) }
                             else { movement_profile(current_x, current_y, x, y) };
                         a.x = current_x;
                         a.y = current_y;
@@ -287,6 +309,7 @@ pub fn apply_command_at(state: &SharedState, line: &str, now: Instant) -> bool {
                     a.color = color;
                     a.dark = dark;
                     a.label = label.clone();
+                    a.last_action_at = now;
                 })
                 .or_insert_with(|| AgentState {
                     x,
@@ -306,6 +329,7 @@ pub fn apply_command_at(state: &SharedState, line: &str, now: Instant) -> bool {
                     blink_until: None,
                     bubble: None,
                     action_cue_at: has_action_cue.then_some(now),
+                    last_action_at: now,
                 });
         }
         "say" => {
@@ -388,7 +412,7 @@ pub mod win {
         ID2D1Layer, ID2D1PathGeometry, ID2D1RenderTarget, ID2D1StrokeStyle,
         CLSID_D2D1GaussianBlur, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE, D2D1_CAP_STYLE_ROUND,
         D2D1_COMPATIBLE_RENDER_TARGET_OPTIONS_NONE, D2D1_DASH_STYLE_SOLID,
-        D2D1_DRAW_TEXT_OPTIONS_NONE, D2D1_ELLIPSE, D2D1_FACTORY_TYPE_SINGLE_THREADED,
+        D2D1_DRAW_TEXT_OPTIONS_CLIP, D2D1_DRAW_TEXT_OPTIONS_NONE, D2D1_ELLIPSE, D2D1_FACTORY_TYPE_SINGLE_THREADED,
         D2D1_FEATURE_LEVEL_DEFAULT, D2D1_GAUSSIANBLUR_PROP_STANDARD_DEVIATION,
         D2D1_INTERPOLATION_MODE_LINEAR, D2D1_LAYER_OPTIONS_NONE, D2D1_LAYER_PARAMETERS,
         D2D1_LINE_JOIN_ROUND, D2D1_PROPERTY_TYPE_FLOAT, D2D1_QUADRATIC_BEZIER_SEGMENT,
@@ -402,7 +426,7 @@ pub mod win {
         DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_WEIGHT, DWRITE_FONT_WEIGHT_NORMAL,
         DWRITE_FONT_WEIGHT_SEMI_BOLD,
         DWRITE_TEXT_METRICS,
-        DWRITE_TRIMMING, DWRITE_TRIMMING_GRANULARITY_CHARACTER, DWRITE_WORD_WRAPPING_NO_WRAP,
+        DWRITE_TRIMMING, DWRITE_TRIMMING_GRANULARITY_WORD, DWRITE_WORD_WRAPPING_NO_WRAP,
     };
     use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM;
     use windows::Win32::Graphics::Gdi::{
@@ -731,7 +755,8 @@ pub mod win {
     const CHIP_OFFSET_Y: f32 = 44.0 * CHIP_OFFSET_SCALE;
     const BUBBLE_PAD_X: f32 = 14.0;
     const BUBBLE_PAD_Y: f32 = 10.0;
-    const BUBBLE_MAX_TEXT_W: f32 = 300.0;
+    const BUBBLE_MAX_TEXT_W: f32 = 224.0;
+    const BUBBLE_TEXT_H: f32 = 22.0;
 
     struct FrameBubble {
         text: TextBox,
@@ -892,15 +917,15 @@ pub mod win {
             if let Some(speech) = &agent.bubble {
                 let elapsed = now.saturating_duration_since(speech.started_at).as_millis() as f32;
                 if let Some(opacity) = bubble_opacity(elapsed).filter(|alpha| *alpha > 0.0) {
-                    let text = self.text(&speech.text, &self.fmt_msg, BUBBLE_MAX_TEXT_W, 40.0)?;
+                    let text = self.text(&speech.text, &self.fmt_msg, BUBBLE_MAX_TEXT_W, BUBBLE_TEXT_H)?;
                     unsafe {
                         let ellipsis = self.dwrite.CreateEllipsisTrimmingSign(&self.fmt_msg)?;
                         text.layout.SetTrimming(&DWRITE_TRIMMING {
-                            granularity: DWRITE_TRIMMING_GRANULARITY_CHARACTER, delimiter: 0, delimiterCount: 0,
+                            granularity: DWRITE_TRIMMING_GRANULARITY_WORD, delimiter: 0, delimiterCount: 0,
                         }, &ellipsis)?;
                     }
                     let w = (text.w.min(BUBBLE_MAX_TEXT_W) + BUBBLE_PAD_X * 2.0).max(64.0).ceil();
-                    let h = (text.h.max(18.0) + BUBBLE_PAD_Y * 2.0).ceil();
+                    let h = BUBBLE_TEXT_H + BUBBLE_PAD_Y * 2.0;
                     let p = bubble_placement(x, y, h);
                     let tail = rect(p.tail_tip_x - 14.0, p.tail_tip_y - 32.0, 30.0, 32.0);
                     let ink = text.ink_bounds(p.left + BUBBLE_PAD_X, p.top + (h - text.h) / 2.0)?;
@@ -1063,6 +1088,18 @@ pub mod win {
                 // --- chatter bubble -----------------------------------------
                 if let Some(bubble) = &frame.bubble {
                     self.draw_bubble(ox, oy, agent.color, bubble)?;
+                } else if let Some(elapsed) = now.checked_duration_since(thinking_start(agent)) {
+                    let start_x = chip_x + chip_w + 10.0;
+                    let y = chip_y + chip_h / 2.0;
+                    for index in 0..3 {
+                        let phase = elapsed.as_secs_f32() * 5.0 - index as f32 * 0.9;
+                        let opacity = 0.52 + phase.cos() * 0.26;
+                        let dot = D2D1_ELLIPSE {
+                            point: v2(start_x + index as f32 * 7.0, y), radiusX: 2.5, radiusY: 2.5,
+                        };
+                        rt.FillEllipse(&dot, &rt.CreateSolidColorBrush(&col(agent.color, opacity), None)?);
+                        rt.DrawEllipse(&dot, &rt.CreateSolidColorBrush(&col(PANEL, opacity), None)?, 0.7, None::<&ID2D1StrokeStyle>);
+                    }
                 }
                 Ok(())
             }
@@ -1101,7 +1138,7 @@ pub mod win {
                     rt.SetTransform(&Matrix3x2::identity());
                     rt.FillRoundedRectangle(&card, &fill);
                     let ink = rt.CreateSolidColorBrush(&col(bubble_ink_color(color), 1.0), None)?;
-                    rt.DrawTextLayout(v2(bx + BUBBLE_PAD_X, by + (bh - msg.h) / 2.0), &msg.layout, &ink, D2D1_DRAW_TEXT_OPTIONS_NONE);
+                    rt.DrawTextLayout(v2(bx + BUBBLE_PAD_X, by + (bh - msg.h) / 2.0), &msg.layout, &ink, D2D1_DRAW_TEXT_OPTIONS_CLIP);
                     Ok(())
                 })();
                 rt.PopLayer();
@@ -1321,17 +1358,20 @@ pub mod win {
                 && last_presented < agent.anim_start + Duration::from_secs_f32(agent.anim_duration_ms / 1000.0);
             let cue = agent.action_cue_at.is_some_and(|start|
                 now >= start && last_presented < start + Duration::from_millis(ACTION_CUE_MS));
-            moving || cue || agent.bubble.as_ref().is_some_and(|bubble| bubble_animating(bubble, now, last_presented))
+            moving || cue
+                || agent.bubble.as_ref().is_some_and(|bubble| bubble_animating(bubble, now, last_presented))
+                || (agent.bubble.is_none() && now >= thinking_frame_at(agent, last_presented))
         })
     }
 
-    fn next_transition(agents: &HashMap<String, AgentState>, now: Instant) -> Option<Instant> {
+    fn next_transition(agents: &HashMap<String, AgentState>, now: Instant, last_presented: Instant) -> Option<Instant> {
         agents.values().flat_map(|agent| {
             let bubble_fade = agent.bubble.as_ref().map(|bubble|
                 bubble.started_at + Duration::from_millis((BUBBLE_FADE_IN_MS + BUBBLE_HOLD_MS) as u64))
                 .filter(|fade| *fade > now);
             let cue_start = agent.action_cue_at.filter(|start| *start > now);
-            [Some(agent.blink_until.unwrap_or(agent.next_blink_at)), bubble_fade, cue_start].into_iter().flatten()
+            let thinking = agent.bubble.is_none().then(|| thinking_frame_at(agent, last_presented));
+            [Some(agent.blink_until.unwrap_or(agent.next_blink_at)), bubble_fade, cue_start, thinking].into_iter().flatten()
         }).min()
     }
 
@@ -1488,9 +1528,7 @@ pub mod win {
                 if pending_frame.needed(animation_needs_frame(&snapshot, now, last_presented)) {
                     let frame_started_at = Instant::now();
                     pending_frame.invalidate(true);
-                    for agent in snapshot.values_mut() {
-                        (agent.x, agent.y) = animated_position(agent, now);
-                    }
+                    position_frame(&mut snapshot, now);
                     if !snapshot.is_empty() { refresh_z_order(hwnd, &mut last_foreground); }
                     let presented = compose_live_frame(&mut renderer, &mut dib, screen, &snapshot, now)
                         .and_then(|bounds| present(hwnd, dib.as_ref().unwrap(), bounds));
@@ -1527,7 +1565,7 @@ pub mod win {
 
                 if animation_needs_frame(&snapshot, now, last_presented) {
                     arm_frame(hwnd, &mut armed, now + FRAME_INTERVAL);
-                } else if let Some(deadline) = next_transition(&snapshot, now) {
+                } else if let Some(deadline) = next_transition(&snapshot, now, last_presented) {
                     arm_frame(hwnd, &mut armed, deadline);
                 }
             }
@@ -1556,6 +1594,41 @@ pub mod win {
         assert!(snapshot.is_empty() && frame.needed(false));
         renderer.render(dib.hdc, 320, 200, &snapshot, now).unwrap();
         assert!(pixels().chunks_exact(4).all(|px| px[3] == 0));
+    }
+
+    #[test]
+    fn cursor_bitmap_travels_through_intermediate_frames_on_each_action() {
+        let state: SharedState = Arc::new(Mutex::new(HashMap::new()));
+        let renderer = Renderer::new().expect("Direct2D renderer");
+        let (width, height) = (480, 240);
+        let dib = create_dib(width, height);
+        let start = Instant::now();
+        let mut pending = PendingFrame(true);
+        assert!(apply_command_at(&state, r#"{"cmd":"upsert","id":"a","x":40,"y":80,"prime":true}"#, start));
+        let mut previous_left = None;
+        for (step, x) in [180, 340].into_iter().enumerate() {
+            let action_at = start + Duration::from_millis(1 + step as u64 * 450);
+            assert!(apply_command_at(&state, &format!(r#"{{"cmd":"upsert","id":"a","x":{x},"y":80}}"#), action_at));
+            assert!(apply_command_at(&state, &format!(r#"{{"cmd":"upsert","id":"a","x":{x},"y":80,"cue":"click"}}"#), action_at));
+            let mut painted_left_edges = Vec::new();
+            for elapsed in [0, 16, 32, 64] {
+                let now = action_at + Duration::from_millis(elapsed);
+                let mut snapshot = presentation_snapshot(&state, &mut pending);
+                position_frame(&mut snapshot, now);
+                assert!(animation_needs_frame(&snapshot, now, now));
+                renderer.render(dib.hdc, width, height, &snapshot, now).unwrap();
+                let pixels = dib.pixels();
+                let left = pixels.chunks_exact(4).enumerate()
+                    .filter(|(_, pixel)| pixel[3] > 200)
+                    .map(|(index, _)| index % width as usize)
+                    .min().expect("a visible cursor in the bitmap");
+                painted_left_edges.push(left);
+            }
+            assert!(painted_left_edges.windows(2).all(|pair| pair[0] < pair[1]), "{painted_left_edges:?}");
+            assert!(painted_left_edges[0].abs_diff(previous_left.unwrap_or(40)) <= 4);
+            assert!(painted_left_edges[2] < x);
+            previous_left = Some(x);
+        }
     }
 
     fn rand_u64() -> u64 {
@@ -1592,6 +1665,7 @@ pub mod win {
                 label: "Claude Code".to_string(),
                 next_blink_at: now + Duration::from_secs(5), blink_until: None,
                 action_cue_at: None,
+                last_action_at: now,
                 bubble: None,
             },
         );
@@ -1606,6 +1680,7 @@ pub mod win {
                 label: "Codex".to_string(),
                 next_blink_at: now + Duration::from_secs(5), blink_until: None,
                 action_cue_at: None,
+                last_action_at: now,
                 bubble: Some(Bubble {
                     text: "Mind if I grab the sidebar? You've got the API.".to_string(),
                     started_at: now - Duration::from_millis(500),
@@ -1623,6 +1698,7 @@ pub mod win {
                 label: "OpenCode".to_string(),
                 next_blink_at: now + Duration::from_secs(5), blink_until: Some(now + Duration::from_secs(5)),
                 action_cue_at: None,
+                last_action_at: now,
                 bubble: Some(Bubble {
                     text: "Heads up, I'm touching the config too.".to_string(),
                     started_at: now - Duration::from_millis(500),
@@ -1703,8 +1779,8 @@ mod movement_tests {
     fn chatter_text_is_one_line_and_truncated_with_an_ellipsis() {
         assert_eq!(normalize_bubble_text("  review\nthis\tfirst  "), "review this first");
         let long = normalize_bubble_text(&"word ".repeat(20));
-        assert_eq!(long.chars().count(), BUBBLE_MAX_CHARS);
-        assert!(long.ends_with('…'));
+        assert_eq!(long, format!("{}word…", "word ".repeat(8)));
+        assert!(long.chars().count() <= BUBBLE_MAX_CHARS);
         assert!(!long.contains('\n'));
     }
 

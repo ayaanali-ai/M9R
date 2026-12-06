@@ -374,6 +374,8 @@ export interface Task {
   createdAt: string;
   /** Set when the task was first shown to its target agent. */
   deliveredAt?: string;
+  /** Store-wide order of the recorded delivery, including same-millisecond deliveries. */
+  deliverySequence?: number;
   /** Which trusted path first delivered it. Older persisted tasks have no marker. */
   deliverySource?: "prompt" | "push";
   resultSummary?: string;
@@ -530,6 +532,12 @@ export function initialApproval(input: Pick<NewTaskInput, "origin" | "standingRu
   return input.standingRuleApplies ? "approved" : "pending";
 }
 
+/** Compare recorded deliveries in chronological order, including deliveries within one millisecond. */
+export function compareTaskDeliveryOrder(left: Task, right: Task): number {
+  return Date.parse(left.deliveredAt!) - Date.parse(right.deliveredAt!)
+    || (left.deliverySequence ?? 0) - (right.deliverySequence ?? 0);
+}
+
 export function newTask(input: NewTaskInput, ids: { id: string; seq: number }, nowIso: string): Task {
   const goal = clip(redactSecrets(input.goal.trim()), MAX_GOAL_CHARS);
   if (!goal.text) throw new Error("A task needs a goal.");
@@ -660,12 +668,13 @@ export function renderA2AConversation(
   const lines = messages.map((task) => {
     const link = task.a2a!;
     const reply = link.replyToMessageId ? ` reply-to ${link.replyToMessageId}` : "";
-    const details = link.wireMessage?.details;
-    const detailText = details && Object.keys(details).length > 0
+    const { messageText, ...details } = link.wireMessage?.details ?? {};
+    const body = typeof messageText === "string" ? messageText : link.summary;
+    const detailText = Object.keys(details).length > 0
       ? `\n  Details: ${neutralizeBracketHeaders(clip(JSON.stringify(details), RESULT_CHARS).text)}`
       : "";
     const outcome = task.resultSummary ? `\n  Result: ${neutralizeBracketHeaders(clip(task.resultSummary, RESULT_CHARS).text)}` : "";
-    return `- [${link.kind}; ${link.messageId}${reply}; @${task.from} → @${task.to}; ${task.lifecycle?.state ?? "queued"}] ${neutralizeBracketHeaders(link.summary)}${detailText}${outcome}`;
+    return `- [${link.kind}; ${link.messageId}${reply}; @${task.from} → @${task.to}; ${task.lifecycle?.state ?? "queued"}] ${neutralizeBracketHeaders(body)}${detailText}${outcome}`;
   });
   const omitted = visible.length - messages.length;
   return {

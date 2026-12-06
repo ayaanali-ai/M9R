@@ -183,6 +183,7 @@ export function runTaskLog(io: ApprovalIo, storeRoot: string, rawId: string | un
   }
 
   const store = createLocalStore(storeRoot);
+  try {
   // recordStageTiming debounces most phases to disk (see its own doc comment);
   // only "completion"/"stop" flush eagerly. Reading the snapshot straight
   // away silently missed every other phase recorded moments earlier --
@@ -279,6 +280,9 @@ export function runTaskLog(io: ApprovalIo, storeRoot: string, rawId: string | un
   };
   io.out(JSON.stringify(report, null, 2));
   return 0;
+  } finally {
+    store.close();
+  }
 }
 
 export async function runDecision(io: ApprovalIo, storeRoot: string, decision: "approved" | "denied", id: string | undefined, yes: boolean): Promise<number> {

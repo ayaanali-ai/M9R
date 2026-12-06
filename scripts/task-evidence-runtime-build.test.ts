@@ -23,6 +23,7 @@ test("task evidence records only validated build ids for the runtime that execut
     assert.deepEqual(report.task.runtimeBuildIds, [buildId]);
     assert.deepEqual(err, []);
   } finally {
+    store.close();
     rmSync(root, { recursive: true, force: true });
   }
 });

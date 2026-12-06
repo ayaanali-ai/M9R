@@ -15,9 +15,15 @@ import { DatabaseSync } from "node:sqlite";
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 
+// Whole-state commits can append 10 MiB or more. Batch their checkpoints so the
+// default 1,000-page threshold does not force a checkpoint on almost every commit.
+const WAL_CHECKPOINT_TARGET_BYTES = 64 * 1024 * 1024;
+
 export interface SqliteStateEngine {
   /** Database-wide revision for the last committed snapshot. */
   revision(): number;
+  /** Read the cache revision and, only when it changed, the payload in one statement snapshot. */
+  readSnapshot(cachedRevision?: number): { revision: number; raw: string | null };
   /** A plain read of the stored value, or null if it has never been written. */
   readRaw(): string | null;
   /**
@@ -48,6 +54,7 @@ function migrateLegacyStateJson(db: InstanceType<typeof DatabaseSync>, statePath
 export function createSqliteStateEngine(root: string, options: { busyTimeoutMs: number }): SqliteStateEngine {
   const db = new DatabaseSync(join(root, "state.db"));
   let readStatement: ReturnType<DatabaseSync["prepare"]>;
+  let readSnapshotStatement: ReturnType<DatabaseSync["prepare"]>;
   let writeStatement: ReturnType<DatabaseSync["prepare"]>;
   let readRevision: ReturnType<DatabaseSync["prepare"]>;
   let bumpRevision: ReturnType<DatabaseSync["prepare"]>;
@@ -55,6 +62,8 @@ export function createSqliteStateEngine(root: string, options: { busyTimeoutMs: 
     db.exec(`PRAGMA busy_timeout = ${Math.max(0, Math.floor(options.busyTimeoutMs))}`);
     db.exec("PRAGMA journal_mode = WAL");
     db.exec("PRAGMA synchronous = NORMAL");
+    const { page_size: pageSize } = db.prepare("PRAGMA page_size").get() as { page_size: number };
+    db.exec(`PRAGMA wal_autocheckpoint = ${Math.ceil(WAL_CHECKPOINT_TARGET_BYTES / pageSize)}`);
     db.exec("BEGIN IMMEDIATE");
     try {
       db.exec("CREATE TABLE IF NOT EXISTS kv (id INTEGER PRIMARY KEY, value TEXT NOT NULL)");
@@ -67,6 +76,7 @@ export function createSqliteStateEngine(root: string, options: { busyTimeoutMs: 
       throw error;
     }
     readStatement = db.prepare("SELECT value FROM kv WHERE id = 1");
+    readSnapshotStatement = db.prepare("SELECT meta.rev AS revision, CASE WHEN meta.rev = ? THEN NULL ELSE kv.value END AS value FROM meta LEFT JOIN kv ON kv.id = 1 WHERE meta.id = 1");
     writeStatement = db.prepare("INSERT INTO kv (id, value) VALUES (1, ?) ON CONFLICT(id) DO UPDATE SET value = excluded.value");
     readRevision = db.prepare("SELECT rev FROM meta WHERE id = 1");
     bumpRevision = db.prepare("UPDATE meta SET rev = rev + 1 WHERE id = 1");
@@ -84,6 +94,11 @@ export function createSqliteStateEngine(root: string, options: { busyTimeoutMs: 
   function readRaw(): string | null {
     const row = readStatement.get() as { value: string } | undefined;
     return row?.value ?? null;
+  }
+
+  function readSnapshot(cachedRevision?: number): { revision: number; raw: string | null } {
+    const row = readSnapshotStatement.get(cachedRevision ?? -1) as { revision: number; value: string | null };
+    return { revision: row.revision, raw: row.value ?? null };
   }
 
   function transact<T>(fn: (revision: number, readRaw: () => string | null) => { nextRaw?: string; result: T }): T {
@@ -108,5 +123,5 @@ export function createSqliteStateEngine(root: string, options: { busyTimeoutMs: 
     closed = true;
   }
 
-  return { revision, readRaw, transact, close };
+  return { revision, readRaw, readSnapshot, transact, close };
 }

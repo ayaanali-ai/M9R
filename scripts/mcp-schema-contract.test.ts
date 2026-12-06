@@ -19,7 +19,8 @@ const DIALECT = "https://json-schema.org/draft/2020-12/schema";
 
 test("M9R tools/list emits valid 2020-12 schemas and preserves live tool registration", async () => {
   const root = mkdtempSync(join(tmpdir(), "m9r-schema-"));
-  const server = createM9rMcpServer({ store: createLocalStore(root), networkCore: {} as NetworkCoreClient });
+  const store = createLocalStore(root);
+  const server = createM9rMcpServer({ store, networkCore: {} as NetworkCoreClient });
   const client = new Client({ name: "schema-contract-test", version: "1" });
   const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
   try {
@@ -64,6 +65,7 @@ test("M9R tools/list emits valid 2020-12 schemas and preserves live tool registr
   } finally {
     await client.close();
     await server.close();
+    store.close();
     rmSync(root, { recursive: true, force: true });
   }
 });

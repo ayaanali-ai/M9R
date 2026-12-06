@@ -9,7 +9,8 @@ import { createMemoryLog } from "@/lib/native/memory-log";
 
 function tempStore() {
   const root = mkdtempSync(join(tmpdir(), "m9r-memory-injection-"));
-  return { root, store: createLocalStore(root), done: () => rmSync(root, { recursive: true, force: true }) };
+  const store = createLocalStore(root);
+  return { root, store, done: () => { store.close(); rmSync(root, { recursive: true, force: true }); } };
 }
 
 const ctxOf = (value: unknown): string | undefined => {

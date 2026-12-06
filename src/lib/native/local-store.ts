@@ -13,7 +13,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { basename, join, posix, win32 } from "node:path";
 import { isProtectedAction, lapsedPending, ruleCovers, type StandingRule } from "./approval-core";
-import { ALL_STAGE_TIMING_PHASES, MAX_AGENT_REPLY_DEPTH, MAX_RESULT_SUMMARY_CHARS, TRUNCATION_MARKER, addStageTimingToSummary, findByIdempotencyKey, inboxMaxAgeMs, isFreshInboxTask, newTask, normalizeHandle, pruneTasks, redactSecrets, summarizeStageTimingEvents, transitionTaskReceipt, type Approval, type NewTaskInput, type StageTimingEvent, type Task, type TaskDelivery, type TaskLifecycle, type TaskReceiptSource, type TaskReceiptState } from "./inbox-core";
+import { ALL_STAGE_TIMING_PHASES, MAX_AGENT_REPLY_DEPTH, MAX_RESULT_SUMMARY_CHARS, TRUNCATION_MARKER, addStageTimingToSummary, compareTaskDeliveryOrder, findByIdempotencyKey, inboxMaxAgeMs, isFreshInboxTask, newTask, normalizeHandle, pruneTasks, redactSecrets, summarizeStageTimingEvents, transitionTaskReceipt, type Approval, type NewTaskInput, type StageTimingEvent, type Task, type TaskDelivery, type TaskLifecycle, type TaskReceiptSource, type TaskReceiptState } from "./inbox-core";
 import { canQueue, normCwd } from "./codex-delivery-core";
 import { issueIdentity, verifyToken, type IdentityToken, type VerifiedIdentity } from "./identity-core";
 import { CONNECTION_CLAIM_TTL_MS, MAX_CONNECTION_RECORDS, PROVIDER_SESSION_RECOVERY_TTL_MS, PROVIDER_TURN_TTL_MS, newConnectionId, sameConnectionCwd, sameConnectionProvider, usableConnectionClaim, validConnectionProcessId, type ConnectionBinding, type ConnectionClaim, type ConnectionClaimInput, type BindConnectionInput } from "./mcp-connection-core";
@@ -276,6 +276,7 @@ export interface OwnerConversationTurn {
 interface StoreState {
   version: 1;
   nextTaskNo: number;
+  nextDeliverySequence: number;
   nextSeq: Record<string, number>;
   tasks: Task[];
   cursors: Record<string, number>;
@@ -339,7 +340,19 @@ export interface SessionLink {
   updatedAt: string;
 }
 
-const emptyState = (): StoreState => ({ version: 1, nextTaskNo: 1, nextSeq: {}, tasks: [], cursors: {}, endpoints: {}, events: [], rules: [], nextRuleNo: 1, sessions: [], links: [], nextLinkNo: 1, identities: [], stageOperations: [], computerOperations: [], mutationReceipts: [], multiplayerTaskContexts: {}, connectionClaims: [], connectionBindings: [], activeProviderTurns: [], ownerConversationTurns: [], providerUpdates: createInitialProviderUpdateState().providers, cursorColors: {} });
+const emptyState = (): StoreState => ({ version: 1, nextTaskNo: 1, nextDeliverySequence: 1, nextSeq: {}, tasks: [], cursors: {}, endpoints: {}, events: [], rules: [], nextRuleNo: 1, sessions: [], links: [], nextLinkNo: 1, identities: [], stageOperations: [], computerOperations: [], mutationReceipts: [], multiplayerTaskContexts: {}, connectionClaims: [], connectionBindings: [], activeProviderTurns: [], ownerConversationTurns: [], providerUpdates: createInitialProviderUpdateState().providers, cursorColors: {} });
+
+function recordDeliveryOrder(state: StoreState, task: Task, at: string): void {
+  task.deliveredAt = at;
+  task.deliverySequence = state.nextDeliverySequence++;
+}
+
+/** SQLite snapshots are JSON trees. Freeze nested records before any caller can retain them. */
+function freezeSnapshot(value: unknown): void {
+  if (value === null || typeof value !== "object" || Object.isFrozen(value)) return;
+  for (const child of Object.values(value)) freezeSnapshot(child);
+  Object.freeze(value);
+}
 
 const stageOperationKey = (input: StageOperationInput): string => createHash("sha256")
   .update(JSON.stringify([normalizeHandle(input.handle), input.sessionId, input.taskId, input.operationId]))
@@ -649,7 +662,10 @@ export function createLocalStore(root: string, deps: LocalStoreDeps = {}) {
   // straight to the cached object when the file identity and metadata haven't
   // moved. Same-size atomic replacements can retain the same mtime.
   function readState(): StoreState {
-    if (sqliteEngine) return readStateSqlite(sqliteEngine.revision(), sqliteEngine.readRaw);
+    if (sqliteEngine) {
+      const snapshot = sqliteEngine.readSnapshot(cachedState ? cachedSqliteRevision : undefined);
+      return readStateSqlite(snapshot.revision, () => snapshot.raw);
+    }
     if (!existsSync(statePath)) {
       cachedState = undefined;
       cachedStateFingerprint = undefined;
@@ -668,8 +684,7 @@ export function createLocalStore(root: string, deps: LocalStoreDeps = {}) {
 
   function readStateSqlite(revision: number, readRaw: () => string | null): StoreState {
     if (cachedState && cachedSqliteRevision === revision) return cachedState;
-    // Read the revision first. A concurrent write between the two reads may cause one
-    // extra refresh, but cannot pin an older snapshot to a newer revision.
+    // The reader supplies an atomic snapshot. A writer supplies a lazy read inside BEGIN IMMEDIATE.
     const raw = readRaw();
     let state: StoreState;
     if (raw === null) {
@@ -683,6 +698,7 @@ export function createLocalStore(root: string, deps: LocalStoreDeps = {}) {
       catch { throw new Error(`M9R local state at ${dbPath} is invalid. The committed row was preserved; restore a verified backup before retrying.`); }
       state = reconcileState(parsed, dbPath);
     }
+    freezeSnapshot(state);
     cachedState = state;
     cachedSqliteRevision = revision;
     return state;
@@ -817,7 +833,7 @@ export function createLocalStore(root: string, deps: LocalStoreDeps = {}) {
           // snapshots. For every other field, the newest complete snapshot is
           // authoritative; in particular, do not resurrect revoked identities,
           // removed rules, or retired connection grants from an older branch.
-          result[key] = ["tasks", "events", "nextTaskNo", "nextRuleNo", "nextLinkNo", "nextSeq", "cursors"].includes(key)
+          result[key] = ["tasks", "events", "nextTaskNo", "nextDeliverySequence", "nextRuleNo", "nextLinkNo", "nextSeq", "cursors"].includes(key)
             ? mergeSnapshotValue(baseObject[key], result[key], value, key)
             : value;
         } else {
@@ -827,7 +843,7 @@ export function createLocalStore(root: string, deps: LocalStoreDeps = {}) {
       return result;
     }
     if (typeof incoming === "number" && typeof merged === "number"
-      && (/^next(?:TaskNo|RuleNo|LinkNo)$/.test(path) || path.startsWith("nextSeq.") || path.startsWith("cursors."))) {
+      && (/^next(?:TaskNo|RuleNo|LinkNo|DeliverySequence)$/.test(path) || path.startsWith("nextSeq.") || path.startsWith("cursors."))) {
       return Math.max(merged, incoming);
     }
     // Pending snapshots are applied oldest to newest. For a conflicting scalar,
@@ -1610,7 +1626,7 @@ export function createLocalStore(root: string, deps: LocalStoreDeps = {}) {
           const targetSession = t.targetSession;
           if (targetSession && targetSession !== sessionId) continue;
           const firstDelivery = !t.deliveredAt;
-          if (firstDelivery) t.deliveredAt = now().toISOString();
+          if (firstDelivery) recordDeliveryOrder(s, t, now().toISOString());
           if (firstDelivery) t.deliverySource = "push";
           // A sender-pinned session is authoritative. Repair older rows where a
           // hook's incidental deliverySession disagreed with that target.
@@ -2697,7 +2713,7 @@ export function createLocalStore(root: string, deps: LocalStoreDeps = {}) {
           && createdAt >= cutoff && deliveredAt <= current;
       });
       if (candidates.length === 0) return undefined;
-      return candidates.reduce((latest, task) => Date.parse(task.deliveredAt!) > Date.parse(latest.deliveredAt!) ? task : latest);
+      return candidates.reduce((latest, task) => compareTaskDeliveryOrder(task, latest) > 0 ? task : latest);
     },
 
     /**
@@ -2755,8 +2771,7 @@ export function createLocalStore(root: string, deps: LocalStoreDeps = {}) {
             continue;
           }
           const firstDelivery = !task.deliveredAt || failedPush;
-          if (failedPush) task.deliveredAt = at.toISOString();
-          else task.deliveredAt ??= at.toISOString();
+          if (firstDelivery) recordDeliveryOrder(s, task, at.toISOString());
           task.deliveredSession = task.targetSession ?? sessionId;
           task.deliverySource = "prompt";
           applyTaskLifecycle(task, {
@@ -2767,7 +2782,7 @@ export function createLocalStore(root: string, deps: LocalStoreDeps = {}) {
           });
           recordTaskReceipt(task, {
             state: "provider_received",
-            at: task.deliveredAt,
+            at: task.deliveredAt!,
             source: "prompt",
             sessionId: task.targetSession ?? sessionId,
           });
@@ -2891,7 +2906,7 @@ export function createLocalStore(root: string, deps: LocalStoreDeps = {}) {
           text: `${id} delivery to @${t.to} could not be confirmed; it will not be resent automatically` });
         if (patch.state === "queued" && patch.threadId && !t.deliveredSession) t.deliveredSession = patch.threadId;
         if (patch.state === "queued" && !t.deliveredAt) {
-          t.deliveredAt = at;
+          recordDeliveryOrder(s, t, at);
           t.deliverySource = "push";
           pushEvent(s, { kind: "task.delivered", taskId: id, handle: t.to, text: `${id} pushed into @${t.to}'s session` });
         }
@@ -3123,7 +3138,7 @@ export function createLocalStore(root: string, deps: LocalStoreDeps = {}) {
         if (outcome.state === "queued") {
           rememberDelivery(task);
           task.delivery = { ...delivery, state: "queued", queuedAt: at };
-          task.deliveredAt = at;
+          recordDeliveryOrder(s, task, at);
           recordTaskReceipt(task, { state: "provider_received", at, attempt: task.delivery.attempts, source: "provider-transport", sessionId });
           applyTaskLifecycle(task, { state: "acknowledged", sessionId, source: "poll", acknowledgedAt: at });
           pushEvent(s, { kind: "task.delivered", taskId: id, handle, text: `${id} accepted by @opencode's session` });
@@ -3403,7 +3418,7 @@ export function createLocalStore(root: string, deps: LocalStoreDeps = {}) {
           const peer = s.tasks.find(item => item.id === peerId)!;
           if (peer.resultSummary) continue;
           const at = now().toISOString();
-          peer.deliveredAt ??= at;
+          if (!peer.deliveredAt) recordDeliveryOrder(s, peer, at);
           peer.deliveredSession = identity.sessionId;
           peer.completion = { status: "completed", remainingWork: [], summary: verifiedReviews.get(peerId)?.a2a?.summary ?? `Handled during ${task.id}; the recipient explicitly reported this message fully addressed. See that task's result.`, updatedAt: at };
           peer.resultSummary = peer.completion.summary;

@@ -477,6 +477,25 @@ test("a serial provider session reports the newest delivered result when an olde
   } finally { t.done(); }
 });
 
+test("result routing uses delivery order when two tasks share a millisecond timestamp", async () => {
+  const deliveredAt = new Date();
+  // Exercise delivery in and out of creation order to rule out using task IDs as a proxy.
+  for (const reverse of [false, true]) {
+    const t = await setup({ now: () => deliveredAt });
+    try {
+      const first = (await t.store.addTask({ from: "you", to: "codex", goal: "First task created", origin: "human_typed", idempotencyKey: "same-ms-first", targetSession: "x1" })).task;
+      const second = (await t.store.addTask({ from: "you", to: "codex", goal: "Second task created", origin: "human_typed", idempotencyKey: "same-ms-second", targetSession: "x1" })).task;
+      const [earlier, later] = reverse ? [second.id, first.id] : [first.id, second.id];
+      await t.store.markDelivered([earlier, later], "x1");
+      assert.equal(t.store.getTask(earlier)?.deliveredAt, deliveredAt.toISOString());
+      assert.equal(t.store.getTask(later)?.deliveredAt, deliveredAt.toISOString());
+      assert.match(await t.call("m9r_result", { token: t.codex, summary: "Current work is complete", completion: { status: "completed", remainingWork: [] } }), /Recorded result/);
+      assert.equal(t.store.getTask(later)?.resultSummary, "Current work is complete");
+      assert.equal(t.store.getTask(earlier)?.resultSummary, undefined);
+    } finally { t.done(); }
+  }
+});
+
 test("m9r_result nudges toward m9r_memory only on a genuine completion, not on incomplete work", async () => {
   const t = await setup();
   try {
@@ -768,7 +787,8 @@ test("delegationParentFor authorizes from the most recent assignment instead of 
   // session, even with a fresh, clearly-current task also in flight. Confirmed live: Codex
   // had two open tasks (a stale one plus the fresh one from the exact turn in progress) and
   // its own teammate message sat pending with nothing to authorize it.
-  const t = await setup();
+  const deliveredAt = new Date();
+  const t = await setup({ now: () => deliveredAt });
   try {
     const stale = (await t.store.addTask({
       from: "claude", to: "codex", goal: "An earlier request codex never explicitly closed out.", origin: "agent_initiated",
@@ -781,6 +801,9 @@ test("delegationParentFor authorizes from the most recent assignment instead of 
       fromSession: "c1", standingRuleApplies: true, idempotencyKey: "delegation-parent-fresh",
     })).task;
     await t.store.markDelivered([fresh.id], "x1");
+
+    assert.equal(t.store.getTask(stale.id)?.deliveredAt, deliveredAt.toISOString());
+    assert.equal(t.store.getTask(fresh.id)?.deliveredAt, deliveredAt.toISOString());
 
     assert.equal(t.store.tasksFor("codex").filter((task) => !task.resultSummary).length, 2,
       "this fixture must reproduce two simultaneously open tasks for the same session");
@@ -1284,7 +1307,7 @@ test("structured teammate messages publish participant-labelled pill activity on
     notifyMessage: async message => { notices.push(message); return true; },
   } });
   try {
-    const args = { token: t.claude, to: "codex", summary: "I'll write the checklist.\nPlease verify the saved result.",
+    const args = { token: t.claude, to: "codex", summary: "I'll write the checklist.\n".repeat(18) + "Please verify the saved result.",
       kind: "delegate", priority: "normal", taskId: "T1", progressFingerprint: "plan-1", progressKind: "observation" };
     await t.call("m9r_team_message", args);
     assert.equal(notices.length, 1);

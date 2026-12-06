@@ -486,11 +486,13 @@ test("owner broker queues one durable peer conversation item and returns its rea
     const replayed = await inboxDelivery(first.body.message as import("../src/lib/native/multiplayer-contract").A2AMessage);
     assert.deepEqual(replayed, { ok: true, taskId: "T1", created: false, state: "already-present" });
     const firstMessage = first.body.message as { messageId: string; conversationId: string };
+    const fullReply = "I verified the sidecar against the shared task state. ".repeat(12) + "All receipts matched.";
     const reply = await applyAgentMcpStoreMutation(store, {
       action: "a2a",
       token: claudeIdentity.token,
       to: "codex",
       summary: "I verified the sidecar against the shared task state.",
+      details: { messageText: fullReply },
       taskId: "task-owner-1",
       conversationId: firstMessage.conversationId,
       replyToMessageId: firstMessage.messageId,
@@ -512,6 +514,8 @@ test("owner broker queues one durable peer conversation item and returns its rea
     assert.match(claudeTranscript.text, /"verified":true/);
     assert.match(codexTranscript.text, /Verify the structured sidecar/);
     assert.match(codexTranscript.text, /I verified the sidecar/);
+    assert.ok(claudeTranscript.text.includes(fullReply));
+    assert.ok(codexTranscript.text.includes(fullReply));
     assert.equal(renderA2AConversation(store.snapshot().tasks, stored!.a2a!.conversationId, { handle: "opencode", sessionId: "opencode-session" }).count, 0);
 
     const completedWork = await applyAgentMcpStoreMutation(store, {

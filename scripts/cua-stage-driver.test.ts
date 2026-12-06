@@ -2433,8 +2433,13 @@ test("UIA refs position the M9R cursor from fresh screen bounds without a pre-ac
   await registerStage(root);
   const calls: Array<{ method: string; value?: unknown }> = [];
   const cursorPoints: Array<{ x: number; y: number }> = [];
+  const snappedPoints: boolean[] = [];
   const driver = createCuaStageDriver({ stage: stageDependencies(root),
-    cursorOverlayHost: testCursorOverlayHost(async point => { cursorPoints.push({ x: point.x, y: point.y }); return true; }),
+    cursorOverlayHost: testCursorOverlayHost(async point => {
+      snappedPoints.push("snap" in point);
+      cursorPoints.push({ x: point.x, y: point.y });
+      return true;
+    }),
     loadSdk: async () => makeSdk({ testRoot: root, calls, state: { elements: [{ role: "Button", label: "Multiply",
       className: "Button", automationId: "multiply", enabled: true, actions: ["invoke"], frame: { x: 210, y: 130, w: 40, h: 32 } }] } }) as never });
   const identity = { handle: "codex", sessionId: "uia-screen-cursor" };
@@ -2450,6 +2455,7 @@ test("UIA refs position the M9R cursor from fresh screen bounds without a pre-ac
     "semantic UIA action takes only its post-action evidence capture; geometry does not trigger a screenshot first");
   assert.deepEqual(cursorPoints.at(-1), { x: 230, y: 146 },
     "the persistent agent marker follows the freshly re-resolved UIA screen rectangle");
+  assert.ok(snappedPoints.every(snapped => !snapped), "ordinary UIA actions use the renderer's animated path");
   const native = nativeFixture(root).calls;
   const invokeIndex = native.findIndex(call => call.op === "invokeWindowElement");
   const captureIndices = native.flatMap((call, index) => call.op === "captureWindow" ? [index] : []);

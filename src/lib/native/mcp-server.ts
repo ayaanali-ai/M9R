@@ -16,7 +16,7 @@ import { z } from "zod";
 import { taskCompletionReport, taskCompletionReportSchema } from "./task-completion-contract";
 import { readRuntimeBuildIdentity } from "./runtime-build-identity";
 import { handleForProvider, type LocalStore } from "./local-store";
-import { inboxMaxAgeMs, isReplyToTask, MAX_AGENT_REPLY_DEPTH, normalizeHandle, renderA2AConversation, renderInboxInjection, renderResultsInjection, type Task } from "./inbox-core";
+import { compareTaskDeliveryOrder, inboxMaxAgeMs, isReplyToTask, MAX_AGENT_REPLY_DEPTH, normalizeHandle, renderA2AConversation, renderInboxInjection, renderResultsInjection, type Task } from "./inbox-core";
 import { canQueue, isThreadId, normCwd } from "./codex-delivery-core";
 import type { VerifiedIdentity } from "./identity-core";
 import type { WebBrokerClient } from "./web-broker-client";
@@ -763,7 +763,7 @@ export function createM9rMcpServer(deps: McpServerDeps): McpServer {
       // an isolated reproduction, 2026-11-14. Room-wide delivery is genuinely multi-agent, so it
       // remains explicit-only.
       if (roomScoped) throw new Error("This room has multiple open M9R work items; report the exact taskId for the result.");
-      candidates.sort((left, right) => Date.parse(right.deliveredAt!) - Date.parse(left.deliveredAt!));
+      candidates.sort((left, right) => compareTaskDeliveryOrder(right, left));
     }
     return bindMcpTimingTask(candidates[0]!.id);
   }
@@ -1137,6 +1137,7 @@ export function createM9rMcpServer(deps: McpServerDeps): McpServer {
       const { identity, token: authToken } = await authenticate(token);
       if (!deps.web?.sendA2A) throw new Error("The owner broker's structured multiplayer runtime is unavailable.");
       if (kind === "operation-completed") { kind = "delegate"; progressKind ??= "operation-completed"; }
+      const threadText = summary;
       if (summary.length > 280) {
         if (details?.messageText !== undefined) throw new Error("Long messages reserve details.messageText; move that existing field to another key before sending.");
         details = { ...details, messageText: summary };
@@ -1160,7 +1161,7 @@ export function createM9rMcpServer(deps: McpServerDeps): McpServer {
       if (!result.duplicate && deps.web.notifyMessage) {
         await deps.web.notifyMessage({ agent: identity.handle, provider: identity.provider,
           sessionId: identity.sessionId, to, messageId: result.message.messageId,
-          text: summary }).catch(() => false);
+          text: threadText }).catch(() => false);
       }
       const receipt = result.delivery;
       const recipientTask = receipt.taskId
