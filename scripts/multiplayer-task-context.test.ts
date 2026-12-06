@@ -63,6 +63,7 @@ test("changing the progress label cannot reset an unchanged-state streak", () =>
 
 test("message progress is scoped per participating agent and never changes shared task status", () => {
   const task = createTaskContext({ taskId: "task-agent-progress", conversationId: "conversation-agent-progress", runId: "run-1", participants, now: 100 });
+  task.addMembers(["agent-1", "agent-2"], 105);
   for (let index = 0; index < 3; index += 1) {
     const result = task.recordAgentProgress("agent-1", {
       witnessId: `agent-1-witness-${index}`, kind: "observation", stateFingerprint: "same-state",

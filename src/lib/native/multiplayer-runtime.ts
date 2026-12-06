@@ -94,6 +94,8 @@ export interface MultiplayerRuntime {
   applyControl(control: TaskControl): { ok: boolean; error?: string; context?: TaskContext };
   recordProgress(taskId: string, witness: TaskProgressWitness): { ok: boolean; error?: string; context?: TaskContext };
   readTaskContext(identity: VerifiedIdentity, taskId: string): { ok: boolean; error?: string; context?: TaskContext };
+  updateTaskBoard(identity: VerifiedIdentity, input: { taskId: string; intent?: string; goal?: string; lease?: { operation: "claim" | "release"; surfaceId: string; label?: string; ttlMs?: number }; result?: { resultId: string; summary: string } }): { ok: boolean; error?: string; context?: TaskContext };
+  flushTaskContext(taskId: string): Promise<{ ok: boolean; error?: string }>;
   claimWork(identity: VerifiedIdentity, input: { taskId: string; assignmentId: string; workKey: string; summary: string }): { ok: boolean; error?: string; duplicate?: boolean; context?: TaskContext };
   completeWork(identity: VerifiedIdentity, taskId: string, assignmentId: string): { ok: boolean; error?: string; duplicate?: boolean; context?: TaskContext };
   releaseWork(identity: VerifiedIdentity, taskId: string, assignmentId: string): { ok: boolean; error?: string; duplicate?: boolean; context?: TaskContext };
@@ -163,7 +165,7 @@ export function createMultiplayerRuntime(input: {
   knownMessageReferences?: readonly A2AMessageReference[];
   priorMessages?: readonly MultiplayerA2APriorMessage[];
   initialTaskContexts?: readonly TaskContext[];
-  persistTaskContext?: (context: TaskContext) => void;
+  persistTaskContext?: (context: TaskContext) => void | Promise<unknown>;
   resolveSharedBroadcastRoot?: (taskId: string, identity: VerifiedIdentity, recipient: string) => string | undefined;
 }): MultiplayerRuntime {
   const now = input.now ?? Date.now;
@@ -177,11 +179,13 @@ export function createMultiplayerRuntime(input: {
   });
   const coordinator = createMultiplayerRunCoordinator(roster, { now });
   const contexts = new Map<string, TaskContextStore>();
+  const contextAliases = new Map<string, string>();
   const subscribers = new Set<(message: A2AMessage) => void>();
   const deliveries = new Map<string, MultiplayerDeliveryReceipt>();
   const initialContexts = new Map((input.initialTaskContexts ?? []).map((context) => [context.taskId, context]));
   const priorAgentByMessageId = new Map((input.knownMessageReferences ?? []).map((reference) => [reference.messageId, reference.agentId]));
   const contextPersistenceErrors = new Map<string, string>();
+  const pendingContextWrites = new Map<string, Promise<void>>();
   let delivery = input.delivery;
 
   const contextFor = (taskId: string, conversationId: string): TaskContextStore => {
@@ -225,21 +229,26 @@ export function createMultiplayerRuntime(input: {
 
   const persistContext = (taskId: string, context: TaskContextStore): boolean => {
     if (!input.persistTaskContext) return true;
-    try {
-      input.persistTaskContext(context.snapshot());
+    const prior = pendingContextWrites.get(taskId) ?? Promise.resolve();
+    const snapshot = context.snapshot();
+    const write = prior.catch(() => undefined).then(() => input.persistTaskContext!(snapshot)).then(() => {
       contextPersistenceErrors.delete(taskId);
-      return true;
-    } catch (error) {
-      const detail = error instanceof Error ? error.message : String(error);
-      contextPersistenceErrors.set(taskId, detail);
-      return false;
-    }
+    }).catch((error: unknown) => {
+      contextPersistenceErrors.set(taskId, error instanceof Error ? error.message : String(error));
+    });
+    pendingContextWrites.set(taskId, write);
+    return true;
   };
 
   const contextPersistenceError = (taskId: string): string =>
     `M9R could not durably save shared task state for ${taskId}; no new provider turn was queued. ${contextPersistenceErrors.get(taskId) ?? "Retry the same operation after resolving the local store error."}`;
 
   for (const initial of initialContexts.values()) contextFor(initial.taskId, initial.conversationId);
+  for (const reference of input.knownMessageReferences ?? []) {
+    if (!reference.taskId) continue;
+    const context = contextFor(reference.taskId, reference.conversationId ?? safeId("conversation", reference.taskId));
+    context.addMembers([reference.agentId, ...reference.recipientAgentIds], now());
+  }
 
   // Rebuild only the compact progress witnesses needed for loop convergence.
   // Full prose remains in the durable inbox task, while references survive a
@@ -253,6 +262,7 @@ export function createMultiplayerRuntime(input: {
     if (!agentId) continue;
     const conversationId = prior.conversationId ?? safeId("conversation", prior.taskId);
     const task = contextFor(prior.taskId, conversationId);
+    task.addMembers([agentId], prior.createdAt);
     const replayKey = `${prior.taskId}\0${agentId}`;
     if (!replayedAgentWitnesses.has(replayKey)) {
       const existing = task.snapshot().progress.byAgent.find((progress) => progress.agentId === agentId);
@@ -280,6 +290,7 @@ export function createMultiplayerRuntime(input: {
     const message = event.message;
     if (message.taskId) {
       const task = contextFor(message.taskId, message.conversationId ?? safeId("conversation", message.taskId));
+      task.addMembers([message.agentId, ...(message.recipient.kind === "agent" ? [message.recipient.agentId] : message.recipient.agentIds)], message.createdAt);
       if (message.progressFingerprint && message.progressKind) {
         const result = task.recordAgentProgress(message.agentId, {
           witnessId: message.messageId,
@@ -461,7 +472,10 @@ export function createMultiplayerRuntime(input: {
     for (const agent of roster.agents) {
       if (safeHandle(agent.handle ?? agent.agentId) === safeHandle(identity.handle)) continue;
       const root = input.resolveSharedBroadcastRoot(taskId, identity, agent.handle ?? agent.agentId);
-      if (root && contexts.has(root)) return root;
+      if (root && contexts.has(root)) {
+        contextAliases.set(taskId, root);
+        return root;
+      }
     }
     return taskId;
   };
@@ -495,16 +509,39 @@ export function createMultiplayerRuntime(input: {
     readTaskContext(identity, taskId) {
       const sender = resolveSender(identity.handle, identity.provider);
       const context = contexts.get(contextIdFor(identity, taskId));
-      if (!sender || !context || !context.snapshot().participants.some((participant) => participant.agentId === sender.agentId)) {
+      if (!sender || !context || !context.snapshot().members.includes(sender.agentId)) {
         return { ok: false, error: `No shared task state is available to this agent for ${taskId}.` };
       }
       return { ok: true, context: context.snapshot() };
+    },
+    updateTaskBoard(identity, request) {
+      const sender = resolveSender(identity.handle, identity.provider);
+      const contextId = contextIdFor(identity, request.taskId);
+      const context = contexts.get(contextId);
+      if (!sender || !context || !context.snapshot().members.includes(sender.agentId)) {
+        return { ok: false, error: `No shared task state is available to this agent for ${request.taskId}.` };
+      }
+      const result = context.updateAgentBoard(sender.agentId, {
+        ...(request.intent === undefined ? {} : { intent: redactSecrets(request.intent.trim()).slice(0, 280) }),
+        ...(request.goal === undefined ? {} : { goal: redactSecrets(request.goal.trim()).slice(0, 280) }),
+        ...(request.lease ? { lease: { ...request.lease, ...(request.lease.label ? { label: redactSecrets(request.lease.label).slice(0, 280) } : {}) } } : {}),
+        ...(request.result ? { result: { resultId: request.result.resultId, summary: redactSecrets(request.result.summary.trim()).slice(0, 280) } } : {}),
+      }, now());
+      if (!result.ok) return { ok: false, error: result.error, context: result.context };
+      if (!persistContext(contextId, context)) return { ok: false, error: contextPersistenceError(contextId), context: result.context };
+      return { ok: true, context: result.context };
+    },
+    async flushTaskContext(taskId) {
+      const contextId = contexts.has(taskId) ? taskId : contextAliases.get(taskId) ?? taskId;
+      await pendingContextWrites.get(contextId);
+      const error = contextPersistenceErrors.get(contextId);
+      return error ? { ok: false, error: contextPersistenceError(contextId) } : { ok: true };
     },
     claimWork(identity, request) {
       const sender = resolveSender(identity.handle, identity.provider);
       const contextId = contextIdFor(identity, request.taskId);
       const context = contexts.get(contextId);
-      if (!sender || !context || !context.snapshot().participants.some((participant) => participant.agentId === sender.agentId)) {
+      if (!sender || !context || !context.snapshot().members.includes(sender.agentId)) {
         return { ok: false, error: `No shared task state is available to this agent for ${request.taskId}.` };
       }
       const snapshot = context.snapshot();

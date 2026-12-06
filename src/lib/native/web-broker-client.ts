@@ -36,6 +36,7 @@ export interface WebBrokerClient {
   sendA2A?(token: string, input: MultiplayerA2ASendInput): Promise<MultiplayerSendResult>;
   /** Shared task state and conflict-safe work ownership for A2A coordination. */
   getMultiplayerTaskContext?(token: string, taskId: string): Promise<{ ok: boolean; context?: TaskContext; error?: string }>;
+  updateMultiplayerTaskBoard?(token: string, input: { taskId: string; intent?: string; goal?: string; lease?: { operation: "claim" | "release"; surfaceId: string; label?: string; ttlMs?: number }; result?: { resultId: string; summary: string } }): Promise<{ ok: boolean; context?: TaskContext; error?: string }>;
   claimMultiplayerWork?(token: string, input: { taskId: string; assignmentId: string; workKey: string; summary: string }): Promise<{ ok: boolean; duplicate?: boolean; context?: TaskContext; error?: string }>;
   completeMultiplayerWork?(token: string, taskId: string, assignmentId: string): Promise<{ ok: boolean; duplicate?: boolean; context?: TaskContext; error?: string }>;
   releaseMultiplayerWork?(token: string, taskId: string, assignmentId: string): Promise<{ ok: boolean; duplicate?: boolean; context?: TaskContext; error?: string }>;
@@ -245,6 +246,13 @@ export function createWebBrokerClient(options: WebBrokerClientOptions): WebBroke
         body: { action: "task_state", token, taskId },
       });
       return parseSharedTaskStateResponse(result, "The owner broker could not read shared task state.");
+    },
+    async updateMultiplayerTaskBoard(token, input) {
+      const result = await agentStoreRequest<SharedTaskStateResponse>({
+        ownerPipePath: options.ownerPipePath,
+        body: { action: "task_update", token, ...input },
+      });
+      return parseSharedTaskStateResponse(result, "The owner broker could not update shared task state.");
     },
     async claimMultiplayerWork(token, input) {
       const result = await agentStoreRequest<SharedTaskStateResponse>({

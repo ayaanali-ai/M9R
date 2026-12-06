@@ -90,7 +90,7 @@ test("both delivered broadcast recipients start one durable conversation without
     const makeRuntime = () => createMultiplayerRuntime({ roster, delivery,
       resolveSharedBroadcastRoot: (taskId, identity, recipient) => sharedBroadcastRoot(store.snapshot().tasks, taskId, identity, recipient),
       knownMessages: store.snapshot().tasks.flatMap(task => task.a2a?.wireMessage ? [task.a2a.wireMessage] : []),
-      initialTaskContexts: store.listMultiplayerTaskContexts(), persistTaskContext: context => { store.setMultiplayerTaskContext(context); } });
+      initialTaskContexts: store.listMultiplayerTaskContexts(), persistTaskContext: context => store.setMultiplayerTaskContext(context) });
     const firstInput = { to: "codex", taskId: claude.id, kind: "delegate" as const, summary: "Preparing the document",
       progressKind: "observation" as const, progressFingerprint: "preparing", idempotencyKey: "first" };
     const secondInput = { to: "claude", taskId: codex.id, kind: "surface-handoff" as const, summary: "Tell me when ready",
@@ -413,6 +413,7 @@ test("owner broker queues one durable peer conversation item and returns its rea
   const store = createLocalStore(root);
   const identity = await store.issueIdentity("codex", "codex", "codex-session");
   const claudeIdentity = await store.issueIdentity("claude", "claude-code", "claude-session");
+  const outsiderIdentity = await store.issueIdentity("opencode", "opencode", "opencode-session");
   let deliveryCount = 0;
   const inboxDelivery = createMultiplayerInboxDelivery({
     store,
@@ -422,7 +423,7 @@ test("owner broker queues one durable peer conversation item and returns its rea
   const runtime = createMultiplayerRuntime({
     roster,
     initialTaskContexts: store.listMultiplayerTaskContexts(),
-    persistTaskContext: (context) => { store.setMultiplayerTaskContext(context); },
+    persistTaskContext: (context) => store.setMultiplayerTaskContext(context),
     delivery: (message, context) => {
       deliveryCount += 1;
       return inboxDelivery(message, context);
@@ -533,6 +534,35 @@ test("owner broker queues one durable peer conversation item and returns its rea
     assert.equal(deliveryCount, 2);
     assert.equal(store.snapshot().tasks.length, 2);
 
+    const boardUpdate = await applyAgentMcpStoreMutation(store, {
+      action: "task_update",
+      token: claudeIdentity.token,
+      taskId: "task-owner-1",
+      intent: "Inspect the shared output",
+      goal: "Confirm the result and report evidence",
+      lease: { operation: "claim", surfaceId: "surface-stable-1", label: "Main work surface", ttlMs: 30_000 },
+      result: { resultId: "result-1", summary: "The output matches the requested value." },
+    }, runtime);
+    assert.equal(boardUpdate.status, 200);
+    const boardContext = boardUpdate.body.context as import("../src/lib/native/multiplayer-task-context").TaskContext;
+    assert.equal(boardContext.agentStatuses.find((status) => status.agentId === "agent-claude")?.intent, "Inspect the shared output");
+    assert.equal(boardContext.windowLeases[0]?.surfaceId, "surface-stable-1");
+    assert.equal(boardContext.resultReports[0]?.provenance, "agent-reported");
+    assert.ok(store.getMultiplayerTaskContext("task-owner-1"), "successful board response waits for the durable local-store write");
+    const parallelInterest = await applyAgentMcpStoreMutation(store, {
+      action: "task_update", token: identity.token, taskId: "task-owner-1",
+      lease: { operation: "claim", surfaceId: "surface-stable-1", label: "Main work surface" },
+    }, runtime);
+    assert.equal(parallelInterest.status, 200, "advisory window interest does not become a dispatch lock");
+    assert.equal((parallelInterest.body.context as import("../src/lib/native/multiplayer-task-context").TaskContext).windowLeases.length, 2,
+      "the board makes concurrent interest in one surface visible to both agents");
+    const outsiderRead = await applyAgentMcpStoreMutation(store, { action: "task_state", token: outsiderIdentity.token, taskId: "task-owner-1" }, runtime);
+    assert.equal(outsiderRead.status, 404, "a configured roster agent cannot inspect a task until it has joined that task");
+    const outsiderUpdate = await applyAgentMcpStoreMutation(store, {
+      action: "task_update", token: outsiderIdentity.token, taskId: "task-owner-1", intent: "Inspect another agent's work",
+    }, runtime);
+    assert.equal(outsiderUpdate.status, 409, "unjoined agents cannot mutate the task board");
+
     const restartedStore = createLocalStore(root);
     const persistedTasks = restartedStore.snapshot().tasks;
     const restartedInboxDelivery = createMultiplayerInboxDelivery({
@@ -543,7 +573,7 @@ test("owner broker queues one durable peer conversation item and returns its rea
     const restoredRuntime = createMultiplayerRuntime({
       roster,
       initialTaskContexts: restartedStore.listMultiplayerTaskContexts(),
-      persistTaskContext: (context) => { restartedStore.setMultiplayerTaskContext(context); },
+      persistTaskContext: (context) => restartedStore.setMultiplayerTaskContext(context),
       knownMessages: persistedTasks.flatMap((task) => task.a2a?.wireMessage ? [task.a2a.wireMessage] : []),
       knownMessageReferences: persistedTasks.flatMap((task) => task.a2a ? [{
         messageId: task.a2a.messageId,
@@ -568,6 +598,7 @@ test("owner broker queues one durable peer conversation item and returns its rea
     const restoredState = restoredRuntime.readTaskContext(claudeIdentity, "task-owner-1");
     assert.equal(restoredState.ok, true);
     assert.equal(restoredState.context?.assignments[0]?.status, "completed");
+    assert.equal(restoredState.context?.agentStatuses.find((status) => status.agentId === "agent-claude")?.goal, "Confirm the result and report evidence");
     const retryAfterRestart = restoredRuntime.sendFromHandle("codex", "codex", input);
     assert.equal(retryAfterRestart.ok, true);
     if (retryAfterRestart.ok) {

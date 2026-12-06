@@ -278,6 +278,10 @@ export async function applyAgentMcpStoreMutation(
         ...(typeof value.progressKind === "string" ? { progressKind: value.progressKind as MultiplayerA2ASendInput["progressKind"] } : {}),
       });
       if (!result.ok) return { status: 409, body: { ok: false, error: result.error } };
+      if (result.message.taskId) {
+        const persisted = await multiplayerRuntime.flushTaskContext(result.message.taskId);
+        if (!persisted.ok) return { status: 503, body: { ok: false, error: persisted.error ?? "Shared task board persistence failed." } };
+      }
       return {
         status: 200,
         body: {
@@ -302,6 +306,38 @@ export async function applyAgentMcpStoreMutation(
         ? { status: 200, body: { ok: true, context: result.context } }
         : { status: 404, body: { ok: false, error: result.error ?? "Shared task state is unavailable." } };
     }
+    if (value.action === "task_update") {
+      const lease = value.lease;
+      const resultReport = value.result;
+      const validLease = lease === undefined || (!!lease && typeof lease === "object" && !Array.isArray(lease)
+        && Object.keys(lease).every((key) => ["operation", "surfaceId", "label", "ttlMs"].includes(key))
+        && ((lease as Record<string, unknown>).operation === "claim" || (lease as Record<string, unknown>).operation === "release")
+        && typeof (lease as Record<string, unknown>).surfaceId === "string"
+        && ((lease as Record<string, unknown>).label === undefined || typeof (lease as Record<string, unknown>).label === "string")
+        && ((lease as Record<string, unknown>).ttlMs === undefined || Number.isInteger((lease as Record<string, unknown>).ttlMs)));
+      const validResult = resultReport === undefined || (!!resultReport && typeof resultReport === "object" && !Array.isArray(resultReport)
+        && Object.keys(resultReport).every((key) => ["resultId", "summary"].includes(key))
+        && typeof (resultReport as Record<string, unknown>).resultId === "string"
+        && typeof (resultReport as Record<string, unknown>).summary === "string");
+      if (!multiplayerRuntime || Object.keys(value).some((key) => !["action", "token", "taskId", "intent", "goal", "lease", "result"].includes(key))
+        || typeof value.taskId !== "string" || !/^[A-Za-z0-9][A-Za-z0-9._:%-]{0,127}$/.test(value.taskId)
+        || (value.intent !== undefined && (typeof value.intent !== "string" || value.intent.length > 280))
+        || (value.goal !== undefined && (typeof value.goal !== "string" || value.goal.length > 280)) || !validLease || !validResult) {
+        return { status: 400, body: { ok: false, error: "Invalid shared task-board update." } };
+      }
+      const result = multiplayerRuntime.updateTaskBoard(identity, {
+        taskId: value.taskId,
+        ...(typeof value.intent === "string" ? { intent: value.intent } : {}),
+        ...(typeof value.goal === "string" ? { goal: value.goal } : {}),
+        ...(lease ? { lease: lease as { operation: "claim" | "release"; surfaceId: string; label?: string; ttlMs?: number } } : {}),
+        ...(resultReport ? { result: resultReport as { resultId: string; summary: string } } : {}),
+      });
+      if (!result.ok || !result.context) return { status: 409, body: { ok: false, error: result.error ?? "Shared task-board update was refused.", context: result.context } };
+      const persisted = await multiplayerRuntime.flushTaskContext(value.taskId);
+      return persisted.ok
+        ? { status: 200, body: { ok: true, context: result.context } }
+        : { status: 503, body: { ok: false, error: persisted.error ?? "Shared task board could not be saved.", context: result.context } };
+    }
     if (value.action === "claim_work") {
       if (!multiplayerRuntime || Object.keys(value).some((key) => !["action", "token", "taskId", "assignmentId", "workKey", "summary"].includes(key))
         || typeof value.taskId !== "string" || !/^[A-Za-z0-9][A-Za-z0-9._:%-]{0,127}$/.test(value.taskId)
@@ -316,6 +352,10 @@ export async function applyAgentMcpStoreMutation(
         workKey: value.workKey,
         summary: value.summary,
       });
+      if (result.ok) {
+        const persisted = await multiplayerRuntime.flushTaskContext(value.taskId);
+        if (!persisted.ok) return { status: 503, body: { ok: false, error: persisted.error ?? "Shared task state persistence failed.", context: result.context } };
+      }
       return result.ok
         ? { status: 200, body: { ok: true, duplicate: result.duplicate === true, context: result.context } }
         : { status: 409, body: { ok: false, error: result.error ?? "Shared-work claim was refused.", context: result.context } };
@@ -329,6 +369,10 @@ export async function applyAgentMcpStoreMutation(
       const result = value.action === "complete_work"
         ? multiplayerRuntime.completeWork(identity, value.taskId, value.assignmentId)
         : multiplayerRuntime.releaseWork(identity, value.taskId, value.assignmentId);
+      if (result.ok) {
+        const persisted = await multiplayerRuntime.flushTaskContext(value.taskId);
+        if (!persisted.ok) return { status: 503, body: { ok: false, error: persisted.error ?? "Shared task state persistence failed.", context: result.context } };
+      }
       return result.ok
         ? { status: 200, body: { ok: true, duplicate: result.duplicate === true, context: result.context } }
         : { status: 409, body: { ok: false, error: result.error ?? "Shared-work assignment update was refused.", context: result.context } };

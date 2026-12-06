@@ -110,6 +110,31 @@ export const taskArtifactSchema = z.object({
   updatedAt: z.number().int().min(0).max(Number.MAX_SAFE_INTEGER),
 }).strict();
 
+export const taskAgentStatusSchema = z.object({
+  agentId: identifier,
+  intent: boundedLabel.optional(),
+  goal: boundedLabel.optional(),
+  updatedAt: z.number().int().min(0).max(Number.MAX_SAFE_INTEGER),
+}).strict();
+
+/** Advisory presence only. surfaceId is an opaque broker identity, not a native handle. */
+export const taskWindowLeaseSchema = z.object({
+  agentId: identifier,
+  surfaceId: identifier,
+  label: boundedLabel.optional(),
+  expiresAt: z.number().int().min(0).max(Number.MAX_SAFE_INTEGER),
+  updatedAt: z.number().int().min(0).max(Number.MAX_SAFE_INTEGER),
+}).strict();
+
+/** Agent supplied results are kept distinct from broker-recorded artifacts. */
+export const taskResultReportSchema = z.object({
+  resultId: identifier,
+  agentId: identifier,
+  summary: boundedLabel,
+  provenance: z.literal("agent-reported"),
+  updatedAt: z.number().int().min(0).max(Number.MAX_SAFE_INTEGER),
+}).strict();
+
 export const taskDecisionSchema = z.object({
   decisionId: identifier,
   question: boundedLabel,
@@ -128,6 +153,11 @@ export const taskContextSchema = z.object({
   allowSubmit: z.boolean(),
   planRevision: z.number().int().min(0).max(Number.MAX_SAFE_INTEGER),
   participants: z.array(taskParticipantSchema).min(1).max(MAX_ACTIVE_AGENTS),
+  /** Agents that have actually joined this task, distinct from the configured roster. */
+  members: z.array(identifier).max(MAX_ACTIVE_AGENTS).default([]),
+  agentStatuses: z.array(taskAgentStatusSchema).max(MAX_ACTIVE_AGENTS).default([]),
+  windowLeases: z.array(taskWindowLeaseSchema).max(64).default([]),
+  resultReports: z.array(taskResultReportSchema).max(32).default([]),
   assignments: z.array(taskAssignmentSchema).max(128),
   observations: z.array(taskObservationSchema).max(128),
   artifacts: z.array(taskArtifactSchema).max(128),
@@ -143,6 +173,11 @@ export const taskContextSchema = z.object({
 }).strict().superRefine((context, issue) => {
   const agentIds = context.participants.map((participant) => participant.agentId);
   if (new Set(agentIds).size !== agentIds.length) issue.addIssue({ code: "custom", path: ["participants"], message: "Task participants must be unique." });
+  if (new Set(context.members).size !== context.members.length
+    || context.members.some((agentId) => !agentIds.includes(agentId))) issue.addIssue({ code: "custom", path: ["members"], message: "Task members must be unique configured participants." });
+  if (context.agentStatuses.some((status) => !context.members.includes(status.agentId))) issue.addIssue({ code: "custom", path: ["agentStatuses"], message: "Agent status must belong to a task member." });
+  if (context.windowLeases.some((lease) => !context.members.includes(lease.agentId))) issue.addIssue({ code: "custom", path: ["windowLeases"], message: "Window lease must belong to a task member." });
+  if (context.resultReports.some((report) => !context.members.includes(report.agentId))) issue.addIssue({ code: "custom", path: ["resultReports"], message: "Result report must belong to a task member." });
   const assignmentIds = context.assignments.map((assignment) => assignment.assignmentId);
   if (new Set(assignmentIds).size !== assignmentIds.length) issue.addIssue({ code: "custom", path: ["assignments"], message: "Task assignments must be unique." });
   if (context.updatedAt < context.createdAt) issue.addIssue({ code: "custom", path: ["updatedAt"], message: "Task updatedAt cannot precede createdAt." });
@@ -166,6 +201,9 @@ export type TaskProgressWitness = z.infer<typeof taskProgressWitnessSchema>;
 export type TaskAssignment = z.infer<typeof taskAssignmentSchema>;
 export type TaskObservation = z.infer<typeof taskObservationSchema>;
 export type TaskArtifact = z.infer<typeof taskArtifactSchema>;
+export type TaskAgentStatus = z.infer<typeof taskAgentStatusSchema>;
+export type TaskWindowLease = z.infer<typeof taskWindowLeaseSchema>;
+export type TaskResultReport = z.infer<typeof taskResultReportSchema>;
 export type TaskDecision = z.infer<typeof taskDecisionSchema>;
 export type TaskParticipant = z.infer<typeof taskParticipantSchema>;
 export type TaskContext = z.infer<typeof taskContextSchema>;
@@ -187,6 +225,10 @@ export interface TaskContextStore {
   setDecision(decision: TaskDecision): TaskContext;
   recordProgress(witness: TaskProgressWitness): ProgressResult;
   recordAgentProgress(agentId: string, witness: TaskProgressWitness): ProgressResult;
+  addMembers(agentIds: readonly string[], at?: number): TaskContext;
+  updateAgentBoard(agentId: string, update: { intent?: string; goal?: string; lease?: { operation: "claim" | "release"; surfaceId: string; label?: string; ttlMs?: number }; result?: { resultId: string; summary: string } }, at?: number):
+    | { readonly ok: true; readonly context: TaskContext }
+    | { readonly ok: false; readonly error: string; readonly context: TaskContext };
   requestUserInput(at?: number): TaskContext;
   complete(at?: number): TaskContext;
   claimAssignment(assignment: TaskAssignment):
@@ -240,6 +282,10 @@ export function createTaskContext(input: CreateTaskContextInput): TaskContextSto
       allowSubmit: input.allowSubmit ?? false,
       planRevision: 0,
       participants: input.participants,
+      members: [],
+      agentStatuses: [],
+      windowLeases: [],
+      resultReports: [],
       assignments: [],
       observations: [],
       artifacts: [],
@@ -261,6 +307,74 @@ export function createTaskContext(input: CreateTaskContextInput): TaskContextSto
 
   return {
     snapshot() { return clone(context); },
+
+    addMembers(agentIdsInput, timestamp = Date.now()) {
+      if (terminal()) return clone(context);
+      const allowed = new Set(context.participants.map((participant) => participant.agentId));
+      const additions = agentIdsInput.map((agentId) => identifier.parse(agentId));
+      if (additions.some((agentId) => !allowed.has(agentId))) throw new Error("Task member is not part of the configured multiplayer roster.");
+      const members = [...new Set([...context.members, ...additions])].slice(0, MAX_ACTIVE_AGENTS);
+      context = update(context, { members }, timestamp);
+      return clone(context);
+    },
+
+    updateAgentBoard(agentIdInput, boardUpdate, timestamp = Date.now()) {
+      const agentId = identifier.parse(agentIdInput);
+      if (terminal()) return { ok: false, error: "A terminal task cannot update its coordination board.", context: clone(context) };
+      if (!context.members.includes(agentId)) return { ok: false, error: "This agent has not joined the shared task.", context: clone(context) };
+      if (!boardUpdate || (!boardUpdate.intent && !boardUpdate.goal && !boardUpdate.lease && !boardUpdate.result)) {
+        return { ok: false, error: "Provide an intent, goal, window lease, or result report to update the task board.", context: clone(context) };
+      }
+      const updates: Partial<TaskContext> = {};
+      if (boardUpdate.intent !== undefined || boardUpdate.goal !== undefined) {
+        let intent: string | undefined;
+        let goal: string | undefined;
+        try {
+          if (boardUpdate.intent !== undefined) intent = boundedLabel.parse(boardUpdate.intent);
+          if (boardUpdate.goal !== undefined) goal = boundedLabel.parse(boardUpdate.goal);
+        } catch (error) {
+          return { ok: false, error: error instanceof Error ? error.message : "Invalid task intent or goal.", context: clone(context) };
+        }
+        const statuses = context.agentStatuses.filter((status) => status.agentId !== agentId);
+        const prior = context.agentStatuses.find((status) => status.agentId === agentId);
+        statuses.push({ agentId, ...(intent ?? prior?.intent ? { intent: intent ?? prior?.intent } : {}), ...(goal ?? prior?.goal ? { goal: goal ?? prior?.goal } : {}), updatedAt: timestamp });
+        updates.agentStatuses = statuses.slice(-MAX_ACTIVE_AGENTS);
+      }
+      if (boardUpdate.lease) {
+        const lease = boardUpdate.lease;
+        let surfaceId: string;
+        let label: string | undefined;
+        try {
+          surfaceId = identifier.parse(lease.surfaceId);
+          if (lease.label !== undefined) label = boundedLabel.parse(lease.label);
+        } catch (error) {
+          return { ok: false, error: error instanceof Error ? error.message : "Invalid advisory window lease.", context: clone(context) };
+        }
+        const live = context.windowLeases.filter((item) => item.expiresAt > timestamp && !(item.agentId === agentId && item.surfaceId === surfaceId));
+        if (lease.operation === "claim") {
+          const ttlMs = Math.max(1_000, Math.min(300_000, Math.trunc(lease.ttlMs ?? 60_000)));
+          live.push({ agentId, surfaceId, ...(label ? { label } : {}), updatedAt: timestamp, expiresAt: timestamp + ttlMs });
+        }
+        updates.windowLeases = live.slice(-64);
+      }
+      if (boardUpdate.result) {
+        let resultId: string;
+        let summary: string;
+        try {
+          resultId = identifier.parse(boardUpdate.result.resultId);
+          summary = boundedLabel.parse(boardUpdate.result.summary);
+        } catch (error) {
+          return { ok: false, error: error instanceof Error ? error.message : "Invalid result report.", context: clone(context) };
+        }
+        const existing = context.resultReports.find((report) => report.resultId === resultId);
+        if (existing && existing.agentId !== agentId) return { ok: false, error: "Result ID is already owned by another task participant.", context: clone(context) };
+        updates.resultReports = [...context.resultReports.filter((report) => report.resultId !== resultId), {
+          resultId, agentId, summary, provenance: "agent-reported" as const, updatedAt: timestamp,
+        }].slice(-32);
+      }
+      context = update(context, updates, timestamp);
+      return { ok: true, context: clone(context) };
+    },
 
     applyControl(inputControl) {
       let control: TaskControl;
@@ -353,6 +467,7 @@ export function createTaskContext(input: CreateTaskContextInput): TaskContextSto
       if (!context.participants.some((participant) => participant.agentId === agentId)) {
         return { ok: false, code: "invalid", error: "Progress sender is not a task participant.", context: clone(context) };
       }
+      if (!context.members.includes(agentId)) return { ok: false, code: "invalid", error: "Progress sender has not joined this task.", context: clone(context) };
       const byAgent = [...context.progress.byAgent];
       const index = byAgent.findIndex((item) => item.agentId === agentId);
       const prior = index >= 0 ? byAgent[index] : undefined;

@@ -181,7 +181,7 @@ async function main(): Promise<void> {
     resolveSharedBroadcastRoot: (taskId, identity, recipient) => sharedBroadcastRoot(store.snapshot().tasks, taskId, identity, recipient),
     knownMessages: store.snapshot().tasks.flatMap((task) => task.a2a?.wireMessage ? [task.a2a.wireMessage] : []),
     initialTaskContexts: store.listMultiplayerTaskContexts(),
-    persistTaskContext: (context) => { store.setMultiplayerTaskContext(context); },
+    persistTaskContext: (context) => store.setMultiplayerTaskContext(context),
     knownMessageReferences: store.snapshot().tasks.flatMap((task) => task.a2a ? [{
       messageId: task.a2a.messageId,
       agentId: task.a2a.senderAgentId,
