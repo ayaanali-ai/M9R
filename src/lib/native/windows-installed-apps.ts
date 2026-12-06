@@ -337,7 +337,7 @@ export function createWindowsInstalledAppInventory(options: {
         : hasPackagedName(app, key) || appNameKey(app.windowExecutable ?? "") === key)
         .flatMap((app) => app.windowExecutablePath ? [app.windowExecutablePath] : []));
     },
-    async activate(app: InstalledWindowsApp): Promise<void> {
+    async activate(app: InstalledWindowsApp): Promise<number | undefined> {
       const args = app.launchRoute === "packaged" && app.appUserModelId
         ? ["--activate-installed-app", app.appUserModelId]
         : app.launchRoute === "shortcut" && app.args[0] ? ["--launch-installed-shortcut", app.args[0]] : undefined;
@@ -346,6 +346,8 @@ export function createWindowsInstalledAppInventory(options: {
       if (!response || typeof response !== "object" || !("activated" in response) || response.activated !== true) {
         throw new Error("The native Windows host did not acknowledge app activation.");
       }
+      const processId = "processId" in response ? response.processId : undefined;
+      return typeof processId === "number" && Number.isSafeInteger(processId) && processId > 0 ? processId : undefined;
     },
   };
 }

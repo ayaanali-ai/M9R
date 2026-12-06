@@ -3,12 +3,13 @@ use std::ffi::OsStr;
 use std::os::windows::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use windows::core::{w, Interface, GUID, PCWSTR, PWSTR};
-use windows::Win32::Foundation::{ERROR_INSUFFICIENT_BUFFER, ERROR_SUCCESS};
+use windows::Win32::Foundation::{CloseHandle, ERROR_INSUFFICIENT_BUFFER, ERROR_SUCCESS};
 use windows::Win32::Storage::EnhancedStorage::{PKEY_AppUserModel_ID, PKEY_Link_TargetParsingPath};
 use windows::Win32::Storage::Packaging::Appx::{
     AppxFactory, GetPackagePathByFullName, GetPackagesByPackageFamily, IAppxFactory,
 };
 use windows::Win32::System::Com::*;
+use windows::Win32::System::Threading::GetProcessId;
 use windows::Win32::System::Registry::*;
 use windows::Win32::UI::Shell::*;
 use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
@@ -261,29 +262,38 @@ pub fn command(operation: &str, target: &str) -> Result<Value, String> {
         "--installed-app-inventory" => inventory().map_err(|error| error.to_string()),
         "--activate-installed-app" if valid_aumid(target) => {
             let identity = wide(target);
-            unsafe {
+            let process_id = unsafe {
                 let manager: IApplicationActivationManager =
                     CoCreateInstance(&ApplicationActivationManager, None, CLSCTX_LOCAL_SERVER).map_err(|error| error.to_string())?;
                 let _ = CoAllowSetForegroundWindow(&manager, None);
                 manager.ActivateApplication(PCWSTR(identity.as_ptr()), PCWSTR::null(), AO_NONE)
-                    .map_err(|error| error.to_string())?;
-            }
-            // Activation is a dispatch acknowledgement. The broker binds the observed HWND owner.
-            Ok(json!({ "activated": true }))
+                    .map_err(|error| error.to_string())?
+            };
+            // The returned PID is the activation process Windows started. It may
+            // be a short-lived launcher; the broker uses it as the root for
+            // process-scoped window discovery rather than treating it as HWND owner.
+            Ok(json!({ "activated": true, "processId": process_id }))
         }
         "--launch-installed-shortcut" if Path::new(target).is_absolute() && Path::new(target)
             .extension().is_some_and(|extension| extension.eq_ignore_ascii_case("lnk")) => {
             let path = wide(target);
             let mut info = SHELLEXECUTEINFOW {
                 cbSize: size_of::<SHELLEXECUTEINFOW>() as u32,
-                fMask: SEE_MASK_FLAG_NO_UI,
+                fMask: SEE_MASK_FLAG_NO_UI | SEE_MASK_NOCLOSEPROCESS,
                 lpVerb: w!("open"),
                 lpFile: PCWSTR(path.as_ptr()),
                 nShow: SW_SHOWNORMAL.0,
                 ..Default::default()
             };
             unsafe { ShellExecuteExW(&mut info).map_err(|error| format!("Windows shortcut launch failed: {error}"))?; }
-            Ok(json!({ "activated": true }))
+            // ShellExecute may delegate through DDE and provide no process
+            // handle. Return a PID only when Windows actually supplied one.
+            let process_id = if info.hProcess.is_invalid() { None } else {
+                let pid = unsafe { GetProcessId(info.hProcess) };
+                unsafe { let _ = CloseHandle(info.hProcess); }
+                (pid != 0).then_some(pid)
+            };
+            Ok(json!({ "activated": true, "processId": process_id }))
         }
         _ => Err("invalid installed-app command".into()),
     }

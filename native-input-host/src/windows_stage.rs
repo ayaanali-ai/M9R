@@ -941,6 +941,11 @@ mod platform {
             callback: unsafe extern "system" fn(Hwnd, isize) -> i32,
             parameter: isize,
         ) -> i32;
+        fn EnumChildWindows(
+            parent: Hwnd,
+            callback: extern "system" fn(Hwnd, isize) -> i32,
+            parameter: isize,
+        ) -> i32;
         fn GetWindowTextW(window: Hwnd, buffer: *mut u16, count: i32) -> i32;
         fn GetWindowThreadProcessId(window: Hwnd, process_id: *mut u32) -> u32;
         fn GetWindowRect(window: Hwnd, rect: *mut Rect) -> i32;
@@ -1498,15 +1503,32 @@ mod platform {
             application_views: Option<Interface>,
             com_initialized: bool,
         }
+        struct HostedChildSearch { pid: u32, found: bool }
+        extern "system" fn visit_hosted_child(window: Hwnd, parameter: isize) -> i32 {
+            let search = unsafe { &mut *(parameter as *mut HostedChildSearch) };
+            let mut pid = 0;
+            unsafe { GetWindowThreadProcessId(window, &mut pid); }
+            if pid == search.pid { search.found = true; return 0; }
+            1
+        }
         unsafe extern "system" fn visit(window: Hwnd, parameter: isize) -> i32 {
             let search = unsafe { &mut *(parameter as *mut Search) };
             let mut actual_pid = 0;
             unsafe {
                 GetWindowThreadProcessId(window, &mut actual_pid);
             }
-            if actual_pid != search.pid {
-                return 1;
-            }
+            let hosted_process_id = if actual_pid == search.pid { None } else {
+                // ApplicationFrameHost exposes a top-level frame while the
+                // packaged app owns a descendant HWND. Do not treat arbitrary
+                // cross-process child windows as evidence of ownership.
+                let mut class_name = [0u16; 256];
+                let class_len = unsafe { GetClassNameW(window, class_name.as_mut_ptr(), class_name.len() as i32) }.max(0) as usize;
+                let class_name = String::from_utf16_lossy(&class_name[..class_len]);
+                if class_name != "ApplicationFrameWindow" { return 1; }
+                let mut child = HostedChildSearch { pid: search.pid, found: false };
+                unsafe { EnumChildWindows(window, visit_hosted_child, &mut child as *mut HostedChildSearch as isize); }
+                if child.found { Some(search.pid) } else { return 1; }
+            };
             let mut rect = Rect {
                 left: 0,
                 top: 0,
@@ -1547,6 +1569,7 @@ mod platform {
             };
             let z_order = search.windows.len();
             search.windows.push(serde_json::json!({"pid":actual_pid,"windowId":(window as usize).to_string(),
+                "hostedProcessId":hosted_process_id,
                 "title":String::from_utf16_lossy(&title[..length as usize]),"width":width,"height":height,
                 "className":class_name,"processName":search.process_image.as_ref().map(|image| image.name.as_str()),
                 "processPath":search.process_image.as_ref().map(|image| image.path.as_str()),

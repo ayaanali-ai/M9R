@@ -112,7 +112,7 @@ interface NativeStageResponse {
   input?: { childWindowId: string };
   pointWindow?: { pid: number; windowId: string; shell?: boolean; keyboardWindow?: boolean; screenOrigin?: { x: number; y: number } };
   control?: NativePointControl;
-  windows?: { pid: number; windowId: string; title: string; width: number; height: number; x?: number; y?: number; zOrder?: number; className?: string; processName?: string | null; processPath?: string | null; appUserModelId?: string | null }[];
+  windows?: { pid: number; hostedProcessId?: number | null; windowId: string; title: string; width: number; height: number; x?: number; y?: number; zOrder?: number; className?: string; processName?: string | null; processPath?: string | null; appUserModelId?: string | null }[];
   position?: { x: number; y: number };
   windowState?: "closed" | "minimized" | "occluded" | "hidden" | "visible";
   foregroundWindow?: { pid: number; windowId: string; title?: string; className?: string; visible?: boolean; minimized?: boolean };
@@ -1118,7 +1118,7 @@ export function createWindowsDesktopStageManager(deps: WindowsStageDependencies 
         throw new Error("A shared window binding requires an active authenticated task and the owner broker's mutation fence.");
       }
       const liveClaimants = withoutStaleOwnerPreviewStages(registry.stages, processAlive, taskActive, now().getTime()).filter((stage) => stage.name !== name
-        && stage.anchor?.pid === info.pid && stage.anchor.windowId === info.windowId
+        && stage.anchor?.pid === info.pid && sameWindowId(stage.anchor.windowId, info.windowId)
         && !(stage.agentAssignment?.taskId && !taskActive(stage.agentAssignment.taskId)));
       if (shared && liveClaimants.some((stage) => !stage.fencedBinding)) throw new Error("An unfenced stage already owns this window; re-observe it through the owner broker before sharing it.");
       const claimed = shared ? undefined : liveClaimants.find((stage) => !(deps.sharedWindowFence && stage.fencedBinding
@@ -1348,7 +1348,8 @@ export function createWindowsDesktopStageManager(deps: WindowsStageDependencies 
     // matching gets a chance to select its window. Filter candidates here; the
     // caller still selects by exact process/app identity and validates the chosen
     // PID/HWND again before binding or dispatching input.
-    return result.windows.filter((window) => Number.isSafeInteger(window?.pid) && window.pid === pid
+    return result.windows.filter((window) => Number.isSafeInteger(window?.pid)
+      && (window.pid === pid || window.hostedProcessId === pid)
       && typeof window.windowId === "string" && WINDOW_ID_RE.test(window.windowId)
       && /[^0]/.test(window.windowId.replace(/^0[xX]/, ""))
       && typeof window.title === "string" && Number.isFinite(window.width) && Number.isFinite(window.height)
@@ -1414,7 +1415,7 @@ export function createWindowsDesktopStageManager(deps: WindowsStageDependencies 
     // a window out of every later task that happens to reuse the same app.
     const claimants = withoutStaleOwnerPreviewStages(readRegistry(root).stages, processAlive, taskActive, now().getTime());
     const claimed = claimants.find((stage) => stage.name !== name
-      && stage.anchor?.pid === pid && stage.anchor.windowId === windowId
+      && stage.anchor?.pid === pid && sameWindowId(stage.anchor.windowId, windowId)
       && !(deps.sharedWindowFence && stage.fencedBinding && coordinationKey && stage.coordinationKey === coordinationKey)
       // A window host like explorer.exe or chrome.exe outlives any one task, so the
       // process never exits between tasks and the staleness check above never fires.
@@ -1424,6 +1425,23 @@ export function createWindowsDesktopStageManager(deps: WindowsStageDependencies 
       // different, later task (even from a different session) from using the window.
       && !(stage.agentAssignment?.taskId && !taskActive(stage.agentAssignment.taskId)));
     if (claimed) throw new Error(`The requested window is already claimed by stage “${claimed.name}”; release or coordinate that ownership first.`);
+  }
+
+  function canClaimWindow(name: string, pid: number, windowId: string, coordinationKey?: string): boolean {
+    const claimants = withoutStaleOwnerPreviewStages(readRegistry(root).stages, processAlive, taskActive, now().getTime());
+    return !claimants.some((stage) => stage.name !== name
+      && stage.anchor?.pid === pid && sameWindowId(stage.anchor.windowId, windowId)
+      && !(deps.sharedWindowFence && stage.fencedBinding && coordinationKey && stage.coordinationKey === coordinationKey)
+      && !(stage.agentAssignment?.taskId && !taskActive(stage.agentAssignment.taskId)));
+  }
+
+  function assertWindowClaim(nameInput: string, pid: number, windowId: string, coordinationKey?: string): void {
+    const name = normalizedName(nameInput);
+    const stage = readRegistry(root).stages.find((item) => item.name === name);
+    if (!stage?.anchor || stage.anchor.pid !== pid || !sameWindowId(stage.anchor.windowId, windowId)) {
+      throw new DesktopInputNotDispatchedError("The broker window claim no longer matches this stage's exact process and window. Refresh the attachment before acting.", "target-identity");
+    }
+    assertWindowUnclaimed(name, pid, windowId, coordinationKey ?? stage.coordinationKey);
   }
 
   async function windowStatus(pid: number, windowId: string) {
@@ -1820,7 +1838,7 @@ export function createWindowsDesktopStageManager(deps: WindowsStageDependencies 
     } finally { release(); }
   }
 
-  return { inspectWindow, windowAtPoint, pointControl, desktopStructure, windowStructure, invalidateWindowStructureCache, uiTreeCacheStats, invokeWindowElement, captureWindow, captureDesktop, register, create, ensureStage, inspectStage, resolveWindowReplacement, attachWindow, roomKeys, list, assignAgent, forget, listOwnedWindows, listOwnedWindowsForProcess, listVisibleWindows, presentOwnerWindow, clearOwnedAnchor, getOwnerCursorPosition, restoreOwnerCursorPosition, windowStatus, foregroundWindow, currentForegroundWindow, physicalInputEpoch, captureOwnerInputEpoch, releaseOwnerInputMonitor, systemControl, setWindowState, setWindowFrame, clipboardRead, clipboardWrite, ownedPopups, warm,
+  return { inspectWindow, windowAtPoint, pointControl, desktopStructure, windowStructure, invalidateWindowStructureCache, uiTreeCacheStats, invokeWindowElement, captureWindow, captureDesktop, register, create, ensureStage, inspectStage, resolveWindowReplacement, attachWindow, roomKeys, list, assignAgent, forget, listOwnedWindows, listOwnedWindowsForProcess, listVisibleWindows, canClaimWindow, assertWindowClaim, presentOwnerWindow, clearOwnedAnchor, getOwnerCursorPosition, restoreOwnerCursorPosition, windowStatus, foregroundWindow, currentForegroundWindow, physicalInputEpoch, captureOwnerInputEpoch, releaseOwnerInputMonitor, systemControl, setWindowState, setWindowFrame, clipboardRead, clipboardWrite, ownedPopups, warm,
     close: closeManager,
     withInputStream, closeInputStream, attachSharedWindow, withForegroundAuthorization, withProgramDeadline,
     bringToForeground, sendClick, postClickToWindow, sendDrag, sendScroll, postScrollToWindow, sendKeyCombo, sendText, sendTextToWindow, postCloseWindow, findEditChildWindow, listChildWindowClasses, getWindowText, windowRect, workArea };
@@ -1837,6 +1855,11 @@ function parsePid(value: string): number {
 function parseWindowId(value: string): string {
   if (!WINDOW_ID_RE.test(value) || !/[^0]/.test(value.replace(/^0[xX]/, ""))) throw new Error("Window id must be a non-zero decimal or 0x-prefixed handle from the listed window.");
   return value;
+}
+
+function sameWindowId(left: string, right: string): boolean {
+  try { return BigInt(left) === BigInt(right); }
+  catch { return false; }
 }
 
 function foregroundIdentityKey(pid: number, windowId: string): string {

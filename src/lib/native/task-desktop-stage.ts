@@ -20,7 +20,6 @@ import {
 } from "./multiplayer-dispatch-fence";
 import {
   launchStageApp,
-  shouldFallbackMissingBackgroundLaunch,
   ownedBrowserLaunch,
   resolveUnlistedStageApp,
   resolveStageLaunchApp,
@@ -41,10 +40,6 @@ import { correlateStageTiming, currentStageCallId, observeBrokerOperationStore }
 
 export const TASK_STAGE_POLICY_FILE = "task-stage-policy.json";
 export type TaskStageMode = "background" | "owner-preview";
-
-/** Internal signal for a proven background-attach miss that may safely retry
- * as owner-preview after the current per-stream stage queue has released. */
-class BackgroundLaunchTargetMissingError extends DesktopInputNotDispatchedError {}
 
 /**
  * Result of the delivery-time visual cursor prime.  This is deliberately a
@@ -81,24 +76,43 @@ interface CoordinationTask {
  * window group. A conversation id is only a legacy fallback: it must not split
  * messages from the owner broadcast that started that conversation. */
 export function coordinationRootKey(task: CoordinationTask, getTask?: (id: string) => CoordinationTask | undefined): string {
+  // Follow every trusted lineage edge. Choosing the first nonempty field made a
+  // stale/self A2A task id hide a valid reply/parent/work link, splitting agents
+  // that were replying within one shared task into separate launch queues.
+  const pending: CoordinationTask[] = [task];
   const seen = new Set<string>();
-  let current = task;
-  for (;;) {
-    if (seen.has(current.id)) return task.id; // malformed lineage never joins another window group
+  let cyclicLineage = false;
+  const broadcasts: string[] = [];
+  const conversations: string[] = [];
+  const logicalRoots: string[] = [];
+  const lineageRoots: string[] = [];
+  let followedTaskLink = false;
+  while (pending.length) {
+    const current = pending.shift()!;
+    if (seen.has(current.id)) continue;
     seen.add(current.id);
-    if (current.broadcastId) return current.broadcastId;
-    const parentId = current.a2a?.taskId ?? current.replyToTaskId ?? current.parentTaskId ?? current.logicalContext?.workId;
-    const parent = parentId && parentId !== current.id ? getTask?.(parentId) : undefined;
-    if (!parent) return current.a2a?.conversationId ?? current.logicalContext?.workId ?? current.id;
-    current = parent;
+    if (current.broadcastId) broadcasts.push(current.broadcastId);
+    if (current.a2a?.conversationId) conversations.push(current.a2a.conversationId);
+    if (current.logicalContext?.workId) logicalRoots.push(current.logicalContext.workId);
+    const parentIds = [current.a2a?.taskId, current.replyToTaskId, current.parentTaskId, current.logicalContext?.workId]
+      .filter((id): id is string => Boolean(id && id !== current.id)).sort();
+    let resolvedParents = 0;
+    for (const parentId of parentIds) {
+      const parent = getTask?.(parentId);
+      if (parent && seen.has(parent.id)) cyclicLineage = true;
+      else if (parent) { pending.push(parent); resolvedParents++; followedTaskLink = true; }
+    }
+    if (resolvedParents === 0) lineageRoots.push(current.id);
   }
+  return broadcasts.sort()[0] ?? logicalRoots.sort()[0] ?? (cyclicLineage ? task.id : undefined)
+    ?? (followedTaskLink ? lineageRoots.sort()[0] : undefined) ?? conversations.sort()[0] ?? [...seen].sort()[0] ?? task.id;
 }
 
 /**
- * Same-intent owner-preview work belongs to one logical window group even when
- * different provider sessions receive the request.  Keep the raw identity out
- * of the registry and derive a stable local key instead.  Background stages are
- * deliberately excluded: they are isolated by design.
+ * Work in one resolved task lineage belongs to one logical window group even
+ * when different provider sessions receive the request. Keep raw identities
+ * out of the registry and derive stable local keys for coordination and launch
+ * serialization.
  */
 function stageCoordinationKey(rootKey: string): string {
   return createHash("sha256").update(`owner-preview\0${rootKey}`).digest("hex");
@@ -284,6 +298,8 @@ export function createTaskDesktopStageService(input: {
   driver?: ReturnType<typeof createCuaStageDriver>;
   /** Test seam for harmless local fixtures with fixed launch arguments. */
   resolveStageAppForTest?: (appId: string) => StageAppLaunchSpec;
+  /** Test seam for verifying launch attribution without starting a real app. */
+  launchStageAppForTest?: (app: StageAppLaunchSpec, options?: { windowsHide?: boolean; cwd?: string }) => ChildProcess;
   /** Read-only OS identity evidence for launcher/renderer delegation. */
   resolveWindowExecutable?: (executable: string) => Promise<string | undefined>;
   /**
@@ -460,7 +476,6 @@ export function createTaskDesktopStageService(input: {
       throw new Error(`Native Windows window inventory failed; no app window was selected from a fallback inventory. ${error instanceof Error ? error.message : String(error)}`, { cause: error });
     }
   };
-  const windowIdentityKey = (window: { pid: number; windowId: string }) => `${window.pid}:${window.windowId.toLowerCase()}`;
   const readPolicy = input.readPolicy ?? (() => readTaskStagePolicy(root));
   // Serialize preparations so duplicate deliveries cannot create duplicate desktops --
   // but ONE queue per stage name, not one for the whole broker. A single shared queue
@@ -1152,8 +1167,11 @@ export function createTaskDesktopStageService(input: {
         const { handle, capture } = await enqueueStage(stage.windowKey, async () => {
           authorize(token, taskId, mode);
           if (!readPolicy().controlHandles?.includes(normalizeHandle(identity.handle))) throw new Error("Desktop control was revoked.");
-          await manager.presentOwnerWindow(stage.name, replacement.pid, replacement.windowId, coordinationKey);
+          if (!manager.canClaimWindow(stage.name, replacement.pid, replacement.windowId, coordinationKey)) {
+            throw new DesktopInputNotDispatchedError("The replacement window is already claimed by another active agent. Re-observe and coordinate before attaching.", "target-identity");
+          }
           await manager.attachWindow(stage.name, String(replacement.pid), replacement.windowId, selected.appId || undefined, coordinationKey);
+          await manager.presentOwnerWindow(stage.name, replacement.pid, replacement.windowId, coordinationKey);
           ownedApps.set(stage.name, { ...selected, windowId: replacement.windowId });
           const handle = issueAppWindowHandle(stage.name, identity, mode);
           return { handle, capture: await driver.capture(stage.name, identity) };
@@ -1337,8 +1355,11 @@ export function createTaskDesktopStageService(input: {
               const nextAppWindow = await enqueueStage(stage.windowKey, async () => {
                 authorize(token, taskId, mode);
                 if (!readPolicy().controlHandles?.includes(normalizeHandle(identity.handle))) throw new Error("Desktop control was revoked.");
-                await manager.presentOwnerWindow(stage.name, sibling.pid, sibling.windowId, coordinationKey);
+                if (!manager.canClaimWindow(stage.name, sibling.pid, sibling.windowId, coordinationKey)) {
+                  throw new DesktopInputNotDispatchedError("The new sibling window is already claimed by another active agent. Re-observe before attaching it.", "target-identity");
+                }
                 await manager.attachWindow(stage.name, String(sibling.pid), sibling.windowId, selected.appId || undefined, coordinationKey);
+                await manager.presentOwnerWindow(stage.name, sibling.pid, sibling.windowId, coordinationKey);
                 ownedApps.set(stage.name, { ...selected, windowId: sibling.windowId, ownsProcess: false, process: undefined });
                 const handle = issueAppWindowHandle(stage.name, identity, mode);
                 const focused = await driver.focusWindow(stage.name, identity);
@@ -1485,11 +1506,13 @@ export function createTaskDesktopStageService(input: {
     if (manager.list().find((stage) => stage.name === initial.name)?.fencedBinding && !input.mutationFence) {
       throw new DesktopInputNotDispatchedError("This app target requires the owner broker's mutation fence; no launch or focus action was sent.", "dispatch-gate");
     }
-    const queueName = mode === "owner-preview" ? ownerPreviewLaunchQueueKey(coordinationRootKey(initial.task, id => input.store.getTask(id)), appId) : initial.name;
+    // Every provider in the same resolved task lineage shares a queue for this
+    // app, while unrelated apps and tasks remain able to launch independently.
+    const queueName = ownerPreviewLaunchQueueKey(coordinationRootKey(initial.task, id => input.store.getTask(id)), appId);
     const run = async () => {
       const { name, identity, task } = authorize(token, taskId, mode);
       const selectExisting = options?.selectExisting === true;
-      const coordinationKey = mode === "owner-preview" ? stageCoordinationKey(coordinationRootKey(task, id => input.store.getTask(id))) : undefined;
+      const coordinationKey = stageCoordinationKey(coordinationRootKey(task, id => input.store.getTask(id)));
       if (!readPolicy().controlHandles?.includes(normalizeHandle(identity.handle))) throw new Error("The owner has not enabled stage computer control for this agent.");
       // Broker startup warming is intentionally asynchronous, but app launch
       // must not race that warm-up and accidentally make the first task pay
@@ -1525,12 +1548,22 @@ export function createTaskDesktopStageService(input: {
           if (manager.list().find((item) => item.name === stage.name)?.fencedBinding && !input.mutationFence) {
             throw new DesktopInputNotDispatchedError("This app target requires the owner broker's mutation fence; no launch or focus action was sent.", "dispatch-gate");
           }
+          if (!manager.canClaimWindow(stage.name, target.pid, target.windowId, coordinationKey)) {
+            throw new DesktopInputNotDispatchedError("The selected app window is already claimed by another active agent. Re-observe and select an unclaimed window or coordinate with its owner.", "target-identity");
+          }
+          // Persist the broker-wide window claim before presenting/focusing it.
+          // A competing provider must see this claim before it can adopt the HWND.
+          try {
+            await timedStagePhase(taskId, "window-bind", operationId,
+              () => manager.attachWindow(stage.name, String(target.pid), target.windowId, appId, coordinationKey));
+          } catch (error) {
+            if (error instanceof DesktopInputNotDispatchedError) throw error;
+            throw new DesktopInputNotDispatchedError(`The selected window could not be claimed before input dispatch. Refresh the window inventory and retry. ${error instanceof Error ? error.message : String(error)}`, "target-identity");
+          }
           if (mode === "owner-preview") {
             launchAttempted = true;
             await manager.presentOwnerWindow(stage.name, target.pid, target.windowId, coordinationKey);
           }
-          await timedStagePhase(taskId, "window-bind", operationId,
-            () => manager.attachWindow(stage.name, String(target.pid), target.windowId, appId, coordinationKey));
           const existing = ownedApps.get(stage.name);
           ownedApps.set(stage.name, { taskId, appId, pid: target.pid, windowId: target.windowId,
             ownsProcess: existing?.ownsProcess ?? false, ...(existing?.process ? { process: existing.process } : {}) });
@@ -1663,14 +1696,15 @@ export function createTaskDesktopStageService(input: {
           });
         }
       }
-      if (mode === "owner-preview") {
+      if (!requiresExisting) {
         const preLoopStartedAt = Date.now();
         const preLoopStartedTick = performance.now();
         await manager.ensureStage(name);
         // Existing app discovery includes minimized top-level windows so an
         // already-open personal browser is restored and reused instead of
         // spawning a duplicate. Ordinary launch polling stays visible-only.
-        const before = await listVisibleWindows({ includeMinimized: true });
+        const before = await timedStagePhase(taskId, "window-inventory", operationId,
+          () => listVisibleWindows({ includeMinimized: true }), "scope=desktop");
         process.stderr.write(`[stage-launch-pre] ${taskId}: listVisibleWindows done after ${Date.now() - preLoopStartedAt}ms total, found ${before.length} windows\n`);
         const preLoopEndedAt = new Date().toISOString();
         recordStageTiming(taskId, {
@@ -1682,10 +1716,12 @@ export function createTaskDesktopStageService(input: {
           ...(operationId ? { operationId } : {}),
           detail: `visibleWindows=${before.length}`,
         });
-        const existingMatches = await matchesLaunchedWindows(before);
+        const matchingWindows = await timedStagePhase(taskId, "app-resolve", operationId,
+          () => matchesLaunchedWindows(before), "purpose=match-existing");
+        const existingMatches = matchingWindows.filter((window) => manager.canClaimWindow(name, window.pid, window.windowId, coordinationKey));
         // A same-intent task from another provider may already have selected
         // this exact window. Join that durable coordination group instead of
-        // launching a second Calculator/Notepad/Explorer window. The registry
+        // launching a second window. The registry
         // lease is shared only for the same hashed intent; unrelated stages
         // remain isolated and cannot silently adopt one another's HWND.
         if (coordinationKey) {
@@ -1720,15 +1756,13 @@ export function createTaskDesktopStageService(input: {
             return await attachAfterSelection(selected, approved.executable);
           }
         }
+        if (matchingWindows.length > 0 && existingMatches.length === 0) {
+          throw new DesktopInputNotDispatchedError(`Every matching ${appId} window is already claimed by another active agent. Coordinate with its owner or select a different window; M9R did not start a duplicate app instance.`, "target-identity");
+        }
         let foreground: Awaited<ReturnType<typeof manager.currentForegroundWindow>> | undefined;
         if (existingMatches.length > 1) {
           try { foreground = await manager.currentForegroundWindow(); } catch { /* Exact candidates and native Z order remain available. */ }
         }
-        // Windows can recycle an ApplicationFrameWindow HWND while switching
-        // the hosted app view. Track the target app identity before launch,
-        // rather than every HWND, so a reused frame can still prove that the
-        // requested app appeared with its exact AUMID after activation.
-        const beforeTargetWindowKeys = new Set(existingMatches.map(windowIdentityKey));
         const existing = selectTargetAppWindow(existingMatches, foreground);
         if (existing) {
           authorize(token, taskId, mode);
@@ -1738,14 +1772,17 @@ export function createTaskDesktopStageService(input: {
         // Use the resolved launcher. Supported browser adapters request a
         // normal-profile window when no existing exact match can be reused.
         const launchSpec = ownedBrowserLaunch(root, name, approved);
-        await ownerWorkPolicy.authorize({ op: "launch", windowId: `app:${appId}` });
         launchAttempted = true;
         const child = launchSpec.launchRoute ? undefined
-          : launchStageApp(launchSpec, { windowsHide: false, cwd: stageAppLaunchCwd(task.cwd) });
+          : (input.launchStageAppForTest ?? launchStageApp)(launchSpec, { windowsHide: false, cwd: stageAppLaunchCwd(task.cwd) });
+        let launchedPid = child?.pid;
         let launchError: Error | undefined;
         child?.on("error", (error) => { launchError = error; });
         try {
-          if (launchSpec.launchRoute) await installedApps.activate(launchSpec);
+          if (launchSpec.launchRoute) launchedPid = await installedApps.activate(launchSpec);
+          if (!Number.isSafeInteger(launchedPid) || (launchedPid ?? 0) < 1) {
+            throw new Error("Windows accepted the app launch but returned no process ID, so M9R cannot safely claim the resulting window.");
+          }
           const pollStartedAt = Date.now();
           // Window enumeration can be slow while Windows is creating a packaged
           // ApplicationFrameHost view or delegating a browser launch. Use an
@@ -1768,7 +1805,12 @@ export function createTaskDesktopStageService(input: {
             if (!readPolicy().controlHandles?.includes(normalizeHandle(identity.handle))) throw new Error("Desktop computer control was revoked.");
             if (launchError) throw launchError;
             const iterationStartedAt = Date.now();
-            const windows = await listVisibleWindows();
+            const processWindows = launchedPid && Number.isSafeInteger(launchedPid)
+              ? await manager.listOwnedWindowsForProcess(launchedPid).catch(() => []) : [];
+            const appMatches = await matchesLaunchedWindows(processWindows.map((window) => ({
+              ...window,
+              appName: window.processName ?? window.className ?? "",
+            })));
             const iterationMs = Date.now() - iterationStartedAt;
             maxPollMs = Math.max(maxPollMs, iterationMs);
             if (iterationMs > 500) {
@@ -1780,8 +1822,10 @@ export function createTaskDesktopStageService(input: {
             }
             // Windows packaged apps may delegate to another PID. Select the new
             // exact window of the resolved executable, never the launcher stub.
-            const appMatches = await matchesLaunchedWindows(windows);
-            const matches = appMatches.filter((window) => !beforeTargetWindowKeys.has(windowIdentityKey(window)));
+            // A window enumerated under the PID Windows returned for this
+            // activation belongs to this launch. Do not infer ownership from a
+            // desktop-wide before/after difference.
+            const matches = appMatches;
             let currentForeground: Awaited<ReturnType<typeof manager.currentForegroundWindow>> | undefined;
             if (matches.length > 1) {
               try { currentForeground = await manager.currentForegroundWindow(); } catch { /* Exact identity and z-order determine the fallback. */ }
@@ -1831,16 +1875,8 @@ export function createTaskDesktopStageService(input: {
       // selects the most recently active one when several matches exist. It
       // never starts or presents a new app; owner-preview is the explicit
       // route for visible launch and target selection.
-      if (beforeTargetWindows.length === 0) {
-        if (!requiresExisting && shouldFallbackMissingBackgroundLaunch(task.goal, beforeTargetWindows.length, requiresExisting)) {
-          // This is a proven pre-dispatch miss. The outer caller retries only
-          // after this queue/receipt is released, preserving launch coalescing.
-          throw new BackgroundLaunchTargetMissingError(
-            `No existing ${appId} window matches this background request.`, "target-identity");
-        }
-        const reason = `No existing ${appId} window matches this background request.`;
-        throw new DesktopInputNotDispatchedError(`${reason} Background mode will not open a new window. If the user did not require an existing instance or prohibit activation, retry once with operation=launch and mode=owner-preview.`, "target-identity");
-      }
+      if (beforeTargetWindows.length === 0) throw new DesktopInputNotDispatchedError(
+        `No existing ${appId} window matches this selection request. Use operation=launch to start it.`, "target-identity");
       const foreground = beforeTargetWindows.length > 1
         ? await manager.currentForegroundWindow().catch(() => undefined)
         : undefined;
@@ -1865,17 +1901,7 @@ export function createTaskDesktopStageService(input: {
       };
     const pending = inInputStream(initial.identity, taskId, "launch", () =>
       enqueueTimedStage(queueName, taskId, "launch", operationId, run, initial.name));
-    try {
-      return await pending;
-    } catch (error) {
-      if (error instanceof BackgroundLaunchTargetMissingError) {
-        // The failed attach has released its one-shot receipt in run()'s catch
-        // and its queue has now unwound. Retry through the normal owner-preview
-        // queue so same-intent agents still coalesce and cannot double-launch.
-        return launch(token, taskId, appId, "owner-preview", operationId);
-      }
-      throw error;
-    }
+    return pending;
   }
 
   async function closeApp(token: string, taskId: string, requestedMode?: TaskStageMode, appWindowHandle?: string) {

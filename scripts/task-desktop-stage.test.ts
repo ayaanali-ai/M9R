@@ -1,5 +1,6 @@
 import { serializeStageFailure } from "../src/lib/native/stage-errors";
 import assert from "node:assert/strict";
+import { EventEmitter } from "node:events";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -78,7 +79,7 @@ test("owner broadcast, A2A handoffs, and plain result replies keep one window an
 async function fixture(control = false, resolveStageAppForTest?: (root: string, appId: string) => StageAppLaunchSpec,
   readPolicyOverride?: () => ReturnType<typeof readTaskStagePolicy>, fenced = false,
   managerHooks?: { onCloseInputStream?: (streamId: string) => void; processAlive?: (pid: number) => boolean }, cursorMaxLifetimeMsForTest?: number,
-  taskGoal = "Use a stage") {
+  taskGoal = "Use a stage", launchStageAppForTest?: (app: StageAppLaunchSpec, options?: { windowsHide?: boolean; cwd?: string }) => import("node:child_process").ChildProcess) {
   const root = mkdtempSync(join(tmpdir(), "m9r-task-stage-"));
   setOwnerWorkMode(root, "agents-free"); // legacy-path regression fixture; safe-default coverage is separate
   const store = createLocalStore(root);
@@ -146,6 +147,7 @@ async function fixture(control = false, resolveStageAppForTest?: (root: string, 
   const service = createTaskDesktopStageService({ store, ...(mutationFence ? { mutationFence } : {}), ...(manager ? { manager } : {}),
     readPolicy: readPolicyOverride ?? (() => ({ handles: ["codex"], ...(control ? { controlHandles: ["codex"] } : {}) })), driver,
     ...(resolveStageAppForTest ? { resolveStageAppForTest: (appId: string) => resolveStageAppForTest(root, appId) } : {}),
+    ...(launchStageAppForTest ? { launchStageAppForTest } : {}),
     ...(cursorMaxLifetimeMsForTest !== undefined ? { cursorMaxLifetimeMsForTest } : {}), stage });
   return { root, store, identity, task, service, driver, nativeOps, presentedWindows,
     cursorEvents, sayEvents,
@@ -1231,7 +1233,7 @@ test("background launch attaches one exact existing app window without presentin
     const registry = JSON.parse(readFileSync(join(f.root, "windows-stages.json"), "utf8")) as {
       stages: Array<{ appId?: string; anchor?: { pid: number; windowId: string } }>;
     };
-    assert.equal(registry.stages[0]?.appId, "notepad");
+    assert.equal(registry.stages.find((stage) => stage.appId === "notepad")?.appId, "notepad");
     assert.deepEqual(registry.stages.find((stage) => stage.appId === "notepad")?.anchor, { pid: 321, windowId: "789", processGeneration: "0000000000000001" });
     const status = await f.service.act(f.identity.token, f.task.id, { kind: "window_status", view: "app" }, undefined, undefined, undefined, undefined, result.appWindowHandle) as { windowState: string };
     assert.equal(status.windowState, "visible", "an omitted mode uses the mode of the exact explicit handle");
@@ -1322,11 +1324,11 @@ test("a registered display name makes an existing-window request attach-only", a
   } finally { await f.service.close(); f.cleanup(); }
 });
 
-test("background launch refuses before process start when no exact existing app window is visible", async () => {
+test("explicit background selection refuses before process start when no exact existing app window is visible", async () => {
   const f = await fixture(true, (root) => ({ executable: join(root, "notepad.exe"), args: [] }), undefined, false, undefined, undefined,
     "Use the existing Notepad window in the background without interrupting me.");
   try {
-    await assert.rejects(f.service.launch(f.identity.token, f.task.id, "notepad", "background", "missing-target"),
+    await assert.rejects(f.service.launch(f.identity.token, f.task.id, "notepad", "background", "missing-target", { selectExisting: true }),
       (error) => error instanceof DesktopInputNotDispatchedError && error.code === "target-identity" && /No existing notepad window/.test(error.message));
     assert.deepEqual(f.presentedWindows, [], "a missing background target must not be presented or launched");
     assert.equal(Boolean(f.store.getTask(f.task.id)?.stageTiming?.some((event) => event.phase === "launch-discovery")), false,
@@ -1335,6 +1337,26 @@ test("background launch refuses before process start when no exact existing app 
     assert.equal(state.stageOperations.some((operation) => operation.taskId === f.task.id), false,
       "a pre-dispatch target refusal releases its receipt instead of leaving an uncertain operation");
   } finally { f.cleanup(); }
+});
+
+test("background launch starts the app and binds the window owned by the returned process ID", async () => {
+  const child = Object.assign(new EventEmitter(), { pid: 777 });
+  let f: Awaited<ReturnType<typeof fixture>>;
+  f = await fixture(true, (root) => ({ executable: join(root, "notepad.exe"), args: [] }), undefined, false, undefined, undefined,
+    "Open the editor.", () => {
+      f.setVisibleWindows([{ pid: 777, windowId: "789", processName: "notepad.exe", title: "Untitled", width: 900, height: 600 }]);
+      return child as unknown as import("node:child_process").ChildProcess;
+    });
+  try {
+    const launched = await f.service.launch(f.identity.token, f.task.id, "notepad", "background", "launch-no-refusal");
+    assert.equal(launched.reused, false);
+    assert.deepEqual(f.presentedWindows, [], "background launch starts and binds without presenting an existing window");
+    const registry = JSON.parse(readFileSync(join(f.root, "windows-stages.json"), "utf8")) as {
+      stages: Array<{ anchor?: { pid: number; windowId: string } | null }>;
+    };
+    assert.ok(registry.stages.some((stage) => stage.anchor?.pid === 777 && stage.anchor.windowId === "789"),
+      "the returned activation PID, rather than a desktop snapshot delta, determines the owned HWND");
+  } finally { await f.service.close(); f.cleanup(); }
 });
 
 test("a persisted ApplicationFrameHost HWND is not reused after Windows changes its app identity", async () => {

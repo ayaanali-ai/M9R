@@ -2009,6 +2009,10 @@ async function driverInputAction(name: string, args: Record<string, unknown>, fa
     if (!anchor) throw new DesktopInputNotDispatchedError("Stage " + stage.name + " has no registered app window. Register an owned window before capturing or acting.", "target-identity");
     const pid = anchor.pid;
     const windowId = parseWindowId(anchor.windowId);
+    // The broker stage registry is the shared process/window ownership table.
+    // Recheck that this exact stage still owns the exact HWND immediately
+    // before any action, so another provider cannot silently retarget it.
+    manager.assertWindowClaim?.(stage.name, pid, windowId.toString(), stage.coordinationKey);
     const cursorDetails = cursorIdentity ? agentCursorDetails(cursorIdentity) : undefined;
     const cursorSession = cursorDetails ? agentSessions.get(cursorDetails.key) : undefined;
     // The M9R cursor overlay is a separate native presentation process. No
