@@ -637,6 +637,7 @@ export function createLocalStore(root: string, deps: LocalStoreDeps = {}) {
   }
 
   let cachedStateFingerprint: string | undefined;
+  let cachedSqliteRevision: number | undefined;
   let cachedState: StoreState | undefined;
 
   // Read-only: the returned object is the live cache entry itself, not a
@@ -648,7 +649,7 @@ export function createLocalStore(root: string, deps: LocalStoreDeps = {}) {
   // straight to the cached object when the file identity and metadata haven't
   // moved. Same-size atomic replacements can retain the same mtime.
   function readState(): StoreState {
-    if (sqliteEngine) return readStateSqlite(sqliteEngine.readRaw());
+    if (sqliteEngine) return readStateSqlite(sqliteEngine.revision(), sqliteEngine.readRaw);
     if (!existsSync(statePath)) {
       cachedState = undefined;
       cachedStateFingerprint = undefined;
@@ -665,25 +666,26 @@ export function createLocalStore(root: string, deps: LocalStoreDeps = {}) {
     return parsedState;
   }
 
-  /** The sqlite engine's own fingerprint is the committed JSON string itself -- cheaper and more
-   *  precise than the file-engine's mtime/size heuristic, and correct by construction. */
-  function readStateSqlite(raw: string | null): StoreState {
+  function readStateSqlite(revision: number, readRaw: () => string | null): StoreState {
+    if (cachedState && cachedSqliteRevision === revision) return cachedState;
+    // Read the revision first. A concurrent write between the two reads may cause one
+    // extra refresh, but cannot pin an older snapshot to a newer revision.
+    const raw = readRaw();
+    let state: StoreState;
     if (raw === null) {
-      cachedState = undefined;
-      cachedStateFingerprint = undefined;
-      return emptyState();
+      state = emptyState();
+    } else {
+      const bytes = Buffer.byteLength(raw, "utf8");
+      if (bytes > maxStateBytes) throw new LocalStateCapacityError(bytes, maxStateBytes);
+      const dbPath = join(root, "state.db");
+      let parsed: unknown;
+      try { parsed = JSON.parse(raw); }
+      catch { throw new Error(`M9R local state at ${dbPath} is invalid. The committed row was preserved; restore a verified backup before retrying.`); }
+      state = reconcileState(parsed, dbPath);
     }
-    const bytes = Buffer.byteLength(raw, "utf8");
-    if (bytes > maxStateBytes) throw new LocalStateCapacityError(bytes, maxStateBytes);
-    if (cachedState && cachedStateFingerprint === raw) return cachedState;
-    const dbPath = join(root, "state.db");
-    let parsed: unknown;
-    try { parsed = JSON.parse(raw); }
-    catch { throw new Error(`M9R local state at ${dbPath} is invalid. The committed row was preserved; restore a verified backup before retrying.`); }
-    const parsedState = reconcileState(parsed, dbPath);
-    cachedState = parsedState;
-    cachedStateFingerprint = raw;
-    return parsedState;
+    cachedState = state;
+    cachedSqliteRevision = revision;
+    return state;
   }
 
   function parseAndReconcileState(path = statePath): StoreState {
@@ -884,8 +886,8 @@ export function createLocalStore(root: string, deps: LocalStoreDeps = {}) {
    * so there is nothing partial left on disk to merge.
    */
   function updateSqlite<T>(engine: SqliteStateEngine, fn: (state: StoreState) => T, shouldPersist?: (result: T) => boolean, scope?: "timing" | ReceiptCollection): T {
-    return engine.transact((currentRaw) => {
-      const current = readStateSqlite(currentRaw);
+    return engine.transact((revision, readRaw) => {
+      const current = readStateSqlite(revision, readRaw);
       const timingOnly = scope === "timing";
       const state = timingOnly ? current
         : scope ? { ...current, [scope]: structuredClone(current[scope]) }
@@ -913,7 +915,7 @@ export function createLocalStore(root: string, deps: LocalStoreDeps = {}) {
       if (serializedBytes > maxStateBytes) throw new LocalStateCapacityError(serializedBytes, maxStateBytes);
       takePendingStageTiming(pendingCount);
       cachedState = undefined;
-      cachedStateFingerprint = undefined;
+      cachedSqliteRevision = undefined;
       return { nextRaw: serialized, result: out };
     });
   }
@@ -1056,9 +1058,18 @@ export function createLocalStore(root: string, deps: LocalStoreDeps = {}) {
   return {
     root,
 
-    /** No-op for the explicit legacy "file" engine. SQLite connections are scoped to individual operations. */
+    /** SQLite exposes its committed revision. The file engine checks the snapshot on each poll. */
+    revision(): number | undefined {
+      return sqliteEngine?.revision();
+    },
+
+    /** No-op for the explicit legacy "file" engine. */
     close(): void {
       sqliteEngine?.close();
+      if (sqliteEngine) {
+        cachedState = undefined;
+        cachedSqliteRevision = undefined;
+      }
     },
 
     /** Read provider compatibility state without exposing any local credentials. */

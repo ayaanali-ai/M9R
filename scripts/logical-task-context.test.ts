@@ -17,8 +17,10 @@ const checkpoint = { decisions: ["Use a blue house"], currentEditor: "codex", ar
 
 test("working snapshots survive reload, preserve unknowns, reject stale writers and recover through real session hooks", async () => {
   const root = mkdtempSync(join(tmpdir(), "m9r-working-"));
+  let storeToClose: ReturnType<typeof createLocalStore> | undefined;
   try {
     let store = createLocalStore(root);
+    storeToClose = store;
     const token = (await store.issueIdentity("codex", "codex", "one")).token;
     const other = (await store.issueIdentity("codex", "codex", "two")).token;
     const task = (await store.addTask({ from: "you", to: "codex", goal: "Draw a house", origin: "human_typed", idempotencyKey: "snapshot" })).task;
@@ -28,7 +30,9 @@ test("working snapshots survive reload, preserve unknowns, reject stale writers 
     assert.equal((await store.saveWorkingContext(token, task.id, 0, checkpoint)).revision, 1, "lost-response retry is idempotent");
     await assert.rejects(() => store.saveWorkingContext(token, task.id, 0, { ...checkpoint, nextStep: "Different" }), /changed/);
     await assert.rejects(() => store.saveWorkingContext(other, task.id, 1, checkpoint), /exact session/);
+    store.close();
     store = createLocalStore(root);
+    storeToClose = store;
     const view = store.readWorkingContext(token, task.id);
     assert.ok("checkpoints" in view);
     assert.equal(view.checkpoints[0].snapshot.observedState[0].outcome, "unknown");
@@ -41,13 +45,15 @@ test("working snapshots survive reload, preserve unknowns, reject stale writers 
     await store.cancelTask(task.id);
     await assert.rejects(() => store.saveWorkingContext(token, task.id, 1, { ...checkpoint, nextStep: "New" }), /no longer/);
     assert.ok("checkpoints" in store.readWorkingContext(token, task.id), "canceled history remains readable without reviving it");
-  } finally { rmSync(root, { recursive: true, force: true }); }
+  } finally { storeToClose?.close(); rmSync(root, { recursive: true, force: true }); }
 });
 
 test("checkpoint views join broadcast/child/continuation lineage, retain independent reports and isolate unrelated work", async () => {
   const root = mkdtempSync(join(tmpdir(), "m9r-working-lineage-"));
+  let storeToClose: ReturnType<typeof createLocalStore> | undefined;
   try {
     const store = createLocalStore(root);
+    storeToClose = store;
     const make = async (to: string, key: string, broadcastId?: string) => (await store.addTask({ from: "you", to, goal: "Draw a house", origin: "human_typed", idempotencyKey: key, ...(broadcastId ? { broadcastId } : {}) })).task;
     const first = await make("codex", "first", "joint"), peer = await make("claude", "peer", "joint"), unrelated = await make("codex", "unrelated");
     const token = (await store.issueIdentity("codex", "codex", "c")).token, peerToken = (await store.issueIdentity("claude", "claude-code", "p")).token;
@@ -94,17 +100,21 @@ test("checkpoint views join broadcast/child/continuation lineage, retain indepen
     const page = workingContextView(contributors, contributors[0]);
     assert.equal(page.checkpoints.length, 4); assert.equal(page.nextOffset, 4);
     assert.equal(workingContextView(contributors, contributors[0], 4).checkpoints.length, 2);
-  } finally { rmSync(root, { recursive: true, force: true }); }
+  } finally { storeToClose?.close(); rmSync(root, { recursive: true, force: true }); }
 });
 
 test("logical handoff survives store reload and never replays the paused receipt", async () => {
   const root = mkdtempSync(join(tmpdir(), "m9r-logical-"));
+  let storeToClose: ReturnType<typeof createLocalStore> | undefined;
   try {
     let store = createLocalStore(root);
+    storeToClose = store;
     const first = (await store.addTask({ from: "you", to: "codex", goal: "Prepare a report", origin: "human_typed", idempotencyKey: "a" })).task;
     await store.prepareLogicalTaskContext(first.id);
     await store.pauseTask(first.id);
+    store.close();
     store = createLocalStore(root);
+    storeToClose = store;
     const next = (await store.addTask({ from: "you", to: "codex", goal: "Only inspect the title", origin: "human_typed", idempotencyKey: "b" })).task;
     const task = (await store.prepareLogicalTaskContext(next.id, first.id))!;
     assert.equal(task.logicalContext?.workId, first.id);
@@ -115,7 +125,7 @@ test("logical handoff survives store reload and never replays the paused receipt
     const third = (await store.addTask({ from: "you", to: "codex", goal: "continue", origin: "human_typed", idempotencyKey: "c" })).task;
     assert.equal(await store.prepareLogicalTaskContext(third.id, first.id, true), undefined, "a consumed handoff cannot be replayed");
     assert.ok(logicalTaskHandoff(task).length < 10000);
-  } finally { rmSync(root, { recursive: true, force: true }); }
+  } finally { storeToClose?.close(); rmSync(root, { recursive: true, force: true }); }
 });
 
 test("paused work is carried only by explicit continuation or redirect wording", () => {

@@ -1,10 +1,10 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, rmSync as removePath } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import { createManagedProviderOwner } from "@/lib/native/managed-provider-owner";
-import { createLocalStore } from "@/lib/native/local-store";
+import { createLocalStore as createLocalStoreBase } from "@/lib/native/local-store";
 import { createM9rMcpServer } from "@/lib/native/mcp-server";
 import { createMultiplayerRuntime } from "@/lib/native/multiplayer-runtime";
 import { createMultiplayerInboxDelivery } from "@/lib/native/multiplayer-inbox-delivery";
@@ -17,6 +17,21 @@ import type {
   ManagedProviderModelApply,
   ManagedProviderTask,
 } from "@/lib/native/managed-provider-contract";
+
+const testStores = new Map<string, ReturnType<typeof createLocalStoreBase>[]>();
+function createLocalStore(root: string, deps?: Parameters<typeof createLocalStoreBase>[1]) {
+  const store = createLocalStoreBase(root, deps);
+  const stores = testStores.get(root) ?? [];
+  stores.push(store);
+  testStores.set(root, stores);
+  return store;
+}
+function rmSync(path: Parameters<typeof removePath>[0], options: Parameters<typeof removePath>[1]) {
+  const root = String(path);
+  for (const store of testStores.get(root) ?? []) store.close();
+  testStores.delete(root);
+  removePath(path, options);
+}
 
 /** A connection whose `send` blocks on a gate the test controls, so a turn can be held "active"
  * long enough to queue a follow-up message and then stop/pause before letting it finish. */

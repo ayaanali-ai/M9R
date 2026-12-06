@@ -147,7 +147,16 @@ async function liveSessions(
 export async function reconcileProviderSessions(
   options: ProviderSessionReconciliationOptions,
 ): Promise<{ healthy: boolean; detail: string; binding?: ConnectionBinding }> {
-  const store = options.store ?? createLocalStore(options.root);
+  if (options.store) return reconcileSessions(options, options.store);
+  const store = createLocalStore(options.root);
+  try { return await reconcileSessions(options, store); }
+  finally { store.close(); }
+}
+
+async function reconcileSessions(
+  options: ProviderSessionReconciliationOptions,
+  store: LocalStore,
+): Promise<{ healthy: boolean; detail: string; binding?: ConnectionBinding }> {
   const observed = await liveSessions(options.providerId, store, options);
   const unique = new Map<string, LiveSessionObservation>();
   for (const session of observed.observations) {

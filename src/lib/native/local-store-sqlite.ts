@@ -16,20 +16,22 @@ import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 
 export interface SqliteStateEngine {
-  /** A plain read of the last committed value, outside any transaction. null if never written. */
+  /** Database-wide revision for the last committed snapshot. */
+  revision(): number;
+  /** A plain read of the stored value, or null if it has never been written. */
   readRaw(): string | null;
   /**
    * Runs `fn` with the current committed value inside a single write transaction (BEGIN IMMEDIATE,
    * which blocks up to busyTimeoutMs for a contending writer, then COMMIT/ROLLBACK). `fn` returns the
-   * next value to persist (or `undefined` to leave the row unchanged and still commit the read) plus a
-   * result to hand back to the caller.
+   * next value to persist (or `undefined` to leave the row unchanged) plus a result. The snapshot
+   * can be read lazily while holding the lock when the caller has no cached value for the revision.
    */
-  transact<T>(fn: (currentRaw: string | null) => { nextRaw?: string; result: T }): T;
+  transact<T>(fn: (revision: number, readRaw: () => string | null) => { nextRaw?: string; result: T }): T;
   close(): void;
 }
 
 function migrateLegacyStateJson(db: InstanceType<typeof DatabaseSync>, statePath: string): void {
-  const row = db.prepare("SELECT value FROM kv WHERE id = 1").get() as { value: string } | undefined;
+  const row = db.prepare("SELECT id FROM kv WHERE id = 1").get();
   if (row || !existsSync(statePath)) return;
   // Seed from the pre-SQLite state.json exactly once, on the first open of a fresh database. The
   // original file is left in place, untouched, as a readable backup -- never deleted or renamed, per
@@ -39,67 +41,72 @@ function migrateLegacyStateJson(db: InstanceType<typeof DatabaseSync>, statePath
   try { legacy = readFileSync(statePath, "utf8"); } catch { return; }
   // Caller holds the initialization write transaction, so two first-open processes cannot both
   // seed different snapshots or race the one-time migration.
-  db.prepare("INSERT INTO kv (id, value) VALUES (1, ?) ON CONFLICT(id) DO NOTHING").run(legacy);
+  db.prepare("INSERT INTO kv (id, value) VALUES (1, ?)").run(legacy);
+  db.exec("UPDATE meta SET rev = rev + 1 WHERE id = 1");
 }
 
 export function createSqliteStateEngine(root: string, options: { busyTimeoutMs: number }): SqliteStateEngine {
-  const dbPath = join(root, "state.db");
-  const openDatabase = () => {
-    const db = new DatabaseSync(dbPath);
-    try {
-      db.exec(`PRAGMA busy_timeout = ${Math.max(0, Math.floor(options.busyTimeoutMs))}`);
-      db.exec("PRAGMA synchronous = NORMAL");
-      return db;
-    } catch (error) {
-      db.close();
-      throw error;
-    }
-  };
-  const db = openDatabase();
+  const db = new DatabaseSync(join(root, "state.db"));
+  let readStatement: ReturnType<DatabaseSync["prepare"]>;
+  let writeStatement: ReturnType<DatabaseSync["prepare"]>;
+  let readRevision: ReturnType<DatabaseSync["prepare"]>;
+  let bumpRevision: ReturnType<DatabaseSync["prepare"]>;
   try {
+    db.exec(`PRAGMA busy_timeout = ${Math.max(0, Math.floor(options.busyTimeoutMs))}`);
     db.exec("PRAGMA journal_mode = WAL");
+    db.exec("PRAGMA synchronous = NORMAL");
     db.exec("BEGIN IMMEDIATE");
     try {
       db.exec("CREATE TABLE IF NOT EXISTS kv (id INTEGER PRIMARY KEY, value TEXT NOT NULL)");
+      db.exec("CREATE TABLE IF NOT EXISTS meta (id INTEGER PRIMARY KEY CHECK (id = 1), rev INTEGER NOT NULL)");
+      db.exec("INSERT OR IGNORE INTO meta (id, rev) VALUES (1, 0)");
       migrateLegacyStateJson(db, join(root, "state.json"));
       db.exec("COMMIT");
     } catch (error) {
       try { db.exec("ROLLBACK"); } catch { /* initialization failed before a transaction was active */ }
       throw error;
     }
-  } finally {
+    readStatement = db.prepare("SELECT value FROM kv WHERE id = 1");
+    writeStatement = db.prepare("INSERT INTO kv (id, value) VALUES (1, ?) ON CONFLICT(id) DO UPDATE SET value = excluded.value");
+    readRevision = db.prepare("SELECT rev FROM meta WHERE id = 1");
+    bumpRevision = db.prepare("UPDATE meta SET rev = rev + 1 WHERE id = 1");
+  } catch (error) {
     db.close();
+    throw error;
+  }
+
+  let closed = false;
+
+  function revision(): number {
+    return (readRevision.get() as { rev: number }).rev;
   }
 
   function readRaw(): string | null {
-    const connection = openDatabase();
-    try {
-      const row = connection.prepare("SELECT value FROM kv WHERE id = 1").get() as { value: string } | undefined;
-      return row?.value ?? null;
-    } finally { connection.close(); }
+    const row = readStatement.get() as { value: string } | undefined;
+    return row?.value ?? null;
   }
 
-  function transact<T>(fn: (currentRaw: string | null) => { nextRaw?: string; result: T }): T {
-    const connection = openDatabase();
+  function transact<T>(fn: (revision: number, readRaw: () => string | null) => { nextRaw?: string; result: T }): T {
+    db.exec("BEGIN IMMEDIATE");
     try {
-      connection.exec("BEGIN IMMEDIATE");
-      const row = connection.prepare("SELECT value FROM kv WHERE id = 1").get() as { value: string } | undefined;
-      const current = row?.value ?? null;
-      const { nextRaw, result } = fn(current);
-      if (nextRaw !== undefined) connection.prepare("INSERT INTO kv (id, value) VALUES (1, ?) ON CONFLICT(id) DO UPDATE SET value = excluded.value").run(nextRaw);
-      connection.exec("COMMIT");
+      const { nextRaw, result } = fn(revision(), readRaw);
+      if (nextRaw !== undefined) {
+        writeStatement.run(nextRaw);
+        bumpRevision.run();
+      }
+      db.exec("COMMIT");
       return result;
     } catch (error) {
-      try { connection.exec("ROLLBACK"); } catch { /* the failed transaction already released its lock */ }
+      try { db.exec("ROLLBACK"); } catch { /* the failed transaction already released its lock */ }
       throw error;
-    } finally {
-      connection.close();
     }
   }
 
   function close(): void {
-    // Connections close after every operation; retain this method for the LocalStore lifecycle contract.
+    if (closed) return;
+    db.close();
+    closed = true;
   }
 
-  return { readRaw, transact, close };
+  return { revision, readRaw, transact, close };
 }

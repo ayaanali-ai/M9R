@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import { createLocalStore, LocalStateCapacityError } from "@/lib/native/local-store";
+import { createSqliteStateEngine } from "@/lib/native/local-store-sqlite";
 
 function tempRoot() {
   return mkdtempSync(join(tmpdir(), "m9r-store-sqlite-"));
@@ -76,6 +77,37 @@ test("sqlite engine still enforces the state-size capacity limit", async () => {
     );
   } finally {
     store.close();
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("SQLite revisions and cached snapshots track committed writes across connections", async () => {
+  const root = tempRoot();
+  const reader = createLocalStore(root);
+  const writer = createLocalStore(root);
+  const engine = createSqliteStateEngine(root, { busyTimeoutMs: 400 });
+  try {
+    const before = reader.revision();
+    assert.deepEqual(reader.snapshot().events, []);
+    await writer.noteEvent("task.created", "first");
+    assert.notEqual(reader.revision(), before);
+    assert.equal(reader.revision(), writer.revision());
+    assert.equal(reader.snapshot().events.at(-1)?.text, "first");
+
+    const committed = engine.revision();
+    engine.transact(() => ({ result: undefined }));
+    assert.throws(() => engine.transact(() => { throw new Error("rollback"); }), /rollback/);
+    assert.equal(engine.revision(), committed);
+    assert.equal(reader.revision(), committed);
+
+    await reader.noteEvent("task.created", "second");
+    assert.notEqual(reader.revision(), committed);
+    assert.equal(reader.snapshot().events.at(-1)?.text, "second");
+    assert.equal(writer.snapshot().events.at(-1)?.text, "second");
+  } finally {
+    engine.close();
+    writer.close();
+    reader.close();
     rmSync(root, { recursive: true, force: true });
   }
 });

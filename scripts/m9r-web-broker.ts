@@ -88,7 +88,7 @@ async function main(): Promise<void> {
       }) as typeof stream.write;
     }
   } catch { /* logging to a file is best-effort; the broker must still start without it */ }
-  const colorStore = createLocalStore(root);
+  const colorStore = createLocalStore(root, { lockWaitMs: 400 });
   const key = loadOrCreateBrokerKey(brokerKeyPath(root));
   const ownerId = process.env.M9R_OWNER_ID?.trim() || "local-machine";
   const authorityStore = createWebAuthorityStore(root);

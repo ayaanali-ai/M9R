@@ -79,10 +79,11 @@ test("owner broadcast, A2A handoffs, and plain result replies keep one window an
 async function fixture(control = false, resolveStageAppForTest?: (root: string, appId: string) => StageAppLaunchSpec,
   readPolicyOverride?: () => ReturnType<typeof readTaskStagePolicy>, fenced = false,
   managerHooks?: { onCloseInputStream?: (streamId: string) => void; processAlive?: (pid: number) => boolean }, cursorMaxLifetimeMsForTest?: number,
-  taskGoal = "Use a stage", launchStageAppForTest?: (app: StageAppLaunchSpec, options?: { windowsHide?: boolean; cwd?: string }) => import("node:child_process").ChildProcess) {
+  taskGoal = "Use a stage", launchStageAppForTest?: (app: StageAppLaunchSpec, options?: { windowsHide?: boolean; cwd?: string }) => import("node:child_process").ChildProcess,
+  storageEngine?: "sqlite" | "file") {
   const root = mkdtempSync(join(tmpdir(), "m9r-task-stage-"));
   setOwnerWorkMode(root, "agents-free"); // legacy-path regression fixture; safe-default coverage is separate
-  const store = createLocalStore(root);
+  const store = createLocalStore(root, { storageEngine });
   const identity = await store.issueIdentity("codex", "codex", "session-one");
   const { task } = await store.addTask({ from: "you", to: "codex", goal: taskGoal, origin: "human_typed", idempotencyKey: "stage-one", targetSession: "session-one" });
   const desktopActions: Array<{ kind: string; x?: number; y?: number }> = [];
@@ -153,7 +154,8 @@ async function fixture(control = false, resolveStageAppForTest?: (root: string, 
     cursorEvents, sayEvents,
     setForegroundWindow: (pid: number, windowId: string) => { foregroundWindow = { pid, windowId }; },
     setVisibleWindows: (windows: TestVisibleWindow[]) => { visibleWindows = windows; },
-    retiredDesktopOpCount: () => retiredDesktopOpCount, creations: () => retiredDesktopOpCount, desktopActions, cleanup: () => rmSync(root, { recursive: true, force: true }) };
+    retiredDesktopOpCount: () => retiredDesktopOpCount, creations: () => retiredDesktopOpCount, desktopActions,
+    cleanup: () => { store.close(); rmSync(root, { recursive: true, force: true }); } };
 }
 
 test("explicit app handle is required and becomes stale after attachment revision or process generation changes", async () => {
@@ -785,7 +787,7 @@ test("a stage operation id makes a replay return its durable receipt without mov
 });
 
 test("same-size atomic state replacement cannot hide a settled operation behind a cached running receipt", async () => {
-  const f = await fixture(true);
+  const f = await fixture(true, undefined, undefined, false, undefined, undefined, undefined, undefined, "file");
   try {
     const operation = { handle: "codex", sessionId: "session-one", taskId: f.task.id,
       operationId: "same-size-receipt", fingerprint: "a".repeat(64) };
@@ -969,8 +971,9 @@ test("revoked identities and different target sessions cannot provision stages",
 test("a stage broker with an unknown identity reports a safe authorization failure without echoing credentials", async () => {
   const f = await fixture();
   const foreignRoot = mkdtempSync(join(tmpdir(), "m9r-stage-other-store-"));
-  const foreignToken = (await createLocalStore(foreignRoot).issueIdentity("codex", "codex", "session-one")).token;
+  const foreignStore = createLocalStore(foreignRoot);
   try {
+    const foreignToken = (await foreignStore.issueIdentity("codex", "codex", "session-one")).token;
     await assert.rejects(f.service.prepare(foreignToken, f.task.id), (error: unknown) => {
       const message = String(error);
       assert.match(message, /M9R could not authorize this desktop action/);
@@ -982,6 +985,7 @@ test("a stage broker with an unknown identity reports a safe authorization failu
     });
     assert.equal(f.creations(), 0);
   } finally {
+    foreignStore.close();
     rmSync(foreignRoot, { recursive: true, force: true });
     f.cleanup();
   }
@@ -1062,7 +1066,8 @@ async function moneyFixture(label: string | undefined, verdict: boolean, manualR
       },
     }),
   });
-  return { root, store, identity, task, service, seen, clicks, nativeOps, setControl: (value: boolean) => { control = value; }, release: () => releaseApproval?.(), cleanup: () => rmSync(root, { recursive: true, force: true }) };
+  return { root, store, identity, task, service, seen, clicks, nativeOps, setControl: (value: boolean) => { control = value; }, release: () => releaseApproval?.(),
+    cleanup: () => { store.close(); rmSync(root, { recursive: true, force: true }); } };
 }
 
 test("a money-like stage click waits for the owner and never executes on deny", async () => {
@@ -1243,8 +1248,7 @@ test("background launch attaches one exact existing app window without presentin
     assert.ok(foreground.appWindowHandle);
     assert.notEqual(foreground.appWindowHandle, result.appWindowHandle);
     assert.deepEqual(f.presentedWindows, []);
-    const state = JSON.parse(readFileSync(join(f.root, "state.json"), "utf8")) as { stageOperations: Array<{ taskId: string; state: string }> };
-    assert.equal(state.stageOperations.find((operation) => operation.taskId === f.task.id)?.state, "applied");
+    assert.equal(result.operationReceipt?.status, "applied");
   } finally { f.cleanup(); }
 });
 
@@ -1287,8 +1291,7 @@ test("background launch selects the most recently active matching window when se
     assert.deepEqual(registry.stages.find((stage) => stage.anchor?.windowId === "790")?.anchor, { pid: 322, windowId: "790", processGeneration: "0000000000000001" }, "the matching foreground window is selected without taking focus");
     assert.equal(Boolean(f.store.getTask(f.task.id)?.stageTiming?.some((event) => event.phase === "launch-discovery")), false,
       "window selection completes before process launch or new-window polling");
-    const state = JSON.parse(readFileSync(join(f.root, "state.json"), "utf8")) as { stageOperations: Array<{ taskId: string }> };
-    assert.equal(state.stageOperations.some((operation) => operation.taskId === f.task.id), true,
+    assert.equal(selected.operationReceipt?.status, "applied",
       "the selected target is recorded as a completed operation");
   } finally { f.cleanup(); }
 });
@@ -1333,8 +1336,7 @@ test("explicit background selection refuses before process start when no exact e
     assert.deepEqual(f.presentedWindows, [], "a missing background target must not be presented or launched");
     assert.equal(Boolean(f.store.getTask(f.task.id)?.stageTiming?.some((event) => event.phase === "launch-discovery")), false,
       "a missing target must be reported before process launch or new-window polling");
-    const state = JSON.parse(readFileSync(join(f.root, "state.json"), "utf8")) as { stageOperations: Array<{ taskId: string }> };
-    assert.equal(state.stageOperations.some((operation) => operation.taskId === f.task.id), false,
+    assert.equal(f.store.mostRecentlyActiveTaskId("codex", "session-one", [f.task.id]), undefined,
       "a pre-dispatch target refusal releases its receipt instead of leaving an uncertain operation");
   } finally { f.cleanup(); }
 });

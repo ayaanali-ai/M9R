@@ -1312,10 +1312,19 @@ export function createTaskDesktopStageService(input: {
       if (streamSignal?.aborted) streamAborted();
       else streamSignal?.addEventListener("abort", streamAborted, { once: true });
       activeInputs.set(name, { controller, taskId, ownerKey: cursorIdentityKey(identity) });
+      let lastAuthorizedRevision: number | undefined;
       const cancellationPoll = setInterval(() => {
         try {
-          authorize(token, taskId, mode);
-          if (!readPolicy().controlHandles?.includes(normalizeHandle(identity.handle))) controller.abort(new Error("Desktop control revoked."));
+          const revision = input.store.revision();
+          if (revision === undefined || revision !== lastAuthorizedRevision) {
+            authorize(token, taskId, mode);
+            lastAuthorizedRevision = revision;
+          }
+          // The owner can edit stage permissions independently of the local store.
+          const policy = readPolicy();
+          const handle = normalizeHandle(identity.handle);
+          if (!policy.handles.includes(handle)) throw new StageAuthorizationError("The owner has not enabled task stages for this agent.");
+          if (!policy.controlHandles?.includes(handle)) controller.abort(new Error("Desktop control revoked."));
         } catch (error) { controller.abort(error); }
       }, 50);
       cancellationPoll.unref();

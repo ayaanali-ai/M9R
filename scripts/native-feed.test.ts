@@ -6,6 +6,7 @@ import test from "node:test";
 import { buildFeed, feedBody, lastTurnState, type Feed, type FeedInput, type SessionProbe } from "../src/lib/native/feed-core";
 import { feedPass, runFeed, writeWebActivity, WEB_ACTIVITY_FILE } from "../src/lib/native/feed-writer";
 import { createLocalStore } from "../src/lib/native/local-store";
+import { createSqliteStateEngine } from "../src/lib/native/local-store-sqlite";
 import type { Task } from "../src/lib/native/inbox-core";
 
 const NOW = new Date("2026-09-20T12:00:00Z");
@@ -150,8 +151,10 @@ test("KNOWN GAP (Package 2): a still-open uncertain delivery re-pings if the fee
 test("the writer writes an atomic feed and preserves corrupt state without inventing an empty roster", async () => {
   const root = mkdtempSync(join(tmpdir(), "m9r-feed-"));
   const store = createLocalStore(root);
-  await store.registerEndpoint({ provider: "codex", sessionId: S1, cwd: "C:/p" });
-  await store.addTask({ from: "claude", to: "codex", goal: "Review lease.ts", origin: "agent_initiated", idempotencyKey: "a" });
+  try {
+    await store.registerEndpoint({ provider: "codex", sessionId: S1, cwd: "C:/p" });
+    await store.addTask({ from: "claude", to: "codex", goal: "Review lease.ts", origin: "agent_initiated", idempotencyKey: "a" });
+  } finally { store.close(); }
   const deps = { now: () => NOW, claudeSessions: () => [], liveness: async () => ({ [S1]: "live" as const }), readRolloutTail: () => JSON.stringify({ payload: { type: "task_started" } }) };
   const written: Feed[] = [];
   const feed = await runFeed({ root, deps, onWrite: (f) => written.push(f) });
@@ -162,9 +165,13 @@ test("the writer writes an atomic feed and preserves corrupt state without inven
   assert.deepEqual(readdirSync(root).filter((f) => f.includes(".tmp-")), [], "no temp file is left behind");
   assert.equal(await runFeed({ root, deps }), null, "unchanged: no rewrite, so the overlay is not woken");
 
-  writeFileSync(join(root, "state.json"), "{ this is not json", "utf8");
-  await assert.rejects(feedPass(root, deps, {}), /original file was preserved/);
-  assert.equal(readFileSync(join(root, "state.json"), "utf8"), "{ this is not json");
+  const engine = createSqliteStateEngine(root, { busyTimeoutMs: 400 });
+  const invalid = "{ this is not json";
+  try {
+    engine.transact(() => ({ nextRaw: invalid, result: undefined }));
+    await assert.rejects(feedPass(root, deps, {}), /committed row was preserved/);
+    assert.equal(engine.readRaw(), invalid);
+  } finally { engine.close(); }
   assert.ok(JSON.parse(readFileSync(join(root, "feed.json"), "utf8")).version === 1);
 });
 
@@ -248,7 +255,8 @@ test("only one feed watcher may run: a live holder blocks a second, a dead one i
 test("a failed refresh cannot keep reporting the previous working probe", async () => {
   const root = mkdtempSync(join(tmpdir(), "m9r-feed-refresh-"));
   const store = createLocalStore(root);
-  await store.registerEndpoint({ provider: "codex", sessionId: S1, cwd: "C:/p" });
+  try { await store.registerEndpoint({ provider: "codex", sessionId: S1, cwd: "C:/p" }); }
+  finally { store.close(); }
   const controller = new AbortController();
   const seen: Feed[] = [];
   let refreshes = 0;

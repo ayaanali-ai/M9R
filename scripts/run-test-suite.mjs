@@ -47,9 +47,8 @@ if (!files.length) throw new Error(`No test files selected for ${suite}.`);
 if (suite === "all") requireNativeReleaseCoverage(files);
 
 // All named suites use bounded process-isolated batching, like the release gate.
-// This file contains a wall-clock ACK benchmark. Keep it in the release gate,
-// but run it alone so unrelated test workers do not distort its latency sample.
-const isolatedPerformanceFiles = new Set(["owner-pipe.test.ts"]);
+// Run latency benchmarks alone so unrelated test workers do not distort their samples.
+const isolatedPerformanceFiles = new Set(["owner-pipe.test.ts", "local-store-perf.test.ts"]);
 const batches = splitTestFilesIntoBatches(files, { isolateFiles: [...isolatedPerformanceFiles] });
 const started = performance.now();
 let failedBatches = 0;

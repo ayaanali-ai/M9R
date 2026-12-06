@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, rmSync as removePath, writeFileSync } from "node:fs";
 import { execFileSync } from "node:child_process";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -7,10 +7,25 @@ import test from "node:test";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { renderInboxInjection } from "@/lib/native/inbox-core";
-import { createLocalStore } from "@/lib/native/local-store";
+import { createLocalStore as createLocalStoreBase } from "@/lib/native/local-store";
 import { createM9rMcpServer } from "@/lib/native/mcp-server";
 import { handleHookEvent } from "@/lib/native/hook-handler";
 import type { WebBrokerClient } from "@/lib/native/web-broker-client";
+
+const testStores = new Map<string, ReturnType<typeof createLocalStoreBase>[]>();
+function createLocalStore(root: string, deps?: Parameters<typeof createLocalStoreBase>[1]) {
+  const store = createLocalStoreBase(root, deps);
+  const stores = testStores.get(root) ?? [];
+  stores.push(store);
+  testStores.set(root, stores);
+  return store;
+}
+function rmSync(path: Parameters<typeof removePath>[0], options: Parameters<typeof removePath>[1]) {
+  const root = String(path);
+  for (const store of testStores.get(root) ?? []) store.close();
+  testStores.delete(root);
+  removePath(path, options);
+}
 
 test("managed agents discover broker teammates without legacy endpoint heartbeats", async () => {
   const t = await setup({ web: { listRoomAgents: async () => ["claude", "codex"] } });

@@ -122,7 +122,7 @@ async function fixture() {
     setNow: (value: number) => { clockMs = value; },
     call: async (name: string, input: Record<string, unknown>) => (await handlers.get(name)!(input)).structuredContent,
     callRaw: async (name: string, input: Record<string, unknown>) => handlers.get(name)!(input),
-    close: () => rmSync(root, { recursive: true, force: true }) };
+    close: () => { store.close(); rmSync(root, { recursive: true, force: true }); } };
 }
 
 test("compact observations reconstruct complete element details and preserve differing evidence", () => {
@@ -197,6 +197,7 @@ test("isolated-browser tools remain unregistered even if the retired opt-in vari
   } finally {
     if (priorOptIn === undefined) delete process.env.M9R_ENABLE_ISOLATED_BROWSER;
     else process.env.M9R_ENABLE_ISOLATED_BROWSER = priorOptIn;
+    store.close();
     rmSync(root, { recursive: true, force: true });
   }
 });

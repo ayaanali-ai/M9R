@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import test from "node:test";
 import { createLocalStore } from "@/lib/native/local-store";
@@ -12,9 +12,10 @@ test("stale queued, sending, and deferred work is permanently retired with histo
   mkdirSync(fixture, { recursive: true });
   const root = mkdtempSync(join(fixture, "m9r-retire-"));
   let clock = new Date("2026-10-01T12:00:00Z");
+  const store = createLocalStore(root, { now: () => clock });
+  let restarted: ReturnType<typeof createLocalStore> | undefined;
   try {
-    const store = createLocalStore(root, { now: () => clock });
-    const tasks = [];
+    const tasks: Task[] = [];
     for (const [index, state] of (["deferred", "sending", "queued"] as const).entries()) {
       const { task } = await store.addTask({ from: "you", to: "codex", goal: `request ${index}`, origin: "human_typed", idempotencyKey: `retire-${index}` });
       await store.setDelivery(task.id, { state });
@@ -22,15 +23,12 @@ test("stale queued, sending, and deferred work is permanently retired with histo
     }
     clock = new Date(clock.getTime() + 120_000);
     assert.equal(await store.retireStaleTasks(60_000), 3);
-    const statePath = join(root, "state.json");
-    const marker = new Date("2026-01-01T00:00:00Z");
-    utimesSync(statePath, marker, marker);
-    const before = statSync(statePath).mtimeMs;
+    const before = store.revision();
     assert.equal(await store.retireStaleTasks(60_000), 0);
-    assert.equal(statSync(statePath).mtimeMs, before, "no-op retirement leaves the state file untouched");
-    const restarted = createLocalStore(root, { now: () => clock });
+    assert.equal(store.revision(), before, "no-op retirement leaves the committed revision unchanged");
+    restarted = createLocalStore(root, { now: () => clock });
     for (const previous of tasks) {
-      const task = restarted.getTask(previous.id)!;
+      const task: Task = restarted.getTask(previous.id)!;
       assert.ok(task.retiredAt);
       assert.equal(stateLabel(task), "retired from live delivery; history retained");
       assert.deepEqual(task.delivery, previous.delivery);
@@ -49,7 +47,7 @@ test("stale queued, sending, and deferred work is permanently retired with histo
     }
     assert.equal(renderInboxInjection(restarted.snapshot().tasks, 0, { now: clock.getTime(), maxAgeMs: Infinity }).includedIds.length, 0);
     assert.equal(restarted.snapshot().tasks.length, 3);
-  } finally { rmSync(root, { recursive: true, force: true }); }
+  } finally { restarted?.close(); store.close(); rmSync(root, { recursive: true, force: true }); }
 });
 
 test("a task already paused, retryable, failed, or canceled when it ages out keeps its own receipt state", async () => {
@@ -57,8 +55,8 @@ test("a task already paused, retryable, failed, or canceled when it ages out kee
   mkdirSync(fixture, { recursive: true });
   const root = mkdtempSync(join(fixture, "m9r-retire-terminal-"));
   let clock = new Date("2026-10-01T12:00:00Z");
+  const store = createLocalStore(root, { now: () => clock });
   try {
-    const store = createLocalStore(root, { now: () => clock });
     const { task: pausedTask } = await store.addTask({ from: "you", to: "codex", goal: "paused work", origin: "human_typed", idempotencyKey: "retire-paused" });
     await store.pauseTask(pausedTask.id);
     const { task: failedTask } = await store.addTask({ from: "you", to: "codex", goal: "failed work", origin: "human_typed", idempotencyKey: "retire-failed" });
@@ -67,7 +65,7 @@ test("a task already paused, retryable, failed, or canceled when it ages out kee
     assert.equal(await store.retireStaleTasks(60_000), 2);
     assert.equal(store.getTask(pausedTask.id)?.receipt?.state, "paused");
     assert.equal(store.getTask(failedTask.id)?.receipt?.state, "failed");
-  } finally { rmSync(root, { recursive: true, force: true }); }
+  } finally { store.close(); rmSync(root, { recursive: true, force: true }); }
 });
 
 test("retiring a task drops its raw stageTiming detail but keeps the aggregate summary", async () => {
@@ -81,8 +79,8 @@ test("retiring a task drops its raw stageTiming detail but keeps the aggregate s
   mkdirSync(fixture, { recursive: true });
   const root = mkdtempSync(join(fixture, "m9r-retire-stagetiming-"));
   let clock = new Date("2026-10-01T12:00:00Z");
+  const store = createLocalStore(root, { now: () => clock });
   try {
-    const store = createLocalStore(root, { now: () => clock });
     const { task } = await store.addTask({ from: "you", to: "codex", goal: "draw a shape", origin: "human_typed", idempotencyKey: "retire-stagetiming" });
     await store.setDelivery(task.id, { state: "deferred" });
     const at = clock.toISOString();
@@ -99,7 +97,7 @@ test("retiring a task drops its raw stageTiming detail but keeps the aggregate s
     const retired = store.getTask(task.id)!;
     assert.deepEqual(retired.stageTiming, [], "raw per-event detail is dropped on retirement");
     assert.deepEqual(retired.stageTimingSummary, summaryBefore, "the aggregate summary survives retirement unchanged");
-  } finally { rmSync(root, { recursive: true, force: true }); }
+  } finally { store.close(); rmSync(root, { recursive: true, force: true }); }
 });
 
 test("a completed task's raw stageTiming is trimmed once it ages out, without being retired", async () => {
@@ -112,8 +110,8 @@ test("a completed task's raw stageTiming is trimmed once it ages out, without be
   mkdirSync(fixture, { recursive: true });
   const root = mkdtempSync(join(fixture, "m9r-retire-completed-"));
   let clock = new Date("2026-10-01T12:00:00Z");
+  const store = createLocalStore(root, { now: () => clock });
   try {
-    const store = createLocalStore(root, { now: () => clock });
     const { task } = await store.addTask({ from: "you", to: "codex", goal: "finish a thing", origin: "human_typed", idempotencyKey: "retire-completed" });
     const at = clock.toISOString();
     store.recordStageTiming(task.id, { phase: "action", startedAt: at, endedAt: at, durationMs: 5, status: "ok" });
@@ -132,7 +130,7 @@ test("a completed task's raw stageTiming is trimmed once it ages out, without be
     assert.deepEqual(trimmed.stageTimingSummary, summaryBefore, "the aggregate summary survives unchanged");
     assert.equal(trimmed.retiredAt, undefined, "a completed task was never retired from live delivery, so retiredAt stays unset");
     assert.equal(trimmed.resultSummary, "done", "the completed result itself is untouched");
-  } finally { rmSync(root, { recursive: true, force: true }); }
+  } finally { store.close(); rmSync(root, { recursive: true, force: true }); }
 });
 
 test("a task retired before this cleanup existed gets its stale stageTiming caught up too", async () => {
@@ -147,8 +145,9 @@ test("a task retired before this cleanup existed gets its stale stageTiming caug
   mkdirSync(fixture, { recursive: true });
   const root = mkdtempSync(join(fixture, "m9r-retire-catchup-"));
   const clock = new Date("2026-10-01T12:00:00Z");
+  const store = createLocalStore(root, { now: () => clock, storageEngine: "file" });
+  let reopened: ReturnType<typeof createLocalStore> | undefined;
   try {
-    const store = createLocalStore(root, { now: () => clock });
     const { task } = await store.addTask({ from: "you", to: "codex", goal: "already retired", origin: "human_typed", idempotencyKey: "retire-catchup" });
     const at = clock.toISOString();
     store.recordStageTiming(task.id, { phase: "action", startedAt: at, endedAt: at, durationMs: 5, status: "ok" });
@@ -161,12 +160,12 @@ test("a task retired before this cleanup existed gets its stale stageTiming caug
     stored.retiredAt = at;
     writeFileSync(statePath, JSON.stringify(state));
 
-    const reopened = createLocalStore(root, { now: () => clock });
+    reopened = createLocalStore(root, { now: () => clock });
     assert.ok((reopened.getTask(task.id)!.stageTiming?.length ?? 0) > 0, "confirms the simulated pre-fix leftover actually loaded");
 
     assert.equal(await reopened.retireStaleTasks(60_000), 1, "the catch-up pass must report the cleanup it performed");
     assert.deepEqual(reopened.getTask(task.id)!.stageTiming, []);
-  } finally { rmSync(root, { recursive: true, force: true }); }
+  } finally { reopened?.close(); store.close(); rmSync(root, { recursive: true, force: true }); }
 });
 
 test("invalid and future task timestamps never enter the generic inbox", () => {
