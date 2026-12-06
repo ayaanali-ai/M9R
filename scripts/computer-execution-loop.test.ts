@@ -18,6 +18,7 @@ type Payload = { target: ComputerUseTarget; result: ComputerUseResult; observati
 }; program?: { value: unknown }; imageEvidence?: Array<{ imageIndex: number; call: number; source: string; revision: string }>;
   imageDelivery?: { delivered: number; omitted: number }; content?: unknown };
 type Handler = (input: Record<string, unknown>) => Promise<{ structuredContent: Payload; content?: { type: string }[] }>;
+const appWindowHandle = "10c9f8a7-b654-4321-89ab-000000000001";
 const ref = `e${"a".repeat(24)}_1`;
 
 async function fixture() {
@@ -141,7 +142,7 @@ test("selection verification distinguishes present, selected, and unknown withou
   const f = await fixture(); try {
     for (const state of [undefined, false, true]) {
       f.setSelected(state);
-      const observed = await f.call("m9r_computer_observe", { target: "app-window" });
+      const observed = await f.call("m9r_computer_observe", { target: "app-window", appWindowHandle });
       const structure = observed.observation.structure as unknown as { elementDetails: string; elements: Array<{ ref: string }> };
       assert.match(structure.elementDetails, /observation.controls/);
       assert.ok(structure.elements.every((element: { ref: string }) =>
@@ -157,7 +158,7 @@ test("selection verification distinguishes present, selected, and unknown withou
 
 test("computer observations label UIA/OCR text and pixels as untrusted evidence", async () => {
   const f = await fixture(); try {
-    const observed = await f.call("m9r_computer_observe", { target: "app-window" });
+    const observed = await f.call("m9r_computer_observe", { target: "app-window", appWindowHandle });
     const boundary = observed.observation.trustBoundary as { trust?: string; instructionAuthority?: string };
     assert.equal(boundary.trust, "untrusted-observation");
     assert.equal(boundary.instructionAuthority, "none");
@@ -168,7 +169,7 @@ test("the broker blocks an injected Submit button despite model-provided intent"
   const f = await fixture(); try {
     f.setObservedLabel("Submit");
     f.setOwnerGoal("Play the video and report its title");
-    const observed = await f.call("m9r_computer_observe", { target: "app-window" });
+    const observed = await f.call("m9r_computer_observe", { target: "app-window", appWindowHandle });
     const result = await f.call("m9r_computer_action", { action: {
       ...click(observed.target, "injected-submit", observed.observation.controls[0]!.ref),
       intent: { mode: "submit", allowAdvance: true, allowSubmit: true },
@@ -208,7 +209,7 @@ function click(target: ComputerUseTarget, operationId = "click-one", elementRef 
 
 test("subtree inspection remains revision-qualified and missing partial evidence stays unknown", async () => {
   const f = await fixture(); try {
-    const observed = await f.call("m9r_computer_observe", { target: "app-window" });
+    const observed = await f.call("m9r_computer_observe", { target: "app-window", appWindowHandle });
     const before = f.calls.length;
     const inspected = await f.call("m9r_computer_inspect", { targetId: observed.target.targetId, targetRevision: observed.target.revision,
       rootRef: observed.observation.controls[0]!.ref, query: "Action", limit: 1 });
@@ -221,7 +222,7 @@ test("subtree inspection remains revision-qualified and missing partial evidence
 test("unlabeled controls qualify for the same-capture visual fallback even when the tree is complete", async () => {
   const f = await fixture(); try {
     f.setUnlabeled();
-    const observed = await f.call("m9r_computer_observe", { target: "app-window" });
+    const observed = await f.call("m9r_computer_observe", { target: "app-window", appWindowHandle });
     assert.equal(observed.target.capabilities.includes("input.click.point"), true);
     assert.ok((observed.observation as unknown as { capture: unknown }).capture);
     assert.equal(f.calls.length, 1, "the accessibility capture already contained the needed frame");
@@ -232,7 +233,7 @@ test("desktop observation exposes only the bounded scroll-coverage contract", as
   const f = await fixture(); try {
     f.setCoverage({ scope: "window", visibleViewport: "observed", scrollability: "indicated", offscreenContent: "possible",
       min: 0, max: 99, currentValue: "must-not-leak" });
-    const observed = await f.call("m9r_computer_observe", { target: "app-window" });
+    const observed = await f.call("m9r_computer_observe", { target: "app-window", appWindowHandle });
     assert.deepEqual((observed.observation as unknown as { structure: { coverage: unknown } }).structure.coverage,
       { scope: "window", visibleViewport: "observed", scrollability: "indicated", offscreenContent: "possible" });
     assert.equal(JSON.stringify(observed.observation).includes("must-not-leak"), false);
@@ -246,7 +247,7 @@ test("computer-use observation preserves absolute window bounds separately from 
       rect: { x: 120, y: 20, width: 800, height: 600 },
       screenRect: { x: -1800, y: 60, width: 800, height: 600 },
       elements: [] }]);
-    const observed = await f.call("m9r_computer_observe", { target: "app-window" });
+    const observed = await f.call("m9r_computer_observe", { target: "app-window", appWindowHandle });
     const windows = (observed.observation.structure as unknown as { windows: Array<Record<string, unknown>> }).windows;
     assert.deepEqual(windows[0]?.rect, { x: 120, y: 20, width: 800, height: 600 });
     assert.deepEqual(windows[0]?.screenRect, { x: -1800, y: 60, width: 800, height: 600 });
@@ -257,7 +258,7 @@ test("computer-use observation preserves absolute window bounds separately from 
 test("app observation exposes its absolute screen frame for later generic window placement", async () => {
   const f = await fixture(); try {
     f.setStructureScreenRect({ x: -1200, y: 40, width: 900, height: 700 });
-    const observed = await f.call("m9r_computer_observe", { target: "app-window" });
+    const observed = await f.call("m9r_computer_observe", { target: "app-window", appWindowHandle });
     assert.deepEqual((observed.observation.structure as unknown as { screenRect: unknown }).screenRect,
       { x: -1200, y: 40, width: 900, height: 700 });
   } finally { f.close(); }
@@ -266,7 +267,7 @@ test("app observation exposes its absolute screen frame for later generic window
 test("computer-use resize result carries the requested and actual native frame", async () => {
   const f = await fixture(); try {
     f.setStructureScreenRect({ x: 100, y: 50, width: 700, height: 500 });
-    const observed = await f.call("m9r_computer_observe", { target: "app-window" });
+    const observed = await f.call("m9r_computer_observe", { target: "app-window", appWindowHandle });
     const requested = { x: 120, y: 70, width: 1, height: 1 };
     const actual = { x: 120, y: 70, width: 320, height: 200 };
     f.setWindowFrameOutcome({ requested, actual, verified: false });
@@ -280,7 +281,7 @@ test("computer-use resize result carries the requested and actual native frame",
 
 test("post-action pixel captures are paired with a fresh accessibility structure read", async () => {
   const f = await fixture(); try {
-    const observed = await f.call("m9r_computer_observe", { target: "app-window" });
+    const observed = await f.call("m9r_computer_observe", { target: "app-window", appWindowHandle });
     const structureReadsBefore = f.calls.filter((call) => call.kind === "read_structure").length;
     const result = await f.call("m9r_computer_action", { action: click(observed.target, "post-action-uia-refresh", observed.observation.controls[0]!.ref) });
 
@@ -295,7 +296,7 @@ test("post-action pixel captures are paired with a fresh accessibility structure
 
 test("a stale element reference rebases only to the same unique enabled control in the same window", async () => {
   const f = await fixture(); try {
-    const observed = await f.call("m9r_computer_observe", { target: "app-window" });
+    const observed = await f.call("m9r_computer_observe", { target: "app-window", appWindowHandle });
     const refreshed = await f.call("m9r_computer_action", { action: { kind: "observe", operationId: "stable-control-refresh",
       targetId: observed.target.targetId, targetRevision: observed.target.revision } });
     assert.notEqual(refreshed.target.revision, observed.target.revision);
@@ -312,7 +313,7 @@ test("a stale element reference rebases only to the same unique enabled control 
 
 test("a button that remains enabled after dispatch allows the next action using the refreshed revision", async () => {
   const f = await fixture(); try {
-    const observed = await f.call("m9r_computer_observe", { target: "app-window" });
+    const observed = await f.call("m9r_computer_observe", { target: "app-window", appWindowHandle });
     const first = await f.call("m9r_computer_action", { action: {
       ...click(observed.target, "button-review-first", observed.observation.controls[0]!.ref), postcondition: undefined,
     } });
@@ -329,7 +330,7 @@ test("a button that remains enabled after dispatch allows the next action using 
 
 test("a button click still requires review if the control becomes disabled", async () => {
   const f = await fixture(); try {
-    const observed = await f.call("m9r_computer_observe", { target: "app-window" });
+    const observed = await f.call("m9r_computer_observe", { target: "app-window", appWindowHandle });
     f.disableControl();
     const result = await f.call("m9r_computer_action", { action: click(observed.target, "button-review-disabled", observed.observation.controls[0]!.ref) });
     assert.equal(result.result.dispatchStatus, "dispatched");
@@ -340,7 +341,7 @@ test("a button click still requires review if the control becomes disabled", asy
 test("a button click still enforces an explicit effect postcondition", async () => {
   const f = await fixture(); try {
     f.setSelected(false);
-    const observed = await f.call("m9r_computer_observe", { target: "app-window" });
+    const observed = await f.call("m9r_computer_observe", { target: "app-window", appWindowHandle });
     const result = await f.call("m9r_computer_action", { action: {
       ...click(observed.target, "button-review-mismatch", observed.observation.controls[0]!.ref),
       postcondition: { kind: "accessible-control-selected", label: "Action", selected: true },
@@ -352,7 +353,7 @@ test("a button click still enforces an explicit effect postcondition", async () 
 
 test("an unsupported optional postcondition is reported as observed when dispatch and fresh state are available", async () => {
   const f = await fixture(); try {
-    const observed = await f.call("m9r_computer_observe", { target: "app-window" });
+    const observed = await f.call("m9r_computer_observe", { target: "app-window", appWindowHandle });
     const result = await f.call("m9r_computer_action", { action: {
       ...click(observed.target, "unsupported-proof-format", observed.observation.controls[0]!.ref),
       postcondition: { kind: "visible-text-contains", text: "a browser-only text observation" },
@@ -368,7 +369,7 @@ test("ordinary text field and toggle clicks continue from a fresh non-contradict
     await t.test(`${role} (${action})`, async () => {
       const f = await fixture(); try {
         f.setControlType(role, [action]);
-        const observed = await f.call("m9r_computer_observe", { target: "app-window" });
+        const observed = await f.call("m9r_computer_observe", { target: "app-window", appWindowHandle });
         const clickResult = await f.call("m9r_computer_action", { action: click(observed.target, "review-gate-click", observed.observation.controls[0]!.ref) });
         assert.equal(clickResult.result.dispatchStatus, "dispatched");
         assert.equal(clickResult.result.effectStatus, "observed");
@@ -384,7 +385,7 @@ test("ordinary text field and toggle clicks continue from a fresh non-contradict
 
 test("ordinary input calls stop after repeated refusals and resume only after a verified replan", async () => {
   const f = await fixture(); try {
-    const observed = await f.call("m9r_computer_observe", { target: "app-window" });
+    const observed = await f.call("m9r_computer_observe", { target: "app-window", appWindowHandle });
     f.setFailure("before");
     let last = observed.target;
     for (let attempt = 1; attempt <= 3; attempt++) {
@@ -412,20 +413,20 @@ test("ordinary input calls stop after repeated refusals and resume only after a 
 test("a fresh non-contradictory observation clears verification failures while a concrete mismatch keeps the review latch", async () => {
   const f = await fixture(); try {
     f.setSelected(false);
-    const observed = await f.call("m9r_computer_observe", { target: "app-window" });
+    const observed = await f.call("m9r_computer_observe", { target: "app-window", appWindowHandle });
     const mismatched = await f.call("m9r_computer_action", { action: {
       ...click(observed.target, "mismatch-before-recovery", observed.observation.controls[0]!.ref),
       postcondition: { kind: "accessible-control-selected", label: "Action", selected: true },
     } });
     assert.equal(mismatched.result.effectStatus, "mismatch");
 
-    const stillContradictory = await f.call("m9r_computer_observe", { target: "app-window" });
+    const stillContradictory = await f.call("m9r_computer_observe", { target: "app-window", appWindowHandle });
     const blocked = await f.call("m9r_computer_action", { action: click(stillContradictory.target, "mismatch-still-blocks", stillContradictory.observation.controls[0]!.ref) });
     assert.equal(blocked.result.dispatchStatus, "not-dispatched");
     assert.equal(blocked.result.error?.code, "post-action-review-required");
 
     f.setSelected(true);
-    const recovered = await f.call("m9r_computer_observe", { target: "app-window" });
+    const recovered = await f.call("m9r_computer_observe", { target: "app-window", appWindowHandle });
     const resumed = await f.call("m9r_computer_action", { action: click(recovered.target, "clean-observation-resumes", recovered.observation.controls[0]!.ref) });
     assert.equal(resumed.result.dispatchStatus, "dispatched");
     assert.equal(resumed.result.error, undefined);
@@ -435,7 +436,7 @@ test("a fresh non-contradictory observation clears verification failures while a
 test("popup field clicks select the owned modal and allow subsequent popup text insertion", async () => {
   const f = await fixture(); try {
     f.showPopup();
-    const observed = await f.call("m9r_computer_observe", { target: "app-window" });
+    const observed = await f.call("m9r_computer_observe", { target: "app-window", appWindowHandle });
     const selected = await f.call("m9r_computer_action", { action: {
       kind: "click", operationId: "save-dialog-field", targetId: observed.target.targetId, targetRevision: observed.target.revision,
       locator: { kind: "point", x: 46, y: 18, coordinateSpace: "target-local" }, targetPopup: true,
@@ -462,7 +463,7 @@ test("popup field clicks select the owned modal and allow subsequent popup text 
 
 test("capability refusal reports only alternatives observed on the same stable control or target", async () => {
   const f = await fixture(); try {
-    const observed = await f.call("m9r_computer_observe", { target: "app-window" });
+    const observed = await f.call("m9r_computer_observe", { target: "app-window", appWindowHandle });
     const callsBefore = f.actionsSent.length;
     const refused = await f.callRaw("m9r_computer_action", { action: {
       kind: "text", mode: "replace", text: "replacement", operationId: "unsupported-replace",
@@ -480,7 +481,7 @@ test("capability refusal reports only alternatives observed on the same stable c
 test("popup-local fallback pixels are never reused as a fresh app observation", async () => {
   const f = await fixture(); try {
     f.showPopup();
-    const observed = await f.call("m9r_computer_observe", { target: "app-window" });
+    const observed = await f.call("m9r_computer_observe", { target: "app-window", appWindowHandle });
     const structureReadsBefore = f.calls.filter((call) => call.kind === "read_structure").length;
     f.setPopupCaptureFallback();
     const result = await f.call("m9r_computer_action", { action: {
@@ -502,10 +503,10 @@ test("program observations return bounded image attachments and keep bytes out o
   const f = await fixture(); try {
     f.showPopup();
     const { content, structuredContent } = await f.callRaw("m9r_computer_program", { code: `
-      const first = await m9r.observe({ target: "app-window", representation: "visual" });
+      const first = await m9r.observe({ target: "app-window", appWindowHandle: "${appWindowHandle}", representation: "visual" });
       await m9r.sleep(0);
-      const second = await m9r.observe({ target: "app-window", representation: "visual" });
-      await m9r.observe({ target: "app-window", representation: "visual" });
+      const second = await m9r.observe({ target: "app-window", appWindowHandle: "${appWindowHandle}", representation: "visual" });
+      await m9r.observe({ target: "app-window", appWindowHandle: "${appWindowHandle}", representation: "visual" });
       return { first, second };
     ` });
     assert.equal(content?.filter((block) => block.type === "image").length, 4);
@@ -521,7 +522,7 @@ test("program observations return bounded image attachments and keep bytes out o
 test("a visual action reuses its returned read-back image and a program delivers it", async () => {
   const f = await fixture(); try {
     const { content, structuredContent } = await f.callRaw("m9r_computer_program", { code: `
-      const observed = await m9r.observe({target: "app-window", representation: "visual"});
+      const observed = await m9r.observe({target: "app-window", appWindowHandle: "${appWindowHandle}", representation: "visual"});
       const outcome = await m9r.act({ kind: "click", operationId: "program-pixel-click",
         targetId: observed.target.targetId, targetRevision: observed.target.revision,
         locator: { kind: "point", x: 46, y: 18, coordinateSpace: "target-local" } });
@@ -543,7 +544,7 @@ test("retired browser targets fail explicitly instead of waiting for an extensio
 
 test("partial desktop evidence uses its same-capture fallback and recoverable pointer refusals release claims", async () => {
   const f = await fixture(); try {
-    const observed = await f.call("m9r_computer_observe", { target: "app-window" });
+    const observed = await f.call("m9r_computer_observe", { target: "app-window", appWindowHandle });
     const element = observed.observation.controls[0]!;
     const action = click(observed.target, "desktop-click", element.ref);
     f.setFailure("before");
@@ -554,7 +555,7 @@ test("partial desktop evidence uses its same-capture fallback and recoverable po
     assert.match(refusedActionEvidence?.detail ?? "", /computer-use: dispatch=not-dispatched; effect=not-checked/,
       "a refused computer-use action must be recorded so a later completion cannot hide it");
     f.setFailure("none");
-    const fresh = await f.call("m9r_computer_observe", { target: "app-window" });
+    const fresh = await f.call("m9r_computer_observe", { target: "app-window", appWindowHandle });
     const success = await f.call("m9r_computer_action", { action: click(fresh.target, "desktop-click", fresh.observation.controls[0]!.ref) });
     assert.equal(success.result.dispatchStatus, "dispatched");
     assert.equal(f.calls.some((call) => call.kind === "window_status" || call.kind === "capture"), false, "no duplicate lifecycle/screenshot probe");
@@ -565,7 +566,7 @@ test("partial desktop evidence uses its same-capture fallback and recoverable po
 test("desktop actions with complete structure return a semantic change summary and attach requested pixels", async () => {
   const f = await fixture(); try {
     f.setCompleteStructure();
-    const observed = await f.call("m9r_computer_observe", { target: "app-window" });
+    const observed = await f.call("m9r_computer_observe", { target: "app-window", appWindowHandle });
     const action = click(observed.target, "desktop-click-summary", observed.observation.controls[0]!.ref);
     const normal = await f.callRaw("m9r_computer_action", { action });
     const normalBody = normal.structuredContent as unknown as { observation?: { structure?: unknown; change?: { summary?: string } } };
@@ -588,7 +589,7 @@ test("desktop actions with complete structure return a semantic change summary a
 
 test("observation refs expire on a new revision, not on wall-clock age", async () => {
   const f = await fixture(); try {
-    const observed = await f.call("m9r_computer_observe", { target: "app-window" });
+    const observed = await f.call("m9r_computer_observe", { target: "app-window", appWindowHandle });
     f.setNow(observed.target.observedAt + 180_000);
     const result = await f.call("m9r_computer_action", { action: click(observed.target, "aged-but-current-ref", observed.observation.controls[0]!.ref) });
     assert.equal(result.result.dispatchStatus, "dispatched");
@@ -600,7 +601,7 @@ test("an unverified semantic click uses fresh native keyboard focus, never a req
   const f = await fixture(); try {
     for (const focused of [false, true]) {
       f.setNativeFocus(focused);
-      const observed = await f.call("m9r_computer_observe", { target: "app-window" });
+      const observed = await f.call("m9r_computer_observe", { target: "app-window", appWindowHandle });
       const selected = await f.call("m9r_computer_action", { action: { ...click(observed.target, `focus-${focused}`, observed.observation.controls[0]!.ref),
         postcondition: undefined, confirmFocusForeground: !focused } });
       const reviewed = await f.call("m9r_computer_action", { action: { kind: "observe", operationId: `focus-review-${focused}`,
@@ -615,7 +616,7 @@ test("an unverified semantic click uses fresh native keyboard focus, never a req
 
 test("desktop text-then-Enter batches require a selected exact app target and never replay or bypass no-submit intent", async () => {
   const f = await fixture(); try {
-    const observed = await f.call("m9r_computer_observe", { target: "app-window" });
+    const observed = await f.call("m9r_computer_observe", { target: "app-window", appWindowHandle });
     const selected = await f.call("m9r_computer_action", { action: click(observed.target, "batch-select", observed.observation.controls[0]!.ref) });
     const target = (await f.call("m9r_computer_action", { action: { kind: "observe", operationId: "batch-select-review",
       targetId: selected.target.targetId, targetRevision: selected.target.revision } })).target;
@@ -626,7 +627,7 @@ test("desktop text-then-Enter batches require a selected exact app target and ne
     await f.call("m9r_computer_action", { action });
     assert.equal(f.calls.filter((call) => call.kind === "type_then_enter").length, 1, "same operation receipt prevents replay");
 
-    const after = await f.call("m9r_computer_observe", { target: "app-window" });
+    const after = await f.call("m9r_computer_observe", { target: "app-window", appWindowHandle });
     const selectedAgain = await f.call("m9r_computer_action", { action: click(after.target, "batch-select-no-submit", after.observation.controls[0]!.ref) });
     const selectedAgainReviewed = await f.call("m9r_computer_action", { action: { kind: "observe", operationId: "batch-select-no-submit-review",
       targetId: selectedAgain.target.targetId, targetRevision: selectedAgain.target.revision } });
@@ -638,7 +639,7 @@ test("desktop text-then-Enter batches require a selected exact app target and ne
     assert.match(refused.result.error?.message ?? "", /forbids submit-like Enter/);
     assert.equal(f.calls.filter((call) => call.kind === "type_then_enter").length, beforeForbidden, "no-submit blocks both batch steps before text dispatch");
 
-    const fresh = await f.call("m9r_computer_observe", { target: "app-window" });
+    const fresh = await f.call("m9r_computer_observe", { target: "app-window", appWindowHandle });
     const selectedPartial = await f.call("m9r_computer_action", { action: click(fresh.target, "batch-select-partial", fresh.observation.controls[0]!.ref) });
     const selectedPartialReviewed = await f.call("m9r_computer_action", { action: { kind: "observe", operationId: "batch-select-partial-review",
       targetId: selectedPartial.target.targetId, targetRevision: selectedPartial.target.revision } });
@@ -657,7 +658,7 @@ test("background button sequence continues from the applied Calculator operator"
   const f = await fixture();
   try {
     f.startCalculator();
-    const { target } = await f.call("m9r_computer_observe", { target: "app-window", mode: "background" });
+    const { target } = await f.call("m9r_computer_observe", { target: "app-window", appWindowHandle, mode: "background" });
     const input = { targetId: target.targetId, targetRevision: target.revision, sequenceId: "continue-multiplication",
       steps: [
         { buttonLabel: "Four", expectedLabel: "Display is 4" },
@@ -679,7 +680,7 @@ test("background button sequence continues from the applied Calculator operator"
 test("background button refusal identifies the incompatible mode and forbids blind retry", async () => {
   const f = await fixture();
   try {
-    const { target } = await f.call("m9r_computer_observe", { target: "app-window", mode: "owner-preview" });
+    const { target } = await f.call("m9r_computer_observe", { target: "app-window", appWindowHandle, mode: "owner-preview" });
     const result = await f.call("m9r_background_buttons", { targetId: target.targetId, targetRevision: target.revision,
       sequenceId: "wrong-mode", steps: [{ buttonLabel: "One", expectedLabel: "Display is 1" }] });
     const reason = (result as unknown as { sequence: { reason: string; completed: number } }).sequence;
@@ -693,7 +694,7 @@ test("background sequence preserves exact checks when available without invoking
   const f = await fixture();
   try {
     f.startCalculator(true);
-    const { target } = await f.call("m9r_computer_observe", { target: "app-window", mode: "background" });
+    const { target } = await f.call("m9r_computer_observe", { target: "app-window", appWindowHandle, mode: "background" });
     const result = await f.call("m9r_background_buttons", {
       targetId: target.targetId, targetRevision: target.revision, sequenceId: "full-multiply",
       steps: [
@@ -714,7 +715,7 @@ test("background sequence preserves exact checks when available without invoking
 test("background sequence proceeds as observed when no specialized effect label is available", async () => {
   const f = await fixture();
   try {
-    const { target } = await f.call("m9r_computer_observe", { target: "app-window", mode: "background" });
+    const { target } = await f.call("m9r_computer_observe", { target: "app-window", appWindowHandle, mode: "background" });
     const result = await f.call("m9r_background_buttons", {
       targetId: target.targetId, targetRevision: target.revision, sequenceId: "generic-observed-effect",
       steps: [{ buttonLabel: "Action", expectedLabel: "A specialized proof label unavailable in this UI" }],

@@ -23,6 +23,8 @@ test("managed agents discover broker teammates without legacy endpoint heartbeat
   } finally { t.done(); }
 });
 
+const appWindowHandle = "10c9f8a7-b654-4321-89ab-000000000001";
+
 type ToolServer = { _registeredTools: Record<string, { handler: (args: unknown, extra?: { requestId: number }) => Promise<{ content: Array<{ type: string; text: string }>; isError?: boolean }>; inputSchema: unknown; description?: string }> };
 
 async function setup(options: { allowRule?: boolean; web?: WebBrokerClient; roomStartedAt?: number; now?: () => Date } = {}) {
@@ -232,7 +234,7 @@ test("stage press_key with modifiers dispatches the same exact-window hotkey con
   try {
     const work = (await t.store.addTask({ from: "you", to: "codex", goal: "Open file", origin: "human_typed", idempotencyKey: "key-alias" })).task;
     await t.store.markDelivered([work.id], "x1");
-    const args = { token: t.codex, taskId: work.id, operationId: "open-key", action: { kind: "press_key", key: "o", modifiers: ["Control"], view: "app" } };
+    const args = { token: t.codex, taskId: work.id, appWindowHandle, operationId: "open-key", action: { kind: "press_key", key: "o", modifiers: ["Control"], view: "app" } };
     const schema = (t.server as unknown as ToolServer)._registeredTools.m9r_stage_action.inputSchema as { safeParse(value: unknown): { success: boolean } };
     assert.equal(schema.safeParse(args).success, true, "the public schema accepts the rehearsal's modifier syntax");
     await t.call("m9r_stage_action", args);
@@ -248,7 +250,7 @@ test("legacy stage images are optional without suppressing error recovery eviden
     const work = (await t.store.addTask({ from: "you", to: "codex", goal: "Inspect controls", origin: "human_typed", idempotencyKey: "image-choice" })).task;
     await t.store.markDelivered([work.id], "x1");
     const handler = (t.server as unknown as ToolServer)._registeredTools.m9r_stage_action.handler;
-    const args = { token: t.codex, taskId: work.id, action: { kind: "read_structure", view: "app" }, operationId: "image-choice" };
+    const args = { token: t.codex, taskId: work.id, appWindowHandle, action: { kind: "read_structure", view: "app" }, operationId: "image-choice" };
     assert.equal((await handler(args)).content.filter(block => block.type === "image").length, 2);
     const compact = await handler({ ...args, includeScreenshot: false });
     assert.equal(compact.content.some(block => block.type === "image"), false);
@@ -275,7 +277,7 @@ test("native stage actions leave surface-scoped revision tracking to the owner b
     const handler = (t.server as unknown as ToolServer)._registeredTools["m9r_stage_action"]!.handler as (
       args: unknown, extra: { requestId: string | number }) => Promise<{ content: Array<{ type: string; text: string }> }>;
     // A first action on a session's stage has nothing to compare against yet.
-    await handler({ token: t.codex, taskId: work.id, operationId: "stage-rev-1", action: { kind: "capture", view: "app" } }, { requestId: 1 });
+    await handler({ token: t.codex, taskId: work.id, appWindowHandle, operationId: "stage-rev-1", action: { kind: "capture", view: "app" } }, { requestId: 1 });
     assert.equal(receivedRevisions[0], undefined, "the first action on a fresh stage has no prior observation to carry forward");
     // The owner broker keys observations by the actual mutation surface. This
     // MCP session must not assign one surface's revision to another surface.
@@ -300,17 +302,17 @@ test("an app observation requests capture only once when the broker returns no p
   try {
     const task = (await t.store.addTask({ from: "you", to: "codex", goal: "Observe the app", origin: "human_typed", idempotencyKey: "single-capture" })).task;
     await t.store.markDelivered([task.id], "x1");
-    await t.call("m9r_computer_observe", { token: t.codex, taskId: task.id, target: "app-window" });
+    await t.call("m9r_computer_observe", { token: t.codex, taskId: task.id, target: "app-window", appWindowHandle });
     assert.deepEqual(actions, ["read_structure", "capture"]);
   } finally { t.done(); }
 });
 
-test("public app observation and append keep the broker-selected background target after a refusal", async () => {
+test("public app observation and append reuse an explicitly attached background target after a refusal", async () => {
   const calls: Array<[string, string | undefined]> = [];
   const t = await setup({ web: {
     taskStageApp: async (_token, _task, app, mode) => {
       calls.push([app ?? "", mode]);
-      return { ok: true };
+      return { ok: true, result: { appWindowHandle, mode } };
     },
     prepareTaskStage: async (_token, _task, mode) => {
       calls.push(["prepare", mode]);
@@ -331,13 +333,15 @@ test("public app observation and append keep the broker-selected background targ
     const task = (await t.store.addTask({ from: "you", to: "codex", goal: "Append to Notepad", origin: "human_typed", idempotencyKey: "notepad-routing" })).task;
     await t.store.markDelivered([task.id], "x1");
     const scope = { token: t.codex, taskId: task.id };
-    await t.call("m9r_stage_app", { ...scope, operation: "launch", appId: "notepad", mode: "background", operationId: "attach" });
-    assert.match(await t.call("m9r_stage_action", { ...scope, mode: "background", operationId: "refused",
+    const attached = JSON.parse(await t.call("m9r_stage_app", { ...scope, operation: "launch", appId: "notepad", mode: "background", operationId: "attach" })).result;
+    assert.equal(attached.appWindowHandle, appWindowHandle);
+    const target = { appWindowHandle: attached.appWindowHandle, mode: attached.mode };
+    assert.match(await t.call("m9r_stage_action", { ...scope, ...target, operationId: "refused",
       action: { kind: "press_key", view: "app", key: "Enter" } }), /No safe background route/);
-    const observed = JSON.parse(await t.call("m9r_computer_observe", { ...scope, target: "app-window" }));
+    const observed = JSON.parse(await t.call("m9r_computer_observe", { ...scope, ...target, target: "app-window" }));
     const ref = observed.observation.structure.elements[0].ref;
-    await t.call("m9r_stage_action", { ...scope, operationId: "append", action: { kind: "append_element", view: "app", ref, text: "New line", separator: "newline" } });
-    assert.deepEqual(calls, [["notepad", "background"], ["press_key", "background"], ["prepare", undefined],
+    await t.call("m9r_stage_action", { ...scope, ...target, operationId: "append", action: { kind: "append_element", view: "app", ref, text: "New line", separator: "newline" } });
+    assert.deepEqual(calls, [["notepad", "background"], ["press_key", "background"],
       ["read_structure", "background"], ["append_element", "background"]]);
   } finally { t.done(); }
 });
@@ -357,13 +361,13 @@ test("structured observation refs work in stage actions without losing native id
   try {
     const work = (await t.store.addTask({ from: "you", to: "codex", goal: "Edit the note", origin: "human_typed", idempotencyKey: "mapped-ref" })).task;
     await t.store.markDelivered([work.id], "x1");
-    const observe = async () => JSON.parse(await t.call("m9r_computer_observe", { token: t.codex, taskId: work.id, target: "app-window" }));
+    const observe = async () => JSON.parse(await t.call("m9r_computer_observe", { token: t.codex, taskId: work.id, target: "app-window", appWindowHandle }));
     const first = await observe();
     assert.ok(first.observation, JSON.stringify(first));
     const ref = first.observation.structure.elements[0].ref;
     assert.match(ref, /^control_/);
     const act = (token = t.codex, controlRef = ref, taskId = work.id, mode = "owner-preview") => t.call("m9r_stage_action", {
-      token, taskId, mode, operationId: `mapped-${sent.length}`, action: {
+      token, taskId, mode, appWindowHandle, operationId: `mapped-${sent.length}`, action: {
         kind: "click_element", view: "app", ref: controlRef, expectedRole: "edit", expectedLabel: "Note Editor",
       },
     });
@@ -386,7 +390,7 @@ test("structured observation refs work in stage actions without losing native id
       { kind: "scroll_element", direction: "down" },
     ]) {
       await t.call("m9r_stage_action", { token: t.codex, taskId: work.id, mode: "owner-preview",
-        operationId: `mapped-${sent.length}`, action: { ...action, view: "app", ref: freshRef } });
+        appWindowHandle, operationId: `mapped-${sent.length}`, action: { ...action, view: "app", ref: freshRef } });
       assert.equal((sent.at(-1)!.action as { ref: string }).ref, "uia:note-editor");
       assert.equal(sent.at(-1)!.revision, 7);
     }
@@ -408,9 +412,9 @@ test("fresh visual control references click their observed bounds without invent
   try {
     const work = (await t.store.addTask({ from: "you", to: "codex", goal: "Resize canvas", origin: "human_typed", idempotencyKey: "visual-ref" })).task;
     await t.store.markDelivered([work.id], "x1");
-    const observed = JSON.parse(await t.call("m9r_computer_observe", { token: t.codex, taskId: work.id, target: "app-window", representation: "visual" }));
+    const observed = JSON.parse(await t.call("m9r_computer_observe", { token: t.codex, taskId: work.id, target: "app-window", appWindowHandle, representation: "visual" }));
     const ref = observed.observation.controls[0].ref;
-    const args = { token: t.codex, taskId: work.id, mode: "owner-preview", action: { kind: "click_element", view: "app", ref,
+    const args = { token: t.codex, taskId: work.id, mode: "owner-preview", appWindowHandle, action: { kind: "click_element", view: "app", ref,
       expectedRole: "button", expectedLabel: "Resize and skew", confirmFocusForeground: true }, operationId: "resize-visual" };
     await t.call("m9r_stage_action", args);
     assert.deepEqual(sent, [{ kind: "click", view: "app", x: 40, y: 40, visualFrameId: "visual-frame-1", confirmFocusForeground: true }]);
@@ -1492,7 +1496,7 @@ test("a fresh explicitly selected observation can act despite an older task's op
     await t.store.claimStageOperation({ handle: "codex", sessionId: "x1", taskId: older.id, operationId: "old-operation", fingerprint: "b".repeat(64) });
     const current = (await t.store.addTask({ from: "you", to: "codex", goal: "Handoff", origin: "human_typed", idempotencyKey: "observe-current" })).task;
     await t.store.markDelivered([current.id], "x1");
-    const observed = JSON.parse(await t.call("m9r_computer_observe", { token: t.codex, taskId: current.id, target: "app-window" }));
+    const observed = JSON.parse(await t.call("m9r_computer_observe", { token: t.codex, taskId: current.id, target: "app-window", appWindowHandle }));
     const target = observed.target;
     const result = JSON.parse(await t.call("m9r_computer_action", { token: t.codex, action: {
       kind: "click", operationId: "handoff-click", targetId: target.targetId, targetRevision: target.revision,

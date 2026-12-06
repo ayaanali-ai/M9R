@@ -6,6 +6,8 @@ import { registerComputerUseTools } from "../src/lib/native/computer-use-mcp";
 import { createLocalStore } from "../src/lib/native/local-store";
 import type { WebBrokerClient } from "../src/lib/native/web-broker-client";
 
+const appWindowHandle = "10c9f8a7-b654-4321-89ab-000000000001";
+
 // A pure visual ("capture") observation carries no accessibility tree at all --
 // capture() in cua-stage-driver.ts is image-only by design, distinct from
 // captureWithStructure(). Before this fix, a capture-only observation of a
@@ -53,13 +55,13 @@ async function fixture() {
 test("a visual-only observation carries canReplaceValue/focused forward from the prior structured read of the same target", async () => {
   const f = await fixture();
   try {
-    const structured = await f.call("m9r_computer_observe", { target: "app-window" });
+    const structured = await f.call("m9r_computer_observe", { target: "app-window", appWindowHandle });
     const structuredObservation = structured.observation as Record<string, unknown>;
     const structuredControls = structuredObservation.controls as Array<Record<string, unknown>>;
     assert.equal(structuredControls.length, 1, "the structured read should report the one Edit control");
     assert.equal(structuredControls[0].canReplaceValue, true);
 
-    const visual = await f.call("m9r_computer_observe", { target: "app-window", representation: "visual" });
+    const visual = await f.call("m9r_computer_observe", { target: "app-window", appWindowHandle, representation: "visual" });
     const visualObservation = visual.observation as Record<string, unknown>;
     assert.equal(visualObservation.representation, "visual");
     const visualControls = visualObservation.controls as Array<Record<string, unknown>>;
@@ -72,7 +74,7 @@ test("a visual-only observation carries canReplaceValue/focused forward from the
 test("a visual-only observation of a target never seen structured carries nothing forward (no false positive)", async () => {
   const f = await fixture();
   try {
-    const visual = await f.call("m9r_computer_observe", { target: "app-window", representation: "visual" });
+    const visual = await f.call("m9r_computer_observe", { target: "app-window", appWindowHandle, representation: "visual" });
     const visualObservation = visual.observation as Record<string, unknown>;
     const visualControls = visualObservation.controls as Array<Record<string, unknown>>;
     assert.equal(visualControls.length, 1);

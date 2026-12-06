@@ -780,7 +780,7 @@ mod platform {
         data4: [0xaf, 0x41, 0x87, 0x47, 0x53, 0x8f, 0x10, 0xe5],
     };
     const CLSCTX_ALL: u32 = 0x17;
-    const COINIT_APARTMENTTHREADED: u32 = 0x2;
+    const COINIT_MULTITHREADED: u32 = 0;
 
     type QueryInterfaceFn =
         unsafe extern "system" fn(Interface, *const GuidRaw, *mut Interface) -> HResult;
@@ -869,7 +869,7 @@ mod platform {
             const S_OK: HResult = 0;
             const S_FALSE: HResult = 1;
             const RPC_E_CHANGED_MODE: HResult = 0x8001_0106u32 as i32;
-            let result = unsafe { CoInitializeEx(std::ptr::null_mut(), COINIT_APARTMENTTHREADED) };
+            let result = unsafe { CoInitializeEx(std::ptr::null_mut(), COINIT_MULTITHREADED) };
             match result {
                 S_OK | S_FALSE => Ok(Self { uninitialize: true }),
                 RPC_E_CHANGED_MODE => Ok(Self {

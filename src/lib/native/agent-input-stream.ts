@@ -18,17 +18,17 @@ export interface InputStreamSnapshot {
   readonly active?: { readonly taskId: string; readonly kind: string; readonly sequence: number };
 }
 export interface AgentInputStreams {
-  run<T>(identity: InputStreamIdentity, request: { taskId: string; kind: string }, operation: (context: InputStreamContext) => Promise<T>): Promise<T>;
+  run<T>(identity: InputStreamIdentity, request: { taskId: string; kind: string; windowKey?: string }, operation: (context: InputStreamContext) => Promise<T>): Promise<T>;
   cancelTask(identity: InputStreamIdentity, taskId: string, reason?: unknown): boolean;
   snapshot(): readonly InputStreamSnapshot[];
   close(): Promise<void>;
 }
 
-/** A session owns one ordered logical stream across tasks, windows and delivery modes. */
-export function agentInputStreamId(identity: InputStreamIdentity): string {
+/** Desktop-wide work uses the session lane. App work uses a lane per exact window. */
+export function agentInputStreamId(identity: InputStreamIdentity, windowKey?: string): string {
   const handle = identity.handle.replace(/^@+/, "").trim().toLowerCase();
   if (!handle || !identity.sessionId.trim()) throw new Error("An input stream requires an authenticated agent session.");
-  return `stream-${createHash("sha256").update(`${handle}\0${identity.sessionId}`).digest("hex").slice(0, 24)}`;
+  return `stream-${createHash("sha256").update(`${handle}\0${identity.sessionId}${windowKey ? `\0${windowKey}` : ""}`).digest("hex").slice(0, 24)}`;
 }
 
 interface Entry {
@@ -41,6 +41,7 @@ interface Entry {
 }
 interface Stream {
   readonly id: string;
+  readonly sessionStreamId: string;
   readonly agent: string;
   sequence: number;
   readonly pending: Entry[];
@@ -82,12 +83,12 @@ export function createAgentInputStreams(now: () => number = Date.now): AgentInpu
     if (!entry.settled) { entry.settled = true; entry.reject(reason); }
   };
   return {
-    run<T>(identity: InputStreamIdentity, request: { taskId: string; kind: string }, operation: (context: InputStreamContext) => Promise<T>): Promise<T> {
+    run<T>(identity: InputStreamIdentity, request: { taskId: string; kind: string; windowKey?: string }, operation: (context: InputStreamContext) => Promise<T>): Promise<T> {
       if (closed) return Promise.reject(new Error("The input-stream broker is closed."));
-      const id = agentInputStreamId(identity);
+      const id = agentInputStreamId(identity, request.windowKey);
       let stream = streams.get(id);
       if (!stream) {
-        stream = { id, agent: identity.handle.replace(/^@+/, "").trim().toLowerCase(), sequence: 0, pending: [] };
+        stream = { id, sessionStreamId: agentInputStreamId(identity), agent: identity.handle.replace(/^@+/, "").trim().toLowerCase(), sequence: 0, pending: [] };
         streams.set(id, stream);
       }
       const lane = stream;
@@ -98,12 +99,14 @@ export function createAgentInputStreams(now: () => number = Date.now): AgentInpu
       });
     },
     cancelTask(identity, taskId, reason = new Error("The owner paused this task's input stream.")) {
-      const stream = streams.get(agentInputStreamId(identity));
-      if (!stream) return false;
+      const sessionStreamId = agentInputStreamId(identity);
       let canceled = false;
-      for (const entry of [stream.active, ...stream.pending]) {
-        if (entry?.context.taskId !== taskId) continue;
-        cancel(entry, reason); canceled = true;
+      for (const stream of streams.values()) {
+        if (stream.sessionStreamId !== sessionStreamId) continue;
+        for (const entry of [stream.active, ...stream.pending]) {
+          if (entry?.context.taskId !== taskId) continue;
+          cancel(entry, reason); canceled = true;
+        }
       }
       return canceled;
     },

@@ -147,8 +147,8 @@ function readBody(req: IncomingMessage): Promise<string | null> {
 
 export interface WebBrokerServerOptions {
   /** Owner-hosted, task-authorized desktop preparation; absent means desktop access is unavailable. */
-  taskStages?: { prepare(token: string, taskId: string, mode?: "background" | "owner-preview", options?: { bindForeground?: boolean }): Promise<unknown>; act?(token: string, taskId: string, action: unknown, mode?: "background" | "owner-preview", operationId?: string, expectedMutationRevision?: number, programDeadlineAt?: number): Promise<unknown>;
-    launch?(token: string, taskId: string, appId: string, mode?: "background" | "owner-preview", operationId?: string, options?: { selectExisting?: boolean }): Promise<unknown>; closeApp?(token: string, taskId: string, mode?: "background" | "owner-preview"): Promise<unknown>;
+  taskStages?: { prepare(token: string, taskId: string, mode?: "background" | "owner-preview", options?: { bindForeground?: boolean }): Promise<unknown>; act?(token: string, taskId: string, action: unknown, mode?: "background" | "owner-preview", operationId?: string, expectedMutationRevision?: number, programDeadlineAt?: number, appWindowHandle?: string): Promise<unknown>;
+    launch?(token: string, taskId: string, appId: string, mode?: "background" | "owner-preview", operationId?: string, options?: { selectExisting?: boolean }): Promise<unknown>; closeApp?(token: string, taskId: string, mode?: "background" | "owner-preview", appWindowHandle?: string): Promise<unknown>;
     primeCursor?(token: string, taskId: string): Promise<unknown>;
     primeCursorForOwner?(taskId: string): Promise<unknown> };
   /** The owner process applies narrowly scoped MCP mutations after verifying the per-session token. */
@@ -733,7 +733,7 @@ export async function startWebBroker(options: WebBrokerServerOptions): Promise<{
           || !options.taskStages?.primeCursorForOwner) return { status: 503, body: { ok: false, error: "Task cursor presentation is unavailable on this broker." } };
         return { status: 200, body: { ok: true, result: await options.taskStages.primeCursorForOwner(value.taskId) } };
       }
-      const extraFields = path.endsWith("/launch") ? ["appId", "operationId", "selectExisting"] : path.endsWith("/action") ? ["action", "operationId", "expectedMutationRevision", "programDeadlineAt"] : path.endsWith("/prepare") ? ["bindForeground"] : [];
+      const extraFields = path.endsWith("/launch") ? ["appId", "operationId", "selectExisting"] : path.endsWith("/action") ? ["action", "operationId", "expectedMutationRevision", "programDeadlineAt", "appWindowHandle"] : path.endsWith("/prepare") ? ["bindForeground"] : path.endsWith("/close") ? ["appWindowHandle"] : [];
       const fields = path.endsWith("/prime-cursor") ? ["token", "taskId"] : ["token", "taskId", "mode", ...extraFields];
       if (!agentStagePaths.has(path) || Object.keys(value).some((key) => !fields.includes(key))
         || typeof value.token !== "string" || value.token.length > 128
@@ -763,9 +763,12 @@ export async function startWebBroker(options: WebBrokerServerOptions): Promise<{
         return { status: 200, body: { ok: true, result: await options.taskStages.launch(value.token, value.taskId, value.appId, mode,
           value.operationId as string | undefined, value.selectExisting === true ? { selectExisting: true } : undefined) } };
       }
+      if (value.appWindowHandle !== undefined && (typeof value.appWindowHandle !== "string" || !/^[a-f0-9-]{36}$/i.test(value.appWindowHandle))) {
+        throw new Error("Invalid app-window handle.");
+      }
       if (path.endsWith("/close")) {
         if (!options.taskStages.closeApp) return unavailable();
-        return { status: 200, body: { ok: true, result: await options.taskStages.closeApp(value.token, value.taskId, mode) } };
+        return { status: 200, body: { ok: true, result: await options.taskStages.closeApp(value.token, value.taskId, mode, value.appWindowHandle as string | undefined) } };
       }
       if (!options.taskStages.act) return unavailable();
       if (value.programDeadlineAt !== undefined
@@ -773,7 +776,7 @@ export async function startWebBroker(options: WebBrokerServerOptions): Promise<{
           || value.programDeadlineAt < 0 || value.programDeadlineAt > Date.now() + 120_000)) {
         return { status: 400, body: { ok: false, error: "Invalid computer-use program deadline.", dispatchState: "not-dispatched" } };
       }
-      return { status: 200, body: { ok: true, result: await options.taskStages.act(value.token, value.taskId, value.action, mode, value.operationId as string | undefined, value.expectedMutationRevision as number | undefined, value.programDeadlineAt as number | undefined) } };
+      return { status: 200, body: { ok: true, result: await options.taskStages.act(value.token, value.taskId, value.action, mode, value.operationId as string | undefined, value.expectedMutationRevision as number | undefined, value.programDeadlineAt as number | undefined, value.appWindowHandle as string | undefined) } };
     } catch (error) {
       const body = stageFailure(error, "Stage request failed.");
       return { status: body.driverError ? 502 : 403, body };

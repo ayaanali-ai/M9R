@@ -126,7 +126,7 @@ async function fixture(control = false, resolveStageAppForTest?: (root: string, 
       if (request.op === "inspect") {
         const observed = visibleWindows.find((window) => window.pid === Number(request.pid) && window.windowId === String(request.windowId));
         return { ok: true, window: { pid: Number(request.pid), windowId: String(request.windowId),
-          ...(observed?.processGeneration ? { processGeneration: observed.processGeneration } : {}) } };
+          processGeneration: observed?.processGeneration ?? "0000000000000001" } };
       }
       throw new Error("Unexpected native operation; preparation must not move or activate windows.");
     },
@@ -153,6 +153,85 @@ async function fixture(control = false, resolveStageAppForTest?: (root: string, 
     setVisibleWindows: (windows: TestVisibleWindow[]) => { visibleWindows = windows; },
     retiredDesktopOpCount: () => retiredDesktopOpCount, creations: () => retiredDesktopOpCount, desktopActions, cleanup: () => rmSync(root, { recursive: true, force: true }) };
 }
+
+test("explicit app handle is required and becomes stale after attachment revision or process generation changes", async () => {
+  const f = await fixture(true);
+  const window = { pid: 123, windowId: "456", title: "Example", width: 640, height: 480,
+    processGeneration: "0000000000000001" };
+  try {
+    f.setVisibleWindows([window]);
+    const attach = () => f.service.prepare(f.identity.token, f.task.id, "owner-preview", { bindForeground: true });
+    const inspect = (handle?: string) => f.service.act(f.identity.token, f.task.id, { kind: "window_status", view: "app" },
+      "owner-preview", undefined, undefined, undefined, handle);
+    const first = await attach();
+    assert.ok(first.appWindowHandle);
+    await assert.rejects(inspect(), /pass its current appWindowHandle/);
+    assert.equal((await inspect(first.appWindowHandle) as { windowState: string }).windowState, "visible");
+
+    const second = await attach();
+    assert.ok(second.appWindowHandle);
+    assert.notEqual(first.appWindowHandle, second.appWindowHandle);
+    await assert.rejects(inspect(first.appWindowHandle), /pass its current appWindowHandle/);
+    f.setVisibleWindows([{ ...window, processGeneration: "0000000000000002" }]);
+    await assert.rejects(inspect(second.appWindowHandle), /process|generation|stale/i);
+  } finally {
+    await f.service.close();
+    f.cleanup();
+  }
+});
+
+test("two attached windows in one session run independently while a second call to the same window waits", async () => {
+  const f = await fixture(true);
+  const firstWindow = { pid: 123, windowId: "456", title: "First", width: 640, height: 480,
+    processGeneration: "0000000000000001" };
+  const secondWindow = { ...firstWindow, windowId: "457", title: "Second" };
+  let releaseFirst = () => {};
+  const blocker = new Promise<void>((resolve) => { releaseFirst = resolve; });
+  let markFirstEntered = () => {};
+  const firstEntered = new Promise<void>((resolve) => { markFirstEntered = resolve; });
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    f.setVisibleWindows([firstWindow, secondWindow]);
+    const attach = () => f.service.prepare(f.identity.token, f.task.id, "owner-preview", { bindForeground: true });
+    const first = await attach();
+    f.setForegroundWindow(secondWindow.pid, secondWindow.windowId);
+    const second = await attach();
+    assert.ok(first.appWindowHandle && second.appWindowHandle);
+    assert.notEqual(first.name, second.name);
+
+    const originalCapture = f.driver.capture;
+    const calls: string[] = [];
+    f.driver.capture = async (...args) => {
+      const [name] = args;
+      calls.push(name);
+      if (name === first.name && calls.length === 1) {
+        markFirstEntered();
+        await blocker;
+      }
+      return originalCapture(...args);
+    };
+    const capture = (handle: string) => f.service.act(f.identity.token, f.task.id, { kind: "capture", view: "app" },
+      "owner-preview", undefined, undefined, undefined, handle) as Promise<{ inputStream: { id: string } }>;
+    const active = capture(first.appWindowHandle);
+    await firstEntered;
+    const waiting = capture(first.appWindowHandle);
+    const independent = capture(second.appWindowHandle);
+    const completed = await Promise.race([independent, new Promise<never>((_, reject) => {
+      timer = setTimeout(() => reject(new Error("The second window waited behind the first.")), 1000);
+    })]);
+    assert.deepEqual(calls, [first.name, second.name]);
+    releaseFirst();
+    const [firstResult, waitingResult] = await Promise.all([active, waiting]);
+    assert.deepEqual(calls, [first.name, second.name, first.name]);
+    assert.equal(firstResult.inputStream.id, waitingResult.inputStream.id);
+    assert.notEqual(firstResult.inputStream.id, completed.inputStream.id);
+  } finally {
+    clearTimeout(timer);
+    releaseFirst();
+    await f.service.close();
+    f.cleanup();
+  }
+});
 
 test("production desktop lifecycle retains one input stream across tasks and delivery modes", async () => {
   const f = await fixture(true);
@@ -208,8 +287,8 @@ test("explicit background foreground-binding only observes and shares the exact 
       readPolicy: () => ({ handles: ["codex"], controlHandles: ["codex"] }),
       stage: { platform: "win32", env: {}, invokeNative: async (request) => ({ ok: true, window: { pid: Number(request.pid), windowId: String(request.windowId) } }) } });
     try {
-      await assert.rejects(unfenced.act(f.identity.token, f.task.id, { kind: "type", text: "must not dispatch", view: "app" }, "background"),
-        (error) => error instanceof DesktopInputNotDispatchedError && error.message.includes("mutation fence"));
+      await assert.rejects(unfenced.act(f.identity.token, f.task.id, { kind: "type", text: "must not dispatch", view: "app" }, "background", undefined, undefined, undefined, first.appWindowHandle),
+        (error) => error instanceof DesktopInputNotDispatchedError && error.code === "target-identity");
     } finally { await unfenced.close(); }
   } finally { await f.service.close(); f.cleanup(); }
 });
@@ -221,19 +300,20 @@ test("native stage revisions stay scoped to the observed surface and reject anot
     outcome: { status: "confirmed" as const } });
   f.driver.typeText = async () => { edits++; return proof(); };
   try {
-    await f.service.prepare(f.identity.token, f.task.id, "owner-preview", { bindForeground: true });
-    const capture = () => f.service.act(f.identity.token, f.task.id, { kind: "capture", view: "app" }, "owner-preview");
-    const edit = () => f.service.act(f.identity.token, f.task.id, { kind: "type", view: "app", text: "x" }, "owner-preview");
+    const attached = await f.service.prepare(f.identity.token, f.task.id, "owner-preview", { bindForeground: true });
+    const capture = () => f.service.act(f.identity.token, f.task.id, { kind: "capture", view: "app" }, "owner-preview", undefined, undefined, undefined, attached.appWindowHandle);
+    const edit = () => f.service.act(f.identity.token, f.task.id, { kind: "type", view: "app", text: "x" }, "owner-preview", undefined, undefined, undefined, attached.appWindowHandle);
     await capture();
     await edit();
+    await f.service.prepare(f.identity.token, f.task.id, "owner-preview");
     await f.service.act(f.identity.token, f.task.id, { kind: "capture", view: "desktop" }, "owner-preview");
     await edit(); // the desktop's revision must not replace the app's revision
     const peer = await f.store.issueIdentity("codex", "codex", "revision-peer");
     const task = (await f.store.addTask({ from: "you", to: "codex", goal: "Edit the shared app", origin: "human_typed",
       targetSession: "revision-peer", idempotencyKey: "revision-peer" })).task;
-    await f.service.prepare(peer.token, task.id, "owner-preview", { bindForeground: true });
-    await f.service.act(peer.token, task.id, { kind: "capture", view: "app" }, "owner-preview");
-    await f.service.act(peer.token, task.id, { kind: "type", view: "app", text: "peer" }, "owner-preview");
+    const peerAttachment = await f.service.prepare(peer.token, task.id, "owner-preview", { bindForeground: true });
+    await f.service.act(peer.token, task.id, { kind: "capture", view: "app" }, "owner-preview", undefined, undefined, undefined, peerAttachment.appWindowHandle);
+    await f.service.act(peer.token, task.id, { kind: "type", view: "app", text: "peer" }, "owner-preview", undefined, undefined, undefined, peerAttachment.appWindowHandle);
     await assert.rejects(edit(), /revision is stale/);
     assert.equal(edits, 3, "the unseen peer edit must refuse before dispatch");
     await capture();
@@ -757,16 +837,14 @@ test("an owner desktop app request reuses personal Chrome without creating anoth
     assert.deepEqual(f.presentedWindows.at(-1), { pid: 321, windowId: "789" }, "the exact foreground HWND wins over other eligible Chrome windows");
     assert.ok(f.nativeOps.includes("currentForegroundWindow"));
     const prepared = await f.service.prepare(f.identity.token, f.task.id, "owner-preview");
-    assert.equal(prepared.hasAnchor, true, "repeat preparation must retain the same live task's selected app");
-    await f.service.act(f.identity.token, f.task.id, { kind: "capture" }, "owner-preview");
-    assert.equal(f.desktopActions.length, 0, "omitted view follows the selected app, not a conflicting desktop mapping");
+    assert.equal(prepared.hasAnchor, false, "desktop preparation keeps a separate stage from an app attachment");
+    await assert.rejects(f.service.act(f.identity.token, f.task.id, { kind: "capture" }, "owner-preview"), /Set view=desktop/);
+    assert.equal(f.desktopActions.length, 0, "an omitted target cannot dispatch to an app or the desktop");
     await f.service.act(f.identity.token, f.task.id, { kind: "capture", view: "desktop" }, "owner-preview");
     assert.equal(f.desktopActions.length, 1);
-    await f.service.act(f.identity.token, f.task.id, { kind: "capture", view: "app" }, "owner-preview");
+    await f.service.act(f.identity.token, f.task.id, { kind: "capture", view: "app" }, "owner-preview", undefined, undefined, undefined, opened.appWindowHandle);
     const next = (await f.store.addTask({ from: "you", to: "codex", goal: "Next app task", origin: "human_typed", targetSession: "session-one", idempotencyKey: "next-app" })).task;
-    assert.equal((await f.service.prepare(f.identity.token, next.id, "owner-preview")).hasAnchor, true,
-      "a newly authorized task in the same authenticated session retains its exact selected window");
-    await f.service.act(f.identity.token, next.id, { kind: "capture", view: "app" }, "owner-preview");
+    await f.service.act(f.identity.token, next.id, { kind: "capture", view: "app" }, "owner-preview", undefined, undefined, undefined, opened.appWindowHandle);
     assert.equal(f.creations(), 0, "launch reuse must not create or query a Windows desktop");
   } finally { f.cleanup(); }
 });
@@ -786,8 +864,8 @@ test("a handoff and its plain result can join the owner's exact window across se
     const result = (await f.store.addTask({ from: "claude", to: "codex", goal: "The edit is ready to inspect",
       origin: "agent_initiated", targetSession: "result-session", standingRuleApplies: true, idempotencyKey: "window-result",
       parentTaskId: handoff.id, replyToTaskId: handoff.id })).task;
-    await f.service.launch(resultIdentity.token, result.id, "chrome");
-    await f.service.act(resultIdentity.token, result.id, { kind: "capture", view: "app" }, "owner-preview");
+    const attached = await f.service.launch(resultIdentity.token, result.id, "chrome");
+    await f.service.act(resultIdentity.token, result.id, { kind: "capture", view: "app" }, "owner-preview", undefined, undefined, undefined, attached.appWindowHandle);
     assert.deepEqual(f.presentedWindows, Array(3).fill({ pid: 123, windowId: "456" }));
     assert.equal(f.creations(), 0);
     const unrelatedIdentity = await f.store.issueIdentity("codex", "codex", "unrelated-session");
@@ -805,8 +883,8 @@ test("window_status reports native bounds for the exact selected window without 
   try {
     f.setVisibleWindows([{ pid: 321, windowId: "789", processName: "chrome.exe", title: "Personal Chrome", width: 960, height: 640 }]);
     f.setForegroundWindow(321, "789");
-    await f.service.launch(f.identity.token, f.task.id, "chrome");
-    const status = await f.service.act(f.identity.token, f.task.id, { kind: "window_status", view: "app" }, "owner-preview") as {
+    const attached = await f.service.launch(f.identity.token, f.task.id, "chrome");
+    const status = await f.service.act(f.identity.token, f.task.id, { kind: "window_status", view: "app" }, "owner-preview", undefined, undefined, undefined, attached.appWindowHandle) as {
       windowState: string; frame?: { x: number; y: number; width: number; height: number };
     };
     assert.equal(status.windowState, "visible");
@@ -841,7 +919,7 @@ test("app view cannot use another task's stale registered window", async () => {
   const f = await fixture(true);
   try {
     await f.service.prepare(f.identity.token, f.task.id);
-    await assert.rejects(f.service.act(f.identity.token, f.task.id, { kind: "capture", view: "app" }), /no selected application window/);
+    await assert.rejects(f.service.act(f.identity.token, f.task.id, { kind: "capture", view: "app" }), /pass its current appWindowHandle/);
   } finally { f.cleanup(); }
 });
 
@@ -854,7 +932,7 @@ test("an invoked control's unique same-process sibling window is foregrounded an
       width: 900, height: 600, processGeneration: generation };
     const sibling = { ...original, windowId: "790", title: "New document" };
     f.setVisibleWindows([original]);
-    await f.service.launch(f.identity.token, f.task.id, "workspace", "background", "attach-workspace");
+    const attached = await f.service.launch(f.identity.token, f.task.id, "workspace", "owner-preview", "attach-workspace");
     f.driver.describeElementTarget = async () => ({ label: "Create", role: "button" }) as never;
     f.driver.clickElement = async () => {
       f.setVisibleWindows([original, sibling]);
@@ -862,13 +940,16 @@ test("an invoked control's unique same-process sibling window is foregrounded an
         outcome: { status: "unverified", uiaMechanism: "invoke-pattern" } } as never;
     };
     const result = await f.service.act(f.identity.token, f.task.id, { kind: "click_element", ref: "control", view: "app" },
-      "background", "invoke-created-sibling") as { foregroundSiblingWindow?: boolean };
+      "owner-preview", "invoke-created-sibling", undefined, undefined, attached.appWindowHandle) as { foregroundSiblingWindow?: boolean; nextAppWindow?: { appWindowHandle?: string } };
     assert.equal(result.foregroundSiblingWindow, true);
     assert.deepEqual(f.presentedWindows.at(-1), { pid: 321, windowId: "790" });
     const registry = JSON.parse(readFileSync(join(f.root, "windows-stages.json"), "utf8")) as {
       stages: Array<{ anchor?: { pid: number; windowId: string } }>;
     };
-    assert.deepEqual(registry.stages[0]?.anchor, { pid: 321, windowId: "790", processGeneration: generation });
+    assert.ok(registry.stages.some((stage) => stage.anchor?.windowId === "789"));
+    assert.ok(registry.stages.some((stage) => stage.anchor?.windowId === "790"));
+    assert.ok(result.nextAppWindow?.appWindowHandle);
+    assert.notEqual(result.nextAppWindow.appWindowHandle, attached.appWindowHandle);
   } finally { await f.service.close(); f.cleanup(); }
 });
 
@@ -962,6 +1043,11 @@ async function moneyFixture(label: string | undefined, verdict: boolean, manualR
     stage: {
       platform: "win32", env: {}, invokeNative: async (request) => {
         nativeOps.push(String(request.op));
+        const window = { pid: 123, windowId: "456", processGeneration: "0000000000000001" };
+        if (request.op === "currentForegroundWindow") {
+          return { ok: true, foregroundWindow: { ...window, visible: true, minimized: false, title: "Fixture", className: "Fixture" } };
+        }
+        if (request.op === "inspect") return { ok: true, window };
         throw new Error(`Unexpected native operation in money-gate fixture: ${request.op}`);
       },
     },
@@ -980,10 +1066,10 @@ async function moneyFixture(label: string | undefined, verdict: boolean, manualR
 test("a money-like stage click waits for the owner and never executes on deny", async () => {
   const f = await moneyFixture("Pay $49 now", false);
   try {
-    await f.service.prepare(f.identity.token, f.task.id, "background");
+    const attached = await f.service.prepare(f.identity.token, f.task.id, "background", { bindForeground: true });
     assert.equal(f.nativeOps.some((op) => ["currentDesktop", "createDesktop", "inspectDesktop", "activateDesktop", "moveWindowToDesktop"].includes(op)), false,
       "a task stage is a local mapping, not a Windows desktop operation");
-    await assert.rejects(f.service.act(f.identity.token, f.task.id, { kind: "click", x: 10, y: 10 }, "background"),
+    await assert.rejects(f.service.act(f.identity.token, f.task.id, { kind: "click", view: "app", x: 10, y: 10 }, "background", undefined, undefined, undefined, attached.appWindowHandle),
       (error: unknown) => error instanceof DesktopInputNotDispatchedError && /did not approve/.test(error.message));
     assert.equal(f.seen.length, 1);
     assert.equal(f.seen[0].agent, "codex");
@@ -996,8 +1082,8 @@ test("a money-like stage click waits for the owner and never executes on deny", 
 test("an unlabeled visual control carries no money signal, but background coordinates still cannot inject input", async () => {
   const f = await moneyFixture("", false);
   try {
-    await f.service.prepare(f.identity.token, f.task.id, "background");
-    await assert.rejects(f.service.act(f.identity.token, f.task.id, { kind: "click", x: 2, y: 3 }, "background", "unlabeled-control"), /background-only delivery/);
+    const attached = await f.service.prepare(f.identity.token, f.task.id, "background", { bindForeground: true });
+    await assert.rejects(f.service.act(f.identity.token, f.task.id, { kind: "click", view: "app", x: 2, y: 3 }, "background", "unlabeled-control", undefined, undefined, attached.appWindowHandle), /background-only delivery/);
     assert.equal(f.seen.length, 0, "icons, thumbnails and canvases are ordinary controls, not purchases");
     assert.deepEqual(f.clicks, [], "background mode must not inject the shared physical mouse");
   } finally { f.cleanup(); }
@@ -1006,8 +1092,8 @@ test("an unlabeled visual control carries no money signal, but background coordi
 test("an approved money-like stage click still requires explicit foreground confirmation", async () => {
   const f = await moneyFixture("Subscribe", true);
   try {
-    await f.service.prepare(f.identity.token, f.task.id, "background");
-    const result = await f.service.act(f.identity.token, f.task.id, { kind: "click", x: 10, y: 10, confirmFocusForeground: true }, "background") as { outcome: { status: string } };
+    const attached = await f.service.prepare(f.identity.token, f.task.id, "background", { bindForeground: true });
+    const result = await f.service.act(f.identity.token, f.task.id, { kind: "click", view: "app", x: 10, y: 10, confirmFocusForeground: true }, "background", undefined, undefined, undefined, attached.appWindowHandle) as { outcome: { status: string } };
     assert.equal(result.outcome.status, "confirmed");
     assert.equal(f.seen.length, 1);
     assert.deepEqual(f.clicks, [{ x: 10, y: 10 }]);
@@ -1017,8 +1103,8 @@ test("an approved money-like stage click still requires explicit foreground conf
 test("a benign coordinate click in background mode never takes foreground input", async () => {
   const f = await moneyFixture("Next", true);
   try {
-    await f.service.prepare(f.identity.token, f.task.id, "background");
-    await assert.rejects(f.service.act(f.identity.token, f.task.id, { kind: "click", x: 10, y: 10 }, "background"), /background-only delivery/);
+    const attached = await f.service.prepare(f.identity.token, f.task.id, "background", { bindForeground: true });
+    await assert.rejects(f.service.act(f.identity.token, f.task.id, { kind: "click", view: "app", x: 10, y: 10 }, "background", undefined, undefined, undefined, attached.appWindowHandle), /background-only delivery/);
     assert.equal(f.seen.length, 0, "a benign coordinate click does not need a money review");
     assert.deepEqual(f.clicks, [], "background mode must not inject the shared physical mouse");
   } finally { f.cleanup(); }
@@ -1027,8 +1113,8 @@ test("a benign coordinate click in background mode never takes foreground input"
 test("an unlabeled coordinate click in background mode does not inject physical input", async () => {
   const f = await moneyFixture(undefined, false);
   try {
-    await f.service.prepare(f.identity.token, f.task.id, "background");
-    await assert.rejects(f.service.act(f.identity.token, f.task.id, { kind: "click", x: 10, y: 10 }, "background"), /background-only delivery/);
+    const attached = await f.service.prepare(f.identity.token, f.task.id, "background", { bindForeground: true });
+    await assert.rejects(f.service.act(f.identity.token, f.task.id, { kind: "click", view: "app", x: 10, y: 10 }, "background", undefined, undefined, undefined, attached.appWindowHandle), /background-only delivery/);
     assert.equal(f.seen.length, 0, "a missing description is not a money signal");
     assert.deepEqual(f.clicks, [], "background mode must not inject the shared physical mouse");
   } finally { f.cleanup(); }
@@ -1037,8 +1123,8 @@ test("an unlabeled coordinate click in background mode does not inject physical 
 test("revoking control while the owner decides stops the click even after approve", async () => {
   const f = await moneyFixture("Pay now", true, true);
   try {
-    await f.service.prepare(f.identity.token, f.task.id, "background");
-    const pending = f.service.act(f.identity.token, f.task.id, { kind: "click", x: 10, y: 10 }, "background");
+    const attached = await f.service.prepare(f.identity.token, f.task.id, "background", { bindForeground: true });
+    const pending = f.service.act(f.identity.token, f.task.id, { kind: "click", view: "app", x: 10, y: 10 }, "background", undefined, undefined, undefined, attached.appWindowHandle);
     for (let i = 0; i < 200 && f.seen.length === 0; i += 1) await new Promise((r) => setTimeout(r, 5));
     assert.equal(f.seen.length, 1, "the money click must be waiting on the owner before revocation lands");
     f.setControl(false);
@@ -1146,13 +1232,14 @@ test("background launch attaches one exact existing app window without presentin
       stages: Array<{ appId?: string; anchor?: { pid: number; windowId: string } }>;
     };
     assert.equal(registry.stages[0]?.appId, "notepad");
-    assert.deepEqual(registry.stages[0]?.anchor, { pid: 321, windowId: "789" });
-    const status = await f.service.act(f.identity.token, f.task.id, { kind: "window_status", view: "app" }) as { windowState: string };
-    assert.equal(status.windowState, "visible", "an omitted mode reuses the current task's background attachment");
+    assert.deepEqual(registry.stages.find((stage) => stage.appId === "notepad")?.anchor, { pid: 321, windowId: "789", processGeneration: "0000000000000001" });
+    const status = await f.service.act(f.identity.token, f.task.id, { kind: "window_status", view: "app" }, undefined, undefined, undefined, undefined, result.appWindowHandle) as { windowState: string };
+    assert.equal(status.windowState, "visible", "an omitted mode uses the mode of the exact explicit handle");
     const prepared = await f.service.prepare(f.identity.token, f.task.id);
     assert.equal(prepared.mode, "background");
-    await assert.rejects(f.service.prepare(f.identity.token, f.task.id, "owner-preview", { bindForeground: true }),
-      /Observe the selected app without bindForeground/);
+    const foreground = await f.service.prepare(f.identity.token, f.task.id, "owner-preview", { bindForeground: true });
+    assert.ok(foreground.appWindowHandle);
+    assert.notEqual(foreground.appWindowHandle, result.appWindowHandle);
     assert.deepEqual(f.presentedWindows, []);
     const state = JSON.parse(readFileSync(join(f.root, "state.json"), "utf8")) as { stageOperations: Array<{ taskId: string; state: string }> };
     assert.equal(state.stageOperations.find((operation) => operation.taskId === f.task.id)?.state, "applied");
@@ -1176,8 +1263,8 @@ test("a session can switch background app targets without closing the previously
     const registry = JSON.parse(readFileSync(join(f.root, "windows-stages.json"), "utf8")) as {
       stages: Array<{ appId?: string; anchor?: { pid: number; windowId: string } | null }>;
     };
-    assert.equal(registry.stages[0]?.appId, "chrome");
-    assert.deepEqual(registry.stages[0]?.anchor, { pid: 322, windowId: "790" });
+    assert.equal(registry.stages.filter((stage) => stage.anchor).length, 2);
+    assert.deepEqual(registry.stages.find((stage) => stage.anchor?.windowId === "790")?.anchor, { pid: 322, windowId: "790", processGeneration: "0000000000000001" });
   } finally { f.cleanup(); }
 });
 
@@ -1195,7 +1282,7 @@ test("background launch selects the most recently active matching window when se
     const registry = JSON.parse(readFileSync(join(f.root, "windows-stages.json"), "utf8")) as {
       stages: Array<{ anchor?: { pid: number; windowId: string } | null }>;
     };
-    assert.deepEqual(registry.stages[0]?.anchor, { pid: 322, windowId: "790" }, "the matching foreground window is selected without taking focus");
+    assert.deepEqual(registry.stages.find((stage) => stage.anchor?.windowId === "790")?.anchor, { pid: 322, windowId: "790", processGeneration: "0000000000000001" }, "the matching foreground window is selected without taking focus");
     assert.equal(Boolean(f.store.getTask(f.task.id)?.stageTiming?.some((event) => event.phase === "launch-discovery")), false,
       "window selection completes before process launch or new-window polling");
     const state = JSON.parse(readFileSync(join(f.root, "state.json"), "utf8")) as { stageOperations: Array<{ taskId: string }> };

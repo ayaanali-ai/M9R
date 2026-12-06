@@ -1904,7 +1904,7 @@ async function driverInputAction(name: string, args: Record<string, unknown>, fa
 
   function activeDesktopInputTarget(name: string, identity: CuaAgentCursorIdentity): DesktopInputTarget {
     const target = desktopInputTargets.get(desktopInputKey(name, identity));
-    if (!target) throw new DesktopInputNotDispatchedError("The desktop-wide view has no input window, so no keyboard input was sent. To type, observe target 'app-window' (bindForeground for the visible window) and act on that target, or click the intended window on this desktop first.", "target-identity");
+    if (!target) throw new DesktopInputNotDispatchedError("The desktop-wide view has no input window, so no keyboard input was sent. To type in the visible foreground window, call m9r_stage_prepare with bindForeground=true, observe app-window with the returned handle, and act on that observed target.", "target-identity");
     return target;
   }
 

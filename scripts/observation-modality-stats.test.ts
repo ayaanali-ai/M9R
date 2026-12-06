@@ -6,6 +6,8 @@ import { registerComputerUseTools } from "../src/lib/native/computer-use-mcp";
 import { createLocalStore } from "../src/lib/native/local-store";
 import type { WebBrokerClient } from "../src/lib/native/web-broker-client";
 
+const appWindowHandle = "10c9f8a7-b654-4321-89ab-000000000001";
+
 // Item 7 of the latency plan: observeDesktop() already defaults to a structured (tree-only)
 // observation and only falls back to a screenshot when the tree reports it can't answer.
 // This exercises observationModalityStats(), the new pure-visibility counter that records
@@ -43,7 +45,7 @@ async function fixture(structureStatus: "complete" | "partial", label: string) {
 test("a complete, fully-labeled tree observation counts as tree-only -- no screenshot needed", async () => {
   const f = await fixture("complete", "Save");
   try {
-    await f.call("m9r_computer_observe", { target: "app-window" });
+    await f.call("m9r_computer_observe", { target: "app-window", appWindowHandle });
     assert.deepEqual(f.stats(), { observations: 1, explicitVisual: 0, treeIncompleteFallback: 0, treeOnly: 1 });
   } finally { f.close(); }
 });
@@ -51,7 +53,7 @@ test("a complete, fully-labeled tree observation counts as tree-only -- no scree
 test("a partial tree observation counts as the tree-incomplete screenshot fallback", async () => {
   const f = await fixture("partial", "Save");
   try {
-    await f.call("m9r_computer_observe", { target: "app-window" });
+    await f.call("m9r_computer_observe", { target: "app-window", appWindowHandle });
     assert.deepEqual(f.stats(), { observations: 1, explicitVisual: 0, treeIncompleteFallback: 1, treeOnly: 0 });
   } finally { f.close(); }
 });
@@ -59,7 +61,7 @@ test("a partial tree observation counts as the tree-incomplete screenshot fallba
 test("an explicit representation=visual request counts separately from a tree-driven fallback", async () => {
   const f = await fixture("complete", "Save");
   try {
-    await f.call("m9r_computer_observe", { target: "app-window", representation: "visual" });
+    await f.call("m9r_computer_observe", { target: "app-window", appWindowHandle, representation: "visual" });
     assert.deepEqual(f.stats(), { observations: 1, explicitVisual: 1, treeIncompleteFallback: 0, treeOnly: 0 });
   } finally { f.close(); }
 });
@@ -67,9 +69,9 @@ test("an explicit representation=visual request counts separately from a tree-dr
 test("stats accumulate across multiple observations instead of resetting", async () => {
   const f = await fixture("complete", "Save");
   try {
-    await f.call("m9r_computer_observe", { target: "app-window" });
-    await f.call("m9r_computer_observe", { target: "app-window" });
-    await f.call("m9r_computer_observe", { target: "app-window", representation: "visual" });
+    await f.call("m9r_computer_observe", { target: "app-window", appWindowHandle });
+    await f.call("m9r_computer_observe", { target: "app-window", appWindowHandle });
+    await f.call("m9r_computer_observe", { target: "app-window", appWindowHandle, representation: "visual" });
     assert.deepEqual(f.stats(), { observations: 3, explicitVisual: 1, treeIncompleteFallback: 0, treeOnly: 2 });
   } finally { f.close(); }
 });

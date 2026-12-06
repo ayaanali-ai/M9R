@@ -3,6 +3,7 @@ use m9r_native_input_host::{
 };
 use serde_json::{json, Value};
 use std::io::{stdin, stdout, Read};
+use std::sync::mpsc;
 
 mod cursor_overlay;
 #[cfg(windows)]
@@ -95,13 +96,40 @@ mod stage_cli_tests {
     }
 }
 
-/// Keep one native helper alive for the lifetime of the broker.  The old
-/// `--desktop-stage-json` mode intentionally exits after one request, which
-/// makes every UIA read and every native action pay a process-start cost.  The
-/// persistent mode uses the same bounded binary framing as the input host and
-/// returns one JSON response per request without changing the operation
-/// contract.
+enum StageWorkerEvent {
+    DragProgress { x: i32, y: i32 },
+    Finished(Value),
+}
+
+fn start_stage_worker() -> Result<(mpsc::Sender<Value>, mpsc::Receiver<StageWorkerEvent>), String> {
+    let (requests, pending) = mpsc::channel::<Value>();
+    let (events, responses) = mpsc::channel();
+    std::thread::Builder::new()
+        .name("m9r-stage-uia".into())
+        .spawn(move || {
+            while let Ok(parsed) = pending.recv() {
+                let drag_progress = parsed.get("dragProgress").and_then(Value::as_bool) == Some(true);
+                let response = m9r_native_input_host::handle_desktop_stage_request_with_drag_progress(
+                    &parsed,
+                    &mut |x, y| {
+                        if drag_progress {
+                            let _ = events.send(StageWorkerEvent::DragProgress { x, y });
+                        }
+                    },
+                );
+                if events.send(StageWorkerEvent::Finished(response)).is_err() {
+                    break;
+                }
+            }
+        })
+        .map_err(|error| format!("could not start desktop-stage worker: {error}"))?;
+    Ok((requests, responses))
+}
+
+/// Serve bounded requests on the protocol thread while keeping native UI work
+/// on a separate worker. The cursor overlay has its own process and message pump.
 fn run_desktop_stage_server() -> Result<(), String> {
+    let (worker, worker_events) = start_stage_worker()?;
     let mut input = stdin().lock();
     let mut output = stdout().lock();
     #[cfg(windows)]
@@ -155,16 +183,22 @@ fn run_desktop_stage_server() -> Result<(), String> {
             json!({"ok":false,"error":"agent context cannot change owner desktop stages"})
         } else {
             match serde_json::from_slice::<Value>(&raw) {
-                Ok(parsed) => m9r_native_input_host::handle_desktop_stage_request_with_drag_progress(&parsed, &mut |x, y| {
-                    if parsed.get("dragProgress").and_then(Value::as_bool) == Some(true) {
-                        if let Some(request_id) = request_id.as_deref() {
-                            let event = json!({ "type": "drag-progress", "requestId": request_id, "x": x, "y": y });
-                            if let Ok(bytes) = serde_json::to_vec(&event) {
-                                let _ = write_frame(&mut output, &bytes);
+                Ok(parsed) => {
+                    worker.send(parsed).map_err(|_| "desktop-stage worker stopped")?;
+                    loop {
+                        match worker_events.recv().map_err(|_| "desktop-stage worker stopped")? {
+                            StageWorkerEvent::Finished(response) => break response,
+                            StageWorkerEvent::DragProgress { x, y } => {
+                                if let Some(request_id) = request_id.as_deref() {
+                                    let event = json!({ "type": "drag-progress", "requestId": request_id, "x": x, "y": y });
+                                    if let Ok(bytes) = serde_json::to_vec(&event) {
+                                        let _ = write_frame(&mut output, &bytes);
+                                    }
+                                }
                             }
                         }
                     }
-                }),
+                }
                 Err(_) => json!({"ok":false,"error":"invalid desktop stage request JSON"}),
             }
         };
@@ -684,7 +718,15 @@ fn main() {
                 std::process::exit(2);
             }
         };
-        let response = m9r_native_input_host::handle_desktop_stage_request(&parsed);
+        let response = match std::thread::Builder::new()
+            .name("m9r-stage-uia".into())
+            .spawn(move || m9r_native_input_host::handle_desktop_stage_request(&parsed))
+        {
+            Ok(worker) => worker.join().unwrap_or_else(|_| {
+                json!({"ok":false,"error":"desktop-stage worker stopped","dispatchStatus":"unknown"})
+            }),
+            Err(error) => json!({"ok":false,"error":format!("could not start desktop-stage worker: {error}")}),
+        };
         let ok = response.get("ok").and_then(Value::as_bool).unwrap_or(false);
         println!("{}", response);
         if !ok {
