@@ -83,6 +83,12 @@ export const taskProgressWitnessSchema = z.object({
   at: z.number().int().min(0).max(Number.MAX_SAFE_INTEGER),
 }).strict();
 
+export const taskAgentProgressSchema = z.object({
+  agentId: identifier,
+  lastWitness: taskProgressWitnessSchema.optional(),
+  noProgressStreak: z.number().int().min(0).max(32),
+}).strict();
+
 export const taskParticipantSchema = z.object({
   agentId: identifier,
   branchId: identifier,
@@ -129,6 +135,8 @@ export const taskContextSchema = z.object({
   progress: z.object({
     lastWitness: taskProgressWitnessSchema.optional(),
     noProgressStreak: z.number().int().min(0).max(32),
+    /** Message-derived progress is a projection scoped to its sender, never a task-global latch. */
+    byAgent: z.array(taskAgentProgressSchema).max(MAX_ACTIVE_AGENTS).default([]),
   }).strict(),
   createdAt: z.number().int().min(0).max(Number.MAX_SAFE_INTEGER),
   updatedAt: z.number().int().min(0).max(Number.MAX_SAFE_INTEGER),
@@ -178,6 +186,7 @@ export interface TaskContextStore {
   recordArtifact(artifact: TaskArtifact): TaskContext;
   setDecision(decision: TaskDecision): TaskContext;
   recordProgress(witness: TaskProgressWitness): ProgressResult;
+  recordAgentProgress(agentId: string, witness: TaskProgressWitness): ProgressResult;
   requestUserInput(at?: number): TaskContext;
   complete(at?: number): TaskContext;
   claimAssignment(assignment: TaskAssignment):
@@ -235,7 +244,7 @@ export function createTaskContext(input: CreateTaskContextInput): TaskContextSto
       observations: [],
       artifacts: [],
       pendingDecisions: [],
-      progress: { noProgressStreak: 0 },
+      progress: { noProgressStreak: 0, byAgent: [] },
       createdAt: at,
       updatedAt: at,
     });
@@ -276,7 +285,7 @@ export function createTaskContext(input: CreateTaskContextInput): TaskContextSto
           transition("replanning", control.requestedAt, { planRevision: context.planRevision + 1 });
           break;
         case "redirect":
-          transition("active", control.requestedAt, { planRevision: context.planRevision + 1, progress: { noProgressStreak: 0 } });
+          transition("active", control.requestedAt, { planRevision: context.planRevision + 1, progress: { ...context.progress, noProgressStreak: 0, byAgent: [] } });
           break;
         case "cancel":
           transition("canceled", control.requestedAt);
@@ -290,7 +299,7 @@ export function createTaskContext(input: CreateTaskContextInput): TaskContextSto
       const parsed = taskObservationSchema.parse(observation);
       const next = context.observations.filter((item) => item.surfaceId !== parsed.surfaceId);
       next.push(parsed);
-      context = update(context, { observations: next.slice(-128), progress: { noProgressStreak: 0 } }, parsed.observedAt);
+      context = update(context, { observations: next.slice(-128), progress: { ...context.progress, noProgressStreak: 0, byAgent: [] } }, parsed.observedAt);
       return clone(context);
     },
 
@@ -299,7 +308,7 @@ export function createTaskContext(input: CreateTaskContextInput): TaskContextSto
       const artifact = taskArtifactSchema.parse(artifactInput);
       const artifacts = context.artifacts.filter((item) => item.artifactId !== artifact.artifactId);
       artifacts.push(artifact);
-      context = update(context, { artifacts: artifacts.slice(-128), progress: { noProgressStreak: 0 } }, artifact.updatedAt);
+      context = update(context, { artifacts: artifacts.slice(-128), progress: { ...context.progress, noProgressStreak: 0, byAgent: [] } }, artifact.updatedAt);
       return clone(context);
     },
 
@@ -327,10 +336,33 @@ export function createTaskContext(input: CreateTaskContextInput): TaskContextSto
       const streak = duplicate ? context.progress.noProgressStreak + 1 : 0;
       const waiting = streak >= 2;
       context = update(context, {
-        progress: { lastWitness: witness, noProgressStreak: Math.min(32, streak) },
+        progress: { ...context.progress, lastWitness: witness, noProgressStreak: Math.min(32, streak) },
         state: waiting ? "waiting-agent" : context.state === "waiting-agent" ? "active" : context.state,
       }, witness.at);
       return { ok: true, accepted: !duplicate, waiting, context: clone(context) };
+    },
+
+    recordAgentProgress(agentIdInput, witnessInput) {
+      let witness: TaskProgressWitness;
+      try { witness = taskProgressWitnessSchema.parse(witnessInput); }
+      catch (error) {
+        return { ok: false, code: "invalid", error: error instanceof Error ? error.message : "Invalid progress witness.", context: clone(context) };
+      }
+      const agentId = identifier.parse(agentIdInput);
+      if (terminal()) return { ok: false, code: "terminal", error: "A terminal task cannot record progress.", context: clone(context) };
+      if (!context.participants.some((participant) => participant.agentId === agentId)) {
+        return { ok: false, code: "invalid", error: "Progress sender is not a task participant.", context: clone(context) };
+      }
+      const byAgent = [...context.progress.byAgent];
+      const index = byAgent.findIndex((item) => item.agentId === agentId);
+      const prior = index >= 0 ? byAgent[index] : undefined;
+      const duplicate = prior?.lastWitness?.stateFingerprint === witness.stateFingerprint;
+      const streak = duplicate ? (prior?.noProgressStreak ?? 0) + 1 : 0;
+      const next = { agentId, lastWitness: witness, noProgressStreak: Math.min(32, streak) };
+      if (index >= 0) byAgent[index] = next;
+      else byAgent.push(next);
+      context = update(context, { progress: { ...context.progress, byAgent } }, witness.at);
+      return { ok: true, accepted: !duplicate, waiting: streak >= 2, context: clone(context) };
     },
 
     requestUserInput(timestamp = Date.now()) {

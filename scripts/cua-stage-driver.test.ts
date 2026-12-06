@@ -1868,6 +1868,13 @@ test("parallel identities from the same provider get distinct M9R cursor labels 
   assert.notEqual(points[0]!.id, points[1]!.id, "the marker identity is private and independent per agent session");
   await driver.closeAgentCursor(identities[1]!);
   assert.equal(hidden[0], points[1]!.id, "closing one session hides only its marker");
+  await driver.closeAgentCursor(identities[0]!);
+  const replacementIdentity = { handle: "codex", sessionId: "three" };
+  await driver.showAgentCursor("stage", replacementIdentity);
+  await driver.moveCursor("stage", 44, 24, replacementIdentity);
+  assert.equal(points[2]?.label, "Codex", "a later session can reuse the released public label");
+  await driver.closeAgentCursor(identities[0]!);
+  assert.equal(hidden.length, 2, "a stale close cannot hide a different identity that reused its display label");
   assert.equal(calls.length, 0);
   await driver.shutdown();
 }));

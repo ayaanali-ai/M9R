@@ -4452,8 +4452,10 @@ async function driverInputAction(name: string, args: Record<string, unknown>, fa
 
   async function closeAgentCursor(cursorIdentity: CuaAgentCursorIdentity): Promise<void> {
     const details = agentCursorDetails(cursorIdentity);
-    const overlaySession = cursorSessionNames.get(details.key) ?? details.session;
-    const presentation = cursorOverlayPresentations.get(overlaySession);
+    // A public label can be reused by a different session after this identity
+    // is closed. Only a label still owned by this exact identity may be hidden.
+    const overlaySession = cursorSessionNames.get(details.key);
+    const presentation = overlaySession ? cursorOverlayPresentations.get(overlaySession) : undefined;
     // The real retry loop is the caller's: task-desktop-stage.ts's cursor reaper
     // polls every 250ms for as long as the entry stays in activeAgentCursors,
     // and its own catch blocks are written to keep an entry around on failure.
@@ -4471,7 +4473,7 @@ async function driverInputAction(name: string, args: Record<string, unknown>, fa
       }
       if (!hidden) throw new Error("cursor overlay hide ack never arrived");
     }
-    cursorOverlayPresentations.delete(overlaySession);
+    if (overlaySession) cursorOverlayPresentations.delete(overlaySession);
     // The input target registry is owned by the logical agent identity, not by
     // the optional cursor process. A target may have been remembered while the
     // cursor overlay was absent; revoking/closing that agent must clear it too.

@@ -33,7 +33,8 @@ export interface AgentCursorOverlayHost {
   close(): Promise<void>;
 }
 
-type OverlayMessage = { event?: unknown; requestId?: unknown; ok?: unknown };
+type OverlayMessage = { event?: unknown; requestId?: unknown; ok?: unknown; markerId?: unknown; cmd?: unknown;
+  nativeApplyMs?: unknown; nativeFrameWaitMs?: unknown; nativePresentMs?: unknown; nativeTotalMs?: unknown };
 type SpawnOverlay = typeof spawn;
 type OverlayChild = ChildProcessByStdio<Writable, Readable, Readable>;
 
@@ -200,7 +201,8 @@ export function createAgentCursorOverlayHost(input: {
   let ready: Promise<boolean> | undefined;
   let nextRequestId = 1;
   let closing: Promise<void> | undefined;
-  const pending = new Map<number, { resolve: (ok: boolean) => void; timer: NodeJS.Timeout; sentTick: number }>();
+  const pending = new Map<number, { resolve: (ok: boolean) => void; timer: NodeJS.Timeout; sentTick: number;
+    owner: OverlayChild; markerId?: string; command?: string }>();
   const visible = new Set<string>();
   // A missing ACK leaves presentation uncertain; it does not prove absence.
   const possiblyVisible = new Set<string>();
@@ -223,33 +225,43 @@ export function createAgentCursorOverlayHost(input: {
     });
   };
 
-  const failPending = () => {
+  const failPending = (owner?: OverlayChild) => {
     for (const [id, request] of pending) {
+      if (owner && request.owner !== owner) continue;
       clearTimeout(request.timer);
       request.resolve(false);
       pending.delete(id);
     }
   };
 
-  function consumeLine(line: string): void {
+  function consumeLine(line: string, owner: OverlayChild): void {
     let message: OverlayMessage;
     try { message = JSON.parse(line) as OverlayMessage; }
     catch { return; }
     if (message.event === "ready") {
       // The startup promise is resolved by the first successfully rendered
       // layered frame, not merely by process creation.
-      (child as (OverlayChild & { __m9rReady?: () => void }) | undefined)?.__m9rReady?.();
+      (owner as OverlayChild & { __m9rReady?: () => void }).__m9rReady?.();
       return;
     }
     if (message.event !== "ack" || !Number.isSafeInteger(message.requestId)) return;
     const id = message.requestId as number;
     const request = pending.get(id);
-    if (!request) return;
+    if (!request || request.owner !== owner) return;
     clearTimeout(request.timer);
     pending.delete(id);
     const elapsedMs = performance.now() - request.sentTick;
+    const nativeTotalMs = typeof message.nativeTotalMs === "number" && Number.isFinite(message.nativeTotalMs)
+      ? message.nativeTotalMs : undefined;
     if (elapsedMs >= 250 || message.ok !== true) {
-      debugLog("ack-slow-or-rejected", { pid: child?.pid, requestId: id, elapsedMs: Math.round(elapsedMs), ok: message.ok === true });
+      debugLog("ack-slow-or-rejected", { pid: child?.pid, requestId: id, markerId: request.markerId,
+        cmd: request.command, elapsedMs: Math.round(elapsedMs), ok: message.ok === true,
+        ...(typeof message.nativeApplyMs === "number" ? { nativeApplyMs: message.nativeApplyMs } : {}),
+        ...(typeof message.nativeFrameWaitMs === "number" ? { nativeFrameWaitMs: message.nativeFrameWaitMs } : {}),
+        ...(typeof message.nativePresentMs === "number" ? { nativePresentMs: message.nativePresentMs } : {}),
+        ...(nativeTotalMs === undefined ? {} : { nativeTotalMs,
+          transportAndHostMs: Math.round(Math.max(0, elapsedMs - nativeTotalMs)) }),
+        brokerHealth: recentBrokerHealth() });
     }
     request.resolve(message.ok === true);
   }
@@ -294,7 +306,7 @@ export function createAgentCursorOverlayHost(input: {
       finishReady(true);
     };
     const lines = createInterface({ input: process.stdout });
-    lines.on("line", consumeLine);
+    lines.on("line", (line) => consumeLine(line, process));
     const stderrLines = createInterface({ input: process.stderr });
     stderrLines.on("line", (line) => debugLog("stderr", { pid: process.pid, line }));
     process.once("error", (error) => {
@@ -306,7 +318,7 @@ export function createAgentCursorOverlayHost(input: {
       finishReady(false);
       lines.close();
       stderrLines.close();
-      failPending();
+      failPending(process);
       if (child === process) {
         child = undefined;
         ready = undefined;
@@ -363,12 +375,16 @@ export function createAgentCursorOverlayHost(input: {
     const deadlineTick = performance.now() + ackTimeoutMs;
     return new Promise<boolean>((resolve) => {
       const timer = setTimeout(() => {
-        debugLog("ack-timeout", { pid: process.pid, requestId, cmd: command.cmd, timeoutMs: ackTimeoutMs,
-          elapsedMs: Date.now() - sentAt, timerDelayMs: Math.max(0, performance.now() - deadlineTick) });
+        const request = pending.get(requestId);
+        debugLog("ack-timeout", { pid: process.pid, requestId, markerId: request?.markerId, cmd: request?.command,
+          timeoutMs: ackTimeoutMs, elapsedMs: Date.now() - sentAt,
+          timerDelayMs: Math.max(0, performance.now() - deadlineTick), brokerHealth: recentBrokerHealth() });
         pending.delete(requestId);
         resolve(false);
       }, ackTimeoutMs);
-      pending.set(requestId, { resolve, timer, sentTick: deadlineTick - ackTimeoutMs });
+      pending.set(requestId, { resolve, timer, sentTick: deadlineTick - ackTimeoutMs, owner: process,
+        markerId: typeof command.id === "string" ? command.id.slice(0, 80) : undefined,
+        command: typeof command.cmd === "string" ? command.cmd.slice(0, 32) : undefined });
       process.stdin.write(line, (error) => {
         if (!error) return;
         debugLog("stdin-write-error", { pid: process.pid, requestId, cmd: command.cmd, error: String(error), msSinceSent: Date.now() - sentAt });

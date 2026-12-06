@@ -168,6 +168,7 @@ async function main(): Promise<void> {
   } as const;
   const priorA2AMessages = store.snapshot().tasks.flatMap((task) => task.a2a ? [{
     messageId: task.a2a.messageId,
+    agentId: task.a2a.senderAgentId,
     taskId: task.a2a.taskId,
     conversationId: task.a2a.conversationId,
     progressFingerprint: task.a2a.progressFingerprint,

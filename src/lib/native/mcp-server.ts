@@ -1234,6 +1234,11 @@ export function createM9rMcpServer(deps: McpServerDeps): McpServer {
         assignments: context.assignments.slice(-32),
         latestProgress: context.progress.lastWitness ?? null,
         noProgressStreak: context.progress.noProgressStreak,
+        progressByAgent: context.progress.byAgent.map((progress) => ({
+          agentId: progress.agentId,
+          latestProgress: progress.lastWitness ?? null,
+          noProgressStreak: progress.noProgressStreak,
+        })),
         observations: context.observations.slice(-8),
         artifacts: context.artifacts.slice(-16),
         pendingDecisions: context.pendingDecisions.filter((decision) => !decision.resolved).slice(-8),

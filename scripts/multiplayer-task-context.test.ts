@@ -61,6 +61,27 @@ test("changing the progress label cannot reset an unchanged-state streak", () =>
   assert.equal(task.snapshot().progress.noProgressStreak, 3);
 });
 
+test("message progress is scoped per participating agent and never changes shared task status", () => {
+  const task = createTaskContext({ taskId: "task-agent-progress", conversationId: "conversation-agent-progress", runId: "run-1", participants, now: 100 });
+  for (let index = 0; index < 3; index += 1) {
+    const result = task.recordAgentProgress("agent-1", {
+      witnessId: `agent-1-witness-${index}`, kind: "observation", stateFingerprint: "same-state",
+      summary: "Agent 1 still observes the same state.", at: 110 + index,
+    });
+    assert.equal(result.ok, true);
+  }
+  assert.equal(task.snapshot().state, "active", "an agent message cannot overwrite task-wide status");
+  assert.equal(task.snapshot().progress.noProgressStreak, 0, "message progress does not touch the task-global progress latch");
+  assert.equal(task.snapshot().progress.byAgent.find((item) => item.agentId === "agent-1")?.noProgressStreak, 2);
+  const other = task.recordAgentProgress("agent-2", {
+    witnessId: "agent-2-witness-1", kind: "observation", stateFingerprint: "same-state",
+    summary: "Agent 2 independently observes this state.", at: 120,
+  });
+  assert.equal(other.ok, true);
+  assert.equal(task.snapshot().progress.byAgent.find((item) => item.agentId === "agent-2")?.noProgressStreak, 0);
+  assert.equal(task.snapshot().progress.byAgent.find((item) => item.agentId === "agent-1")?.noProgressStreak, 2);
+});
+
 test("dynamic assignments are idempotent and prevent silent double ownership", () => {
   const task = createTaskContext({ taskId: "task-3", conversationId: "conversation-3", runId: "run-3", participants, now: 100 });
   const first = task.claimAssignment({ assignmentId: "assignment-1", workKey: "research", agentId: "agent-1", planRevision: 0, status: "claimed", summary: "Research the source", updatedAt: 101 });

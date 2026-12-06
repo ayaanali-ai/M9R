@@ -1268,9 +1268,18 @@ pub mod win {
     const FRAME_TIMER: usize = 1;
     const FRAME_INTERVAL: Duration = Duration::from_millis(16);
 
+    #[derive(Clone)]
+    struct PendingAck {
+        request_id: u64,
+        marker_id: String,
+        command: String,
+        queued_at: Instant,
+        applied_at: Instant,
+    }
+
     #[derive(Default)]
     struct PendingAcks {
-        queued: Vec<u64>,
+        queued: Vec<PendingAck>,
         outstanding: usize,
     }
 
@@ -1398,21 +1407,28 @@ pub mod win {
                 for line in stdin.lock().lines() {
                     let line = match line { Ok(line) => line, Err(_) => break };
                     if line.trim().is_empty() { continue; }
-                    let request_id = serde_json::from_str::<serde_json::Value>(&line).ok()
-                        .and_then(|value| value.get("requestId").and_then(serde_json::Value::as_u64));
+                    let parsed = serde_json::from_str::<serde_json::Value>(&line).ok();
+                    let request_id = parsed.as_ref().and_then(|value| value.get("requestId").and_then(serde_json::Value::as_u64));
+                    let marker_id = parsed.as_ref().and_then(|value| value.get("id").and_then(serde_json::Value::as_str))
+                        .unwrap_or("").chars().take(80).collect::<String>();
+                    let command = parsed.as_ref().and_then(|value| value.get("cmd").and_then(serde_json::Value::as_str))
+                        .unwrap_or("unknown").chars().take(32).collect::<String>();
+                    let queued_at = Instant::now();
                     let ok = {
                         // Both threads take requests before state so a queued
                         // ACK can only cover a snapshot that includes it.
                         let mut requests = reader_acks.lock().unwrap_or_else(|p| p.into_inner());
                         let ok = requests.outstanding < 256 && apply_command(&reader_state, line.trim());
                         if let Some(request_id) = request_id.filter(|_| ok) {
-                            requests.queued.push(request_id);
+                            requests.queued.push(PendingAck { request_id, marker_id: marker_id.clone(), command: command.clone(),
+                                queued_at, applied_at: Instant::now() });
                             requests.outstanding += 1;
                         }
                         ok
                     };
                     if let Some(request_id) = request_id.filter(|_| !ok) {
-                        protocol_line(&reader_output, serde_json::json!({ "event": "ack", "requestId": request_id, "ok": false }));
+                        protocol_line(&reader_output, serde_json::json!({ "event": "ack", "requestId": request_id, "ok": false,
+                            "markerId": marker_id, "cmd": command }));
                     }
                     if ok && !reader_wake.swap(true, Ordering::AcqRel)
                         && PostThreadMessageW(ui_thread_id, CURSOR_WAKE, WPARAM(0), LPARAM(0)).is_err() {
@@ -1470,6 +1486,7 @@ pub mod win {
                     agents.clone()
                 };
                 if pending_frame.needed(animation_needs_frame(&snapshot, now, last_presented)) {
+                    let frame_started_at = Instant::now();
                     pending_frame.invalidate(true);
                     for agent in snapshot.values_mut() {
                         (agent.x, agent.y) = animated_position(agent, now);
@@ -1486,14 +1503,21 @@ pub mod win {
                     }
 
                     last_presented = now;
+                    let frame_presented_at = Instant::now();
                     markers_presented = !snapshot.is_empty();
                     pending_frame.presented();
                     {
                         let mut requests = pending_acks.lock().unwrap_or_else(|p| p.into_inner());
                         requests.outstanding -= frame_requests.len();
                     }
-                    for request_id in frame_requests.drain(..) {
-                        protocol_line(&output, serde_json::json!({ "event": "ack", "requestId": request_id, "ok": true }));
+                    for request in frame_requests.drain(..) {
+                        let elapsed_ms = |from: Instant, to: Instant| to.saturating_duration_since(from).as_secs_f64() * 1000.0;
+                        protocol_line(&output, serde_json::json!({ "event": "ack", "requestId": request.request_id, "ok": true,
+                            "markerId": request.marker_id, "cmd": request.command,
+                            "nativeApplyMs": elapsed_ms(request.queued_at, request.applied_at),
+                            "nativeFrameWaitMs": elapsed_ms(request.applied_at, frame_started_at),
+                            "nativePresentMs": elapsed_ms(frame_started_at, frame_presented_at),
+                            "nativeTotalMs": elapsed_ms(request.queued_at, frame_presented_at) }));
                     }
                     if !ready_sent {
                         protocol_line(&output, serde_json::json!({ "event": "ready" }));

@@ -66,6 +66,7 @@ export interface MultiplayerA2ASendInput {
 
 export interface MultiplayerA2APriorMessage {
   readonly messageId: string;
+  readonly agentId?: string;
   readonly taskId?: string;
   readonly conversationId?: string;
   readonly progressFingerprint?: string;
@@ -179,6 +180,7 @@ export function createMultiplayerRuntime(input: {
   const subscribers = new Set<(message: A2AMessage) => void>();
   const deliveries = new Map<string, MultiplayerDeliveryReceipt>();
   const initialContexts = new Map((input.initialTaskContexts ?? []).map((context) => [context.taskId, context]));
+  const priorAgentByMessageId = new Map((input.knownMessageReferences ?? []).map((reference) => [reference.messageId, reference.agentId]));
   const contextPersistenceErrors = new Map<string, string>();
   let delivery = input.delivery;
 
@@ -190,15 +192,22 @@ export function createMultiplayerRuntime(input: {
     }
     const initial = initialContexts.get(taskId);
     const initialProgress = initial?.progress.lastWitness;
-    const normalizedInitial = initial && initialProgress
+    const normalizedInitial = initial
       ? {
           ...initial,
+          // Before sender-scoped witnesses existed, any participant's repeated
+          // message could leave this shared task state latched at waiting-agent.
+          // That legacy latch had no owner and could block every other agent.
+          ...(initial.state === "waiting-agent" ? { state: "active" as const } : {}),
           progress: {
             ...initial.progress,
-            lastWitness: {
-              ...initialProgress,
-              stateFingerprint: storedProgressFingerprint(initialProgress.stateFingerprint),
-            },
+            ...(initial.state === "waiting-agent" ? { noProgressStreak: 0 } : {}),
+            ...(initialProgress ? {
+              lastWitness: {
+                ...initialProgress,
+                stateFingerprint: storedProgressFingerprint(initialProgress.stateFingerprint),
+              },
+            } : {}),
           },
         }
       : initial;
@@ -235,11 +244,30 @@ export function createMultiplayerRuntime(input: {
   // Rebuild only the compact progress witnesses needed for loop convergence.
   // Full prose remains in the durable inbox task, while references survive a
   // broker restart so a provider can reply in the same conversation.
-  for (const prior of input.priorMessages ?? []) {
+  const priorById = new Map((input.priorMessages ?? []).map((prior) => [prior.messageId, prior]));
+  const orderedPriorMessages = [...priorById.values()].sort((left, right) => left.createdAt - right.createdAt);
+  const replayedAgentWitnesses = new Set<string>();
+  for (const prior of orderedPriorMessages) {
     if (!prior.taskId || !prior.progressFingerprint || !prior.progressKind || !Number.isFinite(prior.createdAt)) continue;
-    if (initialContexts.has(prior.taskId)) continue;
+    const agentId = prior.agentId ?? priorAgentByMessageId.get(prior.messageId);
+    if (!agentId) continue;
     const conversationId = prior.conversationId ?? safeId("conversation", prior.taskId);
-    contextFor(prior.taskId, conversationId).recordProgress({
+    const task = contextFor(prior.taskId, conversationId);
+    const replayKey = `${prior.taskId}\0${agentId}`;
+    if (!replayedAgentWitnesses.has(replayKey)) {
+      const existing = task.snapshot().progress.byAgent.find((progress) => progress.agentId === agentId);
+      if (existing) {
+        if (existing.lastWitness?.witnessId === prior.messageId) {
+          replayedAgentWitnesses.add(replayKey);
+          continue;
+        }
+        // If a persisted witness has fallen out of the bounded message history,
+        // timestamps still let newer durable events advance its projection.
+        if (!existing.lastWitness || prior.createdAt <= existing.lastWitness.at) continue;
+      }
+      replayedAgentWitnesses.add(replayKey);
+    }
+    task.recordAgentProgress(agentId, {
       witnessId: prior.messageId,
       kind: prior.progressKind,
       stateFingerprint: storedProgressFingerprint(prior.progressFingerprint),
@@ -253,7 +281,7 @@ export function createMultiplayerRuntime(input: {
     if (message.taskId) {
       const task = contextFor(message.taskId, message.conversationId ?? safeId("conversation", message.taskId));
       if (message.progressFingerprint && message.progressKind) {
-        const result = task.recordProgress({
+        const result = task.recordAgentProgress(message.agentId, {
           witnessId: message.messageId,
           kind: message.progressKind,
           stateFingerprint: message.progressFingerprint,
@@ -284,7 +312,9 @@ export function createMultiplayerRuntime(input: {
     if (!delivery) return { state: "not-configured" };
 
     const context = message.taskId ? contexts.get(message.taskId)?.snapshot() : undefined;
-    if (context?.state === "waiting-agent" && message.kind !== "blocker" && message.kind !== "stop" && message.kind !== "supersede") {
+    const senderProgress = context?.progress.byAgent.find((progress) => progress.agentId === message.agentId);
+    if ((senderProgress?.noProgressStreak ?? 0) >= 2
+      && message.kind !== "blocker" && message.kind !== "stop" && message.kind !== "supersede") {
       const held = {
         state: "held-no-progress" as const,
         error: "No new task progress was recorded. The message remains in the conversation, but M9R did not wake another provider turn. Send a new progress witness or request clarification to continue.",

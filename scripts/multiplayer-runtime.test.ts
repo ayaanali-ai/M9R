@@ -8,6 +8,7 @@ import { createMultiplayerInboxDelivery } from "../src/lib/native/multiplayer-in
 import { createLocalStore } from "../src/lib/native/local-store";
 import { renderA2AConversation } from "../src/lib/native/inbox-core";
 import { applyAgentMcpStoreMutation } from "../src/lib/native/web-broker-server";
+import { createTaskContext } from "../src/lib/native/multiplayer-task-context";
 
 /** Delivery now resolves asynchronously (local-store's addTask is async); poll the runtime's receipt until it settles past "pending". */
 async function settledDelivery(runtime: ReturnType<typeof createMultiplayerRuntime>, messageId: string, timeoutMs = 5000) {
@@ -201,16 +202,25 @@ test("task progress witnesses stop repeated no-progress provider wakeups and res
   assert.equal(stalled.ok, true);
   if (stalled.ok) assert.equal(stalled.delivery.state, "held-no-progress");
   assert.equal(delivered.length, 2);
-  assert.equal(runtime.snapshot().tasks[0]?.state, "waiting-agent");
+  assert.equal(runtime.snapshot().tasks[0]?.state, "active", "one agent's message-derived progress does not overwrite shared task status");
+
+  const otherAgent = runtime.sendFromHandle("claude", "claude-code", {
+    to: "codex", taskId: "shared-task-1", conversationId: "shared-conversation-1",
+    summary: "I have an independent observation.", idempotencyKey: "other-agent-progress",
+    progressFingerprint: "same-state", progressKind: "observation", replyToMessageId: previousMessageId,
+  });
+  assert.equal(otherAgent.ok, true);
+  if (otherAgent.ok) assert.equal(otherAgent.delivery.state, "queued", "a different agent starts its own progress streak");
+  assert.equal(delivered.length, 3);
 
   const resumed = send(4, "new-state", "operation-completed");
   assert.equal(resumed.ok, true);
   if (resumed.ok) assert.equal(resumed.delivery.state, "queued");
-  assert.equal(delivered.length, 3);
+  assert.equal(delivered.length, 4);
   assert.equal(runtime.snapshot().tasks[0]?.state, "active");
 });
 
-test("restored task progress keeps no-progress protection active across broker restart", () => {
+test("restored sender progress stays scoped to its sender across broker restart", () => {
   const priorMessages = Array.from({ length: 4 }, (_, index) => ({
     messageId: `prior-message-${index + 1}`,
     taskId: "shared-task-restore",
@@ -246,8 +256,42 @@ test("restored task progress keeps no-progress protection active across broker r
     replyToMessageId: "prior-message-4",
   });
   assert.equal(result.ok, true);
-  if (result.ok) assert.equal(result.delivery.state, "held-no-progress");
-  assert.equal(deliveryCount, 0);
+  if (result.ok) assert.equal(result.delivery.state, "queued", "a peer's new sender-scoped streak does not inherit another agent's history");
+  assert.equal(deliveryCount, 1);
+});
+
+test("legacy shared waiting-agent latches migrate to sender-scoped progress without blocking peers", () => {
+  const legacy = createTaskContext({ taskId: "legacy-task", conversationId: "legacy-conversation", runId: roster.runId,
+    participants: roster.agents.map(({ agentId, branchId, provider }) => ({ agentId, branchId, provider })), now: 1 });
+  for (let index = 0; index < 3; index += 1) legacy.recordProgress({
+    witnessId: `legacy-witness-${index}`, kind: "observation", stateFingerprint: "same-state",
+    summary: "The prior broker recorded no change.", at: index + 2,
+  });
+  assert.equal(legacy.snapshot().state, "waiting-agent");
+  const references = ["legacy-one", "legacy-two", "legacy-three"].map((messageId, index) => ({
+    messageId, agentId: "agent-codex", recipientAgentIds: ["agent-claude"], taskId: "legacy-task",
+    conversationId: "legacy-conversation", replyDepth: index,
+  }));
+  const priorMessages = references.map((reference, index) => ({
+    messageId: reference.messageId, agentId: reference.agentId, taskId: reference.taskId,
+    conversationId: reference.conversationId, progressFingerprint: "same-state",
+    progressKind: "observation" as const, summary: "The prior broker recorded no change.", createdAt: index + 2,
+  }));
+  let delivered = 0;
+  const runtime = createMultiplayerRuntime({ roster, now: () => 20, initialTaskContexts: [legacy.snapshot()],
+    knownMessageReferences: references, priorMessages,
+    delivery: () => { delivered += 1; return { ok: true, taskId: "T-legacy" }; },
+  });
+  assert.equal(runtime.snapshot().tasks[0]?.state, "active", "the unattributed legacy latch is cleared during migration");
+  assert.equal(runtime.snapshot().tasks[0]?.progress.byAgent.find((item) => item.agentId === "agent-codex")?.noProgressStreak, 2,
+    "historical sender progress is reconstructed independently");
+  const peer = runtime.sendFromHandle("claude", "claude-code", {
+    to: "codex", taskId: "legacy-task", conversationId: "legacy-conversation", summary: "Independent peer update.",
+    replyToMessageId: "legacy-three", idempotencyKey: "legacy-peer-reply", progressFingerprint: "peer-state", progressKind: "observation",
+  });
+  assert.equal(peer.ok, true);
+  if (peer.ok) assert.equal(peer.delivery.state, "queued");
+  assert.equal(delivered, 1);
 });
 
 test("runtime control pauses a task without canceling its run", () => {
@@ -511,6 +555,7 @@ test("owner broker queues one durable peer conversation item and returns its rea
       }] : []),
       priorMessages: persistedTasks.flatMap((task) => task.a2a?.progressFingerprint && task.a2a.progressKind ? [{
         messageId: task.a2a.messageId,
+        agentId: task.a2a.senderAgentId,
         taskId: task.a2a.taskId,
         conversationId: task.a2a.conversationId,
         progressFingerprint: task.a2a.progressFingerprint,

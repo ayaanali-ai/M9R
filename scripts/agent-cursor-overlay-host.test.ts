@@ -25,14 +25,19 @@ class FakeOverlayChild extends EventEmitter {
   readonly commands: Array<Record<string, unknown>> = [];
   exitCode: number | null = null;
   killed = false;
+  private readonly ackDelayMs: number;
 
-  constructor(acknowledge: (message: { requestId: number; cmd: string }) => boolean = () => true) {
+  constructor(acknowledge: (message: { requestId: number; cmd: string; id?: string }) => boolean = () => true,
+    ackDelayMs = 0) {
     super();
+    this.ackDelayMs = ackDelayMs;
     this.stdin.on("data", (chunk: Buffer) => {
       for (const line of chunk.toString("utf8").split("\n").filter(Boolean)) {
-        const message = JSON.parse(line) as { requestId: number; cmd: string };
+        const message = JSON.parse(line) as { requestId: number; cmd: string; id?: string };
         this.commands.push(message);
-        if (acknowledge(message)) queueMicrotask(() => this.stdout.write(`${JSON.stringify({ event: "ack", requestId: message.requestId, ok: true })}\n`));
+        if (acknowledge(message)) setTimeout(() => this.stdout.write(`${JSON.stringify({ event: "ack", requestId: message.requestId,
+          ok: true, markerId: message.id, cmd: message.cmd, nativeApplyMs: 3, nativeFrameWaitMs: 9,
+          nativePresentMs: 5, nativeTotalMs: 17 })}\n`), this.ackDelayMs);
       }
     });
     this.stdin.on("end", () => {
@@ -174,6 +179,50 @@ test("cursor ACK deadline widens in proportion to recent broker lag", async () =
     assert.ok(line, "the timed-out ACK is recorded with its effective deadline");
     const event = JSON.parse(line.slice(line.indexOf("{"))) as { timeoutMs?: number };
     assert.equal(event.timeoutMs, 990, "100 ms measured event-loop lag widens the 900 ms base by 10%");
+  } finally { await host.close(); }
+});
+
+test("slow cursor ACK diagnostics separate native rendering from host delivery and include marker identity", async () => {
+  const health: BrokerRuntimeHealthSnapshot = { sampledAt: Date.now(), maxPollGapMs: 1_200, maxTimerDelayMs: 350,
+    eventLoopDelayMs: { p95: 80, max: 380 } };
+  const child = new FakeOverlayChild(() => true, 275);
+  const host = createAgentCursorOverlayHost({ logRoot: TEST_LOG_ROOT, executablePath: "fixture.exe", pathExists: () => true,
+    recentBrokerHealth: () => health, spawnProcess: (() => child) as never });
+  try {
+    assert.equal(await host.upsert({ id: "slow-marker", label: "Agent", x: 1, y: 1, color: [1, 2, 3] }), true);
+    const line = readFileSync(join(TEST_LOG_ROOT, "cursor-overlay-debug.log"), "utf8").trim().split(/\r?\n/)
+      .reverse().find(entry => entry.includes('"markerId":"slow-marker"') && entry.includes("ack-slow-or-rejected"));
+    assert.ok(line, "slow ACK has a marker-correlated diagnostic");
+    const event = JSON.parse(line.slice(line.indexOf("{"))) as Record<string, unknown>;
+    assert.equal(event.cmd, "upsert");
+    assert.equal(event.nativeApplyMs, 3);
+    assert.equal(event.nativeFrameWaitMs, 9);
+    assert.equal(event.nativePresentMs, 5);
+    assert.equal(event.nativeTotalMs, 17);
+    assert.ok(Number(event.transportAndHostMs) >= 200, "non-native latency is separated from native frame time");
+    assert.deepEqual(event.brokerHealth, health);
+  } finally { await host.close(); }
+});
+
+test("an exited cursor renderer only fails requests that were sent to that renderer", async () => {
+  const oldChild = new FakeOverlayChild(() => false);
+  oldChild.kill = () => { oldChild.killed = true; oldChild.exitCode = 1; return true; };
+  const newChild = new FakeOverlayChild(() => false);
+  const children = [oldChild, newChild];
+  const host = createAgentCursorOverlayHost({ logRoot: TEST_LOG_ROOT, executablePath: "fixture.exe", pathExists: () => true,
+    spawnProcess: (() => children.shift()!) as never });
+  try {
+    const placing = host.upsert({ id: "agent-b", label: "Agent B", x: 5, y: 6, color: [1, 2, 3] });
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    oldChild.emit("error", new Error("force startup retry"));
+    for (let attempt = 0; attempt < 20 && newChild.commands.length === 0; attempt += 1) {
+      await new Promise<void>((resolve) => setTimeout(resolve, 5));
+    }
+    assert.equal(newChild.commands.length, 1, "the replacement renderer owns the queued marker command");
+    oldChild.emit("exit", 1, null);
+    const command = newChild.commands[0]!;
+    newChild.stdout.write(`${JSON.stringify({ event: "ack", requestId: command.requestId, ok: true, markerId: command.id, cmd: command.cmd })}\n`);
+    assert.equal(await placing, true, "a late exit from the old renderer cannot fail the replacement renderer's request");
   } finally { await host.close(); }
 });
 
