@@ -15,37 +15,57 @@ export interface InstalledWindowsApp {
   launchRoute?: "packaged" | "shortcut";
 }
 
-/** Resolve compatibility launchers through Windows' installed app metadata.
- * No per-app renderer aliases, title substring guesses, or unrelated fresh HWNDs.
- * Data crosses the PowerShell boundary only through an environment variable.
- */
+/** Describe executable identity using Windows' installed-app metadata. */
 export const WINDOWS_RENDERER_DISCOVERY_SCRIPT = String.raw`
+$ErrorActionPreference = 'Stop'
+$launcher = Get-Item -LiteralPath $env:M9R_APP_LAUNCHER
+$description = [string] $launcher.VersionInfo.FileDescription
+$shell = New-Object -ComObject Shell.Application
+$item = $shell.Namespace($launcher.DirectoryName).ParseName($launcher.Name)
+$aumid = [string] $item.ExtendedProperty('System.AppUserModel.ID')
+ConvertTo-Json -InputObject @{ fileDescription = $description; productName = [string] $launcher.VersionInfo.ProductName; appUserModelId = $aumid } -Compress
+`;
+
+export const WINDOWS_RENDERER_IDENTITY_FALLBACK_SCRIPT = String.raw`
 $ErrorActionPreference = 'Stop'
 $launcher = Get-Item -LiteralPath $env:M9R_APP_LAUNCHER
 function Key([string] $value) { ($value.ToLowerInvariant() -replace '\.exe$', '' -replace '[^\p{L}\p{N}]', '') }
 $description = [string] $launcher.VersionInfo.FileDescription
-$names = @($launcher.BaseName, $description)
-# Windows compatibility stubs commonly retain the OS brand in FileDescription
-# while StartApps exposes the same registered product without that brand.
-if ($description -match '^Windows\s+(.+)$') { $names += $Matches[1] }
-$keys = @($names | Where-Object { $_ } | ForEach-Object { Key $_ })
+$productName = [string] $launcher.VersionInfo.ProductName
 $shell = New-Object -ComObject Shell.Application
 $item = $shell.Namespace($launcher.DirectoryName).ParseName($launcher.Name)
-$aumid = if ($env:M9R_APP_AUMID) { $env:M9R_APP_AUMID } else { [string] $item.ExtendedProperty('System.AppUserModel.ID') }
-$found = @()
-foreach ($app in @(Get-StartApps | Where-Object { if ($env:M9R_APP_AUMID) { $_.AppID -eq $aumid } else { ($keys -contains (Key $_.Name)) -or ($aumid -and $_.AppID -eq $aumid) } })) {
+$aumid = [string] $item.ExtendedProperty('System.AppUserModel.ID')
+$names = @($launcher.BaseName, $description, ($description -replace '^Windows\s+', '')) | Where-Object { $_ }
+$keys = @($names | ForEach-Object { Key $_ })
+$apps = @(Get-StartApps | Where-Object { ($aumid -and $_.AppID -eq $aumid) -or ($keys -contains (Key $_.Name)) })
+$resolved = @()
+foreach ($app in $apps) {
   if ($app.AppID -notmatch '^([^!]+)!([^!]+)$') { continue }
   $family = $Matches[1]; $id = $Matches[2]
   $packageName = $family.Substring(0, $family.LastIndexOf('_'))
   foreach ($package in @(Get-AppxPackage -Name $packageName | Where-Object PackageFamilyName -eq $family)) {
     $manifest = $package | Get-AppxPackageManifest
     foreach ($entry in @($manifest.Package.Applications.Application | Where-Object Id -eq $id)) {
-      if ($entry.Executable) { $found += [IO.Path]::GetFullPath((Join-Path $package.InstallLocation ([string] $entry.Executable))) }
+      if ($entry.Executable) { $resolved += @{ appUserModelId = [string] $app.AppID; windowExecutablePath = [IO.Path]::GetFullPath((Join-Path $package.InstallLocation ([string] $entry.Executable))) } }
     }
   }
 }
-ConvertTo-Json -InputObject @($found | Sort-Object -Unique) -Compress
+$resolved = @($resolved | Sort-Object appUserModelId, windowExecutablePath -Unique)
+if ($resolved.Count -eq 1) { ConvertTo-Json -InputObject $resolved[0] -Compress }
+else { ConvertTo-Json -InputObject @{} -Compress }
 `;
+
+export interface ResolvedWindowIdentity {
+  windowExecutablePath?: string;
+  appUserModelId?: string;
+}
+
+interface ExecutableDescription {
+  fileDescription?: string;
+  productName?: string;
+  appUserModelId?: string;
+  windowExecutablePath?: string;
+}
 
 function appNameKey(value: string): string {
   return value.toLowerCase().replace(/\.exe$/, "").replace(/[^\p{L}\p{N}]/gu, "");
@@ -76,11 +96,9 @@ foreach ($root in @('HKCU:\Software\Microsoft\Windows\CurrentVersion\App Paths',
 # Get-AppxPackageManifest is a real cost (COM calls, manifest XML parsing) that
 # only earns its keep when there's an actual ambiguity to resolve: a legacy App
 # Paths compatibility stub also registered for this name, or more than one
-# packaged match. Everything else gets the AUMID for free and skips it; the
-# rare window that truly has no AUMID (for example, current Notepad's own
-# HWND) still gets resolved later by the lazy renderer lookup in
-# task-desktop-stage.ts, which calls discoverInstalledWindowExecutable only
-# when the cheap AUMID match actually fails.
+# packaged match. Everything else gets the AUMID for free and skips it. The
+# launch path resolves executable identity against this cached inventory
+# before making any existing-window or launch decision.
 $packagedMatches = @(Get-StartApps | Where-Object { (Matches $_.Name) -or ($_.Name -match '^Windows\s+(.+)$' -and (Matches $Matches[1])) })
 $needsExactIdentity = ($found.Count -gt 0) -or ($packagedMatches.Count -gt 1)
 foreach ($app in $packagedMatches) {
@@ -156,11 +174,6 @@ function normalizeInstalledApp(value: unknown): InstalledWindowsApp | undefined 
   return isInstalledApp(normalized) ? normalized : undefined;
 }
 
-function uniqueImage(paths: string[]): string | undefined {
-  const unique = [...new Map(paths.map((path) => [path.toLowerCase(), path])).values()];
-  return unique.length === 1 ? unique[0] : undefined;
-}
-
 function selectInstalledApp(name: string, apps: InstalledWindowsApp[]): InstalledWindowsApp | undefined {
   const unique = [...new Map(apps.map((app) => [
     JSON.stringify([app.executable, ...app.args].map((value) => value.toLowerCase())), app,
@@ -194,13 +207,36 @@ export async function discoverInstalledWindowsApp(name: string, query: PowerShel
     .filter((app): app is InstalledWindowsApp => app !== undefined));
 }
 
-export async function discoverInstalledWindowExecutable(executable: string, query: PowerShellQuery,
-  appUserModelId?: string): Promise<string | undefined> {
-  const paths: unknown = JSON.parse((await query(WINDOWS_RENDERER_DISCOVERY_SCRIPT, {
-    M9R_APP_LAUNCHER: executable, M9R_APP_AUMID: appUserModelId ?? "",
-  })).replace(/^\uFEFF/, ""));
-  if (!Array.isArray(paths) || paths.some((path) => typeof path !== "string" || !win32.isAbsolute(path) || !/\.exe$/i.test(path))) return undefined;
-  return uniqueImage(paths);
+function parseExecutableDescription(output: string): ExecutableDescription | undefined {
+  let value: unknown;
+  try { value = JSON.parse(output.replace(/^\uFEFF/, "")); } catch { return undefined; }
+  if (!value || typeof value !== "object" || Array.isArray(value)) return undefined;
+  const item = value as Record<string, unknown>;
+  return {
+    ...(typeof item.fileDescription === "string" ? { fileDescription: item.fileDescription } : {}),
+    ...(typeof item.productName === "string" ? { productName: item.productName } : {}),
+    ...(typeof item.appUserModelId === "string" && item.appUserModelId ? { appUserModelId: item.appUserModelId } : {}),
+    ...(typeof item.windowExecutablePath === "string" ? { windowExecutablePath: item.windowExecutablePath } : {}),
+  };
+}
+
+function identityFromDescription(executable: string, description: ExecutableDescription,
+  packaged: InstalledWindowsApp[]): ResolvedWindowIdentity | undefined {
+  const rawNames = [win32.basename(executable), description.fileDescription ?? "",
+    (description.fileDescription ?? "").replace(/^Windows\s+/i, "")];
+  const keys = rawNames.filter(Boolean).map(appNameKey);
+  const matches = packaged.filter((app) => (description.appUserModelId
+    && description.appUserModelId.toLowerCase() === app.appUserModelId?.toLowerCase())
+    || keys.some((key) => hasPackagedName(app, key)));
+  const unique = [...new Map(matches.map((app) => [JSON.stringify([
+    app.appUserModelId?.toLowerCase() ?? "", app.windowExecutablePath?.toLowerCase() ?? "",
+  ]), app])).values()];
+  if (unique.length !== 1) return undefined;
+  const match = unique[0]!;
+  return {
+    ...(match.appUserModelId ? { appUserModelId: match.appUserModelId } : {}),
+    ...(match.windowExecutablePath ? { windowExecutablePath: match.windowExecutablePath } : {}),
+  };
 }
 
 interface InstalledAppSnapshot {
@@ -323,19 +359,37 @@ export function createWindowsInstalledAppInventory(options: {
         ...inventory.packaged.filter((app) => hasPackagedName(app, key))];
       return selectInstalledApp(name, registered.length ? registered : inventory.shortcuts.filter((app) => hasName(app, key)));
     },
-    async resolveWindowExecutable(executable: string, appUserModelId?: string) {
+    async resolveWindowIdentity(executable: string, appUserModelId?: string): Promise<ResolvedWindowIdentity | undefined> {
       let inventory: InstalledAppSnapshot | undefined;
       try {
         inventory = await getSnapshot();
       } catch (error) {
         if (!fallback) throw error;
       }
-      if (!inventory) return fallback && supported ? discoverInstalledWindowExecutable(executable, runPowerShell, appUserModelId) : undefined;
-      const key = appNameKey(win32.basename(executable));
-      return uniqueImage(inventory.packaged.filter((app) => appUserModelId
-        ? appUserModelId.toLowerCase() === app.appUserModelId?.toLowerCase()
-        : hasPackagedName(app, key) || appNameKey(app.windowExecutable ?? "") === key)
-        .flatMap((app) => app.windowExecutablePath ? [app.windowExecutablePath] : []));
+      if (inventory) {
+        if (appUserModelId) {
+          return identityFromDescription(executable, { appUserModelId }, inventory.packaged);
+        }
+        let description: ExecutableDescription | undefined;
+        try {
+          description = parseExecutableDescription(await runNative(["--describe-executable", executable], 5_000));
+        } catch (error) {
+          if (!fallback) throw error;
+        }
+        if (!description && fallback) {
+          description = parseExecutableDescription(await runPowerShell(WINDOWS_RENDERER_DISCOVERY_SCRIPT,
+            { M9R_APP_LAUNCHER: executable }));
+        }
+        if (!description) return undefined;
+        return identityFromDescription(executable, description, inventory.packaged);
+      }
+      if (!fallback || !supported) return undefined;
+      const described = await runPowerShell(WINDOWS_RENDERER_IDENTITY_FALLBACK_SCRIPT, { M9R_APP_LAUNCHER: executable });
+      const resolved = parseExecutableDescription(described);
+      if (!resolved || !resolved.windowExecutablePath || !win32.isAbsolute(resolved.windowExecutablePath)
+        || !/\.exe$/i.test(resolved.windowExecutablePath)) return undefined;
+      return { windowExecutablePath: resolved.windowExecutablePath,
+        ...(resolved.appUserModelId ? { appUserModelId: resolved.appUserModelId } : {}) };
     },
     async activate(app: InstalledWindowsApp): Promise<number | undefined> {
       const args = app.launchRoute === "packaged" && app.appUserModelId

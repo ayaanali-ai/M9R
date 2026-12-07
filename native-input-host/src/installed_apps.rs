@@ -5,6 +5,7 @@ use std::path::{Path, PathBuf};
 use windows::core::{w, Interface, GUID, PCWSTR, PWSTR};
 use windows::Win32::Foundation::{CloseHandle, ERROR_INSUFFICIENT_BUFFER, ERROR_SUCCESS};
 use windows::Win32::Storage::EnhancedStorage::{PKEY_AppUserModel_ID, PKEY_Link_TargetParsingPath};
+use windows::Win32::Storage::FileSystem::{GetFileVersionInfoSizeW, GetFileVersionInfoW, VerQueryValueW};
 use windows::Win32::Storage::Packaging::Appx::{
     AppxFactory, GetPackagePathByFullName, GetPackagesByPackageFamily, IAppxFactory,
 };
@@ -53,6 +54,48 @@ fn valid_aumid(value: &str) -> bool {
 
 fn is_executable(path: &Path) -> bool {
     path.is_absolute() && path.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("exe"))
+}
+
+fn version_string(data: &[u8], language: u16, codepage: u16, key: &str) -> Option<String> {
+    let query = wide(format!(r"\StringFileInfo\{language:04x}{codepage:04x}\{key}"));
+    let mut value = std::ptr::null_mut();
+    let mut length = 0;
+    let ok = unsafe { VerQueryValueW(data.as_ptr().cast(), PCWSTR(query.as_ptr()), &mut value, &mut length) };
+    if !ok.as_bool() || value.is_null() || length == 0 { return None; }
+    let text = unsafe { std::slice::from_raw_parts(value.cast::<u16>(), length as usize) };
+    let end = text.iter().position(|unit| *unit == 0).unwrap_or(text.len());
+    let value = String::from_utf16_lossy(&text[..end]).trim().to_owned();
+    (!value.is_empty()).then_some(value)
+}
+
+fn describe_executable(path: &Path) -> Result<Value, String> {
+    if !is_executable(path) || !path.is_file() { return Err("invalid executable path".into()); }
+    let filename = wide(path);
+    let mut ignored = 0;
+    let size = unsafe { GetFileVersionInfoSizeW(PCWSTR(filename.as_ptr()), Some(&mut ignored)) };
+    let mut description = None;
+    let mut product_name = None;
+    if size > 0 {
+        let mut data = vec![0u8; size as usize];
+        if unsafe { GetFileVersionInfoW(PCWSTR(filename.as_ptr()), Some(ignored), size, data.as_mut_ptr().cast()) }.is_ok() {
+            let translation_query = wide(r"\VarFileInfo\Translation");
+            let mut translations = std::ptr::null_mut();
+            let mut translation_length = 0;
+            let translated = unsafe { VerQueryValueW(data.as_ptr().cast(), PCWSTR(translation_query.as_ptr()),
+                &mut translations, &mut translation_length) }.as_bool();
+            let (language, codepage) = if translated && !translations.is_null() && translation_length >= 4 {
+                let pair = unsafe { std::slice::from_raw_parts(translations.cast::<u16>(), 2) };
+                (pair[0], pair[1])
+            } else { (0x0409, 0x04b0) };
+            description = version_string(&data, language, codepage, "FileDescription");
+            product_name = version_string(&data, language, codepage, "ProductName");
+        }
+    }
+    let item: IShellItem2 = unsafe { SHCreateItemFromParsingName(PCWSTR(filename.as_ptr()), None) }
+        .map_err(|error| error.to_string())?;
+    let app_user_model_id = unsafe { item.GetString(&PKEY_AppUserModel_ID) }
+        .ok().and_then(|value| unsafe { owned_string(value).ok() }).filter(|value| valid_aumid(value));
+    Ok(json!({ "fileDescription": description, "productName": product_name, "appUserModelId": app_user_model_id }))
 }
 
 fn packaged_apps() -> windows::core::Result<Vec<(String, String, Option<PathBuf>)>> {
@@ -260,6 +303,7 @@ pub fn command(operation: &str, target: &str) -> Result<Value, String> {
     let _apartment = Apartment::enter().map_err(|error| error.to_string())?;
     match operation {
         "--installed-app-inventory" => inventory().map_err(|error| error.to_string()),
+        "--describe-executable" if is_executable(Path::new(target)) => describe_executable(Path::new(target)),
         "--activate-installed-app" if valid_aumid(target) => {
             let identity = wide(target);
             let process_id = unsafe {

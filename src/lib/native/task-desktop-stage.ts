@@ -27,11 +27,12 @@ import {
   stageAppLaunchCwd,
   stageBrowserKind,
   stageWindowMatchesApp,
+  type StageAppWindowCandidate,
   type StageAppLaunchSpec,
 } from "./task-stage-apps";
 import type { ChildProcess } from "node:child_process";
 import { setTimeout as delay } from "node:timers/promises";
-import { createWindowsInstalledAppInventory } from "./windows-installed-apps";
+import { createWindowsInstalledAppInventory, type ResolvedWindowIdentity } from "./windows-installed-apps";
 import { createBrowserSpaceLedger, type BrowserSpaceLedger } from "./browser-space-ledger";
 import { agentInputStreamId, createAgentInputStreams, type InputStreamContext, type InputStreamIdentity } from "./agent-input-stream";
 import { uniqueActiveCursorIdentity } from "./multiplayer-cursor-chatter";
@@ -39,6 +40,19 @@ import { createOwnerWorkPolicy } from "./owner-work-mode";
 import { correlateStageTiming, currentStageCallId, observeBrokerOperationStore } from "./computer-use-latency";
 import type { MultiplayerRuntime } from "./multiplayer-runtime";
 import type { VerifiedIdentity } from "./identity-core";
+
+/** Return only matching HWND identities that were absent before launch.
+ * HWND values are recycled, so their owning process is part of this key. */
+export function newStageIdentityWindows(before: readonly StageAppWindowCandidate[],
+  after: readonly StageAppWindowCandidate[]): StageAppWindowCandidate[] {
+  const key = (window: Pick<StageAppWindowCandidate, "pid" | "windowId">) => {
+    let windowId: string;
+    try { windowId = BigInt(window.windowId).toString(10); } catch { windowId = window.windowId.toLowerCase(); }
+    return `${window.pid}:${windowId}`;
+  };
+  const prior = new Set(before.map(key));
+  return after.filter((window) => !prior.has(key(window)));
+}
 
 export const TASK_STAGE_POLICY_FILE = "task-stage-policy.json";
 export type TaskStageMode = "background" | "owner-preview";
@@ -302,8 +316,12 @@ export function createTaskDesktopStageService(input: {
   resolveStageAppForTest?: (appId: string) => StageAppLaunchSpec;
   /** Test seam for verifying launch attribution without starting a real app. */
   launchStageAppForTest?: (app: StageAppLaunchSpec, options?: { windowsHide?: boolean; cwd?: string }) => ChildProcess;
-  /** Read-only OS identity evidence for launcher/renderer delegation. */
-  resolveWindowExecutable?: (executable: string) => Promise<string | undefined>;
+  /** Read-only OS identity evidence resolved before any window matching. */
+  resolveWindowIdentity?: (executable: string, appUserModelId?: string) => Promise<ResolvedWindowIdentity | undefined>;
+  /** Test seam for shell activations that Windows accepts without returning a PID. */
+  activateInstalledAppForTest?: (app: StageAppLaunchSpec) => Promise<number | undefined>;
+  /** Test seam to keep bounded launch-discovery failures deterministic. */
+  launchDiscoveryBudgetMsForTest?: number;
   /**
    * Owner-approval route for the money carve-out, resolved lazily because the broker that owns the
    * approval list is constructed after this service. Absent in tests and in brokers without one.
@@ -1629,23 +1647,22 @@ export function createTaskDesktopStageService(input: {
       }
       let approved = target.app;
       const requiresExisting = selectExisting;
-      let rendererLookupAttempted = Boolean(approved.windowExecutablePath);
-      const matchesLaunchedWindows = async (windows: Parameters<typeof stageWindowMatchesApp>[0][]) => {
-        let matches = windows.filter((window) => stageWindowMatchesApp(window, approved));
-        if (!matches.length && windows.length && !rendererLookupAttempted) {
-          rendererLookupAttempted = true;
-          // Test launchers never consult the host's installed app inventory.
-          const windowExecutable = input.resolveWindowExecutable
-            ? await input.resolveWindowExecutable(approved.executable)
-            : input.resolveStageAppForTest ? undefined
-              : await installedApps.resolveWindowExecutable(approved.executable, approved.appUserModelId);
-          if (windowExecutable) {
-            approved = { ...approved, windowExecutable, windowExecutablePath: windowExecutable };
-            matches = windows.filter((window) => stageWindowMatchesApp(window, approved));
-          }
-        }
-        return matches;
-      };
+      // Resolve the launcher-to-window identity before checking any existing
+      // windows. A compatibility stub, shortcut or packaged activation may
+      // have a different executable identity from the HWND it creates.
+      const resolveWindowIdentity = input.resolveWindowIdentity
+        ?? (input.resolveStageAppForTest ? undefined : installedApps.resolveWindowIdentity);
+      if (resolveWindowIdentity && (!approved.windowExecutablePath || !approved.appUserModelId)) {
+        const resolved = await timedStagePhase(taskId, "app-resolve", operationId,
+          () => resolveWindowIdentity(approved.executable, approved.appUserModelId), "purpose=resolve-window-identity");
+        if (resolved) approved = {
+          ...approved,
+          ...(approved.windowExecutablePath || !resolved.windowExecutablePath ? {} : { windowExecutablePath: resolved.windowExecutablePath }),
+          ...(approved.appUserModelId || !resolved.appUserModelId ? {} : { appUserModelId: resolved.appUserModelId }),
+        };
+      }
+      const matchesLaunchedWindows = async (windows: Parameters<typeof stageWindowMatchesApp>[0][]) =>
+        windows.filter((window) => stageWindowMatchesApp(window, approved));
       if (requiresExisting && mode === "owner-preview") {
         const visibleWindows = await listVisibleWindows({ includeMinimized: true });
         const matches = await matchesLaunchedWindows(visibleWindows);
@@ -1801,18 +1818,21 @@ export function createTaskDesktopStageService(input: {
         let launchError: Error | undefined;
         child?.on("error", (error) => { launchError = error; });
         try {
-          if (launchSpec.launchRoute) launchedPid = await installedApps.activate(launchSpec);
-          if (!Number.isSafeInteger(launchedPid) || (launchedPid ?? 0) < 1) {
-            throw new Error("Windows accepted the app launch but returned no process ID, so M9R cannot safely claim the resulting window.");
-          }
+          if (launchSpec.launchRoute) launchedPid = input.activateInstalledAppForTest
+            ? await input.activateInstalledAppForTest(launchSpec) : await installedApps.activate(launchSpec);
           const pollStartedAt = Date.now();
           // Window enumeration can be slow while Windows is creating a packaged
           // ApplicationFrameHost view or delegating a browser launch. Use an
           // elapsed-time budget rather than a fixed number of probes, and leave
           // a small margin below the broker mutation/transport deadlines. The
           // budget is shared by every app; no app-specific timeout is needed.
-          const LAUNCH_POLL_BUDGET_MS = 55_000;
+          const LAUNCH_POLL_BUDGET_MS = input.launchDiscoveryBudgetMsForTest ?? 55_000;
           const LAUNCH_POLL_ATTEMPTS = 120;
+          const normalizeWindowId = (windowId: string) => {
+            try { return BigInt(windowId).toString(10); } catch { return windowId.toLowerCase(); }
+          };
+          const windowKey = (window: { pid: number; windowId: string }) => `${window.pid}:${normalizeWindowId(window.windowId)}`;
+          const skippedClaimedWindows = new Set<string>();
           const discoveryStartedAtMs = Date.now();
           const discoveryStartedTick = performance.now();
           let discoveryAttempts = 0;
@@ -1820,6 +1840,22 @@ export function createTaskDesktopStageService(input: {
           let maxPollMs = 0;
           const slowPollAttempts: number[] = [];
           let discoveryCompletedAt: { atMs: number; tick: number } | undefined;
+          let noPidWindowIterations = 0;
+          let lastIdentityScanAt = 0;
+          let lastAmbiguousCandidateCount = 0;
+          const tryAttachLaunchedWindow = async (selected: { pid: number; windowId: string }) => {
+            try {
+              const result = await attachAfterSelection(selected, approved.executable, { launched: true });
+              discoveryCompletedAt = { atMs: Date.now(), tick: performance.now() };
+              return result;
+            } catch (error) {
+              if (error instanceof DesktopInputNotDispatchedError && error.code === "target-identity") {
+                skippedClaimedWindows.add(windowKey(selected));
+                return undefined;
+              }
+              throw error;
+            }
+          };
           try {
           for (let attempt = 0; attempt < LAUNCH_POLL_ATTEMPTS && Date.now() - pollStartedAt < LAUNCH_POLL_BUDGET_MS; attempt++) {
             discoveryAttempts = attempt + 1;
@@ -1829,10 +1865,11 @@ export function createTaskDesktopStageService(input: {
             const iterationStartedAt = Date.now();
             const processWindows = launchedPid && Number.isSafeInteger(launchedPid)
               ? await manager.listOwnedWindowsForProcess(launchedPid).catch(() => []) : [];
-            const appMatches = await matchesLaunchedWindows(processWindows.map((window) => ({
+            const pidMatches = await matchesLaunchedWindows(processWindows.map((window) => ({
               ...window,
               appName: window.processName ?? window.className ?? "",
-            })));
+            })).filter((window) => !skippedClaimedWindows.has(windowKey(window))));
+            noPidWindowIterations = processWindows.length === 0 ? noPidWindowIterations + 1 : 0;
             const iterationMs = Date.now() - iterationStartedAt;
             maxPollMs = Math.max(maxPollMs, iterationMs);
             if (iterationMs > 500) {
@@ -1842,26 +1879,46 @@ export function createTaskDesktopStageService(input: {
             if (iterationMs > 500 || attempt % 10 === 0) {
               process.stderr.write(`[stage-launch-poll] ${taskId}: attempt ${attempt} took ${iterationMs}ms (${Date.now() - pollStartedAt}ms elapsed total)\n`);
             }
-            // Windows packaged apps may delegate to another PID. Select the new
-            // exact window of the resolved executable, never the launcher stub.
-            // A window enumerated under the PID Windows returned for this
-            // activation belongs to this launch. Do not infer ownership from a
-            // desktop-wide before/after difference.
-            const matches = appMatches;
-            let currentForeground: Awaited<ReturnType<typeof manager.currentForegroundWindow>> | undefined;
-            if (matches.length > 1) {
-              try { currentForeground = await manager.currentForegroundWindow(); } catch { /* Exact identity and z-order determine the fallback. */ }
+            // The activation PID is a fast path only. New HWND identity from
+            // the native desktop inventory is authoritative for delegated
+            // launches whose process exits or hands work to another process.
+            if (pidMatches.length) {
+              let currentForeground: Awaited<ReturnType<typeof manager.currentForegroundWindow>> | undefined;
+              if (pidMatches.length > 1) {
+                try { currentForeground = await manager.currentForegroundWindow(); } catch { /* Exact identity and native Z order remain the fallback. */ }
+              }
+              const selected = selectTargetAppWindow(pidMatches, currentForeground);
+              if (selected) {
+                const attached = await tryAttachLaunchedWindow(selected);
+                if (attached) return attached;
+              }
             }
-            const selected = selectTargetAppWindow(matches, currentForeground);
-            if (selected) {
-              discoveryCompletedAt = { atMs: Date.now(), tick: performance.now() };
-              return await attachAfterSelection(selected, approved.executable, { launched: true });
+            const identityScanDue = !Number.isSafeInteger(launchedPid) || (launchedPid ?? 0) < 1
+              || Date.now() - pollStartedAt >= 1_000 || noPidWindowIterations >= 3;
+            if (identityScanDue && Date.now() - lastIdentityScanAt >= 400) {
+              lastIdentityScanAt = Date.now();
+              const visible = await manager.listVisibleWindows();
+              const visibleMatches = await matchesLaunchedWindows(visible.map((window) => ({
+                ...window,
+                appName: window.processName ?? window.className ?? "",
+              })));
+              const exactNewMatches = newStageIdentityWindows(matchingWindows, visibleMatches).filter((window) =>
+                !skippedClaimedWindows.has(windowKey(window))
+                && manager.canClaimWindow(name, window.pid, window.windowId, coordinationKey));
+              lastAmbiguousCandidateCount = exactNewMatches.length > 1 ? exactNewMatches.length : 0;
+              if (exactNewMatches.length === 1) {
+                const attached = await tryAttachLaunchedWindow(exactNewMatches[0]!);
+                if (attached) return attached;
+              }
             }
             // Start responsive, then back off slightly under a busy desktop so
             // polling does not starve the window-creation work it is waiting for.
             await delay(Math.min(400, 100 + attempt * 5));
           }
-          throw new Error("The requested application did not expose a new exact window. Its launcher response is not proof it opened.");
+          if (lastAmbiguousCandidateCount > 1) {
+            throw new Error(`The launch produced ${lastAmbiguousCandidateCount} new unclaimed windows with the requested exact identity; M9R did not guess which one to bind.`);
+          }
+          throw new Error("The launch was accepted, but no new unclaimed window with the requested exact identity appeared before discovery timed out.");
           } finally {
             recordStageTiming(taskId, {
               phase: "launch-discovery",

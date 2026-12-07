@@ -532,7 +532,7 @@ fn run_spawn_foreground_typer() -> ! {
 fn main() {
     #[cfg(windows)]
     if let Some(operation) = std::env::args_os().nth(1) {
-        if let Some(operation @ ("--installed-app-inventory" |
+        if let Some(operation @ ("--installed-app-inventory" | "--describe-executable" |
             "--activate-installed-app" | "--launch-installed-shortcut")) = operation.to_str() {
             if has_agent_context(|name| std::env::var_os(name)) {
                 eprintln!("agent context cannot perform owner installed-app operations");

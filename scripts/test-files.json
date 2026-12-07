@@ -202,6 +202,8 @@
   "mcp-schema-contract.test.ts",
   "managed-provider-owner-queue.test.ts",
   "computer-use-policy.test.ts",
+  "windows-installed-apps.test.ts",
+  "task-browser-launch.test.ts",
   "uia-cache-contract.test.ts",
   "computer-use-recovery.test.ts",
   "task-desktop-stage.test.ts",

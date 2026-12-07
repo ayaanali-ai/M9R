@@ -7,7 +7,7 @@ import { join } from "node:path";
 import test from "node:test";
 import { renameStateFile } from "../src/lib/native/atomic-file";
 import { createLocalStore } from "../src/lib/native/local-store";
-import { coordinationRootKey, createTaskDesktopStageService, ownerPreviewLaunchQueueKey, readTaskStagePolicy, resolveLaunchTarget, setTaskStagePermission, stageAccessMode } from "../src/lib/native/task-desktop-stage";
+import { coordinationRootKey, createTaskDesktopStageService, newStageIdentityWindows, ownerPreviewLaunchQueueKey, readTaskStagePolicy, resolveLaunchTarget, setTaskStagePermission, stageAccessMode } from "../src/lib/native/task-desktop-stage";
 import { createWindowsDesktopStageManager, type WindowsStageDependencies } from "../src/lib/native/windows-desktop-stage";
 import { DesktopInputNotDispatchedError } from "../src/lib/native/desktop-input-errors";
 import { resolveUnlistedStageApp, isStageAppReference, stageAppLaunchCwd, stageWindowMatchesApp, type StageAppLaunchSpec } from "../src/lib/native/task-stage-apps";
@@ -55,6 +55,37 @@ test("coordinationRootKey keys shared A2A work by lineage, not by each hop's own
     "two unrelated solo tasks must never share a root key");
 });
 
+test("launch identity scans exclude pre-existing exact targets and keep HWND identity process-scoped", () => {
+  const preExisting = { pid: 1228, windowId: "0007777", appName: "ApplicationFrameHost.exe", processName: "ApplicationFrameHost.exe",
+    className: "ApplicationFrameWindow", appUserModelId: "Orchid.Canvas_abc123!App", title: "Canvas", width: 900, height: 600 };
+  const newTarget = { ...preExisting, pid: 5200, windowId: "8888" };
+  const sameNumericHwndInOtherProcess = { ...preExisting, pid: 5300, windowId: "7777" };
+  assert.deepEqual(newStageIdentityWindows([preExisting], [preExisting, newTarget, sameNumericHwndInOtherProcess]),
+    [newTarget, sameNumericHwndInOtherProcess]);
+});
+
+test("a pre-existing exact-identity window claimed by another stage is refused without launching a duplicate", async () => {
+  const executable = "C:\\Apps\\Orchid\\Canvas.exe";
+  let launches = 0;
+  const child = Object.assign(new EventEmitter(), { pid: 6100 });
+  const f = await fixture(true, () => ({ executable, args: [], windowExecutablePath: executable }), undefined, false,
+    undefined, undefined, "Open Canvas.", () => {
+      launches++;
+      return child as unknown as import("node:child_process").ChildProcess;
+    });
+  try {
+    f.setVisibleWindows([{ pid: 6200, windowId: "7722", processName: "Canvas.exe", processPath: executable,
+      title: "Canvas", width: 900, height: 600 }]);
+    await f.service.launch(f.identity.token, f.task.id, "canvas", "owner-preview");
+    const second = await f.store.issueIdentity("codex", "codex", "session-two");
+    const secondTask = (await f.store.addTask({ from: "you", to: "codex", goal: "Open the existing canvas",
+      origin: "human_typed", targetSession: "session-two", idempotencyKey: "orchid-canvas-second" })).task;
+    await assert.rejects(f.service.launch(second.token, secondTask.id, "canvas", "owner-preview"), /already claimed/);
+    assert.equal(launches, 0);
+    assert.deepEqual(f.presentedWindows, [{ pid: 6200, windowId: "7722" }]);
+  } finally { await f.service.close(); f.cleanup(); }
+});
+
 test("owner broadcast, A2A handoffs, and plain result replies keep one window and launch group", () => {
   const tasks = [
     { id: "T1", broadcastId: "owner-broadcast" },
@@ -80,7 +111,12 @@ async function fixture(control = false, resolveStageAppForTest?: (root: string, 
   readPolicyOverride?: () => ReturnType<typeof readTaskStagePolicy>, fenced = false,
   managerHooks?: { onCloseInputStream?: (streamId: string) => void; processAlive?: (pid: number) => boolean }, cursorMaxLifetimeMsForTest?: number,
   taskGoal = "Use a stage", launchStageAppForTest?: (app: StageAppLaunchSpec, options?: { windowsHide?: boolean; cwd?: string }) => import("node:child_process").ChildProcess,
-  storageEngine?: "sqlite" | "file") {
+  storageEngine?: "sqlite" | "file",
+  launchTestSeams?: {
+    resolveWindowIdentity?: (executable: string, appUserModelId?: string) => Promise<{ windowExecutablePath?: string; appUserModelId?: string } | undefined>;
+    activateInstalledAppForTest?: (app: StageAppLaunchSpec) => Promise<number | undefined>;
+    launchDiscoveryBudgetMsForTest?: number;
+  }) {
   const root = mkdtempSync(join(tmpdir(), "m9r-task-stage-"));
   setOwnerWorkMode(root, "agents-free"); // legacy-path regression fixture; safe-default coverage is separate
   const store = createLocalStore(root, { storageEngine });
@@ -149,6 +185,9 @@ async function fixture(control = false, resolveStageAppForTest?: (root: string, 
     readPolicy: readPolicyOverride ?? (() => ({ handles: ["codex"], ...(control ? { controlHandles: ["codex"] } : {}) })), driver,
     ...(resolveStageAppForTest ? { resolveStageAppForTest: (appId: string) => resolveStageAppForTest(root, appId) } : {}),
     ...(launchStageAppForTest ? { launchStageAppForTest } : {}),
+    ...(launchTestSeams?.resolveWindowIdentity ? { resolveWindowIdentity: launchTestSeams.resolveWindowIdentity } : {}),
+    ...(launchTestSeams?.activateInstalledAppForTest ? { activateInstalledAppForTest: launchTestSeams.activateInstalledAppForTest } : {}),
+    ...(launchTestSeams?.launchDiscoveryBudgetMsForTest !== undefined ? { launchDiscoveryBudgetMsForTest: launchTestSeams.launchDiscoveryBudgetMsForTest } : {}),
     ...(cursorMaxLifetimeMsForTest !== undefined ? { cursorMaxLifetimeMsForTest } : {}), stage });
   return { root, store, identity, task, service, driver, nativeOps, presentedWindows,
     cursorEvents, sayEvents,
@@ -1358,6 +1397,101 @@ test("background launch starts the app and binds the window owned by the returne
     };
     assert.ok(registry.stages.some((stage) => stage.anchor?.pid === 777 && stage.anchor.windowId === "789"),
       "the returned activation PID, rather than a desktop snapshot delta, determines the owned HWND");
+  } finally { await f.service.close(); f.cleanup(); }
+});
+
+test("launch binds a new exact-identity window when the launcher exits without owning a window", async () => {
+  const child = Object.assign(new EventEmitter(), { pid: 4100 });
+  let f: Awaited<ReturnType<typeof fixture>>;
+  const executable = "C:\\Apps\\Orchid\\OrchidCanvas.exe";
+  f = await fixture(true, () => ({ executable: "C:\\Apps\\Orchid\\orchid-launcher.exe", args: [], windowExecutablePath: executable }),
+    undefined, false, undefined, undefined, "Open the canvas.", () => {
+      setTimeout(() => f.setVisibleWindows([
+        { pid: 77, windowId: "70", processName: "unrelated.exe", processPath: "C:\\Apps\\Other\\unrelated.exe", title: "Other", width: 640, height: 480 },
+        { pid: 5200, windowId: "9001", processName: "OrchidCanvas.exe", processPath: executable, title: "Orchid", width: 900, height: 600 },
+      ]), 250);
+      return child as unknown as import("node:child_process").ChildProcess;
+    });
+  try {
+    f.setVisibleWindows([{ pid: 77, windowId: "70", processName: "unrelated.exe", processPath: "C:\\Apps\\Other\\unrelated.exe", title: "Other", width: 640, height: 480 }]);
+    const result = await f.service.launch(f.identity.token, f.task.id, "orchid", "owner-preview");
+    assert.equal(result.reused, false);
+    assert.deepEqual(f.presentedWindows.at(-1), { pid: 5200, windowId: "9001" });
+    const registry = JSON.parse(readFileSync(join(f.root, "windows-stages.json"), "utf8")) as {
+      stages: Array<{ anchor?: { pid: number; windowId: string } | null }>;
+    };
+    assert.ok(registry.stages.some((stage) => stage.anchor?.pid === 5200 && stage.anchor.windowId === "9001"));
+    await f.store.flushStageTiming();
+    assert.equal(f.store.getTask(f.task.id)?.stageTiming?.find((event) => event.phase === "launch-discovery")?.status, "ok");
+  } finally { await f.service.close(); f.cleanup(); }
+});
+
+test("a launcher stub resolves packaged window identity before launch and reuses that window", async () => {
+  const aumid = "Orchid.Canvas_abc123!App";
+  const otherAumid = "Other.App_abc123!App";
+  const app: StageAppLaunchSpec = { executable: "C:\\Windows\\System32\\orchid.exe", args: [] };
+  const child = Object.assign(new EventEmitter(), { pid: 4100 });
+  let launches = 0;
+  let f: Awaited<ReturnType<typeof fixture>>;
+  f = await fixture(true, () => app, undefined, false, undefined, undefined, "Open Orchid Canvas.", () => {
+    launches++;
+    setTimeout(() => f.setVisibleWindows([
+      { pid: 1228, windowId: "7000", processName: "ApplicationFrameHost.exe", className: "ApplicationFrameWindow", appUserModelId: otherAumid, title: "Other", width: 900, height: 600 },
+      { pid: 1228, windowId: "7777", processName: "ApplicationFrameHost.exe", className: "ApplicationFrameWindow", appUserModelId: aumid, title: "Canvas", width: 900, height: 600 },
+    ]), 250);
+    return child as unknown as import("node:child_process").ChildProcess;
+  }, undefined, { resolveWindowIdentity: async (path) => path === app.executable ? { appUserModelId: aumid } : undefined });
+  try {
+    f.setVisibleWindows([{ pid: 1228, windowId: "7000", processName: "ApplicationFrameHost.exe", className: "ApplicationFrameWindow", appUserModelId: otherAumid, title: "Other", width: 900, height: 600 }]);
+    const first = await f.service.launch(f.identity.token, f.task.id, "orchid", "owner-preview");
+    assert.equal(first.reused, false);
+    assert.deepEqual(f.presentedWindows.at(-1), { pid: 1228, windowId: "7777" });
+    const second = await f.service.launch(f.identity.token, f.task.id, "orchid", "owner-preview");
+    assert.equal(second.reused, true);
+    assert.deepEqual(f.presentedWindows.at(-1), { pid: 1228, windowId: "7777" });
+    assert.equal(launches, 1);
+  } finally { await f.service.close(); f.cleanup(); }
+});
+
+test("launch discovery refuses to guess between multiple new exact-identity windows", async () => {
+  const child = Object.assign(new EventEmitter(), { pid: 4100 });
+  let f: Awaited<ReturnType<typeof fixture>>;
+  const executable = "C:\\Apps\\Orchid\\Canvas.exe";
+  f = await fixture(true, () => ({ executable, args: [], windowExecutablePath: executable }), undefined, false, undefined,
+    undefined, "Open Canvas.", () => {
+      setTimeout(() => f.setVisibleWindows([
+        { pid: 5200, windowId: "9001", processName: "Canvas.exe", processPath: executable, title: "Canvas A", width: 900, height: 600 },
+        { pid: 5300, windowId: "9002", processName: "Canvas.exe", processPath: executable, title: "Canvas B", width: 900, height: 600 },
+      ]), 100);
+      return child as unknown as import("node:child_process").ChildProcess;
+    }, undefined, { launchDiscoveryBudgetMsForTest: 1_500 });
+  try {
+    await assert.rejects(f.service.launch(f.identity.token, f.task.id, "canvas", "owner-preview"), /2 new unclaimed windows.*did not guess/i);
+    const registry = JSON.parse(readFileSync(join(f.root, "windows-stages.json"), "utf8")) as {
+      stages: Array<{ anchor?: { pid: number; windowId: string } | null }>;
+    };
+    assert.equal(registry.stages.some((stage) => ["9001", "9002"].includes(stage.anchor?.windowId ?? "")), false);
+  } finally { await f.service.close(); f.cleanup(); }
+});
+
+test("an accepted shortcut activation without a PID binds the new exact-identity window", async () => {
+  const executable = "C:\\Apps\\Orchid\\Canvas.exe";
+  const app: StageAppLaunchSpec = { executable: "C:\\Windows\\explorer.exe", args: ["C:\\Shortcuts\\Orchid Canvas.lnk"],
+    launchRoute: "shortcut", windowExecutablePath: executable };
+  let f: Awaited<ReturnType<typeof fixture>>;
+  f = await fixture(true, () => app, undefined, false, undefined, undefined, "Open the canvas.", undefined, undefined, {
+    activateInstalledAppForTest: async () => {
+      setTimeout(() => f.setVisibleWindows([
+        { pid: 5400, windowId: "9010", processName: "Canvas.exe", processPath: executable, title: "Canvas", width: 900, height: 600 },
+      ]), 100);
+      return undefined;
+    },
+    launchDiscoveryBudgetMsForTest: 1_500,
+  });
+  try {
+    const result = await f.service.launch(f.identity.token, f.task.id, "canvas", "owner-preview");
+    assert.equal(result.reused, false);
+    assert.deepEqual(f.presentedWindows.at(-1), { pid: 5400, windowId: "9010" });
   } finally { await f.service.close(); f.cleanup(); }
 });
 

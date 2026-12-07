@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import { stageWindowMatchesApp } from "../src/lib/native/task-stage-apps";
-import { createWindowsInstalledAppInventory, discoverInstalledWindowExecutable, discoverInstalledWindowsApp, WINDOWS_APP_DISCOVERY_SCRIPT, WINDOWS_RENDERER_DISCOVERY_SCRIPT } from "../src/lib/native/windows-installed-apps";
+import { createWindowsInstalledAppInventory, discoverInstalledWindowsApp, WINDOWS_APP_DISCOVERY_SCRIPT, WINDOWS_RENDERER_DISCOVERY_SCRIPT } from "../src/lib/native/windows-installed-apps";
 
 const LEGACY_NOTEPAD = { executable: "C:\\Windows\\System32\\notepad.exe", args: [] as string[] };
 const PACKAGED_NOTEPAD = {
@@ -13,6 +13,7 @@ const PACKAGED_NOTEPAD = {
   windowExecutable: "Notepad.exe",
   windowExecutablePath: "C:\\Program Files\\WindowsApps\\Microsoft.WindowsNotepad_11.2607.14.0_x64__8wekyb3d8bbwe\\Notepad\\Notepad.exe",
   appUserModelId: "Microsoft.WindowsNotepad_8wekyb3d8bbwe!App",
+  launchRoute: "packaged" as const,
 };
 
 test("prefers the packaged app over a legacy App Paths compatibility stub when both are found", async () => {
@@ -58,13 +59,51 @@ test("the discovery script collects App Paths matches without exiting before the
     "packaged launch results must carry an exact executable path for self-hosted packaged windows");
 });
 
-test("renderer identity lookup returns the exact packaged image path, not only a basename", async () => {
-  const expected = "C:\\Program Files\\WindowsApps\\Example_1.0.0.0_x64__publisher\\App.exe";
-  const actual = await discoverInstalledWindowExecutable("C:\\Windows\\System32\\example.exe", async (script) => {
-    assert.equal(script, WINDOWS_RENDERER_DISCOVERY_SCRIPT);
-    return JSON.stringify([expected]);
-  });
-  assert.equal(actual, expected);
+test("renderer identity resolves launcher description to a unique packaged registration", async () => {
+  const root = await mkdtemp(join(tmpdir(), "m9r-installed-apps-"));
+  const expected = "C:\\Program Files\\WindowsApps\\Orchid.Canvas\\Canvas.exe";
+  const aumid = "Orchid.Canvas_abc123!App";
+  const snapshot = { version: 1, appPaths: [], packaged: [{ executable: "C:\\Windows\\explorer.exe",
+    args: [`shell:AppsFolder\\${aumid}`], launchRoute: "packaged", appUserModelId: aumid,
+    registeredNames: ["Orchid Canvas"], windowExecutablePath: expected }], shortcuts: [] };
+  try {
+    const inventory = createWindowsInstalledAppInventory({ root, nativeHostPath: "native-host.exe", runNative: async (args) => {
+      if (args[0] === "--installed-app-inventory") return JSON.stringify(snapshot);
+      assert.deepEqual(args, ["--describe-executable", "C:\\Windows\\System32\\orchid.exe"]);
+      return JSON.stringify({ fileDescription: "Windows Orchid Canvas", productName: "Orchid", appUserModelId: null });
+    } });
+    assert.deepEqual(await inventory.resolveWindowIdentity("C:\\Windows\\System32\\orchid.exe"),
+      { appUserModelId: aumid, windowExecutablePath: expected });
+    assert.match(WINDOWS_RENDERER_DISCOVERY_SCRIPT, /VersionInfo\.FileDescription/);
+  } finally { await rm(root, { recursive: true, force: true }); }
+});
+
+test("renderer identity stays unknown when packaged-name mapping is ambiguous", async () => {
+  const root = await mkdtemp(join(tmpdir(), "m9r-installed-apps-"));
+  const snapshot = { version: 1, appPaths: [], packaged: ["one", "two"].map((suffix) => ({
+    executable: "C:\\Windows\\explorer.exe", args: [`shell:AppsFolder\\Orchid.Canvas_${suffix}!App`],
+    launchRoute: "packaged", appUserModelId: `Orchid.Canvas_${suffix}!App`, registeredNames: ["Orchid Canvas"],
+    windowExecutablePath: `C:\\Program Files\\Orchid\\${suffix}.exe`,
+  })), shortcuts: [] };
+  try {
+    const inventory = createWindowsInstalledAppInventory({ root, nativeHostPath: "native-host.exe", runNative: async (args) =>
+      args[0] === "--installed-app-inventory" ? JSON.stringify(snapshot)
+        : JSON.stringify({ fileDescription: "Windows Orchid Canvas", productName: "Orchid" }) });
+    assert.equal(await inventory.resolveWindowIdentity("C:\\Windows\\System32\\orchid.exe"), undefined);
+  } finally { await rm(root, { recursive: true, force: true }); }
+});
+
+test("renderer identity does not guess from an unrelated packaged registration", async () => {
+  const root = await mkdtemp(join(tmpdir(), "m9r-installed-apps-"));
+  const snapshot = { version: 1, appPaths: [], packaged: [{ executable: "C:\\Windows\\explorer.exe",
+    args: ["shell:AppsFolder\\Terminal_abc123!App"], launchRoute: "packaged", appUserModelId: "Terminal_abc123!App",
+    registeredNames: ["Terminal"], windowExecutablePath: "C:\\Program Files\\Terminal\\Terminal.exe" }], shortcuts: [] };
+  try {
+    const inventory = createWindowsInstalledAppInventory({ root, nativeHostPath: "native-host.exe", runNative: async (args) =>
+      args[0] === "--installed-app-inventory" ? JSON.stringify(snapshot)
+        : JSON.stringify({ fileDescription: "Windows Shell Thing", productName: "Unrelated" }) });
+    assert.equal(await inventory.resolveWindowIdentity("C:\\Windows\\System32\\shellhost.exe"), undefined);
+  } finally { await rm(root, { recursive: true, force: true }); }
 });
 
 test("throws when the same query genuinely matches two unrelated, non-dedupable apps", async () => {
@@ -73,16 +112,6 @@ test("throws when the same query genuinely matches two unrelated, non-dedupable 
   await assert.rejects(
     () => discoverInstalledWindowsApp("notepad", async () => JSON.stringify([unrelatedOne, unrelatedTwo])),
     /multiple installed apps/);
-});
-
-test("packaged renderer lookup carries the requested app identity instead of Explorer identity", async () => {
-  const expected = "C:\\Program Files\\WindowsApps\\Drawing.Package\\Drawing.exe";
-  const renderer = await discoverInstalledWindowExecutable("C:\\Windows\\explorer.exe", async (script, env) => {
-    assert.equal(env.M9R_APP_AUMID, "Drawing.Package!App");
-    assert.match(script, /\$env:M9R_APP_AUMID/);
-    return JSON.stringify([expected]);
-  }, "Drawing.Package!App");
-  assert.equal(renderer, expected);
 });
 
 test("packaged windows without AUMID require the resolved renderer's exact path", () => {
