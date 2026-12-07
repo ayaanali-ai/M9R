@@ -204,6 +204,27 @@ Already substantially covered by the Phase 0 fixes (P0-07/08/09 touch the same f
 
 **Acceptance:** Per Phase 4, these specifically need real captured Windows 11 UIA JSON fixtures, not synthetic mocks — the audit is explicit that synthetic 2-control mocks are *why* several of these bugs existed undetected.
 
+### Launch-matching fails for singleton/reused-instance apps (P1-21)
+**File:** `src/lib/native/task-desktop-stage.ts` (launch-discovery poll loop, `tryAttachLaunchedWindow` / `LAUNCH_POLL_ATTEMPTS` loop)
+
+- Discovered 2026-12-07 via a live multiplayer dry run (Codex's calculator task, taskId T742): `/web/stage/launch` matches a newly-launched window two ways — a new window owned by the just-launched PID, or a window absent from the pre-launch snapshot. Windows 11 singleton/reused-instance apps (Calculator, Settings, Photos, Mail, Clock, and most other packaged/UWP apps) don't spawn a new process or window when launched again — the OS just activates the existing instance under its original PID. Neither matching path can ever succeed for this entire class of app, so the loop burns its full ~55s poll budget, fails, and retries indefinitely (observed: 7+ retries over ~3.5 minutes, then 45s+ more on a second attempt, never succeeding).
+- Fix: add a third matching path — when no new-process/new-window match is found, check whether an *existing* window already belongs to the target application identity (by executable/AppUserModelId, not PID) and was just brought to the foreground/activated; treat that as a valid launch match instead of continuing to poll for a window that will never appear.
+- This is systemic (any already-running singleton app triggers it), not app-specific, and pre-existing — unrelated to the P0-01/P1-01…14 fixes landed 2026-12-07 (commits `ae9d9802`, `2e257c8c`).
+
+### Forced re-observe round-trip inflates every launch-to-action gap (new, process/protocol item)
+**File:** `src/lib/native/mcp-server.ts` (`m9r_stage_action` tool registration, ~line 901)
+
+- Discovered 2026-12-07 via the same dry run: a 17.3s gap with zero broker activity between a successful launch and the first dispatched action (taskId T741). No code-level sleep/cooldown exists anywhere in the stage/launch path (confirmed by direct grep) — the gap is the tool description's own standing instruction ("capture before coordinate input, inspect the result... confirm the field is empty before typing") applying unconditionally, forcing an extra observe round-trip even when the prior tool result already fully described the window's current state. Each forced round-trip adds a full model-inference turn on top of real latency.
+- Fix: make the instruction conditional — skip the mandatory re-observe when the state it would re-check was already returned in the immediately preceding tool result (e.g. launch's own response already shows the field is empty/focused).
+- Not a regression; not app-specific; applies to every action on every app.
+
+### Inline action confirmation instead of redundant tree reads (ride-along with P1-09/P1-10)
+**File:** `src/lib/native/cua-stage-driver.ts` (action dispatch handlers)
+
+- Every action already performs a pre-dispatch and post-dispatch accessibility-read internally (confirmed in code), but only the text-append action turns that into a plain-English confirmation ("Appended the requested text... and verified the complete resulting value."). Every other action (click, generic type/replace, save_as) discards that same data and returns raw structure instead, pushing agents to issue a separate verification read after every action just to confirm their own input landed (observed: Codex burned 23 UIA tree reads on one failed task, partly for this reason).
+- Fix: generalize the append action's existing pattern system-wide — diff the specific target control's pre/post state (value, focus, or whatever property is relevant to that action kind) using data already being fetched, and prepend a one-line "confirmed: `<control>` now reads `<value>`" / "confirmed: `<control>` is now focused" string to every action's result text, for any control type or app.
+- Acceptance depends on Phase 4 item 4 (real UIA fixtures) to verify confirmation text is actually correct, not just present.
+
 ### Scheduler/queue correctness (P1-11, P1-12)
 **Files:** `src/lib/native/task-delivery-pump.ts`, `src/lib/native/turn-scheduler-core.ts`
 - **P1-11:** Replace the single global busy lock + serial `await adapter(task.id)` with per-agent in-flight tracking so one hung adapter doesn't freeze delivery to every other healthy agent. Replace oldest-first-scan-with-4-offer-cap with round-robin or similar fairness so later tasks/agent #5+ aren't permanently starved behind a stuck head-of-line task. Pass the real `targetSession` into `tick()` (not just `delivery.threadId`) so `sessionHasUnfinishedDelivery` is actually consulted. Don't let failed receipts without `resultSummary` over-block retries indefinitely.

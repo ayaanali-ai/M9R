@@ -4201,10 +4201,16 @@ async function driverInputAction(name: string, args: Record<string, unknown>, fa
           if (cursorIdentity && semantic.valueConfirmed) {
             await showVerifiedEdit(session, selected!.screenRect, semantic.editPoint);
           }
+          // semantic.valueConfirmed already comes from a read-back the dispatch
+          // itself performed -- surface that confirmation in the summary below
+          // instead of discarding it, without changing the capture shape (pixels
+          // remain opt-in via captureOnSuccess regardless of confirmation).
           const structureFirst = options.captureOnSuccess !== true;
           return {
             capture: structureFirst ? await captureWithStructure(() => readStructure(true, true), now) : stageCapture(await captureWindow(), now),
-            outcome: { status: "unverified", summary: "Native UI Automation set the exact observed value; the refreshed window capture is the separate effect check." },
+            outcome: semantic.valueConfirmed
+              ? { status: "confirmed", summary: "Native UI Automation set the exact observed value and confirmed, by reading it back, that the field now holds exactly that text." }
+              : { status: "unverified", summary: "Native UI Automation set the exact observed value; the refreshed window capture is the separate effect check." },
           };
         }
       }

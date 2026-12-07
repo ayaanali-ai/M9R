@@ -1954,6 +1954,26 @@ export function createTaskDesktopStageService(input: {
               if (exactNewMatches.length === 1) {
                 const attached = await tryAttachLaunchedWindow(exactNewMatches[0]!);
                 if (attached) return attached;
+              } else if (exactNewMatches.length === 0) {
+                // Singleton/reused-instance apps (Calculator, Settings, Photos, Mail,
+                // most packaged/UWP apps) don't create a new process or window when
+                // launched again -- the OS just re-activates the existing instance
+                // under its original PID. Neither match above can ever succeed for
+                // this whole class of app, so this loop would otherwise poll out
+                // its full budget every time. Accept an existing, claimable match
+                // once the OS itself confirms activation actually brought it
+                // forward (it is now the foreground window) -- that proves this
+                // launch, not some unrelated already-open window, won the activation.
+                let fg: Awaited<ReturnType<typeof manager.currentForegroundWindow>> | undefined;
+                try { fg = await manager.currentForegroundWindow(); } catch { /* no reactivation signal available this iteration */ }
+                const reactivated = fg && visibleMatches.find((window) =>
+                  window.pid === fg!.pid && normalizeWindowId(window.windowId) === normalizeWindowId(fg!.windowId)
+                  && !skippedClaimedWindows.has(windowKey(window))
+                  && manager.canClaimWindow(name, window.pid, window.windowId, coordinationKey));
+                if (reactivated) {
+                  const attached = await tryAttachLaunchedWindow(reactivated);
+                  if (attached) return attached;
+                }
               }
             }
             // Start responsive, then back off slightly under a busy desktop so
