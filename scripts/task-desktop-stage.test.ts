@@ -1382,8 +1382,7 @@ test("explicit background selection refuses before process start when no exact e
 
 test("background launch starts the app and binds the window owned by the returned process ID", async () => {
   const child = Object.assign(new EventEmitter(), { pid: 777 });
-  let f: Awaited<ReturnType<typeof fixture>>;
-  f = await fixture(true, (root) => ({ executable: join(root, "notepad.exe"), args: [] }), undefined, false, undefined, undefined,
+  const f: Awaited<ReturnType<typeof fixture>> = await fixture(true, (root) => ({ executable: join(root, "notepad.exe"), args: [] }), undefined, false, undefined, undefined,
     "Open the editor.", () => {
       f.setVisibleWindows([{ pid: 777, windowId: "789", processName: "notepad.exe", title: "Untitled", width: 900, height: 600 }]);
       return child as unknown as import("node:child_process").ChildProcess;
@@ -1402,9 +1401,8 @@ test("background launch starts the app and binds the window owned by the returne
 
 test("launch binds a new exact-identity window when the launcher exits without owning a window", async () => {
   const child = Object.assign(new EventEmitter(), { pid: 4100 });
-  let f: Awaited<ReturnType<typeof fixture>>;
   const executable = "C:\\Apps\\Orchid\\OrchidCanvas.exe";
-  f = await fixture(true, () => ({ executable: "C:\\Apps\\Orchid\\orchid-launcher.exe", args: [], windowExecutablePath: executable }),
+  const f: Awaited<ReturnType<typeof fixture>> = await fixture(true, () => ({ executable: "C:\\Apps\\Orchid\\orchid-launcher.exe", args: [], windowExecutablePath: executable }),
     undefined, false, undefined, undefined, "Open the canvas.", () => {
       setTimeout(() => f.setVisibleWindows([
         { pid: 77, windowId: "70", processName: "unrelated.exe", processPath: "C:\\Apps\\Other\\unrelated.exe", title: "Other", width: 640, height: 480 },
@@ -1432,8 +1430,7 @@ test("a launcher stub resolves packaged window identity before launch and reuses
   const app: StageAppLaunchSpec = { executable: "C:\\Windows\\System32\\orchid.exe", args: [] };
   const child = Object.assign(new EventEmitter(), { pid: 4100 });
   let launches = 0;
-  let f: Awaited<ReturnType<typeof fixture>>;
-  f = await fixture(true, () => app, undefined, false, undefined, undefined, "Open Orchid Canvas.", () => {
+  const f: Awaited<ReturnType<typeof fixture>> = await fixture(true, () => app, undefined, false, undefined, undefined, "Open Orchid Canvas.", () => {
     launches++;
     setTimeout(() => f.setVisibleWindows([
       { pid: 1228, windowId: "7000", processName: "ApplicationFrameHost.exe", className: "ApplicationFrameWindow", appUserModelId: otherAumid, title: "Other", width: 900, height: 600 },
@@ -1455,9 +1452,8 @@ test("a launcher stub resolves packaged window identity before launch and reuses
 
 test("launch discovery refuses to guess between multiple new exact-identity windows", async () => {
   const child = Object.assign(new EventEmitter(), { pid: 4100 });
-  let f: Awaited<ReturnType<typeof fixture>>;
   const executable = "C:\\Apps\\Orchid\\Canvas.exe";
-  f = await fixture(true, () => ({ executable, args: [], windowExecutablePath: executable }), undefined, false, undefined,
+  const f: Awaited<ReturnType<typeof fixture>> = await fixture(true, () => ({ executable, args: [], windowExecutablePath: executable }), undefined, false, undefined,
     undefined, "Open Canvas.", () => {
       setTimeout(() => f.setVisibleWindows([
         { pid: 5200, windowId: "9001", processName: "Canvas.exe", processPath: executable, title: "Canvas A", width: 900, height: 600 },
@@ -1478,8 +1474,7 @@ test("an accepted shortcut activation without a PID binds the new exact-identity
   const executable = "C:\\Apps\\Orchid\\Canvas.exe";
   const app: StageAppLaunchSpec = { executable: "C:\\Windows\\explorer.exe", args: ["C:\\Shortcuts\\Orchid Canvas.lnk"],
     launchRoute: "shortcut", windowExecutablePath: executable };
-  let f: Awaited<ReturnType<typeof fixture>>;
-  f = await fixture(true, () => app, undefined, false, undefined, undefined, "Open the canvas.", undefined, undefined, {
+  const f: Awaited<ReturnType<typeof fixture>> = await fixture(true, () => app, undefined, false, undefined, undefined, "Open the canvas.", undefined, undefined, {
     activateInstalledAppForTest: async () => {
       setTimeout(() => f.setVisibleWindows([
         { pid: 5400, windowId: "9010", processName: "Canvas.exe", processPath: executable, title: "Canvas", width: 900, height: 600 },
