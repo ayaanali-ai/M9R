@@ -152,6 +152,17 @@ test("owner task routing treats imperative app use and calculations as work, not
   assert.equal(ownerTurnIntent("Use this same window instead."), "steer");
 });
 
+test("basic structured verbs route to work instead of falling through to conversation (P0-11)", () => {
+  assert.equal(ownerTurnIntent("Close the window"), "work");
+  assert.equal(ownerTurnIntent("Delete this file"), "work");
+  assert.equal(ownerTurnIntent("Scroll down"), "work");
+  assert.equal(ownerTurnIntent("Press Enter"), "work");
+  // "please" lands AFTER "can you", not before it -- the leading please-strip alone must
+  // not be the only place it is handled.
+  assert.equal(ownerTurnIntent("Can you please open the file manager?"), "work");
+  assert.equal(ownerTurnIntent("Could you please close this tab"), "work");
+});
+
 test("progress watchdog ignores terminal/uncertain receipts and reports only stale in-flight receipts", () => {
   const old = "2026-11-28T20:00:00.000Z";
   const make = (id: string, state: "accepted" | "started" | "uncertain" | "retryable" | "completed", updates: Partial<import("../src/lib/native/inbox-core").Task> = {}) => ({

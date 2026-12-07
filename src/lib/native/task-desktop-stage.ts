@@ -2150,5 +2150,16 @@ export function createTaskDesktopStageService(input: {
         && observedSurfaceRevisions.get(attachment.stageName)?.has(surfaceId));
   }
 
-  return { prepare, primeCursor, primeCursorForOwner, act, launch, closeApp, sayAgentCursor, close, hasObservedWindow, inputStreamSnapshot: inputStreams.snapshot };
+  async function isWindowGone(identity: { pid: number; windowId: string; processGeneration?: string }): Promise<boolean> {
+    try {
+      const window = await manager.inspectWindow(String(identity.pid), identity.windowId);
+      return Boolean(identity.processGeneration && window.processGeneration
+        && identity.processGeneration !== window.processGeneration);
+    } catch (error) {
+      return error instanceof Error && (error.message === "window handle is no longer valid"
+        || error.message === "window handle does not belong to the supplied process id");
+    }
+  }
+
+  return { prepare, primeCursor, primeCursorForOwner, act, launch, closeApp, sayAgentCursor, close, hasObservedWindow, isWindowGone, inputStreamSnapshot: inputStreams.snapshot };
 }

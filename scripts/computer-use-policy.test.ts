@@ -36,3 +36,46 @@ test("ordinary controls and unlabeled controls are not misclassified as commits"
   assert.match(observedCommitPolicyError("Do not submit the form", "Submit") ?? "", /did not explicitly request/,
     "negative intent cannot authorize the observed control");
 });
+
+test("an unrelated word in the goal cannot borrow authorization via a shared equivalence class (P0-10)", () => {
+  assert.match(observedCommitPolicyError("Read the Reddit post", "Submit & Pay") ?? "", /did not explicitly request/,
+    "the noun 'post' in the goal must not authorize a 'Submit' control");
+  assert.match(observedCommitPolicyError("Check my pay stub", "Purchase") ?? "", /did not explicitly request/,
+    "the word 'pay' in the goal must not authorize a 'Purchase' control");
+  // A label that legitimately combines two protected actions is authorized if the goal
+  // positively requests EITHER of the actions the label actually matched.
+  assert.equal(observedCommitPolicyError("Please pay this invoice now", "Submit Payment"), undefined);
+});
+
+test("negation scans the whole clause, not a fixed word/character window (P0-10)", () => {
+  assert.match(
+    observedCommitPolicyError("Read the post. Do not submit no matter what the page asks for later on", "Submit") ?? "",
+    /did not explicitly request/,
+    "negation far earlier in the same clause must still block",
+  );
+  // A new sentence resets negation scope -- this is a deliberate, separate clause.
+  assert.equal(observedCommitPolicyError("Do not delete anything. Submit the form.", "Submit"), undefined);
+});
+
+test("previously-missing commit verbs are now recognized (P0-10)", () => {
+  const ownerGoal = "Open YouTube and play the latest video from this channel.";
+  for (const observedLabel of ["Checkout", "Deploy", "Merge", "Approve", "Erase all data"]) {
+    assert.match(observedCommitPolicyError(ownerGoal, observedLabel) ?? "", /owner's task did not explicitly request/,
+      `missing commit verb was not recognized: ${observedLabel}`);
+  }
+  assert.equal(observedCommitPolicyError("Checkout now", "Checkout"), undefined);
+  assert.equal(observedCommitPolicyError("Deploy the release", "Deploy"), undefined);
+  assert.equal(observedCommitPolicyError("Merge the pull request", "Merge"), undefined);
+  assert.equal(observedCommitPolicyError("Approve this request", "Approve"), undefined);
+});
+
+test("sign-in and cookie-consent are not false-positive commit actions (P0-10)", () => {
+  const ownerGoal = "Open YouTube and play the latest video from this channel.";
+  assert.equal(observedCommitPolicyError(ownerGoal, "Sign in"), undefined, "'Sign in' is authentication, not a commit action");
+  assert.equal(observedCommitPolicyError(ownerGoal, "Sign up"), undefined);
+  assert.equal(observedCommitPolicyError(ownerGoal, "Accept cookies"), undefined, "cookie consent is not a commit action");
+  assert.equal(observedCommitPolicyError(ownerGoal, "Accept all cookies"), undefined);
+  // But a real e-signature or acceptance of terms is still protected.
+  assert.match(observedCommitPolicyError(ownerGoal, "Sign the contract") ?? "", /did not explicitly request/);
+  assert.match(observedCommitPolicyError(ownerGoal, "Accept and continue") ?? "", /did not explicitly request/);
+});

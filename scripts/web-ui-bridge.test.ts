@@ -123,6 +123,24 @@ test("typed pause and resume controls never enter a provider task", () => {
   assert.deepEqual(sessions.stopped, ["codex"]);
 });
 
+test("an explicit handle named in the text wins over whichever agent the UI has selected (P0-11)", () => {
+  const { ui, sessions } = bridgeWith(["claude", "codex"]);
+  // The UI has "claude" selected (via recipients), but the owner typed "pause codex" --
+  // no @ sign, just the plain name. The explicitly named agent must be the one paused,
+  // not the UI's current selection.
+  ui.handleExtensionMessage({ type: "ui-command", text: "pause codex", context: {}, recipients: ["claude"] });
+  assert.deepEqual(sessions.stopped, ["codex"], "the explicitly named handle must win over the UI-selected recipient");
+});
+
+test("cancel accepts a specific task id, not only \"the task\"/\"this task\" (P0-11)", () => {
+  const { ui, sessions } = bridgeWith(["claude"]);
+  const canceled: string[] = [];
+  (sessions.port as SessionsPort).cancelOwnerTurn = (handle: string, taskId?: string) => { canceled.push(`${handle}:${taskId}`); return true; };
+  (sessions.port as SessionsPort).deliverOwnerTurn = () => ({ ok: true, mode: "started" });
+  ui.handleExtensionMessage({ type: "ui-command", text: "@claude cancel T733", context: {} });
+  assert.deepEqual(canceled, ["claude:T733"], "\"cancel T733\" must preserve the exact task ID at the cancel handler");
+});
+
 test("a plain \"stop\" (or \"stop all\", \"everyone stop now\") from the owner stops every agent and denies anything pending, exactly like the real Stop button, instead of becoming a chat message they relay to each other", () => {
   const { ui, sessions } = bridgeWith(["claude", "codex", "opencode"]);
   ui.handleExtensionMessage({ type: "ui-command", text: "@codex go read this", context: {} });
@@ -145,10 +163,18 @@ test("a plain \"stop\" (or \"stop all\", \"everyone stop now\") from the owner s
   assert.deepEqual(sessions.stopped, ["claude"]);
   assert.equal(sessions.delivered.some((d) => /the owner says/i.test(d.text) || /stop all tasks/i.test(d.text)), false, "stop is never delivered as a chat message an agent could relay onward");
   // Real questions and instructions that merely contain "stop" must still reach an agent normally.
-  for (const text of ["the site stopped working, can you check?", "can you stop", "stop?", "don't stop", "stop the video and read the comments", "why did it stop"]) {
+  for (const text of ["the site stopped working, can you check?", "stop?", "don't stop", "stop the video and read the comments", "why did it stop", "can you stop the video"]) {
     sessions.stopped.length = 0;
     ui.handleExtensionMessage({ type: "ui-command", text, context: {} });
     assert.deepEqual(sessions.stopped, [], `"${text}" is not a stop command`);
+  }
+  // "Can you stop" (and similar lead-ins) IS a real emergency-stop phrasing, not a page
+  // question -- it must stop every agent, not fall through to ordinary provider text (P0-11).
+  for (const text of ["Can you stop", "Could you stop", "Would you please stop", "I've told you to stop"]) {
+    sessions.stopped.length = 0;
+    for (const h of ["claude", "codex", "opencode"]) sessions.status.set(h, "working");
+    ui.handleExtensionMessage({ type: "ui-command", text, context: {} });
+    assert.deepEqual(sessions.stopped.sort(), ["claude", "codex", "opencode"], `"${text}" must stop every agent (P0-11)`);
   }
 });
 

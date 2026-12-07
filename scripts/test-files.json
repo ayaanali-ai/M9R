@@ -252,5 +252,6 @@
   "memory-injection.test.ts",
   "candidate-retention.test.mjs",
   "local-store-sqlite.test.ts",
+  "local-store-worker.test.ts",
   "local-store-perf.test.ts"
 ]

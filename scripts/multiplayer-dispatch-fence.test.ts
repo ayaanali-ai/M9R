@@ -1,8 +1,9 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync as removePath } from "node:fs";
+import { mkdtempSync, rmSync as removePath, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
+import { DatabaseSync } from "node:sqlite";
 import { createMultiplayerDispatchFence, desktopMutationTarget, desktopWindowMutationTarget } from "@/lib/native/multiplayer-dispatch-fence";
 import { createLocalStore as createLocalStoreBase } from "@/lib/native/local-store";
 
@@ -43,6 +44,57 @@ test("independent app windows overlap, while desktop-wide input serializes with 
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
 
+test("a real SQLite write lock refuses a claim without permanently stopping the broker", async () => {
+  const root = mkdtempSync(join(tmpdir(), "m9r-fence-database-busy-"));
+  const store = createLocalStore(root, { lockWaitMs: 0 });
+  const competing = new DatabaseSync(join(root, "state.db"));
+  const fence = createMultiplayerDispatchFence({ store });
+  const first = { agent: "codex", provider: "codex", sessionId: "codex-test",
+    operationId: "busy-claim", target: desktopWindowMutationTarget({ pid: 321, windowId: "123" }) };
+  try {
+    competing.exec("BEGIN IMMEDIATE");
+    const blocked = await fence.begin(first);
+    assert.ok(!blocked.ok && blocked.code === "receipt-store-unavailable");
+    assert.deepEqual(store.listMutationReceipts(), []);
+    competing.exec("ROLLBACK");
+    const second = await fence.begin({ ...first, operationId: "next-claim",
+      target: desktopWindowMutationTarget({ pid: 654, windowId: "456" }) });
+    assert.ok(second.ok && !second.duplicate);
+    await second.transaction.release("test finished before input");
+  } finally {
+    competing.close();
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("a broker at receipt capacity accepts new actions once its terminal history ages out", async () => {
+  const root = mkdtempSync(join(tmpdir(), "m9r-fence-capacity-"));
+  let clock = Date.now();
+  writeFileSync(join(root, "state.json"), JSON.stringify({
+    version: 1,
+    mutationReceipts: Array.from({ length: 10_000 }, (_, index) => ({
+      key: `completed-${index}`, runId: "m9r-owner", branchId: "branch", agentId: "agent",
+      operationId: `completed-${index}`, handle: "codex", provider: "codex",
+      surfaceId: "finished-surface", targetKey: "finished-surface", status: "committed",
+      surfaceRevision: index, updatedAt: new Date(clock).toISOString(),
+    })),
+  }));
+  const store = createLocalStore(root, { now: () => new Date(clock) });
+  const fence = createMultiplayerDispatchFence({ store, now: () => clock });
+  const request = { agent: "codex", provider: "codex", sessionId: "codex-test",
+    operationId: "new-action", target: desktopWindowMutationTarget({ pid: 321, windowId: "123" }) };
+  try {
+    assert.equal((await fence.begin(request)).ok, false);
+    clock += 25 * 60 * 60_000;
+    const retry = await fence.begin(request);
+    assert.ok(retry.ok && !retry.duplicate);
+    assert.equal(store.listMutationReceipts().length, 1);
+    await retry.transaction.release("test finished before input");
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
 test("an uncertain action requires a scoped observation after restart and the old operation ID cannot replay", async () => {
   const root = mkdtempSync(join(tmpdir(), "m9r-reconcile-fence-"));
   const store = createLocalStore(root);
@@ -64,6 +116,35 @@ test("an uncertain action requires a scoped observation after restart and the ol
     assert.ok(next.ok && !next.duplicate);
     await next.transaction.release("test finished before input");
   } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test("a restored window receipt only releases the physical desktop when the exact window is gone", async () => {
+  const root = mkdtempSync(join(tmpdir(), "m9r-fence-closed-window-"));
+  const store = createLocalStore(root);
+  const window = desktopWindowMutationTarget({ pid: 321, windowId: "123", processGeneration: "generation-a" });
+  const request = { agent: "codex", provider: "codex", sessionId: "one", operationId: "window-action", target: window };
+  try {
+    const started = await createMultiplayerDispatchFence({ store }).begin(request);
+    assert.ok(started.ok && !started.duplicate);
+    await started.transaction.abort("window action was interrupted", { status: "uncertain" });
+    let closed = false;
+    const restored = createMultiplayerDispatchFence({
+      store,
+      isWindowGone: async (identity: { pid: number; windowId: string; processGeneration?: string }) => {
+        assert.deepEqual(identity, { pid: 321, windowId: "123", processGeneration: "generation-a" });
+        return closed;
+      },
+    });
+    const desktop = { ...request, operationId: "physical-action", target: desktopMutationTarget() };
+    assert.equal((await restored.begin(desktop)).ok, false);
+    closed = true;
+    const next = await restored.begin(desktop);
+    assert.ok(next.ok && !next.duplicate);
+    assert.equal(store.listMutationReceipts().find((receipt) => receipt.operationId === request.operationId)?.status, "reconciled");
+    await next.transaction.release("test finished before input");
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
 });
 
 test("a hung dispatch whose lease expires does not block refresh/observe forever -- only until a bounded staleness window passes", async () => {
@@ -161,6 +242,26 @@ test("an uncertain hung field does not reserve another independent field, and ke
     assert.equal(await fence.observeSurface(title.surfaceId), 1);
   } finally {
     if (first.ok && !first.duplicate) await first.transaction.abort("test cleanup");
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("an operationId containing a percent sign is accepted consistently by the fence, local-store, and target-identity registry (P1-03)", async () => {
+  const root = mkdtempSync(join(tmpdir(), "m9r-percent-op-"));
+  const fence = createMultiplayerDispatchFence({ store: createLocalStore(root) });
+  const target = desktopWindowMutationTarget({ pid: 1, windowId: "w1" });
+  try {
+    // multiplayer-dispatch-fence.ts's own validIdentifier() already accepts `%` -- a value it
+    // accepts here must not then be rejected deeper in local-store.ts's claimMutationReceipt or
+    // multiplayer-target-identity.ts's claim(), whose regexes used to be independently stricter.
+    const begun = await fence.begin({ agent: "codex", provider: "codex", sessionId: "s1", operationId: "op%20click", target });
+    assert.equal(begun.ok, true, "a `%`-containing operationId accepted by the fence must not be rejected by the store or target registry");
+    if (begun.ok && !begun.duplicate) {
+      const committed = await begun.transaction.commit({ status: "applied" });
+      assert.equal(committed.status, "committed");
+      assert.equal(committed.durable, true, "the receipt must persist durably, not just pass validation");
+    }
+  } finally {
     rmSync(root, { recursive: true, force: true });
   }
 });

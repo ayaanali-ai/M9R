@@ -1,10 +1,48 @@
 import { createHash, randomUUID } from "node:crypto";
-import { copyFileSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, rmSync, rmdirSync, unlinkSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, rmdirSync, unlinkSync, writeFileSync } from "node:fs";
 import { dirname, isAbsolute, join, relative, resolve } from "node:path";
 
 type RuntimeFile = { from: string; to: string };
 const digest = (path: string) => createHash("sha256").update(readFileSync(path)).digest("hex");
 const DEFAULT_COMPLETED_TRANSACTION_RETENTION = 0;
+// A transaction that never progressed past "preparing" never touched any live runtime
+// file -- its staged "next"/"previous" copies are disposable. A conservative age floor
+// avoids racing a concurrent install that is still staging the same transaction.
+const ABANDONED_PREPARING_MAX_AGE_MS = 24 * 60 * 60 * 1000;
+
+/** Retry a filesystem mutation across the same transient Windows lock codes the runtime
+ * replacer already tolerates (AV scans and briefly-held handles), instead of failing
+ * recovery on the first contended unlink/rmdir. */
+function withFsRetry<T>(fn: () => T, attempts = process.platform === "win32" ? 10 : 1): T {
+  let lastError: unknown;
+  for (let attempt = 1; attempt <= attempts; attempt += 1) {
+    try {
+      return fn();
+    } catch (error) {
+      lastError = error;
+      const code = (error as NodeJS.ErrnoException)?.code;
+      const retryable = process.platform === "win32" && (code === "EPERM" || code === "EBUSY" || code === "EACCES");
+      if (!retryable || attempt === attempts) break;
+      const wake = Date.now() + 100 * Math.min(attempt, 8);
+      while (Date.now() < wake) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, Math.max(1, wake - Date.now()));
+    }
+  }
+  throw lastError;
+}
+
+/** Write `data` to `path` atomically: stage to a sibling temp file, then rename onto the
+ * stable path. A crash or AV lock mid-write can otherwise leave a half-written,
+ * unparseable journal that permanently blocks hasPendingRuntimeTransaction /
+ * recoverRuntimeTransactions on every future launch. */
+function writeFileAtomic(path: string, data: string): void {
+  const staged = `${path}.m9r-tmp-${process.pid}-${randomUUID()}`;
+  writeFileSync(staged, data);
+  try {
+    withFsRetry(() => renameSync(staged, path));
+  } finally {
+    try { rmSync(staged, { force: true }); } catch { /* best-effort; the rename already succeeded or failed definitively */ }
+  }
+}
 
 function isCompletedFileManifest(value: unknown): boolean {
   if (!Array.isArray(value)) return false;
@@ -291,8 +329,9 @@ export function installRuntimeTransaction(targetDir: string, files: readonly Run
   if (plan.length === 0) return [];
   const transaction = join(dirname(root), "runtime-backups", randomUUID());
   mkdirSync(transaction, { recursive: true });
-  const record = { status: "preparing", targetDir: root, files: plan.map(({ path, operation, sha256, existed, previousSha256 }) => ({ path, operation, sha256, existed, previousSha256 })) };
-  const journal = () => writeFileSync(join(transaction, "transaction.json"), JSON.stringify(record, null, 2) + "\n");
+  const record = { status: "preparing", targetDir: root, files: plan.map(({ path, operation, sha256, existed, previousSha256 }) => ({ path, operation, sha256, existed, previousSha256, applied: false })) };
+  const journalPath = join(transaction, "transaction.json");
+  const journal = () => writeFileAtomic(journalPath, JSON.stringify(record, null, 2) + "\n");
   journal();
   const applied: typeof plan = [];
   const retired: string[] = [];
@@ -313,7 +352,7 @@ export function installRuntimeTransaction(targetDir: string, files: readonly Run
     }
     record.status = "applying";
     journal();
-    for (const file of plan) {
+    for (const [index, file] of plan.entries()) {
       rejectRedirectedAncestors(dirname(file.to));
       const targetExists = existsSync(file.to);
       if (file.existed) {
@@ -324,8 +363,13 @@ export function installRuntimeTransaction(targetDir: string, files: readonly Run
       } else if (targetExists) {
         throw new Error(`Runtime target appeared during update; refusing to overwrite it: ${file.to}`);
       }
-      // Include a possibly partially replaced target in rollback.
+      // Include a possibly partially replaced target in rollback. Mark it applied in the
+      // journal *before* mutating the target, so a crash-recovery pass later only ever
+      // touches targets this process actually started applying -- never a file whose
+      // replacement was refused during preflight and never reached this point.
       applied.push(file);
+      record.files[index]!.applied = true;
+      journal();
       mkdirSync(dirname(file.to), { recursive: true });
       if (file.operation === "replace") {
         retired.push(...replace(join(transaction, "next", file.path), file.to));
@@ -348,18 +392,27 @@ export function installRuntimeTransaction(targetDir: string, files: readonly Run
         if (file.existed) {
           const previous = join(transaction, "previous", file.path);
           replace(previous, file.to);
-          if (digest(previous) !== digest(file.to)) throw new Error("Rollback hash mismatch.");
+          // Compare the installed file against the hash recorded when the backup was
+          // taken, not a fresh re-hash of `previous` -- `previous` is the input to
+          // `replace()`, so re-hashing it only proves replace() didn't corrupt its own
+          // source, never that the target now actually matches the pre-update original.
+          if (digest(file.to) !== file.previousSha256) throw new Error("Rollback hash mismatch.");
         } else rmSync(file.to, { force: true });
       } catch { failures.push(file.path); }
     }
     record.status = failures.length ? "rollback_failed" : "rolled_back";
     journal();
+    // A transaction preserved for recovery must still exist by the time this message is
+    // read. Prune (which may delete it) only when there is nothing left to preserve.
+    let prunedTransaction = false;
     if (failures.length === 0) {
-      try { pruneCompletedRuntimeTransactions(root); } catch { /* a later setup retries cleanup; preserve the original update error */ }
+      try { prunedTransaction = pruneCompletedRuntimeTransactions(root).includes(transaction); } catch { /* a later setup retries cleanup; preserve the original update error */ }
     }
     const recoveryMessage = failures.length
       ? `Runtime update failed and rollback requires recovery for ${failures.join(", ")}. Preserved transaction: ${transaction}`
-      : `Runtime update failed; the previous runtime was restored. Preserved transaction: ${transaction}`;
+      : prunedTransaction
+        ? "Runtime update failed; the previous runtime was restored and the rollback transaction was cleaned up."
+        : `Runtime update failed; the previous runtime was restored. Preserved transaction: ${transaction}`;
     const causeMessage = error instanceof Error && error.message
       ? ` Cause: ${error.message.slice(0, 512)}`
       : "";
@@ -370,51 +423,101 @@ export function installRuntimeTransaction(targetDir: string, files: readonly Run
 /** Recover an interrupted, fully staged update before another approved setup applies files. */
 export function recoverRuntimeTransactions(targetDir: string, replace: (from: string, to: string) => string[]): void {
   const root = resolve(targetDir);
+  const normalizedRoot = process.platform === "win32" ? root.toLowerCase() : root;
   rejectRedirectedAncestors(root);
   const backupRoot = join(dirname(root), "runtime-backups");
   if (!existsSync(backupRoot)) return;
   if (lstatSync(backupRoot).isSymbolicLink()) throw new Error("Runtime backup directory is a symbolic link.");
-  for (const name of readdirSync(backupRoot)) {
-    if (!/^[a-f0-9-]{36}$/.test(name)) continue;
-    const transaction = join(backupRoot, name);
-    const journal = join(transaction, "transaction.json");
-    if (!existsSync(journal)) continue;
-    if (lstatSync(transaction).isSymbolicLink() || lstatSync(journal).isSymbolicLink() || lstatSync(journal).size > 2 * 1024 * 1024) throw new Error("Runtime recovery journal is unsafe; preserved for inspection.");
-    const record = JSON.parse(readFileSync(journal, "utf8"));
-    if (record.status !== "applying" && record.status !== "rollback_failed") continue;
-    if (record.targetDir !== root || !Array.isArray(record.files)) throw new Error("Runtime recovery journal does not match this installation.");
-    const seen = new Set<string>();
-    const files: Array<{ existed: boolean; target: string; previous: string; previousSha256?: string }> = record.files.map((file: { path: string; existed: boolean; previousSha256?: string }) => {
-      if (!file || typeof file !== "object") throw new Error("Invalid runtime recovery file.");
-      if (typeof file.path !== "string" || !file.path || isAbsolute(file.path) || /(?:^|[\\/])\.\.(?:[\\/]|$)/.test(file.path)
-        || file.path.includes(":") || typeof file.existed !== "boolean") throw new Error("Invalid runtime recovery destination.");
-      const target = join(root, file.path);
-      const previous = join(transaction, "previous", file.path);
-      const key = process.platform === "win32" ? resolve(target).toLowerCase() : resolve(target);
-      if (resolve(target) === root || seen.has(key)) throw new Error("Duplicate or invalid runtime recovery destination.");
-      seen.add(key);
-      for (let ancestor = dirname(previous); ; ancestor = dirname(ancestor)) {
-        if (existsSync(ancestor) && lstatSync(ancestor).isSymbolicLink()) throw new Error("Runtime recovery backup traverses a symbolic link.");
-        if (ancestor === transaction || ancestor === dirname(ancestor)) break;
+
+  // Deterministic order (oldest first by journal mtime, name as a stable tiebreaker) --
+  // not the filesystem's arbitrary readdir/UUID ordering -- so repeated recovery runs
+  // behave the same way and one transaction's position can't mask another's.
+  const entries = readdirSync(backupRoot)
+    .filter((name) => /^[a-f0-9-]{36}$/.test(name))
+    .map((name) => {
+      const transaction = join(backupRoot, name);
+      const journal = join(transaction, "transaction.json");
+      let mtimeMs = 0;
+      try { mtimeMs = existsSync(journal) ? lstatSync(journal).mtimeMs : lstatSync(transaction).mtimeMs; } catch { /* sorted last below */ }
+      return { name, transaction, journal, mtimeMs };
+    })
+    .sort((a, b) => a.mtimeMs - b.mtimeMs || a.name.localeCompare(b.name));
+
+  const unsafe: string[] = [];
+  for (const { transaction, journal } of entries) {
+    try {
+      if (!existsSync(journal)) {
+        // A transaction that never progressed past "preparing" never touched any live
+        // runtime file; its staged copies are disposable once clearly abandoned.
+        try {
+          const info = lstatSync(transaction);
+          if (!info.isSymbolicLink() && info.isDirectory() && Date.now() - info.mtimeMs > ABANDONED_PREPARING_MAX_AGE_MS) {
+            rmSync(transaction, { recursive: true, force: true });
+          }
+        } catch { /* best-effort; a later pass retries */ }
+        continue;
       }
-      if (file.existed && (!/^[a-f0-9]{64}$/.test(file.previousSha256 ?? "") || !existsSync(previous)
-        || !lstatSync(previous).isFile() || lstatSync(previous).isSymbolicLink() || digest(previous) !== file.previousSha256)) throw new Error("Runtime recovery backup hash mismatch; preserved for inspection.");
-      for (let ancestor = dirname(target); ; ancestor = dirname(ancestor)) {
-        if (existsSync(ancestor) && lstatSync(ancestor).isSymbolicLink()) throw new Error("Runtime recovery destination traverses a symbolic link.");
-        if (ancestor === root || ancestor === dirname(ancestor)) break;
+      if (lstatSync(transaction).isSymbolicLink() || lstatSync(journal).isSymbolicLink() || lstatSync(journal).size > 2 * 1024 * 1024) throw new Error("Runtime recovery journal is unsafe; preserved for inspection.");
+      const record = JSON.parse(readFileSync(journal, "utf8"));
+      if (record.status === "preparing" && Date.now() - lstatSync(journal).mtimeMs > ABANDONED_PREPARING_MAX_AGE_MS) {
+        // Staging never reached "applying": no target file was touched, so the whole
+        // transaction directory can be discarded once it is clearly abandoned, not racing
+        // a concurrent install still actively staging it.
+        rmSync(transaction, { recursive: true, force: true });
+        continue;
       }
-      if (existsSync(target) && (!lstatSync(target).isFile() || lstatSync(target).isSymbolicLink())) throw new Error("Runtime recovery target is not a regular file.");
-      return { ...file, target, previous };
-    });
-    for (const file of files) {
-      if (file.existed) {
-        mkdirSync(dirname(file.target), { recursive: true });
-        replace(file.previous, file.target);
-        if (digest(file.target) !== file.previousSha256) throw new Error("Runtime recovery did not restore the verified backup.");
-      } else rmSync(file.target, { force: true });
+      if (record.status !== "applying" && record.status !== "rollback_failed") continue;
+      const recordedTarget = typeof record.targetDir === "string" ? resolve(record.targetDir) : "";
+      if ((process.platform === "win32" ? recordedTarget.toLowerCase() : recordedTarget) !== normalizedRoot || !Array.isArray(record.files)) throw new Error("Runtime recovery journal does not match this installation.");
+      const seen = new Set<string>();
+      const files: Array<{ existed: boolean; applied?: boolean; target: string; previous: string; previousSha256?: string }> = record.files.map((file: { path: string; existed: boolean; applied?: boolean; previousSha256?: string }) => {
+        if (!file || typeof file !== "object") throw new Error("Invalid runtime recovery file.");
+        if (typeof file.path !== "string" || !file.path || isAbsolute(file.path) || /(?:^|[\\/])\.\.(?:[\\/]|$)/.test(file.path)
+          || file.path.includes(":") || typeof file.existed !== "boolean") throw new Error("Invalid runtime recovery destination.");
+        const target = join(root, file.path);
+        const previous = join(transaction, "previous", file.path);
+        const key = process.platform === "win32" ? resolve(target).toLowerCase() : resolve(target);
+        if (resolve(target) === root || seen.has(key)) throw new Error("Duplicate or invalid runtime recovery destination.");
+        seen.add(key);
+        for (let ancestor = dirname(previous); ; ancestor = dirname(ancestor)) {
+          if (existsSync(ancestor) && lstatSync(ancestor).isSymbolicLink()) throw new Error("Runtime recovery backup traverses a symbolic link.");
+          if (ancestor === transaction || ancestor === dirname(ancestor)) break;
+        }
+        if (file.existed && (!/^[a-f0-9]{64}$/.test(file.previousSha256 ?? "") || !existsSync(previous)
+          || !lstatSync(previous).isFile() || lstatSync(previous).isSymbolicLink() || digest(previous) !== file.previousSha256)) throw new Error("Runtime recovery backup hash mismatch; preserved for inspection.");
+        for (let ancestor = dirname(target); ; ancestor = dirname(ancestor)) {
+          if (existsSync(ancestor) && lstatSync(ancestor).isSymbolicLink()) throw new Error("Runtime recovery destination traverses a symbolic link.");
+          if (ancestor === root || ancestor === dirname(ancestor)) break;
+        }
+        if (existsSync(target) && (!lstatSync(target).isFile() || lstatSync(target).isSymbolicLink())) throw new Error("Runtime recovery target is not a regular file.");
+        return { ...file, target, previous };
+      });
+      const failures: string[] = [];
+      for (const file of files) {
+        // A file this process never started applying (journaled with applied:false,
+        // or absent on an older journal that predates this field and defaults safe for
+        // the already-existed case) must not be touched -- in particular, a brand-new
+        // file that never got as far as being created must not be deleted just because
+        // something unrelated happens to occupy its target path now.
+        if (file.applied === false && !file.existed) continue;
+        try {
+          if (file.existed) {
+            mkdirSync(dirname(file.target), { recursive: true });
+            replace(file.previous, file.target);
+            if (digest(file.target) !== file.previousSha256) throw new Error("Runtime recovery did not restore the verified backup.");
+          } else {
+            withFsRetry(() => rmSync(file.target, { force: true }));
+          }
+        } catch { failures.push(file.target); }
+      }
+      record.status = failures.length ? "rollback_failed" : "rolled_back";
+      writeFileAtomic(journal, JSON.stringify(record, null, 2) + "\n");
+    } catch (error) {
+      // One corrupted or tampered transaction must not block recovery of every other,
+      // independently recoverable transaction. Finish the others, then report.
+      unsafe.push(error instanceof Error ? error.message : String(error));
     }
-    record.status = "rolled_back";
-    writeFileSync(journal, JSON.stringify(record, null, 2) + "\n");
   }
   pruneCompletedRuntimeTransactions(root);
+  if (unsafe.length) throw new Error(`Runtime recovery could not safely process ${unsafe.length} transaction(s); preserved for inspection: ${unsafe.join("; ")}`);
 }

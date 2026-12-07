@@ -1,7 +1,6 @@
 /**
  * The M9R Node's local state for the native front door: endpoints seen on this machine, tasks and inbox cursors.
- * One small JSON file under the user's M9R home, written atomically and guarded by a lock directory so a hook and the
- * CLI can never corrupt each other. Everything is synchronous: a hook is a short-lived process.
+ * SQLite is the default backend. The legacy JSON backend uses atomic replacement and a lock directory.
  *
  * Local first: nothing here needs the network or an account (design section 1, principle 7).
  */
@@ -19,7 +18,7 @@ import { issueIdentity, verifyToken, type IdentityToken, type VerifiedIdentity }
 import { CONNECTION_CLAIM_TTL_MS, MAX_CONNECTION_RECORDS, PROVIDER_SESSION_RECOVERY_TTL_MS, PROVIDER_TURN_TTL_MS, newConnectionId, sameConnectionCwd, sameConnectionProvider, usableConnectionClaim, validConnectionProcessId, type ConnectionBinding, type ConnectionClaim, type ConnectionClaimInput, type BindConnectionInput } from "./mcp-connection-core";
 import { createInitialProviderUpdateState, normalizeProviderUpdateState, type ProviderUpdateState } from "./provider-update-lifecycle-core";
 import { taskContextSchema, type TaskContext } from "./multiplayer-task-context";
-import { createSqliteStateEngine, type SqliteStateEngine } from "./local-store-sqlite";
+import { createReadOnlySqliteStateReader, createSqliteStateEngine, type SqliteStateEngine } from "./local-store-sqlite";
 
 /**
  * Findings I/AD: this is the one place a native cursor/feed color is chosen for an agent handle.
@@ -150,6 +149,30 @@ const MAX_STAGE_TIMING_DETAIL_CHARS = 240;
 const MAX_COMPUTER_OPERATION_RECEIPTS = 10_000;
 /** Keep broker-owned multiplayer mutation receipts bounded; fail closed rather than evicting a terminal lease. */
 const MAX_MUTATION_RECEIPTS = 10_000;
+
+export class MutationReceiptCapacityError extends Error {
+  constructor() {
+    super(`The multiplayer mutation receipt store is at capacity (${MAX_MUTATION_RECEIPTS}); the mutation was refused.`);
+    this.name = "MutationReceiptCapacityError";
+  }
+}
+/**
+ * Terminal receipts (committed/aborted/expired/reconciled) are evicted once they are this old,
+ * so ordinary multi-agent usage cannot permanently exhaust MAX_MUTATION_RECEIPTS and brick the
+ * store even across restarts. A "claimed"/"uncertain" receipt is never evicted by age -- those
+ * still guard an unresolved lease and remain subject only to the capacity ceiling above, per the
+ * existing "fail closed rather than evicting replay protection" rule.
+ */
+const MUTATION_RECEIPT_TERMINAL_RETENTION_MS = 24 * 60 * 60_000;
+const TERMINAL_MUTATION_RECEIPT_STATUSES = new Set<MutationReceiptStatus>(["committed", "aborted", "expired", "reconciled"]);
+/** Drop terminal receipts older than the retention window in place; never touches claimed/uncertain rows. */
+function pruneTerminalMutationReceipts(receipts: MutationReceiptRecord[], nowMs: number): MutationReceiptRecord[] {
+  return receipts.filter((record) => {
+    if (!TERMINAL_MUTATION_RECEIPT_STATUSES.has(record.status)) return true;
+    const updatedAtMs = Date.parse(record.updatedAt);
+    return !Number.isFinite(updatedAtMs) || nowMs - updatedAtMs < MUTATION_RECEIPT_TERMINAL_RETENTION_MS;
+  });
+}
 /** Shared task coordination remains durable across owner-broker restarts. */
 const MAX_MULTIPLAYER_TASK_CONTEXTS = 512;
 /** Hard ceiling for the complete local snapshot, including extensible cursor and rule maps. */
@@ -273,7 +296,7 @@ export interface OwnerConversationTurn {
   updatedAt: string;
 }
 
-interface StoreState {
+export interface StoreState {
   version: 1;
   nextTaskNo: number;
   nextDeliverySequence: number;
@@ -319,6 +342,7 @@ interface StoreState {
 }
 
 type ReceiptCollection = "stageOperations" | "computerOperations" | "mutationReceipts";
+type StoreUpdateScope = ReceiptCollection | "timing" | "events";
 
 interface ActiveProviderTurn {
   handle: string;
@@ -348,7 +372,7 @@ function recordDeliveryOrder(state: StoreState, task: Task, at: string): void {
 }
 
 /** SQLite snapshots are JSON trees. Freeze nested records before any caller can retain them. */
-function freezeSnapshot(value: unknown): void {
+export function freezeSnapshot(value: unknown): void {
   if (value === null || typeof value !== "object" || Object.isFrozen(value)) return;
   for (const child of Object.values(value)) freezeSnapshot(child);
   Object.freeze(value);
@@ -494,7 +518,35 @@ export interface LocalStoreDeps {
   storageEngine?: "file" | "sqlite";
 }
 
-export function createLocalStore(root: string, deps: LocalStoreDeps = {}) {
+export interface CommittedLocalStoreState {
+  revision: number;
+  state: StoreState;
+}
+
+// Internal storage boundary. The mirror only uses the existing LocalStore read
+// methods, against a snapshot delivered by the thread that owns SQLite.
+export const readCommittedLocalStoreState = Symbol("read committed LocalStore state");
+export const prepareLocalStoreWorkerLayout = Symbol("prepare LocalStore worker layout");
+type LocalStoreIntegration =
+  | { readOnly: true }
+  | { readCommitted: () => CommittedLocalStoreState }
+  | { onCommitted: (snapshot: CommittedLocalStoreState) => void; onPublicationError: (error: unknown) => void };
+
+export function validStageTimingInput(taskId: string, event: StageTimingEvent): boolean {
+  if (!/^T[0-9]{1,12}$/.test(taskId)
+    || !(ALL_STAGE_TIMING_PHASES as readonly string[]).includes(event.phase)
+    || !["ok", "error"].includes(event.status)
+    || !Number.isFinite(event.durationMs) || event.durationMs < 0
+    || Number.isNaN(Date.parse(event.startedAt)) || Number.isNaN(Date.parse(event.endedAt))) return false;
+  if (event.operationId !== undefined && !/^[a-zA-Z0-9._:-]{1,128}$/.test(event.operationId)) return false;
+  if (event.stageName !== undefined && !/^[a-zA-Z0-9._:-]{1,96}$/.test(event.stageName)) return false;
+  if (event.cached !== undefined && typeof event.cached !== "boolean") return false;
+  const images = event.images;
+  return !images || (["window-capture", "post-action-observation", "image-delivery"].includes(event.phase)
+    && [images.count, images.decodedBytes, images.base64Bytes, images.omitted].every((value) => Number.isSafeInteger(value) && value >= 0));
+}
+
+export function createLocalStore(root: string, deps: LocalStoreDeps = {}, integration?: LocalStoreIntegration) {
   const now = deps.now ?? (() => new Date());
   const lockWaitMs = Math.max(0, Math.floor(deps.lockWaitMs ?? LOCK_WAIT_MS));
   const isProcessAlive = deps.isProcessAlive ?? ((pid: number): boolean => {
@@ -513,10 +565,17 @@ export function createLocalStore(root: string, deps: LocalStoreDeps = {}) {
   const lockPath = join(root, "state.lock");
   const maxStateBytes = Math.min(MAX_LOCAL_STATE_BYTES, Math.max(1, Math.floor(deps.maxStateBytes ?? MAX_LOCAL_STATE_BYTES)));
   let sqliteEngine: SqliteStateEngine | undefined;
-  if ((deps.storageEngine ?? "sqlite") === "sqlite") {
+  const readOnly = integration && "readOnly" in integration;
+  const mirror = integration && "readCommitted" in integration ? integration.readCommitted : undefined;
+  const commitObserver = integration && "onCommitted" in integration ? integration : undefined;
+  if (!readOnly && !mirror && (deps.storageEngine ?? "sqlite") === "sqlite") {
     mkdirSync(root, { recursive: true });
-    sqliteEngine = createSqliteStateEngine(root, { busyTimeoutMs: lockWaitMs });
+    sqliteEngine = createSqliteStateEngine(root, {
+      busyTimeoutMs: lockWaitMs,
+      validateLegacy: (raw, path) => parseSqliteState(raw, path, "The original file was preserved."),
+    });
   }
+  const sqliteReader = readOnly ? createReadOnlySqliteStateReader(root) : sqliteEngine;
 
   // Batch diagnostic timing and include it in the next durable update when
   // one arrives before the timer. A timing-only flush still handles quiet
@@ -526,6 +585,10 @@ export function createLocalStore(root: string, deps: LocalStoreDeps = {}) {
   const STAGE_TIMING_FLUSH_MS = 150;
   function takePendingStageTiming(count: number): void {
     pendingStageTiming = pendingStageTiming.slice(count);
+    clearIdleTimingTimer();
+  }
+
+  function clearIdleTimingTimer(): void {
     if (pendingStageTiming.length === 0 && pendingStageTimingFlush) {
       clearTimeout(pendingStageTimingFlush);
       pendingStageTimingFlush = undefined;
@@ -562,12 +625,18 @@ export function createLocalStore(root: string, deps: LocalStoreDeps = {}) {
     pendingStageTimingFlush = undefined;
     const count = pendingStageTiming.length;
     if (count === 0) return;
+    const submitted = sqliteEngine ? new Set(pendingStageTiming) : undefined;
     try {
       await update(() => undefined, undefined, "timing");
     } catch {
       // Timing evidence is best-effort. Only an explicit or timer-driven
       // flush drops a failed batch. An ordinary write leaves it for retry.
-      takePendingStageTiming(count);
+      if (submitted) {
+        pendingStageTiming = pendingStageTiming.filter((entry) => !submitted.has(entry));
+        clearIdleTimingTimer();
+      } else {
+        takePendingStageTiming(count);
+      }
     }
   }
 
@@ -651,6 +720,7 @@ export function createLocalStore(root: string, deps: LocalStoreDeps = {}) {
 
   let cachedStateFingerprint: string | undefined;
   let cachedSqliteRevision: number | undefined;
+  let cachedSqliteBytes = 0;
   let cachedState: StoreState | undefined;
 
   // Read-only: the returned object is the live cache entry itself, not a
@@ -662,8 +732,11 @@ export function createLocalStore(root: string, deps: LocalStoreDeps = {}) {
   // straight to the cached object when the file identity and metadata haven't
   // moved. Same-size atomic replacements can retain the same mtime.
   function readState(): StoreState {
-    if (sqliteEngine) {
-      const snapshot = sqliteEngine.readSnapshot(cachedState ? cachedSqliteRevision : undefined);
+    if (mirror) return mirror().state;
+    if (sqliteReader) {
+      const refreshed = refreshSqliteEvents();
+      if (refreshed) return refreshed;
+      const snapshot = sqliteReader.readSnapshot(cachedState ? cachedSqliteRevision : undefined);
       return readStateSqlite(snapshot.revision, () => snapshot.raw);
     }
     if (!existsSync(statePath)) {
@@ -684,24 +757,49 @@ export function createLocalStore(root: string, deps: LocalStoreDeps = {}) {
 
   function readStateSqlite(revision: number, readRaw: () => string | null): StoreState {
     if (cachedState && cachedSqliteRevision === revision) return cachedState;
+    const refreshed = refreshSqliteEvents();
+    if (refreshed) return refreshed;
     // The reader supplies an atomic snapshot. A writer supplies a lazy read inside BEGIN IMMEDIATE.
     const raw = readRaw();
-    let state: StoreState;
-    if (raw === null) {
-      state = emptyState();
-    } else {
-      const bytes = Buffer.byteLength(raw, "utf8");
-      if (bytes > maxStateBytes) throw new LocalStateCapacityError(bytes, maxStateBytes);
-      const dbPath = join(root, "state.db");
-      let parsed: unknown;
-      try { parsed = JSON.parse(raw); }
-      catch { throw new Error(`M9R local state at ${dbPath} is invalid. The committed row was preserved; restore a verified backup before retrying.`); }
-      state = reconcileState(parsed, dbPath);
-    }
+    const bytes = raw === null ? 0 : Buffer.byteLength(raw, "utf8");
+    const state = raw === null ? emptyState() : parseSqliteState(raw, join(root, "state.db"),
+      "The committed row was preserved; restore a verified backup before retrying.", bytes);
     freezeSnapshot(state);
     cachedState = state;
     cachedSqliteRevision = revision;
+    cachedSqliteBytes = bytes;
     return state;
+  }
+
+  function committedSnapshot(): CommittedLocalStoreState {
+    if (mirror) return mirror();
+    if (!sqliteReader) throw new Error("A committed SQLite snapshot requires a SQLite store.");
+    const state = readState();
+    return { revision: cachedSqliteRevision!, state };
+  }
+
+  function refreshSqliteEvents(): StoreState | undefined {
+    if (!sqliteReader || !cachedState || cachedSqliteRevision === undefined) return undefined;
+    const snapshot = sqliteReader.readEventRefresh(cachedSqliteRevision);
+    if (!snapshot) return undefined;
+    const events: unknown = JSON.parse(snapshot.raw);
+    if (!Array.isArray(events)) throw new Error("M9R SQLite event history is invalid.");
+    const bytes = cachedSqliteBytes + Buffer.byteLength(snapshot.raw)
+      - Buffer.byteLength(JSON.stringify(cachedState.events));
+    if (bytes > maxStateBytes) throw new LocalStateCapacityError(bytes, maxStateBytes);
+    freezeSnapshot(events);
+    cachedState = Object.freeze({ ...cachedState, events });
+    cachedSqliteRevision = snapshot.revision;
+    cachedSqliteBytes = bytes;
+    return cachedState;
+  }
+
+  function parseSqliteState(raw: string, path: string, preservation: string, bytes = Buffer.byteLength(raw, "utf8")): StoreState {
+    if (bytes > maxStateBytes) throw new LocalStateCapacityError(bytes, maxStateBytes);
+    let parsed: unknown;
+    try { parsed = JSON.parse(raw); }
+    catch { throw new Error(`M9R local state at ${path} is invalid. ${preservation}`); }
+    return reconcileState(parsed, path);
   }
 
   function parseAndReconcileState(path = statePath): StoreState {
@@ -893,50 +991,274 @@ export function createLocalStore(root: string, deps: LocalStoreDeps = {}) {
     }
   }
 
-  /** Runs `fn` on the state under the lock and writes the result atomically. */
+  function splitTaskTiming(task: Task) {
+    const { stageTiming, stageTimingSummary, stageTimingSummaryStartedAt, stageTimingSummaryMayBeIncomplete, ...base } = task;
+    return { base, timing: { stageTiming, stageTimingSummary, stageTimingSummaryStartedAt, stageTimingSummaryMayBeIncomplete } };
+  }
+
+  function encodeTaskTiming(task: Task): string | null {
+    const { timing } = splitTaskTiming(task);
+    const events = timing.stageTiming;
+    const mayCache = events && Object.isFrozen(events)
+      && (!timing.stageTimingSummary || Object.isFrozen(timing.stageTimingSummary));
+    const cached = mayCache ? timingEncoding.get(events) : undefined;
+    if (cached && cached.timing.stageTimingSummary === timing.stageTimingSummary
+      && cached.timing.stageTimingSummaryStartedAt === timing.stageTimingSummaryStartedAt
+      && cached.timing.stageTimingSummaryMayBeIncomplete === timing.stageTimingSummaryMayBeIncomplete) return cached.raw;
+    const encoded = JSON.stringify(timing);
+    const raw = encoded === "{}" ? null : encoded;
+    if (mayCache) timingEncoding.set(events, { timing, raw });
+    return raw;
+  }
+
+  const timingEncoding = new WeakMap<StageTimingEvent[], {
+    timing: ReturnType<typeof splitTaskTiming>["timing"];
+    raw: string | null;
+  }>();
+
+  function cloneForWorkerUpdate(current: StoreState): StoreState {
+    const { tasks, ...state } = current;
+    return {
+      ...structuredClone(state),
+      // Task mutators replace timing fields. Keep committed timing arrays
+      // frozen and shared so a task write doesn't copy megabytes of history.
+      tasks: tasks.map((task) => {
+        const { base, timing } = splitTaskTiming(task);
+        const retained = Object.fromEntries(Object.entries(timing).filter(([field]) => Object.hasOwn(task, field)));
+        return Object.assign(structuredClone(base), retained);
+      }),
+    };
+  }
+
+  function serializeSqliteBase(state: StoreState, receipts: boolean, timing: boolean, events: boolean): string {
+    return JSON.stringify(receipts || timing || events ? {
+      ...state,
+      version: 2,
+      mutationReceipts: receipts ? undefined : state.mutationReceipts,
+      tasks: timing ? state.tasks.map((task) => splitTaskTiming(task).base) : state.tasks,
+      events: events ? undefined : state.events,
+    } : state);
+  }
+
+  function prepareWorkerLayout(): void {
+    if (!sqliteEngine || !commitObserver) throw new Error("Preparing the worker layout requires its owned SQLite store.");
+    sqliteEngine.transact((revision, readRaw, layout) => {
+      if (layout.events && layout.receipts && layout.timing) return { result: undefined };
+      const raw = readRaw();
+      if (raw === null) return { result: undefined };
+      const state = readStateSqlite(revision, () => raw);
+      const receiptRows = layout.receipts ? undefined : new Map<string, string>();
+      if (receiptRows) for (const receipt of state.mutationReceipts) {
+        if (typeof receipt.key !== "string" || !receipt.key || receiptRows.has(receipt.key)) {
+          throw new Error("M9R local state has duplicate or missing mutation receipt keys. The original state was preserved.");
+        }
+        receiptRows.set(receipt.key, JSON.stringify(receipt));
+      }
+      const timingRows = layout.timing ? undefined : new Map<string, string>();
+      if (timingRows) {
+        const ids = new Set<string>();
+        for (const task of state.tasks) {
+          if (typeof task.id !== "string" || !task.id || ids.has(task.id)) {
+            throw new Error("M9R local state has invalid or duplicate task IDs. The original timing state was preserved.");
+          }
+          ids.add(task.id);
+          const timing = encodeTaskTiming(task);
+          if (timing !== null) timingRows.set(task.id, timing);
+        }
+      }
+      const bytes = Buffer.byteLength(JSON.stringify(state));
+      if (bytes > maxStateBytes) throw new LocalStateCapacityError(bytes, maxStateBytes);
+      return {
+        nextRaw: serializeSqliteBase(state, true, true, true),
+        receiptRows,
+        timingRows,
+        eventRaw: layout.events ? undefined : JSON.stringify(state.events),
+        result: undefined,
+        afterCommit: () => {
+          cachedSqliteRevision = revision + 1;
+          cachedSqliteBytes = bytes;
+        },
+      };
+    });
+  }
+
   /**
    * Same contract as update() below (read-modify-write under a single write lock, with the identical
-   * timing-batch/capacity-fallback logic), but committed through sqliteEngine.transact() -- SQLite's own
-   * BEGIN IMMEDIATE lock and busy_timeout -- instead of the directory-lock-and-rename protocol. No
+   * timing-batch/capacity-fallback logic), but committed through SQLite's
+   * BEGIN IMMEDIATE lock with asynchronous retries instead of the directory-lock-and-rename protocol. No
    * pending-snapshot recovery: a transaction either commits in full or never touches the row at all,
    * so there is nothing partial left on disk to merge.
    */
-  function updateSqlite<T>(engine: SqliteStateEngine, fn: (state: StoreState) => T, shouldPersist?: (result: T) => boolean, scope?: "timing" | ReceiptCollection): T {
-    return engine.transact((revision, readRaw) => {
+  function updateSqlite<T>(engine: SqliteStateEngine, fn: (state: StoreState) => T, shouldPersist?: (result: T) => boolean, scope?: StoreUpdateScope): Promise<T> {
+    let changedCache: { state: StoreState; bytes: number; previousRevision: number } | undefined;
+    return engine.transactAsync((revision, readRaw, layout) => {
+      const receiptsPartitioned = layout.receipts;
       const current = readStateSqlite(revision, readRaw);
       const timingOnly = scope === "timing";
       const state = timingOnly ? current
         : scope ? { ...current, [scope]: structuredClone(current[scope]) }
+          : commitObserver && layout.timing ? cloneForWorkerUpdate(current)
           : structuredClone(current);
       const out = fn(state);
       if (shouldPersist && !shouldPersist(out)) return { result: out };
+      if (scope === "events" && pendingStageTiming.length === 0 && layout.events) {
+        const eventRaw = JSON.stringify(state.events);
+        const bytes = cachedSqliteBytes + Buffer.byteLength(eventRaw)
+          - Buffer.byteLength(JSON.stringify(current.events));
+        if (bytes > maxStateBytes) throw new LocalStateCapacityError(bytes, maxStateBytes);
+        freezeSnapshot(state.events);
+        changedCache = { state: Object.freeze(state), bytes, previousRevision: revision };
+        return { eventRaw, result: out };
+      }
+      if (scope === "mutationReceipts") {
+        const previous = new Map(current.mutationReceipts.map((receipt) => [receipt.key, JSON.stringify(receipt)]));
+        if (!receiptsPartitioned && (previous.size !== current.mutationReceipts.length
+          || current.mutationReceipts.some((receipt) => typeof receipt.key !== "string" || !receipt.key))) {
+          throw new Error("M9R local state has duplicate or missing mutation receipt keys. The original state was preserved.");
+        }
+        const receiptRows = new Map<string, string | null>();
+        let receiptBytes = 2 + Math.max(0, state.mutationReceipts.length - 1);
+        let previousBytes = 2 + Math.max(0, current.mutationReceipts.length - 1);
+        for (const value of previous.values()) previousBytes += Buffer.byteLength(value, "utf8");
+        for (const receipt of state.mutationReceipts) {
+          const value = JSON.stringify(receipt);
+          receiptBytes += Buffer.byteLength(value, "utf8");
+          if (!receiptsPartitioned || value !== previous.get(receipt.key)) receiptRows.set(receipt.key, value);
+          previous.delete(receipt.key);
+        }
+        if (receiptsPartitioned) {
+          for (const key of previous.keys()) receiptRows.set(key, null);
+          const bytes = cachedSqliteBytes - previousBytes + receiptBytes;
+          if (bytes > maxStateBytes) throw new LocalStateCapacityError(bytes, maxStateBytes);
+          if (receiptRows.size) {
+            freezeSnapshot(state.mutationReceipts);
+            changedCache = { state: Object.freeze(state), bytes, previousRevision: revision };
+          }
+          return { receiptRows, result: out };
+        }
+        if (receiptRows.size === 0) return { result: out };
+        const bytes = Buffer.byteLength(JSON.stringify(state), "utf8");
+        if (bytes > maxStateBytes) throw new LocalStateCapacityError(bytes, maxStateBytes);
+        // An older engine must reject this physical format instead of losing the detached receipts.
+        const nextRaw = serializeSqliteBase(state, true, layout.timing, layout.events);
+        return { nextRaw, receiptRows, result: out };
+      }
       const pendingCount = pendingStageTiming.length;
       const timedState = withPendingStageTiming(state);
       if (timingOnly && timedState === state) {
         takePendingStageTiming(pendingCount);
         return { result: out };
       }
+      const partitionTiming = layout.timing || timedState !== state;
+      const stageTimingRows = (next: StoreState) => {
+        const rows = new Map<string, string | null>();
+        let byteDelta = 0;
+        if (!partitionTiming) return { rows, byteDelta };
+        const prior = new Map(current.tasks.map((task) => [task.id, task]));
+        if (!layout.timing && (prior.size !== current.tasks.length || current.tasks.some((task) => !task.id || typeof task.id !== "string"))) {
+          throw new Error("M9R local state has invalid or duplicate task IDs. The original timing state was preserved.");
+        }
+        for (const task of next.tasks) {
+          const before = prior.get(task.id);
+          prior.delete(task.id);
+          if (layout.timing && before === task) continue;
+          const previous = before ? encodeTaskTiming(before) : null;
+          const value = encodeTaskTiming(task);
+          if (layout.timing ? value !== previous : value !== null) rows.set(task.id, value);
+          byteDelta += (value ? Buffer.byteLength(value) - 1 : 0) - (previous ? Buffer.byteLength(previous) - 1 : 0);
+        }
+        if (layout.timing) {
+          for (const [taskId, task] of prior) {
+            if (encodeTaskTiming(task) !== null) rows.set(taskId, null);
+          }
+        }
+        return { rows, byteDelta };
+      };
+      if (timingOnly && layout.timing) {
+        const { rows, byteDelta } = stageTimingRows(timedState);
+        const bytes = cachedSqliteBytes + byteDelta;
+        if (bytes > maxStateBytes || !rows.size) {
+          takePendingStageTiming(pendingCount);
+          return { result: out };
+        }
+        for (const task of timedState.tasks) if (rows.has(task.id)) freezeSnapshot(task);
+        Object.freeze(timedState.tasks);
+        changedCache = { state: Object.freeze(timedState), bytes, previousRevision: revision };
+        return { timingRows: rows, result: out, afterCommit: () => takePendingStageTiming(pendingCount) };
+      }
       let includesTiming = timedState !== state;
-      let serialized = JSON.stringify(timedState);
-      let serializedBytes = Buffer.byteLength(serialized, "utf8");
+      const partitionEvents = layout.events || scope === "events";
+      const eventRaw = partitionEvents ? JSON.stringify(state.events) : undefined;
+      const eventFieldBytes = eventRaw === undefined ? 0 : Buffer.byteLength(eventRaw) + ',"events":'.length;
+      const receiptFieldBytes = receiptsPartitioned
+        ? Buffer.byteLength(JSON.stringify(current.mutationReceipts), "utf8") + ',"mutationReceipts":'.length
+        : 0;
+      const serialize = (snapshot: StoreState) => {
+        const raw = serializeSqliteBase(snapshot, receiptsPartitioned, partitionTiming, partitionEvents);
+        const timingBytes = partitionTiming ? snapshot.tasks.reduce((bytes, task) => {
+          const timing = encodeTaskTiming(task);
+          return bytes + (timing ? Buffer.byteLength(timing) - 1 : 0);
+        }, 0) : 0;
+        return { raw, bytes: Buffer.byteLength(raw) + receiptFieldBytes + timingBytes + eventFieldBytes };
+      };
+      let { raw: serialized, bytes: serializedBytes } = serialize(timedState);
       if (includesTiming && serializedBytes > maxStateBytes) {
         if (timingOnly) {
           takePendingStageTiming(pendingCount);
           return { result: out };
         }
         includesTiming = false;
-        serialized = JSON.stringify(state);
-        serializedBytes = Buffer.byteLength(serialized, "utf8");
+        ({ raw: serialized, bytes: serializedBytes } = serialize(state));
       }
       if (serializedBytes > maxStateBytes) throw new LocalStateCapacityError(serializedBytes, maxStateBytes);
-      takePendingStageTiming(pendingCount);
-      cachedState = undefined;
-      cachedSqliteRevision = undefined;
-      return { nextRaw: serialized, result: out };
+      const persistedState = includesTiming ? timedState : state;
+      return {
+        nextRaw: serialized,
+        ...(eventRaw === undefined ? {} : { eventRaw }),
+        ...(partitionTiming ? { timingRows: stageTimingRows(persistedState).rows } : {}),
+        result: out,
+        afterCommit: () => {
+          takePendingStageTiming(pendingCount);
+          if (commitObserver) {
+            try {
+              // Match the normalization performed on a SQLite cache miss.
+              // Publish after COMMIT and avoid rehydrating the large base row
+              // and its detached timing records just to refresh this writer.
+              const normalized = reconcileState({ ...persistedState,
+                stageOperations: persistedState.stageOperations.map((operation) => ({ ...operation })),
+              }, join(root, "state.db"));
+              freezeSnapshot(normalized);
+              cachedState = normalized;
+              cachedSqliteRevision = revision + 1;
+              cachedSqliteBytes = serializedBytes;
+            } catch (error) {
+              cachedState = undefined;
+              cachedSqliteRevision = undefined;
+              commitObserver.onPublicationError(error);
+            }
+          } else {
+            cachedState = undefined;
+            cachedSqliteRevision = undefined;
+          }
+        },
+      };
+    }).then((result) => {
+      if (changedCache && cachedSqliteRevision === changedCache.previousRevision) {
+        cachedState = changedCache.state;
+        cachedSqliteBytes = changedCache.bytes;
+        cachedSqliteRevision = changedCache.previousRevision + 1;
+      }
+      if (commitObserver) {
+        try { commitObserver.onCommitted(committedSnapshot()); }
+        catch (error) { commitObserver.onPublicationError(error); }
+      }
+      return result;
     });
   }
 
-  async function update<T>(fn: (state: StoreState) => T, shouldPersist?: (result: T) => boolean, scope?: "timing" | ReceiptCollection): Promise<T> {
+  async function update<T>(fn: (state: StoreState) => T, shouldPersist?: (result: T) => boolean, scope?: StoreUpdateScope): Promise<T> {
+    if (readOnly) throw new LocalStoreReadOnlyError();
+    if (mirror) throw new Error("LocalStore mirrors cannot write to disk.");
     if (sqliteEngine) return updateSqlite(sqliteEngine, fn, shouldPersist, scope);
     const ownerName = await acquire();
     try {
@@ -1073,16 +1395,18 @@ export function createLocalStore(root: string, deps: LocalStoreDeps = {}) {
 
   return {
     root,
+    [readCommittedLocalStoreState]: committedSnapshot,
+    [prepareLocalStoreWorkerLayout]: prepareWorkerLayout,
 
     /** SQLite exposes its committed revision. The file engine checks the snapshot on each poll. */
     revision(): number | undefined {
-      return sqliteEngine?.revision();
+      return mirror ? mirror().revision : sqliteReader?.revision();
     },
 
     /** No-op for the explicit legacy "file" engine. */
     close(): void {
-      sqliteEngine?.close();
-      if (sqliteEngine) {
+      sqliteReader?.close();
+      if (sqliteReader) {
         cachedState = undefined;
         cachedSqliteRevision = undefined;
       }
@@ -1102,7 +1426,7 @@ export function createLocalStore(root: string, deps: LocalStoreDeps = {}) {
 
     /** Adds a line to the activity log shown as "Recent" on the pill. */
     noteEvent(kind: EventRecord["kind"], text: string, taskId?: string): Promise<void> {
-      return update((s) => { pushEvent(s, { kind, text, ...(taskId ? { taskId } : {}) }); });
+      return update((s) => { pushEvent(s, { kind, text, ...(taskId ? { taskId } : {}) }); }, undefined, "events");
     },
 
     registerEndpoint(input: { provider: string; sessionId?: string; cwd?: string; /** When it was really last active (from a file); default is now. */ seenAt?: string }): Promise<EndpointRecord> {
@@ -1295,7 +1619,10 @@ export function createLocalStore(root: string, deps: LocalStoreDeps = {}) {
         || !/^[A-Za-z0-9][A-Za-z0-9._:%-]{0,127}$/.test(branchId)
         || !/^[A-Za-z0-9][A-Za-z0-9._:%-]{0,127}$/.test(agentId)
         || !/^[A-Za-z0-9][A-Za-z0-9._:%-]{0,127}$/.test(surfaceId)
-        || !/^[a-zA-Z0-9._:-]{1,128}$/.test(operationId)
+        // Matches multiplayer-dispatch-fence.ts's validIdentifier() exactly (including `%`) -- a
+        // value the fence already accepted must never be rejected here, or one bad-but-fence-valid
+        // input permanently latches storeError for every agent on every surface (P1-03).
+        || !/^[A-Za-z0-9][A-Za-z0-9._:%-]{0,127}$/.test(operationId)
         || !handle || !provider || provider.length > 160 || !targetKey || targetKey.length > 512
         || !["claimed", "committed", "aborted", "conflict", "stale", "expired", "uncertain", "reconciled"].includes(input.status)
         || !Number.isSafeInteger(input.surfaceRevision) || input.surfaceRevision < 0
@@ -1320,8 +1647,9 @@ export function createLocalStore(root: string, deps: LocalStoreDeps = {}) {
           existing.updatedAt = now().toISOString();
           return { ...existing };
         }
+        s.mutationReceipts = pruneTerminalMutationReceipts(s.mutationReceipts, now().getTime());
         if (s.mutationReceipts.length >= MAX_MUTATION_RECEIPTS) {
-          throw new Error(`The multiplayer mutation receipt store is at capacity (${MAX_MUTATION_RECEIPTS}); the mutation was refused.`);
+          throw new MutationReceiptCapacityError();
         }
         const record: MutationReceiptRecord = { key, runId, branchId, agentId, handle, provider, operationId, surfaceId, targetKey,
           status: input.status, surfaceRevision: input.surfaceRevision,
@@ -1348,7 +1676,9 @@ export function createLocalStore(root: string, deps: LocalStoreDeps = {}) {
         || !/^[A-Za-z0-9][A-Za-z0-9._:%-]{0,127}$/.test(branchId)
         || !/^[A-Za-z0-9][A-Za-z0-9._:%-]{0,127}$/.test(agentId)
         || !/^[A-Za-z0-9][A-Za-z0-9._:%-]{0,127}$/.test(surfaceId)
-        || !/^[a-zA-Z0-9._:-]{1,128}$/.test(operationId)
+        // See the matching comment in recordMutationReceipt: must accept exactly what
+        // multiplayer-dispatch-fence.ts's validIdentifier() accepts, `%` included.
+        || !/^[A-Za-z0-9][A-Za-z0-9._:%-]{0,127}$/.test(operationId)
         || !handle || !provider || provider.length > 160 || !targetKey || targetKey.length > 512
         || !Number.isSafeInteger(claim.surfaceRevision) || claim.surfaceRevision < 0
         || (claim.targetRevision !== undefined && (typeof claim.targetRevision !== "string" || claim.targetRevision.length > 128))) {
@@ -1356,6 +1686,7 @@ export function createLocalStore(root: string, deps: LocalStoreDeps = {}) {
       }
       const key = mutationReceiptKey({ runId, branchId, agentId, surfaceId, operationId });
       return updateReceipts("mutationReceipts", (s) => {
+        s.mutationReceipts = pruneTerminalMutationReceipts(s.mutationReceipts, now().getTime());
         const existing = s.mutationReceipts.find((record) => record.key === key);
         if (existing) return { claimed: false, reason: "operation-exists", record: { ...existing } };
         const regionScoped = targetKey.includes("|region=");
@@ -1366,7 +1697,7 @@ export function createLocalStore(root: string, deps: LocalStoreDeps = {}) {
           && (!regionScoped || !record.targetKey.includes("|region=") || record.targetKey === targetKey));
         if (unresolved) return { claimed: false, reason: "surface-unresolved", record: { ...unresolved } };
         if (s.mutationReceipts.length >= MAX_MUTATION_RECEIPTS) {
-          throw new Error(`The multiplayer mutation receipt store is at capacity (${MAX_MUTATION_RECEIPTS}); the mutation was refused.`);
+          throw new MutationReceiptCapacityError();
         }
         const record: MutationReceiptRecord = {
           key, runId, branchId, agentId, handle, provider, operationId, surfaceId, targetKey,
@@ -1482,17 +1813,8 @@ export function createLocalStore(root: string, deps: LocalStoreDeps = {}) {
      * action, but malformed events are rejected rather than being allowed into state.json.
      */
     recordStageTiming(taskId: string, event: StageTimingEvent): boolean {
-      if (!/^T[0-9]{1,12}$/.test(taskId)
-        || !(ALL_STAGE_TIMING_PHASES as readonly string[]).includes(event.phase)
-        || !["ok", "error"].includes(event.status)
-        || !Number.isFinite(event.durationMs) || event.durationMs < 0
-        || Number.isNaN(Date.parse(event.startedAt)) || Number.isNaN(Date.parse(event.endedAt))) return false;
-      if (event.operationId !== undefined && !/^[a-zA-Z0-9._:-]{1,128}$/.test(event.operationId)) return false;
-      if (event.stageName !== undefined && !/^[a-zA-Z0-9._:-]{1,96}$/.test(event.stageName)) return false;
-      if (event.cached !== undefined && typeof event.cached !== "boolean") return false;
+      if (readOnly || mirror || !validStageTimingInput(taskId, event)) return false;
       const images = event.images;
-      if (images && (!["window-capture", "post-action-observation", "image-delivery"].includes(event.phase)
-        || ![images.count, images.decodedBytes, images.base64Bytes, images.omitted].every((value) => Number.isSafeInteger(value) && value >= 0))) return false;
       const detail = event.detail === undefined ? undefined : redactSecrets(event.detail).slice(0, MAX_STAGE_TIMING_DETAIL_CHARS);
       const stored: StageTimingEvent = {
         phase: event.phase,
@@ -2821,6 +3143,20 @@ export function createLocalStore(root: string, deps: LocalStoreDeps = {}) {
       });
     },
 
+    /** Atomically authorize delivery of a pending, unprotected managed peer message. */
+    approvePendingPeerDelivery(id: string): Promise<boolean> {
+      return update((state) => {
+        const task = state.tasks.find((candidate) => candidate.id === id);
+        if (!task || task.approval !== "pending" || task.origin !== "agent_initiated"
+          || task.deliveredAt || task.dismissedAt || task.resultSummary
+          || task.receipt?.state === "paused" || task.receipt?.state === "canceled"
+          || !isFreshInboxTask(task.createdAt, now().getTime(), inboxMaxAgeMs()) || isProtectedAction(task.goal)) return false;
+        task.approval = "approved";
+        pushEvent(state, { kind: "task.approved", taskId: id, handle: task.to, text: `${id} approved for peer delivery` });
+        return true;
+      }, Boolean);
+    },
+
     /** Claim before any asynchronous provider work. An uncertain send must be reconciled, never replayed. */
     claimCodexDelivery(id: string): Promise<Task | undefined> {
       return update((s) => {
@@ -3620,6 +3956,107 @@ export function createLocalStore(root: string, deps: LocalStoreDeps = {}) {
 }
 
 export type LocalStore = ReturnType<typeof createLocalStore>;
+
+export class LocalStoreReadOnlyError extends Error {
+  readonly code = "M9R_LOCAL_STORE_READ_ONLY";
+
+  constructor() {
+    super("The M9R local store is read-only; send state changes to the owner broker.");
+    this.name = "LocalStoreReadOnlyError";
+  }
+}
+
+export type ReadOnlyLocalStore = Omit<LocalStore, LocalStoreWriteMethod | typeof prepareLocalStoreWorkerLayout | typeof readCommittedLocalStoreState>;
+
+/** Reuse synchronous cached reads against a WAL writer that is already live. */
+export function createReadOnlyLocalStore(root: string, deps: Pick<LocalStoreDeps, "now" | "maxStateBytes" | "isProcessAlive"> = {}): ReadOnlyLocalStore {
+  const store = createLocalStore(root, deps, { readOnly: true });
+  const refuse = async () => { throw new LocalStoreReadOnlyError(); };
+  // Refuse even operations which might otherwise return early without reaching
+  // update(), and keep this guard when JavaScript callers ignore the types.
+  for (const key of Object.keys(store)) {
+    if (!isLocalStoreWriteMethod(key)) continue;
+    Object.defineProperty(store, key, { value: key === "recordStageTiming" ? () => false : refuse });
+  }
+  return store;
+}
+
+type AsyncLocalStoreMutation = {
+  [Key in keyof LocalStore]: LocalStore[Key] extends (...args: never[]) => Promise<unknown> ? Key : never
+}[keyof LocalStore];
+
+export type LocalStoreWriteMethod = AsyncLocalStoreMutation | "recordStageTiming";
+
+// Check every asynchronous mutation at compile time. Both the worker and the
+// read-only store use this boundary when exposing LocalStore methods.
+const localStoreMutations = {
+  addRule: true,
+  addOwnerConversationTurn: true,
+  addTask: true,
+  approvePendingPeerDelivery: true,
+  beginProviderTurn: true,
+  bindActiveProviderTurn: true,
+  bindConnectionClaim: true,
+  bindConnectionForProcess: true,
+  bindTaskToSession: true,
+  cancelTask: true,
+  claimCodexDelivery: true,
+  claimComputerOperation: true,
+  claimInboxTasks: true,
+  claimMutationReceipt: true,
+  claimOpenCodeTask: true,
+  claimProviderDelivery: true,
+  claimStageOperation: true,
+  colorFor: true,
+  dismiss: true,
+  endProviderTurn: true,
+  ensureManagedIdentityCredential: true,
+  flushStageTiming: true,
+  issueConnectionClaim: true,
+  issueIdentity: true,
+  markDelivered: true,
+  markResultShown: true,
+  noteEvent: true,
+  pauseTask: true,
+  prepareLogicalTaskContext: true,
+  reconcileLiveProviderConnection: true,
+  reconcileMutationSurface: true,
+  reconcileOrphanedOwnerTasks: true,
+  reconcileOwnerConversationTurns: true,
+  reconcileStaleDeliveries: true,
+  recordMutationReceipt: true,
+  recordTaskFailure: true,
+  recordTaskProviderUsage: true,
+  recordTaskResult: true,
+  recordTaskRuntimeBuild: true,
+  recoverProviderConnection: true,
+  registerEndpoint: true,
+  releaseComputerOperation: true,
+  releaseStageOperation: true,
+  removeLink: true,
+  removeMutationReceipt: true,
+  retireStaleTasks: true,
+  revokeIdentity: true,
+  revokeRule: true,
+  saveProviderUpdateState: true,
+  saveWorkingContext: true,
+  setAnswerPushed: true,
+  setApproval: true,
+  setCursor: true,
+  setDelivery: true,
+  setLink: true,
+  setMultiplayerTaskContext: true,
+  setOwnerConversationTurn: true,
+  setResult: true,
+  settleComputerOperation: true,
+  settleOpenCodeTask: true,
+  settleStageOperation: true,
+  sweepExpired: true,
+} satisfies Record<AsyncLocalStoreMutation, true>;
+
+export function isLocalStoreWriteMethod(key: PropertyKey): key is LocalStoreWriteMethod {
+  return key === "recordStageTiming" || Object.hasOwn(localStoreMutations, key);
+}
 
 /** `M9R_HOME` overrides the default so tests and separate profiles never touch the real one. */
 export function defaultStoreRoot(home: string, env: Record<string, string | undefined> = process.env): string {

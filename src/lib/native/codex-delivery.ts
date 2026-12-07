@@ -105,12 +105,11 @@ async function deliverClaimedToCodex(store: LocalStore, taskId: string, deps: De
   // an unknown sender folder too, so those tasks can use the current live Codex identity.
   const taskCwd = projectCwdForTask(store, task.cwd);
 
-  // Gate 3: a rollback baseline, taken once per task (not per retry -- a retry should still
-  // undo back to before the task ever started, not before this particular attempt). Best
-  // effort and non-blocking: a non-git cwd or any git failure here must never stop real
-  // delivery, since undo is a safety net for file edits, not a precondition for them.
-  if (taskCwd && createRollbackLedger(store.root).forTask(taskId).length === 0) {
-    await captureSnapshotForTask(createRollbackLedger(store.root), taskId, taskCwd).catch(() => null);
+  // Keep the original rollback baseline across retries. In a Git worktree with
+  // a committed HEAD, a capture failure must reach the pre-dispatch error path.
+  if (taskCwd) {
+    const ledger = createRollbackLedger(store.root);
+    if (ledger.forTask(taskId).length === 0) await captureSnapshotForTask(ledger, taskId, taskCwd);
   }
 
   // prepareLogicalTaskContext() is idempotent (a task that already has a logicalContext is

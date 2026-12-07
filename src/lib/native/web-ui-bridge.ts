@@ -287,7 +287,12 @@ export function parseUiMessage(raw: unknown): UiInbound | null {
  */
 export function isStopCommand(text: string): boolean {
   const body = text.replace(/^\s*@[A-Za-z][A-Za-z0-9_-]{0,39}[\s,:]*/, "");
-  if (/[?]/.test(body) || /\b(?:don'?t|do not|why|can you|could you|would you|never|please don'?t)\b/i.test(body)) return false;
+  // "can you"/"could you"/"would you" used to hard-block the whole message, which
+  // wrongly rejected a plain "Can you stop" / "Could you please stop" -- a real
+  // emergency-stop phrasing, not a question about the page. Those lead-ins are now
+  // just more filler words below; a real page instruction ("can you stop the video")
+  // still fails to match because "video" remains as a real content word afterward.
+  if (/[?]/.test(body) || /\b(?:don'?t|do not|why|never|please don'?t)\b/i.test(body)) return false;
   const words = body
     .toLowerCase()
     .replace(/[\p{Emoji_Presentation}\u{1F300}-\u{1FAFF}☀-➿]/gu, " ")
@@ -301,7 +306,10 @@ export function isStopCommand(text: string): boolean {
     // Safe to treat as filler: they can only help a match when every other word in
     // the message is "stop"/"halt" already, so a real instruction with any actual
     // content word ("stop the video") still correctly fails below.
-    "just", "literally", "seriously", "really", "actually", "i", "ive", "need", "want", "you", "to", "said", "told", "gotta", "have", "yeah"]);
+    "just", "literally", "seriously", "really", "actually", "i", "ive", "need", "want", "you", "to", "said", "told", "gotta", "have", "yeah",
+    // "Can you stop"/"Could you stop"/"Would you please stop"/"Did it stop" -- the
+    // lead-in verb itself carries no instruction once "stop"/"halt" is present.
+    "can", "could", "would", "will", "did"]);
   const remaining = words.filter((w) => !filler.has(w));
   return remaining.length > 0 && remaining.every((w) => w === "stop" || w === "stopping" || w === "halt" || (w === "kill" && words.includes("all")));
 }
@@ -403,7 +411,7 @@ export interface SessionsPort {
   deliverOwnerTurn?(input: { handle: string; text: string; intent: "conversation" | "work" | "steer"; requestId: string;
     broadcastId?: string; broadcastRecipients?: readonly string[]; expectedTaskId?: string }): Promise<OwnerTurnDelivery> | OwnerTurnDelivery;
   ownerTaskStatus?(handle: string): string;
-  cancelOwnerTurn?(handle: string): boolean;
+  cancelOwnerTurn?(handle: string, expectedTaskId?: string): boolean;
   hasOwnerTurnRequest?(requestId: string): boolean;
   /** Pause one active provider turn without closing M9R task state. */
   stop(handle: string, expectedTaskId?: string): boolean | Promise<boolean>;
@@ -900,7 +908,12 @@ export function createWebUiBridge(options: { ownerWorkMode?: () => OwnerWorkMode
     const control = parseOwnerControl(message.text, known);
     if (control && known.length && !unknown.length) {
       push({ kind: "say", agent: "you", provider: "you", text: message.text });
-      const handles = !everyone && selected.length ? selected : control.handle ? [control.handle] : [];
+      // An explicit handle named in the typed text ("pause codex") must win over whichever
+      // agent happens to be selected in the UI -- the UI selection is only a fallback for a
+      // bare "pause"/"resume" with no named target. Checking control.handle first here used
+      // to let a stale or merely-focused UI selection silently redirect a control the owner
+      // clearly aimed at a different, named agent.
+      const handles = control.handle ? [control.handle] : !everyone && selected.length ? selected : [];
       if (control.kind === "pause") {
         for (const p of broker?.pendingApprovals() ?? []) if (!handles.length || handles.includes(p.actor)) broker?.decideApproval(p.id, "deny");
         if (handles.length) {
@@ -961,7 +974,7 @@ export function createWebUiBridge(options: { ownerWorkMode?: () => OwnerWorkMode
     const intent = ownerTurnIntent((!typedMentions.length && plainAddress(message.text, known)?.instruction) || message.text);
     const steer = /^\s*(?:@([\w-]+)\s+)?(?:update|change) task (T[0-9]{1,12}):/i.exec(message.text);
     const exactSteer = steer && (steer[1] || oneSelected) ? steer : null;
-    const cancel = /^(?:@[\w-]+[\s,:]*)*(?:please\s+)?cancel(?: (?:the |this |current )?(?:task|work(?: item)?))?(?:\s+@[\w-]+)?[.!\s]*$/i.test(message.text);
+    const cancel = /^(?:@[\w-]+[\s,:]*)*(?:please\s+)?cancel(?: (?:the |this |current )?(?:task|work(?: item)?)|\s+(T[0-9]{1,12}))?(?:\s+@[\w-]+)?[.!\s]*$/i.exec(message.text);
     if (sessions?.deliverOwnerTurn && (intent === "steer" || intent === "status" || cancel)) {
       const explicit = parseMentions((/^\s*(?:@[\w-]+[\s,:]*)+/.exec(message.text)?.[0] ?? "").trim());
       if (explicit.length) targets = explicit.includes("all") && everyone ? [...known] : explicit.filter((handle) => known.includes(handle));
@@ -989,10 +1002,12 @@ export function createWebUiBridge(options: { ownerWorkMode?: () => OwnerWorkMode
     }
     if (cancel && sessions?.cancelOwnerTurn) {
       for (const handle of targets) {
-        if (sessions.cancelOwnerTurn(handle)) {
+        const taskId = cancel[1]?.toUpperCase();
+        if (sessions.cancelOwnerTurn(handle, taskId)) {
           for (const p of broker?.pendingApprovals() ?? []) if (p.actor === handle) broker?.decideApproval(p.id, "deny");
           system(`Canceled @${handle}'s work item. An action already underway may need verification.`, handle);
-        } else system(`@${handle} has no active or paused owner work to cancel.`, handle);
+        } else system(taskId ? `@${handle} has no active or paused owner work matching ${taskId}.`
+          : `@${handle} has no active or paused owner work to cancel.`, handle);
       }
       return;
     }

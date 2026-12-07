@@ -55,13 +55,19 @@ export function ownerTurnIntent(text: string): OwnerTurnIntent {
   if (/^(?:(?:actually|no|nope|instead)[,\s]*)?(?:who|what|when|where|why|how)\b/i.test(body) && !isLogicalContinuation(body)) return "conversation";
   if (/^(?:no|nope|actually|instead|rather)[.!?\s]*$/i.test(body)) return "conversation";
   if (shouldReusePausedTask(body) || /^(?:only\b|use (?:that|this|the same)\b|skip (?:that|this|the first|the last)\b|make sure\b|before you continue\b|(?:update|change) (?:the current task|task T[0-9]{1,12}):|for (?:that|this|the current) (?:task|work)\b)/i.test(body)) return "steer";
-  const request = body.replace(/^(?:can|could|would|will) you\s+/i, "");
+  // "Can you please open..." has "please" AFTER "can you", not before it, so the leading
+  // please-strip above never reaches it; strip it again once the "can/could/would/will
+  // you" lead-in is gone, or the verb check below never sees "open" at the start (P0-11).
+  const request = body.replace(/^(?:can|could|would|will) you\s+/i, "").replace(/^please\s+/i, "");
   // `use` is a common imperative for computer tasks (“use the Calculator
   // window”, “use the existing Chrome tab”). Restricting it to computer /
   // desktop / browser misrouted ordinary app tasks into owner chat, where MCP
   // intentionally refuses computer-use tools. Questions have already been
   // classified above, and “use this/that” steering is handled earlier.
-  if (/^(?:open|launch|find|search|look up|check|compare|verify|inspect|read|go(?: to)?|click|type|copy|paste|save|create|edit|update|change|fix|run|build|install|make|write|prepare|sort|move|add|remove|download|play|take|stop|pause|send|switch|set|turn|start|show me|use|calculate|compute)\b/i.test(request)) return "work";
+  // "Close"/"delete"/"scroll"/"press" are plain, structured desktop/browser actions just
+  // like "open"/"click"/"type" above -- they were missing from this list and fell all the
+  // way through to "conversation" (P0-11).
+  if (/^(?:open|launch|find|search|look up|check|compare|verify|inspect|read|go(?: to)?|click|type|copy|paste|save|create|edit|update|change|fix|run|build|install|make|write|prepare|sort|move|add|remove|download|play|take|stop|pause|send|switch|set|turn|start|show me|use|calculate|compute|close|delete|scroll|press)\b/i.test(request)) return "work";
   return "conversation";
 }
 

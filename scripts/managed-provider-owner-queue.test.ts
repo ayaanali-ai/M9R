@@ -691,7 +691,7 @@ test("an informational teammate update reaches the managed provider once with it
   } finally { await owner.shutdown(); rmSync(root, { recursive: true, force: true }); }
 });
 
-test("a teammate message between two already-authenticated managed sessions is delivered even while still approval-pending", async () => {
+test("managed peers can deliver pending messages while protected work still requires owner approval", async () => {
   // bridgeOnce's candidate filter used to require approval "approved" or "not_needed",
   // excluding "pending" outright -- so the one line right below it that promotes a
   // pending candidate to "approved" could never run; the filter had already thrown the
@@ -747,6 +747,13 @@ test("a teammate message between two already-authenticated managed sessions is d
   };
   try {
     assert.deepEqual((await owner.start()).failures, []);
+    const protectedTask = (await store.addTask({
+      from: "codex", to: "claude", goal: "Delete the production database.", origin: "agent_initiated",
+      fromSession: sessions.get("codex"), targetSession: sessions.get("claude"),
+      idempotencyKey: "managed-a2a-protected",
+    })).task;
+    assert.equal(protectedTask.approval, "pending");
+    await store.setDelivery(protectedTask.id, { state: "deferred" });
     // No standingRuleApplies and no matching rule in the table: this lands as
     // approval "pending", exactly the shape produced when a sender session is
     // carrying more than one open task and delegationParentFor finds no single
@@ -762,6 +769,9 @@ test("a teammate message between two already-authenticated managed sessions is d
     await waitFor(() => !!store.getTask(pending.id)?.deliveredAt, "the pending teammate message to be delivered to Claude");
     assert.equal(store.getTask(pending.id)?.approval, "approved", "bridgeOnce promoted the pending candidate instead of leaving it stuck");
     assert.match(prompts.get("claude")?.join("\n") ?? "", new RegExp(pending.id));
+    assert.equal(store.getTask(protectedTask.id)?.approval, "pending");
+    assert.equal(store.getTask(protectedTask.id)?.deliveredAt, undefined);
+    assert.ok(!prompts.get("claude")?.some((prompt) => prompt.includes(protectedTask.goal)));
   } finally { await owner.shutdown(); rmSync(root, { recursive: true, force: true }); }
 });
 
@@ -1064,4 +1074,255 @@ test("a mid-turn gap between two tool calls is recorded, not left as silence ind
     assert.ok(firstActionIndex >= 0 && thinkIndex > firstActionIndex,
       "the gap before the first tool event stays attributed to the first-provider-tool-event span");
   } finally { await owner.shutdown(); rmSync(root, { recursive: true, force: true }); }
+});
+
+test("stop() pauses an agent against bridgeOnce's own 150ms poll, and resume() lets a waiting teammate message through", async () => {
+  // P0-08: bridgeOnce's own bridgeTimer tick used to have no pausedConnections check at all,
+  // so a paused agent could be silently woken back up by the next already-pending teammate
+  // message the instant one became eligible, within one 150ms tick.
+  const root = mkdtempSync(join(tmpdir(), "m9r-owner-paused-bridge-"));
+  const store = createLocalStore(root);
+  const sessions = new Map<string, string>();
+  const prompts = new Map<string, string[]>();
+  const owner = createManagedProviderOwner({
+    agents: [{ handle: "claude", provider: "claude-code", folder: root }, { handle: "codex", provider: "codex", folder: root }],
+    storeRoot: root, repoRoot: root, brokerPort: 0, store, env: {},
+    createConnection: (profile, context) => {
+      sessions.set(profile.handle, context.sessionId);
+      prompts.set(profile.handle, []);
+      const connection: ManagedProviderConnection = {
+        profile,
+        start: async () => ({ connectionId: profile.connectionId, generation: 1 }),
+        send: async function* (task) { prompts.get(profile.handle)!.push(task.prompt); yield { kind: "accepted" }; yield { kind: "result", text: "Acknowledged.", isError: false }; },
+        interrupt: async () => undefined, cancel: async () => undefined, pause: async () => undefined, resume: async () => undefined,
+        status: () => ({ ...profile, status: "ready", generation: 1 }), readiness: () => ({ healthy: true }),
+        capabilities: () => ({ connectionId: profile.connectionId, provider: profile.provider, generation: 1, models: [], currentModel: null, currentEffort: null }),
+        applyModelSelection: async () => ({ ok: true, applies: "next-turn" }), continuation: () => undefined, drain: async () => undefined, stop: async () => undefined,
+      };
+      return connection;
+    },
+  });
+  try {
+    assert.deepEqual((await owner.start()).failures, []);
+    assert.equal(owner.stop("claude"), true, "pause claude before the teammate message even exists");
+    const pending = (await store.addTask({
+      from: "codex", to: "claude", goal: "This must wait until claude is resumed.", origin: "agent_initiated",
+      fromSession: sessions.get("codex"), targetSession: sessions.get("claude"), idempotencyKey: "paused-bridge-wait",
+    })).task;
+    await store.setDelivery(pending.id, { state: "deferred" });
+    await new Promise((resolve) => setTimeout(resolve, 450)); // several 150ms bridgeTimer ticks
+    assert.equal(store.getTask(pending.id)?.deliveredAt, undefined, "bridgeOnce must not wake a paused agent");
+    assert.deepEqual(prompts.get("claude"), [], "no provider turn was dispatched while paused");
+    assert.equal(await owner.resume?.("claude"), true, "resume() reports a real resume even though nothing was paused as an owner task");
+    for (let attempt = 0; attempt < 200 && !store.getTask(pending.id)?.deliveredAt; attempt++) await new Promise((resolve) => setTimeout(resolve, 10));
+    assert.ok(store.getTask(pending.id)?.deliveredAt, "once resumed, bridgeOnce delivers the message it was withholding");
+    assert.match(prompts.get("claude")?.join("\n") ?? "", new RegExp(pending.id));
+  } finally { await owner.shutdown(); rmSync(root, { recursive: true, force: true }); }
+});
+
+test("bridgeOnce never dispatches the same still-undelivered candidate twice across overlapping polling ticks", async () => {
+  // P1-06: deliver() only marks a connection `active` after its own first await (contextFor),
+  // so two 150ms bridgeTimer ticks landing close together could each independently see the
+  // same not-yet-delivered candidate and start the provider turn for it twice.
+  const root = mkdtempSync(join(tmpdir(), "m9r-owner-bridge-dedup-"));
+  const store = createLocalStore(root);
+  const sessions = new Map<string, string>();
+  let sendCalls = 0;
+  let release = () => {};
+  const gate = new Promise<void>((resolve) => { release = resolve; });
+  const owner = createManagedProviderOwner({
+    agents: [{ handle: "claude", provider: "claude-code", folder: root }, { handle: "codex", provider: "codex", folder: root }],
+    storeRoot: root, repoRoot: root, brokerPort: 0, store, env: {},
+    createConnection: (profile, context) => {
+      sessions.set(profile.handle, context.sessionId);
+      const connection: ManagedProviderConnection = {
+        profile,
+        start: async () => ({ connectionId: profile.connectionId, generation: 1 }),
+        send: async function* (task) {
+          if (profile.handle === "claude") { sendCalls += 1; await gate; }
+          yield { kind: "accepted" };
+          yield { kind: "result", text: "done", isError: false };
+        },
+        interrupt: async () => undefined, cancel: async () => undefined, pause: async () => undefined, resume: async () => undefined,
+        status: () => ({ ...profile, status: "ready", generation: 1 }), readiness: () => ({ healthy: true }),
+        capabilities: () => ({ connectionId: profile.connectionId, provider: profile.provider, generation: 1, models: [], currentModel: null, currentEffort: null }),
+        applyModelSelection: async () => ({ ok: true, applies: "next-turn" }), continuation: () => undefined, drain: async () => undefined, stop: async () => undefined,
+      };
+      return connection;
+    },
+  });
+  try {
+    assert.deepEqual((await owner.start()).failures, []);
+    const pending = (await store.addTask({
+      from: "codex", to: "claude", goal: "Only one provider turn must ever start for this.", origin: "agent_initiated",
+      fromSession: sessions.get("codex"), targetSession: sessions.get("claude"), idempotencyKey: "bridge-dedup",
+    })).task;
+    await store.setDelivery(pending.id, { state: "deferred" });
+    // claude's own `send()` blocks on `gate` before `active` is ever observably set from the
+    // test's side, giving several more bridgeTimer ticks every chance to re-pick the same
+    // candidate while its delivery is still in flight.
+    await new Promise((resolve) => setTimeout(resolve, 500));
+    assert.equal(sendCalls, 1, "the candidate was dispatched exactly once despite several overlapping ticks");
+    release();
+  } finally { await owner.shutdown(); rmSync(root, { recursive: true, force: true }); }
+});
+
+test("an exact-task pause (stop with an expected task id) drops queued follow-ups behind it, matching a general stop/pauseAll", async () => {
+  // P0-09: pauseExactTask() never called dropQueuedOwnerPrompts(), so a follow-up queued
+  // behind the exact task being paused survived the pause and could run later unexpectedly,
+  // unlike the no-arg stop()/pauseAll() path which always drops the queue.
+  const root = mkdtempSync(join(tmpdir(), "m9r-owner-exact-pause-queue-"));
+  const store = createLocalStore(root);
+  let gated: ReturnType<typeof gatedConnection> | undefined;
+  const owner = createManagedProviderOwner({ agents: [{ handle: "codex", provider: "codex", folder: root }], storeRoot: root,
+    repoRoot: root, brokerPort: 0, store, env: {}, createConnection: (profile) => (gated = gatedConnection(profile)).connection });
+  try {
+    assert.deepEqual(await owner.deliverOwnerTurn!({ handle: "codex", text: "A: the exact task that will be paused", intent: "work", requestId: "a" }),
+      { ok: true, mode: "started", taskId: "T1" });
+    await waitForOwnerTurn(() => !!gated?.sent.length);
+    // Plain "work" queuing (unlike deliver()'s own always-interrupt-on-follow-up behavior)
+    // leaves T1 genuinely active -- exactly the state stop(handle, expectedTaskId) needs to
+    // reach pauseExactTask() at all, rather than finding T1 already paused by something else.
+    assert.deepEqual(await owner.deliverOwnerTurn!({ handle: "codex", text: "B: queued behind A", intent: "work", requestId: "b" }),
+      { ok: true, mode: "queued", taskId: "T2" });
+    assert.equal(store.getTask("T1")?.receipt?.state, "provider_received");
+    assert.equal(await owner.stop("codex", "T1"), true, "an exact pause targeting the still-active task T1");
+    gated!.release();
+    await waitForOwnerTurn(() => store.getTask("T1")?.receipt?.state === "paused");
+    assert.equal(store.getTask("T2")?.receipt?.state, "canceled", "B must be dropped by the exact pause, not left queued");
+  } finally { gated?.release(); await owner.shutdown(); rmSync(root, { recursive: true, force: true }); }
+});
+
+test("new owner work waits for an in-progress provider interrupt", async () => {
+  const root = mkdtempSync(join(tmpdir(), "m9r-owner-interrupt-"));
+  const store = createLocalStore(root);
+  let gated: ReturnType<typeof gatedConnection> | undefined;
+  let interruptRequested = false;
+  let finishInterrupt!: () => void;
+  const interrupt = new Promise<void>((resolve) => { finishInterrupt = resolve; });
+  const owner = createManagedProviderOwner({
+    agents: [{ handle: "codex", provider: "codex", folder: root }],
+    storeRoot: root, repoRoot: root, brokerPort: 0, store,
+    createConnection: (profile) => {
+      gated = gatedConnection(profile);
+      return { ...gated.connection, interrupt: async () => { interruptRequested = true; await interrupt; } };
+    },
+  });
+  try {
+    assert.equal((await owner.deliverOwnerTurn!({ handle: "codex", text: "First task", intent: "steer", requestId: "first" })).ok,
+      true, "a steer without a selected task should start ordinary work");
+    await waitForOwnerTurn(() => gated?.sent.length === 1);
+    assert.equal(owner.cancelOwnerTurn?.("codex", "T733"), false, "canceling another task must preserve the active turn");
+    const paused = owner.stop("codex");
+    await waitForOwnerTurn(() => interruptRequested);
+    gated!.release();
+    const newWork = Promise.resolve(owner.deliverOwnerTurn!({ handle: "codex", text: "Second task", intent: "work", requestId: "second" }));
+    const startedEarly = await Promise.race([newWork.then(() => true), new Promise<boolean>((resolve) => setTimeout(() => resolve(false), 100))]);
+    assert.equal(startedEarly, false);
+    assert.equal(gated!.sent.length, 1);
+    finishInterrupt();
+    assert.equal(await paused, true);
+    assert.equal((await newWork).ok, true);
+    await waitForOwnerTurn(() => gated?.sent.length === 2);
+  } finally {
+    finishInterrupt();
+    gated?.release();
+    await owner.shutdown();
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("a paused connection does not dispatch an explicitly addressed peer room task", async () => {
+  const root = mkdtempSync(join(tmpdir(), "m9r-owner-paused-room-"));
+  const store = createLocalStore(root);
+  let gated: ReturnType<typeof gatedConnection> | undefined;
+  const owner = createManagedProviderOwner({ agents: [{ handle: "codex", provider: "codex", folder: root }],
+    storeRoot: root, repoRoot: root, brokerPort: 0, store, env: {},
+    createConnection: (profile) => (gated = gatedConnection(profile)).connection });
+  try {
+    assert.deepEqual((await owner.start()).failures, []);
+    assert.equal(owner.stop("codex"), true);
+    const peer = (await store.addTask({ from: "web-codex", to: "codex", goal: "Wait while the owner has paused this agent.",
+      origin: "agent_initiated", idempotencyKey: "paused-room-direct" })).task;
+    const result = await owner.deliver("codex", peer.goal, peer.id);
+    assert.equal(result.ok, false);
+    assert.match(result.error ?? "", /paused/);
+    assert.equal(gated?.sent.length, 0);
+    assert.equal(store.getTask(peer.id)?.delivery?.state, "deferred");
+  } finally { gated?.release(); await owner.shutdown(); rmSync(root, { recursive: true, force: true }); }
+});
+
+test("the stored-owner-task delivery route refuses work while its connection is paused", async () => {
+  const root = mkdtempSync(join(tmpdir(), "m9r-owner-paused-stored-task-"));
+  const store = createLocalStore(root);
+  let gated: ReturnType<typeof gatedConnection> | undefined;
+  const owner = createManagedProviderOwner({ agents: [{ handle: "codex", provider: "codex", folder: root }],
+    storeRoot: root, repoRoot: root, brokerPort: 0, store, env: {},
+    createConnection: (profile) => (gated = gatedConnection(profile)).connection });
+  try {
+    assert.deepEqual((await owner.start()).failures, []);
+    assert.equal(owner.stop("codex"), true);
+    const task = (await store.addTask({ from: "you", to: "codex", goal: "This owner task must wait for resume.",
+      origin: "human_typed", idempotencyKey: "paused-stored-owner-task" })).task;
+    await store.setDelivery(task.id, { state: "deferred" });
+    const result = await owner.deliverOwnerTask?.(task.id);
+    assert.equal(result?.ok, false);
+    assert.match(result?.error ?? "", /paused/);
+    assert.equal(gated?.sent.length, 0);
+  } finally { gated?.release(); await owner.shutdown(); rmSync(root, { recursive: true, force: true }); }
+});
+
+test("canceling the owner turn while a teammate (room) message is the live turn cancels that turn, not an unrelated paused owner task", async () => {
+  // P1-06: cancelOwnerTurn() fell back to resumableOwnerTask() (an older *paused* owner task)
+  // whenever the connection's live task was a non-owner kind (here, a "room" A2A turn),
+  // leaving the actually-running turn completely untouched.
+  const root = mkdtempSync(join(tmpdir(), "m9r-owner-cancel-room-"));
+  const store = createLocalStore(root);
+  let gated: ReturnType<typeof gatedConnection> | undefined;
+  const interrupted: string[] = [];
+  const owner = createManagedProviderOwner({ agents: [{ handle: "codex", provider: "codex", folder: root }], storeRoot: root,
+    repoRoot: root, brokerPort: 0, store, env: {}, createConnection: (profile) => {
+      gated = gatedConnection(profile);
+      gated.connection.interrupt = async (id) => { interrupted.push(id); };
+      return gated.connection;
+    } });
+  try {
+    assert.equal((await owner.deliver("codex", "A: an owner task that ends up paused")).ok, true);
+    await waitForOwnerTurn(() => !!gated?.sent.length);
+    gated!.release();
+    await waitForOwnerTurn(() => (store.getTask("T1")?.stageTiming ?? []).some((event) => event.phase === "completion"));
+    // Keep an unrelated older paused owner task in the store without pausing the connection:
+    // the test below exercises cancelOwnerTurn's selection, not pause routing.
+    const oldPaused = (await store.addTask({ from: "you", to: "codex", goal: "An unrelated paused owner task.",
+      origin: "human_typed", idempotencyKey: "unrelated-paused-owner" })).task;
+    await store.pauseTask(oldPaused.id);
+    assert.equal(store.getTask(oldPaused.id)?.receipt?.state, "paused");
+    gated!.holdOpen();
+    const roomTask = (await store.addTask({ from: "web-codex", to: "codex", goal: "A live teammate turn, unrelated to the paused owner task.", origin: "agent_initiated", idempotencyKey: "room-cancel" })).task;
+    assert.equal((await owner.deliver("codex", roomTask.goal, roomTask.id)).ok, true);
+    await waitForOwnerTurn(() => gated!.sent.length === 2 && gated!.sent[1].taskId === roomTask.id);
+    assert.equal(owner.cancelOwnerTurn?.("codex"), true);
+    await waitForOwnerTurn(() => store.getTask(roomTask.id)?.receipt?.state === "canceled");
+    assert.equal(store.getTask(oldPaused.id)?.receipt?.state, "paused", "the unrelated earlier paused owner task is left exactly as it was");
+    assert.ok(interrupted.includes(roomTask.id), "the interrupt targets the room task that was actually canceled");
+  } finally { gated?.release(); await owner.shutdown(); rmSync(root, { recursive: true, force: true }); }
+});
+
+test("shutdown settles an active conversation turn through the conversation lifecycle, not the owner task cancel path", async () => {
+  // P1-06: shutdown() unconditionally called deps.store.cancelTask() for every active task,
+  // including "conversation"-kind turns, which (unlike stopAll(), which already branches on
+  // task.kind) have no cancelTask-eligible receipt and must go through
+  // setOwnerConversationTurn() instead.
+  const root = mkdtempSync(join(tmpdir(), "m9r-owner-shutdown-conversation-"));
+  const store = createLocalStore(root);
+  let gated: ReturnType<typeof gatedConnection> | undefined;
+  let codexSession: string | undefined;
+  const owner = createManagedProviderOwner({ agents: [{ handle: "codex", provider: "codex", folder: root }], storeRoot: root,
+    repoRoot: root, brokerPort: 0, store, env: {}, createConnection: (profile, context) => { codexSession = context.sessionId; return (gated = gatedConnection(profile)).connection; } });
+  try {
+    assert.equal((await owner.deliverOwnerTurn!({ handle: "codex", text: "what is an editor?", intent: "conversation", requestId: "convo-one" })).ok, true);
+    await waitForOwnerTurn(() => store.isOwnerConversationSession(codexSession!));
+    await owner.shutdown();
+    assert.equal(store.isOwnerConversationSession(codexSession!), false, "the conversation session is no longer marked live");
+  } finally { gated?.release(); rmSync(root, { recursive: true, force: true }); }
 });

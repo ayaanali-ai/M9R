@@ -1,9 +1,12 @@
 import { createHash } from "node:crypto";
+import { isSqliteBusy } from "./local-store-sqlite";
 import type { ComputerUseCapability, ComputerUseTarget } from "./computer-use-contract";
-import type {
-  LocalStore,
-  MutationReceiptRecord,
-  MutationReceiptStatus,
+import {
+  LocalStateCapacityError,
+  MutationReceiptCapacityError,
+  type LocalStore,
+  type MutationReceiptRecord,
+  type MutationReceiptStatus,
 } from "./local-store";
 import {
   createMultiplayerMutationScheduler,
@@ -134,6 +137,7 @@ export interface MultiplayerDispatchFenceOptions {
   readonly now?: () => number;
   readonly leaseTtlMs?: number;
   readonly targetRegistry?: TargetIdentityRegistry;
+  readonly isWindowGone?: (window: WindowReceiptIdentity) => Promise<boolean>;
 }
 
 const MAX_IDENTIFIER = 128;
@@ -150,16 +154,26 @@ function validIdentifier(value: string): boolean {
   return value.length > 0 && value.length <= MAX_IDENTIFIER && /^[A-Za-z0-9][A-Za-z0-9._:%-]*$/.test(value);
 }
 
+function isRetryableReceiptStoreError(error: unknown): boolean {
+  return isSqliteBusy(error) || error instanceof MutationReceiptCapacityError || error instanceof LocalStateCapacityError;
+}
+
 function regionScopeKey(surfaceId: string, regionId: string): string {
   return `region:${surfaceId}:${regionId}`;
 }
-interface MutationScope { surfaceId: string; regionId?: string; desktop?: "physical" | "window" }
+interface WindowReceiptIdentity { pid: number; windowId: string; processGeneration?: string }
+interface MutationScope { surfaceId: string; regionId?: string; desktop?: "physical" | "window"; window?: WindowReceiptIdentity }
 function mutationScopeKey(scope: MutationScope): string {
   return scope.regionId ? regionScopeKey(scope.surfaceId, scope.regionId) : `surface:${scope.surfaceId}`;
 }
 function receiptScope(receipt: Pick<MutationReceiptRecord, "surfaceId" | "targetKey">): MutationScope {
   const regionId = receipt.targetKey.match(/\|region=([A-Za-z0-9._:%-]{1,128})$/)?.[1];
+  const window = /^desktop-window\|pid=(\d+)\|window=([^|]+)(?:\|generation=([^|]+))?/.exec(receipt.targetKey);
+  const pid = Number(window?.[1]);
   return { surfaceId: receipt.surfaceId, ...(regionId ? { regionId } : {}),
+    ...(window && Number.isSafeInteger(pid) && pid > 0 ? {
+      window: { pid, windowId: window[2]!, ...(window[3] ? { processGeneration: window[3] } : {}) },
+    } : {}),
     ...(receipt.targetKey.startsWith("desktop|physical") ? { desktop: "physical" as const }
       : receipt.targetKey.startsWith("desktop-window|") ? { desktop: "window" as const } : {}) };
 }
@@ -307,7 +321,8 @@ export function createMultiplayerDispatchFence(options: MultiplayerDispatchFence
   const unresolvedScopes = new Map<string, MutationScope>();
   for (const receipt of prior) {
     if (receipt.status === "claimed" || receipt.status === "uncertain") {
-      const scope = receiptScope(receipt); unresolvedScopes.set(mutationScopeKey(scope), scope);
+      const scope = receiptScope(receipt); const key = mutationScopeKey(scope);
+      unresolvedScopes.set(key, scope);
     }
     if (!Number.isSafeInteger(receipt.surfaceRevision) || receipt.surfaceRevision < 0) continue;
     initialSurfaceRevisions[receipt.surfaceId] = Math.max(initialSurfaceRevisions[receipt.surfaceId] ?? 0, receipt.surfaceRevision);
@@ -350,6 +365,23 @@ export function createMultiplayerDispatchFence(options: MultiplayerDispatchFence
     return scheduler.snapshot().surfaceRevisions[surfaceId] ?? 0;
   }
 
+  async function reconcileClosedWindows(): Promise<void> {
+    if (!options.isWindowGone) return;
+    for (const scope of [...new Map([...unresolvedScopes.values()].map((entry) => [entry.surfaceId, entry])).values()]) {
+      if (!scope.window || hasInFlightSurface(scope.surfaceId)) continue;
+      try {
+        if (!await options.isWindowGone(scope.window) || hasInFlightSurface(scope.surfaceId)
+          || unresolvedScopes.get(mutationScopeKey(scope)) !== scope) continue;
+        const next = scheduler.advanceSurfaceRevision(scope.surfaceId);
+        if (next === undefined) continue;
+        await store.reconcileMutationSurface(scope.surfaceId, next);
+        clearUnresolvedSurface(scope.surfaceId);
+      } catch {
+        // Keep the durable fence if the window identity or reconciliation could not be verified.
+      }
+    }
+  }
+
   async function persist(input: {
     branchId: string;
     agentId: string;
@@ -380,12 +412,18 @@ export function createMultiplayerDispatchFence(options: MultiplayerDispatchFence
         ...(input.detail === undefined ? {} : { detail: input.detail.slice(0, 240) }),
       });
       if (record.status !== input.status) {
-        storeError = `The durable mutation receipt stayed ${record.status} instead of recording ${input.status}.`;
+        // Another writer (the heartbeat's markUncertain, or a reconciliation pass) already
+        // recorded a different forward/terminal status for this exact receipt -- local-store's
+        // forward-only guard did its job, it did not fail. This is a lost race for this one
+        // operation, not a store malfunction: never latch the global storeError over it, or a
+        // single ordinary race on one surface would permanently refuse every other agent on
+        // every other surface until the broker is restarted. The caller already treats a
+        // non-durable persist as "not durably confirmed" via the `durable: false` readback.
         return false;
       }
       return true;
     } catch (error) {
-      storeError = error instanceof Error ? error.message : "The multiplayer mutation receipt could not be persisted.";
+      if (!isRetryableReceiptStoreError(error)) storeError = error instanceof Error ? error.message : "The multiplayer mutation receipt could not be persisted.";
       return false;
     }
   }
@@ -413,6 +451,7 @@ export function createMultiplayerDispatchFence(options: MultiplayerDispatchFence
       const scope = receiptScope({ surfaceId, targetKey: input.target.targetKey });
       const scopeKey = mutationScopeKey(scope);
       const surfaceRevision = currentRevision(surfaceId);
+      if (scope.desktop === "physical") await reconcileClosedWindows();
       const unresolved = [...unresolvedScopes.values()].find((candidate) => scopesConflict(candidate, scope));
       if (unresolved) {
         const target = unresolved.desktop === "physical" ? "shared desktop" : "target";
@@ -426,7 +465,7 @@ export function createMultiplayerDispatchFence(options: MultiplayerDispatchFence
       try {
         priorReceipt = store.inspectMutationReceipt(receiptKey);
       } catch (error) {
-        storeError = error instanceof Error ? error.message : "The multiplayer mutation receipt could not be read.";
+        if (!isRetryableReceiptStoreError(error)) storeError = error instanceof Error ? error.message : "The multiplayer mutation receipt could not be read.";
         return refusal("receipt-store-unavailable", "The owner broker cannot verify the action receipt; no input was sent.", "inspect-receipt", surfaceRevision);
       }
       if (priorReceipt) {
@@ -502,7 +541,7 @@ export function createMultiplayerDispatchFence(options: MultiplayerDispatchFence
           surfaceRevision, targetRevision: input.target.revision,
         });
       } catch (error) {
-        storeError = error instanceof Error ? error.message : "The multiplayer mutation receipt could not be persisted.";
+        if (!isRetryableReceiptStoreError(error)) storeError = error instanceof Error ? error.message : "The multiplayer mutation receipt could not be persisted.";
         scheduler.release(schedulerOperationId);
         targetRegistry.forget(binding);
         return refusal("receipt-store-unavailable", "The owner broker could not reserve the action receipt; no input was sent.", "inspect-receipt", surfaceRevision);
@@ -511,7 +550,10 @@ export function createMultiplayerDispatchFence(options: MultiplayerDispatchFence
         scheduler.release(schedulerOperationId);
         targetRegistry.forget(binding);
         const unresolved = durableClaim.record.status === "claimed" || durableClaim.record.status === "uncertain";
-        if (unresolved) { const priorScope = receiptScope(durableClaim.record); unresolvedScopes.set(mutationScopeKey(priorScope), priorScope); }
+        if (unresolved) {
+          const priorScope = receiptScope(durableClaim.record); const priorScopeKey = mutationScopeKey(priorScope);
+          unresolvedScopes.set(priorScopeKey, priorScope);
+        }
         return refusal(unresolved
           ? durableClaim.reason === "operation-exists" ? "already-claimed" : "surface-unresolved"
           : "already-terminal",
@@ -655,6 +697,7 @@ export function createMultiplayerDispatchFence(options: MultiplayerDispatchFence
 
     async observeSurface(surfaceId) {
       const current = currentRevision(surfaceId);
+      if (surfaceId === desktopMutationTarget().surfaceId) await reconcileClosedWindows();
       if (!hasUnresolvedSurface(surfaceId)) return current;
       for (const [operationId, candidate] of inFlightScopeByOperation) {
         if (candidate.surfaceId !== surfaceId) continue;
@@ -672,7 +715,7 @@ export function createMultiplayerDispatchFence(options: MultiplayerDispatchFence
         clearUnresolvedSurface(surfaceId);
         return next;
       } catch (error) {
-        storeError = error instanceof Error ? error.message : "The mutation receipt could not be reconciled.";
+        if (!isRetryableReceiptStoreError(error)) storeError = error instanceof Error ? error.message : "The mutation receipt could not be reconciled.";
         return current;
       }
     },

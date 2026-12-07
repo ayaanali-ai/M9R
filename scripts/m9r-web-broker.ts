@@ -7,13 +7,16 @@
  * point. Browser automation goes through the native desktop/UIA route
  * (nativeDesktopRoute) against the owner's own signed-in window.
  */
-import { createWriteStream } from "node:fs";
+import { createWriteStream, readFileSync } from "node:fs";
 import { readFile } from "node:fs/promises";
+import { fileURLToPath } from "node:url";
 import { createBrokerHealthSampler } from "@/lib/native/broker-runtime-health";
 import { createOverlayHangCapture } from "@/lib/native/overlay-hang-capture";
 import { homedir } from "node:os";
-import { join, resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { createLocalStore, defaultStoreRoot } from "@/lib/native/local-store";
+import { createWorkerLocalStore, type WorkerLocalStore } from "@/lib/native/local-store-worker";
+import type { LocalStore } from "@/lib/native/local-store";
 import { runReconnectProvider, runUndoTask, type ApprovalIo } from "@/lib/native/approval-commands";
 import { connectOneAgent, parseArgs } from "@/lib/oathlock-cli-core";
 import { createNodeCliDeps } from "@/lib/native/node-cli-deps";
@@ -43,6 +46,46 @@ import type { MultiplayerRoster } from "@/lib/native/multiplayer-contract";
 import { clearDesktopPillState, writeDesktopPillState } from "@/lib/native/desktop-pill-state";
 import { readRuntimeBuildIdentity } from "@/lib/native/runtime-build-identity";
 import { findStalledProgressTasks } from "@/lib/native/progress-watchdog";
+
+/**
+ * P0-01: the broker is the one process whose main thread every connected agent shares, so it is
+ * the one writer that must never stall on the expensive SQLite/JSON work itself. Prefer the
+ * worker-backed store, which does that work off this thread and serves reads from a cached
+ * committed snapshot.
+ *
+ * In a packaged build, `scripts/build-cli.mjs` pre-bundles the worker into a sibling
+ * `local-store-worker.cjs` next to this file's own bundle (so the shipped broker never needs
+ * esbuild at runtime). Running this file directly from source in dev, with no build step run
+ * yet, falls back to building that bundle on the spot via the same esbuild-based helper the
+ * perf/regression tests use. If neither is available for any reason, fall back to the direct
+ * (pre-P0-01, already shipped and tested) store -- a broker that starts in the old mode is
+ * always safer than one that fails to start at all.
+ */
+async function loadLocalStoreWorkerSource(): Promise<string | undefined> {
+  try {
+    const siblingPath = join(dirname(fileURLToPath(import.meta.url)), "local-store-worker.cjs");
+    return readFileSync(siblingPath, "utf8");
+  } catch { /* not a packaged build; fall through to the dev-only path below */ }
+  try {
+    const { bundleLocalStoreWorker } = await import("./local-store-worker-bundle.mjs");
+    return bundleLocalStoreWorker();
+  } catch { /* esbuild is a dev-only dependency; unavailable here means no worker source either way */ }
+  return undefined;
+}
+
+async function createBrokerLocalStore(root: string): Promise<LocalStore | WorkerLocalStore> {
+  const workerSource = await loadLocalStoreWorkerSource();
+  if (!workerSource) return createLocalStore(root, { lockWaitMs: 400 });
+  try {
+    return await createWorkerLocalStore(root, { workerSource, lockWaitMs: 400 });
+  } catch (error) {
+    // Same reasoning as above: a worker that fails to start (e.g. another worker already owns
+    // this store root) must not take the whole broker down with it when the direct store still
+    // works today.
+    console.error(`[m9r-web-broker] LocalStore worker unavailable, falling back to the direct store: ${error instanceof Error ? error.message : error}`);
+    return createLocalStore(root, { lockWaitMs: 400 });
+  }
+}
 
 async function main(): Promise<void> {
   const args = process.argv.slice(2);
@@ -88,7 +131,8 @@ async function main(): Promise<void> {
       }) as typeof stream.write;
     }
   } catch { /* logging to a file is best-effort; the broker must still start without it */ }
-  const colorStore = createLocalStore(root, { lockWaitMs: 400 });
+  // Share one store connection across the broker, pill, desktop stage, and managed providers.
+  const store = await createBrokerLocalStore(root);
   const key = loadOrCreateBrokerKey(brokerKeyPath(root));
   const ownerId = process.env.M9R_OWNER_ID?.trim() || "local-machine";
   const authorityStore = createWebAuthorityStore(root);
@@ -101,7 +145,7 @@ async function main(): Promise<void> {
   const sessionOwner: { current?: ReturnType<typeof createManagedProviderOwner> } = {};
   let desktopStateWriteTimer: ReturnType<typeof setTimeout> | null = null;
   let scheduleDesktopStateWrite = () => {};
-  // colorStore.colorFor is async (it may persist a new assignment), but every UI snapshot that
+  // store.colorFor is async (it may persist a new assignment), but every UI snapshot that
   // renders a color is synchronous. Cache resolved colors and backfill asynchronously; a handle's
   // color is empty for one tick the first time it's ever seen, then stable from cache after.
   const colorCache = new Map<string, string>();
@@ -109,7 +153,7 @@ async function main(): Promise<void> {
     const cached = colorCache.get(handle);
     if (cached !== undefined) return cached;
     colorCache.set(handle, "");
-    void colorStore.colorFor(handle).then((color) => {
+    void store.colorFor(handle).then((color) => {
       colorCache.set(handle, color);
       scheduleDesktopStateWrite();
     });
@@ -149,13 +193,6 @@ async function main(): Promise<void> {
   // The stage service is built before the broker that owns the approval list, so it reads the route lazily:
   // money-gated stage clicks hold for the owner through the same pill approvals as web actions.
   const stageApprovals: { requestApproval?: (request: StageApprovalRequest) => Promise<boolean> } = {};
-  // One owner-owned store instance is shared by the broker, stage service, and M9R-owned provider supervisor.
-  // Restricted MCP child processes use the broker's narrow token-checked write endpoint instead of taking the
-  // state.lock directory themselves; the owner-only store ACL stays intact.
-  // The broker answers every connected agent's /health and every other request from this one thread, so it
-  // cannot afford the generous default lock wait a one-shot hook or CLI call can: a single contested write
-  // would otherwise stall the whole broker (and everyone's "is M9R alive" check) for up to LOCK_WAIT_MS.
-  const store = createLocalStore(root, { lockWaitMs: 400 });
   const config = loadAgentsConfig(root, { cwd: projectRoot });
   const multiplayerRoster: MultiplayerRoster = {
     runId: "m9r-owner",
@@ -200,7 +237,7 @@ async function main(): Promise<void> {
   // One broker-owned mutation fence is shared by the browser route and the
   // desktop stage service. Both dispatch real input from this process, so this
   // is the only place a shared lease can arbitrate same-target contention.
-  const mutationFence = createMultiplayerDispatchFence({ store });
+  const mutationFence = createMultiplayerDispatchFence({ store, isWindowGone: (identity): Promise<boolean> => taskStages.isWindowGone(identity) });
   const nativeInputHostPath = join(root, "bin", "m9r-native-input-host.exe");
   // Sweeps only exact-path helper instances whose recorded parent has exited;
   // a second broker startup cannot terminate a helper owned by a live broker.
@@ -379,8 +416,7 @@ async function main(): Promise<void> {
       await taskStages.close();
       await broker.close();
       await store.flushStageTiming();
-      store.close();
-      colorStore.close();
+      await store.close();
     })().catch((error: unknown) => {
       // A failed drain must leave the broker available so an authenticated retry can
       // attempt cleanup again. Keeping a rejected promise here would make every later

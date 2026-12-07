@@ -3,9 +3,10 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { monitorEventLoopDelay, performance } from "node:perf_hooks";
-import test from "node:test";
+import test, { type TestContext } from "node:test";
 import { setTimeout as sleep } from "node:timers/promises";
-import { createLocalStore } from "@/lib/native/local-store";
+import { createWorkerLocalStore, type WorkerLocalStore } from "@/lib/native/local-store-worker";
+import { bundleLocalStoreWorker } from "./local-store-worker-bundle.mjs";
 
 const CACHED_READ_P99_BUDGET_MS = 1;
 // A dev machine running this suite is often also running the live M9R product
@@ -15,12 +16,13 @@ const CACHED_READ_P99_BUDGET_MS = 1;
 // a shared machine, not to hide a regression -- still far tighter than the
 // multi-second/minute stalls this whole fix exists to prevent.
 const WRITE_P99_BUDGET_MS = 1_500;
-const EVENT_LOOP_MAX_BUDGET_MS = 200;
+const EVENT_LOOP_MAX_BUDGET_MS = 100;
+const ROUNDS_PER_WRITER = 4;
 
-test("large SQLite snapshots keep cached reads and writes within latency budgets", async (t) => {
+async function verifyMixedWrites(t: TestContext): Promise<void> {
   const root = mkdtempSync(join(tmpdir(), "m9r-store-perf-"));
   const at = "2026-10-01T12:00:00.000Z";
-  const event = { phase: "action", startedAt: at, endedAt: at, durationMs: 1, status: "ok", detail: "x".repeat(180) };
+  const event = { phase: "action", startedAt: at, endedAt: at, durationMs: 1, status: "ok", detail: "x".repeat(180) } as const;
   const tasks = Array.from({ length: 500 }, (_, index) => ({
     id: `T${index + 1}`, seq: index + 1, from: "you", to: "codex", goal: "Use the desktop stage",
     goalTruncated: false, pointers: [], origin: "human_typed", approval: "not_needed", replyDepth: 0,
@@ -34,15 +36,15 @@ test("large SQLite snapshots keep cached reads and writes within latency budgets
   const fixtureBytes = Buffer.byteLength(fixture);
   assert.ok(fixtureBytes >= 10 * 1024 * 1024);
   writeFileSync(join(root, "state.json"), fixture);
-  const store = createLocalStore(root);
-  const writers = [store];
+  let owner: WorkerLocalStore | undefined;
   try {
-    writers.push(createLocalStore(root), createLocalStore(root));
-    assert.equal(store.getTask("T500")?.stageTiming?.length, 64);
-    assert.equal(stageOperations.length, 3_000);
+    owner = await createWorkerLocalStore(root, { workerSource: bundleLocalStoreWorker() });
+    const reader = owner;
+    const writers = [owner, owner];
+    assert.equal(reader.getTask("T500")?.stageTiming?.length, 64);
     const reads = Array.from({ length: 1_000 }, () => {
       const started = performance.now();
-      store.getTask("T500");
+      reader.getTask("T500");
       return performance.now() - started;
     }).sort((a, b) => a - b);
     const readP99 = reads[989];
@@ -51,37 +53,74 @@ test("large SQLite snapshots keep cached reads and writes within latency budgets
 
     const delay = monitorEventLoopDelay({ resolution: 5 });
     let polls = 0;
-    const writes: number[] = [];
+    const writes: { action: string; ms: number }[] = [];
+    const measureWrite = async <T>(action: string, write: () => Promise<T>): Promise<T> => {
+      const started = performance.now();
+      const result = await write();
+      writes.push({ action, ms: performance.now() - started });
+      return result;
+    };
     delay.enable();
-    const poller = setInterval(() => { store.getTask("T500"); polls++; }, 50);
+    const poller = setInterval(() => { reader.getTask("T500"); polls++; }, 25);
     try {
-      await Promise.all(writers.map(async (writer, worker) => {
-        for (let index = 0; index < 8; index++) {
-          await sleep(30 + worker * 10);
-          const started = performance.now();
-          await writer.noteEvent("task.created", `writer ${worker} update ${index}`);
-          writes.push(performance.now() - started);
+      // Arm the sampler before either writer reads its first snapshot or writes partition data.
+      await sleep(25);
+      const results = await Promise.allSettled(writers.map(async (writer, client) => {
+        const handle = client === 0 ? "codex" : "claude";
+        for (let index = 0; index < ROUNDS_PER_WRITER; index++) {
+          await sleep(10);
+          const operationId = `perf-${client}-${index}`;
+          const { task, created } = await measureWrite("create", () => writer.addTask({
+            from: "you", to: handle, goal: `Inspect fixture ${operationId}`, origin: "human_typed", idempotencyKey: operationId,
+          }));
+          assert.equal(created, true);
+          assert.equal(reader.getTask(task.id)?.id, task.id, "another reader sees the task when creation resolves");
+          await measureWrite("event", () => writer.noteEvent("task.created", operationId, task.id));
+          const receipt = {
+            runId: "perf", branchId: `branch-${client}`, agentId: `agent-${client}`, handle,
+            provider: handle, surfaceId: `surface-${client}`, targetKey: `window-${client}`,
+            operationId, surfaceRevision: index,
+          };
+          assert.equal((await measureWrite("claim", () => writer.claimMutationReceipt(receipt))).claimed, true);
+          assert.equal((await measureWrite("settle", () => writer.recordMutationReceipt({
+            ...receipt, status: "committed", surfaceRevision: index + 1,
+          }))).status, "committed");
+          assert.equal(writer.recordStageTiming(task.id, { ...event, operationId }), true);
+          await measureWrite("flush", () => writer.flushStageTiming());
+          assert.equal(reader.getTask(task.id)?.stageTiming?.at(-1)?.operationId, operationId);
         }
       }));
-      await sleep(50);
+      for (const result of results) if (result.status === "rejected") throw result.reason;
+      // Let the sampler capture any delay caused by the final write and read.
+      await sleep(25);
     } finally {
       clearInterval(poller);
       delay.disable();
     }
     assert.ok(polls > 0);
-    assert.equal(store.snapshot().events.length, 24);
-    assert.equal(writes.length, 24);
-    writes.sort((a, b) => a - b);
-    const writeP99 = writes[Math.ceil(writes.length * 0.99) - 1];
+    const expectedTasks = writers.length * ROUNDS_PER_WRITER;
+    const snapshot = reader.snapshot();
+    assert.equal(snapshot.tasks.length, tasks.length + expectedTasks);
+    assert.equal(snapshot.events.filter((entry) => /^perf-\d+-\d+$/.test(entry.text)).length, expectedTasks);
+    assert.equal(reader.listMutationReceipts().filter((receipt) => receipt.status === "committed").length, expectedTasks);
+    assert.equal(writes.length, expectedTasks * 5);
+    writes.sort((a, b) => a.ms - b.ms);
+    const writeP99 = writes[Math.ceil(writes.length * 0.99) - 1].ms;
     const delayP99 = delay.percentile(99) / 1e6;
     const delayMax = delay.max / 1e6;
-    t.diagnostic(`24 writes across three connections with ${polls} task polls, write p99 ${writeP99.toFixed(3)} ms, event-loop p99 ${delayP99.toFixed(3)} ms, max ${delayMax.toFixed(3)} ms`);
+    t.diagnostic(`${writes.length} writes from ${writers.length} clients with ${polls} task polls, write p99 ${writeP99.toFixed(3)} ms, event-loop p99 ${delayP99.toFixed(3)} ms, max ${delayMax.toFixed(3)} ms`);
+    if (writeP99 >= WRITE_P99_BUDGET_MS) {
+      t.diagnostic(`Slowest writes: ${writes.slice(-4).reverse().map(({ action, ms }) => `${action} ${ms.toFixed(0)} ms`).join(", ")}`);
+    }
+    assert.ok(delay.count > 0, "the event-loop sampler recorded no observations");
+    assert.ok(delayMax < EVENT_LOOP_MAX_BUDGET_MS, `Maximum event-loop delay ${delayMax.toFixed(3)} ms must be below ${EVENT_LOOP_MAX_BUDGET_MS} ms`);
     assert.ok(writeP99 < WRITE_P99_BUDGET_MS, `Write p99 ${writeP99.toFixed(3)} ms exceeded ${WRITE_P99_BUDGET_MS} ms`);
-    await t.test("event-loop delay stays within budget during concurrent writes", { todo: "Full-snapshot writes still serialize large snapshots synchronously" }, () => {
-      assert.ok(delayMax < EVENT_LOOP_MAX_BUDGET_MS, `Maximum event-loop delay ${delayMax.toFixed(3)} ms exceeded ${EVENT_LOOP_MAX_BUDGET_MS} ms`);
-    });
   } finally {
-    for (const writer of writers) writer.close();
+    await owner?.close();
     rmSync(root, { recursive: true, force: true });
   }
+}
+
+test("P0-01 worker boundary: two mixed write producers stay within latency budgets against 10 MiB", async (t) => {
+  await verifyMixedWrites(t);
 });

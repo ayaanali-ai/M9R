@@ -16,6 +16,7 @@ import ts from "typescript";
 import { buildSync } from "esbuild";
 import { publishGeneratedDirectory } from "./engine-build-transaction.mjs";
 import { validateCliRelativeImports } from "./cli-import-validation.mjs";
+import { bundleLocalStoreWorker } from "./local-store-worker-bundle.mjs";
 
 const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const cliDir = resolve(repoRoot, "cli");
@@ -336,6 +337,14 @@ function build() {
   const mcpEntryTs = readFileSync(resolve(repoRoot, "scripts/m9r-mcp.ts"), "utf8");
   writeFileSync(resolve(outDir, "m9r-mcp.js"), transpile(mcpEntryTs).replace(/["']@\/lib\/native\/([a-z-]+)["']/g, '"./$1.js"'));
 
+  // Pre-bundle the LocalStore worker (P0-01) into a sibling CJS asset next to the broker bundle,
+  // the same way the loop above writes plain sibling .js files. The broker reads this file at
+  // startup instead of calling esbuild itself: esbuild is not a declared runtime dependency, and
+  // requiring it from the shipped broker .exe would mean shipping esbuild's own toolchain (and its
+  // native binary) just to start the broker. Pre-bundling here, at CLI-build time where esbuild is
+  // already in use, keeps the shipped runtime free of that dependency entirely.
+  writeFileSync(resolve(outDir, "local-store-worker.cjs"), bundleLocalStoreWorker());
+
   buildSync({
     absWorkingDir: repoRoot,
     entryPoints: [resolve(repoRoot, "scripts/m9r-web-broker.ts")],
@@ -348,6 +357,12 @@ function build() {
   banner: { js: 'const __m9rBrokerUrl = require("node:url").pathToFileURL(__filename).href;' },
     tsconfig: resolve(repoRoot, "tsconfig.json"),
     logLevel: "silent",
+    // The broker's dev-only fallback (no pre-built sibling asset found, e.g. running this file
+    // directly from source without a build step) dynamically imports the esbuild-based bundler.
+    // Keep that import external rather than inlined: esbuild (and its native binary) must never
+    // end up embedded in the shipped broker bundle, only reachable, unresolved, on the rare dev
+    // path that actually calls it.
+    external: ["esbuild", "./local-store-worker-bundle.mjs"],
   });
 
   const missionParticipantIdsTs = readFileSync(resolve(repoRoot, "src/lib/mission/mission-participant-ids.ts"), "utf8");

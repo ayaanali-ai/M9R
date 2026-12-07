@@ -261,16 +261,20 @@ function runtimePlan(io: NativeIo): { needed: boolean; sourceDir: string; target
   return { needed: false, sourceDir: "", targetDir, missingSource: [] };
 }
 
+const RETRYABLE_RUNTIME_REPLACE_CODES = new Set(["EPERM", "EBUSY", "EACCES"]);
+
 function replaceRuntimeFile(from: string, to: string): string[] {
   if (sameFile(from, to)) return [];
   const staged = `${to}.m9r-new-${process.pid}-${randomUUID()}`;
+  let lastError: unknown;
   try {
     copyFileSync(from, staged);
     // Windows Defender and the shell can briefly retain a just-stopped image
-    // handle. Retry the same stable-path replacement for a bounded window;
-    // never rename the old executable aside or create a retired sibling.
+    // handle (EPERM), and either can also momentarily hold the file open for
+    // a scan or an antivirus write-lock (EBUSY/EACCES). Retry the same
+    // stable-path replacement for a bounded window across all three; never
+    // rename the old executable aside or create a retired sibling.
     const attempts = process.platform === "win32" ? 24 : 1;
-    let lastError: unknown;
     for (let attempt = 1; attempt <= attempts; attempt += 1) {
       try {
         renameSync(staged, to);
@@ -278,7 +282,7 @@ function replaceRuntimeFile(from: string, to: string): string[] {
       } catch (replaceError) {
         lastError = replaceError;
         const retryable = process.platform === "win32"
-          && (replaceError as NodeJS.ErrnoException)?.code === "EPERM";
+          && RETRYABLE_RUNTIME_REPLACE_CODES.has((replaceError as NodeJS.ErrnoException)?.code ?? "");
         if (!retryable || attempt === attempts) break;
         awaitDelay(250 * Math.min(attempt, 8));
       }
@@ -288,7 +292,9 @@ function replaceRuntimeFile(from: string, to: string): string[] {
     }
     throw lastError;
   } finally {
-    rmSync(staged, { force: true });
+    // Cleanup failure (the staged copy is itself transiently locked) must never mask
+    // the real error that already explains why replacement failed.
+    try { rmSync(staged, { force: true }); } catch { /* best-effort; a later run's own copyFileSync overwrites it */ }
   }
 }
 
@@ -703,7 +709,7 @@ export async function runSetup(io: NativeIo, flags: { yes?: boolean; dryRun?: bo
     return 1;
   }
   writeFileSync(p.manifest, JSON.stringify(manifest, null, 2) + "\n", "utf8");
-  createLocalStore(p.m9r); // make sure the local store folder exists
+  mkdirSync(p.m9r, { recursive: true }); // setup only needs the store directory, not a writable DB connection
   // Runtime startup is owned by the installer/scheduled broker task. Setup
   // never starts a second feed or hook process.
   io.out("Done.");
