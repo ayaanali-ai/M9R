@@ -2785,6 +2785,64 @@ test("generic Save As preserves an existing exact destination unless replacement
   await driver.shutdown();
 }));
 
+test("P1-09: saveAs finds a Confirm Save As prompt owned by the Save As dialog itself, not just the app window", async () => withRoot(async root => {
+  await registerStage(root);
+  const target = join(root, "existing.txt");
+  writeFileSync(target, "old-bytes", { flag: "wx" });
+  const popup = { pid: 4321, windowId: "1234" };
+  const confirm = { pid: 4321, windowId: "5678" };
+  const dialogElements = [
+    { role: "Edit", label: "File name", className: "Edit", automationId: "FileName", enabled: true, actions: ["set_value"] },
+    { role: "Button", label: "Save", className: "Button", automationId: "1", enabled: true, actions: ["invoke"] },
+  ];
+  const confirmElements = [
+    { role: "Text", label: "existing.txt already exists. Do you want to replace it?", className: "Static", automationId: "", enabled: true },
+    { role: "Button", label: "Yes", className: "Button", automationId: "6", enabled: true, actions: ["invoke"] },
+    { role: "Button", label: "No", className: "Button", automationId: "7", enabled: true, actions: ["invoke"] },
+  ];
+  let confirmed = false;
+  setNativeFixture(root, {
+    windows: [
+      { pid: 4321, windowId: BigInt(windowId), title: "Editor", appName: "editor.exe", bounds: { x: 100, y: 50, width: 600, height: 400 }, isOnScreen: true },
+      { pid: 4321, windowId: BigInt(popup.windowId), title: "Save As", appName: "editor.exe", bounds: { x: 300, y: 200, width: 600, height: 400 }, isOnScreen: true },
+      { pid: 4321, windowId: BigInt(confirm.windowId), title: "Confirm Save As", appName: "editor.exe", bounds: { x: 350, y: 250, width: 300, height: 150 }, isOnScreen: true },
+    ],
+    state: { elements: dialogElements, elementsComplete: true, windowBounds: { x: 100, y: 50, width: 600, height: 400 } },
+  });
+  const base = stageDependencies(root);
+  const deps = { ...base, invokeNative: async (request: Record<string, unknown>) => {
+    // "Confirm Save As" is owned by the Save As popup ("1234"), never by the
+    // app's own main window -- a non-transitive owner-chain walk would never
+    // discover it at all.
+    if (request.op === "listOwnedPopups") {
+      if (String(request.windowId) === popup.windowId) return { ok: true, windows: confirmed ? [] : [confirm] } as never;
+      if (String(request.windowId) === confirm.windowId) return { ok: true, windows: [] } as never;
+      return { ok: true, windows: confirmed ? [] : [popup] } as never;
+    }
+    if (request.op === "inspectWindowStructure" && String(request.windowId) === confirm.windowId) {
+      return { ok: true, windowStructure: { scope: "window", windowId: confirm.windowId, rooted: false, status: "complete", truncated: false,
+        elements: confirmElements.map((element, index) => ({ ref: `window-ui-element-confirm-${index}`, path: [index], depth: 0,
+          role: element.role, label: element.label, className: element.className, automationId: element.automationId,
+          enabled: element.enabled, focused: false, rect: { x: 0, y: 0, width: 80, height: 20 },
+          actions: { invoke: element.actions?.includes("invoke") ?? false, select: false, toggle: false, legacy: false,
+            setValue: element.actions?.includes("set_value") ?? false } })) } } as never;
+    }
+    if (request.op === "invokeWindowElement" && String(request.windowId) === confirm.windowId
+      && request.action === "activate" && request.expectedLabel === "Yes") {
+      confirmed = true;
+      writeFileSync(target, "new-bytes");
+      return { ok: true, semanticAction: { dispatched: true } } as never;
+    }
+    return base.invokeNative!(request);
+  } };
+  const driver = createCuaStageDriver({ stage: deps, loadSdk: async () => makeSdk({ testRoot: root, state: nativeFixture(root).state, calls: [] }) as never });
+  const result = await driver.saveAs("stage", target, { replaceExisting: true });
+  assert.equal(confirmed, true, "the Yes button on the dialog-owned Confirm Save As prompt was found and activated");
+  assert.equal(result.saveAs?.persisted, true, JSON.stringify(result.outcome));
+  assert.equal(readFileSync(target, "utf8"), "new-bytes");
+  await driver.shutdown();
+}));
+
 test("popup caret insertion sends native text to the selected popup window", async () => withRoot(async root => {
   await registerStage(root);
   const calls: Array<{ method: string; value?: unknown }> = [];

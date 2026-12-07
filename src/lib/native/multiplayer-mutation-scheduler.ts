@@ -141,6 +141,12 @@ export interface MutationSchedulerOptions {
    * could accept a stale plan against a surface it had already mutated.
    */
   readonly initialSurfaceRevisions?: Readonly<Record<string, number>>;
+  /**
+   * P1-02: durable region epochs restored by the owner broker after a restart, keyed by
+   * `region:<surfaceId>:<regionId>` (see scopeKey()). Without this seed a restart would reset every
+   * region back to epoch zero, letting a stale cached region revision look valid again.
+   */
+  readonly initialRegionRevisions?: Readonly<Record<string, number>>;
   /** Injected for a run coordinator; a private registry is used otherwise. */
   readonly targetRegistry?: TargetIdentityRegistry;
 }
@@ -154,6 +160,8 @@ type ActiveTransaction = {
   readonly baseSurfaceRevision: number;
   readonly baseSurfaceMutationRevision?: number;
   readonly baseRegionRevision?: number;
+  /** P1-14: detaches the intent.signal "abort" listener so it never outlives this transaction. */
+  signalCleanup?: () => void;
 };
 
 type MutableReceipt = MutationReceipt;
@@ -169,8 +177,22 @@ function conflicts(left: ActiveTransaction, right: MutationOperationShape): bool
   return left.operation.regionId === right.regionId;
 }
 
+/**
+ * P1-01: a legitimate retry of the same in-flight operation must fingerprint identically to the
+ * original attempt so it is recognized as a replay, not told to mint a new operation ID (which
+ * causes the underlying OS action to dispatch twice). Wall-clock fields (`operation.createdAt`,
+ * `targetBinding.target.observedAt`) are set fresh on every attempt even when nothing else about
+ * the intent changed, so they must be excluded from what gets hashed.
+ */
 function fingerprint(intent: MutationIntent): string {
-  return JSON.stringify({ operation: intent.operation, targetBinding: intent.targetBinding, expectedSurfaceMutationRevision: intent.expectedSurfaceMutationRevision, expectedRegionRevision: intent.expectedRegionRevision });
+  const { createdAt: _createdAt, ...stableOperation } = intent.operation;
+  const targetBinding = intent.targetBinding
+    ? { ...intent.targetBinding, target: (() => {
+        const { observedAt: _observedAt, ...stableTarget } = intent.targetBinding.target;
+        return stableTarget;
+      })() }
+    : undefined;
+  return JSON.stringify({ operation: stableOperation, targetBinding, expectedSurfaceMutationRevision: intent.expectedSurfaceMutationRevision, expectedRegionRevision: intent.expectedRegionRevision });
 }
 
 function safeDetail(value: string | undefined, fallback: string): string {
@@ -211,6 +233,10 @@ export function createMultiplayerMutationScheduler(
     surfaceRevisions.set(surfaceId, revision);
     surfaceMutationRevisions.set(surfaceId, revision);
   }
+  for (const [key, revision] of Object.entries(options.initialRegionRevisions ?? {})) {
+    if (!key.trim() || !Number.isSafeInteger(revision) || revision < 0) throw new Error("An initial region revision is invalid.");
+    regionRevisions.set(key, revision);
+  }
 
   const notify = (): void => {
     for (const listener of [...listeners]) {
@@ -225,9 +251,15 @@ export function createMultiplayerMutationScheduler(
   const addReceipt = (receipt: MutationReceipt): void => {
     receipts.set(receipt.operationId, receipt);
     if (!receiptOrder.includes(receipt.operationId)) receiptOrder.push(receipt.operationId);
+    // P1-14: never evict a receipt whose transaction is still active -- the active map holds no
+    // other reference to it, so dropping it here would leave commit()/abort() looking up a receipt
+    // that no longer exists (`prior` becomes undefined, corrupting the spread in replaceReceipt()).
+    // Scan from the oldest end and skip over active entries instead of blindly shifting the head.
     while (receiptOrder.length > maxReceipts) {
-      const removed = receiptOrder.shift();
-      if (removed) receipts.delete(removed);
+      const evictIndex = receiptOrder.findIndex((id) => !active.has(id));
+      if (evictIndex === -1) break;
+      const [removed] = receiptOrder.splice(evictIndex, 1);
+      if (removed !== undefined) receipts.delete(removed);
     }
   };
   const replaceReceipt = (receipt: MutationReceipt): MutationReceipt => { addReceipt(receipt); return receipt; };
@@ -236,6 +268,7 @@ export function createMultiplayerMutationScheduler(
     const transaction = active.get(operationId);
     if (!transaction) return undefined;
     active.delete(operationId);
+    transaction.signalCleanup?.();
     if (abortSignal) transaction.controller.abort();
     return transaction;
   };
@@ -271,6 +304,12 @@ export function createMultiplayerMutationScheduler(
         return { ok: false, code: "invalid", error: "A region mutation requires a nonnegative expectedRegionRevision.", retry: { action: "never", reason: "Region edits need an independent region fence." } };
       }
 
+      // P1-14: an already-canceled signal must refuse before any lease/receipt is created. The old
+      // code created the transaction first and then called abort() on it, but still returned
+      // `{ ok: true, transaction }` to the caller -- a dead lease that looks live.
+      if (intent.signal?.aborted) {
+        return { ok: false, code: "invalid", error: "Mutation was canceled before dispatch.", retry: { action: "never", reason: "The caller's signal was already aborted when the lease was requested." } };
+      }
       const existing = receipts.get(operation.operationId);
       const operationFingerprint = fingerprint({ ...intent, operation });
       if (existing) {
@@ -337,11 +376,16 @@ export function createMultiplayerMutationScheduler(
       const transaction: ActiveTransaction = { intent, operation, lease, controller, fingerprint: operationFingerprint, baseSurfaceRevision: surfaceRevision, ...(operation.regionId === undefined ? { baseSurfaceMutationRevision: surfaceMutationRevision } : {}), ...(regionRevision === undefined ? {} : { baseRegionRevision: regionRevision }) };
       active.set(operation.operationId, transaction);
       addReceipt(receipt);
-      notify();
+      // P1-14: the `aborted` case is now refused above, before this transaction existed, so only
+      // the live-signal subscription is needed here. `{ once: true }` detaches the listener itself
+      // when the signal actually fires; releaseActive() detaches it on every other terminal path
+      // (commit/abort/release/expire) so a transaction that never gets canceled doesn't leak one.
       if (intent.signal) {
-        if (intent.signal.aborted) scheduler.abort(operation.operationId, "Mutation was canceled before dispatch.");
-        else intent.signal.addEventListener("abort", () => { scheduler.abort(operation.operationId, "Mutation was canceled by its parent operation."); }, { once: true });
+        const onAbort = () => { scheduler.abort(operation.operationId, "Mutation was canceled by its parent operation."); };
+        intent.signal.addEventListener("abort", onAbort, { once: true });
+        transaction.signalCleanup = () => intent.signal!.removeEventListener("abort", onAbort);
       }
+      notify();
       return { ok: true, duplicate: false, transaction: {
         operation,
         get lease() { return active.get(operation.operationId)?.lease ?? lease; },

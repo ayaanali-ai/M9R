@@ -69,6 +69,12 @@ export interface MutationFenceBeginInput {
   readonly expectedMutationRevision?: number;
   /** Independent semantic-region epoch, when this is a region-scoped mutation. */
   readonly expectedRegionRevision?: number;
+  /**
+   * P1-02: the whole-surface mutation epoch the caller last observed (from a prior readback's
+   * `surfaceMutationRevision`). Required to actually fence a surface-wide mutation against region
+   * edits that landed since; omit only for a genuine first observation of this surface.
+   */
+  readonly expectedSurfaceMutationRevision?: number;
 }
 
 export type MutationFenceRejectionCode =
@@ -88,6 +94,8 @@ export interface MutationFenceReadback {
   readonly detail?: string;
   /** False when the terminal state reached the in-memory fence but not the durable store. */
   readonly durable: boolean;
+  /** P1-02: current whole-surface mutation epoch; pass back as expectedSurfaceMutationRevision. */
+  readonly surfaceMutationRevision?: number;
 }
 
 export interface MutationFenceOutcome {
@@ -121,8 +129,17 @@ export interface MultiplayerDispatchFence {
   /** Current durable fence epoch for a surface. */
   surfaceRevision(surfaceId: string): number;
   regionRevision(surfaceId: string, regionId: string): number;
+  /** P1-02: current whole-surface mutation epoch; required by begin() for a surface-wide mutation. */
+  surfaceMutationRevision(surfaceId: string): number;
   /** Reconcile a prior uncertain dispatch after a fresh, successful observation. */
   observeSurface(surfaceId: string): Promise<number>;
+  /**
+   * P1-02: explicitly release a target's recorded ownership. finish() no longer does this after
+   * every action (see its comment), so a caller that deliberately takes over a target for a new,
+   * unrelated task/agent -- e.g. attaching a fresh stage to an already-owned window -- must call
+   * this once, at that takeover boundary, instead of relying on it happening automatically.
+   */
+  forgetTarget(target: MutationFenceTarget): void;
   /** Current epoch for the broker's canonical browser tab identity. */
   browserSurfaceRevision(ownerId: string | undefined, tab: string): number;
   snapshot(): { readonly activeSurfaceRevisions: Readonly<Record<string, number>> };
@@ -148,6 +165,15 @@ function safeId(prefix: string, value: string): string {
 
 function normalizeAgent(value: string): string {
   return value.replace(/^@+/, "").replace(/[\u0000-\u001f\u007f]+/g, " ").trim().slice(0, 160);
+}
+
+/**
+ * P1-14: identity used only to derive the scheduler's opaque agentId. Case alone (`@Claude` vs.
+ * `@claude`) reconnecting under the same session must resolve to the same agent, not collide with
+ * it as a "different agent" and hard-refuse with invalid-agent.
+ */
+function agentIdentityKey(handle: string): string {
+  return handle.toLowerCase();
 }
 
 function validIdentifier(value: string): boolean {
@@ -288,6 +314,7 @@ function readback(input: {
   targetRevision?: string;
   detail?: string;
   durable: boolean;
+  surfaceMutationRevision?: number;
 }): MutationFenceReadback {
   return {
     operationId: input.operationId,
@@ -297,6 +324,7 @@ function readback(input: {
     ...(input.targetRevision === undefined ? {} : { targetRevision: input.targetRevision }),
     ...(input.detail === undefined ? {} : { detail: input.detail.slice(0, 240) }),
     durable: input.durable,
+    ...(input.surfaceMutationRevision === undefined ? {} : { surfaceMutationRevision: input.surfaceMutationRevision }),
   };
 }
 
@@ -318,11 +346,25 @@ export function createMultiplayerDispatchFence(options: MultiplayerDispatchFence
     storeError = error instanceof Error ? error.message : "The multiplayer mutation receipt store could not be read.";
   }
   const initialSurfaceRevisions: Record<string, number> = {};
+  // P1-02: region revisions have no dedicated durable column (MutationReceiptRecord persists one
+  // `surfaceRevision`, not a per-region counter), so resetting to 0 on every restart would let a
+  // post-restart agent race a region another agent already committed past epoch 0. Reconstruct the
+  // best available signal from receipt history instead: each committed region receipt represents
+  // exactly one accepted mutation of that region, so counting them recovers the true epoch as long
+  // as the receipt-pruning window (P0-04, 24h) hasn't already dropped the older ones.
+  const initialRegionRevisions: Record<string, number> = {};
   const unresolvedScopes = new Map<string, MutationScope>();
   for (const receipt of prior) {
     if (receipt.status === "claimed" || receipt.status === "uncertain") {
       const scope = receiptScope(receipt); const key = mutationScopeKey(scope);
       unresolvedScopes.set(key, scope);
+    }
+    if (receipt.status === "committed") {
+      const regionId = receiptScope(receipt).regionId;
+      if (regionId !== undefined) {
+        const key = regionScopeKey(receipt.surfaceId, regionId);
+        initialRegionRevisions[key] = (initialRegionRevisions[key] ?? 0) + 1;
+      }
     }
     if (!Number.isSafeInteger(receipt.surfaceRevision) || receipt.surfaceRevision < 0) continue;
     initialSurfaceRevisions[receipt.surfaceId] = Math.max(initialSurfaceRevisions[receipt.surfaceId] ?? 0, receipt.surfaceRevision);
@@ -357,6 +399,7 @@ export function createMultiplayerDispatchFence(options: MultiplayerDispatchFence
       now,
       leaseTtlMs,
       initialSurfaceRevisions,
+      initialRegionRevisions,
       targetRegistry,
     },
   );
@@ -439,7 +482,7 @@ export function createMultiplayerDispatchFence(options: MultiplayerDispatchFence
       }
       const handle = normalizeAgent(input.agent);
       if (!handle) return refusal("invalid-agent", "The mutation request has no authenticated agent handle.", "never");
-      const agentId = safeId("agent", `${handle}\u0000${input.sessionId}`);
+      const agentId = safeId("agent", `${agentIdentityKey(handle)}\u0000${input.sessionId}`);
       const branchId = safeId("branch", input.sessionId);
       try {
         scheduler.registerAgent({ agentId, branchId, provider: input.provider.slice(0, 160) || "unknown", handle });
@@ -498,15 +541,25 @@ export function createMultiplayerDispatchFence(options: MultiplayerDispatchFence
         createdAt: now(),
       };
 
+      // P1-02: this used to echo the scheduler's own live value straight back into itself, so the
+      // whole-surface staleness check always "matched" by construction and never caught a region
+      // edit that landed since the caller last observed the surface. Only take the live value when
+      // the caller genuinely has no prior observation (mirrors expectedMutationRevision's contract).
+      const expectedSurfaceMutationRevision = regionId === undefined
+        ? (input.expectedSurfaceMutationRevision ?? (input.expectedMutationRevision === undefined
+          ? scheduler.snapshot().surfaceMutationRevisions[surfaceId] ?? 0
+          : undefined))
+        : undefined;
+      if (regionId === undefined && !Number.isSafeInteger(expectedSurfaceMutationRevision)) {
+        return refusal("invalid", "A whole-surface mutation must supply expectedSurfaceMutationRevision after its first observation.", "refresh-target", surfaceRevision);
+      }
       let begun;
       try {
         begun = scheduler.begin({
           operation,
           targetBinding: binding,
           expectedSurfaceRevision: expected,
-          ...(regionId === undefined
-            ? { expectedSurfaceMutationRevision: scheduler.snapshot().surfaceMutationRevisions[surfaceId] ?? 0 }
-            : { expectedRegionRevision }),
+          ...(regionId === undefined ? { expectedSurfaceMutationRevision } : { expectedRegionRevision }),
         });
       } catch (error) {
         return refusal("invalid", error instanceof Error ? error.message : "The mutation fence refused the operation.", "never", surfaceRevision);
@@ -529,6 +582,7 @@ export function createMultiplayerDispatchFence(options: MultiplayerDispatchFence
             targetRevision: input.target.revision,
             ...(receipt.detail === undefined ? {} : { detail: receipt.detail }),
             durable: true,
+            surfaceMutationRevision: receipt.resultingSurfaceMutationRevision ?? receipt.baseSurfaceMutationRevision,
           }),
         };
       }
@@ -542,13 +596,14 @@ export function createMultiplayerDispatchFence(options: MultiplayerDispatchFence
         });
       } catch (error) {
         if (!isRetryableReceiptStoreError(error)) storeError = error instanceof Error ? error.message : "The multiplayer mutation receipt could not be persisted.";
+        // scheduler.release() already clears the target-identity claim (see its own implementation);
+        // forget()-ing the binding here too would wipe the agent's persistent target ownership over
+        // a transient receipt-store failure that has nothing to do with the target itself (P1-02).
         scheduler.release(schedulerOperationId);
-        targetRegistry.forget(binding);
         return refusal("receipt-store-unavailable", "The owner broker could not reserve the action receipt; no input was sent.", "inspect-receipt", surfaceRevision);
       }
       if (!durableClaim.claimed) {
         scheduler.release(schedulerOperationId);
-        targetRegistry.forget(binding);
         const unresolved = durableClaim.record.status === "claimed" || durableClaim.record.status === "uncertain";
         if (unresolved) {
           const priorScope = receiptScope(durableClaim.record); const priorScopeKey = mutationScopeKey(priorScope);
@@ -567,10 +622,17 @@ export function createMultiplayerDispatchFence(options: MultiplayerDispatchFence
       let heartbeat: ReturnType<typeof setInterval> | undefined;
       const clearHeartbeat = (): void => { if (heartbeat) clearInterval(heartbeat); heartbeat = undefined; };
       const releaseInFlight = (): void => { inFlightScopeByOperation.delete(schedulerOperationId); inFlightUncertainSince.delete(scopeKey); };
+      // P1-02: this used to call targetRegistry.forget(binding) on every terminal transaction, which
+      // wiped the agent's recorded ownership of the window/tab after every single action -- even a
+      // normal commit in the middle of an ongoing sequence of actions on the same target. The
+      // scheduler's own commit()/abort() already call targetRegistry.release(operationId), which
+      // clears only the *active-operation* claim and deliberately leaves ownership bound to the
+      // agent (see multiplayer-target-identity.ts's release() comment); that is the correct lifetime
+      // for ownership that should span a sequence of related actions. forget() should only run once
+      // the caller has actually confirmed the target is gone, which reconcileClosedWindows() does.
       const finish = (result: MutationFenceReadback): MutationFenceReadback => {
         terminal = result;
         clearHeartbeat();
-        targetRegistry.forget(binding);
         return result;
       };
       const markUncertain = async (reason: string, dispatchFinished: boolean): Promise<MutationFenceReadback> => {
@@ -593,6 +655,7 @@ export function createMultiplayerDispatchFence(options: MultiplayerDispatchFence
         return finish(readback({
           operationId: input.operationId, surfaceId, status: "uncertain", surfaceRevision: revision,
           targetRevision: input.target.revision, detail, durable,
+          surfaceMutationRevision: stopped.receipt?.resultingSurfaceMutationRevision ?? stopped.receipt?.baseSurfaceMutationRevision,
         }));
       };
       const heartbeatMs = Math.max(25, Math.floor(leaseTtlMs / 3));
@@ -636,6 +699,7 @@ export function createMultiplayerDispatchFence(options: MultiplayerDispatchFence
             targetRevision: input.target.revision,
             ...(outcome.detail === undefined ? {} : { detail: outcome.detail }),
             durable: persisted,
+            surfaceMutationRevision: receipt.resultingSurfaceMutationRevision,
           }));
           unresolvedScopes.delete(scopeKey);
           releaseInFlight();
@@ -693,6 +757,15 @@ export function createMultiplayerDispatchFence(options: MultiplayerDispatchFence
     },
     regionRevision(surfaceId, regionId) {
       return scheduler.snapshot().regionRevisions[regionScopeKey(surfaceId, regionId)] ?? 0;
+    },
+    surfaceMutationRevision(surfaceId) {
+      return scheduler.snapshot().surfaceMutationRevisions[surfaceId] ?? 0;
+    },
+
+    forgetTarget(target) {
+      // Only targetIdentityKey(target) matters to forget(); runId/branchId/agentId here are just
+      // placeholders to satisfy the binding shape, not an ownership comparison.
+      targetRegistry.forget({ runId, branchId: "forget", agentId: "forget", surfaceId: target.surfaceId, target: targetForBinding(target, now()) });
     },
 
     async observeSurface(surfaceId) {

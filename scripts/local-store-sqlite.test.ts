@@ -571,6 +571,30 @@ test("SQLite snapshot keeps revision and payload paired when a writer commits ju
   }
 });
 
+test("P1-04: a timing-only flush never mutates the live cached state object in place", async () => {
+  const root = tempRoot();
+  const store = createLocalStore(root);
+  try {
+    const { task } = await store.addTask({ from: "you", to: "codex", goal: "Track timing", origin: "human_typed", idempotencyKey: "timing-no-mutate" });
+    // Capture the cached object readState() hands out *before* the timing-only update, the same
+    // reference every other caller reading at this revision also received. A timing-only update
+    // must build a fresh state to persist, never reach back into this frozen snapshot and mutate it.
+    const before = store.getTask(task.id)!;
+    const beforeRevision = store.revision();
+    const at = new Date().toISOString();
+    assert.equal(store.recordStageTiming(task.id, { phase: "action", startedAt: at, endedAt: at, durationMs: 5, status: "ok" }), true);
+    await store.flushStageTiming();
+    assert.equal(before.goal, "Track timing", "the pre-flush snapshot's task must be unchanged");
+    assert.equal(before.stageTiming, undefined, "the pre-flush snapshot must not have gained the new timing event in place");
+    assert.ok(store.revision()! > beforeRevision!, "the flush must still have committed a new revision");
+    const after = store.getTask(task.id)!;
+    assert.ok(after.stageTiming && after.stageTiming.length > 0, "the post-flush read must see the new timing event");
+  } finally {
+    store.close();
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
 test("SQLite cached tasks cannot be mutated and a rejected write leaves the cache intact", async () => {
   const root = tempRoot();
   const store = createLocalStore(root, { maxStateBytes: 4096 });

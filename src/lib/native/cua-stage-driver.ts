@@ -2509,7 +2509,11 @@ async function driverInputAction(name: string, args: Record<string, unknown>, fa
   async function valueMutationRegion(name: string, ref: string, expected: { role?: string; label?: string }, cursorIdentity?: CuaAgentCursorIdentity): Promise<string | undefined> {
     return withRegisteredWindow(name, async ({ observedNativeElementByToken, observedNativeElements }) => {
       const element = observedNativeElementByToken(ref, expected);
-      return element ? nativeValueControlRegion(element, observedNativeElements(), true) : undefined;
+      const elements = observedNativeElements();
+      // A truncated/incomplete tree walk means `elements` may be missing twins that
+      // would make this control's automationId non-unique elsewhere in the window;
+      // only claim uniqueness when the capture that produced `elements` was complete.
+      return element ? nativeValueControlRegion(element, elements, elements.length > 0) : undefined;
     }, cursorIdentity);
   }
   async function observedValueMutationRegions(name: string, cursorIdentity?: CuaAgentCursorIdentity): Promise<string[]> {
@@ -2517,7 +2521,7 @@ async function driverInputAction(name: string, args: Record<string, unknown>, fa
       // Reuse the exact observation. A second walk here would invalidate the refs
       // being returned to the agent and incorrectly bless a different snapshot.
       const elements = observedNativeElements();
-      return [...new Set(elements.map((element) => nativeValueControlRegion(element, elements, true))
+      return [...new Set(elements.map((element) => nativeValueControlRegion(element, elements, elements.length > 0))
         .filter((region): region is string => Boolean(region)))];
     }, cursorIdentity);
   }
@@ -3498,7 +3502,14 @@ async function driverInputAction(name: string, args: Record<string, unknown>, fa
         );
       }
     };
-    const beforeStat = statOrMissing(target.path);
+    // Notepad (and the common Windows Save As dialog with "Save as type: Text
+    // Documents (*.txt)") silently appends ".txt" to a typed filename that
+    // has no extension, so the file that actually lands on disk differs from
+    // the exact path we typed. Check that alternate path too, or persistence
+    // never gets confirmed for an extension-less save.
+    const altPath = /\.[^\\/.]+$/.test(target.fileName) ? undefined : win32.join(target.directory, `${target.fileName}.txt`);
+    const statTargetOrAlt = (): ReturnType<typeof statOrMissing> => statOrMissing(target.path) ?? (altPath ? statOrMissing(altPath) : undefined);
+    const beforeStat = statTargetOrAlt();
     const beforeVersion = beforeStat ? { size: beforeStat.size, mtimeMs: beforeStat.mtimeMs, ctimeMs: beforeStat.ctimeMs } : undefined;
     const baseEvidence = { path: target.path, directory: target.directory, fileName: target.fileName };
     return withRegisteredPopup(name, async ({ pid, parentWindowId, popupWindowId, capture }) => {
@@ -3597,8 +3608,14 @@ async function driverInputAction(name: string, args: Record<string, unknown>, fa
       }
       const currentSave = currentStructure.status === "complete" && !currentStructure.truncated
         ? findSaveAsButton(currentStructure.elements) : undefined;
-      if (!currentSave || JSON.stringify(currentSave.path) !== JSON.stringify(saveButton.path)
-        || currentSave.label !== saveButton.label || currentSave.automationId !== saveButton.automationId) {
+      // Typing a path can trigger address-bar/filename autocomplete, which
+      // inserts or removes sibling controls and shifts everyone after them in
+      // the child-index path -- including the Save button, even though it is
+      // still the exact same control. automationId (when both sides have
+      // one) is a stronger, position-independent identity; only fall back to
+      // the positional path when automationId is unavailable on either side.
+      if (!currentSave || currentSave.label !== saveButton.label || currentSave.automationId !== saveButton.automationId
+        || (!saveButton.automationId.trim() && JSON.stringify(currentSave.path) !== JSON.stringify(saveButton.path))) {
         return { capture: before, captureScope: "popup" as const, outcome: { status: "partial" as const,
           summary: "The filename was entered, but the Save control changed or became ambiguous; it was not activated." },
           saveAs: { ...baseEvidence, persisted: false, ...(directoryCreated ? { directoryCreated } : {}) } };
@@ -3616,12 +3633,26 @@ async function driverInputAction(name: string, args: Record<string, unknown>, fa
       }
 
       const inspectOwnedPopups = async () => {
-        const owned = await manager.ownedPopups(pid, parentWindowId.toString());
+        // "Confirm Save As" is owned by the Save As dialog itself, not by the
+        // app's main window -- walk the owner chain transitively from both
+        // the app window and the Save As popup, and from anything found
+        // along the way, so a popup-of-a-popup is still discovered.
         const results: Array<{ windowId: bigint; structure?: Awaited<ReturnType<typeof manager.windowStructure>> }> = [];
-        for (const popup of owned) {
-          const id = BigInt(popup.windowId);
-          try { results.push({ windowId: id, structure: await inspect(id) }); }
-          catch { results.push({ windowId: id }); }
+        const seenOwners = new Set<string>([popupWindowId.toString()]);
+        const queue: bigint[] = [parentWindowId, popupWindowId];
+        while (queue.length) {
+          const ownerId = queue.shift()!;
+          const ownerKey = ownerId.toString();
+          const owned = await manager.ownedPopups(pid, ownerKey);
+          for (const popup of owned) {
+            const id = BigInt(popup.windowId);
+            const idKey = id.toString();
+            if (seenOwners.has(idKey)) continue;
+            seenOwners.add(idKey);
+            try { results.push({ windowId: id, structure: await inspect(id) }); }
+            catch { results.push({ windowId: id }); }
+            queue.push(id);
+          }
         }
         return results;
       };
@@ -3677,18 +3708,27 @@ async function driverInputAction(name: string, args: Record<string, unknown>, fa
               saveAs: { ...baseEvidence, persisted: false, ...(beforeStat ? { sizeBytes: String(beforeStat.size) } : {}), ...(directoryCreated ? { directoryCreated } : {}) } };
           }
         }
-        try { targetStat = statOrMissing(target.path); }
+        try { targetStat = statTargetOrAlt(); }
         catch {
           // The file may have been written, but inaccessible metadata is not
           // persistence proof. Keep observing until the bounded wait ends.
           targetStat = undefined;
         }
         const originalDialogOpen = latestPopups.some((popup) => popup.windowId === popupWindowId);
+        // Once an overwrite conflict prompt was actually confirmed through
+        // the UI, the replace is already proven by that explicit dispatch --
+        // don't additionally require the stat to differ from `beforeVersion`.
+        // That extra stat-equality check exists only for the no-prompt path,
+        // and a fast same-size overwrite can land on an identical mtime
+        // (Windows' ctimeMs is creation time, not change time, so it never
+        // moves on an in-place overwrite either), which would otherwise mask
+        // a real, successful replace as "nothing changed".
         const sameVersion = Boolean(beforeVersion && targetStat
           && beforeVersion.size === targetStat.size
           && beforeVersion.mtimeMs === targetStat.mtimeMs
           && beforeVersion.ctimeMs === targetStat.ctimeMs);
-        if (targetStat?.isFile() && (!beforeVersion || (options.replaceExisting === true && !sameVersion)) && !originalDialogOpen
+        const replacedConfidently = conflictHandled || (options.replaceExisting === true && !sameVersion);
+        if (targetStat?.isFile() && (!beforeVersion || replacedConfidently) && !originalDialogOpen
           && !latestPopups.some((popup) => popup.windowId !== popupWindowId && popup.structure === undefined)) break;
         await delay(100);
       }
@@ -3697,7 +3737,8 @@ async function driverInputAction(name: string, args: Record<string, unknown>, fa
         && beforeVersion.size === targetStat.size
         && beforeVersion.mtimeMs === targetStat.mtimeMs
         && beforeVersion.ctimeMs === targetStat.ctimeMs);
-      const persisted = Boolean(targetStat?.isFile() && (!beforeVersion || (options.replaceExisting === true && !sameVersion))
+      const replacedConfidently = conflictHandled || (options.replaceExisting === true && !sameVersion);
+      const persisted = Boolean(targetStat?.isFile() && (!beforeVersion || replacedConfidently)
         && !originalDialogOpen && !latestPopups.some((popup) => popup.windowId !== popupWindowId && popup.structure === undefined));
       const outcome: CuaStageActionOutcome = persisted
         ? { status: "confirmed", summary: "The exact requested file path exists after the owned Save As dialog closed. This confirms path persistence, not document-content correctness; reopen and inspect the saved output before reporting the task complete." }

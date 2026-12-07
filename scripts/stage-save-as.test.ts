@@ -41,8 +41,32 @@ test("Save As filename resolution is independent of localized labels and require
   assert.equal(findSaveAsNameField([localized]), localized);
   assert.equal(findSaveAsNameField([{ ...localized, runtimeId: undefined, automationId: "", path: undefined }]), undefined,
     "a localized label alone is not treated as stable control identity");
-  assert.equal(findSaveAsNameField([localized, { ...localized, runtimeId: [12, 5], path: [2, 2], automationId: "Location" }]), undefined,
-    "multiple enabled editable value controls are ambiguous even if their identities differ");
+  // Two genuinely distinct editable controls that both carry the canonical
+  // FileNameControlHost automationId are a real ambiguity (should never
+  // happen on a real dialog, but the resolver must still refuse to guess).
+  assert.equal(findSaveAsNameField([localized, { ...localized, runtimeId: [12, 5], path: [2, 2] }]), undefined,
+    "two controls sharing the canonical filename automationId are ambiguous");
+});
+
+test("P1-09: findSaveAsNameField resolves the real 4-editable-control IFileSaveDialog shape by automationId", () => {
+  // A real Windows IFileSaveDialog exposes several editable controls at once
+  // (address-bar Search, a navigation ComboBox, the filename Edit, and the
+  // Save-as-type ComboBox) -- `editable.length === 1` is never true there.
+  const search = { role: "Edit", label: "Search", automationId: "SearchEditBox", enabled: true,
+    className: "Edit", runtimeId: [1, 1], path: [0, 1], actions: { setValue: true } };
+  const nav = { role: "ComboBox", label: "Address", automationId: "1137", enabled: true,
+    className: "ComboBoxEx32", runtimeId: [1, 2], path: [0, 2], actions: { setValue: false } };
+  const fileName = { role: "ComboBox", label: "File name", automationId: "FileNameControlHost", enabled: true,
+    className: "ComboBox", runtimeId: [1, 3], path: [0, 3], actions: { setValue: true } };
+  const saveAsType = { role: "ComboBox", label: "Save as type", automationId: "FileTypeControlHost", enabled: true,
+    className: "ComboBox", runtimeId: [1, 4], path: [0, 4], actions: { setValue: true } };
+  assert.equal(findSaveAsNameField([search, nav, fileName, saveAsType]), fileName);
+
+  // The label-text fallback resolves the same real shape when automationId
+  // "1001"/"FileNameControlHost" is unavailable (e.g. a provider quirk), by
+  // matching the "File name" label instead.
+  const unlabeledFileName = { ...fileName, automationId: "", runtimeId: [1, 5] };
+  assert.equal(findSaveAsNameField([search, unlabeledFileName, saveAsType]), unlabeledFileName);
 });
 
 test("overwrite prompts are handled only when they name the requested target and the policy allows it", () => {
@@ -58,5 +82,35 @@ test("overwrite prompts are handled only when they name the requested target and
   assert.equal(classifySaveAsConflict(prompt, "other.txt", true).recognized, false);
   assert.equal(classifySaveAsConflict([{ ...prompt[0]!, label: "M9R-demo-smoke.txt.backup already exists. Replace it?" }, ...prompt.slice(1)],
     "M9R-demo-smoke.txt", true).recognized, false, "a neighboring filename is not an exact target match");
+});
+
+test("P1-09: classifySaveAsConflict does not false-positive on a destination path merely containing the word 'replace'", () => {
+  const prompt = [
+    { role: "Text", label: "Save to C:\\Users\\owner\\replace-logo\\M9R-demo-smoke.txt?", automationId: "", enabled: true },
+    { role: "Button", label: "Save", automationId: "1", enabled: true, actions: { invoke: true } },
+    { role: "Button", label: "Cancel", automationId: "2", enabled: true, actions: { invoke: true } },
+  ];
+  // No "already exists"/"overwrite" language and no Yes/No/Replace buttons --
+  // this is an ordinary confirm-save prompt, not an overwrite conflict, even
+  // though its path happens to contain the literal word "replace".
+  assert.equal(classifySaveAsConflict(prompt, "M9R-demo-smoke.txt", true).recognized, false);
+  assert.equal(classifySaveAsConflict(prompt, "M9R-demo-smoke.txt", false).recognized, false);
+});
+
+test("P1-09: classifySaveAsConflict recognizes a generic [Yes][No][Cancel] overwrite prompt and allows safe dismissal", () => {
+  // A locale-specific or reworded Explorer prompt with no exact-filename text
+  // at all, but with the classic overwrite button shape.
+  const prompt = [
+    { role: "Text", label: "Confirm Save As", automationId: "", enabled: true },
+    { role: "Button", label: "Yes", automationId: "1", enabled: true, actions: { invoke: true } },
+    { role: "Button", label: "No", automationId: "2", enabled: true, actions: { invoke: true } },
+    { role: "Button", label: "Cancel", automationId: "3", enabled: true, actions: { invoke: true } },
+  ];
+  assert.deepEqual(classifySaveAsConflict(prompt, "M9R-demo-smoke.txt", false), {
+    recognized: true, dismiss: true, reason: "The existing file was preserved because replacement was not authorized.",
+  });
+  // When replacement IS authorized but the dialog named no exact target text,
+  // M9R still refuses to guess which file it would actually be replacing.
+  assert.equal(classifySaveAsConflict(prompt, "M9R-demo-smoke.txt", true).recognized, false);
   assert.equal(classifySaveAsConflict(prompt.slice(0, 1), "M9R-demo-smoke.txt", true).confirm, undefined);
 });

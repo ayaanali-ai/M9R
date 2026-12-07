@@ -70,9 +70,15 @@ export function createTurnScheduler(deps: TurnSchedulerDeps = {}): TurnScheduler
     if (!agents.has(id)) return;
     agents.delete(id);
     const i = order.indexOf(id);
-    if (i >= 0) order.splice(i, 1);
+    if (i >= 0) {
+      order.splice(i, 1);
+      // Every index after the removed one just shifted down by one, including whatever
+      // `cursor` was pointing at; decrement it to keep pointing at the same logical agent
+      // instead of silently skipping ahead (or wrapping onto the wrong agent) on the next scan.
+      if (i < cursor) cursor -= 1;
+    }
     if (holder === id) holder = null;
-    if (order.length > 0) cursor %= order.length;
+    if (order.length > 0) cursor = ((cursor % order.length) + order.length) % order.length;
     else cursor = 0;
   }
 
@@ -124,6 +130,11 @@ export function createTurnScheduler(deps: TurnSchedulerDeps = {}): TurnScheduler
   function recordAction(id: string): { ok: boolean; yielded: boolean } {
     const agent = agents.get(id);
     if (!agent || holder !== id) return { ok: false, yielded: false };
+    // Refresh on every action, not just at turn start, so a healthy ongoing burst (e.g. a
+    // process-per-message agent with a large burstSize) is never evicted by releaseIfStale()
+    // just because it has been holding the turn for a while -- only an agent that stops acting
+    // entirely should ever look stale.
+    agent.turnStartedAt = now();
     agent.actionsTakenThisTurn += 1;
     if (agent.actionsTakenThisTurn < agent.burstSize) return { ok: true, yielded: false };
     holder = null;
@@ -142,13 +153,23 @@ export function createTurnScheduler(deps: TurnSchedulerDeps = {}): TurnScheduler
 
   /** A crashed or hung holder must not stall every other agent forever; the broker decides what "stale" means. */
   function releaseIfStale(maxHoldMs: number): boolean {
-    if (!holder) return false;
-    const agent = agents.get(holder);
-    if (!agent || now() - agent.turnStartedAt < maxHoldMs) return false;
-    setPending(holder, false);
-    holder = null;
-    ensureHolder();
-    return true;
+    let released = false;
+    if (holder) {
+      const agent = agents.get(holder);
+      if (agent && now() - agent.turnStartedAt >= maxHoldMs) {
+        setPending(holder, false);
+        holder = null;
+        ensureHolder();
+        released = true;
+      }
+    }
+    // Sub-lanes created via forLane() have their own independent holder/turnStartedAt and would
+    // otherwise never get swept, leaking a stale holder in a claim-scope lane forever even while
+    // the owning tab's top-level lane is swept regularly.
+    for (const lane of lanes.values()) {
+      if (lane.releaseIfStale(maxHoldMs)) released = true;
+    }
+    return released;
   }
 
   function currentHolder(): string | null {

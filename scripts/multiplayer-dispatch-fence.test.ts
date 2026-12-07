@@ -265,3 +265,42 @@ test("an operationId containing a percent sign is accepted consistently by the f
     rmSync(root, { recursive: true, force: true });
   }
 });
+
+test("P1-14: the same agent reconnecting with a different-case handle is not refused as a different agent", async () => {
+  const root = mkdtempSync(join(tmpdir(), "m9r-case-handle-"));
+  const fence = createMultiplayerDispatchFence({ store: createLocalStore(root) });
+  const target = desktopWindowMutationTarget({ pid: 1, windowId: "w1" });
+  try {
+    const first = await fence.begin({ agent: "@Claude", provider: "claude-code", sessionId: "s1", operationId: "op-1", target });
+    assert.equal(first.ok, true);
+    if (first.ok && !first.duplicate) await first.transaction.commit({ status: "applied" });
+    // Same session, same real agent, different letter-casing on the handle: must resolve to the
+    // same scheduler agentId, not collide with it as a distinct agent on the same branch/session.
+    const second = await fence.begin({ agent: "@claude", provider: "claude-code", sessionId: "s1", operationId: "op-2", target });
+    assert.equal(second.ok, true);
+    if (second.ok && !second.duplicate) await second.transaction.commit({ status: "applied" });
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("P1-02: ownership of a target survives a committed action instead of being forgotten after every call", async () => {
+  const root = mkdtempSync(join(tmpdir(), "m9r-ownership-persists-"));
+  const fence = createMultiplayerDispatchFence({ store: createLocalStore(root) });
+  const target = desktopWindowMutationTarget({ pid: 1, windowId: "w1" });
+  try {
+    const first = await fence.begin({ agent: "codex", provider: "codex", sessionId: "s1", operationId: "op-1", target });
+    assert.equal(first.ok, true);
+    if (first.ok && !first.duplicate) await first.transaction.commit({ status: "applied" });
+    // A different agent trying the same still-live target must be refused: forget() must not have
+    // run after the first commit and silently released the first agent's ownership.
+    const intruder = await fence.begin({ agent: "claude", provider: "claude-code", sessionId: "s2", operationId: "op-intruder", target });
+    assert.equal(intruder.ok, false);
+    // The original owner continuing its own sequence of actions on the same target must still work.
+    const second = await fence.begin({ agent: "codex", provider: "codex", sessionId: "s1", operationId: "op-2", target });
+    assert.equal(second.ok, true);
+    if (second.ok && !second.duplicate) await second.transaction.commit({ status: "applied" });
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});

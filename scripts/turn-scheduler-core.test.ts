@@ -165,6 +165,56 @@ test("burst size is clamped to a sane minimum of one", () => {
   assert.equal(result.yielded, true, "a burst of zero must still grant at least one action before yielding");
 });
 
+test("recordAction refreshes turnStartedAt so an ongoing burst is never evicted as stale", () => {
+  let clock = 1_000;
+  const scheduler = createTurnScheduler({ now: () => clock });
+  scheduler.register("codex", { burstSize: 10 });
+  scheduler.register("claude");
+  scheduler.setPending("codex", true);
+  scheduler.setPending("claude", true);
+  assert.equal(scheduler.currentHolder(), "codex");
+  for (let i = 0; i < 9; i += 1) {
+    clock += 4_000; // slower than maxHoldMs would allow if turnStartedAt were never refreshed
+    const result = scheduler.recordAction("codex");
+    assert.equal(result.yielded, false, `codex is still mid-burst at action ${i + 1}`);
+    assert.equal(scheduler.releaseIfStale(5_000), false, "an actively-acting holder is never stale");
+  }
+  assert.equal(scheduler.currentHolder(), "codex", "codex still holds the turn through its whole burst");
+});
+
+test("unregistering an agent before the cursor does not skip or misalign the next agent in rotation", () => {
+  const scheduler = createTurnScheduler();
+  for (const id of ["a", "b", "c", "d"]) {
+    scheduler.register(id);
+    scheduler.setPending(id, true);
+  }
+  assert.equal(scheduler.currentHolder(), "a");
+  scheduler.recordAction("a"); // holder moves to b, cursor now points past b
+  assert.equal(scheduler.currentHolder(), "b");
+  // Remove an agent ahead of the current holder but before the cursor's rotation position.
+  scheduler.unregister("a");
+  scheduler.recordAction("b"); // holder should move to c, not skip to d
+  assert.equal(scheduler.currentHolder(), "c");
+  scheduler.recordAction("c");
+  assert.equal(scheduler.currentHolder(), "d");
+  scheduler.recordAction("d");
+  assert.equal(scheduler.currentHolder(), "b", "rotation wraps correctly after the removal");
+});
+
+test("releaseIfStale sweeps sub-lanes created via forLane too", () => {
+  let clock = 1_000;
+  const scheduler = createTurnScheduler({ now: () => clock });
+  const lane = scheduler.forLane("form:profile");
+  lane.register("a", { burstSize: 10 });
+  lane.register("b");
+  lane.setPending("a", true);
+  lane.setPending("b", true);
+  assert.equal(lane.currentHolder(), "a");
+  clock += 10_000;
+  assert.equal(scheduler.releaseIfStale(5_000), true, "sweeping the parent must also sweep its sub-lanes");
+  assert.equal(lane.currentHolder(), "b", "the stale sub-lane holder was released");
+});
+
 test("one tab scheduler can keep independent claim-scope lanes moving independently", () => {
   const scheduler = createTurnScheduler();
   const profile = scheduler.forLane("form:profile");

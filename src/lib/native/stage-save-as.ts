@@ -65,15 +65,25 @@ function saveControlIdentity(control: SaveAsControl): string | undefined {
   return undefined;
 }
 
-/** Resolve one uniquely identified editable control in the current owned dialog. */
+/**
+ * Resolve one uniquely identified editable control in the current owned
+ * dialog. A real IFileSaveDialog exposes several editable controls (the
+ * breadcrumb/Search box, a navigation ComboBox, the file-name Edit, and the
+ * Save-as-type ComboBox) -- `editable.length === 1` is never true there, so
+ * identity must be matched by automationId/label, not by uniqueness of role
+ * alone.
+ */
 export function findSaveAsNameField<T extends SaveAsControl>(controls: readonly T[]): T | undefined {
   const editable = controls.filter((control) => control.enabled
     && /^(?:edit|combobox)$/i.test(control.role)
     && control.actions?.setValue === true && saveControlIdentity(control) !== undefined);
-  if (editable.length !== 1) return undefined;
-  const identity = saveControlIdentity(editable[0]!);
+  const byAutomationId = editable.filter((control) => control.automationId === "1001" || control.automationId === "FileNameControlHost");
+  const byLabel = editable.filter((control) => normalizeSaveLabel(control.label) === "file name");
+  const candidates = byAutomationId.length === 1 ? byAutomationId : byLabel.length === 1 ? byLabel : editable.length === 1 ? editable : [];
+  if (candidates.length !== 1) return undefined;
+  const identity = saveControlIdentity(candidates[0]!);
   return identity && controls.filter((control) => saveControlIdentity(control) === identity).length === 1
-    ? editable[0] : undefined;
+    ? candidates[0] : undefined;
 }
 
 /** Resolve one explicit Save button, never a coincidental toolbar or menu item. */
@@ -112,17 +122,38 @@ export interface SaveAsConflictDecision {
  * left untouched for a fresh observation.
  */
 export function classifySaveAsConflict(controls: readonly SaveAsControl[], fileName: string, replaceAuthorized: boolean): SaveAsConflictDecision {
-  const text = controls.map((control) => control.label).join(" ").replace(/\s+/g, " ").trim();
-  const namesTarget = containsExactFileName(text, fileName);
-  const asksReplace = /\b(?:already exists|replace|overwrite|do you want to replace)\b/i.test(text);
-  if (!namesTarget || !asksReplace) return { recognized: false, reason: "The conflict dialog did not identify the exact requested file." };
-  const buttonLabels = controls.filter((control) => control.enabled && /^button$/i.test(control.role)
-    && (control.actions?.invoke === true || control.actions?.legacy === true)).map((control) => normalizeSaveLabel(control.label));
+  const buttonControls = controls.filter((control) => control.enabled && /^button$/i.test(control.role)
+    && (control.actions?.invoke === true || control.actions?.legacy === true));
+  const buttonLabels = buttonControls.map((control) => normalizeSaveLabel(control.label));
   const positive = buttonLabels.filter((label) => /^(?:replace|yes|overwrite)$/i.test(label));
   const negative = buttonLabels.filter((label) => /^(?:no|cancel|keep both)$/i.test(label));
-  if (replaceAuthorized && positive.length === 1) return { recognized: true, confirm: true };
-  if (!replaceAuthorized && negative.length === 1) return { recognized: true, dismiss: true, reason: "The existing file was preserved because replacement was not authorized." };
-  return { recognized: true, reason: replaceAuthorized
-    ? "The exact target conflict was recognized, but there is no unique Replace/Yes control."
-    : "The exact target conflict was recognized, but there is no unique safe dismissal control." };
+  // Non-button labels (static text, the folder path shown in the dialog body)
+  // can themselves legitimately contain the word "replace" -- e.g. a target
+  // path like "C:\Projects\replace-logo\out.txt", where \b still matches
+  // "replace" as a standalone word around the hyphen. Only the dialog's own
+  // prompt text (everything that isn't a clickable button) should be scanned
+  // for "asks to replace"; scanning button labels too would also double with
+  // the button-label checks below. And requiring full overwrite phrasing
+  // ("already exists", "overwrite", "want to replace it") rather than a bare
+  // "replace" keeps a path segment from matching at all.
+  const promptText = controls.filter((control) => !buttonControls.includes(control))
+    .map((control) => control.label).join(" ").replace(/\s+/g, " ").trim();
+  const namesTarget = containsExactFileName(promptText, fileName);
+  const asksReplace = /\b(?:already exists|overwrite|want to replace\b|replace it\b)/i.test(promptText);
+  if (namesTarget && asksReplace) {
+    if (replaceAuthorized && positive.length === 1) return { recognized: true, confirm: true };
+    if (!replaceAuthorized && negative.length === 1) return { recognized: true, dismiss: true, reason: "The existing file was preserved because replacement was not authorized." };
+    return { recognized: true, reason: replaceAuthorized
+      ? "The exact target conflict was recognized, but there is no unique Replace/Yes control."
+      : "The exact target conflict was recognized, but there is no unique safe dismissal control." };
+  }
+  // A generic [Yes][No][Cancel] prompt (no exact-filename text at all, e.g. a
+  // locale-specific or reworded Explorer prompt) is still recognizable as an
+  // overwrite conflict by its button shape alone, and still has an
+  // always-safe dismissal: Cancel (preferred, since it aborts outright) or
+  // No, either of which never risks a replace the caller didn't authorize.
+  if (!replaceAuthorized && positive.length === 1 && negative.length > 0) {
+    return { recognized: true, dismiss: true, reason: "The existing file was preserved because replacement was not authorized." };
+  }
+  return { recognized: false, reason: "The conflict dialog did not identify the exact requested file." };
 }

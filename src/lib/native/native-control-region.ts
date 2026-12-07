@@ -1,11 +1,13 @@
 import { createHash } from "node:crypto";
 import type { NativeWindowStructureElement } from "./windows-desktop-stage";
 
-function providerIdentity(element: NativeWindowStructureElement) {
-  return { automationId: element.automationId, role: element.role, className: element.className };
-}
 function canonicalIdentity(element: NativeWindowStructureElement): string {
-  return JSON.stringify(providerIdentity(element));
+  // Once automationId uniqueness within this generation is established below,
+  // it alone is the identity. role/className can change on focus or edit
+  // (e.g. a combo box toggling edit/read-only chrome) without the control
+  // actually becoming a different one; baking them into the hash would split
+  // one live control's lock into two unrelated regions across that mutation.
+  return element.automationId;
 }
 
 /**
@@ -31,20 +33,30 @@ export function sameNativeControlEpoch(observed: NativeWindowStructureElement, c
   // automation names, labels, and tree positions must not veto a same-element
   // re-resolution. Enabled state is checked by the dispatch caller.
   if (observed.runtimeId?.length) return JSON.stringify(observed.runtimeId) === JSON.stringify(current.runtimeId);
-  // Providers without RuntimeId have only weak evidence. Retain the full
-  // semantic/path comparison there and never pretend a mutable label is a
-  // strong identity by itself.
-  return JSON.stringify(observed.path) === JSON.stringify(current.path)
-    && current.role === observed.role && current.className === observed.className
-    && current.automationId === observed.automationId && current.label === observed.label;
+  // Providers without RuntimeId have only weak evidence: a positional
+  // Win32/MSAA path plus role/className. Don't also hard-require the label --
+  // a legitimately mutating accessible name (e.g. on focus or edit) would
+  // otherwise veto an identity that automationId already confirms. Fall back
+  // to the label only when neither side has an automationId to compare.
+  if (JSON.stringify(observed.path) !== JSON.stringify(current.path)
+    || current.role !== observed.role || current.className !== observed.className) return false;
+  if (observed.automationId.trim() && current.automationId.trim()) return observed.automationId === current.automationId;
+  return current.label === observed.label;
 }
 
-/** The nearest exposed document owns the field even when one window hosts several documents. */
+/**
+ * The nearest exposed document owns the field even when one window hosts
+ * several documents. A document-role control is its own nearest ancestor
+ * (e.g. Win11 Notepad's `RichEditD2DPT`, which is simultaneously the
+ * value-editable field and the document) -- excluding the element itself
+ * (`path.length > element.path.length` instead of `>=`) would silently
+ * bypass `verifyDocument` for every such self-document control.
+ */
 export function nativeDocumentAncestor(element: NativeWindowStructureElement,
   elements: Iterable<NativeWindowStructureElement>): NativeWindowStructureElement | undefined {
   let nearest: NativeWindowStructureElement | undefined;
   for (const candidate of elements) {
-    if (candidate.role.toLowerCase() !== "document" || candidate.path.length >= element.path.length
+    if (candidate.role.toLowerCase() !== "document" || candidate.path.length > element.path.length
       || (nearest && candidate.path.length <= nearest.path.length)) continue;
     if (candidate.path.every((segment, index) => element.path[index] === segment)) nearest = candidate;
   }

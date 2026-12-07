@@ -681,6 +681,22 @@ export function createTaskDesktopStageService(input: {
   }
   const observedRegionRevisions = new Map<string, { surfaceId: string; surfaceRevision: number; regions: Map<string, number> }>();
   const observedSurfaceRevisions = new Map<string, Map<string, number>>();
+  // P1-02: the fence now requires the caller's own last-observed whole-surface mutation epoch for
+  // a surface-wide mutation (it no longer echoes its own live value back to itself). Track it the
+  // same way observedSurfaceRevisions tracks the surface epoch.
+  const observedSurfaceMutationRevisions = new Map<string, Map<string, number>>();
+  // P1-02: tracks which agent/session last mutated each (stage, surface) pair, so ownership can be
+  // handed to a genuinely different agent/session taking over the same stage name (e.g. a second
+  // task binding the same shared foreground window) without waiting on an explicit window-close
+  // signal -- while still *not* forgetting ownership on every call from the same agent.
+  const lastTargetOwnerKey = new Map<string, string>();
+  function rememberSurfaceMutationRevision(name: string, surfaceId: string, value: number): void {
+    let revisions = observedSurfaceMutationRevisions.get(name);
+    if (!revisions) { revisions = new Map(); observedSurfaceMutationRevisions.set(name, revisions); }
+    revisions.delete(surfaceId);
+    revisions.set(surfaceId, value);
+    while (revisions.size > 64) revisions.delete(revisions.keys().next().value!);
+  }
   const observedDesktopEpoch = new Map<string, number>();
   const physicalSurfaceId = desktopMutationTarget().surfaceId;
   const activeAgentCursors = new Map<string, { identity: CuaAgentCursorIdentity; taskId: string; primedAt: number }>();
@@ -1278,6 +1294,25 @@ export function createTaskDesktopStageService(input: {
           }
           const observedRevision = expectedMutationRevision ?? observedSurfaceRevisions.get(name)?.get(fenceTarget.surfaceId)
             ?? (mutationRegionId ? observedRegions?.surfaceRevision : undefined);
+          const observedSurfaceMutationRevision = mutationRegionId === undefined
+            ? observedSurfaceMutationRevisions.get(name)?.get(fenceTarget.surfaceId) : undefined;
+          // P1-02: finish() no longer forgets target ownership after every action (see its
+          // comment in multiplayer-dispatch-fence.ts), so a stale owner from a different
+          // agent/session would otherwise block this target forever once this exact stage
+          // name has already mutated it once. The deliberate takeover boundary is a genuinely
+          // different agent/session mutating the same target -- release any prior ownership
+          // right here, once, rather than on every call from the agent that already owns it.
+          if (mutationRegionId === undefined) {
+            // Keyed by the physical target alone, not by this stage's own `name`: ownership
+            // conflicts are arbitrated globally per target (targetIdentityKey), and two different
+            // agent/session pairs attaching the *same* shared foreground window each get their
+            // own distinct stage `name` (see attachmentStage()'s hash) -- a per-name tracking key
+            // would never see the other stage's claim and would never know to forget it.
+            const trackingKey = fenceTarget.surfaceId;
+            const ownerKey = `${normalizeHandle(identity.handle)}\u0000${identity.sessionId}`;
+            if (lastTargetOwnerKey.get(trackingKey) !== ownerKey) input.mutationFence.forgetTarget(fenceTarget);
+            lastTargetOwnerKey.set(trackingKey, ownerKey);
+          }
           const begun = await input.mutationFence.begin({
             agent: identity.handle,
             provider: identity.provider,
@@ -1286,6 +1321,7 @@ export function createTaskDesktopStageService(input: {
             target: fenceTarget,
             ...(observedRevision === undefined ? {} : { expectedMutationRevision: observedRevision }),
             ...(expectedRegionRevision === undefined ? {} : { expectedRegionRevision }),
+            ...(observedSurfaceMutationRevision === undefined ? {} : { expectedSurfaceMutationRevision: observedSurfaceMutationRevision }),
           });
           if (!begun.ok) {
             // A typed pre-dispatch refusal may release the stage claim: no input reached the OS.
@@ -1312,6 +1348,7 @@ export function createTaskDesktopStageService(input: {
           mutationRevision = begun.surfaceRevision;
         } else {
           mutationRevision = input.mutationFence.surfaceRevision(fenceTarget.surfaceId);
+          rememberSurfaceMutationRevision(name, fenceTarget.surfaceId, input.mutationFence.surfaceMutationRevision(fenceTarget.surfaceId));
         }
       }
       const windowSurfaceId = selected && inspected.anchor
@@ -1366,12 +1403,20 @@ export function createTaskDesktopStageService(input: {
         if (fenceTransaction) {
           const committed = await fenceTransaction.commit({ status: "applied" });
           mutationRevision = committed.surfaceRevision;
+          // P1-02: a committed mutation -- whole-surface or region -- always bumps the shared
+          // whole-surface mutation epoch (see scheduler.commit()); remember it so the next
+          // whole-surface mutation on this surface can fence against it instead of re-echoing
+          // the live value.
+          if (mutationSurfaceId !== undefined && committed.surfaceMutationRevision !== undefined) {
+            rememberSurfaceMutationRevision(name, mutationSurfaceId, committed.surfaceMutationRevision);
+          }
           if (committed.status !== "committed") {
             throw new Error("Desktop input may have been sent, but its mutation receipt is unresolved. Capture and inspect the target before another action.");
           }
         } else if (mutationSurfaceId && input.mutationFence
           && effectiveAction.view !== "popup" && (effectiveAction.kind === "capture" || effectiveAction.kind === "read_structure")) {
           mutationRevision = await input.mutationFence.observeSurface(mutationSurfaceId);
+          rememberSurfaceMutationRevision(name, mutationSurfaceId, input.mutationFence.surfaceMutationRevision(mutationSurfaceId));
         }
         const proof = result !== null && typeof result === "object" ? result as Record<string, unknown> : undefined;
         const actionOutcome = proof?.outcome && typeof proof.outcome === "object" ? proof.outcome as Record<string, unknown> : undefined;
@@ -2133,6 +2178,8 @@ export function createTaskDesktopStageService(input: {
     cursorHideFailures.clear();
     observedRegionRevisions.clear();
     observedSurfaceRevisions.clear();
+    observedSurfaceMutationRevisions.clear();
+    lastTargetOwnerKey.clear();
     observedDesktopEpoch.clear();
     try {
       await driver.shutdown();
