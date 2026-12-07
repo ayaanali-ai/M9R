@@ -6,6 +6,7 @@ import test from "node:test";
 import { buildFeed, feedBody, lastTurnState, type Feed, type FeedInput, type SessionProbe } from "../src/lib/native/feed-core";
 import { feedPass, runFeed, writeWebActivity, WEB_ACTIVITY_FILE } from "../src/lib/native/feed-writer";
 import { createLocalStore } from "../src/lib/native/local-store";
+import { createSqliteStateEngine } from "../src/lib/native/local-store-sqlite";
 import type { Task } from "../src/lib/native/inbox-core";
 
 const NOW = new Date("2026-09-20T12:00:00Z");
@@ -67,6 +68,34 @@ test("needs-you lists approvals first, then failed pushes, then answers; lapsed,
   assert.equal(failed.kind === "push_failed" && /m9r-cli sessions/.test(failed.fix), true);
 });
 
+test("a provider-paused task with no approval-core flag still surfaces as needing the owner (T231 regression)", () => {
+  // T231: a background route failed, the provider paused itself and asked
+  // for foreground approval through completion.remainingWork/summary -- not
+  // through approval:"pending" -- and the task silently never reached the
+  // owner because needsYouFrom unconditionally skipped every paused task.
+  const tasks: Task[] = [
+    task({
+      id: "T231", approval: "not_needed",
+      receipt: { state: "paused", attempt: 1, updatedAt: "2026-09-20T11:59:00Z", source: "provider-session", history: [] },
+      completion: {
+        status: "incomplete",
+        remainingWork: ["Owner approval to complete the Notepad entry and verification in foreground, then restore Edge."],
+        summary: "T231 is blocked at the background Notepad edit: the background route supports observation but native text replacement was not dispatched after two fresh-target attempts.",
+        updatedAt: "2026-09-20T11:59:00Z",
+      },
+    }),
+  ];
+  const feed = buildFeed(input({ tasks }), null);
+  assert.deepEqual(feed.needsYou.map((n) => `${n.kind}:${n.taskId}`), ["paused:T231"]);
+  const paused = feed.needsYou[0];
+  assert.equal(paused.kind === "paused" && /background Notepad edit/.test(paused.reason), true);
+  // A paused task with nothing incomplete to report (no completion, or
+  // completion already marked done) still must not surface -- only the
+  // "stuck and needs you" shape should.
+  const notYetDescribed = buildFeed(input({ tasks: [task({ id: "T232", receipt: { state: "paused", attempt: 1, updatedAt: "2026-09-20T11:59:00Z", source: "provider-session", history: [] } })] }), null);
+  assert.deepEqual(notYetDescribed.needsYou, []);
+});
+
 test("secrets and long text never reach the feed", () => {
   const secret = "sk-ant-api03-abcdefghijklmnopqrstuvwxyz0123456789";
   const feed = buildFeed(input({
@@ -122,8 +151,10 @@ test("KNOWN GAP (Package 2): a still-open uncertain delivery re-pings if the fee
 test("the writer writes an atomic feed and preserves corrupt state without inventing an empty roster", async () => {
   const root = mkdtempSync(join(tmpdir(), "m9r-feed-"));
   const store = createLocalStore(root);
-  store.registerEndpoint({ provider: "codex", sessionId: S1, cwd: "C:/p" });
-  store.addTask({ from: "claude", to: "codex", goal: "Review lease.ts", origin: "agent_initiated", idempotencyKey: "a" });
+  try {
+    await store.registerEndpoint({ provider: "codex", sessionId: S1, cwd: "C:/p" });
+    await store.addTask({ from: "claude", to: "codex", goal: "Review lease.ts", origin: "agent_initiated", idempotencyKey: "a" });
+  } finally { store.close(); }
   const deps = { now: () => NOW, claudeSessions: () => [], liveness: async () => ({ [S1]: "live" as const }), readRolloutTail: () => JSON.stringify({ payload: { type: "task_started" } }) };
   const written: Feed[] = [];
   const feed = await runFeed({ root, deps, onWrite: (f) => written.push(f) });
@@ -134,16 +165,20 @@ test("the writer writes an atomic feed and preserves corrupt state without inven
   assert.deepEqual(readdirSync(root).filter((f) => f.includes(".tmp-")), [], "no temp file is left behind");
   assert.equal(await runFeed({ root, deps }), null, "unchanged: no rewrite, so the overlay is not woken");
 
-  writeFileSync(join(root, "state.json"), "{ this is not json", "utf8");
-  await assert.rejects(feedPass(root, deps, {}), /original file was preserved/);
-  assert.equal(readFileSync(join(root, "state.json"), "utf8"), "{ this is not json");
+  const engine = createSqliteStateEngine(root, { busyTimeoutMs: 400 });
+  const invalid = "{ this is not json";
+  try {
+    engine.transact(() => ({ nextRaw: invalid, result: undefined }));
+    await assert.rejects(feedPass(root, deps, {}), /committed row was preserved/);
+    assert.equal(engine.readRaw(), invalid);
+  } finally { engine.close(); }
   assert.ok(JSON.parse(readFileSync(join(root, "feed.json"), "utf8")).version === 1);
 });
 
 test("web activity is persisted as a web surface and never mixed into the native feed", async () => {
   const root = mkdtempSync(join(tmpdir(), "m9r-feed-surfaces-"));
   const store = createLocalStore(root);
-  store.addTask({ from: "claude", to: "codex", goal: "Review lease.ts", origin: "agent_initiated", idempotencyKey: "surface" });
+  await store.addTask({ from: "claude", to: "codex", goal: "Review lease.ts", origin: "agent_initiated", idempotencyKey: "surface" });
   writeWebActivity(root, [{ at: NOW.toISOString(), agent: "codex", provider: "codex-cli", kind: "action", text: "Read the issue" }]);
 
   const native = await feedPass(root, { now: () => NOW }, {});
@@ -166,14 +201,14 @@ test("web activity is persisted as a web surface and never mixed into the native
 test("watch mode picks up a task created by a hook within about a second, then stops when told to", async () => {
   const root = mkdtempSync(join(tmpdir(), "m9r-feed-watch-"));
   const store = createLocalStore(root);
-  store.registerEndpoint({ provider: "codex", sessionId: S1, cwd: "C:/p" });
+  await store.registerEndpoint({ provider: "codex", sessionId: S1, cwd: "C:/p" });
   const controller = new AbortController();
   const seen: Feed[] = [];
   const deps = { liveness: async () => ({ [S1]: "live" as const }), readRolloutTail: () => JSON.stringify({ payload: { type: "task_complete" } }) };
   const done = runFeed({ root, watch: true, pollEveryMs: 50, probeEveryMs: 5000, deps, signal: controller.signal, onWrite: (f) => seen.push(f) });
   await new Promise((r) => setTimeout(r, 300));
   const before = Date.now();
-  store.addTask({ from: "claude", to: "codex", goal: "Review lease.ts", origin: "agent_initiated", idempotencyKey: "w" });
+  await store.addTask({ from: "claude", to: "codex", goal: "Review lease.ts", origin: "agent_initiated", idempotencyKey: "w" });
   while (!seen.some((f) => f.needsYou.length > 0) && Date.now() - before < 3000) await new Promise((r) => setTimeout(r, 25));
   const took = Date.now() - before;
   controller.abort();
@@ -186,13 +221,15 @@ test("watch mode picks up a task created by a hook within about a second, then s
 test("dismiss hides an item from the feed and changes nothing else about the task", async () => {
   const root = mkdtempSync(join(tmpdir(), "m9r-feed-dismiss-"));
   const store = createLocalStore(root, { now: () => NOW });
-  const { task: t } = store.addTask({ from: "claude", to: "codex", goal: "Review", origin: "human_typed", idempotencyKey: "d" });
-  store.setDelivery(t.id, { state: "queued", threadId: S1 });
-  store.setResult(t.id, "Reviewed: fine.");
+  const { task: t } = await store.addTask({ from: "claude", to: "codex", goal: "Review", origin: "human_typed", idempotencyKey: "d" });
+  const identity = await store.issueIdentity("codex", "codex", S1);
+  await store.setDelivery(t.id, { state: "queued", threadId: S1 });
+  await store.markDelivered([t.id], S1);
+  assert.equal((await store.recordTaskResult(identity.token, t.id, "Reviewed: fine.", { status: "completed", remainingWork: [] })).ok, true);
   await feedPass(root, { now: () => NOW }, {});
   assert.equal((JSON.parse(readFileSync(join(root, "feed.json"), "utf8")) as Feed).needsYou.length, 1);
-  assert.equal(store.dismiss([t.id]), 1);
-  assert.equal(store.dismiss([t.id]), 0, "dismissing twice is harmless");
+  assert.equal(await store.dismiss([t.id]), 1);
+  assert.equal(await store.dismiss([t.id]), 0, "dismissing twice is harmless");
   await feedPass(root, { now: () => NOW }, {});
   assert.equal((JSON.parse(readFileSync(join(root, "feed.json"), "utf8")) as Feed).needsYou.length, 0);
   assert.equal(store.getTask(t.id)?.approval, "not_needed");
@@ -218,7 +255,8 @@ test("only one feed watcher may run: a live holder blocks a second, a dead one i
 test("a failed refresh cannot keep reporting the previous working probe", async () => {
   const root = mkdtempSync(join(tmpdir(), "m9r-feed-refresh-"));
   const store = createLocalStore(root);
-  store.registerEndpoint({ provider: "codex", sessionId: S1, cwd: "C:/p" });
+  try { await store.registerEndpoint({ provider: "codex", sessionId: S1, cwd: "C:/p" }); }
+  finally { store.close(); }
   const controller = new AbortController();
   const seen: Feed[] = [];
   let refreshes = 0;
@@ -261,7 +299,7 @@ test("Claude Code sessions come from Claude's own registry: open ones show as op
 
   const root = mkdtempSync(join(tmpdir(), "m9r-claude-feed-"));
   const store = createLocalStore(root);
-  store.registerEndpoint({ provider: "claude-code", sessionId: "old-hook-session", cwd: "C:/old" });
+  await store.registerEndpoint({ provider: "claude-code", sessionId: "old-hook-session", cwd: "C:/old" });
   const feed = await feedPass(root, { now: () => NOW, claudeSessions: () => open, liveness: async () => ({}) }, {}).then(() => null);
   void feed;
   const built = buildFeed(input({

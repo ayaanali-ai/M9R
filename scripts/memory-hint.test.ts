@@ -34,11 +34,11 @@ test("never more than two hints, and never from a malformed index", () => {
   assert.deepEqual(findMemoryHints("relay/lease.ts", "garbage\n- not a line"), []);
 });
 
-test("the UserPromptSubmit hook adds the hint only on a match, and stays silent otherwise", () => {
+test("the UserPromptSubmit hook adds the hint only on a match, and stays silent otherwise", async () => {
   const store = createLocalStore(mkdtempSync(join(tmpdir(), "m9r-hint-")));
   const ctx = { provider: "claude-code", store, readIndex: () => INDEX, pathExists: () => false };
-  const hit = handleHookEvent({ hook_event_name: "UserPromptSubmit", session_id: "s", cwd: "C:/p", prompt: "debug relay/lease.ts please" }, ctx);
+  const hit = await handleHookEvent({ hook_event_name: "UserPromptSubmit", session_id: "s", cwd: "C:/p", prompt: "debug relay/lease.ts please" }, ctx);
   assert.match(hit?.hookSpecificOutput.additionalContext ?? "", /M9R memory:[\s\S]*lease renewal race/);
-  const miss = handleHookEvent({ hook_event_name: "UserPromptSubmit", session_id: "s", cwd: "C:/p", prompt: "what is 2+2" }, ctx);
+  const miss = await handleHookEvent({ hook_event_name: "UserPromptSubmit", session_id: "s", cwd: "C:/p", prompt: "what is 2+2" }, ctx);
   assert.equal(miss, null);
 });

@@ -1,13 +1,13 @@
 /**
  * Small, provider-neutral intent contract for desktop work.
  *
- * This is planning only. It never launches an app or dispatches input. The
- * provider remains free to choose the next observe/action call, while the
- * contract makes the safe universal order explicit and preserves durable
- * no-submit/no-advance boundaries.
+ * This is a safety-contract helper, not a route planner. The provider chooses
+ * which computer-use channel to call from the task and current evidence. This
+ * module only records deterministic commit/advance boundaries and echoes an
+ * explicitly observed target hint.
  */
 export type IntentSurface = "browser" | "app" | "desktop" | "system" | "unknown";
-export type IntentAction = "observe" | "open_app" | "navigate" | "click" | "type" | "select" | "scroll" | "drag" | "system_control" | "answer_in_place" | "unknown";
+export type IntentAction = "observe" | "open_app" | "navigate" | "click" | "type" | "select" | "scroll" | "drag" | "system_control" | "answer_in_place" | "focus" | "window_control" | "browser_tab" | "file" | "menu" | "search" | "unknown";
 export type IntentMode = "explain" | "prepare" | "advance" | "submit";
 
 export interface IntentObservationHint {
@@ -29,13 +29,14 @@ export interface UniversalIntentContract {
   surface: IntentSurface;
   action: IntentAction;
   mode: IntentMode;
-  constraints: { allowAdvance: boolean; allowSubmit: boolean };
+  constraints: { allowAdvance: boolean; allowSubmit: boolean; allowNavigationCommit: boolean };
   confidence: number;
   ambiguity: readonly string[];
   entities: {
     app?: string; query?: string; field?: string; value?: string; control?: string;
     systemControl?: "display_brightness" | "output_audio" | "media" | "microphone";
     systemAction?: "get" | "set" | "increase" | "decrease" | "mute" | "unmute" | "play_pause" | "next" | "previous";
+    windowOperation?: "minimize" | "maximize" | "restore" | "resize" | "move" | "close";
   };
   preferredObservation: "desktop" | "app-window" | "browser-tab";
   plan: readonly UniversalIntentStep[];
@@ -49,14 +50,17 @@ export interface UniversalIntentContract {
   };
 }
 
-const BROWSER_WORDS = /\b(?:browser|chrome|edge|firefox|youtube|website|web\s*page|tab|url|site|google|github)\b/i;
-const APP_WORDS = /\b(?:app|application|program|desktop|notepad|calculator|terminal|powershell|word|excel|powerpoint|claude|codex|opencode|open\s+code|chrome|edge|firefox|discord|spotify)\b/i;
-const SYSTEM_WORDS = /\b(?:brightness|volume|audio|sound|speaker|microphone|mic|mute|unmute|media|play\s*pause|next\s+track|previous\s+track)\b/i;
-// A bare domain ("blinn.edu", "news.ycombinator.com") is just as much a browser/navigate
-// signal as a scheme or a word like "site" -- most real navigation requests name only the
-// domain. Requiring a real letter-led label before the dot keeps this from firing on plain
-// sentences that merely contain a period (e.g. "Open it. Then click Save.").
-const DOMAIN_LIKE = /\bhttps?:\/\/\S+|\bwww\.[a-z0-9-]+\.[a-z]{2,}\b|\b[a-z][a-z0-9-]{1,62}\.(?:com|org|net|edu|gov|io|co|app|dev|ai|us|uk|ca|info|biz)\b/i;
+// A bare domain ("blinn.edu", "news.ycombinator.com", "x.com") is just as much a
+// browser/navigate signal as a scheme or a word like "site" -- most real navigation
+// requests name only the domain. Requiring a real letter-led label before the dot keeps
+// this from firing on plain sentences that merely contain a period (e.g. "Open it. Then
+// click Save."). The TLD suffix is matched generically (2-24 letters) rather than against
+// a fixed allowlist, and the label itself may be a single character ("x.com"), since a
+// finite TLD list and a 2-char-minimum label both silently missed real domains and caused
+// "Open example.com" / "Go to x.com" to be misrouted as a non-navigation submission.
+const DOMAIN_LIKE = /\bhttps?:\/\/\S+|\bwww\.[a-z0-9-]+\.[a-z]{2,}\b|\b[a-z][a-z0-9-]{0,62}\.[a-z]{2,24}\b/i;
+// localhost / bare-IP + optional port is a navigation target even though it has no TLD.
+const LOCAL_HOST_LIKE = /\blocalhost(?::\d{1,5})?\b|\b(?:\d{1,3}\.){3}\d{1,3}(?::\d{1,5})?\b/i;
 
 function clean(value: string): string { return value.trim().replace(/\s+/g, " ").slice(0, 4_000); }
 function firstMatch(value: string, patterns: readonly RegExp[]): string | undefined {
@@ -64,83 +68,81 @@ function firstMatch(value: string, patterns: readonly RegExp[]): string | undefi
   return undefined;
 }
 
-function inferSurface(text: string, hint?: IntentObservationHint): IntentSurface {
-  if (hint?.targetKind === "browser-tab" || hint?.url || BROWSER_WORDS.test(text) || DOMAIN_LIKE.test(text)) return "browser";
-  if (hint?.targetKind === "app-window" || APP_WORDS.test(text)) return "app";
-  if (SYSTEM_WORDS.test(text) && !/\b(?:dictation|voice\s+typing)\b/i.test(text)) return "system";
-  if (hint?.targetKind === "desktop" || /\b(?:screen|desktop|taskbar|start\s+menu|computer)\b/i.test(text)) return "desktop";
-  if (/\b(?:dictation|voice\s+typing)\b/i.test(text)) return "app";
+function inferSurface(_text: string, hint?: IntentObservationHint): IntentSurface {
+  if (hint?.targetKind === "browser-tab") return "browser";
+  if (hint?.targetKind === "app-window") return "app";
+  if (hint?.targetKind === "desktop") return "desktop";
   return "unknown";
 }
 
 function inferSystem(text: string): UniversalIntentContract["entities"] {
   const lower = text.toLowerCase();
+  // Bare "media" matched "social media", "my media library", etc. and claimed the whole
+  // sentence as a media-player control. Require it to actually name a media-control verb
+  // or noun phrase ("play media", "pause media", "next/previous track", "media player"/
+  // "media controls") instead of the bare word.
   const systemControl = /\bbrightness\b/.test(lower) ? "display_brightness"
     : /\b(?:microphone|mic)\b/.test(lower) ? "microphone"
-      : /\b(?:media|play\s*pause|next\s+track|previous\s+track)\b/.test(lower) ? "media"
+      : /\b(?:play|pause)\s*(?:\/|or)?\s*(?:play)?\s*pause\b|\bnext\s+track\b|\bprevious\s+track\b|\bmedia\s+(?:player|controls?)\b|\bplay\s+media\b|\bpause\s+media\b/.test(lower) ? "media"
         : /\b(?:volume|audio|sound|speaker)\b/.test(lower) ? "output_audio" : undefined;
   if (!systemControl) return {};
-  const systemAction = /\b(?:increase|raise|turn\s+up|louder|up)\b/.test(lower) ? "increase"
-    : /\b(?:decrease|lower|turn\s+down|quieter|down)\b/.test(lower) ? "decrease"
-      : /\b(?:mute|silence)\b/.test(lower) ? "mute"
-        : /\bunmute\b/.test(lower) ? "unmute"
+  // Check explicit mute/unmute/set verbs before the vaguer increase/decrease words --
+  // "Scroll up and mute speaker" otherwise matched the bare "up" in "Scroll up" and
+  // reported systemAction "increase" even though "mute" is the actual instruction. Bare
+  // "up"/"down" are dropped entirely in favor of phrases that actually mean volume/
+  // brightness movement ("turn up/down", "louder", "quieter", "raise", "lower").
+  const systemAction = /\b(?:mute|silence)\b/.test(lower) ? "mute"
+    : /\bunmute\b/.test(lower) ? "unmute"
+      : /\b(?:increase|raise|turn\s+up|louder)\b/.test(lower) ? "increase"
+        : /\b(?:decrease|lower|turn\s+down|quieter)\b/.test(lower) ? "decrease"
           : /\b(?:set|change)\b/.test(lower) ? "set"
-            : /\b(?:play|pause|play\s*pause)\b/.test(lower) ? "play_pause"
+            : /\b(?:play|pause)\b/.test(lower) ? "play_pause"
               : /\bnext\b/.test(lower) ? "next" : /\b(?:previous|back)\b/.test(lower) ? "previous" : "get";
   return { systemControl, systemAction };
 }
 
-function inferAction(text: string, surface: IntentSurface, system: UniversalIntentContract["entities"]): IntentAction {
-  const lower = text.toLowerCase();
-  if (system.systemControl) return "system_control";
-  if (/\b(?:dictation|voice\s+typing)\b/.test(lower)) return "click";
-  if (/\b(?:look|show|inspect|see|observe)\s+(?:at\s+)?(?:my\s+)?(?:screen|desktop|current\s+window)|\bwhat(?:'s| is)\s+on\s+my\s+screen\b|\bwhat\s+is\s+open\b/.test(lower)) return "observe";
-  if (/\b(?:go to|navigate|visit|open)\b/.test(lower) && (DOMAIN_LIKE.test(lower) || /\b(?:https?:\/\/|www\.|site|website|page|youtube|github)\b/.test(lower))) return "navigate";
-  if (/\b(?:open|launch|start)\b/.test(lower) && !/\b(?:page|site|url|tab|youtube|github)\b/.test(lower)) return "open_app";
-  if (/\b(?:drag|move)\b/.test(lower)) return "drag";
-  if (/\bscroll\b/.test(lower)) return "scroll";
-  if (/\b(?:answer|respond to)\b/.test(lower)) return "answer_in_place";
-  if (/\b(?:choose|select)\b/.test(lower)) return "select";
-  if (/\b(?:type|enter|write|fill|input)\b/.test(lower)) return "type";
-  if (/\b(?:click|press|toggle|expand|collapse|submit|check|uncheck)\b/.test(lower)) return "click";
-  return surface === "unknown" ? "unknown" : "observe";
-}
-
-function inferMode(text: string, action: IntentAction): UniversalIntentContract["constraints"] & { mode: IntentMode } {
+function inferMode(text: string, navigationCommit: boolean): UniversalIntentContract["constraints"] & { mode: IntentMode } {
   const lower = text.toLowerCase();
   // Allow natural conjunctions such as "do not submit or advance" without
   // treating the second verb as a positive instruction. The bounded window
   // prevents a distant sentence from changing the current intent.
-  const noAdvance = /\b(?:do\s+not|don't|dont|never|without)\b[^.!?]{0,48}\b(?:advance|continue|go\s+to\s+the\s+next|next\s+(?:question|item|page))\b/.test(lower);
-  const noSubmit = /\b(?:do\s+not|don't|dont|never|without)\b[^.!?]{0,48}\b(?:submit|send|post|finish|publish)\b/.test(lower);
-  const submit = /\b(?:submit|send|post|publish|finish(?:\s+and\s+submit)?)\b/.test(lower) && !noSubmit;
-  const advance = /\b(?:advance|continue|next\s+(?:question|item|page)|go\s+to\s+the\s+next)\b/.test(lower) && !noAdvance;
-  const explain = /\b(?:explain|what(?:'s|\s+is)|why|how\s+does|tell\s+me|answer\s+in\s+(?:chat|m9r))\b/.test(lower);
-  const prepare = /\b(?:prepare|draft|fill|type|write|answer|complete)\b/.test(lower);
-  const mode: IntentMode = submit ? "submit" : advance ? "advance" : action === "observe" && !submit && !advance ? "explain" : explain && !prepare ? "explain" : "prepare";
+  // The negation window used to be bounded to 48 chars of the SAME sentence, which still
+  // let an arbitrarily early negation in a long clause fall outside the window and get
+  // ignored, and let a generic word like "post"/"finish" appearing in an unrelated later
+  // clause flip allowSubmit globally. Scope negation to the current sentence only (split on
+  // ./!/?), with no further distance limit inside it, and require submit/send/post/finish/
+  // publish to themselves be the clause actually containing (or immediately following) the
+  // negation -- not merely co-occurring anywhere in the whole text.
+  const clauses = lower.split(/[.!?]+/);
+  const NEGATION = /\b(?:do\s+not|don't|dont|never|without)\b/;
+  const NO_ADVANCE_VERB = /\b(?:advance|continue|go\s+to\s+the\s+next|next\s+(?:question|item|page))\b/;
+  // Bare "finish" ("I need to finish reading this") is not itself a submit signal -- it
+  // used to fire globally from any clause in the text, even one unrelated to the actual
+  // control being acted on. Only "finish and submit" (an explicit compound instruction)
+  // counts; "submit"/"send"/"post"/"publish" alone remain valid triggers.
+  const SUBMIT_VERB = /\b(?:submit|send|post|publish|finish\s+and\s+submit)\b/;
+  let submit = false;
+  let advance = false;
+  for (const clause of clauses) {
+    const negated = NEGATION.test(clause);
+    if (SUBMIT_VERB.test(clause) && !negated) submit = true;
+    if (NO_ADVANCE_VERB.test(clause) && !negated) advance = true;
+  }
+  const explain = /\b(?:explain|what(?:'s|\s+is)|why|how\s+does|tell\s+me|answer\s+in\s+(?:chat|m9r)|look\s+at|inspect|show\s+me|see\s+what)\b/.test(lower);
+  const prepare = /\b(?:prepare|draft|fill|type|write|complete)\b/.test(lower);
+  const mode: IntentMode = submit ? "submit" : advance ? "advance" : explain && !prepare ? "explain" : "prepare";
   // Committing a URL-bar navigation with Enter is not a data submission -- it is the
   // normal way a "navigate" action finishes, on every provider and every surface.
   // The no-submit gate in computer-use-mcp.ts otherwise blocks that Enter keystroke
   // for any task whose text never happened to contain a word like "submit"/"send",
-  // which is every plain "go to <url>" request. Grant it only for that one action,
-  // leaving the submit gate unchanged for every click/key on an actual form or message.
-  const allowSubmit = submit || action === "navigate";
-  return { mode, allowAdvance: advance || submit, allowSubmit };
-}
-
-function planFor(surface: IntentSurface, action: IntentAction): UniversalIntentStep[] {
-  const plan: UniversalIntentStep[] = [{ kind: "bind-foreground", reason: "Bind the actual current foreground surface; never reuse a remembered app target silently." }];
-  if (surface === "browser") plan.push({ kind: "browser-tab-select", reason: "Select the exact existing tab by title or URL before navigating or interacting." });
-  plan.push({ kind: "observe-structure", reason: "Read UI Automation or DOM structure before pixels." });
-  if (action === "open_app") plan.push({ kind: "launch-search", reason: "Use Start/Search when direct launch cannot resolve the app; taskbar is a bounded fallback." });
-  if (["click", "select", "type", "scroll", "drag", "answer_in_place"].includes(action)) {
-    plan.push({ kind: "semantic-target", reason: "Rank enabled controls by role, label, state, and location." });
-    plan.push({ kind: "reobserve", reason: "Reobserve after dropdown, popup, navigation, or virtualized-content mutation." });
-    plan.push({ kind: "coordinate-fallback", reason: "Use bounded window-local pixels only when structure cannot answer." });
-  }
-  if (action === "unknown") plan.push({ kind: "ask", reason: "Ask one concise clarification rather than inventing a target." });
-  else if (action !== "observe") plan.push({ kind: "verify", reason: "Verify the postcondition with fresh observable evidence." });
-  return plan;
+  // which is every plain "go to <url>" request. This exception used to widen the
+  // single shared allowSubmit flag, which also bypassed the separate check for
+  // clicking an actual control labelled submit/send/post/publish/finish/done --
+  // a "go to example.com" task could then click a real Send button later in the
+  // same task with the no-submit gate never catching it. Keep it as its own,
+  // narrower flag so only the Enter/URL-bar-commit checks see it.
+  const allowNavigationCommit = navigationCommit;
+  return { mode, allowAdvance: advance || submit, allowSubmit: submit, allowNavigationCommit };
 }
 
 export function resolveUniversalIntent(rawText: string, hint?: IntentObservationHint): UniversalIntentContract {
@@ -148,22 +150,42 @@ export function resolveUniversalIntent(rawText: string, hint?: IntentObservation
   const normalizedText = clean(rawText);
   const surface = inferSurface(normalizedText, hint);
   const entities = { ...inferSystem(normalizedText),
-    ...(firstMatch(normalizedText, [/\b(?:open|launch|start)\s+(.+?)(?:\s+(?:app|application|program))?(?:\s+and\b|\s+then\b|$)/i]) && surface === "app" ? { app: firstMatch(normalizedText, [/\b(?:open|launch|start)\s+(.+?)(?:\s+(?:app|application|program))?(?:\s+and\b|\s+then\b|$)/i]) } : {}),
+    ...((normalizedText.match(/\b(minimize|maximize|restore|resize|move|close)\b/i)?.[1])
+      ? { windowOperation: normalizedText.match(/\b(minimize|maximize|restore|resize|move|close)\b/i)![1].toLowerCase() as "minimize" | "maximize" | "restore" | "resize" | "move" | "close" } : {}),
+    // Launching an app from the desktop (no existing app-window/browser-tab target yet,
+    // so `surface` is "desktop" or "unknown", not "app") still names the app to open --
+    // restricting this to surface === "app" meant `entities.app` was always undefined for
+    // the single most common case, a cold launch from the desktop.
+    ...(firstMatch(normalizedText, [/\b(?:open|launch|start)\s+(.+?)(?:\s+(?:app|application|program))?(?:\s+and\b|\s+then\b|$)/i]) ? { app: firstMatch(normalizedText, [/\b(?:open|launch|start)\s+(.+?)(?:\s+(?:app|application|program))?(?:\s+and\b|\s+then\b|$)/i]) } : {}),
     ...(firstMatch(normalizedText, [/\b(?:search|look\s+up|find)\s+(?:for\s+)?["“]?(.+?)["”]?(?:\s+on\s+|\s+in\s+|$)/i]) ? { query: firstMatch(normalizedText, [/\b(?:search|look\s+up|find)\s+(?:for\s+)?["“]?(.+?)["”]?(?:\s+on\s+|\s+in\s+|$)/i]) } : {}),
-    ...(hint?.controls?.find((control) => control.enabled !== false && control.label && normalizedText.toLowerCase().includes(control.label.toLowerCase()))?.label ? { control: hint.controls.find((control) => control.enabled !== false && control.label && normalizedText.toLowerCase().includes(control.label.toLowerCase()))?.label } : {}),
+    // A 1-character (or otherwise too-short) UIA label matched via raw `.includes()`
+    // anywhere in the sentence -- e.g. a control labeled "X" matched the "x" in almost
+    // any word. Require a real word-boundary match, and require the label to be long
+    // enough to be a meaningful match (2+ characters).
+    ...(hint?.controls?.find((control) => control.enabled !== false && control.label && control.label.trim().length >= 2
+      && new RegExp(`\\b${control.label.trim().replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\b`, "i").test(normalizedText))?.label
+      ? { control: hint.controls.find((control) => control.enabled !== false && control.label && control.label.trim().length >= 2
+        && new RegExp(`\\b${control.label.trim().replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\b`, "i").test(normalizedText))?.label } : {}),
     ...(/\b(?:dictation|voice\s+typing)\b/i.test(normalizedText) ? { control: "dictation" } : {}),
   };
-  const action = inferAction(normalizedText, surface, entities);
-  const mode = inferMode(normalizedText, action);
+  // "Open example.com" is as much a navigation commit as "Go to example.com" -- require
+  // either an explicit navigation verb (go to/navigate to/visit/open) OR a bare domain-like
+  // token on its own (someone just pasting a URL). localhost/IP:port targets have no TLD at
+  // all and are matched separately.
+  const navigationVerbPresent = /\b(?:go\s+to|navigate\s+to|visit|open)\b/i.test(normalizedText);
+  const navigationTargetPresent = DOMAIN_LIKE.test(normalizedText) || LOCAL_HOST_LIKE.test(normalizedText)
+    || /\b(?:https?:\/\/|www\.|site|website|page)\b/i.test(normalizedText);
+  const navigationCommit = navigationTargetPresent && (navigationVerbPresent || /^https?:\/\//i.test(normalizedText.trim()));
+  const action: IntentAction = "unknown";
+  const mode = inferMode(normalizedText, navigationCommit);
   const ambiguity: string[] = [];
-  if (surface === "unknown") ambiguity.push("The surface is ambiguous; bind foreground and ask if multiple targets match.");
-  if (action === "unknown") ambiguity.push("The requested operation is not a recognized safe computer action.");
-  const preferredObservation = surface === "browser" ? "browser-tab" : surface === "app" ? "app-window" : "desktop";
+  if (surface === "unknown") ambiguity.push("No observed target hint was supplied; the model selects the channel from the request and current evidence.");
+  const preferredObservation = hint?.targetKind ?? "desktop";
   return {
     version: "m9r.intent.v1", rawText, normalizedText, surface, action, mode: mode.mode,
-    constraints: { allowAdvance: mode.allowAdvance, allowSubmit: mode.allowSubmit },
-    confidence: Math.max(0, Math.min(1, 0.45 + (surface !== "unknown" ? 0.2 : 0) + (action !== "unknown" ? 0.2 : 0) - ambiguity.length * 0.1)),
-    ambiguity, entities, preferredObservation, plan: planFor(surface, action),
+    constraints: { allowAdvance: mode.allowAdvance, allowSubmit: mode.allowSubmit, allowNavigationCommit: mode.allowNavigationCommit },
+    confidence: surface === "unknown" ? 0.5 : 1,
+    ambiguity, entities, preferredObservation, plan: [],
     fallbackPolicy: { structureFirst: true, screenshotFallback: true, currentForegroundFirst: true, startSearchBeforeTaskbar: true, boundedReobserveAfterMutation: true, noImplicitForegroundTakeover: true },
   };
 }

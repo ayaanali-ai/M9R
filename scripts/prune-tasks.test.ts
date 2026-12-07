@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -61,6 +61,19 @@ test("a resolved task with an answer is not prunable until the sender has actual
   assert.deepEqual(pruneTasks(tasks, { maxCount: 100, maxAgeMs: DAY, now: NOW }), []);
 });
 
+test("an owner-typed task's result needs no separate 'shown' step to become prunable, unlike an agent-to-agent reply", () => {
+  // Item #22, live 2026-11-13: 165 of 169 real completed tasks in state.json had
+  // never been marked resultShownAt, 134 of them owner-typed ("you" -> agent) and
+  // some over 17 days old -- permanently unprunable under the old rule, since an
+  // owner task has no equivalent "sender reads the reply later" step: the owner
+  // watches it complete live. An agent-initiated delegation still needs the real
+  // read, since its sending agent may genuinely come back for the answer.
+  const ownerTask = task({ id: "T1", from: "you", createdAt: new Date(NOW - 10 * DAY).toISOString(), resultSummary: "done", resultShownAt: undefined });
+  const agentTask = task({ id: "T2", from: "claude", createdAt: new Date(NOW - 10 * DAY).toISOString(), resultSummary: "done", resultShownAt: undefined });
+  const kept = pruneTasks([ownerTask, agentTask], { maxCount: 100, maxAgeMs: DAY, now: NOW });
+  assert.deepEqual(kept.map((t) => t.id), ["T2"], "the owner task is pruned without ever being marked shown; the agent-to-agent reply still waits for a real read");
+});
+
 test("even under budget pressure (too many resolved tasks are still too young to age out), unresolved tasks are never sacrificed to make room, and the most recent resolved ones win the remaining budget", () => {
   const tasks = [
     task({ id: "unresolved", createdAt: new Date(NOW - 1 * DAY).toISOString(), approval: "pending", deliveredAt: undefined }),
@@ -83,8 +96,9 @@ test("a recent task is kept regardless of how small maxCount is, as long as the 
   assert.deepEqual(pruneTasks(tasks, { maxCount: 2000, maxAgeMs: 7 * DAY, now: NOW }).map((t) => t.id), ["T1"]);
 });
 
-test("the local store backpressures new work at capacity without changing task ids or dropping existing work", () => {
+test("the local store backpressures new work at capacity without changing task ids or dropping existing work", async () => {
   const root = mkdtempSync(join(tmpdir(), "m9r-task-capacity-"));
+  let store: ReturnType<typeof createLocalStore> | undefined;
   try {
     const tasks = Array.from({ length: MAX_STORED_TASKS }, (_, index): Task => ({
       id: `T${index + 1}`, seq: index + 1, from: "codex", to: "claude", goal: "still waiting",
@@ -97,22 +111,26 @@ test("the local store backpressures new work at capacity without changing task i
     };
     const statePath = join(root, "state.json");
     writeFileSync(statePath, JSON.stringify(initial));
-    const original = readFileSync(statePath);
-    const store = createLocalStore(root, { now: () => new Date(NOW) });
+    const activeStore = store = createLocalStore(root, { now: () => new Date(NOW) });
+    const revision = activeStore.revision();
+    const original = structuredClone(activeStore.snapshot());
 
-    assert.throws(
-      () => store.addTask({ from: "codex", to: "claude", goal: "new work", origin: "human_typed", idempotencyKey: "overflow" }),
+    await assert.rejects(
+      () => activeStore.addTask({ from: "codex", to: "claude", goal: "new work", origin: "human_typed", idempotencyKey: "overflow" }),
       { name: "LocalTaskCapacityError" },
     );
-    assert.deepEqual(readFileSync(statePath), original, "rejected work must not consume an id, cursor, or rewrite existing state");
+    assert.equal(store.revision(), revision, "rejected work must not commit a new revision");
+    assert.deepEqual(store.snapshot(), original, "rejected work must not drop or change existing state");
     assert.equal(store.getTask(`T${MAX_STORED_TASKS}`)?.goal, "still waiting");
   } finally {
+    store?.close();
     rmSync(root, { recursive: true, force: true });
   }
 });
 
-test("adding work contracts a 3,000-task file while retaining pending and unread user work", () => {
+test("adding work contracts a 3,000-task file while retaining pending and unread user work", async () => {
   const root = mkdtempSync(join(tmpdir(), "m9r-task-growth-"));
+  let store: ReturnType<typeof createLocalStore> | undefined;
   try {
     const tasks = Array.from({ length: 3000 }, (_, index): Task => task({
       id: `T${index + 1}`,
@@ -134,12 +152,12 @@ test("adding work contracts a 3,000-task file while retaining pending and unread
     };
     const statePath = join(root, "state.json");
     writeFileSync(statePath, JSON.stringify(initial));
-    const beforeBytes = readFileSync(statePath).byteLength;
-    const store = createLocalStore(root, { now: () => new Date(NOW) });
+    store = createLocalStore(root, { now: () => new Date(NOW) });
+    const beforeBytes = Buffer.byteLength(JSON.stringify(store.tasksFor("claude")));
 
-    const added = store.addTask({ from: "codex", to: "claude", goal: "new room task", origin: "human_typed", idempotencyKey: "new-room-task" });
-    const afterBytes = readFileSync(statePath).byteLength;
+    const added = await store.addTask({ from: "codex", to: "claude", goal: "new room task", origin: "human_typed", idempotencyKey: "new-room-task" });
     const retained = store.tasksFor("claude");
+    const afterBytes = Buffer.byteLength(JSON.stringify(retained));
     assert.ok(beforeBytes > 800_000, `fixture should exercise a large full-state rewrite (${beforeBytes} bytes)`);
     assert.ok(afterBytes < beforeBytes, `${beforeBytes} bytes should contract after pruning to ${afterBytes} bytes`);
     assert.equal(retained.length, MAX_STORED_TASKS);
@@ -147,6 +165,7 @@ test("adding work contracts a 3,000-task file while retaining pending and unread
     assert.ok(retained.some((item) => item.id === "T2"), "unread result remains stored");
     assert.ok(retained.some((item) => item.id === added.task.id), "new work is stored");
   } finally {
+    store?.close();
     rmSync(root, { recursive: true, force: true });
   }
 });

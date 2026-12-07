@@ -31,10 +31,10 @@ import type { DeliveryDeps } from "./codex-delivery";
 import { renameStateFile } from "./atomic-file";
 import { DEFAULT_CLOUD_URL, clearCloudConfig, cloudUrlProblem, loadCloudConfig, pullCloudNotes, pushCloudNote, saveCloudConfig } from "./cloud-memory";
 import { requestOwnerPipe } from "./owner-pipe";
-import { ownerPipePath } from "./web-broker-paths";
+import { brokerKeyPath, ownerPipePath } from "./web-broker-paths";
 import { canQueue, isWindowsSystemCwd, normCwd } from "./codex-delivery-core";
-import { isHumanContext, isProtectedAction } from "./approval-core";
-import { runAllow, runDecision, runLink, runPurgeStaleApprovals, runRevoke, runRules, runSessions, runSessionsJson, runTasks, runUnlink } from "./approval-commands";
+import { isAgentContext, isHumanContext, isProtectedAction } from "./approval-core";
+import { runAllow, runDecision, runLink, runObservationStats, runPurgeStaleApprovals, runReconnectProvider, runRevoke, runRules, runSessions, runSessionsJson, runTaskLog, runTasks, runUndoTask, runUnlink } from "./approval-commands";
 import { acquireFeedLock, feedPath, runFeed } from "./feed-writer";
 import { USER_STEPS } from "./onboarding-steps";
 import { readRuntimeBuildId, readRuntimeBuildIdentity, type RuntimeBuildIdentity } from "./runtime-build-identity";
@@ -261,16 +261,20 @@ function runtimePlan(io: NativeIo): { needed: boolean; sourceDir: string; target
   return { needed: false, sourceDir: "", targetDir, missingSource: [] };
 }
 
+const RETRYABLE_RUNTIME_REPLACE_CODES = new Set(["EPERM", "EBUSY", "EACCES"]);
+
 function replaceRuntimeFile(from: string, to: string): string[] {
   if (sameFile(from, to)) return [];
   const staged = `${to}.m9r-new-${process.pid}-${randomUUID()}`;
+  let lastError: unknown;
   try {
     copyFileSync(from, staged);
     // Windows Defender and the shell can briefly retain a just-stopped image
-    // handle. Retry the same stable-path replacement for a bounded window;
-    // never rename the old executable aside or create a retired sibling.
+    // handle (EPERM), and either can also momentarily hold the file open for
+    // a scan or an antivirus write-lock (EBUSY/EACCES). Retry the same
+    // stable-path replacement for a bounded window across all three; never
+    // rename the old executable aside or create a retired sibling.
     const attempts = process.platform === "win32" ? 24 : 1;
-    let lastError: unknown;
     for (let attempt = 1; attempt <= attempts; attempt += 1) {
       try {
         renameSync(staged, to);
@@ -278,7 +282,7 @@ function replaceRuntimeFile(from: string, to: string): string[] {
       } catch (replaceError) {
         lastError = replaceError;
         const retryable = process.platform === "win32"
-          && (replaceError as NodeJS.ErrnoException)?.code === "EPERM";
+          && RETRYABLE_RUNTIME_REPLACE_CODES.has((replaceError as NodeJS.ErrnoException)?.code ?? "");
         if (!retryable || attempt === attempts) break;
         awaitDelay(250 * Math.min(attempt, 8));
       }
@@ -288,7 +292,9 @@ function replaceRuntimeFile(from: string, to: string): string[] {
     }
     throw lastError;
   } finally {
-    rmSync(staged, { force: true });
+    // Cleanup failure (the staged copy is itself transiently locked) must never mask
+    // the real error that already explains why replacement failed.
+    try { rmSync(staged, { force: true }); } catch { /* best-effort; a later run's own copyFileSync overwrites it */ }
   }
 }
 
@@ -703,7 +709,7 @@ export async function runSetup(io: NativeIo, flags: { yes?: boolean; dryRun?: bo
     return 1;
   }
   writeFileSync(p.manifest, JSON.stringify(manifest, null, 2) + "\n", "utf8");
-  createLocalStore(p.m9r); // make sure the local store folder exists
+  mkdirSync(p.m9r, { recursive: true }); // setup only needs the store directory, not a writable DB connection
   // Runtime startup is owned by the installer/scheduled broker task. Setup
   // never starts a second feed or hook process.
   io.out("Done.");
@@ -719,7 +725,19 @@ function printOpenSteps(io: NativeIo): void {
 export async function runUninstall(io: NativeIo, flags: { yes?: boolean; purge?: boolean }): Promise<number> {
   const p = nativePaths(io);
   const manifest = readManifest(p.manifest);
-  if (!manifest || manifest.entries.length === 0) { io.out("Nothing to uninstall: M9R has not set anything up here."); return 0; }
+  // A standalone runtime install can legitimately have no profile/config
+  // entries: the installer owns only the engine image (and possibly its
+  // autostart/broker records). Treat the runtime manifest as setup state too;
+  // otherwise uninstall would report success while leaving m9r-engine.exe
+  // and all of its companions in place.
+  const hasManagedState = Boolean(manifest && (
+    manifest.entries.length > 0
+    || (manifest.runtimeFiles?.length ?? 0) > 0
+    || manifest.autostart === true
+    || manifest.brokerAutostart === true
+    || manifest.activeRuntime
+  ));
+  if (!manifest || !hasManagedState) { io.out("Nothing to uninstall: M9R has not set anything up here."); return 0; }
   io.out("M9R uninstall will:");
   for (const e of manifest.entries) io.out(`  - ${e.existedBefore ? "restore or clean" : "remove"} ${e.path}`);
   if (flags.purge) io.out(`  - delete the local M9R data in ${p.m9r}`);
@@ -812,7 +830,7 @@ export async function runSend(io: NativeIo, input: { to: string; text: string; f
         && !isWindowsSystemCwd(configured.projectRoot)) taskCwd = configured.projectRoot;
     } catch { /* no owner-configured project: keep the existing unscoped route */ }
   }
-  const { task, created } = store.addTask({ from: input.from ?? (human ? "you" : "agent"), to: handleForProvider(to), goal: input.text, origin: human ? "human_typed" : "agent_initiated", ...(taskCwd ? { cwd: taskCwd } : {}), idempotencyKey: input.key ?? randomUUID() });
+  const { task, created } = await store.addTask({ from: input.from ?? (human ? "you" : "agent"), to: handleForProvider(to), goal: input.text, origin: human ? "human_typed" : "agent_initiated", ...(taskCwd ? { cwd: taskCwd } : {}), idempotencyKey: input.key ?? randomUUID() });
   if (task.approval === "pending") {
     io.out(`Task ${task.id} to @${task.to} is waiting for the user's approval; nothing was delivered.`);
     io.out(`Tell the user to run: m9r-cli approve ${task.id}${isProtectedAction(task.goal) ? "  (it looks like a protected action, so a standing rule would not cover it)" : ""}`);
@@ -822,7 +840,7 @@ export async function runSend(io: NativeIo, input: { to: string; text: string; f
   // pump. It is written at task creation time, so enabling a new adapter can
   // never resurrect an older task that predates that hand-off.
   if (created && canQueue(task)) {
-    store.setDelivery(task.id, { state: "deferred" });
+    await store.setDelivery(task.id, { state: "deferred" });
   }
   const ownerTask = created && task.origin === "human_typed" && task.from === "you";
   const ownerPipe = ownerTask ? ownerPipePath(nativePaths(io).m9r) : undefined;
@@ -880,8 +898,16 @@ export async function runSend(io: NativeIo, input: { to: string; text: string; f
 type DesktopPillOwnerResponse = { ok: boolean; error?: string };
 
 async function runDesktopPillOwnerRequest(io: NativeIo, path: string, body: Record<string, unknown>, label: string): Promise<number> {
+  let ownerKey: string;
+  try {
+    ownerKey = readFileSync(brokerKeyPath(nativePaths(io).m9r), "utf8").trim();
+    if (!ownerKey) throw new Error("missing owner credential");
+  } catch {
+    io.err("The desktop pill owner credential is unavailable; no owner mutation was sent.");
+    return 1;
+  }
   const result = await requestOwnerPipe<DesktopPillOwnerResponse>(ownerPipePath(nativePaths(io).m9r), {
-    method: "POST", path, body,
+    method: "POST", path, body, ownerKey,
   }, 15_000);
   if (!result) {
     io.err(`The M9R owner broker did not answer the desktop pill ${label}; no browser or inbox fallback was used.`);
@@ -896,12 +922,14 @@ async function runDesktopPillOwnerRequest(io: NativeIo, path: string, body: Reco
 }
 
 /** Route a desktop-pill message directly to the owner broker's UI bridge. */
-export function runPillSend(io: NativeIo, text: string): Promise<number> {
+export function runPillSend(io: NativeIo, text: string, recipients?: readonly string[]): Promise<number> {
   const message = text.trim();
   if (!message) { io.err("The desktop pill message is empty."); return Promise.resolve(1); }
   // Keep retries idempotent at the owner boundary. The id is transport-only;
   // it is never rendered, added to an M9R task, or sent to the provider.
-  return runDesktopPillOwnerRequest(io, "/web/ui/command", { text: message, context: {}, requestId: randomUUID() }, "message");
+  return runDesktopPillOwnerRequest(io, "/web/ui/command", {
+    text: message, context: {}, requestId: randomUUID(), ...(recipients?.length ? { recipients } : {}),
+  }, "message");
 }
 
 export function runPillDecision(io: NativeIo, approvalId: string, decision: string): Promise<number> {
@@ -978,6 +1006,23 @@ export function printNativeStatus(io: NativeIo): void {
  * Saves a fact or decision to the shared project memory that every agent reads at session start (the same store `m9r_note`
  * writes). The room is the folder the broker was set up for, so a note saved from the desktop pill lands where the agents look.
  */
+export async function runLatency(io: NativeIo): Promise<number> {
+  const root = nativePaths(io).m9r;
+  const response = await requestOwnerPipe<{ ok?: boolean; summary?: { sampleCount: number; phases: Record<string, { count: number; avgMs: number; maxMs: number; budgetMs: number; exceededCount: number }> }; error?: string }>(
+    ownerPipePath(root), { method: "GET", path: "/web/diagnostics/latency" }, 2_000);
+  if (!response || !response.ok || !response.summary) {
+    io.err(response?.error ?? "Could not reach the M9R broker for latency diagnostics.");
+    return 1;
+  }
+  const { sampleCount, phases } = response.summary;
+  if (sampleCount === 0) { io.out("No computer-use actions recorded yet in this broker run."); return 0; }
+  io.out(`Computer-use latency over ${sampleCount} recorded action(s):`);
+  for (const [phase, stats] of Object.entries(phases)) {
+    io.out(`  ${phase}: avg ${stats.avgMs}ms, max ${stats.maxMs}ms (budget ${stats.budgetMs}ms), exceeded ${stats.exceededCount}/${stats.count}`);
+  }
+  return 0;
+}
+
 export async function runNote(io: NativeIo, text: string): Promise<number> {
   const note = text.trim();
   if (!note) { io.err("Say what to remember: m9r note \"the staging URL is ...\""); return 1; }
@@ -987,7 +1032,7 @@ export async function runNote(io: NativeIo, text: string): Promise<number> {
   if (!folder) {
     try { folder = (JSON.parse(readFileSync(join(root, "broker-autostart.json"), "utf8").replace(/^﻿/, "")) as { projectRoot?: string }).projectRoot; } catch { /* no marker: fall back to the folder the command ran in */ }
   }
-  const result = createPageNotesStore(root).append({ room: projectRoomId(folder || io.cwd || process.cwd()), agent: "you", text: note, source: "agent" });
+  const result = await createPageNotesStore(root).append({ room: projectRoomId(folder || io.cwd || process.cwd()), agent: "you", text: note, source: "agent" });
   if (!result.ok) { io.err(result.error); return 1; }
   const sent = await pushCloudNote(root, note);
   io.out(sent.ok ? "Saved to shared memory and to your team's dashboard." : loadCloudConfig(root) ? `Saved here. The dashboard copy did not go through: ${sent.error}.` : "Saved to shared memory.");
@@ -1063,11 +1108,19 @@ export async function runNativeCommand(command: string, rest: string[], io: Nati
   }
   if (command === "uninstall") return runUninstall(io, { yes: has("--yes", "-y"), purge: has("--purge") });
   if (command === "note") return runNote(io, positionals.join(" "));
+  if (command === "latency") return runLatency(io);
   if (command === "cloud") return runCloud(io, positionals, value("--url"));
   if (command === "send") return runSend(io, { to: positionals[0] ?? "", text: positionals.slice(1).join(" "), from: value("--from"), key: value("--key"), session: value("--session") });
   if (command === "pill-send") return runPillSend(io, rest.join(" "));
+  if (command === "pill-send-to") return runPillSend(io, rest.slice(1).join(" "), (rest[0] ?? "").split(","));
   if (command === "pill-decide") return runPillDecision(io, rest[0] ?? "", rest[1] ?? "");
   if (command === "pill-note") return runPillNote(io, rest.join(" "));
+  if (command === "pill-work-mode") {
+    if (isAgentContext(io.env)) { io.err("Only the owner can change the work mode."); return 1; }
+    const mode = positionals[0];
+    if (mode !== "working" && mode !== "agents-free") { io.err("Choose working or agents-free."); return 1; }
+    return runDesktopPillOwnerRequest(io, "/web/ui/work-mode", { mode }, "work mode");
+  }
   if (command === "pill-model") return runPillModel(io, positionals[0] ?? "", positionals[1], positionals[2]);
   const root = nativePaths(io).m9r;
   if (command === "feed") {
@@ -1119,9 +1172,13 @@ export async function runNativeCommand(command: string, rest: string[], io: Nati
   }
   if (command === "dismiss") { const n = createLocalStore(root).dismiss(positionals.map((p) => p.toUpperCase())); io.out(n ? `Cleared ${n} from the overlay list.` : "Nothing to clear."); return 0; }
   if (command === "tasks") return runTasks(io, root);
+  if (command === "task-log") return runTaskLog(io, root, positionals[0]);
+  if (command === "observation-stats") return runObservationStats(io, root);
   if (command === "sessions") return runSessions(io, root, positionals[0]);
   if (command === "sessions-json") return runSessionsJson(io, root, positionals[0]);
   if (command === "approvals" && positionals[0] === "purge") return runPurgeStaleApprovals(io, root, has("--apply"));
+  if (command === "undo") return runUndoTask(io, root, positionals[0], has("--apply"), has("--yes", "-y"));
+  if (command === "reconnect") return runReconnectProvider(io, positionals[0]);
   if (command === "link") return runLink(io, root, value("--from-handle"), value("--from-session"), value("--to-handle"), value("--to-session"));
   if (command === "unlink") return runUnlink(io, root, positionals[0]);
   if (command === "approve" || command === "deny") return runDecision(io, root, command === "approve" ? "approved" : "denied", positionals[0], has("--yes", "-y"));

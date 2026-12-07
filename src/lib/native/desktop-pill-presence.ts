@@ -1,11 +1,11 @@
 /**
- * The desktop pill writes a small heartbeat file while it is running and visible; the web broker reads it and tells the
- * in-page pill, so the owner sees one pill, not two. Everything is local and unauthenticated on purpose: the worst a
- * stray writer can do is hide the in-page pill, which the owner can bring back with the message shortcut.
+ * The desktop pill publishes its background heartbeat, native window state,
+ * and renderer progress. Only a freshly rendered visible surface suppresses
+ * another pill.
  */
 import { appendFileSync, existsSync, readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
-import { execFileSync, spawn } from "node:child_process";
+import { execFile, spawn } from "node:child_process";
 import { readRuntimeBuildIdentity } from "./runtime-build-identity";
 
 export const DESKTOP_PILL_FILE = "pill-desktop.json";
@@ -16,17 +16,32 @@ export function desktopPillHeartbeatPath(root: string): string {
   return join(root, DESKTOP_PILL_FILE);
 }
 
-/** True only for a fresh heartbeat that says the pill is visible. Anything malformed counts as "not running". */
-export function desktopPillRunning(text: string | null | undefined, nowMs: number, maxAgeMs = DESKTOP_PILL_MAX_AGE_MS): boolean {
-  if (!text) return false;
+type PulseStatus = "missing" | "fresh" | "stale";
+
+export function desktopPillReadiness(text: string | null | undefined, nowMs: number, maxAgeMs = DESKTOP_PILL_MAX_AGE_MS) {
+  let beat: Record<string, unknown> = {};
   try {
-    const beat = JSON.parse(text) as { at?: unknown; visible?: unknown };
-    if (typeof beat.at !== "number" || !Number.isFinite(beat.at) || beat.visible !== true) return false;
-    const age = nowMs - beat.at;
-    return age >= -2_000 && age <= maxAgeMs;
-  } catch {
-    return false;
-  }
+    const value: unknown = text ? JSON.parse(text) : null;
+    if (value && typeof value === "object" && !Array.isArray(value)) beat = value as Record<string, unknown>;
+  } catch { /* A missing or malformed heartbeat carries no readiness evidence. */ }
+  const pulse = (value: unknown): PulseStatus => {
+    if (typeof value !== "number" || !Number.isFinite(value) || value <= 0) return "missing";
+    const age = nowMs - value;
+    return age >= -2_000 && age <= maxAgeMs ? "fresh" : "stale";
+  };
+  const pid = typeof beat.pid === "number" && Number.isSafeInteger(beat.pid) && beat.pid > 0 ? beat.pid : undefined;
+  const heartbeat = pulse(beat.at);
+  const uiPulse = pulse(beat.uiAt);
+  const rendererPulse = pulse(beat.rendererAt);
+  const framePulse = pulse(beat.frameAt);
+  const window = uiPulse !== "fresh" ? "unknown" : beat.windowVisible === true ? "visible" : beat.windowVisible === false ? "hidden" : "unknown";
+  const visible = heartbeat === "fresh" && window === "visible" && rendererPulse === "fresh" && framePulse === "fresh";
+  const ready = heartbeat === "fresh" && (window === "hidden" || visible);
+  return { pid, heartbeat, uiPulse, rendererPulse, framePulse, window, ready, visible };
+}
+
+export function desktopPillRunning(text: string | null | undefined, nowMs: number, maxAgeMs = DESKTOP_PILL_MAX_AGE_MS): boolean {
+  return desktopPillReadiness(text, nowMs, maxAgeMs).visible;
 }
 
 export function readDesktopPillRunning(root: string, nowMs = Date.now()): boolean {
@@ -52,7 +67,7 @@ export function classifyOverlayProcesses(text: string, canonicalPath: string): "
  * Launch only the installed canonical overlay. Unknown process identity and other
  * generations fail closed and are recorded instead of silently looking successful.
  */
-export function launchDesktopOverlayIfNeeded(root: string): "running" | "pending" | "failed" | "unsupported" {
+export async function launchDesktopOverlayIfNeeded(root: string, canceled: () => boolean = () => false): Promise<"running" | "pending" | "launched" | "failed" | "unsupported"> {
   if (process.platform !== "win32") return "unsupported";
   const exe = join(root, "bin", "m9r-overlay.exe");
   const report = (state: string, detail?: string) => {
@@ -64,35 +79,103 @@ export function launchDesktopOverlayIfNeeded(root: string): "running" | "pending
     if (!existsSync(exe)) throw new Error("Canonical overlay is missing");
     const identity = readRuntimeBuildIdentity(exe);
     if (identity.status !== "verified") throw new Error(`Canonical overlay integrity is not verified: ${identity.status}`);
-    const output = execFileSync("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command",
-      "@(Get-CimInstance Win32_Process -Filter \"Name='m9r-overlay.exe'\" -ErrorAction Stop | Select-Object ExecutablePath) | ConvertTo-Json -Compress"],
-    { encoding: "utf8", windowsHide: true, timeout: 5_000 });
+    const output = await new Promise<string>((resolveOutput, reject) => {
+      execFile("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command",
+        "@(Get-CimInstance Win32_Process -Filter \"Name='m9r-overlay.exe'\" -ErrorAction Stop | Select-Object ExecutablePath) | ConvertTo-Json -Compress"],
+      { encoding: "utf8", windowsHide: true, timeout: 2_000, maxBuffer: 64 * 1024 },
+      (error, stdout) => error ? reject(error) : resolveOutput(stdout));
+    });
+    if (canceled()) return "pending";
     const state = classifyOverlayProcesses(output.trim() || "[]", exe);
     if (state === "conflict") throw new Error("Another overlay generation is running; canonical startup was not attempted");
-    if (state === "running") { report(state); return "running"; }
+    if (state === "running") {
+      let text: string | null = null;
+      try { text = readFileSync(desktopPillHeartbeatPath(root), "utf8"); } catch { /* startup may not have published a heartbeat yet */ }
+      const readiness = desktopPillReadiness(text, Date.now());
+      if (readiness.ready) { report(state); return "running"; }
+      report("pending", `Canonical overlay is awaiting readiness (heartbeat ${readiness.heartbeat}, UI ${readiness.uiPulse}, renderer ${readiness.rendererPulse}, frame ${readiness.framePulse}, window ${readiness.window})`);
+      return "pending";
+    }
     const child = spawn(exe, [], { detached: true, stdio: "ignore", windowsHide: false, cwd: join(root, "bin") });
     child.once("error", (error) => report("failed", error.message));
     child.unref();
     report("pending");
-    return "pending";
+    return "launched";
   } catch (error) {
     report("failed", error instanceof Error ? error.message : String(error));
     return "failed";
   }
 }
 
-/** Retry only during startup, so intentionally quitting the pill stays respected. */
+/**
+ * Start the pill and keep supervising its liveness. A clean user close removes
+ * the heartbeat; a Windows AppHang close leaves a stale heartbeat behind, so
+ * that case is eligible for a verified relaunch even after broker startup.
+ */
 export function startDesktopOverlay(root: string): () => void {
-  let attempts = 0;
+  let stopped = false;
   let timer: ReturnType<typeof setTimeout> | undefined;
-  const attempt = () => {
-    attempts += 1;
-    const state = launchDesktopOverlayIfNeeded(root);
-    if ((state === "failed" || state === "pending") && attempts < 4) {
-      timer = setTimeout(attempt, 10_000);
-      timer.unref();
-    }
+  let seenHeartbeat = false;
+  let intentionalClose = false;
+  let failureDelayMs = 10_000;
+  let circuitLogged = false;
+  const launchAttempts: number[] = [];
+  const retryWindowMs = 10 * 60_000;
+  const maxLaunchesPerWindow = 3;
+
+  const schedule = (delayMs = 10_000) => {
+    if (stopped) return;
+    timer = setTimeout(() => { void attempt(); }, delayMs);
+    timer.unref();
   };
-  attempt();
-  return () => { if (timer) clearTimeout(timer); };
+
+  const attempt = async () => {
+    if (stopped) return;
+    let heartbeat: string | null = null;
+    try { heartbeat = readFileSync(desktopPillHeartbeatPath(root), "utf8"); } catch { /* no live pulse file */ }
+    if (heartbeat) {
+      seenHeartbeat = true;
+      intentionalClose = false;
+      const readiness = desktopPillReadiness(heartbeat, Date.now());
+      if (readiness.ready || readiness.heartbeat === "fresh") {
+        if (readiness.ready) failureDelayMs = 10_000;
+        schedule();
+        return;
+      }
+    }
+    // shutdown_pill removes this exact heartbeat before exiting. Keep watching
+    // so a later user launch can be supervised, but never undo their close.
+    if (!heartbeat && seenHeartbeat) intentionalClose = true;
+    if (intentionalClose || stopped) { schedule(); return; }
+
+    const now = Date.now();
+    while (launchAttempts.length && now - launchAttempts[0]! >= retryWindowMs) launchAttempts.shift();
+    if (launchAttempts.length >= maxLaunchesPerWindow) {
+      if (!circuitLogged) {
+        process.stderr.write(`[overlay-supervisor] ${JSON.stringify({ outcome: "launch-circuit-open", attempts: launchAttempts.length })}\n`);
+        circuitLogged = true;
+      }
+      schedule(retryWindowMs - (now - launchAttempts[0]!));
+      return;
+    }
+
+    const state = await launchDesktopOverlayIfNeeded(root, () => stopped);
+    if (stopped) return;
+    if (state === "launched") {
+      launchAttempts.push(now);
+      circuitLogged = false;
+      failureDelayMs = 10_000;
+    } else if (state === "failed") {
+      failureDelayMs = Math.min(60_000, failureDelayMs * 2);
+    } else if (state === "running") {
+      seenHeartbeat = true;
+      failureDelayMs = 10_000;
+    }
+    // A stale heartbeat plus an absent process is relaunched here. A process
+    // still initializing or being recovered is left alone by the exact-path
+    // process check in launchDesktopOverlayIfNeeded.
+    schedule(failureDelayMs);
+  };
+  void attempt();
+  return () => { stopped = true; if (timer) clearTimeout(timer); };
 }

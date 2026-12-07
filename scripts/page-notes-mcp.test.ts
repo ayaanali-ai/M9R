@@ -12,7 +12,7 @@ test("m9r_note binds notes to the verified caller and supports append, list, exp
   const root = mkdtempSync(join(tmpdir(), "m9r-page-notes-mcp-"));
   try {
     const local = createLocalStore(root);
-    const codex = local.issueIdentity("codex", "codex", "session-codex");
+    const codex = await local.issueIdentity("codex", "codex", "session-codex");
     const server = createM9rMcpServer({ store: local });
     const tool = (server as unknown as ToolServer)._registeredTools.m9r_note;
     assert.ok(tool, "m9r_note is registered");
@@ -42,7 +42,7 @@ test("m9r_note refuses invalid identity and missing append fields", async () => 
     const tool = (server as unknown as ToolServer)._registeredTools.m9r_note;
     assert.ok(tool);
     await assert.rejects(tool.handler({ token: "invalid", action: "list", room: "repo" }), /token is malformed/);
-    const response = await tool.handler({ token: createLocalStore(root).issueIdentity("codex", "codex", "s").token, action: "append", room: "repo" });
+    const response = await tool.handler({ token: (await createLocalStore(root).issueIdentity("codex", "codex", "s")).token, action: "append", room: "repo" });
     assert.equal(response.isError, true);
     assert.match(response.content[0].text, /text and source are required/);
   } finally {
@@ -54,8 +54,8 @@ test("m9r_note shares durable room memory across agent identities without requir
   const root = mkdtempSync(join(tmpdir(), "m9r-shared-memory-mcp-"));
   try {
     const local = createLocalStore(root);
-    const codex = local.issueIdentity("codex", "codex", "web-codex-one");
-    const opencode = local.issueIdentity("opencode", "opencode", "web-opencode-one");
+    const codex = await local.issueIdentity("codex", "codex", "web-codex-one");
+    const opencode = await local.issueIdentity("opencode", "opencode", "web-opencode-one");
     const server = createM9rMcpServer({ store: local });
     const tool = (server as unknown as ToolServer)._registeredTools.m9r_note;
     assert.ok(tool);

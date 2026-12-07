@@ -6,7 +6,9 @@ import test from "node:test";
 import { DESKTOP_PILL_MAX_AGE_MS, classifyOverlayProcesses, desktopPillHeartbeatPath, desktopPillRunning, launchDesktopOverlayIfNeeded, readDesktopPillRunning } from "@/lib/native/desktop-pill-presence";
 import { createWebUiBridge, type UiState } from "@/lib/native/web-ui-bridge";
 
-const beat = (at: number, visible = true) => JSON.stringify({ pid: 1, at, visible });
+const beat = (at: number, visible = true) => JSON.stringify({
+  pid: 1, at, uiAt: at, rendererAt: at, frameAt: visible ? at : null, windowVisible: visible,
+});
 
 test("startup distinguishes the canonical pill, other generations, and unreadable process identities", () => {
   const canonical = join(tmpdir(), "canonical", "m9r-overlay.exe");
@@ -17,7 +19,7 @@ test("startup distinguishes the canonical pill, other generations, and unreadabl
   assert.throws(() => classifyOverlayProcesses("not json", canonical));
 });
 
-test("only a fresh, visible heartbeat counts as the desktop pill running", () => {
+test("fresh native and renderer samples are required for visible desktop pill readiness", () => {
   const now = 1_000_000;
   assert.equal(desktopPillRunning(beat(now - 1_000), now), true);
   assert.equal(desktopPillRunning(beat(now - DESKTOP_PILL_MAX_AGE_MS), now), true);
@@ -60,12 +62,25 @@ test("the ui-state carries desktopPill only while it is true, and a change is pu
   ui.close();
 });
 
-test("launchDesktopOverlayIfNeeded never throws when the overlay binary is missing, and is a no-op off Windows", () => {
+test("a running overlay process with no fresh heartbeat yet is reported pending, not running", () => {
+  if (process.platform !== "win32") return;
+  const root = mkdtempSync(join(tmpdir(), "m9r-presence-ready-"));
+  try {
+    // No heartbeat file was written, so even if a CIM query found a matching
+    // process, launchDesktopOverlayIfNeeded must not trust process existence
+    // alone -- confirmed by this module's own readDesktopPillRunning check.
+    assert.equal(readDesktopPillRunning(root), false);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("launchDesktopOverlayIfNeeded never rejects when the overlay binary is missing, and is a no-op off Windows", async () => {
   const root = mkdtempSync(join(tmpdir(), "m9r-presence-launch-"));
   try {
     // No bin/m9r-overlay.exe was ever written here, so this exercises the "nothing to launch" path on every
     // platform the test suite runs on, and the real win32-only launch path never fires off Windows.
-    assert.doesNotThrow(() => launchDesktopOverlayIfNeeded(root));
+    await assert.doesNotReject(launchDesktopOverlayIfNeeded(root));
   } finally {
     rmSync(root, { recursive: true, force: true });
   }

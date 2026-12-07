@@ -132,8 +132,11 @@ test("installer contains no Node/npm dependency and changes no saved PowerShell 
     "updates must authenticate and stop the owned broker before engine setup can replace its runtime image");
   assert.match(source, /Invoke-ManagedBrokerUpdate\s+\$installedEngine\s+'start'/,
     "updates must restart and verify the owned broker using the newly installed engine");
-  assert.match(source, /if \(image\.processes\.length > 0\) \{[\s\S]*stopExactManagedBrokerImage\(target\.brokerPath\)[\s\S]*afterExactStop/,
+  const cliShutdownSource = readFileSync(resolve("scripts/m9r-cli.ts"), "utf8");
+  assert.match(cliShutdownSource, /if \(image\.processes\.length > 0\) \{[\s\S]*stopExactManagedBrokerImage\(target\.brokerPath\)[\s\S]*afterExactStop/,
     "a drained-but-still-live broker must use the verified exact-image fallback before replacing locked runtime files");
+  assert.match(source, /function Move-FileWithRetry\([\s\S]*Move-Item[\s\S]*Start-Sleep/,
+    "the installer must retry the authenticated atomic replace after a transient Windows file-lock race");
   assert.match(source, /brokerNeedsResume[\s\S]*Invoke-ManagedBrokerUpdate \$brokerResumeEngine 'start'/,
     "a failed install must attempt to restore the previously managed broker");
   assert.match(source, /Start-Process -FilePath \$installedOverlay/);
@@ -241,8 +244,8 @@ test("standalone package consent, setup, integrity, and uninstall paths", { skip
     const profile = makeProfile(join(temp, "startup-preview-case"));
     const result = runPowerShell(installer, ["-PackagePath", zipPath], { input: "n\n", env: profile.env });
     assert.equal(result.status, 0, result.stderr || result.stdout);
-    assert.match(result.stdout, /M9R will start the desktop pill when this Windows user signs in/i);
-    assert.match(result.stdout, /start the M9R desktop pill when this Windows user signs in/i);
+    assert.match(result.stdout, /M9R will start automatically when you sign in/i);
+    assert.match(result.stdout, /Install M9R now\? \[y\/N\]/i);
     assert.equal(existsSync(profile.m9rHome), false, "declining must not create the configured M9R_HOME");
     assert.equal(listFiles(profile.claude).length, 0);
     assert.equal(listFiles(profile.codex).length, 0);
@@ -253,7 +256,7 @@ test("standalone package consent, setup, integrity, and uninstall paths", { skip
     const result = runPowerShell(installer, ["-PackagePath", zipPath, "-NoAutostart"], { input: "n\n", env: profile.env });
     assert.equal(result.status, 0, result.stderr || result.stdout);
     assert.doesNotMatch(result.stdout, /start the desktop pill when this Windows user signs in/i);
-    assert.doesNotMatch(result.stdout, /start the M9R desktop pill when this Windows user signs in/i);
+    assert.match(result.stdout, /M9R will not start automatically when you sign in/i);
     assert.equal(existsSync(profile.m9rHome), false, "declining must not create the configured M9R_HOME");
   });
 
@@ -341,7 +344,7 @@ test("standalone package consent, setup, integrity, and uninstall paths", { skip
     const profile = makeProfile(join(temp, "decline-case"));
     const result = runPowerShell(installer, ["-PackagePath", zipPath], { input: "n\n", env: profile.env });
     assert.equal(result.status, 0, result.stderr || result.stdout);
-    assert.match(result.stdout, /Cancelled\. No agent configuration was changed\./);
+    assert.match(result.stdout, /M9R setup cancelled\. Nothing was installed\./);
     assert.equal(listFiles(profile.claude).length, 0);
     assert.equal(listFiles(profile.codex).length, 0);
     assert.equal(existsSync(profile.m9rHome), false);

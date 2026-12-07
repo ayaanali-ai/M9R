@@ -7,7 +7,7 @@ import { spawn } from "node:child_process";
 import { closeSync, existsSync, openSync, readSync, readdirSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { delimiter, join } from "node:path";
-import { buildQueueMessage, canQueue, findQueuedResult, interpretQueueExit, isThreadId, isWindowsSystemCwd, M9R_PUSHED_RESULT_PREFIX, pickSession, nodeForCodex, normCwd, queueArgs, resolveCodexCommand, resultSummary, type CodexCommand } from "./codex-delivery-core";
+import { buildQueueMessage, canQueue, findQueuedResult, interpretQueueExit, isThreadId, isWindowsSystemCwd, M9R_PUSHED_RESULT_PREFIX, pickSession, nodeForCodex, normCwd, queueArgs, queueMarker, resolveCodexCommand, resultSummary, type CodexCommand } from "./codex-delivery-core";
 import { windowsFileHolderObservations, type FileHolderObservation, type Liveness } from "./codex-liveness";
 import type { LocalStore } from "./local-store";
 import { defaultStoreRoot } from "./local-store";
@@ -15,6 +15,10 @@ import { createWebBrokerClient } from "./web-broker-client";
 import { brokerKeyPath, ownerPipePath } from "./web-broker-paths";
 import { prepareTaskStageNotice } from "./task-stage-notice";
 import { sessionHasUnfinishedDelivery } from "./task-delivery-pump";
+import { shouldReusePausedTask, isLogicalContinuation, isResumableLogicalTask, logicalTaskHandoff, COMPLETION_DISCIPLINE } from "./logical-task-context";
+import { M9R_WORKSPACE_ENVELOPE_MARKER } from "./m9r-prompt-markers";
+import { captureSnapshotForTask, createRollbackLedger } from "./rollback";
+import type { Task } from "./inbox-core";
 
 class DeferredDelivery extends Error {
   readonly sessionId: string;
@@ -44,6 +48,20 @@ export type DeliveryOutcome =
   | { state: "deferred"; reason: string }
   | { state: "skipped"; reason: string };
 
+/** The most recent paused or incomplete owner task Codex left behind in this folder, if any --
+ * the same lookup managed-provider-owner.ts uses for its own provider turns.
+ * Codex was never given this: buildQueueMessage() only ever sends the raw goal text, so a
+ * paused task's remainingWork/priorOutcome was computed and stored but never actually reached
+ * Codex, and the next message started it completely cold -- relaunching from scratch instead of
+ * continuing, which is why a multi-step task looked like it "gave up" after step one. */
+function resumableCodexTask(store: LocalStore, taskId: string, taskCwd: string | undefined): Task | undefined {
+  return store.tasksFor("codex")
+    .filter((candidate) => candidate.origin === "human_typed" && candidate.id !== taskId && !candidate.retiredAt
+      && isResumableLogicalTask(candidate)
+      && (!candidate.cwd || normCwd(candidate.cwd) === normCwd(taskCwd ?? "")))
+    .sort((a, b) => b.seq - a.seq)[0];
+}
+
 /** A task launched by M9R itself can inherit ~/.m9r/bin as process.cwd(); that is install state, never a project. */
 function projectCwdForTask(store: LocalStore, cwd: string | undefined): string | undefined {
   if (!cwd) return undefined;
@@ -57,7 +75,7 @@ export async function deliverToCodex(store: LocalStore, taskId: string, deps: De
   const candidate = store.getTask(taskId);
   if (!candidate || candidate.to !== "codex" || candidate.resultSummary) return { state: "skipped", reason: "not a pending Codex task" };
   if (!canQueue(candidate)) return { state: "skipped", reason: "waiting for approval" };
-  const claimed = store.claimCodexDelivery(taskId);
+  const claimed = await store.claimCodexDelivery(taskId);
   if (!claimed) return { state: "skipped", reason: "not eligible or already claimed for delivery" };
   let dispatched = false;
   const guardedDeps: DeliveryDeps = { ...deps, runCodex: async (command, args) => {
@@ -68,17 +86,17 @@ export async function deliverToCodex(store: LocalStore, taskId: string, deps: De
     return await deliverClaimedToCodex(store, taskId, guardedDeps, () => dispatched);
   } catch (error) {
     if (!dispatched && error instanceof DeferredDelivery) {
-      store.setDelivery(taskId, { state: "deferred", threadId: error.sessionId, error: undefined });
+      await store.setDelivery(taskId, { state: "deferred", threadId: error.sessionId, error: undefined });
       return { state: "deferred", reason: error.message };
     }
     const reason = error instanceof Error ? error.message : String(error);
-    store.setDelivery(taskId, { state: dispatched ? "uncertain" : "failed", error: reason });
+    await store.setDelivery(taskId, { state: dispatched ? "uncertain" : "failed", error: reason });
     return { state: "failed", reason };
   }
 }
 
 async function deliverClaimedToCodex(store: LocalStore, taskId: string, deps: DeliveryDeps, wasDispatched: () => boolean): Promise<DeliveryOutcome> {
-  const task = store.getTask(taskId);
+  let task = store.getTask(taskId);
   if (!task) return { state: "skipped", reason: "no such task" };
   if (task.to !== "codex") return { state: "skipped", reason: "not addressed to codex" };
   if (!canQueue(task)) return { state: "skipped", reason: "waiting for approval" };
@@ -87,24 +105,65 @@ async function deliverClaimedToCodex(store: LocalStore, taskId: string, deps: De
   // an unknown sender folder too, so those tasks can use the current live Codex identity.
   const taskCwd = projectCwdForTask(store, task.cwd);
 
+  // Keep the original rollback baseline across retries. In a Git worktree with
+  // a committed HEAD, a capture failure must reach the pre-dispatch error path.
+  if (taskCwd) {
+    const ledger = createRollbackLedger(store.root);
+    if (ledger.forTask(taskId).length === 0) await captureSnapshotForTask(ledger, taskId, taskCwd);
+  }
+
+  // prepareLogicalTaskContext() is idempotent (a task that already has a logicalContext is
+  // returned unchanged), so this is safe to call on every delivery attempt, including retries.
+  if (task.origin === "human_typed" && !task.logicalContext) {
+    const previous = shouldReusePausedTask(task.goal) ? resumableCodexTask(store, taskId, taskCwd) : undefined;
+    const withContext = await store.prepareLogicalTaskContext(taskId, previous?.id, isLogicalContinuation(task.goal));
+    if (withContext) task = withContext;
+  }
+  // Give Codex what managed-provider-owner.ts already gives every other provider: the prior
+  // paused turn's remaining work and outcome, plus explicit instruction that ending the turn is
+  // not completion. Without this, buildQueueMessage()'s raw goal text alone left Codex with no
+  // signal that a pause here is recoverable, so it never continued -- and the next task started
+  // from zero, re-launching whatever it had already opened instead of picking up from there.
+  //
+  // The preamble carries M9R_WORKSPACE_ENVELOPE_MARKER (same provider-neutral marker
+  // pushAnswerToCodex's M9R_PUSHED_RESULT_PREFIX and the broker envelope use) so codex-watch-core's
+  // isM9rPushedPrompt recognizes this whole queued turn as M9R-generated, not something the owner
+  // just typed live into the session. `codex queue` has no system/out-of-band channel (confirmed
+  // against codex-cli 0.153.4's ThreadQueueAddParams -- it only carries `input`/`threadId`, with no
+  // additionalContext slot; that side-channel exists only on TurnStartParams, which starts a fresh
+  // turn rather than queuing into one already running), so this text has no choice but to land as a
+  // literal user turn in the real transcript. Without the marker, every queued continuation looked
+  // to the watcher like a brand-new human-typed prompt and triggered its own "new session" reaction
+  // -- the session-injection contamination reported live 2026-11-23.
+  // `codex queue` has no out-of-band correlation channel (see the long comment above): the
+  // marker must be the literal first text of the real user turn, or findQueuedResult() can
+  // never find this task's answer in the rollout. buildQueueMessage()/visibleTaskText() now
+  // deliberately omit it (other providers correlate through their own context channel), so
+  // Codex's queued message has to prepend it itself.
+  const queueMessage = (t: Task) => queueMarker(t.id) + "\n" + (t.logicalContext
+    ? `${M9R_WORKSPACE_ENVELOPE_MARKER}\n${logicalTaskHandoff(t)}\n\n${COMPLETION_DISCIPLINE}\n\n`
+    : "") + buildQueueMessage(t);
+
   const attempts = task.delivery?.attempts ?? 1;
-  const fail = (reason: string): DeliveryOutcome => {
-    store.setDelivery(taskId, { state: wasDispatched() ? "uncertain" : "failed", attempts, error: reason });
+  const fail = async (reason: string): Promise<DeliveryOutcome> => {
+    await store.setDelivery(taskId, { state: wasDispatched() ? "uncertain" : "failed", attempts, error: reason });
     return { state: "failed", reason };
   };
   const queueMessageFor = async (sessionId: string): Promise<string | null> => {
-    if (!deps.requireTargetIdentity) return buildQueueMessage(task);
+    if (!deps.requireTargetIdentity) return queueMessage(task);
     const token = store.identityTokenFor("codex", sessionId);
     if (!token) return null;
-    if (!store.bindTaskToSession(taskId, token)) {
+    if (!await store.bindTaskToSession(taskId, token)) {
       const owner = task.targetSession ?? task.deliveredSession ?? task.delivery?.threadId;
       if ((!owner || owner === sessionId) && sessionHasUnfinishedDelivery(store, "codex", sessionId, taskId)) throw new DeferredDelivery(sessionId);
       throw new Error("This task's session ownership is ambiguous; no additional prompt was pushed.");
     }
     // Authentication and task binding are supplied through the trusted hook
-    // context; the real user turn contains only the owner's task.
-    store.setDelivery(taskId, { state: "sending", threadId: sessionId, correlation: "internal-context" });
-    return buildQueueMessage(task);
+    // context; the real user turn contains only the owner's task (plus, same as
+    // the unauthenticated branch above, the owner's own prior-turn continuation
+    // data -- never chat transcript or routing explanation).
+    await store.setDelivery(taskId, { state: "sending", threadId: sessionId, correlation: "internal-context" });
+    return queueMessage(task);
   };
   const everySession = deps.requireTargetIdentity ? store.sessionsWithIdentity("codex") : store.sessionsFor("codex");
 
@@ -116,10 +175,10 @@ async function deliverClaimedToCodex(store: LocalStore, taskId: string, deps: De
     if (!message) return fail("The target Codex session has no active M9R token; reconnect it before delivery.");
     const command = deps.resolveCodex();
     if (!command) return fail("The codex command was not found on this machine.");
-    store.setDelivery(taskId, { state: "sending", threadId: linked.sessionId });
+    await store.setDelivery(taskId, { state: "sending", threadId: linked.sessionId });
     const outcome = interpretQueueExit(await deps.runCodex(command, queueArgs(linked.sessionId, message)));
     if (!outcome.ok) return fail(outcome.error ?? "codex queue failed");
-    store.setDelivery(taskId, { state: "queued", attempts, threadId: linked.sessionId, queuedAt: new Date().toISOString(), error: undefined });
+    await store.setDelivery(taskId, { state: "queued", attempts, threadId: linked.sessionId, queuedAt: new Date().toISOString(), error: undefined });
     return { state: "queued", threadId: linked.sessionId };
   }
 
@@ -142,7 +201,7 @@ async function deliverClaimedToCodex(store: LocalStore, taskId: string, deps: De
     : (deps.requireTargetIdentity ? "No Codex session with an active M9R identity is known. Start Codex with M9R enabled so it receives a SessionStart card, then retry." : "No Codex session is known. Start Codex, then retry."));
   if (choice.kind === "ambiguous") return fail(`${choice.sessions.length} Codex sessions are open here and M9R cannot tell which you mean, so it will show at the next prompt in whichever you use. To aim it: m9r-cli sessions, then m9r-cli send @codex --session <id> "..."`);
   // Rule 2: exactly one candidate was just resolved for a sender with a known session: remember it as an auto-link for next time.
-  if (task.fromSession) store.setLink(
+  if (task.fromSession) await store.setLink(
     { handle: task.from, sessionId: task.fromSession, cwd: taskCwd },
     { handle: "codex", sessionId: choice.session.sessionId, cwd: choice.session.cwd },
     "auto",
@@ -154,10 +213,10 @@ async function deliverClaimedToCodex(store: LocalStore, taskId: string, deps: De
   const command = deps.resolveCodex();
   if (!command) return fail("The codex command was not found on this machine.");
 
-  store.setDelivery(taskId, { state: "sending", threadId: endpoint.sessionId });
+  await store.setDelivery(taskId, { state: "sending", threadId: endpoint.sessionId });
   const outcome = interpretQueueExit(await deps.runCodex(command, queueArgs(endpoint.sessionId, message)));
   if (!outcome.ok) return fail(outcome.error ?? "codex queue failed");
-  store.setDelivery(taskId, { state: "queued", attempts, threadId: endpoint.sessionId, queuedAt: new Date().toISOString(), error: undefined });
+  await store.setDelivery(taskId, { state: "queued", attempts, threadId: endpoint.sessionId, queuedAt: new Date().toISOString(), error: undefined });
   return { state: "queued", threadId: endpoint.sessionId };
 }
 
@@ -179,12 +238,12 @@ export async function pushAnswerToCodex(store: LocalStore, taskId: string, deps:
   const message = `${M9R_PUSHED_RESULT_PREFIX}\n\n${task.resultSummary}`;
   const outcome = interpretQueueExit(await deps.runCodex(command, queueArgs(task.fromSession, message)));
   if (!outcome.ok) return { state: "failed", reason: outcome.error ?? "codex queue failed" };
-  store.setAnswerPushed(task.id);
+  await store.setAnswerPushed(task.id);
   return { state: "queued", threadId: task.fromSession };
 }
 
 /** Reads back answers for every pushed task that has none yet. Cheap when nothing is waiting (no file is opened). */
-export function collectCodexResults(store: LocalStore, deps: Pick<DeliveryDeps, "readRolloutTail">): number {
+export async function collectCodexResults(store: LocalStore, deps: Pick<DeliveryDeps, "readRolloutTail">): Promise<number> {
   let collected = 0;
   for (const task of store.awaitingResults("codex")) {
     if (task.delivery?.correlation === "internal-context") continue;
@@ -193,11 +252,17 @@ export function collectCodexResults(store: LocalStore, deps: Pick<DeliveryDeps, 
     const tail = deps.readRolloutTail(threadId);
     if (!tail) continue;
     const result = findQueuedResult(tail, task.id);
-    if (result.seen && task.delivery?.state !== "queued") store.setDelivery(task.id, {
+    if (result.seen && task.delivery?.state !== "queued") await store.setDelivery(task.id, {
       state: "queued", threadId, queuedAt: new Date().toISOString(), error: undefined,
     });
     if (result.done) {
-      store.setResult(task.id, resultSummary(task.id, result.message));
+      // Codex's own explicit "done" marker in the rollout is itself the
+      // confirmation that would otherwise come from a structured m9r_result
+      // call. Without passing it through here, setResult's no-report default
+      // (added 2026-11-01, task-completion-contract.ts) treated every one of
+      // these as an unconfirmed outcome -- a Codex answer could never reach
+      // "completed", only ever "uncertain", regardless of what it actually said.
+      await store.setResult(task.id, resultSummary(task.id, result.message), { status: "completed", remainingWork: [] });
       collected += 1;
     }
   }

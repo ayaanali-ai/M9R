@@ -26,7 +26,7 @@ export interface CodexWatcher {
   /** Finds active rollout files (walks the sessions folder; call every few seconds). */
   refresh(): void;
   /** Reads new lines from tracked files and routes typed mentions. Returns the number of tasks created. */
-  tick(): number;
+  tick(): Promise<number>;
 }
 
 /** The first line of a rollout names the session: id, folder, and (for sub-agents such as the approval guardian) an object source. */
@@ -90,7 +90,7 @@ export function createCodexWatcher(store: LocalStore, options: CodexWatchOptions
       for (const [path, f] of files) if (now() - f.touchedAt > KNOWN_WINDOW_MS) files.delete(path);
     },
 
-    tick() {
+    async tick() {
       let created = 0;
       const routing = options.routeMentions;
       if (routing === false) return 0;
@@ -109,7 +109,7 @@ export function createCodexWatcher(store: LocalStore, options: CodexWatchOptions
         for (const ev of events) {
           if (ev.kind === "prompt") {
             if (typeof routing === "function" && !routing(f.cwd)) continue;
-            const { tasks } = routeTypedMentions({ hook_event_name: "UserPromptSubmit", prompt: ev.text, session_id: f.id, cwd: f.cwd }, { provider: "codex", store, dispatch: options.dispatch });
+            const { tasks } = await routeTypedMentions({ hook_event_name: "UserPromptSubmit", prompt: ev.text, session_id: f.id, cwd: f.cwd }, { provider: "codex", store, dispatch: options.dispatch });
             if (tasks.length > 0) { created += tasks.length; f.turn = { taskId: tasks[0].id, worked: false }; }
           } else if (ev.kind === "work" && f.turn && !f.turn.worked) {
             f.turn.worked = true;

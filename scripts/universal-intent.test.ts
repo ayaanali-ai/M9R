@@ -2,83 +2,41 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { resolveUniversalIntent } from "../src/lib/native/universal-intent-resolver";
 
-test("screen questions bind the live desktop and preserve no-submit/no-advance boundaries", () => {
-  const intent = resolveUniversalIntent("Look at my screen, answer the question, but do not submit or advance.");
-  assert.equal(intent.surface, "desktop");
-  assert.equal(intent.action, "observe");
-  assert.equal(intent.mode, "explain");
-  assert.deepEqual(intent.constraints, { allowAdvance: false, allowSubmit: false });
-  assert.deepEqual(intent.preferredObservation, "desktop");
-  assert.deepEqual(intent.plan.map((step) => step.kind), ["bind-foreground", "observe-structure"]);
-  assert.equal(intent.fallbackPolicy.currentForegroundFirst, true);
-  assert.equal(intent.fallbackPolicy.screenshotFallback, true);
-});
-
-test("navigating to a URL grants the Enter keystroke that commits it, without opening submit elsewhere", () => {
-  const intent = resolveUniversalIntent("Go to blinn.edu");
-  assert.equal(intent.surface, "browser");
-  assert.equal(intent.action, "navigate");
-  assert.equal(intent.mode, "prepare");
-  assert.deepEqual(intent.constraints, { allowAdvance: false, allowSubmit: true });
-});
-
-test("browser requests select an exact existing tab before structure and visual fallback", () => {
-  const intent = resolveUniversalIntent("Use the Google Search tab and choose the answer in the dropdown.", {
-    targetKind: "browser-tab",
-    title: "Google Search",
-    url: "https://www.google.com/search?q=m9r",
-  });
-  assert.equal(intent.surface, "browser");
-  assert.equal(intent.action, "answer_in_place");
-  assert.equal(intent.preferredObservation, "browser-tab");
-  assert.deepEqual(intent.plan.map((step) => step.kind), [
-    "bind-foreground", "browser-tab-select", "observe-structure", "semantic-target", "reobserve", "coordinate-fallback", "verify",
-  ]);
-});
-
-test("system-control intents cover the supported Windows control families", () => {
-  const cases = [
-    ["increase display brightness", "display_brightness", "increase"],
-    ["lower output audio", "output_audio", "decrease"],
-    ["mute my microphone", "microphone", "mute"],
-    ["pause media", "media", "play_pause"],
-  ] as const;
-  for (const [text, control, action] of cases) {
+test("regex normalization does not choose an action or channel for the model", () => {
+  for (const text of ["Minimize this window", "Open C:\\Documents\\report.txt", "Search for the app", "Go to youtube.com"]) {
     const intent = resolveUniversalIntent(text);
-    assert.equal(intent.surface, "system");
-    assert.equal(intent.action, "system_control");
-    assert.equal(intent.entities.systemControl, control);
-    assert.equal(intent.entities.systemAction, action);
-    assert.ok(intent.plan.some((step) => step.kind === "verify"));
+    assert.equal(intent.action, "unknown", text);
+    assert.equal(intent.surface, "unknown", text);
+    assert.deepEqual(intent.plan, [], text);
   }
 });
 
-test("form preparation remains bounded when the user explicitly says not to advance or submit", () => {
-  const intent = resolveUniversalIntent("Fill this form, answer the current item, do not advance, and do not submit.", {
-    targetKind: "app-window",
-    title: "Course discussion",
+test("only a supplied observed target hint affects the target hint fields", () => {
+  const intent = resolveUniversalIntent("Search the web and play this video", {
+    targetKind: "app-window", title: "Google Search", url: "https://www.google.com/",
   });
   assert.equal(intent.surface, "app");
-  assert.equal(intent.action, "answer_in_place");
-  assert.equal(intent.mode, "prepare");
-  assert.equal(intent.constraints.allowAdvance, false);
+  assert.equal(intent.action, "unknown");
+  assert.equal(intent.preferredObservation, "app-window");
+  assert.deepEqual(intent.plan, []);
+});
+
+test("safety normalization preserves no-submit and no-advance boundaries", () => {
+  const intent = resolveUniversalIntent("Look at my screen, answer the question, but do not submit or advance.");
+  assert.equal(intent.mode, "explain");
+  assert.deepEqual(intent.constraints, { allowAdvance: false, allowSubmit: false, allowNavigationCommit: false });
+});
+
+test("explicit URL navigation grants only the narrow URL Enter exception", () => {
+  const intent = resolveUniversalIntent("Go to blinn.edu");
+  assert.equal(intent.constraints.allowNavigationCommit, true);
   assert.equal(intent.constraints.allowSubmit, false);
-  assert.ok(intent.plan.some((step) => step.kind === "semantic-target"));
-  assert.ok(intent.plan.some((step) => step.kind === "reobserve"));
-  assert.ok(intent.plan.some((step) => step.kind === "verify"));
+  assert.equal(intent.action, "unknown");
 });
 
-test("scroll intents select a live surface and require a fresh post-scroll observation", () => {
-  const intent = resolveUniversalIntent("Scroll down until I can see the next section on the current page.", {
-    targetKind: "browser-tab",
-    title: "Current page",
-    url: "https://example.test/",
-  });
-  assert.equal(intent.surface, "browser");
-  assert.equal(intent.action, "scroll");
-  assert.equal(intent.preferredObservation, "browser-tab");
-  assert.deepEqual(intent.plan.map((step) => step.kind), [
-    "bind-foreground", "browser-tab-select", "observe-structure", "semantic-target", "reobserve", "coordinate-fallback", "verify",
-  ]);
+test("system controls remain entities, not route decisions", () => {
+  const intent = resolveUniversalIntent("increase display brightness");
+  assert.deepEqual(intent.entities.systemControl, "display_brightness");
+  assert.deepEqual(intent.entities.systemAction, "increase");
+  assert.equal(intent.action, "unknown");
 });
-

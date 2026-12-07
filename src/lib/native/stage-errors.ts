@@ -13,10 +13,12 @@ export class StageInputNotDispatchedError extends Error {
 
 export class StageCaptureRefreshError extends StageInputNotDispatchedError {
   readonly capture: CuaStageCapture;
-  constructor(capture: CuaStageCapture, reason?: string) {
+  readonly nextAppWindow?: { appWindowHandle: string; mode: "owner-preview" | "background" };
+  constructor(capture: CuaStageCapture, reason?: string, nextAppWindow?: StageCaptureRefreshError["nextAppWindow"]) {
     super(reason ?? "The desktop changed since the last capture. Inspect the refreshed capture and choose the next action; no input was sent.");
     this.name = "StageCaptureRefreshError";
     this.capture = capture;
+    this.nextAppWindow = nextAppWindow;
   }
 }
 
@@ -31,16 +33,18 @@ export class StageWindowSelectionError extends StageInputNotDispatchedError {
   }
 }
 
-export class StageAuthorizationError extends Error {
+export class StageAuthorizationError extends StageInputNotDispatchedError {
   readonly failureKind = "authorization" as const;
+  readonly code?: string;
 
-  constructor(message: string, options?: ErrorOptions) {
+  constructor(message: string, options?: ErrorOptions, code?: string) {
     super(message, options);
     this.name = "StageAuthorizationError";
+    this.code = code;
   }
 }
 
-export class StageValidationError extends Error {
+export class StageValidationError extends StageInputNotDispatchedError {
   readonly failureKind = "validation" as const;
 
   constructor(message: string, options?: ErrorOptions) {
@@ -65,7 +69,7 @@ export interface SerializedStageFailure {
   driverError?: { tool: string; errorCode: string; message: string };
   causes?: StageErrorCause[];
   dispatchState?: "not-dispatched";
-  recovery?: { kind: "capture_refreshed"; capture: CuaStageCapture }
+  recovery?: { kind: "capture_refreshed"; capture: CuaStageCapture; nextAppWindow?: StageCaptureRefreshError["nextAppWindow"] }
     | { kind: "window_selection"; windowTitles: string[]; windowChoices?: Array<{ title: string; windowRef: string }> };
 }
 
@@ -161,7 +165,8 @@ export function serializeStageFailure(error: unknown, fallback: string): Seriali
     ...(driverCause ? { driverError: { tool: driverCause.tool!, errorCode: driverCause.errorCode!, message: driverCause.message } } : {}),
     ...(causes.length > 1 ? { causes } : {}),
     ...(error instanceof StageInputNotDispatchedError || error instanceof DesktopInputNotDispatchedError ? { dispatchState: error.dispatchState } : {}),
-    ...(error instanceof StageCaptureRefreshError ? { recovery: { kind: "capture_refreshed" as const, capture: error.capture } } : {}),
+    ...(error instanceof StageCaptureRefreshError ? { recovery: { kind: "capture_refreshed" as const, capture: error.capture,
+      ...(error.nextAppWindow ? { nextAppWindow: error.nextAppWindow } : {}) } } : {}),
     ...(error instanceof StageWindowSelectionError ? { recovery: { kind: "window_selection" as const,
       windowTitles: error.windowTitles.slice(0, 40).map((title) => safeText(title, 160) ?? "Untitled"),
       ...(error.windowChoices ? { windowChoices: error.windowChoices.slice(0, 40).map((choice) => ({

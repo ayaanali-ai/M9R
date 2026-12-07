@@ -10,10 +10,11 @@
 import { existsSync, readFileSync, statSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { createHash } from "node:crypto";
-import { inboxMaxAgeMs, redactSecrets, renderAutoDeliveryPendingAck, renderHeldAck, renderInboxAck, renderInboxInjection, renderResultsInjection, renderSentAck, renderSessionCard, MAX_GOAL_CHARS } from "./inbox-core";
+import { inboxMaxAgeMs, redactSecrets, renderAutoDeliveryPendingAck, renderHeldAck, renderInboxAck, renderInboxInjection, renderMemoryInjection, renderResultsInjection, renderSentAck, renderSessionCard, MAX_GOAL_CHARS } from "./inbox-core";
 import { buildQueueMessage, canQueue, isM9rPushedPrompt, isWindowsSystemCwd, normCwd } from "./codex-delivery-core";
 import { findEndpointMentions } from "./mention-core";
 import { findMemoryHints, renderMemoryHint } from "./memory-hint-core";
+import { createMemoryLog, type MemoryEntry } from "./memory-log";
 import { handleForProvider, type LocalStore } from "./local-store";
 import { deliveredTaskContext } from "./task-execution-context";
 
@@ -68,6 +69,17 @@ export interface HookContext {
   onTaskCreated?: (taskId: string, to: string) => void;
   /** Exact stdin bytes decoded as UTF-8 by m9r-hook, only forwarded to an explicit diagnostic capture. */
   rawPayload?: string;
+  /** The bounded global+persona memory slice for this agent, injected at SessionStart. Injected for tests; defaults to a real read from the store root. */
+  memorySlice?: (self: string) => readonly MemoryEntry[];
+}
+
+/** Top MEMORY_SLICE_ITEMS of global ∪ persona:<self>, merged newest-first -- the free, no-search-needed default path. */
+const MEMORY_SLICE_ITEMS = 12;
+function defaultMemorySlice(root: string, self: string): readonly MemoryEntry[] {
+  const log = createMemoryLog(root);
+  const merged = [...log.list("global"), ...log.list(`persona:${self}`)];
+  merged.sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt));
+  return merged.slice(0, MEMORY_SLICE_ITEMS);
 }
 
 type AdditionalContext = { hookSpecificOutput: { hookEventName: string; additionalContext: string } };
@@ -148,7 +160,7 @@ function readMemoryIndex(cwd: string): string | null {
  * hook-free Codex watcher, and does nothing else (no inbox, no results), so the watcher can call it without side effects on Codex.
  * Returns the "sent" acknowledgements the hook shows to the agent.
  */
-export function routeTypedMentions(input: HookInput, ctx: Pick<HookContext, "provider" | "store" | "pathExists" | "dispatch" | "strictTargetIdentity" | "captureMentionInput" | "rawPayload" | "onTaskCreated">): { acks: string[]; tasks: Array<{ id: string; to: string }> } {
+export async function routeTypedMentions(input: HookInput, ctx: Pick<HookContext, "provider" | "store" | "pathExists" | "dispatch" | "strictTargetIdentity" | "captureMentionInput" | "rawPayload" | "onTaskCreated">): Promise<{ acks: string[]; tasks: Array<{ id: string; to: string }> }> {
   const self = handleForProvider(ctx.provider);
   const prompt = input.prompt ?? "";
   // Keep this helper safe when an adapter calls it directly (the hook path
@@ -166,7 +178,7 @@ export function routeTypedMentions(input: HookInput, ctx: Pick<HookContext, "pro
   const acks: string[] = [];
   const tasks: Array<{ id: string; to: string }> = [];
   const projectCwd = projectCwdForStore(ctx.store, input.cwd);
-  ctx.store.registerEndpoint({ provider: ctx.provider, sessionId: input.session_id, cwd: projectCwd });
+  await ctx.store.registerEndpoint({ provider: ctx.provider, sessionId: input.session_id, cwd: projectCwd });
   // Handles inside pasted text (old test chatter, logs) were never addressed to anyone, so only what the person typed routes.
   // Text another agent sent into this session (a subagent report, a notification) is not the person typing, so it never routes.
   // A prompt M9R pushed in ("[M9R T3] Task from @claude ...") names its sender; routing that would bounce it back.
@@ -186,13 +198,13 @@ export function routeTypedMentions(input: HookInput, ctx: Pick<HookContext, "pro
     const knownTargetSessions = enforceIdentity ? ctx.store.sessionsFor(to, projectCwd) : [];
     const identityTargetSessions = enforceIdentity ? ctx.store.sessionsWithIdentity(to, projectCwd) : [];
     const targetSession = enforceIdentity && knownTargetSessions.length > 0 && identityTargetSessions.length === 1 ? identityTargetSessions[0].sessionId : undefined;
-    const { task, created } = ctx.store.addTask({ from: self, to, goal: goal.slice(0, MAX_GOAL_CHARS * 2), origin: "human_typed", ...(projectCwd ? { cwd: projectCwd } : {}), fromSession: input.session_id, ...(targetSession ? { targetSession } : {}), idempotencyKey: sha(`${input.session_id ?? ""}|${to}|${prompt}`) });
+    const { task, created } = await ctx.store.addTask({ from: self, to, goal: goal.slice(0, MAX_GOAL_CHARS * 2), origin: "human_typed", ...(projectCwd ? { cwd: projectCwd } : {}), fromSession: input.session_id, ...(targetSession ? { targetSession } : {}), idempotencyKey: sha(`${input.session_id ?? ""}|${to}|${prompt}`) });
     if (enforceIdentity && created && identityTargetSessions.length === 0) {
       const reason = `@${to} has no session with an active M9R identity right now; M9R will deliver this owner task automatically when the target session reconnects.`;
       // An owner-typed task is already authorized. A missing provider
       // identity is a transient lifecycle state, not a delivery failure, so
       // retain the task as pollable instead of forcing a resend or fresh task.
-      ctx.store.setDelivery(task.id, { state: "deferred", error: reason });
+      await ctx.store.setDelivery(task.id, { state: "deferred", error: reason });
       acks.push(renderHeldAck(task.id, to, false));
       tasks.push({ id: task.id, to });
       // Cursor presentation is independent of transport readiness. The
@@ -204,7 +216,7 @@ export function routeTypedMentions(input: HookInput, ctx: Pick<HookContext, "pro
     }
     if (enforceIdentity && created && identityTargetSessions.length > 1 && !targetSession) {
       const reason = `@${to} has multiple authenticated sessions in this folder; M9R will not guess. Aim the task at one session and retry.`;
-      ctx.store.setDelivery(task.id, { state: "failed", error: reason });
+      await ctx.store.setDelivery(task.id, { state: "failed", error: reason });
       acks.push(`M9R could not deliver your message to @${to}: ${reason}`);
       tasks.push({ id: task.id, to });
       continue;
@@ -216,7 +228,7 @@ export function routeTypedMentions(input: HookInput, ctx: Pick<HookContext, "pro
     // is unavailable. A target without an identity waits until it connects.
     const residentAdapter = to === "claude" || to === "opencode";
     if (residentAdapter && created && canQueue(task)) {
-      ctx.store.setDelivery(task.id, {
+      await ctx.store.setDelivery(task.id, {
         state: "deferred",
         ...(targetSession ? { threadId: targetSession } : {}),
       });
@@ -239,7 +251,7 @@ export function routeTypedMentions(input: HookInput, ctx: Pick<HookContext, "pro
   return { acks, tasks };
 }
 
-export function handleHookEvent(input: HookInput, ctx: HookContext): AdditionalContext | null {
+export async function handleHookEvent(input: HookInput, ctx: HookContext): Promise<AdditionalContext | null> {
   try {
     const event = input.hook_event_name ?? "";
     const self = handleForProvider(ctx.provider);
@@ -248,23 +260,23 @@ export function handleHookEvent(input: HookInput, ctx: HookContext): AdditionalC
     const projectCwd = projectCwdForStore(ctx.store, input.cwd);
 
     if (event === "SessionStart") {
-      ctx.store.registerEndpoint({ provider: ctx.provider, sessionId: input.session_id, cwd: projectCwd });
+      await ctx.store.registerEndpoint({ provider: ctx.provider, sessionId: input.session_id, cwd: projectCwd });
       const others = ctx.store.listEndpoints().filter((e) => e.handle !== self && now.getTime() - Date.parse(e.lastSeenAt) < activeWindow).map((e) => ({ handle: e.handle }));
       const pending = input.session_id
         ? renderInboxInjection(ctx.store.tasksForSession(self, input.session_id), ctx.store.cursorFor(self, input.session_id, projectCwd), { now: now.getTime() }).includedIds.length
         : renderInboxInjection(ctx.store.tasksFor(self), ctx.store.cursorFor(self, input.session_id, projectCwd), { now: now.getTime() }).includedIds.length;
       // Only mention memory if the index file really exists here (the earlier card pointed at a file that did not).
       const memoryDir = ctx.memoryDir ?? (projectCwd && (ctx.pathExists ?? existsSync)(join(projectCwd, ".m9r", "memory", "index.md")) ? ".m9r/memory" : undefined);
-      ctx.store.sweepExpired();
+      await ctx.store.sweepExpired();
       const awaitingApproval = ctx.store.pendingApprovals().length;
       // Some providers repeat SessionStart when they resume or restore an existing conversation. Keep the token
       // stable for that same session so an earlier SessionStart card still authenticates; only mint a new token
       // when this session has no active identity (for example, after an explicit revoke).
       const identityToken = input.session_id
-        ? ctx.store.identityTokenFor(self, input.session_id) ?? ctx.store.issueIdentity(self, ctx.provider, input.session_id).token
+        ? ctx.store.identityTokenFor(self, input.session_id) ?? (await ctx.store.issueIdentity(self, ctx.provider, input.session_id)).token
         : undefined;
       if (input.session_id && ctx.providerProcessId !== undefined) {
-        ctx.store.issueConnectionClaim({
+        await ctx.store.issueConnectionClaim({
           handle: self,
           provider: ctx.provider,
           sessionId: input.session_id,
@@ -291,7 +303,7 @@ export function handleHookEvent(input: HookInput, ctx: HookContext): AdditionalC
           now: now.getTime(),
         });
         if (preview.includedIds.length > 0) {
-          const claimed = ctx.store.claimInboxTasks(self, input.session_id, preview.includedIds, projectCwd);
+          const claimed = await ctx.store.claimInboxTasks(self, input.session_id, preview.includedIds, projectCwd);
           sessionStartWork = renderInboxInjection(claimed, -1, {
             includePending: false,
             includeTaskIds: true,
@@ -303,7 +315,15 @@ export function handleHookEvent(input: HookInput, ctx: HookContext): AdditionalC
       // Managed MCP connections bind privately through the provider parent PID. The old
       // token card remains only for legacy/unmanaged adapters during migration.
       const card = renderSessionCard({ handle: self, others, pendingCount: pending, awaitingApproval, memoryDir, identityToken: ctx.providerProcessId === undefined ? identityToken : undefined });
-      return out(event, [card, sessionStartWork].filter(Boolean).join("\n\n"));
+      const recoveryTasks = input.session_id ? ctx.store.tasksForSession(self, input.session_id).filter(task =>
+        (task.targetSession ?? task.deliveredSession) === input.session_id && task.deliveredAt && !task.retiredAt
+        && !task.resultSummary && task.receipt?.state !== "canceled" && task.receipt?.state !== "paused"
+        && (task.approval === "approved" || task.approval === "not_needed")) : [];
+      // A compaction/resume hook restores existing state without redelivering work.
+      const recovery = recoveryTasks.length === 1 ? ctx.store.renderWorkingContextForTask(recoveryTasks[0].id)
+        : recoveryTasks.length > 1 ? "M9R has several open tasks. Recover m9r_working_context for the exact current task; do not replay all open work." : "";
+      const memory = renderMemoryInjection((ctx.memorySlice ?? ((s) => defaultMemorySlice(ctx.store.root, s)))(self));
+      return out(event, [card, sessionStartWork, recovery, memory].filter(Boolean).join("\n\n"));
     }
 
     // The OpenCode plugin polls independently of user prompts, then inserts an approved task as a real prompt into
@@ -313,7 +333,7 @@ export function handleHookEvent(input: HookInput, ctx: HookContext): AdditionalC
       const sessionId = input.session_id;
       // Identity tokens outlive terminal sessions. Only recent sessions may compete
       // for an unpinned task; otherwise a closed terminal blocks delivery forever.
-      ctx.store.registerEndpoint({ provider: ctx.provider, sessionId, cwd: projectCwd });
+      await ctx.store.registerEndpoint({ provider: ctx.provider, sessionId, cwd: projectCwd });
       const identityToken = identityForProviderSession(ctx, self, sessionId, projectCwd);
       if (!identityToken) return null;
       const sessions = ctx.store.sessionsWithIdentity(self, projectCwd)
@@ -333,7 +353,7 @@ export function handleHookEvent(input: HookInput, ctx: HookContext): AdditionalC
           && now.getTime() - Date.parse(candidate.createdAt) <= maxAge)
         .sort((left, right) => left.seq - right.seq)[0];
       if (!task) return null;
-      const claimed = ctx.store.claimOpenCodeTask(task.id, {
+      const claimed = await ctx.store.claimOpenCodeTask(task.id, {
         sessionId,
         identityToken,
         cwd: projectCwd,
@@ -349,7 +369,7 @@ export function handleHookEvent(input: HookInput, ctx: HookContext): AdditionalC
     if (event === "OpenCodeDelivered") {
       if (self !== "opencode" || !input.session_id || !/^T\d{1,12}$/.test(input.task_id ?? "")) return null;
       const sessionId = input.session_id;
-      ctx.store.registerEndpoint({ provider: ctx.provider, sessionId, cwd: projectCwd });
+      await ctx.store.registerEndpoint({ provider: ctx.provider, sessionId, cwd: projectCwd });
       const identityToken = identityForProviderSession(ctx, self, sessionId, projectCwd);
       if (!identityToken) return null;
       const sessions = ctx.store.sessionsWithIdentity(self, projectCwd)
@@ -365,7 +385,7 @@ export function handleHookEvent(input: HookInput, ctx: HookContext): AdditionalC
       if (task.delivery?.threadId !== sessionId
         || !(task.targetSession === sessionId || (!task.targetSession && sessions.length === 1))
         || (task.cwd && (!projectCwd || normCwd(task.cwd) !== normCwd(projectCwd)))) return null;
-      const settled = ctx.store.settleOpenCodeTask(task.id, sessionId, identityToken, { state: "queued" });
+      const settled = await ctx.store.settleOpenCodeTask(task.id, sessionId, identityToken, { state: "queued" });
       return settled ? out(event, JSON.stringify({ accepted: true, task_id: task.id })) : null;
     }
 
@@ -373,7 +393,7 @@ export function handleHookEvent(input: HookInput, ctx: HookContext): AdditionalC
     if (event === "OpenCodeDeliveryFailed") {
       if (self !== "opencode" || !input.session_id || !/^T\d{1,12}$/.test(input.task_id ?? "")) return null;
       const sessionId = input.session_id;
-      ctx.store.registerEndpoint({ provider: ctx.provider, sessionId, cwd: projectCwd });
+      await ctx.store.registerEndpoint({ provider: ctx.provider, sessionId, cwd: projectCwd });
       const identityToken = identityForProviderSession(ctx, self, sessionId, projectCwd);
       if (!identityToken) return null;
       const sessions = ctx.store.sessionsWithIdentity(self, projectCwd)
@@ -384,7 +404,7 @@ export function handleHookEvent(input: HookInput, ctx: HookContext): AdditionalC
       const rejected = input.delivery_error === "session_rejected";
       const diagnostic = (rejected ? "OpenCode rejected the task prompt." : "OpenCode could not confirm task delivery.")
         + (typeof input.delivery_detail === "string" ? ` ${redactSecrets(input.delivery_detail).slice(0, 240)}` : "");
-      const settled = ctx.store.settleOpenCodeTask(task.id, sessionId, identityToken, {
+      const settled = await ctx.store.settleOpenCodeTask(task.id, sessionId, identityToken, {
         state: rejected ? "failed" : "uncertain",
         error: diagnostic,
       });
@@ -397,7 +417,7 @@ export function handleHookEvent(input: HookInput, ctx: HookContext): AdditionalC
     if (event === "OpenCodeExecutionFailed") {
       if (self !== "opencode" || !input.session_id || !/^T\d{1,12}$/.test(input.task_id ?? "")) return null;
       const sessionId = input.session_id;
-      ctx.store.registerEndpoint({ provider: ctx.provider, sessionId, cwd: projectCwd });
+      await ctx.store.registerEndpoint({ provider: ctx.provider, sessionId, cwd: projectCwd });
       const identityToken = identityForProviderSession(ctx, self, sessionId, projectCwd);
       if (!identityToken) return null;
       const sessions = ctx.store.sessionsWithIdentity(self, projectCwd)
@@ -408,7 +428,7 @@ export function handleHookEvent(input: HookInput, ctx: HookContext): AdditionalC
       const detail = typeof input.execution_detail === "string" && input.execution_detail.trim().length > 0
         ? input.execution_detail.trim().slice(0, 200)
         : "OpenCode reported a provider execution failure.";
-      const settled = ctx.store.settleOpenCodeTask(task.id, sessionId, identityToken, {
+      const settled = await ctx.store.settleOpenCodeTask(task.id, sessionId, identityToken, {
         state: "failed",
         error: `OpenCode provider execution failed: ${detail}`,
       });
@@ -419,7 +439,7 @@ export function handleHookEvent(input: HookInput, ctx: HookContext): AdditionalC
     // exact provider turn. It must not run Stop's result/answer bookkeeping.
     if (event === "ProviderTurnEnd") {
       if (input.session_id && ctx.providerProcessId !== undefined) {
-        ctx.store.endProviderTurn({
+        await ctx.store.endProviderTurn({
           provider: ctx.provider,
           sessionId: input.session_id,
           processId: ctx.providerProcessId,
@@ -434,7 +454,7 @@ export function handleHookEvent(input: HookInput, ctx: HookContext): AdditionalC
     // a newer turn in the same session.
     if (event === "Interrupt") {
       if (input.session_id && ctx.providerProcessId !== undefined) {
-        ctx.store.endProviderTurn({
+        await ctx.store.endProviderTurn({
           provider: ctx.provider,
           sessionId: input.session_id,
           processId: ctx.providerProcessId,
@@ -448,7 +468,7 @@ export function handleHookEvent(input: HookInput, ctx: HookContext): AdditionalC
       // SessionEnd has no turn id. Closing only this provider session and its
       // verified host process is safe even if sibling sessions share the PID.
       if (input.session_id && ctx.providerProcessId !== undefined) {
-        ctx.store.endProviderTurn({ provider: ctx.provider, sessionId: input.session_id, processId: ctx.providerProcessId });
+        await ctx.store.endProviderTurn({ provider: ctx.provider, sessionId: input.session_id, processId: ctx.providerProcessId });
       }
       return null;
     }
@@ -456,7 +476,7 @@ export function handleHookEvent(input: HookInput, ctx: HookContext): AdditionalC
     // A turn finished. If this session was shown tasks other agents sent, its final message is the answer: record it and send it back.
     if (event === "Stop") {
       if (input.session_id && ctx.providerProcessId !== undefined) {
-        ctx.store.endProviderTurn({
+        await ctx.store.endProviderTurn({
           provider: ctx.provider,
           sessionId: input.session_id,
           processId: ctx.providerProcessId,
@@ -476,7 +496,13 @@ export function handleHookEvent(input: HookInput, ctx: HookContext): AdditionalC
       if (!task || !ctx.lastAnswer) return null;
       const text = ctx.lastAnswer(input);
       if (!text) return null;
-      ctx.store.setResult(task.id, text);
+      // This is a direct A2A question-and-answer, not a multi-step work item
+      // with a notion of partial completion -- the finished turn's prose IS
+      // the whole answer. Pass the explicit "completed" report so setResult's
+      // no-report default (task-completion-contract.ts, 2026-11-01) does not
+      // classify a plain-text answer as unconfirmed/incomplete; without this,
+      // no Stop-hook answer could ever reach resultSummary, only "uncertain".
+      await ctx.store.setResult(task.id, text, { status: "completed", remainingWork: [] });
       ctx.answerBack?.(task.id);
       return null;
     }
@@ -524,16 +550,16 @@ export function handleHookEvent(input: HookInput, ctx: HookContext): AdditionalC
         // do not expose a process identity.
         const identity = ctx.store.identityTokenFor(self, input.session_id)
           ? undefined
-          : ctx.store.issueIdentity(self, ctx.provider, input.session_id);
+          : await ctx.store.issueIdentity(self, ctx.provider, input.session_id);
         if (ctx.providerProcessId !== undefined) {
-          ctx.store.issueConnectionClaim({
+          await ctx.store.issueConnectionClaim({
             handle: self,
             provider: ctx.provider,
             sessionId: input.session_id,
             cwd: projectCwd,
             ownerProcessId: ctx.providerProcessId,
           });
-          ctx.store.beginProviderTurn({
+          await ctx.store.beginProviderTurn({
             provider: ctx.provider,
             sessionId: input.session_id,
             cwd: projectCwd,
@@ -572,7 +598,7 @@ export function handleHookEvent(input: HookInput, ctx: HookContext): AdditionalC
       // Only an ordinary provider/user prompt can create new @mention tasks.
       // A delivered task is checked above so an @mention inside its goal is
       // never reinterpreted as a second outbound instruction.
-      parts.push(...routeTypedMentions(input, ctx).acks);
+      parts.push(...(await routeTypedMentions(input, ctx)).acks);
 
       // A prompt M9R pushed in is a task by itself: nothing else (older inbox items, results) is mixed into it, or the agent
       // may answer the wrong one. Those items wait for the user's next real prompt.
@@ -581,7 +607,7 @@ export function handleHookEvent(input: HookInput, ctx: HookContext): AdditionalC
       // 2a. Answers to tasks we sent, once.
       try { ctx.collect?.(); } catch { /* a collect failure must never touch the prompt */ }
       const results = renderResultsInjection(ctx.store.tasksFrom(self), self, { includeTaskIds: false });
-      if (results.text) { parts.push(results.text); ctx.store.markResultShown(results.ids); }
+      if (results.text) { parts.push(results.text); await ctx.store.markResultShown(results.ids); }
 
       // 2b. Anything new in our own inbox, delta-only.
       const cursor = ctx.store.cursorFor(self, input.session_id, cwd);
@@ -594,7 +620,7 @@ export function handleHookEvent(input: HookInput, ctx: HookContext): AdditionalC
           parts.push("M9R is holding incoming work until this provider session reconnects and receives an active M9R identity. No task details were included.");
         } else {
           if (input.session_id) {
-            const claimed = ctx.store.claimInboxTasks(self, input.session_id, candidates.includedIds, cwd);
+            const claimed = await ctx.store.claimInboxTasks(self, input.session_id, candidates.includedIds, cwd);
             const injection = renderInboxInjection(claimed, -1, { includePending: false, includeTaskIds: true, items: 1, now: now.getTime() });
             if (injection.text) parts.push(injection.text);
           } else {

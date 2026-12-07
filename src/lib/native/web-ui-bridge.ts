@@ -18,6 +18,8 @@ import { presenceStateForUi, snapshotFromRecords } from "./multiplayer-presence"
 import type { ManagedProviderModelApply } from "./managed-provider-contract";
 import type { ProviderModelSelection } from "./provider-model-core";
 import type { ProviderModelUiState } from "./provider-model-picker";
+import { isOwnerWorkMode, type OwnerWorkMode } from "./owner-work-mode";
+import { ownerTurnIntent } from "./logical-task-context";
 
 // ---------------------------------------------------------------------------------------------------------------
 // Plain-words narration
@@ -38,6 +40,22 @@ const clean = (text: string, max: number): string => {
   const flat = redactSecrets(text).replace(/\s+/g, " ").trim();
   return flat.length > max ? `${flat.slice(0, max - 1)}…` : flat;
 };
+
+/**
+ * Claude Code's and Codex's own CLIs raise this exact class of error when their stored OAuth
+ * token can't be silently refreshed (revoked, expired past its refresh window, or corrupted on
+ * disk) -- M9R has no credential store of its own to fix here, the provider's local login state
+ * is what's stale. Left alone, the raw provider text ("Failed to authenticate: OAuth session
+ * expired and could not be refreshed") reads like an M9R bug report with no next step. Rewritten
+ * so the one real fix (sign back in once, outside M9R) is the first thing the owner sees.
+ */
+const AUTH_EXPIRED = /(oauth|credential|token).{0,40}(expired|invalid|revoked|could not be refreshed)|failed to authenticate/i;
+
+function authExpiryMessage(handle: string, raw: string): string | null {
+  if (!AUTH_EXPIRED.test(raw)) return null;
+  return `@${handle}'s sign-in expired and M9R can't refresh it for you -- that's the provider's own login, not something M9R stores. `
+    + `Open a terminal and sign back in (\`claude\` for Claude Code, \`codex login\` for Codex), then send @${handle} another message to retry.`;
+}
 
 function humanWords(raw: string): string {
   return raw
@@ -163,9 +181,9 @@ export type WebActivity =
 // ---------------------------------------------------------------------------------------------------------------
 
 export type UiAgentState = "idle" | "starting" | "working" | "waiting" | "blocked" | "stopped" | "failed";
-export interface UiAgent { id: string; provider: string; folder: string; state: UiAgentState; doing: string; color?: string }
+export interface UiAgent { id: string; provider: string; folder: string; state: UiAgentState; doing: string; color?: string; activeTaskId?: string }
 export type UiThreadKind = "say" | "do" | "block" | "approval" | "system";
-export interface UiThreadEntry { id: string; at: string; kind: UiThreadKind; agent: string; provider: string; to?: string; text: string; phase?: "start" | "done"; ok?: boolean }
+export interface UiThreadEntry { id: string; at: string; kind: UiThreadKind; agent: string; provider: string; to?: string; text: string; phase?: "start" | "done"; ok?: boolean; completedTaskId?: string }
 export interface UiApproval { id: string; agent: string; provider: string; text: string }
 /** Bounded presence data for the pill. This is additive; older shells ignore the field. */
 export interface UiCollaborationAgent {
@@ -187,11 +205,12 @@ export interface UiCollaboration {
   headline: string;
 }
 /** `desktopPill` is present (true) only while the desktop pill is running, so the in-page pill can step aside. */
-export interface UiState { type: "ui-state"; agents: UiAgent[]; thread: UiThreadEntry[]; approvals: UiApproval[]; collaboration?: UiCollaboration; models?: ProviderModelUiState; desktopPill?: true }
+export interface UiState { type: "ui-state"; agents: UiAgent[]; thread: UiThreadEntry[]; approvals: UiApproval[]; collaboration?: UiCollaboration; models?: ProviderModelUiState; desktopPill?: true; ownerWorkMode?: OwnerWorkMode }
 
 export interface UiPageContext { url?: string; title?: string; selection?: string }
 export type UiInbound =
-  | { type: "ui-command"; text: string; context: UiPageContext; requestId?: string }
+  | { type: "ui-work-mode"; mode: OwnerWorkMode }
+  | { type: "ui-command"; text: string; context: UiPageContext; requestId?: string; recipients?: string[] }
   | { type: "ui-approve" | "ui-deny"; id: string }
   | { type: "ui-stop"; agent: string }
   | { type: "ui-stop-all" }
@@ -199,13 +218,17 @@ export type UiInbound =
   | { type: "ui-select-model"; handle: string; model?: string | null; effort?: string | null }
   | { type: "ui-subscribe" };
 
-export const UI_MESSAGE_TYPES: ReadonlySet<string> = new Set(["ui-command", "ui-approve", "ui-deny", "ui-stop", "ui-stop-all", "ui-save-note", "ui-select-model", "ui-subscribe"]);
+export const UI_MESSAGE_TYPES: ReadonlySet<string> = new Set(["ui-work-mode", "ui-command", "ui-approve", "ui-deny", "ui-stop", "ui-stop-all", "ui-save-note", "ui-select-model", "ui-subscribe"]);
 export const MAX_COMMAND_CHARS = 4_000;
 /** Same cap as the m9r_note tool, so a note saved from the pill is one an agent could have written. */
 export const MAX_NOTE_CHARS = 2_000;
 export const MAX_SELECTION_CHARS = 2_000;
 export const THREAD_LIMIT = 200;
-const SAY_CHARS = 4_000;
+// Keep the pill bounded without applying the activity-copy limit to an entire
+// provider reply. The old 4,000-character cap was a visible message truncation
+// bug, not a transport safety boundary.
+const SAY_CHARS = 32_768;
+const STREAM_IDLE_FLUSH_MS = 600;
 
 export function isUiMessage(raw: unknown): boolean {
   return !!raw && typeof raw === "object" && typeof (raw as { type?: unknown }).type === "string" && UI_MESSAGE_TYPES.has((raw as { type: string }).type);
@@ -226,6 +249,7 @@ export function parseUiMessage(raw: unknown): UiInbound | null {
       return typeof m.id === "string" && m.id.length > 0 && m.id.length <= 128 ? { type: m.type, id: m.id } : null;
     case "ui-save-note":
       return typeof m.text === "string" && m.text.trim() && m.text.length <= MAX_NOTE_CHARS ? { type: "ui-save-note", text: m.text.trim() } : null;
+    case "ui-work-mode": return isOwnerWorkMode(m.mode) ? { type: "ui-work-mode", mode: m.mode } : null;
     case "ui-select-model": {
       const validId = (value: unknown): value is string | null | undefined => value === undefined || value === null || (typeof value === "string" && value.trim().length > 0 && value.length <= 160 && !/[\u0000-\u001f\u007f]/.test(value));
       if (typeof m.handle !== "string" || !/^@?[A-Za-z][A-Za-z0-9_.-]{0,39}$/.test(m.handle) || !validId(m.model) || !validId(m.effort)) return null;
@@ -244,7 +268,10 @@ export function parseUiMessage(raw: unknown): UiInbound | null {
       if (typeof ctx.title === "string" && ctx.title.trim()) context.title = ctx.title.replace(/\s+/g, " ").trim().slice(0, 300);
       if (typeof ctx.selection === "string" && ctx.selection.trim()) context.selection = ctx.selection.trim().slice(0, MAX_SELECTION_CHARS);
       const requestId = typeof m.requestId === "string" && /^[a-zA-Z0-9._:-]{1,128}$/.test(m.requestId) ? m.requestId : undefined;
-      return { type: "ui-command", text: m.text.trim(), context, ...(requestId ? { requestId } : {}) };
+      if (m.recipients !== undefined && (!Array.isArray(m.recipients) || m.recipients.length < 1 || m.recipients.length > 64
+        || m.recipients.some((handle) => typeof handle !== "string" || !/^[A-Za-z][A-Za-z0-9_.-]{0,39}$/.test(handle)))) return null;
+      const recipients = Array.isArray(m.recipients) ? [...new Set(m.recipients.map((handle: string) => handle.toLowerCase()))] : undefined;
+      return { type: "ui-command", text: m.text.trim(), context, ...(requestId ? { requestId } : {}), ...(recipients ? { recipients } : {}) };
     }
     default:
       return null;
@@ -260,7 +287,12 @@ export function parseUiMessage(raw: unknown): UiInbound | null {
  */
 export function isStopCommand(text: string): boolean {
   const body = text.replace(/^\s*@[A-Za-z][A-Za-z0-9_-]{0,39}[\s,:]*/, "");
-  if (/[?]/.test(body) || /\b(?:don'?t|do not|why|can you|could you|would you|never|please don'?t)\b/i.test(body)) return false;
+  // "can you"/"could you"/"would you" used to hard-block the whole message, which
+  // wrongly rejected a plain "Can you stop" / "Could you please stop" -- a real
+  // emergency-stop phrasing, not a question about the page. Those lead-ins are now
+  // just more filler words below; a real page instruction ("can you stop the video")
+  // still fails to match because "video" remains as a real content word afterward.
+  if (/[?]/.test(body) || /\b(?:don'?t|do not|why|never|please don'?t)\b/i.test(body)) return false;
   const words = body
     .toLowerCase()
     .replace(/[\p{Emoji_Presentation}\u{1F300}-\u{1FAFF}☀-➿]/gu, " ")
@@ -268,9 +300,18 @@ export function isStopCommand(text: string): boolean {
     .split(/\s+/)
     .filter(Boolean);
   if (words.length === 0) return false;
-  const filler = new Set(["all", "everyone", "everything", "agents", "now", "please", "pls", "ok", "okay", "right", "immediately", "asap", "it", "them"]);
+  const filler = new Set(["all", "everyone", "everything", "agents", "now", "please", "pls", "ok", "okay", "right", "immediately", "asap", "it", "them",
+    // Connective/intensifier words a dictated stop command carries without naming a
+    // different target ("just stop", "I need you to stop", "seriously, stop now").
+    // Safe to treat as filler: they can only help a match when every other word in
+    // the message is "stop"/"halt" already, so a real instruction with any actual
+    // content word ("stop the video") still correctly fails below.
+    "just", "literally", "seriously", "really", "actually", "i", "ive", "need", "want", "you", "to", "said", "told", "gotta", "have", "yeah",
+    // "Can you stop"/"Could you stop"/"Would you please stop"/"Did it stop" -- the
+    // lead-in verb itself carries no instruction once "stop"/"halt" is present.
+    "can", "could", "would", "will", "did"]);
   const remaining = words.filter((w) => !filler.has(w));
-  return remaining.length > 0 && remaining.every((w) => w === "stop" || w === "halt" || (w === "kill" && words.includes("all")));
+  return remaining.length > 0 && remaining.every((w) => w === "stop" || w === "stopping" || w === "halt" || (w === "kill" && words.includes("all")));
 }
 
 export type OwnerControl = { kind: "pause" | "resume"; handle?: string };
@@ -282,6 +323,7 @@ export type OwnerControl = { kind: "pause" | "resume"; handle?: string };
  * therefore remain provider work instead of being intercepted.
  */
 export function parseOwnerControl(text: string, known: readonly string[]): OwnerControl | null {
+  if (text.includes("?")) return null;
   const words = text
     .replace(/^\s*@([A-Za-z][A-Za-z0-9_-]{0,39})[\s,:]*/, " $1 ")
     .toLowerCase()
@@ -315,30 +357,21 @@ export function parseMentions(text: string): string[] {
   return out;
 }
 
-/** Words that mean the owner is naming the product/app/window, not addressing the agent ("open Claude desktop app"). */
-const PRODUCT_REFERENCE_WORDS = /^\s*(?:'s\s+)?(?:desktop|app|application|window|exe|icon|window'?s?|window titled)\b/i;
+function plainAddress(text: string, known: readonly string[]): { handle: string; instruction: string } | undefined {
+  const direct = /^\s*([A-Za-z][A-Za-z0-9_.-]{0,39})\s*(?:,|:(?=\s|$))/.exec(text);
+  const delegated = /^\s*(?:please\s+)?(?:ask|tell)\s+([A-Za-z][A-Za-z0-9_.-]{0,39})\s+to\b/i.exec(text);
+  const match = direct ?? delegated;
+  const handle = match?.[1]?.toLowerCase();
+  return match && handle && known.includes(handle) ? { handle, instruction: text.slice(match[0].length).trimStart() } : undefined;
+}
 
-/**
- * Who a message is for: every `@handle`, plus a known agent named in plain words ("take opencode with you"). Each agent appears
- * once however many times it is named, and a name inside a path, URL, email or longer word never counts -- nor does a name
- * immediately followed by a product-ish word ("open Claude desktop app"), which names the app, not the agent.
- */
-export function findAddressed(text: string, known: readonly string[]): string[] {
-  const out = parseMentions(text).filter((h) => known.includes(h));
-  for (const handle of known) {
-    if (out.includes(handle) || handle.length < 3) continue;
-    const escaped = handle.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-    const pattern = new RegExp(`(^|[^A-Za-z0-9_@./:-])${escaped}(?![A-Za-z0-9_@./:-])`, "gi");
-    let match: RegExpExecArray | null;
-    while ((match = pattern.exec(text))) {
-      const rest = text.slice(match.index + match[0].length);
-      if (!PRODUCT_REFERENCE_WORDS.test(rest)) {
-        out.push(handle);
-        break;
-      }
-    }
-  }
-  return out;
+/** Without explicit addresses, recognize only a leading direct address or an ask/tell instruction. */
+export function findAddressed(text: string, known: readonly string[], recipients?: readonly string[]): string[] {
+  const mentioned = parseMentions(text);
+  const explicit = mentioned.length ? mentioned : recipients;
+  if (explicit?.length) return explicit.filter((handle) => known.includes(handle));
+  const inferred = plainAddress(text, known);
+  return inferred ? [inferred.handle] : [];
 }
 
 /** What the agent receives: the owner's words, then the page context clearly marked as untrusted data. */
@@ -364,19 +397,28 @@ export function composeAgentMessage(text: string, context: UiPageContext, _recip
 // ---------------------------------------------------------------------------------------------------------------
 
 export type SessionStatus = "idle" | "starting" | "working" | "stopped" | "failed";
+export type OwnerTurnDelivery = { ok: true; mode: "started" | "queued" | "redirecting" | "duplicate"; taskId?: string } | { ok: false; error: string };
+
 export interface SessionsPort {
   handles(): string[];
   /** waitingOn: set when an idle/done agent has a real, still-open ask sent to a teammate -- "ended its turn to wait",
    * not "genuinely finished". Computed fresh on every snapshot from live task state, not baked in at exit time, so it
    * clears itself the moment the answer actually lands. */
-  snapshot(): Array<{ handle: string; provider: string; folder: string; status: SessionStatus; doing: string; waitingOn?: string }>;
-  deliver(handle: string, text: string, taskId?: string): { ok: true; mode: "sent" | "interrupted" | "started" | "restarted-worker" } | { ok: false; error: string };
+  snapshot(): Array<{ handle: string; provider: string; folder: string; status: SessionStatus; doing: string; waitingOn?: string; activeTaskId?: string }>;
+  /** broadcastId: shared across every recipient of one multi-agent owner message, so a later teammate
+   * delegation can recognize the recipient already has equivalent work in flight. */
+  deliver(handle: string, text: string, taskId?: string, broadcastId?: string): Promise<{ ok: true; mode: "sent" | "interrupted" | "started" | "restarted-worker" } | { ok: false; error: string }> | { ok: true; mode: "sent" | "interrupted" | "started" | "restarted-worker" } | { ok: false; error: string };
+  deliverOwnerTurn?(input: { handle: string; text: string; intent: "conversation" | "work" | "steer"; requestId: string;
+    broadcastId?: string; broadcastRecipients?: readonly string[]; expectedTaskId?: string }): Promise<OwnerTurnDelivery> | OwnerTurnDelivery;
+  ownerTaskStatus?(handle: string): string;
+  cancelOwnerTurn?(handle: string, expectedTaskId?: string): boolean;
+  hasOwnerTurnRequest?(requestId: string): boolean;
   /** Pause one active provider turn without closing M9R task state. */
-  stop(handle: string): boolean;
+  stop(handle: string, expectedTaskId?: string): boolean | Promise<boolean>;
   /** Pause active turns while keeping M9R task state available for follow-up. */
   pauseAll?(): void;
   /** Clear an owner pause gate; the next owner instruction starts/resumes work. */
-  resume?(handle?: string): boolean | void;
+  resume?(handle?: string): Promise<boolean | void> | boolean | void;
   stopAll(): void;
   /** Strings that must never reach the pill (session tokens, interrupt markers). */
   secrets(): string[];
@@ -385,7 +427,7 @@ export interface SessionsPort {
 export type SessionEvent =
   | { kind: "say"; handle: string; provider: string; text: string; /** M9R-owned turn fence; absent for legacy activity. */ runId?: string; /** A raw stream chunk that must be appended verbatim. */ delta?: boolean }
   | { kind: "tool"; handle: string; provider: string; name: string; runId?: string }
-  | { kind: "result"; handle: string; provider: string; text: string; isError: boolean; runId?: string }
+  | { kind: "result"; handle: string; provider: string; text: string; isError: boolean; runId?: string; completedTaskId?: string }
   | { kind: "system"; handle: string; provider: string; text: string; runId?: string }
   | { kind: "state"; handle: string; status?: SessionStatus; doing?: string };
 
@@ -400,6 +442,8 @@ export interface BrokerPort {
 const WEB_TOOL = /m9r_web_/;
 const SAY_MERGE_WINDOW_MS = 750;
 const TOOL_WORDS: Record<string, string> = {
+  m9r_background_buttons: "Working in the app",
+  m9r_computer_program: "Working in the app",
   m9r_inbox: "Checking messages from teammates",
   m9r_send: "Messaging a teammate",
   m9r_note: "Noting it down",
@@ -408,7 +452,7 @@ const TOOL_WORDS: Record<string, string> = {
   m9r_result: "Reporting back",
 };
 
-export function createWebUiBridge(options: { now?: () => number; debounceMs?: number; newId?: () => string; onChange?: () => void; colorFor?: (handle: string) => string; saveNote?: (text: string) => { ok: boolean; error?: string }; modelState?: () => ProviderModelUiState | undefined; selectModel?: (handle: string, selection: ProviderModelSelection) => Promise<ManagedProviderModelApply> | ManagedProviderModelApply } = {}) {
+export function createWebUiBridge(options: { ownerWorkMode?: () => OwnerWorkMode; setOwnerWorkMode?: (mode: OwnerWorkMode) => void; now?: () => number; debounceMs?: number; newId?: () => string; onChange?: () => void; colorFor?: (handle: string) => string; saveNote?: (text: string) => Promise<{ ok: boolean; error?: string }> | { ok: boolean; error?: string }; modelState?: () => ProviderModelUiState | undefined; selectModel?: (handle: string, selection: ProviderModelSelection) => Promise<ManagedProviderModelApply> | ManagedProviderModelApply } = {}) {
   const now = options.now ?? Date.now;
   const debounceMs = options.debounceMs ?? 100;
   const newId = options.newId ?? (() => randomUUID());
@@ -425,12 +469,16 @@ export function createWebUiBridge(options: { now?: () => number; debounceMs?: nu
   const approvalText = new Map<string, { agent: string; provider: string; text: string }>();
   const actionEntries = new Map<string, UiThreadEntry>();
   const typedValues = new Map<string, Array<{ value: string; expiresAt: number }>>();
-  /** The currently streamed bubble for each agent. A final result replaces this bubble in place. */
-  const liveSay = new Map<string, { entry: UiThreadEntry; lastFragment: string; lastAt: number; raw?: string }>();
+  /** A provider turn is assembled off-screen; its canonical result replaces the
+   * buffered stream as one complete bubble. The idle timer is only a recovery
+   * path for providers that stop emitting without a result. */
+  const liveSay = new Map<string, { entry?: UiThreadEntry; lastFragment: string; lastAt: number; raw: string; flushTimer?: ReturnType<typeof setTimeout> }>();
   // The native pill retries only with the same private request id. Keep a
   // bounded short-lived receipt so a lost owner-pipe response cannot inject
   // the same conversational turn twice. This id never enters the UI thread.
   const seenCommandIds = new Map<string, number>();
+  const stateSubscribers = new Set<(state: UiState) => void>();
+  let statePushTimer: ReturnType<typeof setTimeout> | null = null;
   let desktopPill = false;
   let changeSignals = 0;
   let deliveredStates = 0;
@@ -454,6 +502,17 @@ export function createWebUiBridge(options: { now?: () => number; debounceMs?: nu
   function changed(): void {
     changeSignals += 1;
     options.onChange?.();
+    if (stateSubscribers.size && !statePushTimer) {
+      // Coalesce high-frequency token/activity events into a bounded stream;
+      // the desktop pill needs the latest state, not one full JSON snapshot per token.
+      statePushTimer = setTimeout(() => {
+        statePushTimer = null;
+        const current = snapshot();
+        for (const subscriber of stateSubscribers) {
+          try { subscriber(current); } catch { /* a disconnected pill must not affect broker state */ }
+        }
+      }, 30);
+    }
     if (!sink || timer) return;
     timer = setTimeout(() => {
       timer = null;
@@ -476,6 +535,35 @@ export function createWebUiBridge(options: { now?: () => number; debounceMs?: nu
     if (thread.length > THREAD_LIMIT) thread.splice(0, thread.length - THREAD_LIMIT);
     changed();
     return full;
+  }
+
+  function flushLiveSay(runKey: string): UiThreadEntry | undefined {
+    const streaming = liveSay.get(runKey);
+    if (!streaming || !streaming.raw.trim()) return streaming?.entry;
+    if (streaming.flushTimer) {
+      clearTimeout(streaming.flushTimer);
+      streaming.flushTimer = undefined;
+    }
+    const text = redact(streaming.raw.trim()).slice(0, SAY_CHARS);
+    if (streaming.entry) {
+      streaming.entry.text = text;
+      changed();
+    } else {
+      streaming.entry = push({ kind: "say", agent: runKey.split("\0", 1)[0]!, provider: providerOf(runKey.split("\0", 1)[0]!), to: "you", text });
+    }
+    return streaming.entry;
+  }
+
+  function scheduleLiveSayFlush(runKey: string): void {
+    const streaming = liveSay.get(runKey);
+    if (!streaming || streaming.flushTimer) return;
+    streaming.flushTimer = setTimeout(() => {
+      const current = liveSay.get(runKey);
+      if (!current) return;
+      current.flushTimer = undefined;
+      if (now() - current.lastAt >= STREAM_IDLE_FLUSH_MS) flushLiveSay(runKey);
+      else scheduleLiveSayFlush(runKey);
+    }, STREAM_IDLE_FLUSH_MS);
   }
 
   function pushWeb(item: Omit<FeedWebActivityInput, "at">): void {
@@ -508,7 +596,8 @@ export function createWebUiBridge(options: { now?: () => number; debounceMs?: nu
       else if (s.waitingOn) { state = "waiting"; what = `Waiting for @${s.waitingOn}`; }
       else if (blocked.has(s.handle) && (s.status === "working" || s.status === "idle")) { state = "blocked"; what = doing.get(s.handle) ?? "Blocked by another agent"; }
       else if (s.status === "working" && doing.get(s.handle)) what = doing.get(s.handle)!;
-      return { id: s.handle, provider: s.provider, folder: s.folder, state, doing: redact(what), ...(options.colorFor ? { color: options.colorFor(s.handle) } : {}) };
+      return { id: s.handle, provider: s.provider, folder: s.folder, state, doing: redact(what),
+        ...(s.activeTaskId ? { activeTaskId: s.activeTaskId } : {}), ...(options.colorFor ? { color: options.colorFor(s.handle) } : {}) };
     });
     const collaborationSnapshot = snapshotFromRecords(agents.map((agent) => ({
       agentId: agent.id,
@@ -542,20 +631,22 @@ export function createWebUiBridge(options: { now?: () => number; debounceMs?: nu
       return { id: p.id, agent: p.actor, provider: known?.provider ?? providerOf(p.actor), text: redact(`${text}${p.origin ? ` on ${hostOf(p.origin) ?? p.origin}` : ""}`) };
     });
     const models = options.modelState?.();
-    return { type: "ui-state", agents, thread: thread.map((e) => ({ ...e })), approvals, collaboration, ...(models ? { models } : {}), ...(desktopPill ? { desktopPill: true as const } : {}) };
+    return { type: "ui-state", agents, thread: thread.map((e) => ({ ...e })), approvals, collaboration, ...(options.ownerWorkMode ? { ownerWorkMode: options.ownerWorkMode() } : {}), ...(models ? { models } : {}), ...(desktopPill ? { desktopPill: true as const } : {}) };
   }
 
   /** Bounded identity/content fingerprint used only to suppress no-op UI frames. */
   function stateFingerprint(state: UiState): string {
     return JSON.stringify({
-      agents: state.agents.map((agent) => [agent.id, agent.provider, agent.state, agent.doing, agent.color ?? ""]),
+      agents: state.agents.map((agent) => [agent.id, agent.provider, agent.state, agent.doing, agent.color ?? "", agent.activeTaskId ?? ""]),
       approvals: state.approvals.map((approval) => [approval.id, approval.agent, approval.provider, approval.text]),
       // The full thread remains available in a delivered snapshot; only the
       // tail participates in change detection so hashing stays bounded.
-      thread: state.thread.map((entry, index) => [entry.id, entry.kind, entry.agent, entry.provider, entry.to ?? "", entry.phase ?? "", entry.ok ?? null, index >= state.thread.length - 12 ? entry.text : entry.text.slice(0, 32)]),
+      thread: state.thread.map((entry, index) => [entry.id, entry.kind, entry.agent, entry.provider, entry.to ?? "", entry.phase ?? "", entry.ok ?? null,
+        entry.completedTaskId ?? "", index >= state.thread.length - 12 ? entry.text : entry.text.slice(0, 32)]),
       collaboration: state.collaboration ? [state.collaboration.headline, state.collaboration.activeCount, state.collaboration.overflowCount, state.collaboration.agents.map((agent) => [agent.agentId, agent.state, agent.cursor.mode, agent.cursor.visible, agent.summary ?? ""])] : null,
       models: state.models ? state.models.agents.map((agent) => [agent.handle, agent.provider, agent.generation, agent.availability, agent.currentModel ?? "", agent.currentEffort ?? "", agent.selectedModel ?? "", agent.selectedEffort ?? "", agent.models.map((model) => [model.id, model.label, model.description ?? "", model.efforts?.map((effort) => [effort.id, effort.label]) ?? null])]) : null,
       desktopPill: state.desktopPill === true,
+      ownerWorkMode: state.ownerWorkMode,
     });
   }
 
@@ -627,32 +718,47 @@ export function createWebUiBridge(options: { now?: () => number; debounceMs?: nu
           // Raw stream chunks carry their own spacing and may be a single
           // character ("M", "9", "R") or a mid-word piece ("Tube"). Trimming
           // or overlap-matching them drops letters, so append them verbatim.
+          // Do not publish each chunk to the pill: providers commonly emit one
+          // token/word per event, which made the composer visibly type. The
+          // complete provider result is published once below; the idle timer is
+          // only a bounded fallback for a stream that never closes.
           if (!event.text) return;
           const streaming = liveSay.get(runKey);
           if (streaming) {
-            streaming.raw = (streaming.raw ?? streaming.entry.text) + event.text;
-            streaming.entry.text = redact(streaming.raw.trim()).slice(0, SAY_CHARS);
+            streaming.raw += event.text;
             streaming.lastFragment = event.text;
             streaming.lastAt = now();
-            changed();
+            scheduleLiveSayFlush(runKey);
             return;
           }
           if (!event.text.trim()) return;
-          const entry = push({ kind: "say", agent: event.handle, provider: event.provider, to: "you", text: event.text.trim().slice(0, SAY_CHARS) });
-          liveSay.set(runKey, { entry, lastFragment: event.text, lastAt: now(), raw: event.text });
+          liveSay.set(runKey, { lastFragment: event.text, lastAt: now(), raw: event.text });
           while (liveSay.size > 64) liveSay.delete(liveSay.keys().next().value!);
+          scheduleLiveSayFlush(runKey);
           return;
         }
         const text = event.text.trim();
         if (!text) return;
         const current = liveSay.get(runKey);
+        if (current && !current.entry && current.raw) {
+          // A non-delta say closes a buffered stream. Treat it as the canonical
+          // message instead of first rendering the partial stream and then a
+          // second bubble.
+          if (current.flushTimer) clearTimeout(current.flushTimer);
+          current.flushTimer = undefined;
+          current.raw = text;
+          current.lastFragment = text;
+          current.lastAt = now();
+          flushLiveSay(runKey);
+          return;
+        }
         if (current && now() - current.lastAt <= SAY_MERGE_WINDOW_MS) {
           // One provider turn owns one stable bubble, even when stream chunks
           // arrive slowly or another agent emits a message between them.
           // Providers may send cumulative snapshots, exact replays, or token
           // fragments; merge those forms without turning each into a new bubble.
-          if (current.lastFragment === text || current.entry.text === text) return;
-          const existing = current.entry.text;
+          if (current.lastFragment === text || current.entry?.text === text) return;
+          const existing = current.entry?.text ?? "";
           let merged: string;
           if (text.startsWith(existing)) merged = text;
           else if (existing.startsWith(text)) return;
@@ -679,14 +785,15 @@ export function createWebUiBridge(options: { now?: () => number; debounceMs?: nu
               ? `${left}${needsSpace ? " " : ""}${right}`
               : `${left}${paragraphBreak ? "\n\n" : " "}${right}`;
           }
-          current.entry.text = redact(merged).slice(0, SAY_CHARS);
+          if (!current.entry) current.entry = push({ kind: "say", agent: event.handle, provider: event.provider, to: "you", text: merged });
+          else current.entry.text = redact(merged).slice(0, SAY_CHARS);
           current.lastFragment = text;
           current.lastAt = now();
           changed();
           return;
         }
         const entry = push({ kind: "say", agent: event.handle, provider: event.provider, to: "you", text: text.slice(0, SAY_CHARS) });
-        liveSay.set(runKey, { entry, lastFragment: text, lastAt: now() });
+        liveSay.set(runKey, { entry, lastFragment: text, lastAt: now(), raw: text });
         while (liveSay.size > 64) liveSay.delete(liveSay.keys().next().value!);
         return;
       }
@@ -700,21 +807,39 @@ export function createWebUiBridge(options: { now?: () => number; debounceMs?: nu
       case "result": {
         doing.delete(event.handle);
         blocked.delete(event.handle);
-        if (event.isError) system(`@${event.handle} stopped with an error: ${event.text.slice(0, 300) || "no details"}`, event.handle);
+        if (event.isError) {
+          for (const [key, pending] of liveSay) {
+            if (key === event.handle || key.startsWith(`${event.handle}\0`)) {
+              if (pending.flushTimer) clearTimeout(pending.flushTimer);
+              liveSay.delete(key);
+            }
+          }
+          system(authExpiryMessage(event.handle, event.text)
+            ?? `@${event.handle} stopped with an error: ${event.text.slice(0, 300) || "no details"}`, event.handle);
+        }
         else {
           const text = event.text.trim();
+          const completedTaskId = event.completedTaskId && /^T[0-9]{1,12}$/.test(event.completedTaskId) ? event.completedTaskId : undefined;
           const runKey = event.runId ? `${event.handle}\0${event.runId}` : event.handle;
           const streamed = liveSay.get(runKey);
           const lastOwn = [...thread].reverse().find((e) => e.agent === event.handle && e.kind === "say");
+          if (streamed?.flushTimer) {
+            clearTimeout(streamed.flushTimer);
+            streamed.flushTimer = undefined;
+          }
           if (text && streamed) {
             // Provider stream fragments are already one live bubble. The
             // canonical result is its close, not a second message; replacing
             // it also handles the common case where the final wording differs
             // from the last streamed fragment.
-            streamed.entry.text = redact(text).slice(0, SAY_CHARS);
-            changed();
+            streamed.raw = text;
+            streamed.lastFragment = text;
+            streamed.lastAt = now();
+            const entry = flushLiveSay(runKey);
+            if (entry && completedTaskId) { entry.completedTaskId = completedTaskId; changed(); }
           } else if (text && (event.runId || !lastOwn || redact(text).trim() !== lastOwn.text.trim())) {
-            push({ kind: "say", agent: event.handle, provider: event.provider, to: "you", text: text.slice(0, SAY_CHARS) });
+            push({ kind: "say", agent: event.handle, provider: event.provider, to: "you", text: text.slice(0, SAY_CHARS),
+              ...(completedTaskId ? { completedTaskId } : {}) });
           } else changed();
           liveSay.delete(runKey);
         }
@@ -726,7 +851,10 @@ export function createWebUiBridge(options: { now?: () => number; debounceMs?: nu
         return;
       case "state":
         if (event.status === "starting" || event.status === "working") {
-          for (const key of liveSay.keys()) if (key === event.handle || key.startsWith(`${event.handle}\0`)) liveSay.delete(key);
+          for (const [key, pending] of liveSay) if (key === event.handle || key.startsWith(`${event.handle}\0`)) {
+            if (pending.flushTimer) clearTimeout(pending.flushTimer);
+            liveSay.delete(key);
+          }
         }
         changed();
         return;
@@ -735,6 +863,7 @@ export function createWebUiBridge(options: { now?: () => number; debounceMs?: nu
 
   function command(message: Extract<UiInbound, { type: "ui-command" }>): void {
     if (message.requestId) {
+      if (sessions?.hasOwnerTurnRequest?.(message.requestId)) return;
       const at = now();
       const prior = seenCommandIds.get(message.requestId);
       if (prior !== undefined && at - prior < 30 * 60_000) return;
@@ -743,40 +872,89 @@ export function createWebUiBridge(options: { now?: () => number; debounceMs?: nu
       while (seenCommandIds.size > 256) seenCommandIds.delete(seenCommandIds.keys().next().value!);
     }
     const known = sessions?.handles() ?? [];
+    const typedMentions = parseMentions(message.text);
+    const selected = typedMentions.length ? [] : message.recipients ?? [];
+    const mentioned = typedMentions.length ? typedMentions : selected;
+    const unknown = mentioned.filter((h) => !known.includes(h) && h !== "all");
+    const everyone = mentioned.includes("all") && !known.includes("all");
+    const oneSelected = selected.length === 1 ? selected[0] : undefined;
+    const exactStop = /^\s*(?:@([A-Za-z0-9][A-Za-z0-9_.-]{0,39})\s+)?(?:stop|pause)\s+(T[0-9]{1,12})[.!\s]*$/i.exec(message.text);
+    const exactStopHandle = exactStop?.[1]?.toLowerCase() ?? oneSelected;
+    const ownerSessions = sessions;
+    if (exactStop && exactStopHandle && ownerSessions?.deliverOwnerTurn) {
+      const handle = exactStopHandle;
+      const taskId = exactStop[2]!.toUpperCase();
+      push({ kind: "say", agent: "you", provider: "you", to: handle, text: message.text });
+      const approvalIds = (broker?.pendingApprovals() ?? []).filter((p) => p.actor === handle).map((p) => p.id);
+      const reportPause = (paused: boolean) => {
+        if (!paused) {
+          system(`Pause did not apply because ${taskId} is no longer the active owner work item for @${handle}.`, handle);
+          return;
+        }
+        for (const id of approvalIds) broker?.decideApproval(id, "deny");
+        system(`Pause saved for ${taskId}; the provider interrupt request was accepted. Any input already underway may need verification.`, handle);
+      };
+      try {
+        const result = known.includes(handle) && ownerSessions.stop(handle, taskId);
+        if (typeof result === "boolean") reportPause(result);
+        else void result.then(reportPause).catch((error) => {
+          system(error instanceof Error ? error.message : `M9R could not confirm the pause for ${taskId}. Check whether the agent is still working.`, handle);
+        });
+      } catch {
+        system(`M9R could not save the pause for ${taskId}. Try again if it is still running.`, handle);
+      }
+      return;
+    }
     const control = parseOwnerControl(message.text, known);
-    if (control && known.length) {
+    if (control && known.length && !unknown.length) {
       push({ kind: "say", agent: "you", provider: "you", text: message.text });
+      // An explicit handle named in the typed text ("pause codex") must win over whichever
+      // agent happens to be selected in the UI -- the UI selection is only a fallback for a
+      // bare "pause"/"resume" with no named target. Checking control.handle first here used
+      // to let a stale or merely-focused UI selection silently redirect a control the owner
+      // clearly aimed at a different, named agent.
+      const handles = control.handle ? [control.handle] : !everyone && selected.length ? selected : [];
       if (control.kind === "pause") {
-        for (const p of broker?.pendingApprovals() ?? []) broker?.decideApproval(p.id, "deny");
-        if (control.handle) {
-          sessions?.stop(control.handle);
-          system(`Paused @${control.handle}. M9R task state is kept; send the next instruction to redirect or continue.`, control.handle);
+        for (const p of broker?.pendingApprovals() ?? []) if (!handles.length || handles.includes(p.actor)) broker?.decideApproval(p.id, "deny");
+        if (handles.length) {
+          for (const handle of handles) {
+            sessions?.stop(handle);
+            system(`Paused @${handle}. M9R task state is kept; send the next instruction to redirect or continue.`, handle);
+          }
         } else {
           if (sessions?.pauseAll) sessions.pauseAll();
           else sessions?.stopAll();
           system(`Paused ${known.join(", ")} and withdrew anything waiting for approval. M9R task state is kept; message an agent to redirect or continue.`);
         }
-      } else if (control.handle) {
-        const resumed = sessions?.resume?.(control.handle);
-        system(resumed === false
-          ? `@${control.handle} is not paused. Send a new instruction when ready.`
-          : `Resumed @${control.handle}'s M9R control gate. Send the next instruction when ready.`, control.handle);
+      } else if (handles.length) {
+        for (const handle of handles) {
+          void Promise.resolve(sessions?.resume?.(handle)).then((resumed) => {
+            system(resumed === false
+              ? `@${handle} is not paused. Send a new instruction when ready.`
+              : `Resumed @${handle}'s M9R control gate. Send the next instruction when ready.`, handle);
+          });
+        }
       } else {
-        const resumed = sessions?.resume?.();
-        system(resumed === false
-          ? "No paused agents were found. Send a new instruction when ready."
-          : "Resumed M9R's control gate for all agents. Send the next instruction when ready.");
+        void Promise.resolve(sessions?.resume?.()).then((resumed) => {
+          system(resumed === false
+            ? "No paused agents were found. Send a new instruction when ready."
+            : "Resumed M9R's control gate for all agents. Send the next instruction when ready.");
+        });
       }
       return;
     }
     // "@claude stop" names one agent, unlike a bare "stop" or "@all stop" (not a real handle): stop only that one.
-    const named = known.find((h) => new RegExp(`^\\s*@${h}\\b`, "i").test(message.text));
-    if (isStopCommand(message.text) && known.length) {
+    const named = mentioned.filter((handle) => known.includes(handle));
+    const targetedStop = mentioned.length === 1 && /^\s*(?:please\s+)?(?:stop|halt)\s+@[\w-]+[.!\s]*$/i.test(message.text);
+    if ((isStopCommand(message.text) || targetedStop) && known.length) {
       push({ kind: "say", agent: "you", provider: "you", text: message.text });
-      if (named) {
-        for (const p of broker?.pendingApprovals() ?? []) if (p.actor === named) broker?.decideApproval(p.id, "deny");
-        sessions?.stop(named);
-        system(`Paused @${named}. M9R task state is kept; send the next instruction to redirect or continue.`, named);
+      if (unknown.length) { system(`There is no agent called @${unknown[0]} here.`); return; }
+      if (named.length && !everyone) {
+        for (const handle of named) {
+          for (const p of broker?.pendingApprovals() ?? []) if (p.actor === handle) broker?.decideApproval(p.id, "deny");
+          sessions?.stop(handle);
+          system(`Paused @${handle}. M9R task state is kept; send the next instruction to redirect or continue.`, handle);
+        }
         return;
       }
       // Stop pauses provider turns, and any action that was still waiting for
@@ -787,33 +965,81 @@ export function createWebUiBridge(options: { now?: () => number; debounceMs?: nu
       system(`Paused ${known.join(", ")} and withdrew anything waiting for approval. M9R task state is kept; message any of them to redirect or continue.`);
       return;
     }
-    broker?.noteOwnerUrls?.(message.text);
-    const mentioned = parseMentions(message.text);
-    const everyone = mentioned.includes("all") && !known.includes("all");
-    const unknown = mentioned.filter((h) => !known.includes(h) && !(everyone && h === "all"));
-    let targets = everyone ? [...known] : findAddressed(message.text, known);
+    let targets = everyone ? [...known] : findAddressed(message.text, known, selected);
+    // Composer-selected recipients (chips) fill `mentioned` from message.recipients even when the
+    // owner typed no literal @mention, but the typed text can still carry a plain-name address
+    // ("Codex, open Calculator...") -- that leading address is still routing clutter for intent
+    // classification. Gate on typedMentions (actual @-syntax in the text), not mentioned, so a
+    // chip-selected send doesn't suppress stripping a plain-name prefix the owner actually typed.
+    const intent = ownerTurnIntent((!typedMentions.length && plainAddress(message.text, known)?.instruction) || message.text);
+    const steer = /^\s*(?:@([\w-]+)\s+)?(?:update|change) task (T[0-9]{1,12}):/i.exec(message.text);
+    const exactSteer = steer && (steer[1] || oneSelected) ? steer : null;
+    const cancel = /^(?:@[\w-]+[\s,:]*)*(?:please\s+)?cancel(?: (?:the |this |current )?(?:task|work(?: item)?)|\s+(T[0-9]{1,12}))?(?:\s+@[\w-]+)?[.!\s]*$/i.exec(message.text);
+    if (sessions?.deliverOwnerTurn && (intent === "steer" || intent === "status" || cancel)) {
+      const explicit = parseMentions((/^\s*(?:@[\w-]+[\s,:]*)+/.exec(message.text)?.[0] ?? "").trim());
+      if (explicit.length) targets = explicit.includes("all") && everyone ? [...known] : explicit.filter((handle) => known.includes(handle));
+    }
     if (targets.length === 0 && mentioned.length === 0) {
-      const running = (sessions?.snapshot() ?? []).filter((s) => s.status === "working" || s.status === "idle" || s.status === "starting");
+      const snapshot = sessions?.snapshot() ?? [];
+      const running = snapshot.filter((s) => s.status === "working" || s.status === "starting");
       const lastLive = lastAddressed.filter((h) => known.includes(h));
-      // Nobody named: whoever was last talked to keeps the thread; otherwise the first agent leads and brings teammates in itself,
-      // so a message never spends a run on every agent and never stops at "who is this for?".
-      targets = lastLive.length ? lastLive : running.length === 1 ? [running[0].handle] : known.length ? [known[0]] : [];
+      const exact = sessions?.deliverOwnerTurn && (intent === "steer" || intent === "status" || cancel);
+      targets = lastLive.length === 1 ? lastLive : running.length === 1 ? [running[0].handle]
+        : exact && known.length > 1 ? [] : lastLive.length ? lastLive : known.slice(0, 1);
     }
     push({ kind: "say", agent: "you", provider: "you", to: targets.join(",") || undefined, text: message.text });
     for (const handle of unknown) {
       system(`There is no agent called @${handle} here. ${known.length ? `You can talk to ${known.map((h) => `@${h}`).join(", ")}.` : "No agents are set up."} Add more in agents.json in your M9R folder.`);
     }
-    if (targets.length === 0) {
+    if (targets.length === 0 || (unknown.length > 0 && sessions?.deliverOwnerTurn)) {
       if (unknown.length === 0) system(`Who is this for? Start with ${known.map((h) => `@${h}`).join(" or ") || "an agent name"}.`);
       return;
     }
     lastAddressed = targets;
+    if (exactSteer && message.text.slice(exactSteer[0].length).trim().length === 0) {
+      system(`Add the instruction you want M9R to apply to ${exactSteer[2]!.toUpperCase()}.`, targets[0]);
+      return;
+    }
+    if (cancel && sessions?.cancelOwnerTurn) {
+      for (const handle of targets) {
+        const taskId = cancel[1]?.toUpperCase();
+        if (sessions.cancelOwnerTurn(handle, taskId)) {
+          for (const p of broker?.pendingApprovals() ?? []) if (p.actor === handle) broker?.decideApproval(p.id, "deny");
+          system(`Canceled @${handle}'s work item. An action already underway may need verification.`, handle);
+        } else system(taskId ? `@${handle} has no active or paused owner work matching ${taskId}.`
+          : `@${handle} has no active or paused owner work to cancel.`, handle);
+      }
+      return;
+    }
+    if (intent === "status" && sessions?.ownerTaskStatus) {
+      for (const handle of targets) system(`@${handle} ${sessions.ownerTaskStatus(handle)}`, handle);
+      return;
+    }
+    if (!sessions?.deliverOwnerTurn || intent === "work" || intent === "steer") broker?.noteOwnerUrls?.(message.text);
     if (everyone) system(`Sent to ${targets.join(", ")}`);
+    // One owner message addressing several agents creates one task per recipient; tag them all with
+    // the same broadcastId so a later teammate delegation recognizes a recipient already has this
+    // same request in flight, instead of queuing a second, independent task for it.
+    const broadcastId = targets.length > 1 ? randomUUID() : undefined;
+    const requestId = message.requestId ?? newId();
     for (const handle of targets) {
-      const result = sessions!.deliver(handle, composeAgentMessage(message.text, message.context, targets, handle, known));
-      if (!result.ok) system(`Couldn't reach @${handle}: ${result.error}`, handle);
-      else if (result.mode === "interrupted") system(`Interrupted @${handle} with your new message.`, handle);
-      else if (result.mode === "restarted-worker") system(`Stopped @${handle}'s current run and started again with your new message.`, handle);
+      const text = composeAgentMessage(message.text, message.context, targets, handle, known);
+      if (sessions?.deliverOwnerTurn) {
+        void Promise.resolve(sessions.deliverOwnerTurn({ handle, text, intent: intent === "status" ? "conversation" : intent, requestId, broadcastId,
+          ...(broadcastId ? { broadcastRecipients: targets } : {}), ...(exactSteer ? { expectedTaskId: exactSteer[2]!.toUpperCase() } : {}) })).then((outcome) => {
+          if (!outcome.ok) system(`Couldn't reach @${handle}: ${outcome.error}`, handle);
+          else if (outcome.mode === "queued") system(outcome.taskId
+            ? `Queued work item ${outcome.taskId} for @${handle}.`
+            : `@${handle} will answer this message after the current turn.`, handle);
+          else if (outcome.mode === "redirecting") system(`Recorded the change as ${outcome.taskId}. @${handle}'s current turn is stopping before the change starts.`, handle);
+        });
+        continue;
+      }
+      void Promise.resolve(sessions!.deliver(handle, text, undefined, broadcastId)).then((result) => {
+        if (!result.ok) system(`Couldn't reach @${handle}: ${result.error}`, handle);
+        else if (result.mode === "interrupted") system(`Interrupted @${handle} with your new message.`, handle);
+        else if (result.mode === "restarted-worker") system(`Stopped @${handle}'s current run and started again with your new message.`, handle);
+      });
     }
   }
 
@@ -823,6 +1049,11 @@ export function createWebUiBridge(options: { now?: () => number; debounceMs?: nu
     const message = parseUiMessage(raw);
     if (!message) return true;
     switch (message.type) {
+      case "ui-work-mode":
+        if (!options.setOwnerWorkMode) return false;
+        try { options.setOwnerWorkMode(message.mode); system(message.mode === "working" ? "I'm Working: foreground turns need your approval." : "Agents Free: agents may use foreground input."); }
+        catch { system("The work mode could not be saved. Foreground access was not changed."); }
+        return true;
       case "ui-subscribe":
         if (reply) {
           sink = reply;
@@ -852,8 +1083,17 @@ export function createWebUiBridge(options: { now?: () => number; debounceMs?: nu
         system(`Paused @${message.agent}. M9R task state is kept; send the next instruction to redirect or continue.`, message.agent);
         return true;
       case "ui-save-note": {
-        const saved = options.saveNote ? options.saveNote(redactSecrets(message.text)) : { ok: false, error: "memory is not available here" };
-        system(saved.ok ? "Saved to shared memory." : `Could not save to memory: ${saved.error ?? "unknown error"}`);
+        if (!options.saveNote) {
+          system("Could not save to memory: memory is not available here");
+          return true;
+        }
+        void Promise.resolve(options.saveNote(redactSecrets(message.text))).then((saved) => {
+          system(saved.ok ? "Saved to shared memory." : `Could not save to memory: ${saved.error ?? "unknown error"}`);
+          changed();
+        }).catch(() => {
+          system("Could not save to memory: the page-notes store did not respond.");
+          changed();
+        });
         return true;
       }
       case "ui-select-model": {
@@ -893,6 +1133,11 @@ export function createWebUiBridge(options: { now?: () => number; debounceMs?: nu
       }
     },
     snapshot,
+    subscribeState(listener: (state: UiState) => void) {
+      stateSubscribers.add(listener);
+      try { listener(snapshot()); } catch { /* initial delivery is best effort */ }
+      return () => stateSubscribers.delete(listener);
+    },
     /** The desktop pill started or stopped; subscribers get the new state at once, and only when it actually changed. */
     setDesktopPill(running: boolean) {
       if (desktopPill === running) return;
@@ -903,7 +1148,11 @@ export function createWebUiBridge(options: { now?: () => number; debounceMs?: nu
     recentWeb: (): FeedWebItem[] => web.map((w) => ({ ...w, surface: "web" })),
     /** Phase 9 diagnostics: counters contain no message text or provider data. */
     uiMetrics: () => ({ changeSignals, deliveredStates, coalescedStates }),
-    close() { if (timer) clearTimeout(timer); timer = null; sink = null; lastDeliveredFingerprint = null; },
+    close() {
+      if (timer) clearTimeout(timer);
+      if (statePushTimer) clearTimeout(statePushTimer);
+      timer = null; statePushTimer = null; sink = null; lastDeliveredFingerprint = null; stateSubscribers.clear();
+    },
   };
 }
 

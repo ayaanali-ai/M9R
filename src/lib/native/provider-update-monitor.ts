@@ -87,6 +87,16 @@ export async function runProviderUpdateCycle(options: ProviderUpdateMonitorOptio
 
   const observations = await detectProviderRuntimeObservations(options.probe, startedAtMs);
   const store = createLocalStore(options.root);
+  try { return await persistProviderObservations(options, store, observations, startedAtMs); }
+  finally { store.close(); }
+}
+
+async function persistProviderObservations(
+  options: ProviderUpdateMonitorOptions,
+  store: ReturnType<typeof createLocalStore>,
+  observations: ProviderRuntimeObservation[],
+  startedAtMs: number,
+): Promise<ProviderUpdateCycleResult> {
   let state = store.providerUpdateState();
   const entries: ProviderUpdateCycleEntry[] = [];
   const seen = new Set<string>();
@@ -135,7 +145,7 @@ export async function runProviderUpdateCycle(options: ProviderUpdateMonitorOptio
     });
   }
 
-  const finishedAtMs = now();
+  const finishedAtMs = (options.nowMs ?? Date.now)();
   const result = { startedAtMs, finishedAtMs, observed: observations, entries } satisfies ProviderUpdateCycleResult;
   await options.onCycle?.(result);
   return result;

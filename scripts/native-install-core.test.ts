@@ -177,7 +177,8 @@ test("broker task plan is a per-user hidden logon task with an exact, hashable a
 
   const register = buildLocalBrokerScheduledTaskRegisterScript(input);
   assert.match(register, /New-ScheduledTaskAction -Execute 'C:\\Program Files\\M9R\\m9r-engine\.exe'/);
-  assert.match(register, /New-ScheduledTaskTrigger -AtLogOn -User "\$env:USERDOMAIN\\\$env:USERNAME"/);
+  assert.match(register, /WindowsIdentity\]::GetCurrent\(\)\.Name/);
+  assert.match(register, /New-ScheduledTaskTrigger -AtLogOn -User \$currentUser/);
   assert.match(register, /New-ScheduledTaskPrincipal -UserId .* -LogonType Interactive -RunLevel Limited/);
   assert.match(register, /-TaskPath '\\'/);
   assert.match(register, /New-ScheduledTaskSettingsSet -Compatibility Win8 -Hidden/);
@@ -580,4 +581,148 @@ test("removeMcpServerToml removes only our block; a config with none of ours is 
 
   const untouched = removeMcpServerToml("[mcp_servers.other]\ncommand = \"x\"\n", "m9r");
   assert.equal(untouched.changed, false);
+});
+
+// ---------------------------------------------------------------------------------------------------------------
+// P1-16 / P2-03 regression coverage
+
+test("mergeHooks keeps separate matcher groups for the same event distinct, and clears a dropped timeout", () => {
+  const bashSpec = { event: "PreToolUse", command: cmd("PreToolUse"), timeoutSec: 5, matcher: "Bash" };
+  const writeSpec = { event: "PreToolUse", command: cmd("PreToolUse"), timeoutSec: 5, matcher: "Write" };
+  const both = mergeHooks(null, [bashSpec, writeSpec]);
+  const j = parse(both.content);
+  assert.equal(j.hooks.PreToolUse.length, 2, "two different matchers must not collapse into one group");
+  const matchers = (j.hooks.PreToolUse as Array<{ matcher?: string }>).map((g) => g.matcher).sort();
+  assert.deepEqual(matchers, ["Bash", "Write"]);
+
+  // Dropping timeoutSec must clear a previously recorded timeout, not retain it forever.
+  const withoutTimeout = mergeHooks(both.content, [{ event: "PreToolUse", command: cmd("PreToolUse"), matcher: "Bash" }]);
+  assert.equal(withoutTimeout.changed, true);
+  const updated = parse(withoutTimeout.content);
+  const bashGroup = (updated.hooks.PreToolUse as Array<{ matcher?: string; hooks: Array<{ timeout?: number }> }>).find((g) => g.matcher === "Bash")!;
+  assert.equal(bashGroup.hooks[0].timeout, undefined);
+});
+
+test("standingInstructionStatus reports current for the Codex target it was installed with", () => {
+  const installed = applyStandingInstruction(null, "codex");
+  assert.equal(standingInstructionStatus(installed.content, "codex").current, true, "codex block must report current against the codex target");
+  assert.equal(standingInstructionStatus(installed.content).current, false, "a codex block must not be mistaken for the default claude block");
+});
+
+test("standingInstructionStatus and applyStandingInstruction tolerate CRLF line endings", () => {
+  const installed = applyStandingInstruction(null, "claude");
+  const crlf = installed.content.replace(/\n/g, "\r\n");
+  assert.equal(standingInstructionStatus(crlf).current, true, "CRLF-normalized content must still compare as current");
+  const reapplied = applyStandingInstruction(crlf, "claude");
+  assert.equal(reapplied.action, "updated", "CRLF line endings are rewritten to the canonical LF block");
+});
+
+test("codexBlockBounds does not trust a stray marker comment belonging to an unrelated table above it", () => {
+  const existing = [
+    "# m9r-mcp (managed by M9R -- edits here will be overwritten on the next `m9r init`)",
+    "[mcp_servers.other]",
+    "command = \"unrelated\"",
+    "",
+    "[mcp_servers.m9r]",
+    "command = \"old\"",
+    "args = []",
+  ].join("\n");
+  const updated = mergeMcpServerToml(existing, "m9r", mcpSpec);
+  assert.equal(updated.changed, true);
+  // The unrelated table's own content, and its leading marker comment (which belongs to it, not to our table
+  // somewhere below), must survive untouched.
+  assert.match(updated.content, /# m9r-mcp[^\n]*\n\[mcp_servers\.other\]\ncommand = "unrelated"/);
+  // Our own bare [mcp_servers.m9r] table (found without trusting the unrelated marker above it) must still get
+  // replaced with the real command, not left as the stale "old" placeholder.
+  assert.doesNotMatch(updated.content, /command = "old"/);
+  assert.match(updated.content, /command = "C:\\\\Users\\\\u\\\\\.m9r\\\\bin\\\\m9r-engine\.exe"/);
+});
+
+test("codexBlockBounds matches an indented table header and does not swallow the next table's own marker comment", () => {
+  const existing = [
+    "# m9r-mcp (managed by M9R -- edits here will be overwritten on the next `m9r init`)",
+    "  [mcp_servers.m9r]",
+    "  command = \"old\"",
+    "",
+    "# m9r-mcp (managed by M9R -- edits here will be overwritten on the next `m9r init`)",
+    "[mcp_servers.other-m9r-like]",
+    "command = \"keep\"",
+  ].join("\n");
+  const updated = mergeMcpServerToml(existing, "m9r", mcpSpec);
+  assert.match(updated.content, /\[mcp_servers\.other-m9r-like\]\ncommand = "keep"/, "the second table's own marker comment must stay with it, not get absorbed into our block");
+});
+
+test("tomlString escapes newlines, carriage returns, and tabs so a value with them stays one valid TOML line", () => {
+  const updated = mergeMcpServerToml(null, "m9r", { command: "cmd", args: [], env: { M9R_WEIRD: "line1\nline2\r\ttabbed" } });
+  assert.match(updated.content, /M9R_WEIRD = "line1\\nline2\\r\\ttabbed"/);
+});
+
+test("mergeMcpServerToml preserves a user's multiline triple-quoted env value as a whole block", () => {
+  const existing = [
+    "# m9r-mcp (managed by M9R -- edits here will be overwritten on the next `m9r init`)",
+    "[mcp_servers.m9r]",
+    "command = \"old\"",
+    "args = []",
+    "",
+    "[mcp_servers.m9r.env]",
+    "USER_NOTE = \"\"\"",
+    "line one",
+    "line two",
+    "\"\"\"",
+  ].join("\n");
+  const updated = mergeMcpServerToml(existing, "m9r", mcpSpec);
+  assert.match(updated.content, /USER_NOTE = """\nline one\nline two\n"""/, "the whole multiline block, not just its first line, must be preserved");
+});
+
+test("mergeMcpServerJson and mergeMcpServerToml drop an env key the previous version managed but no longer declares", () => {
+  const existingJson = JSON.stringify({ mcpServers: { m9r: { command: "old", args: [], env: { M9R_HOME: "C:/old/.m9r", M9R_DEPRECATED_FLAG: "1", USER_SET: "mine" } } } });
+  const updatedJson = mergeMcpServerJson(existingJson, "m9r", mcpSpec, "the MCP config file", ["M9R_DEPRECATED_FLAG"]);
+  const parsedJson = JSON.parse(updatedJson.content) as { mcpServers: { m9r: { env: Record<string, string> } } };
+  assert.equal(parsedJson.mcpServers.m9r.env.M9R_DEPRECATED_FLAG, undefined, "a key we used to manage but no longer declare must be removed, not kept forever");
+  assert.equal(parsedJson.mcpServers.m9r.env.USER_SET, "mine", "a key we never managed stays user-owned");
+
+  const existingToml = [
+    "# m9r-mcp (managed by M9R -- edits here will be overwritten on the next `m9r init`)",
+    "[mcp_servers.m9r]",
+    "command = \"old\"",
+    "args = []",
+    "",
+    "[mcp_servers.m9r.env]",
+    "M9R_HOME = \"C:/old/.m9r\"",
+    "M9R_DEPRECATED_FLAG = \"1\"",
+    "USER_SET = \"mine\"",
+  ].join("\n");
+  const updatedToml = mergeMcpServerToml(existingToml, "m9r", mcpSpec, ["M9R_DEPRECATED_FLAG"]);
+  assert.doesNotMatch(updatedToml.content, /M9R_DEPRECATED_FLAG/);
+  assert.match(updatedToml.content, /USER_SET = "mine"/);
+});
+
+test("hashLocalBrokerScheduledTaskDefinition is stable across executable casing and SID-vs-account-name differences", () => {
+  const base: Parameters<typeof hashLocalBrokerScheduledTaskDefinition>[0] = {
+    taskName: LOCAL_BROKER_AUTOSTART_TASK_NAME,
+    taskPath: "\\",
+    actions: [{ executable: "C:\\Windows\\System32\\conhost.exe", arguments: "--headless", workingDirectory: "C:\\project" }],
+    triggers: [{ kind: "Logon", enabled: true, userId: "DOMAIN\\user", userSid: "S-1-5-21-123" }],
+    principal: { userId: "DOMAIN\\user", userSid: "S-1-5-21-123", logonType: "Interactive", runLevel: "Limited" },
+    settings: { hidden: true, executionTimeLimit: "PT0S", allowStartIfOnBatteries: true, dontStopIfGoingOnBatteries: true, startWhenAvailable: true },
+  };
+  const recased: typeof base = {
+    ...base,
+    actions: [{ executable: "c:\\windows\\system32\\CONHOST.EXE", arguments: "--headless", workingDirectory: "C:\\PROJECT" }],
+  };
+  assert.equal(hashLocalBrokerScheduledTaskDefinition(base), hashLocalBrokerScheduledTaskDefinition(recased), "executable/workingDirectory casing must not change the hash");
+});
+
+test("buildLocalBrokerScheduledTaskStartScript and the register script target the current user and the task's own path", () => {
+  const startScript = buildLocalBrokerScheduledTaskStartScript(LOCAL_BROKER_AUTOSTART_TASK_NAME);
+  assert.match(startScript, /Start-ScheduledTask -TaskName \$task\.TaskName -TaskPath \$task\.TaskPath/);
+
+  const registerScript = buildLocalBrokerScheduledTaskRegisterScript({
+    taskName: LOCAL_BROKER_AUTOSTART_TASK_NAME,
+    executable: "C:\\node.exe",
+    args: [],
+    workingDirectory: "C:\\project",
+  });
+  assert.match(registerScript, /WindowsIdentity\]::GetCurrent\(\)\.Name/);
+  assert.doesNotMatch(registerScript, /USERDOMAIN/);
 });

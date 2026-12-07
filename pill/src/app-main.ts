@@ -10,7 +10,7 @@ import { providerLogo } from "./views/provider";
 import { buildPrompt } from "./views/composer";
 import { ICONS } from "./views/icons";
 import type { ViewActions } from "./views/views";
-import { State } from "./core/state";
+import { State, type AgentTask } from "./core/state";
 import { createDesktopTransport, tauriInvoke } from "./shells/desktop";
 
 type Theme = "light" | "dark";
@@ -80,13 +80,18 @@ async function main() {
     setView() {},
     collapse() {},
     setFocus(id) { State.setFocus(id); },
+    // This standalone window has no avatar panel; picking an agent just focuses it.
+    openIdentity(id) { if (id) State.setFocus(id); },
+    closeIdentity() {},
     decide() {},
-    async send(text) {
-      const reply = await transport.send(text);
+    async send(text, recipients) {
+      const reply = await transport.send(text, recipients);
       return reply;
     },
     canAllowForADay() { return false; },
     toggleSound() {},
+    toggleSettings() {},
+    updateSettings() {},
     setAutoClose() {},
     blip() {},
   };
@@ -95,24 +100,94 @@ async function main() {
   // when the pill changes screens); this window has only one screen, so it's always on.
   prompt.el.classList.add("on");
 
-  // visual placeholder, not wired to real data yet: action summaries, checkpoint and Undo/Review
-  // show the Clonk pattern until the bridge reports real tool-activity/checkpoint events.
-  const summary = (text: string) => h("div", { class: "app-summary" }, icon(ICONS.doc, 13), h("span", { text }));
-  const mock = h(
-    "div",
-    { class: "app-mock" },
-    summary("Explored 23 files, ran 2 commands"),
-    h("div", { class: "app-checkpoint" }, h("span", {}, icon(ICONS.timer, 11), "checkpoint 6:58 AM")),
-    h(
-      "div",
-      { class: "app-summary-row" },
-      summary("Created 3 products in Stripe"),
-      h("button", { class: "app-chip ghost", type: "button", text: "Undo", onclick: () => {} }),
-      h("button", { class: "app-chip solid", type: "button", text: "Review", onclick: () => {} }),
-    ),
-  );
+  // Real Gate 3 activity/undo feed: one card per known task, each wired to the actual rollback
+  // engine (undo_task -> m9r-cli undo, see shells/desktop.ts). Replaces the old static mock.
+  const feed = h("div", { class: "app-feed" });
   const log = prompt.el.querySelector(".chat-log");
-  log?.parentElement?.insertBefore(mock, log.nextSibling);
+  log?.parentElement?.insertBefore(feed, log.nextSibling);
+
+  // Per task-id state for the inline confirm step, kept outside the DOM so a re-render
+  // (any State change) doesn't collapse a card the owner is mid-confirm on.
+  type ConfirmStage = { stage: "dry-run"; message: string } | { stage: "working" } | { stage: "done"; message: string } | { stage: "error"; message: string };
+  const confirmState = new Map<string, ConfirmStage>();
+
+  function renderFeedItem(t: AgentTask): HTMLElement {
+    const stageInfo = confirmState.get(t.id);
+    const stateBadge = h("span", { class: `app-feed-state ${t.state === "working" ? "running" : "idle"}` }, t.state === "working" ? "running" : "idle");
+    const head = h(
+      "div",
+      { class: "app-feed-row" },
+      h("span", { class: "app-feed-logo" }, providerLogo(t.provider, 14, t.state)),
+      h("span", { class: "app-feed-name", text: t.name }),
+      stateBadge,
+    );
+    const activity = t.task ? h("div", { class: "app-feed-activity", text: t.task }) : null;
+    const chip = (cls: string, iconPath: string, label: string, onclick: () => void) =>
+      h("button", { class: `app-chip ${cls}`, type: "button", onclick }, icon(iconPath, 12), h("span", { text: ` ${label}` }));
+
+    const startUndo = async () => {
+      confirmState.set(t.id, { stage: "working" });
+      renderFeed();
+      try {
+        const message = (await transport.undoTask?.(t.id, false)) ?? "";
+        confirmState.set(t.id, { stage: "dry-run", message });
+      } catch (error) {
+        confirmState.set(t.id, { stage: "error", message: error instanceof Error ? error.message : String(error) });
+      }
+      renderFeed();
+    };
+    const applyUndo = async () => {
+      confirmState.set(t.id, { stage: "working" });
+      renderFeed();
+      try {
+        const message = (await transport.undoTask?.(t.id, true)) ?? "";
+        confirmState.set(t.id, { stage: "done", message });
+      } catch (error) {
+        confirmState.set(t.id, { stage: "error", message: error instanceof Error ? error.message : String(error) });
+      }
+      renderFeed();
+    };
+    const cancelUndo = () => { confirmState.delete(t.id); renderFeed(); };
+
+    const children: HTMLElement[] = activity ? [head, activity] : [head];
+
+    if (!stageInfo) {
+      children.push(h(
+        "div",
+        { class: "app-feed-actions" },
+        chip("ghost", ICONS.railRestore, "Undo", startUndo),
+      ));
+    } else if (stageInfo.stage === "working") {
+      children.push(h("div", { class: "app-feed-confirm" }, h("p", { text: "Working…" })));
+    } else if (stageInfo.stage === "dry-run") {
+      children.push(h(
+        "div",
+        { class: "app-feed-confirm" },
+        h("p", { text: stageInfo.message }),
+        h(
+          "div",
+          { class: "app-feed-actions" },
+          chip("ghost", ICONS.xmark, "Cancel", cancelUndo),
+          chip("danger", ICONS.check, "Confirm undo", applyUndo),
+        ),
+      ));
+    } else if (stageInfo.stage === "done") {
+      children.push(h("div", { class: "app-feed-confirm" }, h("p", { text: stageInfo.message })));
+    } else {
+      children.push(h("div", { class: "app-feed-confirm" }, h("p", { text: stageInfo.message })));
+    }
+
+    return h("div", { class: "app-feed-item" }, ...children);
+  }
+
+  function renderFeed() {
+    const recent = State.tasks.slice(-8).reverse();
+    feed.replaceChildren(
+      recent.length
+        ? h("div", {}, ...recent.map(renderFeedItem))
+        : h("div", { class: "app-feed-empty", text: "No tasks yet." }),
+    );
+  }
 
   // visual placeholder, not wired to real data yet: attach button in front of the real picker.
   prompt.el.querySelector(".chat-bar")?.prepend(
@@ -174,11 +249,13 @@ async function main() {
     renderChrome();
     prompt.sync();
     tickTimers();
+    renderFeed();
   });
 
   transport.subscribe((snapshot) => {
     State.apply(snapshot);
   });
+  renderFeed();
   renderChrome();
   prompt.sync();
   tickTimers();

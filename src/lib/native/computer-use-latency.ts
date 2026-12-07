@@ -1,0 +1,223 @@
+import { AsyncLocalStorage } from "node:async_hooks";
+import { randomUUID } from "node:crypto";
+import { monitorEventLoopDelay } from "node:perf_hooks";
+import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
+import type { ComputerUseTelemetry } from "./computer-use-contract";
+import type { StageTimingEvent } from "./inbox-core";
+
+const revisionPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const taskPattern = /^T[0-9]{1,12}$/;
+export const MCP_CALL_ID_HEADER = "x-m9r-call-id";
+export const isMcpCallId = (value: unknown): value is string =>
+  typeof value === "string" && value.startsWith("mcp-") && revisionPattern.test(value.slice(4));
+
+interface McpCallTrace {
+  callId: string;
+  taskId?: string;
+  multipleTasks?: boolean;
+  firstBrokerRequestAt?: string;
+  lastBrokerResponseAt?: string;
+  refusalCode?: string;
+  issuingCallId?: string;
+  supersedingCallId?: string;
+}
+
+const mcpCalls = new AsyncLocalStorage<McpCallTrace>();
+const brokerCalls = new AsyncLocalStorage<{ callId: string; operationStoreMs: number; operationStoreCalls: number }>();
+const stamp = () => new Date().toISOString();
+const milliseconds = (value: number) => Math.round(value * 100) / 100;
+const revision = (value: unknown) => typeof value === "string" && revisionPattern.test(value) ? value : undefined;
+const fields = (value: unknown) => value && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : undefined;
+
+export function currentMcpCallId(): string | undefined {
+  return mcpCalls.getStore()?.callId;
+}
+
+export function bindMcpTimingTask(taskId: string): string {
+  const trace = mcpCalls.getStore();
+  if (trace && taskPattern.test(taskId) && !trace.multipleTasks) {
+    if (trace.taskId && trace.taskId !== taskId) {
+      trace.multipleTasks = true;
+      trace.taskId = undefined;
+    } else trace.taskId = taskId;
+  }
+  return taskId;
+}
+
+export function markMcpBrokerRequest(): void {
+  const trace = mcpCalls.getStore();
+  if (trace) trace.firstBrokerRequestAt ??= stamp();
+}
+
+export function markMcpBrokerResponse(): void {
+  const trace = mcpCalls.getStore();
+  if (trace) trace.lastBrokerResponseAt = stamp();
+}
+
+export function recordMcpRefusal(code: string, issuingCallId?: string, supersedingCallId?: string): void {
+  const trace = mcpCalls.getStore();
+  if (trace) Object.assign(trace, { refusalCode: code, issuingCallId, supersedingCallId });
+}
+
+/** Records only numeric sizes, validated identifiers, and fixed classification metadata. */
+export async function traceMcpCall(tool: string, args: unknown, run: () => Promise<CallToolResult>,
+  log?: (line: string) => void): Promise<CallToolResult> {
+  const callId = `mcp-${randomUUID()}`;
+  const receivedAt = stamp();
+  const tick = performance.now();
+  const input = fields(args);
+  const rawRevision = input?.targetRevision ?? fields(input?.action)?.targetRevision;
+  const suppliedRevision = revision(rawRevision);
+  const inputAction = fields(input?.action);
+  const actionKind = typeof inputAction?.kind === "string" && /^[a-z_]{1,40}$/.test(inputAction.kind) ? inputAction.kind : undefined;
+  const targetMode = typeof input?.mode === "string" && ["background", "owner-preview"].includes(input.mode) ? input.mode : undefined;
+  return mcpCalls.run({ callId }, async () => {
+    let result: CallToolResult | undefined;
+    try {
+      result = await run();
+      return result;
+    } finally {
+      try {
+        const trace = mcpCalls.getStore()!;
+        const value = fields(result?.structuredContent);
+        const action = fields(value?.result);
+        const error = fields(action?.error ?? value?.error);
+        const issuedRevision = revision(fields(value?.target)?.revision);
+        let responseTextBytes = 0;
+        let imageBlocks = 0;
+        let imageBase64Bytes = 0;
+        for (const block of result?.content ?? []) {
+          if (block.type === "text") responseTextBytes += Buffer.byteLength(block.text, "utf8");
+          if (block.type === "image") { imageBlocks++; imageBase64Bytes += block.data.length; }
+        }
+        const toolError = typeof error?.code === "string" && /^[a-z][a-z0-9-]{0,63}$/.test(error.code) ? error.code : undefined;
+        const refusalCode = result?.isError ? trace.refusalCode ?? (action?.dispatchStatus === "not-dispatched" ? toolError : undefined) : undefined;
+        const dispatchStatus = typeof action?.dispatchStatus === "string"
+          && ["dispatched", "not-dispatched", "unknown"].includes(action.dispatchStatus) ? action.dispatchStatus : undefined;
+        const effectStatus = typeof action?.effectStatus === "string"
+          && ["verified", "mismatch", "not-checked", "unknown"].includes(action.effectStatus) ? action.effectStatus : undefined;
+        log?.(`[mcp-call] ${JSON.stringify({
+          callId, tool, taskId: trace.taskId ?? null, receivedAt,
+          firstBrokerRequestAt: trace.firstBrokerRequestAt ?? null, lastBrokerResponseAt: trace.lastBrokerResponseAt ?? null,
+          respondedAt: stamp(), durationMs: milliseconds(performance.now() - tick),
+          outcome: !result ? "handler-error" : result.isError ? refusalCode ? "refused" : "tool-error" : "ok",
+          refusalCode: refusalCode ?? null, responseTextBytes, imageBlocks, imageBase64Bytes,
+          ...(result?.isError && actionKind ? { actionKind } : {}), ...(result?.isError && targetMode ? { requestedMode: targetMode } : {}),
+          ...(dispatchStatus ? { dispatchStatus } : {}), ...(effectStatus ? { effectStatus } : {}),
+          issuedRevision: issuedRevision ?? null, suppliedRevision: suppliedRevision ?? null,
+          ...(rawRevision !== undefined && !suppliedRevision ? { suppliedRevisionFormat: "invalid" } : {}),
+          ...(refusalCode && trace.issuingCallId ? { issuingCallId: trace.issuingCallId } : {}),
+          ...(refusalCode && trace.supersedingCallId ? { supersedingCallId: trace.supersedingCallId } : {}),
+          ...(trace.multipleTasks ? { multipleTasks: true } : {}),
+        })}`);
+      } catch { /* Recording telemetry must never change the tool outcome. */ }
+    }
+  });
+}
+
+export function currentStageCallId(): string | undefined {
+  return brokerCalls.getStore()?.callId ?? currentMcpCallId();
+}
+
+export function correlateStageTiming<T extends StageTimingEvent>(event: T, callId = currentStageCallId()): T {
+  if (!callId) return event;
+  return { ...event, operationId: event.operationId ?? callId, detail: [`callId=${callId}`, event.detail].filter(Boolean).join(";") };
+}
+
+export function observeBrokerOperationStore(durationMs: number): void {
+  const trace = brokerCalls.getStore();
+  if (!trace) return;
+  trace.operationStoreMs += durationMs;
+  trace.operationStoreCalls++;
+}
+
+export function createBrokerCallMonitor() {
+  const histogram = monitorEventLoopDelay({ resolution: 20 });
+  let sampleStarted = 0;
+  return {
+    start() { sampleStarted = performance.now(); histogram.enable(); },
+    stop() { histogram.disable(); },
+    async run<T>(callId: unknown, route: string, body: unknown, operation: () => T | Promise<T>): Promise<T> {
+      if (!isMcpCallId(callId)) return operation();
+      const taskId = fields(body)?.taskId;
+      const trace = { callId, operationStoreMs: 0, operationStoreCalls: 0 };
+      const receivedAt = stamp();
+      const started = performance.now();
+      let outcome: "ok" | "error" = "error";
+      try {
+        const result = await brokerCalls.run(trace, operation);
+        if (fields(result)?.ok === true || fields(fields(result)?.body)?.ok === true) outcome = "ok";
+        return result;
+      } finally {
+        try {
+          const now = performance.now();
+          const eventLoopWindowMs = now - sampleStarted;
+          const eventLoopDelay = histogram.count ? { sampleCount: histogram.count, p95Ms: milliseconds(histogram.percentile(95) / 1e6),
+            maxMs: milliseconds(histogram.max / 1e6) } : null;
+          process.stderr.write(`[broker-call] ${JSON.stringify({ callId, route,
+            taskId: typeof taskId === "string" && taskPattern.test(taskId) ? taskId : null,
+            receivedAt, handledAt: stamp(), durationMs: milliseconds(now - started), outcome,
+            operationStoreMs: milliseconds(trace.operationStoreMs), operationStoreCalls: trace.operationStoreCalls,
+            eventLoopWindowMs: milliseconds(eventLoopWindowMs), eventLoopDelay,
+          })}\n`);
+          if (eventLoopWindowMs >= 30_000) { histogram.reset(); sampleStarted = now; }
+        } catch { /* Timing output does not affect the broker response. */ }
+      }
+    },
+  };
+}
+
+/** Engineering budgets, not timeouts: crossing one must never replay input. */
+export const COMPUTER_USE_LATENCY_BUDGET_MS = Object.freeze({ observationMs: 2_000, routingMs: 25, actionMs: 2_000, verificationMs: 25, totalMs: 5_000 });
+type Phase = keyof typeof COMPUTER_USE_LATENCY_BUDGET_MS;
+const samples: { timingsMs: Partial<Record<Phase, number>>; exceeded: Phase[]; priorReceiptFound: boolean }[] = [];
+
+/** Process-local and bounded. No target, app, text, provider or user identifiers. */
+export function recordComputerUseLatency(telemetry: ComputerUseTelemetry): void {
+  const timingsMs: Partial<Record<Phase, number>> = {};
+  const exceeded: Phase[] = [];
+  for (const phase of Object.keys(COMPUTER_USE_LATENCY_BUDGET_MS) as Phase[]) {
+    const value = telemetry.timingsMs[phase];
+    if (typeof value !== "number" || !Number.isFinite(value) || value < 0) continue;
+    timingsMs[phase] = value;
+    if (value > COMPUTER_USE_LATENCY_BUDGET_MS[phase]) exceeded.push(phase);
+  }
+  samples.push({ timingsMs, exceeded, priorReceiptFound: telemetry.priorReceiptFound });
+  if (samples.length > 256) samples.shift();
+}
+
+/** Internal diagnostics only; never registered as an agent tool. */
+export function computerUseLatencySnapshot() {
+  return samples.map((sample) => ({ ...sample, timingsMs: { ...sample.timingsMs }, exceeded: [...sample.exceeded] }));
+}
+
+export interface ComputerUseLatencyPhaseSummary {
+  count: number;
+  avgMs: number;
+  maxMs: number;
+  budgetMs: number;
+  exceededCount: number;
+}
+
+export interface ComputerUseLatencySummary {
+  sampleCount: number;
+  phases: Partial<Record<Phase, ComputerUseLatencyPhaseSummary>>;
+}
+
+/** Aggregated, bounded, process-local. Safe to print or export as a benchmark baseline. */
+export function computerUseLatencySummary(): ComputerUseLatencySummary {
+  const phases: Partial<Record<Phase, ComputerUseLatencyPhaseSummary>> = {};
+  for (const phase of Object.keys(COMPUTER_USE_LATENCY_BUDGET_MS) as Phase[]) {
+    const values = samples.map((sample) => sample.timingsMs[phase]).filter((value): value is number => typeof value === "number");
+    if (values.length === 0) continue;
+    const sum = values.reduce((total, value) => total + value, 0);
+    phases[phase] = {
+      count: values.length,
+      avgMs: Math.round((sum / values.length) * 100) / 100,
+      maxMs: Math.max(...values),
+      budgetMs: COMPUTER_USE_LATENCY_BUDGET_MS[phase],
+      exceededCount: samples.filter((sample) => sample.exceeded.includes(phase)).length,
+    };
+  }
+  return { sampleCount: samples.length, phases };
+}

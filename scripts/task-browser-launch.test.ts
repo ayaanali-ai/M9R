@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { join } from "node:path";
-import { ownedBrowserLaunch, selectExistingPersonalBrowserWindow, selectPersonalBrowserWindow } from "../src/lib/native/task-stage-apps";
+import { isPackageManagerShimPath, ownedBrowserLaunch,
+  resolveStageLaunchApp, selectTargetAppWindow, stageWindowMatchesApp } from "../src/lib/native/task-stage-apps";
 
 test("personal browser launch uses the user's profile and asks Chrome for a new window", () => {
   const app = { executable: join("browser", "chrome.exe"), args: [] };
@@ -9,37 +10,93 @@ test("personal browser launch uses the user's profile and asks Chrome for a new 
   const second = ownedBrowserLaunch("root", "preview-agent-1123456789abcdef01234567", app);
   assert.deepEqual(first.args, ["--new-window"]);
   assert.deepEqual(second.args, ["--new-window"]);
+  assert.equal(first.launchMayDelegateToExistingProcess, true);
   assert.deepEqual(app.args, []);
   const explicit = { ...app, args: ["--owner-configured"] };
   assert.equal(ownedBrowserLaunch("root", "agent-0123456789abcdef01234567", explicit), explicit);
   assert.throws(() => ownedBrowserLaunch("root", "../escape", app), /Invalid browser stage/);
 });
 
-test("isolated browser mode remains an explicit opt-in", () => {
-  const app = { executable: join("browser", "chrome.exe"), args: [] };
-  const isolated = ownedBrowserLaunch("root", "agent-0123456789abcdef01234567", app, { mode: "isolated" });
-  assert.match(isolated.args[0]!, /stage-browser-profiles/);
-  assert.equal(isolated.args.at(-1), "about:blank");
+test("exact app windows use foreground identity, then the native top-to-bottom order", () => {
+  const top = { pid: 10, windowId: "0x10", appName: "CalculatorApp.exe", title: "Calculator", zOrder: 0 };
+  const foreground = { pid: 11, windowId: "0x11", appName: "CalculatorApp.exe", title: "Calculator", zOrder: 1 };
+  assert.deepEqual(selectTargetAppWindow([foreground, top]), top,
+    "EnumWindows order is the deterministic fallback when foreground metadata is unavailable");
+  assert.deepEqual(selectTargetAppWindow([top, foreground], { pid: 11, windowId: "0x11", visible: true, minimized: false }), foreground,
+    "an exact foreground target wins when the app has multiple windows");
 });
 
-test("personal browser adoption chooses only a newly-created Chrome window", () => {
-  const before = new Set(["100:0x10"]);
-  const candidate = { pid: 100, windowId: "0x11", appName: "chrome.exe", title: "New Tab" };
-  assert.deepEqual(selectPersonalBrowserWindow("chrome", [candidate], before), candidate);
-  assert.equal(selectPersonalBrowserWindow("chrome", [{ ...candidate, windowId: "0x10" }], before), undefined);
-  assert.equal(selectPersonalBrowserWindow("chrome", [candidate, { ...candidate, windowId: "0x12" }], before), undefined,
-    "two fresh windows are ambiguous and must not be silently retargeted");
-  assert.equal(selectPersonalBrowserWindow("chrome", [{ ...candidate, appName: "msedge.exe" }], new Set()), undefined);
-  assert.deepEqual(selectPersonalBrowserWindow("chrome", [{ ...candidate, appName: "Chrome_WidgetWin_1" }], new Set()), { ...candidate, appName: "Chrome_WidgetWin_1" });
+test("native window identity distinguishes arbitrary apps with the same image name", () => {
+  for (const image of ["Orchid-Canvas", "LumenNotes", "Ω Studio"]) {
+    const executable = "C:\\Installed\\" + image + ".exe";
+    const app = { executable, args: [] };
+    const target = { pid: 14, windowId: "0x3", appName: image + ".exe", title: "Independent window title",
+      processPath: executable.toUpperCase().replaceAll("\\", "/") };
+    assert.equal(stageWindowMatchesApp(target, app), true);
+    assert.equal(stageWindowMatchesApp({ ...target, processPath: "C:\\Other\\" + image + ".exe" }, app), false);
+    assert.equal(stageWindowMatchesApp({ ...target, processPath: undefined, processName: "other.exe", title: image }, app), false);
+    assert.equal(stageWindowMatchesApp({ ...target, className: "Progman" }, app), false);
+
+    const shortcut = { executable: "C:\\Windows\\explorer.exe", args: ["C:\\Shortcuts\\" + image + ".lnk"],
+      windowExecutable: image + ".exe", windowExecutablePath: executable };
+    assert.equal(stageWindowMatchesApp(target, shortcut), true);
+    assert.equal(stageWindowMatchesApp({ ...target, processPath: undefined }, shortcut), false);
+  }
 });
 
-test("personal browser adoption ignores hidden, minimized, and wrong-desktop helper windows", () => {
-  const visible = { pid: 100, windowId: "0x11", appName: "chrome.exe", title: "New Tab", isOnScreen: true, minimized: false, onCurrentSpace: true, width: 1200, height: 800 };
-  const helper = { ...visible, windowId: "0x12", isOnScreen: false, title: "Chrome helper" };
-  const minimized = { ...visible, windowId: "0x13", minimized: true };
-  const otherDesktop = { ...visible, windowId: "0x14", onCurrentSpace: false };
-  assert.deepEqual(selectPersonalBrowserWindow("chrome", [helper, minimized, otherDesktop, visible], new Set()), visible);
-  assert.deepEqual(selectExistingPersonalBrowserWindow("chrome", [helper, minimized, otherDesktop, visible]), visible);
-  assert.equal(selectExistingPersonalBrowserWindow("chrome", [visible, { ...visible, windowId: "0x15", title: "Second tab window" }]), undefined,
-    "multiple eligible personal windows require an explicit selection");
+test("desktop app launch resolution prefers Windows-installed apps over package-manager shims", async () => {
+  const env = { APPDATA: "C:\\Users\\owner\\AppData\\Roaming", PNPM_HOME: "C:\\Users\\owner\\.local\\share\\pnpm" };
+  const npmShim = join(env.APPDATA, "npm", "codex.exe");
+  const pnpmShim = join(env.PNPM_HOME, "codex.exe");
+  assert.equal(isPackageManagerShimPath(npmShim, env), true);
+  assert.equal(isPackageManagerShimPath(pnpmShim, env), true);
+  assert.equal(isPackageManagerShimPath(join("C:\\Program Files", "Codex", "Codex.exe"), env), false);
+
+  const installed = { executable: "C:\\Program Files\\WindowsApps\\Codex.exe", args: ["--registered-app"] };
+  let discoveryCount = 0;
+  assert.deepEqual(await resolveStageLaunchApp("codex", {
+    env,
+    resolveDirect: () => ({ executable: npmShim, args: [] }),
+    discoverInstalledApp: async (name) => { assert.equal(name, "codex"); discoveryCount++; return installed; },
+  }), installed);
+  assert.equal(discoveryCount, 1);
+  await assert.rejects(resolveStageLaunchApp("codex", {
+    env,
+    resolveDirect: () => ({ executable: npmShim, args: [] }),
+    discoverInstalledApp: async () => undefined,
+  }), /package-manager command shim.*was not launched/);
+
+  const direct = { executable: "C:\\Program Files\\Notepad\\notepad.exe", args: [] };
+  const packagedNotepad = { executable: "C:\\Windows\\explorer.exe", args: ["shell:AppsFolder\\Microsoft.WindowsNotepad_8wekyb3d8bbwe!App"], windowExecutable: "Notepad.exe", windowExecutablePath: "C:\\Program Files\\WindowsApps\\Microsoft.WindowsNotepad_11.2607.14.0_x64__8wekyb3d8bbwe\\Notepad\\Notepad.exe", appUserModelId: "Microsoft.WindowsNotepad_8wekyb3d8bbwe!App" };
+  assert.deepEqual(await resolveStageLaunchApp("notepad", {
+    env, resolveDirect: () => direct, discoverInstalledApp: async () => packagedNotepad,
+  }), packagedNotepad, "friendly names prefer the registered packaged app over a legacy compatibility executable");
+  assert.deepEqual(await resolveStageLaunchApp("C:\\Program Files\\Notepad\\notepad.exe", {
+    env, resolveDirect: () => direct, discoverInstalledApp: async () => assert.fail("an explicit executable path must bypass installed-app discovery"),
+  }), direct);
+  assert.deepEqual(await resolveStageLaunchApp("notepad", {
+    env, resolveDirect: () => { throw new Error("No direct executable on PATH"); }, discoverInstalledApp: async () => installed,
+  }), installed, "Windows app discovery also resolves names that have no direct executable");
+});
+
+test("packaged Windows apps bind only the ApplicationFrameHost window with the exact app identity", () => {
+  const appUserModelId = "Microsoft.WindowsCalculator_8wekyb3d8bbwe!App";
+  const packaged = { executable: "C:\\Windows\\explorer.exe", args: [`shell:AppsFolder\\${appUserModelId}`], windowExecutable: "CalculatorApp.exe", appUserModelId };
+  assert.equal(stageWindowMatchesApp({ pid: 42, windowId: "0x1", appName: "ApplicationFrameHost.exe", appUserModelId, title: "Calculator", width: 800, height: 600 }, packaged), true);
+  assert.equal(stageWindowMatchesApp({ pid: 43, windowId: "0x2", appName: "ApplicationFrameHost.exe", appUserModelId: "Microsoft.WindowsNotepad_8wekyb3d8bbwe!App", title: "Notepad", width: 800, height: 600 }, packaged), false);
+  assert.equal(stageWindowMatchesApp({ pid: 44, windowId: "0x3", appName: "ApplicationFrameWindow", title: "Settings", width: 800, height: 600 }, packaged), false,
+    "a generic nonempty frame title is not proof of the requested app identity");
+  assert.equal(stageWindowMatchesApp({ pid: 42, windowId: "0x1", appName: "explorer.exe", title: "Program Manager", width: 800, height: 600 }, packaged), false);
+
+  const packagedNotepad = {
+    executable: "C:\\Windows\\explorer.exe",
+    args: ["shell:AppsFolder\\Microsoft.WindowsNotepad_8wekyb3d8bbwe!App"],
+    windowExecutable: "Notepad.exe",
+    windowExecutablePath: "C:\\Program Files\\WindowsApps\\Microsoft.WindowsNotepad_11.2607.14.0_x64__8wekyb3d8bbwe\\Notepad\\Notepad.exe",
+    appUserModelId: "Microsoft.WindowsNotepad_8wekyb3d8bbwe!App",
+  };
+  assert.equal(stageWindowMatchesApp({ pid: 45, windowId: "0x4", appName: "Notepad.exe", processPath: packagedNotepad.windowExecutablePath, title: "Notepad", width: 800, height: 600 }, packagedNotepad), true,
+    "self-hosted packaged apps match their exact manifest path when the HWND has no AppUserModelId");
+  assert.equal(stageWindowMatchesApp({ pid: 46, windowId: "0x5", appName: "Notepad.exe", processPath: "C:\\Windows\\System32\\notepad.exe", title: "Notepad", width: 800, height: 600 }, packagedNotepad), false,
+    "the legacy same-named executable cannot impersonate the packaged app");
 });

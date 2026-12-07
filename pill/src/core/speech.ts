@@ -29,19 +29,22 @@ export interface SpeechEnv {
   startMeter?(onLevel: (level: number) => void): Promise<() => void>;
   /** Desktop hosts may provide their native recognizer instead of WebView speech. */
   native?: {
-    start(handlers: { interim(text: string): void; final(text: string): void; ended(): void; error(message: string): void }): Promise<void>;
-    stop(): void;
+    start(onInterim: (text: string) => void, signal?: AbortSignal): Promise<void | false>;
+    stop(): Promise<string>;
   };
 }
 
 export interface DictationEvents {
+  /** Keeps the composer busy until capture and any final transcription have finished. */
   onListening(on: boolean): void;
+  onPhase?(phase: "starting" | "listening" | "transcribing"): void;
   /** What has been heard so far, interim words included. */
   onLive(text: string): void;
   onLevel?(level: number): void;
   /** Final text, after the owner let go. */
   onText(text: string): void;
   onNotice(text: string, bad: boolean): void;
+  onDraftReady?(releaseToDraftMs: number): void;
 }
 
 export const SPEECH_ERRORS: Record<string, string> = {
@@ -61,72 +64,98 @@ export interface Dictation {
   readonly listening: boolean;
 }
 
-export function createDictation(env: SpeechEnv, events: DictationEvents, timers = { setTimeout, clearTimeout }): Dictation {
+// The default binds setTimeout/clearTimeout to globalThis explicitly -- as bare references
+// (`{ setTimeout, clearTimeout }`) they lose the receiver the native functions require, which
+// throws "Illegal invocation" the moment `timers.setTimeout(...)` is called below. Confirmed live
+// in the desktop WebView2 shell 2026-11-22: this is why dictation never actually started.
+export function createDictation(env: SpeechEnv, events: DictationEvents, timers = { setTimeout: globalThis.setTimeout.bind(globalThis), clearTimeout: globalThis.clearTimeout.bind(globalThis) }, now = () => performance.now()): Dictation {
   let want = false;
   let listening = false;
   let stopping = false;
   let recognizer: RecognitionLike | null = null;
   let heard = "";
-  let nativeHeard = "";
+  let nativeStarted = false;
+  let nativeOpening: AbortController | null = null;
+  let releasedAt: number | null = null;
+  let attempt = 0;
   let cap: ReturnType<typeof setTimeout> | null = null;
   let stopMeter: (() => void) | null = null;
 
   const endMeter = () => { if (stopMeter) { stopMeter(); stopMeter = null; } };
   const clearCap = () => { if (cap !== null) { timers.clearTimeout(cap); cap = null; } };
 
+  function endNative() {
+    nativeStarted = false;
+    nativeOpening = null;
+    want = false;
+    listening = false;
+    stopping = false;
+    clearCap();
+    events.onListening(false);
+  }
+
+  function nativeError(error: unknown, fallback: string) {
+    const detail = typeof error === "string" ? error : error instanceof Error ? error.message : "";
+    events.onNotice(detail || fallback, true);
+  }
+
+  async function finishNative() {
+    if (!env.native || !nativeStarted || stopping) return;
+    stopping = true;
+    clearCap();
+    events.onPhase?.("transcribing");
+    try {
+      const words = (await env.native.stop()).trim();
+      endNative();
+      if (words) {
+        events.onText(words);
+        if (releasedAt !== null) events.onDraftReady?.(Math.max(0, now() - releasedAt));
+      }
+      else events.onNotice("Didn't catch anything", false);
+    } catch (error) {
+      endNative();
+      nativeError(error, "Windows dictation could not finish.");
+    }
+  }
+
   async function start() {
     const invoke = (globalThis as { __TAURI_INTERNALS__?: { invoke?: (cmd: string, args?: Record<string, unknown>) => Promise<unknown> } }).__TAURI_INTERNALS__?.invoke;
     const log = (msg: string) => { if (invoke) void invoke("log_debug", { msg: `speech.start: ${msg}` }).catch(() => {}); };
     log(`entering, listening=${listening} want=${want} hasNative=${!!env.native} hasRecognition=${!!env.Recognition}`);
     if (listening || want) return;
+    const request = ++attempt;
     want = true;
+    releasedAt = null;
     if (!env.native && !env.Recognition) { want = false; events.onNotice("Speech isn't available in this browser", true); return; }
-    if (env.micIsOn && !(await env.micIsOn())) { want = false; events.onNotice("Turn on the microphone for M9R first (opening setup)", true); env.openMicSetup(); return; }
+    if (env.micIsOn) {
+      const allowed = await env.micIsOn();
+      if (request !== attempt) return;
+      if (!allowed) { want = false; events.onNotice("Turn on the microphone for M9R first (opening setup)", true); env.openMicSetup(); return; }
+    }
     if (!want) return; // released while the permission check ran
     if (env.native) {
       log("calling env.native.start");
-      nativeHeard = "";
-      stopping = false;
       listening = true;
-      clearCap();
-      cap = timers.setTimeout(stop, MAX_TALK_MS);
       events.onListening(true);
-      events.onLive("Listening…");
+      events.onPhase?.("starting");
+      const opening = new AbortController();
+      nativeOpening = opening;
       try {
-        await env.native.start({
-          interim: (text) => { if (listening) events.onLive(`${nativeHeard}${nativeHeard && text ? " " : ""}${text}`.trim() || "Listening…"); },
-          final: (text) => {
-            if (!listening || !text.trim()) return;
-            nativeHeard = `${nativeHeard}${nativeHeard && !/\s$/.test(nativeHeard) ? " " : ""}${text.trim()}`;
-            events.onLive(nativeHeard);
-          },
-          ended: () => {
-            const wasListening = listening;
-            want = false;
-            listening = false;
-            stopping = false;
-            clearCap();
-            events.onListening(false);
-            const words = nativeHeard.trim();
-            nativeHeard = "";
-            if (wasListening && words) events.onText(words);
-          },
-          error: (message) => {
-            want = false;
-            listening = false;
-            stopping = false;
-            clearCap();
-            events.onListening(false);
-            events.onNotice(message || "Couldn't start speech recognition. Check microphone access and try again.", true);
-          },
-        });
-      } catch {
-        listening = false;
-        want = false;
-        clearCap();
-        events.onListening(false);
-        events.onNotice("Couldn't start Windows dictation. Check microphone access and try again.", true);
+        const started = await env.native.start((text) => {
+          if (nativeStarted && !stopping) events.onLive(text);
+        }, opening.signal);
+        if (started === false) { endNative(); return; }
+      } catch (error) {
+        endNative();
+        nativeError(error, "Couldn't start Windows dictation. Check microphone access and try again.");
+        return;
       }
+      nativeOpening = null;
+      nativeStarted = true;
+      // Release can arrive while the host is still installing its interim listener or opening the mic.
+      if (!want) { void finishNative(); return; }
+      events.onPhase?.("listening");
+      cap = timers.setTimeout(stop, MAX_TALK_MS);
       return;
     }
     const Recognition = env.Recognition;
@@ -195,10 +224,11 @@ export function createDictation(env: SpeechEnv, events: DictationEvents, timers 
 
   function stop() {
     want = false;
+    attempt++;
     if (env.native) {
-      if (!listening || stopping) return;
-      stopping = true;
-      env.native.stop();
+      if (listening) releasedAt ??= now();
+      nativeOpening?.abort();
+      void finishNative();
       return;
     }
     // Both a key and a button can end it; the recognizer should only be told once.
@@ -250,7 +280,7 @@ export function browserSpeechEnv(openMicSetup: () => void): SpeechEnv {
   };
 }
 
-/** Desktop WebView speech asks through its normal microphone permission flow on the user's Ctrl+Alt+M press. */
+/** Desktop WebView speech asks through its normal microphone permission flow on the user's Ctrl+Alt hold-to-talk. */
 export function desktopSpeechEnv(openMicSetup: () => void): SpeechEnv {
   return browserSpeechEnvBase(openMicSetup);
 }

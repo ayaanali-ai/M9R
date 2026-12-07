@@ -7,37 +7,39 @@
 mod native_dictation;
 #[cfg(windows)]
 mod ctrl_alt_hold;
+#[cfg(windows)]
+mod suppress_alt_menu;
+mod overlay_diagnostics;
 
 use std::{
     fs,
-    io::{Read, Write},
+    io::{BufRead, BufReader, Read, Write},
     net::TcpStream,
     path::{Path, PathBuf},
     process::{Command, Stdio},
     sync::{
         atomic::{AtomicBool, Ordering},
-        Mutex,
+        Arc, Mutex, OnceLock,
     },
-    time::{Duration, Instant, SystemTime},
+    time::{Duration, Instant},
 };
 
 use serde::{Deserialize, Serialize};
 use tauri::{
     menu::{CheckMenuItem, Menu, MenuItem},
     tray::TrayIconBuilder,
-    AppHandle, Emitter, LogicalSize, Manager, PhysicalPosition, WebviewWindow, WindowEvent,
+    AppHandle, Emitter, LogicalSize, Manager, PhysicalPosition, PhysicalSize, State, WebviewUrl, WebviewWindow,
+    WebviewWindowBuilder, WindowEvent,
 };
 use tauri_plugin_global_shortcut::{Code, GlobalShortcutExt, Modifiers, Shortcut, ShortcutState};
 
 /// The one manual way to show or hide the pill that does not depend on finding the tray icon (Windows tucks a new tray
 /// icon into the hidden/overflow drawer by default, so a person can easily have no visible way to reach it otherwise).
-// Plain Alt+Shift collides with Windows' own built-in input-language-switch hotkey on most systems with more than
-// one keyboard layout installed (confirmed 2026-09-22: it's a low-level system hook, not a RegisterHotKey caller,
-// so it can consume the chord before this app ever sees it -- flaky in practice even though a synthetic SendKeys
-// test bypasses that layer and looks fine). Four modifiers is not a real Windows default for anything.
-const TOGGLE_HOTKEY_MODS: Modifiers = Modifiers::CONTROL.union(Modifiers::ALT).union(Modifiers::SHIFT);
+// Keep Alt out of hide/show: Ctrl+Alt is the separate modifier-only hold-to-talk gesture, and
+// sharing that prefix could start dictation before the hide/show chord is complete.
+const TOGGLE_HOTKEY_MODS: Modifiers = Modifiers::CONTROL.union(Modifiers::SHIFT);
 const TOGGLE_HOTKEY_CODE: Code = Code::KeyM;
-const TOGGLE_HOTKEY_LABEL: &str = "Ctrl+Alt+Shift+M";
+const TOGGLE_HOTKEY_LABEL: &str = "Ctrl+Shift+M";
 /// Hold Ctrl+Alt (no letter) to open the message pill and dictate into its draft field.
 ///
 /// Win32's RegisterHotKey -- which tauri-plugin-global-shortcut wraps -- cannot register a
@@ -83,16 +85,23 @@ impl HoldToTalkState {
     }
 }
 
-/// The engine child the overlay started, so quitting the overlay stops it too.
+/// Tells spawn_broker_watchdog's background thread to stop polling/restarting the broker. The overlay
+/// never started the broker or m9r-engine as its own children -- those are an intentional background
+/// service (the broker is launched by its own Windows Scheduled Task specifically so it survives
+/// independent of this pill process, serving MCP for every agent session) -- so this flag only affects
+/// this process's own watchdog thread, nothing else keeps running or stops because of it.
 static BROKER_WATCHDOG_STOPPING: AtomicBool = AtomicBool::new(false);
+static COLD_ENGINE_FALLBACK_USED: AtomicBool = AtomicBool::new(false);
+static FULLSCREEN_EVENT_DIRTY: AtomicBool = AtomicBool::new(true);
+#[cfg(windows)]
+static FOREGROUND_EVENT_DIRTY: AtomicBool = AtomicBool::new(true);
+static OWNER_PIPE_SESSION: OnceLock<Mutex<Option<OwnerPipeSession>>> = OnceLock::new();
 
 pub(crate) const PILL: &str = "pill";
+const SCREEN_GLOW: &str = "screen-glow";
 /// The full-window Clonk-style app, a real OS window (decorations, taskbar entry, resizable) --
 /// unlike the pill, closing it must never shut down the engine or the pill overlay.
 const APP_WINDOW: &str = "app";
-/// The real, live M9R workspace (agents, missions, memory, approvals, rooms) embedded as
-/// an ordinary native window -- the same data the web app already serves, not a reimplementation.
-const WORKSPACE: &str = "workspace";
 const COLLAPSED_W: f64 = 220.0;
 const TOP_MARGIN: f64 = 0.0;
 
@@ -102,8 +111,10 @@ const TOP_MARGIN: f64 = 0.0;
 // wake handle), and when it needs the keyboard (the message field). The old overlay UI does not use any of this.
 
 /// The new UI's panel width (its `PANEL_W`); the island is centred in it, and tall enough for its largest view.
-const NEXT_W: f64 = 720.0;
-const NEXT_H: f64 = 320.0;
+const NEXT_W: f64 = 1440.0;
+const NEXT_H: f64 = 900.0;
+const NOTCH_LIP_W: f64 = 288.0;
+const NOTCH_LIP_H: f64 = 32.0;
 /// Margin around the island that still counts as over it, matching the UI.
 const HIT_MARGIN: f64 = 14.0;
 
@@ -158,9 +169,15 @@ struct IslandRect {
 }
 
 impl IslandRect {
+    fn startup_lip(window_width: f64) -> Self {
+        let w = NOTCH_LIP_W.min(window_width * 0.95);
+        Self { x: (window_width - w) / 2.0, y: 0.0, w, h: NOTCH_LIP_H }
+    }
+
     /// A rectangle the UI reports must be finite, non-negative, and inside the window; anything else is ignored.
-    fn checked(x: f64, y: f64, w: f64, h: f64) -> Option<IslandRect> {
-        let sane = [x, y, w, h].iter().all(|v| v.is_finite()) && w >= 0.0 && h >= 0.0 && x >= -1.0 && y >= -1.0 && x + w <= NEXT_W + 1.0 && y + h <= NEXT_H + 1.0;
+    fn checked(x: f64, y: f64, w: f64, h: f64, window_width: f64, window_height: f64) -> Option<IslandRect> {
+        let sane = [x, y, w, h].iter().all(|v| v.is_finite()) && w >= 0.0 && h >= 0.0 && x >= -1.0 && y >= -1.0
+            && x + w <= window_width + 1.0 && y + h <= window_height + 1.0;
         sane.then_some(IslandRect { x, y, w, h })
     }
 
@@ -177,13 +194,21 @@ impl IslandRect {
 #[derive(Default)]
 struct NextPill {
     rect: IslandRect,
+    window_x: f64,
+    window_y: f64,
+    scale: f64,
 }
 
-static NEXT: Mutex<NextPill> = Mutex::new(NextPill { rect: IslandRect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 } });
+static NEXT: Mutex<NextPill> = Mutex::new(NextPill {
+    rect: IslandRect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 },
+    window_x: 0.0,
+    window_y: 0.0,
+    scale: 1.0,
+});
 
 // ── One pill at a time ──────────────────────────────────────────────────────────────────────────────────────────
-// While this pill is running and visible it writes a heartbeat beside the feed; the web broker reads it and the in-page
-// pill steps aside. Three missed beats (6 s) and the in-page pill comes back, so a crash never leaves you with none.
+// The background heartbeat, main-thread window sample, and renderer sample
+// carry their own timestamps. A live process can still have a stuck window.
 
 const HEARTBEAT_FILE: &str = "pill-desktop.json";
 const HEARTBEAT_EVERY: Duration = Duration::from_secs(2);
@@ -192,8 +217,76 @@ fn heartbeat_path() -> PathBuf {
     feed_path().parent().unwrap_or_else(|| Path::new(".")).join(HEARTBEAT_FILE)
 }
 
-fn heartbeat_json(at_ms: u128, visible: bool, pid: u32) -> String {
-    format!("{{\"pid\":{pid},\"at\":{at_ms},\"visible\":{visible}}}")
+fn heartbeat_json(at_ms: u128, visible: bool, pid: u32, ui_at: u64) -> String {
+    if ui_at == 0 {
+        format!("{{\"pid\":{pid},\"at\":{at_ms},\"visible\":{visible}}}")
+    } else {
+        format!("{{\"pid\":{pid},\"at\":{at_ms},\"visible\":{visible},\"uiAt\":{ui_at}}}")
+    }
+}
+
+#[derive(Clone, Copy, Default)]
+struct PillWindowPulse {
+    at: u64,
+    visible: Option<bool>,
+    cursor_origin: Option<(f64, f64)>,
+}
+
+#[derive(Clone, Copy)]
+struct PillRendererPulse {
+    at: u64,
+    frame_at: Option<u64>,
+}
+
+static RENDERER_PULSE: Mutex<Option<PillRendererPulse>> = Mutex::new(None);
+
+#[tauri::command]
+fn pill_renderer_pulse(window: WebviewWindow, at: u64, frame_at: Option<u64>) {
+    if window.label() != PILL || at == 0 || at > overlay_diagnostics::now_ms().saturating_add(2_000) {
+        return;
+    }
+    if let Ok(mut pulse) = RENDERER_PULSE.lock() {
+        let frame_at = frame_at.filter(|frame| *frame > 0 && *frame <= at);
+        *pulse = Some(PillRendererPulse { at, frame_at });
+    }
+}
+
+#[cfg(windows)]
+fn log_pill_webview_failures(window: &WebviewWindow) {
+    use webview2_com::{
+        Microsoft::Web::WebView2::Win32::{
+            COREWEBVIEW2_PROCESS_FAILED_KIND, COREWEBVIEW2_PROCESS_FAILED_KIND_BROWSER_PROCESS_EXITED,
+            COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_EXITED,
+            COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_UNRESPONSIVE,
+        },
+        ProcessFailedEventHandler,
+    };
+    let result = window.with_webview(|webview| unsafe {
+        let Ok(core) = webview.controller().CoreWebView2() else {
+            overlay_diagnostics::record("webview-failure-hook-unavailable", serde_json::Value::Null);
+            return;
+        };
+        let handler = ProcessFailedEventHandler::create(Box::new(|_sender, args| {
+            let mut kind = COREWEBVIEW2_PROCESS_FAILED_KIND(0);
+            let kind = args.and_then(|args| args.ProcessFailedKind(&mut kind).ok().map(|_| kind));
+            if matches!(kind, Some(COREWEBVIEW2_PROCESS_FAILED_KIND_BROWSER_PROCESS_EXITED
+                | COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_EXITED
+                | COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_UNRESPONSIVE)) {
+                if let Ok(mut pulse) = RENDERER_PULSE.lock() {
+                    *pulse = None;
+                }
+            }
+            overlay_diagnostics::record("webview-process-failed", serde_json::json!({ "kind": kind.map(|value| value.0) }));
+            Ok(())
+        }));
+        let mut token: i64 = 0;
+        if let Err(error) = core.add_ProcessFailed(&handler, &mut token) {
+            overlay_diagnostics::record("webview-failure-hook-unavailable", serde_json::json!({ "error": error.code().0 }));
+        }
+    });
+    if result.is_err() {
+        overlay_diagnostics::record("webview-failure-hook-unavailable", serde_json::Value::Null);
+    }
 }
 
 /// Replace the heartbeat without leaving the previous generation in place.
@@ -214,14 +307,84 @@ fn replace_heartbeat(tmp: &Path, path: &Path) {
 }
 
 fn spawn_heartbeat(app: AppHandle) {
+    let generation = overlay_diagnostics::process_generation();
+    let window_pulse = Arc::new(Mutex::new(PillWindowPulse::default()));
+    let pulse_pending = Arc::new(AtomicBool::new(false));
+    let path = heartbeat_path();
+    let tmp = path.with_extension("json.tmp");
+    let mut previous_sleep_ms = None;
+    let mut last_suspend_gap = None;
     std::thread::spawn(move || loop {
-        if let Some(_window) = app.get_webview_window(PILL) {
-            let at = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).map(|d| d.as_millis()).unwrap_or(0);
-            let visible = true;
-            let path = heartbeat_path();
+        // At most one pulse is queued. A blocked UI thread cannot build up a callback backlog.
+        if !pulse_pending.swap(true, Ordering::AcqRel) {
+            let window_pulse = Arc::clone(&window_pulse);
+            let pending = Arc::clone(&pulse_pending);
+            let handle = app.clone();
+            if app.run_on_main_thread(move || {
+                if let Some(window) = handle.get_webview_window(PILL) {
+                    let visible = window.is_visible().ok();
+                    let geometry = window.inner_position().ok().zip(window.scale_factor().ok());
+                    if let Some((origin, scale)) = geometry.as_ref() {
+                        if let Ok(mut next) = NEXT.lock() {
+                            next.window_x = origin.x as f64;
+                            next.window_y = origin.y as f64;
+                            next.scale = *scale;
+                        }
+                    }
+                    let cursor_origin = if visible == Some(true) {
+                        geometry.as_ref().and_then(|(origin, scale)| {
+                            let rect = NEXT.lock().ok()?.rect;
+                            (rect.w > 0.0 && rect.h > 0.0).then_some((
+                                origin.x as f64 + (rect.x + rect.w / 2.0) * *scale,
+                                origin.y as f64 + (rect.y + rect.h) * *scale,
+                            ))
+                        })
+                    } else { None };
+                    if let Ok(mut pulse) = window_pulse.lock() {
+                        *pulse = PillWindowPulse { at: overlay_diagnostics::now_ms(), visible, cursor_origin };
+                    }
+                }
+                pending.store(false, Ordering::Release);
+            }).is_err() {
+                pulse_pending.store(false, Ordering::Release);
+            }
+        }
+        let at = overlay_diagnostics::now_ms();
+        if let Some(sleep_ms) = overlay_diagnostics::system_sleep_time_ms() {
+            if let Some(previous) = previous_sleep_ms.replace(sleep_ms) {
+                let duration_ms = sleep_ms.saturating_sub(previous);
+                if duration_ms >= 1_000 {
+                    let gap = serde_json::json!({ "observedAt": at, "durationMs": duration_ms });
+                    overlay_diagnostics::record("system-suspend-gap", gap.clone());
+                    last_suspend_gap = Some(gap);
+                }
+            }
+        }
+        let window = window_pulse.lock().map(|pulse| *pulse).unwrap_or_default();
+        let renderer = RENDERER_PULSE.lock().ok().and_then(|pulse| *pulse);
+        let frame_at = renderer.and_then(|pulse| pulse.frame_at);
+        let fresh = |timestamp| timestamp != 0 && timestamp <= at.saturating_add(2_000)
+            && at.saturating_sub(timestamp) <= 6_000;
+        let visible = window.visible == Some(true) && fresh(window.at)
+            && renderer.is_some_and(|pulse| fresh(pulse.at)) && frame_at.is_some_and(fresh);
+        if let Ok(mut beat) = serde_json::from_str::<serde_json::Value>(
+            &heartbeat_json(at as u128, visible, std::process::id(), window.at),
+        ) {
+            beat["windowVisible"] = serde_json::json!(window.visible);
+            beat["rendererAt"] = serde_json::json!(renderer.map(|pulse| pulse.at));
+            beat["frameAt"] = serde_json::json!(frame_at);
+            beat["processGeneration"] = serde_json::json!(generation);
+            beat["buildId"] = serde_json::json!(overlay_diagnostics::build_id());
+            if let Some(gap) = &last_suspend_gap {
+                beat["lastSuspendGap"] = gap.clone();
+            }
+            if visible {
+                if let Some((x, y)) = window.cursor_origin {
+                    beat["cursorOrigin"] = serde_json::json!({ "x": x, "y": y });
+                }
+            }
             // Write beside, then rename, so the broker never reads half a file.
-            let tmp = path.with_extension("json.tmp");
-            if fs::write(&tmp, heartbeat_json(at, visible, std::process::id())).is_ok() {
+            if fs::write(&tmp, beat.to_string()).is_ok() {
                 replace_heartbeat(&tmp, &path);
             }
         }
@@ -231,9 +394,19 @@ fn spawn_heartbeat(app: AppHandle) {
 
 /// The island reports where it is drawn, in logical pixels from the window's top-left.
 #[tauri::command]
-fn pill_set_rect(x: f64, y: f64, width: f64, height: f64) -> Result<(), String> {
-    let rect = IslandRect::checked(x, y, width, height).ok_or("island rectangle is outside the window")?;
-    NEXT.lock().unwrap().rect = rect;
+fn pill_set_rect(window: WebviewWindow, x: f64, y: f64, width: f64, height: f64) -> Result<(), String> {
+    let scale = window.scale_factor().map_err(|e| e.to_string())?;
+    let size = window.inner_size().map_err(|e| e.to_string())?;
+    let window_width = size.width as f64 / scale;
+    let window_height = size.height as f64 / scale;
+    let rect = IslandRect::checked(x, y, width, height, window_width, window_height)
+        .ok_or_else(|| format!("pill hit area ({x}, {y}, {width}, {height}) is outside the {window_width} × {window_height} logical window at scale {scale}"))?;
+    let position = window.inner_position().map_err(|e| e.to_string())?;
+    let mut next = NEXT.lock().map_err(|_| "pill hit-area state is unavailable".to_string())?;
+    next.rect = rect;
+    next.window_x = position.x as f64;
+    next.window_y = position.y as f64;
+    next.scale = scale;
     Ok(())
 }
 
@@ -269,18 +442,94 @@ fn open_microphone_settings() -> Result<(), String> {
 fn spawn_click_through_watcher(app: AppHandle) {
     std::thread::spawn(move || {
         let mut ignoring: Option<bool> = None;
+        let mut toggle_failed = false;
+        let Some(window) = app.get_webview_window(PILL) else { return };
+        // Tauri's setter waits on its event-loop proxy. Isolate that one call on
+        // a single worker and keep only one request in flight, so a wedged UI
+        // cannot block this watcher or create an unbounded thread per retry.
+        let (toggle_tx, toggle_rx) = std::sync::mpsc::sync_channel::<(
+            bool,
+            std::sync::mpsc::Sender<Result<(), String>>,
+        )>(1);
+        let toggle_window = window.clone();
+        std::thread::spawn(move || {
+            while let Ok((ignore, reply)) = toggle_rx.recv() {
+                let result = toggle_window.set_ignore_cursor_events(ignore).map_err(|error| error.to_string());
+                let _ = reply.send(result);
+            }
+        });
+        let mut pending: Option<(bool, Instant, std::sync::mpsc::Receiver<Result<(), String>>)> = None;
         loop {
-            std::thread::sleep(Duration::from_millis(16));
-            let Some(window) = app.get_webview_window(PILL) else { continue };
-            let rect = NEXT.lock().unwrap().rect;
-            let (Ok(cursor), Ok(pos), Ok(scale)) = (window.cursor_position(), window.outer_position(), window.scale_factor()) else { continue };
-            let inside = rect.hit(HIT_MARGIN, (cursor.x - pos.x as f64) / scale, (cursor.y - pos.y as f64) / scale);
-            if ignoring != Some(!inside) {
-                ignoring = Some(!inside);
-                let _ = window.set_ignore_cursor_events(!inside);
+            // Keep the lightweight pointer poll, but avoid three Tauri window queries
+            // on every tick. Geometry is refreshed by pill_set_rect and the heartbeat.
+            // The island hit area changes only on pointer boundary crossings;
+            // sample at 10 Hz rather than spending cycles on a 16 ms loop.
+            std::thread::sleep(Duration::from_millis(100));
+            let Some((cursor_x, cursor_y)) = cursor_screen_position(&window) else { continue };
+            let Ok(next) = NEXT.lock() else { continue };
+            let scale = next.scale;
+            let inside = scale.is_finite() && scale > 0.0 && next.rect.hit(
+                HIT_MARGIN,
+                (cursor_x - next.window_x) / scale,
+                (cursor_y - next.window_y) / scale,
+            );
+            drop(next);
+            if let Some((requested, started, reply_rx)) = pending.as_ref() {
+                match reply_rx.try_recv() {
+                    Ok(Ok(())) => {
+                        ignoring = Some(*requested);
+                        pending = None;
+                        toggle_failed = false;
+                    }
+                    Ok(Err(error)) => {
+                        if !toggle_failed {
+                            eprintln!("M9R pill: could not change click-through: {error}");
+                            toggle_failed = true;
+                        }
+                        pending = None;
+                    }
+                    Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                        if !toggle_failed {
+                            eprintln!("M9R pill: click-through worker stopped unexpectedly.");
+                            toggle_failed = true;
+                        }
+                        pending = None;
+                    }
+                    Err(std::sync::mpsc::TryRecvError::Empty) if started.elapsed() >= Duration::from_millis(500) => {
+                        if !toggle_failed {
+                            eprintln!("M9R pill: click-through toggle is still waiting on the UI thread.");
+                            toggle_failed = true;
+                        }
+                    }
+                    Err(std::sync::mpsc::TryRecvError::Empty) => {}
+                }
+            }
+            let desired = !inside;
+            if pending.is_none() && ignoring != Some(desired) {
+                let (reply_tx, reply_rx) = std::sync::mpsc::channel();
+                if toggle_tx.try_send((desired, reply_tx)).is_ok() {
+                    pending = Some((desired, Instant::now(), reply_rx));
+                }
             }
         }
     });
+}
+
+#[cfg(windows)]
+fn cursor_screen_position(_window: &WebviewWindow) -> Option<(f64, f64)> {
+    use windows::Win32::{Foundation::POINT, UI::WindowsAndMessaging::GetCursorPos};
+    let mut point = POINT::default();
+    // SAFETY: GetCursorPos writes one POINT to the valid stack pointer supplied here.
+    unsafe { GetCursorPos(&mut point) }.ok()?;
+    Some((point.x as f64, point.y as f64))
+}
+
+#[cfg(not(windows))]
+fn cursor_screen_position(window: &WebviewWindow) -> Option<(f64, f64)> {
+    let cursor = window.cursor_position().ok()?;
+    let origin = window.inner_position().ok()?;
+    let scale = window.scale_factor().ok()?;
+    Some((origin.x as f64 + cursor.x * scale, origin.y as f64 + cursor.y * scale))
 }
 
 /// Where the feed lives: `M9R_FEED` (tests and the mock), else `<M9R_HOME or ~/.m9r>/feed.json`.
@@ -292,15 +541,6 @@ fn feed_path() -> PathBuf {
         PathBuf::from(std::env::var("USERPROFILE").or_else(|_| std::env::var("HOME")).unwrap_or_default()).join(".m9r")
     });
     home.join("feed.json")
-}
-
-/// The web broker writes this separately from the native feed. If M9R_FEED is overridden for a local preview/test,
-/// keep the companion activity file beside that override; the production default is ~/.m9r/web-activity.json.
-fn web_activity_path() -> PathBuf {
-    feed_path()
-        .parent()
-        .unwrap_or_else(|| Path::new("."))
-        .join("web-activity.json")
 }
 
 /// The owner broker's redacted desktop-pill snapshot. The pill reads this
@@ -327,7 +567,28 @@ struct Saved {
     sound_enabled: Option<bool>,
     sound_volume: Option<f64>,
     auto_close_interval: Option<f64>,
+    /// Appearance preferences for the desktop's full-screen, click-through edge light.
+    glow_style: Option<String>,
+    glow_color: Option<String>,
 }
+
+#[derive(Clone, Serialize)]
+struct ScreenGlowSnapshot {
+    revision: u64,
+    visible: bool,
+    style: String,
+    color: String,
+    live: bool,
+}
+
+impl Default for ScreenGlowSnapshot {
+    fn default() -> Self {
+        Self { revision: 0, visible: false, style: "status".into(), color: "#FFFFFF".into(), live: false }
+    }
+}
+
+#[derive(Default)]
+struct ScreenGlowState(Mutex<ScreenGlowSnapshot>);
 
 fn saved_path(app: &AppHandle) -> Option<PathBuf> {
     app.path().app_config_dir().ok().map(|d| d.join("window.json"))
@@ -356,6 +617,38 @@ fn save_position(app: &AppHandle, cx: i32, y: i32) {
 /// Puts the pill at the top centre of the primary monitor, or where the user last left it if that spot is still on a screen.
 fn place(window: &WebviewWindow, saved: &Saved) {
     place_with(window, saved, COLLAPSED_W);
+}
+
+fn place_next_pill(window: &WebviewWindow, saved: &Saved) {
+    let saved_point = saved.cx.zip(saved.y);
+    let monitor = window.available_monitors().unwrap_or_default().into_iter().find(|monitor| {
+        let pos = monitor.position();
+        let size = monitor.size();
+        saved_point.is_some_and(|(x, y)| x >= pos.x && x < pos.x + size.width as i32
+            && y >= pos.y && y < pos.y + size.height as i32)
+    }).or_else(|| window.primary_monitor().ok().flatten());
+    let Some(monitor) = monitor else {
+        let _ = window.set_size(LogicalSize::new(NEXT_W, NEXT_H));
+        return;
+    };
+    let area = monitor.work_area();
+    let scale = monitor.scale_factor();
+    let width = ((NEXT_W * scale).round() as u32).min(area.size.width);
+    let height = ((NEXT_H * scale).round() as u32).min(area.size.height);
+    let left = area.position.x;
+    let top = area.position.y;
+    let center = saved_point.map_or(left + area.size.width as i32 / 2, |(x, _)| x);
+    let desired_top = saved_point.map_or(top + (TOP_MARGIN * scale).round() as i32, |(_, y)| y);
+    let x = (center - width as i32 / 2).clamp(left, left + (area.size.width - width) as i32);
+    let y = desired_top.clamp(top, top + (area.size.height - height) as i32);
+    // Size before position: the WindowEvent::Moved handler below reads outer_size() to save the
+    // pill's centre, and Windows delivers that move notification synchronously from inside
+    // set_position -- if size were set second, the handler would capture the size from BEFORE
+    // this call (last session's, or Tauri's config default), silently drifting the saved centre
+    // by half the old/new width difference on every single launch. Confirmed live 2026-11-23:
+    // this is why the pill came up off-centre after every restart.
+    let _ = window.set_size(tauri::PhysicalSize::new(width, height));
+    let _ = window.set_position(PhysicalPosition::new(x, y));
 }
 
 fn place_with(window: &WebviewWindow, saved: &Saved, width: f64) {
@@ -394,12 +687,6 @@ fn resize_pill(window: WebviewWindow, width: f64, height: f64) -> Result<(), Str
     window.set_position(PhysicalPosition::new(cx - new_w / 2, pos.y)).map_err(|e| e.to_string())
 }
 
-/// A view-only merge of the native feed and separately persisted web activity.
-#[tauri::command]
-fn read_feed() -> Option<String> {
-    read_view_feed(&feed_path(), &web_activity_path())
-}
-
 /// Read only a broker-published, versioned pill state envelope. Returning the
 /// inner state JSON keeps the Tauri command transport simple while the broker
 /// remains the sole writer and owner of provider/UI state.
@@ -418,6 +705,7 @@ fn read_pill_state() -> Option<String> {
     value.get("state").map(serde_json::Value::to_string)
 }
 
+#[cfg(test)]
 fn read_view_feed(native_path: &Path, web_path: &Path) -> Option<String> {
     let native = fs::read_to_string(native_path).ok();
     let web = fs::read_to_string(web_path).ok();
@@ -425,6 +713,7 @@ fn read_view_feed(native_path: &Path, web_path: &Path) -> Option<String> {
 }
 
 /// Compose sources only in memory for the renderer. This never writes back to feed.json, which remains native-only.
+#[cfg(test)]
 fn merge_view_feed(native_text: Option<&str>, web_text: Option<&str>) -> Option<String> {
     if native_text.is_none() && web_text.is_none() {
         return None;
@@ -482,7 +771,7 @@ fn merge_view_feed(native_text: Option<&str>, web_text: Option<&str>) -> Option<
     serde_json::to_string(&native).ok()
 }
 
-fn m9r_home() -> PathBuf {
+pub(crate) fn m9r_home() -> PathBuf {
     std::env::var("M9R_HOME").map(PathBuf::from).unwrap_or_else(|_| {
         PathBuf::from(std::env::var("USERPROFILE").or_else(|_| std::env::var("HOME")).unwrap_or_default()).join(".m9r")
     })
@@ -590,9 +879,30 @@ fn broker_health_ok() -> bool {
     text.starts_with("HTTP/1.1 200") && text.contains("\"ok\":true")
 }
 
-/// Stops then starts the owner-launched broker task -- a plain `/Run` on an already-"running" task record
+/// True if any `m9r-web-broker.exe` process is still alive. There is supposed to be exactly one such
+/// process system-wide (it is the singleton owner-launched broker), so matching by image name here --
+/// unlike `m9r-engine.exe`, which legitimately runs several roles at once and must never be bulk-killed
+/// by name -- does not risk taking down an unrelated process.
+#[cfg(windows)]
+fn broker_image_still_running() -> bool {
+    use std::os::windows::process::CommandExt;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    let mut query = Command::new("tasklist");
+    query.args(["/FI", "IMAGENAME eq m9r-web-broker.exe", "/FO", "CSV", "/NH"]).creation_flags(CREATE_NO_WINDOW);
+    match query.output() {
+        Ok(out) => String::from_utf8_lossy(&out.stdout).to_lowercase().contains("m9r-web-broker.exe"),
+        // Could not even ask the process table; do not assume it is gone.
+        Err(_) => true,
+    }
+}
+
+/// Stops then starts the owner-launched broker task. A plain `/Run` on an already-"running" task record
 /// is a no-op when the process is wedged but the scheduler still thinks it's up, so the stuck process must
-/// be ended first.
+/// be ended first -- and `/End` is only a request to the scheduler, not proof the process actually exited
+/// (it can stop the task's own wrapper while the real `m9r-web-broker.exe` survives, orphaned, still holding
+/// the port). Confirmed live on 2026-11-10: the scheduled task's last-run time moved while the broker stayed
+/// the same pre-existing process. This now verifies the exit instead of assuming it, and force-stops the
+/// exact lingering image before ever calling `/Run` again, rather than risking a second broker on the port.
 fn restart_broker_task() {
     #[cfg(windows)]
     {
@@ -601,7 +911,28 @@ fn restart_broker_task() {
         let mut end = Command::new("schtasks");
         end.args(["/End", "/TN", BROKER_TASK_NAME]).creation_flags(CREATE_NO_WINDOW);
         let _ = end.output();
-        std::thread::sleep(Duration::from_secs(2));
+
+        // Poll for the real process to disappear instead of trusting `/End` after a fixed sleep.
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while broker_image_still_running() && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(500));
+        }
+
+        if broker_image_still_running() {
+            eprintln!("M9R: '{BROKER_TASK_NAME}' survived /End; force-stopping the lingering m9r-web-broker.exe image before restart");
+            let mut kill = Command::new("taskkill");
+            kill.args(["/IM", "m9r-web-broker.exe", "/F"]).creation_flags(CREATE_NO_WINDOW);
+            let _ = kill.output();
+            let kill_deadline = Instant::now() + Duration::from_secs(5);
+            while broker_image_still_running() && Instant::now() < kill_deadline {
+                std::thread::sleep(Duration::from_millis(250));
+            }
+            if broker_image_still_running() {
+                eprintln!("M9R: m9r-web-broker.exe is still running after a forced stop; refusing to start a second instance on the same port");
+                return;
+            }
+        }
+
         let mut run = Command::new("schtasks");
         run.args(["/Run", "/TN", BROKER_TASK_NAME]).creation_flags(CREATE_NO_WINDOW);
         match run.output() {
@@ -630,189 +961,172 @@ fn engine_call(engine: &PathBuf, args: &[&str]) -> Result<String, String> {
     }
 }
 
+struct OwnerPipeSession {
+    reader: BufReader<fs::File>,
+}
+
+#[derive(Debug)]
+enum OwnerPipeCallError {
+    Unavailable(String),
+    Request(String),
+}
+
+fn owner_pipe_path() -> PathBuf {
+    let user = std::env::var("USERNAME").unwrap_or_else(|_| "user".into());
+    let safe_user: String = user.chars().map(|c| if c.is_ascii_alphanumeric() || c == '_' || c == '-' { c } else { '_' }).collect();
+    let mut normalized = m9r_home().to_string_lossy().replace('/', "\\").to_lowercase();
+    while normalized.ends_with('\\') { normalized.pop(); }
+    let mut hash = 0x811c9dc5u32;
+    for byte in normalized.as_bytes() {
+        hash ^= *byte as u32;
+        hash = hash.wrapping_mul(0x01000193);
+    }
+    PathBuf::from(format!(r"\\.\pipe\m9r-owner-{safe_user}-{hash:08x}"))
+}
+
+fn read_owner_key() -> Result<String, OwnerPipeCallError> {
+    let path = m9r_home().join("web-broker.key");
+    let value = fs::read_to_string(path).map_err(|error| OwnerPipeCallError::Request(format!("owner credential is unavailable: {error}")))?;
+    let key = value.trim().to_string();
+    if key.len() < 32 {
+        return Err(OwnerPipeCallError::Request("owner credential is invalid".into()));
+    }
+    Ok(key)
+}
+
+/// Send owner-authorized pill commands over the resident broker's named pipe.
+/// A single serialized connection is retained across UI actions. The engine
+/// executable is used only once if the broker pipe is absent during cold start.
+fn owner_pipe_request(path: &str, body: serde_json::Value) -> Result<String, OwnerPipeCallError> {
+    let key = read_owner_key()?;
+    let mutex = OWNER_PIPE_SESSION.get_or_init(|| Mutex::new(None));
+    let mut guard = mutex.lock().map_err(|_| OwnerPipeCallError::Request("owner broker connection lock was poisoned".into()))?;
+    if guard.is_none() {
+        let pipe = std::fs::OpenOptions::new().read(true).write(true).open(owner_pipe_path())
+            .map_err(|error| {
+                if matches!(error.kind(), std::io::ErrorKind::NotFound | std::io::ErrorKind::WouldBlock) {
+                    OwnerPipeCallError::Unavailable(format!("owner broker pipe is not listening: {error}"))
+                } else {
+                    OwnerPipeCallError::Request(format!("owner broker pipe could not be opened: {error}"))
+                }
+            })?;
+        *guard = Some(OwnerPipeSession { reader: BufReader::new(pipe) });
+    }
+    let session = guard.as_mut().expect("owner pipe session initialized");
+    let request = serde_json::json!({ "method": "POST", "path": path, "body": body, "ownerKey": key });
+    let write = session.reader.get_mut().write_all(format!("{}\n", request).as_bytes())
+        .and_then(|_| session.reader.get_mut().flush());
+    if let Err(error) = write {
+        *guard = None;
+        return Err(OwnerPipeCallError::Request(format!("owner broker request could not be sent: {error}")));
+    }
+    let mut line = String::new();
+    match session.reader.read_line(&mut line) {
+        Ok(0) => {
+            *guard = None;
+            Err(OwnerPipeCallError::Request("owner broker closed the command connection before acknowledging it".into()))
+        }
+        Ok(_) => {
+            let value: serde_json::Value = match serde_json::from_str(&line) {
+                Ok(value) => value,
+                Err(error) => {
+                    *guard = None;
+                    return Err(OwnerPipeCallError::Request(format!("owner broker returned invalid JSON: {error}")));
+                }
+            };
+            if value.get("ok").and_then(serde_json::Value::as_bool) != Some(true) {
+                return Err(OwnerPipeCallError::Request(value.get("error").and_then(serde_json::Value::as_str).unwrap_or("owner broker rejected the command").to_string()));
+            }
+            Ok(value.get("result").and_then(serde_json::Value::as_str)
+                .or_else(|| value.get("message").and_then(serde_json::Value::as_str))
+                .unwrap_or("Accepted by the M9R owner broker.").to_string())
+        }
+        Err(error) => {
+            *guard = None;
+            Err(OwnerPipeCallError::Request(format!("owner broker response could not be read: {error}")))
+        }
+    }
+}
+
+fn pill_owner_action(path: &str, body: serde_json::Value, engine_args: &[&str]) -> Result<String, String> {
+    match owner_pipe_request(path, body) {
+        Ok(reply) => Ok(reply),
+        Err(OwnerPipeCallError::Unavailable(reason)) if !COLD_ENGINE_FALLBACK_USED.swap(true, Ordering::SeqCst) => {
+            let engine = find_engine().ok_or_else(|| format!("{reason}; the M9R engine was not found"))?;
+            engine_call(&engine, engine_args)
+        }
+        Err(OwnerPipeCallError::Unavailable(reason)) => Err(format!("{reason}; the cold-start engine fallback was already used")),
+        Err(OwnerPipeCallError::Request(reason)) => Err(reason),
+    }
+}
+
+fn pill_request_id() -> String {
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_millis();
+    format!("pill-{}-{now}", std::process::id())
+}
+
+#[cfg(windows)]
+fn spawn_owner_pipe_state_stream(app: AppHandle) {
+    std::thread::spawn(move || loop {
+        let key = match read_owner_key() {
+            Ok(key) => key,
+            Err(_) => { std::thread::sleep(Duration::from_secs(1)); continue; }
+        };
+        let mut pipe = match std::fs::OpenOptions::new().read(true).write(true).open(owner_pipe_path()) {
+            Ok(pipe) => pipe,
+            Err(_) => { std::thread::sleep(Duration::from_secs(1)); continue; }
+        };
+        let request = serde_json::json!({ "method": "GET", "path": "/web/ui/state", "ownerKey": key });
+        if writeln!(pipe, "{request}").is_err() || pipe.flush().is_err() {
+            std::thread::sleep(Duration::from_secs(1));
+            continue;
+        }
+        let mut reader = BufReader::new(pipe);
+        let mut line = String::new();
+        loop {
+            line.clear();
+            match reader.read_line(&mut line) {
+                Ok(0) | Err(_) => break,
+                Ok(_) => {
+                    if let Ok(value) = serde_json::from_str::<serde_json::Value>(&line) {
+                        if value.get("ok").and_then(serde_json::Value::as_bool) == Some(true) {
+                            if let Some(state) = value.get("state") {
+                                let _ = app.emit("pill-state", state.to_string());
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        let _ = app.emit("pill-state-disconnected", ());
+        std::thread::sleep(Duration::from_millis(500));
+    });
+}
+
 fn plain_id(s: &str) -> bool {
     !s.is_empty() && s.len() <= 40 && s.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
-}
-
-fn engine_stage_call_with_input(engine: &PathBuf, args: &[String], input: Option<String>) -> Result<serde_json::Value, String> {
-    let mut cmd = Command::new(engine);
-    cmd.args(args)
-        .env("M9R_DESKTOP_PILL_OWNER_ACTION", "1")
-        .stdin(if input.is_some() { Stdio::piped() } else { Stdio::null() })
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        cmd.creation_flags(0x0800_0000);
-    }
-    let mut child = cmd.spawn().map_err(|e| e.to_string())?;
-    if let Some(input) = input {
-        use std::io::Write;
-        if let Some(mut stdin) = child.stdin.take() {
-            if let Err(error) = stdin.write_all(input.as_bytes()) {
-                let _ = child.kill();
-                let _ = child.wait();
-                return Err(error.to_string());
-            }
-        }
-    }
-    let out = child.wait_with_output().map_err(|e| e.to_string())?;
-    if out.stdout.len() > 4 * 1024 * 1024 {
-        return Err("The desktop stage response exceeded the safe local UI size.".into());
-    }
-    let stdout = String::from_utf8_lossy(&out.stdout).to_string();
-    if !out.status.success() {
-        return Err(format!("{}{}", stdout, String::from_utf8_lossy(&out.stderr)).trim().to_string());
-    }
-    let value: serde_json::Value = serde_json::from_str(&stdout).map_err(|_| "The desktop stage command returned invalid JSON.".to_string())?;
-    if value.get("ok").and_then(serde_json::Value::as_bool) != Some(true) {
-        return Err("The desktop stage command did not confirm success.".into());
-    }
-    Ok(value)
-}
-
-/// Local pill actions reuse the same stage registry and Windows checks as `m9r web stage`.
-#[tauri::command]
-async fn desktop_stage_action(
-    action: String,
-    name: Option<String>,
-    x: Option<u32>,
-    y: Option<u32>,
-    pid: Option<u32>,
-    window_id: Option<String>,
-    text: Option<String>,
-    direction: Option<String>,
-    from_x: Option<u32>,
-    from_y: Option<u32>,
-    to_x: Option<u32>,
-    to_y: Option<u32>,
-) -> Result<serde_json::Value, String> {
-    let needs_name = matches!(action.as_str(), "create" | "activate" | "return" | "capture" | "cursor" | "windows" | "attach" | "click" | "type" | "scroll" | "drag" | "allow-agent" | "allow-control" | "revoke-agent");
-    let needs_xy = matches!(action.as_str(), "cursor" | "click" | "scroll");
-    let needs_attach = action == "attach";
-    let needs_text = action == "type";
-    let needs_direction = action == "scroll";
-    let needs_drag = action == "drag";
-    if !matches!(action.as_str(), "list" | "create" | "activate" | "return" | "capture" | "cursor" | "windows" | "attach" | "click" | "type" | "scroll" | "drag" | "allow-agent" | "allow-control" | "revoke-agent") {
-        return Err("Unsupported desktop stage action".into());
-    }
-    if needs_name != name.is_some() || name.as_deref().is_some_and(|value| !plain_id(value))
-        || needs_xy != (x.is_some() && y.is_some()) || x.is_some() != y.is_some()
-        || needs_attach != pid.is_some() || needs_attach != window_id.is_some()
-        || window_id.as_deref().is_some_and(|value| !valid_window_id(value))
-        || needs_text != text.is_some() || text.as_deref().is_some_and(|value| value.chars().count() > 500)
-        || needs_direction != direction.is_some() || direction.as_deref().is_some_and(|value| value != "up" && value != "down")
-        || needs_drag != (from_x.is_some() && from_y.is_some() && to_x.is_some() && to_y.is_some())
-        || (!needs_drag && (from_x.is_some() || from_y.is_some() || to_x.is_some() || to_y.is_some()))
-        || [x, y, from_x, from_y, to_x, to_y].into_iter().flatten().any(|value| value > 99_999)
-        || pid.is_some_and(|value| value == 0) {
-        return Err("Invalid desktop stage action arguments".into());
-    }
-    let engine = find_engine().ok_or("The M9R engine was not found. Run setup again.")?;
-    let engine_action = if action == "attach" { "attach-window" } else { action.as_str() };
-    let mut args = vec!["web".to_string(), "stage".to_string(), engine_action.to_string()];
-    if let Some(name) = name { args.push(name); }
-    if let (Some(x), Some(y)) = (x, y) { args.extend([x.to_string(), y.to_string()]); }
-    if needs_attach {
-        args.extend([pid.unwrap().to_string(), window_id.unwrap()]);
-    }
-    if needs_text {
-        args.push("--stdin-json".into());
-    }
-    if let Some(direction) = direction { args.push(direction); }
-    if let (Some(from_x), Some(from_y), Some(to_x), Some(to_y)) = (from_x, from_y, to_x, to_y) {
-        args.extend([from_x.to_string(), from_y.to_string(), to_x.to_string(), to_y.to_string()]);
-    }
-    args.push("--json".into());
-    let input = text.map(|text| serde_json::json!({ "text": text }).to_string());
-    tauri::async_runtime::spawn_blocking(move || engine_stage_call_with_input(&engine, &args, input))
-        .await
-        .map_err(|e| e.to_string())?
-}
-
-fn valid_window_id(value: &str) -> bool {
-    let parsed = if let Some(hex) = value.strip_prefix("0x").or_else(|| value.strip_prefix("0X")) {
-        u64::from_str_radix(hex, 16).ok()
-    } else {
-        value.parse::<u64>().ok()
-    };
-    parsed.is_some_and(|handle| handle > 0)
-}
-
-/// Sessions M9R knows for one agent (`@codex`, `@claude`, ...), for the pill's link picker.
-#[tauri::command]
-async fn list_sessions(handle: String) -> Result<String, String> {
-    if !plain_id(&handle) {
-        return Err("Bad agent name".into());
-    }
-    let engine = find_engine().ok_or("The M9R engine was not found. Run setup again.")?;
-    tauri::async_runtime::spawn_blocking(move || engine_call(&engine, &["sessions-json", &handle]))
-        .await
-        .map_err(|e| e.to_string())?
-}
-
-/// Links a task's own session to a chosen partner session, so future tasks from it always go there.
-#[tauri::command]
-async fn link_sessions(from_handle: String, from_session: String, to_handle: String, to_session: String) -> Result<String, String> {
-    for s in [&from_handle, &to_handle] {
-        if !plain_id(s) {
-            return Err("Bad agent name".into());
-        }
-    }
-    for s in [&from_session, &to_session] {
-        if s.is_empty() || s.len() > 128 || !s.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_') {
-            return Err("Bad session id".into());
-        }
-    }
-    let engine = find_engine().ok_or("The M9R engine was not found. Run setup again.")?;
-    tauri::async_runtime::spawn_blocking(move || {
-        engine_call(
-            &engine,
-            &["link", "--from-handle", &from_handle, "--from-session", &from_session, "--to-handle", &to_handle, "--to-session", &to_session],
-        )
-    })
-    .await
-    .map_err(|e| e.to_string())?
-}
-
-/// Approve or deny a task from the pill. `action` is "approve", "deny" or "allow_day" (a one-day rule for this pair of agents, then approve).
-/// Every argument is checked here, and the engine, not this shell, decides what is allowed (protected actions never get a rule).
-#[tauri::command]
-async fn decide(task_id: String, action: String, from: Option<String>, to: Option<String>) -> Result<String, String> {
-    if !plain_id(&task_id) {
-        return Err("Bad task id".into());
-    }
-    let engine = find_engine().ok_or("The M9R engine was not found. Run setup again.")?;
-    tauri::async_runtime::spawn_blocking(move || match action.as_str() {
-        "approve" => engine_call(&engine, &["approve", &task_id, "--yes"]),
-        "deny" => engine_call(&engine, &["deny", &task_id, "--yes"]),
-        "allow_day" => {
-            let (f, t) = (from.unwrap_or_default(), to.unwrap_or_default());
-            if !plain_id(&f) || !plain_id(&t) {
-                return Err("Bad agent name".into());
-            }
-            engine_call(&engine, &["allow", &format!("@{f}"), &format!("@{t}"), "--for", "1d"])?;
-            engine_call(&engine, &["approve", &task_id, "--yes"])
-        }
-        _ => Err("Unknown action".into()),
-    })
-    .await
-    .map_err(|e| e.to_string())?
 }
 
 /// Sends what the owner typed to the broker-owned UI bridge. The broker owns
 /// recipient selection and the managed provider lifecycle; the pill never
 /// parses mentions or launches a provider-specific route itself.
 #[tauri::command]
-async fn send_message(text: String) -> Result<String, String> {
+async fn send_message(text: String, recipients: Option<Vec<String>>) -> Result<String, String> {
     if text.trim().is_empty() || text.chars().count() > 4000 {
         return Err("That message is empty or too long.".into());
     }
-    let engine = find_engine().ok_or("The M9R engine was not found. Run setup again.")?;
-    tauri::async_runtime::spawn_blocking(move || engine_call(&engine, &["pill-send", &text]))
-        .await
-        .map_err(|e| e.to_string())?
+    tauri::async_runtime::spawn_blocking(move || {
+        let mut args = vec!["pill-send".to_string(), text.clone()];
+        let mut body = serde_json::json!({ "text": text, "context": {}, "requestId": pill_request_id() });
+        if let Some(handles) = recipients.filter(|handles| !handles.is_empty()) {
+            args = vec!["pill-send-to".into(), handles.join(","), args[1].clone()];
+            body["recipients"] = serde_json::json!(handles);
+        }
+        let refs: Vec<&str> = args.iter().map(String::as_str).collect();
+        pill_owner_action("/web/ui/command", body, &refs)
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 /// Persists and applies a provider-reported model through the resident owner
@@ -826,18 +1140,24 @@ async fn select_model(handle: String, model: Option<String>, effort: Option<Stri
         || effort.as_ref().is_some_and(|value| value.trim().is_empty() || value.chars().count() > 160) {
         return Err("Bad provider model selection".into());
     }
-    let engine = find_engine().ok_or("The M9R engine was not found. Run setup again.")?;
     let handle = handle.trim().trim_start_matches('@').to_string();
-    let mut args = vec!["pill-model".to_string(), format!("@{handle}")];
-    if let Some(model) = model.filter(|value| !value.trim().is_empty()) { args.push(model); }
-    if let Some(effort) = effort.filter(|value| !value.trim().is_empty()) {
-        if args.len() == 2 { args.push(String::new()); }
-        args.push(effort);
-    }
     tauri::async_runtime::spawn_blocking(move || {
+        let mut args = vec!["pill-model".to_string(), format!("@{handle}")];
+        if let Some(value) = model.as_ref().filter(|value| !value.trim().is_empty()) { args.push(value.clone()); }
+        if let Some(value) = effort.as_ref().filter(|value| !value.trim().is_empty()) {
+            if args.len() == 2 { args.push(String::new()); }
+            args.push(value.clone());
+        }
         let refs: Vec<&str> = args.iter().map(String::as_str).collect();
-        engine_call(&engine, &refs)
+        pill_owner_action("/web/ui/model", serde_json::json!({ "handle": handle, "model": model, "effort": effort }), &refs)
     }).await.map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn set_owner_work_mode(mode: String) -> Result<String, String> {
+    if mode != "working" && mode != "agents-free" { return Err("Invalid owner work mode".into()); }
+    tauri::async_runtime::spawn_blocking(move || pill_owner_action("/web/ui/work-mode", serde_json::json!({ "mode": mode }), &["pill-work-mode", &mode]))
+        .await.map_err(|error| error.to_string())?
 }
 
 /// Approves or denies a broker-owned pill approval. The broker UI contract
@@ -848,8 +1168,10 @@ async fn pill_decide(approval_id: String, decision: String) -> Result<String, St
     if !plain_id(&approval_id) || !matches!(decision.as_str(), "allow" | "deny") {
         return Err("Bad desktop pill approval decision".into());
     }
-    let engine = find_engine().ok_or("The M9R engine was not found. Run setup again.")?;
-    tauri::async_runtime::spawn_blocking(move || engine_call(&engine, &["pill-decide", &approval_id, &decision]))
+    tauri::async_runtime::spawn_blocking(move || {
+        let path = if decision == "allow" { "/web/ui/approve" } else { "/web/ui/deny" };
+        pill_owner_action(path, serde_json::json!({ "id": approval_id }), &["pill-decide", &approval_id, &decision])
+    })
         .await
         .map_err(|e| e.to_string())?
 }
@@ -874,6 +1196,58 @@ fn parse_mentions(text: &str) -> (Vec<String>, String) {
     (handles, kept.join(" "))
 }
 
+/// Checks for a signed, newer M9R release. Never applies anything -- this only answers the
+/// pill's "Update available" button with a verified version comparison (see engine-update-core.ts).
+#[tauri::command]
+async fn check_for_update() -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || pill_owner_action("/web/ui/update-check", serde_json::json!({}), &["update", "check"]))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+fn plain_version(s: &str) -> bool {
+    let parts: Vec<&str> = s.split('.').collect();
+    parts.len() == 3 && parts.iter().all(|p| !p.is_empty() && p.chars().all(|c| c.is_ascii_digit()))
+}
+
+/// Applies a verified update the pill already offered via check_for_update. Re-runs the exact
+/// installer that was itself hashed as part of the currently-installed release (persisted to
+/// M9R_HOME/tools by install-m9r.ps1), with -Yes standing in for the consent this button's own
+/// "Update available" screen already collected. Detached so it survives this process being
+/// stopped and relaunched by that same script, the same way it handles a normal install.
+#[tauri::command]
+async fn apply_update(version: String) -> Result<(), String> {
+    if !plain_version(&version) {
+        return Err("Bad version".into());
+    }
+    let installer = m9r_home().join("tools").join("install-m9r.ps1");
+    if !installer.is_file() {
+        return Err("No local installer was found to apply this update. Reinstall M9R from a current release first.".into());
+    }
+    let mut cmd = Command::new("powershell");
+    cmd.args([
+        "-NoProfile",
+        "-ExecutionPolicy",
+        "Bypass",
+        "-File",
+    ])
+    .arg(&installer)
+    .args(["-Version", &version, "-Yes"])
+    .stdin(Stdio::null())
+    .stdout(Stdio::null())
+    .stderr(Stdio::null());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        // DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP | CREATE_NO_WINDOW: this installer
+        // stops and relaunches the overlay itself, so the update must not be a child of
+        // the process it is about to stop.
+        cmd.creation_flags(0x0000_0008 | 0x0000_0200 | 0x0800_0000);
+    }
+    cmd.spawn().map_err(|e| e.to_string())?;
+    Ok(())
+}
+
 /// Saves a fact or decision to the shared project memory agents read at session start (`m9r note`).
 #[tauri::command]
 async fn save_memory(text: String) -> Result<String, String> {
@@ -881,8 +1255,7 @@ async fn save_memory(text: String) -> Result<String, String> {
     if text.is_empty() || text.chars().count() > 2000 {
         return Err("That note is empty or too long.".into());
     }
-    let engine = find_engine().ok_or("The M9R engine was not found. Run setup again.")?;
-    tauri::async_runtime::spawn_blocking(move || engine_call(&engine, &["pill-note", &text]))
+    tauri::async_runtime::spawn_blocking(move || pill_owner_action("/web/ui/save-note", serde_json::json!({ "text": text }), &["pill-note", &text]))
         .await
         .map_err(|e| e.to_string())?
 }
@@ -896,20 +1269,158 @@ async fn dismiss_task(task_id: String) -> Result<String, String> {
     if !plain_id(&task_id) {
         return Err("Bad task id".into());
     }
-    let engine = find_engine().ok_or("The M9R engine was not found. Run setup again.")?;
-    tauri::async_runtime::spawn_blocking(move || engine_call(&engine, &["dismiss", &task_id]))
+    tauri::async_runtime::spawn_blocking(move || pill_owner_action("/web/ui/dismiss", serde_json::json!({ "id": task_id }), &["dismiss", &task_id]))
         .await
         .map_err(|e| e.to_string())?
+}
+
+/// Gate 3's rollback engine, surfaced to the pill's activity feed. `apply: false` is a dry run
+/// (describes what would be undone, touches nothing); `apply: true` actually reverts the task's
+/// git-tracked changes. Mirrors `m9r-cli undo <task-id> [--apply]` one for one -- see
+/// `src/lib/native/approval-commands.ts`'s `runUndoTask`.
+#[tauri::command]
+async fn undo_task(task_id: String, apply: bool) -> Result<String, String> {
+    if !plain_id(&task_id) {
+        return Err("Bad task id".into());
+    }
+    tauri::async_runtime::spawn_blocking(move || {
+        let args = if apply { vec!["undo", task_id.as_str(), "--apply", "--yes"] } else { vec!["undo", task_id.as_str()] };
+        pill_owner_action("/web/ui/undo", serde_json::json!({ "id": task_id, "apply": apply }), &args)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+/// Pops the provider's own browser OAuth flow back open (`claude auth login` / `codex login` --
+/// their own non-interactive-friendly subcommands, distinct from the TUI's `/login`), so a
+/// stale/expired sign-in never requires the owner to open a terminal themselves. Fire-and-forget:
+/// the engine spawns the provider CLI detached and returns immediately; the flow itself finishes
+/// in the provider's browser tab. Mirrors `m9r-cli reconnect <provider>` -- see
+/// `src/lib/native/approval-commands.ts`'s `runReconnectProvider`.
+#[tauri::command]
+async fn reconnect_provider(provider: String) -> Result<String, String> {
+    if !plain_id(&provider) {
+        return Err("Bad provider name".into());
+    }
+    tauri::async_runtime::spawn_blocking(move || pill_owner_action("/web/ui/reconnect", serde_json::json!({ "provider": provider }), &["reconnect", &provider]))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+/// Connects a provider through the shared M9R claim/approve flow. Bundled providers use their
+/// native setup; generic ACP providers supply an adapter command and arguments.
+#[tauri::command]
+async fn connect_provider(provider: String, command: Option<String>, args: Option<Vec<String>>) -> Result<String, String> {
+    if !plain_id(&provider) {
+        return Err("Bad provider name".into());
+    }
+    if command.is_some() != args.is_some() {
+        return Err("Adapter command and arguments must be provided together".into());
+    }
+    let command = command.unwrap_or_default();
+    let args = args.unwrap_or_default();
+    if command.len() > 256 || args.len() > 16 || args.iter().any(|a| a.len() > 200) {
+        return Err("Bad adapter command".into());
+    }
+    let args_json = serde_json::to_string(&args).map_err(|e| e.to_string())?;
+    let mut body = serde_json::json!({ "provider": provider.clone() });
+    let mut argv = vec!["init".to_string(), "--agent-kind".to_string(), provider];
+    if !command.is_empty() {
+        body["command"] = serde_json::json!(command.clone());
+        body["args"] = serde_json::json!(args);
+        argv.extend(["--adapter-command".to_string(), command, "--adapter-args".to_string(), args_json, "--adapter-shell".to_string()]);
+    }
+    tauri::async_runtime::spawn_blocking(move || {
+        let argv_refs = argv.iter().map(String::as_str).collect::<Vec<_>>();
+        pill_owner_action("/web/ui/connect", body, &argv_refs)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+fn valid_glow_color(value: &str) -> bool {
+    value.len() == 7 && value.starts_with('#') && value[1..].bytes().all(|byte| byte.is_ascii_hexdigit())
+}
+
+/// Keep the presentation window on the pill's primary display, click-through, and non-activating.
+/// The window is hidden while the pill is hidden or a full-screen app owns that display.
+fn apply_screen_glow_window(app: &AppHandle, desired: &ScreenGlowSnapshot) -> Result<(), String> {
+    let glow = app.get_webview_window(SCREEN_GLOW).ok_or("the screen-glow window is not registered")?;
+    let pill = app.get_webview_window(PILL).ok_or("the pill window is not registered")?;
+    let pill_visible = pill.is_visible().unwrap_or(false);
+    let pill_hwnd = pill.hwnd().map(|handle| handle.0 as isize).unwrap_or(0);
+    if !desired.visible || !pill_visible || fullscreen_app_in_front(pill_hwnd) {
+        glow.hide().map_err(|error| error.to_string())?;
+        return Ok(());
+    }
+
+    let monitor = pill.primary_monitor().map_err(|error| error.to_string())?
+        .ok_or("Windows did not report the pill's primary monitor")?;
+    let position = monitor.position();
+    let size = monitor.size();
+    glow.set_position(PhysicalPosition::new(position.x, position.y)).map_err(|error| error.to_string())?;
+    glow.set_size(PhysicalSize::new(size.width, size.height)).map_err(|error| error.to_string())?;
+    glow.set_focusable(false).map_err(|error| error.to_string())?;
+    glow.set_ignore_cursor_events(true).map_err(|error| error.to_string())?;
+    glow.set_always_on_top(true).map_err(|error| error.to_string())?;
+    glow.show().map_err(|error| error.to_string())?;
+    // Keep the interactive pill above the transparent frame without activating it.
+    let _ = pill.set_always_on_top(true);
+    Ok(())
+}
+
+#[tauri::command]
+fn read_screen_glow(state: State<'_, ScreenGlowState>) -> Result<ScreenGlowSnapshot, String> {
+    state.0.lock().map(|snapshot| snapshot.clone()).map_err(|error| error.to_string())
+}
+
+#[tauri::command]
+fn set_screen_glow(
+    app: AppHandle,
+    state: State<'_, ScreenGlowState>,
+    visible: bool,
+    style: String,
+    color: String,
+    live: bool,
+) -> Result<(), String> {
+    if style != "status" && style != "rainbow" {
+        return Err("Edge glow style must be status or rainbow.".into());
+    }
+    if !valid_glow_color(&color) {
+        return Err("Edge glow color must be a six-digit hexadecimal color.".into());
+    }
+    let snapshot = {
+        let mut current = state.0.lock().map_err(|error| error.to_string())?;
+        if current.visible != visible || current.style != style || current.color != color || current.live != live {
+            current.revision = current.revision.saturating_add(1);
+            current.visible = visible;
+            current.style = style;
+            current.color = color;
+            current.live = live;
+        }
+        current.clone()
+    };
+    apply_screen_glow_window(&app, &snapshot)?;
+    app.emit_to(SCREEN_GLOW, "screen-glow-update", snapshot).map_err(|error| error.to_string())
 }
 
 /// Persists the pill's own settings (sound, auto-close delay) beside its saved window
 /// position, so they survive a restart without depending on any provider session.
 #[tauri::command]
-fn save_settings(app: AppHandle, sound_enabled: bool, sound_volume: f64, auto_close_interval: f64) -> Result<(), String> {
+fn save_settings(app: AppHandle, sound_enabled: bool, sound_volume: f64, auto_close_interval: f64,
+    glow_style: String, glow_color: Option<String>) -> Result<(), String> {
+    if glow_style != "status" && glow_style != "rainbow" && glow_style != "off" {
+        return Err("Edge glow style must be status, rainbow, or off.".into());
+    }
+    if glow_color.as_deref().is_some_and(|color| !valid_glow_color(color)) {
+        return Err("Edge glow color must be null or a six-digit hexadecimal color.".into());
+    }
     let mut saved = load_saved(&app);
     saved.sound_enabled = Some(sound_enabled);
     saved.sound_volume = Some(sound_volume);
     saved.auto_close_interval = Some(auto_close_interval);
+    saved.glow_style = Some(glow_style);
+    saved.glow_color = glow_color;
     let path = saved_path(&app).ok_or("No app config directory is available.")?;
     if let Some(dir) = path.parent() {
         fs::create_dir_all(dir).map_err(|e| e.to_string())?;
@@ -926,6 +1437,8 @@ fn load_settings(app: AppHandle) -> Result<serde_json::Value, String> {
         "soundEnabled": saved.sound_enabled,
         "soundVolume": saved.sound_volume,
         "autoCloseInterval": saved.auto_close_interval,
+        "glowStyle": saved.glow_style,
+        "glowColor": saved.glow_color,
     }))
 }
 
@@ -936,28 +1449,34 @@ fn log_debug(msg: String) {
 
 #[cfg(windows)]
 #[tauri::command]
-async fn start_dictation() -> Result<(), String> {
+async fn start_dictation(session_id: String) -> Result<(), String> {
+    if !plain_id(&session_id) { return Err("Invalid dictation session.".into()); }
     if std::env::var("M9R_DEBUG").as_deref() == Ok("1") { eprintln!("M9R: start_dictation command received from the pill"); }
-    let result = native_dictation::start();
+    let result = tauri::async_runtime::spawn_blocking(move || native_dictation::start(session_id))
+        .await.map_err(|error| error.to_string())?;
     if std::env::var("M9R_DEBUG").as_deref() == Ok("1") { eprintln!("M9R: start_dictation result = {result:?}"); }
     result
 }
 
 #[cfg(not(windows))]
 #[tauri::command]
-async fn start_dictation() -> Result<(), String> {
+async fn start_dictation(session_id: String) -> Result<(), String> {
+    let _ = session_id;
     Err("Windows dictation is available only on Windows.".into())
 }
 
 #[cfg(windows)]
 #[tauri::command]
-async fn stop_dictation() -> Result<(), String> {
-    native_dictation::stop()
+async fn stop_dictation(session_id: String) -> Result<String, String> {
+    if !plain_id(&session_id) { return Err("Invalid dictation session.".into()); }
+    tauri::async_runtime::spawn_blocking(move || native_dictation::stop(session_id))
+        .await.map_err(|error| error.to_string())?
 }
 
 #[cfg(not(windows))]
 #[tauri::command]
-async fn stop_dictation() -> Result<(), String> {
+async fn stop_dictation(session_id: String) -> Result<String, String> {
+    let _ = session_id;
     Err("Windows dictation is available only on Windows.".into())
 }
 
@@ -1003,6 +1522,36 @@ fn fullscreen_app_in_front(pill_hwnd: isize) -> bool {
         rect == info.monitor
     }
 }
+
+/// Reorder visible overlay HWNDs inside the topmost band after another app
+/// becomes foreground. Tao's set_always_on_top(true) may skip the native call
+/// when its cached flag is already true, so use SetWindowPos directly here.
+#[cfg(windows)]
+fn reassert_visible_overlay_z_order(app: &AppHandle) {
+    extern "system" {
+        fn IsWindowVisible(hwnd: isize) -> i32;
+        fn SetWindowPos(hwnd: isize, insert_after: isize, x: i32, y: i32, width: i32, height: i32, flags: u32) -> i32;
+    }
+    const HWND_TOPMOST: isize = -1;
+    const SWP_NOSIZE: u32 = 0x0001;
+    const SWP_NOMOVE: u32 = 0x0002;
+    const SWP_NOACTIVATE: u32 = 0x0010;
+    const SWP_NOOWNERZORDER: u32 = 0x0200;
+    unsafe fn raise(hwnd: isize, flags: u32) {
+        if hwnd != 0 && IsWindowVisible(hwnd) != 0 {
+            let _ = SetWindowPos(hwnd, HWND_TOPMOST, 0, 0, 0, 0, flags);
+        }
+    }
+
+    let flags = SWP_NOSIZE | SWP_NOMOVE | SWP_NOACTIVATE | SWP_NOOWNERZORDER;
+    if let Some(glow) = app.get_webview_window(SCREEN_GLOW) {
+        if let Ok(hwnd) = glow.hwnd() { unsafe { raise(hwnd.0 as isize, flags); } }
+    }
+    if let Some(pill) = app.get_webview_window(PILL) {
+        if let Ok(hwnd) = pill.hwnd() { unsafe { raise(hwnd.0 as isize, flags); } }
+    }
+}
+
 #[cfg(not(windows))]
 fn fullscreen_app_in_front(_pill_hwnd: isize) -> bool {
     false
@@ -1011,11 +1560,53 @@ fn fullscreen_app_in_front(_pill_hwnd: isize) -> bool {
 /// Hides the pill while a fullscreen app has focus (a game, a video call, a presentation), and shows it again once that ends.
 /// Skips the check entirely when the person hid the pill themselves from the tray menu.
 fn spawn_fullscreen_watcher(app: AppHandle) {
+    #[cfg(windows)]
     std::thread::spawn(move || {
+        type WinEventProc = unsafe extern "system" fn(isize, u32, isize, i32, i32, u32, u32);
+        #[repr(C)]
+        struct NativeMsg { hwnd: isize, message: u32, wparam: usize, lparam: isize, time: u32, point: [i32; 2], private: u32 }
+        extern "system" {
+            fn SetWinEventHook(min: u32, max: u32, module: isize, callback: Option<WinEventProc>, process: u32, thread: u32, flags: u32) -> isize;
+            fn UnhookWinEvent(hook: isize) -> i32;
+            fn GetMessageW(message: *mut NativeMsg, window: isize, min: u32, max: u32) -> i32;
+            fn TranslateMessage(message: *const NativeMsg) -> i32;
+            fn DispatchMessageW(message: *const NativeMsg) -> isize;
+        }
+        unsafe extern "system" fn on_win_event(_hook: isize, event: u32, _hwnd: isize, object: i32, child: i32, _thread: u32, _time: u32) {
+            // Foreground changes always matter. For location changes, only
+            // window-frame changes matter; child accessibility objects are noise.
+            if event == 0x0003 {
+                FOREGROUND_EVENT_DIRTY.store(true, Ordering::Release);
+                FULLSCREEN_EVENT_DIRTY.store(true, Ordering::Release);
+            } else if event == 0x800B && object == -4 && child == 0 {
+                FULLSCREEN_EVENT_DIRTY.store(true, Ordering::Release);
+            }
+        }
+        let foreground_hook;
+        let location_hook;
+        unsafe {
+            foreground_hook = SetWinEventHook(0x0003, 0x0003, 0, Some(on_win_event), 0, 0, 0);
+            location_hook = SetWinEventHook(0x800B, 0x800B, 0, Some(on_win_event), 0, 0, 0);
+        }
+        if foreground_hook == 0 || location_hook == 0 {
+            eprintln!("M9R: SetWinEventHook could not watch fullscreen transitions; the pill will remain visible until the next foreground event.");
+            unsafe {
+                if foreground_hook != 0 { let _ = UnhookWinEvent(foreground_hook); }
+                if location_hook != 0 { let _ = UnhookWinEvent(location_hook); }
+            }
+            return;
+        }
         let mut hidden_for_fullscreen = false;
         loop {
-            std::thread::sleep(Duration::from_millis(700));
+            if !FULLSCREEN_EVENT_DIRTY.swap(false, Ordering::AcqRel) {
+                let mut message: NativeMsg = unsafe { std::mem::zeroed() };
+                let result = unsafe { GetMessageW(&mut message, 0, 0, 0) };
+                if result <= 0 { break; }
+                unsafe { TranslateMessage(&message); DispatchMessageW(&message); }
+                continue;
+            }
             let Some(window) = app.get_webview_window(PILL) else { continue };
+            let foreground_changed = FOREGROUND_EVENT_DIRTY.swap(false, Ordering::AcqRel);
             let user_hidden = !window.is_visible().unwrap_or(true);
             if user_hidden && !hidden_for_fullscreen {
                 continue; // the person hid it on purpose; leave it alone
@@ -1025,16 +1616,28 @@ fn spawn_fullscreen_watcher(app: AppHandle) {
             if fullscreen && !hidden_for_fullscreen {
                 hidden_for_fullscreen = true;
                 let _ = window.hide();
+                if let Ok(snapshot) = app.state::<ScreenGlowState>().0.lock().map(|state| state.clone()) {
+                    let _ = apply_screen_glow_window(&app, &snapshot);
+                }
             } else if !fullscreen && hidden_for_fullscreen {
                 hidden_for_fullscreen = false;
                 let _ = window.show();
+                if let Ok(snapshot) = app.state::<ScreenGlowState>().0.lock().map(|state| state.clone()) {
+                    let _ = apply_screen_glow_window(&app, &snapshot);
+                }
+            }
+            if foreground_changed && !fullscreen && !hidden_for_fullscreen {
+                reassert_visible_overlay_z_order(&app);
             }
         }
+        unsafe { let _ = UnhookWinEvent(foreground_hook); let _ = UnhookWinEvent(location_hook); }
     });
+    #[cfg(not(windows))]
+    let _ = app;
 }
 
 /// Shows the pill if hidden, hides it if shown. The one manual control the person has over it, reachable from the tray
-/// menu and from a global hotkey (Ctrl+Alt+Shift+M) so it works even if the tray icon is tucked into Windows' overflow drawer,
+/// menu and from a global hotkey (Ctrl+Shift+M) so it works even if the tray icon is tucked into Windows' overflow drawer,
 /// which is where a new icon lands by default and easy to never notice.
 fn toggle_pill(app: &AppHandle) {
     if let Some(w) = app.get_webview_window(PILL) {
@@ -1043,19 +1646,31 @@ fn toggle_pill(app: &AppHandle) {
         } else {
             let _ = w.show();
         }
+        if let Ok(snapshot) = app.state::<ScreenGlowState>().0.lock().map(|state| state.clone()) {
+            let _ = apply_screen_glow_window(app, &snapshot);
+        }
     }
 }
 
-/// Shows (and focuses) the full app window, which starts hidden far off-screen (see its
-/// tauri.conf.json x/y) so a hidden native window can never leave any compositor artifact near
-/// the pill. Centering only happens here, the first time it's actually opened -- after that its
-/// position is whatever the owner last moved it to, same as any real window.
+/// Create the full app window only when requested. Keeping an unshown WebView2
+/// alive for the entire pill session costs memory and CPU even when the owner
+/// never opens the full app.
 #[tauri::command]
 fn open_app_window(app: tauri::AppHandle) -> Result<(), String> {
-    let window = app.get_webview_window(APP_WINDOW).ok_or("the app window is not registered")?;
-    if !window.is_visible().unwrap_or(false) {
-        let _ = window.center();
-    }
+    let window = if let Some(window) = app.get_webview_window(APP_WINDOW) {
+        window
+    } else {
+        WebviewWindowBuilder::new(&app, APP_WINDOW, WebviewUrl::App("app.html".into()))
+            .title("M9R")
+            .inner_size(1200.0, 800.0)
+            .min_inner_size(760.0, 480.0)
+            .resizable(true)
+            .decorations(true)
+            .visible(false)
+            .build()
+            .map_err(|error| error.to_string())?
+    };
+    let _ = window.center();
     window.unminimize().map_err(|e| e.to_string())?;
     window.show().map_err(|e| e.to_string())?;
     window.set_focus().map_err(|e| e.to_string())?;
@@ -1146,16 +1761,6 @@ mod output_reference_tests {
     }
 }
 
-/// Shows and focuses the real workspace window, reusing the one created at startup (defined in
-/// tauri.conf.json, same pattern as the pill) rather than ever building a second instance of it.
-fn show_workspace(app: &AppHandle) {
-    if let Some(w) = app.get_webview_window(WORKSPACE) {
-        let _ = w.show();
-        let _ = w.unminimize();
-        let _ = w.set_focus();
-    }
-}
-
 fn stop_engine() {
     BROKER_WATCHDOG_STOPPING.store(true, Ordering::SeqCst);
 }
@@ -1168,54 +1773,15 @@ fn has_open_app_argument(args: &[String]) -> bool {
     args.iter().any(|arg| arg == OPEN_APP_ARGUMENT)
 }
 
+/// Exits this pill overlay process only. The broker/engine keep running in the background for other
+/// agent sessions -- that is intentional, not a bug (see BROKER_WATCHDOG_STOPPING's own comment) -- and
+/// startDesktopOverlay's own retry loop (desktop-pill-presence.ts) checks this heartbeat removal and
+/// deliberately does not relaunch the pill after this call, so an intentional quit stays quit.
 fn shutdown_pill(app: &AppHandle) {
+    overlay_diagnostics::record("shutdown", serde_json::Value::Null);
     let _ = fs::remove_file(heartbeat_path());
     stop_engine();
     app.exit(0);
-}
-
-/// Watches both source files (a quarter-second poll: no extra dependency) and emits a merged view when either changes.
-fn spawn_feed_watcher(app: AppHandle) {
-    std::thread::spawn(move || {
-        let native_path = feed_path();
-        let web_path = web_activity_path();
-        let mut last_native: Option<(SystemTime, u64)> = None;
-        let mut last_web: Option<(SystemTime, u64)> = None;
-        let mut last_change_at = Instant::now();
-        let mut stale_reported = false;
-        loop {
-            let native = file_stamp(&native_path);
-            let web = file_stamp(&web_path);
-            let native_changed = native != last_native;
-            let any_changed = native_changed || web != last_web;
-            last_native = native;
-            last_web = web;
-
-            if native_changed && native.is_some() {
-                last_change_at = Instant::now();
-                if stale_reported {
-                    stale_reported = false;
-                    let _ = app.emit("engine-ok", ());
-                }
-            }
-            if any_changed {
-                if let Some(view) = read_view_feed(&native_path, &web_path) {
-                    let _ = app.emit("feed", view);
-                } else {
-                    let _ = app.emit("feed-missing", ());
-                }
-            } else if native.is_some() && !stale_reported && last_change_at.elapsed() > Duration::from_secs(20) {
-                // Web activity does not keep the native engine healthy: only native feed writes reset this timer.
-                stale_reported = true;
-                let _ = app.emit("engine-stale", ());
-            }
-            std::thread::sleep(Duration::from_millis(250));
-        }
-    });
-}
-
-fn file_stamp(path: &Path) -> Option<(SystemTime, u64)> {
-    fs::metadata(path).ok().map(|meta| (meta.modified().unwrap_or(SystemTime::UNIX_EPOCH), meta.len()))
 }
 
 /// Shared by the hold-to-talk hotkey, however it was detected (currently only the raw Ctrl+Alt
@@ -1239,6 +1805,7 @@ pub(crate) fn report_hold_to_talk(app: &AppHandle, state: &Mutex<HoldToTalkState
 }
 
 fn main() {
+    overlay_diagnostics::init(m9r_home());
     let toggle_shortcut = Shortcut::new(Some(TOGGLE_HOTKEY_MODS), TOGGLE_HOTKEY_CODE);
     tauri::Builder::default()
         // Register first: duplicate launches must exit before starting another
@@ -1248,11 +1815,6 @@ fn main() {
                 shutdown_pill(app);
             } else if has_open_app_argument(&args) {
                 let _ = open_app_window(app.clone());
-            } else {
-                // The app already runs persistently in the background (tray + hidden pill), so a
-                // second launch is always a deliberate click on the app's icon -- the same gesture
-                // every other installed app treats as "open it," not "flash the pill."
-                show_workspace(app);
             }
         }))
         .plugin(
@@ -1264,11 +1826,12 @@ fn main() {
                 })
                 .build(),
         )
+        .manage(ScreenGlowState::default())
         // The canonical pill is broker-state based. Do not expose the old
         // merged-feed, provider-session linking, or compatibility decision
         // commands to the production window; those paths could resurrect
         // historical provider/session state after a restart.
-        .invoke_handler(tauri::generate_handler![resize_pill, read_pill_state, send_message, select_model, pill_decide, save_memory, desktop_stage_action, dismiss_task, start_dictation, stop_dictation, log_debug, pill_set_rect, pill_set_focus, open_microphone_settings, open_app_window, app_window_action, open_output_reference, save_settings, load_settings])
+        .invoke_handler(tauri::generate_handler![resize_pill, read_pill_state, send_message, select_model, set_owner_work_mode, pill_decide, save_memory, dismiss_task, undo_task, reconnect_provider, connect_provider, start_dictation, stop_dictation, log_debug, pill_set_rect, pill_set_focus, pill_renderer_pulse, open_microphone_settings, open_app_window, app_window_action, open_output_reference, save_settings, load_settings, read_screen_glow, set_screen_glow, check_for_update, apply_update])
         .setup(move |app| {
             // If no pill instance exists, the installer handoff can start this process. Exit
             // before creating the tray, heartbeat, feed watcher, or engine supervisor.
@@ -1276,25 +1839,51 @@ fn main() {
                 shutdown_pill(app.handle());
                 return Ok(());
             }
+            overlay_diagnostics::record("startup", serde_json::Value::Null);
             let window = app.get_webview_window(PILL).expect("pill window");
+            if let Some(screen_glow) = app.get_webview_window(SCREEN_GLOW) {
+                let _ = screen_glow.set_focusable(false);
+                let _ = screen_glow.set_ignore_cursor_events(true);
+                let _ = screen_glow.hide();
+            }
             // Never take keyboard focus: clicking the pill must not pull you out of the terminal you were typing in.
             let _ = window.set_focusable(false);
             let _ = window.set_always_on_top(true);
             allow_microphone_permission(&window);
             #[cfg(windows)]
+            log_pill_webview_failures(&window);
+            #[cfg(windows)]
             native_dictation::init(app.handle().clone());
             #[cfg(windows)]
             ctrl_alt_hold::spawn(app.handle().clone());
+            // Clicking into the composer gives the pill real OS keyboard focus (pill_set_focus), and a
+            // focused window's default WndProc treats a bare Alt press as "open the system menu," freezing
+            // this UI thread (and the hold-to-talk event delivery with it) for as long as Ctrl+Alt is held.
+            // See suppress_alt_menu.rs.
+            #[cfg(windows)]
+            if let Ok(hwnd) = window.hwnd() {
+                suppress_alt_menu::install(hwnd);
+            }
             if next_mode() {
                 // The one-pill UI is the root of the single canonical frontend bundle.
-                let _ = window.set_size(LogicalSize::new(NEXT_W, NEXT_H));
                 let _ = window.set_ignore_cursor_events(true);
+                place_next_pill(&window, &load_saved(app.handle()));
+                if let (Ok(size), Ok(scale), Ok(position)) = (window.inner_size(), window.scale_factor(), window.inner_position()) {
+                    // The visible lip can receive its first click before WebView reports geometry.
+                    if let Ok(mut next) = NEXT.lock() {
+                        next.rect = IslandRect::startup_lip(size.width as f64 / scale);
+                        next.window_x = position.x as f64;
+                        next.window_y = position.y as f64;
+                        next.scale = scale;
+                    }
+                }
                 match "http://tauri.localhost/index.html".parse() {
                     Ok(url) => { let _ = window.navigate(url); }
                     Err(e) => eprintln!("M9R: could not open the one-pill UI ({e})"),
                 }
-                place_with(&window, &load_saved(app.handle()), NEXT_W);
                 spawn_click_through_watcher(app.handle().clone());
+                #[cfg(windows)]
+                spawn_owner_pipe_state_stream(app.handle().clone());
             } else {
                 place(&window, &load_saved(app.handle()));
             }
@@ -1316,7 +1905,10 @@ fn main() {
             let open = MenuItem::with_id(app, "open-app", "Open M9R", true, None::<&str>)?;
             let show = MenuItem::with_id(app, "toggle", &format!("Show / hide pill ({TOGGLE_HOTKEY_LABEL})"), true, None::<&str>)?;
             let dnd = CheckMenuItem::with_id(app, "dnd", "Do not disturb", true, false, None::<&str>)?;
-            let quit = MenuItem::with_id(app, "quit", "Quit", true, None::<&str>)?;
+            // Labeled "Close Pill," not "Quit": this only exits the pill overlay process. The
+            // broker/engine background service keeps running for other agent sessions by design
+            // (see shutdown_pill's own comment) -- "Quit" would wrongly imply it stops everything.
+            let quit = MenuItem::with_id(app, "quit", "Close Pill", true, None::<&str>)?;
             let menu = Menu::with_items(app, &[&open, &show, &dnd, &quit])?;
             let mut tray = TrayIconBuilder::new().tooltip("M9R").menu(&menu);
             if let Some(icon) = app.default_window_icon() {
@@ -1334,7 +1926,6 @@ fn main() {
             .build(app)?;
 
             spawn_heartbeat(app.handle().clone());
-            spawn_feed_watcher(app.handle().clone());
             spawn_broker_watchdog();
             spawn_fullscreen_watcher(app.handle().clone());
             // Best effort: if something else already holds this chord, the tray menu's "Show / hide" still works.
@@ -1351,8 +1942,8 @@ fn main() {
         .on_window_event(|window, event| {
             match event {
                 WindowEvent::Moved(pos) => {
-                    // Position persistence is pill-specific framing; the app and workspace windows
-                    // are ordinary resizable app windows with no saved-position concept.
+                    // Position persistence is pill-specific framing; the optional app window
+                    // is an ordinary resizable window with no saved-position concept.
                     if window.label() == PILL {
                         if let Ok(size) = window.outer_size() {
                             save_position(window.app_handle(), pos.x + size.width as i32 / 2, pos.y);
@@ -1362,9 +1953,11 @@ fn main() {
                 WindowEvent::CloseRequested { api, .. } => {
                     if window.label() == PILL {
                         shutdown_pill(window.app_handle());
+                    } else if window.label() == APP_WINDOW {
+                        // Closing the optional full app destroys its renderer;
+                        // the tray or a later explicit launch can recreate it.
                     } else {
-                        // Closing the app or workspace window should hide it, not quit the whole
-                        // app or destroy the window -- "Open M9R" from the tray must keep working.
+                        // Auxiliary native windows stay owned by the pill process.
                         api.prevent_close();
                         let _ = window.hide();
                     }
@@ -1377,8 +1970,54 @@ fn main() {
 }
 
 #[cfg(test)]
+mod screen_glow_tests {
+    use super::{valid_glow_color, Saved, ScreenGlowSnapshot};
+
+    #[test]
+    fn edge_glow_color_accepts_only_rgb_hex_values() {
+        assert!(valid_glow_color("#ffffff"));
+        assert!(valid_glow_color("#A1b2C3"));
+        assert!(!valid_glow_color("white"));
+        assert!(!valid_glow_color("#fff"));
+        assert!(!valid_glow_color("##112233"));
+        assert!(!valid_glow_color("#１２３４５６"));
+    }
+
+    #[test]
+    fn older_window_settings_keep_defaults_and_custom_glow_round_trips() {
+        let old: Saved = serde_json::from_str(r#"{"sound_enabled":true,"auto_close_interval":15.0}"#).unwrap();
+        assert_eq!(old.glow_style, None);
+        assert_eq!(old.glow_color, None);
+
+        let saved = Saved { glow_style: Some("rainbow".into()), glow_color: Some("#32A8FF".into()), ..Saved::default() };
+        let restored: Saved = serde_json::from_str(&serde_json::to_string(&saved).unwrap()).unwrap();
+        assert_eq!(restored.glow_style.as_deref(), Some("rainbow"));
+        assert_eq!(restored.glow_color.as_deref(), Some("#32A8FF"));
+    }
+
+    #[test]
+    fn screen_frame_starts_hidden_and_non_live() {
+        let state = ScreenGlowSnapshot::default();
+        assert!(!state.visible);
+        assert!(!state.live);
+        assert_eq!(state.style, "status");
+    }
+}
+
+#[cfg(test)]
 mod one_pill_window_tests {
     use super::{has_open_app_argument, has_update_shutdown_argument, heartbeat_json, IslandRect, HIT_MARGIN, NEXT_H, NEXT_W, OPEN_APP_ARGUMENT, UPDATE_SHUTDOWN_ARGUMENT};
+
+    #[test]
+    fn startup_lip_only_accepts_clicks_near_the_visible_notch() {
+        for width in [240.0, 720.0, NEXT_W] {
+            let lip = IslandRect::startup_lip(width);
+            assert!(lip.hit(0.0, width / 2.0, 16.0));
+            assert!(!lip.hit(0.0, width / 2.0, 80.0));
+            assert!(!lip.hit(0.0, 0.0, 16.0));
+            assert!(IslandRect::checked(lip.x, lip.y, lip.w, lip.h, width, NEXT_H).is_some());
+        }
+    }
 
     #[test]
     fn only_the_private_installer_argument_requests_shutdown() {
@@ -1405,26 +2044,30 @@ mod one_pill_window_tests {
 
     #[test]
     fn the_heartbeat_is_the_json_the_broker_reads() {
-        let v: serde_json::Value = serde_json::from_str(&heartbeat_json(1_700_000_000_123, true, 42)).unwrap();
+        let v: serde_json::Value = serde_json::from_str(&heartbeat_json(1_700_000_000_123, true, 42, 1_700_000_000_120)).unwrap();
         assert_eq!(v["at"], 1_700_000_000_123u64);
         assert_eq!(v["visible"], true);
         assert_eq!(v["pid"], 42);
-        assert_eq!(serde_json::from_str::<serde_json::Value>(&heartbeat_json(1, false, 1)).unwrap()["visible"], false);
+        assert_eq!(v["uiAt"], 1_700_000_000_120u64);
+        let pending: serde_json::Value = serde_json::from_str(&heartbeat_json(1, false, 1, 0)).unwrap();
+        assert_eq!(pending["visible"], false);
+        assert!(pending.get("uiAt").is_none());
     }
 
     #[test]
     fn only_a_sane_rectangle_inside_the_window_is_accepted() {
-        assert!(IslandRect::checked(216.0, 0.0, 288.0, 32.0).is_some());
-        assert!(IslandRect::checked(0.0, 0.0, NEXT_W, NEXT_H).is_some());
-        assert!(IslandRect::checked(f64::NAN, 0.0, 10.0, 10.0).is_none());
-        assert!(IslandRect::checked(0.0, 0.0, -1.0, 10.0).is_none());
-        assert!(IslandRect::checked(100.0, 0.0, NEXT_W, 10.0).is_none(), "wider than the window allows");
-        assert!(IslandRect::checked(0.0, 0.0, 10.0, NEXT_H + 50.0).is_none());
+        assert!(IslandRect::checked(216.0, 0.0, 288.0, 32.0, NEXT_W, NEXT_H).is_some());
+        assert!(IslandRect::checked(198.0, 0.0, 704.0, 432.0, NEXT_W, NEXT_H).is_some());
+        assert!(IslandRect::checked(0.0, 0.0, NEXT_W, NEXT_H, NEXT_W, NEXT_H).is_some());
+        assert!(IslandRect::checked(f64::NAN, 0.0, 10.0, 10.0, NEXT_W, NEXT_H).is_none());
+        assert!(IslandRect::checked(0.0, 0.0, -1.0, 10.0, NEXT_W, NEXT_H).is_none());
+        assert!(IslandRect::checked(100.0, 0.0, NEXT_W, 10.0, NEXT_W, NEXT_H).is_none(), "wider than the window allows");
+        assert!(IslandRect::checked(0.0, 0.0, 10.0, 432.0, 720.0, 400.0).is_none());
     }
 
     #[test]
     fn the_island_and_its_margin_are_solid_and_everything_else_is_click_through() {
-        let r = IslandRect::checked(216.0, 0.0, 288.0, 32.0).unwrap();
+        let r = IslandRect::checked(216.0, 0.0, 288.0, 32.0, NEXT_W, NEXT_H).unwrap();
         assert!(r.hit(HIT_MARGIN, 300.0, 10.0));
         assert!(r.hit(HIT_MARGIN, 216.0 - HIT_MARGIN, 0.0), "the margin counts");
         assert!(!r.hit(HIT_MARGIN, 216.0 - HIT_MARGIN - 1.0, 10.0));
@@ -1433,7 +2076,7 @@ mod one_pill_window_tests {
 
     #[test]
     fn a_retracted_island_is_never_hit_even_at_its_old_position() {
-        let r = IslandRect::checked(268.0, 0.0, 184.0, 0.0).unwrap();
+        let r = IslandRect::checked(268.0, 0.0, 184.0, 0.0, NEXT_W, NEXT_H).unwrap();
         assert!(!r.hit(HIT_MARGIN, 300.0, 0.0));
         assert!(!IslandRect::default().hit(HIT_MARGIN, 0.0, 0.0));
     }

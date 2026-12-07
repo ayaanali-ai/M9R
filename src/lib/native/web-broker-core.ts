@@ -1,9 +1,7 @@
 /**
- * Web broker core (spike, docs: M9R_DEMO_BUILD_PLAN_2026-09-23.md Phase 1-2). Pure logic, no sockets: an agent's
- * browser command goes in through submit(), the connected extension does the work and answers through
- * onExtensionMessage(). Two things live here so they cannot be bypassed by the transport: per-tab claims and
- * fair, scope-aware turns for conflicting writers; and the presence label the overlay draws, derived from the
- * command that really ran rather than reported by the agent.
+ * Shared broker coordination and legacy page-action policy. Current browser/app
+ * input is dispatched through the native desktop stage; this module's former
+ * extension message transport is not registered by the production broker.
  */
 
 import { createHash } from "node:crypto";
@@ -60,6 +58,9 @@ export interface WebRequest {
   expectedMutationRevision?: number;
   /** Independent semantic-region epoch for field/form mutations. */
   expectedRegionRevision?: number;
+  expectedBrowserInstanceId?: string;
+  expectedTabId?: string;
+  work?: { taskId: string; workId: string; planRevision: number };
 }
 
 export interface WebResponse {
@@ -68,6 +69,7 @@ export interface WebResponse {
   error?: string;
   /** Stable refusal category for a mutation-fence or transport gate. */
   code?: string;
+  dispatchState?: "not-dispatched" | "dispatched" | "unknown";
   /** Current broker mutation epoch for this tab after the action. */
   mutationRevision?: number;
   /** Accessible name or nearest visible text of the target (the page title for page-level actions), max 80 chars. */
@@ -133,6 +135,7 @@ export type RoomMode = "watch" | "ask" | "hands-off";
 export const ROOM_MODES: readonly RoomMode[] = ["watch", "ask", "hands-off"];
 
 export interface StageApprovalRequest {
+  signal?: AbortSignal;
   agent: string;
   provider: string;
   sessionId: string;
@@ -168,8 +171,7 @@ export function autoAllowedInMode(mode: RoomMode, request: { action: string; sel
 
 export interface WebBrokerDeps {
   send(message: unknown): boolean;
-  /** CDP input owns one pointer/focus per tab: serialize every writer through a tab lane. */
-  oneWriterPerTab?: boolean;
+  trustDeliveryReceipts?: boolean;
   /** Current room mode; absent means every risky action asks (the original behavior). */
   roomMode?(): RoomMode;
   ownerId?: string;
@@ -890,7 +892,7 @@ export function createWebBroker(deps: WebBrokerDeps) {
     return null;
   }
 
-  function dispatch(request: WebRequest, turnContext?: TurnDispatchContext): Promise<WebResponse> {
+  async function dispatch(request: WebRequest, turnContext?: TurnDispatchContext): Promise<WebResponse> {
     if (stopState.state === "stopped") return Promise.resolve(fail("browser actions are stopped by the owner; restart the local broker to resume"));
     const problem = validateRequest(request);
     if (problem) return Promise.resolve(fail(problem));
@@ -967,12 +969,12 @@ export function createWebBroker(deps: WebBrokerDeps) {
     if (siteJump) return Promise.resolve(fail(siteJump));
 
     const scope = scopeFor(request);
-    const requestedScope: WebClaimScope | null = scope && deps.oneWriterPerTab ? { kind: "tab", key: "*" } : scope;
+    const requestedScope = scope;
     if (requestedScope && !(request.action === "open" && !crossOwner)) {
       const activeLane = [...turnLanes.values()].find((lane) => lane.tab === tab && lane.key !== turnContext?.laneKey && turnLaneIsBusy(lane) && scopesOverlap(lane.scope, requestedScope));
       const activeLaneClaim = activeLane ? claims.get(activeLane.key) : undefined;
       const mayShareActiveClaim = activeLaneClaim?.agent !== actor && activeLaneClaim?.sharedWith.has(actor) === true;
-      if (activeLane && (deps.oneWriterPerTab || !mayShareActiveClaim)) return queueTurnRequest(activeLane, request, actor);
+      if (activeLane && !mayShareActiveClaim) return queueTurnRequest(activeLane, request, actor);
     }
     if (requestedScope) {
       const conflicting = activeClaims(tab).find((claim) => scopesOverlap(claim.scope, requestedScope) && claim.agent !== actor && !claim.sharedWith.has(actor));
@@ -1010,7 +1012,7 @@ export function createWebBroker(deps: WebBrokerDeps) {
       const fenceTarget = browserMutationTarget({ ownerId: request.owner ?? deps.ownerId, tab, revision: request.targetRevision, ...(regionId ? { regionId } : {}) });
       mutationSurfaceId = fenceTarget.surfaceId;
       if (isMutatingWebAction(request.action)) {
-        const begun = deps.mutationFence.begin({
+        const begun = await deps.mutationFence.begin({
           agent: actor,
           provider: request.provider,
           sessionId: request.sessionId,
@@ -1071,6 +1073,9 @@ export function createWebBroker(deps: WebBrokerDeps) {
       url: request.url,
       selector: request.selector,
       text: request.text,
+      ...(request.work ? { work: request.work } : {}),
+      ...(request.expectedBrowserInstanceId ? { expectedBrowserInstanceId: request.expectedBrowserInstanceId } : {}),
+      ...(request.expectedTabId ? { expectedTabId: request.expectedTabId } : {}),
       ...(request.endSelector ? { endSelector: request.endSelector } : {}),
       ...(request.args ? { args: request.args } : {}),
       ...powerFields,
@@ -1128,7 +1133,6 @@ export function createWebBroker(deps: WebBrokerDeps) {
         ...(mutationRevision === undefined ? {} : { mutationRevision }),
         ...(mutationSurfaceId === undefined ? {} : { mutationSurfaceId }),
       });
-      if (deps.oneWriterPerTab && claimHolder && !turnContext) turnLaneForClaim(tab, claimHolder);
       let sent: boolean;
       try {
         sent = deps.send(message);
@@ -1276,6 +1280,7 @@ export function createWebBroker(deps: WebBrokerDeps) {
    * and resolves true only on an explicit owner approve. Deny and timeout both resolve false.
    */
   function requestStageApproval(request: StageApprovalRequest): Promise<boolean> {
+    if (request.signal?.aborted) return Promise.resolve(false);
     if (stopState.state === "stopped") return Promise.resolve(false);
     const id = newId();
     const createdAt = now();
@@ -1324,16 +1329,26 @@ export function createWebBroker(deps: WebBrokerDeps) {
         resolveDecision(decision === "approve");
       },
     });
+    const cancel = () => {
+      if (!approvals.delete(id)) return;
+      clearTimeout(timer);
+      audit("action.denied", `${risk}: canceled`);
+      resolveDecision(false);
+      emit({ kind: "approvals-changed" });
+    };
+    request.signal?.addEventListener("abort", cancel, { once: true });
+    void decided.then(() => request.signal?.removeEventListener("abort", cancel));
+    if (request.signal?.aborted) cancel();
     advanceFeed();
     emit({ kind: "approval", id, agent: request.agent, provider: request.provider, step: request.step });
     void decided.then(() => emit({ kind: "approvals-changed" }));
     return decided;
   }
 
-  function onExtensionMessage(raw: unknown): void {
+  async function onExtensionMessage(raw: unknown): Promise<void> {
     if (!raw || typeof raw !== "object") return;
     const message = raw as {
-      type?: string; id?: string; ok?: boolean; data?: unknown; error?: string; origin?: string; url?: string;
+      type?: string; id?: string; ok?: boolean; data?: unknown; error?: string; origin?: string; url?: string; dispatchState?: string;
       noticeId?: unknown; tab?: unknown; agent?: unknown; provider?: unknown; sessionId?: unknown; rendered?: unknown;
     };
     if (message.type === "notice-ack") {
@@ -1353,7 +1368,7 @@ export function createWebBroker(deps: WebBrokerDeps) {
         if (entry.tab !== closedTab) continue;
         clearTimeout(entry.timer);
         pending.delete(id);
-        const uncertain = entry.mutation?.abort(`browser tab "${closedTab}" closed while the action outcome was pending`, { status: "uncertain" });
+        const uncertain = await entry.mutation?.abort(`browser tab "${closedTab}" closed while the action outcome was pending`, { status: "uncertain" });
         entry.resolve(uncertain
           ? { ...fail(`browser tab "${closedTab}" closed while the action outcome was pending; refresh before another action`, "mutation-outcome-uncertain"), mutationRevision: uncertain.surfaceRevision }
           : fail(`browser tab "${closedTab}" was closed`));
@@ -1439,10 +1454,16 @@ export function createWebBroker(deps: WebBrokerDeps) {
         if (room) (response as WebResponse).room = room;
       }
     }
-    if (entry.mutation) {
+    if (deps.trustDeliveryReceipts && message.dispatchState === "not-dispatched" && !response.ok) {
+      response.dispatchState = "not-dispatched";
+      if (entry.mutation && !(await entry.mutation.release(response.error ?? "The browser refused before dispatch."))) {
+        response.dispatchState = "unknown";
+        response.code = "mutation-outcome-uncertain";
+      }
+    } else if (entry.mutation) {
       const readback = response.ok
-        ? entry.mutation.commit({ status: "applied", ...(response.label ? { detail: response.label } : {}) })
-        : entry.mutation.abort(response.error ?? "the browser reported a failure", { status: "uncertain" });
+        ? await entry.mutation.commit({ status: "applied", ...(response.label ? { detail: response.label } : {}) })
+        : await entry.mutation.abort(response.error ?? "the browser reported a failure", { status: "uncertain" });
       if (readback.status !== "committed") {
         response = { ...response, ok: false,
           error: "The browser action result could not be committed safely. Refresh the target and inspect its state before another action.",
@@ -1451,7 +1472,7 @@ export function createWebBroker(deps: WebBrokerDeps) {
       response.mutationRevision = readback.surfaceRevision;
     } else if (entry.mutationSurfaceId && deps.mutationFence) {
       response.mutationRevision = response.ok && RECONCILING_WEB_OBSERVATIONS.has(entry.action)
-        ? deps.mutationFence.observeSurface(entry.mutationSurfaceId)
+        ? await deps.mutationFence.observeSurface(entry.mutationSurfaceId)
         : deps.mutationFence.surfaceRevision(entry.mutationSurfaceId);
     } else if (entry.mutationRevision !== undefined) {
       response.mutationRevision = entry.mutationRevision;
@@ -1460,11 +1481,11 @@ export function createWebBroker(deps: WebBrokerDeps) {
     if (entry.turnLaneKey && entry.turnToken) completeTurnLane(entry.turnLaneKey, entry.turnToken);
   }
 
-  function onExtensionClosed(): void {
+  async function onExtensionClosed(): Promise<void> {
     cancelAllTurnLanes("the browser extension disconnected");
     for (const [id, entry] of pending) {
       clearTimeout(entry.timer);
-      const uncertain = entry.mutation?.abort("the browser transport disconnected; the dispatch outcome is uncertain", { status: "uncertain" });
+      const uncertain = await entry.mutation?.abort("the browser transport disconnected; the dispatch outcome is uncertain", { status: "uncertain" });
       entry.resolve(uncertain
         ? { ...fail("the browser extension disconnected during an action; refresh the target before another action", "mutation-outcome-uncertain"), mutationRevision: uncertain.surfaceRevision }
         : fail("the browser extension disconnected", "browser-transport-unavailable"));

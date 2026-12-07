@@ -1,10 +1,14 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, rmSync as removePath } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import { createManagedProviderOwner } from "@/lib/native/managed-provider-owner";
-import { createLocalStore } from "@/lib/native/local-store";
+import { createLocalStore as createLocalStoreBase } from "@/lib/native/local-store";
+import { createM9rMcpServer } from "@/lib/native/mcp-server";
+import { createMultiplayerRuntime } from "@/lib/native/multiplayer-runtime";
+import { createMultiplayerInboxDelivery } from "@/lib/native/multiplayer-inbox-delivery";
+import { createWebUiBridge } from "@/lib/native/web-ui-bridge";
 import type {
   ManagedProviderConnection,
   ManagedProviderConnectionProfile,
@@ -13,6 +17,21 @@ import type {
   ManagedProviderModelApply,
   ManagedProviderTask,
 } from "@/lib/native/managed-provider-contract";
+
+const testStores = new Map<string, ReturnType<typeof createLocalStoreBase>[]>();
+function createLocalStore(root: string, deps?: Parameters<typeof createLocalStoreBase>[1]) {
+  const store = createLocalStoreBase(root, deps);
+  const stores = testStores.get(root) ?? [];
+  stores.push(store);
+  testStores.set(root, stores);
+  return store;
+}
+function rmSync(path: Parameters<typeof removePath>[0], options: Parameters<typeof removePath>[1]) {
+  const root = String(path);
+  for (const store of testStores.get(root) ?? []) store.close();
+  testStores.delete(root);
+  removePath(path, options);
+}
 
 /** A connection whose `send` blocks on a gate the test controls, so a turn can be held "active"
  * long enough to queue a follow-up message and then stop/pause before letting it finish. */
@@ -53,6 +72,833 @@ function gatedConnection(profile: ManagedProviderConnectionProfile) {
   };
 }
 
+async function waitForOwnerTurn(predicate: () => boolean): Promise<void> {
+  for (let attempt = 0; attempt < 500 && !predicate(); attempt++) await new Promise(done => setTimeout(done, 10));
+  assert.ok(predicate(), "owner turn did not reach the expected state");
+}
+
+test("the pill routes exact owner work, live status, and a waiting conversation into separate receipts", async () => {
+  const root = mkdtempSync(join(tmpdir(), "m9r-owner-turn-routing-"));
+  const store = createLocalStore(root);
+  const ui = createWebUiBridge();
+  const connections = new Map<string, ReturnType<typeof gatedConnection>>();
+  const sessions = new Map<string, string>();
+  const interrupted: string[] = [];
+  const owner = createManagedProviderOwner({
+    agents: [{ handle: "codex", provider: "codex", folder: root }, { handle: "claude", provider: "claude-code", folder: root }],
+    storeRoot: root, repoRoot: root, brokerPort: 0, store, env: {}, onEvent: ui.onSessionEvent,
+    createConnection: (profile, context) => {
+      sessions.set(profile.handle, context.sessionId);
+      const gated = gatedConnection(profile);
+      gated.connection.interrupt = async (id) => { interrupted.push(id); };
+      connections.set(profile.handle, gated);
+      return gated.connection;
+    },
+  });
+  ui.attachSessions(owner);
+  const command = (text: string, requestId: string) => ui.handleExtensionMessage({ type: "ui-command", text, requestId, context: {} });
+  let server: ReturnType<typeof createM9rMcpServer> | undefined;
+  try {
+    command("@codex open Notepad", "work-one");
+    await waitForOwnerTurn(() => !!connections.get("codex")?.sent.length);
+    const codex = connections.get("codex")!;
+    assert.equal(ui.snapshot().agents.find((agent) => agent.id === "codex")?.activeTaskId, "T1");
+    command("@codex stop T99", "stale-stop");
+    command("@codex Update task T99: use Calculator and mention @claude", "stale-steer");
+    command("@codex status?", "status-one");
+    command("@codex what is an editor?", "ask-one");
+    command("@codex @missing open Calculator", "bad-target");
+    command("@codex what is an editor?", "ask-one");
+    assert.equal(store.snapshot().tasks.length, 1);
+    assert.equal(codex.sent.length, 1);
+    assert.deepEqual(interrupted, []);
+    await waitForOwnerTurn(() => ui.snapshot().thread.some((entry) => /@codex T1 is /.test(entry.text)));
+    await waitForOwnerTurn(() => ui.snapshot().thread.some((entry) => /answer this message after/.test(entry.text)));
+    assert.equal(connections.has("claude"), false);
+    assert.equal((await store.setResult("T1", "Opened the requested window.", { status: "completed", remainingWork: [] }))?.receipt?.state, "completed");
+    codex.release();
+    codex.holdOpen();
+    await waitForOwnerTurn(() => codex.sent.length === 2 && store.isOwnerConversationSession(sessions.get("codex")!));
+    assert.match(codex.sent[1].prompt, /owner conversation message[\s\S]*what is an editor/);
+    server = createM9rMcpServer({ store, connectionProvider: "codex", connectionSessionId: sessions.get("codex")! });
+    const tools = (server as unknown as { _registeredTools: Record<string, { handler(args: unknown): Promise<unknown> }> })._registeredTools;
+    await assert.rejects(tools.m9r_stage_action.handler({ taskId: "T1", action: { kind: "cursor", x: 1, y: 1 } }), /owner conversation turn/);
+    codex.release();
+    await waitForOwnerTurn(() => !store.isOwnerConversationSession(sessions.get("codex")!));
+    const reconnectedUi = createWebUiBridge();
+    reconnectedUi.attachSessions(owner);
+    reconnectedUi.handleExtensionMessage({ type: "ui-command", text: "open Notepad", requestId: "work-one", context: {} });
+    reconnectedUi.handleExtensionMessage({ type: "ui-command", text: "what is an editor?", requestId: "ask-one", context: {} });
+    assert.equal(codex.sent.length, 2);
+    assert.equal(store.snapshot().tasks.length, 1);
+  } finally {
+    for (const gated of connections.values()) gated.release();
+    await server?.close();
+    await owner.shutdown();
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("owner steering changes the exact active work while independent work waits without pausing it", async () => {
+  const root = mkdtempSync(join(tmpdir(), "m9r-owner-turn-steer-"));
+  const store = createLocalStore(root);
+  let gated: ReturnType<typeof gatedConnection> | undefined;
+  const interrupted: string[] = [];
+  const owner = createManagedProviderOwner({ agents: [{ handle: "codex", provider: "codex", folder: root }], storeRoot: root,
+    repoRoot: root, brokerPort: 0, store, env: {}, createConnection: profile => {
+      gated = gatedConnection(profile);
+      gated.connection.interrupt = async (id) => { interrupted.push(id); };
+      return gated.connection;
+    } });
+  const send = (text: string, intent: "work" | "steer", requestId: string) => owner.deliverOwnerTurn!({ handle: "codex", text, intent, requestId });
+  try {
+    assert.deepEqual(await send("Open Notepad", "work", "open"), { ok: true, mode: "started", taskId: "T1" });
+    await waitForOwnerTurn(() => !!gated?.sent.length);
+    assert.deepEqual(await send("New task: open Calculator", "work", "new"), { ok: true, mode: "queued", taskId: "T2" });
+    assert.deepEqual(interrupted, []);
+    assert.deepEqual(await send("Actually use the Notepad window called Notes", "steer", "steer"), { ok: true, mode: "redirecting", taskId: "T3" });
+    assert.deepEqual(await send("Actually use the Notepad window called Notes", "steer", "steer"), { ok: true, mode: "duplicate", taskId: "T3" });
+    assert.equal(store.getTask("T1")?.receipt?.state, "paused");
+    assert.deepEqual(interrupted, ["T1"]);
+    gated!.release();
+    gated!.holdOpen();
+    await waitForOwnerTurn(() => gated?.sent.length === 2);
+    assert.equal(gated!.sent[1].taskId, "T3");
+    assert.equal(store.getTask("T3")?.logicalContext?.workId, "T1");
+    assert.equal(store.getTask("T1")?.logicalContext?.supersededByTaskId, "T3");
+    assert.equal(owner.cancelOwnerTurn?.("codex"), true);
+    await waitForOwnerTurn(() => store.getTask("T3")?.receipt?.state === "canceled");
+    gated!.release();
+    await waitForOwnerTurn(() => gated?.sent.length === 3);
+    assert.equal(gated!.sent[2].taskId, "T2");
+    await waitForOwnerTurn(() => store.getTask("T2")?.logicalContext?.workId === "T2");
+  } finally {
+    gated?.release();
+    await owner.shutdown();
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("busy agents exchange a verification request and answer without acknowledgement-only provider turns", async () => {
+  const root = mkdtempSync(join(tmpdir(), "m9r-economical-team-"));
+  const store = createLocalStore(root);
+  const connections = new Map<string, ReturnType<typeof gatedConnection>>();
+  const sessions = new Map<string, string>();
+  const agents = [{ handle: "codex", provider: "codex" as const, folder: root }, { handle: "claude", provider: "claude-code" as const, folder: root }];
+  const owner = createManagedProviderOwner({ agents, storeRoot: root, repoRoot: root, brokerPort: 0, store, env: {},
+    createConnection: (profile, context) => { sessions.set(profile.handle, context.sessionId); const connection = gatedConnection(profile); connections.set(profile.handle, connection); return connection.connection; } });
+  const servers: ReturnType<typeof createM9rMcpServer>[] = [];
+  try {
+    assert.equal((await owner.deliver("claude", "Prepare and independently verify the shared artifact", undefined, "economical-team")).ok, true);
+    assert.equal((await owner.deliver("codex", "Prepare and independently verify the shared artifact", undefined, "economical-team")).ok, true);
+    for (let attempt = 0; attempt < 100 && [...connections.values()].filter(connection => connection.sent.length).length < 2; attempt++) await new Promise(done => setTimeout(done, 10));
+    assert.equal([...connections.values()].filter(connection => connection.sent.length).length, 2);
+    const runtime = createMultiplayerRuntime({ roster: { runId: "economical-team", agents: agents.map(agent => ({
+      agentId: `agent-${agent.handle}`, branchId: `branch-${agent.handle}`, provider: agent.provider, handle: agent.handle })) },
+      delivery: createMultiplayerInboxDelivery({ store, agents: agents.map(agent => ({ handle: agent.handle, agentId: `agent-${agent.handle}` })), sessionIdOf: (handle) => sessions.get(handle) }) });
+    const claudeRoot = store.tasksFor("claude").find(task => task.origin === "human_typed")!;
+    const codexRoot = store.tasksFor("codex").find(task => task.origin === "human_typed")!;
+    const request = runtime.sendFromHandle("claude", "claude-code", { to: "codex", taskId: codexRoot.id, kind: "verification-request",
+      summary: "Please check the shared artifact independently", progressKind: "artifact-changed", progressFingerprint: "artifact-ready" });
+    assert.equal(request.ok, true); if (!request.ok) return;
+    const update = runtime.sendFromHandle("claude", "claude-code", { to: "codex", taskId: codexRoot.id, kind: "update",
+      replyToMessageId: request.message.messageId, summary: "The saved file is on the desktop.",
+      progressKind: "artifact-changed", progressFingerprint: "file-saved" });
+    assert.equal(update.ok, true); if (!update.ok) return;
+    const call = async (handle: string, name: string, args: Record<string, unknown>) => {
+      const server = servers[handle === "codex" ? 0 : 1] ?? createM9rMcpServer({ store });
+      servers[handle === "codex" ? 0 : 1] = server;
+      const tools = (server as unknown as { _registeredTools: Record<string, { handler(args: unknown): Promise<{ content: Array<{ text?: string }> }> }> })._registeredTools;
+      await waitForOwnerTurn(() => !!store.identityTokenFor(handle, sessions.get(handle)!));
+      return tools[name].handler({ token: store.identityTokenFor(handle, sessions.get(handle)!)!, ...args });
+    };
+    // The "pending" delivery receipts returned by sendFromHandle above settle asynchronously
+    // into plain undelivered tasks in codex's session inbox (no durable taskId is exposed on
+    // the "pending" receipt itself). Any MCP tool call drains/marks those as shown as a
+    // side effect, so poll that non-consuming store read -- not the tool call itself -- until
+    // both teammate messages have actually landed, then call the tool exactly once.
+    const codexInbox = () => store.tasksForSession("codex", sessions.get("codex")!)
+      .filter((task) => Boolean(task.a2a) || (task.origin === "agent_initiated" && Boolean(task.replyToTaskId)));
+    await waitForOwnerTurn(() => {
+      const text = codexInbox().map((task) => task.a2a?.summary ?? task.goal).join("\n");
+      return /check the shared artifact independently/.test(text) && /saved file is on the desktop/.test(text);
+    });
+    // The "pending" receipt from sendFromHandle above never carried the real durable taskId
+    // for this message (that id only exists once the delivery settles), so resolve it from
+    // the now-settled inbox instead of trusting update.delivery.taskId.
+    const updateTaskId = codexInbox().find((task) => task.a2a?.kind === "update")!.id;
+    const duringWork = JSON.stringify(await call("codex", "m9r_agents", { activeWindowMinutes: 10 }));
+    assert.match(duringWork, /check the shared artifact independently/);
+    assert.match(duringWork, /The saved file is on the desktop/);
+    const answer = runtime.sendFromHandle("codex", "codex", { to: "claude", taskId: codexRoot.id, kind: "help-result",
+      replyToMessageId: request.message.messageId, summary: "The synthetic verification is complete; here is the result", progressKind: "postcondition-verified", progressFingerprint: "artifact-checked" });
+    assert.equal(answer.ok, true); if (!answer.ok) return;
+    await call("codex", "m9r_result", { taskId: codexRoot.id, summary: "Synthetic check completed", completion: { status: "completed", remainingWork: [] }, handledPeerTaskIds: [updateTaskId] });
+    const claudeInbox = () => store.tasksForSession("claude", sessions.get("claude")!)
+      .filter((task) => Boolean(task.a2a) || (task.origin === "agent_initiated" && Boolean(task.replyToTaskId)));
+    await waitForOwnerTurn(() => /synthetic verification is complete/.test(claudeInbox().map((task) => task.a2a?.summary ?? task.goal).join("\n")));
+    const answerTaskId = claudeInbox().find((task) => task.a2a?.kind === "help-result")!.id;
+    assert.match(JSON.stringify(await call("claude", "m9r_agents", { activeWindowMinutes: 10 })), /synthetic verification is complete/);
+    await call("claude", "m9r_result", { taskId: claudeRoot.id, summary: "Synthetic verification reviewed", completion: { status: "completed", remainingWork: [] }, handledPeerTaskIds: [answerTaskId] });
+    for (const connection of connections.values()) connection.release();
+    await new Promise(done => setTimeout(done, 400));
+    assert.equal([...connections.values()].reduce((sum, connection) => sum + connection.sent.length, 0), 2, "one original provider turn per agent; no acknowledgement-only wakeups");
+    assert.equal(store.snapshot().tasks.length, 5, "two assignments plus the useful request, update and answer; no acknowledgements");
+    assert.ok(store.snapshot().tasks.every(task => task.receipt?.state === "completed"));
+  } finally {
+    for (const connection of connections.values()) connection.release();
+    for (const server of servers) if (server) await server.close();
+    await owner.shutdown();
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("a provider turn ending without a completion report preserves unfinished M9R work", async () => {
+  const goal = ("Verify both documents. " + "Detailed owner requirements. ".repeat(45)).trim();
+  const root = mkdtempSync(join(tmpdir(), "m9r-owner-incomplete-"));
+  const store = createLocalStore(root);
+  let gated: ReturnType<typeof gatedConnection> | undefined;
+  const owner = createManagedProviderOwner({ agents: [{ handle: "codex", provider: "codex", folder: root }], storeRoot: root,
+    repoRoot: root, brokerPort: 0, store, env: {}, createConnection: (profile) => (gated = gatedConnection(profile)).connection });
+  try {
+    assert.equal((await owner.deliver("codex", goal)).ok, true);
+    for (let attempt = 0; attempt < 100 && !gated?.sent.length; attempt++) await new Promise((done) => setTimeout(done, 10));
+    gated!.release();
+    for (let attempt = 0; attempt < 100 && store.getTask("T1")?.receipt?.state !== "uncertain"; attempt++) await new Promise((done) => setTimeout(done, 10));
+    const task = store.getTask("T1")!;
+    // "uncertain", not "paused" -- a provider turn ending without an explicit
+    // m9r_result call is not an owner-initiated pause (T274, live 2026-11-11:
+    // the agent's own transcript said it finished, but this exact fallback
+    // had recorded "paused" here, which is a dead end everywhere else in the
+    // receipt state machine -- recordTaskResult refuses any later call once a
+    // task is "paused", so the agent's actual completion was silently
+    // discarded and task-log showed "incomplete" forever).
+    assert.equal(task.receipt?.state, "uncertain");
+    assert.equal(task.resultSummary, undefined);
+    assert.deepEqual(task.completion?.remainingWork, [goal.slice(0, 1_000)]);
+    assert.equal(task.goal, goal, "the full objective remains durable; only the bounded completion excerpt is shortened");
+    assert.match(gated!.sent[0]!.prompt, /Ending the provider turn alone never completes/);
+  } finally { await owner.shutdown(); rmSync(root, { recursive: true, force: true }); }
+});
+
+test("provider turn usage reaches durable task state without claiming subscription consumption", async () => {
+  const root = mkdtempSync(join(tmpdir(), "m9r-provider-usage-"));
+  const store = createLocalStore(root);
+  const owner = createManagedProviderOwner({ agents: [{ handle: "claude", provider: "claude-code", folder: root }], storeRoot: root,
+    repoRoot: root, brokerPort: 0, store, env: {}, createConnection: profile => {
+      const connection = gatedConnection(profile).connection;
+      connection.send = async function* () {
+        yield { kind: "accepted" };
+        yield { kind: "result", text: "done", isError: false, providerReportedCostUsd: 0,
+          usage: { inputTokens: 2, outputTokens: 3, cachedInputTokens: 100, cacheWriteInputTokens: null, totalTokens: null } };
+      };
+      return connection;
+    } });
+  try {
+    assert.equal((await owner.deliver("claude", "Inspect the fixture")).ok, true);
+    for (let attempt = 0; attempt < 100 && !store.getTask("T1")?.providerUsage; attempt++) await new Promise(done => setTimeout(done, 10));
+    const usage = createLocalStore(root).getTask("T1")?.providerUsage;
+    assert.equal(usage?.samples.length, 1); assert.equal(usage?.samples[0].counters?.cachedInputTokens, 100);
+    assert.equal(usage?.samples[0].providerReportedCostUsd, 0);
+    assert.equal(usage?.samples[0].counters?.cacheWriteInputTokens, null);
+    const sample = usage!.samples[0];
+    await store.recordTaskProviderUsage("T1", { ...sample, counters: { ...sample.counters!, outputTokens: 4 } });
+    assert.equal(store.getTask("T1")?.providerUsage?.samples.length, 1, "same dispatch updates rather than adds another charged turn");
+    assert.equal(store.getTask("T1")?.providerUsage?.samples[0].counters?.outputTokens, 4);
+    for (let index = 0; index < 33; index++) await store.recordTaskProviderUsage("T1", { ...sample, dispatchId: `extra-${index}`, counters: null, providerReportedCostUsd: null });
+    assert.equal(store.getTask("T1")?.providerUsage?.samples.length, 32);
+    assert.equal(store.getTask("T1")?.providerUsage?.droppedSamples, 2, "bounded raw history exposes lost coverage");
+    assert.equal(store.getTask("T1")?.resultSummary, undefined, "usage evidence does not declare successful completion");
+  } finally { await owner.shutdown(); rmSync(root, { recursive: true, force: true }); }
+});
+
+test("an error result is durably failed and is not counted as a first action", async () => {
+  const root = mkdtempSync(join(tmpdir(), "m9r-owner-result-error-"));
+  const store = createLocalStore(root);
+  const owner = createManagedProviderOwner({ agents: [{ handle: "codex", provider: "codex", folder: root }], storeRoot: root,
+    repoRoot: root, brokerPort: 0, store, env: {}, verifiedRuntimeBuildId: "cd".repeat(32), createConnection: (profile) => {
+      const connection: ManagedProviderConnection = {
+        profile,
+        start: async () => ({ connectionId: profile.connectionId, generation: 1 }),
+        send: async function* () {
+          yield { kind: "accepted" };
+          yield { kind: "text", text: "Provider is reporting a request error." };
+          yield { kind: "result", text: "API rejected the tool schema.", isError: true };
+        },
+        interrupt: async () => undefined,
+        cancel: async () => undefined,
+        pause: async () => undefined,
+        resume: async () => undefined,
+        status: () => ({ ...profile, status: "ready", generation: 1 }),
+        readiness: () => ({ healthy: true }),
+        capabilities: () => ({ connectionId: profile.connectionId, provider: profile.provider, generation: 1, models: [], currentModel: null, currentEffort: null }),
+        applyModelSelection: async () => ({ ok: true, applies: "next-turn" }),
+        continuation: () => undefined,
+        drain: async () => undefined,
+        stop: async () => undefined,
+      };
+      return connection;
+    } });
+  try {
+    const delivery = await owner.deliver("codex", "Run the assigned check.");
+    assert.equal(delivery.ok, true, JSON.stringify(delivery));
+    for (let attempt = 0; attempt < 100 && store.getTask("T1")?.receipt?.state !== "failed"; attempt++) await new Promise((done) => setTimeout(done, 10));
+    const task = store.getTask("T1")!;
+    assert.equal(task.receipt?.state, "failed");
+    assert.equal(task.delivery?.state, "failed");
+    assert.match(task.receipt?.error ?? "", /API rejected the tool schema/);
+    assert.deepEqual(task.runtimeBuildIds, ["cd".repeat(32)], "the executing verified runtime is attached to task evidence");
+    assert.equal(task.stageTiming?.some((event) => event.phase === "first-provider-tool-event"), false,
+      "provider prose and a terminal result are not a UI action");
+    assert.equal(task.stageTiming?.find((event) => event.phase === "completion")?.status, "error");
+  } finally { await owner.shutdown(); rmSync(root, { recursive: true, force: true }); }
+});
+
+test("an A2A provider error is durably failed with build evidence, not left as accepted", async () => {
+  const root = mkdtempSync(join(tmpdir(), "m9r-owner-room-error-"));
+  const store = createLocalStore(root);
+  const task = (await store.addTask({ from: "web-codex", to: "claude", goal: "Calculate and report the result.", origin: "agent_initiated", idempotencyKey: "room-error" })).task;
+  const events: unknown[] = [];
+  const owner = createManagedProviderOwner({
+    agents: [{ handle: "claude", provider: "claude-code", folder: root }], storeRoot: root,
+    repoRoot: root, brokerPort: 0, store, env: {}, verifiedRuntimeBuildId: "ef".repeat(32), onEvent: (event) => events.push(event),
+    createConnection: (profile) => {
+      const connection: ManagedProviderConnection = {
+        profile,
+        start: async () => ({ connectionId: profile.connectionId, generation: 1 }),
+        send: async function* () {
+          yield { kind: "accepted" };
+          yield { kind: "result", text: "API rejected the MCP tool schema.", isError: true };
+        },
+        interrupt: async () => undefined,
+        cancel: async () => undefined,
+        pause: async () => undefined,
+        resume: async () => undefined,
+        status: () => ({ ...profile, status: "ready", generation: 1 }),
+        readiness: () => ({ healthy: true }),
+        capabilities: () => ({ connectionId: profile.connectionId, provider: profile.provider, generation: 1, models: [], currentModel: null, currentEffort: null }),
+        applyModelSelection: async () => ({ ok: true, applies: "next-turn" }),
+        continuation: () => undefined,
+        drain: async () => undefined,
+        stop: async () => undefined,
+      };
+      return connection;
+    },
+  });
+  try {
+    assert.equal((await owner.deliver("claude", "Run the assigned check.", task.id)).ok, true);
+    for (let attempt = 0; attempt < 100 && store.getTask(task.id)?.receipt?.state !== "failed"; attempt++) await new Promise((done) => setTimeout(done, 10));
+    const failed = store.getTask(task.id)!;
+    assert.equal(failed.receipt?.state, "failed", JSON.stringify({ failed, events }));
+    assert.equal(failed.lifecycle?.state, "failed", "A2A tasks use task lifecycle rather than owner transport receipts");
+    assert.match(failed.receipt?.error ?? "", /API rejected the MCP tool schema/);
+    assert.deepEqual(failed.runtimeBuildIds, ["ef".repeat(32)]);
+    assert.equal(failed.resultSummary, undefined, "a provider error is never exposed as a successful answer");
+  } finally { await owner.shutdown(); rmSync(root, { recursive: true, force: true }); }
+});
+
+test("a task driven entirely through the structured computer-use tools is never flagged as unverified", async () => {
+  // m9r_computer_action/m9r_computer_program dispatch real desktop input
+  // exactly as much as the direct m9r_stage_action/m9r_stage_app tools --
+  // they are the public structured path, not a read-only alternative. A
+  // task whose agent used only this family previously still tripped the
+  // "no desktop action was observed" warning on every completed result,
+  // regardless of how much real input it actually sent.
+  const root = mkdtempSync(join(tmpdir(), "m9r-owner-structured-dispatch-"));
+  const store = createLocalStore(root);
+  const events: unknown[] = [];
+  const owner = createManagedProviderOwner({ agents: [{ handle: "codex", provider: "codex", folder: root }], storeRoot: root,
+    repoRoot: root, brokerPort: 0, store, env: {}, onEvent: (event) => events.push(event), createConnection: (profile) => {
+      const connection: ManagedProviderConnection = {
+        profile,
+        start: async () => ({ connectionId: profile.connectionId, generation: 1 }),
+        send: async function* () {
+          yield { kind: "accepted" };
+          yield { kind: "tool", name: "m9r_computer_action" };
+          yield { kind: "tool", name: "m9r_computer_program" };
+          yield { kind: "result", text: "Drew the shapes and saved the file.", isError: false };
+        },
+        interrupt: async () => undefined,
+        cancel: async () => undefined,
+        pause: async () => undefined,
+        resume: async () => undefined,
+        status: () => ({ ...profile, status: "ready", generation: 1 }),
+        readiness: () => ({ healthy: true }),
+        capabilities: () => ({ connectionId: profile.connectionId, provider: profile.provider, generation: 1, models: [], currentModel: null, currentEffort: null }),
+        applyModelSelection: async () => ({ ok: true, applies: "next-turn" }),
+        continuation: () => undefined,
+        drain: async () => undefined,
+        stop: async () => undefined,
+      };
+      return connection;
+    } });
+  try {
+    assert.equal((await owner.deliver("codex", "Draw and save a snowman.")).ok, true);
+    for (let attempt = 0; attempt < 100 && store.getTask("T1")?.receipt?.state !== "completed"; attempt++) await new Promise((done) => setTimeout(done, 10));
+    const resultEvent = events.find((event): event is { kind: string; text?: string } =>
+      typeof event === "object" && event !== null && (event as { kind?: string }).kind === "result") as { text?: string } | undefined;
+    assert.ok(resultEvent, JSON.stringify(events));
+    assert.doesNotMatch(resultEvent!.text ?? "", /no desktop action was observed/,
+      "the structured computer-use tools are real desktop dispatch, not an unverified model answer");
+  } finally { await owner.shutdown(); rmSync(root, { recursive: true, force: true }); }
+});
+
+test("a result turn with no tool calls of its own is not flagged unverified when this task's own ledger already shows real dispatch", async () => {
+  // Item #24 (PROGRESS_NOTES.md 14.3 #5, live rehearsal): the "no desktop
+  // action was observed" banner fired on a task that clearly DID touch the
+  // desktop (typing into a sticky note, UIA-verified). realDispatchObserved
+  // is scoped to just this turn's own tool-call stream -- it cannot see
+  // dispatch recorded earlier in the same logical task's own stageTiming
+  // (e.g. a turn that only reports a result after an earlier turn already
+  // did the real work). Falling back to the task's own durable
+  // "input-dispatch" evidence closes that gap.
+  const root = mkdtempSync(join(tmpdir(), "m9r-owner-historical-dispatch-"));
+  const store = createLocalStore(root);
+  const events: unknown[] = [];
+  const owner = createManagedProviderOwner({ agents: [{ handle: "codex", provider: "codex", folder: root }], storeRoot: root,
+    repoRoot: root, brokerPort: 0, store, env: {}, onEvent: (event) => events.push(event), createConnection: (profile) => {
+      const connection: ManagedProviderConnection = {
+        profile,
+        start: async () => ({ connectionId: profile.connectionId, generation: 1 }),
+        send: async function* () {
+          yield { kind: "accepted" };
+          const now = new Date();
+          store.recordStageTiming("T1", { phase: "input-dispatch", startedAt: now.toISOString(), endedAt: now.toISOString(),
+            durationMs: 5, status: "ok", detail: "route=native" });
+          // No "tool" event this turn at all -- only the terminal result,
+          // as if the real work had already happened earlier in this task.
+          yield { kind: "result", text: "Already typed the note earlier; nothing left to do.", isError: false };
+        },
+        interrupt: async () => undefined,
+        cancel: async () => undefined,
+        pause: async () => undefined,
+        resume: async () => undefined,
+        status: () => ({ ...profile, status: "ready", generation: 1 }),
+        readiness: () => ({ healthy: true }),
+        capabilities: () => ({ connectionId: profile.connectionId, provider: profile.provider, generation: 1, models: [], currentModel: null, currentEffort: null }),
+        applyModelSelection: async () => ({ ok: true, applies: "next-turn" }),
+        continuation: () => undefined,
+        drain: async () => undefined,
+        stop: async () => undefined,
+      };
+      return connection;
+    } });
+  try {
+    assert.equal((await owner.deliver("codex", "Type into the sticky note.")).ok, true);
+    for (let attempt = 0; attempt < 100 && store.getTask("T1")?.receipt?.state !== "uncertain"; attempt++) await new Promise((done) => setTimeout(done, 10));
+    const resultEvent = events.find((event): event is { kind: string; text?: string } =>
+      typeof event === "object" && event !== null && (event as { kind?: string }).kind === "result") as { text?: string } | undefined;
+    assert.ok(resultEvent, JSON.stringify(events));
+    assert.doesNotMatch(resultEvent!.text ?? "", /no desktop action was observed/,
+      "this task's own ledger already proves real dispatch happened, even though this turn called no dispatch tool itself");
+  } finally { await owner.shutdown(); rmSync(root, { recursive: true, force: true }); }
+});
+
+test("computer-use refusals cannot look like clean completion or block a later task", async () => {
+  const root = mkdtempSync(join(tmpdir(), "m9r-owner-completion-honesty-"));
+  const store = createLocalStore(root);
+  const events: unknown[] = [];
+  const owner = createManagedProviderOwner({ agents: [{ handle: "codex", provider: "codex", folder: root }], storeRoot: root,
+    repoRoot: root, brokerPort: 0, store, env: {}, onEvent: (event) => events.push(event), createConnection: (profile, context) => {
+      const connection: ManagedProviderConnection = {
+        profile,
+        start: async () => ({ connectionId: profile.connectionId, generation: 1 }),
+        send: async function* (task) {
+          yield { kind: "accepted" };
+          yield { kind: "tool", name: "m9r_computer_action" };
+          const failedAt = new Date();
+          store.recordStageTiming(task.taskId, { phase: "action", startedAt: failedAt.toISOString(), endedAt: failedAt.toISOString(),
+            durationMs: 0, status: "error", operationId: `${task.taskId}-failed`,
+            detail: "computer-use: dispatch=not-dispatched; effect=not-checked; code=desktop-input-not-dispatched" });
+          if (task.taskId === "T2") {
+            const recoveredAt = new Date(failedAt.getTime() + 1);
+            store.recordStageTiming(task.taskId, { phase: "action", startedAt: recoveredAt.toISOString(), endedAt: recoveredAt.toISOString(),
+              durationMs: 0, status: "ok", operationId: `${task.taskId}-recovered`, detail: "later action succeeded" });
+          }
+          await store.flushStageTiming();
+          const summary = task.taskId === "T1" ? "Calculated 177 × 83 = 14,691."
+            : "An earlier attempt was refused; a later action recovered and completed the task.";
+          await store.recordTaskResult(context.token, task.taskId, summary, { status: "completed", remainingWork: [] });
+          yield { kind: "result", text: summary, isError: false };
+        },
+        interrupt: async () => undefined,
+        cancel: async () => undefined,
+        pause: async () => undefined,
+        resume: async () => undefined,
+        status: () => ({ ...profile, status: "ready", generation: 1 }),
+        readiness: () => ({ healthy: true }),
+        capabilities: () => ({ connectionId: profile.connectionId, provider: profile.provider, generation: 1, models: [], currentModel: null, currentEffort: null }),
+        applyModelSelection: async () => ({ ok: true, applies: "next-turn" }),
+        continuation: () => undefined,
+        drain: async () => undefined,
+        stop: async () => undefined,
+      };
+      return connection;
+    } });
+  try {
+    assert.equal((await owner.deliver("codex", "Use Calculator to calculate 177 × 83.")).ok, true);
+    for (let attempt = 0; attempt < 100 && store.getTask("T1")?.receipt?.state !== "completed"; attempt++) await new Promise((done) => setTimeout(done, 10));
+    const firstResult = events.find((event): event is { kind: string; text?: string; completedTaskId?: string } =>
+      typeof event === "object" && event !== null && (event as { kind?: string }).kind === "result") as { text?: string; completedTaskId?: string } | undefined;
+    assert.ok(firstResult, JSON.stringify(events));
+    assert.match(firstResult.text ?? "", /Not verified: 1 computer-use action was refused or had an uncertain effect/);
+    assert.equal(firstResult.completedTaskId, undefined, "a refused action must not be surfaced as a verified completed task");
+
+    assert.equal((await owner.deliver("codex", "Do a separate follow-up task.")).ok, true);
+    for (let attempt = 0; attempt < 100; attempt++) {
+      const resultCount = events.filter((event) => typeof event === "object" && event !== null
+        && (event as { kind?: string }).kind === "result").length;
+      if (store.getTask("T2")?.receipt?.state === "completed" && resultCount >= 2) break;
+      await new Promise((done) => setTimeout(done, 10));
+    }
+    assert.equal(store.getTask("T2")?.receipt?.state, "completed", "an action refusal in T1 must not poison the next task");
+    const resultEvents = events.filter((event): event is { kind: string; text?: string; completedTaskId?: string } =>
+      typeof event === "object" && event !== null && (event as { kind?: string }).kind === "result");
+    assert.equal(resultEvents[1]?.completedTaskId, "T2", "a clean later task still gets normal completion reporting");
+    assert.doesNotMatch(resultEvents[1]?.text ?? "", /Not verified:/,
+      "a later successful action clears an earlier same-turn action failure warning");
+  } finally { await owner.shutdown(); rmSync(root, { recursive: true, force: true }); }
+});
+
+test("managed provider bridge returns A2A results to the pinned sender session", async () => {
+  const root = mkdtempSync(join(tmpdir(), "m9r-owner-a2a-roundtrip-"));
+  const store = createLocalStore(root);
+  const tokens = new Map<string, string>();
+  const sessions = new Map<string, string>();
+  const prompts = new Map<string, string[]>();
+  const owner = createManagedProviderOwner({
+    agents: [
+      { handle: "claude", provider: "claude-code", folder: root },
+      { handle: "codex", provider: "codex", folder: root },
+    ],
+    storeRoot: root,
+    repoRoot: root,
+    brokerPort: 0,
+    store,
+    env: {},
+    createConnection: (profile, context) => {
+      tokens.set(profile.handle, context.token);
+      sessions.set(profile.handle, context.sessionId);
+      prompts.set(profile.handle, []);
+      const connection: ManagedProviderConnection = {
+        profile,
+        start: async () => ({ connectionId: profile.connectionId, generation: 1 }),
+        send: async function* (task) {
+          prompts.get(profile.handle)!.push(task.prompt);
+          yield { kind: "accepted" };
+          yield { kind: "result", text: "Provider turn ended after its teammate message.", isError: false };
+        },
+        interrupt: async () => undefined,
+        cancel: async () => undefined,
+        pause: async () => undefined,
+        resume: async () => undefined,
+        status: () => ({ ...profile, status: "ready", generation: 1 }),
+        readiness: () => ({ healthy: true }),
+        capabilities: () => ({ connectionId: profile.connectionId, provider: profile.provider, generation: 1, models: [], currentModel: null, currentEffort: null }),
+        applyModelSelection: async () => ({ ok: true, applies: "next-turn" }),
+        continuation: () => undefined,
+        drain: async () => undefined,
+        stop: async () => undefined,
+      };
+      return connection;
+    },
+  });
+  const waitFor = async (predicate: () => boolean, description: string) => {
+    for (let attempt = 0; attempt < 200 && !predicate(); attempt++) await new Promise((resolve) => setTimeout(resolve, 10));
+    assert.equal(predicate(), true, `timed out waiting for ${description}`);
+  };
+  try {
+    assert.deepEqual((await owner.start()).failures, []);
+    const request = (await store.addTask({
+      from: "claude", to: "codex", goal: "Check the value and return it.", origin: "agent_initiated",
+      fromSession: sessions.get("claude"), targetSession: sessions.get("codex"),
+      standingRuleApplies: true, idempotencyKey: "managed-a2a-roundtrip",
+    })).task;
+    await store.setDelivery(request.id, { state: "deferred" });
+    await waitFor(() => !!store.getTask(request.id)?.deliveredAt, "the incoming teammate request to reach Codex");
+    assert.match(prompts.get("codex")?.join("\n") ?? "", new RegExp(request.id));
+
+    const recorded = await store.recordTaskResult(tokens.get("codex")!, request.id, "The value is 42.", {
+      status: "completed", remainingWork: [],
+    });
+    assert.equal(recorded.ok, true);
+    assert.equal(recorded.answerDelivery, "queued");
+    assert.ok(recorded.answerTaskId);
+    await waitFor(() => !!store.getTask(recorded.answerTaskId!)?.deliveredAt, "the result reply to reach Claude");
+    const returnedPrompt = prompts.get("claude")?.join("\n") ?? "";
+    assert.match(returnedPrompt, new RegExp(request.id));
+    assert.match(returnedPrompt, /The value is 42/);
+    assert.equal(store.getTask(request.id)?.answerPushedAt !== undefined, true,
+      "answer presentation is recorded only after the exact pinned sender receives it");
+    assert.equal(store.getTask(recorded.answerTaskId!)?.deliveredSession, sessions.get("claude"));
+
+    const wrongSession = (await store.addTask({
+      from: "codex", to: "claude", goal: "Do not deliver to another session.", origin: "agent_initiated",
+      fromSession: sessions.get("codex"), targetSession: "inactive-claude-session",
+      standingRuleApplies: true, idempotencyKey: "managed-a2a-wrong-session",
+    })).task;
+    await store.setDelivery(wrongSession.id, { state: "deferred" });
+    await new Promise((resolve) => setTimeout(resolve, 350));
+    assert.equal(store.getTask(wrongSession.id)?.deliveredAt, undefined,
+      "a targeted teammate task waits instead of spilling into a different provider session");
+  } finally { await owner.shutdown(); rmSync(root, { recursive: true, force: true }); }
+});
+
+test("an informational teammate update reaches the managed provider once with its full text and no forced acknowledgement", async () => {
+  const root = mkdtempSync(join(tmpdir(), "m9r-conversation-update-"));
+  const store = createLocalStore(root);
+  const sessions = new Map<string, string>();
+  const connections = new Map<string, ReturnType<typeof gatedConnection>>();
+  const owner = createManagedProviderOwner({ agents: [{ handle: "claude", provider: "claude-code", folder: root },
+    { handle: "codex", provider: "codex", folder: root }], storeRoot: root, repoRoot: root, brokerPort: 0, store, env: {},
+    createConnection: (profile, context) => { sessions.set(profile.handle, context.sessionId); const connection = gatedConnection(profile);
+      connection.release(); connections.set(profile.handle, connection); return connection.connection; } });
+  try {
+    assert.deepEqual((await owner.start()).failures, []);
+    const fullText = `I'm preparing the document. ${"The handoff will follow once the first part is ready. ".repeat(7)}`;
+    const excerpt = `${fullText.slice(0, 277)}...`;
+    const details = { messageText: fullText, artifact: "shared document" };
+    const candidate = (await store.addTask({ from: "codex", to: "claude", origin: "agent_initiated", standingRuleApplies: true,
+      fromSession: sessions.get("codex"), targetSession: sessions.get("claude"), idempotencyKey: "human-update",
+      goal: `[M9R team conversation conversation-one; task T90; message message-one; kind update] @codex: ${excerpt}\nStructured details: ${JSON.stringify(details)}`,
+      a2a: { taskId: "T90", conversationId: "conversation-one", messageId: "message-one", senderAgentId: "agent-codex",
+        recipientAgentId: "agent-claude", replyDepth: 0, kind: "update", summary: excerpt,
+        wireMessage: { schemaVersion: 1, runId: "run-one", branchId: "branch-codex", agentId: "agent-codex", taskId: "T90",
+          conversationId: "conversation-one", messageId: "message-one", recipient: { kind: "agent", agentId: "agent-claude" },
+          kind: "update", priority: "normal", idempotencyKey: "human-update", createdAt: Date.now(), summary: excerpt, details, replyDepth: 0 } } })).task;
+    await store.setDelivery(candidate.id, { state: "deferred" });
+    for (let attempt = 0; attempt < 200 && !connections.get("claude")?.sent.length; attempt++) await new Promise(done => setTimeout(done, 10));
+    const prompt = connections.get("claude")?.sent[0]?.prompt ?? "";
+    assert.match(prompt, new RegExp(candidate.id));
+    assert.equal(prompt.split(fullText).length - 1, 1, "the complete teammate message appears exactly once");
+    assert.doesNotMatch(prompt, /\[M9R team conversation/, "the transport envelope is not repeated in the conversational text");
+    assert.match(prompt, /shared document/);
+    assert.match(prompt, /shared task: T90/);
+    assert.match(prompt, /message: message-one/);
+    assert.match(prompt, /no reply is required/i);
+    const legacy = (await store.addTask({ from: "codex", to: "claude", origin: "agent_initiated", standingRuleApplies: true,
+      fromSession: sessions.get("codex"), targetSession: sessions.get("claude"), idempotencyKey: "legacy-message",
+      goal: "Legacy full text with context that is absent from the short summary.",
+      a2a: { taskId: "T90", conversationId: "conversation-one", messageId: "legacy-message", senderAgentId: "agent-codex",
+        recipientAgentId: "agent-claude", replyDepth: 0, kind: "delegate", summary: "Legacy short summary" } })).task;
+    await store.setDelivery(legacy.id, { state: "deferred" });
+    for (let attempt = 0; attempt < 200 && (connections.get("claude")?.sent.length ?? 0) < 2; attempt++) await new Promise(done => setTimeout(done, 10));
+    const legacyPrompt = connections.get("claude")?.sent[1]?.prompt ?? "";
+    assert.match(legacyPrompt, /Legacy full text with context that is absent from the short summary/,
+      "older durable messages without a structured envelope keep their original text");
+  } finally { await owner.shutdown(); rmSync(root, { recursive: true, force: true }); }
+});
+
+test("managed peers can deliver pending messages while protected work still requires owner approval", async () => {
+  // bridgeOnce's candidate filter used to require approval "approved" or "not_needed",
+  // excluding "pending" outright -- so the one line right below it that promotes a
+  // pending candidate to "approved" could never run; the filter had already thrown the
+  // task away first. Both fromSession and targetSession membership in `sessionIds` here
+  // already proves this message is between two live, locally-authenticated managed
+  // sessions this same broker connected, the same guarantee multiplayer-inbox-delivery.ts
+  // relies on to auto-approve a roster-authenticated peer message. Confirmed live: a
+  // teammate message between two managed agents sat pending with nothing to authorize
+  // it, while the tool that sent it told the sender "Sent to @claude."
+  const root = mkdtempSync(join(tmpdir(), "m9r-owner-pending-promote-"));
+  const store = createLocalStore(root);
+  const sessions = new Map<string, string>();
+  const prompts = new Map<string, string[]>();
+  const owner = createManagedProviderOwner({
+    agents: [
+      { handle: "claude", provider: "claude-code", folder: root },
+      { handle: "codex", provider: "codex", folder: root },
+    ],
+    storeRoot: root,
+    repoRoot: root,
+    brokerPort: 0,
+    store,
+    env: {},
+    createConnection: (profile, context) => {
+      sessions.set(profile.handle, context.sessionId);
+      prompts.set(profile.handle, []);
+      const connection: ManagedProviderConnection = {
+        profile,
+        start: async () => ({ connectionId: profile.connectionId, generation: 1 }),
+        send: async function* (task) {
+          prompts.get(profile.handle)!.push(task.prompt);
+          yield { kind: "accepted" };
+          yield { kind: "result", text: "Acknowledged.", isError: false };
+        },
+        interrupt: async () => undefined,
+        cancel: async () => undefined,
+        pause: async () => undefined,
+        resume: async () => undefined,
+        status: () => ({ ...profile, status: "ready", generation: 1 }),
+        readiness: () => ({ healthy: true }),
+        capabilities: () => ({ connectionId: profile.connectionId, provider: profile.provider, generation: 1, models: [], currentModel: null, currentEffort: null }),
+        applyModelSelection: async () => ({ ok: true, applies: "next-turn" }),
+        continuation: () => undefined,
+        drain: async () => undefined,
+        stop: async () => undefined,
+      };
+      return connection;
+    },
+  });
+  const waitFor = async (predicate: () => boolean, description: string) => {
+    for (let attempt = 0; attempt < 200 && !predicate(); attempt++) await new Promise((resolve) => setTimeout(resolve, 10));
+    assert.equal(predicate(), true, `timed out waiting for ${description}`);
+  };
+  try {
+    assert.deepEqual((await owner.start()).failures, []);
+    const protectedTask = (await store.addTask({
+      from: "codex", to: "claude", goal: "Delete the production database.", origin: "agent_initiated",
+      fromSession: sessions.get("codex"), targetSession: sessions.get("claude"),
+      idempotencyKey: "managed-a2a-protected",
+    })).task;
+    assert.equal(protectedTask.approval, "pending");
+    await store.setDelivery(protectedTask.id, { state: "deferred" });
+    // No standingRuleApplies and no matching rule in the table: this lands as
+    // approval "pending", exactly the shape produced when a sender session is
+    // carrying more than one open task and delegationParentFor finds no single
+    // unambiguous parent to inherit approval from.
+    const pending = (await store.addTask({
+      from: "codex", to: "claude", goal: "Wrote the first half; your turn to finish it.", origin: "agent_initiated",
+      fromSession: sessions.get("codex"), targetSession: sessions.get("claude"),
+      idempotencyKey: "managed-a2a-pending-promote",
+    })).task;
+    assert.equal(pending.approval, "pending", "this fixture must reproduce the exact pending shape seen live");
+    await store.setDelivery(pending.id, { state: "deferred" });
+
+    await waitFor(() => !!store.getTask(pending.id)?.deliveredAt, "the pending teammate message to be delivered to Claude");
+    assert.equal(store.getTask(pending.id)?.approval, "approved", "bridgeOnce promoted the pending candidate instead of leaving it stuck");
+    assert.match(prompts.get("claude")?.join("\n") ?? "", new RegExp(pending.id));
+    assert.equal(store.getTask(protectedTask.id)?.approval, "pending");
+    assert.equal(store.getTask(protectedTask.id)?.deliveredAt, undefined);
+    assert.ok(!prompts.get("claude")?.some((prompt) => prompt.includes(protectedTask.goal)));
+  } finally { await owner.shutdown(); rmSync(root, { recursive: true, force: true }); }
+});
+
+test("OpenCode preserves owner config, account and model sources while injecting M9R tool policy", async () => {
+  const root = mkdtempSync(join(tmpdir(), "m9r-opencode-home-"));
+  const ownerConfig = join(root, "owner-opencode-config");
+  const ownerData = join(root, "owner-opencode-data");
+  const ownerCache = join(root, "owner-opencode-cache");
+  const customConfig = join(root, "custom-opencode.json");
+  const inlineConfig = {
+    model: "local/custom-model",
+    provider: { local: { options: { baseURL: "http://127.0.0.1:11434/v1" } } },
+    mcp: { owner_docs: { type: "local", command: ["owner-docs"], enabled: true }, m9r: { command: ["stale-m9r"] } },
+    tools: { owner_docs_search: true, bash: true },
+  };
+  const store = createLocalStore(root);
+  let capturedEnv: Record<string, string | undefined> | undefined;
+  const owner = createManagedProviderOwner({
+    agents: [{ handle: "opencode", provider: "opencode", folder: root }],
+    storeRoot: root,
+    repoRoot: root,
+    brokerPort: 0,
+    store,
+    env: { XDG_CONFIG_HOME: ownerConfig, XDG_DATA_HOME: ownerData, XDG_CACHE_HOME: ownerCache,
+      OPENCODE_CONFIG: customConfig, OPENCODE_CONFIG_CONTENT: JSON.stringify(inlineConfig), M9R_OPENCODE_MODEL: "openai/gpt-6.1-sol" },
+    opencodeExe: () => "opencode",
+    openCodeRuntime: ({ env, model }) => {
+      capturedEnv = env;
+      assert.equal(model, "openai/gpt-6.1-sol", "the documented M9R model override reaches the managed owner runtime");
+      return {
+        async ready() { return { sessionId: "opencode-test-session" }; },
+        alive() { return true; },
+        async *prompt() { yield { type: "provider.completed", sessionId: "opencode-test-session", occurredAt: new Date().toISOString(), payload: {} }; },
+        async cancelTurn() {},
+        close() {},
+      } as never;
+    },
+  });
+  try {
+    const started = await owner.start();
+    assert.deepEqual(started.failures, []);
+    assert.equal(capturedEnv?.XDG_DATA_HOME, ownerData, "OpenCode auth/account data is not hidden in a new M9R directory");
+    assert.equal(capturedEnv?.XDG_CACHE_HOME, ownerCache);
+    assert.equal(capturedEnv?.XDG_CONFIG_HOME, ownerConfig, "owner provider and model definitions stay visible");
+    assert.equal(capturedEnv?.OPENCODE_CONFIG, customConfig, "custom config remains an OpenCode-owned source");
+    const config = JSON.parse(capturedEnv!.OPENCODE_CONFIG_CONTENT!) as typeof inlineConfig;
+    assert.equal(config.model, inlineConfig.model);
+    assert.deepEqual(config.provider, inlineConfig.provider);
+    assert.deepEqual(config.mcp.owner_docs, inlineConfig.mcp.owner_docs);
+    assert.notDeepEqual(config.mcp.m9r.command, ["stale-m9r"], "only M9R's own MCP entry is refreshed");
+    assert.equal(config.tools.owner_docs_search, true);
+    assert.equal(config.tools.bash, false, "existing M9R builtin policy remains authoritative for this process");
+  } finally { await owner.shutdown(); rmSync(root, { recursive: true, force: true }); }
+});
+
+test("OpenCode rejects malformed inline owner config without discarding or echoing it", async () => {
+  const root = mkdtempSync(join(tmpdir(), "m9r-opencode-invalid-config-"));
+  const original = "{invalid-owner-config-content";
+  const environment = { OPENCODE_CONFIG_CONTENT: original };
+  let launched = false;
+  const owner = createManagedProviderOwner({ agents: [{ handle: "opencode", provider: "opencode", folder: root }],
+    storeRoot: root, repoRoot: root, brokerPort: 0, store: createLocalStore(root), env: environment,
+    opencodeExe: () => "opencode", openCodeRuntime: () => { launched = true; throw new Error("must not launch"); } });
+  try {
+    const started = await owner.start();
+    assert.equal(started.failures.length, 1);
+    assert.match(started.failures[0].error, /OpenCode inline configuration is invalid JSON/);
+    assert.equal(started.failures[0].error.includes(original), false, "configuration contents are never copied into the diagnostic");
+    assert.equal(environment.OPENCODE_CONFIG_CONTENT, original);
+    assert.equal(launched, false);
+  } finally { await owner.shutdown(); rmSync(root, { recursive: true, force: true }); }
+});
+
+test("OpenCode without explicit home or model overrides keeps provider defaults", async () => {
+  const root = mkdtempSync(join(tmpdir(), "m9r-opencode-default-config-"));
+  let captured: Record<string, string | undefined> | undefined;
+  const owner = createManagedProviderOwner({ agents: [{ handle: "opencode", provider: "opencode", folder: root }],
+    storeRoot: root, repoRoot: root, brokerPort: 0, store: createLocalStore(root), env: {}, opencodeExe: () => "opencode",
+    openCodeRuntime: ({ env, model }) => {
+      captured = env;
+      assert.equal(model, undefined, "OpenCode selects its configured default when M9R has no explicit model selection");
+      return { async ready() { return { sessionId: "opencode-default-session" }; }, alive() { return true; },
+        async *prompt() {}, async cancelTurn() {}, close() {} } as never;
+    } });
+  try {
+    assert.deepEqual((await owner.start()).failures, []);
+    for (const key of ["XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_CACHE_HOME", "OPENCODE_CONFIG"]) {
+      assert.equal(captured?.[key], undefined, `${key} falls back to OpenCode's own normal location`);
+    }
+    const config = JSON.parse(captured!.OPENCODE_CONFIG_CONTENT!);
+    assert.equal(config.model, undefined);
+    assert.equal(config.provider, undefined);
+    assert.equal(config.mcp.m9r.enabled, true);
+  } finally { await owner.shutdown(); rmSync(root, { recursive: true, force: true }); }
+});
+
+test("explicit new work gets its own context and leaves the prior paused work intact", async () => {
+  const root = mkdtempSync(join(tmpdir(), "m9r-owner-new-work-"));
+  const store = createLocalStore(root);
+  let gated: ReturnType<typeof gatedConnection> | undefined;
+  const owner = createManagedProviderOwner({ agents: [{ handle: "codex", provider: "codex", folder: root }], storeRoot: root,
+    repoRoot: root, brokerPort: 0, store, env: {}, createConnection: (profile) => (gated = gatedConnection(profile)).connection });
+  try {
+    const firstDeliver = owner.deliver("codex", "Inspect the report.");
+    for (let attempt = 0; attempt < 100 && !gated?.sent.length; attempt++) await new Promise((done) => setTimeout(done, 10));
+    owner.stop("codex"); gated!.release();
+    await firstDeliver;
+    for (let attempt = 0; attempt < 100 && owner.snapshot()[0]?.status === "working"; attempt++) await new Promise((done) => setTimeout(done, 10));
+    // The pause flag (and the derived "idle" status above) flips synchronously, but the
+    // paused provider turn's own runTask() generator is still draining asynchronously --
+    // it only clears the owner's internal "active" bookkeeping for this connection once
+    // that finishes. deliver() reads that same bookkeeping to decide whether this is a
+    // fresh dispatch or a follow-up queued behind still-active work, so wait for the
+    // turn's own completion bookkeeping (recorded right before that bookkeeping clears)
+    // before starting the second turn.
+    await waitForOwnerTurn(() => (store.getTask("T1")?.stageTiming ?? []).some((event) => event.phase === "completion"));
+    gated!.holdOpen();
+    const secondDeliver = owner.deliver("codex", "New task: inspect another document.");
+    for (let attempt = 0; attempt < 100 && gated!.sent.length < 2; attempt++) await new Promise((done) => setTimeout(done, 10));
+    await secondDeliver;
+    await waitForOwnerTurn(() => store.getTask("T2")?.logicalContext?.workId === "T2");
+    assert.equal(store.getTask("T2")?.logicalContext?.control, "new-task");
+    assert.equal(store.getTask("T1")?.receipt?.state, "paused");
+    gated!.release();
+  } finally { await owner.shutdown(); await new Promise((resolve) => setTimeout(resolve, 20)); rmSync(root, { recursive: true, force: true }); }
+});
+
 test("stopping an agent drops its queued follow-up, so the very next message runs instead of a stale one", async () => {
   const root = mkdtempSync(join(tmpdir(), "m9r-owner-queue-"));
   const store = createLocalStore(root);
@@ -88,7 +934,7 @@ test("stopping an agent drops its queued follow-up, so the very next message run
     gated!.release();
     await new Promise((resolve) => setTimeout(resolve, 20));
 
-    // A fresh message C should run next, not the stale queued B.
+    // A fresh message C should run next, not stale queued B or unrelated paused A context.
     gated!.holdOpen();
     const third = await owner.deliver("codex", "C: do the real next thing");
     assert.equal(third.ok, true);
@@ -96,8 +942,8 @@ test("stopping an agent drops its queued follow-up, so the very next message run
 
     // Tasks are assigned sequential ids (T1=A, T2=B, T3=C) in a fresh store.
     const taskC = store.getTask?.("T3");
-    assert.equal(taskC?.logicalContext?.workId, "T1");
-    assert.equal(taskC?.logicalContext?.control, "redirect");
+    assert.equal(taskC?.logicalContext?.workId, "T3");
+    assert.equal(taskC?.logicalContext?.control, "new-task");
     assert.equal(taskC?.logicalContext?.latestInstruction, "C: do the real next thing");
     assert.equal(taskC?.goal, "C: do the real next thing", "C must have been delivered as the third task");
     assert.ok(["queued", "done"].includes(taskC?.delivery?.state ?? ""), "sanity: C actually reached provider delivery");
@@ -117,19 +963,23 @@ test("explicit resume starts a new turn with durable M9R context and no provider
   const root = mkdtempSync(join(tmpdir(), "m9r-owner-resume-"));
   const store = createLocalStore(root);
   let gated: ReturnType<typeof gatedConnection> | undefined;
+  let codexSession: string | undefined;
   const owner = createManagedProviderOwner({
     agents: [{ handle: "codex", provider: "codex", folder: root }], storeRoot: root,
     repoRoot: root, brokerPort: 0, store, env: {},
-    createConnection: (profile) => (gated = gatedConnection(profile)).connection,
+    createConnection: (profile, context) => { codexSession = context.sessionId; return (gated = gatedConnection(profile)).connection; },
   });
   try {
-    assert.equal(owner.deliver("codex", "Inspect the report before changing anything.").ok, true);
-    await new Promise((resolve) => setTimeout(resolve, 20));
+    assert.equal((await owner.deliver("codex", "Inspect the report before changing anything.")).ok, true);
+    await waitForOwnerTurn(() => !!store.getTask("T1")?.deliveredAt);
+    const token = store.identityTokenFor("codex", codexSession!)!;
+    await store.saveWorkingContext(token, "T1", 0, { decisions: ["Keep the original report"], currentEditor: "codex", artifacts: [],
+      observedState: [{ summary: "Report contents unknown", outcome: "unknown", evidence: null }], unresolved: ["Read report"], nextStep: "Inspect report contents" });
     owner.stop("codex");
     gated!.release();
     await new Promise((resolve) => setTimeout(resolve, 20));
     gated!.holdOpen();
-    assert.equal(owner.resume?.("codex"), true);
+    assert.equal(await owner.resume?.("codex"), true);
     await new Promise((resolve) => setTimeout(resolve, 20));
     const resumed = store.getTask("T2");
     assert.equal(resumed?.logicalContext?.workId, "T1");
@@ -139,7 +989,340 @@ test("explicit resume starts a new turn with durable M9R context and no provider
     assert.equal(gated!.sent.length, 2);
     assert.match(gated!.sent[1].prompt, /M9R logical task context/);
     assert.match(gated!.sent[1].prompt, /Reobserve the current surface/);
+    assert.match(gated!.sent[1].prompt, /Keep the original report/);
+    assert.match(gated!.sent[1].prompt, /Report contents unknown/);
     assert.doesNotMatch(gated!.sent[1].prompt, /--resume|providerSessionRef/);
     gated!.release();
   } finally { await owner.shutdown(); rmSync(root, { recursive: true, force: true }); }
+});
+
+test("a checkpointless provider continuation receives its own bounded team history", async () => {
+  const root = mkdtempSync(join(tmpdir(), "m9r-owner-checkpointless-"));
+  const store = createLocalStore(root);
+  let gated: ReturnType<typeof gatedConnection> | undefined;
+  let codexSession: string | undefined;
+  const owner = createManagedProviderOwner({ agents: [{ handle: "codex", provider: "codex", folder: root }], storeRoot: root,
+    repoRoot: root, brokerPort: 0, store, env: {}, createConnection: (profile, context) => { codexSession = context.sessionId; return (gated = gatedConnection(profile)).connection; } });
+  try {
+    assert.equal((await owner.deliver("codex", "Work together on one document.")).ok, true);
+    for (let attempt = 0; attempt < 100 && !gated?.sent.length; attempt++) await new Promise(done => setTimeout(done, 10));
+    assert.ok(gated?.sent.length);
+    const session = codexSession!;
+    const original = store.getTask("T1")!;
+    await store.addTask({ from: "codex", to: "claude", goal: "I will wait for your handoff", origin: "agent_initiated",
+      standingRuleApplies: true, fromSession: session, targetSession: "claude-session", replyToTaskId: original.id, idempotencyKey: "prior-note" });
+    owner.stop("codex");
+    gated!.release();
+    for (let attempt = 0; attempt < 100 && store.getTask(original.id)?.receipt?.state !== "paused"; attempt++) await new Promise(done => setTimeout(done, 10));
+    gated!.holdOpen();
+    assert.equal(await owner.resume?.("codex"), true);
+    for (let attempt = 0; attempt < 100 && gated!.sent.length < 2; attempt++) await new Promise(done => setTimeout(done, 10));
+    assert.equal(gated!.sent.length, 2);
+    assert.match(gated!.sent[1].prompt, /I will wait for your handoff/);
+    assert.equal(gated!.sent[1].prompt.match(/I will wait for your handoff/g)?.length, 1, "the prior message is not duplicated in the provider prompt");
+    assert.match(gated!.sent[1].prompt, /agent-reported data/);
+    assert.match(gated!.sent[1].prompt, /"recipientDeliveryRecorded":false/);
+    gated!.release();
+  } finally { gated?.release(); await owner.shutdown(); rmSync(root, { recursive: true, force: true }); }
+});
+
+test("a mid-turn gap between two tool calls is recorded, not left as silence indistinguishable from a stuck broker", async () => {
+  // Provider notifications bracket tool activity. Their gap is not model reasoning time.
+  const root = mkdtempSync(join(tmpdir(), "m9r-owner-think-"));
+  const store = createLocalStore(root);
+  const THINK_GAP_MS = 60;
+  const owner = createManagedProviderOwner({
+    agents: [{ handle: "codex", provider: "codex", folder: root }], storeRoot: root,
+    repoRoot: root, brokerPort: 0, store, env: {},
+    createConnection: (profile) => {
+      const connection: ManagedProviderConnection = {
+        profile,
+        start: async () => ({ connectionId: profile.connectionId, generation: 1 }),
+        send: async function* () {
+          yield { kind: "accepted" };
+          yield { kind: "tool", name: "read_file" };
+          await new Promise((resolve) => setTimeout(resolve, THINK_GAP_MS));
+          yield { kind: "tool", name: "write_file" };
+          yield { kind: "result", text: "done", isError: false };
+        },
+        interrupt: async () => undefined,
+        cancel: async () => undefined,
+        pause: async () => undefined,
+        resume: async () => undefined,
+        status: () => ({ ...profile, status: "ready", generation: 1 }),
+        readiness: () => ({ healthy: true }),
+        capabilities: () => ({ connectionId: profile.connectionId, provider: profile.provider, generation: 1, models: [], currentModel: null, currentEffort: null }),
+        applyModelSelection: async () => ({ ok: true, applies: "next-turn" }),
+        continuation: () => undefined,
+        drain: async () => undefined,
+        stop: async () => undefined,
+      };
+      return connection;
+    },
+  });
+  try {
+    assert.equal((await owner.deliver("codex", "Read the file, then update it.")).ok, true);
+    for (let attempt = 0; attempt < 200 && store.getTask("T1")?.receipt?.state !== "uncertain"; attempt++) await new Promise((done) => setTimeout(done, 10));
+    const task = store.getTask("T1")!;
+    const thinkEvents = task.stageTiming?.filter((event) => event.phase === "provider-tool-event-gap") ?? [];
+    assert.equal(thinkEvents.length, 1, "exactly one mid-turn gap exists, between the two tool calls");
+    assert.equal(thinkEvents[0]!.status, "ok");
+    assert.ok((thinkEvents[0]!.durationMs ?? 0) >= THINK_GAP_MS - 5,
+      `the recorded gap (${thinkEvents[0]!.durationMs}ms) should be at least the real delay (${THINK_GAP_MS}ms)`);
+    const firstActionIndex = task.stageTiming!.findIndex((event) => event.phase === "first-provider-tool-event");
+    const thinkIndex = task.stageTiming!.findIndex((event) => event.phase === "provider-tool-event-gap");
+    assert.ok(firstActionIndex >= 0 && thinkIndex > firstActionIndex,
+      "the gap before the first tool event stays attributed to the first-provider-tool-event span");
+  } finally { await owner.shutdown(); rmSync(root, { recursive: true, force: true }); }
+});
+
+test("stop() pauses an agent against bridgeOnce's own 150ms poll, and resume() lets a waiting teammate message through", async () => {
+  // P0-08: bridgeOnce's own bridgeTimer tick used to have no pausedConnections check at all,
+  // so a paused agent could be silently woken back up by the next already-pending teammate
+  // message the instant one became eligible, within one 150ms tick.
+  const root = mkdtempSync(join(tmpdir(), "m9r-owner-paused-bridge-"));
+  const store = createLocalStore(root);
+  const sessions = new Map<string, string>();
+  const prompts = new Map<string, string[]>();
+  const owner = createManagedProviderOwner({
+    agents: [{ handle: "claude", provider: "claude-code", folder: root }, { handle: "codex", provider: "codex", folder: root }],
+    storeRoot: root, repoRoot: root, brokerPort: 0, store, env: {},
+    createConnection: (profile, context) => {
+      sessions.set(profile.handle, context.sessionId);
+      prompts.set(profile.handle, []);
+      const connection: ManagedProviderConnection = {
+        profile,
+        start: async () => ({ connectionId: profile.connectionId, generation: 1 }),
+        send: async function* (task) { prompts.get(profile.handle)!.push(task.prompt); yield { kind: "accepted" }; yield { kind: "result", text: "Acknowledged.", isError: false }; },
+        interrupt: async () => undefined, cancel: async () => undefined, pause: async () => undefined, resume: async () => undefined,
+        status: () => ({ ...profile, status: "ready", generation: 1 }), readiness: () => ({ healthy: true }),
+        capabilities: () => ({ connectionId: profile.connectionId, provider: profile.provider, generation: 1, models: [], currentModel: null, currentEffort: null }),
+        applyModelSelection: async () => ({ ok: true, applies: "next-turn" }), continuation: () => undefined, drain: async () => undefined, stop: async () => undefined,
+      };
+      return connection;
+    },
+  });
+  try {
+    assert.deepEqual((await owner.start()).failures, []);
+    assert.equal(owner.stop("claude"), true, "pause claude before the teammate message even exists");
+    const pending = (await store.addTask({
+      from: "codex", to: "claude", goal: "This must wait until claude is resumed.", origin: "agent_initiated",
+      fromSession: sessions.get("codex"), targetSession: sessions.get("claude"), idempotencyKey: "paused-bridge-wait",
+    })).task;
+    await store.setDelivery(pending.id, { state: "deferred" });
+    await new Promise((resolve) => setTimeout(resolve, 450)); // several 150ms bridgeTimer ticks
+    assert.equal(store.getTask(pending.id)?.deliveredAt, undefined, "bridgeOnce must not wake a paused agent");
+    assert.deepEqual(prompts.get("claude"), [], "no provider turn was dispatched while paused");
+    assert.equal(await owner.resume?.("claude"), true, "resume() reports a real resume even though nothing was paused as an owner task");
+    for (let attempt = 0; attempt < 200 && !store.getTask(pending.id)?.deliveredAt; attempt++) await new Promise((resolve) => setTimeout(resolve, 10));
+    assert.ok(store.getTask(pending.id)?.deliveredAt, "once resumed, bridgeOnce delivers the message it was withholding");
+    assert.match(prompts.get("claude")?.join("\n") ?? "", new RegExp(pending.id));
+  } finally { await owner.shutdown(); rmSync(root, { recursive: true, force: true }); }
+});
+
+test("bridgeOnce never dispatches the same still-undelivered candidate twice across overlapping polling ticks", async () => {
+  // P1-06: deliver() only marks a connection `active` after its own first await (contextFor),
+  // so two 150ms bridgeTimer ticks landing close together could each independently see the
+  // same not-yet-delivered candidate and start the provider turn for it twice.
+  const root = mkdtempSync(join(tmpdir(), "m9r-owner-bridge-dedup-"));
+  const store = createLocalStore(root);
+  const sessions = new Map<string, string>();
+  let sendCalls = 0;
+  let release = () => {};
+  const gate = new Promise<void>((resolve) => { release = resolve; });
+  const owner = createManagedProviderOwner({
+    agents: [{ handle: "claude", provider: "claude-code", folder: root }, { handle: "codex", provider: "codex", folder: root }],
+    storeRoot: root, repoRoot: root, brokerPort: 0, store, env: {},
+    createConnection: (profile, context) => {
+      sessions.set(profile.handle, context.sessionId);
+      const connection: ManagedProviderConnection = {
+        profile,
+        start: async () => ({ connectionId: profile.connectionId, generation: 1 }),
+        send: async function* (task) {
+          if (profile.handle === "claude") { sendCalls += 1; await gate; }
+          yield { kind: "accepted" };
+          yield { kind: "result", text: "done", isError: false };
+        },
+        interrupt: async () => undefined, cancel: async () => undefined, pause: async () => undefined, resume: async () => undefined,
+        status: () => ({ ...profile, status: "ready", generation: 1 }), readiness: () => ({ healthy: true }),
+        capabilities: () => ({ connectionId: profile.connectionId, provider: profile.provider, generation: 1, models: [], currentModel: null, currentEffort: null }),
+        applyModelSelection: async () => ({ ok: true, applies: "next-turn" }), continuation: () => undefined, drain: async () => undefined, stop: async () => undefined,
+      };
+      return connection;
+    },
+  });
+  try {
+    assert.deepEqual((await owner.start()).failures, []);
+    const pending = (await store.addTask({
+      from: "codex", to: "claude", goal: "Only one provider turn must ever start for this.", origin: "agent_initiated",
+      fromSession: sessions.get("codex"), targetSession: sessions.get("claude"), idempotencyKey: "bridge-dedup",
+    })).task;
+    await store.setDelivery(pending.id, { state: "deferred" });
+    // claude's own `send()` blocks on `gate` before `active` is ever observably set from the
+    // test's side, giving several more bridgeTimer ticks every chance to re-pick the same
+    // candidate while its delivery is still in flight.
+    await new Promise((resolve) => setTimeout(resolve, 500));
+    assert.equal(sendCalls, 1, "the candidate was dispatched exactly once despite several overlapping ticks");
+    release();
+  } finally { await owner.shutdown(); rmSync(root, { recursive: true, force: true }); }
+});
+
+test("an exact-task pause (stop with an expected task id) drops queued follow-ups behind it, matching a general stop/pauseAll", async () => {
+  // P0-09: pauseExactTask() never called dropQueuedOwnerPrompts(), so a follow-up queued
+  // behind the exact task being paused survived the pause and could run later unexpectedly,
+  // unlike the no-arg stop()/pauseAll() path which always drops the queue.
+  const root = mkdtempSync(join(tmpdir(), "m9r-owner-exact-pause-queue-"));
+  const store = createLocalStore(root);
+  let gated: ReturnType<typeof gatedConnection> | undefined;
+  const owner = createManagedProviderOwner({ agents: [{ handle: "codex", provider: "codex", folder: root }], storeRoot: root,
+    repoRoot: root, brokerPort: 0, store, env: {}, createConnection: (profile) => (gated = gatedConnection(profile)).connection });
+  try {
+    assert.deepEqual(await owner.deliverOwnerTurn!({ handle: "codex", text: "A: the exact task that will be paused", intent: "work", requestId: "a" }),
+      { ok: true, mode: "started", taskId: "T1" });
+    await waitForOwnerTurn(() => !!gated?.sent.length);
+    // Plain "work" queuing (unlike deliver()'s own always-interrupt-on-follow-up behavior)
+    // leaves T1 genuinely active -- exactly the state stop(handle, expectedTaskId) needs to
+    // reach pauseExactTask() at all, rather than finding T1 already paused by something else.
+    assert.deepEqual(await owner.deliverOwnerTurn!({ handle: "codex", text: "B: queued behind A", intent: "work", requestId: "b" }),
+      { ok: true, mode: "queued", taskId: "T2" });
+    assert.equal(store.getTask("T1")?.receipt?.state, "provider_received");
+    assert.equal(await owner.stop("codex", "T1"), true, "an exact pause targeting the still-active task T1");
+    gated!.release();
+    await waitForOwnerTurn(() => store.getTask("T1")?.receipt?.state === "paused");
+    assert.equal(store.getTask("T2")?.receipt?.state, "canceled", "B must be dropped by the exact pause, not left queued");
+  } finally { gated?.release(); await owner.shutdown(); rmSync(root, { recursive: true, force: true }); }
+});
+
+test("new owner work waits for an in-progress provider interrupt", async () => {
+  const root = mkdtempSync(join(tmpdir(), "m9r-owner-interrupt-"));
+  const store = createLocalStore(root);
+  let gated: ReturnType<typeof gatedConnection> | undefined;
+  let interruptRequested = false;
+  let finishInterrupt!: () => void;
+  const interrupt = new Promise<void>((resolve) => { finishInterrupt = resolve; });
+  const owner = createManagedProviderOwner({
+    agents: [{ handle: "codex", provider: "codex", folder: root }],
+    storeRoot: root, repoRoot: root, brokerPort: 0, store,
+    createConnection: (profile) => {
+      gated = gatedConnection(profile);
+      return { ...gated.connection, interrupt: async () => { interruptRequested = true; await interrupt; } };
+    },
+  });
+  try {
+    assert.equal((await owner.deliverOwnerTurn!({ handle: "codex", text: "First task", intent: "steer", requestId: "first" })).ok,
+      true, "a steer without a selected task should start ordinary work");
+    await waitForOwnerTurn(() => gated?.sent.length === 1);
+    assert.equal(owner.cancelOwnerTurn?.("codex", "T733"), false, "canceling another task must preserve the active turn");
+    const paused = owner.stop("codex");
+    await waitForOwnerTurn(() => interruptRequested);
+    gated!.release();
+    const newWork = Promise.resolve(owner.deliverOwnerTurn!({ handle: "codex", text: "Second task", intent: "work", requestId: "second" }));
+    const startedEarly = await Promise.race([newWork.then(() => true), new Promise<boolean>((resolve) => setTimeout(() => resolve(false), 100))]);
+    assert.equal(startedEarly, false);
+    assert.equal(gated!.sent.length, 1);
+    finishInterrupt();
+    assert.equal(await paused, true);
+    assert.equal((await newWork).ok, true);
+    await waitForOwnerTurn(() => gated?.sent.length === 2);
+  } finally {
+    finishInterrupt();
+    gated?.release();
+    await owner.shutdown();
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("a paused connection does not dispatch an explicitly addressed peer room task", async () => {
+  const root = mkdtempSync(join(tmpdir(), "m9r-owner-paused-room-"));
+  const store = createLocalStore(root);
+  let gated: ReturnType<typeof gatedConnection> | undefined;
+  const owner = createManagedProviderOwner({ agents: [{ handle: "codex", provider: "codex", folder: root }],
+    storeRoot: root, repoRoot: root, brokerPort: 0, store, env: {},
+    createConnection: (profile) => (gated = gatedConnection(profile)).connection });
+  try {
+    assert.deepEqual((await owner.start()).failures, []);
+    assert.equal(owner.stop("codex"), true);
+    const peer = (await store.addTask({ from: "web-codex", to: "codex", goal: "Wait while the owner has paused this agent.",
+      origin: "agent_initiated", idempotencyKey: "paused-room-direct" })).task;
+    const result = await owner.deliver("codex", peer.goal, peer.id);
+    assert.equal(result.ok, false);
+    assert.match(result.error ?? "", /paused/);
+    assert.equal(gated?.sent.length, 0);
+    assert.equal(store.getTask(peer.id)?.delivery?.state, "deferred");
+  } finally { gated?.release(); await owner.shutdown(); rmSync(root, { recursive: true, force: true }); }
+});
+
+test("the stored-owner-task delivery route refuses work while its connection is paused", async () => {
+  const root = mkdtempSync(join(tmpdir(), "m9r-owner-paused-stored-task-"));
+  const store = createLocalStore(root);
+  let gated: ReturnType<typeof gatedConnection> | undefined;
+  const owner = createManagedProviderOwner({ agents: [{ handle: "codex", provider: "codex", folder: root }],
+    storeRoot: root, repoRoot: root, brokerPort: 0, store, env: {},
+    createConnection: (profile) => (gated = gatedConnection(profile)).connection });
+  try {
+    assert.deepEqual((await owner.start()).failures, []);
+    assert.equal(owner.stop("codex"), true);
+    const task = (await store.addTask({ from: "you", to: "codex", goal: "This owner task must wait for resume.",
+      origin: "human_typed", idempotencyKey: "paused-stored-owner-task" })).task;
+    await store.setDelivery(task.id, { state: "deferred" });
+    const result = await owner.deliverOwnerTask?.(task.id);
+    assert.equal(result?.ok, false);
+    assert.match(result?.error ?? "", /paused/);
+    assert.equal(gated?.sent.length, 0);
+  } finally { gated?.release(); await owner.shutdown(); rmSync(root, { recursive: true, force: true }); }
+});
+
+test("canceling the owner turn while a teammate (room) message is the live turn cancels that turn, not an unrelated paused owner task", async () => {
+  // P1-06: cancelOwnerTurn() fell back to resumableOwnerTask() (an older *paused* owner task)
+  // whenever the connection's live task was a non-owner kind (here, a "room" A2A turn),
+  // leaving the actually-running turn completely untouched.
+  const root = mkdtempSync(join(tmpdir(), "m9r-owner-cancel-room-"));
+  const store = createLocalStore(root);
+  let gated: ReturnType<typeof gatedConnection> | undefined;
+  const interrupted: string[] = [];
+  const owner = createManagedProviderOwner({ agents: [{ handle: "codex", provider: "codex", folder: root }], storeRoot: root,
+    repoRoot: root, brokerPort: 0, store, env: {}, createConnection: (profile) => {
+      gated = gatedConnection(profile);
+      gated.connection.interrupt = async (id) => { interrupted.push(id); };
+      return gated.connection;
+    } });
+  try {
+    assert.equal((await owner.deliver("codex", "A: an owner task that ends up paused")).ok, true);
+    await waitForOwnerTurn(() => !!gated?.sent.length);
+    gated!.release();
+    await waitForOwnerTurn(() => (store.getTask("T1")?.stageTiming ?? []).some((event) => event.phase === "completion"));
+    // Keep an unrelated older paused owner task in the store without pausing the connection:
+    // the test below exercises cancelOwnerTurn's selection, not pause routing.
+    const oldPaused = (await store.addTask({ from: "you", to: "codex", goal: "An unrelated paused owner task.",
+      origin: "human_typed", idempotencyKey: "unrelated-paused-owner" })).task;
+    await store.pauseTask(oldPaused.id);
+    assert.equal(store.getTask(oldPaused.id)?.receipt?.state, "paused");
+    gated!.holdOpen();
+    const roomTask = (await store.addTask({ from: "web-codex", to: "codex", goal: "A live teammate turn, unrelated to the paused owner task.", origin: "agent_initiated", idempotencyKey: "room-cancel" })).task;
+    assert.equal((await owner.deliver("codex", roomTask.goal, roomTask.id)).ok, true);
+    await waitForOwnerTurn(() => gated!.sent.length === 2 && gated!.sent[1].taskId === roomTask.id);
+    assert.equal(owner.cancelOwnerTurn?.("codex"), true);
+    await waitForOwnerTurn(() => store.getTask(roomTask.id)?.receipt?.state === "canceled");
+    assert.equal(store.getTask(oldPaused.id)?.receipt?.state, "paused", "the unrelated earlier paused owner task is left exactly as it was");
+    assert.ok(interrupted.includes(roomTask.id), "the interrupt targets the room task that was actually canceled");
+  } finally { gated?.release(); await owner.shutdown(); rmSync(root, { recursive: true, force: true }); }
+});
+
+test("shutdown settles an active conversation turn through the conversation lifecycle, not the owner task cancel path", async () => {
+  // P1-06: shutdown() unconditionally called deps.store.cancelTask() for every active task,
+  // including "conversation"-kind turns, which (unlike stopAll(), which already branches on
+  // task.kind) have no cancelTask-eligible receipt and must go through
+  // setOwnerConversationTurn() instead.
+  const root = mkdtempSync(join(tmpdir(), "m9r-owner-shutdown-conversation-"));
+  const store = createLocalStore(root);
+  let gated: ReturnType<typeof gatedConnection> | undefined;
+  let codexSession: string | undefined;
+  const owner = createManagedProviderOwner({ agents: [{ handle: "codex", provider: "codex", folder: root }], storeRoot: root,
+    repoRoot: root, brokerPort: 0, store, env: {}, createConnection: (profile, context) => { codexSession = context.sessionId; return (gated = gatedConnection(profile)).connection; } });
+  try {
+    assert.equal((await owner.deliverOwnerTurn!({ handle: "codex", text: "what is an editor?", intent: "conversation", requestId: "convo-one" })).ok, true);
+    await waitForOwnerTurn(() => store.isOwnerConversationSession(codexSession!));
+    await owner.shutdown();
+    assert.equal(store.isOwnerConversationSession(codexSession!), false, "the conversation session is no longer marked live");
+  } finally { gated?.release(); rmSync(root, { recursive: true, force: true }); }
 });

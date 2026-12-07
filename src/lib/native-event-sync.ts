@@ -139,7 +139,10 @@ export async function syncNativeEventsOnce(options: { home?: string; env?: Recor
   const credentials = await loadCredentials(home);
   if (credentials.length === 0) return;
   const root = defaultStoreRoot(home, options.env ?? process.env);
-  const snapshot = createLocalStore(root).snapshot();
+  const store = createLocalStore(root);
+  let snapshot: ReturnType<typeof store.snapshot>;
+  try { snapshot = store.snapshot(); }
+  finally { store.close(); }
   const byWorkspace = new Map<string, MachineCredential[]>();
   for (const credential of credentials) byWorkspace.set(credential.workspaceId, [...(byWorkspace.get(credential.workspaceId) ?? []), credential]);
   for (const [workspaceId, group] of byWorkspace) await uploadWorkspace(root, workspaceId, group, credentials, snapshot, options.post ?? fetch);

@@ -169,7 +169,9 @@ export function createTargetIdentityRegistry(): TargetIdentityRegistry {
   const operations = new Map<string, string>();
   return {
     claim(binding, operationId) {
-      if (!/^[A-Za-z0-9._:-]{1,128}$/.test(operationId)) return { ok: false, code: "invalid-binding", error: "The target identity operation ID is invalid." };
+      // Must accept exactly what multiplayer-dispatch-fence.ts's validIdentifier() accepts
+      // (`%` included) -- a value the fence already accepted must never be rejected here.
+      if (!/^[A-Za-z0-9][A-Za-z0-9._:%-]{0,127}$/.test(operationId)) return { ok: false, code: "invalid-binding", error: "The target identity operation ID is invalid." };
       const validated = validateStableIdentity(binding);
       if (!validated.ok) return validated;
       const priorOperationKey = operations.get(operationId);

@@ -2,10 +2,13 @@
  * N5 commands: `tasks`, `approve`, `deny`, `allow`, `rules`, `revoke`. Approving, denying and setting rules need a
  * person at a terminal: an agent's shell has none, so an agent can never approve its own or another agent's work.
  */
-import { createLocalStore, handleForProvider } from "./local-store";
+import { createLocalStore, handleForProvider, MAX_LOCAL_EVENT_HISTORY, MAX_STAGE_TIMING_EVENTS_PER_TASK } from "./local-store";
 import { deliverToCodex, realDeps, type DeliveryDeps } from "./codex-delivery";
 import { isHumanContext, lapsedPending, parseDuration, PENDING_TTL_MS } from "./approval-core";
-import type { Task } from "./inbox-core";
+import { summarizeStageTimingEvents, summarizeTaskThinkTime, type Task } from "./inbox-core";
+import { createObservationModalityLedger } from "./observation-modality-ledger";
+import { createRollbackLedger, revertTask } from "./rollback";
+import { spawn } from "node:child_process";
 
 export interface ApprovalIo {
   env: Record<string, string | undefined>;
@@ -25,7 +28,19 @@ export function stateLabel(t: Task): string {
   if (t.approval === "pending") return "awaiting approval";
   if (t.approval === "denied") return "denied";
   if (t.approval === "expired") return "lapsed";
-  if (t.delivery?.state === "done") return "answered";
+  if (t.retiredAt) return "retired from live delivery; history retained";
+  // The receipt describes execution; delivery only describes transport. A turn
+  // can pause or fail while its earlier transport receipt remains queued.
+  if (t.receipt?.state === "canceled") return "canceled";
+  if (t.receipt?.state === "failed") return "failed";
+  if (t.receipt?.state === "paused") return t.completion?.status === "incomplete" ? "paused; incomplete" : "paused";
+  if (t.receipt?.state === "completed") return "answered";
+  if (t.receipt?.state === "uncertain") return t.completion?.status === "incomplete"
+    ? "incomplete; remaining work saved for continuation" : "outcome uncertain; inspect before retrying";
+  if (t.receipt?.state === "retryable") return "retryable; waiting for delivery";
+  if (t.completion?.status === "incomplete") return "paused; incomplete";
+  if (t.completion?.status === "completed" || t.resultSummary !== undefined || t.lifecycle?.state === "completed" || t.delivery?.state === "done") return "answered";
+  if (t.lifecycle?.state === "failed") return "failed";
   if (t.delivery?.state === "queued") return "accepted by the session; waiting for a result";
   if (t.delivery?.state === "sending") return "being sent to the session";
   if (t.delivery?.state === "deferred") return "waiting for the preceding task; resumes automatically";
@@ -52,8 +67,63 @@ export async function runPurgeStaleApprovals(io: ApprovalIo, storeRoot: string, 
     io.out("Cancelled. Nothing was changed.");
     return 1;
   }
-  const expired = store.sweepExpired(PENDING_TTL_MS);
+  const expired = await store.sweepExpired(PENDING_TTL_MS);
   io.out(`Expired ${expired.length} stale approval(s). Task and audit history were retained.`);
+  return 0;
+}
+
+/**
+ * Undo a task's file edits by resetting its working directory back to the snapshot taken
+ * right before it was dispatched. v1 scope: file edits only, via a real git reset -- see
+ * rollback-core.ts's header comment for why computer-use actions are out of scope. Dry-run
+ * by default (same as approvals purge above), since `git reset --hard` is destructive and
+ * discards every change in that repo since the snapshot, not just this task's.
+ */
+export async function runUndoTask(io: ApprovalIo, storeRoot: string, taskId: string | undefined, apply: boolean, yes = false): Promise<number> {
+  if (!taskId) { io.err("Usage: m9r-cli undo <task-id> [--apply]"); return 1; }
+  const ledger = createRollbackLedger(storeRoot);
+  const outcome = await revertTask(ledger, taskId, false);
+  if (!outcome.ok) { io.err(outcome.reason); return 1; }
+  if (!apply) { io.out(outcome.message); return 0; }
+  if (!isHuman(io)) { io.err(`${HUMAN_ONLY} Undoing a task also requires confirmation from a person.`); return 1; }
+  // `--yes` stands in for the terminal's own confirm() prompt -- used by the pill, whose click on
+  // its own "Undo" button (after showing the same outcome.message) already is the confirmation;
+  // a bare CLI apply still needs io.confirm, same as before.
+  if (!yes) {
+    if (!io.confirm) { io.err(`${HUMAN_ONLY} Undoing a task also requires an interactive confirmation.`); return 1; }
+    if (!(await io.confirm(`${outcome.message}\nProceed?`))) { io.out("Cancelled. Nothing was changed."); return 1; }
+  }
+  const applied = await revertTask(ledger, taskId, true);
+  if (!applied.ok) { io.err(applied.reason); return 1; }
+  io.out(applied.message);
+  return 0;
+}
+
+const RECONNECT_PROVIDERS: Record<string, { command: string; args: string[] }> = {
+  claude: { command: "claude", args: ["auth", "login"] },
+  codex: { command: "codex", args: ["login"] },
+};
+
+/**
+ * Pops the provider's own browser-based OAuth flow back open, same as a person running
+ * `claude auth login` / `codex login` themselves in a terminal -- just without requiring them to
+ * open one. Fire-and-forget: the flow finishes in the provider's browser tab, not in this process,
+ * so there is nothing here to wait on. `claude auth login` / `codex login` are the CLIs' own
+ * non-interactive-friendly subcommands (distinct from the TUI's `/login`), so this never touches
+ * a credential or token itself -- it only asks the provider's own CLI to re-authenticate.
+ */
+export function runReconnectProvider(io: ApprovalIo, provider: string | undefined): number {
+  const target = provider && RECONNECT_PROVIDERS[provider];
+  if (!target) { io.err(`Usage: m9r-cli reconnect <${Object.keys(RECONNECT_PROVIDERS).join("|")}>`); return 1; }
+  try {
+    const child = spawn(target.command, target.args, { detached: true, stdio: "ignore", windowsHide: true });
+    child.on("error", (e) => io.err(`Could not start ${target.command}: ${e.message}`));
+    child.unref();
+  } catch (e) {
+    io.err(`Could not start ${target.command}: ${e instanceof Error ? e.message : String(e)}`);
+    return 1;
+  }
+  io.out(`Opening sign-in for ${provider}. Finish it in the browser window that just opened.`);
   return 0;
 }
 
@@ -66,6 +136,153 @@ export function runTasks(io: ApprovalIo, storeRoot: string): number {
   const waiting = tasks.filter((t) => t.approval === "pending");
   if (waiting.length) io.out(`${waiting.length} waiting for you: m9r-cli approve <id>  or  m9r-cli deny <id>`);
   return 0;
+}
+
+/**
+ * Read-only, owner-terminal view of item 7's observation-modality counter: how many
+ * m9r_computer_observe calls actually resolved tree-only versus fell back to a screenshot
+ * because the tree reported it couldn't answer, versus explicitly asked for pixels. Reading
+ * it never writes -- createObservationModalityLedger() only persists on record().
+ */
+export function runObservationStats(io: ApprovalIo, storeRoot: string): number {
+  if (!isHuman(io)) {
+    io.err("Observation-modality stats are available only to the owner at a terminal.");
+    return 1;
+  }
+  const ledger = createObservationModalityLedger(storeRoot);
+  const stats = ledger.snapshot();
+  const details = ledger.details();
+  if (stats.observations === 0) {
+    io.out("No desktop observations recorded yet in this M9R local store.");
+    return 0;
+  }
+  const percent = (count: number) => `${((count / stats.observations) * 100).toFixed(1)}%`;
+  io.out(`${stats.observations} desktop observation(s) recorded${stats.updatedAt ? ` (last at ${stats.updatedAt})` : ""}:`);
+  io.out(`  tree-only (no screenshot needed):        ${stats.treeOnly} (${percent(stats.treeOnly)})`);
+  io.out(`  tree-incomplete screenshot fallback:      ${stats.treeIncompleteFallback} (${percent(stats.treeIncompleteFallback)})`);
+  io.out(`  explicit representation=visual requested: ${stats.explicitVisual} (${percent(stats.explicitVisual)})`);
+  for (const [reason, count] of Object.entries(details.fallbackReasons).sort(([a], [b]) => a.localeCompare(b))) {
+    io.out(`  fallback reason ${reason}: ${count}`);
+  }
+  for (const [app, count] of Object.entries(details.fallbackApps).sort(([a], [b]) => a.localeCompare(b))) {
+    io.out(`  fallback app ${app}: ${count}`);
+  }
+  return 0;
+}
+
+/** Read-only, owner-terminal export of the evidence M9R actually retained for one task. */
+export function runTaskLog(io: ApprovalIo, storeRoot: string, rawId: string | undefined): number {
+  const id = rawId?.trim().toUpperCase();
+  if (!id || !/^T[0-9]{1,12}$/.test(id)) {
+    io.err("Usage: m9r-cli task-log <task id>  (writes a JSON evidence bundle to stdout)");
+    return 1;
+  }
+  if (!isHuman(io)) {
+    io.err("Task evidence is available only to the owner at a terminal; provider agents cannot read local task logs.");
+    return 1;
+  }
+
+  const store = createLocalStore(storeRoot);
+  try {
+  // recordStageTiming debounces most phases to disk (see its own doc comment);
+  // only "completion"/"stop" flush eagerly. Reading the snapshot straight
+  // away silently missed every other phase recorded moments earlier --
+  // exactly the evidence an owner reaches for task-log to see.
+  store.flushStageTiming();
+  const snapshot = store.snapshot();
+  const task = snapshot.tasks.find((candidate) => candidate.id === id);
+  if (!task) {
+    io.err(`No task ${id} exists in this M9R local store.`);
+    return 1;
+  }
+
+  const stageTiming = task.stageTiming ?? [];
+  const stageTimingSummary = task.stageTimingSummary ?? summarizeStageTimingEvents(stageTiming);
+  const correlatedStoreEvents = snapshot.events.filter((event) => event.taskId === task.id);
+  const report = {
+    schema: "m9r.task-evidence.v1",
+    generatedAt: new Date().toISOString(),
+    task: {
+      id: task.id,
+      createdAt: task.createdAt,
+      deliveredAt: task.deliveredAt,
+      from: task.from,
+      to: task.to,
+      origin: task.origin,
+      instruction: task.goal,
+      instructionTruncated: task.goalTruncated,
+      approval: task.approval,
+      delivery: task.delivery && {
+        transport: task.delivery.transport,
+        state: task.delivery.state,
+        attempts: task.delivery.attempts,
+        claimedAt: task.delivery.claimedAt,
+        queuedAt: task.delivery.queuedAt,
+        uncertainAt: task.delivery.uncertainAt,
+        failedAt: task.delivery.failedAt,
+        error: task.delivery.error,
+        correlation: task.delivery.correlation,
+      },
+      deliveryHistory: task.deliveryHistory?.map((delivery) => ({
+        transport: delivery.transport,
+        state: delivery.state,
+        attempts: delivery.attempts,
+        claimedAt: delivery.claimedAt,
+        queuedAt: delivery.queuedAt,
+        uncertainAt: delivery.uncertainAt,
+        failedAt: delivery.failedAt,
+        error: delivery.error,
+        correlation: delivery.correlation,
+      })),
+      lifecycle: task.lifecycle && {
+        state: task.lifecycle.state,
+        source: task.lifecycle.source,
+        queuedAt: task.lifecycle.queuedAt,
+        presentedAt: task.lifecycle.presentedAt,
+        acknowledgedAt: task.lifecycle.acknowledgedAt,
+        completedAt: task.lifecycle.completedAt,
+        error: task.lifecycle.error,
+      },
+      receipt: task.receipt && {
+        state: task.receipt.state,
+        attempt: task.receipt.attempt,
+        updatedAt: task.receipt.updatedAt,
+        source: task.receipt.source,
+        error: task.receipt.error,
+        history: (task.receipt.history ?? []).map(({ state, at, attempt, source, basis, error }) => ({ state, at, attempt, source, basis, error })),
+      },
+      runtimeBuildIds: task.runtimeBuildIds ?? [],
+      resultSummary: task.resultSummary,
+      completion: task.completion,
+    },
+    stageTiming,
+    stageTimingSummary,
+    stageTimingSummaryStartedAt: task.stageTimingSummaryStartedAt ?? stageTiming[0]?.startedAt ?? null,
+    timingBreakdown: summarizeTaskThinkTime({
+      createdAt: task.createdAt,
+      completedAt: task.lifecycle?.completedAt ?? task.completion?.updatedAt,
+      stageTimingSummary,
+      stageTiming,
+      stageTimingSummaryMayBeIncomplete: task.stageTimingSummaryMayBeIncomplete,
+    }),
+    correlatedStoreEvents,
+    retention: {
+      stageTimingEvents: stageTiming.length,
+      perTaskStageTimingLimit: MAX_STAGE_TIMING_EVENTS_PER_TASK,
+      stageTimingMayBeTruncated: stageTiming.length >= MAX_STAGE_TIMING_EVENTS_PER_TASK,
+      stageTimingSummaryMayBeIncomplete: task.stageTimingSummaryMayBeIncomplete ?? stageTiming.length >= MAX_STAGE_TIMING_EVENTS_PER_TASK,
+      stageTimingSummaryEventCount: Object.values(stageTimingSummary).reduce((total, phase) => total + (phase?.count ?? 0), 0),
+      correlatedStoreEvents: correlatedStoreEvents.length,
+      globalEventHistoryLimit: MAX_LOCAL_EVENT_HISTORY,
+      globalEventHistoryMayBeTruncated: snapshot.events.length >= MAX_LOCAL_EVENT_HISTORY,
+      note: "Raw task-stage timing details are bounded; per-phase count, duration sum, maximum, and error totals continue after that detail cap. A summary backfilled from a legacy capped history is marked possibly incomplete. Timing details are redacted and length-bounded when stored. The store does not retain provider conversation transcripts, screenshots, or the broker process stderr stream; this export reports only evidence that was actually persisted.",
+    },
+  };
+  io.out(JSON.stringify(report, null, 2));
+  return 0;
+  } finally {
+    store.close();
+  }
 }
 
 export async function runDecision(io: ApprovalIo, storeRoot: string, decision: "approved" | "denied", id: string | undefined, yes: boolean): Promise<number> {
@@ -89,12 +306,12 @@ export async function runDecision(io: ApprovalIo, storeRoot: string, decision: "
   return 0;
 }
 
-export function runAllow(io: ApprovalIo, storeRoot: string, from: string | undefined, to: string | undefined, duration: string | undefined): number {
+export async function runAllow(io: ApprovalIo, storeRoot: string, from: string | undefined, to: string | undefined, duration: string | undefined): Promise<number> {
   if (!from || !to) { io.err("Usage: m9r-cli allow @<from> @<to> [--for 30m|2h|1d]"); return 1; }
   if (!isHuman(io)) { io.err(HUMAN_ONLY); return 1; }
   const ttlMs = parseDuration(duration);
   if (ttlMs == null) { io.err("Use a duration like 30m, 2h or 1d (at most one day)."); return 1; }
-  const rule = createLocalStore(storeRoot).addRule({ from: handleForProvider(from.replace(/^@/, "")), to: handleForProvider(to.replace(/^@/, "")), ttlMs });
+  const rule = await createLocalStore(storeRoot).addRule({ from: handleForProvider(from.replace(/^@/, "")), to: handleForProvider(to.replace(/^@/, "")), ttlMs });
   io.out(`Rule ${rule.id}: @${rule.from} may hand work to @${rule.to} without asking until ${rule.expiresAt}.`);
   io.out(`Protected actions (deleting, deploying or publishing, secrets, payments, messages to other people) still ask every time. Undo: m9r-cli revoke ${rule.id}`);
   return 0;
@@ -120,21 +337,21 @@ export function runSessionsJson(io: ApprovalIo, storeRoot: string, handle: strin
 }
 
 /** Links one session to another so a task from it always goes to that partner, overriding any guess. Symmetric: linking A to B also lets B reach A. */
-export function runLink(io: ApprovalIo, storeRoot: string, fromHandle: string | undefined, fromSession: string | undefined, toHandle: string | undefined, toSession: string | undefined): number {
+export async function runLink(io: ApprovalIo, storeRoot: string, fromHandle: string | undefined, fromSession: string | undefined, toHandle: string | undefined, toSession: string | undefined): Promise<number> {
   if (!isHuman(io)) { io.err(HUMAN_ONLY); return 1; }
   if (!fromHandle || !fromSession || !toHandle || !toSession) { io.err('Usage: m9r-cli link --from-handle @agent --from-session <id> --to-handle @agent --to-session <id>'); return 1; }
   const store = createLocalStore(storeRoot);
   const a = { handle: handleForProvider(fromHandle.replace(/^@/, "")), sessionId: fromSession };
   const b = { handle: handleForProvider(toHandle.replace(/^@/, "")), sessionId: toSession };
-  const link = store.setLink(a, b, "picked");
+  const link = await store.setLink(a, b, "picked");
   io.out(`Linked ${link.id}: @${a.handle} (${a.sessionId.slice(0, 8)}) <-> @${b.handle} (${b.sessionId.slice(0, 8)}). Undo: m9r-cli unlink ${link.id}`);
   return 0;
 }
 
-export function runUnlink(io: ApprovalIo, storeRoot: string, id: string | undefined): number {
+export async function runUnlink(io: ApprovalIo, storeRoot: string, id: string | undefined): Promise<number> {
   if (!isHuman(io)) { io.err(HUMAN_ONLY); return 1; }
   if (!id) { io.err("Usage: m9r-cli unlink <link id>"); return 1; }
-  createLocalStore(storeRoot).removeLink(id.toUpperCase());
+  await createLocalStore(storeRoot).removeLink(id.toUpperCase());
   io.out(`Removed link ${id.toUpperCase()}.`);
   return 0;
 }
@@ -146,9 +363,9 @@ export function runRules(io: ApprovalIo, storeRoot: string): number {
   return 0;
 }
 
-export function runRevoke(io: ApprovalIo, storeRoot: string, id: string | undefined): number {
+export async function runRevoke(io: ApprovalIo, storeRoot: string, id: string | undefined): Promise<number> {
   if (!id) { io.err("Usage: m9r-cli revoke <rule id>"); return 1; }
   if (!isHuman(io)) { io.err(HUMAN_ONLY); return 1; }
-  io.out(createLocalStore(storeRoot).revokeRule(id.toUpperCase()) ? `Revoked ${id}.` : `No rule ${id}. See: m9r-cli standing`);
+  io.out((await createLocalStore(storeRoot).revokeRule(id.toUpperCase())) ? `Revoked ${id}.` : `No rule ${id}. See: m9r-cli standing`);
   return 0;
 }

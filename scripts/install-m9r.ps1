@@ -45,7 +45,8 @@ param(
     [switch]$Uninstall,
     [switch]$Web,
     [switch]$NoAutostart,
-    [switch]$NoLaunch
+    [switch]$NoLaunch,
+    [switch]$Yes
 )
 
 $ErrorActionPreference = 'Stop'
@@ -56,8 +57,10 @@ $checksumName = "$assetName.sha256"
 $policyName = 'm9r-accepted-runtime.json'
 $releaseTagPrefix = 'm9r-engine-v'
 $script:TrustedRuntimePolicyPath = $null
+$script:ReleaseTag = $null
 $script:CandidateReceipt = $null
 $script:VerifiedCandidateReceiptPath = $null
+$script:VerifiedCandidateSymbolsPath = $null
 $script:PackageSha256 = $null
 $script:VerifiedZipPath = $null
 
@@ -105,6 +108,19 @@ function Get-ReleaseAssets([string]$RequestedVersion) {
     return @{ Release = $release; Zip = $zip; Checksum = $sha; Policy = $policy }
 }
 
+function Get-PackageVersion([string]$ZipPath) {
+    Add-Type -AssemblyName System.IO.Compression.FileSystem
+    $archive = [IO.Compression.ZipFile]::OpenRead($ZipPath)
+    try {
+        $versionEntries = @($archive.Entries | Where-Object { $_.FullName -eq 'VERSION' })
+        if ($versionEntries.Count -ne 1) { throw 'The downloaded M9R ZIP does not contain one version file.' }
+        $reader = New-Object IO.StreamReader($versionEntries[0].Open())
+        try { $version = $reader.ReadToEnd().Trim() } finally { $reader.Dispose() }
+    } finally { $archive.Dispose() }
+    if ($version -notmatch '^\d+\.\d+\.\d+$') { throw 'The downloaded M9R ZIP has an invalid version. Download a fresh copy from the M9R releases page.' }
+    return $version
+}
+
 function Get-VerifiedPackage([string]$LocalPackagePath, [string]$DownloadRoot) {
     if ($AllowLocalCandidate -and (-not $LocalPackagePath -or [string]::IsNullOrWhiteSpace($CandidateReceiptPath))) {
         throw 'A local candidate install requires both -PackagePath and an external -CandidateReceiptPath.'
@@ -114,26 +130,26 @@ function Get-VerifiedPackage([string]$LocalPackagePath, [string]$DownloadRoot) {
     }
     if ($LocalPackagePath) {
         $zipPath = (Resolve-Path -LiteralPath $LocalPackagePath -ErrorAction Stop).Path
-        $shaPath = "$zipPath.sha256"
         if ($AllowLocalCandidate) {
+            $shaPath = "$zipPath.sha256"
             $receiptPath = (Resolve-Path -LiteralPath $CandidateReceiptPath -ErrorAction Stop).Path
             try { $script:CandidateReceipt = Get-Content -LiteralPath $receiptPath -Raw | ConvertFrom-Json }
             catch { throw 'The external candidate receipt is invalid JSON. Nothing was installed.' }
             $script:VerifiedCandidateReceiptPath = $receiptPath
         } else {
-            $repoRoot = Split-Path -Parent $PSScriptRoot
-            $localPolicy = Join-Path $repoRoot 'release-assets\accepted-runtime.json'
-            if ($Version -or -not (Test-Path -LiteralPath $localPolicy -PathType Leaf)) {
-                $assets = Get-ReleaseAssets $Version
-                $policyPath = Join-Path $DownloadRoot $policyName
-                if ($assets.Policy.browser_download_url -notmatch '^https://github\.com/ayaanali-ai/M9R/releases/download/m9r-engine-v\d+\.\d+\.\d+/') {
-                    throw 'Release runtime policy URL is outside the expected M9R GitHub release host/path.'
+            $packageVersion = if ($Version) { $Version } else { Get-PackageVersion $zipPath }
+            $assets = Get-ReleaseAssets $packageVersion
+            $shaPath = Join-Path $DownloadRoot $checksumName
+            $policyPath = Join-Path $DownloadRoot $policyName
+            foreach ($asset in @($assets.Checksum, $assets.Policy)) {
+                if ($asset.browser_download_url -notmatch '^https://github\.com/ayaanali-ai/M9R/releases/download/m9r-engine-v\d+\.\d+\.\d+/') {
+                    throw 'The release verification file is outside the expected M9R GitHub release host/path.'
                 }
-                Invoke-WebRequest -Uri $assets.Policy.browser_download_url -OutFile $policyPath -Headers @{ 'User-Agent' = 'M9R-Windows-Installer' }
-                $script:TrustedRuntimePolicyPath = $policyPath
-            } else {
-                $script:TrustedRuntimePolicyPath = $localPolicy
             }
+            Invoke-WebRequest -Uri $assets.Checksum.browser_download_url -OutFile $shaPath -Headers @{ 'User-Agent' = 'M9R-Windows-Installer' }
+            Invoke-WebRequest -Uri $assets.Policy.browser_download_url -OutFile $policyPath -Headers @{ 'User-Agent' = 'M9R-Windows-Installer' }
+            $script:TrustedRuntimePolicyPath = $policyPath
+            $script:ReleaseTag = $assets.Release.tag_name
         }
     } else {
         if ($AllowLocalCandidate) { throw '-AllowLocalCandidate only accepts an explicit local package path.' }
@@ -150,6 +166,7 @@ function Get-VerifiedPackage([string]$LocalPackagePath, [string]$DownloadRoot) {
         Invoke-WebRequest -Uri $assets.Checksum.browser_download_url -OutFile $shaPath -Headers @{ 'User-Agent' = 'M9R-Windows-Installer' }
         Invoke-WebRequest -Uri $assets.Policy.browser_download_url -OutFile $policyPath -Headers @{ 'User-Agent' = 'M9R-Windows-Installer' }
         $script:TrustedRuntimePolicyPath = $policyPath
+        $script:ReleaseTag = $assets.Release.tag_name
     }
 
     if (-not (Test-Path -LiteralPath $shaPath -PathType Leaf)) { throw "Checksum sidecar is missing: $shaPath" }
@@ -181,7 +198,7 @@ function Expand-VerifiedPackage([string]$ZipPath, [string]$Destination) {
         }
     } finally { $archive.Dispose() }
     [IO.Compression.ZipFile]::ExtractToDirectory($ZipPath, $Destination)
-    foreach ($name in @('m9r-engine.exe', 'm9r-native-input-host.exe', 'm9r-web-broker.exe', 'm9r-overlay.exe', 'm9r-build-info.json', 'INSTALLATION.txt')) {
+    foreach ($name in @('m9r-engine.exe', 'm9r-native-input-host.exe', 'm9r-web-broker.exe', 'm9r-overlay.exe', 'm9r-build-info.json', 'INSTALLATION.txt', 'update-public-key.pem', 'VERSION', 'install-m9r.ps1', 'install-m9r.cmd')) {
         if (-not (Test-Path -LiteralPath (Join-Path $Destination $name) -PathType Leaf)) {
             throw "The release package is incomplete; '$name' is missing."
         }
@@ -211,7 +228,7 @@ function Get-AcceptedRuntimeIdentity {
 function Assert-LocalCandidateReceipt($Runtime, [string]$PayloadRoot) {
     if (-not $AllowLocalCandidate) { return }
     $receipt = $script:CandidateReceipt
-    if (-not $receipt -or $receipt.schemaVersion -ne 1 -or $receipt.buildMode -ne 'accepted-live-overlay' -or
+    if (-not $receipt -or $receipt.schemaVersion -ne 1 -or $receipt.buildMode -ne 'pill-built-from-source' -or
         [string]$receipt.candidateId -notmatch '^\d{4}-\d{2}-\d{2}T.+-[a-fA-F0-9]{8}$') {
         throw 'The external candidate receipt is malformed. Nothing was installed.'
     }
@@ -236,6 +253,59 @@ function Assert-LocalCandidateReceipt($Runtime, [string]$PayloadRoot) {
     foreach ($field in @('runtimeManifest', 'exactRuntimeArtifactSet', 'acceptedPillHash', 'packageChecksum')) {
         if ($receipt.verified.$field -ne $true) { throw "The candidate receipt does not verify $field. Nothing was installed." }
     }
+    if ($receipt.overlaySymbols) {
+        $symbolRelativePath = [string]$receipt.overlaySymbols.path
+        if ($symbolRelativePath -match '(^[\\/]|^[A-Za-z]:|(^|[\\/])\.\.([\\/]|$))' -or
+            [string]$receipt.overlaySymbols.sha256 -notmatch '^[a-fA-F0-9]{64}$') {
+            throw 'The candidate overlay-symbol receipt is malformed. Nothing was installed.'
+        }
+        $symbolPath = [IO.Path]::GetFullPath((Join-Path $receiptRoot $symbolRelativePath.Replace('/', [IO.Path]::DirectorySeparatorChar)))
+        $receiptRootPrefix = [IO.Path]::GetFullPath($receiptRoot).TrimEnd([IO.Path]::DirectorySeparatorChar) + [IO.Path]::DirectorySeparatorChar
+        if (-not $symbolPath.StartsWith($receiptRootPrefix, [StringComparison]::OrdinalIgnoreCase) -or
+            -not (Test-Path -LiteralPath $symbolPath -PathType Leaf) -or
+            -not [string]::Equals((Get-FileHash -LiteralPath $symbolPath -Algorithm SHA256).Hash, [string]$receipt.overlaySymbols.sha256, [StringComparison]::OrdinalIgnoreCase)) {
+            throw 'The candidate PDB is missing or does not match its verified symbol hash. Nothing was installed.'
+        }
+        $script:VerifiedCandidateSymbolsPath = $symbolPath
+    }
+    # Flow guard 5B: install only from a tagged release -- stricter than "any
+    # ancestor of trunk". A local candidate's source commit must be pointed at
+    # by an annotated or lightweight tag matching the release naming pattern,
+    # in the repo this installer script itself lives in.
+    $repoRoot = Split-Path -Parent $PSScriptRoot
+    $sourceCommit = [string]$receipt.sourceCommit
+    if ($sourceCommit -notmatch '^[a-fA-F0-9]{40}$') {
+        throw 'The candidate receipt has no valid source commit. Nothing was installed.'
+    }
+    $tagOutput = & git -C $repoRoot tag --points-at $sourceCommit --list 'release-*' 2>$null
+    $releaseTags = @($tagOutput | Where-Object { $_ -match '^release-' })
+    if ($releaseTags.Count -eq 0) {
+        throw "Refusing to install candidate source commit ${sourceCommit}: it is not pointed at by any 'release-*' tag (flow guard 5B). Tag it first."
+    }
+}
+
+function Install-OverlayDiagnosticSymbols {
+    if (-not $AllowLocalCandidate -or -not $script:VerifiedCandidateSymbolsPath) { return }
+    $buildId = [string]$script:CandidateReceipt.runtimeBuildId
+    $pillHash = [string]$script:CandidateReceipt.pillSha256
+    $pdbHash = [string]$script:CandidateReceipt.overlaySymbols.sha256
+    if ($buildId -notmatch '^[a-fA-F0-9]{64}$' -or $pillHash -notmatch '^[a-fA-F0-9]{64}$' -or $pdbHash -notmatch '^[a-fA-F0-9]{64}$') {
+        throw 'The verified candidate is missing diagnostic-symbol identity. Nothing was installed.'
+    }
+    $destinationRoot = Join-Path $env:M9R_HOME "overlay-diagnostics\symbols\$buildId"
+    [void](New-Item -ItemType Directory -Path $destinationRoot -Force)
+    $destinationPdb = Join-Path $destinationRoot 'm9r_overlay.pdb'
+    $temporaryPdb = "$destinationPdb.pending"
+    Copy-Item -LiteralPath $script:VerifiedCandidateSymbolsPath -Destination $temporaryPdb -Force
+    if (-not [string]::Equals((Get-FileHash -LiteralPath $temporaryPdb -Algorithm SHA256).Hash, $pdbHash, [StringComparison]::OrdinalIgnoreCase)) {
+        Remove-Item -LiteralPath $temporaryPdb -Force -ErrorAction SilentlyContinue
+        throw 'The installed diagnostic PDB failed its hash check.'
+    }
+    Move-Item -LiteralPath $temporaryPdb -Destination $destinationPdb -Force
+    $symbolReceipt = [ordered]@{ schemaVersion = 1; runtimeBuildId = $buildId; pillSha256 = $pillHash; file = 'm9r_overlay.pdb'; pdbSha256 = $pdbHash }
+    $json = $symbolReceipt | ConvertTo-Json -Depth 4
+    [IO.File]::WriteAllText((Join-Path $destinationRoot 'overlay-symbols.json'), $json + [Environment]::NewLine, [Text.UTF8Encoding]::new($false))
+    Write-Host "Installed verified M9R overlay symbols for future hang diagnostics at $destinationRoot" -ForegroundColor Green
 }
 
 function Assert-AcceptedRuntimePackage([string]$PayloadRoot) {
@@ -251,14 +321,13 @@ function Assert-AcceptedRuntimePackage([string]$PayloadRoot) {
         # An explicitly supplied local candidate is the controlled promotion
         # path for development/demo builds. Its external receipt binds the
         # exact ZIP, source commit, runtime manifest, and artifact hashes. The
-        # owner-accepted policy still pins the visual pill so a runtime update
-        # can never silently replace the accepted UI, but engine/broker/helper
-        # binaries are allowed to advance as one verified candidate set.
-        $acceptedPill = [string]$accepted.artifacts.'m9r-overlay.exe'
+        # Flow guard 4A: the pill is built from source on every candidate build
+        # (see build-engine.mjs), so there is no separate "accepted" pill value
+        # to compare against anymore -- its hash is verified below as just
+        # another runtime artifact, against the candidate's own manifest.
         $candidatePill = [string]$runtime.artifacts.'m9r-overlay.exe'
-        if (($acceptedPill -notmatch '^[a-fA-F0-9]{64}$' -or $candidatePill -notmatch '^[a-fA-F0-9]{64}$') -or
-            (-not [string]::Equals($candidatePill, $acceptedPill, [StringComparison]::OrdinalIgnoreCase))) {
-            throw 'The local candidate pill does not match the owner-accepted live pill. Nothing was installed.'
+        if ($candidatePill -notmatch '^[a-fA-F0-9]{64}$') {
+            throw 'The local candidate runtime has no valid pill hash. Nothing was installed.'
         }
         $runtimeEntries = @($runtime.artifacts.PSObject.Properties)
         if ($runtimeEntries.Count -eq 0) { throw 'The local candidate runtime has no artifact inventory. Nothing was installed.' }
@@ -412,9 +481,27 @@ function Write-ManagedWebBrokerManifest($Paths, [string]$Hash) {
     try {
         $json = ConvertTo-Json -InputObject $document
         [IO.File]::WriteAllText($temporary, $json + [Environment]::NewLine, [System.Text.UTF8Encoding]::new($false))
-        Move-Item -LiteralPath $temporary -Destination $Paths.Manifest -Force
+        Move-FileWithRetry $temporary $Paths.Manifest
     } finally {
         if (Test-Path -LiteralPath $temporary -PathType Leaf) { Remove-Item -LiteralPath $temporary -Force }
+    }
+}
+
+function Move-FileWithRetry([string]$Source, [string]$Destination) {
+    # Windows Defender, the broker shutdown boundary, and Task Scheduler can
+    # all hold a just-written executable for a short interval.  The installer
+    # already disables M9R's task before this point; this bounded retry closes
+    # the remaining antivirus/handle race without ever overwriting an unknown
+    # path or falling back to a non-atomic copy.
+    $delays = @(25, 50, 100, 200, 400, 800, 1200, 1600)
+    for ($attempt = 0; $attempt -le $delays.Count; $attempt++) {
+        try {
+            Move-Item -LiteralPath $Source -Destination $Destination -Force -ErrorAction Stop
+            return
+        } catch {
+            if ($attempt -ge $delays.Count) { throw }
+            Start-Sleep -Milliseconds $delays[$attempt]
+        }
     }
 }
 
@@ -438,7 +525,9 @@ function Install-ManagedWebBroker([string]$SourcePath) {
         Copy-Item -LiteralPath $SourcePath -Destination $temporary
         $stagedHash = (Get-FileHash -LiteralPath $temporary -Algorithm SHA256).Hash.ToLowerInvariant()
         if ($stagedHash -ne $sourceHash) { throw 'The staged standalone web broker failed its SHA-256 check.' }
-        Move-Item -LiteralPath $temporary -Destination $paths.Target -Force
+        Move-FileWithRetry $temporary $paths.Target
+        $installedHash = (Get-FileHash -LiteralPath $paths.Target -Algorithm SHA256).Hash.ToLowerInvariant()
+        if ($installedHash -ne $sourceHash) { throw 'The installed standalone web broker failed its post-replace SHA-256 check.' }
         Write-ManagedWebBrokerManifest $paths $sourceHash
     } finally {
         if (Test-Path -LiteralPath $temporary -PathType Leaf) { Remove-Item -LiteralPath $temporary -Force }
@@ -466,6 +555,11 @@ function Remove-ManagedWebBroker {
 }
 
 function Read-Consent([string]$Prompt) {
+    # -Yes is for the pill's own in-app "Update now" button: the click itself is
+    # the consent, already shown an exact plan on an earlier check_for_update
+    # screen. It does nothing for a human running this script by hand, who
+    # still sees and must answer every prompt below.
+    if ($Yes) { Write-Host "$Prompt [auto-approved via -Yes]"; return $true }
     # Read-Host only reads an interactive console. Release tests and scripted
     # maintenance use redirected stdin, so consume one line directly there
     # instead of hanging after printing the consent plan.
@@ -474,6 +568,72 @@ function Read-Consent([string]$Prompt) {
         return ([string]$answer) -match '^(?i:y|yes)$'
     }
     return (Read-Host "$Prompt [y/N]") -match '^(?i:y|yes)$'
+}
+
+function Show-InstallConsent([string[]]$Plan, [bool]$Autostart) {
+    Add-Type -AssemblyName System.Windows.Forms
+    Add-Type -AssemblyName System.Drawing
+    [System.Windows.Forms.Application]::EnableVisualStyles()
+
+    $form = New-Object System.Windows.Forms.Form
+    $form.Text = 'Install M9R'
+    $form.StartPosition = 'CenterScreen'
+    $form.Size = New-Object System.Drawing.Size(620, 570)
+    $form.MinimumSize = New-Object System.Drawing.Size(620, 570)
+    $form.MaximizeBox = $false
+    $form.MinimizeBox = $false
+    $form.TopMost = $true
+
+    $intro = New-Object System.Windows.Forms.Label
+    $intro.Location = New-Object System.Drawing.Point(18, 16)
+    $intro.Size = New-Object System.Drawing.Size(568, 118)
+    $startupText = if ($Autostart) { 'M9R will start automatically when you sign in.' } else { 'M9R will not start automatically when you sign in.' }
+    $intro.Text = "M9R will install for your Windows account. It does not need administrator access, Node.js, or npm.`r`n`r`nM9R's Windows files are not code-signed, so Windows may show an unknown-publisher warning. The installer verifies the release contents but cannot identify the publisher. Cancel if you do not trust where you downloaded M9R.`r`n`r`n$startupText It can start and manage provider programs you configured for M9R; it will not reconnect to an existing provider app session."
+    [void]$form.Controls.Add($intro)
+
+    $planLabel = New-Object System.Windows.Forms.Label
+    $planLabel.Location = New-Object System.Drawing.Point(18, 142)
+    $planLabel.Size = New-Object System.Drawing.Size(568, 22)
+    $planLabel.Text = 'These are the changes M9R plans to make:'
+    [void]$form.Controls.Add($planLabel)
+
+    $planBox = New-Object System.Windows.Forms.TextBox
+    $planBox.Location = New-Object System.Drawing.Point(18, 168)
+    $planBox.Size = New-Object System.Drawing.Size(568, 292)
+    $planBox.Multiline = $true
+    $planBox.ReadOnly = $true
+    $planBox.WordWrap = $true
+    $planBox.ScrollBars = 'Vertical'
+    $planBox.Font = New-Object System.Drawing.Font('Consolas', 9)
+    $planBox.Text = ($Plan -join [Environment]::NewLine)
+    [void]$form.Controls.Add($planBox)
+
+    $cancel = New-Object System.Windows.Forms.Button
+    $cancel.Location = New-Object System.Drawing.Point(382, 480)
+    $cancel.Size = New-Object System.Drawing.Size(96, 32)
+    $cancel.Text = 'Cancel'
+    $cancel.DialogResult = [System.Windows.Forms.DialogResult]::Cancel
+    [void]$form.Controls.Add($cancel)
+
+    $install = New-Object System.Windows.Forms.Button
+    $install.Location = New-Object System.Drawing.Point(490, 480)
+    $install.Size = New-Object System.Drawing.Size(96, 32)
+    $install.Text = 'Install M9R'
+    $install.DialogResult = [System.Windows.Forms.DialogResult]::OK
+    [void]$form.Controls.Add($install)
+    $form.AcceptButton = $install
+    $form.CancelButton = $cancel
+
+    try { return $form.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK }
+    finally { $form.Dispose() }
+}
+
+function Show-InstallMessage([string]$Title, [string]$Message, [string]$Icon = 'Information') {
+    if ([Console]::IsInputRedirected -or -not [Environment]::UserInteractive) { return }
+    Add-Type -AssemblyName System.Windows.Forms
+    Add-Type -AssemblyName System.Drawing
+    $iconValue = [Enum]::Parse([System.Windows.Forms.MessageBoxIcon], $Icon)
+    [void][System.Windows.Forms.MessageBox]::Show($Message, $Title, [System.Windows.Forms.MessageBoxButtons]::OK, $iconValue)
 }
 
 function Stop-InstalledM9rPill {
@@ -513,6 +673,30 @@ function Stop-InstalledM9rPill {
     $stillRunning = @(Get-Process -Name 'm9r-overlay' -ErrorAction SilentlyContinue | Where-Object { & $matchesInstalledPill $_ })
     if ($stillRunning.Count -gt 0) {
         throw 'The installed M9R pill is still running. No installed files were replaced.'
+    }
+}
+
+function Assert-NoStaleM9rProcesses {
+    # Stop-InstalledM9rPill stops the pill and, per its own comment, "the engine child it
+    # owns" -- one lineage. Invoke-ManagedBrokerUpdate 'stop' stops the Web Broker -- a second
+    # lineage. Anything still named m9r-engine.exe or m9r-native-input-host.exe and running
+    # from this install's own bin path after both of those have already run is neither: the
+    # only other way either binary gets launched is a coding tool's own MCP bridge connecting
+    # to M9R independently (confirmed live, repeatedly: a Claude Code/Codex session that has
+    # m9r-engine configured as an MCP server starts its own long-lived instance, outside the
+    # pill's and the broker's lifecycle entirely, and neither of the stops above can see or
+    # touch it). NTFS lets this installer rename the file out from under a process that still
+    # has it open, so the copy below would otherwise "succeed" while that stale process keeps
+    # running the OLD binary in memory -- a real fix that was genuinely installed, silently not
+    # actually running. Hard-refuse instead of risking a Force-kill against a process some other
+    # tool may be mid-conversation with.
+    $binDir = [IO.Path]::GetFullPath((Join-Path (Get-M9rHome) 'bin'))
+    $stale = @(Get-Process -Name 'm9r-engine', 'm9r-native-input-host' -ErrorAction SilentlyContinue | Where-Object {
+        try { ([IO.Path]::GetFullPath($_.Path)).StartsWith($binDir, [StringComparison]::OrdinalIgnoreCase) } catch { $false }
+    })
+    if ($stale.Count -gt 0) {
+        $names = ($stale | ForEach-Object { "$($_.ProcessName) (PID $($_.Id))" }) -join ', '
+        throw "M9R found still-running process(es) this installer does not own: $names. These are almost always a coding tool's own MCP bridge to M9R (e.g. an open Claude Code or Codex session with m9r-engine configured as an MCP server) -- close that session, or otherwise stop these processes yourself, then retry. No installed files were replaced."
     }
 }
 
@@ -667,18 +851,6 @@ try {
     $packageBroker = Join-Path $payload 'm9r-web-broker.exe'
     Assert-ManagedWebBrokerInstallable $packageBroker
 
-    Write-Host ''
-    Write-Host 'M9R FIRST-RUN CONSENT' -ForegroundColor Cyan
-    Write-Host 'The verified package contains unsigned Windows executables. SHA-256 checks integrity, not publisher identity. No administrator access is requested.'
-    Write-Host 'If you continue, M9R will install its engine, desktop pill, browser native-input helper, and standalone Web broker in your user profile. M9R owns provider processes through the broker; no provider hooks or provider-session integrations are installed.'
-    if ($NoAutostart) {
-        Write-Host "M9R will not be added to this Windows user's sign-in startup list."
-    } else {
-        Write-Host 'M9R will start the desktop pill when this Windows user signs in. Pass -NoAutostart to skip this.'
-    }
-    Write-Host 'The broker starts and supervises the configured provider processes directly. Provider applications are not used as M9R lifecycle hooks, and no provider session is resumed or connected.'
-    Write-Host ''
-    Write-Host 'Exact setup plan from the engine:' -ForegroundColor Cyan
     $engine = Join-Path $payload 'm9r-engine.exe'
     # The plan is captured rather than run on the user's console, so the child
     # engine has no interactive terminal.  Explicit consent is still collected
@@ -711,15 +883,26 @@ try {
     }
     $planExit = $LASTEXITCODE
     if ($planExit -ne 0) { $plan | ForEach-Object { Write-Host $_ }; throw "M9R could not prepare its setup plan (exit $planExit). Nothing was installed." }
-    foreach ($line in $plan) {
+    $displayPlan = foreach ($line in $plan) {
         $text = [string]$line
         $text = $text -replace 'm9r-cli uninstall', 'm9r-engine uninstall'
-        Write-Host $text
+        $text
     }
-    Write-Host ''
-    if (-not (Read-Consent 'Do you approve this exact local setup?')) {
-        Write-Host 'Cancelled. No agent configuration was changed.'
-        exit 0
+    if ([Console]::IsInputRedirected -or -not [Environment]::UserInteractive) {
+        Write-Host 'M9R will install for your Windows account. It does not need administrator access, Node.js, or npm.'
+        Write-Host $(if ($NoAutostart) { 'M9R will not start automatically when you sign in.' } else { 'M9R will start automatically when you sign in.' })
+        Write-Host 'Exact setup plan from the engine:'
+        $displayPlan | ForEach-Object { Write-Host $_ }
+        Write-Host ''
+        Write-Host 'Install M9R now? [y/N]'
+        if (-not (Read-Consent 'Install M9R now?')) {
+            Write-Host 'M9R setup cancelled. Nothing was installed.'
+            exit 0
+        }
+    } else {
+        if (-not (Show-InstallConsent $displayPlan (-not $NoAutostart))) {
+            exit 0
+        }
     }
 
     # Disable M9R's own logon task before asking the broker to stop.  The order
@@ -731,6 +914,7 @@ try {
     $brokerStop = Invoke-ManagedBrokerUpdate $engine 'stop'
     $brokerNeedsResume = $brokerStop.managedTask
     Stop-InstalledM9rPill
+    Assert-NoStaleM9rProcesses
     # Native setup registers the owned broker task; this installer starts it
     # only after the new broker image and its ownership record are installed.
     $previousBrokerDefer = $env:M9R_DEFER_BROKER_START
@@ -741,7 +925,7 @@ try {
         $previousErrorActionPreference = $ErrorActionPreference
         try {
             $ErrorActionPreference = 'Continue'
-            & $engine @applyArgs
+            $setupOutput = @(& $engine @applyArgs 2>&1)
             $setupExit = $LASTEXITCODE
         } finally {
             $ErrorActionPreference = $previousErrorActionPreference
@@ -752,14 +936,40 @@ try {
         if ($null -eq $previousIncludeManagedBroker) { Remove-Item Env:M9R_INCLUDE_MANAGED_BROKER -ErrorAction SilentlyContinue }
         else { $env:M9R_INCLUDE_MANAGED_BROKER = $previousIncludeManagedBroker }
     }
-    if ($setupExit -ne 0) { throw "M9R setup exited with code $setupExit. Review the engine output; do not rerun blindly." }
+    if ($setupExit -ne 0) {
+        $setupDetails = ($setupOutput | ForEach-Object { [string]$_ }) -join [Environment]::NewLine
+        if ($setupDetails.Length -gt 3000) { $setupDetails = $setupDetails.Substring($setupDetails.Length - 3000) }
+        throw "M9R setup stopped with exit code $setupExit.`r`n$setupDetails"
+    }
+    Install-OverlayDiagnosticSymbols
     $installedEngine = Join-Path $env:M9R_HOME 'bin\m9r-engine.exe'
     $brokerResumeEngine = $installedEngine
     Install-ManagedWebBroker $packageBroker
     Restore-ManagedBrokerAutoStart $brokerTaskState
-    Write-Host ''
-    Write-Host 'M9R setup finished. The broker-owned provider processes are ready.' -ForegroundColor Green
-    Write-Host "To undo the managed setup later: `"$installedEngine`" uninstall"
+    if (-not $AllowLocalCandidate -and $script:ReleaseTag) {
+        $installedVersion = (Get-Content -LiteralPath (Join-Path $payload 'VERSION') -Raw).Trim()
+        $updatePublicKeyPem = Get-Content -LiteralPath (Join-Path $payload 'update-public-key.pem') -Raw
+        $updateManifestBase = "https://github.com/$repo/releases/download/$($script:ReleaseTag)/m9r-update-manifest.json"
+        $updateConfig = [ordered]@{
+            schemaVersion  = 1
+            currentVersion = $installedVersion
+            source         = [ordered]@{
+                manifestUrl  = $updateManifestBase
+                signatureUrl = "$updateManifestBase.sig"
+                publicKeyPem = $updatePublicKeyPem
+            }
+        }
+        ($updateConfig | ConvertTo-Json -Depth 5) | Set-Content -LiteralPath (Join-Path $env:M9R_HOME 'update-config.json') -Encoding UTF8
+        # Persist a copy of this exact verified installer (it was itself hashed as part of
+        # this ZIP) so the pill's in-app "Update now" button has something local and trusted
+        # to re-run later, without needing to fetch and unpack a fresh release just for that.
+        $toolsDir = Join-Path $env:M9R_HOME 'tools'
+        if (-not (Test-Path -LiteralPath $toolsDir -PathType Container)) { [void](New-Item -ItemType Directory -Path $toolsDir) }
+        Copy-Item -LiteralPath (Join-Path $payload 'install-m9r.ps1') -Destination (Join-Path $toolsDir 'install-m9r.ps1') -Force
+        Copy-Item -LiteralPath (Join-Path $payload 'install-m9r.cmd') -Destination (Join-Path $toolsDir 'install-m9r.cmd') -Force
+    }
+    Write-Host 'M9R setup finished.' -ForegroundColor Green
+    Write-Host "To remove M9R later, run: `"$installedEngine`" uninstall"
     $brokerStart = Invoke-ManagedBrokerUpdate $installedEngine 'start'
     $brokerNeedsResume = $false
     if ($brokerStart.managedTask) { Write-Host 'Verified the M9R Web broker is running from the installed package.' -ForegroundColor Green }
@@ -769,9 +979,29 @@ try {
         Start-Process -FilePath $installedOverlay -WorkingDirectory (Split-Path -Parent $installedOverlay)
         Write-Host 'Started the M9R desktop pill. It will also start automatically when this Windows user signs in if sign-in startup was enabled.' -ForegroundColor Green
     }
+    if (-not $Yes) {
+        $readyMessage = if ($NoAutostart) {
+            'M9R setup finished. The desktop pill is starting. M9R will not start automatically when you sign in.'
+        } else {
+            'M9R setup finished. The desktop pill is starting, and M9R will start automatically when you sign in.'
+        }
+        Show-InstallMessage 'M9R is ready' $readyMessage
+    }
     exit 0
 } catch {
-    Write-Host $_ -ForegroundColor Red
+    Write-Host ''
+    Write-Host 'M9R could not finish setup.' -ForegroundColor Red
+    Write-Host "Details: $($_.Exception.Message)" -ForegroundColor Red
+    Write-Host 'To retry, run install-m9r.cmd again from the extracted M9R folder. The installer checks the package before applying setup.' -ForegroundColor Yellow
+    Write-Host 'If the error mentions a release download, check your internet connection and try again.' -ForegroundColor Yellow
+    if ($_.Exception.Message -match '(?i)(locked|in use|sharing violation|cannot access the file)') {
+        Write-Host 'The message indicates that a file may be in use. Close M9R, then run install-m9r.cmd again.' -ForegroundColor Yellow
+    }
+    Write-Host 'If the same error appears again, keep this message so support can identify the problem.' -ForegroundColor Yellow
+    if (-not $Yes) {
+        $failureMessage = "M9R could not finish setup.`r`n`r`n$($_.Exception.Message)`r`n`r`nTo retry, run install-m9r.cmd again from the extracted M9R folder. If the message says a file is in use, close M9R first. If the error mentions a release download, check your internet connection and try again."
+        Show-InstallMessage 'M9R setup needs attention' $failureMessage 'Warning'
+    }
     exit 1
 } finally {
     if ($brokerTaskState -and -not $brokerTaskState.Restored) {

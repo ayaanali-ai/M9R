@@ -5,7 +5,7 @@ import { createPageNotesCore, type PageNoteEvent, type PageNotesCoreOptions } fr
 
 const LOCK_WAIT_MS = 3_000;
 const LOCK_STALE_MS = 15_000;
-const sleepSync = (ms: number) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+const sleepAsync = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
 
 export type PageNotesStoreOptions = Omit<PageNotesCoreOptions, "events"> & { maxEventLogBytes?: number };
 
@@ -29,7 +29,7 @@ export function createPageNotesStore(root: string, options: PageNotesStoreOption
   const lockPath = join(root, "page-notes.lock");
   const maxEventLogBytes = Math.min(MAX_PAGE_NOTES_EVENT_LOG_BYTES, Math.max(1, Math.floor(options.maxEventLogBytes ?? MAX_PAGE_NOTES_EVENT_LOG_BYTES)));
 
-  function acquire(): void {
+  async function acquire(): Promise<void> {
     mkdirSync(root, { recursive: true });
     const deadline = Date.now() + LOCK_WAIT_MS;
     for (;;) {
@@ -45,7 +45,7 @@ export function createPageNotesStore(root: string, options: PageNotesStoreOption
           }
         } catch { /* lock vanished; retry */ }
         if (Date.now() > deadline) throw new Error("The M9R page-notes store is busy; try again.");
-        sleepSync(15);
+        await sleepAsync(15);
       }
     }
   }
@@ -70,8 +70,8 @@ export function createPageNotesStore(root: string, options: PageNotesStoreOption
     return events;
   }
 
-  function run<T>(operation: (core: ReturnType<typeof createPageNotesCore>) => T): T {
-    acquire();
+  async function run<T>(operation: (core: ReturnType<typeof createPageNotesCore>) => T): Promise<T> {
+    await acquire();
     try {
       const core = createPageNotesCore({ ...options, events: readEvents() });
       const priorCount = core.events().length;
@@ -95,8 +95,8 @@ export function createPageNotesStore(root: string, options: PageNotesStoreOption
     list: (room: string, sourceUrl?: string) => run((core) => core.list(room, sourceUrl)),
     clear: (room: string, sourceUrl?: string) => run((core) => core.clear(room, sourceUrl)),
     exportMarkdown: (room: string, sourceUrl?: string) => run((core) => core.exportMarkdown(room, sourceUrl)),
-    events: () => {
-      acquire();
+    events: async () => {
+      await acquire();
       try { return readEvents(); } finally { release(); }
     },
     filePath: eventPath,

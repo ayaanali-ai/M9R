@@ -2,11 +2,29 @@
  * Starts the local M9R owner broker. The desktop runtime uses the authenticated
  * owner pipe and native desktop/browser routes; the legacy browser-extension
  * transport is intentionally not enabled by this production entry point.
+ *
+ * No isolated browser daemon or extension transport is part of this entry
+ * point. Browser automation goes through the native desktop/UIA route
+ * (nativeDesktopRoute) against the owner's own signed-in window.
  */
+import { createWriteStream, readFileSync } from "node:fs";
+import { readFile } from "node:fs/promises";
+import { fileURLToPath } from "node:url";
+import { createBrokerHealthSampler } from "@/lib/native/broker-runtime-health";
+import { createOverlayHangCapture } from "@/lib/native/overlay-hang-capture";
 import { homedir } from "node:os";
-import { join, resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { createLocalStore, defaultStoreRoot } from "@/lib/native/local-store";
+import { createWorkerLocalStore, type WorkerLocalStore } from "@/lib/native/local-store-worker";
+import type { LocalStore } from "@/lib/native/local-store";
+import { runReconnectProvider, runUndoTask, type ApprovalIo } from "@/lib/native/approval-commands";
+import { connectOneAgent, parseArgs } from "@/lib/oathlock-cli-core";
+import { createNodeCliDeps } from "@/lib/native/node-cli-deps";
+import { checkEngineUpdate, parseUpdateConfig } from "@/lib/native/update-lifecycle";
 import { createTaskDesktopStageService } from "@/lib/native/task-desktop-stage";
+import { killOrphanedAgentCursorOverlayHosts, killStaleAgentCursorOverlayHosts } from "@/lib/native/agent-cursor-overlay-host";
+import { createCappedLogAppender } from "@/lib/native/capped-log";
+import { readOwnerWorkMode, setOwnerWorkMode } from "@/lib/native/owner-work-mode";
 import { writeWebActivity } from "@/lib/native/feed-writer";
 import { apiKeyLaunchBlock } from "@/lib/native/vendor-launch-core";
 import { loadAgentsConfig, projectRoomId } from "@/lib/native/web-live-sessions";
@@ -14,15 +32,60 @@ import { createManagedProviderOwner } from "@/lib/native/managed-provider-owner"
 import { createWebUiBridge } from "@/lib/native/web-ui-bridge";
 import { createPageNotesStore } from "@/lib/native/page-notes-store";
 import { pullCloudNotes, pushCloudNote } from "@/lib/native/cloud-memory";
-import { startDesktopOverlay, readDesktopPillRunning } from "@/lib/native/desktop-pill-presence";
+import { startDesktopOverlay, desktopPillRunning, desktopPillHeartbeatPath } from "@/lib/native/desktop-pill-presence";
 import { DEFAULT_BROKER_PORT, brokerKeyPath, ownerPipePath } from "@/lib/native/web-broker-paths";
 import { loadOrCreateBrokerKey, startWebBroker } from "@/lib/native/web-broker-server";
 import type { StageApprovalRequest } from "@/lib/native/web-broker-core";
 import { createWebAuthority } from "@/lib/native/web-authority-core";
 import { createWebAuthorityStore } from "@/lib/native/web-authority-store";
 import { createMultiplayerDispatchFence } from "@/lib/native/multiplayer-dispatch-fence";
-import { createMultiplayerRuntime } from "@/lib/native/multiplayer-runtime";
+import { createMultiplayerInboxDelivery } from "@/lib/native/multiplayer-inbox-delivery";
+import { createMultiplayerRuntime, sharedBroadcastRoot } from "@/lib/native/multiplayer-runtime";
+import { subscribeA2ACursorChatter } from "@/lib/native/multiplayer-cursor-chatter";
+import type { MultiplayerRoster } from "@/lib/native/multiplayer-contract";
 import { clearDesktopPillState, writeDesktopPillState } from "@/lib/native/desktop-pill-state";
+import { readRuntimeBuildIdentity } from "@/lib/native/runtime-build-identity";
+import { findStalledProgressTasks } from "@/lib/native/progress-watchdog";
+
+/**
+ * P0-01: the broker is the one process whose main thread every connected agent shares, so it is
+ * the one writer that must never stall on the expensive SQLite/JSON work itself. Prefer the
+ * worker-backed store, which does that work off this thread and serves reads from a cached
+ * committed snapshot.
+ *
+ * In a packaged build, `scripts/build-cli.mjs` pre-bundles the worker into a sibling
+ * `local-store-worker.cjs` next to this file's own bundle (so the shipped broker never needs
+ * esbuild at runtime). Running this file directly from source in dev, with no build step run
+ * yet, falls back to building that bundle on the spot via the same esbuild-based helper the
+ * perf/regression tests use. If neither is available for any reason, fall back to the direct
+ * (pre-P0-01, already shipped and tested) store -- a broker that starts in the old mode is
+ * always safer than one that fails to start at all.
+ */
+async function loadLocalStoreWorkerSource(): Promise<string | undefined> {
+  try {
+    const siblingPath = join(dirname(fileURLToPath(import.meta.url)), "local-store-worker.cjs");
+    return readFileSync(siblingPath, "utf8");
+  } catch { /* not a packaged build; fall through to the dev-only path below */ }
+  try {
+    const { bundleLocalStoreWorker } = await import("./local-store-worker-bundle.mjs");
+    return bundleLocalStoreWorker();
+  } catch { /* esbuild is a dev-only dependency; unavailable here means no worker source either way */ }
+  return undefined;
+}
+
+async function createBrokerLocalStore(root: string): Promise<LocalStore | WorkerLocalStore> {
+  const workerSource = await loadLocalStoreWorkerSource();
+  if (!workerSource) return createLocalStore(root, { lockWaitMs: 400 });
+  try {
+    return await createWorkerLocalStore(root, { workerSource, lockWaitMs: 400 });
+  } catch (error) {
+    // Same reasoning as above: a worker that fails to start (e.g. another worker already owns
+    // this store root) must not take the whole broker down with it when the direct store still
+    // works today.
+    console.error(`[m9r-web-broker] LocalStore worker unavailable, falling back to the direct store: ${error instanceof Error ? error.message : error}`);
+    return createLocalStore(root, { lockWaitMs: 400 });
+  }
+}
 
 async function main(): Promise<void> {
   const args = process.argv.slice(2);
@@ -38,9 +101,38 @@ async function main(): Promise<void> {
   if (projectRootIndex >= 0 && args[projectRootIndex + 1]) process.env.M9R_PROJECT_ROOT = args[projectRootIndex + 1];
   const projectRoot = resolve(process.env.M9R_PROJECT_ROOT?.trim() || process.cwd());
   process.env.M9R_PROJECT_ROOT = projectRoot;
+  const runtimeIdentity = readRuntimeBuildIdentity(process.execPath);
+  const verifiedRuntimeBuildId = runtimeIdentity.status === "verified" ? runtimeIdentity.buildId : undefined;
+  const runtimeBuildFingerprint = verifiedRuntimeBuildId;
   const managedEnvironment: Record<string, string | undefined> = { ...process.env };
   const root = defaultStoreRoot(homedir(), process.env);
-  const colorStore = createLocalStore(root);
+  // The broker is normally started by its own hidden Scheduled Task
+  // (conhost --headless), which has no stdout/stderr redirection of its
+  // own -- every console.log/console.error line, including this process's
+  // own uncaughtException/unhandledRejection handlers below and every
+  // diagnostic log anywhere in the broker's dependency tree, previously
+  // went nowhere durable and was unrecoverable after the fact (confirmed
+  // live: a manual ad-hoc relaunch was the only way anyone had ever
+  // actually captured this process's own output to a file). Tee both
+  // streams to a durable, append-only log here, independent of how this
+  // process was launched, so that is never true again.
+  const brokerLogPath = join(root, "broker.log");
+  try {
+    const logStream = createWriteStream(brokerLogPath, { flags: "a" });
+    const maxBrokerLogBytes = 5 * 1024 * 1024;
+    const appendBrokerLog = createCappedLogAppender(brokerLogPath, logStream, maxBrokerLogBytes);
+    for (const stream of [process.stdout, process.stderr] as const) {
+      const originalWrite = stream.write.bind(stream);
+      stream.write = ((chunk: unknown, ...rest: unknown[]) => {
+        try {
+          if (typeof chunk === "string" || chunk instanceof Uint8Array) appendBrokerLog(chunk);
+        } catch { /* the console output itself is unaffected */ }
+        return (originalWrite as (...args: unknown[]) => boolean)(chunk, ...rest);
+      }) as typeof stream.write;
+    }
+  } catch { /* logging to a file is best-effort; the broker must still start without it */ }
+  // Share one store connection across the broker, pill, desktop stage, and managed providers.
+  const store = await createBrokerLocalStore(root);
   const key = loadOrCreateBrokerKey(brokerKeyPath(root));
   const ownerId = process.env.M9R_OWNER_ID?.trim() || "local-machine";
   const authorityStore = createWebAuthorityStore(root);
@@ -51,21 +143,47 @@ async function main(): Promise<void> {
   const pageNotes = createPageNotesStore(root);
   // A note saved from the pill lands in the same project-room memory agents read at session start.
   const sessionOwner: { current?: ReturnType<typeof createManagedProviderOwner> } = {};
+  let desktopStateWriteTimer: ReturnType<typeof setTimeout> | null = null;
+  let scheduleDesktopStateWrite = () => {};
+  // store.colorFor is async (it may persist a new assignment), but every UI snapshot that
+  // renders a color is synchronous. Cache resolved colors and backfill asynchronously; a handle's
+  // color is empty for one tick the first time it's ever seen, then stable from cache after.
+  const colorCache = new Map<string, string>();
+  const colorFor = (handle: string): string => {
+    const cached = colorCache.get(handle);
+    if (cached !== undefined) return cached;
+    colorCache.set(handle, "");
+    void store.colorFor(handle).then((color) => {
+      colorCache.set(handle, color);
+      scheduleDesktopStateWrite();
+    });
+    return "";
+  };
   const ui = createWebUiBridge({
-    colorFor: (handle) => colorStore.colorFor(handle),
+    ownerWorkMode: () => { try { return readOwnerWorkMode(root); } catch { return "working"; } },
+    setOwnerWorkMode: (mode) => setOwnerWorkMode(root, mode),
+    colorFor,
     modelState: () => sessionOwner.current?.modelState(),
     selectModel: (handle, selection) => sessionOwner.current
       ? sessionOwner.current.selectModel(handle, selection)
       : { ok: false as const, applies: "next-restart" as const, error: "M9R-owned provider supervisor is not ready" },
-    onChange: () => {
-      try { writeDesktopPillState(root, ui.snapshot()); } catch { /* the pill keeps its last good state */ }
-    },
-    saveNote: (text) => {
-      const result = pageNotes.append({ room: projectRoomId(projectRoot), agent: "you", text, source: "agent" });
+    onChange: () => scheduleDesktopStateWrite(),
+    saveNote: async (text) => {
+      const result = await pageNotes.append({ room: projectRoomId(projectRoot), agent: "you", text, source: "agent" });
       if (result.ok) void pushCloudNote(root, text); // best effort: also appears in the team's dashboard when this machine is connected
       return result.ok ? { ok: true } : { ok: false, error: result.error };
     },
   });
+  scheduleDesktopStateWrite = () => {
+    if (desktopStateWriteTimer) return;
+    // The owner pipe pushes live updates directly. Keep the disk snapshot only
+    // for startup recovery, coalescing streamed token/activity changes.
+    desktopStateWriteTimer = setTimeout(() => {
+      desktopStateWriteTimer = null;
+      try { writeDesktopPillState(root, ui.snapshot()); } catch { /* the pill keeps its last good state */ }
+    }, 150);
+    desktopStateWriteTimer.unref?.();
+  };
   // Keep a local copy of the team's saved notes fresh for the agents' session prompts (no-op until `m9r cloud connect`).
   void pullCloudNotes(root);
   setInterval(() => void pullCloudNotes(root), 5 * 60_000).unref();
@@ -75,12 +193,8 @@ async function main(): Promise<void> {
   // The stage service is built before the broker that owns the approval list, so it reads the route lazily:
   // money-gated stage clicks hold for the owner through the same pill approvals as web actions.
   const stageApprovals: { requestApproval?: (request: StageApprovalRequest) => Promise<boolean> } = {};
-  // One owner-owned store instance is shared by the broker, stage service, and M9R-owned provider supervisor.
-  // Restricted MCP child processes use the broker's narrow token-checked write endpoint instead of taking the
-  // state.lock directory themselves; the owner-only store ACL stays intact.
-  const store = createLocalStore(root);
   const config = loadAgentsConfig(root, { cwd: projectRoot });
-  const multiplayerRoster = {
+  const multiplayerRoster: MultiplayerRoster = {
     runId: "m9r-owner",
     agents: config.agents.map((agent) => ({
       agentId: `agent-${agent.handle}`,
@@ -89,43 +203,123 @@ async function main(): Promise<void> {
       handle: agent.handle,
     })),
   } as const;
-  const multiplayer = createMultiplayerRuntime({ roster: multiplayerRoster });
-  multiplayer.setDelivery(async (message) => {
-    const recipient = config.agents.find((agent) => `agent-${agent.handle}` === (message.recipient.kind === "agent" ? message.recipient.agentId : ""));
-    if (!recipient) return { ok: false, error: "The structured teammate recipient is not configured." };
-    const sender = config.agents.find((agent) => `agent-${agent.handle}` === message.agentId);
-    const detail = message.details ? `\nStructured details: ${JSON.stringify(message.details)}` : "";
-    const goal = `[M9R team room ${message.taskId ?? "run"}] @${sender?.handle ?? message.agentId}: ${message.summary}${detail}`.slice(0, 4_000);
-    const result = store.addTask({
-      to: recipient.handle,
-      from: sender?.handle ?? message.agentId,
-      goal,
-      origin: "agent_initiated",
-      idempotencyKey: `a2a:${message.messageId}`,
-      replyDepth: message.replyDepth,
-      ...(sender && sessionOwner.current?.sessionIdOf(sender.handle) ? { fromSession: sessionOwner.current.sessionIdOf(sender.handle) } : {}),
-    });
-    if (result.created) store.setDelivery(result.task.id, { state: "deferred" });
-    return { ok: true, taskId: result.task.id };
+  const priorA2AMessages = store.snapshot().tasks.flatMap((task) => task.a2a ? [{
+    messageId: task.a2a.messageId,
+    agentId: task.a2a.senderAgentId,
+    taskId: task.a2a.taskId,
+    conversationId: task.a2a.conversationId,
+    progressFingerprint: task.a2a.progressFingerprint,
+    progressKind: task.a2a.progressKind,
+    summary: task.a2a.summary,
+    createdAt: Date.parse(task.createdAt),
+  }] : []);
+  const multiplayer = createMultiplayerRuntime({
+    roster: multiplayerRoster,
+    resolveSharedBroadcastRoot: (taskId, identity, recipient) => sharedBroadcastRoot(store.snapshot().tasks, taskId, identity, recipient),
+    knownMessages: store.snapshot().tasks.flatMap((task) => task.a2a?.wireMessage ? [task.a2a.wireMessage] : []),
+    initialTaskContexts: store.listMultiplayerTaskContexts(),
+    persistTaskContext: (context) => store.setMultiplayerTaskContext(context),
+    knownMessageReferences: store.snapshot().tasks.flatMap((task) => task.a2a ? [{
+      messageId: task.a2a.messageId,
+      agentId: task.a2a.senderAgentId,
+      recipientAgentIds: [task.a2a.recipientAgentId],
+      taskId: task.a2a.taskId,
+      conversationId: task.a2a.conversationId,
+      replyDepth: task.a2a.replyDepth,
+    }] : []),
+    priorMessages: priorA2AMessages,
   });
+  multiplayer.setDelivery(createMultiplayerInboxDelivery({
+    store,
+    agents: config.agents.map((agent) => ({ handle: agent.handle, agentId: `agent-${agent.handle}` })),
+    sessionIdOf: (handle) => sessionOwner.current?.sessionIdOf(handle),
+  }));
   // One broker-owned mutation fence is shared by the browser route and the
   // desktop stage service. Both dispatch real input from this process, so this
   // is the only place a shared lease can arbitrate same-target contention.
-  const mutationFence = createMultiplayerDispatchFence({ store });
-  const taskStages = createTaskDesktopStageService({ store, mutationFence, approvals: () => stageApprovals.requestApproval ? { requestApproval: stageApprovals.requestApproval } : undefined });
+  const mutationFence = createMultiplayerDispatchFence({ store, isWindowGone: (identity): Promise<boolean> => taskStages.isWindowGone(identity) });
+  const nativeInputHostPath = join(root, "bin", "m9r-native-input-host.exe");
+  // Sweeps only exact-path helper instances whose recorded parent has exited;
+  // a second broker startup cannot terminate a helper owned by a live broker.
+  await killStaleAgentCursorOverlayHosts(nativeInputHostPath);
+  setInterval(() => { void killOrphanedAgentCursorOverlayHosts(nativeInputHostPath); }, 5 * 60_000).unref();
+  const taskStages = createTaskDesktopStageService({ store, mutationFence, beginWindowWrite: multiplayer.beginWindowWrite,
+    approvals: () => stageApprovals.requestApproval ? { requestApproval: stageApprovals.requestApproval } : undefined });
+  const stopCursorChatter = subscribeA2ACursorChatter({
+    multiplayer,
+    roster: multiplayerRoster,
+    sayAgentCursor: (fromHandle, toHandle, summary, taskId) => taskStages.sayAgentCursor(fromHandle, toHandle, summary, taskId),
+  });
+  const pillActionIo = (output: string[], errors: string[]): ApprovalIo => ({
+    env: { ...process.env, M9R_SEND_AS_HUMAN: "1" },
+    out: (line) => { output.push(line); },
+    err: (line) => { errors.push(line); },
+    // The pill's explicit Undo click confirms the already-previewed operation.
+    confirm: async () => true,
+  });
   const broker = await startWebBroker({ key, port, taskStages, nativeDesktopRoute: true, agentMcpStore: store, mutationFence, multiplayerRuntime: multiplayer,
     onAgentTaskCreated: (token, taskId) => { void taskStages.primeCursor(token, taskId); },
     deliverOwnerTask: (taskId) => sessionOwner.current
       ? sessionOwner.current.deliverOwnerTask(taskId)
       : { ok: false, error: "M9R-owned provider supervisor is not ready" },
-    ownerId, authority, authorityStore, modeFile: join(root, "room-mode.txt"), ownerPipePath: ownerPipePath(root), ui, loopGuard: { repeat: 3, budget: 120, windowMs: 10 * 60_000 }, onShutdownRequested: () => requestShutdown() });
+    ownerId, authority, authorityStore, modeFile: join(root, "room-mode.txt"), ownerPipePath: ownerPipePath(root), ui,
+    pillActions: {
+      async dismiss(taskId) {
+        const count = await store.dismiss([taskId]);
+        return count ? `Cleared ${count} from the overlay list.` : "Nothing to clear.";
+      },
+      async undo(taskId, apply) {
+        const output: string[] = [], errors: string[] = [];
+        const code = await runUndoTask(pillActionIo(output, errors), root, taskId, apply, true);
+        const message = output.at(-1) ?? errors.at(-1);
+        if (code !== 0) throw new Error(message ?? "Undo did not complete.");
+        return message ?? "Undo completed.";
+      },
+      async reconnect(provider) {
+        const output: string[] = [], errors: string[] = [];
+        const code = runReconnectProvider(pillActionIo(output, errors), provider);
+        const message = output.at(-1) ?? errors.at(-1);
+        if (code !== 0) throw new Error(message ?? "Provider reconnect could not start.");
+        return message ?? "Provider sign-in opened.";
+      },
+      // Use the same first-connection claim flow for bundled agents and generic ACP providers.
+      // Bundled adapters need no terminal command; Gemini uses its ACP entry point.
+      async connect(provider, command, args) {
+        const nativeProviders = new Set(["claude-code", "codex", "opencode"]);
+        const genericProvider = provider === "gemini" && command === "gemini" && Array.isArray(args) && args.length === 1 && args[0] === "--acp";
+        if (!nativeProviders.has(provider) && !genericProvider) throw new Error("Choose a supported provider: Claude Code, Codex, OpenCode, or Gemini.");
+        const output: string[] = [], errors: string[] = [];
+        const deps = { ...createNodeCliDeps(root, process.env), out: (line: string) => output.push(line), err: (line: string) => errors.push(line) };
+        const cliArgs = ["init", "--agent-kind", provider];
+        if (genericProvider) cliArgs.push("--adapter-command", command, "--adapter-args", JSON.stringify(args), "--adapter-shell");
+        const parsed = parseArgs(cliArgs);
+        const code = await connectOneAgent(deps, provider, parsed);
+        if (code !== 0) {
+          const error = errors.at(-1) ?? "M9R could not complete this connection. Check that the provider is installed, then try again.";
+          if (output.some((line) => line.includes("could not verify it as active"))) {
+            throw new Error("M9R could not verify this saved connection. Sign in again to the provider, then try connecting once more.");
+          }
+          throw new Error(error.replace(/\s*npx m9r-cli[^\n]*/g, ""));
+        }
+        if (output.some((line) => line.includes("a real provider authentication was observed by the server"))) return "M9R has verified this agent connection.";
+        if (output.some((line) => line.includes("no provider process has authenticated yet"))) return "The M9R connection exists. Start this agent and send an M9R task to verify it is ready.";
+        return "Connection approved and saved. Start this agent and send an M9R task to verify it is ready.";
+      },
+      async checkForUpdate() {
+        const configPath = process.env.M9R_UPDATE_CONFIG?.trim() || join(root, "update-config.json");
+        const config = parseUpdateConfig(JSON.parse(await readFile(configPath, "utf8")) as unknown);
+        const result = await checkEngineUpdate({ currentVersion: process.env.M9R_RUNTIME_VERSION?.trim() || config.currentVersion, source: config.source });
+        return JSON.stringify({ phase: result.state.phase, currentVersion: result.state.currentVersion, availableVersion: result.state.availableVersion, checkedAt: result.state.checkedAt, error: result.state.error });
+      },
+    },
+    loopGuard: { repeat: 3, budget: 120, windowMs: 10 * 60_000 }, onShutdownRequested: () => requestShutdown() });
   stageApprovals.requestApproval = (request) => broker.requestStageApproval(request);
   // The broker already autostarts at login; piggyback the desktop pill's launch onto that same moment
   // with canonical-path checks, durable launch diagnostics and bounded startup retries.
   const stopPillStartup = startDesktopOverlay(root);
   const providerSessions = createManagedProviderOwner({
     agents: config.agents, storeRoot: root, repoRoot: projectRoot, brokerPort: broker.port,
-    store, env: managedEnvironment, onEvent: (event) => ui.onSessionEvent(event),
+    store, env: managedEnvironment, runtimeBuildFingerprint, verifiedRuntimeBuildId, onEvent: (event) => ui.onSessionEvent(event),
     onOwnerTaskCreated: (taskId) => { void taskStages.primeCursorForOwner(taskId); },
   });
   sessionOwner.current = providerSessions;
@@ -145,13 +339,8 @@ async function main(): Promise<void> {
   }).catch((error: unknown) => {
     process.stderr.write(`M9R managed provider startup failed: ${error instanceof Error ? error.message : String(error)}\n`);
   });
-  // Keep the snapshot a live ownership signal. If the broker crashes, the
-  // canonical overlay rejects the stale file and returns to its disconnected
-  // state instead of displaying state whose owner pipe no longer exists.
-  const pillStateTimer = setInterval(() => {
-    try { writeDesktopPillState(root, ui.snapshot()); } catch { /* the last state remains readable */ }
-  }, 2_000);
-  pillStateTimer.unref();
+  // The pill receives live state over the owner pipe. The versioned file remains
+  // a one-shot startup snapshot, refreshed by actual state changes above.
   process.stdout.write(`M9R web broker listening on 127.0.0.1:${broker.port}\n`);
   process.stdout.write(`Project root: ${projectRoot}\n`);
   process.stdout.write(`Agents (${config.source === "default" ? "defaults; add agents.json to your M9R folder to change" : config.source}): ${config.agents.map((a) => `@${a.handle} (${a.provider}, ${a.folder})`).join(", ")}\n`);
@@ -167,18 +356,67 @@ async function main(): Promise<void> {
     try { writeWebActivity(root, ui.recentWeb()); } catch { /* the pill feed is optional */ }
   }, 1000);
   // One pill at a time: the desktop pill beats a heartbeat file; while it is running the in-page pill steps aside.
-  const presenceTimer = setInterval(() => ui.setDesktopPill(readDesktopPillRunning(root)), 2000);
+  const sampleHealth = createBrokerHealthSampler((sample) => process.stderr.write(`[runtime-health] ${JSON.stringify(sample)}\n`));
+  const captureOverlayHang = createOverlayHangCapture(root, verifiedRuntimeBuildId);
+  let presenceRead: Promise<void> | undefined;
+  let presenceStopped = false;
+  let lastPresenceTick = performance.now();
+  let maxTimerDelayMs = 0;
+  const presenceTimer = setInterval(() => {
+    const tick = performance.now();
+    maxTimerDelayMs = Math.max(maxTimerDelayMs, tick - lastPresenceTick - 2_000);
+    lastPresenceTick = tick;
+    if (presenceRead) return;
+    presenceRead = readFile(desktopPillHeartbeatPath(root), "utf8").catch(() => null).then(text => {
+      if (presenceStopped) return;
+      ui.setDesktopPill(desktopPillRunning(text, Date.now()));
+      sampleHealth(text, maxTimerDelayMs);
+      captureOverlayHang(text);
+      maxTimerDelayMs = 0;
+    }).catch(() => { /* Presence and its diagnostics are best effort. */ })
+      .finally(() => { presenceRead = undefined; });
+  }, 2_000);
+  // No execution-progress watchdog existed anywhere on the managed-provider path before this --
+  // only receipt-transition history, which says a task entered a state, never whether it has
+  // stalled since. Log-only for now (repair priority per the 2026-11-14 audit put result binding
+  // first): flag, never kill, any still-open task whose receipt has not advanced in a while, so a
+  // real stall is visible in broker.log instead of indistinguishable from a long legitimate turn.
+  const PROGRESS_STALL_MS = 10 * 60_000;
+  const reportedProgressStalls = new Map<string, string>();
+  const progressWatchdog = setInterval(() => {
+    try {
+      const stalled = findStalledProgressTasks(store.snapshot().tasks, Date.now(), PROGRESS_STALL_MS);
+      const currentIds = new Set(stalled.map((entry) => entry.taskId));
+      for (const id of reportedProgressStalls.keys()) if (!currentIds.has(id)) reportedProgressStalls.delete(id);
+      for (const entry of stalled) {
+        // Receipt updatedAt is the diagnostic revision: repeat the warning only
+        // after a receipt transition, not every minute for the same old task.
+        const revision = `${entry.receiptState}:${entry.receiptUpdatedAt}`;
+        if (reportedProgressStalls.get(entry.taskId) === revision) continue;
+        reportedProgressStalls.set(entry.taskId, revision);
+        process.stderr.write(`[progress-watchdog] task=${entry.taskId} receiptState=${entry.receiptState} staleMs=${entry.staleMs}\n`);
+      }
+    } catch { /* diagnostic only; must never affect broker uptime */ }
+  }, 60_000);
+  progressWatchdog.unref();
   let stopPromise: Promise<void> | undefined;
   const stop = (): Promise<void> => {
     if (stopPromise) return stopPromise;
     stopPillStartup();
-    clearInterval(webTimer); clearInterval(presenceTimer); clearInterval(pillStateTimer); ui.close(); clearDesktopPillState(root);
+    presenceStopped = true;
+    clearInterval(webTimer); clearInterval(presenceTimer); clearInterval(progressWatchdog);
+    if (desktopStateWriteTimer) clearTimeout(desktopStateWriteTimer);
+    desktopStateWriteTimer = null;
+    ui.close(); clearDesktopPillState(root);
     // Keep the broker listener alive until stage/runtime cleanup finishes. The authenticated
     // shutdown caller uses listener closure as its signal that owned resources have drained.
     stopPromise = (async () => {
       await providerSessions.shutdown();
+      stopCursorChatter();
       await taskStages.close();
       await broker.close();
+      await store.flushStageTiming();
+      await store.close();
     })().catch((error: unknown) => {
       // A failed drain must leave the broker available so an authenticated retry can
       // attempt cleanup again. Keeping a rejected promise here would make every later
@@ -200,13 +438,26 @@ async function main(): Promise<void> {
   process.on("SIGTERM", () => { void requestStop(); });
 }
 
-// A single failed background write must not take the owner's broker down in the middle of a demo.
-process.on("uncaughtException", (error) => { process.stderr.write(`M9R web broker: recovered from an unexpected error: ${error instanceof Error ? error.message : String(error)}
-`); });
-process.on("unhandledRejection", (error) => { process.stderr.write(`M9R web broker: recovered from an unhandled rejection: ${error instanceof Error ? error.message : String(error)}
-`); });
+// Handle stdio failures at the stream so reporting an error cannot feed it
+// back into the process-level handlers through a closed stderr pipe.
+let stderrFailed = false;
+const safeStderrWrite = (message: string): void => {
+  if (stderrFailed || process.stderr.destroyed || process.stderr.writableEnded) return;
+  try { process.stderr.write(message); } catch { stderrFailed = true; }
+};
+process.stderr.on("error", () => { stderrFailed = true; });
+process.stdout.on("error", (error: NodeJS.ErrnoException) => {
+  if (error.code === "EPIPE" || error.code === "ERR_STREAM_DESTROYED" || error.code === "ERR_STREAM_WRITE_AFTER_END") return;
+  safeStderrWrite(`M9R web broker stdout failed: ${error.message}\n`);
+});
+process.on("uncaughtException", (error) => {
+  safeStderrWrite(`M9R web broker: recovered from an unexpected error: ${error instanceof Error ? error.message : String(error)}\n`);
+});
+process.on("unhandledRejection", (error) => {
+  safeStderrWrite(`M9R web broker: recovered from an unhandled rejection: ${error instanceof Error ? error.message : String(error)}\n`);
+});
 
 main().catch((error) => {
-  process.stderr.write(`M9R web broker failed: ${error instanceof Error ? error.message : String(error)}\n`);
+  safeStderrWrite(`M9R web broker failed: ${error instanceof Error ? error.message : String(error)}\n`);
   process.exit(1);
 });

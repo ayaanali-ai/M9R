@@ -16,7 +16,9 @@ use std::time::{Duration, Instant};
 
 use tauri::AppHandle;
 use windows::Win32::Foundation::{LPARAM, LRESULT, WPARAM};
-use windows::Win32::UI::Input::KeyboardAndMouse::{VK_LCONTROL, VK_LMENU, VK_RCONTROL, VK_RMENU};
+use windows::Win32::UI::Input::KeyboardAndMouse::{
+    GetAsyncKeyState, VK_LCONTROL, VK_LMENU, VK_RCONTROL, VK_RMENU,
+};
 use windows::Win32::UI::WindowsAndMessaging::{
     CallNextHookEx, DispatchMessageW, GetMessageW, SetWindowsHookExW, TranslateMessage,
     UnhookWindowsHookEx, HC_ACTION, KBDLLHOOKSTRUCT, MSG, WH_KEYBOARD_LL, WM_KEYDOWN, WM_KEYUP,
@@ -88,6 +90,7 @@ fn debounce_loop() {
     let mut last_true_at = Instant::now();
     loop {
         std::thread::sleep(Duration::from_millis(40));
+        reconcile_other_keys();
         let raw = RAW_PRESSED.load(Ordering::SeqCst);
         if raw {
             last_true_at = Instant::now();
@@ -103,6 +106,34 @@ fn debounce_loop() {
                 report_hold_to_talk(app, state, false);
             }
         }
+    }
+}
+
+/// Confirmed live 2026-11-22: a real key-up can go missing from the hook's own event stream
+/// entirely (observed losing the key-up for a plain letter key while typing elsewhere), which
+/// otherwise wedges OTHER_KEYS_DOWN above zero forever -- permanently disabling the hold-to-talk
+/// hotkey for the rest of the process's life, however cleanly Ctrl+Alt is pressed afterward,
+/// since nothing besides a matching key-up ever decrements the counter. GetAsyncKeyState reads
+/// each key's CURRENT hardware state directly from the OS rather than replaying our own event
+/// log, so it can't inherit that drift: if it finds nothing but Ctrl/Alt actually held down right
+/// now, any stuck non-zero count is corrected back to the truth.
+fn reconcile_other_keys() {
+    if OTHER_KEYS_DOWN.load(Ordering::SeqCst) == 0 {
+        return;
+    }
+    let is_ctrl_or_alt = |vk: i32| {
+        vk == VK_LCONTROL.0 as i32
+            || vk == VK_RCONTROL.0 as i32
+            || vk == VK_LMENU.0 as i32
+            || vk == VK_RMENU.0 as i32
+    };
+    // SAFETY: GetAsyncKeyState takes a plain virtual-key code and reads global keyboard state; it
+    // has no preconditions beyond being called from any thread, which this is.
+    let other_actually_down = (1..=254)
+        .filter(|&vk| !is_ctrl_or_alt(vk))
+        .any(|vk| unsafe { GetAsyncKeyState(vk) } as u16 & 0x8000 != 0);
+    if !other_actually_down {
+        OTHER_KEYS_DOWN.store(0, Ordering::SeqCst);
     }
 }
 
@@ -139,6 +170,14 @@ unsafe extern "system" fn hook_proc(code: i32, wparam: WPARAM, lparam: LPARAM) -
                 && ALT_DOWN.load(Ordering::SeqCst)
                 && OTHER_KEYS_DOWN.load(Ordering::SeqCst) == 0;
             RAW_PRESSED.store(pressed, Ordering::SeqCst);
+            if std::env::var("M9R_DEBUG").as_deref() == Ok("1") {
+                eprintln!(
+                    "M9R: raw key vk={vk:#x} down={down} ctrl={} alt={} other={} -> pressed={pressed}",
+                    CTRL_DOWN.load(Ordering::SeqCst),
+                    ALT_DOWN.load(Ordering::SeqCst),
+                    OTHER_KEYS_DOWN.load(Ordering::SeqCst)
+                );
+            }
         }
     }
     // Always pass the event on -- this hook only observes, it never consumes a keystroke.

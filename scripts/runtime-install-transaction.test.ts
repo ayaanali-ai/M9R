@@ -119,6 +119,135 @@ test("a stale target changed during staging is preserved and the package update 
   } finally { rmSync(home, { recursive: true, force: true }); }
 });
 
+test("rollback verifies the restored target against the recorded backup hash, not a re-hash of the backup file itself", () => {
+  const home = mkdtempSync(join(tmpdir(), "m9r-runtime-rollback-verify-"));
+  const bin = join(home, "bin"); mkdirSync(bin);
+  const sourceA = join(home, "a-source"); const sourceB = join(home, "b-source");
+  const targetA = join(bin, "a.exe"); const targetB = join(bin, "b.exe");
+  writeFileSync(sourceA, "new-a"); writeFileSync(sourceB, "new-b");
+  writeFileSync(targetA, "old-a"); writeFileSync(targetB, "old-b");
+  let replaceCalls = 0;
+  try {
+    // The second replace() call (installing b) fails, forcing a rollback of a. During
+    // that rollback, replace() is called again for a's restore (3rd call) and corrupts
+    // the target instead of actually restoring it -- simulating a `replace()` that
+    // reports success without actually writing the recorded bytes. Comparing the
+    // restored target's own hash against the recorded previousSha256 (P2-02's fix) must
+    // catch this; re-hashing the backup file (the old, buggy comparison) would not, since
+    // the backup file itself was never touched.
+    assert.throws(() => installRuntimeTransaction(bin, [
+      { from: sourceA, to: targetA },
+      { from: sourceB, to: targetB },
+    ], (from, to) => {
+      replaceCalls += 1;
+      if (replaceCalls === 2) throw new Error("locked: b");
+      if (replaceCalls === 3) { writeFileSync(to, "corrupted-during-rollback"); return []; }
+      copyFileSync(from, to);
+      return [];
+    }), /Rollback hash mismatch|requires recovery/);
+  } finally { rmSync(home, { recursive: true, force: true }); }
+});
+
+test("a successfully pruned rollback reports cleanup, not a preserved transaction that no longer exists", () => {
+  const home = mkdtempSync(join(tmpdir(), "m9r-runtime-rollback-message-"));
+  const bin = join(home, "bin"); mkdirSync(bin);
+  const sourceA = join(home, "a-source"); const sourceB = join(home, "b-source");
+  const targetA = join(bin, "a.exe"); const targetB = join(bin, "b.exe");
+  writeFileSync(sourceA, "new-a"); writeFileSync(sourceB, "new-b");
+  writeFileSync(targetA, "old-a"); writeFileSync(targetB, "old-b");
+  let replaceCalls = 0;
+  try {
+    let message = "";
+    try {
+      installRuntimeTransaction(bin, [
+        { from: sourceA, to: targetA },
+        { from: sourceB, to: targetB },
+      ], (from, to) => {
+        if (++replaceCalls === 2) throw new Error("locked: b");
+        copyFileSync(from, to);
+        return [];
+      });
+    } catch (error) {
+      message = error instanceof Error ? error.message : String(error);
+    }
+    assert.match(message, /rollback transaction was cleaned up/, "a transaction that was actually pruned must not be reported as preserved");
+    assert.doesNotMatch(message, /Preserved transaction:/);
+  } finally { rmSync(home, { recursive: true, force: true }); }
+});
+
+test("recoverRuntimeTransactions matches the target directory case-insensitively on Windows", () => {
+  const home = mkdtempSync(join(tmpdir(), "m9r-runtime-case-"));
+  const bin = join(home, "bin"); mkdirSync(bin);
+  const transaction = join(home, "runtime-backups", randomUUID());
+  mkdirSync(join(transaction, "previous"), { recursive: true });
+  const target = join(bin, "engine");
+  const previous = join(transaction, "previous", "engine");
+  writeFileSync(target, "new"); writeFileSync(previous, "old");
+  // Journal records the target directory with different casing than what the caller
+  // passes to recoverRuntimeTransactions -- this must still match on Windows.
+  const recordedTargetDir = process.platform === "win32" ? bin.toUpperCase() : bin;
+  const record = { status: "applying", targetDir: recordedTargetDir, files: [{ path: "engine", existed: true, previousSha256: createHash("sha256").update("old").digest("hex"), applied: true }] };
+  writeFileSync(join(transaction, "transaction.json"), JSON.stringify(record));
+  try {
+    recoverRuntimeTransactions(bin, (from, to) => { copyFileSync(from, to); return []; });
+    if (process.platform === "win32") {
+      assert.equal(readFileSync(target, "utf8"), "old", "a differently-cased recorded targetDir must still be recognized as this installation's own transaction");
+    }
+  } finally { rmSync(home, { recursive: true, force: true }); }
+});
+
+test("recovery never deletes a new file that installRuntimeTransaction never got around to creating", () => {
+  const home = mkdtempSync(join(tmpdir(), "m9r-runtime-unapplied-"));
+  const bin = join(home, "bin"); mkdirSync(bin);
+  const transaction = join(home, "runtime-backups", randomUUID());
+  mkdirSync(transaction, { recursive: true });
+  // A brand-new file (existed: false) that this transaction journaled but never applied
+  // (applied: false) -- something unrelated now occupies that path, and recovery must
+  // leave it alone rather than deleting it as if it were an owned, never-completed write.
+  const unrelatedFile = join(bin, "new-file.exe");
+  writeFileSync(unrelatedFile, "something-unrelated-wrote-this");
+  const record = { status: "applying", targetDir: bin, files: [{ path: "new-file.exe", existed: false, previousSha256: null, applied: false }] };
+  writeFileSync(join(transaction, "transaction.json"), JSON.stringify(record));
+  try {
+    recoverRuntimeTransactions(bin, () => { throw new Error("must not replace"); });
+    assert.equal(readFileSync(unrelatedFile, "utf8"), "something-unrelated-wrote-this", "a never-applied new-file entry must not be deleted during recovery");
+  } finally { rmSync(home, { recursive: true, force: true }); }
+});
+
+test("one tampered transaction does not block recovery of another, independently recoverable transaction", () => {
+  const home = mkdtempSync(join(tmpdir(), "m9r-runtime-isolation-"));
+  const bin = join(home, "bin"); mkdirSync(bin);
+
+  const goodTransaction = join(home, "runtime-backups", randomUUID());
+  mkdirSync(join(goodTransaction, "previous"), { recursive: true });
+  const goodTarget = join(bin, "good.exe");
+  const goodPrevious = join(goodTransaction, "previous", "good.exe");
+  writeFileSync(goodTarget, "new-good"); writeFileSync(goodPrevious, "old-good");
+  writeFileSync(join(goodTransaction, "transaction.json"), JSON.stringify({
+    status: "applying", targetDir: bin,
+    files: [{ path: "good.exe", existed: true, previousSha256: createHash("sha256").update("old-good").digest("hex"), applied: true }],
+  }));
+
+  const badTransaction = join(home, "runtime-backups", randomUUID());
+  mkdirSync(join(badTransaction, "previous"), { recursive: true });
+  const badTarget = join(bin, "bad.exe");
+  const badPrevious = join(badTransaction, "previous", "bad.exe");
+  writeFileSync(badTarget, "new-bad"); writeFileSync(badPrevious, "tampered");
+  writeFileSync(join(badTransaction, "transaction.json"), JSON.stringify({
+    status: "applying", targetDir: bin,
+    // previousSha256 does not match the tampered backup file -- this transaction is unsafe.
+    files: [{ path: "bad.exe", existed: true, previousSha256: createHash("sha256").update("old-bad").digest("hex"), applied: true }],
+  }));
+
+  try {
+    assert.throws(() => recoverRuntimeTransactions(bin, (from, to) => { copyFileSync(from, to); return []; }),
+      /could not safely process 1 transaction/);
+    // The good transaction must still have been recovered despite the bad one failing.
+    assert.equal(readFileSync(goodTarget, "utf8"), "old-good", "an independently recoverable transaction must not be blocked by a sibling's tampering");
+    assert.equal(readFileSync(badTarget, "utf8"), "new-bad", "the unsafe transaction's target is left untouched, preserved for inspection");
+  } finally { rmSync(home, { recursive: true, force: true }); }
+});
+
 test("invalid or missing sources cannot partially update a runtime", () => {
   const home = mkdtempSync(join(tmpdir(), "m9r-runtime-preflight-"));
   const bin = join(home, "bin"); mkdirSync(bin);

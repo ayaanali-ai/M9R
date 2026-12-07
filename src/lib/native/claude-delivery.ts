@@ -151,9 +151,9 @@ export function createClaudeDeliveryAdapter(options: ClaudeDeliveryOptions, stor
     // This is the durable ownership fence. It is checked before a process is
     // started, so a second feed or a manual inbox read cannot claim the same
     // task after this adapter has selected its exact session.
-    if (!store.bindTaskToSession(taskId, token)) return { state: "owned", reason: "another delivery path already owns this task" };
+    if (!(await store.bindTaskToSession(taskId, token))) return { state: "owned", reason: "another delivery path already owns this task" };
     const claimedAt = (options.now ?? (() => new Date()))().toISOString();
-    store.setDelivery(taskId, {
+    await store.setDelivery(taskId, {
       state: "sending",
       attempts: (task.delivery?.attempts ?? 0) + 1,
       threadId: session.sessionId,
@@ -163,6 +163,15 @@ export function createClaudeDeliveryAdapter(options: ClaudeDeliveryOptions, stor
     });
 
     const record: ActiveDelivery = { sent: false, sawResult: false, wrongSession: false, exited: false };
+    // handleExit and onEvent both mutate `record` and issue overlapping store writes; a process
+    // "exit" can fire while an in-flight onEvent's await is still settling, so every callback
+    // is serialized on one promise chain to keep this delivery's state transitions ordered.
+    let callbackQueue: Promise<void> = Promise.resolve();
+    const serialized = <Args extends unknown[]>(fn: (...args: Args) => Promise<void>) => (...args: Args): Promise<void> => {
+      const run = callbackQueue.then(() => fn(...args));
+      callbackQueue = run.catch(() => undefined);
+      return run;
+    };
     let settleInit!: (result: { ok: true } | { ok: false; reason: string }) => void;
     let initSettled = false;
     const init = new Promise<{ ok: true } | { ok: false; reason: string }>((resolve) => {
@@ -173,13 +182,13 @@ export function createClaudeDeliveryAdapter(options: ClaudeDeliveryOptions, stor
       };
     });
     let stderrTail = "";
-    const handleExit = (code: number | null): void => {
+    const handleExit = async (code: number | null): Promise<void> => {
       record.exited = true;
       active.delete(session.sessionId);
       settleInit({ ok: false, reason: "Claude exited before confirming the requested session." });
       const current = store.getTask(taskId);
       if (current?.resultSummary || record.sawResult) return;
-      store.setDelivery(taskId, {
+      await store.setDelivery(taskId, {
         state: record.sent ? "uncertain" : "failed",
         threadId: session.sessionId,
         error: record.wrongSession
@@ -189,7 +198,7 @@ export function createClaudeDeliveryAdapter(options: ClaudeDeliveryOptions, stor
             : `Claude could not accept the resumed provider turn. Exit=${code ?? "unknown"}. ${stderrTail}`,
       });
     };
-    const onEvent = (event: LiveEvent): void => {
+    const onEvent = async (event: LiveEvent): Promise<void> => {
       if (event.kind === "init" && event.sessionId !== session.sessionId) {
         // --resume must not silently create a different conversation. Stop the
         // transport and fence the task against automatic replay.
@@ -202,7 +211,7 @@ export function createClaudeDeliveryAdapter(options: ClaudeDeliveryOptions, stor
       if (event.kind === "result") {
         record.sawResult = true;
         if (event.isError && !store.getTask(taskId)?.resultSummary) {
-          store.setDelivery(taskId, { state: "failed", threadId: session.sessionId, error: event.text || "Claude reported a provider execution failure." });
+          await store.setDelivery(taskId, { state: "failed", threadId: session.sessionId, error: event.text || "Claude reported a provider execution failure." });
         }
         // The result event is emitted after Claude has completed its MCP calls;
         // close this resumed transport without killing the user's interactive
@@ -225,8 +234,8 @@ export function createClaudeDeliveryAdapter(options: ClaudeDeliveryOptions, stor
           child.stderr?.on("data", (chunk) => { stderrTail = redactSecrets((stderrTail + String(chunk)).slice(-2000)).replace(/\s+/g, " ").slice(-240); });
           return child;
         },
-        onEvent,
-        onExit: handleExit,
+        onEvent: serialized(onEvent),
+        onExit: serialized(handleExit),
       });
       record.live = live;
       active.set(session.sessionId, record);
@@ -241,7 +250,7 @@ export function createClaudeDeliveryAdapter(options: ClaudeDeliveryOptions, stor
         live.stop();
         active.delete(session.sessionId);
         const reason = initialized.ok ? "Claude exited before accepting the task." : initialized.reason;
-        store.setDelivery(taskId, {
+        await store.setDelivery(taskId, {
           state: "failed",
           threadId: session.sessionId,
           error: reason,
@@ -250,7 +259,7 @@ export function createClaudeDeliveryAdapter(options: ClaudeDeliveryOptions, stor
       }
       live.send(messageFor(task));
       record.sent = true;
-      const queued = store.setDelivery(taskId, {
+      const queued = await store.setDelivery(taskId, {
         state: "queued",
         threadId: session.sessionId,
         queuedAt: (options.now ?? (() => new Date()))().toISOString(),
@@ -258,14 +267,14 @@ export function createClaudeDeliveryAdapter(options: ClaudeDeliveryOptions, stor
       });
       if (!queued || (queued.delivery?.state !== "queued" && queued.delivery?.state !== "done" && !queued.resultSummary)) {
         const reason = "Claude accepted the prompt, but M9R could not confirm the durable delivery receipt; it will not replay the task.";
-        store.setDelivery(taskId, { state: "uncertain", threadId: session.sessionId, error: reason });
+        await store.setDelivery(taskId, { state: "uncertain", threadId: session.sessionId, error: reason });
         return { state: "uncertain", reason };
       }
       return { state: "accepted", threadId: session.sessionId };
     } catch (error) {
       active.delete(session.sessionId);
       record.live?.stop();
-      store.setDelivery(taskId, {
+      await store.setDelivery(taskId, {
         state: record.sent ? "uncertain" : "failed",
         threadId: session.sessionId,
         error: transportError(error),

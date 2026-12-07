@@ -7,11 +7,26 @@ import test from "node:test";
 import { brokerKeyPath } from "../src/lib/native/web-broker-paths";
 import { createLocalStore } from "../src/lib/native/local-store";
 import { runHookRequest } from "../src/lib/native/hook-run";
+import { requiresExistingTarget, shouldFallbackMissingBackgroundLaunch } from "../src/lib/native/task-stage-apps";
 
 const SESSION = "claude-session-stage-proof";
 const STAGE = "agent-0123456789abcdef01234567";
 
-test("task delivery describes both stage modes without silently creating a background desktop", async () => {
+test("existing-target intent is structured and never inferred from task wording", () => {
+  assert.equal(requiresExistingTarget("require-existing"), true);
+  assert.equal(requiresExistingTarget("prefer-existing"), false);
+  assert.equal(requiresExistingTarget(undefined), false);
+});
+
+test("missing background launch falls back only when the owner permits activation", () => {
+  assert.equal(shouldFallbackMissingBackgroundLaunch("Open Calculator and calculate 127 x 43.", 0, false), true);
+  assert.equal(shouldFallbackMissingBackgroundLaunch("Open the existing Calculator window.", 0, true), false,
+    "the structured intent blocks visible-launch fallback regardless of task phrase");
+  assert.equal(shouldFallbackMissingBackgroundLaunch("Use Calculator without interrupting me.", 0, false), false);
+  assert.equal(shouldFallbackMissingBackgroundLaunch("Open Calculator and calculate 127 x 43.", 2, false), false);
+});
+
+test("task delivery describes actual stage modes and typed dispatch recovery", async () => {
   const root = mkdtempSync(join(tmpdir(), "m9r-hook-task-stage-"));
   let received: { token?: string; taskId?: string } | undefined;
   const server = createServer(async (request, response) => {
@@ -32,14 +47,14 @@ test("task delivery describes both stage modes without silently creating a backg
 
     const store = createLocalStore(root);
     store.issueIdentity("claude", "claude-code", SESSION);
-    const task = store.addTask({
+    const task = (await store.addTask({
       from: "codex",
       to: "claude",
       goal: "Draft the launch post",
       origin: "human_typed",
       idempotencyKey: "stage-hook-task",
       targetSession: SESSION,
-    }).task;
+    })).task;
     writeFileSync(join(root, "task-stage-policy.json"), JSON.stringify({ version: 1, handles: ["claude"] }));
     const keyPath = brokerKeyPath(root);
     mkdirSync(dirname(keyPath), { recursive: true });
@@ -55,11 +70,36 @@ test("task delivery describes both stage modes without silently creating a backg
     const context = hookOutput.hookSpecificOutput?.additionalContext ?? "";
     assert.match(context, new RegExp(task.id));
     assert.match(context, /owner-preview/);
+    assert.match(context, /do not choose background merely because the window is minimized/);
     assert.match(context, /delivery has not started desktop work/);
-    assert.match(context, /desktop-wide view/);
-    assert.match(context, /same mode on every m9r_stage_action call/);
-    assert.match(context, /Use mode "background" only when the task explicitly asks/);
-    assert.match(context, /Use m9r_stage_app to open a normal installed app/);
+    assert.match(context, /do not wait for the user to name tools or provide command syntax/);
+    assert.match(context, /operation "select"[\s\S]*mode "background" to attach without activation/);
+    assert.match(context, /Never substitute a new window, provider-owned browser, or another app/);
+    assert.match(context, /avoid interrupting them[\s\S]*select background mode even if they do not use the literal word/);
+    assert.match(context, /For a request to append text[\s\S]*Do not use replace_element or replace-mode typing/);
+    assert.match(context, /reads and preserves the current complete value/);
+    assert.match(context, /view "app" for the selected app window and view "desktop" for desktop-wide inspection or interaction/);
+    assert.match(context, /continue from that exact result instead of assuming the app was already selected/);
+    assert.match(context, /If a suitable window of the requested app is already open, prefer selecting and reusing it/);
+    assert.match(context, /existingTargetIntent "require-existing" only when the task explicitly requires an already-open matching target/);
+    assert.match(context, /this intent applies only to the appId in that call/);
+    assert.match(context, /Do not infer a hard reuse requirement from task wording with a phrase rule/);
+    assert.match(context, /If an action is refused because its capability is unavailable, re-observe and check whether the same goal can be achieved through another currently evidenced interaction/);
+    assert.match(context, /matching foreground window[\s\S]*topmost matching window from the current window inventory as the most recently active candidate/);
+    assert.match(context, /clearly dismissible transient UI such as an ad overlay or cookie banner/);
+    assert.match(context, /Do not accept optional permissions or consent, subscribe, purchase/);
+    assert.match(context, /background[\s\S]*never creates or switches a Windows virtual desktop/);
+    assert.match(context, /A fresh capture by itself does not establish whether the preceding input was sent/);
+    assert.match(context, /never blindly replay a possibly delivered action/);
+    assert.match(context, /latest, newest, or most recent[\s\S]*authoritative source[\s\S]*search rank and first-visible position alone are not proof/);
+    assert.match(context, /an ad, preview, loading state, or unrelated queued item does not satisfy it/);
+    assert.match(context, /Report the observed title\/date and distinguish verified results from missing evidence/);
+    assert.match(context, /For an exact-path save[\s\S]*current app-owned Save As dialog/);
+    assert.match(context, /Set replaceExisting to true only when the user authorized replacing that exact file/);
+    assert.match(context, /After saving, reopen the exact requested file and compare its contents or visible output/);
+    assert.doesNotMatch(context, /YouTube|Spotify/);
+    assert.doesNotMatch(context, /isolated Windows desktop/);
+    assert.match(context, /Preserve existing windows and tabs unless the owner asks to change them/);
     assert.equal(received, undefined);
   } finally {
     await new Promise<void>((resolve) => server.close(() => resolve()));

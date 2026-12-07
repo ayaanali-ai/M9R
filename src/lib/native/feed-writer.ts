@@ -1,6 +1,6 @@
 /**
  * Writes `~/.m9r/feed.json` for the overlay (design: M9R_OVERLAY_DESIGN.md section 5). `once` writes it a single time;
- * `watch` keeps it current: cheap re-reads when `state.json` changes, and the slower probes (which session is open, is a
+ * `watch` keeps it current: cheap re-reads when the local store changes, and the slower probes (which session is open, is a
  * turn running) on a timer, off the UI path. Writes are atomic (temp file, then rename) and happen only when the content
  * changed, so the overlay never sees a half file and is not woken for nothing.
  */
@@ -35,7 +35,7 @@ export interface FeedRunOptions {
   watch?: boolean;
   /** Milliseconds between probe passes in watch mode. */
   probeEveryMs?: number;
-  /** Milliseconds between checks of state.json in watch mode. */
+  /** Milliseconds between checks of the local store in watch mode. */
   pollEveryMs?: number;
   deps?: FeedDeps;
   /** Hook-free Codex mentions: read new Codex prompts while watching (see codex-watch.ts). */
@@ -135,49 +135,74 @@ async function probe(store: ReturnType<typeof createLocalStore>, deps: FeedDeps)
 /** One build-and-maybe-write pass. Returns the feed written, or null when nothing changed. */
 export async function feedPass(root: string, deps: FeedDeps, probes: Record<string, SessionProbe>): Promise<Feed | null> {
   const path = join(root, FEED_FILE);
-  const store = createLocalStore(root);
   const now = (deps.now ?? (() => new Date()))();
-  store.sweepExpired(PENDING_TTL_MS);
+  // Keep the store's timestamp source aligned with the feed pass. Apart from
+  // making deterministic replays possible, this prevents a test or restored
+  // state snapshot from being evaluated against the wall clock halfway through
+  // an answer/dismissal window.
+  const store = createLocalStore(root, { now: () => now });
+  try {
+  await store.sweepExpired(PENDING_TTL_MS);
   const snap = store.snapshot();
   const previous = readPrevious(path);
-  const feed = buildFeed({ now, endpoints: snap.endpoints, sessions: snap.sessions, tasks: snap.tasks, events: snap.events, probes, pendingIds: new Set(store.pendingApprovals().map((t) => t.id)), colorFor: (handle) => store.colorFor(handle) }, previous);
+  // buildFeed itself stays synchronous (feed-core.ts is pure and widely used
+  // that way), so resolve every handle's color up front -- colorFor only hits
+  // the write lock the first time a handle is seen, which is rare -- and hand
+  // buildFeed a plain synchronous lookup over the resolved map.
+  const colorHandles = new Set<string>(["claude", "codex", "opencode", ...snap.endpoints.map((e) => e.handle), ...snap.sessions.map((s) => s.handle)]);
+  const colorMap = new Map<string, string>();
+  for (const handle of colorHandles) colorMap.set(handle, await store.colorFor(handle));
+  const feed = buildFeed({ now, endpoints: snap.endpoints, sessions: snap.sessions, tasks: snap.tasks, events: snap.events, probes, pendingIds: new Set(store.pendingApprovals().map((t) => t.id)), colorFor: (handle) => colorMap.get(handle) ?? "" }, previous);
   if (previous && feedBody(previous) === feedBody(feed)) return null;
   mkdirSync(root, { recursive: true });
   writeAtomic(path, JSON.stringify(feed, null, 2) + "\n");
   return feed;
+  } finally {
+    store.close();
+  }
 }
 
 export async function runFeed(options: FeedRunOptions): Promise<Feed | null> {
   const deps = options.deps ?? {};
-  let probes = await probe(createLocalStore(options.root), deps);
+  const initialProbeStore = createLocalStore(options.root);
+  let probes: Record<string, SessionProbe>;
+  try { probes = await probe(initialProbeStore, deps); }
+  finally { initialProbeStore.close(); }
   let last = await feedPass(options.root, deps, probes);
   if (last) options.onWrite?.(last);
   if (!options.watch) return last;
 
-  const statePath = join(options.root, "state.json");
-  const stamp = (path: string) => { try { return statSync(path).mtimeMs; } catch { return 0; } };
-  const mtime = () => stamp(statePath);
-  let seen = mtime();
+  // SQLite writes may update either the main database or its WAL. Keep state.json in
+  // the signature too so an external legacy writer is still noticed during migration.
+  const storeStamp = () => ["state.db", "state.db-wal", "state.json"].map((name) => {
+    try {
+      const info = statSync(join(options.root, name), { bigint: true });
+      return `${info.mtimeNs}:${info.size}`;
+    } catch { return "missing"; }
+  }).join("|");
+  let seen = storeStamp();
   let busy = false;
   const tick = async (reprobe: boolean) => {
     if (busy) return;
     busy = true;
     try {
       if (reprobe) {
-        try { probes = await probe(createLocalStore(options.root), deps); }
+        const probeStore = createLocalStore(options.root);
+        try { probes = await probe(probeStore, deps); }
         catch { probes = {}; /* stale successful activity is not current evidence */ }
+        finally { probeStore.close(); }
       }
       const wrote = await feedPass(options.root, deps, probes);
       if (wrote) { last = wrote; options.onWrite?.(wrote); }
     } catch { /* a bad pass must never stop the feed; the next one retries */ } finally { busy = false; }
   };
   await new Promise<void>((resolve) => {
-    const poll = setInterval(() => { const m = mtime(); if (m !== seen) { seen = m; void tick(false); } }, options.pollEveryMs ?? 500);
+    const poll = setInterval(() => { const current = storeStamp(); if (current !== seen) { seen = current; void tick(false); } }, options.pollEveryMs ?? 500);
     const slow = setInterval(() => void tick(true), options.probeEveryMs ?? 8000);
     const watcher = options.codexWatcher;
     const safely = (fn: () => void) => { try { fn(); } catch { /* the watcher must never stop the feed */ } };
     if (watcher) safely(() => watcher.refresh());
-    const codexRead = watcher ? setInterval(() => safely(() => { watcher.tick(); }), 1500) : undefined;
+    const codexRead = watcher ? setInterval(() => { void watcher.tick().catch(() => undefined); }, 1500) : undefined;
     const codexFind = watcher ? setInterval(() => safely(() => watcher.refresh()), 10_000) : undefined;
     const deliveryTimer = options.deliveryPump ? setInterval(() => { void options.deliveryPump!.tick().catch(() => {}); }, 1500) : undefined;
     const stop = () => {

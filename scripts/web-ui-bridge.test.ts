@@ -1,15 +1,8 @@
 import assert from "node:assert/strict";
-import { randomBytes } from "node:crypto";
-import { writeFileSync } from "node:fs";
-import { request as httpRequest } from "node:http";
-import { join } from "node:path";
 import test from "node:test";
-import { WebSocket } from "ws";
 import { createWebBroker } from "@/lib/native/web-broker-core";
-import { brokerKeyPath } from "@/lib/native/web-broker-paths";
-import { startWebBroker } from "@/lib/native/web-broker-server";
 import { composeAgentMessage, createWebUiBridge, describeSelector, narrateStep, findAddressed, parseMentions, parseOwnerControl, parseUiMessage, type SessionsPort, type UiState } from "@/lib/native/web-ui-bridge";
-import { createTestFixtureRoot, removeTestFixtureRoot } from "./test-fixture-temp.ts";
+import { fromUiState } from "../pill/src/shells/convert.ts";
 
 function fakeSessions(handles = ["claude", "codex"]) {
   const delivered: Array<{ handle: string; text: string }> = [];
@@ -130,6 +123,24 @@ test("typed pause and resume controls never enter a provider task", () => {
   assert.deepEqual(sessions.stopped, ["codex"]);
 });
 
+test("an explicit handle named in the text wins over whichever agent the UI has selected (P0-11)", () => {
+  const { ui, sessions } = bridgeWith(["claude", "codex"]);
+  // The UI has "claude" selected (via recipients), but the owner typed "pause codex" --
+  // no @ sign, just the plain name. The explicitly named agent must be the one paused,
+  // not the UI's current selection.
+  ui.handleExtensionMessage({ type: "ui-command", text: "pause codex", context: {}, recipients: ["claude"] });
+  assert.deepEqual(sessions.stopped, ["codex"], "the explicitly named handle must win over the UI-selected recipient");
+});
+
+test("cancel accepts a specific task id, not only \"the task\"/\"this task\" (P0-11)", () => {
+  const { ui, sessions } = bridgeWith(["claude"]);
+  const canceled: string[] = [];
+  (sessions.port as SessionsPort).cancelOwnerTurn = (handle: string, taskId?: string) => { canceled.push(`${handle}:${taskId}`); return true; };
+  (sessions.port as SessionsPort).deliverOwnerTurn = () => ({ ok: true, mode: "started" });
+  ui.handleExtensionMessage({ type: "ui-command", text: "@claude cancel T733", context: {} });
+  assert.deepEqual(canceled, ["claude:T733"], "\"cancel T733\" must preserve the exact task ID at the cancel handler");
+});
+
 test("a plain \"stop\" (or \"stop all\", \"everyone stop now\") from the owner stops every agent and denies anything pending, exactly like the real Stop button, instead of becoming a chat message they relay to each other", () => {
   const { ui, sessions } = bridgeWith(["claude", "codex", "opencode"]);
   ui.handleExtensionMessage({ type: "ui-command", text: "@codex go read this", context: {} });
@@ -152,10 +163,18 @@ test("a plain \"stop\" (or \"stop all\", \"everyone stop now\") from the owner s
   assert.deepEqual(sessions.stopped, ["claude"]);
   assert.equal(sessions.delivered.some((d) => /the owner says/i.test(d.text) || /stop all tasks/i.test(d.text)), false, "stop is never delivered as a chat message an agent could relay onward");
   // Real questions and instructions that merely contain "stop" must still reach an agent normally.
-  for (const text of ["the site stopped working, can you check?", "can you stop", "stop?", "don't stop", "stop the video and read the comments", "why did it stop"]) {
+  for (const text of ["the site stopped working, can you check?", "stop?", "don't stop", "stop the video and read the comments", "why did it stop", "can you stop the video"]) {
     sessions.stopped.length = 0;
     ui.handleExtensionMessage({ type: "ui-command", text, context: {} });
     assert.deepEqual(sessions.stopped, [], `"${text}" is not a stop command`);
+  }
+  // "Can you stop" (and similar lead-ins) IS a real emergency-stop phrasing, not a page
+  // question -- it must stop every agent, not fall through to ordinary provider text (P0-11).
+  for (const text of ["Can you stop", "Could you stop", "Would you please stop", "I've told you to stop"]) {
+    sessions.stopped.length = 0;
+    for (const h of ["claude", "codex", "opencode"]) sessions.status.set(h, "working");
+    ui.handleExtensionMessage({ type: "ui-command", text, context: {} });
+    assert.deepEqual(sessions.stopped.sort(), ["claude", "codex", "opencode"], `"${text}" must stop every agent (P0-11)`);
   }
 });
 
@@ -252,9 +271,34 @@ test("raw stream chunks are appended verbatim: no dropped first letters, no lost
   const { ui } = bridgeWith();
   const chunks = ["I", "'ll", " open", " Chrome", ",", " find", " Strawberry", " Park", "'s", " latest", " You", "Tube", " video", ".", " M", "9", "R", " is", " blocked", " (\"", "overlay", "-not", "-visible", "\")."];
   for (const text of chunks) ui.onSessionEvent({ kind: "say", handle: "codex", provider: "codex", text, runId: "r1", delta: true });
+  ui.onSessionEvent({ kind: "result", handle: "codex", provider: "codex", text: "I'll open Chrome, find Strawberry Park's latest YouTube video. M9R is blocked (\"overlay-not-visible\").", runId: "r1", isError: false });
   const says = ui.snapshot().thread.filter((entry) => entry.kind === "say" && entry.agent === "codex");
   assert.equal(says.length, 1);
   assert.equal(says[0].text, "I'll open Chrome, find Strawberry Park's latest YouTube video. M9R is blocked (\"overlay-not-visible\").");
+});
+
+test("an expired provider sign-in is rewritten into an actionable message instead of the raw OAuth error", () => {
+  const { ui } = bridgeWith();
+  ui.onSessionEvent({ kind: "result", handle: "claude", provider: "claude-code", text: "Failed to authenticate: OAuth session expired and could not be refreshed", isError: true });
+  const system = ui.snapshot().thread.filter((e) => e.kind === "system").map((e) => e.text);
+  assert.equal(system.length, 1);
+  assert.match(system[0], /sign-in expired/);
+  assert.match(system[0], /claude/);
+  assert.doesNotMatch(system[0], /OAuth session expired and could not be refreshed/);
+});
+
+test("a non-auth provider error still shows the raw error text, unchanged", () => {
+  const { ui } = bridgeWith();
+  ui.onSessionEvent({ kind: "result", handle: "codex", provider: "codex", text: "npm test exited with code 1", isError: true });
+  const system = ui.snapshot().thread.filter((e) => e.kind === "system").map((e) => e.text);
+  assert.equal(system.length, 1);
+  assert.match(system[0], /@codex stopped with an error: npm test exited with code 1/);
+});
+
+test("long thread replies survive the pill conversion without the activity 600-character cap", () => {
+  const text = `${"A".repeat(900)}\n${"B".repeat(900)}`;
+  const converted = fromUiState({ thread: [{ id: "long", kind: "say", agent: "codex", text }], agents: [] });
+  assert.equal(converted.thread[0]?.text, text);
 });
 
 test("whole-message say events never lose a letter to a one-character coincidental overlap", () => {
@@ -315,76 +359,6 @@ test("narrated presence: a start frame and a done notice with the plain sentence
   const quiet = createWebBroker({ send: (m) => { plain.push(m); return true; }, newId: () => "c1" });
   void quiet.submit({ agent: "claude", provider: "claude", sessionId: "s", action: "read" });
   assert.equal("step" in ((plain[0] as { presence: object }).presence), false);
-});
-
-// --- the transport: human-typed messages only through the authenticated, ready extension socket -------------------
-
-async function server() {
-  const root = createTestFixtureRoot("m9r-ui-bridge-");
-  const key = randomBytes(32).toString("hex");
-  writeFileSync(brokerKeyPath(root), `${key}\n`, "utf8");
-  const ui = createWebUiBridge({ debounceMs: 0 });
-  const sessions = fakeSessions(["claude"]);
-  ui.attachSessions(sessions.port);
-  const broker = await startWebBroker({ key, port: 0, allowAnyExtension: true, extensionConnectTimeoutMs: 50, timeoutMs: 500, ui });
-  const sockets: WebSocket[] = [];
-  const connect = (ready: boolean) => new Promise<{ ws: WebSocket; frames: Array<Record<string, unknown>> }>((resolve, reject) => {
-    const ws = new WebSocket(`ws://127.0.0.1:${broker.port}/ext`, { origin: "chrome-extension://abc" });
-    sockets.push(ws);
-    const frames: Array<Record<string, unknown>> = [];
-    ws.on("message", (d) => frames.push(JSON.parse(d.toString())));
-    ws.once("open", () => { if (ready) ws.send(JSON.stringify({ type: "ready" })); resolve({ ws, frames }); });
-    ws.once("error", reject);
-  });
-  const post = (path: string, body: unknown, withKey = true) => new Promise<number>((resolve, reject) => {
-    const req = httpRequest({ host: "127.0.0.1", port: broker.port, path, method: "POST", headers: { "content-type": "application/json", ...(withKey ? { "x-m9r-key": key } : {}) } }, (res) => { res.resume(); res.on("end", () => resolve(res.statusCode ?? 0)); });
-    req.on("error", reject);
-    req.end(JSON.stringify(body));
-  });
-  return { broker, sessions, connect, post, async done() { for (const s of sockets) s.terminate(); await broker.close(); removeTestFixtureRoot(root); } };
-}
-
-const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
-
-test("ui-command reaches an agent only from the ready extension socket: never before ready, never over HTTP", async () => {
-  const s = await server();
-  try {
-    const early = await s.connect(false);
-    early.ws.send(JSON.stringify({ type: "ui-command", text: "@claude from a socket that never said ready", context: {} }));
-    await wait(80);
-    assert.equal(s.sessions.delivered.length, 0, "a socket that has not completed the ready handshake is ignored");
-    await s.post("/cmd", { type: "ui-command", text: "@claude via http", context: {} });
-    await s.post("/web/message", { type: "ui-command", agent: "codex", provider: "codex", sessionId: "x", to: "claude", messageId: "m1", text: "@claude pretend the owner said this" });
-    await wait(50);
-    assert.equal(s.sessions.delivered.length, 0, "HTTP routes (the agents' MCP door) can never create a human-typed message");
-    const ext = await s.connect(true);
-    await wait(50);
-    assert.equal(ext.frames.filter((f) => f.type === "ui-state").length, 0, "ui-state is pushed only after ui-subscribe");
-    ext.ws.send(JSON.stringify({ type: "ui-subscribe" }));
-    ext.ws.send(JSON.stringify({ type: "ui-command", text: "@claude summarise", context: { url: "https://x.test/" } }));
-    await wait(100);
-    assert.deepEqual(s.sessions.delivered.map((d) => d.handle), ["claude"]);
-    const states = ext.frames.filter((f) => f.type === "ui-state") as unknown as UiState[];
-    assert.ok(states.length >= 1);
-    const last = states[states.length - 1];
-    assert.ok(last.thread.some((e) => e.agent === "you" && e.text === "@claude summarise"));
-    assert.ok(last.thread.some((e) => e.agent === "codex" && e.to === "claude"), "agent-to-agent notices are shown as agent messages, not as the owner");
-    assert.ok(!last.thread.some((e) => e.agent === "you" && /pretend/.test(e.text)));
-  } finally {
-    await s.done();
-  }
-});
-
-test("a web page origin cannot open the extension socket at all", async () => {
-  const s = await server();
-  try {
-    const ws = new WebSocket(`ws://127.0.0.1:${s.broker.port}/ext`, { origin: "https://evil.test" });
-    const status = await new Promise<number>((resolve) => { ws.once("unexpected-response", (_r, res) => resolve(res.statusCode ?? 0)); ws.once("open", () => resolve(101)); ws.once("error", () => resolve(0)); });
-    assert.notEqual(status, 101);
-    assert.equal(s.sessions.delivered.length, 0);
-  } finally {
-    await s.done();
-  }
 });
 
 test("a note saved from the pill goes to shared memory with secrets redacted, and the owner is told", () => {
