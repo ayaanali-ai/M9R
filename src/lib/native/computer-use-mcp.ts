@@ -1490,6 +1490,38 @@ export function registerComputerUseTools(server: McpServer, deps: ComputerUseMcp
     return elements.has(locator.ref) ? undefined : "The element reference was not present in this target observation.";
   }
 
+  // An action that never references a specific observed element (a key press, a hotkey, a
+  // point-based click, window state/frame changes, focus, clipboard, menu invocation, ...)
+  // does not need an exact revision match the way an element ref does: there is no stale
+  // element identity it could silently misfire against. Requiring exact revision equality
+  // for these anyway means any unrelated UI mutation (even one the action itself does not
+  // touch) permanently stales them out, with no rebase path, until the caller re-observes --
+  // confirmed live (2026-12-08, T754): a plain Ctrl+N hotkey kept being refused as
+  // stale-observation purely because Notepad's revision had moved since the last observe,
+  // even though the hotkey never referenced any element in the first place.
+  function isElementAgnosticAction(action: ComputerUseAction): boolean {
+    const locators: (ComputerUseLocator | undefined)[] =
+      action.kind === "click" ? [action.locator]
+      : action.kind === "text" ? [action.locator]
+      : action.kind === "select_text" ? [action.locator]
+      : action.kind === "scroll" ? [action.at]
+      : action.kind === "drag" ? [action.from, action.to]
+      : [];
+    return locators.every((locator) => locator === undefined || locator.kind !== "element");
+  }
+
+  // Still requires the action's previously issued revision to belong to the exact same
+  // task, window identity, view, and mode as the current observation -- only the mutation
+  // epoch itself (which element-agnostic actions do not depend on) is allowed to differ.
+  function rebaseElementAgnosticAction(action: ComputerUseAction, record: TargetRecord): ComputerUseAction | undefined {
+    if (!isElementAgnosticAction(action)) return undefined;
+    const historical = issuedTargetRevisions.get(record.target.targetId)?.find((item) => item.revision === action.targetRevision);
+    if (!historical || historical.taskId !== record.context.taskId || historical.kind !== record.context.kind) return undefined;
+    if (record.context.kind === "desktop" && (historical.view !== record.context.view
+      || historical.mode !== record.context.mode || historical.windowRef !== record.context.windowRef)) return undefined;
+    return { ...action, targetRevision: record.target.revision };
+  }
+
   function rebaseStaleElementAction(action: ComputerUseAction, record: TargetRecord): ComputerUseAction | undefined {
     if (record.context.kind !== "desktop" || record.context.view !== "app") return undefined;
     const locators: ComputerUseLocator[] = action.kind === "click" ? [action.locator]
@@ -2221,7 +2253,7 @@ export function registerComputerUseTools(server: McpServer, deps: ComputerUseMcp
       return refreshStaleTarget(action, identity, record, authToken, timing, "The action target is no longer current.");
     }
     if (record.target.revision !== action.targetRevision) {
-      const rebased = rebaseStaleElementAction(action, record);
+      const rebased = rebaseStaleElementAction(action, record) ?? rebaseElementAgnosticAction(action, record);
       if (!rebased) return refreshStaleTarget(action, identity, record, authToken, timing,
         "The action's control could not be uniquely re-resolved as the same enabled control in the same task, window, and mutation epoch.");
       action = rebased;
