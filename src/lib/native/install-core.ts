@@ -617,8 +617,19 @@ export function isLocalBrokerScheduledTaskOwned(
     // Older M9R task markers hashed the same definition before compatibility
     // was included in the snapshot. Accept that exact recorded definition once
     // so the next normal setup can upgrade it to the explicit Win8 target.
-    return hashLocalBrokerScheduledTaskDefinition(snapshot) === recordedDefinitionHash
-      || hashLegacyLocalBrokerScheduledTaskDefinition(snapshot) === recordedDefinitionHash;
+    if (hashLocalBrokerScheduledTaskDefinition(snapshot) === recordedDefinitionHash
+      || hashLegacyLocalBrokerScheduledTaskDefinition(snapshot) === recordedDefinitionHash) return true;
+    // A mismatched definition hash does not by itself prove external tampering:
+    // confirmed live (2026-12-07) that Get-ScheduledTask can report a cosmetic
+    // field (e.g. Principal.UserId as a resolved account name instead of the
+    // SID originally recorded) differently from how it read at install time,
+    // with the contract check above already tolerant of exactly that kind of
+    // difference. The action hash is the literal command line M9R would run --
+    // narrower and stronger than the definition hash, and untouched by any of
+    // that representational drift. An exact match on it, on top of the already-
+    // passed contract check, is independent proof nothing meaningful changed,
+    // so fall back to it instead of refusing a task that is provably still ours.
+    return Boolean(recordedActionHash) && hashLocalBrokerScheduledTaskAction(action) === recordedActionHash;
   }
   return Boolean(recordedActionHash) && hashLocalBrokerScheduledTaskAction(action) === recordedActionHash;
 }
