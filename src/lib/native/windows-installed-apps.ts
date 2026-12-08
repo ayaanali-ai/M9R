@@ -78,6 +78,18 @@ $ErrorActionPreference = 'Stop'
 function Key([string] $value) { ($value.ToLowerInvariant() -replace '\.exe$', '' -replace '[^\p{L}\p{N}]', '') }
 $queryKey = Key $env:M9R_APP_QUERY_NAME
 function Matches([string] $value) { $queryKey -eq (Key $value) }
+# A caller (an agent's own free-text tool argument, not an M9R-chosen alias)
+# may ask for an app by a short/common name that is an exact key match for a
+# legacy App Paths registry stub but not for Get-StartApps' own longer
+# display name -- e.g. "calc" exactly matches the App Paths subkey calc.exe,
+# but never equals Get-StartApps' own name "Calculator". That silently
+# skipped the packaged lookup entirely and let the identity-less legacy stub
+# win by default (confirmed live: Calculator could never bind as a result).
+# Tolerate the query being a whole-word-boundary prefix of the packaged
+# app's own name for this lookup only; the App Paths loop above stays exact,
+# since registry subkey names are already canonical short exe names and
+# broadening there risks matching an unrelated app instead.
+function PrefixMatches([string] $value) { $queryKey.Length -ge 3 -and (Key $value).StartsWith($queryKey) }
 $found = @()
 foreach ($root in @('HKCU:\Software\Microsoft\Windows\CurrentVersion\App Paths', 'HKLM:\Software\Microsoft\Windows\CurrentVersion\App Paths', 'HKLM:\Software\WOW6432Node\Microsoft\Windows\CurrentVersion\App Paths')) {
   foreach ($key in @(Get-ChildItem -LiteralPath $root -ErrorAction SilentlyContinue)) {
@@ -99,7 +111,7 @@ foreach ($root in @('HKCU:\Software\Microsoft\Windows\CurrentVersion\App Paths',
 # packaged match. Everything else gets the AUMID for free and skips it. The
 # launch path resolves executable identity against this cached inventory
 # before making any existing-window or launch decision.
-$packagedMatches = @(Get-StartApps | Where-Object { (Matches $_.Name) -or ($_.Name -match '^Windows\s+(.+)$' -and (Matches $Matches[1])) })
+$packagedMatches = @(Get-StartApps | Where-Object { (Matches $_.Name) -or (PrefixMatches $_.Name) -or ($_.Name -match '^Windows\s+(.+)$' -and (Matches $Matches[1] -or (PrefixMatches $Matches[1]))) })
 $needsExactIdentity = ($found.Count -gt 0) -or ($packagedMatches.Count -gt 1)
 foreach ($app in $packagedMatches) {
   if ($app.AppID -notmatch '^([^!]+)!([^!]+)$') { continue }
@@ -179,9 +191,22 @@ function selectInstalledApp(name: string, apps: InstalledWindowsApp[]): Installe
     JSON.stringify([app.executable, ...app.args].map((value) => value.toLowerCase())), app,
   ])).values()];
   const packaged = unique.filter((app) => app.appUserModelId);
-  if (packaged.length === 1 && unique.every((app) => app === packaged[0]
-    || (packaged[0].windowExecutablePath && win32.basename(app.executable).toLowerCase() === win32.basename(packaged[0].windowExecutablePath).toLowerCase())
-    || (packaged[0].windowExecutable && win32.basename(app.executable).toLowerCase() === packaged[0].windowExecutable.toLowerCase()))) {
+  // Every candidate here already passed the same name-matching query (the
+  // legacy App Paths/shortcut lookups and the packaged Get-StartApps lookup
+  // each independently filter on the identical query key) -- a lone packaged
+  // match with a resolved renderer (windowExecutable/windowExecutablePath,
+  // proven via the native host's own package-image lookup) is the modern,
+  // exact identity for that name regardless of whether a legacy
+  // compatibility stub's own executable basename happens to differ from the
+  // packaged app's real binary name. Requiring basename equality for this
+  // case silently preferred an identity-less legacy stub over the correct
+  // packaged app whenever the two names genuinely differ (confirmed live:
+  // Calculator's App Paths stub is calc.exe, but its packaged binary is
+  // CalculatorApp.exe, so this never matched and Calculator could never
+  // bind). But a packaged match with NO resolved renderer at all is not yet
+  // proven to be the right app for a generic query name, so that case still
+  // falls through to the ambiguity error below rather than guessing.
+  if (packaged.length === 1 && (packaged[0].windowExecutablePath || packaged[0].windowExecutable)) {
     return packaged[0];
   }
   if (unique.length > 1) {

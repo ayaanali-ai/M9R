@@ -32,6 +32,37 @@ test("still resolves a packaged app when no legacy App Paths stub exists for it"
   assert.deepEqual(app, PACKAGED_NOTEPAD);
 });
 
+test("prefers the packaged app over a legacy stub even when their executable basenames genuinely differ", async () => {
+  // Regression guard for the real bug: Calculator's legacy App Paths stub is
+  // calc.exe, but its packaged binary is CalculatorApp.exe -- no shared
+  // basename at all (unlike Notepad, where both happen to be notepad.exe).
+  // Requiring basename equality to trust the packaged match silently let the
+  // identity-less legacy stub win, so Calculator could never bind a window.
+  const LEGACY_CALC = { executable: "C:\\Windows\\System32\\calc.exe", args: [] as string[] };
+  const PACKAGED_CALC = {
+    executable: "C:\\Windows\\explorer.exe",
+    args: ["shell:AppsFolder\\Microsoft.WindowsCalculator_8wekyb3d8bbwe!App"],
+    windowExecutable: "CalculatorApp.exe",
+    windowExecutablePath: "C:\\Program Files\\WindowsApps\\Microsoft.WindowsCalculator_11.2504.0.0_x64__8wekyb3d8bbwe\\CalculatorApp.exe",
+    appUserModelId: "Microsoft.WindowsCalculator_8wekyb3d8bbwe!App",
+    launchRoute: "packaged" as const,
+  };
+  const app = await discoverInstalledWindowsApp("calc", async () => JSON.stringify([LEGACY_CALC, PACKAGED_CALC]));
+  assert.deepEqual(app, PACKAGED_CALC,
+    "a lone packaged match must win even when the legacy stub's basename does not match the packaged app's own executable name");
+});
+
+test("the packaged-app lookup tolerates a short query name that is a prefix of Get-StartApps' own longer display name", () => {
+  // Regression guard: an agent's own free-text tool argument ("calc") is not
+  // an M9R-chosen alias and will not always equal Get-StartApps' longer
+  // display name ("Calculator") exactly. Without this, the packaged lookup
+  // (the one with the real AppUserModelId) was silently skipped.
+  assert.match(WINDOWS_APP_DISCOVERY_SCRIPT, /function PrefixMatches/,
+    "the packaged-app lookup must tolerate a short query name that prefixes the app's own longer display name");
+  assert.match(WINDOWS_APP_DISCOVERY_SCRIPT, /\$packagedMatches\s*=\s*@\(Get-StartApps\s*\|\s*Where-Object\s*\{[^}]*PrefixMatches/,
+    "the Get-StartApps filter itself must call the prefix-tolerant match, not only the exact one");
+});
+
 test("shortcut discovery preserves an arbitrary app's registered name and exact renderer", async () => {
   const target = { executable: "C:\\Windows\\explorer.exe", args: ["C:\\Shortcuts\\Orchid Canvas.lnk"],
     windowExecutable: "render.exe", windowExecutablePath: "C:\\Installed\\Orchid\\render.exe", registeredNames: ["Orchid Canvas"] };
