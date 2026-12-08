@@ -67,6 +67,23 @@ test("native refs survive token-prefix rotation and revalidate changed control i
   await driver.shutdown();
 }));
 
+test("a stateless Calculator button accepts native activation with null state verification", async () => withRoot(async root => {
+  await registerStage(root);
+  const element = { elementIndex: BigInt(0), elementToken: "walk1:0", role: "Button", depth: 1, label: "Seven",
+    enabled: true, actions: ["invoke"], frame: { x: 120, y: 70, w: 40, h: 20 } };
+  const state = { pid: 4321, windowId: BigInt(windowId), elements: [element], stateVerification: null };
+  setNativeFixture(root, { state });
+  const driver = createCuaStageDriver({ stage: stageDependencies(root),
+    loadSdk: async () => makeSdk({ testRoot: root, calls: [], state }) as never });
+  try {
+    const observation = await driver.readStructure("stage");
+    const proof = await driver.clickElement("stage", observation.elements[0]!.ref);
+    assert.equal(proof.outcome.uiaMechanism, "test-uia");
+    assert.equal(proof.outcome.stateVerification, undefined);
+    assert.equal(nativeFixture(root).calls.filter((call) => call.op === "invokeWindowElement").length, 1);
+  } finally { await driver.shutdown(); }
+}));
+
 test("semantic activation carries state-pattern readback and marks a no-op as a mismatch", async () => withRoot(async root => {
   await registerStage(root);
   const element = { elementIndex: BigInt(0), elementToken: "walk1:0", role: "Button", depth: 1, label: "Expand",
@@ -768,9 +785,9 @@ function stageDependencies(root: string): NonNullable<CuaStageDriverDependencies
         if (canRun && input.action === "setValue" && element?.caret) element.accessibleValue = input.text;
         return canRun
           ? { ok: true, semanticAction: { dispatched: true, mechanism: "test-uia",
-            ...(fixture.state?.stateVerification ? { stateVerification: fixture.state.stateVerification as {
+            ...(fixture.state?.stateVerification !== undefined ? { stateVerification: fixture.state.stateVerification as {
               pattern: string; status: "verified" | "mismatch"; before: unknown; after: unknown;
-            } } : {}),
+            } | null } : {}),
             ...(input.action === "setValue" ? { valueConfirmed: fixture.state?.valueConfirmed !== false } : {}),
             ...(input.action === "scroll" ? { scrollBefore: { horizontal: null, vertical: Number(fixture.state?.scrollBeforePercent ?? 20) },
               scrollAfter: { horizontal: null, vertical: Number(fixture.state?.scrollAfterPercent ?? 25) }, moved: fixture.state?.scrollMoved !== false } : {}) } }

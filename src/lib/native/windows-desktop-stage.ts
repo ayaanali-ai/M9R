@@ -102,7 +102,7 @@ interface NativeStageResponse {
   desktopStructure?: NativeDesktopStructure;
   windowStructure?: NativeWindowStructure;
   semanticAction?: { dispatched: boolean; mechanism?: string; reason?: string; valueConfirmed?: boolean;
-    stateVerification?: { pattern: string; status: "verified" | "mismatch"; before: unknown; after: unknown };
+    stateVerification?: { pattern: string; status: "verified" | "mismatch"; before: unknown; after: unknown } | null;
     read?: boolean; value?: string; truncated?: boolean; redacted?: boolean;
     caret?: { x: number; y: number };
     editPoint?: { x: number; y: number };
@@ -1033,8 +1033,7 @@ export function createWindowsDesktopStageManager(deps: WindowsStageDependencies 
       || (semanticAction.mechanism !== undefined && typeof semanticAction.mechanism !== "string")
       || (semanticAction.reason !== undefined && typeof semanticAction.reason !== "string")
       || (semanticAction.valueConfirmed !== undefined && typeof semanticAction.valueConfirmed !== "boolean")
-      || (semanticAction.stateVerification !== undefined && (!semanticAction.stateVerification
-        || typeof semanticAction.stateVerification.pattern !== "string"
+      || (semanticAction.stateVerification != null && (typeof semanticAction.stateVerification.pattern !== "string"
         || !["verified", "mismatch"].includes(semanticAction.stateVerification.status)
         || !Object.hasOwn(semanticAction.stateVerification, "before") || !Object.hasOwn(semanticAction.stateVerification, "after")))
       || (semanticAction.read !== undefined && typeof semanticAction.read !== "boolean")
@@ -1056,11 +1055,12 @@ export function createWindowsDesktopStageManager(deps: WindowsStageDependencies 
       catch { /* telemetry never reclassifies a dispatched input */ }
     }
     // Native timing stays in the owner diagnostic channel, not provider tool context.
-    const { nativeDispatch: _nativeDispatch, ...resultWithoutNativeTiming } = semanticAction;
+    const { nativeDispatch: _nativeDispatch, stateVerification, ...resultWithoutNativeTiming } = semanticAction;
     // "readValue" cannot change the window's UI; every other action (activate/setValue/scroll)
     // plausibly can, whether or not it reports success -- invalidate either way.
     if (input.action !== "readValue") invalidateWindowStructureCache(pid, windowId);
-    return resultWithoutNativeTiming;
+    // Rust serializes absent state verification as null for stateless controls.
+    return { ...resultWithoutNativeTiming, ...(stateVerification == null ? {} : { stateVerification }) };
   }
 
   async function captureWindow(pid: number, windowId: string): Promise<{ dataUrl: string; width: number; height: number; originX: number; originY: number }> {
