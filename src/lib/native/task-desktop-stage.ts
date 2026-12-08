@@ -707,6 +707,16 @@ export function createTaskDesktopStageService(input: {
   // tear the cursor down after several consecutive failed ticks.
   const cursorAuthFailures = new Map<string, number>();
   const cursorHideFailures = new Map<string, number>();
+  // taskActive() reads live approval/receipt state; a task mid-authorization
+  // between two rapid back-to-back actions can read as momentarily inactive
+  // for a single 250ms tick even though it is still progressing. Confirmed
+  // live (2026-12-08): this flapped the same session's cursor presentation
+  // true/false repeatedly within one task, since the reaper used to tear the
+  // marker down on the very first inactive tick. Require it to stay inactive
+  // for a few consecutive ticks -- the same debounce already used for auth
+  // failures below -- before treating it as really done.
+  const cursorInactiveTicks = new Map<string, number>();
+  const CURSOR_REAP_AFTER_INACTIVE_TICKS = 3;
   const CURSOR_REVOKE_AFTER_FAILURES = 3;
   // Safety net, independent of task state: a task that never reaches a terminal lifecycle (stuck at
   // "acknowledged" forever, say) would otherwise keep its cursor alive indefinitely, since the normal
@@ -2119,6 +2129,7 @@ export function createTaskDesktopStageService(input: {
     cursorPresentationTask.delete(key);
     cursorAuthFailures.delete(key);
     cursorHideFailures.delete(key);
+    cursorInactiveTicks.delete(key);
     return true;
   }
 
@@ -2141,7 +2152,15 @@ export function createTaskDesktopStageService(input: {
         // canceled) would otherwise hold its cursor indefinitely -- taskActive() alone never goes false
         // for it. Force the same cleanup once the cursor has clearly outlived any legitimate task.
         const expired = Date.now() - active.primedAt >= CURSOR_MAX_LIFETIME_MS;
-        if (!taskActive(active.taskId) || expired) {
+        const inactive = !taskActive(active.taskId);
+        if (!inactive) {
+          cursorInactiveTicks.delete(key);
+        } else if (!expired) {
+          const ticks = (cursorInactiveTicks.get(key) ?? 0) + 1;
+          cursorInactiveTicks.set(key, ticks);
+          if (ticks < CURSOR_REAP_AFTER_INACTIVE_TICKS) continue;
+        }
+        if (inactive || expired) {
           ownerWorkPolicy.revokeTask({ agent: active.identity.handle, provider: active.identity.handle,
             sessionId: active.identity.sessionId, taskId: active.taskId });
           // A completed peer turn can temporarily own the marker while its recipient
@@ -2212,6 +2231,7 @@ export function createTaskDesktopStageService(input: {
     activeAgentCursors.clear();
     cursorPresentationTask.clear();
     cursorHideFailures.clear();
+    cursorInactiveTicks.clear();
     observedRegionRevisions.clear();
     observedSurfaceRevisions.clear();
     observedSurfaceMutationRevisions.clear();
