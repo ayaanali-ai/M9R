@@ -58,7 +58,13 @@ export function ownerTurnIntent(text: string): OwnerTurnIntent {
   // "Can you please open..." has "please" AFTER "can you", not before it, so the leading
   // please-strip above never reaches it; strip it again once the "can/could/would/will
   // you" lead-in is gone, or the verb check below never sees "open" at the start (P0-11).
-  const request = body.replace(/^(?:can|could|would|will) you\s+/i, "").replace(/^please\s+/i, "");
+  // Natural requests are often phrased as "I need you to open...", "I want you to go to...",
+  // "I'd like you to..." rather than a bare imperative. Without stripping this lead-in too,
+  // the verb check below never sees the verb at the start and the message falls through to
+  // "conversation", which wraps it in the reply-only owner-conversation instruction -- so a
+  // brand-new, unambiguous work request gets refused as if it were small talk (confirmed live).
+  const request = body.replace(/^(?:can|could|would|will) you\s+/i, "").replace(/^please\s+/i, "")
+    .replace(/^i(?:'d|\s+would)?\s+(?:like|want|need)(?:\s+you)?\s+to\s+/i, "").replace(/^please\s+/i, "");
   // `use` is a common imperative for computer tasks (“use the Calculator
   // window”, “use the existing Chrome tab”). Restricting it to computer /
   // desktop / browser misrouted ordinary app tasks into owner chat, where MCP
