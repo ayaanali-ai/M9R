@@ -98,7 +98,34 @@ fn describe_executable(path: &Path) -> Result<Value, String> {
     Ok(json!({ "fileDescription": description, "productName": product_name, "appUserModelId": app_user_model_id }))
 }
 
-fn packaged_apps_once() -> windows::core::Result<Vec<(String, String, Option<PathBuf>)>> {
+#[derive(Default)]
+struct PackagedAppsScanStats {
+    raw: u32,
+    cast_ok: u32,
+    aumid_present: u32,
+    aumid_valid: u32,
+    named: u32,
+}
+
+// Best-effort forensic trail for the empty-packaged-apps failure (see
+// packaged_apps() below): every manual in-process reproduction of this exact
+// call succeeded, so the only way left to see what the broker's own next
+// background scan actually does internally is to have the shipped binary
+// record it itself. Never let a logging failure affect the real result.
+fn log_packaged_apps_scan(attempt: u32, stats: &PackagedAppsScanStats, outcome: &str) {
+    let Some(home) = std::env::var_os("USERPROFILE") else { return };
+    let path = Path::new(&home).join(".m9r").join("packaged-apps-diagnostic.log");
+    let line = format!(
+        "{{\"at\":\"{:?}\",\"pid\":{},\"attempt\":{attempt},\"raw\":{},\"castOk\":{},\"aumidPresent\":{},\"aumidValid\":{},\"named\":{},\"outcome\":{outcome:?}}}\n",
+        std::time::SystemTime::now(), std::process::id(), stats.raw, stats.cast_ok, stats.aumid_present, stats.aumid_valid, stats.named,
+    );
+    use std::io::Write;
+    if let Ok(mut file) = std::fs::OpenOptions::new().create(true).append(true).open(path) {
+        let _ = file.write_all(line.as_bytes());
+    }
+}
+
+fn packaged_apps_once(stats: &mut PackagedAppsScanStats) -> windows::core::Result<Vec<(String, String, Option<PathBuf>)>> {
     unsafe {
         let folder: IShellItem = SHGetKnownFolderItem(&FOLDERID_AppsFolder, KF_FLAG_DEFAULT, None)?;
         let entries: IEnumShellItems = folder.BindToHandler(None, &BHID_EnumItems)?;
@@ -108,11 +135,16 @@ fn packaged_apps_once() -> windows::core::Result<Vec<(String, String, Option<Pat
             let mut count = 0;
             entries.Next(&mut item, Some(&mut count))?;
             let Some(item) = item[0].take() else { break };
+            stats.raw += 1;
             let Some(shell_item) = item.cast::<IShellItem2>().ok() else { continue };
-            let Some(identity) = shell_item.GetString(&PKEY_AppUserModel_ID).ok()
-                .and_then(|value| owned_string(value).ok())
-                .filter(|value| valid_aumid(value)) else { continue };
+            stats.cast_ok += 1;
+            let aumid_raw = shell_item.GetString(&PKEY_AppUserModel_ID).ok()
+                .and_then(|value| owned_string(value).ok());
+            if aumid_raw.is_some() { stats.aumid_present += 1; }
+            let Some(identity) = aumid_raw.filter(|value| valid_aumid(value)) else { continue };
+            stats.aumid_valid += 1;
             if let Ok(name) = item.GetDisplayName(SIGDN_NORMALDISPLAY).and_then(|value| owned_string(value)) {
+                stats.named += 1;
                 let target = shell_item.GetString(&PKEY_Link_TargetParsingPath).ok()
                     .and_then(|value| owned_string(value).ok()).map(PathBuf::from)
                     .filter(|path| is_executable(path));
@@ -123,29 +155,31 @@ fn packaged_apps_once() -> windows::core::Result<Vec<(String, String, Option<Pat
     }
 }
 
-// Confirmed live: the very first inventory scan after a fresh broker start
-// (right after install, with the system's AppX state-repository service
-// still settling from recent churn) can enumerate the AppsFolder shell
-// namespace successfully -- no COM error -- yet return zero items, while the
-// identical call from an already-warm process reliably returns the full set.
-// A manual, in-process reproduction of this exact code path (same build,
-// same user/session, debug and release, hidden or visible window, empty or
-// full environment) never reproduced an empty result, which narrows this to
-// a cold-start timing race in the OS component rather than a logic bug here.
-// Retry a handful of times with a short pause before accepting "zero" as the
-// real answer, since a genuinely packaged-app-free machine is not something
-// this retry can distinguish from the race -- but on a real machine the
-// race, if it happens at all, resolves within the first retry or two.
+// Confirmed live: the installed-app inventory can enumerate the AppsFolder
+// shell namespace successfully -- no COM error -- yet return zero packaged
+// apps system-wide, while the registry-based App Paths scan in the same
+// call stays healthy. This has now reproduced hours into a broker's uptime,
+// not just immediately after a fresh start, which rules out a quick
+// cold-start race (an earlier fix assumed exactly that and retried 3 times,
+// 250ms apart, but the symptom persisted). Every manual in-process
+// reproduction of this exact call -- same build, same user/session, debug
+// and release, hidden or visible window, empty or full environment --
+// always returned the full set, so whatever differs is specific to how the
+// broker's own long-running process invokes this. Keep the retry (it is
+// cheap and harmless if the race does exist at some timescale) and log each
+// attempt's internal stage counts so the next real failure leaves a forensic
+// trail instead of just "packaged: 0".
 fn packaged_apps() -> windows::core::Result<Vec<(String, String, Option<PathBuf>)>> {
-    let mut last = packaged_apps_once();
-    for _ in 0..3 {
-        match &last {
-            Ok(matches) if matches.is_empty() => {
-                std::thread::sleep(std::time::Duration::from_millis(250));
-                last = packaged_apps_once();
-            }
-            _ => break,
-        }
+    let mut attempt = 0u32;
+    let mut stats = PackagedAppsScanStats::default();
+    let mut last = packaged_apps_once(&mut stats);
+    log_packaged_apps_scan(attempt, &stats, &format!("{:?}", last.as_ref().map(|value| value.len())));
+    while matches!(&last, Ok(matches) if matches.is_empty()) && attempt < 3 {
+        attempt += 1;
+        std::thread::sleep(std::time::Duration::from_millis(250));
+        stats = PackagedAppsScanStats::default();
+        last = packaged_apps_once(&mut stats);
+        log_packaged_apps_scan(attempt, &stats, &format!("{:?}", last.as_ref().map(|value| value.len())));
     }
     last
 }
