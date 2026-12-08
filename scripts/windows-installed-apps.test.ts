@@ -181,3 +181,46 @@ test("native installed-app discovery failure does not invoke PowerShell unless e
     await assert.rejects(inventory.discover("Canvas"), /native enumeration unavailable/);
   } finally { await rm(root, { recursive: true, force: true }); }
 });
+
+test("falls back to PowerShell for packaged identity when native enumeration succeeds but returns zero packaged apps", async () => {
+  // Regression guard for the real, still-unexplained native bug (see
+  // packaged-apps-diagnostic.log): packaged_apps() in installed_apps.rs can
+  // succeed with no COM error yet return zero packaged apps system-wide,
+  // while the registry-based App Paths data in the same call stays healthy.
+  // Before the native rewrite this ran entirely through PowerShell and
+  // worked, so recover packaged identity through that proven path rather
+  // than silently losing it whenever the native scan's packaged list is
+  // empty.
+  const root = await mkdtemp(join(tmpdir(), "m9r-installed-apps-"));
+  const packagedCalculator = {
+    executable: "C:\\Windows\\explorer.exe", args: ["shell:AppsFolder\\Microsoft.WindowsCalculator_8wekyb3d8bbwe!App"],
+    windowExecutable: "CalculatorApp.exe", appUserModelId: "Microsoft.WindowsCalculator_8wekyb3d8bbwe!App",
+    registeredNames: ["Calculator"], launchRoute: "packaged" as const,
+  };
+  let powerShellCalls = 0;
+  try {
+    const inventory = createWindowsInstalledAppInventory({
+      root, nativeHostPath: "native-host.exe", env: {},
+      runNative: async () => JSON.stringify({ version: 1, appPaths: [{ executable: "C:\\Windows\\system32\\calc.exe", args: [] }], packaged: [], shortcuts: [] }),
+      runPowerShell: async () => { powerShellCalls += 1; return JSON.stringify([packagedCalculator]); },
+    });
+    const app = await inventory.discover("calc");
+    assert.equal(powerShellCalls, 1);
+    assert.equal(app?.appUserModelId, packagedCalculator.appUserModelId);
+  } finally { await rm(root, { recursive: true, force: true }); }
+});
+
+test("does not fall back to PowerShell when native packaged apps exist but simply do not match this name", async () => {
+  const root = await mkdtemp(join(tmpdir(), "m9r-installed-apps-"));
+  let powerShellCalls = 0;
+  try {
+    const inventory = createWindowsInstalledAppInventory({
+      root, nativeHostPath: "native-host.exe", env: {},
+      runNative: async () => JSON.stringify({ version: 1, appPaths: [], packaged: [PACKAGED_NOTEPAD], shortcuts: [] }),
+      runPowerShell: async () => { powerShellCalls += 1; return JSON.stringify([]); },
+    });
+    const app = await inventory.discover("some-unrelated-app");
+    assert.equal(app, undefined);
+    assert.equal(powerShellCalls, 0);
+  } finally { await rm(root, { recursive: true, force: true }); }
+});

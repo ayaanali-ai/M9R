@@ -303,6 +303,7 @@ export function createWindowsInstalledAppInventory(options: {
   nativeHostPath: string;
   env?: Record<string, string | undefined>;
   runNative?: NativeInstalledAppCommand;
+  runPowerShell?: PowerShellQuery;
 }) {
   const file = join(options.root, "windows-installed-apps-v1.json");
   const environment = { ...process.env, ...(options.env ?? {}) };
@@ -362,12 +363,12 @@ export function createWindowsInstalledAppInventory(options: {
     return snapshot;
   }
 
-  const runPowerShell: PowerShellQuery = (script, env) => {
+  const runPowerShell: PowerShellQuery = options.runPowerShell ?? ((script, env) => {
     const merged = { ...environment, ...env };
     const values = Object.fromEntries(Object.entries(merged)
       .filter((entry): entry is [string, string] => typeof entry[1] === "string"));
     return powerShell(script, values);
-  };
+  });
 
   return {
     warm,
@@ -380,8 +381,22 @@ export function createWindowsInstalledAppInventory(options: {
       }
       if (!inventory) return fallback && supported ? discoverInstalledWindowsApp(name, runPowerShell) : undefined;
       const key = appNameKey(name);
-      const registered = [...inventory.appPaths.filter((app) => hasName(app, key)),
-        ...inventory.packaged.filter((app) => hasPackagedName(app, key))];
+      let packagedMatches = inventory.packaged.filter((app) => hasPackagedName(app, key));
+      // Confirmed live: the native packaged-app scan (packaged_apps() in
+      // installed_apps.rs) can succeed -- no error -- yet return zero
+      // packaged apps system-wide, while the registry-based App Paths data
+      // in the very same call stays healthy; see packaged-apps-diagnostic.log
+      // for the native-side forensic trail. Before the native rewrite this
+      // ran entirely through PowerShell's Get-StartApps and worked. When the
+      // native scan's own packaged list is empty, ask that proven path for
+      // this one name's packaged identity rather than silently losing it.
+      if (packagedMatches.length === 0 && inventory.packaged.length === 0 && supported) {
+        try {
+          const viaPowerShell = await discoverInstalledWindowsApp(name, runPowerShell);
+          if (viaPowerShell?.appUserModelId) packagedMatches = [viaPowerShell];
+        } catch { /* best effort -- appPaths/shortcuts below still apply */ }
+      }
+      const registered = [...inventory.appPaths.filter((app) => hasName(app, key)), ...packagedMatches];
       return selectInstalledApp(name, registered.length ? registered : inventory.shortcuts.filter((app) => hasName(app, key)));
     },
     async resolveWindowIdentity(executable: string, appUserModelId?: string): Promise<ResolvedWindowIdentity | undefined> {
