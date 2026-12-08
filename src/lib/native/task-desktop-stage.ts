@@ -1888,6 +1888,7 @@ export function createTaskDesktopStageService(input: {
           let noPidWindowIterations = 0;
           let lastIdentityScanAt = 0;
           let lastAmbiguousCandidateCount = 0;
+          let loggedNoMatchDiagnostic = false;
           const tryAttachLaunchedWindow = async (selected: { pid: number; windowId: string }) => {
             try {
               const result = await attachAfterSelection(selected, approved.executable, { launched: true });
@@ -1973,6 +1974,21 @@ export function createTaskDesktopStageService(input: {
                 if (reactivated) {
                   const attached = await tryAttachLaunchedWindow(reactivated);
                   if (attached) return attached;
+                }
+                // The "no existing window" owner-preview branch already logs rejected
+                // candidates on a miss (see the window-match diagnostic above); this launch-
+                // poll path had no equivalent, so a stale AUMID/path mismatch or a window
+                // that genuinely never appears was indistinguishable from "it just hasn't
+                // shown up yet" across the whole 55s budget. Log once, not per attempt.
+                if (!loggedNoMatchDiagnostic) {
+                  loggedNoMatchDiagnostic = true;
+                  console.error(`[window-match] launch-poll no new match for appId=${appId} attempt=${attempt} approved=${JSON.stringify({
+                    executable: approved.executable, windowExecutable: approved.windowExecutable,
+                    windowExecutablePath: approved.windowExecutablePath, appUserModelId: approved.appUserModelId,
+                  })} foreground=${JSON.stringify(fg ?? null)} visible=${JSON.stringify(visible.map((window) => ({
+                    title: window.title, pid: window.pid, processName: window.processName, processPath: window.processPath,
+                    appUserModelId: window.appUserModelId, className: window.className,
+                  })))}`);
                 }
               }
             }
