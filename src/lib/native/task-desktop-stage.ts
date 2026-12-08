@@ -716,7 +716,7 @@ export function createTaskDesktopStageService(input: {
   // for a few consecutive ticks -- the same debounce already used for auth
   // failures below -- before treating it as really done.
   const cursorInactiveTicks = new Map<string, number>();
-  const CURSOR_REAP_AFTER_INACTIVE_TICKS = 3;
+  const CURSOR_REAP_AFTER_INACTIVE_TICKS = 2;
   const CURSOR_REVOKE_AFTER_FAILURES = 3;
   // Safety net, independent of task state: a task that never reaches a terminal lifecycle (stuck at
   // "acknowledged" forever, say) would otherwise keep its cursor alive indefinitely, since the normal
@@ -2153,9 +2153,13 @@ export function createTaskDesktopStageService(input: {
         // for it. Force the same cleanup once the cursor has clearly outlived any legitimate task.
         const expired = Date.now() - active.primedAt >= CURSOR_MAX_LIFETIME_MS;
         const inactive = !taskActive(active.taskId);
+        // A definitive terminal lifecycle state (the task actually finished or
+        // failed) is never the transient approval/receipt blip the debounce
+        // above exists for -- reap it immediately, same as the age backstop.
+        const lifecycleTerminal = ["completed", "failed"].includes(input.store.getTask(active.taskId)?.lifecycle?.state ?? "");
         if (!inactive) {
           cursorInactiveTicks.delete(key);
-        } else if (!expired) {
+        } else if (!expired && !lifecycleTerminal) {
           const ticks = (cursorInactiveTicks.get(key) ?? 0) + 1;
           cursorInactiveTicks.set(key, ticks);
           if (ticks < CURSOR_REAP_AFTER_INACTIVE_TICKS) continue;
