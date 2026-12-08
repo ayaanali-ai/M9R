@@ -464,6 +464,20 @@ export interface TaskLifecycle {
   error?: string;
 }
 
+/**
+ * Pure mirror of task-desktop-stage.ts's taskActive() predicate, extracted so the committed-lifecycle
+ * event source (task-lifecycle-events.ts) can derive task-started/task-ended transitions from exactly
+ * the same "is this task still unfinished" rule every existing cleanup path already agrees on, instead
+ * of a second, independently-drifting definition of "active".
+ */
+export function isTaskLifecycleActive(task: Pick<Task, "resultSummary" | "lifecycle" | "receipt" | "approval" | "delivery">): boolean {
+  return task.resultSummary === undefined
+    && task.lifecycle?.state !== "completed" && task.lifecycle?.state !== "failed"
+    && !["canceled", "failed", "uncertain", "paused"].includes(task.receipt?.state ?? "")
+    && !["pending", "denied", "expired"].includes(task.approval)
+    && task.delivery?.state !== "done";
+}
+
 export interface NewTaskInput {
   from: string;
   to: string;

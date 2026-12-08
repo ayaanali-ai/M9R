@@ -59,6 +59,7 @@ export async function createWorkerLocalStore(root: string, options: {
   let committed: CommittedLocalStoreState | undefined;
   let draft: Draft | undefined;
   let failed: Error | undefined;
+  let mirror: LocalStore | undefined;
   let closing: Promise<void> | undefined;
   let closeId: number | undefined;
   let closeAcknowledged = false;
@@ -112,8 +113,17 @@ export async function createWorkerLocalStore(root: string, options: {
         if (draft.fields.version !== 1) throw new Error("The LocalStore worker sent an invalid snapshot.");
         const state = draft.fields as unknown as StoreState;
         freezeSnapshot(state);
+        // Install the committed snapshot into this broker-side mirror BEFORE any "result" message for
+        // the write that produced it can be processed (those arrive as later worker messages, so they
+        // are necessarily read after this handler returns). Publishing here, synchronously, is what
+        // makes a subscriber's view always current by the time the writer's own promise resolves --
+        // the production-topology constraint from the 2026-12-08 audit §6/§7. The very first
+        // state-commit is this mirror's startup baseline, not a transition: there is no prior
+        // `committed` to diff against, and `mirror` itself does not exist yet at that point.
+        const previous = committed;
         committed = { revision: message.revision, state };
         draft = undefined;
+        if (previous && mirror) mirror.lifecycleEvents.publishCommitted(previous.state.tasks, state.tasks);
       } else if (message.type === "ready") {
         if (!committed || draft) throw new Error("The LocalStore worker marked an incomplete snapshot ready.");
         ready.resolve();
@@ -180,7 +190,7 @@ export async function createWorkerLocalStore(root: string, options: {
   } finally {
     clearTimeout(startupTimer);
   }
-  const mirror = createLocalStore(root, {}, { readCommitted: () => {
+  mirror = createLocalStore(root, {}, { readCommitted: () => {
     if (failed) throw failed;
     if (!committed) throw new Error("The LocalStore worker is closed.");
     return committed;

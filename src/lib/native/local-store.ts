@@ -19,6 +19,7 @@ import { CONNECTION_CLAIM_TTL_MS, MAX_CONNECTION_RECORDS, PROVIDER_SESSION_RECOV
 import { createInitialProviderUpdateState, normalizeProviderUpdateState, type ProviderUpdateState } from "./provider-update-lifecycle-core";
 import { taskContextSchema, type TaskContext } from "./multiplayer-task-context";
 import { createReadOnlySqliteStateReader, createSqliteStateEngine, type SqliteStateEngine } from "./local-store-sqlite";
+import { createTaskLifecycleBus, type TaskLifecycleBus } from "./task-lifecycle-events";
 
 /**
  * Findings I/AD: this is the one place a native cursor/feed color is chosen for an agent handle.
@@ -576,6 +577,12 @@ export function createLocalStore(root: string, deps: LocalStoreDeps = {}, integr
     });
   }
   const sqliteReader = readOnly ? createReadOnlySqliteStateReader(root) : sqliteEngine;
+  // Batch 1 of the 2026-12-08 stale-state audit: one committed-lifecycle event source per store
+  // instance, published synchronously from inside update()/updateSqlite() after each write is
+  // durably committed, never before. A worker-backed mirror's own bus (created by its own
+  // createLocalStore() call inside the broker) is the one subscribers should use in production --
+  // this instance-local bus only ever sees writes made directly through this instance.
+  const lifecycleEvents: TaskLifecycleBus = createTaskLifecycleBus();
 
   // Batch diagnostic timing and include it in the next durable update when
   // one arrives before the timer. A timing-only flush still handles quiet
@@ -1219,6 +1226,12 @@ export function createLocalStore(root: string, deps: LocalStoreDeps = {}, integr
         result: out,
         afterCommit: () => {
           takePendingStageTiming(pendingCount);
+          // Same choke point as the JSON path: after COMMIT, before the outer transactAsync promise
+          // resolves. A worker-backed mirror (commitObserver set) installs its own committed snapshot
+          // from this same persistedState just below -- this instance's own bus only covers writers
+          // going directly through this LocalStore, so a worker-backed mirror must re-derive and
+          // publish on its own copy of state once it installs that snapshot (see local-store-worker.ts).
+          lifecycleEvents.publishCommitted(current.tasks, persistedState.tasks);
           if (commitObserver) {
             try {
               // Match the normalization performed on a SQLite cache miss.
@@ -1298,6 +1311,9 @@ export function createLocalStore(root: string, deps: LocalStoreDeps = {}, integr
       writeFileSync(tmp, serialized, "utf8");
       await renameWithRetry(tmp, statePath, lockWaitMs);
       if (!includesTiming) takePendingStageTiming(pendingCount);
+      // Publish after the rename lands, i.e. after this write is durably committed, and before this
+      // call returns -- a synchronous subscriber always sees the committed state, never a pending one.
+      if (!timingOnly) lifecycleEvents.publishCommitted(current.tasks, state.tasks);
       // Never reuse a pre-write snapshot, even if filesystem timestamps collide.
       cachedState = undefined;
       cachedStateFingerprint = undefined;
@@ -1395,6 +1411,7 @@ export function createLocalStore(root: string, deps: LocalStoreDeps = {}, integr
 
   return {
     root,
+    lifecycleEvents,
     [readCommittedLocalStoreState]: committedSnapshot,
     [prepareLocalStoreWorkerLayout]: prepareWorkerLayout,
 
