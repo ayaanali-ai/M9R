@@ -131,6 +131,12 @@ test("the pill routes exact owner work, live status, and a waiting conversation 
     reconnectedUi.handleExtensionMessage({ type: "ui-command", text: "what is an editor?", requestId: "ask-one", context: {} });
     assert.equal(codex.sent.length, 2);
     assert.equal(store.snapshot().tasks.length, 1);
+    const followUp = '@codex Okay now go ahead and open the notepad go and write "im codex" and note down how many tries it took you to do the whole thing end to end noting down each step and where you struggled.';
+    command(followUp, "work-two");
+    await waitForOwnerTurn(() => codex.sent.length === 3);
+    assert.doesNotMatch(codex.sent[2].prompt, /This is an owner conversation message\. Reply in text\./);
+    assert.match(codex.sent[2].prompt, /latest instruction for M9R task T2/);
+    assert.equal(store.getTask("T2")?.origin, "human_typed");
   } finally {
     for (const gated of connections.values()) gated.release();
     await server?.close();

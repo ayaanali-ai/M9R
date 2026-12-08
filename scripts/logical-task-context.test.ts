@@ -163,6 +163,14 @@ test("basic structured verbs route to work instead of falling through to convers
   assert.equal(ownerTurnIntent("Could you please close this tab"), "work");
 });
 
+test("affirmative lead-ins preserve the intent of the instruction that follows", () => {
+  assert.equal(ownerTurnIntent("@codex Okay now go ahead and open the notepad"), "work");
+  assert.equal(ownerTurnIntent("OK, go ahead and please open Calculator"), "work");
+  assert.equal(ownerTurnIntent("Okay, go ahead: what is an editor?"), "conversation");
+  assert.equal(ownerTurnIntent("Okay, go ahead and use this same window instead."), "steer");
+  assert.equal(ownerTurnIntent("Okay now go ahead"), "conversation");
+});
+
 test("progress watchdog ignores terminal/uncertain receipts and reports only stale in-flight receipts", () => {
   const old = "2026-11-28T20:00:00.000Z";
   const make = (id: string, state: "accepted" | "started" | "uncertain" | "retryable" | "completed", updates: Partial<import("../src/lib/native/inbox-core").Task> = {}) => ({

@@ -49,7 +49,11 @@ export type OwnerTurnIntent = "conversation" | "work" | "steer" | "status";
 
 /** Local routing handles explicit work and control phrases before questions. */
 export function ownerTurnIntent(text: string): OwnerTurnIntent {
-  const body = directiveText(text).replace(/^please\s+/i, "");
+  // An affirmative lead-in can introduce a command or a question.
+  // Remove it before applying the existing intent rules to the instruction.
+  const body = directiveText(text)
+    .replace(/^(?:ok(?:ay)?[\s,]+)?(?:now[\s,]+)?go ahead(?:\s+and\s+|[,:]\s*)/i, "")
+    .replace(/^please\s+/i, "");
   if (/^(?:status(?: update| report)?|progress(?: update| report)?|any (?:updates?|progress)|what(?:'s| is) (?:the )?(?:status|progress)|how(?:'s| is) (?:it|the (?:task|work)) going|(?:are you|is it|is the task) (?:done|finished)(?: yet)?)[.!?\s]*$/i.test(body)) return "status";
   if (isExplicitNewWork(body)) return "work";
   if (/^(?:(?:actually|no|nope|instead)[,\s]*)?(?:who|what|when|where|why|how)\b/i.test(body) && !isLogicalContinuation(body)) return "conversation";
