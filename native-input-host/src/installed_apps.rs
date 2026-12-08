@@ -98,7 +98,7 @@ fn describe_executable(path: &Path) -> Result<Value, String> {
     Ok(json!({ "fileDescription": description, "productName": product_name, "appUserModelId": app_user_model_id }))
 }
 
-fn packaged_apps() -> windows::core::Result<Vec<(String, String, Option<PathBuf>)>> {
+fn packaged_apps_once() -> windows::core::Result<Vec<(String, String, Option<PathBuf>)>> {
     unsafe {
         let folder: IShellItem = SHGetKnownFolderItem(&FOLDERID_AppsFolder, KF_FLAG_DEFAULT, None)?;
         let entries: IEnumShellItems = folder.BindToHandler(None, &BHID_EnumItems)?;
@@ -121,6 +121,33 @@ fn packaged_apps() -> windows::core::Result<Vec<(String, String, Option<PathBuf>
         }
         Ok(matches)
     }
+}
+
+// Confirmed live: the very first inventory scan after a fresh broker start
+// (right after install, with the system's AppX state-repository service
+// still settling from recent churn) can enumerate the AppsFolder shell
+// namespace successfully -- no COM error -- yet return zero items, while the
+// identical call from an already-warm process reliably returns the full set.
+// A manual, in-process reproduction of this exact code path (same build,
+// same user/session, debug and release, hidden or visible window, empty or
+// full environment) never reproduced an empty result, which narrows this to
+// a cold-start timing race in the OS component rather than a logic bug here.
+// Retry a handful of times with a short pause before accepting "zero" as the
+// real answer, since a genuinely packaged-app-free machine is not something
+// this retry can distinguish from the race -- but on a real machine the
+// race, if it happens at all, resolves within the first retry or two.
+fn packaged_apps() -> windows::core::Result<Vec<(String, String, Option<PathBuf>)>> {
+    let mut last = packaged_apps_once();
+    for _ in 0..3 {
+        match &last {
+            Ok(matches) if matches.is_empty() => {
+                std::thread::sleep(std::time::Duration::from_millis(250));
+                last = packaged_apps_once();
+            }
+            _ => break,
+        }
+    }
+    last
 }
 
 fn package_directories(family: &str) -> Vec<PathBuf> {
