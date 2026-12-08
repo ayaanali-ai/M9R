@@ -5,6 +5,19 @@ import { DesktopInputNotDispatchedError } from "./desktop-input-errors";
 import { StageInputNotDispatchedError } from "./stage-errors";
 import { classifyWebActionRisk } from "./risk-core";
 import { resolveSaveAsTarget } from "./stage-save-as";
+import { appendFileSync } from "node:fs";
+import { homedir } from "node:os";
+import { join } from "node:path";
+
+// Temporary diagnostic for the "cursor overlay never moves" demo bug
+// (2026-12-08): confirms which click-dispatch branch (desktopWide vs app)
+// and whether a cursor identity was actually present for the call.
+function logCursorDispatchDiagnostic(detail: Record<string, unknown>): void {
+  try {
+    appendFileSync(join(homedir(), ".m9r", "cursor-dispatch-diagnostic.log"),
+      `${JSON.stringify({ at: new Date().toISOString(), ...detail })}\n`);
+  } catch { /* best-effort diagnostic only */ }
+}
 
 const DESKTOP_OBSERVATION_PARENTS = ["observe", "action", "reconcile", "stale-target", "button-action", "button-precondition", "button-effect-probe", "program-observe", "program-action"] as const;
 export type DesktopObservationParent = typeof DESKTOP_OBSERVATION_PARENTS[number];
@@ -315,6 +328,7 @@ export async function runTaskStageAction(driver: ReturnType<typeof createCuaStag
       ...(action.visualFrameId ? { visualFrameId: action.visualFrameId } : {}),
       ...(allowForegroundEscalation ? { allowForegroundEscalation: true } : {}), ...(signal ? { signal } : {}) };
     if (normalized.confirmFocusForeground === undefined) delete normalized.confirmFocusForeground;
+    logCursorDispatchDiagnostic({ mode, actionView: action.view, popupTargeted, desktopWide, hasIdentity: Boolean(identity), actionDeliveryMode });
     if (popupTargeted) return driver.clickPopup(name, x, y, normalized, identity);
     return desktopWide
       ? driver.clickDesktop(name, x, y, identity, normalized) : driver.click(name, x, y, identity, normalized);

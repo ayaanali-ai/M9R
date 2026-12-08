@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { setTimeout as delay } from "node:timers/promises";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { createHash, randomUUID } from "node:crypto";
@@ -1261,6 +1261,18 @@ export function createCuaStageDriver(deps: CuaStageDriverDependencies = {}) {
 
   function emitTiming(event: CuaStageTimingEvent): void {
     try { deps.onTiming?.(event); } catch { /* diagnostics must never affect desktop control */ }
+  }
+
+  // Temporary diagnostic for the "cursor overlay never moves" demo bug
+  // (2026-12-08): the overlay-presentation call is best-effort and swallows
+  // failures with no timing event when it short-circuits before dispatch
+  // (e.g. no registered presentation for this session), so this logs the
+  // decision point directly rather than relying on cursor-overlay/cursor-position events.
+  function logCursorOverlayDiagnostic(site: string, detail: Record<string, unknown>): void {
+    try {
+      appendFileSync(join(homedir(), ".m9r", "cursor-dispatch-diagnostic.log"),
+        `${JSON.stringify({ at: new Date().toISOString(), site, ...detail })}\n`);
+    } catch { /* best-effort diagnostic only */ }
   }
 
   async function updateM9rCursorOverlay(session: AgentCursorSession | string, x: number, y: number, cue?: "edit" | "click", dragSample?: true): Promise<boolean> {
@@ -2676,6 +2688,8 @@ async function driverInputAction(name: string, args: Record<string, unknown>, fa
       forgetDesktopInputTarget(name, identity);
       const point = await resolveOwnerDesktopPoint(runtime, session, x, y, capture, undefined, false);
       await inspectOwnerDesktop(name, identity);
+      logCursorOverlayDiagnostic("clickDesktop", { session: session.session,
+        hasPresentation: cursorOverlayPresentations.has(session.session), hasOverlayHost: Boolean(cursorOverlayHost) });
       await moveOwnerCursor(session, point);
       await inspectOwnerDesktop(name, identity);
       if (point.shellControl) {
@@ -3076,6 +3090,9 @@ async function driverInputAction(name: string, args: Record<string, unknown>, fa
     return withRegisteredWindow(name, async ({ driver, sdk, session, pid, windowId, visualInputFrame, capture: captureWindow }) => {
       const before = await visualInputFrame(options.visualFrameId);
       if (!validPoint(x, y, before)) throw new DesktopInputNotDispatchedError("Click coordinates must fall inside the current stage window snapshot.");
+      logCursorOverlayDiagnostic("click", { hasCursorIdentity: Boolean(cursorIdentity), session,
+        hasPresentation: cursorOverlayPresentations.has(session), hasOverlayHost: Boolean(cursorOverlayHost),
+        registeredSessionCount: [...agentSessions.values()].filter((candidate) => candidate.session === session).length });
       if (cursorIdentity) await moveAndVerifyCursor({ session, pid, windowId }, x, y, before);
       // A coordinate click means the observed point, not the smallest
       // accessibility rectangle that overlaps it. Overlapping UIA siblings
