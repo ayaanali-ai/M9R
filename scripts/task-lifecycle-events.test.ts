@@ -15,8 +15,13 @@ test("diffCommittedLifecycleEvents derives started/ended/revoked from a before/a
   const base = { id: "t1", seq: 1, from: "you", to: "codex", goal: "g", goalTruncated: false, pointers: [],
     origin: "human_typed" as const, approval: "not_needed" as const, replyDepth: 0, idempotencyKey: "k1", createdAt: "2026-01-01T00:00:00.000Z" };
 
-  // A brand-new active task: task-started.
-  assert.deepEqual(diffCommittedLifecycleEvents([], [{ ...base }]), [{ kind: "task-started", taskId: "t1", attempt: 0 }]);
+  // A brand-new active task: task-created, then task-started, in that order.
+  assert.deepEqual(diffCommittedLifecycleEvents([], [{ ...base }]),
+    [{ kind: "task-created", taskId: "t1" }, { kind: "task-started", taskId: "t1", attempt: 0 }]);
+
+  // A brand-new task still awaiting approval: task-created alone, no task-started yet.
+  assert.deepEqual(diffCommittedLifecycleEvents([], [{ ...base, approval: "pending" as const }]),
+    [{ kind: "task-created", taskId: "t1" }]);
 
   // Same task, now completed: task-ended.
   const before = { ...base };

@@ -1296,6 +1296,17 @@ export function createManagedProviderOwner(deps: ManagedProviderOwnerDeps): Mana
   // task-write call site and is tracked separately.
   const bridgeTimer = setInterval(() => { void bridgeOnce().catch(() => undefined); }, 150);
   bridgeTimer.unref?.();
+  // Batch 4 of the 2026-12-08 stale-state audit: a brand-new agent-initiated candidate message
+  // doesn't have to wait for the next 150ms sample if its target session is already connected and
+  // available right now -- run bridgeOnce() immediately on the committed task-created event. The
+  // 150ms poll stays as the backstop for the case this event cannot cover: a candidate created
+  // while its target connection was busy/paused, which only becomes eligible later when that
+  // connection's own availability changes, not on any task-lifecycle transition.
+  const unsubscribeLifecycleBridge = deps.store.lifecycleEvents?.subscribe({
+    committed(batch) {
+      if (batch.events.some((event) => event.kind === "task-created")) void bridgeOnce().catch(() => undefined);
+    },
+  });
   // retireStaleTasks/reconcileStaleDeliveries previously only ran once, at
   // owner.start() -- fine for the claims-left-behind-by-a-dead-broker case
   // that was their original purpose, but it meant every task created during
@@ -1542,6 +1553,7 @@ export function createManagedProviderOwner(deps: ManagedProviderOwnerDeps): Mana
       halted.value = true;
       clearInterval(bridgeTimer);
       clearInterval(retirementTimer);
+      unsubscribeLifecycleBridge?.();
       shutdownPromise = (async () => {
         // Shutdown is also a task-wide stop boundary. Fence and cancel the
         // durable task before draining provider transports so no late event

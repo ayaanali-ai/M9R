@@ -781,6 +781,51 @@ test("managed peers can deliver pending messages while protected work still requ
   } finally { await owner.shutdown(); rmSync(root, { recursive: true, force: true }); }
 });
 
+test("a fresh already-approved A2A candidate is bridged on the committed task-created event, not after waiting for bridgeOnce's 150ms poll", async () => {
+  // Batch 4 of the 2026-12-08 stale-state audit: bridgeOnce's own code comment says true push
+  // delivery "needs an audit... tracked separately" -- this is that migration's proof. Create the
+  // candidate already-approved (standingRuleApplies) so there is no separate promotion step to
+  // confound the timing measurement; the only thing bridgeOnce should still need to wait for is
+  // nothing at all, since both sessions are already connected when the task commits.
+  const root = mkdtempSync(join(tmpdir(), "m9r-owner-fast-bridge-"));
+  const store = createLocalStore(root);
+  const sessions = new Map<string, string>();
+  const prompts = new Map<string, string[]>();
+  const owner = createManagedProviderOwner({
+    agents: [{ handle: "claude", provider: "claude-code", folder: root }, { handle: "codex", provider: "codex", folder: root }],
+    storeRoot: root, repoRoot: root, brokerPort: 0, store, env: {},
+    createConnection: (profile, context) => {
+      sessions.set(profile.handle, context.sessionId);
+      prompts.set(profile.handle, []);
+      const connection: ManagedProviderConnection = {
+        profile,
+        start: async () => ({ connectionId: profile.connectionId, generation: 1 }),
+        send: async function* (task) { prompts.get(profile.handle)!.push(task.prompt); yield { kind: "accepted" }; yield { kind: "result", text: "Acknowledged.", isError: false }; },
+        interrupt: async () => undefined, cancel: async () => undefined, pause: async () => undefined, resume: async () => undefined,
+        status: () => ({ ...profile, status: "ready", generation: 1 }), readiness: () => ({ healthy: true }),
+        capabilities: () => ({ connectionId: profile.connectionId, provider: profile.provider, generation: 1, models: [], currentModel: null, currentEffort: null }),
+        applyModelSelection: async () => ({ ok: true, applies: "next-turn" }), continuation: () => undefined, drain: async () => undefined, stop: async () => undefined,
+      };
+      return connection;
+    },
+  });
+  try {
+    assert.deepEqual((await owner.start()).failures, []);
+    const startedAt = Date.now();
+    const { task } = await store.addTask({
+      from: "codex", to: "claude", goal: "Already approved by a standing rule.", origin: "agent_initiated",
+      fromSession: sessions.get("codex"), targetSession: sessions.get("claude"), standingRuleApplies: true,
+      idempotencyKey: "fast-bridge-task",
+    });
+    assert.equal(task.approval, "approved", "this fixture must reproduce the exact already-approved shape");
+    await store.setDelivery(task.id, { state: "deferred" });
+    while (!store.getTask(task.id)?.deliveredAt && Date.now() - startedAt < 500) await new Promise((resolve) => setImmediate(resolve));
+    const elapsedMs = Date.now() - startedAt;
+    assert.ok(store.getTask(task.id)?.deliveredAt, "the candidate was never delivered");
+    assert.ok(elapsedMs < 100, `expected the task-created fast path to deliver well under one 150ms poll tick, took ${elapsedMs}ms`);
+  } finally { await owner.shutdown(); rmSync(root, { recursive: true, force: true }); }
+});
+
 test("OpenCode preserves owner config, account and model sources while injecting M9R tool policy", async () => {
   const root = mkdtempSync(join(tmpdir(), "m9r-opencode-home-"));
   const ownerConfig = join(root, "owner-opencode-config");

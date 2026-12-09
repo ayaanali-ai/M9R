@@ -339,6 +339,7 @@ export interface WebLiveSessionsDeps {
     /** Pause only the active provider turn while retaining task and conversation history. */
     pauseTask?(id: string): Promise<unknown>;
     prepareLogicalTaskContext?(id: string, previousId?: string, continuation?: boolean): Promise<Task | undefined>;
+    lifecycleEvents?: import("./local-store").LocalStore["lifecycleEvents"];
     addOwnerConversationTurn?: import("./local-store").LocalStore["addOwnerConversationTurn"];
     setOwnerConversationTurn?: import("./local-store").LocalStore["setOwnerConversationTurn"];
     hasOwnerTurnRequest?: import("./local-store").LocalStore["hasOwnerTurnRequest"];

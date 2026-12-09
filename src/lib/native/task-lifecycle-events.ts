@@ -6,12 +6,21 @@ import { isTaskLifecycleActive } from "./inbox-core";
  * docs/STALE_STATE_SYSTEMIC_AUDIT_2026-12-08.md §6/§9). Replaces ad hoc polling of taskActive()-shaped
  * state with a typed event published synchronously once a mutation is durably committed -- never before.
  *
- * Only task-started/task-ended/authorization-revoked are emitted here. observation-superseded and
- * resource-expired are owned by their own producers (computer-use-mcp.ts's target revisions, the
+ * task-created/task-started/task-ended/authorization-revoked are emitted here. observation-superseded
+ * and resource-expired are owned by their own producers (computer-use-mcp.ts's target revisions, the
  * cursor reaper's own TTL) per §6's "five genuinely different transitions" note -- this bus does not
  * collapse them in.
+ *
+ * task-created vs. task-started: task-created fires exactly once, the instant a task id first exists
+ * in the store, regardless of whether it is immediately active (a "pending" task still exists).
+ * task-started fires only when the task becomes active -- the two can land in the same batch for a
+ * fresh, already-approved task, or task-created can land alone for a task still awaiting approval.
+ * A later approval/delivery change that flips an already-created task active still emits its own
+ * task-started on that later commit; nothing here claims task-created is the only moment a consumer
+ * needs to react to.
  */
 export type CommittedLifecycleEvent =
+  | { kind: "task-created"; taskId: string }
   | { kind: "task-started"; taskId: string; attempt: number }
   | { kind: "task-ended"; taskId: string; attempt: number; reason: "completed" | "failed" | "canceled" | "paused" | "delivered" | "retired" }
   | { kind: "authorization-revoked"; taskId: string; reason: Approval };
@@ -64,6 +73,7 @@ export function diffCommittedLifecycleEvents(before: readonly Task[], after: rea
   const events: CommittedLifecycleEvent[] = [];
   for (const task of after) {
     const prior = beforeById.get(task.id);
+    if (!prior) events.push({ kind: "task-created", taskId: task.id });
     const wasActive = prior ? isTaskLifecycleActive(prior) : false;
     const isActive = isTaskLifecycleActive(task);
     const attempt = attemptOf(task);
