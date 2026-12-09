@@ -36,15 +36,16 @@ test("retired extension browser routes fail explicitly while native desktop tool
   assert.doesNotMatch(server, /WEB_EXTENSION_ROUTE_ENABLED/);
 });
 
-test("background stage app selection documents attach-only behavior", () => {
+test("stage app guidance distinguishes selection and require-existing from background launch", () => {
   const server = readFileSync(resolve("src/lib/native/mcp-server.ts"), "utf8");
   const start = server.indexOf('server.registerTool("m9r_stage_app"');
   const end = server.indexOf('server.registerTool("m9r_stage_action"', start);
   assert.ok(start >= 0 && end > start, "stage app tool registration is present");
   const stageAppTool = server.slice(start, end);
-  assert.match(stageAppTool, /mode=background, operation=launch is attach-only/);
-  assert.match(stageAppTool, /without starting, presenting, or focusing an app/);
-  assert.match(stageAppTool, /refuses when there are zero or multiple matches/);
+  assert.match(stageAppTool, /operation=select[^.]+without launching/);
+  assert.match(stageAppTool, /operation=launch[^.]+reuse an available matching window or start the app when none is available/);
+  assert.match(stageAppTool, /Launch does this in either mode:[^.]+background avoids presenting an existing window/);
+  assert.match(stageAppTool, /existingTargetIntent=require-existing[^.]+forbids starting a process/);
 });
 
 test("semantic append is exposed as a verified background-safe text operation", () => {
