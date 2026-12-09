@@ -4240,6 +4240,15 @@ async function driverInputAction(name: string, args: Record<string, unknown>, fa
       assertNotAbortedBeforeInput(options.signal);
       const selected = await elementByToken(ref, { role: options.expectedRole, label: options.expectedLabel });
       const identityUsable = Boolean(selected?.element.elementToken) && selected?.element.enabled !== false;
+      // Same pre-dispatch cursor move clickElement/scrollElement already do:
+      // show the owner where the agent is about to act before the native
+      // call, not only after. The semantic setValue path below used to skip
+      // this entirely -- the marker never moved for a dispatched-but-not-yet-
+      // confirmed replace, and only jumped on success via showVerifiedEdit.
+      if (identityUsable) {
+        const earlyScreenPoint = elementScreenPoint(selected!.screenRect);
+        if (cursorIdentity && earlyScreenPoint) await moveElementCursorToScreen(session, earlyScreenPoint);
+      }
       if (identityUsable && selected!.nativeElement && typeof manager.invokeWindowElement === "function") {
         const semantic = await invokeWindowElementTimed(pid, windowId.toString(), {
           path: selected!.nativeElement.path,

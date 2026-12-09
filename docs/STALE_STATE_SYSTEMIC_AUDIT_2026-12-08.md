@@ -669,3 +669,26 @@ before/after `captureWindow` call-count assertion (matching the existing pattern
 one redundant `captureWindow` native call per scroll. With the fix, zero. Full repo suite: 3091/3091
 passed.
 
+
+## 20. Batch 6 (fourth entry) — replace_element never moved the M9R cursor to the field
+
+From the "Cursor rendering, positioning and chatter" row of §8's disposition table: "marker stalls,
+points at the wrong control" (the missing-presentation half of that row, not the deferred motion/
+chatter polish half). `click_element` and `scroll_element` both move the M9R cursor overlay to the
+target element's screen point right after resolving the ref, before the native dispatch even runs --
+so the owner sees where the agent is about to act. `replace_element`'s semantic UIA setValue path
+(the one actually used whenever `invokeWindowElement` is available, i.e. essentially every normal
+case) had no such move at all. It only showed a cursor cue after a successful dispatch, via
+`showVerifiedEdit`, and only when the dispatch's own read-back confirmed the value
+(`semantic.valueConfirmed === true`). A dispatched-but-unconfirmed replace -- a real, common outcome,
+not an edge case -- left the cursor marker wherever it last was, silently, for the whole action.
+
+**What it fixes:** `replaceElement` now moves the cursor to the field's screen point immediately
+after the ref resolves and before the semantic dispatch, matching `click_element`/`scroll_element`.
+The existing post-dispatch `showVerifiedEdit` cue is unchanged.
+
+**Proof, reproduce-before/pass-after:** new test `replace_element moves the M9R cursor to the field
+before dispatch, even when the value is not yet confirmed` in `scripts/cua-stage-driver.test.ts`,
+using `state.valueConfirmed: false` to force the unconfirmed case. Stashing the fix and rerunning
+reproduced the bug directly: zero cursor-overlay move calls for the whole action. With the fix, the
+cursor moves as expected. Full repo suite: 3092/3092 passed.

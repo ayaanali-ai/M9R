@@ -344,6 +344,22 @@ test("semantic owner-preview replacement asks for pixels only when requested", a
   assert.equal(nativeFixture(root).calls.filter(call => call.op === "captureWindow").length, 1);
 }));
 
+test("replace_element moves the M9R cursor to the field before dispatch, even when the value is not yet confirmed", async () => withRoot(async (root) => {
+  await registerStage(root);
+  setNativeFixture(root, { responses: { listOwnedPopups: { ok: true, windows: [] } }, state: { elementsComplete: true, valueConfirmed: false,
+    elements: [{ role: "Edit", label: "Search", runtimeId: [17], actions: ["set_value"], frame: { x: 120, y: 70, w: 80, h: 24 } }] } });
+  const points: Array<{ x: number; y: number }> = [];
+  const driver = createCuaStageDriver({ stage: stageDependencies(root),
+    cursorOverlayHost: testCursorOverlayHost(async (point) => { points.push({ x: point.x, y: point.y }); return true; }) });
+  const identity = { handle: "codex", sessionId: "replace-cursor" };
+  await driver.showAgentCursor("stage", identity);
+  const before = await driver.readStructure("stage", identity, true);
+  const result = await driver.replaceElement("stage", before.elements[0]!.ref, "new value", identity);
+  assert.equal(result.outcome.status, "unverified");
+  assert.ok(points.length > 0, "the cursor must move to the field before (or during) a dispatched-but-unconfirmed replace, not stay wherever it was");
+  await driver.shutdown();
+}));
+
 test("app captures expose bounded accessibility targets in screenshot coordinates", async () => withRoot(async (root) => {
   await registerStage(root);
   const state = { pid: 4321, windowId: BigInt(windowId), screenshotFrameValid: true,
