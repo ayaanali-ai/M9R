@@ -546,3 +546,33 @@ drive the real timer fast enough to observe without a real 5-minute wait) reprod
 a claim aged past 60 seconds while still legitimately `"sending"` got fenced to `"uncertain"`. With
 the fix, the same claim stays `"sending"`. Full repo suite: 3081/3081 passed.
 
+## 16. Batch 8 (second entry) — page-notes lock no longer reclaims a live owner by age alone
+
+Landed, not yet released or installed. Found by direct code review on 2026-12-09, same day as the
+first Batch 8 entry's live reproduction, while auditing "Memory, notes and file rollback" per this
+audit's own disposition table: `page-notes-store.ts`'s cross-process lock (each agent runs its own
+MCP server process against the same store root -- see `webMcpServerCommand()` -- so this lock is
+cross-process, not just cross-task) reclaimed a held lock purely by age (`LOCK_STALE_MS = 15_000`),
+the exact mistake `local-store.ts`'s own cross-process lock already explicitly rejects in its own
+comment: "Age is not evidence of a crash. Never remove another writer's lock." A holder merely slow
+(disk I/O contention, or the same CPU-starvation mechanism that produced this batch's first entry)
+rather than dead would have its lock stolen mid-critical-section by a second agent's process, letting
+two processes read-then-append against the same append-only log from stale, non-overlapping snapshots.
+
+**What it fixes:** the lock now records its owning pid (`owner.json` inside the lock directory, same
+shape as `local-store.ts`'s own owner record) and only reclaims a lock whose owner is verifiably dead
+(`process.kill(pid, 0)` throwing `ESRCH`), mirroring `local-store.ts`'s already-established pattern
+for this exact lock type. A lock whose owner cannot be verified (unreadable/missing owner record) is
+no longer treated as permission to steal it -- the caller waits out the bounded `LOCK_WAIT_MS` and
+fails with a "busy" error instead, preserving the lock for inspection, same tradeoff `local-store.ts`
+already made.
+
+**Proof, reproduce-before/pass-after:** two new tests in `scripts/page-notes-store.test.ts` --
+`a lock whose owner process is still alive is never stolen just because it looks old` (fakes an old
+mtime on a lock owned by the test's own live pid; must reject with "busy", never proceed) and
+`a lock whose owner process has actually died is reclaimed and the write proceeds` (owner pid that
+cannot be running; must reclaim and succeed). Reverting to the old age-only check reproduced both
+failures directly: the live-owner lock was wrongly stolen immediately, and the dead-owner lock (too
+fresh to be "stale" by age) was never reclaimed at all, timing out as "busy" instead. With the fix,
+both behave correctly. Full repo suite: 3083/3083 passed.
+

@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -27,6 +27,46 @@ test("page notes survive a new store instance and persist only appended events",
     assert.equal(afterClear.length, 2, "clear adds a tombstone line rather than rewriting the original note");
     assert.equal(afterClear[0], beforeClear[0]);
     assert.equal(value(await createPageNotesStore(root).list("repo")).length, 0);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("a lock whose owner process is still alive is never stolen just because it looks old", async () => {
+  // Several agents each run their own MCP server process against the same root, so this
+  // lock is cross-process, not just cross-task. Confirmed live 2026-12-09 (same day as a
+  // related false "broker restarted" bug) that CPU contention from concurrent agents can
+  // make a holder legitimately slow without it being dead. An age-based reclaim (the old
+  // behavior here) would steal a live holder's lock mid-write; a pid-liveness check must not.
+  const root = mkdtempSync(join(tmpdir(), "m9r-notes-lock-alive-"));
+  try {
+    const lockPath = join(root, "page-notes.lock");
+    mkdirSync(root, { recursive: true });
+    mkdirSync(lockPath);
+    writeFileSync(join(lockPath, "owner.json"), JSON.stringify({ pid: process.pid }), { flag: "wx" });
+    // Fake an old mtime -- this is exactly the "looks stale by age alone" state that must
+    // not be treated as evidence of a crash when the recorded owner pid is still running.
+    const old = new Date(Date.now() - 60_000);
+    utimesSync(lockPath, old, old);
+    const store = createPageNotesStore(root);
+    await assert.rejects(() => store.append({ room: "repo", agent: "codex", text: "should not be written", source: "agent" }),
+      /busy/, "a live owner's lock must be preserved, never stolen by age");
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("a lock whose owner process has actually died is reclaimed and the write proceeds", async () => {
+  const root = mkdtempSync(join(tmpdir(), "m9r-notes-lock-dead-"));
+  try {
+    const lockPath = join(root, "page-notes.lock");
+    mkdirSync(root, { recursive: true });
+    mkdirSync(lockPath);
+    // A pid that is guaranteed not to be running right now.
+    writeFileSync(join(lockPath, "owner.json"), JSON.stringify({ pid: 999_999 }), { flag: "wx" });
+    const store = createPageNotesStore(root);
+    const saved = await store.append({ room: "repo", agent: "codex", text: "recovered after dead owner", source: "agent" });
+    assert.equal(saved.ok, true);
   } finally {
     rmSync(root, { recursive: true, force: true });
   }

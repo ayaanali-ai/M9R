@@ -1,10 +1,9 @@
 /** Append-only local event log for page notes. Clear/archive operations add events; they never rewrite note entries. */
-import { appendFileSync, existsSync, mkdirSync, readFileSync, rmSync, statSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { createPageNotesCore, type PageNoteEvent, type PageNotesCoreOptions } from "./page-notes-core";
 
 const LOCK_WAIT_MS = 3_000;
-const LOCK_STALE_MS = 15_000;
 const sleepAsync = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
 
 export type PageNotesStoreOptions = Omit<PageNotesCoreOptions, "events"> & { maxEventLogBytes?: number };
@@ -29,21 +28,41 @@ export function createPageNotesStore(root: string, options: PageNotesStoreOption
   const lockPath = join(root, "page-notes.lock");
   const maxEventLogBytes = Math.min(MAX_PAGE_NOTES_EVENT_LOG_BYTES, Math.max(1, Math.floor(options.maxEventLogBytes ?? MAX_PAGE_NOTES_EVENT_LOG_BYTES)));
 
+  // Several agents each run their own MCP server process against this same root (see
+  // webMcpServerCommand() / mcp-server.ts), so this lock is cross-process, not just
+  // cross-task. It used to reclaim a lock purely by age (15s) -- the exact mistake
+  // local-store.ts's own cross-process lock explicitly rejects ("Age is not evidence
+  // of a crash. Never remove another writer's lock."): a holder that is merely slow
+  // (disk I/O contention, CPU starvation from other concurrent agents -- the same
+  // mechanism that produced the false "broker restarted" bug fixed the same day as
+  // this comment) would get its lock stolen mid-critical-section by a second process,
+  // corrupting the append-only log's ordering. Fixed the same way local-store.ts
+  // already does it: record the owning pid and only reclaim a lock whose owner is
+  // verifiably dead (process.kill(pid, 0) -> ESRCH), never by age alone.
+  function ownerFilePath(): string { return join(lockPath, "owner.json"); }
+
   async function acquire(): Promise<void> {
     mkdirSync(root, { recursive: true });
     const deadline = Date.now() + LOCK_WAIT_MS;
     for (;;) {
       try {
         mkdirSync(lockPath);
+        writeFileSync(ownerFilePath(), JSON.stringify({ pid: process.pid }), { flag: "wx" });
         return;
       } catch (error) {
         if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
         try {
-          if (Date.now() - statSync(lockPath).mtimeMs > LOCK_STALE_MS) {
-            rmSync(lockPath, { recursive: true, force: true });
-            continue;
+          const owner = JSON.parse(readFileSync(ownerFilePath(), "utf8"));
+          if (Number.isSafeInteger(owner.pid) && owner.pid > 0) {
+            let dead = false;
+            try { process.kill(owner.pid, 0); }
+            catch (probeError) { dead = (probeError as NodeJS.ErrnoException).code === "ESRCH"; }
+            if (dead) {
+              rmSync(lockPath, { recursive: true, force: true });
+              continue;
+            }
           }
-        } catch { /* lock vanished; retry */ }
+        } catch { /* missing/unreadable owner record is not permission to steal the lock */ }
         if (Date.now() > deadline) throw new Error("The M9R page-notes store is busy; try again.");
         await sleepAsync(15);
       }
