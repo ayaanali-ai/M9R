@@ -14,6 +14,7 @@ import type { RequestHandlerExtra } from "@modelcontextprotocol/sdk/shared/proto
 import { ListToolsRequestSchema, type CallToolResult, type ServerNotification, type ServerRequest, type ToolAnnotations } from "@modelcontextprotocol/sdk/types.js";
 import { z } from "zod";
 import { taskCompletionReport, taskCompletionReportSchema } from "./task-completion-contract";
+import { formatA2aThreadText } from "./a2a-thread-format";
 import { readRuntimeBuildIdentity } from "./runtime-build-identity";
 import { handleForProvider, type LocalStore } from "./local-store";
 import { compareTaskDeliveryOrder, inboxMaxAgeMs, isReplyToTask, MAX_AGENT_REPLY_DEPTH, normalizeHandle, renderA2AConversation, renderInboxInjection, renderResultsInjection, type Task } from "./inbox-core";
@@ -1094,14 +1095,17 @@ export function createM9rMcpServer(deps: McpServerDeps): McpServer {
         created = result.created;
       }
       if (deps.web?.notifyMessage && created) {
-        void deps.web.notifyMessage({
-          agent: identity.handle,
-          provider: identity.provider,
-          sessionId: identity.sessionId,
-          to,
-          messageId: taskId,
-          text: goal,
-        }).catch(() => false);
+        const displayText = formatA2aThreadText(goal);
+        if (displayText) {
+          void deps.web.notifyMessage({
+            agent: identity.handle,
+            provider: identity.provider,
+            sessionId: identity.sessionId,
+            to,
+            messageId: taskId,
+            text: displayText,
+          }).catch(() => false);
+        }
       }
       const sentTask = deps.store.getTask?.(taskId);
       const awaitingApproval = sentTask ? sentTask.approval === "pending" : false;
@@ -1159,9 +1163,12 @@ export function createM9rMcpServer(deps: McpServerDeps): McpServer {
       const result = await deps.web.sendA2A(authToken, input);
       if (!result.ok) throw new Error(result.error);
       if (!result.duplicate && deps.web.notifyMessage) {
-        await deps.web.notifyMessage({ agent: identity.handle, provider: identity.provider,
-          sessionId: identity.sessionId, to, messageId: result.message.messageId,
-          text: threadText }).catch(() => false);
+        const displayText = formatA2aThreadText(threadText);
+        if (displayText) {
+          await deps.web.notifyMessage({ agent: identity.handle, provider: identity.provider,
+            sessionId: identity.sessionId, to, messageId: result.message.messageId,
+            text: displayText }).catch(() => false);
+        }
       }
       const receipt = result.delivery;
       const recipientTask = receipt.taskId

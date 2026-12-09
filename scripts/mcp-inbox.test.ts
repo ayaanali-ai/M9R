@@ -1313,10 +1313,29 @@ test("structured teammate messages publish participant-labelled pill activity on
     assert.equal(notices.length, 1);
     assert.equal(notices[0].agent, "claude");
     assert.equal(notices[0].to, "codex");
-    assert.equal(notices[0].text, args.summary);
+    // The owner's thread shows the formatted display line (first sentence only, per
+    // docs/CHATTER_MESSAGE_TEMPLATE_RULES.md), not the raw repeated-line summary verbatim;
+    // the underlying coordination summary (asserted elsewhere) is unaffected by this.
+    assert.equal(notices[0].text, "I'll write the checklist.");
     duplicate = true;
     await t.call("m9r_team_message", args);
     assert.equal(notices.length, 1, "idempotent replay must not add a second conversation bubble");
+  } finally { t.done(); }
+});
+
+test("a raw, log-shaped teammate summary never reaches the owner's thread", async () => {
+  const notices: Array<{ agent: string; to: string; text: string }> = [];
+  const t = await setup({ web: {
+    sendA2A: async (_token, input) => ({ ok: true, duplicate: false,
+      message: { messageId: "message-raw", conversationId: "conversation-raw" },
+      delivery: { state: "queued", taskId: "T101", created: true }, recipientAgentIds: ["codex"] }) as never,
+    notifyMessage: async message => { notices.push(message); return true; },
+  } });
+  try {
+    const args = { token: t.claude, to: "codex", summary: "C:\\RunLeak\\runleak\\src\\lib\\native\\page-notes-store.ts",
+      kind: "delegate", priority: "normal", taskId: "T1", progressFingerprint: "plan-2", progressKind: "observation" };
+    await t.call("m9r_team_message", args);
+    assert.equal(notices.length, 0, "a bare file path must never become a visible thread notice");
   } finally { t.done(); }
 });
 

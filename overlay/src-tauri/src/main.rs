@@ -99,6 +99,7 @@ static OWNER_PIPE_SESSION: OnceLock<Mutex<Option<OwnerPipeSession>>> = OnceLock:
 
 pub(crate) const PILL: &str = "pill";
 const SCREEN_GLOW: &str = "screen-glow";
+const CHATTER: &str = "chatter";
 /// The full-window Clonk-style app, a real OS window (decorations, taskbar entry, resizable) --
 /// unlike the pill, closing it must never shut down the engine or the pill overlay.
 const APP_WINDOW: &str = "app";
@@ -589,6 +590,32 @@ impl Default for ScreenGlowSnapshot {
 
 #[derive(Default)]
 struct ScreenGlowState(Mutex<ScreenGlowSnapshot>);
+
+/// One agent-to-agent chatter line. Built and bounded by the caller (message-template
+/// rules in docs/CHATTER_MESSAGE_TEMPLATE_RULES.md) before it ever reaches here -- this
+/// state only ever presents what it is given, same contract as `pill/src/chatter.ts`.
+#[derive(Clone, Serialize)]
+struct ChatterSnapshot {
+    revision: u64,
+    visible: bool,
+    provider: String,
+    text: String,
+    x: f64,
+    y: f64,
+}
+
+impl Default for ChatterSnapshot {
+    fn default() -> Self {
+        Self { revision: 0, visible: false, provider: "agent".into(), text: String::new(), x: 0.0, y: 0.0 }
+    }
+}
+
+#[derive(Default)]
+struct ChatterState(Mutex<ChatterSnapshot>);
+
+fn valid_chatter_provider(value: &str) -> bool {
+    matches!(value, "claude" | "codex" | "opencode" | "agent")
+}
 
 fn saved_path(app: &AppHandle) -> Option<PathBuf> {
     app.path().app_config_dir().ok().map(|d| d.join("window.json"))
@@ -1404,6 +1431,68 @@ fn set_screen_glow(
     app.emit_to(SCREEN_GLOW, "screen-glow-update", snapshot).map_err(|error| error.to_string())
 }
 
+/// Keep the chatter window on the pill's primary display, click-through, and non-activating --
+/// same contract as `apply_screen_glow_window`. Hidden whenever the pill itself is hidden or a
+/// full-screen app owns that display, so a bubble never appears over something it shouldn't.
+fn apply_chatter_window(app: &AppHandle, desired: &ChatterSnapshot) -> Result<(), String> {
+    let chatter = app.get_webview_window(CHATTER).ok_or("the chatter window is not registered")?;
+    let pill = app.get_webview_window(PILL).ok_or("the pill window is not registered")?;
+    let pill_visible = pill.is_visible().unwrap_or(false);
+    let pill_hwnd = pill.hwnd().map(|handle| handle.0 as isize).unwrap_or(0);
+    if !desired.visible || !pill_visible || fullscreen_app_in_front(pill_hwnd) {
+        chatter.hide().map_err(|error| error.to_string())?;
+        return Ok(());
+    }
+
+    let monitor = pill.primary_monitor().map_err(|error| error.to_string())?
+        .ok_or("Windows did not report the pill's primary monitor")?;
+    let position = monitor.position();
+    let size = monitor.size();
+    chatter.set_position(PhysicalPosition::new(position.x, position.y)).map_err(|error| error.to_string())?;
+    chatter.set_size(PhysicalSize::new(size.width, size.height)).map_err(|error| error.to_string())?;
+    chatter.set_focusable(false).map_err(|error| error.to_string())?;
+    chatter.set_ignore_cursor_events(true).map_err(|error| error.to_string())?;
+    chatter.set_always_on_top(true).map_err(|error| error.to_string())?;
+    chatter.show().map_err(|error| error.to_string())
+}
+
+#[tauri::command]
+fn read_chatter(state: State<'_, ChatterState>) -> Result<ChatterSnapshot, String> {
+    state.0.lock().map(|snapshot| snapshot.clone()).map_err(|error| error.to_string())
+}
+
+/// Shows one agent-to-agent chatter line. `x`/`y` are the speaking agent's own cursor
+/// position in desktop pixels; the presentation layer anchors the bubble relative to
+/// that point itself (`--bx`/`--by` in chatter.css), this call just forwards it.
+#[tauri::command]
+fn set_chatter(
+    app: AppHandle,
+    state: State<'_, ChatterState>,
+    provider: String,
+    text: String,
+    x: f64,
+    y: f64,
+) -> Result<(), String> {
+    if !valid_chatter_provider(&provider) {
+        return Err("Chatter provider must be claude, codex, opencode, or agent.".into());
+    }
+    if text.trim().is_empty() {
+        return Err("Chatter text must not be empty.".into());
+    }
+    let snapshot = {
+        let mut current = state.0.lock().map_err(|error| error.to_string())?;
+        current.revision = current.revision.saturating_add(1);
+        current.visible = true;
+        current.provider = provider;
+        current.text = text.chars().take(160).collect();
+        current.x = x;
+        current.y = y;
+        current.clone()
+    };
+    apply_chatter_window(&app, &snapshot)?;
+    app.emit_to(CHATTER, "chatter-update", snapshot).map_err(|error| error.to_string())
+}
+
 /// Persists the pill's own settings (sound, auto-close delay) beside its saved window
 /// position, so they survive a restart without depending on any provider session.
 #[tauri::command]
@@ -1827,11 +1916,12 @@ fn main() {
                 .build(),
         )
         .manage(ScreenGlowState::default())
+        .manage(ChatterState::default())
         // The canonical pill is broker-state based. Do not expose the old
         // merged-feed, provider-session linking, or compatibility decision
         // commands to the production window; those paths could resurrect
         // historical provider/session state after a restart.
-        .invoke_handler(tauri::generate_handler![resize_pill, read_pill_state, send_message, select_model, set_owner_work_mode, pill_decide, save_memory, dismiss_task, undo_task, reconnect_provider, connect_provider, start_dictation, stop_dictation, log_debug, pill_set_rect, pill_set_focus, pill_renderer_pulse, open_microphone_settings, open_app_window, app_window_action, open_output_reference, save_settings, load_settings, read_screen_glow, set_screen_glow, check_for_update, apply_update])
+        .invoke_handler(tauri::generate_handler![resize_pill, read_pill_state, send_message, select_model, set_owner_work_mode, pill_decide, save_memory, dismiss_task, undo_task, reconnect_provider, connect_provider, start_dictation, stop_dictation, log_debug, pill_set_rect, pill_set_focus, pill_renderer_pulse, open_microphone_settings, open_app_window, app_window_action, open_output_reference, save_settings, load_settings, read_screen_glow, set_screen_glow, check_for_update, apply_update, read_chatter, set_chatter])
         .setup(move |app| {
             // If no pill instance exists, the installer handoff can start this process. Exit
             // before creating the tray, heartbeat, feed watcher, or engine supervisor.
@@ -1845,6 +1935,11 @@ fn main() {
                 let _ = screen_glow.set_focusable(false);
                 let _ = screen_glow.set_ignore_cursor_events(true);
                 let _ = screen_glow.hide();
+            }
+            if let Some(chatter) = app.get_webview_window(CHATTER) {
+                let _ = chatter.set_focusable(false);
+                let _ = chatter.set_ignore_cursor_events(true);
+                let _ = chatter.hide();
             }
             // Never take keyboard focus: clicking the pill must not pull you out of the terminal you were typing in.
             let _ = window.set_focusable(false);

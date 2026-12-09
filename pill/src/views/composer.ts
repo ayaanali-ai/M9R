@@ -5,7 +5,7 @@ import { h, svg, clear } from "./dom";
 import { ICONS } from "./icons";
 import { Sound } from "../core/sound";
 import { createDictation, type Dictation } from "../core/speech";
-import { State, type AgentTask, type ApprovalInfo, type ChatMessage, type DroppedFile, type LinkOffer } from "../core/state";
+import { State, PROVIDER_COLORS, type AgentTask, type ApprovalInfo, type ChatMessage, type DroppedFile, type LinkOffer } from "../core/state";
 import type { SessionRow } from "../core/transport";
 import type { ViewActions, ViewHost } from "./views";
 import { providerLogo } from "./provider";
@@ -131,7 +131,12 @@ function bubble(message: ChatMessage, actions: ViewActions, onHeightChange: () =
   // Replies arrive as "codex: text"; the handle becomes the provider's logo, never raw text in the bubble.
   const from = /^([A-Za-z0-9-]+):\s/.exec(message.content);
   const sender = from ? State.tasks.find((t) => t.name.toLowerCase() === from[1].toLowerCase()) : undefined;
-  const reply = h("div", { class: "bubble", text: from ? message.content.slice(from[0].length) : message.content });
+  // An agent-to-agent hand-off is tinted by the sender's own provider color (same jelly-pill
+  // palette locked for the floating chatter bubble) so it reads as a distinct teammate exchange
+  // at a glance, never mistaken for the owner's own 1:1 conversation with their agent.
+  const isA2a = Boolean(message.to);
+  const reply = h("div", { class: isA2a ? "bubble a2a" : "bubble", text: from ? message.content.slice(from[0].length) : message.content });
+  if (isA2a) reply.style.setProperty("--a2a-color", PROVIDER_COLORS[sender?.provider ?? "agent"]);
   const speaker = sender ? displayName(sender) : message.from ?? from?.[1] ?? "M9R";
   const recipient = message.to ? State.tasks.find((t) => t.name.toLowerCase() === message.to!.toLowerCase()) : undefined;
   const heading = h("span", { class: "conversation-speaker", text: message.to

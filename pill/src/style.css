@@ -2127,6 +2127,19 @@ input[type="range"]::-webkit-slider-thumb {
   color: #ffffff;
 }
 
+/* An agent-to-agent hand-off, set apart from the owner's own conversation by a left
+   accent bar and faint wash in the sending agent's own provider color. */
+.bubble.a2a {
+  background: color-mix(in srgb, var(--a2a-color) 10%, #eceef1);
+  border-left: 3px solid var(--a2a-color);
+  padding-left: 9px;
+}
+.prompt-view .bubble.a2a {
+  background: color-mix(in srgb, var(--a2a-color) 16%, #29292d);
+  border-left: 3px solid var(--a2a-color);
+  padding-left: 9px;
+}
+
 .sent-message {
   min-width: 0;
 }
