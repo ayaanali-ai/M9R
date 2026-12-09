@@ -3540,10 +3540,24 @@ async function driverInputAction(name: string, args: Record<string, unknown>, fa
     // the exact path we typed. Check that alternate path too, or persistence
     // never gets confirmed for an extension-less save.
     const altPath = /\.[^\\/.]+$/.test(target.fileName) ? undefined : win32.join(target.directory, `${target.fileName}.txt`);
-    const statTargetOrAlt = (): ReturnType<typeof statOrMissing> => statOrMissing(target.path) ?? (altPath ? statOrMissing(altPath) : undefined);
-    const beforeStat = statTargetOrAlt();
+    // Report whichever path actually resolved. Notepad (and other apps using the common "Save as
+    // type: Text Documents (*.txt)" dialog) silently appends ".txt" to an extensionless filename,
+    // so when only altPath stats successfully, the file landed there -- the evidence must say so,
+    // not keep claiming the originally requested extensionless path (confirmed: the result used to
+    // report `path: target.path` unconditionally, even when that exact path never existed on disk).
+    const statTargetOrAlt = (): { stat: NonNullable<ReturnType<typeof statOrMissing>>; path: string } | undefined => {
+      const onTarget = statOrMissing(target.path);
+      if (onTarget) return { stat: onTarget, path: target.path };
+      const onAlt = altPath ? statOrMissing(altPath) : undefined;
+      return onAlt ? { stat: onAlt, path: altPath! } : undefined;
+    };
+    const beforeResolved = statTargetOrAlt();
+    const beforeStat = beforeResolved?.stat;
     const beforeVersion = beforeStat ? { size: beforeStat.size, mtimeMs: beforeStat.mtimeMs, ctimeMs: beforeStat.ctimeMs } : undefined;
     const baseEvidence = { path: target.path, directory: target.directory, fileName: target.fileName };
+    const evidenceFor = (resolved: ReturnType<typeof statTargetOrAlt>) => resolved && resolved.path !== target.path
+      ? { path: resolved.path, directory: target.directory, fileName: win32.basename(resolved.path) }
+      : baseEvidence;
     return withRegisteredPopup(name, async ({ pid, parentWindowId, popupWindowId, capture }) => {
       const before = await capture();
       const inspect = async (windowId: bigint) => manager.windowStructure(pid, windowId.toString(), { maxElements: 4096, maxDepth: 64 });
@@ -3570,7 +3584,7 @@ async function driverInputAction(name: string, args: Record<string, unknown>, fa
       if (beforeStat && !options.replaceExisting) {
         return { capture: before, captureScope: "popup" as const, outcome: { status: "partial" as const,
           summary: "The exact destination file already exists. It was preserved because replacement was not authorized." },
-          saveAs: { ...baseEvidence, persisted: false, sizeBytes: String(beforeStat.size) } };
+          saveAs: { ...evidenceFor(beforeResolved), persisted: false, sizeBytes: String(beforeStat.size) } };
       }
       let existingDirectory: ReturnType<typeof statSync> | undefined;
       try { existingDirectory = statOrMissing(target.directory); }
@@ -3691,7 +3705,7 @@ async function driverInputAction(name: string, args: Record<string, unknown>, fa
       let conflictHandled = false;
       let handledConflictWindowId: bigint | undefined;
       let latestPopups: Awaited<ReturnType<typeof inspectOwnedPopups>> = [];
-      let targetStat: ReturnType<typeof statSync> | undefined;
+      let targetResolved: ReturnType<typeof statTargetOrAlt>;
       for (let attempt = 0; attempt < 20; attempt++) {
         options.signal?.throwIfAborted();
         latestPopups = await inspectOwnedPopups();
@@ -3740,12 +3754,13 @@ async function driverInputAction(name: string, args: Record<string, unknown>, fa
               saveAs: { ...baseEvidence, persisted: false, ...(beforeStat ? { sizeBytes: String(beforeStat.size) } : {}), ...(directoryCreated ? { directoryCreated } : {}) } };
           }
         }
-        try { targetStat = statTargetOrAlt(); }
+        try { targetResolved = statTargetOrAlt(); }
         catch {
           // The file may have been written, but inaccessible metadata is not
           // persistence proof. Keep observing until the bounded wait ends.
-          targetStat = undefined;
+          targetResolved = undefined;
         }
+        const targetStat = targetResolved?.stat;
         const originalDialogOpen = latestPopups.some((popup) => popup.windowId === popupWindowId);
         // Once an overwrite conflict prompt was actually confirmed through
         // the UI, the replace is already proven by that explicit dispatch --
@@ -3764,6 +3779,7 @@ async function driverInputAction(name: string, args: Record<string, unknown>, fa
           && !latestPopups.some((popup) => popup.windowId !== popupWindowId && popup.structure === undefined)) break;
         await delay(100);
       }
+      const targetStat = targetResolved?.stat;
       const originalDialogOpen = latestPopups.some((popup) => popup.windowId === popupWindowId);
       const sameVersion = Boolean(beforeVersion && targetStat
         && beforeVersion.size === targetStat.size
@@ -3783,7 +3799,7 @@ async function driverInputAction(name: string, args: Record<string, unknown>, fa
       }
       if (beforeVersion && persisted) outcome.summary = `The exact requested file path was updated${conflictHandled ? " after an explicitly authorized overwrite prompt" : " under the explicit replacement authorization"}, and the owned Save As dialog closed. Reopen and inspect the saved output before reporting the task complete.`;
       const result = await captureAfterPopupDispatch(name, before, outcome);
-      return { ...result, saveAs: { ...baseEvidence, persisted, ...(targetStat ? { sizeBytes: String(targetStat.size) } : {}), ...(directoryCreated ? { directoryCreated } : {}) } };
+      return { ...result, saveAs: { ...evidenceFor(persisted ? targetResolved : undefined), persisted, ...(targetStat ? { sizeBytes: String(targetStat.size) } : {}), ...(directoryCreated ? { directoryCreated } : {}) } };
     });
   }
 

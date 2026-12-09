@@ -611,8 +611,36 @@ their `ref` through unchanged. Full repo suite: 3090/3090 passed.
 first computer-action envelope was invalid") was not independently reproduced or root-caused in this
 entry -- the available trace does not pin down the exact malformed shape beyond "invalid envelope,"
 and inventing a plausible-sounding cause here would be exactly the kind of looks-fixed-but-isn't gap
-this audit exists to stop. Flagged for a follow-up Batch 6 entry once a reproducible payload is
-available. The remaining Batch 6 families (native observation quality/geometry, text delivery/focus
-semantics, save-dialog verification, action evidence/false-completion, legacy browser routing,
-approval/action policy scope) are also not yet started.
+this audit exists to stop. The original `~/.m9r/mcp-calls.log` entries have since rotated past that
+window, so this specific incident's exact payload cannot be recovered; flagged for a follow-up Batch
+6 entry only if a reproducible payload resurfaces. The remaining Batch 6 families (native observation
+quality/geometry, text delivery/focus semantics, action evidence/false-completion, legacy browser
+routing, approval/action policy scope) are also not yet started.
+
+## 18. Batch 6 (second entry) — Save As evidence reported the wrong path when the app silently appended an extension
+
+Landed, not yet released or installed. From the "Save dialogs and artifact verification" family
+(row 370 of §8's disposition table: "Verify selected document, saved path and final content before
+completion"). `cua-stage-driver.ts`'s `saveAs()` already had thorough handling for the case where
+Notepad (and the common Windows Save As dialog with "Save as type: Text Documents (*.txt)") silently
+appends ".txt" to an extensionless requested filename -- it already checked both the requested path
+and the `.txt`-appended alternate path (`altPath`) when confirming persistence. But the evidence it
+returned on every code path, including the final success path, unconditionally reported
+`path: target.path` -- the originally *requested* path -- even when that exact path never existed on
+disk and only the alt path did. A caller trusting the tool's own result (`m9r_stage_action`'s
+description: "Its result proves exact-path persistence only") would be told the file exists at a
+path that was never written, while the real file sits one character away at a path the result never
+mentions.
+
+**What it fixes:** `statTargetOrAlt()` now returns which of the two paths actually resolved, not just
+whether one did. The final evidence (and the earlier "destination already exists, preserved" partial
+return) now reports whichever path's stat actually matched -- the alt `.txt` path when that's the one
+on disk, the originally requested path otherwise. No change to the persistence-confirmation logic
+itself, only to what the result honestly claims was persisted.
+
+**Proof, reproduce-before/pass-after:** new test `generic Save As reports the path the file actually
+landed at when the app silently appends an extension` in `scripts/cua-stage-driver.test.ts`. Stashing
+the fix and rerunning reproduced the bug directly: the result claimed `path: ".../notes/house"` (the
+requested, nonexistent path) while the real file was at `.../notes/house.txt`. With the fix, the
+result correctly reports the `.txt` path and filename. Full repo suite: 3091/3091 passed.
 

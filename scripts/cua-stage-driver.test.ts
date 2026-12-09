@@ -2773,6 +2773,51 @@ test("generic Save As creates only the requested parent folder and verifies the 
   await driver.shutdown();
 }));
 
+test("generic Save As reports the path the file actually landed at when the app silently appends an extension", async () => withRoot(async root => {
+  // Notepad's common "Save as type: Text Documents (*.txt)" dialog silently appends ".txt" to an
+  // extensionless requested filename, so the file that lands on disk differs from the exact path
+  // requested. Before this fix, the result always reported the originally requested (nonexistent)
+  // path regardless of which file actually existed on disk.
+  await registerStage(root);
+  const requested = join(root, "notes", "house");
+  const actual = join(root, "notes", "house.txt");
+  const popup = { pid: 4321, windowId: "1234" };
+  const noPopups = { ok: true, windows: [] };
+  const elements = [
+    { role: "Edit", label: "File name:", className: "Edit", automationId: "NameField", enabled: true,
+      actions: ["set_value"], rect: { x: 320, y: 250, width: 220, height: 24 } },
+    { role: "Button", label: "&Save", className: "Button", automationId: "1", enabled: true,
+      actions: ["invoke"], rect: { x: 500, y: 550, width: 80, height: 28 } },
+  ];
+  setNativeFixture(root, {
+    windows: [
+      { pid: 4321, windowId: BigInt(windowId), title: "Notepad", appName: "notepad.exe", bounds: { x: 100, y: 50, width: 600, height: 400 }, isOnScreen: true },
+      { pid: 4321, windowId: BigInt(popup.windowId), title: "Save As", appName: "notepad.exe", bounds: { x: 300, y: 200, width: 600, height: 400 }, isOnScreen: true },
+    ],
+    state: { elements, elementsComplete: true, windowBounds: { x: 100, y: 50, width: 600, height: 400 } },
+    responseSequences: { listOwnedPopups: [
+      { ok: true, windows: [popup] }, { ok: true, windows: [popup] }, { ok: true, windows: [popup] },
+      noPopups, noPopups, noPopups,
+    ] },
+  });
+  const base = stageDependencies(root);
+  const deps = { ...base, invokeNative: async (request: Record<string, unknown>) => {
+    const response = await base.invokeNative!(request);
+    if (request.op === "invokeWindowElement" && request.action === "activate" && request.expectedLabel === "&Save") {
+      mkdirSync(join(root, "notes"), { recursive: true });
+      writeFileSync(actual, "typed-notes", { flag: "wx" });
+    }
+    return response;
+  } };
+  const driver = createCuaStageDriver({ stage: deps, loadSdk: async () => makeSdk({ testRoot: root, state: nativeFixture(root).state, calls: [] }) as never });
+  const result = await driver.saveAs("stage", requested, { createParentDirectories: true });
+  assert.equal(result.saveAs?.persisted, true, JSON.stringify(result.outcome));
+  assert.equal(result.saveAs?.path, actual, "must report the path the file actually landed at, not the requested extensionless path");
+  assert.equal(result.saveAs?.fileName, "house.txt");
+  assert.equal(readFileSync(actual, "utf8"), "typed-notes");
+  await driver.shutdown();
+}));
+
 test("generic Save As does not activate Save when the filename field fails exact value readback", async () => withRoot(async root => {
   await registerStage(root);
   const target = join(root, "folder", "requested.txt");
