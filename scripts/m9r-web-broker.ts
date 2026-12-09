@@ -42,6 +42,7 @@ import { createMultiplayerDispatchFence } from "@/lib/native/multiplayer-dispatc
 import { createMultiplayerInboxDelivery } from "@/lib/native/multiplayer-inbox-delivery";
 import { createMultiplayerRuntime, sharedBroadcastRoot } from "@/lib/native/multiplayer-runtime";
 import { subscribeA2ACursorChatter } from "@/lib/native/multiplayer-cursor-chatter";
+import { formatA2aThreadText } from "@/lib/native/a2a-thread-format";
 import type { MultiplayerRoster } from "@/lib/native/multiplayer-contract";
 import { clearDesktopPillState, writeDesktopPillState } from "@/lib/native/desktop-pill-state";
 import { readRuntimeBuildIdentity } from "@/lib/native/runtime-build-identity";
@@ -250,7 +251,18 @@ async function main(): Promise<void> {
   const stopCursorChatter = subscribeA2ACursorChatter({
     multiplayer,
     roster: multiplayerRoster,
-    sayAgentCursor: (fromHandle, toHandle, summary, taskId) => taskStages.sayAgentCursor(fromHandle, toHandle, summary, taskId),
+    sayAgentCursor: (fromHandle, toHandle, summary, taskId) => {
+      // The M9R presentation window only ever gets a position this process actually
+      // confirmed a cursor at; absent means no real anchor exists right now, and the
+      // caller (web-ui-bridge) simply has nothing new to show rather than a guess.
+      const position = taskStages.cursorPositionFor(fromHandle, taskId);
+      if (position) {
+        const displayText = formatA2aThreadText(summary);
+        const provider = multiplayerRoster.agents.find((agent) => (agent.handle ?? agent.agentId) === fromHandle)?.provider ?? "agent";
+        if (displayText) ui.setChatter({ provider, text: displayText, x: position.x, y: position.y });
+      }
+      return taskStages.sayAgentCursor(fromHandle, toHandle, summary, taskId);
+    },
   });
   const pillActionIo = (output: string[], errors: string[]): ApprovalIo => ({
     env: { ...process.env, M9R_SEND_AS_HUMAN: "1" },

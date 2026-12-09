@@ -919,6 +919,18 @@ export function createTaskDesktopStageService(input: {
     catch { return false; }
   }
 
+  /** Last confirmed on-screen point for a handle's active cursor, for the M9R presentation
+   * layer to anchor a chatter bubble to; undefined whenever no cursor is actually showing --
+   * never a guessed or stale position. */
+  function cursorPositionFor(handle: string, taskId?: string): { x: number; y: number } | undefined {
+    const identity = uniqueActiveCursorIdentity(activeAgentCursors.values(), handle, taskActive, taskId);
+    if (!identity) return undefined;
+    const driverWithPosition = driver as ReturnType<typeof createCuaStageDriver> & {
+      cursorPosition?: (cursorIdentity: CuaAgentCursorIdentity) => { x: number; y: number } | undefined;
+    };
+    return typeof driverWithPosition.cursorPosition === "function" ? driverWithPosition.cursorPosition(identity) : undefined;
+  }
+
   async function ensureCursorPrimed(stageName: string, identity: CuaAgentCursorIdentity, taskId: string): Promise<void> {
     const showAgentCursor = (driver as ReturnType<typeof createCuaStageDriver> & {
       showAgentCursor?: (stageName: string, cursorIdentity: CuaAgentCursorIdentity) => Promise<unknown>;
@@ -2308,5 +2320,5 @@ export function createTaskDesktopStageService(input: {
     }
   }
 
-  return { prepare, primeCursor, primeCursorForOwner, act, launch, closeApp, sayAgentCursor, close, hasObservedWindow, isWindowGone, inputStreamSnapshot: inputStreams.snapshot };
+  return { prepare, primeCursor, primeCursorForOwner, act, launch, closeApp, sayAgentCursor, cursorPositionFor, close, hasObservedWindow, isWindowGone, inputStreamSnapshot: inputStreams.snapshot };
 }

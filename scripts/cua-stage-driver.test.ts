@@ -1692,6 +1692,29 @@ test("concurrently active agent cursors never receive visually similar colors", 
   for (const identity of identities) await driver.closeAgentCursor(identity);
 }));
 
+test("cursorPosition reports the last confirmed on-screen point, and nothing until a draw has actually succeeded", async () => withRoot(async (root) => {
+  await registerStage(root);
+  let allowDraw = false;
+  const driver = createCuaStageDriver({ stage: stageDependencies(root),
+    cursorOverlayHost: testCursorOverlayHost(async () => allowDraw),
+  });
+  const identity = { handle: "codex", sessionId: "cursor-position-session" };
+  await driver.showAgentCursor("stage", identity);
+  assert.equal(await driver.cursorPosition(identity), undefined, "no move has drawn yet");
+  await assert.rejects(() => driver.moveCursor("stage", 11, 22, identity));
+  assert.equal(await driver.cursorPosition(identity), undefined, "a draw that failed to show must not leave a stale position behind");
+  allowDraw = true;
+  const drawn: Array<{ x: number; y: number }> = [];
+  const confirming = createCuaStageDriver({ stage: stageDependencies(root),
+    cursorOverlayHost: testCursorOverlayHost(async (point) => { drawn.push({ x: point.x, y: point.y }); return true; }),
+  });
+  await confirming.showAgentCursor("stage", identity);
+  await confirming.moveCursor("stage", 33, 44, identity);
+  assert.deepEqual(await confirming.cursorPosition(identity), drawn[0], "position matches whatever screen point was actually confirmed on screen");
+  await confirming.closeAgentCursor(identity);
+  await driver.closeAgentCursor(identity);
+}));
+
 test("keeps an M9R cursor visible across repeated task preparation without an idle session expiry", async () => withRoot(async (root) => {
   await registerStage(root);
   let at = new Date("2026-11-05T12:00:00.000Z");

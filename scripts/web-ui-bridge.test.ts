@@ -382,3 +382,12 @@ test("a failed or unavailable memory save is reported, and an empty or oversized
   guarded.handleExtensionMessage({ type: "ui-save-note", text: "x".repeat(2_001) });
   assert.deepEqual(spy, []);
 });
+
+test("setChatter republishes state with an incrementing revision each call", () => {
+  const { ui } = bridgeWith();
+  assert.equal(ui.snapshot().chatter, undefined, "no chatter line exists until the first real message");
+  ui.setChatter({ provider: "codex", text: "On it.", x: 10, y: 20 });
+  assert.deepEqual(ui.snapshot().chatter, { revision: 1, provider: "codex", text: "On it.", x: 10, y: 20 });
+  ui.setChatter({ provider: "claude", text: "Found it.", x: 30, y: 40 });
+  assert.deepEqual(ui.snapshot().chatter, { revision: 2, provider: "claude", text: "Found it.", x: 30, y: 40 });
+});

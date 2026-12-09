@@ -64,6 +64,10 @@ export interface PillSnapshot {
   usage?: PillUsage[];
   /** What the OS says is playing, when the host can read it; null when nothing is. */
   media?: PillMedia | null;
+  /** One agent-to-agent chatter line, already formatted and anchored to a real cursor
+   * position; the desktop shell forwards a new revision to the chatter window and never
+   * re-shows a revision already presented. */
+  chatter?: { revision: number; provider: Provider; text: string; x: number; y: number };
 }
 
 /** A message that could not be delivered, with the details needed to pick a session to link and try again. */

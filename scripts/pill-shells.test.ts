@@ -192,6 +192,38 @@ test("desktop state uses one startup read and no periodic polling", async () => 
   }
 });
 
+test("a new chatter revision is forwarded to the chatter window once, and never re-sent for a revision already shown", async () => {
+  const setChatterCalls: Array<Record<string, unknown>> = [];
+  const handlers = new Map<string, (event: { payload?: string }) => void>();
+  const eventListen = ((event: string, handler: (event: { payload?: string }) => void) => {
+    handlers.set(event, handler);
+    return Promise.resolve(() => { handlers.delete(event); });
+  }) as never;
+  // A distinct `note` keeps each payload's raw JSON different so the transport's own
+  // whole-state dedup never short-circuits before the chatter-revision check runs.
+  const stateWith = (note: string, chatter?: Record<string, unknown>) =>
+    JSON.stringify({ agents: [], thread: [], approvals: [], note, ...(chatter ? { chatter } : {}) });
+  const transport = createDesktopTransport(async (command, args) => {
+    if (command === "read_pill_state") return stateWith("start");
+    if (command === "set_chatter") setChatterCalls.push(args ?? {});
+    return "";
+  }, eventListen);
+  const stop = transport.subscribe(() => {});
+  await new Promise((resolve) => setTimeout(resolve, 30));
+  const first = { revision: 1, provider: "codex", text: "On it.", x: 10, y: 20 };
+  handlers.get("pill-state")?.({ payload: stateWith("a", first) });
+  handlers.get("pill-state")?.({ payload: stateWith("b", first) });
+  await new Promise((resolve) => setTimeout(resolve, 10));
+  assert.equal(setChatterCalls.length, 1, "the same revision must never be re-presented, even inside a changed state payload");
+  assert.deepEqual(setChatterCalls[0], { provider: "codex", text: "On it.", x: 10, y: 20 });
+  const second = { revision: 2, provider: "claude", text: "Found it.", x: 30, y: 40 };
+  handlers.get("pill-state")?.({ payload: stateWith("c", second) });
+  await new Promise((resolve) => setTimeout(resolve, 10));
+  stop?.();
+  assert.equal(setChatterCalls.length, 2, "a genuinely new revision is still forwarded");
+  assert.deepEqual(setChatterCalls[1], { provider: "claude", text: "Found it.", x: 30, y: 40 });
+});
+
 test("undeliverable messages stay out of the live thread", () => {
   const snap = fromFeed({
     needsYou: [
@@ -263,6 +295,17 @@ test("desktop dictation uses the native Ctrl+Alt speech path and keeps settings 
 test("the desktop shell carries the desktop-pill flag", () => {
   assert.equal(fromUiState({ agents: [], desktopPill: true }).desktopPill, true);
   assert.equal("desktopPill" in fromUiState({ agents: [] }), false);
+});
+
+test("a valid chatter line reaches the snapshot with its provider, text, and position intact", () => {
+  const snap = fromUiState({ agents: [], chatter: { revision: 3, provider: "codex", text: "On it.", x: 420, y: 160 } });
+  assert.deepEqual(snap.chatter, { revision: 3, provider: "codex", text: "On it.", x: 420, y: 160 });
+});
+
+test("a chatter line missing a required field is dropped entirely, never shown with a guessed value", () => {
+  assert.equal("chatter" in fromUiState({ agents: [], chatter: { revision: 1, provider: "codex", text: "hi" } }), false);
+  assert.equal("chatter" in fromUiState({ agents: [], chatter: { revision: 1, text: "hi", x: 1, y: 1 } }), false);
+  assert.equal("chatter" in fromUiState({ agents: [] }), false);
 });
 
 test("the desktop pill shows what a working terminal agent is doing, and never an empty ticker while it works", () => {

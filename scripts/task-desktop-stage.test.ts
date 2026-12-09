@@ -130,6 +130,7 @@ async function fixture(control = false, resolveStageAppForTest?: (root: string, 
   const presentedWindows: Array<{ pid: number; windowId: string }> = [];
   const cursorEvents: string[] = [];
   const sayEvents: Array<{ from: string; to: string; text: string }> = [];
+  let fakeCursorPosition: { x: number; y: number } | undefined;
   let visibleWindows: TestVisibleWindow[] = [];
   const previewCapture = { dataUrl: "data:image/png;base64,eA==", width: 1280, height: 720, capturedAt: new Date(0).toISOString() };
   const driver = {
@@ -146,6 +147,7 @@ async function fixture(control = false, resolveStageAppForTest?: (root: string, 
       sayEvents.push({ from: sender.handle, to: recipient.handle, text });
       return true;
     },
+    cursorPosition: () => fakeCursorPosition,
     shutdown: async () => undefined,
   } as unknown as ReturnType<typeof createCuaStageDriver>;
   const mutationFence = fenced ? createMultiplayerDispatchFence({ store }) : undefined;
@@ -191,6 +193,7 @@ async function fixture(control = false, resolveStageAppForTest?: (root: string, 
     ...(cursorMaxLifetimeMsForTest !== undefined ? { cursorMaxLifetimeMsForTest } : {}), stage });
   return { root, store, identity, task, service, driver, nativeOps, presentedWindows,
     cursorEvents, sayEvents,
+    setCursorPosition: (position: { x: number; y: number } | undefined) => { fakeCursorPosition = position; },
     setForegroundWindow: (pid: number, windowId: string) => { foregroundWindow = { pid, windowId }; },
     setVisibleWindows: (windows: TestVisibleWindow[]) => { visibleWindows = windows; },
     retiredDesktopOpCount: () => retiredDesktopOpCount, creations: () => retiredDesktopOpCount, desktopActions,
@@ -410,6 +413,19 @@ test("sayAgentCursor resolves sender and recipient by handle alone when given no
     const ok = await f.service.sayAgentCursor("codex", "claude", "Pick a number");
     assert.equal(ok, true);
     assert.deepEqual(f.sayEvents, [{ from: "codex", to: "claude", text: "Pick a number" }]);
+  } finally { await f.service.close(); f.cleanup(); }
+});
+
+test("cursorPositionFor returns the driver's confirmed position only for a handle with an active cursor, never a guess", async () => {
+  const f = await fixture();
+  try {
+    await f.store.registerEndpoint({ provider: "codex", sessionId: "session-one" });
+    assert.equal(f.service.cursorPositionFor("codex"), undefined, "nothing has primed a cursor yet");
+    const primed = await f.service.primeCursor(f.identity.token, f.task.id);
+    assert.deepEqual(primed, { shown: true, agent: "codex" });
+    f.setCursorPosition({ x: 87, y: 52 });
+    assert.deepEqual(f.service.cursorPositionFor("codex"), { x: 87, y: 52 });
+    assert.equal(f.service.cursorPositionFor("someone-else"), undefined, "an unrelated handle must never resolve a position");
   } finally { await f.service.close(); f.cleanup(); }
 });
 

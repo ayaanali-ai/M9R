@@ -27,7 +27,16 @@ interface UiApproval { id: string; agent?: string; provider?: string; text: stri
 interface UiModelEffort { id?: unknown; label?: unknown }
 interface UiModelOption { id?: unknown; label?: unknown; efforts?: unknown; description?: unknown }
 interface UiModelAgent { handle?: unknown; provider?: unknown; availability?: unknown; models?: unknown; currentModel?: unknown; currentEffort?: unknown; selectedModel?: unknown; selectedEffort?: unknown; status?: unknown }
-export interface UiState { agents?: UiAgent[]; thread?: UiThread[]; approvals?: UiApproval[]; collaboration?: unknown; models?: unknown; desktopPill?: boolean; ownerWorkMode?: unknown }
+interface UiChatter { revision?: unknown; provider?: unknown; text?: unknown; x?: unknown; y?: unknown }
+export interface UiState { agents?: UiAgent[]; thread?: UiThread[]; approvals?: UiApproval[]; collaboration?: unknown; models?: unknown; desktopPill?: boolean; ownerWorkMode?: unknown; chatter?: UiChatter }
+
+function chatterState(raw: unknown): PillSnapshot["chatter"] {
+  if (!raw || typeof raw !== "object") return undefined;
+  const c = raw as UiChatter;
+  if (!Number.isSafeInteger(c.revision) || typeof c.provider !== "string" || typeof c.text !== "string"
+    || typeof c.x !== "number" || typeof c.y !== "number" || !Number.isFinite(c.x) || !Number.isFinite(c.y)) return undefined;
+  return { revision: c.revision as number, provider: providerOf(c.provider), text: clip(c.text, 200), x: c.x, y: c.y };
+}
 
 const RUN_STATES = new Set<AgentRunState>(["idle", "starting", "working", "waiting", "blocked", "stopped", "failed", "seen", "unknown", "not_connected"]);
 
@@ -103,7 +112,8 @@ export function fromUiState(message: UiState): PillSnapshot {
       ...(t.kind === "say" && typeof t.completedTaskId === "string" && /^T[0-9]{1,12}$/.test(t.completedTaskId) ? { completedTaskId: t.completedTaskId } : {}) }));
   const collaboration = sanitizePillCollaboration(message.collaboration) ?? collaborationFromAgents(agents);
   const models = modelState(message.models);
-  return { agents, collaboration, approvals, thread: replies, ...(message.ownerWorkMode === "working" || message.ownerWorkMode === "agents-free" ? { ownerWorkMode: message.ownerWorkMode } : {}), ...(models ? { models } : {}), ...(message.desktopPill === true ? { desktopPill: true } : {}) };
+  const chatter = chatterState(message.chatter);
+  return { agents, collaboration, approvals, thread: replies, ...(message.ownerWorkMode === "working" || message.ownerWorkMode === "agents-free" ? { ownerWorkMode: message.ownerWorkMode } : {}), ...(models ? { models } : {}), ...(message.desktopPill === true ? { desktopPill: true } : {}), ...(chatter ? { chatter } : {}) };
 }
 
 // ── Desktop shell: the engine's feed.json merged with web-activity.json ────────────────────────────

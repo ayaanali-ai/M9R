@@ -80,6 +80,7 @@ export function createDesktopTransport(invoke: Invoke, eventListen: typeof liste
       let lastPillState = "";
       let connection: "connected" | "disconnected" = "disconnected";
       let active = true;
+      let lastChatterRevision = -1;
       const transitionDisconnected = () => {
         if (!active || connection === "disconnected") return;
         connection = "disconnected";
@@ -90,8 +91,18 @@ export function createDesktopTransport(invoke: Invoke, eventListen: typeof liste
         if (!active || !pillState || (pillState === lastPillState && connection === "connected")) return;
         lastPillState = pillState;
         connection = "connected";
-        try { listener({ ...fromUiState(JSON.parse(pillState) as UiState), connection }); }
-        catch { transitionDisconnected(); }
+        try {
+          const snapshot = fromUiState(JSON.parse(pillState) as UiState);
+          // The chatter window is its own presentation surface, driven straight off the
+          // broker's state the same way read_screen_glow/set_screen_glow already are --
+          // never re-sent once this revision has already been shown.
+          if (snapshot.chatter && snapshot.chatter.revision > lastChatterRevision) {
+            lastChatterRevision = snapshot.chatter.revision;
+            void invoke("set_chatter", { provider: snapshot.chatter.provider, text: snapshot.chatter.text,
+              x: snapshot.chatter.x, y: snapshot.chatter.y }).catch(() => undefined);
+          }
+          listener({ ...snapshot, connection });
+        } catch { transitionDisconnected(); }
       };
       const stateEvent = eventListen<string>("pill-state", ({ payload }) => receive(payload));
       const disconnectedEvent = eventListen("pill-state-disconnected", transitionDisconnected);
