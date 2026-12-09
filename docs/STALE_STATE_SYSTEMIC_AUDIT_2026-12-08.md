@@ -576,3 +576,43 @@ failures directly: the live-owner lock was wrongly stolen immediately, and the d
 fresh to be "stale" by age) was never reclaimed at all, timing out as "busy" instead. With the fix,
 both behave correctly. Full repo suite: 3083/3083 passed.
 
+## 17. Batch 6 (first entry) — T756's unsupported-`snapshotId` schema rejection closed
+
+Landed, not yet released or installed. From the "Action tool schema and ref interoperability"
+family (row 390 of §8's disposition table): T756 hit two distinct pre-dispatch argument errors
+before the native response failure. The second -- "the next stage-action call passed an unsupported
+`snapshotId` inside the action" -- is a real, closable schema gap, not a model mistake to work
+around. `m9r_computer_use`'s own element locator (`computer-use-contract.ts:93-98,115`) pairs every
+`ref` with a required `snapshotId`. `m9r_stage_action`'s five ref-based actions (`click_element`,
+`scroll_element`, `read_value`, `replace_element`, `append_element`) take a bare `ref` with no
+`snapshotId` field at all, and both the MCP schema (`mcp-server.ts`, `.strict()`) and the second,
+independent validation layer (`task-stage-actions.ts`'s `parseTaskStageAction`, an explicit
+allowed-fields allowlist) hard-reject any unknown key. A model that had just resolved a ref through
+one M9R tool's locator shape and carried the same `ref`+`snapshotId` pair into the other tool --
+exactly what the T756 trace shows -- gets an opaque "Invalid stage action fields" rejection with no
+signal of why.
+
+**What it fixes:** both of `m9r_stage_action`'s independent validation layers now accept (and
+silently ignore) an optional `snapshotId` on all five ref-based actions, each documented inline as
+"not needed here -- this ref is already re-resolved by stable identity, not by snapshot generation."
+This does not add new behavior or weaken the existing stable-identity rebase (`c45e0320`'s "stable
+control rebase by identity", already generation-agnostic by design) -- it only stops a harmless,
+well-formed field from being treated as invalid input across the whole tool pair, closing this exact
+confusion for every future ref-based call, not just a one-off retry.
+
+**Proof, reproduce-before/pass-after:** new test `a ref-based action carrying a snapshotId from
+another M9R tool's locator shape is accepted, not rejected (T756)` in
+`scripts/task-stage-actions.test.ts`, covering all five affected action kinds. Stashing the fix and
+rerunning reproduced the exact T756 failure directly: `Error: Invalid stage action fields.` thrown
+from `task-stage-actions.ts:162`. With the fix, all five kinds parse successfully and still carry
+their `ref` through unchanged. Full repo suite: 3090/3090 passed.
+
+**Not yet addressed from T756, deliberately separate:** the trace's *first* pre-dispatch error ("the
+first computer-action envelope was invalid") was not independently reproduced or root-caused in this
+entry -- the available trace does not pin down the exact malformed shape beyond "invalid envelope,"
+and inventing a plausible-sounding cause here would be exactly the kind of looks-fixed-but-isn't gap
+this audit exists to stop. Flagged for a follow-up Batch 6 entry once a reproducible payload is
+available. The remaining Batch 6 families (native observation quality/geometry, text delivery/focus
+semantics, save-dialog verification, action evidence/false-completion, legacy browser routing,
+approval/action policy scope) are also not yet started.
+

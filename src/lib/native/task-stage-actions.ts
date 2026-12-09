@@ -134,10 +134,14 @@ export function parseTaskStageAction(value: unknown): TaskStageAction {
   const action = value as Record<string, unknown>;
   const fields: Record<string, string[]> = { capture: [], stop: [], read_structure: ["preferStructureOnly", "preservePopupEvidence"], inspect_subtree: ["ref", "limit"], window_status: [], click: ["x", "y"], double_click: ["x", "y"], middle_click: ["x", "y"], right_click: ["x", "y"], cursor: ["x", "y"],
     type: ["text", "mode", "x", "y", "expectedRole", "expectedLabel"], type_then_enter: ["text"], scroll: ["x", "y", "direction", "amount"], drag: ["fromX", "fromY", "toX", "toY", "durationMs"], press_key: ["key"], hotkey: ["keys"],
-    click_element: ["ref", "expectedRole", "expectedLabel", "captureOnSuccess"], scroll_element: ["ref", "direction", "granularity", "expectedRole", "expectedLabel", "semanticOnly", "captureOnSuccess"],
-    read_value: ["ref", "maxChars", "expectedRole", "expectedLabel"],
-    replace_element: ["ref", "text", "expectedRole", "expectedLabel", "captureOnSuccess"],
-    append_element: ["ref", "text", "separator", "captureOnSuccess", "expectedRole", "expectedLabel"], scroll_delta: ["x", "y", "deltaX", "deltaY", "unit"],
+    // snapshotId rides along on every ref-based kind below, accepted and ignored: these refs are
+    // already re-resolved by stable identity, not by snapshot generation (see mcp-server.ts's
+    // matching schema fields), but a model primed by another M9R tool's ref+snapshotId locator
+    // shape reasonably expects this field to be accepted here too (confirmed live, T756).
+    click_element: ["ref", "snapshotId", "expectedRole", "expectedLabel", "captureOnSuccess"], scroll_element: ["ref", "snapshotId", "direction", "granularity", "expectedRole", "expectedLabel", "semanticOnly", "captureOnSuccess"],
+    read_value: ["ref", "snapshotId", "maxChars", "expectedRole", "expectedLabel"],
+    replace_element: ["ref", "snapshotId", "text", "expectedRole", "expectedLabel", "captureOnSuccess"],
+    append_element: ["ref", "snapshotId", "text", "separator", "captureOnSuccess", "expectedRole", "expectedLabel"], scroll_delta: ["x", "y", "deltaX", "deltaY", "unit"],
     window_frame: ["x", "y", "width", "height"], snap: ["position"], window_state: ["state"], focus: [], invoke_menu: ["path"], clipboard_read: ["includeText", "confirmSharedClipboard"], clipboard_write: ["text", "imagePath", "filePath", "confirmSharedClipboard"],
     system_control: ["control", "action", "value", "step"], save_as: ["path", "createParentDirectories", "replaceExisting"] };
   if (typeof action.kind !== "string" || !Object.hasOwn(fields, action.kind)) throw new Error("Unsupported stage action.");

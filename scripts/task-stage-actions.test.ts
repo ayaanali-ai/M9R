@@ -42,6 +42,21 @@ test("desktop action parser accepts common pointer and keyboard actions but reje
   assert.throws(() => parseTaskStageAction({ kind: "click", x: 1, y: 2, hwnd: "123" }), /Invalid stage action fields/);
 });
 
+test("a ref-based action carrying a snapshotId from another M9R tool's locator shape is accepted, not rejected (T756)", () => {
+  // T756 (2026-12-08): Codex, having just used a ref+snapshotId locator shape from another M9R
+  // tool's observation, reasonably carried the same snapshotId field into an m9r_stage_action
+  // click_element call and was rejected outright with "Invalid stage action fields." These refs
+  // are already re-resolved by stable identity, not by snapshot generation, so the field has
+  // nothing to validate against here -- it must be accepted and ignored, not treated as unknown.
+  for (const kind of ["click_element", "scroll_element", "read_value", "replace_element", "append_element"] as const) {
+    const base: Record<string, unknown> = { kind, view: "app", ref: "window-ui-element-a-1", snapshotId: "snap-9f3c" };
+    if (kind === "scroll_element") base.direction = "down";
+    if (kind === "replace_element" || kind === "append_element") base.text = "value";
+    const parsed = parseTaskStageAction(base) as Record<string, unknown>;
+    assert.equal(parsed.ref, "window-ui-element-a-1", `${kind} must still carry its ref through`);
+  }
+});
+
 test("drag action parsing treats durationMs as optional, matching its type", () => {
   assert.deepEqual(parseTaskStageAction({ kind: "drag", fromX: 10, fromY: 20, toX: 100, toY: 80 }),
     { kind: "drag", fromX: 10, fromY: 20, toX: 100, toY: 80 });
