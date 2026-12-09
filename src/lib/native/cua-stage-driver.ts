@@ -4190,7 +4190,14 @@ async function driverInputAction(name: string, args: Record<string, unknown>, fa
             : semantic.moved === false
               ? `UI Automation accepted the ${direction} scroll request but reported no position change (${before === null || before === undefined ? "previous position unavailable" : `previous position ${before.toFixed(1)}%`}; ${progress}). Treat this as a boundary or provider no-op and inspect the refreshed view before continuing.`
               : `UI Automation accepted one ${direction} scroll request; ${progress} could not be confirmed. Inspect the refreshed view before continuing.`;
-          return { capture: options.captureOnSuccess === false ? await captureWithStructure(() => readStructure(true), now) : stageCapture(await captureWindow(), now), outcome: {
+          // Semantic scroll_element is one of the "semantic UIA actions" the tool's own contract
+          // says default to structured post-action evidence without screenshot delivery (like
+          // click_element/replace_element below) -- pixels are opt-in via captureOnSuccess, not
+          // the default. This used to invert that (defaulting to a full pixel capture unless the
+          // caller explicitly passed captureOnSuccess: false), paying for a redundant screenshot
+          // on every background scroll_element call.
+          const structureFirst = options.captureOnSuccess !== true;
+          return { capture: structureFirst ? await captureWithStructure(() => readStructure(true), now) : stageCapture(await captureWindow(), now), outcome: {
             status: semantic.moved === true ? "confirmed" : semantic.moved === false ? "partial" : "unverified", summary,
           } };
         }

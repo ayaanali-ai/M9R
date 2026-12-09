@@ -644,3 +644,28 @@ the fix and rerunning reproduced the bug directly: the result claimed `path: "..
 requested, nonexistent path) while the real file was at `.../notes/house.txt`. With the fix, the
 result correctly reports the `.txt` path and filename. Full repo suite: 3091/3091 passed.
 
+## 19. Batch 6 (third entry) — scroll_element no longer takes a redundant pixel screenshot
+
+Landed, not yet released or installed. From the "Broker latency, watchdog and shutdown" row of §8's
+disposition table, which names this exact item: "Batch 6 owns redundant action captures."
+`m9r_stage_action`'s own tool description states the contract plainly: "Semantic UIA actions default
+to structured post-action evidence without screenshot delivery; pixel/coordinate actions retain
+visual evidence." `click_element`, `replace_element`, and `append_element` all honor this --
+each defaults to a structure-only capture (or no capture at all, for append) unless the caller
+explicitly passes `captureOnSuccess: true`. `scroll_element`'s successful-semantic-scroll branch had
+the condition backwards: it defaulted to a full pixel capture (`stageCapture(await captureWindow(), now)`)
+on every call, and only switched to structure-only when the caller explicitly passed
+`captureOnSuccess: false` -- the one action of the four that silently broke its own tool's documented
+contract, paying for an unnecessary screenshot on every background scroll.
+
+**What it fixes:** `scrollElement`'s semantic-success branch now uses the same
+`structureFirst = options.captureOnSuccess !== true` condition as `replaceElement`, so pixels are
+opt-in, not the default, matching the documented contract and the other three semantic actions.
+
+**Proof, reproduce-before/pass-after:** extended test `UIA scroll-container refs expose progress and
+move one headless increment with post-action evidence` in `scripts/cua-stage-driver.test.ts` with a
+before/after `captureWindow` call-count assertion (matching the existing pattern used for
+`click_element`'s own capture-shape test). Stashing the fix and rerunning reproduced the bug directly:
+one redundant `captureWindow` native call per scroll. With the fix, zero. Full repo suite: 3091/3091
+passed.
+

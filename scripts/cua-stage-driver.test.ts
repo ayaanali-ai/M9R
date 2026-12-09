@@ -2510,7 +2510,7 @@ test("UIA scroll-container refs expose progress and move one headless increment 
   await registerStage(root);
   const calls: Array<{ method: string; value?: unknown }> = [];
   const driver = createCuaStageDriver({ stage: stageDependencies(root),
-    loadSdk: async () => makeSdk({ testRoot: root, calls, state: { elements: [{ role: "List", label: "Installed apps",
+    loadSdk: async () => makeSdk({ testRoot: root, calls, state: { elementsComplete: true, elements: [{ role: "List", label: "Installed apps",
       className: "ItemsView", automationId: "InstalledAppsList", enabled: true, actions: ["scroll"],
       scroll: { horizontal: { scrollable: false, percent: null, viewSize: null },
         vertical: { scrollable: true, percent: 20, viewSize: 35 } },
@@ -2519,6 +2519,7 @@ test("UIA scroll-container refs expose progress and move one headless increment 
   const observation = await driver.readStructure("stage");
   assert.equal(observation.elements[0]?.actions?.includes("scroll"), true);
   assert.equal(observation.elements[0]?.scroll?.vertical.percent, 20);
+  const beforeCaptureCount = nativeFixture(root).calls.filter(call => call.op === "captureWindow").length;
   const result = await driver.scrollElement("stage", observation.elements[0]!.ref, "down");
   assert.equal(result.outcome.status, "confirmed");
   assert.match(result.outcome.summary ?? "", /one small down increment; position 25\.0%/);
@@ -2528,6 +2529,9 @@ test("UIA scroll-container refs expose progress and move one headless increment 
   assert.equal(request?.granularity, "small");
   assert.equal(native.some((call) => ["bringToForeground", "sendScroll"].includes(String(call.op))), false,
     "the semantic ScrollPattern route does not touch the physical pointer or target focus");
+  const afterCaptureCount = native.filter(call => call.op === "captureWindow").length;
+  assert.equal(afterCaptureCount - beforeCaptureCount, 0,
+    "scroll_element is a semantic UIA action and defaults to structured evidence without a pixel screenshot, same as click_element/replace_element");
   await driver.shutdown();
 }));
 
