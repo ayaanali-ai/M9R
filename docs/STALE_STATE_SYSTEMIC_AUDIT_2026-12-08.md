@@ -481,3 +481,11 @@ Publish points, matching the production-topology constraint from §6/§7 (publis
 
 **Not done yet, deliberately separate per §7's own instruction:** no subscriber has been migrated. `task-desktop-stage.ts`'s cursor reaper still polls `taskActive()` on its 250ms interval; `computer-use-mcp.ts`'s target cache still uses `pruneTargets()` alone. Batches 2 and 3 (migrating those two to subscribe instead of poll) are the next, separate commits — each needs its own before/after regression test per the plan above, not a bundled change.
 
+## 11. Batch 2 — cursor reaper migrated to the event source
+
+Landed, not yet released or installed. `task-desktop-stage.ts`'s cursor reaper now subscribes to `store.lifecycleEvents` and reaps a cursor the instant a `task-ended` event lands — synchronously with the commit, not on the next 250ms sample. The 250ms poll is kept, deliberately, as the backstop for two cases the event does not cover: the `CURSOR_MAX_LIFETIME_MS` TTL expiry (never an event, by design — see §6's "five distinct transitions") and any store not wired to the lifecycle bus (a test double, for instance). `ownerWorkPolicy.revokeTask` (task-scoped grant revocation) rides the same event path as a side effect, since it already lived inside the reap routine being migrated.
+
+**Scope check against the original Batch 2 description ("stage ownership and cancellation... migrate cursor ownership, window claims, task-scoped grants"):** window claim release (`ownedApps.delete`) was checked and found to have no equivalent polling loop in this file — it releases synchronously on explicit discard/close calls, not on a timer, so there was nothing stale-by-polling to migrate there. If window-claim staleness turns out to be a real, separate bug, it belongs in Batch 7 (window binding) or its own fix, not folded into this one on the assumption that it must exist.
+
+**Proof:** new test `a completed task's cursor is hidden immediately on the committed task-ended event, not after waiting for the poll` in `scripts/task-desktop-stage.test.ts`, asserting the hide happens in under 100ms — well under one 250ms poll tick — instead of up to ~500ms under the old debounce. Full repo suite: 3077/3077 passed.
+
