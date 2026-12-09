@@ -489,3 +489,11 @@ Landed, not yet released or installed. `task-desktop-stage.ts`'s cursor reaper n
 
 **Proof:** new test `a completed task's cursor is hidden immediately on the committed task-ended event, not after waiting for the poll` in `scripts/task-desktop-stage.test.ts`, asserting the hide happens in under 100ms — well under one 250ms poll tick — instead of up to ~500ms under the old debounce. Full repo suite: 3077/3077 passed.
 
+## 12. Batch 3 — computer-use target cache migrated to the event source
+
+Landed, not yet released or installed. `computer-use-mcp.ts`'s observed-target cache (`records`, the map behind every issued `targetId`/`control ref`) now subscribes to `store.lifecycleEvents` and drops every record belonging to a task the instant that task's `task-ended` event lands — `ComputerUseMcpDeps.store`'s type was widened to optionally carry `lifecycleEvents`, and the real production wiring (`mcp-server.ts` passing `store: deps.store`, the full `LocalStore`) already supplies it with no further change needed there.
+
+**Why this is a real fix, not redundant plumbing:** `pruneTargets()` was, and remains, a pure capacity/TTL cap — it has never once consulted task state. Before this change, a target record for an already-ended task attempt stayed fully resolvable until LRU eviction or the next unrelated observation happened to reuse that exact logical key; nothing tore it down on task end at all, unlike the cursor case where polling at least eventually caught it. An in-flight observation racing the task's own end could even recreate the record afterward, with nothing left to ever remove it again.
+
+**Proof, including a reproduce-before/pass-after check against the actual bug, not just the new test passing:** new test `a target observed for a task is invalidated the instant that task ends, not on the next LRU/TTL pass` in `scripts/computer-execution-loop.test.ts`. Stashing the fix and rerunning confirmed the failure mode directly: without it, a click issued against the exact un-superseded revision of a target whose task had already been canceled still dispatched (`dispatchStatus: "dispatched"`) — a real stale-after-end action, not a hypothetical. With the fix, the same action resolves as `not-dispatched` with no native dispatch call made. Full repo suite: 3078/3078 passed.
+
