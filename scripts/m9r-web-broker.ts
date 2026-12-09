@@ -228,6 +228,8 @@ async function main(): Promise<void> {
       replyDepth: task.a2a.replyDepth,
     }] : []),
     priorMessages: priorA2AMessages,
+    lifecycleEvents: store.lifecycleEvents,
+    getTask: store.getTask,
   });
   multiplayer.setDelivery(createMultiplayerInboxDelivery({
     store,

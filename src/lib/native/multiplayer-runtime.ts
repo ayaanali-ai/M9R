@@ -18,6 +18,7 @@ import {
   type TaskProgressWitness,
   type WindowWriterRequest,
 } from "./multiplayer-task-context";
+import type { TaskLifecycleBus } from "./task-lifecycle-events";
 import {
   parseA2AMessage,
   type A2AMessage,
@@ -170,6 +171,16 @@ export function createMultiplayerRuntime(input: {
   initialTaskContexts?: readonly TaskContext[];
   persistTaskContext?: (context: TaskContext) => void | Promise<unknown>;
   resolveSharedBroadcastRoot?: (taskId: string, identity: VerifiedIdentity, recipient: string) => string | undefined;
+  /** Batch 5 of the 2026-12-08 stale-state audit: forces a shared task context (and the window-writer
+   * leases it gates, see liveWriter() below) terminal the instant the real task ends, even when no
+   * agent ever sends an explicit multiplayer completion control for it. Optional because the runtime
+   * also runs in tests/contexts with no backing LocalStore. */
+  lifecycleEvents?: TaskLifecycleBus;
+  /** Resolves a committed lifecycle event's real LocalStore task id back to this runtime's own
+   * context key. A context is keyed by the a2a correlation taskId callers pass in (contextFor() is
+   * always called with message.taskId, never the real store task id) -- for an a2a-delivered task
+   * those two ids are different, so the lifecycle subscription above cannot assume they match. */
+  getTask?: (taskId: string) => { a2a?: { taskId?: string } } | undefined;
 }): MultiplayerRuntime {
   const now = input.now ?? Date.now;
   const roster = input.roster;
@@ -245,6 +256,19 @@ export function createMultiplayerRuntime(input: {
 
   const contextPersistenceError = (taskId: string): string =>
     `M9R could not durably save shared task state for ${taskId}; no new provider turn was queued. ${contextPersistenceErrors.get(taskId) ?? "Retry the same operation after resolving the local store error."}`;
+
+  input.lifecycleEvents?.subscribe({
+    committed(batch) {
+      for (const event of batch.events) {
+        if (event.kind !== "task-ended") continue;
+        const contextKey = input.getTask?.(event.taskId)?.a2a?.taskId ?? event.taskId;
+        const context = contexts.get(contextKey);
+        if (!context) continue;
+        context.complete(now());
+        persistContext(contextKey, context);
+      }
+    },
+  });
 
   for (const initial of initialContexts.values()) contextFor(initial.taskId, initial.conversationId);
   for (const reference of input.knownMessageReferences ?? []) {

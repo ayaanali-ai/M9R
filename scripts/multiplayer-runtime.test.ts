@@ -745,3 +745,72 @@ test("a teammate delegation still creates a new task when the recipient has no m
   }
 });
 
+test("a window-writer lease is released the instant the real task ends, even with no explicit multiplayer completion control", async () => {
+  // Batch 5 of the 2026-12-08 stale-state audit: a shared task context's own state machine only
+  // transitions on an explicit multiplayer control (applyControl) or context.complete() -- nothing
+  // previously tied it to the real LocalStore task's own lifecycle. If the owner cancels/completes
+  // the task through any path that doesn't also send that control, the context (and the window-writer
+  // lease it gates, via liveWriter()'s `context.state !== "active"` check) would stay "active" forever,
+  // bricking the fence for both agents. Confirmed as a real gap, not a hypothetical: createMultiplayerRuntime
+  // had zero dependency on the LocalStore's task state before this batch.
+  const root = mkdtempSync(join(tmpdir(), "m9r-writer-lease-task-end-"));
+  const store = createLocalStore(root);
+  const identity = await store.issueIdentity("codex", "codex", "codex-session");
+  const claudeIdentity = await store.issueIdentity("claude", "claude-code", "claude-session");
+  const inboxDelivery = createMultiplayerInboxDelivery({
+    store,
+    agents: roster.agents.map((agent) => ({ handle: agent.handle!, agentId: agent.agentId })),
+    sessionIdOf: (handle) => handle === "codex" ? "codex-session" : "claude-session",
+  });
+  const runtime = createMultiplayerRuntime({
+    roster,
+    initialTaskContexts: store.listMultiplayerTaskContexts(),
+    persistTaskContext: (context) => store.setMultiplayerTaskContext(context),
+    delivery: inboxDelivery,
+    lifecycleEvents: store.lifecycleEvents,
+    getTask: store.getTask,
+  });
+  try {
+    const taskId = "task-writer-lease-1";
+    const sent = await applyAgentMcpStoreMutation(store, {
+      action: "a2a", token: identity.token, to: "claude", summary: "Let's co-edit the shared surface.",
+      taskId, idempotencyKey: "writer-lease-1",
+      progressFingerprint: "writer-lease-1", progressKind: "observation",
+    }, runtime);
+    assert.equal(sent.status, 200);
+    const settled = await settledDelivery(runtime, (sent.body as { message: { messageId: string } }).message.messageId);
+    const realTaskId = settled.taskId!;
+    assert.equal(typeof realTaskId, "string");
+    const surfaceId = "surface-writer-lease";
+    const claim = (agent: typeof identity) => applyAgentMcpStoreMutation(store, {
+      action: "task_update", token: agent.token, taskId,
+      lease: { operation: "claim", surfaceId, label: "Shared surface" },
+    }, runtime);
+    assert.equal((await claim(identity)).status, 200);
+    assert.equal((await claim(claudeIdentity)).status, 200);
+    const requestWriter = (agent: typeof identity) => applyAgentMcpStoreMutation(store, {
+      action: "task_update", token: agent.token, taskId, writer: { operation: "request", surfaceId },
+    }, runtime);
+    // The first requester for a surface with no existing writer becomes its holder immediately
+    // (see updateWindowWriter's "request" branch) -- that alone is enough to create the live lease
+    // this test needs; no second agent or grant handoff is required to prove the Batch 5 fix.
+    assert.equal((await requestWriter(identity)).status, 200);
+    const beforeCancel = runtime.readTaskContext(identity, taskId);
+    assert.equal(beforeCancel.context?.windowWriters?.[0]?.agentId, "agent-codex", "the writer lease must be live before the task ends");
+
+    await store.cancelTask(realTaskId, "owner stopped the task");
+    await new Promise((resolve) => setImmediate(resolve));
+
+    const afterCancel = runtime.readTaskContext(identity, taskId);
+    // The fix calls the same context.complete() used elsewhere rather than threading the real task's
+    // specific end reason through -- liveWriter() only cares that the context is no longer "active",
+    // so this is a deliberately narrow, honest scope: it releases the lease, it does not try to make
+    // the shared context's terminal state mirror the real task's exact end reason.
+    assert.equal(afterCancel.context?.state, "completed", "the shared context must become terminal on the committed task-ended event, with no explicit multiplayer control sent");
+    assert.deepEqual(afterCancel.context?.windowWriters, [], "the writer lease must be released once the context is terminal");
+  } finally {
+    store.close();
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
