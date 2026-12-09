@@ -517,3 +517,32 @@ Landed, not yet released or installed. This is the "shared multiplayer ownership
 
 **Proof, reproduce-before/pass-after:** new test `a window-writer lease is released the instant the real task ends, even with no explicit multiplayer completion control` in `scripts/multiplayer-runtime.test.ts`. Stashing the fix and rerunning reproduced the real bug directly: the lease stayed `"active"` forever after `store.cancelTask()`. With the fix, the context goes terminal and the lease list empties. Full repo suite: 3080/3080 passed.
 
+## 15. Batch 8 (first entry) — stale-delivery reconciliation no longer rides the periodic retirement tick
+
+Landed, not yet released or installed. Found live on 2026-12-09 running Claude and OpenCode
+concurrently as a real multiplayer test, not from code review: Claude's own heavy turn starved the
+broker's event loop long enough that OpenCode's delivery-settle write (the Dec 8 delivery-race fix
+from earlier that same day) hadn't landed yet when `managed-provider-owner.ts`'s 5-minute
+`retirementTimer` ticked. That tick called `store.reconcileStaleDeliveries()` in addition to
+`retireStaleTasks()` -- a bundling that predates this audit (comment cited "Confirmed live on
+2026-11-13" for the bloat-control need, but `reconcileStaleDeliveries` was folded into the same
+timer with no equivalent justification). `reconcileStaleDeliveries`'s own contract (`local-store.ts`)
+is to fence a claim left behind by a **dead** broker, meant to run once, before any new provider
+connection starts -- its 60-second staleness age is only safe to trust at that exact moment, when a
+fresh process has no prior claims of its own. Riding the periodic tick broke that assumption: a
+claim that was merely slow (event-loop starvation under concurrent agent load, not a dead process)
+got wrongly fenced as `"uncertain"` with the message "the broker restarted" -- it never did, same
+PID throughout, confirmed against the live broker health log.
+
+**What it fixes:** the periodic `retirementTimer` now calls only `retireStaleTasks()` (bloat
+control, which never depended on the dead-broker assumption). `reconcileStaleDeliveries()` runs
+exactly where it always correctly ran: once, in `owner.start()`, before any provider connection is
+established.
+
+**Proof, reproduce-before/pass-after:** new test `the periodic retirement tick never fences a live,
+still-sending delivery as if the broker had restarted` in `scripts/managed-provider-owner-queue.test.ts`.
+Temporarily reintroducing the old bundled call (with a new `retirementIntervalMs` test seam added to
+drive the real timer fast enough to observe without a real 5-minute wait) reproduced the exact bug:
+a claim aged past 60 seconds while still legitimately `"sending"` got fenced to `"uncertain"`. With
+the fix, the same claim stays `"sending"`. Full repo suite: 3081/3081 passed.
+

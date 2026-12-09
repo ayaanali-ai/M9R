@@ -73,6 +73,8 @@ export interface ManagedProviderOwnerDeps {
   latencyTelemetry?: LatencyTelemetry;
   /** Test seam. Production uses the provider adapters below. */
   createConnection?: (profile: ManagedProviderConnectionProfile, context: ManagedProviderOwnerConnectionContext) => Promise<ManagedProviderConnection> | ManagedProviderConnection;
+  /** Test seam. Production defaults to 5 minutes; tests shrink this to observe the periodic retirement tick without a real wait. */
+  retirementIntervalMs?: number;
 }
 
 export interface ManagedProviderOwnerConnectionContext {
@@ -1307,19 +1309,33 @@ export function createManagedProviderOwner(deps: ManagedProviderOwnerDeps): Mana
       if (batch.events.some((event) => event.kind === "task-created")) void bridgeOnce().catch(() => undefined);
     },
   });
-  // retireStaleTasks/reconcileStaleDeliveries previously only ran once, at
-  // owner.start() -- fine for the claims-left-behind-by-a-dead-broker case
-  // that was their original purpose, but it meant every task created during
-  // a long-running session (this one included) stayed un-retired, and so
+  // retireStaleTasks previously only ran once, at owner.start() -- fine for
+  // bloat control at the time, but it meant every task created during a
+  // long-running session (this one included) stayed un-retired, and so
   // un-trimmed (see retireStaleTasks' own stageTiming cleanup above), until
   // the next full broker restart. Confirmed live on 2026-11-13: state.json
   // had grown to 5.9 MB over one long session with zero periodic retirement,
   // and every write to the store pays for the whole file's size. A slow,
   // infrequent interval is enough -- this is bounded cleanup, not anything
   // latency-sensitive.
+  //
+  // reconcileStaleDeliveries deliberately does NOT ride this same periodic
+  // tick, even though it was bundled in here for a while. Its own contract
+  // (see local-store.ts) is "fence a claim left behind by a DEAD broker,
+  // checked once before any new provider connection starts" -- the 60s
+  // staleness age it uses is only safe to trust at that one moment, when a
+  // fresh process has no prior claims of its own and anything still
+  // "sending" really can only be a ghost from the broker that died before
+  // this one. Once it rode the 5-minute interval too, that assumption broke:
+  // confirmed live on 2026-12-09 running Claude and OpenCode concurrently,
+  // Claude's own heavy turn starved the broker's event loop long enough that
+  // OpenCode's own (very much alive) delivery-settle write hadn't landed yet
+  // when this interval ticked, and the periodic call fenced it as "the
+  // broker restarted" -- it never did, same process throughout. Call it only
+  // once, at owner.start(), where the invariant it depends on actually holds.
   const retirementTimer = setInterval(() => {
-    try { deps.store.retireStaleTasks?.(); deps.store.reconcileStaleDeliveries?.(); } catch { /* best-effort; next tick tries again */ }
-  }, 5 * 60_000);
+    try { deps.store.retireStaleTasks?.(); } catch { /* best-effort; next tick tries again */ }
+  }, deps.retirementIntervalMs ?? 5 * 60_000);
   retirementTimer.unref?.();
   let shutdownPromise: Promise<void> | undefined;
 

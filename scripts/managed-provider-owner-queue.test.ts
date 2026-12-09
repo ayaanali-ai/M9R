@@ -826,6 +826,47 @@ test("a fresh already-approved A2A candidate is bridged on the committed task-cr
   } finally { await owner.shutdown(); rmSync(root, { recursive: true, force: true }); }
 });
 
+test("the periodic retirement tick never fences a live, still-sending delivery as if the broker had restarted", async () => {
+  // Confirmed live 2026-12-09: running Claude and OpenCode concurrently, Claude's heavy turn
+  // starved the broker's event loop long enough that OpenCode's delivery-settle write was still
+  // legitimately in flight (broker never restarted, same process throughout) when the periodic
+  // retirement tick fired and called reconcileStaleDeliveries -- which exists only to fence claims
+  // left behind by an actually-dead broker, checked once at startup. Riding the periodic tick broke
+  // that assumption and wrongly marked a live claim "uncertain" with a false "broker restarted"
+  // error. This proves the periodic tick no longer calls reconcileStaleDeliveries at all; only
+  // owner.start() may fence stale claims, which is covered by native-store-and-hook.test.ts's own
+  // "startup reconciliation fences an abandoned sending claim without replaying it".
+  const root = mkdtempSync(join(tmpdir(), "m9r-owner-no-false-restart-"));
+  let current = new Date("2026-12-09T04:16:22.000Z");
+  const store = createLocalStore(root, { now: () => current });
+  const owner = createManagedProviderOwner({
+    agents: [{ handle: "opencode", provider: "opencode", folder: root }],
+    storeRoot: root, repoRoot: root, brokerPort: 0, store, env: {},
+    retirementIntervalMs: 20,
+    createConnection: (profile) => ({
+      profile,
+      start: async () => ({ connectionId: profile.connectionId, generation: 1 }),
+      send: async function* () { yield { kind: "accepted" }; },
+      interrupt: async () => undefined, cancel: async () => undefined, pause: async () => undefined, resume: async () => undefined,
+      status: () => ({ ...profile, status: "ready", generation: 1 }), readiness: () => ({ healthy: true }),
+      capabilities: () => ({ connectionId: profile.connectionId, provider: profile.provider, generation: 1, models: [], currentModel: null, currentEffort: null }),
+      applyModelSelection: async () => ({ ok: true, applies: "next-turn" }), continuation: () => undefined, drain: async () => undefined, stop: async () => undefined,
+    }),
+  });
+  try {
+    assert.deepEqual((await owner.start()).failures, []);
+    const { task } = await store.addTask({ from: "you", to: "opencode", goal: "mango task", origin: "human_typed", idempotencyKey: "live-sending-claim" });
+    await store.setDelivery(task.id, { state: "sending", threadId: "m9r-owner-opencode", claimedAt: current.toISOString() });
+    // Advance the virtual clock well past reconcileStaleDeliveries' 60s staleness age -- this is
+    // exactly the "looks stale by age" state a starved-but-alive broker leaves behind.
+    current = new Date(current.getTime() + 93_000);
+    // Let several real 20ms retirement ticks fire with that aged, still-"sending" claim present.
+    await new Promise((resolve) => setTimeout(resolve, 150));
+    const saved = store.getTask(task.id)!;
+    assert.equal(saved.delivery?.state, "sending", "a periodic tick must never fence a live claim just because it looks old by age alone");
+  } finally { await owner.shutdown(); rmSync(root, { recursive: true, force: true }); }
+});
+
 test("OpenCode preserves owner config, account and model sources while injecting M9R tool policy", async () => {
   const root = mkdtempSync(join(tmpdir(), "m9r-opencode-home-"));
   const ownerConfig = join(root, "owner-opencode-config");
