@@ -122,6 +122,7 @@ async function fixture() {
     setNow: (value: number) => { clockMs = value; },
     call: async (name: string, input: Record<string, unknown>) => (await handlers.get(name)!(input)).structuredContent,
     callRaw: async (name: string, input: Record<string, unknown>) => handlers.get(name)!(input),
+    store, identity,
     close: () => { store.close(); rmSync(root, { recursive: true, force: true }); } };
 }
 
@@ -595,6 +596,26 @@ test("observation refs expire on a new revision, not on wall-clock age", async (
     const result = await f.call("m9r_computer_action", { action: click(observed.target, "aged-but-current-ref", observed.observation.controls[0]!.ref) });
     assert.equal(result.result.dispatchStatus, "dispatched");
     assert.equal(f.calls.filter((call) => call.kind === "click_element").length, 1, "the still-current ref is dispatched instead of rejected and refreshed");
+  } finally { f.close(); }
+});
+
+test("a target observed for a task is invalidated the instant that task ends, not on the next LRU/TTL pass", async () => {
+  // Batch 3 of the 2026-12-08 stale-state audit: pruneTargets() is a pure capacity/TTL cap and
+  // never consults task state, so before this fix an ended task's ref stayed fully resolvable
+  // until eviction or the next unrelated observation happened to touch the same key. Prove the
+  // committed task-ended event removes it immediately, with no revision change and no new
+  // observation involved at all.
+  const f = await fixture(); try {
+    const { task } = await f.store.addTask({ from: "you", to: "codex", goal: "Observe then finish", origin: "human_typed", idempotencyKey: "batch-3-task" });
+    f.setTask(task.id);
+    const observed = await f.call("m9r_computer_observe", { target: "app-window", appWindowHandle });
+    assert.ok(observed.observation.controls.length > 0);
+    assert.equal((await f.store.cancelTask(task.id, "done for this test"))?.receipt?.state, "canceled");
+    const clicksBefore = f.calls.filter((call) => call.kind === "click_element").length;
+    const result = await f.call("m9r_computer_action", { action: click(observed.target, "stale-after-task-end", observed.observation.controls[0]!.ref) });
+    assert.equal(result.result.dispatchStatus, "not-dispatched");
+    assert.equal(f.calls.filter((call) => call.kind === "click_element").length, clicksBefore,
+      "the ended task's target must never dispatch a click, even against its exact un-superseded revision");
   } finally { f.close(); }
 });
 

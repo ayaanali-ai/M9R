@@ -322,7 +322,7 @@ function sequenceAXDiff(value: unknown): SequenceAXDiff | undefined {
 interface ComputerUseMcpDeps {
   web?: WebBrokerClient;
   store: Pick<LocalStore, "claimComputerOperation" | "inspectComputerOperation" | "releaseComputerOperation" | "settleComputerOperation">
-    & Partial<Pick<LocalStore, "flushStageTiming">>;
+    & Partial<Pick<LocalStore, "flushStageTiming" | "lifecycleEvents">>;
   recordStageTiming?: (taskId: string, event: StageTimingEvent) => boolean;
   requireIdentity(token?: unknown): Promise<VerifiedIdentity>;
   identityToken(identity: VerifiedIdentity, presented?: unknown): Promise<string>;
@@ -950,6 +950,26 @@ export function registerComputerUseTools(server: McpServer, deps: ComputerUseMcp
     }
     while (changeBaselines.size > MAX_CHANGE_BASELINES) changeBaselines.delete(changeBaselines.keys().next().value as string);
   }
+
+  /**
+   * Batch 3 of the 2026-12-08 stale-state audit: pruneTargets() above is a pure capacity/TTL
+   * cap and never consults task state at all, so a target record for an already-ended task
+   * attempt sits fully usable until LRU eviction or the next observation happens to touch that
+   * same key -- an in-flight observation racing the task's own end could even recreate the
+   * record after it, with nothing left to ever remove it again. On a committed task-ended event,
+   * drop every record this surface holds for that exact task immediately, so a stale ref from an
+   * ended attempt can never be resolved into a live action regardless of LRU/TTL timing.
+   */
+  deps.store.lifecycleEvents?.subscribe({
+    committed(batch) {
+      for (const event of batch.events) {
+        if (event.kind !== "task-ended") continue;
+        for (const [targetId, record] of records) {
+          if (record.context.taskId === event.taskId) removeTarget(targetId);
+        }
+      }
+    },
+  });
 
   function saveObservation(input: {
     identity: VerifiedIdentity;
