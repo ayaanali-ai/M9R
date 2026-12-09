@@ -2143,6 +2143,65 @@ export function createTaskDesktopStageService(input: {
     }
   }
 
+  type ActiveCursorEntry = { identity: CuaAgentCursorIdentity; taskId: string; primedAt: number };
+
+  /**
+   * The terminal-cleanup body the poll below used to run inline, extracted so the committed
+   * task-ended event (Batch 2 of the 2026-12-08 stale-state audit) can run the exact same cleanup
+   * immediately -- synchronously with the commit, not up to CURSOR_REAP_AFTER_INACTIVE_TICKS*250ms
+   * later. `expired` is only ever true from the poll's own TTL backstop below; the event path never
+   * passes it, since a task-ended event is never the thing the TTL backstop exists to guard against.
+   */
+  async function reapEndedCursorEntry(key: string, active: ActiveCursorEntry, expired: boolean): Promise<void> {
+    ownerWorkPolicy.revokeTask({ agent: active.identity.handle, provider: active.identity.handle,
+      sessionId: active.identity.sessionId, taskId: active.taskId });
+    // A completed peer turn can temporarily own the marker while its recipient
+    // still has an active owner assignment in the same provider session.
+    if (!expired && input.store.getTask(active.taskId)?.origin !== "human_typed") {
+      const ownerTasks = input.store.snapshot().tasks.filter(task =>
+        task.origin === "human_typed" && normalizeHandle(task.to) === normalizeHandle(active.identity.handle)
+        && (task.targetSession ?? task.deliveredSession) === active.identity.sessionId && taskActive(task.id));
+      if (ownerTasks.length === 1 && resolveCursorTarget(undefined, ownerTasks[0].id, true)) {
+        activeAgentCursors.set(key, { ...active, taskId: ownerTasks[0].id });
+        cursorPresentationTask.set(key, ownerTasks[0].id);
+        return;
+      }
+    }
+    try {
+      await driver.closeAgentCursor(active.identity);
+      cursorHideFailures.delete(key);
+      // The visible marker is task-scoped; the native input host is
+      // agent-session-scoped and must survive a completed task so the
+      // next task keeps the same independent stream identity/process.
+      finishCursorHide(key, active);
+    } catch (error) {
+      reportCursorHideFailure(key, active, "terminal", error);
+      /* retry terminal-task cleanup on the next tick */
+    }
+  }
+
+  /**
+   * Fast path: a committed task-ended event means this task's own durable record already shows it
+   * is done -- there is nothing left to debounce or poll for. Serialized through reaperPending so
+   * this can never race the 250ms poll's own pass over the same entries.
+   */
+  function reapEndedTaskCursorsNow(taskId: string): void {
+    const entries = Array.from(activeAgentCursors.entries()).filter(([, active]) => active.taskId === taskId);
+    if (entries.length === 0) return;
+    const run = async () => {
+      for (const [key, active] of entries) {
+        if (activeAgentCursors.get(key) === active) await reapEndedCursorEntry(key, active, false);
+      }
+    };
+    reaperPending = reaperPending.then(run, run).catch(() => undefined);
+  }
+
+  const unsubscribeLifecycleCursorReap = input.store.lifecycleEvents.subscribe({
+    committed(batch) {
+      for (const event of batch.events) if (event.kind === "task-ended") reapEndedTaskCursorsNow(event.taskId);
+    },
+  });
+
   const cursorReaper = setInterval(() => {
     if (activeAgentCursors.size === 0 || cursorReaperQueued) return;
     cursorReaperQueued = true;
@@ -2165,31 +2224,11 @@ export function createTaskDesktopStageService(input: {
           if (ticks < CURSOR_REAP_AFTER_INACTIVE_TICKS) continue;
         }
         if (inactive || expired) {
-          ownerWorkPolicy.revokeTask({ agent: active.identity.handle, provider: active.identity.handle,
-            sessionId: active.identity.sessionId, taskId: active.taskId });
-          // A completed peer turn can temporarily own the marker while its recipient
-          // still has an active owner assignment in the same provider session.
-          if (!expired && input.store.getTask(active.taskId)?.origin !== "human_typed") {
-            const ownerTasks = input.store.snapshot().tasks.filter(task =>
-              task.origin === "human_typed" && normalizeHandle(task.to) === normalizeHandle(active.identity.handle)
-              && (task.targetSession ?? task.deliveredSession) === active.identity.sessionId && taskActive(task.id));
-            if (ownerTasks.length === 1 && resolveCursorTarget(undefined, ownerTasks[0].id, true)) {
-              activeAgentCursors.set(key, { ...active, taskId: ownerTasks[0].id });
-              cursorPresentationTask.set(key, ownerTasks[0].id);
-              continue;
-            }
-          }
-          try {
-            await driver.closeAgentCursor(active.identity);
-            cursorHideFailures.delete(key);
-            // The visible marker is task-scoped; the native input host is
-            // agent-session-scoped and must survive a completed task so the
-            // next task keeps the same independent stream identity/process.
-            finishCursorHide(key, active);
-          } catch (error) {
-            reportCursorHideFailure(key, active, "terminal", error);
-            /* retry terminal-task cleanup on the next tick */
-          }
+          // Normally already reaped by reapEndedTaskCursorsNow's event-driven fast path above, the
+          // instant the underlying commit landed -- this remains the backstop for the TTL expiry
+          // case (never an event) and for any store that does not route through a committed
+          // lifecycle bus (a test double, say).
+          await reapEndedCursorEntry(key, active, expired);
           continue;
         }
         let authorized = false;
@@ -2229,6 +2268,7 @@ export function createTaskDesktopStageService(input: {
   async function close() {
     clearInterval(grantReaper);
     clearInterval(cursorReaper);
+    unsubscribeLifecycleCursorReap();
     for (const active of activeInputs.values()) active.controller.abort(new Error("Stage service closing."));
     await inputStreams.close();
     await Promise.all([...stageQueues.values(), reaperPending]);

@@ -719,6 +719,27 @@ test("a cursor the reaper deletes while ensureCursorPrimed's own show() is still
   } finally { await f.service.close(); f.cleanup(); }
 });
 
+test("a completed task's cursor is hidden immediately on the committed task-ended event, not after waiting for the poll", async () => {
+  // Before Batch 2 of the 2026-12-08 stale-state audit, the only detection path was the 250ms poll
+  // plus its CURSOR_REAP_AFTER_INACTIVE_TICKS debounce (2 ticks => up to ~500ms). The event-driven
+  // fast path added in task-desktop-stage.ts's reapEndedTaskCursorsNow() should close it far sooner
+  // than that -- well under one poll tick -- because it reacts to the commit itself, not a sample.
+  const f = await fixture(true);
+  try {
+    await f.service.prepare(f.identity.token, f.task.id, "owner-preview");
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.deepEqual(f.cursorEvents, ["show:session-one"]);
+    await f.store.markDelivered([f.task.id], f.identity.sessionId);
+    const startedAt = Date.now();
+    assert.equal((await f.store.recordTaskResult(f.identity.token, f.task.id, "Done", { status: "completed", remainingWork: [] })).ok, true);
+    // Poll just the event loop, not a timer -- the fast path has no setTimeout/setInterval of its own.
+    while (f.cursorEvents.length < 2 && Date.now() - startedAt < 200) await new Promise((resolve) => setImmediate(resolve));
+    const elapsedMs = Date.now() - startedAt;
+    assert.deepEqual(f.cursorEvents, ["show:session-one", "close:session-one"]);
+    assert.ok(elapsedMs < 100, `expected the event-driven fast path to close well under one 250ms poll tick, took ${elapsedMs}ms`);
+  } finally { await f.service.close(); f.cleanup(); }
+});
+
 test("state file replacement retries transient Windows sharing errors, but surfaces persistent failures", () => {
   let calls = 0;
   const waits: number[] = [];
