@@ -413,6 +413,7 @@ export function buildPrompt(actions: ViewActions, onHeightChange: () => void): V
       agents.hidden = State.tasks.length === 0;
     }
     input.placeholder = placeholderFor(recipients(), State.pendingFiles);
+    syncMentionHint();
   }
   // The invisible twin measures wrapping without temporarily collapsing the visible field.
   const measure = h("textarea", { class: "chat-input composer-measure", rows: 1, tabindex: -1, "aria-hidden": "true" });
@@ -433,7 +434,13 @@ export function buildPrompt(actions: ViewActions, onHeightChange: () => void): V
   live.append(dictationLabel, wave, said);
   const modelChip = buildModelChip(actions);
   const line = h("div", { class: "composer-line" }, agents, h("span", { class: "composer-rule", "aria-hidden": "true" }), draft, modelChip.el, mic, send);
-  const bar = h("div", { class: "chat-bar" }, live, tray, line);
+  // An @handle typed anywhere in the message silently wins over whichever agent's icon is
+  // selected (see web-ui-bridge.ts findAddressed) -- a deliberate rule for things like "pause
+  // @codex", but with no indication at all it reads as the wrong agent answering at random.
+  // This mirrors that same rule client-side, just to say out loud what will actually happen.
+  const mentionHint = h("div", { class: "composer-mention-hint", role: "status" });
+  mentionHint.hidden = true;
+  const bar = h("div", { class: "chat-bar" }, live, tray, mentionHint, line);
   // Pending approvals dock here, between the log and the bar -- never inside the scrolling log.
   const dock = h("div", { class: "approval-dock", "aria-live": "polite" });
   dock.hidden = true;
@@ -482,6 +489,7 @@ export function buildPrompt(actions: ViewActions, onHeightChange: () => void): V
     State.pendingFiles = [];
     syncFiles();
     input.value = "";
+    syncMentionHint();
     sending = true;
     resizeDraft();
     Sound.play("send");
@@ -500,6 +508,7 @@ export function buildPrompt(actions: ViewActions, onHeightChange: () => void): V
       input.value = typed;
       State.pendingFiles = files;
       syncFiles();
+      syncMentionHint();
       Sound.play("error");
     } finally {
       sending = false;
@@ -573,8 +582,31 @@ export function buildPrompt(actions: ViewActions, onHeightChange: () => void): V
     mic.addEventListener("blur", () => dictation!.stop());
   }
 
+  /** Same handle shape and "anywhere in the text" scan as web-ui-bridge.ts's parseMentions,
+   * kept in sync by hand since the pill frontend and the broker are separate bundles. */
+  function mentionedAgents(text: string): AgentTask[] {
+    const stripped = text.replace(/```[\s\S]*?```/g, (m) => " ".repeat(m.length)).replace(/`[^`\n]*`/g, (m) => " ".repeat(m.length));
+    const found: AgentTask[] = [];
+    for (const m of stripped.matchAll(/(^|[\s(,;:])@([A-Za-z][A-Za-z0-9_-]{0,39})(?=$|[\s,;:!?)]|\.(?=$|\s))/g)) {
+      const task = State.tasks.find((t) => t.name.toLowerCase() === m[2].toLowerCase());
+      if (task && !found.includes(task)) found.push(task);
+    }
+    return found;
+  }
+
+  function syncMentionHint() {
+    const mentioned = mentionedAgents(input.value);
+    const current = recipients();
+    const overriding = mentioned.length > 0 && (mentioned.length !== current.length || mentioned.some((t) => !current.includes(t)));
+    mentionHint.hidden = !overriding;
+    if (!overriding) return;
+    const names = mentioned.map(displayName);
+    const who = names.length === 1 ? names[0] : names.length === 2 ? `${names[0]} and ${names[1]}` : `${names.length} agents`;
+    mentionHint.textContent = `→ Sending to ${who} (the @mention wins), not the selected agent`;
+  }
+
   send.addEventListener("click", () => void submit());
-  input.addEventListener("input", () => { resizeDraft(); syncFiles(); });
+  input.addEventListener("input", () => { resizeDraft(); syncFiles(); syncMentionHint(); });
   // Opening or resizing the pill is non-activating. Take keyboard focus only
   // when the owner explicitly presses inside the composer.
   input.addEventListener("pointerdown", () => actions.focusWindow?.(true));

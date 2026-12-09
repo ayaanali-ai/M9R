@@ -477,6 +477,19 @@ async function pollOpenCodeSession(sessionID, cwd, client, entry) {
       } catch {
         model = null;
       }
+      // Record delivery before awaiting the session call, not after. OpenCode's
+      // promptAsync does not resolve until the whole model turn -- including any
+      // MCP tool calls the model makes mid-turn, such as reporting its own result
+      // -- is done. Settling delivery only after that await left a real window
+      // where the model could try to report a result before M9R had recorded the
+      // task as delivered, and that result call was refused as "nothing
+      // delivered" (confirmed live, 2026-12-08). The call has already been
+      // handed to OpenCode's session API at this point, so "delivered" is true
+      // regardless of how the turn itself eventually resolves; a session-level
+      // rejection, if one comes back, is recorded as a separate failure below
+      // rather than folded into this settlement.
+      entry.pendingSettlement = { taskID: task.task_id, outcome: "accepted" };
+      if (!await settleOpenCodeTask(sessionID, cwd, entry)) entry.retryAfter = Date.now() + M9R_POLL_RETRY_MS;
       const response = await transport.send(sessionID, cwd, task.prompt, model);
       if (response?.error) {
         // A synchronous rejection is already terminal. Do not leave an active
@@ -484,16 +497,21 @@ async function pollOpenCodeSession(sessionID, cwd, client, entry) {
         // as a second provider failure for this task.
         if (active.idleTimer) clearTimeout(active.idleTimer);
         M9R_ACTIVE_TASKS.delete(sessionID);
+        entry.pendingSettlement = { taskID: task.task_id, outcome: "session_rejected", detail: openCodeErrorText(response.error) };
+        if (!await settleOpenCodeTask(sessionID, cwd, entry)) entry.retryAfter = Date.now() + M9R_POLL_RETRY_MS;
       }
-      entry.pendingSettlement = { taskID: task.task_id, outcome: response?.error ? "session_rejected" : "accepted", detail: response?.error ? openCodeErrorText(response.error) : undefined };
     } catch (error) {
       const active = M9R_ACTIVE_TASKS.get(sessionID);
       if (active?.idleTimer) clearTimeout(active.idleTimer);
       M9R_ACTIVE_TASKS.delete(sessionID);
-      entry.pendingSettlement = { taskID: task.task_id, outcome: "unknown", detail: openCodeErrorText(error) };
+      // By the time anything here can throw, the task has already been optimistically
+      // settled as delivered above (or is about to be retried as such). "session_rejected"
+      // maps to a terminal failure the store accepts from "sending" or "queued" alike;
+      // the old "unknown"/uncertain outcome only applied before delivery was recorded
+      // and the store no longer accepts that transition once a task is queued.
+      entry.pendingSettlement = { taskID: task.task_id, outcome: "session_rejected", detail: openCodeErrorText(error) };
+      if (!await settleOpenCodeTask(sessionID, cwd, entry)) entry.retryAfter = Date.now() + M9R_POLL_RETRY_MS;
     }
-
-    if (!await settleOpenCodeTask(sessionID, cwd, entry)) entry.retryAfter = Date.now() + M9R_POLL_RETRY_MS;
   } finally {
     entry.polling = false;
   }

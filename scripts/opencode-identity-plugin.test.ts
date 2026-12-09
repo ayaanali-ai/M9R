@@ -43,7 +43,8 @@ function evaluateGeneratedPlugin(
 ) {
   const executable = source
     .replace(/^import \{ spawn \} from "node:child_process";\r?\n/m, "")
-    .replace(/^export const M9rIdentity = /m, "const M9rIdentity = ");
+    .replace(/^export const M9rIdentity = /m, "const M9rIdentity = ")
+    .replace(/^export default M9rOpenCodePlugin;\r?\n/m, "");
   return new Function("spawn", "process", "setInterval", "clearInterval", `${executable}\nreturn M9rIdentity;`)(mockedSpawn, { cwd: () => "C:/process-cwd" }, setIntervalFn, clearIntervalFn) as
     (context: { directory?: string; client?: { session?: { prompt?: (input: unknown) => Promise<unknown>; promptAsync?: (input: unknown) => Promise<unknown>; list?: (input?: unknown) => Promise<unknown>; status?: (input?: unknown) => Promise<unknown> } } }) => Promise<{ "experimental.chat.system.transform": (input: { sessionID?: string }, output: { system: string[] }) => Promise<void> }>;
 }
@@ -117,7 +118,14 @@ test("generated plugin uses sessionID and appends only parsed additionalContext 
   assert.match(source, /M9R_HOOK_DELIVERED_ARGS/);
 });
 
-test("OpenCode live polling creates one real session turn and records receipt only after it completes", async () => {
+test("OpenCode live polling creates one real session turn and records receipt before the model turn finishes, not after", async () => {
+  // promptAsync's returned promise does not settle until OpenCode's whole model turn --
+  // including any MCP tool calls the model makes mid-turn, such as reporting its own
+  // result -- is done. Waiting for that promise before recording delivery left a real
+  // window where the model could try to report a result before M9R had recorded the
+  // task as delivered, and that result call was refused as "nothing delivered"
+  // (confirmed live, 2026-12-08). Delivery must be recorded as soon as the prompt is
+  // handed to OpenCode's session API, not after that call eventually resolves.
   const hook = (event: string, additionalContext: string) => JSON.stringify({ hookSpecificOutput: { hookEventName: event, additionalContext } });
   const taskEnvelope = JSON.stringify({ task_id: "T42", prompt: "[M9R T42]\nReview the staged patch\nM9R token" });
   const calls: Array<{ command: string; args: string[]; input: string }> = [];
@@ -156,26 +164,25 @@ test("OpenCode live polling creates one real session turn and records receipt on
   assert.equal(timers.length, 1);
   assert.equal(timers[0]!.ms, 1500);
   assert.deepEqual(prompts[0], {
-    path: { id: "oc-session" },
-    body: { parts: [{ type: "text", text: "[M9R T42]\nReview the staged patch\nM9R token" }] },
+    sessionID: "oc-session",
+    directory: "C:/repo",
+    parts: [{ type: "text", text: "[M9R T42]\nReview the staged patch\nM9R token" }],
   });
-  assert.deepEqual(calls.map((call) => call.args), [
-    ["m9r-hook", "SessionStart", "opencode"],
-    ["m9r-hook", "UserPromptSubmit", "opencode"],
-    ["m9r-hook", "OpenCodePoll", "opencode"],
-  ]);
+
+  // Delivery is recorded as soon as the prompt is handed to OpenCode's session API --
+  // well before finishPrompt() below lets that same call's own promise resolve.
+  await waitFor(() => calls.some((call) => call.args.includes("OpenCodeDelivered")));
+  const deliveredCall = calls.find((call) => call.args.includes("OpenCodeDelivered"))!;
+  assert.deepEqual(JSON.parse(deliveredCall.input), { session_id: "oc-session", cwd: "C:/repo", task_id: "T42" });
 
   timers[0]!.callback();
   await new Promise<void>((resolve) => setImmediate(resolve));
   assert.equal(prompts.length, 1, "a session cannot receive a second task while its current M9R prompt is active");
-  assert.equal(calls.length, 3, "the busy-session guard prevents another poll while the prompt is in flight");
 
   finishPrompt();
-  await waitFor(() => calls.length === 4);
-  assert.deepEqual(calls[3]!.args, ["m9r-hook", "OpenCodeDelivered", "opencode"]);
-  assert.deepEqual(JSON.parse(calls[3]!.input), { session_id: "oc-session", cwd: "C:/repo", task_id: "T42" });
+  await new Promise<void>((resolve) => setImmediate(resolve));
   timers[0]!.callback();
-  await waitFor(() => calls.length === 5);
+  await waitFor(() => prompts.length === 1 && calls.filter((call) => call.args.includes("OpenCodePoll")).length === 2);
   assert.equal(prompts.length, 1, "an acknowledged task is not pushed twice");
 });
 
@@ -211,18 +218,32 @@ test("OpenCode startup discovers active sessions so inbox delivery does not wait
   void plugin;
 });
 
-test("a resolved OpenCode SDK error never acknowledges task delivery", async () => {
+test("a synchronously-rejected OpenCode SDK call is recorded as a delivery failure, never replayed", async () => {
+  // Delivery is now recorded optimistically, before promptAsync is even awaited (see the
+  // test above), so a session-level rejection can no longer prevent the "delivered" call
+  // from happening -- it instead shows up as a separate OpenCodeDeliveryFailed call right
+  // after, and the original prompt is never sent twice.
   const hook = (event: string, context: string) => JSON.stringify({ hookSpecificOutput: { hookEventName: event, additionalContext: context } });
   const calls: Array<{ command: string; args: string[]; input: string }> = [];
   const factory = evaluateGeneratedPlugin(buildOpenCodeIdentityPluginSource({ command: "m9r-engine", args: ["m9r-hook", "SessionStart", "opencode"] }), createMockSpawn([
     { code: 0, output: hook("SessionStart", "connected") },
     { code: 0, output: hook("UserPromptSubmit", "") },
     { code: 0, output: hook("OpenCodePoll", JSON.stringify({ task_id: "T1", prompt: "cursor task" })) },
+    { code: 0, output: hook("OpenCodeDelivered", JSON.stringify({ accepted: true, task_id: "T1" })) },
+    { code: 0, output: hook("OpenCodeDeliveryFailed", JSON.stringify({ accepted: true, task_id: "T1" })) },
   ], calls), (() => ({ unref() {} })) as unknown as typeof setInterval);
-  const plugin = await factory({ directory: "C:/repo", client: { session: { promptAsync: async () => ({ error: { message: "session unavailable" } }) } } });
+  const prompts: unknown[] = [];
+  const plugin = await factory({
+    directory: "C:/repo",
+    client: { session: { promptAsync: async (input) => { prompts.push(input); return { error: { message: "session unavailable" } }; } } },
+  });
   await plugin["experimental.chat.system.transform"]({ sessionID: "oc-session" }, { system: [] });
   for (let attempt = 0; attempt < 10; attempt++) await new Promise<void>((resolve) => setImmediate(resolve));
-  assert.equal(calls.filter((call) => call.args.includes("OpenCodeDelivered")).length, 0);
+  assert.equal(prompts.length, 1);
+  assert.equal(calls.filter((call) => call.args.includes("OpenCodeDelivered")).length, 1);
+  assert.equal(calls.filter((call) => call.args.includes("OpenCodeDeliveryFailed")).length, 1);
+  const failedCall = calls.find((call) => call.args.includes("OpenCodeDeliveryFailed"))!;
+  assert.equal(JSON.parse(failedCall.input).delivery_error, "session_rejected");
 });
 
 test("OpenCode uses promptAsync so a later model failure cannot replay an accepted M9R task", async () => {
