@@ -692,3 +692,34 @@ before dispatch, even when the value is not yet confirmed` in `scripts/cua-stage
 using `state.valueConfirmed: false` to force the unconfirmed case. Stashing the fix and rerunning
 reproduced the bug directly: zero cursor-overlay move calls for the whole action. With the fix, the
 cursor moves as expected. Full repo suite: 3092/3092 passed.
+
+## 21. Batch 6 (fifth entry) — point-based control invocation rejected Rust's null state verification
+
+From the "Semantic action outcome and Calculator inputs" row of §8's disposition table: "Clicks on a
+verified app may fail or produce uncertain results; arithmetic needs a fresh attempt." The row's own
+notes say the previously-fixed nullability mismatch only covered the ref-based `invokeWindowElement`
+response shape; "prior Calculator work verified rendered values and did not cover this response
+shape" for the point-based route.
+
+`windows-desktop-stage.ts`'s `pointControl()` validates the native `control.stateVerification` field
+with `control.stateVerification !== undefined && (!control.stateVerification || ...)`. Rust serializes
+"no pattern to verify" as an explicit JSON `null` for a stateless control -- the exact same shape
+`invokeWindowElement`'s `semanticAction.stateVerification` already handles correctly elsewhere in this
+same file (`stateVerification == null ? {} : { stateVerification }`, with the comment "Rust
+serializes absent state verification as null for stateless controls"). `pointControl`'s guard used a
+strict `!== undefined` check instead of `!= null`, so `null !== undefined` was true, and the inner
+`!control.stateVerification` check (null is falsy) made the whole condition true -- rejecting every
+stateless control invoked through this point-based route with "Windows returned an invalid
+accessibility control," even though Windows had genuinely dispatched the click. This route is live:
+it backs at-point UIA activation and menu invocation in `cua-stage-driver.ts`, which includes clicking
+a known point on a stateless push button -- Calculator's digit buttons are exactly this shape.
+
+**What it fixes:** `pointControl`'s validation now treats `null` the same as absent, matching the
+already-fixed `invokeWindowElement` codec, and normalizes a null `stateVerification` to `undefined`
+on the way out instead of passing the raw `null` through.
+
+**Proof, reproduce-before/pass-after:** new test `a stateless control invoked by point accepts Rust's
+null state verification, not just an absent field` in `scripts/windows-desktop-stage.test.ts`. Stashing
+the fix and rerunning reproduced the bug directly: `Error: Windows returned an invalid accessibility
+control.` at `pointControl`. With the fix, the invocation succeeds and `stateVerification` normalizes
+to `undefined`. Full repo suite: 3093/3093 passed.

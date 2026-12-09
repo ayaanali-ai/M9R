@@ -288,6 +288,23 @@ test("shell point inspection and invocation preserve exact control identity with
   await assert.rejects(manager.windowAtPoint(NaN, 10), /Invalid/);
   await assert.rejects(manager.pointControl(0.5, 10), /Invalid/);
 }));
+
+test("a stateless control invoked by point accepts Rust's null state verification, not just an absent field", async () => withRoot(async (root) => {
+  // Same shape as invokeWindowElement's semanticAction.stateVerification:
+  // Rust serializes "no pattern to verify" as an explicit null, not a missing
+  // key, for a stateless push button -- e.g. Calculator's digit buttons
+  // clicked through the point-based accessibility route, not a ref.
+  const control = { label: "Seven", pid: 123, windowPid: 123, windowId: "456", rect: { x: 0, y: 0, width: 50, height: 50 }, invoked: false };
+  const manager = createWindowsDesktopStageManager({ platform: "win32", root, terminal: true, env: {}, invokeNative: async (request) => {
+    if (request.op === "windowAtPoint") return { ok: true, pointWindow: { pid: 123, windowId: "456", shell: true, screenOrigin: { x: -100, y: 25 } } };
+    return { ok: true, control: { ...control, invoked: request.op === "invokePointControl", stateVerification: null } };
+  } });
+  const inspected = await manager.pointControl(10, 10);
+  assert.equal(inspected.stateVerification, undefined);
+  const invoked = await manager.pointControl(10, 10, inspected);
+  assert.equal(invoked.invoked, true);
+  assert.equal(invoked.stateVerification, undefined);
+}));
 const anchor = { pid: 4_321, windowId: "9223372036854775807" };
 
 test("native input errors preserve whether SendInput dispatched any events", async () => withRoot(async (root) => {

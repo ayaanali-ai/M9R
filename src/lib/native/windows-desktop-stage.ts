@@ -767,14 +767,19 @@ export function createWindowsDesktopStageManager(deps: WindowsStageDependencies 
       || !control.rect || !Object.values(control.rect).every(Number.isFinite) || control.rect.width <= 0 || control.rect.height <= 0
       || control.invoked !== Boolean(expected)
       || (control.mechanism !== undefined && typeof control.mechanism !== "string")
-      || (control.stateVerification !== undefined && (!control.stateVerification
-        || typeof control.stateVerification.pattern !== "string"
+      // Rust serializes absent state verification as null for stateless
+      // controls (same shape as invokeWindowElement's semanticAction); treat
+      // null the same as absent here too, not as a malformed object. This used
+      // to reject every stateless control clicked through this point-based
+      // route -- e.g. Calculator's digit buttons -- with a spurious "invalid
+      // accessibility invocation result" even though Windows dispatched it.
+      || (control.stateVerification != null && (typeof control.stateVerification.pattern !== "string"
         || !["verified", "mismatch"].includes(control.stateVerification.status)
         || !Object.hasOwn(control.stateVerification, "before") || !Object.hasOwn(control.stateVerification, "after")))) {
       if (expected) throw new DesktopInputOutcomeUnknownError("Windows returned an invalid accessibility invocation result; inspect the target before retrying.");
       throw new Error("Windows returned an invalid accessibility control.");
     }
-    return control;
+    return control.stateVerification == null ? { ...control, stateVerification: undefined } : control;
   }
 
   /**
