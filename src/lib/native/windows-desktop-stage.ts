@@ -150,7 +150,11 @@ export interface NativePointControl {
   invoked: boolean;
   confirmed?: boolean;
   mechanism?: string;
-  stateVerification?: { pattern: string; status: "verified" | "mismatch"; before: unknown; after: unknown };
+  // Rust serializes absent state verification as null for stateless controls
+  // (same wire shape as invokeWindowElement's semanticAction); pointControl()
+  // normalizes that null to undefined before returning, but the raw wire
+  // shape genuinely carries null, so the type must accept it.
+  stateVerification?: { pattern: string; status: "verified" | "mismatch"; before: unknown; after: unknown } | null;
   // Reported by the uninvoked inspection call (shell_accessibility.rs). A
   // control without InvokePattern will always fail an invoke attempt, not
   // sometimes -- treating that failure as "uncertain" (T276) blocks a safe

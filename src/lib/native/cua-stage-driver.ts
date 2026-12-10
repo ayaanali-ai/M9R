@@ -4507,7 +4507,7 @@ async function driverInputAction(name: string, args: Record<string, unknown>, fa
               `Menu path stopped after ${completedSegments} segment(s); inspect the current menu before retrying.`);
             throw new DesktopInputNotDispatchedError(`Windows did not confirm menu segment “${segment}”; inspect the window before retrying.`, "driver-refused");
           }
-          menuStateVerification = result.stateVerification;
+          menuStateVerification = result.stateVerification ?? undefined;
           completedSegments++;
           if (menuStateVerification?.status === "mismatch") {
             const outcome: CuaStageActionOutcome = { status: "suspected-noop",
