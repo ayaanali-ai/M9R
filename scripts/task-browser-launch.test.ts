@@ -26,6 +26,16 @@ test("exact app windows use foreground identity, then the native top-to-bottom o
     "an exact foreground target wins when the app has multiple windows");
 });
 
+test("exact app windows carrying zIndex instead of zOrder still prefer the nearest-foreground match", () => {
+  // zIndex is the same zero-based, smaller-is-nearer-the-foreground EnumWindows
+  // convention as zOrder (cua-stage-driver.ts populates it directly from
+  // window.zOrder), just serialized as a string for a different candidate shape.
+  const top = { pid: 10, windowId: "0x10", appName: "CalculatorApp.exe", title: "Calculator", zIndex: "0" };
+  const back = { pid: 11, windowId: "0x11", appName: "CalculatorApp.exe", title: "Calculator", zIndex: "1" };
+  assert.deepEqual(selectTargetAppWindow([back, top]), top,
+    "the lower zIndex (nearer the foreground) must win, not the higher one");
+});
+
 test("native window identity distinguishes arbitrary apps with the same image name", () => {
   for (const image of ["Orchid-Canvas", "LumenNotes", "Ω Studio"]) {
     const executable = "C:\\Installed\\" + image + ".exe";

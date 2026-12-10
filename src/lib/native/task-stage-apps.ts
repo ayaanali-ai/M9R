@@ -123,7 +123,13 @@ export function selectTargetAppWindow<T extends StageAppWindowCandidate>(
     if (left.zOrder !== undefined && right.zOrder !== undefined && left.zOrder !== right.zOrder) return left.zOrder - right.zOrder;
     const leftZ = left.zIndex === undefined ? null : Number(left.zIndex);
     const rightZ = right.zIndex === undefined ? null : Number(right.zIndex);
-    if (leftZ !== null && rightZ !== null && Number.isFinite(leftZ) && Number.isFinite(rightZ) && leftZ !== rightZ) return rightZ - leftZ;
+    // zIndex carries the same zero-based, smaller-is-nearer-the-foreground
+    // EnumWindows convention as zOrder above (cua-stage-driver.ts populates
+    // it directly from window.zOrder) -- sort ascending here too, not
+    // descending. This used to pick the most-backgrounded match instead of
+    // the most-recently-active one whenever a candidate list carried zIndex
+    // instead of zOrder.
+    if (leftZ !== null && rightZ !== null && Number.isFinite(leftZ) && Number.isFinite(rightZ) && leftZ !== rightZ) return leftZ - rightZ;
     return 0;
   })[0];
 }

@@ -723,3 +723,25 @@ null state verification, not just an absent field` in `scripts/windows-desktop-s
 the fix and rerunning reproduced the bug directly: `Error: Windows returned an invalid accessibility
 control.` at `pointControl`. With the fix, the invocation succeeds and `stateVerification` normalizes
 to `undefined`. Full repo suite: 3093/3093 passed.
+
+## 22. Batch 7 (first entry) — selectTargetAppWindow's zIndex tie-break was reversed
+
+From "Window binding, launch and reuse" (Batch 7): "Resolve the exact live window." Row 439's own
+type doc comment on `StageAppWindowCandidate.zOrder` is explicit: "Zero-based Win32 top-to-bottom
+EnumWindows order (smaller is nearer the foreground)." `selectTargetAppWindow`'s tie-break correctly
+sorts ascending on `zOrder` to honor that. Its fallback for candidates carrying `zIndex` instead (a
+stringified version of the same value -- `cua-stage-driver.ts` populates it directly from
+`window.zOrder`) sorted descending (`rightZ - leftZ`), the opposite convention: it picked the
+most-backgrounded match, not the nearest-foreground one, whenever no exact foreground pid/windowId
+match was available. All five current real call sites (`task-desktop-stage.ts`) only ever populate
+`zOrder`, not `zIndex`, so this exact branch isn't reachable with today's data flow -- but it is live,
+reachable code reading the function's own documented contract backwards, one candidate-source change
+away from a real misbinding.
+
+**What it fixes:** the `zIndex` fallback now sorts ascending (`leftZ - rightZ`), matching `zOrder`'s
+direction and the type's own documented convention.
+
+**Proof, reproduce-before/pass-after:** new test `exact app windows carrying zIndex instead of zOrder
+still prefer the nearest-foreground match` in `scripts/task-browser-launch.test.ts`. Stashing the fix
+and rerunning reproduced the bug directly: the function picked the window with the higher (more
+backgrounded) zIndex. With the fix, it picks the lower one. Full repo suite: 3094/3094 passed.
