@@ -76,6 +76,14 @@ export function createDesktopTransport(invoke: Invoke, eventListen: typeof liste
     async applyUpdate(version) {
       await invoke("apply_update", { version });
     },
+    onUpdateApplyFailed(listener) {
+      let active = true;
+      const failedEvent = eventListen<string>("update-apply-failed", ({ payload }) => { if (active) listener(payload); });
+      return () => {
+        active = false;
+        void failedEvent.then((unlisten) => unlisten()).catch(() => undefined);
+      };
+    },
     subscribe(listener) {
       let lastPillState = "";
       let connection: "connected" | "disconnected" = "disconnected";

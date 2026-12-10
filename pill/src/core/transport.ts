@@ -68,6 +68,10 @@ export interface PillTransport {
   checkForUpdate?(): Promise<string | null>;
   /** Applies a version `checkForUpdate` already offered. The host restarts itself when done. */
   applyUpdate?(version: string): Promise<void>;
+  /** Fires when an in-progress applyUpdate's installer exits with a failure, after the apply
+   *  call itself already resolved (it only confirms the installer launched). Lets the UI leave
+   *  its "Updating..." state instead of showing it forever. Only with `capabilities.update`. */
+  onUpdateApplyFailed?(listener: (message: string) => void): () => void;
 }
 
 declare global {
