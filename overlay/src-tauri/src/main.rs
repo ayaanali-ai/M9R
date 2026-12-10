@@ -1982,7 +1982,26 @@ fn main() {
             } else {
                 place(&window, &load_saved(app.handle()));
             }
-            let _ = window.show();
+            // A fresh-boot/login auto-launch can race the display subsystem before it
+            // finishes settling; a show() that fails here used to be silently discarded,
+            // leaving the process alive (heartbeat, broker connection, everything) with a
+            // window that never appears and nothing to retry it. Retry with backoff and
+            // record every attempt so a recurrence is diagnosable instead of silent.
+            for attempt in 0..5 {
+                match window.show() {
+                    Ok(()) => {
+                        if attempt > 0 {
+                            overlay_diagnostics::record("pill-show-retry-recovered", serde_json::json!({ "attempt": attempt }));
+                        }
+                        break;
+                    }
+                    Err(error) => {
+                        overlay_diagnostics::record("pill-show-failed", serde_json::json!({ "attempt": attempt, "error": error.to_string() }));
+                        if attempt == 4 { break; }
+                        std::thread::sleep(Duration::from_millis(500 * (attempt as u64 + 1)));
+                    }
+                }
+            }
             // A normal M9R launcher passes --m9r-open-app. The resident tray/pill
             // startup remains unchanged, but a deliberate app launch must present
             // the full native window on the first process, not only on a duplicate
