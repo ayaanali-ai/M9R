@@ -9,6 +9,7 @@ import { State, PROVIDER_COLORS, type AgentTask, type ApprovalInfo, type ChatMes
 import type { SessionRow } from "../core/transport";
 import type { ViewActions, ViewHost } from "./views";
 import { providerLogo } from "./provider";
+import { typingDots } from "./typing-dots";
 import { displayName, approvalSentence, plainStep } from "../core/humanize";
 import { botGlowColor } from "../core/layout";
 import { buildModelChip } from "./model-chip";
@@ -139,10 +140,15 @@ function bubble(message: ChatMessage, actions: ViewActions, onHeightChange: () =
   if (isA2a) reply.style.setProperty("--a2a-color", PROVIDER_COLORS[sender?.provider ?? "agent"]);
   const speaker = sender ? displayName(sender) : message.from ?? from?.[1] ?? "M9R";
   const recipient = message.to ? State.tasks.find((t) => t.name.toLowerCase() === message.to!.toLowerCase()) : undefined;
-  const heading = h("span", { class: "conversation-speaker", text: message.to
-    ? `${speaker} → ${recipient ? displayName(recipient) : message.to}` : speaker });
+  const heading = message.to
+    ? h("span", { class: "conversation-speaker" },
+        sender ? providerLogo(sender.provider, 11) : null,
+        h("span", { text: speaker }),
+        h("span", { class: "a2a-arrow", text: "→" }),
+        recipient ? providerLogo(recipient.provider, 11) : null,
+        h("span", { text: recipient ? displayName(recipient) : message.to }))
+    : h("span", { class: "conversation-speaker" }, sender ? providerLogo(sender.provider, 11) : null, h("span", { text: speaker }));
   if (sender) {
-    heading.prepend(providerLogo(sender.provider, 11));
     heading.classList.add("is-clickable");
     heading.addEventListener("click", () => actions.openIdentity(sender.id));
   }
@@ -317,11 +323,16 @@ export function buildPrompt(actions: ViewActions, onHeightChange: () => void): V
         catch { stopErrors.set(taskId, "Pause request unconfirmed"); }
         finally { stoppingAgents.delete(taskId); syncActivity(); }
       };
+      const statusText = stopErrors.get(taskId ?? "") ?? plainStep(task, task.steps.at(-1));
+      const isWorking = task.runState === "working" && !stopErrors.get(taskId ?? "");
       return h("div", { class: "conversation-agent" },
-        h("span", { class: "conversation-agent-status", text: `${displayName(task)} · ${stopErrors.get(taskId ?? "") ?? plainStep(task, task.steps.at(-1))}` }),
-        taskId ? h("button", { type: "button", class: "conversation-control", text: stoppingAgents.has(taskId) ? "Requesting pause…" : "Pause",
-          disabled: stoppingAgents.has(taskId), "aria-label": `Pause ${displayName(task)}`, onclick: () => { void stop(); } }) : null,
-        taskId ? h("button", { type: "button", class: "conversation-control", text: "Steer", "aria-label": `Steer ${displayName(task)}`, onclick: () => startReply(task.name, taskId) }) : null);
+        providerLogo(task.provider, 14),
+        h("span", { class: "conversation-agent-status" }, h("span", { text: `${displayName(task)} · ${statusText}` }), isWorking ? typingDots() : null),
+        taskId ? h("button", { type: "button", class: "conversation-control", "aria-label": stoppingAgents.has(taskId) ? "Requesting pause…" : `Pause ${displayName(task)}`,
+          disabled: stoppingAgents.has(taskId), onclick: () => { void stop(); } },
+          svg(ICONS.pause, 12), h("span", { text: stoppingAgents.has(taskId) ? "Requesting pause…" : "Pause" })) : null,
+        taskId ? h("button", { type: "button", class: "conversation-control", "aria-label": `Steer ${displayName(task)}`, onclick: () => startReply(task.name, taskId) },
+          svg(ICONS.steer, 12), h("span", { text: "Steer" })) : null);
     }));
   }
   const input = h("textarea", {
@@ -642,7 +653,10 @@ export function buildPrompt(actions: ViewActions, onHeightChange: () => void): V
         renderedFingerprint = fingerprint;
         clear(log);
         for (const m of State.chatHistory) log.append(bubble(m, actions, onHeightChange, startReply, undoFor));
-        if (narrationText) log.append(h("div", { class: "chat-row narration-row" }, h("span", { class: "narration-text", role: "status", text: narrationText })));
+        if (narrationText) {
+          log.append(h("div", { class: "chat-row narration-row" }, h("span", { class: "narration-text", role: "status" },
+            providerLogo(working!.provider, 13), h("span", { text: `${displayName(working!)} · ${narrationText}` }), typingDots())));
+        }
         if (nearBottom) log.scrollTop = log.scrollHeight;
       }
       syncActivity();

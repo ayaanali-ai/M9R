@@ -2116,8 +2116,10 @@ input[type="range"]::-webkit-slider-thumb {
 .conversation-activity summary { cursor: pointer; padding-block: 4px; }
 .conversation-agent-list { max-height: 112px; overflow-y: auto; }
 .conversation-agent { display: flex; align-items: center; gap: 6px; padding-block: 3px; }
-.conversation-agent-status { flex: 1; min-width: 0; overflow-wrap: anywhere; }
-.conversation-control { flex: none; color: inherit; background: transparent; border: 1px solid #595b64; border-radius: 5px; padding: 2px 6px; font: inherit; cursor: pointer; }
+.conversation-agent-status { flex: 1; min-width: 0; overflow-wrap: anywhere; display: inline-flex; align-items: center; gap: 6px; }
+.conversation-control { flex: none; display: inline-flex; align-items: center; gap: 4px; color: inherit; background: transparent; border: 1px solid #595b64; border-radius: 5px; padding: 2px 7px; font: inherit; cursor: pointer; }
+.conversation-control svg { flex: none; opacity: 0.85; }
+.conversation-control:hover:not(:disabled) { border-color: #86898f; background: rgba(255, 255, 255, 0.05); }
 .conversation-control:disabled { cursor: default; opacity: .65; }
 .conversation-control:focus-visible, .conversation-activity summary:focus-visible { outline: 2px solid #86b3ff; outline-offset: 2px; }
 .conversation-undo { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; max-width: 100%; font-size: 11px; overflow-wrap: anywhere; white-space: pre-wrap; }
@@ -2171,21 +2173,28 @@ input[type="range"]::-webkit-slider-thumb {
   font-style: italic;
   color: var(--dim);
 }
-.narration-text::before {
-  content: "";
-  width: 5px;
-  height: 5px;
+.narration-text .typing-dots { color: var(--warm-accent, var(--green-2)); }
+
+/* Typing indicator: three dots popping in a staggered wave (TentUI "dots" variant, ported to
+   CSS keyframes -- see typing-dots.ts). Each dot lifts, scales up and brightens, then settles. */
+.typing-dots { display: inline-flex; align-items: center; gap: 3px; flex: none; }
+.typing-dot {
+  width: 4.5px;
+  height: 4.5px;
   border-radius: 50%;
-  background: var(--warm-accent, var(--green-2));
-  animation: narration-pulse 1.4s ease-in-out infinite;
-  flex: 0 0 auto;
+  background: currentColor;
+  opacity: 0.36;
+  animation: typing-dot-pop 1240ms cubic-bezier(0.33, 1, 0.68, 1) infinite;
 }
-@keyframes narration-pulse {
-  0%, 100% { opacity: 0.35; transform: scale(0.85); }
-  50% { opacity: 1; transform: scale(1); }
+.typing-dots-md .typing-dot { width: 5.5px; height: 5.5px; }
+@keyframes typing-dot-pop {
+  0% { transform: translateY(0) scale(0.94); opacity: 0.36; }
+  19% { transform: translateY(-3.2px) scale(1.14); opacity: 1; }
+  50% { transform: translateY(0) scale(0.94); opacity: 0.36; }
+  100% { transform: translateY(0) scale(0.94); opacity: 0.36; }
 }
 @media (prefers-reduced-motion: reduce) {
-  .narration-text::before { animation: none; }
+  .typing-dot { animation: none; opacity: 0.62; }
 }
 
 .typing {
@@ -3199,6 +3208,7 @@ input[type="range"]::-webkit-slider-thumb {
 
 /* Conversation participants remain readable without relying on provider icons. */
 .conversation-speaker { display:flex; align-items:center; gap:6px; margin-bottom:5px; font-size:11px; font-weight:600; opacity:.75; }
+.a2a-arrow { opacity: 0.55; }
 
 /* Unified desktop notch: the same Island owns Home, Settings, and the live conversation. */
 body.pill-preview { background: radial-gradient(ellipse at 13% 78%, #ddc9b8, transparent 58%), radial-gradient(ellipse at 76% 34%, #92a8b9, transparent 62%), #c4c4c6; }
