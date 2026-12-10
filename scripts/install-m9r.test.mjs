@@ -58,7 +58,13 @@ function runPowerShell(script, args = [], { input, env = process.env } = {}) {
 }
 
 function createPackage(directory) {
-  const packaged = runPowerShell(releasePackager, [directory]);
+  // -Version became a mandatory parameter of the real packager after this test was
+  // written; a non-interactive run with it omitted doesn't fail cleanly -- it blocks
+  // on PowerShell's missing-mandatory-parameter prompt, so every CI release run has
+  // been failing here (confirmed live: the m9r-engine-v0.1.3 release run never
+  // reached "Publish GitHub release assets"). The test package's own version number
+  // is never asserted on, so any placeholder semver satisfies the real script's check.
+  const packaged = runPowerShell(releasePackager, [directory, "0.0.1"]);
   assert.equal(packaged.status, 0, packaged.stderr || packaged.stdout);
   const zipPath = join(directory, "m9r-engine-windows-x64.zip");
   assert.ok(existsSync(zipPath), "the accepted release packager must create the complete test package");
