@@ -1,7 +1,7 @@
 {
   "schemaVersion": 1,
-  "buildId": "955c8bd2b335058bdc57d2f0ebfc84f72ca646db893f074a2183ad2cea5f00b8",
-  "builtAt": "2026-11-11T06:35:59.164Z",
+  "buildId": "36870e0527eaccad748674adc38d0d30c550754371f9d286a31f995b6343899b",
+  "builtAt": "2026-12-10T05:29:47.389Z",
   "artifacts": {
     "cua-driver-runtime/bin/cua-cursor-theme.exe": "27cab49c44aa9ed2013d969ef8b53955bbf4df87ae3522aa9167e1f9e4c33ca0",
     "cua-driver-runtime/bin/cua-driver-uia.exe": "e9dd9f16d55acc3b029d84aec3ae699d8244a1fc72414b206512d52f7ed77f5b",
@@ -182,13 +182,13 @@
     "cua-driver-runtime/node_modules/@ubjs/node/readme.md": "11e5dbeb25331e10eb30b8af3a7e50275225e3806b6fe0f55db85db0ed21b8e7",
     "cua-driver-runtime/node_modules/@ubjs/node/typescript/dist/resolve-lib.d.ts": "32c737545ff3d885d004a276b8099bf3ebbb050ca124bf39c9c741ac39461515",
     "cua-driver-runtime/node_modules/@ubjs/node/typescript/dist/resolve-lib.js": "133624993961574f194a1bbdac8f3c2bccd49892de92d0359f711f4dbfc1a0da",
-    "m9r-engine.exe": "537d5293de9368108b6f2c8865f4689c5e60a547bf16e3ec2e2f3b59696fad1d",
-    "m9r-native-input-host.exe": "591fbf4c9f5a6b83e90ec8a72375d0b9940cecc7d9bbe76b4d0f35028a171c2b",
-    "m9r-overlay.exe": "2b3dc4a9302ad84939716272891efeef361d7afbbf153d4235448fdcc8153579",
-    "m9r-web-broker.exe": "09545a8164c11ed73b5d7beab6e1dff80f1ab666b31fc2cd680544789ea21f67"
+    "m9r-engine.exe": "29ddca5b2af4293dcc05292bdbd00d1d9780eba12b4a70f75aabce9c3744a902",
+    "m9r-native-input-host.exe": "641c73568395057325ea7f371010c9b5d6cef195f78304871e8180ac2aab1f2d",
+    "m9r-overlay.exe": "cb8848e84d8afd116d5d769bce8c124a74346df851c2e250f4c37457a7659ee5",
+    "m9r-web-broker.exe": "9a414cc43d8900501d5ab2385ea89910b8794a1a50caa602e35de601ab8e7e4c"
   },
   "source": {
-    "sourceCommit": "5e2ad3a8ae404557d1bc2897ff655044642b5429",
+    "sourceCommit": "eae070b4cfb63bf9ad383f90d712532d74209aec",
     "sourceDirty": false
   }
 }
