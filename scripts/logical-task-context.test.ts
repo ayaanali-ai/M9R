@@ -147,8 +147,10 @@ test("owner task routing treats imperative app use and calculations as work, not
   assert.equal(ownerTurnIntent("Use the Calculator window that is already open, calculate 127 x 43, and verify the displayed result."), "work");
   assert.equal(ownerTurnIntent("Calculate 127 x 43 in Calculator."), "work");
   assert.equal(ownerTurnIntent("Compute 127 x 43 and report it."), "work");
-  assert.equal(ownerTurnIntent("What is a calculator?"), "conversation");
-  assert.equal(ownerTurnIntent("Can you explain how to use Calculator?"), "conversation");
+  assert.equal(ownerTurnIntent("What is a calculator?"), "work");
+  assert.equal(ownerTurnIntent("Can you explain how to use Calculator?"), "work");
+  assert.equal(ownerTurnIntent("Status?"), "work");
+  assert.equal(ownerTurnIntent("How is the task going?"), "work");
   assert.equal(ownerTurnIntent("Use this same window instead."), "steer");
 });
 
@@ -166,9 +168,24 @@ test("basic structured verbs route to work instead of falling through to convers
 test("affirmative lead-ins preserve the intent of the instruction that follows", () => {
   assert.equal(ownerTurnIntent("@codex Okay now go ahead and open the notepad"), "work");
   assert.equal(ownerTurnIntent("OK, go ahead and please open Calculator"), "work");
-  assert.equal(ownerTurnIntent("Okay, go ahead: what is an editor?"), "conversation");
+  assert.equal(ownerTurnIntent("Okay, go ahead: what is an editor?"), "work");
   assert.equal(ownerTurnIntent("Okay, go ahead and use this same window instead."), "steer");
-  assert.equal(ownerTurnIntent("Okay now go ahead"), "conversation");
+  assert.equal(ownerTurnIntent("Okay now go ahead"), "work");
+  assert.equal(ownerTurnIntent("work together to explain the evidence"), "work");
+  assert.equal(ownerTurnIntent("research what remains disputed"), "work");
+  assert.equal(ownerTurnIntent("Why did the previous route fail? Also inspect the logs and report the cause."), "work");
+  assert.equal(ownerTurnIntent("Could you help me open Notepad?"), "work");
+  assert.equal(ownerTurnIntent("Can you explain how to use Calculator?"), "work");
+  assert.equal(ownerTurnIntent("Okay, go implement the remaining routing fixes."), "work");
+  assert.equal(ownerTurnIntent("We need to work on the multiplayer handoff."), "work");
+  assert.equal(ownerTurnIntent("Please debug the missing text delivery."), "work");
+});
+
+test("explicit task steering takes precedence over actionable clauses", () => {
+  assert.equal(ownerTurnIntent("@codex Update task T99: use Calculator and mention @claude"), "steer");
+  assert.equal(ownerTurnIntent("@codex Change task T12: open Calculator and verify the result"), "steer");
+  assert.equal(ownerTurnIntent("Use this same window and verify the result."), "steer");
+  assert.equal(ownerTurnIntent("Why did this fail? Also inspect the logs."), "work");
 });
 
 test("progress watchdog ignores terminal/uncertain receipts and reports only stale in-flight receipts", () => {

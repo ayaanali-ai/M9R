@@ -745,3 +745,87 @@ direction and the type's own documented convention.
 still prefer the nearest-foreground match` in `scripts/task-browser-launch.test.ts`. Stashing the fix
 and rerunning reproduced the bug directly: the function picked the window with the higher (more
 backgrounded) zIndex. With the fix, it picks the lower one. Full repo suite: 3094/3094 passed.
+
+## 23. Execution status — 2026-12-10
+
+This section supersedes the “not started / pending approval” statements in §§7
+and 9 for work executed on `codex/recovery-build-20261110`. Those statements
+remain as historical context for the December 8 audit; they are no longer the
+current status. This is a development checkout, not a release acceptance.
+
+**Implemented in this pass:**
+- Committed task-lifecycle events are now delivered to late subscribers with an
+  initial active-task snapshot, for both direct LocalStore and the worker-mirror
+  topology. The snapshot is separate from later commit notifications. Regression
+  coverage exercises both topologies.
+- Provider grounding is reasserted at each new work task rather than only once
+  per provider-process generation; genuine conversation turns retain the
+  conversation guard. Exact pill→owner routing and the two-provider task case
+  have regression coverage.
+- The dynamic MCP stage-text schema now matches the parser/driver limit (5,000
+  characters), with a registered-schema contract test.
+- Installer SHA-256 failure coverage now exercises the actual verifier offline,
+  avoiding a live GitHub 404; the stable-install integration remains gated on an
+  owner-promoted engine identity.
+- The tagged-release workflow now fails closed unless
+  `M9R_UPDATE_SIGNING_PRIVATE_KEY_BASE64` is configured, signs the versioned
+  update manifest, and publishes both manifest and signature assets. The secret
+  could not be confirmed from this environment; no release was published.
+
+**Not implemented:** a shared trusted per-turn capability across persistent
+Codex/OpenCode/Claude MCP sessions. Session identity alone cannot distinguish
+owner conversation from tool activity. A partial capability migration was
+removed because prompt binding and dispatch-boundary enforcement were not
+complete. No authorization guard was weakened. The dropped-character report
+still lacks a reproducer and fix. No whole-family claim is made: §8’s 33 family
+inventory remains a set of distinct failure classes, and many proposed
+family-specific runtime/Windows acceptance items remain open. The cursor
+orphan sweep has since been hardened against process-query errors and parent
+PID reuse; live Windows restart/kill acceptance remains outstanding.
+
+**Verification on the dirty development tree:** npm run check:full passed
+TypeScript typechecking and all 3,108 discovered tests (3,107 passed, 1
+intentionally skipped, 0 failed). git diff --check passed. Installer-specific
+suite: 9 passed, 1 skipped (owner-promoted runtime prerequisite). These results
+are development checks only; they do not replace the locked build/install flow,
+Windows live acceptance, provider live runs, release signing-secret setup, or
+owner promotion.
+
+## 24. Follow-up implementation — 2026-12-10
+
+After the first full check, review found additional bounded defects and
+conformance gaps; these changes are included in the same dirty development
+tree:
+
+- Plain roster extraction now enforces whole-handle boundaries, supports an
+  Oxford-comma list, and does not mistake the configured handle `an` for a
+  substring of the separator `and`. When a message begins with an explicit
+  `@agent`, a natural co-recipient such as “take OpenCode with you” is included
+  without inferring agents from arbitrary prose.
+- Task classification now treats natural implementation verbs such as
+  `implement`, `work on`, and `debug` as work, including after an “Okay” lead-in.
+  This prevents implementation requests from reaching the text-only
+  owner-conversation path. The regression corpus covers those exact forms.
+- Stop parsing now handles contractions such as “I’ve told you to stop.”
+- Cursor orphan cleanup uses fail-closed process queries and verifies that the
+  parent process creation time predates the renderer and remains the same
+  immediately before termination. A query failure skips that candidate. This
+  still requires live Windows verification.
+- The release signer enforces Ed25519 and, in the release workflow, verifies
+  the generated signature against `release-assets/update-public-key.pem` before
+  writing either asset. Mismatched or unsupported keys fail without output.
++ Registered `m9r_stage_action` schemas are now tested jointly with the native
+  parser for representative observation refs, snapshot IDs, action kinds and
+  invalid inputs. UI tests that observe async completion now await it instead
+  of relying on scheduler timing.
+- The provider supervisor rejects late events from an old runtime generation
+  after a replacement becomes ready; a regression reproduced the stale event
+  before the fix and verifies that the replacement readiness proof remains
+  usable.
+- The A2A round-trip test now covers a paused/resumed recipient, exact answer
+  delivery, LocalStore close/reopen, idempotent answer replay, and refusal of a
+  stale session for the same handle.
+- Fragmented Codex app-server output is checked through managed owner events
+  and pill state, including standalone characters, spaces, a newline, and
+  accented text. It confirms that this pipeline preserves the exact completed
+  text; it does not reproduce the reported live input loss.

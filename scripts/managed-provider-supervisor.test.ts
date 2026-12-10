@@ -93,6 +93,40 @@ test("restarts a dead provider runtime once without replaying provider continuat
   assert.equal(supervisor.snapshots()[0]?.generation, 2);
 });
 
+test("a late event from a failed provider generation cannot affect its replacement", async () => {
+  let generation = 0;
+  let state: ManagedProviderConnectionSnapshot["status"] = "stopped";
+  let healthChecks = 0;
+  let releaseOld!: () => void;
+  const oldEvent = new Promise<void>((resolve) => { releaseOld = resolve; });
+  const connection = fakeConnection(async () => {
+    state = "ready";
+    return { connectionId: profile.connectionId, generation: ++generation };
+  }, () => { healthChecks += 1; return { healthy: state === "ready" }; },
+  () => ({ ...profile, status: state, generation }));
+  connection.send = async function* (task) {
+    if (task.generation === 1) await oldEvent;
+    yield { kind: "text", text: `Generation ${task.generation}` };
+  };
+  const supervisor = createManagedProviderSupervisor({ createConnection: () => connection });
+  const dispatch = (generation: number) => supervisor.dispatch({ ...profile, taskId: `T${generation}`, generation, prompt: "Do work" })[Symbol.asyncIterator]();
+
+  await supervisor.ensureConnection(profile);
+  const pendingOldEvent = dispatch(1).next();
+  state = "failed";
+  await supervisor.ensureConnection(profile);
+  releaseOld();
+  await assert.rejects(pendingOldEvent, /runtime generation is stale/);
+  await assert.rejects(dispatch(1).next(), /runtime generation is stale/);
+
+  assert.strictEqual(await supervisor.ensureConnection(profile), connection);
+  assert.equal(healthChecks, 0, "the old callback must leave the replacement's readiness proof intact");
+  const replacement = dispatch(2);
+  assert.deepEqual(await replacement.next(), { done: false, value: { kind: "text", text: "Generation 2" } });
+  assert.equal((await replacement.next()).done, true);
+  assert.equal(supervisor.snapshots()[0]?.generation, 2);
+});
+
 test("normal turns reuse the M9R-owned connection and only a failed process starts cold", async () => {
   let creates = 0;
   let starts = 0;

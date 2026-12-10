@@ -744,6 +744,25 @@ export function isFreshInboxTask(createdAt: string, now = Date.now(), maxAge = i
   return Number.isFinite(createdMs) && age >= 0 && age <= maxAge;
 }
 
+/** A session-bound provider receipt keeps the current attempt eligible as it executes. */
+export function hasActiveDeliveredAttempt(task: Task, now: number): boolean {
+  const sessionId = task.deliveredSession;
+  const receipt = task.receipt;
+  if (!sessionId || (task.targetSession && task.targetSession !== sessionId)
+    || task.retiredAt || !isTaskLifecycleActive(task)) return false;
+  if (!receipt || receipt.sessionId !== sessionId || (receipt.state !== "provider_received" && receipt.state !== "started")) return false;
+  const delivery = task.delivery;
+  if (delivery && (delivery.attempts !== receipt.attempt || (delivery.threadId && delivery.threadId !== sessionId)
+    || (delivery.state !== "queued" && delivery.state !== "deferred"))) return false;
+  const createdAt = Date.parse(task.createdAt);
+  const deliveredAt = Date.parse(task.deliveredAt ?? "");
+  if (!(createdAt <= deliveredAt && deliveredAt <= now)) return false;
+  return receipt.history.some((event) => event.basis === "observed" && event.attempt === receipt.attempt
+    && event.sessionId === sessionId && (event.state === "provider_received" || event.state === "started")
+    && (delivery?.state !== "deferred" || event.source === "prompt")
+    && Date.parse(event.at) >= createdAt && Date.parse(event.at) <= now);
+}
+
 export interface InjectionOptions {
   /** Clock for the age limit; defaults to Date.now(). */
   now?: number;

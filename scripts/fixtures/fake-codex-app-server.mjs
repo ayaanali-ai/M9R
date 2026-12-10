@@ -21,6 +21,19 @@ async function runTurn(threadId, turnId, text) {
     return complete(threadId, turnId, "failed", { message: "You've hit your usage limit. Try again later.", codexErrorInfo: null, additionalDetails: null, misalignment: null });
   }
   if (text.includes("crash")) process.exit(3);
+  if (text.includes("dynamic-tool")) {
+    const thread = threads.get(threadId);
+    const tool = thread.params.dynamicTools?.[0]?.name;
+    const call = (claimedTurn) => serverRequest("item/tool/call", { threadId, turnId: claimedTurn, callId: "request", tool, arguments: { query: text } });
+    if (thread.previousDynamicTurn) {
+      const previous = await call(thread.previousDynamicTurn);
+      delta(threadId, turnId, previous.success ? "previous accepted:" : "previous refused:");
+    }
+    thread.previousDynamicTurn = turnId;
+    const result = await call(turnId);
+    delta(threadId, turnId, result.success ? result.contentItems[0].text : "current refused");
+    return complete(threadId, turnId, "completed");
+  }
   if (text.includes("approval-command")) {
     send({ method: "item/started", params: { threadId, turnId, startedAtMs: 1, item: { type: "commandExecution", id: "cmd-1", command: "echo hi", cwd: process.cwd(), status: "inProgress", commandActions: [], aggregatedOutput: null, exitCode: null } } });
     const answer = await serverRequest("item/commandExecution/requestApproval", { kind: "command", threadId, turnId, itemId: "cmd-1", startedAtMs: 1, environmentId: null, command: "echo hi" });
@@ -38,6 +51,12 @@ async function runTurn(threadId, turnId, text) {
   if (text.includes("unknown-request")) {
     await new Promise((resolve) => { waitingServerRequests.set(nextServerRequestId, resolve); send({ id: nextServerRequestId++, method: "item/tool/call", params: {} }); });
     delta(threadId, turnId, "survived");
+    return complete(threadId, turnId, "completed");
+  }
+  if (text.includes("fragmented-reply")) {
+    for (const fragment of ["I", "'ll", " ", "check", " ", "café", ".", "\n", "O", "K", "!"]) {
+      delta(threadId, turnId, fragment);
+    }
     return complete(threadId, turnId, "completed");
   }
   if (text.includes("slow")) {

@@ -17,7 +17,7 @@ import { taskCompletionReport, taskCompletionReportSchema } from "./task-complet
 import { formatA2aThreadText } from "./a2a-thread-format";
 import { readRuntimeBuildIdentity } from "./runtime-build-identity";
 import { handleForProvider, type LocalStore } from "./local-store";
-import { compareTaskDeliveryOrder, inboxMaxAgeMs, isReplyToTask, MAX_AGENT_REPLY_DEPTH, normalizeHandle, renderA2AConversation, renderInboxInjection, renderResultsInjection, type Task } from "./inbox-core";
+import { compareTaskDeliveryOrder, hasActiveDeliveredAttempt, inboxMaxAgeMs, isReplyToTask, MAX_AGENT_REPLY_DEPTH, normalizeHandle, renderA2AConversation, renderInboxInjection, renderResultsInjection, type Task } from "./inbox-core";
 import { canQueue, isThreadId, normCwd } from "./codex-delivery-core";
 import type { VerifiedIdentity } from "./identity-core";
 import type { WebBrokerClient } from "./web-broker-client";
@@ -585,9 +585,6 @@ export function createM9rMcpServer(deps: McpServerDeps): McpServer {
 
   async function requireIdentity(token?: string): Promise<VerifiedIdentity> {
     if (deps.connectionProvider && deps.connectionSessionId) {
-      if (deps.store.isOwnerConversationSession(deps.connectionSessionId)) {
-        throw new Error("This is an owner conversation turn. Reply in text. No task action was sent.");
-      }
       // M9R owns this child process and the exact session selector in its
       // private environment. If an older runtime dropped an active credential,
       // repair it internally; never make the model or owner paste a token.
@@ -716,7 +713,7 @@ export function createM9rMcpServer(deps: McpServerDeps): McpServer {
 
   function pendingTasksFor(identity: VerifiedIdentity) {
     return deps.store.tasksForSession(identity.handle, identity.sessionId)
-      .filter((task) => taskIsFreshForIdentity(identity, task)
+      .filter((task) => taskCanResolveCurrentAttempt(identity, task)
         && !task.resultSummary
         // A paused or explicitly canceled turn must not claim tools from a
         // later owner instruction. M9R task context remains durable, but only
@@ -731,10 +728,11 @@ export function createM9rMcpServer(deps: McpServerDeps): McpServer {
         // task to dispatch against, misrouting a later agent's call into it.
         // Only action routing changes here; resolveResultTaskId is separate,
         // so a later m9r_result can still close the task out normally.
-        && task.receipt?.state !== "canceled" && task.receipt?.state !== "paused" && task.receipt?.state !== "uncertain"
-        && task.approval !== "denied"
-        && task.approval !== "expired"
+        && !["canceled", "paused", "uncertain", "failed", "completed"].includes(task.receipt?.state ?? "")
+        && task.lifecycle?.state !== "completed" && task.lifecycle?.state !== "failed"
+        && (task.approval === "approved" || task.approval === "not_needed")
         && task.delivery?.state !== "failed"
+        && task.delivery?.state !== "done"
         && task.delivery?.state !== "uncertain"
         && task.deliveredSession === identity.sessionId)
       .sort((left, right) => Date.parse(right.createdAt) - Date.parse(left.createdAt));
@@ -746,7 +744,7 @@ export function createM9rMcpServer(deps: McpServerDeps): McpServer {
     const handle = roomHandle(identity, identity.handle);
     const roomScoped = inRoom(identity);
     const candidates = (roomScoped ? deps.store.tasksFor(handle) : deps.store.tasksForSession(identity.handle, identity.sessionId))
-      .filter((task) => taskIsFreshForIdentity(identity, task)
+      .filter((task) => taskCanResolveCurrentAttempt(identity, task)
         && (task.approval === "approved" || task.approval === "not_needed")
         && !task.resultSummary
         && task.receipt?.state !== "canceled" && task.receipt?.state !== "paused"
@@ -906,7 +904,7 @@ export function createM9rMcpServer(deps: McpServerDeps): McpServer {
       z.object({ view: z.enum(["desktop", "app", "popup"]).optional(), kind: z.literal("click"), x: z.number().int().min(0).max(16383), y: z.number().int().min(0).max(16383), confirmFocusForeground: z.boolean().optional() }).strict(),
       z.object({ view: z.enum(["desktop", "app"]).optional(), kind: z.literal("cursor"), x: z.number().int().min(0).max(16383), y: z.number().int().min(0).max(16383), confirmFocusForeground: z.boolean().optional() }).strict(),
       z.object({ view: z.enum(["desktop", "app", "popup"]).optional(), kind: z.enum(["double_click", "middle_click", "right_click"]), x: z.number().int().min(0).max(16383), y: z.number().int().min(0).max(16383), confirmFocusForeground: z.boolean().optional() }).strict(),
-      z.object({ view: z.enum(["desktop", "app", "popup"]).optional(), kind: z.literal("type"), text: z.string().min(1).max(500), mode: z.enum(["insert", "replace"]).optional(), x: z.number().int().min(0).max(16383).optional(), y: z.number().int().min(0).max(16383).optional(), expectedRole: z.string().max(160).optional(), expectedLabel: z.string().max(160).optional(), confirmFocusForeground: z.boolean().optional() }).strict(),
+      z.object({ view: z.enum(["desktop", "app", "popup"]).optional(), kind: z.literal("type"), text: z.string().min(1).max(5_000), mode: z.enum(["insert", "replace"]).optional(), x: z.number().int().min(0).max(16383).optional(), y: z.number().int().min(0).max(16383).optional(), expectedRole: z.string().max(160).optional(), expectedLabel: z.string().max(160).optional(), confirmFocusForeground: z.boolean().optional() }).strict(),
       // x/y are optional for the selected app's own window -- it has only
       // one exact target, so an omitted point defaults to its center; a
       // desktop-wide scroll still needs one, enforced downstream where the
@@ -1369,17 +1367,23 @@ export function createM9rMcpServer(deps: McpServerDeps): McpServer {
     const plain = handle.replace(/^@/, "").toLowerCase();
     return inRoom(identity) && !plain.startsWith("web-") ? `web-${plain}` : plain;
   };
-  const taskIsFreshForIdentity = (identity: { sessionId: string }, task: Task): boolean => {
+  function taskIsFreshForIdentity(identity: { sessionId: string }, task: Task, now = (deps.now ?? (() => new Date()))().getTime()): boolean {
     // Retirement is a permanent live-delivery fence. History remains queryable,
     // but a retired task must never reappear through recovery, pending-work, or
     // result-target resolution after a broker/provider restart.
     if (task.retiredAt) return false;
     const createdAt = Date.parse(task.createdAt);
-    const now = (deps.now ?? (() => new Date()))().getTime();
     if (!Number.isFinite(createdAt) || now - createdAt < 0 || now - createdAt > inboxMaxAgeMs()) return false;
     if (inRoom(identity) && deps.roomStartedAt !== undefined && createdAt < deps.roomStartedAt) return false;
     return true;
-  };
+  }
+
+  function taskCanResolveCurrentAttempt(identity: VerifiedIdentity, task: Task): boolean {
+    const now = (deps.now ?? (() => new Date()))().getTime();
+    return taskIsFreshForIdentity(identity, task, now)
+      || (task.deliveredSession === identity.sessionId && hasActiveDeliveredAttempt(task, now)
+        && (!inRoom(identity) || deps.roomStartedAt === undefined || Date.parse(task.createdAt) >= deps.roomStartedAt));
+  }
   const roomAgentHandle = (handle: string) => normalizeHandle(handle).replace(/^web-/, "");
   async function roomTaskAuthorized(identity: VerifiedIdentity, task: Task): Promise<boolean> {
     if (!inRoom(identity) || task.origin !== "agent_initiated") return true;

@@ -15,7 +15,7 @@ type Payload = { target: ComputerUseTarget; result: ComputerUseResult; observati
   trustBoundary?: { trust: string; instructionAuthority: string };
   structure?: { status: string };
   capture?: unknown;
-}; program?: { value: unknown }; imageEvidence?: Array<{ imageIndex: number; call: number; source: string; revision: string }>;
+}; error?: string; program?: { value: unknown }; imageEvidence?: Array<{ imageIndex: number; call: number; source: string; revision: string }>;
   imageDelivery?: { delivered: number; omitted: number }; content?: unknown };
 type Handler = (input: Record<string, unknown>) => Promise<{ structuredContent: Payload; content?: { type: string }[] }>;
 const appWindowHandle = "10c9f8a7-b654-4321-89ab-000000000001";
@@ -52,6 +52,7 @@ async function fixture() {
   let completeStructure = false;
   let structureReadCount = 0;
   let clockMs: number | undefined;
+  let heldStructureRead: { entered: PromiseWithResolvers<void>; released: PromiseWithResolvers<void> } | undefined;
   const imageDelivery: StageTimingEvent[] = [];
   const capture = () => ({ dataUrl: "data:image/png;base64,eA==", width: 300, height: 200, capturedAt: new Date().toISOString(),
     ...(ownedPopup ? { popupCaptureStatus: "complete", ownedPopups: [{ captureId: "popup-frame", width: 100, height: 80,
@@ -62,6 +63,12 @@ async function fixture() {
       const action = input as { kind: string; preservePopupEvidence?: boolean };
       calls.push({ kind: action.kind, operationId });
       actionsSent.push(input);
+      if (action.kind === "read_structure" && heldStructureRead) {
+        const gate = heldStructureRead;
+        heldStructureRead = undefined;
+        gate.entered.resolve();
+        await gate.released.promise;
+      }
       if (calculatorStep !== undefined && action.kind === "click_element") calculatorStep++;
       if (calculatorStep !== undefined && action.kind === "read_structure") {
         const labels = ["Expression is 127 ×", "Display is 4", "Display is 43", "Display is 5,461"];
@@ -106,7 +113,7 @@ async function fixture() {
       recordStageTiming: (_id, event) => { imageDelivery.push(event); return true; },
       resolveWorkIdentity: () => ({ workId: "work-original", planRevision: activeTaskId === "T1" ? 0 : 1 }),
       now: () => new Date(clockMs ?? Date.now()) });
-  return { calls, actionsSent, imageDelivery, startCalculator: (fromOperand = false, expressionDelay = 1) => { calculatorStep = fromOperand ? -1 : 0; delayedExpressionReads = fromOperand ? expressionDelay : 0; }, setNativeFocus: (value: boolean) => { nativeFocus = value; }, setTask: (taskId: string) => { activeTaskId = taskId; }, setFailure: (value: typeof failure) => { failure = value; }, setUnlabeled: () => { unlabeled = true; }, setObservedLabel: (value: string) => { observedLabel = value; },
+  return { calls, actionsSent, imageDelivery, holdNextStructureRead: () => { const entered = Promise.withResolvers<void>(); const released = Promise.withResolvers<void>(); heldStructureRead = { entered, released }; return { entered: entered.promise, release: () => released.resolve() }; }, startCalculator: (fromOperand = false, expressionDelay = 1) => { calculatorStep = fromOperand ? -1 : 0; delayedExpressionReads = fromOperand ? expressionDelay : 0; }, setNativeFocus: (value: boolean) => { nativeFocus = value; }, setTask: (taskId: string) => { activeTaskId = taskId; }, setFailure: (value: typeof failure) => { failure = value; }, setUnlabeled: () => { unlabeled = true; }, setObservedLabel: (value: string) => { observedLabel = value; },
     setCompleteStructure: () => { completeStructure = true; },
     showPopup: () => { ownedPopup = true; },
     setOwnerGoal: (goal: string) => { ownerGoal = goal; },
@@ -412,7 +419,7 @@ test("ordinary input calls stop after repeated refusals and resume only after a 
   } finally { f.close(); }
 });
 
-test("a fresh non-contradictory observation clears verification failures while a concrete mismatch keeps the review latch", async () => {
+test("a fresh observation after a mismatch clears the review latch so the agent can correct state", async () => {
   const f = await fixture(); try {
     f.setSelected(false);
     const observed = await f.call("m9r_computer_observe", { target: "app-window", appWindowHandle });
@@ -423,13 +430,7 @@ test("a fresh non-contradictory observation clears verification failures while a
     assert.equal(mismatched.result.effectStatus, "mismatch");
 
     const stillContradictory = await f.call("m9r_computer_observe", { target: "app-window", appWindowHandle });
-    const blocked = await f.call("m9r_computer_action", { action: click(stillContradictory.target, "mismatch-still-blocks", stillContradictory.observation.controls[0]!.ref) });
-    assert.equal(blocked.result.dispatchStatus, "not-dispatched");
-    assert.equal(blocked.result.error?.code, "post-action-review-required");
-
-    f.setSelected(true);
-    const recovered = await f.call("m9r_computer_observe", { target: "app-window", appWindowHandle });
-    const resumed = await f.call("m9r_computer_action", { action: click(recovered.target, "clean-observation-resumes", recovered.observation.controls[0]!.ref) });
+    const resumed = await f.call("m9r_computer_action", { action: click(stillContradictory.target, "correct-after-reviewed-mismatch", stillContradictory.observation.controls[0]!.ref) });
     assert.equal(resumed.result.dispatchStatus, "dispatched");
     assert.equal(resumed.result.error, undefined);
   } finally { f.close(); }
@@ -617,6 +618,22 @@ test("a target observed for a task is invalidated the instant that task ends, no
     assert.equal(f.calls.filter((call) => call.kind === "click_element").length, clicksBefore,
       "the ended task's target must never dispatch a click, even against its exact un-superseded revision");
   } finally { f.close(); }
+});
+
+test("a late observation cannot recreate computer-use refs after its task attempt ends", async () => {
+  const f = await fixture();
+  const { task } = await f.store.addTask({ from: "you", to: "codex", goal: "Observe the active app", origin: "human_typed", idempotencyKey: "late-observation" });
+  f.setTask(task.id);
+  const gate = f.holdNextStructureRead();
+  try {
+    const pending = f.call("m9r_computer_observe", { target: "app-window", appWindowHandle });
+    await gate.entered;
+    await f.store.cancelTask(task.id, "end attempt while read is in flight");
+    gate.release();
+    const outcome = await pending;
+    assert.equal(outcome.target, undefined);
+    assert.match(String(outcome.error), /attempt changed during observation/);
+  } finally { gate.release(); f.close(); }
 });
 
 test("an unverified semantic click uses fresh native keyboard focus, never a requested focus flag, to select text input", async () => {

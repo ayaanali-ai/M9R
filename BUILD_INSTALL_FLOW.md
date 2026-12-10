@@ -123,6 +123,21 @@ from overlay/ source this run` every time.
   pointed at by any 'release-*' tag`; tagging that same commit let the
   installer proceed past the guard to the real first-run consent prompt.
 
+### CI update-manifest signing requirement
+
+The tagged-release workflow (`.github/workflows/m9r-engine-release.yml`) signs
+`m9r-update-manifest.json` and its detached `.sig` after packaging and before
+publishing. Before creating any `m9r-engine-v*` tag, configure the repository
+Actions secret `M9R_UPDATE_SIGNING_PRIVATE_KEY_BASE64` with the base64-encoded
+PKCS#8 Ed25519 private-key PEM corresponding to
+`release-assets/update-public-key.pem`. The signer verifies the signature
+against that same public key before writing the manifest assets. The workflow
+stops before publishing if the secret is absent, malformed, or uses a different
+key. It decodes the key only under `RUNNER_TEMP` and removes the temporary PEM
+in a `finally` block. Secret availability was not verified during this source change, so a
+tagged release job must not be assumed ready until the repository secret is
+configured.
+
 ## 5. Branch / worktree cleanup (6A / 6B)
 
 Separate operational chore — deciding when the recovery branch

@@ -53,11 +53,27 @@ interface PermissionRecord {
   resolve: (outcome: Outcome) => void;
 }
 
+interface CodexTurnTools {
+  invoke: NonNullable<CodexPromptInput["onToolCall"]>;
+  scope: AbortController;
+  turnId: Promise<string | undefined>;
+}
+
+interface CodexPromptInput {
+  session: AgentSessionHandle;
+  text: string;
+  onToolCall?: (call: { threadId: string; turnId: string; callId: string; name: string; args: unknown; signal: AbortSignal }) => Promise<{
+    success: boolean;
+    contentItems: Array<{ type: "inputText"; text: string } | { type: "inputImage"; imageUrl: string }>;
+  }>;
+}
+
 interface SessionState {
   handle: AgentSessionHandle;
   threadId: string;
   queue: EventQueue | null;
   activeTurnId: string | null;
+  turnTools?: CodexTurnTools;
   permissions: Map<string, PermissionRecord>;
   executionId: string;
   missionId: string;
@@ -132,6 +148,8 @@ export interface CodexAppServerAdapterOptions {
   promptTimeoutMs?: number;
   requestTimeoutMs?: number;
   now?: () => string;
+  /** Tools handled by the private app-server RPC connection rather than the model-facing MCP transport. */
+  dynamicTools?: readonly { name: string; description: string; inputSchema: Record<string, unknown> }[];
 }
 
 function record(value: unknown): Record<string, unknown> | null {
@@ -364,6 +382,7 @@ export class CodexAppServerAdapter implements InteractiveProviderAdapter {
       state.closed = true;
       client.fail(reason);
       for (const session of state.sessions.values()) {
+        session.turnTools?.scope.abort();
         this.settleAllPermissions(session, "cancel");
         session.queue?.push({ type: "provider.failed", sessionId: session.handle.sessionId, occurredAt: this.now(), payload: { reason } });
         session.queue?.close();
@@ -414,6 +433,7 @@ export class CodexAppServerAdapter implements InteractiveProviderAdapter {
       approvalPolicy: this.options.approvalPolicy ?? "on-request",
       sandbox: this.options.sandbox ?? "workspace-write",
       serviceName: "m9r",
+      ...(this.options.dynamicTools?.length ? { dynamicTools: this.options.dynamicTools } : {}),
       ...(input.assignment.model ? { model: input.assignment.model } : {}),
     }));
     const thread = record(response?.thread);
@@ -468,13 +488,14 @@ export class CodexAppServerAdapter implements InteractiveProviderAdapter {
     session.handle.effort = input.effort;
   }
 
-  async *prompt(input: { session: AgentSessionHandle; text: string }): AsyncIterable<InteractiveProviderEvent> {
+  async *prompt(input: CodexPromptInput): AsyncIterable<InteractiveProviderEvent> {
     const { state, session } = this.session(input.session);
     if (session.queue) throw new Error("Codex session already has an active prompt.");
     const queue = new EventQueue();
     session.queue = queue;
     session.lastError = null;
     const fail = (reason: string) => {
+      turnTools?.scope.abort();
       queue.push({ type: "provider.failed", sessionId: session.handle.sessionId, occurredAt: this.now(), payload: { reason: text(reason, 2_048) } });
       queue.close();
     };
@@ -485,27 +506,35 @@ export class CodexAppServerAdapter implements InteractiveProviderAdapter {
       if (session.activeTurnId) void state.client.request("turn/interrupt", { threadId: session.threadId, turnId: session.activeTurnId }).catch(() => undefined);
     }, timeoutMs);
     timeoutHandle.unref?.();
-    state.client.request("turn/start", { threadId: session.threadId, ...(session.model ? { model: session.model } : {}), effort: session.effort ?? null, input: [{ type: "text", text: input.text.slice(0, MAX_PROMPT_CHARS), text_elements: [] }] })
+    const turnId = state.client.request("turn/start", { threadId: session.threadId, ...(session.model ? { model: session.model } : {}), effort: session.effort ?? null, input: [{ type: "text", text: input.text.slice(0, MAX_PROMPT_CHARS), text_elements: [] }] })
       .then((response) => {
         const turnId = record(record(response)?.turn)?.id;
-        if (typeof turnId === "string") session.activeTurnId = turnId;
+        if (typeof turnId !== "string" || session.queue !== queue) return undefined;
+        session.activeTurnId = turnId;
+        return turnId;
       })
       .catch((error: unknown) => {
         const stderr = state.stderrTail.trim();
         fail(`${error instanceof Error ? error.message : String(error)}${stderr ? ` -- provider stderr: ${stderr.slice(-512)}` : ""}`);
+        return undefined;
       });
+    const turnTools = input.onToolCall ? { invoke: input.onToolCall, scope: new AbortController(), turnId } : undefined;
+    session.turnTools = turnTools;
     try {
       for await (const event of queue) yield event;
     } finally {
+      turnTools?.scope.abort();
       clearTimeout(timeoutHandle);
       session.queue = null;
       session.activeTurnId = null;
+      session.turnTools = undefined;
     }
   }
 
   /** Native mid-turn steering: adds input to the turn that is already running. */
   async steer(input: { session: AgentSessionHandle; text: string }): Promise<void> {
     const { state, session } = this.session(input.session);
+    if (session.turnTools) throw new Error("Steering requires a new turn while turn-scoped tools are enabled.");
     if (!session.activeTurnId) throw new Error("There is no active turn to steer.");
     await state.client.request("turn/steer", {
       threadId: session.threadId,
@@ -516,6 +545,7 @@ export class CodexAppServerAdapter implements InteractiveProviderAdapter {
 
   async cancelTurn(input: { session: AgentSessionHandle }): Promise<void> {
     const { state, session } = this.session(input.session);
+    session.turnTools?.scope.abort();
     this.settleAllPermissions(session, "cancel");
     const turnId = session.activeTurnId;
     const interrupt = turnId
@@ -567,6 +597,7 @@ export class CodexAppServerAdapter implements InteractiveProviderAdapter {
     if (!state) return;
     state.closed = true;
     for (const session of [...state.sessions.values()]) {
+      session.turnTools?.scope.abort();
       this.settleAllPermissions(session, "cancel");
       session.queue?.close();
       state.sessions.delete(session.handle.sessionId);
@@ -725,6 +756,18 @@ export class CodexAppServerAdapter implements InteractiveProviderAdapter {
       case "turn/completed": {
         const turn = record(params.turn);
         if (!turn || !session.queue) return;
+        const tools = session.turnTools;
+        if (tools) {
+          if (typeof turn.id !== "string") return;
+          if (!session.activeTurnId) {
+            void tools.turnId.then((turnId) => {
+              if (session.turnTools === tools && turnId === turn.id) this.onNotification(state, method, rawParams);
+            });
+            return;
+          }
+          if (turn.id !== session.activeTurnId) return;
+          tools.scope.abort();
+        }
         this.settleAllPermissions(session, "cancel");
         if (turn.status === "failed") {
           const error = record(turn.error);
@@ -757,8 +800,24 @@ export class CodexAppServerAdapter implements InteractiveProviderAdapter {
       case "applyPatchApproval": return this.handleApproval(state, "legacy-patch", params, params?.conversationId);
       case "mcpServer/elicitation/request": return { action: "decline", content: null, _meta: null };
       case "item/tool/requestUserInput": return { answers: {} };
+      case "item/tool/call": {
+        const session = this.sessionForThread(state, params?.threadId);
+        const tools = session?.turnTools;
+        const name = params?.tool;
+        const callId = params?.callId;
+        if (!session || !tools || params?.namespace != null || typeof name !== "string" || typeof callId !== "string"
+          || !this.options.dynamicTools?.some(tool => tool.name === name)) break;
+        // Only the response to our own turn/start RPC can authorize a tool.
+        // A callback from an old turn carries that old ID even on a reused thread.
+        const turnId = await tools.turnId;
+        if (!turnId || params?.turnId !== turnId || session.turnTools !== tools || tools.scope.signal.aborted) {
+          return { success: false, contentItems: [{ type: "inputText", text: "This tool call does not belong to the active provider turn." }] };
+        }
+        return tools.invoke({ threadId: session.threadId, turnId, callId, name, args: params?.arguments, signal: tools.scope.signal });
+      }
       default: throw new CodexRpcError(method, -32601, "not supported by M9R");
     }
+    throw new CodexRpcError(method, -32601, "not supported by M9R");
   }
 
   private async handleApproval(state: ServerState, kind: ApprovalKind, params: Record<string, unknown> | null, threadId: unknown): Promise<unknown> {

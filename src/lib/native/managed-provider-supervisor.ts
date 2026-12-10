@@ -334,16 +334,24 @@ export function createManagedProviderSupervisor(options: ManagedProviderSupervis
     const validation = validateManagedProviderTask(task, entry.profile, snapshot.generation);
     if (!validation.ok) throw new Error(validation.error);
     if (snapshot.status !== "ready") throw new Error(`managed provider connection is not ready: ${snapshot.status}`);
+    const isCurrentGeneration = () => entry.connection.status().generation === task.generation;
+    const assertCurrentGeneration = () => {
+      if (!isCurrentGeneration()) throw new Error("task runtime generation is stale");
+    };
     try {
-      for await (const event of entry.connection.send(task)) yield event;
+      for await (const event of entry.connection.send(task)) {
+        assertCurrentGeneration();
+        yield event;
+      }
+      assertCurrentGeneration();
     } catch (error) {
       // A transport/process failure invalidates the proof immediately. The
       // next turn must perform a fresh readiness check and, if necessary,
       // replace the runtime generation instead of reusing a stale handle.
-      invalidate(entry.profile.connectionId, "transport-error");
+      if (isCurrentGeneration()) invalidate(entry.profile.connectionId, "transport-error");
       throw error;
     } finally {
-      await persist(entry);
+      if (isCurrentGeneration()) await persist(entry);
     }
   };
 

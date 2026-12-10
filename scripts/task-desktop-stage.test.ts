@@ -1079,6 +1079,15 @@ test("pending and finished tasks cannot provision stages", async () => {
   } finally { f.cleanup(); }
 });
 
+test("desktop authorization rejects retired and failed attempts at the broker boundary", async () => {
+  const f = await fixture();
+  try {
+    await f.store.setDelivery(f.task.id, { state: "failed", error: "attempt failed" });
+    await assert.rejects(f.service.prepare(f.identity.token, f.task.id), /attempt is no longer active/);
+    assert.equal(f.creations(), 0);
+  } finally { f.cleanup(); }
+});
+
 test("stage permission is separate from task approval and denied by default", async () => {
   const f = await fixture();
   try {
@@ -1112,11 +1121,13 @@ async function moneyFixture(label: string | undefined, verdict: boolean, manualR
   const clicks: Array<{ x: number; y: number }> = [];
   let releaseApproval: (() => void) | null = null;
   const nativeOps: string[] = [];
+  const capture = { dataUrl: "data:image/png;base64,x", width: 8, height: 8, capturedAt: new Date(0).toISOString() };
   const fakeDriver = {
     describeTarget: async () => (label === undefined ? undefined : { label }),
+    capture: async () => capture,
     click: async (_name: string, x: number, y: number) => {
       clicks.push({ x, y });
-      return { capture: { dataUrl: "data:image/png;base64,x", width: 8, height: 8, capturedAt: new Date(0).toISOString() }, outcome: { status: "confirmed" as const } };
+      return { capture, outcome: { status: "confirmed" as const } };
     },
   } as unknown as ReturnType<typeof createCuaStageDriver>;
   const service = createTaskDesktopStageService({
@@ -1216,6 +1227,36 @@ test("revoking control while the owner decides stops the click even after approv
     assert.equal(f.clicks.length, 0, "a revoked agent must not click even with an approval in flight");
   } finally { f.cleanup(); }
 });
+
+for (const termination of ["task cancellation", "program deadline"] as const) {
+  test(`a pending money approval releases its window after ${termination}`, { timeout: 5_000 }, async () => {
+    const f = await moneyFixture("Pay now", true, true);
+    try {
+      const attached = await f.service.prepare(f.identity.token, f.task.id, "background", { bindForeground: true });
+      const followup = (await f.store.addTask({ from: "you", to: "codex", goal: "Observe the same window",
+        origin: "human_typed", idempotencyKey: "money-approval-follow-up", targetSession: f.identity.sessionId })).task;
+      const deadline = Date.now() + (termination === "program deadline" ? 1_000 : 30_000);
+      const pending = f.service.act(f.identity.token, f.task.id, { kind: "click", view: "app", x: 10, y: 10, confirmFocusForeground: true },
+        "background", undefined, undefined, deadline, attached.appWindowHandle);
+      const refused = assert.rejects(pending, termination === "program deadline" ? /deadline expired/ : /cancel|unfinished|no longer active/i);
+      void refused.catch(() => {});
+      for (let i = 0; i < 200 && f.seen.length === 0; i += 1) await new Promise((resolve) => setTimeout(resolve, 5));
+      assert.equal(f.seen.length, 1, "the money click must be waiting on the owner");
+      const next = f.service.act(f.identity.token, followup.id, { kind: "capture", view: "app" },
+        "background", undefined, undefined, undefined, attached.appWindowHandle);
+      if (termination === "task cancellation") await f.store.cancelTask(f.task.id);
+      await refused;
+      assert.equal(f.seen[0].signal?.aborted, true, "the approval route must be able to withdraw the request");
+      assert.ok((await next as { capture?: unknown }).capture, "the same window must be released before the approval route responds");
+      f.release();
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      assert.deepEqual(f.clicks, [], "a late approval cannot dispatch the abandoned click");
+    } finally {
+      f.release();
+      f.cleanup();
+    }
+  });
+}
 
 test("enabled agents use any installed app; legacy access modes do not restore per-app gates", async () => {
   const root = mkdtempSync(join(tmpdir(), "m9r-stage-modes-"));

@@ -898,6 +898,12 @@ function publicStageCapture(capture: Record<string, unknown>) {
  */
 export function registerComputerUseTools(server: McpServer, deps: ComputerUseMcpDeps) {
   const records = new Map<string, TargetRecord>();
+  // Every async observation is fenced by the committed task-attempt epoch at
+  // which it began. Ending a task or starting a retry advances the epoch so a
+  // late broker reply cannot republish stale target refs after cleanup.
+  const taskAttemptEpochs = new Map<string, number>();
+  const activeTaskIds = new Set<string>();
+  const inFlightTaskObservations = new Map<string, number>();
   // A returned post-action capture is useful evidence, but must not itself
   // authorize another mutation. Require an explicit fresh observe call (or a
   // verified postcondition) before the next action can dispatch.
@@ -961,12 +967,26 @@ export function registerComputerUseTools(server: McpServer, deps: ComputerUseMcp
    * ended attempt can never be resolved into a live action regardless of LRU/TTL timing.
    */
   deps.store.lifecycleEvents?.subscribe({
+    initialize(baseline) {
+      for (const taskId of baseline.activeTaskIds) activeTaskIds.add(taskId);
+    },
     committed(batch) {
       for (const event of batch.events) {
-        if (event.kind !== "task-ended") continue;
+        if (event.kind !== "task-ended" && event.kind !== "task-started") continue;
+        taskAttemptEpochs.set(event.taskId, (taskAttemptEpochs.get(event.taskId) ?? 0) + 1);
+        if (event.kind === "task-started") activeTaskIds.add(event.taskId);
+        else activeTaskIds.delete(event.taskId);
         for (const [targetId, record] of records) {
-          if (record.context.taskId === event.taskId) removeTarget(targetId);
+          if (record.context.taskId !== event.taskId) continue;
+          const reviewKey = `${record.identityKey}\0${record.scopeKey}`;
+          pendingActionReview.delete(reviewKey);
+          consecutiveActionRefusals.delete(reviewKey);
+          consecutiveVerificationFailures.delete(reviewKey);
+          lastContradictingPostcondition.delete(reviewKey);
+          changeBaselines.delete(`${record.logicalKey}\0${record.context.kind}`);
+          removeTarget(targetId);
         }
+        if (event.kind === "task-ended" && !inFlightTaskObservations.has(event.taskId)) taskAttemptEpochs.delete(event.taskId);
       }
     },
   });
@@ -1070,6 +1090,9 @@ export function registerComputerUseTools(server: McpServer, deps: ComputerUseMcp
     operationId?: string;
     retainActionPixels?: boolean;
   }): Promise<{ record: TargetRecord; observation: Record<string, unknown>; image?: ImageBlock }> {
+    const taskEpochAtStart = taskAttemptEpochs.get(input.taskId) ?? 0;
+    inFlightTaskObservations.set(input.taskId, (inFlightTaskObservations.get(input.taskId) ?? 0) + 1);
+    try {
     if (!deps.web?.taskStageAction) throw new Error("The owner-launched desktop stage broker is unavailable.");
     if (input.view === "app" && !input.appWindowHandle) throw new Error("An app-window observation requires the appWindowHandle returned by m9r_stage_app or an explicit foreground attachment.");
     if (input.view === "desktop" && input.appWindowHandle) throw new Error("A desktop observation does not take an appWindowHandle.");
@@ -1348,6 +1371,9 @@ export function registerComputerUseTools(server: McpServer, deps: ComputerUseMcp
       ...(rectByStageRef.get(element.stageRef ?? element.ref) ? { rect: rectByStageRef.get(element.stageRef ?? element.ref) } : {}),
     })) as unknown as Record<string, unknown>[];
     const fingerprint = normalizeObservationFingerprint(fingerprintElements, structureCompleteness(structureStatus));
+    if ((taskAttemptEpochs.get(input.taskId) ?? 0) !== taskEpochAtStart) {
+      throw new Error("The task attempt changed during observation. Re-observe under the current active attempt.");
+    }
     const record = saveObservation({
       identity: input.identity,
       logicalKey,
@@ -1471,6 +1497,14 @@ export function registerComputerUseTools(server: McpServer, deps: ComputerUseMcp
       observation: { ...compactObservationPayload(observation), ...(surfaceId ? { surfaceId } : {}) },
       ...(image ? { image } : {}),
     };
+    } finally {
+      const remaining = (inFlightTaskObservations.get(input.taskId) ?? 1) - 1;
+      if (remaining > 0) inFlightTaskObservations.set(input.taskId, remaining);
+      else {
+        inFlightTaskObservations.delete(input.taskId);
+        if (!activeTaskIds.has(input.taskId)) taskAttemptEpochs.delete(input.taskId);
+      }
+    }
   }
 
   async function observeBrowser(input: {
@@ -2187,13 +2221,13 @@ export function registerComputerUseTools(server: McpServer, deps: ComputerUseMcp
         representation: resolvedRepresentation, appWindowHandle }));
       const observedReviewKey = `${observed.record.identityKey}\0${observed.record.scopeKey}`;
       consecutiveActionRefusals.delete(observedReviewKey);
-      const priorPostcondition = lastContradictingPostcondition.get(observedReviewKey);
-      const priorConflict = priorPostcondition && verifyPostcondition(observed.record, priorPostcondition) === "mismatch";
-      if (!priorConflict) {
-        pendingActionReview.delete(observedReviewKey);
-        consecutiveVerificationFailures.delete(observedReviewKey);
-        lastContradictingPostcondition.delete(observedReviewKey);
-      }
+      // This is a new, explicit read by the agent. A mismatched old expectation
+      // must not keep the target in a permanent correction loop: the fresh
+      // state is now available for a different plan. The durable operation
+      // receipt still prevents replaying an uncertain mutation.
+      pendingActionReview.delete(observedReviewKey);
+      consecutiveVerificationFailures.delete(observedReviewKey);
+      lastContradictingPostcondition.delete(observedReviewKey);
       return toolResponse({ target: observed.record.target, observation: observed.observation }, observed.image);
     } catch (error) {
       return toolResponse({ error: error instanceof Error ? error.message : "Target observation failed.",
@@ -2406,14 +2440,14 @@ export function registerComputerUseTools(server: McpServer, deps: ComputerUseMcp
         const effectStatus = action.postcondition
           ? timing.measureSync("verificationMs", () => verifyPostcondition(refreshed.record, action.postcondition!))
           : "observed";
-        const priorPostcondition = lastContradictingPostcondition.get(actionReviewKey);
-        const priorConflict = priorPostcondition ? verifyPostcondition(refreshed.record, priorPostcondition) === "mismatch" : false;
-        if ((!action.postcondition || effectStatus === "verified") && !priorConflict) pendingActionReview.delete(actionReviewKey);
-        if (!priorConflict) consecutiveActionRefusals.delete(actionReviewKey);
-        if (!priorConflict && effectStatus !== "mismatch") {
-          consecutiveVerificationFailures.delete(actionReviewKey);
-          lastContradictingPostcondition.delete(actionReviewKey);
-        }
+        // A fresh explicit observation is the recovery boundary. Clear the
+        // local retry breaker even when the previous postcondition remains
+        // false, so the agent can correct the current state instead of being
+        // forced to satisfy a stale expectation first.
+        pendingActionReview.delete(actionReviewKey);
+        consecutiveActionRefusals.delete(actionReviewKey);
+        consecutiveVerificationFailures.delete(actionReviewKey);
+        lastContradictingPostcondition.delete(actionReviewKey);
         const result = createComputerUseResult({
           operationId: action.operationId,
           targetId: action.targetId,

@@ -9,6 +9,7 @@ import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { createLocalStore } from "@/lib/native/local-store";
 import { createM9rMcpServer } from "@/lib/native/mcp-server";
+import { parseTaskStageAction } from "@/lib/native/task-stage-actions";
 import type { NetworkCoreClient } from "@/lib/native/network-core-client";
 
 // Use the installed validator that backs ajv-formats, without adding a dependency.
@@ -31,6 +32,55 @@ test("M9R tools/list emits valid 2020-12 schemas and preserves live tool registr
     assert.ok(list.tools.some(tool => tool.name === "m9r_computer_action"));
     assert.ok(list.tools.some(tool => tool.name === "m9r_network_join"));
     assert.ok(list.tools.length > 10);
+    const stageAction = list.tools.find(tool => tool.name === "m9r_stage_action");
+    assert.ok(stageAction, "the registered stage action contract is present");
+    const validateStageAction = ajv.compile(stageAction.inputSchema);
+    const maxTextAction = { kind: "type", text: "x".repeat(5_000) };
+    assert.equal(validateStageAction({ action: maxTextAction }), true,
+      "the MCP schema must match the 5,000-character bound accepted by parseTaskStageAction and CuaStageDriver.typeText");
+    assert.equal(validateStageAction({ action: { kind: "type", text: "x".repeat(5_001) } }), false,
+      "the action must still enforce the shared 5,000-character limit");
+    assert.equal((parseTaskStageAction(maxTextAction) as { text: string }).text.length, 5_000,
+      "the independently validated action parser must accept the exact public schema maximum");
+    assert.throws(() => parseTaskStageAction({ kind: "type", text: "x".repeat(5_001) }), /Invalid stage input text/,
+      "the action parser must reject text beyond the public schema maximum");
+
+    const appTarget = {
+      taskId: "T42",
+      mode: "owner-preview",
+      appWindowHandle: "550e8400-e29b-41d4-a716-446655440000",
+      operationId: "T42:stage:1",
+    };
+    const observedLocator = { view: "app", ref: "control_123abc", snapshotId: "snap-9f3c" };
+    const accepted = [
+      { kind: "click", view: "popup", x: 45, y: 20 },
+      { kind: "window_frame", view: "app", x: -720, y: 0, width: 640, height: 480 },
+      { kind: "click_element", ...observedLocator, expectedRole: "Button", expectedLabel: "Save" },
+      { kind: "scroll_element", ...observedLocator, direction: "down", granularity: "small" },
+      { kind: "read_value", ...observedLocator, maxChars: 4096 },
+      { kind: "replace_element", ...observedLocator, text: "New value" },
+      { kind: "append_element", ...observedLocator, text: "New line", separator: "newline" },
+    ];
+    for (const action of accepted) {
+      assert.equal(validateStageAction({ ...appTarget, action }), true, `${action.kind} public schema`);
+      assert.deepEqual(parseTaskStageAction(action), action, `${action.kind} native parser`);
+    }
+
+    const rejected = [
+      { kind: "click", view: "popup", x: -1, y: 20 },
+      { kind: "read_structure", view: "popup" },
+      { kind: "click_element", ...observedLocator, view: "desktop" },
+      { kind: "read_value", ...observedLocator, maxChars: 4097 },
+      { kind: "append_element", ...observedLocator, text: "New line", separator: "paragraph" },
+    ];
+    for (const action of rejected) {
+      assert.equal(validateStageAction({ ...appTarget, action }), false, `${action.kind} public schema`);
+      assert.throws(() => parseTaskStageAction(action), Error, `${action.kind} native parser`);
+    }
+    assert.equal(validateStageAction(appTarget), false, "the envelope requires an action");
+    assert.equal(validateStageAction({ ...appTarget, taskId: "42", action: accepted[0] }), false, "the envelope requires a canonical task ID when supplied");
+    assert.equal(validateStageAction({ ...appTarget, mode: "foreground", action: accepted[0] }), false, "the envelope only accepts documented delivery modes");
+
     for (const tool of list.tools) {
       for (const [kind, schema] of Object.entries({ inputSchema: tool.inputSchema, ...(tool.outputSchema ? { outputSchema: tool.outputSchema } : {}) })) {
         assert.equal(schema.$schema, DIALECT, `${tool.name}.${kind}`);

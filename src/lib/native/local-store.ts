@@ -12,7 +12,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { basename, join, posix, win32 } from "node:path";
 import { isProtectedAction, lapsedPending, ruleCovers, type StandingRule } from "./approval-core";
-import { ALL_STAGE_TIMING_PHASES, MAX_AGENT_REPLY_DEPTH, MAX_RESULT_SUMMARY_CHARS, TRUNCATION_MARKER, addStageTimingToSummary, compareTaskDeliveryOrder, findByIdempotencyKey, inboxMaxAgeMs, isFreshInboxTask, newTask, normalizeHandle, pruneTasks, redactSecrets, summarizeStageTimingEvents, transitionTaskReceipt, type Approval, type NewTaskInput, type StageTimingEvent, type Task, type TaskDelivery, type TaskLifecycle, type TaskReceiptSource, type TaskReceiptState } from "./inbox-core";
+import { ALL_STAGE_TIMING_PHASES, MAX_AGENT_REPLY_DEPTH, MAX_RESULT_SUMMARY_CHARS, TRUNCATION_MARKER, addStageTimingToSummary, compareTaskDeliveryOrder, findByIdempotencyKey, hasActiveDeliveredAttempt, inboxMaxAgeMs, isFreshInboxTask, newTask, normalizeHandle, pruneTasks, redactSecrets, summarizeStageTimingEvents, transitionTaskReceipt, type Approval, type NewTaskInput, type StageTimingEvent, type Task, type TaskDelivery, type TaskLifecycle, type TaskReceiptSource, type TaskReceiptState } from "./inbox-core";
 import { canQueue, normCwd } from "./codex-delivery-core";
 import { issueIdentity, verifyToken, type IdentityToken, type VerifiedIdentity } from "./identity-core";
 import { CONNECTION_CLAIM_TTL_MS, MAX_CONNECTION_RECORDS, PROVIDER_SESSION_RECOVERY_TTL_MS, PROVIDER_TURN_TTL_MS, newConnectionId, sameConnectionCwd, sameConnectionProvider, usableConnectionClaim, validConnectionProcessId, type ConnectionBinding, type ConnectionClaim, type ConnectionClaimInput, type BindConnectionInput } from "./mcp-connection-core";
@@ -582,7 +582,7 @@ export function createLocalStore(root: string, deps: LocalStoreDeps = {}, integr
   // durably committed, never before. A worker-backed mirror's own bus (created by its own
   // createLocalStore() call inside the broker) is the one subscribers should use in production --
   // this instance-local bus only ever sees writes made directly through this instance.
-  const lifecycleEvents: TaskLifecycleBus = createTaskLifecycleBus();
+  const lifecycleEvents: TaskLifecycleBus = createTaskLifecycleBus(() => readState().tasks);
 
   // Batch diagnostic timing and include it in the next durable update when
   // one arrives before the timer. A timing-only flush still handles quiet
@@ -3338,7 +3338,8 @@ export function createLocalStore(root: string, deps: LocalStoreDeps = {}, integr
         }
         for (const task of s.tasks) {
           if (task.retiredAt || task.resultSummary || task.receipt?.state === "completed"
-            || isFreshInboxTask(task.createdAt, at.getTime(), maxAgeMs)) continue;
+            || isFreshInboxTask(task.createdAt, at.getTime(), maxAgeMs)
+            || hasActiveDeliveredAttempt(task, at.getTime())) continue;
           // A task can sit on a non-terminal receipt (accepted/dispatched/provider_received/started)
           // forever with no agent ever calling m9r_result for it -- confirmed live on 2026-11-13, where
           // a delegated task landed on a session already mid-turn on another task and was never

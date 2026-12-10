@@ -251,7 +251,7 @@ test("shutdown while an initial marker is queued finishes without respawning it"
 test("cursor-helper sweeps target an exact process instance and are no-ops off Windows", async () => {
   const calls: Array<{ command: string; args: readonly string[] }> = [];
   const fakeRun = async (command: string, args: readonly string[]) => { calls.push({ command, args }); return { stdout: "", timedOut: false }; };
-  const expectedPath = "C:\\Users\\Owner\\.m9r\\bin\\m9r-native-input-host.exe";
+  const expectedPath = "C:\\M9R-TEST-NONEXISTENT\\m9r-native-input-host.exe";
   const originalPlatform = process.platform;
   try {
     Object.defineProperty(process, "platform", { value: "win32" });
@@ -266,6 +266,14 @@ test("cursor-helper sweeps target an exact process instance and are no-ops off W
       assert.match(script, /ExecutablePath/);
       assert.match(script, /CreationDate/);
       assert.match(script, /CommandLine/);
+      assert.match(script, /\$ErrorActionPreference = 'Stop'/,
+        "failed process-table queries must never be interpreted as proof that a parent exited");
+      assert.match(script, /\$parentCreated -ge \$created/,
+        "a reused parent PID created after the renderer cannot keep an orphan falsely alive");
+      assert.match(script, /\$parentAgain[\s\S]*?CreationDate -ne \$parentCreated/,
+        "the same parent process instance must still be present immediately before termination");
+      assert.match(script, /catch \{ continue \}/, "per-process query failures skip termination");
+      assert.doesNotMatch(script, /SilentlyContinue/);
       assert.match(script, /--spawn-cursor-overlay/);
       assert.match(script, /Invoke-CimMethod -InputObject \$current -MethodName Terminate/);
       assert.doesNotMatch(script, /\$current\.Terminate/);
@@ -274,7 +282,6 @@ test("cursor-helper sweeps target an exact process instance and are no-ops off W
       assert.ok(script.includes(expectedPath));
       assert.doesNotMatch(script, /taskkill/i);
     }
-
     calls.length = 0;
     Object.defineProperty(process, "platform", { value: "linux" });
     await killStaleAgentCursorOverlayHosts(expectedPath, fakeRun);

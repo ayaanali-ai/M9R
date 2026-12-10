@@ -1,10 +1,15 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { mkdtempSync } from "node:fs";
+import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { CodexAppServerAdapter, codexAppServerCommand } from "@/lib/bridge/codex-app-server-adapter";
+import { CodexAppServerAdapter, codexAppServerCommand, type CodexAppServerAdapterOptions } from "@/lib/bridge/codex-app-server-adapter";
 import type { AgentSessionHandle, InteractiveProviderEvent } from "@/lib/bridge/interactive-provider-adapter";
+import { createLocalStore } from "@/lib/native/local-store";
+import { createM9rMcpServer } from "@/lib/native/mcp-server";
+import { Client } from "@modelcontextprotocol/sdk/client/index.js";
+import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
+import { CallToolResultSchema } from "@modelcontextprotocol/sdk/types.js";
 
 const FIXTURE = resolve(import.meta.dirname, "fixtures/fake-codex-app-server.mjs");
 const sleep = (ms: number) => new Promise((done) => setTimeout(done, ms));
@@ -13,8 +18,8 @@ function assignment(extra: Record<string, unknown> = {}) {
   return { missionId: "channel-test", dispatchKey: "test", goal: "test", executionConstraints: {}, ...extra } as never;
 }
 
-async function start(options: { deniedFilePatterns?: string[]; promptTimeoutMs?: number; permissionTimeoutMs?: number } = {}) {
-  const adapter = new CodexAppServerAdapter({ id: "codex-app-server-test", command: process.execPath, args: [FIXTURE], promptTimeoutMs: options.promptTimeoutMs, permissionTimeoutMs: options.permissionTimeoutMs });
+async function start(options: { deniedFilePatterns?: string[] } & Pick<CodexAppServerAdapterOptions, "promptTimeoutMs" | "permissionTimeoutMs" | "dynamicTools"> = {}) {
+  const adapter = new CodexAppServerAdapter({ id: "codex-app-server-test", command: process.execPath, args: [FIXTURE], promptTimeoutMs: options.promptTimeoutMs, permissionTimeoutMs: options.permissionTimeoutMs, dynamicTools: options.dynamicTools });
   const cwd = mkdtempSync(join(tmpdir(), "codex-adapter-"));
   const server = await adapter.launchServer({ assignment: assignment({ deniedFilePatterns: options.deniedFilePatterns ?? [] }), environment: { workingDirectory: cwd, kind: "disposable" } });
   await adapter.initialize(server);
@@ -121,6 +126,60 @@ test("a server request M9R does not support is answered with an error, so the tu
     const events = await collect(adapter, session, "unknown-request");
     assert.equal(replyText(events), "survived");
   } finally { await stop(); }
+});
+
+test("Codex's private tool callback reaches the MCP registry only for the matching provider turn", async () => {
+  const root = mkdtempSync(join(tmpdir(), "m9r-codex-turn-tools-"));
+  const store = createLocalStore(root);
+  const sessionId = "m9r-owner-test-codex";
+  const server = createM9rMcpServer({ store, connectionProvider: "codex", connectionSessionId: sessionId });
+  const client = new Client({ name: "m9r-codex-turn-test", version: "1" });
+  let stop: (() => Promise<void>) | undefined;
+  try {
+    await store.issueIdentity("codex", "codex", sessionId);
+    const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+    await server.connect(serverTransport);
+    await client.connect(clientTransport);
+    const tool = (await client.listTools()).tools.find((entry) => entry.name === "m9r_whoami");
+    assert.ok(tool);
+    const { adapter, session, stop: stopProvider } = await start({
+      dynamicTools: [{ name: tool.name, description: tool.description ?? "", inputSchema: tool.inputSchema }],
+    });
+    stop = stopProvider;
+    const invoked: Array<{ threadId: string; turnId: string; prompt: string; signal: AbortSignal }> = [];
+    const prompt = async (text: string) => {
+      const events: InteractiveProviderEvent[] = [];
+      for await (const event of adapter.prompt({ session, text, onToolCall: async ({ threadId, turnId, name, signal }) => {
+        assert.equal(name, "m9r_whoami");
+        assert.equal(signal.aborted, false);
+        invoked.push({ threadId, turnId, prompt: text, signal });
+        const result = await client.callTool({ name, arguments: {} }, CallToolResultSchema, { signal });
+        return {
+          success: !result.isError,
+          contentItems: (result.content as Array<{ type: string; text?: string }>).flatMap((item) => item.type === "text" && item.text !== undefined ? [{ type: "inputText" as const, text: item.text }] : []),
+        };
+      } })) events.push(event);
+      return replyText(events);
+    };
+    const getInvoked = () => [...invoked];
+    assert.equal(await prompt("ordinary conversation"), "ok");
+    assert.deepEqual(getInvoked(), []);
+    assert.equal(await prompt("first dynamic-tool request"), "You are @codex (codex).");
+    assert.equal(getInvoked()[0]?.signal.aborted, true);
+    assert.equal(await prompt("second dynamic-tool request"), "previous refused:You are @codex (codex).");
+    const calls = getInvoked();
+    assert.deepEqual(calls.map(call => call.prompt), ["first dynamic-tool request", "second dynamic-tool request"]);
+    assert.notEqual(calls[0]?.turnId, calls[1]?.turnId);
+    assert.equal(calls[0]?.threadId, calls[1]?.threadId);
+    assert.equal(calls[1]?.signal.aborted, true);
+    assert.equal(store.snapshot().tasks.length, 0);
+  } finally {
+    await stop?.();
+    await client.close();
+    await server.close();
+    store.close();
+    rmSync(root, { recursive: true, force: true });
+  }
 });
 
 test("cancelTurn uses the native interrupt and the turn ends as cancelled", async () => {

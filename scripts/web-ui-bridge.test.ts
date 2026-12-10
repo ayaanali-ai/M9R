@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { createWebBroker } from "@/lib/native/web-broker-core";
-import { composeAgentMessage, createWebUiBridge, describeSelector, narrateStep, findAddressed, parseMentions, parseOwnerControl, parseUiMessage, type SessionsPort, type UiState } from "@/lib/native/web-ui-bridge";
+import { composeAgentMessage, createWebUiBridge, describeSelector, narrateStep, findAddressed, isStopCommand, parseMentions, parseOwnerControl, parseUiMessage, type SessionsPort, type UiState } from "@/lib/native/web-ui-bridge";
 import { fromUiState } from "../pill/src/shells/convert.ts";
 
 function fakeSessions(handles = ["claude", "codex"]) {
@@ -73,13 +73,14 @@ test("mentions: several agents, @all, e-mail addresses are not mentions", () => 
   assert.match(composed, /Selected text: """Plan A"""/);
 });
 
-test("a ui-command routes to each mentioned agent with page context; the next unmentioned message goes to the same agents", () => {
+test("a ui-command routes to each mentioned agent with page context; the next unmentioned message goes to the same agents", async () => {
   const { ui, sessions, pushed } = bridgeWith();
   ui.handleExtensionMessage({ type: "ui-command", text: "@claude @codex compare the plans", context: { url: "https://shop.test/pricing", title: "Pricing" } });
   assert.deepEqual(sessions.delivered.map((d) => d.handle), ["claude", "codex"]);
   assert.match(sessions.delivered[0].text, /URL: https:\/\/shop\.test\/pricing/);
   ui.handleExtensionMessage({ type: "ui-command", text: "actually only the yearly ones", context: {} });
   assert.deepEqual(sessions.delivered.slice(2).map((d) => d.handle), ["claude", "codex"]);
+  await new Promise<void>((resolve) => setImmediate(resolve));
   assert.equal(pushed[0].type, "ui-state", "subscribing pushes the state at once");
   const last = ui.snapshot();
   const system = last.thread.filter((e) => e.kind === "system").map((e) => e.text);
@@ -97,6 +98,12 @@ test("addressing: names in plain words count, repeats do not duplicate, and path
   assert.deepEqual(findAddressed("open Claude desktop app and click it", known), []);
   assert.deepEqual(findAddressed("open the Codex app, then the Claude window", known), []);
   assert.deepEqual(findAddressed("ask claude to open Codex desktop app", known), ["claude"]);
+  assert.deepEqual(findAddressed("Codex and OpenCode: research this together", known), ["codex", "opencode"]);
+  assert.deepEqual(findAddressed("Claude, Codex, and OpenCode: compare these independently", known), ["claude", "codex", "opencode"]);
+  assert.deepEqual(findAddressed("Claude and Codex: compare these", ["an", "claude", "codex"]), ["claude", "codex"],
+    "a short configured handle must not be extracted from the roster separator 'and'");
+  assert.deepEqual(findAddressed("@codex look this up and take opencode with you", known), ["codex", "opencode"]);
+  assert.equal(isStopCommand("I've told you to stop"), true, "apostrophe contractions must not break an emergency stop");
 });
 
 test("a message that names a teammate in prose wakes both; room membership stays out of provider prompts", () => {
@@ -109,6 +116,26 @@ test("a message that names a teammate in prose wakes both; room membership stays
   fresh.ui.handleExtensionMessage({ type: "ui-command", text: "find the cheapest plan", context: {} });
   assert.deepEqual(fresh.sessions.delivered.map((d) => d.handle), ["claude"]);
   assert.doesNotMatch(fresh.sessions.delivered[0].text, /Also in this room|m9r_send|m9r_team_message/);
+});
+
+test("a natural multi-agent task roster routes both agents and classifies its actual request as work", () => {
+  const { ui, sessions } = bridgeWith(["codex", "opencode"]);
+  const ownerTurns: Array<{ handle: string; intent: string; text: string }> = [];
+  sessions.port.deliverOwnerTurn = (input) => {
+    ownerTurns.push({ handle: input.handle, intent: input.intent, text: input.text });
+    return { ok: true, mode: "started" };
+  };
+
+  ui.handleExtensionMessage({
+    type: "ui-command",
+    text: "Codex and OpenCode: work together to explain the Antikythera mechanism; research what is known, disputed, and unknown.",
+    context: {},
+  });
+
+  assert.deepEqual(ownerTurns.map((turn) => turn.handle), ["codex", "opencode"]);
+  assert.ok(ownerTurns.every((turn) => turn.intent === "work"));
+  assert.ok(ownerTurns.every((turn) => turn.text.includes("research what is known, disputed, and unknown")));
+  assert.equal(ui.snapshot().thread.find((entry) => entry.agent === "you")?.to, "codex,opencode");
 });
 
 test("typed pause and resume controls never enter a provider task", () => {
@@ -361,20 +388,23 @@ test("narrated presence: a start frame and a done notice with the plain sentence
   assert.equal("step" in ((plain[0] as { presence: object }).presence), false);
 });
 
-test("a note saved from the pill goes to shared memory with secrets redacted, and the owner is told", () => {
+test("a note saved from the pill goes to shared memory with secrets redacted, and the owner is told", async () => {
   const saved: string[] = [];
   const ui = createWebUiBridge({ debounceMs: 0, saveNote: (text) => { saved.push(text); return { ok: true }; } });
   ui.handleExtensionMessage({ type: "ui-save-note", text: "  Staging is at https://staging.example.com  " });
+  await new Promise<void>((resolve) => setImmediate(resolve));
   assert.deepEqual(saved, ["Staging is at https://staging.example.com"]);
   assert.ok(ui.snapshot().thread.some((e) => e.kind === "system" && /Saved to shared memory/.test(e.text)));
 });
 
-test("a failed or unavailable memory save is reported, and an empty or oversized note is dropped", () => {
+test("a failed or unavailable memory save is reported, and an empty or oversized note is dropped", async () => {
   const failing = createWebUiBridge({ debounceMs: 0, saveNote: () => ({ ok: false, error: "store busy" }) });
   failing.handleExtensionMessage({ type: "ui-save-note", text: "a fact" });
+  await new Promise<void>((resolve) => setImmediate(resolve));
   assert.ok(failing.snapshot().thread.some((e) => /Could not save to memory: store busy/.test(e.text)));
   const none = createWebUiBridge({ debounceMs: 0 });
   none.handleExtensionMessage({ type: "ui-save-note", text: "a fact" });
+  await new Promise<void>((resolve) => setImmediate(resolve));
   assert.ok(none.snapshot().thread.some((e) => /Could not save to memory/.test(e.text)));
   const spy: string[] = [];
   const guarded = createWebUiBridge({ debounceMs: 0, saveNote: (t) => { spy.push(t); return { ok: true }; } });

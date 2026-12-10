@@ -6,7 +6,7 @@ import { existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } 
 import { dirname, join } from "node:path";
 import { renameStateFile } from "./atomic-file";
 import { isAgentContext } from "./approval-core";
-import { normalizeHandle, type StageTimingPhase } from "./inbox-core";
+import { isTaskLifecycleActive, normalizeHandle, type StageTimingPhase } from "./inbox-core";
 import type { LocalStore } from "./local-store";
 import { createWindowsDesktopStageManager, type WindowsStageDependencies } from "./windows-desktop-stage";
 import { createCuaStageDriver, type CuaAgentCursorIdentity } from "./cua-stage-driver";
@@ -997,6 +997,9 @@ export function createTaskDesktopStageService(input: {
       || task.resultSummary !== undefined || task.delivery?.state === "done") {
       throw new StageAuthorizationError("Only an unfinished owner-authorized or approved task can use an agent stage.");
     }
+    if (task.retiredAt || !isTaskLifecycleActive(task)) {
+      throw new StageAuthorizationError("This task attempt is no longer active; no desktop work is allowed.");
+    }
     if (task.receipt?.state === "canceled") {
       throw new StageAuthorizationError("This task was canceled; no desktop work is allowed.");
     }
@@ -1136,6 +1139,12 @@ export function createTaskDesktopStageService(input: {
         throw new StageInputNotDispatchedError("The program deadline expired before desktop input was sent.");
       }
     };
+    const assertReadyForInput = () => {
+      assertProgramDeadline();
+      streamSignal?.throwIfAborted();
+      authorize(token, taskId, mode);
+      if (!readPolicy().controlHandles?.includes(normalizeHandle(streamIdentity.handle))) throw new Error("Stage computer control was revoked.");
+    };
     assertProgramDeadline();
     if (action.kind === "stop") {
       const startedMs = Date.now();
@@ -1248,18 +1257,17 @@ export function createTaskDesktopStageService(input: {
         ? action
         : { ...action, view: action.view ?? (attachment ? "app" : "desktop") };
       // Recheck after inspection and at dequeue time: queued work cannot survive revocation.
-      authorize(token, taskId, mode);
-      if (!readPolicy().controlHandles?.includes(normalizeHandle(identity.handle))) throw new Error("Stage computer control was revoked.");
+      assertReadyForInput();
+      const approvalLifetime = { assertReadyForInput, streamSignal, programDeadlineAt };
       let approvalGated = false;
       if (action.kind === "click" || action.kind === "double_click" || action.kind === "right_click" || action.kind === "middle_click") {
-        approvalGated = await moneyGate(name, identity, { x: action.x, y: action.y, visualFrameId: action.visualFrameId }, effectiveAction.view === "app" ? "background" : mode,
+        approvalGated = await moneyGate(name, identity, { x: action.x, y: action.y, visualFrameId: action.visualFrameId }, effectiveAction.view === "app" ? "background" : mode, approvalLifetime,
           effectiveAction.view === "popup");
       } else if (action.kind === "click_element") {
-        approvalGated = await timedStagePhase(taskId, "approval-gate", operationId, () => moneyGate(name, identity, { ref: action.ref, expectedRole: action.expectedRole, expectedLabel: action.expectedLabel }, effectiveAction.view === "app" ? "background" : mode, false, inspected), "purpose=element-approval");
+        approvalGated = await timedStagePhase(taskId, "approval-gate", operationId, () => moneyGate(name, identity, { ref: action.ref, expectedRole: action.expectedRole, expectedLabel: action.expectedLabel }, effectiveAction.view === "app" ? "background" : mode, approvalLifetime, false, inspected), "purpose=element-approval");
       }
       // The approval wait above can outlast a revocation: recheck before anything executes.
-      authorize(token, taskId, mode);
-      if (!readPolicy().controlHandles?.includes(normalizeHandle(identity.handle))) throw new Error("Stage computer control was revoked.");
+      assertReadyForInput();
       const mutating = action.kind !== "capture" && action.kind !== "read_structure" && action.kind !== "read_value";
       if (mutating && inspected.stage.fencedBinding && !input.mutationFence) {
         throw new DesktopInputNotDispatchedError("This shared app target requires the owner broker's mutation fence; no input was sent.", "dispatch-gate");
@@ -1564,6 +1572,7 @@ export function createTaskDesktopStageService(input: {
    */
   async function moneyGate(name: string, identity: { handle: string; sessionId: string; provider: string },
     clickTarget: { x: number; y: number; visualFrameId?: string } | { ref: string; expectedRole?: string; expectedLabel?: string }, mode: TaskStageMode,
+    lifetime: { assertReadyForInput: () => void; streamSignal?: AbortSignal; programDeadlineAt?: number },
     popupTargeted = false, inspected?: Awaited<ReturnType<typeof manager.inspectStage>>): Promise<boolean> {
     const described = "ref" in clickTarget
       // click_element has no coordinates at all -- it was skipping this gate
@@ -1584,18 +1593,45 @@ export function createTaskDesktopStageService(input: {
     const approvals = input.approvals?.();
     const target = gate.label ? `“${gate.label}”` : "the unlabeled control in the exact current visual observation";
     if (!approvals) throw new DesktopInputNotDispatchedError(`This click targets ${target}, which requires owner review, and this broker has no owner approval route attached; no input was sent.`);
-    const approved = await approvals.requestApproval({
-      agent: normalizeHandle(identity.handle),
-      provider: identity.provider,
-      sessionId: identity.sessionId,
-      step: `Clicking ${target} on the stage`,
-      ...(gate.label ? { targetLabel: gate.label } : {}),
-      // Below the MCP client's own transport timeout, so a slow owner resolves to a clean denial here
-      // instead of a proof that is lost in flight. Denial is retryable: it simply asks again.
-      timeoutMs: 55_000,
-    });
-    if (!approved) throw new DesktopInputNotDispatchedError(`The owner did not approve clicking ${target}; the action was not sent. Ask them to approve it in the pill, then try again.`);
-    return true;
+    const { assertReadyForInput, streamSignal, programDeadlineAt } = lifetime;
+    assertReadyForInput();
+    const waiting = new AbortController();
+    const checkLifetime = () => {
+      try { assertReadyForInput(); }
+      catch (error) { waiting.abort(error); }
+    };
+    streamSignal?.addEventListener("abort", checkLifetime, { once: true });
+    const authorizationPoll = setInterval(checkLifetime, 50);
+    authorizationPoll.unref();
+    const deadlineTimer = programDeadlineAt === undefined ? undefined
+      : setTimeout(checkLifetime, Math.max(0, programDeadlineAt - Date.now()));
+    deadlineTimer?.unref();
+    let rejectCanceled: (reason: unknown) => void = () => {};
+    const canceled = new Promise<never>((_, reject) => { rejectCanceled = reject; });
+    const cancelWait = () => rejectCanceled(waiting.signal.reason);
+    waiting.signal.addEventListener("abort", cancelWait, { once: true });
+    try {
+      // Release the window even if an injected approval route ignores the abort signal.
+      const approved = await Promise.race([canceled, approvals.requestApproval({
+        agent: normalizeHandle(identity.handle),
+        provider: identity.provider,
+        sessionId: identity.sessionId,
+        step: `Clicking ${target} on the stage`,
+        ...(gate.label ? { targetLabel: gate.label } : {}),
+        // Resolve a slow owner decision before the MCP transport times out.
+        timeoutMs: 55_000,
+        signal: waiting.signal,
+      })]);
+      waiting.signal.throwIfAborted();
+      assertReadyForInput();
+      if (!approved) throw new DesktopInputNotDispatchedError(`The owner did not approve clicking ${target}; the action was not sent. Ask them to approve it in the pill, then try again.`);
+      return true;
+    } finally {
+      clearInterval(authorizationPoll);
+      clearTimeout(deadlineTimer);
+      streamSignal?.removeEventListener("abort", checkLifetime);
+      waiting.signal.removeEventListener("abort", cancelWait);
+    }
   }
 
   async function launch(token: string, taskId: string, appId: string, requestedMode?: TaskStageMode, operationId?: string,

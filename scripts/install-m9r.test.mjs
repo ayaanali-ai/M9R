@@ -1,8 +1,7 @@
 import assert from "node:assert/strict";
-import { createHash } from "node:crypto";
+import { createHash, generateKeyPairSync, verify } from "node:crypto";
 import { spawnSync } from "node:child_process";
 import {
-  cpSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
@@ -21,14 +20,69 @@ const installer = resolve("scripts/install-m9r.ps1");
 const engineDist = resolve("engine/dist");
 const releasePackager = resolve("scripts/package-engine-release.ps1");
 const engineBuilder = resolve("scripts/build-engine.mjs");
+const updateSigner = resolve("scripts/sign-update-manifest.mjs");
 const powershell = process.env.M9R_TEST_PWSH ?? "pwsh";
 const canRunNativeInstaller = process.platform === "win32"
   && ["m9r-engine.exe", "m9r-native-input-host.exe", "m9r-web-broker.exe"].every((name) => existsSync(join(engineDist, name)))
   && existsSync(join(engineDist, "m9r-overlay.exe"))
   && existsSync(join(engineDist, "m9r-build-info.json"));
 const skipNative = canRunNativeInstaller ? false : "Windows engine binaries are required (CI builds them first).";
+const acceptedRuntimePath = resolve("release-assets/accepted-runtime.json");
 
-test("a historically verified candidate cannot authorize itself over the current policy", () => {
+test("update manifest signing requires the release key to match the shipped Ed25519 public key", (t) => {
+  const directory = mkdtempSync(join(tmpdir(), "m9r-update-signer-"));
+  t.after(() => rmSync(directory, { recursive: true, force: true }));
+  const zip = join(directory, "m9r-engine-windows-x64.zip");
+  const privateKeyFile = join(directory, "private.pem");
+  const publicKeyFile = join(directory, "public.pem");
+  const manifest = join(directory, "m9r-update-manifest.json");
+  const signature = `${manifest}.sig`;
+  const releaseKey = generateKeyPairSync("ed25519");
+  const otherPublicKey = generateKeyPairSync("ed25519").publicKey;
+  const publicPem = (key) => key.export({ type: "spki", format: "pem" });
+  const privatePem = (key) => key.export({ type: "pkcs8", format: "pem" });
+  const run = (...args) => spawnSync(process.execPath,
+    [updateSigner, "--version", "1.2.3", "--zip", zip, "--key", privateKeyFile, ...args], { encoding: "utf8" });
+  writeFileSync(zip, "offline artifact fixture");
+  writeFileSync(privateKeyFile, privatePem(releaseKey.privateKey));
+  writeFileSync(publicKeyFile, publicPem(otherPublicKey));
+  const mismatch = run("--public-key", publicKeyFile);
+  assert.equal(mismatch.status, 1);
+  assert.match(mismatch.stderr, /does not match the shipped update public key/i);
+  assert.equal(existsSync(manifest), false);
+  assert.equal(existsSync(signature), false);
+
+  const unsupportedKey = generateKeyPairSync("ed448");
+  writeFileSync(privateKeyFile, privatePem(unsupportedKey.privateKey));
+  const unsupported = run();
+  assert.equal(unsupported.status, 1);
+  assert.match(unsupported.stderr, /private key must be Ed25519/i);
+  assert.equal(existsSync(manifest), false);
+  assert.equal(existsSync(signature), false);
+
+  writeFileSync(privateKeyFile, privatePem(releaseKey.privateKey));
+  writeFileSync(publicKeyFile, publicPem(releaseKey.publicKey));
+  const matching = run("--public-key", publicKeyFile);
+  assert.equal(matching.status, 0, matching.stderr);
+  assert.equal(verify(null, readFileSync(manifest), releaseKey.publicKey,
+    Buffer.from(readFileSync(signature, "utf8"), "base64")), true);
+  assert.equal(run().status, 0);
+});
+
+let localRuntimeIsOwnerAccepted = false;
+if (canRunNativeInstaller && existsSync(acceptedRuntimePath)) {
+  try {
+    const runtime = JSON.parse(readFileSync(join(engineDist, "m9r-build-info.json"), "utf8"));
+    const accepted = JSON.parse(readFileSync(acceptedRuntimePath, "utf8"));
+    const sortedArtifacts = (artifacts) => Object.entries(artifacts ?? {}).sort(([a], [b]) => a.localeCompare(b));
+    localRuntimeIsOwnerAccepted = runtime.schemaVersion === 1 && runtime.buildId === accepted.buildId
+      && JSON.stringify(sortedArtifacts(runtime.artifacts)) === JSON.stringify(sortedArtifacts(accepted.artifacts));
+  } catch { /* malformed identity files are not valid end-to-end installer fixtures */ }
+}
+const skipAcceptedPackage = localRuntimeIsOwnerAccepted ? false
+  : "The engine/dist fixture is not the owner-accepted runtime; stable installer tests require a promoted package identity.";
+
+test("a package with a different build ID is rejected by the current accepted-runtime policy", () => {
   const directory = mkdtempSync(join(tmpdir(), "m9r-policy-authority-"));
   try {
     const source = readFileSync(installer, "utf8");
@@ -37,7 +91,7 @@ test("a historically verified candidate cannot authorize itself over the current
     assert.ok(start >= 0 && end > start);
     writeFileSync(join(directory, "m9r-build-info.json"), JSON.stringify({ schemaVersion: 1, buildId: "b".repeat(64), artifacts: {} }));
     const script = join(directory, "check.ps1");
-    writeFileSync(script, `$ErrorActionPreference = 'Stop'\n$AllowLocalCandidate = $true\nfunction Assert-LocalCandidateReceipt { }\nfunction Get-AcceptedRuntimeIdentity { return @{ schemaVersion=1; buildId=('a' * 64); artifacts=@{} } }\n${source.slice(start, end)}\ntry { Assert-AcceptedRuntimePackage $PSScriptRoot; throw 'SELF_AUTHORIZED' } catch { if ($_.Exception.Message -notlike '*owner-accepted live pill*') { throw }; Write-Output 'REJECTED_BY_CURRENT_POLICY' }\n`);
+    writeFileSync(script, `$ErrorActionPreference = 'Stop'\n$AllowLocalCandidate = $false\nfunction Get-AcceptedRuntimeIdentity { return @{ schemaVersion=1; buildId=('a' * 64); artifacts=@{} } }\n${source.slice(start, end)}\ntry { Assert-AcceptedRuntimePackage $PSScriptRoot; throw 'SELF_AUTHORIZED' } catch { if ($_.Exception.Message -notlike '*package build ID is not the owner-accepted runtime*') { throw }; Write-Output 'REJECTED_BY_CURRENT_POLICY' }\n`);
     const result = runPowerShell(script);
     assert.equal(result.status, 0, result.stderr || result.stdout);
     assert.match(result.stdout, /REJECTED_BY_CURRENT_POLICY/);
@@ -56,6 +110,50 @@ function runPowerShell(script, args = [], { input, env = process.env } = {}) {
   if (result.error) throw result.error;
   return result;
 }
+
+function runLocalChecksumVerification(zipPath, downloadRoot) {
+  const source = readFileSync(installer, "utf8");
+  const start = source.indexOf("function Get-VerifiedPackage(");
+  const end = source.indexOf("\nfunction Expand-VerifiedPackage(", start);
+  assert.ok(start >= 0 && end > start, "the installer must keep a separable package-verification function");
+  const quote = (value) => value.replaceAll("'", "''");
+  const script = join(downloadRoot, "verify-local-checksum.ps1");
+  const harness = `$ErrorActionPreference = 'Stop'
+$checksumName = 'm9r-engine-windows-x64.zip.sha256'
+$policyName = 'm9r-accepted-runtime.json'
+$repo = 'ayaanali-ai/M9R'
+$Version = '0.0.1'
+$AllowLocalCandidate = $false
+function Get-ReleaseAssets([string]$RequestedVersion) {
+  if ($RequestedVersion -ne '0.0.1') { throw "Unexpected package version: $RequestedVersion" }
+  $base = 'https://github.com/ayaanali-ai/M9R/releases/download/m9r-engine-v0.0.1/'
+  return @{
+    Release = @{ tag_name = 'm9r-engine-v0.0.1' }
+    Checksum = @{ browser_download_url = ($base + 'm9r-engine-windows-x64.zip.sha256') }
+    Policy = @{ browser_download_url = ($base + 'm9r-accepted-runtime.json') }
+  }
+}
+function Invoke-WebRequest([string]$Uri, [string]$OutFile, [hashtable]$Headers) {
+  if ($Uri.EndsWith('.sha256')) { Set-Content -LiteralPath $OutFile -Value ('0' * 64 + '  m9r-engine-windows-x64.zip') -NoNewline }
+  else { Set-Content -LiteralPath $OutFile -Value '{}' -NoNewline }
+}
+${source.slice(start, end)}
+try { Get-VerifiedPackage '${quote(zipPath)}' '${quote(downloadRoot)}'; throw 'HASH_MISMATCH_NOT_REJECTED' }
+catch { if ($_.Exception.Message -notlike '*SHA-256 does not match*') { throw }; Write-Output 'SHA_MISMATCH_REJECTED' }
+`;
+  writeFileSync(script, harness);
+  return runPowerShell(script);
+}
+
+test("Get-VerifiedPackage rejects a wrong local SHA before trusting a package", { skip: process.platform !== "win32" }, (t) => {
+  const directory = mkdtempSync(join(tmpdir(), "m9r-local-checksum-"));
+  t.after(() => rmSync(directory, { recursive: true, force: true }));
+  const zipPath = join(directory, "fixture.zip");
+  writeFileSync(zipPath, "not a real archive; checksum validation happens first");
+  const result = runLocalChecksumVerification(zipPath, directory);
+  assert.equal(result.status, 0, result.stderr || result.stdout);
+  assert.match(result.stdout, /SHA_MISMATCH_REJECTED/);
+});
 
 function createPackage(directory) {
   // -Version became a mandatory parameter of the real packager after this test was
@@ -160,14 +258,16 @@ test("standalone release packages runtime companions from the canonical engine d
   const builderSource = readFileSync(engineBuilder, "utf8");
   const workflowSource = readFileSync(resolve(".github/workflows/m9r-engine-release.yml"), "utf8");
   const cliSource = readFileSync(resolve("scripts/m9r-cli.ts"), "utf8");
-  assert.match(builderSource, /release-assets", "accepted-ui", "m9r-overlay\.exe"/,
-    "the runtime builder must use the exact owner-accepted live pill artifact");
-  assert.match(builderSource, /acceptedOverlayHash/,
-    "the packaged pill must match the accepted runtime hash before staging");
+  assert.match(builderSource, /const overlayExe = join\(root, "overlay", "src-tauri", "target", "release", "m9r-overlay\.exe"\)/,
+    "the runtime builder must take the pill from the canonical overlay source build");
+  const oldPillRemovalIndex = builderSource.indexOf("rmSync(overlayExe, { force: true })");
+  const freshPillBuildIndex = builderSource.indexOf('spawnSync("npm", ["run", "build"]', oldPillRemovalIndex);
+  assert.ok(oldPillRemovalIndex >= 0 && freshPillBuildIndex > oldPillRemovalIndex,
+    "the builder must remove any previous pill and freshly build overlay source");
   assert.match(builderSource, /M9R_OVERLAY_EXE is not a supported build input/,
     "callers must not substitute an arbitrary pill executable");
   assert.match(builderSource, /m9r-web-broker\.cjs[\s\S]*m9r-web-broker\.exe/, "the build must turn the bundled broker into its own executable");
-  assert.match(builderSource, /copyFileSync\(overlayExe, join\(out, "m9r-overlay\.exe"\)\)/, "the engine distribution must capture the owner-accepted live pill");
+  assert.match(builderSource, /copyFileSync\(overlayExe, join\(out, "m9r-overlay\.exe"\)\)/, "the engine distribution must capture the freshly built pill");
   const manifestWriteIndex = builderSource.indexOf("writeRuntimeBuildManifest(out");
   const stagedVerifyIndex = builderSource.indexOf("verifyRuntimeBuildManifest(out, { exact: true })");
   const publishIndex = builderSource.indexOf("publishRuntimeBuild(out, output)");
@@ -183,7 +283,7 @@ test("standalone release packages runtime companions from the canonical engine d
   assert.doesNotMatch(packagerSource, /overlay\\src-tauri\\target\\release\\m9r-overlay\.exe/i, "release packaging must not bypass the canonical engine distribution");
   const engineBuildIndex = workflowSource.indexOf("npm run build:engine");
   assert.ok(engineBuildIndex >= 0 && !workflowSource.includes("npm --prefix overlay run build"),
-    "the release workflow must package the accepted live pill rather than compile an unreviewed target binary");
+    "the release workflow must use the standalone builder, which freshly compiles the pill from overlay source");
   assert.match(packagerSource, /m9r-accepted-runtime\.json/,
     "the release must publish an independent runtime policy asset for installer verification");
   assert.match(installerSource, /m9r-web-broker\.exe/, "the installer must require the broker from the verified package");
@@ -197,6 +297,32 @@ test("standalone release packages runtime companions from the canonical engine d
   assert.match(installerSource, /Invoke-ManagedBrokerUpdate \$installedEngine 'start'/,
     "the broker-owned desktop runtime must be started beside the persistent engine");
   assert.match(cliSource, /args\[0\] === "broker-update"/, "the packaged engine must expose the installer's broker lifecycle command");
+});
+
+test("stable release workflow signs the update manifest and refuses to publish without the signing key", () => {
+  const workflow = readFileSync(resolve(".github/workflows/m9r-engine-release.yml"), "utf8");
+  const signingStart = workflow.indexOf("- name: Sign update manifest");
+  const publishStart = workflow.indexOf("- name: Publish GitHub release assets");
+  assert.ok(signingStart >= 0 && publishStart > signingStart,
+    "release assets must be signed after packaging and before publication");
+  const signingStep = workflow.slice(signingStart, publishStart);
+  assert.match(signingStep, /M9R_UPDATE_SIGNING_PRIVATE_KEY_BASE64:\s*\$\{\{\s*secrets\.M9R_UPDATE_SIGNING_PRIVATE_KEY_BASE64\s*\}\}/,
+    "the workflow must use the named Actions secret contract");
+  assert.match(signingStep, /IsNullOrWhiteSpace\(\$env:M9R_UPDATE_SIGNING_PRIVATE_KEY_BASE64\)[\s\S]*?throw[\s\S]*?refusing to publish an unsigned update manifest/i,
+    "missing signing material must fail the job before publication");
+  assert.match(signingStep, /FromBase64String\(\$env:M9R_UPDATE_SIGNING_PRIVATE_KEY_BASE64\)/,
+    "the secret must be decoded from base64 without exposing its value in a command argument");
+  assert.match(signingStep, /WriteAllBytes\(\$keyPath,\s*\$keyBytes\)/,
+    "the decoded PEM must be written only to the runner temporary directory");
+  assert.match(signingStep, /node \.\/scripts\/sign-update-manifest\.mjs --version \$version --zip [^\r\n]+ --key \$keyPath --public-key \.\/release-assets\/update-public-key\.pem/,
+    "the existing signer must bind the stable tag version and packaged ZIP to the key file");
+  assert.match(signingStep, /finally[\s\S]*?Remove-Item -LiteralPath \$keyPath -Force/,
+    "the temporary private-key PEM must be removed even when signing fails");
+  const publishStep = workflow.slice(publishStart);
+  assert.match(publishStep, /m9r-update-manifest\.json/,
+    "the signed update manifest must be published as a release asset");
+  assert.match(publishStep, /m9r-update-manifest\.json\.sig/,
+    "the detached signature must be published alongside the manifest");
 });
 
 test("runtime updates fail closed on a locked image and never create retired executable siblings", () => {
@@ -223,7 +349,12 @@ test("standalone installer includes the separately managed broker in its complet
 test("release ZIP contains the built standalone broker", { skip: skipNative }, (t) => {
   const temp = mkdtempSync(join(tmpdir(), "m9r-release-package-test-"));
   t.after(() => rmSync(temp, { recursive: true, force: true }));
-  const packaged = runPowerShell(releasePackager, [temp]);
+  // Exercise ZIP contents without requiring this checkout's development
+  // runtime to have been promoted into the stable owner-accepted policy.
+  const candidatePolicy = join(temp, "candidate-runtime.json");
+  writeFileSync(candidatePolicy, readFileSync(join(engineDist, "m9r-build-info.json")));
+  const packaged = runPowerShell(releasePackager, [temp, "0.0.1", "-RuntimeDirectory", engineDist,
+    "-AcceptedRuntimePath", candidatePolicy, "-Candidate"]);
   assert.equal(packaged.status, 0, packaged.stderr || packaged.stdout);
   const zipPath = join(temp, "m9r-engine-windows-x64.zip");
   const inspect = [
@@ -241,7 +372,7 @@ test("release ZIP contains the built standalone broker", { skip: skipNative }, (
   assert.doesNotMatch(listed.stdout, /^extension\\/m, "the retired browser-extension transport must not ship");
 });
 
-test("standalone package consent, setup, integrity, and uninstall paths", { skip: skipNative }, async (t) => {
+test("standalone package consent, setup, integrity, and uninstall paths", { skip: skipAcceptedPackage }, async (t) => {
   const temp = mkdtempSync(join(tmpdir(), "m9r-real-installer-"));
   t.after(() => rmSync(temp, { recursive: true, force: true }));
   const zipPath = createPackage(temp);
@@ -356,16 +487,4 @@ test("standalone package consent, setup, integrity, and uninstall paths", { skip
     assert.equal(existsSync(profile.m9rHome), false);
   });
 
-  await t.test("bad SHA-256 fails closed before touching profiles", () => {
-    const corruptZip = join(temp, "corrupt.zip");
-    cpSync(zipPath, corruptZip);
-    writeFileSync(`${corruptZip}.sha256`, `${"0".repeat(64)}  m9r-engine-windows-x64.zip\n`);
-    const profile = makeProfile(join(temp, "checksum-case"));
-    const result = runPowerShell(installer, ["-PackagePath", corruptZip], { input: "y\n", env: profile.env });
-    assert.notEqual(result.status, 0);
-    assert.match(result.stdout, /SHA-256 does not match/);
-    assert.equal(existsSync(profile.m9rHome), false);
-    assert.equal(listFiles(profile.claude).length, 0);
-    assert.equal(listFiles(profile.codex).length, 0);
-  });
 });

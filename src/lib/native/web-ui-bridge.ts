@@ -314,7 +314,7 @@ export function isStopCommand(text: string): boolean {
     "just", "literally", "seriously", "really", "actually", "i", "ive", "need", "want", "you", "to", "said", "told", "gotta", "have", "yeah",
     // "Can you stop"/"Could you stop"/"Would you please stop"/"Did it stop" -- the
     // lead-in verb itself carries no instruction once "stop"/"halt" is present.
-    "can", "could", "would", "will", "did"]);
+    "can", "could", "would", "will", "did", "ve"]);
   const remaining = words.filter((w) => !filler.has(w));
   return remaining.length > 0 && remaining.every((w) => w === "stop" || w === "stopping" || w === "halt" || (w === "kill" && words.includes("all")));
 }
@@ -362,21 +362,52 @@ export function parseMentions(text: string): string[] {
   return out;
 }
 
-function plainAddress(text: string, known: readonly string[]): { handle: string; instruction: string } | undefined {
-  const direct = /^\s*([A-Za-z][A-Za-z0-9_.-]{0,39})\s*(?:,|:(?=\s|$))/.exec(text);
+function plainAddress(text: string, known: readonly string[]): { handles: string[]; instruction: string } | undefined {
+  // Support a natural leading roster such as "Codex and OpenCode: ..." as
+  // one delivery decision. Previously this parser accepted exactly one name,
+  // leaving the text in the task body and dispatching it to a fallback agent.
+  const names = [...known].sort((a, b) => b.length - a.length);
+  const namePattern = names.map((name) => name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("|");
+  if (names.length) {
+    const name = `(${namePattern})`;
+    const list = new RegExp(`^\\s*${name}(?:\\s*(?:,\\s*(?:(?:and|&)\\s*)?|(?:and|&)\\s*)${name})*\\s*[:,]\\s*`, "i").exec(text);
+    if (list) {
+      // Extract whole roster tokens only. A known short handle such as "an"
+      // must not be rediscovered inside the separator word "and" (or inside
+      // another agent's longer handle) by an unbounded global name regex.
+      const rosterNames = new RegExp(`(?<![A-Za-z0-9_.-])(${namePattern})(?![A-Za-z0-9_.-])`, "ig");
+      const handles = [...text.slice(0, list[0].length).matchAll(rosterNames)]
+        .map((match) => match[1]!.toLowerCase()).filter((handle, index, all) => known.some((candidate) => candidate.toLowerCase() === handle) && all.indexOf(handle) === index);
+      if (handles.length) return { handles, instruction: text.slice(list[0].length).trimStart() };
+    }
+  }
   const delegated = /^\s*(?:please\s+)?(?:ask|tell)\s+([A-Za-z][A-Za-z0-9_.-]{0,39})\s+to\b/i.exec(text);
-  const match = direct ?? delegated;
+  const direct = /^\s*([A-Za-z][A-Za-z0-9_.-]{0,39})\s*(?:,|:(?=\s|$))/.exec(text);
+  const match = delegated ?? direct;
   const handle = match?.[1]?.toLowerCase();
-  return match && handle && known.includes(handle) ? { handle, instruction: text.slice(match[0].length).trimStart() } : undefined;
+  return match && handle && known.includes(handle) ? { handles: [handle], instruction: text.slice(match[0].length).trimStart() } : undefined;
 }
 
 /** Without explicit addresses, recognize only a leading direct address or an ask/tell instruction. */
 export function findAddressed(text: string, known: readonly string[], recipients?: readonly string[]): string[] {
   const mentioned = parseMentions(text);
   const explicit = mentioned.length ? mentioned : recipients;
-  if (explicit?.length) return explicit.filter((handle) => known.includes(handle));
+  if (explicit?.length) {
+    const addressed = explicit.filter((handle) => known.some((candidate) => candidate.toLowerCase() === handle.toLowerCase()));
+    // When an owner explicitly addresses one agent, a nearby natural-language
+    // co-recipient ("take OpenCode with you") is also an address. Do not infer
+    // agents from arbitrary prose when there is no explicit starting recipient.
+    const escapedNames = known.map((handle) => handle.replace(/[.*+?^$()|[\]\\]/g, "\\$&"))
+      .sort((a, b) => b.length - a.length);
+    const coRecipient = new RegExp("\\b(?:and|with|take|ask|tell)\\s+@?(" + escapedNames.join("|") + ")\\b", "ig");
+    for (const match of text.matchAll(coRecipient)) {
+      const handle = known.find((candidate) => candidate.toLowerCase() === match[1]!.toLowerCase());
+      if (handle && !addressed.some((item) => item.toLowerCase() === handle.toLowerCase())) addressed.push(handle);
+    }
+    return addressed;
+  }
   const inferred = plainAddress(text, known);
-  return inferred ? [inferred.handle] : [];
+  return inferred ? inferred.handles : [];
 }
 
 /** What the agent receives: the owner's words, then the page context clearly marked as untrusted data. */
@@ -413,7 +444,7 @@ export interface SessionsPort {
   /** broadcastId: shared across every recipient of one multi-agent owner message, so a later teammate
    * delegation can recognize the recipient already has equivalent work in flight. */
   deliver(handle: string, text: string, taskId?: string, broadcastId?: string): Promise<{ ok: true; mode: "sent" | "interrupted" | "started" | "restarted-worker" } | { ok: false; error: string }> | { ok: true; mode: "sent" | "interrupted" | "started" | "restarted-worker" } | { ok: false; error: string };
-  deliverOwnerTurn?(input: { handle: string; text: string; intent: "conversation" | "work" | "steer"; requestId: string;
+  deliverOwnerTurn?(input: { handle: string; text: string; intent: "work" | "steer"; requestId: string;
     broadcastId?: string; broadcastRecipients?: readonly string[]; expectedTaskId?: string }): Promise<OwnerTurnDelivery> | OwnerTurnDelivery;
   ownerTaskStatus?(handle: string): string;
   cancelOwnerTurn?(handle: string, expectedTaskId?: string): boolean;
@@ -982,7 +1013,7 @@ export function createWebUiBridge(options: { ownerWorkMode?: () => OwnerWorkMode
     const steer = /^\s*(?:@([\w-]+)\s+)?(?:update|change) task (T[0-9]{1,12}):/i.exec(message.text);
     const exactSteer = steer && (steer[1] || oneSelected) ? steer : null;
     const cancel = /^(?:@[\w-]+[\s,:]*)*(?:please\s+)?cancel(?: (?:the |this |current )?(?:task|work(?: item)?)|\s+(T[0-9]{1,12}))?(?:\s+@[\w-]+)?[.!\s]*$/i.exec(message.text);
-    if (sessions?.deliverOwnerTurn && (intent === "steer" || intent === "status" || cancel)) {
+    if (sessions?.deliverOwnerTurn && (intent === "steer" || cancel)) {
       const explicit = parseMentions((/^\s*(?:@[\w-]+[\s,:]*)+/.exec(message.text)?.[0] ?? "").trim());
       if (explicit.length) targets = explicit.includes("all") && everyone ? [...known] : explicit.filter((handle) => known.includes(handle));
     }
@@ -990,7 +1021,7 @@ export function createWebUiBridge(options: { ownerWorkMode?: () => OwnerWorkMode
       const snapshot = sessions?.snapshot() ?? [];
       const running = snapshot.filter((s) => s.status === "working" || s.status === "starting");
       const lastLive = lastAddressed.filter((h) => known.includes(h));
-      const exact = sessions?.deliverOwnerTurn && (intent === "steer" || intent === "status" || cancel);
+      const exact = sessions?.deliverOwnerTurn && (intent === "steer" || cancel);
       targets = lastLive.length === 1 ? lastLive : running.length === 1 ? [running[0].handle]
         : exact && known.length > 1 ? [] : lastLive.length ? lastLive : known.slice(0, 1);
     }
@@ -1018,10 +1049,6 @@ export function createWebUiBridge(options: { ownerWorkMode?: () => OwnerWorkMode
       }
       return;
     }
-    if (intent === "status" && sessions?.ownerTaskStatus) {
-      for (const handle of targets) system(`@${handle} ${sessions.ownerTaskStatus(handle)}`, handle);
-      return;
-    }
     if (!sessions?.deliverOwnerTurn || intent === "work" || intent === "steer") broker?.noteOwnerUrls?.(message.text);
     if (everyone) system(`Sent to ${targets.join(", ")}`);
     // One owner message addressing several agents creates one task per recipient; tag them all with
@@ -1032,7 +1059,7 @@ export function createWebUiBridge(options: { ownerWorkMode?: () => OwnerWorkMode
     for (const handle of targets) {
       const text = composeAgentMessage(message.text, message.context, targets, handle, known);
       if (sessions?.deliverOwnerTurn) {
-        void Promise.resolve(sessions.deliverOwnerTurn({ handle, text, intent: intent === "status" ? "conversation" : intent, requestId, broadcastId,
+        void Promise.resolve(sessions.deliverOwnerTurn({ handle, text, intent, requestId, broadcastId,
           ...(broadcastId ? { broadcastRecipients: targets } : {}), ...(exactSteer ? { expectedTaskId: exactSteer[2]!.toUpperCase() } : {}) })).then((outcome) => {
           if (!outcome.ok) system(`Couldn't reach @${handle}: ${outcome.error}`, handle);
           else if (outcome.mode === "queued") system(outcome.taskId

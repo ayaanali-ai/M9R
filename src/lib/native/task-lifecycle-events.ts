@@ -94,20 +94,24 @@ export function diffCommittedLifecycleEvents(before: readonly Task[], after: rea
   return events;
 }
 
-export function createTaskLifecycleBus(): TaskLifecycleBus {
+export function createTaskLifecycleBus(getTasks: () => readonly Task[] = () => []): TaskLifecycleBus {
   const listeners = new Set<TaskLifecycleListener>();
   let revision = 0;
+  const snapshotBaseline = (tasks: readonly Task[]): LifecycleBaseline => {
+    const activeTaskIds = new Set<string>();
+    for (const task of tasks) if (isTaskLifecycleActive(task)) activeTaskIds.add(task.id);
+    return { activeTaskIds };
+  };
 
   return {
     subscribe(listener) {
+      const baseline = snapshotBaseline(getTasks());
       listeners.add(listener);
+      try { listener.initialize?.(baseline); }
+      catch { listeners.delete(listener); throw new Error("Task lifecycle listener failed to initialize."); }
       return () => { listeners.delete(listener); };
     },
-    snapshotBaseline(tasks) {
-      const activeTaskIds = new Set<string>();
-      for (const task of tasks) if (isTaskLifecycleActive(task)) activeTaskIds.add(task.id);
-      return { activeTaskIds };
-    },
+    snapshotBaseline,
     publishCommitted(before, after) {
       const events = diffCommittedLifecycleEvents(before, after);
       if (events.length === 0) return;

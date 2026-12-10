@@ -69,6 +69,25 @@ test("direct LocalStore publishes a committed task-started/task-ended pair synch
   }
 });
 
+test("direct LocalStore initializes a late lifecycle subscriber from the committed active-task baseline", async () => {
+  const root = mkdtempSync(join(tmpdir(), "m9r-lifecycle-baseline-direct-"));
+  const store = createLocalStore(root);
+  try {
+    const { task } = await store.addTask(taskInput);
+    let initialized: ReadonlySet<string> | undefined;
+    let commits = 0;
+    store.lifecycleEvents.subscribe({
+      initialize(baseline) { initialized = baseline.activeTaskIds; },
+      committed() { commits++; },
+    });
+    assert.deepEqual([...initialized ?? []], [task.id]);
+    assert.equal(commits, 0, "initialization is a snapshot, not a synthetic commit");
+  } finally {
+    store.close();
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
 test("worker-backed mirror publishes lifecycle events from the broker-side committed snapshot, not the writer's own clone", async () => {
   const root = mkdtempSync(join(tmpdir(), "m9r-lifecycle-worker-"));
   const store = await createWorkerLocalStore(root, { workerSource });
@@ -77,6 +96,25 @@ test("worker-backed mirror publishes lifecycle events from the broker-side commi
     store.lifecycleEvents.subscribe({ committed(batch) { for (const event of batch.events) batches.push(event.kind); } });
     const { task } = await store.addTask(taskInput);
     assert.ok(batches.includes("task-started"), `expected a task-started event from the worker mirror, got: ${batches.join(",")}`);
+  } finally {
+    await store.close();
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("worker-backed mirror initializes a late lifecycle subscriber from the broker's committed active-task baseline", async () => {
+  const root = mkdtempSync(join(tmpdir(), "m9r-lifecycle-baseline-worker-"));
+  const store = await createWorkerLocalStore(root, { workerSource });
+  try {
+    const { task } = await store.addTask(taskInput);
+    let initialized: ReadonlySet<string> | undefined;
+    let commits = 0;
+    store.lifecycleEvents.subscribe({
+      initialize(baseline) { initialized = baseline.activeTaskIds; },
+      committed() { commits++; },
+    });
+    assert.deepEqual([...initialized ?? []], [task.id]);
+    assert.equal(commits, 0, "worker snapshot initialization is not a synthetic commit");
   } finally {
     await store.close();
     rmSync(root, { recursive: true, force: true });

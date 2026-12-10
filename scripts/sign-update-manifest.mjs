@@ -4,13 +4,13 @@
 // m9r-update-manifest.json and m9r-update-manifest.json.sig into the same
 // output directory as the ZIP; upload both as additional release assets
 // alongside m9r-engine-windows-x64.zip / .sha256 / m9r-accepted-runtime.json.
-import { createHash, createPrivateKey, sign } from "node:crypto";
+import { createHash, createPrivateKey, createPublicKey, sign, verify } from "node:crypto";
 import { readFileSync, writeFileSync, statSync } from "node:fs";
 import { resolve } from "node:path";
 
 function usageError(message) {
   console.error(message);
-  console.error("Usage: node scripts/sign-update-manifest.mjs --version <x.y.z> --zip <path> --key <private-key.pem>");
+  console.error("Usage: node scripts/sign-update-manifest.mjs --version <x.y.z> --zip <path> --key <private-key.pem> [--public-key <shipped-public-key.pem>]");
   process.exit(1);
 }
 
@@ -23,9 +23,13 @@ const value = (name) => {
 const version = value("--version");
 const zipPath = value("--zip");
 const keyPath = value("--key");
+const publicKeyPath = value("--public-key");
 if (!version || !/^[0-9]+\.[0-9]+\.[0-9]+$/.test(version)) usageError("A semantic --version is required.");
 if (!zipPath) usageError("--zip is required.");
 if (!keyPath) usageError("--key (the private signing key PEM) is required.");
+if (args.includes("--public-key") && (!publicKeyPath || publicKeyPath.startsWith("--"))) {
+  usageError("--public-key requires the path to the shipped update public key PEM.");
+}
 
 const zipFullPath = resolve(zipPath);
 const bytes = readFileSync(zipFullPath);
@@ -46,13 +50,19 @@ const manifest = {
 
 const raw = Buffer.from(JSON.stringify(manifest));
 const privateKey = createPrivateKey(readFileSync(resolve(keyPath), "utf8"));
-const signature = sign(null, raw, privateKey).toString("base64");
+if (privateKey.asymmetricKeyType !== "ed25519") usageError("The update private key must be Ed25519.");
+const signature = sign(null, raw, privateKey);
+if (publicKeyPath) {
+  const publicKey = createPublicKey(readFileSync(resolve(publicKeyPath), "utf8"));
+  if (publicKey.asymmetricKeyType !== "ed25519") usageError("The shipped update public key must be Ed25519.");
+  if (!verify(null, raw, publicKey, signature)) usageError("The signing key does not match the shipped update public key.");
+}
 
 const outDir = resolve(zipFullPath, "..");
 const manifestOut = resolve(outDir, "m9r-update-manifest.json");
 const signatureOut = resolve(outDir, "m9r-update-manifest.json.sig");
 writeFileSync(manifestOut, raw);
-writeFileSync(signatureOut, signature);
+writeFileSync(signatureOut, signature.toString("base64"));
 
 console.log(`Wrote ${manifestOut}`);
 console.log(`Wrote ${signatureOut}`);

@@ -107,22 +107,32 @@ function powershellLiteral(value: string): string {
  */
 function orphanSweepScript(expectedExecutablePath: string): string {
   return [
-    "$ErrorActionPreference = 'SilentlyContinue'",
+    // CIM errors must fail closed. SilentlyContinue made an unavailable parent
+    // query look exactly like an exited parent and could authorize termination.
+    "$ErrorActionPreference = 'Stop'",
     `$expectedPath = ${powershellLiteral(expectedExecutablePath)}`,
     "$rows = @(Get-CimInstance Win32_Process -Filter \"Name='m9r-native-input-host.exe'\" | Select-Object ProcessId,ParentProcessId,ExecutablePath,CreationDate,CommandLine)",
+    "try {",
     "foreach ($row in $rows) {",
-    "  $pidToCheck = [uint32]$row.ProcessId; $parentPid = [uint32]$row.ParentProcessId; $created = [string]$row.CreationDate",
+    "  try {",
+    "  $pidToCheck = [uint32]$row.ProcessId; $parentPid = [uint32]$row.ParentProcessId; $created = [datetime]$row.CreationDate",
     "  if (-not [string]::Equals([string]$row.ExecutablePath, $expectedPath, [System.StringComparison]::OrdinalIgnoreCase)) { continue }",
     "  if ([string]$row.CommandLine -notmatch '(?:^|\\s)--spawn-cursor-overlay(?:\\s|$)') { continue }",
-    "  if (Get-CimInstance Win32_Process -Filter \"ProcessId = $parentPid\") { continue }",
+    "  $parent = Get-CimInstance Win32_Process -Filter \"ProcessId = $parentPid\"",
+    "  if (-not $parent) { continue }",
+    "  $parentCreated = [datetime]$parent.CreationDate",
+    "  if ($parentCreated -ge $created) { continue }",
     "  $current = Get-CimInstance Win32_Process -Filter \"ProcessId = $pidToCheck\"",
     "  if (-not $current -or [uint32]$current.ParentProcessId -ne $parentPid) { continue }",
     "  if (-not [string]::Equals([string]$current.ExecutablePath, $expectedPath, [System.StringComparison]::OrdinalIgnoreCase)) { continue }",
     "  if ([string]$current.CommandLine -notmatch '(?:^|\\s)--spawn-cursor-overlay(?:\\s|$)') { continue }",
-    "  if ([string]$current.CreationDate -ne $created) { continue }",
-    "  if (Get-CimInstance Win32_Process -Filter \"ProcessId = $parentPid\") { continue }",
+    "  if ([datetime]$current.CreationDate -ne $created) { continue }",
+    "  $parentAgain = Get-CimInstance Win32_Process -Filter \"ProcessId = $parentPid\"",
+    "  if (-not $parentAgain -or [datetime]$parentAgain.CreationDate -ne $parentCreated) { continue }",
     "  $null = Invoke-CimMethod -InputObject $current -MethodName Terminate -Arguments @{ Reason = 1 }",
+    "  } catch { continue }",
     "}",
+    "} catch { }",
   ].join("; ");
 }
 

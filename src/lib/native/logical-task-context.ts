@@ -45,20 +45,32 @@ export function shouldReusePausedTask(text: string): boolean {
     || /\b(?:instead of|change the plan to|replace that with|do this instead)\b/i.test(trimmed);
 }
 
-export type OwnerTurnIntent = "conversation" | "work" | "steer" | "status";
+export type OwnerTurnIntent = "work" | "steer";
 
 /** Local routing handles explicit work and control phrases before questions. */
 export function ownerTurnIntent(text: string): OwnerTurnIntent {
   // An affirmative lead-in can introduce a command or a question.
   // Remove it before applying the existing intent rules to the instruction.
   const body = directiveText(text)
+    .replace(/^ok(?:ay)?[\s,]+/i, "")
     .replace(/^(?:ok(?:ay)?[\s,]+)?(?:now[\s,]+)?go ahead(?:\s+and\s+|[,:]\s*)/i, "")
     .replace(/^please\s+/i, "");
-  if (/^(?:status(?: update| report)?|progress(?: update| report)?|any (?:updates?|progress)|what(?:'s| is) (?:the )?(?:status|progress)|how(?:'s| is) (?:it|the (?:task|work)) going|(?:are you|is it|is the task) (?:done|finished)(?: yet)?)[.!?\s]*$/i.test(body)) return "status";
+  if (/^(?:status(?: update| report)?|progress(?: update| report)?|any (?:updates?|progress)|what(?:'s| is) (?:the )?(?:status|progress)|how(?:'s| is) (?:it|the (?:task|work)) going|(?:are you|is it|is the task) (?:done|finished)(?: yet)?)[.!?\s]*$/i.test(body)) return "work";
   if (isExplicitNewWork(body)) return "work";
-  if (/^(?:(?:actually|no|nope|instead)[,\s]*)?(?:who|what|when|where|why|how)\b/i.test(body) && !isLogicalContinuation(body)) return "conversation";
-  if (/^(?:no|nope|actually|instead|rather)[.!?\s]*$/i.test(body)) return "conversation";
-  if (shouldReusePausedTask(body) || /^(?:only\b|use (?:that|this|the same)\b|skip (?:that|this|the first|the last)\b|make sure\b|before you continue\b|(?:update|change) (?:the current task|task T[0-9]{1,12}):|for (?:that|this|the current) (?:task|work)\b)/i.test(body)) return "steer";
+  const opensWithQuestion = /^(?:(?:actually|no|nope|instead)[,\s]*)?(?:who|what|when|where|why|how)\b/i.test(body) && !isLogicalContinuation(body);
+  if (/^(?:no|nope|actually|instead|rather)[.!?\s]*$/i.test(body)) return "work";
+  if (!opensWithQuestion && (shouldReusePausedTask(body) || /^(?:only\b|use (?:that|this|the same)\b|skip (?:that|this|the first|the last)\b|make sure\b|before you continue\b|(?:update|change) (?:the current task|task T[0-9]{1,12}):|for (?:that|this|the current) (?:task|work)\b)/i.test(body))) return "steer";
+  // Requests often follow a question, acknowledgement, or a chunk of context.
+  // Detect an actionable clause across the message before the question fallback
+  // so an opening "why/how" cannot turn later requested work into text-only chat.
+  // Clause boundaries keep explanatory phrases such as "how to use Calculator"
+  // conversational unless the owner actually asks for an action.
+  if (/(?:^|[.!?;]\s+|\b(?:and|then|also|next)\s+)(?:(?:please|go ahead and|go and|can you|could you|would you|will you|could you help me|can you help me|i need you to|i want you to|we need to|we have to)\s+)*(?:work together|work on|implement|improve|refactor|debug|troubleshoot|finish|research|investigate|audit|look (?:up|at|into)|go look|go check|find out|check|inspect|open|launch|search|compare|verify|read|click|type|fix|run|build|install|create|update|change|send|calculate|compute|close|delete|scroll|press)\b/i.test(body)) return "work";
+  // A message sent to an agent is a provider turn, including questions and
+  // conversational wording. The host owns explicit controls (status, stop,
+  // cancel, steer); prose classification must never silently downgrade a
+  // message into a text-only, no-tools turn.
+  if (opensWithQuestion) return "work";
   // "Can you please open..." has "please" AFTER "can you", not before it, so the leading
   // please-strip above never reaches it; strip it again once the "can/could/would/will
   // you" lead-in is gone, or the verb check below never sees "open" at the start (P0-11).
@@ -77,8 +89,8 @@ export function ownerTurnIntent(text: string): OwnerTurnIntent {
   // "Close"/"delete"/"scroll"/"press" are plain, structured desktop/browser actions just
   // like "open"/"click"/"type" above -- they were missing from this list and fell all the
   // way through to "conversation" (P0-11).
-  if (/^(?:open|launch|find|search|look up|check|compare|verify|inspect|read|go(?: to)?|click|type|copy|paste|save|create|edit|update|change|fix|run|build|install|make|write|prepare|sort|move|add|remove|download|play|take|stop|pause|send|switch|set|turn|start|show me|use|calculate|compute|close|delete|scroll|press)\b/i.test(request)) return "work";
-  return "conversation";
+  if (/^(?:work together\b|work on\b|implement\b|improve\b|refactor\b|debug\b|troubleshoot\b|finish\b|research\b|investigate\b|audit\b|look at\b|find out\b|open|launch|find|search|look up|check|compare|verify|inspect|read|go(?: to)?|click|type|copy|paste|save|create|edit|update|change|fix|run|build|install|make|write|prepare|sort|move|add|remove|download|play|take|stop|pause|send|switch|set|turn|start|show me|use|calculate|compute|close|delete|scroll|press)\b/i.test(request)) return "work";
+  return "work";
 }
 
 export function nextLogicalTaskContext(task: Task, previous?: Task, continuation = false): LogicalTaskContext {

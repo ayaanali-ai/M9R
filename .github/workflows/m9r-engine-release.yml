@@ -27,10 +27,39 @@ jobs:
       - name: Package standalone installer assets
         shell: pwsh
         run: ./scripts/package-engine-release.ps1 -OutputDirectory "$env:RUNNER_TEMP/m9r-release"
+      - name: Sign update manifest
+        env:
+          M9R_UPDATE_SIGNING_PRIVATE_KEY_BASE64: ${{ secrets.M9R_UPDATE_SIGNING_PRIVATE_KEY_BASE64 }}
+        shell: pwsh
+        run: |
+          $tag = [regex]::Match($env:GITHUB_REF_NAME, '^m9r-engine-v(?<version>\d+\.\d+\.\d+)$')
+          if (-not $tag.Success) { throw "Refusing to sign a non-stable engine release tag: $env:GITHUB_REF_NAME" }
+          if ([string]::IsNullOrWhiteSpace($env:M9R_UPDATE_SIGNING_PRIVATE_KEY_BASE64)) {
+            throw 'Required Actions secret M9R_UPDATE_SIGNING_PRIVATE_KEY_BASE64 is not configured; refusing to publish an unsigned update manifest.'
+          }
+          $version = $tag.Groups['version'].Value
+          $keyPath = Join-Path $env:RUNNER_TEMP ("m9r-update-signing-" + [guid]::NewGuid().ToString('N') + '.pem')
+          try {
+            try { $keyBytes = [Convert]::FromBase64String($env:M9R_UPDATE_SIGNING_PRIVATE_KEY_BASE64) }
+            catch { throw 'M9R_UPDATE_SIGNING_PRIVATE_KEY_BASE64 must contain base64-encoded PKCS#8 Ed25519 PEM bytes.' }
+            if ($keyBytes.Length -eq 0) { throw 'The update signing key secret decoded to an empty file.' }
+            [IO.File]::WriteAllBytes($keyPath, $keyBytes)
+            [Array]::Clear($keyBytes, 0, $keyBytes.Length)
+            Remove-Item Env:M9R_UPDATE_SIGNING_PRIVATE_KEY_BASE64 -ErrorAction SilentlyContinue
+            node ./scripts/sign-update-manifest.mjs --version $version --zip "$env:RUNNER_TEMP/m9r-release/m9r-engine-windows-x64.zip" --key $keyPath --public-key ./release-assets/update-public-key.pem
+            if ($LASTEXITCODE -ne 0) { throw 'Update manifest signing failed.' }
+            foreach ($asset in @('m9r-update-manifest.json', 'm9r-update-manifest.json.sig')) {
+              if (-not (Test-Path -LiteralPath (Join-Path "$env:RUNNER_TEMP/m9r-release" $asset) -PathType Leaf)) {
+                throw "Manifest signer did not create required release asset $asset."
+              }
+            }
+          } finally {
+            if (Test-Path -LiteralPath $keyPath -PathType Leaf) { Remove-Item -LiteralPath $keyPath -Force }
+          }
       - name: Publish GitHub release assets
         env:
           GH_TOKEN: ${{ github.token }}
         shell: pwsh
         run: |
           if ($env:GITHUB_REF_NAME -notmatch '^m9r-engine-v\d+\.\d+\.\d+$') { throw "Refusing non-stable engine release tag: $env:GITHUB_REF_NAME" }
-          gh release create "$env:GITHUB_REF_NAME" "$env:RUNNER_TEMP/m9r-release/m9r-engine-windows-x64.zip" "$env:RUNNER_TEMP/m9r-release/m9r-engine-windows-x64.zip.sha256" "$env:RUNNER_TEMP/m9r-release/m9r-accepted-runtime.json" --verify-tag --generate-notes --title "$env:GITHUB_REF_NAME"
+          gh release create "$env:GITHUB_REF_NAME" "$env:RUNNER_TEMP/m9r-release/m9r-engine-windows-x64.zip" "$env:RUNNER_TEMP/m9r-release/m9r-engine-windows-x64.zip.sha256" "$env:RUNNER_TEMP/m9r-release/m9r-accepted-runtime.json" "$env:RUNNER_TEMP/m9r-release/m9r-update-manifest.json" "$env:RUNNER_TEMP/m9r-release/m9r-update-manifest.json.sig" --verify-tag --generate-notes --title "$env:GITHUB_REF_NAME"

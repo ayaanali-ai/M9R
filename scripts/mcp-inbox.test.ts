@@ -6,7 +6,7 @@ import { join } from "node:path";
 import test from "node:test";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
-import { renderInboxInjection } from "@/lib/native/inbox-core";
+import { inboxMaxAgeMs, renderInboxInjection } from "@/lib/native/inbox-core";
 import { createLocalStore as createLocalStoreBase } from "@/lib/native/local-store";
 import { createM9rMcpServer } from "@/lib/native/mcp-server";
 import { handleHookEvent } from "@/lib/native/hook-handler";
@@ -964,6 +964,62 @@ test("an uncertain receipt stops acting as the pending task, matching the deskto
     await t.store.markDelivered([fresh.id], "x1");
     await t.call("m9r_stage_action", { token: t.codex, operationId: "uncertain-op-2", action: { kind: "cursor", x: 2, y: 3 } });
     assert.equal(dispatched[0], fresh.id, "a fresh task is still selectable once it exists");
+  } finally { t.done(); }
+});
+
+test("verified delivered attempts remain actionable past backlog expiry until the turn ends", async () => {
+  let clock = new Date("2026-10-01T12:00:00Z");
+  const dispatched: string[] = [];
+  const t = await setup({ now: () => clock, web: { taskStageAction: async (_token, taskId) => {
+    dispatched.push(taskId); return { ok: true, result: { actionExecuted: true } };
+  } } });
+  const action = (operationId: string, token = t.codex) => t.call("m9r_stage_action", {
+    token, operationId, action: { kind: "cursor", x: 2, y: 3 },
+  });
+  try {
+    const otherSession = await t.store.issueIdentity("codex", "codex", "x2");
+    const { task: backlog } = await t.store.addTask({ from: "you", to: "codex", goal: "Unclaimed backlog",
+      origin: "human_typed", idempotencyKey: "aged-backlog" });
+    const maxAge = inboxMaxAgeMs();
+    for (const outcome of ["completed", "paused", "canceled", "failed"] as const) {
+      const { task } = await t.store.addTask({ from: "you", to: "codex", goal: `Run until ${outcome}`,
+        origin: "human_typed", idempotencyKey: `aged-active-${outcome}` });
+      if (outcome === "paused") {
+        await t.store.setDelivery(task.id, { state: "deferred" });
+        assert.equal((await t.store.claimInboxTasks("codex", "x1", [task.id]))[0]?.id, task.id);
+      } else {
+        const claim = await t.store.claimCodexDelivery(task.id);
+        assert.ok(claim?.delivery);
+        await t.store.setDelivery(task.id, { state: "queued", threadId: "x1", attempts: claim.delivery.attempts });
+      }
+      clock = new Date(clock.getTime() + maxAge + 1);
+
+      assert.equal(await t.store.claimCodexDelivery(backlog.id), undefined);
+      await t.store.retireStaleTasks();
+      assert.ok(t.store.getTask(backlog.id)?.retiredAt);
+      assert.equal(await t.store.claimCodexDelivery(backlog.id), undefined);
+      assert.equal(t.store.getTask(task.id)?.retiredAt, undefined);
+      assert.equal(t.store.getTask(task.id)?.receipt?.state, "provider_received");
+      await assert.rejects(action(`wrong-session-${outcome}`, otherSession.token), /no currently pending task/);
+      await action(`active-${outcome}`);
+      assert.equal(dispatched.at(-1), task.id);
+
+      if (outcome === "completed") {
+        await t.call("m9r_result", { token: t.codex, summary: "Verified the result.",
+          completion: { status: "completed", remainingWork: [] } });
+      } else if (outcome === "paused") {
+        await t.store.pauseTask(task.id);
+      } else if (outcome === "canceled") {
+        await t.store.cancelTask(task.id);
+      } else {
+        await t.store.recordTaskFailure(task.id, "Provider ended");
+      }
+      assert.equal(t.store.getTask(task.id)?.receipt?.state, outcome);
+      await assert.rejects(action(`ended-${outcome}`), /no currently pending task/);
+      await t.store.retireStaleTasks();
+      assert.equal(Boolean(t.store.getTask(task.id)?.retiredAt), outcome !== "completed");
+    }
+    assert.equal(dispatched.length, 4);
   } finally { t.done(); }
 });
 

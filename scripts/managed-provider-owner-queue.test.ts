@@ -1,9 +1,10 @@
 import assert from "node:assert/strict";
 import { mkdtempSync, rmSync as removePath } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import test from "node:test";
 import { createManagedProviderOwner } from "@/lib/native/managed-provider-owner";
+import { createCodexAppServerManagedProviderConnection } from "@/lib/native/managed-provider-adapters";
 import { createLocalStore as createLocalStoreBase } from "@/lib/native/local-store";
 import { createM9rMcpServer } from "@/lib/native/mcp-server";
 import { createMultiplayerRuntime } from "@/lib/native/multiplayer-runtime";
@@ -77,7 +78,144 @@ async function waitForOwnerTurn(predicate: () => boolean): Promise<void> {
   assert.ok(predicate(), "owner turn did not reach the expected state");
 }
 
-test("the pill routes exact owner work, live status, and a waiting conversation into separate receipts", async () => {
+test("each fresh owner work turn reasserts its task boundary on the same provider generation", async () => {
+  const root = mkdtempSync(join(tmpdir(), "m9r-owner-task-grounding-"));
+  const store = createLocalStore(root);
+  let gated: ReturnType<typeof gatedConnection> | undefined;
+  const owner = createManagedProviderOwner({ agents: [{ handle: "codex", provider: "codex", folder: root }], storeRoot: root,
+    repoRoot: root, brokerPort: 0, store, env: {}, createConnection: (profile) => (gated = gatedConnection(profile)).connection });
+  try {
+    assert.equal((await owner.deliver("codex", "Inspect the first document.")).ok, true);
+    await waitForOwnerTurn(() => gated?.sent.length === 1);
+    gated!.release();
+    await waitForOwnerTurn(() => !owner.snapshot()[0]?.activeTaskId);
+
+    assert.equal((await owner.deliver("codex", "Inspect the second document.")).ok, true);
+    await waitForOwnerTurn(() => gated?.sent.length === 2);
+    const [first, second] = gated!.sent;
+    assert.equal(first?.generation, 1);
+    assert.equal(second?.generation, 1, "the regression requires a reused provider process generation");
+    assert.match(first?.prompt ?? "", /M9R work-turn boundary for task T1/);
+    assert.match(second?.prompt ?? "", /M9R work-turn boundary for task T2/);
+    assert.match(second?.prompt ?? "", /The latest owner instruction below governs this turn/);
+  } finally { gated?.release(); await owner.shutdown(); rmSync(root, { recursive: true, force: true }); }
+});
+
+test("an owner message persisted after the current turn ends starts without another wakeup", async () => {
+  const root = mkdtempSync(join(tmpdir(), "m9r-owner-turn-wakeup-"));
+  const store = createLocalStore(root);
+  const persistenceEntered = Promise.withResolvers<void>();
+  const persistenceReleased = Promise.withResolvers<void>();
+  let gated: ReturnType<typeof gatedConnection> | undefined;
+  const owner = createManagedProviderOwner({
+    agents: [{ handle: "codex", provider: "codex", folder: root }],
+    storeRoot: root, repoRoot: root, brokerPort: 0, env: {},
+    store: {
+      ...store,
+      addTask: async (task) => {
+        if (task.goal === "Open Calculator") {
+          persistenceEntered.resolve();
+          await persistenceReleased.promise;
+        }
+        return store.addTask(task);
+      },
+    },
+    createConnection: profile => (gated = gatedConnection(profile)).connection,
+  });
+  const send = (text: string) => owner.deliverOwnerTurn!({ handle: "codex", text, intent: "work", requestId: text });
+  try {
+    assert.equal((await send("Open Notepad")).ok, true);
+    await waitForOwnerTurn(() => gated?.sent.length === 1);
+    const next = send("Open Calculator");
+    await persistenceEntered.promise;
+    gated!.release();
+    await waitForOwnerTurn(() => !owner.snapshot()[0]?.activeTaskId);
+    persistenceReleased.resolve();
+    assert.equal((await next).ok, true);
+    await waitForOwnerTurn(() => gated?.sent.length === 2);
+    assert.deepEqual(gated!.sent.map(task => task.taskId), ["T1", "T2"]);
+  } finally {
+    persistenceReleased.resolve();
+    gated?.release();
+    await owner.shutdown();
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("stopping an idle agent cancels the owner message still being saved", async () => {
+  const root = mkdtempSync(join(tmpdir(), "m9r-owner-turn-stop-persistence-"));
+  const store = createLocalStore(root);
+  const persistenceEntered = Promise.withResolvers<void>();
+  const persistenceReleased = Promise.withResolvers<void>();
+  let gated: ReturnType<typeof gatedConnection> | undefined;
+  const owner = createManagedProviderOwner({
+    agents: [{ handle: "codex", provider: "codex", folder: root }],
+    storeRoot: root, repoRoot: root, brokerPort: 0, env: {},
+    store: {
+      ...store,
+      addTask: async (task) => {
+        persistenceEntered.resolve();
+        await persistenceReleased.promise;
+        return store.addTask(task);
+      },
+    },
+    createConnection: profile => (gated = gatedConnection(profile)).connection,
+  });
+  const send = (text: string) => owner.deliverOwnerTurn!({ handle: "codex", text, intent: "work", requestId: text });
+  try {
+    const stopped = send("Open Calculator");
+    await persistenceEntered.promise;
+    assert.equal(owner.stop("codex"), true);
+    persistenceReleased.resolve();
+    assert.equal((await stopped).ok, false);
+    assert.equal(store.getTask("T1")?.receipt?.state, "canceled");
+    assert.equal(Boolean(gated), false);
+    assert.equal((await send("Open Paint")).ok, true);
+    await waitForOwnerTurn(() => gated?.sent.length === 1);
+    assert.deepEqual(gated!.sent.map(task => task.taskId), ["T2"]);
+    gated!.release();
+    await waitForOwnerTurn(() => !owner.snapshot()[0]?.activeTaskId);
+  } finally {
+    persistenceReleased.resolve();
+    gated?.release();
+    await owner.shutdown();
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+for (const initiallyBusy of [false, true]) {
+  test(`simultaneous owner sends are delivered once with an empty ${initiallyBusy ? "busy" : "idle"} queue`, async () => {
+    const root = mkdtempSync(join(tmpdir(), "m9r-owner-turn-concurrent-"));
+    const store = createLocalStore(root);
+    let gated: ReturnType<typeof gatedConnection> | undefined;
+    const owner = createManagedProviderOwner({
+      agents: [{ handle: "codex", provider: "codex", folder: root }],
+      storeRoot: root, repoRoot: root, brokerPort: 0, store, env: {},
+      createConnection: profile => (gated = gatedConnection(profile)).connection,
+    });
+    const send = (text: string) => owner.deliverOwnerTurn!({ handle: "codex", text, intent: "work", requestId: text });
+    try {
+      if (initiallyBusy) {
+        assert.equal((await send("Open Notepad")).ok, true);
+        await waitForOwnerTurn(() => gated?.sent.length === 1);
+      }
+      const [first, duplicate, second] = await Promise.all([send("Open Calculator"), send("Open Calculator"), send("Open Paint")]);
+      assert.ok(first.ok && second.ok && duplicate.ok);
+      assert.equal(duplicate.mode, "duplicate");
+      assert.equal(duplicate.taskId, first.taskId);
+      await waitForOwnerTurn(() => gated?.sent.length === 1);
+      gated!.release();
+      await waitForOwnerTurn(() => gated?.sent.length === (initiallyBusy ? 3 : 2));
+      assert.deepEqual(gated!.sent.slice(initiallyBusy ? 1 : 0).map(task => task.taskId), [first.taskId, second.taskId]);
+    } finally {
+      gated?.release();
+      await owner.shutdown();
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+}
+
+test("the pill routes ordinary questions and status as owner turns while preserving host controls", async () => {
   const root = mkdtempSync(join(tmpdir(), "m9r-owner-turn-routing-"));
   const store = createLocalStore(root);
   const ui = createWebUiBridge();
@@ -109,34 +247,39 @@ test("the pill routes exact owner work, live status, and a waiting conversation 
     command("@codex what is an editor?", "ask-one");
     command("@codex @missing open Calculator", "bad-target");
     command("@codex what is an editor?", "ask-one");
-    assert.equal(store.snapshot().tasks.length, 1);
+    await waitForOwnerTurn(() => store.snapshot().tasks.length === 3);
+    assert.equal(store.snapshot().tasks.length, 3, "questions and status messages are normal owner work turns");
     assert.equal(codex.sent.length, 1);
     assert.deepEqual(interrupted, []);
-    await waitForOwnerTurn(() => ui.snapshot().thread.some((entry) => /@codex T1 is /.test(entry.text)));
-    await waitForOwnerTurn(() => ui.snapshot().thread.some((entry) => /answer this message after/.test(entry.text)));
+    await waitForOwnerTurn(() => ui.snapshot().thread.some((entry) => /Queued work item T2/.test(entry.text))
+      && ui.snapshot().thread.some((entry) => /Queued work item T3/.test(entry.text)));
     assert.equal(connections.has("claude"), false);
     assert.equal((await store.setResult("T1", "Opened the requested window.", { status: "completed", remainingWork: [] }))?.receipt?.state, "completed");
     codex.release();
     codex.holdOpen();
-    await waitForOwnerTurn(() => codex.sent.length === 2 && store.isOwnerConversationSession(sessions.get("codex")!));
-    assert.match(codex.sent[1].prompt, /owner conversation message[\s\S]*what is an editor/);
+    await waitForOwnerTurn(() => codex.sent.length === 2 && store.getTask("T2")?.origin === "human_typed");
+    assert.match(codex.sent[1].prompt, /M9R work-turn boundary for task T2[\s\S]*status/);
+    assert.equal(store.isOwnerConversationSession(sessions.get("codex")!), false,
+      "ordinary questions now use the normal owner task/authorization path");
     server = createM9rMcpServer({ store, connectionProvider: "codex", connectionSessionId: sessions.get("codex")! });
     const tools = (server as unknown as { _registeredTools: Record<string, { handler(args: unknown): Promise<unknown> }> })._registeredTools;
-    await assert.rejects(tools.m9r_stage_action.handler({ taskId: "T1", action: { kind: "cursor", x: 1, y: 1 } }), /owner conversation turn/);
+    await assert.rejects(tools.m9r_stage_action.handler({ taskId: "T1", action: { kind: "cursor", x: 1, y: 1 } }),
+      (error: Error) => !/owner conversation turn/.test(error.message),
+      "the obsolete conversation gate must not reject the agent before normal task authorization runs");
     codex.release();
-    await waitForOwnerTurn(() => !store.isOwnerConversationSession(sessions.get("codex")!));
+    await waitForOwnerTurn(() => codex.sent.length === 3 && !ui.snapshot().agents.find((agent) => agent.id === "codex")?.activeTaskId);
     const reconnectedUi = createWebUiBridge();
     reconnectedUi.attachSessions(owner);
     reconnectedUi.handleExtensionMessage({ type: "ui-command", text: "open Notepad", requestId: "work-one", context: {} });
     reconnectedUi.handleExtensionMessage({ type: "ui-command", text: "what is an editor?", requestId: "ask-one", context: {} });
-    assert.equal(codex.sent.length, 2);
-    assert.equal(store.snapshot().tasks.length, 1);
+    assert.equal(codex.sent.length, 3);
+    assert.equal(store.snapshot().tasks.length, 3);
     const followUp = '@codex Okay now go ahead and open the notepad go and write "im codex" and note down how many tries it took you to do the whole thing end to end noting down each step and where you struggled.';
-    command(followUp, "work-two");
-    await waitForOwnerTurn(() => codex.sent.length === 3);
-    assert.doesNotMatch(codex.sent[2].prompt, /This is an owner conversation message\. Reply in text\./);
-    assert.match(codex.sent[2].prompt, /latest instruction for M9R task T2/);
-    assert.equal(store.getTask("T2")?.origin, "human_typed");
+    command(followUp, "work-three");
+    await waitForOwnerTurn(() => codex.sent.length === 4);
+    assert.doesNotMatch(codex.sent[3].prompt, /This is an owner conversation message\. Reply in text\./);
+    assert.match(codex.sent[3].prompt, /latest instruction for M9R task T4/);
+    assert.equal(store.getTask("T4")?.origin, "human_typed");
   } finally {
     for (const gated of connections.values()) gated.release();
     await server?.close();
@@ -257,6 +400,42 @@ test("busy agents exchange a verification request and answer without acknowledge
     for (const server of servers) if (server) await server.close();
     await owner.shutdown();
     await new Promise((resolve) => setTimeout(resolve, 50));
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("the pill sends a natural Codex-and-OpenCode research task to both agents as work, not owner conversation", async () => {
+  const root = mkdtempSync(join(tmpdir(), "m9r-owner-multirecipient-intent-"));
+  const store = createLocalStore(root);
+  const ui = createWebUiBridge();
+  const connections = new Map<string, ReturnType<typeof gatedConnection>>();
+  const owner = createManagedProviderOwner({
+    agents: [{ handle: "codex", provider: "codex", folder: root }, { handle: "opencode", provider: "opencode", folder: root }],
+    storeRoot: root, repoRoot: root, brokerPort: 0, store, env: {}, onEvent: ui.onSessionEvent,
+    createConnection: (profile) => {
+      const connection = gatedConnection(profile);
+      connections.set(profile.handle, connection);
+      return connection.connection;
+    },
+  });
+  ui.attachSessions(owner);
+  try {
+    ui.handleExtensionMessage({
+      type: "ui-command",
+      requestId: "two-agent-antikythera-research",
+      text: "Codex and OpenCode: work together to explain the Antikythera mechanism; research what is known, disputed, and unknown.",
+      context: {},
+    });
+    await waitForOwnerTurn(() => connections.get("codex")?.sent.length === 1 && connections.get("opencode")?.sent.length === 1);
+
+    const tasks = store.snapshot().tasks;
+    assert.equal(tasks.length, 2);
+    assert.ok(tasks.every((task) => task.origin === "human_typed"));
+    assert.ok([...connections.values()].every((connection) => !/This is an owner conversation message\. Reply in text\./.test(connection.sent[0]?.prompt ?? "")));
+    assert.deepEqual([...connections.keys()].sort(), ["codex", "opencode"]);
+  } finally {
+    for (const connection of connections.values()) connection.release();
+    await owner.shutdown();
     rmSync(root, { recursive: true, force: true });
   }
 });
@@ -568,9 +747,46 @@ test("computer-use refusals cannot look like clean completion or block a later t
   } finally { await owner.shutdown(); rmSync(root, { recursive: true, force: true }); }
 });
 
-test("managed provider bridge returns A2A results to the pinned sender session", async () => {
+test("fragmented Codex app-server replies reach the pill as one exact completed message", async () => {
+  const root = mkdtempSync(join(tmpdir(), "m9r-owner-fragmented-reply-"));
+  const store = createLocalStore(root);
+  const ui = createWebUiBridge({ debounceMs: 0 });
+  const replies = () => ui.snapshot().thread.filter((entry) => entry.kind === "say" && entry.agent === "codex").map((entry) => entry.text);
+  let beforeResult: string[] | undefined;
+  let resultText: string | undefined;
+  const fragments: string[] = [];
+  const owner = createManagedProviderOwner({
+    agents: [{ handle: "codex", provider: "codex", folder: root }],
+    storeRoot: root, repoRoot: root, brokerPort: 0, store, env: {},
+    createConnection: (profile) => createCodexAppServerManagedProviderConnection({
+      profile, command: process.execPath, args: [resolve(import.meta.dirname, "fixtures/fake-codex-app-server.mjs")],
+      environment: {}, missionId: "fragmented-reply-test", promptPrefix: "M9R test preface",
+    }),
+    onEvent: (event) => {
+      if (event.kind === "say" && event.delta) fragments.push(event.text);
+      if (event.kind === "result") {
+        beforeResult = replies();
+        resultText = event.text;
+      }
+      ui.onSessionEvent(event);
+    },
+  });
+  ui.attachSessions(owner);
+  try {
+    ui.handleExtensionMessage({ type: "ui-command", text: "@codex what is the fragmented-reply text?", requestId: "fragmented-reply", context: {} });
+    await waitForOwnerTurn(() => beforeResult !== undefined);
+    const expected = ["I'll check café.\nOK!"];
+    assert.equal(resultText, expected[0]);
+    assert.deepEqual(fragments, ["I", "'ll", " ", "check", " ", "café", ".", "\n", "O", "K", "!"]);
+    assert.deepEqual(beforeResult, [], "the pill buffers deltas until completion");
+    assert.deepEqual(replies(), expected);
+  } finally { await owner.shutdown(); store.close(); rmSync(root, { recursive: true, force: true }); }
+});
+
+test("managed provider bridge returns A2A results to the pinned sender session and preserves the answer across store reopen", async () => {
   const root = mkdtempSync(join(tmpdir(), "m9r-owner-a2a-roundtrip-"));
   const store = createLocalStore(root);
+  let reopenedStore: ReturnType<typeof createLocalStore> | undefined;
   const tokens = new Map<string, string>();
   const sessions = new Map<string, string>();
   const prompts = new Map<string, string[]>();
@@ -617,18 +833,22 @@ test("managed provider bridge returns A2A results to the pinned sender session",
   };
   try {
     assert.deepEqual((await owner.start()).failures, []);
+    const codexSession = sessions.get("codex")!;
+    assert.equal(owner.stop("codex"), true);
     const request = (await store.addTask({
       from: "claude", to: "codex", goal: "Check the value and return it.", origin: "agent_initiated",
-      fromSession: sessions.get("claude"), targetSession: sessions.get("codex"),
+      fromSession: sessions.get("claude"), targetSession: codexSession,
       standingRuleApplies: true, idempotencyKey: "managed-a2a-roundtrip",
     })).task;
     await store.setDelivery(request.id, { state: "deferred" });
+    assert.equal(await owner.resume?.("codex"), true);
     await waitFor(() => !!store.getTask(request.id)?.deliveredAt, "the incoming teammate request to reach Codex");
+    assert.equal(store.getTask(request.id)?.deliveredSession, codexSession);
     assert.match(prompts.get("codex")?.join("\n") ?? "", new RegExp(request.id));
 
-    const recorded = await store.recordTaskResult(tokens.get("codex")!, request.id, "The value is 42.", {
-      status: "completed", remainingWork: [],
-    });
+    const summary = "The value is 42.";
+    const completion = { status: "completed" as const, remainingWork: [] };
+    const recorded = await store.recordTaskResult(tokens.get("codex")!, request.id, summary, completion);
     assert.equal(recorded.ok, true);
     assert.equal(recorded.answerDelivery, "queued");
     assert.ok(recorded.answerTaskId);
@@ -649,7 +869,29 @@ test("managed provider bridge returns A2A results to the pinned sender session",
     await new Promise((resolve) => setTimeout(resolve, 350));
     assert.equal(store.getTask(wrongSession.id)?.deliveredAt, undefined,
       "a targeted teammate task waits instead of spilling into a different provider session");
-  } finally { await owner.shutdown(); rmSync(root, { recursive: true, force: true }); }
+
+    const answerPushedAt = store.getTask(request.id)?.answerPushedAt;
+    await owner.shutdown();
+    store.close();
+    const reopened = reopenedStore = createLocalStore(root);
+    assert.equal(reopened.getTask(request.id)?.receipt?.state, "completed");
+    assert.equal(reopened.getTask(request.id)?.answerPushedAt, answerPushedAt);
+    const answer = reopened.getTask(recorded.answerTaskId);
+    assert.equal(answer?.replyToTaskId, request.id);
+    assert.equal(answer?.deliveredSession, sessions.get("claude"));
+    assert.equal(reopened.getTask(wrongSession.id)?.deliveredAt, undefined);
+    const exact = await reopened.issueIdentity("codex", "codex", codexSession);
+    const retry = await reopened.recordTaskResult(exact.token, request.id, summary, completion);
+    assert.equal(retry.alreadyRecorded, true);
+    assert.equal(retry.answerTaskId, recorded.answerTaskId);
+    assert.equal(reopened.getTask(request.id)?.answerPushedAt, answerPushedAt);
+
+    const stale = await reopened.issueIdentity("codex", "codex", "stale-codex-session");
+    const refused = await reopened.recordTaskResult(stale.token, request.id, summary, completion);
+    assert.equal(refused.ok, false);
+    assert.match(refused.error ?? "", /belongs to another session/);
+    assert.deepEqual(reopened.snapshot().tasks.filter((task) => task.replyToTaskId === request.id).map((task) => task.id), [recorded.answerTaskId]);
+  } finally { await owner.shutdown(); reopenedStore?.close(); store.close(); rmSync(root, { recursive: true, force: true }); }
 });
 
 test("an informational teammate update reaches the managed provider once with its full text and no forced acknowledgement", async () => {
@@ -1400,21 +1642,17 @@ test("canceling the owner turn while a teammate (room) message is the live turn 
   } finally { gated?.release(); await owner.shutdown(); rmSync(root, { recursive: true, force: true }); }
 });
 
-test("shutdown settles an active conversation turn through the conversation lifecycle, not the owner task cancel path", async () => {
-  // P1-06: shutdown() unconditionally called deps.store.cancelTask() for every active task,
-  // including "conversation"-kind turns, which (unlike stopAll(), which already branches on
-  // task.kind) have no cancelTask-eligible receipt and must go through
-  // setOwnerConversationTurn() instead.
-  const root = mkdtempSync(join(tmpdir(), "m9r-owner-shutdown-conversation-"));
+test("shutdown cancels a normal owner task and settles its provider work", async () => {
+  const root = mkdtempSync(join(tmpdir(), "m9r-owner-shutdown-message-"));
   const store = createLocalStore(root);
   let gated: ReturnType<typeof gatedConnection> | undefined;
   let codexSession: string | undefined;
   const owner = createManagedProviderOwner({ agents: [{ handle: "codex", provider: "codex", folder: root }], storeRoot: root,
     repoRoot: root, brokerPort: 0, store, env: {}, createConnection: (profile, context) => { codexSession = context.sessionId; return (gated = gatedConnection(profile)).connection; } });
   try {
-    assert.equal((await owner.deliverOwnerTurn!({ handle: "codex", text: "what is an editor?", intent: "conversation", requestId: "convo-one" })).ok, true);
-    await waitForOwnerTurn(() => store.isOwnerConversationSession(codexSession!));
+    assert.equal((await owner.deliverOwnerTurn!({ handle: "codex", text: "what is an editor?", intent: "work", requestId: "convo-one" })).ok, true);
+    await waitForOwnerTurn(() => !!store.getTask("T1")?.deliveredAt);
     await owner.shutdown();
-    assert.equal(store.isOwnerConversationSession(codexSession!), false, "the conversation session is no longer marked live");
+    assert.equal(store.getTask("T1")?.receipt?.state, "canceled");
   } finally { gated?.release(); rmSync(root, { recursive: true, force: true }); }
 });
