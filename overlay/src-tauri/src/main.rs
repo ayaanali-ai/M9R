@@ -1216,7 +1216,7 @@ fn plain_version(s: &str) -> bool {
 /// "Update available" screen already collected. Detached so it survives this process being
 /// stopped and relaunched by that same script, the same way it handles a normal install.
 #[tauri::command]
-async fn apply_update(version: String) -> Result<(), String> {
+async fn apply_update(app: tauri::AppHandle, version: String) -> Result<(), String> {
     if !plain_version(&version) {
         return Err("Bad version".into());
     }
@@ -1234,8 +1234,8 @@ async fn apply_update(version: String) -> Result<(), String> {
     .arg(&installer)
     .args(["-Version", &version, "-Yes"])
     .stdin(Stdio::null())
-    .stdout(Stdio::null())
-    .stderr(Stdio::null());
+    .stdout(Stdio::piped())
+    .stderr(Stdio::piped());
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
@@ -1244,7 +1244,26 @@ async fn apply_update(version: String) -> Result<(), String> {
         // the process it is about to stop.
         cmd.creation_flags(0x0000_0008 | 0x0000_0200 | 0x0800_0000);
     }
-    cmd.spawn().map_err(|e| e.to_string())?;
+    let child = cmd.spawn().map_err(|e| e.to_string())?;
+    // Fire-and-forget would otherwise leave the pill's "Updating..." overlay on forever if the
+    // installer fails after a successful real-release install (network blip, 404, disk full) --
+    // confirmed live: a failed apply left the overlay stuck with no way to tell the owner.
+    // The installer itself restarts this process on success, so a successful run never reaches
+    // the `wait_with_output` below; a failed run does, and reports back over "update-apply-failed".
+    tauri::async_runtime::spawn(async move {
+        match tauri::async_runtime::spawn_blocking(move || child.wait_with_output()).await {
+            Ok(Ok(output)) if !output.status.success() => {
+                let detail = String::from_utf8_lossy(&output.stderr);
+                let detail = detail.trim();
+                let message = if detail.is_empty() { "The update failed to apply.".to_string() } else { detail.to_string() };
+                let _ = app.emit("update-apply-failed", message);
+            }
+            Ok(Err(e)) => {
+                let _ = app.emit("update-apply-failed", e.to_string());
+            }
+            _ => {}
+        }
+    });
     Ok(())
 }
 

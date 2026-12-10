@@ -119,7 +119,7 @@ export class Island {
   private settingsHost!: ViewHost;
   private settingsOverlayEl!: HTMLElement;
   private updatingOverlayEl!: HTMLElement;
-  private notchUpdateButton!: HTMLButtonElement;
+  private updatingOverlayNoteEl!: HTMLElement;
 
   private width = new Tracked(LIP_W);
   private height = new Tracked(0);
@@ -186,35 +186,34 @@ export class Island {
       void this.transport.checkForUpdate!().then((version) => {
         if (version === this.updateAvailableVersion) return;
         this.updateAvailableVersion = version;
-        this.syncNotchUpdateButton();
         this.sidebar?.sync();
       });
     };
     check();
     setInterval(check, 60 * 60 * 1000);
-  }
-
-  private syncNotchUpdateButton() {
-    if (!this.notchUpdateButton) return;
-    const available = !!this.updateAvailableVersion && !!this.transport.applyUpdate;
-    this.notchUpdateButton.hidden = !available;
-    this.notchUpdateButton.title = available ? `Install M9R ${this.updateAvailableVersion}` : "";
-    this.notchUpdateButton.setAttribute("aria-label", available ? `Install M9R ${this.updateAvailableVersion}` : "Update unavailable");
+    this.transport.onUpdateApplyFailed?.((message) => this.failApplyingUpdate(message));
   }
 
   private applyAvailableUpdate() {
     const version = this.updateAvailableVersion;
     if (!version || !this.transport.applyUpdate || this.updateInProgress) return;
     this.updateInProgress = true;
-    this.notchUpdateButton.disabled = true;
     if (State.mode !== "expanded") this.setMode("expanded");
+    this.updatingOverlayEl.classList.remove("failed");
     this.updatingOverlayEl.classList.add("on");
-    void this.transport.applyUpdate(version).catch(() => {
-      this.updateInProgress = false;
-      this.notchUpdateButton.disabled = false;
-      // If the host call fails, return the pill to its normal state so the owner can retry.
-      this.updatingOverlayEl.classList.remove("on");
+    void this.transport.applyUpdate(version).catch((error) => {
+      this.failApplyingUpdate(error instanceof Error ? error.message : String(error));
     });
+  }
+
+  /** The installer's own failure arrives later, as an event -- applyUpdate's promise only
+   *  confirms it launched (see apply_update in main.rs). Without this the overlay above would
+   *  stay on "Updating M9R..." forever on any failure (confirmed live with a bad manifest). */
+  private failApplyingUpdate(message: string) {
+    if (!this.updateInProgress) return;
+    this.updateInProgress = false;
+    this.updatingOverlayNoteEl.textContent = message || "The update failed to apply.";
+    this.updatingOverlayEl.classList.add("failed");
   }
 
   /** Fill the whole pill window (the native window is the hard ceiling), or restore the previous size. */
@@ -372,23 +371,6 @@ export class Island {
     this.markEl = h("div", { id: "mark" });
     this.miniGrid = h("div", { id: "mini-grid" });
     this.countdown = h("div", { id: "countdown" });
-    this.notchUpdateButton = h("button", {
-      class: "notch-update-button",
-      type: "button",
-      hidden: true,
-      "aria-label": "Update unavailable",
-      title: "",
-      text: "Update",
-    });
-    this.notchUpdateButton.addEventListener("mousedown", (event) => {
-      event.preventDefault();
-      event.stopPropagation();
-    });
-    this.notchUpdateButton.addEventListener("click", (event) => {
-      event.preventDefault();
-      event.stopPropagation();
-      this.applyAvailableUpdate();
-    });
 
     this.header = buildHeader(actions);
     // Agent identity lives at the top, centred (Muse's avatar slot), as a drum of every agent.
@@ -405,11 +387,16 @@ export class Island {
     this.settingsOverlayEl = h("div", { class: "settings-overlay", onclick: (e: Event) => {
       if (e.target === this.settingsOverlayEl) { State.settingsOpen = false; State.notify(); }
     } }, this.settingsHost.el);
+    this.updatingOverlayNoteEl = h("p", { class: "update-overlay-note", text: "It'll restart on its own in a moment." });
     this.updatingOverlayEl = h("div", { class: "update-overlay" },
       h("div", { class: "update-overlay-card" },
         h("div", { class: "update-overlay-spinner" }, svg(ICONS.updateReady, 20, { stroke: 2 })),
         h("p", { class: "update-overlay-title", text: "Updating M9R" }),
-        h("p", { class: "update-overlay-note", text: "It'll restart on its own in a moment." }),
+        this.updatingOverlayNoteEl,
+        h("button", { type: "button", class: "update-overlay-dismiss", text: "Dismiss", onclick: () => {
+          this.updatingOverlayEl.classList.remove("on", "failed");
+          this.updatingOverlayNoteEl.textContent = "It'll restart on its own in a moment.";
+        } }),
       ));
     this.contentEl = h("div", { id: "content" }, this.header.el, body, this.settingsOverlayEl, this.updatingOverlayEl);
 
@@ -423,7 +410,7 @@ export class Island {
         "data-edge": edge,
       })),
     );
-    this.islandEl = h("div", { id: "island" }, this.clipEl, this.markGlow, this.markEl, this.miniGrid, this.countdown, this.notchUpdateButton, resizeHandles);
+    this.islandEl = h("div", { id: "island" }, this.clipEl, this.markGlow, this.markEl, this.miniGrid, this.countdown, resizeHandles);
     this.wireResize(resizeHandles);
 
     // The collapsed pill's top corners arch outward into the surrounding window margin,
