@@ -177,28 +177,6 @@ body {
   transition: opacity 0.25s ease-in-out;
 }
 
-/* The compact update action sits inside the 184px notch segment; it appears only
-   after the updater has verified that a newer release is available. */
-.notch-update-button {
-  position: absolute;
-  z-index: 4;
-  top: 3px;
-  left: calc(50% + 27px);
-  height: 26px;
-  min-width: 58px;
-  padding: 0 9px;
-  border: 1px solid rgba(255, 255, 255, 0.18);
-  border-radius: 13px;
-  background: #242428;
-  color: #fff;
-  font: 600 11px/1 system-ui, sans-serif;
-  cursor: pointer;
-}
-.notch-update-button:hover { background: #35353a; }
-.notch-update-button:focus-visible { outline: 2px solid #78aaff; outline-offset: 1px; }
-.notch-update-button:disabled { opacity: 0.55; cursor: progress; }
-.notch-update-button[hidden], #island.expanded .notch-update-button { display: none; }
-
 
 /* ── Content shell (expanded) ───────────────────────────────────────────── */
 
@@ -3414,6 +3392,22 @@ body.pill-preview { background: radial-gradient(ellipse at 13% 78%, #ddc9b8, tra
 }
 .update-overlay-title { font-size: 14px; font-weight: 600; color: #fff; margin: 0; }
 .update-overlay-note { font-size: 12px; color: rgba(255, 255, 255, 0.6); margin: 0; }
+.update-overlay.failed .update-overlay-spinner { background: #e5484d; animation: none; }
+.update-overlay.failed .update-overlay-title::after { content: " failed"; }
+.update-overlay.failed .update-overlay-note { color: #ff9b9e; }
+.update-overlay-dismiss {
+  display: none;
+  margin-top: 4px;
+  padding: 7px 16px;
+  border: 1px solid rgba(255, 255, 255, 0.18);
+  border-radius: 10px;
+  background: #242428;
+  color: #fff;
+  font: 600 12px/1 system-ui, sans-serif;
+  cursor: pointer;
+}
+.update-overlay-dismiss:hover { background: #35353a; }
+.update-overlay.failed .update-overlay-dismiss { display: inline-block; }
 .set-side { display: flex; flex-direction: column; gap: 2px; padding: 14px 8px; border-right: 1px solid rgba(255, 255, 255, 0.08); }
 .set-side-title { font-size: 15px; font-weight: 600; color: #fff; padding: 0 8px 10px; }
 .set-cat { display: flex; align-items: center; gap: 9px; height: 30px; padding: 0 9px; border: 0; border-radius: 12px;
