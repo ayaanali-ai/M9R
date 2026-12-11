@@ -1798,7 +1798,7 @@ export function createManagedProviderOwner(deps: ManagedProviderOwnerDeps): Mana
         return { agent: profile.handle, cwd: profile.cwd };
       });
       if (execution === "ordered") {
-        const order = text.toLowerCase().match(/[\w.-]+/g) ?? [];
+        const order: string[] = text.toLowerCase().match(/[\w.-]+/g) ?? [];
         branches.sort((a, b) => (order.includes(a.agent) ? order.indexOf(a.agent) : Infinity)
           - (order.includes(b.agent) ? order.indexOf(b.agent) : Infinity) || 0);
       }
