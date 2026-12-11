@@ -4655,7 +4655,10 @@ async function driverInputAction(name: string, args: Record<string, unknown>, fa
     await cursorOverlayHost?.close().catch(() => undefined);
   }
 
-  return { capture, readStructure, inspectSubtree, readElementValue, readDesktopStructure, describeTarget, describeElementTarget, valueMutationRegion, observedValueMutationRegions, showAgentCursor, sayAgentCursor, cursorPosition, cueKeyboardActivity, moveCursor, listWindows, listVisibleWindows, click, typeText, scroll, scrollDelta, scrollElement, drag,
+  function cursorHostGeneration(): number {
+    return cursorOverlayHost?.generation?.() ?? 0;
+  }
+  return { capture, readStructure, inspectSubtree, readElementValue, readDesktopStructure, describeTarget, describeElementTarget, valueMutationRegion, observedValueMutationRegions, showAgentCursor, sayAgentCursor, cursorPosition, cursorHostGeneration, cueKeyboardActivity, moveCursor, listWindows, listVisibleWindows, click, typeText, scroll, scrollDelta, scrollElement, drag,
     clickElement, replaceElement, appendElement, windowFrame, snapWindow, windowState, focusWindow, systemControl, invokeMenu, clipboardRead, clipboardWrite,
     captureDesktop, describeDesktopTarget, moveDesktopCursor, clickDesktop, typeTextDesktop, scrollDesktop, scrollDeltaDesktop, dragDesktop,
     pressKey, hotkey, pressKeyDesktop, hotkeyDesktop, closeAgentCursor, shutdown,

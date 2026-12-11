@@ -268,10 +268,16 @@ test("cursor-helper sweeps target an exact process instance and are no-ops off W
       assert.match(script, /CommandLine/);
       assert.match(script, /\$ErrorActionPreference = 'Stop'/,
         "failed process-table queries must never be interpreted as proof that a parent exited");
-      assert.match(script, /\$parentCreated -ge \$created/,
-        "a reused parent PID created after the renderer cannot keep an orphan falsely alive");
-      assert.match(script, /\$parentAgain[\s\S]*?CreationDate -ne \$parentCreated/,
-        "the same parent process instance must still be present immediately before termination");
+      // The orphan check must terminate only when the parent is gone (or was
+      // replaced by an unrelated, newer process) -- never when a live parent
+      // older than the child is still running. Getting this backwards killed
+      // the live renderer out from under in-progress tasks every ~5 minutes.
+      assert.match(script, /if \(\$parent\) \{[\s\S]*?if \(\$parentCreated -lt \$created\) \{ continue \}[\s\S]*?\}/,
+        "a live parent that predates the child must be skipped, not treated as an orphan");
+      assert.doesNotMatch(script, /if \(-not \$parent\) \{ continue \}/,
+        "a missing parent is the orphan case and must not be skipped");
+      assert.match(script, /\$parentRecheck[\s\S]*?if \(\$parentRecheckCreated -lt \$created\) \{ continue \}/,
+        "the parent must be re-checked immediately before terminating, to avoid acting on a stale read");
       assert.match(script, /catch \{ continue \}/, "per-process query failures skip termination");
       assert.doesNotMatch(script, /SilentlyContinue/);
       assert.match(script, /--spawn-cursor-overlay/);

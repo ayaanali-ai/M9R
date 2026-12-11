@@ -30,6 +30,12 @@ export interface AgentCursorOverlayHost {
   /** True once the marker is confirmed hidden (or was already not visible). False on a dropped/timed-out ack -- the caller must retry rather than forget the marker. */
   hide(id: string): Promise<boolean>;
   close(): Promise<void>;
+  /** Increments every time the underlying renderer process exits. Callers that cache
+   * "already shown" state per marker must compare this before trusting that cache --
+   * a restart (killed by the sweep, crashed, etc.) resets every marker to not-visible
+   * on the new process, even though nothing here told them so directly. Optional so
+   * test fixtures that never restart a process don't need to implement it. */
+  generation?(): number;
 }
 
 type OverlayMessage = { event?: unknown; requestId?: unknown; ok?: unknown; markerId?: unknown; cmd?: unknown;
@@ -100,11 +106,22 @@ function powershellLiteral(value: string): string {
 }
 
 /**
- * Build one PowerShell sweep which only terminates a helper instance when its
- * PID, exact executable path, cursor-renderer command line, parent PID, and
- * creation timestamp still match the discovered instance. A helper whose
- * parent is alive is never considered stale; stage-server instances of the
- * same executable are never candidates for this cursor-only cleanup.
+ * Build one PowerShell sweep which only terminates a helper instance once its
+ * parent is confirmed gone (or replaced by an unrelated, newer process that
+ * reused the same PID) -- never a helper whose real parent is still running.
+ * Before terminating, it re-reads the candidate process and re-confirms its
+ * PID, exact executable path, cursor-renderer command line, and creation
+ * timestamp still match the originally discovered instance, so a PID reused
+ * by an unrelated process between the two reads is never acted on. Stage-
+ * server instances of the same executable are never candidates for this
+ * cursor-only cleanup.
+ *
+ * This previously had the parent-liveness check backwards: it terminated a
+ * helper only when its parent was still alive, and skipped every actual
+ * orphan. Installed live, that meant the periodic sweep (killOrphaned...,
+ * every 5 minutes) killed the live renderer out from under an in-progress
+ * task every few minutes, instead of cleaning up real orphans left behind by
+ * a broker that had already exited.
  */
 function orphanSweepScript(expectedExecutablePath: string): string {
   return [
@@ -120,16 +137,20 @@ function orphanSweepScript(expectedExecutablePath: string): string {
     "  if (-not [string]::Equals([string]$row.ExecutablePath, $expectedPath, [System.StringComparison]::OrdinalIgnoreCase)) { continue }",
     "  if ([string]$row.CommandLine -notmatch '(?:^|\\s)--spawn-cursor-overlay(?:\\s|$)') { continue }",
     "  $parent = Get-CimInstance Win32_Process -Filter \"ProcessId = $parentPid\"",
-    "  if (-not $parent) { continue }",
-    "  $parentCreated = [datetime]$parent.CreationDate",
-    "  if ($parentCreated -ge $created) { continue }",
+    "  if ($parent) {",
+    "    $parentCreated = [datetime]$parent.CreationDate",
+    "    if ($parentCreated -lt $created) { continue }",
+    "  }",
     "  $current = Get-CimInstance Win32_Process -Filter \"ProcessId = $pidToCheck\"",
-    "  if (-not $current -or [uint32]$current.ParentProcessId -ne $parentPid) { continue }",
+    "  if (-not $current) { continue }",
     "  if (-not [string]::Equals([string]$current.ExecutablePath, $expectedPath, [System.StringComparison]::OrdinalIgnoreCase)) { continue }",
     "  if ([string]$current.CommandLine -notmatch '(?:^|\\s)--spawn-cursor-overlay(?:\\s|$)') { continue }",
     "  if ([datetime]$current.CreationDate -ne $created) { continue }",
-    "  $parentAgain = Get-CimInstance Win32_Process -Filter \"ProcessId = $parentPid\"",
-    "  if (-not $parentAgain -or [datetime]$parentAgain.CreationDate -ne $parentCreated) { continue }",
+    "  $parentRecheck = Get-CimInstance Win32_Process -Filter \"ProcessId = $parentPid\"",
+    "  if ($parentRecheck) {",
+    "    $parentRecheckCreated = [datetime]$parentRecheck.CreationDate",
+    "    if ($parentRecheckCreated -lt $created) { continue }",
+    "  }",
     "  $null = Invoke-CimMethod -InputObject $current -MethodName Terminate -Arguments @{ Reason = 1 }",
     "  } catch { continue }",
     "}",
@@ -215,6 +236,10 @@ export function createAgentCursorOverlayHost(input: {
   const visible = new Set<string>();
   // A missing ACK leaves presentation uncertain; it does not prove absence.
   const possiblyVisible = new Set<string>();
+  // Bumped on every exit of the active child so callers caching "already shown"
+  // state (task-desktop-stage's cursorPresentationTask) can tell a restarted,
+  // blank renderer apart from the one they last successfully primed.
+  let hostGeneration = 0;
   const markerQueues = new Map<string, Promise<void>>();
   async function forMarker<T>(id: string, run: () => Promise<T>): Promise<T> {
     const previous = markerQueues.get(id) ?? Promise.resolve();
@@ -333,6 +358,7 @@ export function createAgentCursorOverlayHost(input: {
         ready = undefined;
         visible.clear();
         possiblyVisible.clear();
+        hostGeneration++;
       }
     });
     const deadlineTick = performance.now() + timeoutMs;
@@ -407,6 +433,9 @@ export function createAgentCursorOverlayHost(input: {
   }
 
   return {
+    generation() {
+      return hostGeneration;
+    },
     async warm() {
       return ensureStarted();
     },

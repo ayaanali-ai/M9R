@@ -2050,6 +2050,19 @@ export function createLocalStore(root: string, deps: LocalStoreDeps = {}, integr
           old.answer = undefined;
         }
         const activeWorkflowCount = s.ownerWorkflows.filter((workflow) => workflow.state === "collecting" || workflow.state === "synthesizing").length;
+        // addTask() prunes old, resolved tasks before checking its own capacity bound; this
+        // path never did, so once a long-lived store's history (almost always old, completed
+        // tasks, not live work) neared MAX_STORED_TASKS, every new team workflow failed
+        // permanently with "no room," even though there was plenty of real room once stale
+        // history was retired.
+        s.tasks = pruneTasks(s.tasks, {
+          preserveIds: new Set([...workingContextRetentionIds(s.tasks), ...s.ownerWorkflows
+            .filter((workflow) => workflow.state === "collecting" || workflow.state === "synthesizing")
+            .flatMap((workflow) => ownerWorkflowSteps(workflow).map((step) => step.taskId))]),
+          maxCount: MAX_STORED_TASKS - members.length,
+          maxAgeMs: RESOLVED_TASK_RETENTION_MS,
+          now: now().getTime(),
+        });
         if (activeWorkflowCount >= 128 || s.tasks.length + members.length > MAX_STORED_TASKS) {
           throw new Error("There is no room to record another team request.");
         }

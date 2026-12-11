@@ -419,6 +419,22 @@ export function createMultiplayerDispatchFence(options: MultiplayerDispatchFence
         if (next === undefined) continue;
         await store.reconcileMutationSurface(scope.surfaceId, next);
         clearUnresolvedSurface(scope.surfaceId);
+        // P1-02 stopped forget()-ing a target on every terminal transaction (that
+        // wiped ownership mid-sequence, before a caller could confirm the target
+        // was actually gone) -- but nothing was ever added back here to forget()
+        // once that confirmation actually happens, so a window's writer stayed
+        // permanently recorded as owned by whichever agent last wrote to it even
+        // after the window itself closed, locking every other agent out forever.
+        // This is the confirmation reconcileClosedWindows() exists to provide.
+        try {
+          const closedTarget = desktopWindowMutationTarget({
+            pid: scope.window.pid,
+            windowId: scope.window.windowId,
+            ...(scope.window.processGeneration ? { processGeneration: scope.window.processGeneration } : {}),
+          });
+          targetRegistry.forget({ runId, branchId: "forget", agentId: "forget", surfaceId: closedTarget.surfaceId,
+            target: targetForBinding(closedTarget, Date.now()) });
+        } catch { /* best-effort release; a missing registration is not an error */ }
       } catch {
         // Keep the durable fence if the window identity or reconciliation could not be verified.
       }

@@ -935,6 +935,20 @@ export function createManagedProviderOwner(deps: ManagedProviderOwnerDeps): Mana
             confirmationWatchdog = setTimeout(() => {
               if (active.get(profile.connectionId) !== running || fenced.has(taskId)) return;
               void deps.store.recordOwnerProviderActivity?.(taskId, context.token, "confirmation-uncertain").catch(() => undefined);
+              // Recording that milestone used to be the only effect of this watchdog: it
+              // never changed delivery/receipt state, never interrupted the provider, and
+              // never freed this connection's `active` slot. A provider that went silent
+              // right after "submitted" therefore wedged this connection -- and anything
+              // in a workflow waiting on this task -- forever, with no recovery short of a
+              // broker restart. Actually interrupting the stuck turn (the same mechanism
+              // used elsewhere in this file for a paused/replaced task) lets the dispatch
+              // loop above observe the end of the turn and run its normal failure cleanup,
+              // instead of only ever recording a timestamp nothing else reads.
+              void supervisor.interrupt(profile.connectionId, taskId).catch(() => undefined);
+              if (deps.store.recordTaskFailure) {
+                void deps.store.recordTaskFailure(taskId,
+                  "The provider accepted this turn but never responded within the expected window.").catch(() => undefined);
+              }
             }, ownerDeliveryDeadlineMs());
             confirmationWatchdog.unref?.();
           }

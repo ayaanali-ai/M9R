@@ -703,6 +703,27 @@ export function createTaskDesktopStageService(input: {
   const activeAgentCursors = new Map<string, { identity: CuaAgentCursorIdentity; taskId: string; primedAt: number }>();
   const cursorPresentationPending = new Set<string>();
   const cursorPresentationTask = new Map<string, string>();
+  // The overlay renderer process can die (crash, or killed by the orphan
+  // sweep) and restart with a blank slate -- nothing it renders survives that.
+  // cursorPresentationTask previously had no way to learn this, so once a
+  // marker was recorded as "already shown for this task" it stayed believed
+  // shown for the rest of that task even after the real renderer behind it
+  // was gone, and nothing ever re-primed it. Compare the host's generation
+  // counter on every presentation check; a bump means every previously
+  // "shown" marker is actually gone and must be re-primed.
+  let lastCursorHostGeneration = -1;
+  function syncCursorHostGeneration(): void {
+    const driverWithGeneration = driver as ReturnType<typeof createCuaStageDriver> & {
+      cursorHostGeneration?: () => number;
+    };
+    if (typeof driverWithGeneration.cursorHostGeneration !== "function") return;
+    const current = driverWithGeneration.cursorHostGeneration();
+    if (lastCursorHostGeneration === -1) { lastCursorHostGeneration = current; return; }
+    if (current !== lastCursorHostGeneration) {
+      lastCursorHostGeneration = current;
+      cursorPresentationTask.clear();
+    }
+  }
   // A single failed identity/policy lookup is far more likely to be a transient
   // token-refresh or policy-reload race than a genuinely revoked session. Only
   // tear the cursor down after several consecutive failed ticks.
@@ -835,6 +856,7 @@ export function createTaskDesktopStageService(input: {
   }
 
   async function primeResolvedCursor(target: CursorTarget): Promise<AgentCursorPrimeResult> {
+    syncCursorHostGeneration();
     const key = cursorIdentityKey(target.identity);
     const priorCursor = activeAgentCursors.get(key);
     const primedAt = priorCursor && priorCursor.taskId === target.taskId ? priorCursor.primedAt : Date.now();
@@ -940,6 +962,7 @@ export function createTaskDesktopStageService(input: {
     // always implements it, so absence here preserves the provider-neutral
     // stage contract without inventing a fake cursor result in tests.
     if (typeof showAgentCursor !== "function") return;
+    syncCursorHostGeneration();
     const key = cursorIdentityKey(identity);
     if (cursorPresentationTask.get(key) === taskId) return;
     if (cursorPresentationPending.has(key)) return;
