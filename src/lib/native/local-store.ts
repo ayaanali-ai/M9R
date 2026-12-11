@@ -1949,13 +1949,39 @@ export function createLocalStore(root: string, deps: LocalStoreDeps = {}, integr
           && task.origin === "agent_initiated") {
           parentWorkflow.steps ??= ownerWorkflowSteps(parentWorkflow);
           if (!parentWorkflow.steps.some((step) => step.taskId === task.id)) {
-            parentWorkflow.steps.push({ stepId: task.id, taskId: task.id, agent: task.to,
-              dependsOn: [parent!.id], resourceKeys: [], kind: "peer-handoff" });
-            // In an ordered owner plan, a new child handoff from a step must
-            // finish before that step's existing successor may begin.
-            for (const successor of parentWorkflow.steps) {
-              if (successor.taskId !== task.id && successor.dependsOn.includes(parent!.id)
-                && !successor.dependsOn.includes(task.id)) successor.dependsOn.push(task.id);
+            // The receiving agent can already have its own queued owner-assignment
+            // step in this same workflow that was never dispatched (e.g. an ordered
+            // plan's later branch). A peer handoff doing that agent's share of the
+            // work is the same logical assignment, not a second one -- folding it
+            // into that existing, still-undispatched step (instead of adding a
+            // parallel duplicate) is what lets the step ever produce evidence,
+            // since the original owner-assignment task would otherwise never be
+            // delivered and the workflow would wait on it forever.
+            const foldInto = parentWorkflow.steps.find((step) => {
+              if (step.kind !== "owner-assignment" || step.agent !== task.to) return false;
+              const assigned = s.tasks.find((candidate) => candidate.id === step.taskId);
+              return assigned?.delivery?.state === "deferred" && assigned.receipt?.state !== "completed";
+            });
+            if (foldInto) {
+              const oldTaskId = foldInto.taskId;
+              foldInto.taskId = task.id;
+              foldInto.stepId = task.id;
+              foldInto.kind = "peer-handoff";
+              if (!foldInto.dependsOn.includes(parent!.id)) foldInto.dependsOn.push(parent!.id);
+              for (const other of parentWorkflow.steps) {
+                if (other === foldInto) continue;
+                const index = other.dependsOn.indexOf(oldTaskId);
+                if (index !== -1) other.dependsOn[index] = task.id;
+              }
+            } else {
+              parentWorkflow.steps.push({ stepId: task.id, taskId: task.id, agent: task.to,
+                dependsOn: [parent!.id], resourceKeys: [], kind: "peer-handoff" });
+              // In an ordered owner plan, a new child handoff from a step must
+              // finish before that step's existing successor may begin.
+              for (const successor of parentWorkflow.steps) {
+                if (successor.taskId !== task.id && successor.dependsOn.includes(parent!.id)
+                  && !successor.dependsOn.includes(task.id)) successor.dependsOn.push(task.id);
+              }
             }
             // A peer handoff can arrive while the optional synthesis is running.
             // Reopen collection; a stale synthesis claim can no longer settle it.

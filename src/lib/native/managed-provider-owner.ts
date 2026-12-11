@@ -988,8 +988,8 @@ export function createManagedProviderOwner(deps: ManagedProviderOwnerDeps): Mana
           // disk on a debounce timer -- reading task.stageTiming without
           // flushing first can miss an entry recorded only moments earlier
           // in this same turn.
-          if (kind === "owner" && !event.isError) await deps.store.flushStageTiming?.();
-          const freshTask: Task | undefined = kind === "owner" && !event.isError ? deps.store.getTask?.(taskId) : undefined;
+          if ((kind === "owner" || isWorkflowBranch) && !event.isError) await deps.store.flushStageTiming?.();
+          const freshTask: Task | undefined = (kind === "owner" || isWorkflowBranch) && !event.isError ? deps.store.getTask?.(taskId) : undefined;
           // A task can call m9r_result without ever touching the real desktop
           // (an answer reasoned from the model, not observed from the app).
           // Flag that case for the owner instead of presenting it as a
@@ -1007,7 +1007,7 @@ export function createManagedProviderOwner(deps: ManagedProviderOwnerDeps): Mana
           // closes exactly the "scoped across provider turns" gap traced then.
           const historicalDispatchObserved = freshTask?.stageTiming?.some((entry) =>
             entry.phase === "input-dispatch" && entry.status === "ok") ?? false;
-          const unverified = kind === "owner" && desktopTurn && !event.isError && !desktopDispatchToolObserved && !historicalDispatchObserved;
+          const unverified = (kind === "owner" || isWorkflowBranch) && desktopTurn && !event.isError && !desktopDispatchToolObserved && !historicalDispatchObserved;
           // The agent's own completion.status is self-reported and nothing in
           // the recording path (recordTaskResult / m9r_result) checks it
           // against what actually happened this turn. T317 reproduced this
@@ -1041,7 +1041,7 @@ export function createManagedProviderOwner(deps: ManagedProviderOwnerDeps): Mana
           // Only second-guess a claimed "completed" -- an honest "incomplete"
           // report already carries its own remainingWork, so the ledger's
           // errors are already acknowledged and need no second warning.
-          const completionSuspect = kind === "owner" && !event.isError
+          const completionSuspect = (kind === "owner" || isWorkflowBranch) && !event.isError
             && (unresolvedStageErrorCount > 0 || computerUseActionFailureCount > 0)
             && freshTask?.completion?.status === "completed";
           const advisory = freshTask?.completion?.status === "incomplete"
@@ -1538,6 +1538,11 @@ export function createManagedProviderOwner(deps: ManagedProviderOwnerDeps): Mana
         }
       }
       const readyBranches = workflow.branches.filter(({ taskId }) => {
+        // A branch that already has settled evidence must never be reselected --
+        // in ordered mode this is the only thing the next slice(0,1) sees, so
+        // re-offering a settled branch here permanently starves every branch
+        // after it instead of advancing to the next pending one.
+        if (settledEvidence.has(taskId)) return false;
         const step = branchSteps.get(taskId);
         return step && step.dependsOn.every((dependency) => settledEvidence.has(dependency));
       });
