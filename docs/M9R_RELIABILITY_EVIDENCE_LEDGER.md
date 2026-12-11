@@ -46,6 +46,7 @@ Append a row for each reproduction or acceptance run. Use `pending` or `unavaila
 
 | Family | UTC | Reproduction or acceptance case | Exact check / task | Source commit | Package SHA-256 | Installed build ID | Outcome / evidence |
 | --- | --- | --- | --- | --- | --- | --- | --- |
+| M9R-28, M9R-32 | 2026-12-12T01:31:45Z | Tagged local candidate install and installed-identity verification | release-20261211-recovery-p0p1; receipt/package verified; broker task Running/Enabled; pill launched | af61125c1d0899d3ff509c9b0a22bf8a472cc20b | 3a3796a0f836cfd9c6f025f20d745b560575176fceae4c5e531a3391f0ffa3b3 | e54eddec3a68d982d117c3a5e083e711d223ac75952a90acc17ee3809063f876 | Installed identity verified. P0/P1 live task acceptance remains pending. |
 
 ## Superseded status
 
