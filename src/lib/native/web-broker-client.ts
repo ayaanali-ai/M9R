@@ -30,6 +30,7 @@ export interface StageClientResult extends Pick<Partial<SerializedStageFailure>,
 }
 
 export interface WebBrokerClient {
+  claimOwnerWorkflowEvidence?(token: string, taskId: string): Promise<{ ok: boolean; evidence?: import("./owner-workflow").OwnerWorkflowEvidence[] }>;
   /** Durable task/inbox mutations performed by the owner broker under its own M9R-home ACL. */
   submitAgentTask?(token: string, to: string, goal: string): Promise<{ ok: boolean; taskId?: string; created?: boolean; error?: string }>;
   /** Structured provider-neutral teammate message. Kept separate from legacy task delivery. */
@@ -202,6 +203,11 @@ export function createWebBrokerClient(options: WebBrokerClientOptions): WebBroke
   const doFetch = options.fetchImpl ?? fetch;
   const baseUrl = `http://127.0.0.1:${options.port ?? DEFAULT_BROKER_PORT}`;
   return {
+    async claimOwnerWorkflowEvidence(token, taskId) {
+      return agentStoreRequest<{ ok: boolean; evidence?: import("./owner-workflow").OwnerWorkflowEvidence[] }>({
+        ownerPipePath: options.ownerPipePath, body: { action: "claim_workflow_evidence", token, taskId },
+      });
+    },
     async submitAgentTask(token, to, goal) {
       return agentStoreRequest({ ownerPipePath: options.ownerPipePath, body: { action: "send", token, to, goal } });
     },

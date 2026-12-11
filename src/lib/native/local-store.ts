@@ -12,7 +12,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { basename, join, posix, win32 } from "node:path";
 import { isProtectedAction, lapsedPending, ruleCovers, type StandingRule } from "./approval-core";
-import { ALL_STAGE_TIMING_PHASES, MAX_AGENT_REPLY_DEPTH, MAX_RESULT_SUMMARY_CHARS, TRUNCATION_MARKER, addStageTimingToSummary, compareTaskDeliveryOrder, findByIdempotencyKey, hasActiveDeliveredAttempt, inboxMaxAgeMs, isFreshInboxTask, newTask, normalizeHandle, pruneTasks, redactSecrets, summarizeStageTimingEvents, transitionTaskReceipt, type Approval, type NewTaskInput, type StageTimingEvent, type Task, type TaskDelivery, type TaskLifecycle, type TaskReceiptSource, type TaskReceiptState } from "./inbox-core";
+import { ALL_STAGE_TIMING_PHASES, MAX_AGENT_REPLY_DEPTH, MAX_GOAL_CHARS, MAX_RESULT_SUMMARY_CHARS, TRUNCATION_MARKER, addStageTimingToSummary, compareTaskDeliveryOrder, findByIdempotencyKey, hasActiveDeliveredAttempt, inboxMaxAgeMs, isFreshInboxTask, newTask, normalizeHandle, pruneTasks, redactSecrets, summarizeStageTimingEvents, transitionTaskReceipt, type Approval, type NewTaskInput, type StageTimingEvent, type Task, type TaskDelivery, type TaskLifecycle, type TaskReceiptSource, type TaskReceiptState } from "./inbox-core";
 import { canQueue, normCwd } from "./codex-delivery-core";
 import { issueIdentity, verifyToken, type IdentityToken, type VerifiedIdentity } from "./identity-core";
 import { CONNECTION_CLAIM_TTL_MS, MAX_CONNECTION_RECORDS, PROVIDER_SESSION_RECOVERY_TTL_MS, PROVIDER_TURN_TTL_MS, newConnectionId, sameConnectionCwd, sameConnectionProvider, usableConnectionClaim, validConnectionProcessId, type ConnectionBinding, type ConnectionClaim, type ConnectionClaimInput, type BindConnectionInput } from "./mcp-connection-core";
@@ -20,6 +20,7 @@ import { createInitialProviderUpdateState, normalizeProviderUpdateState, type Pr
 import { taskContextSchema, type TaskContext } from "./multiplayer-task-context";
 import { createReadOnlySqliteStateReader, createSqliteStateEngine, type SqliteStateEngine } from "./local-store-sqlite";
 import { createTaskLifecycleBus, type TaskLifecycleBus } from "./task-lifecycle-events";
+import { isOwnerWorkflowBranch, ownerWorkflowVisibleText, workflowEvidence, type OwnerWorkflow } from "./owner-workflow";
 
 /**
  * Findings I/AD: this is the one place a native cursor/feed color is chosen for an agent handle.
@@ -298,6 +299,7 @@ export interface OwnerConversationTurn {
 }
 
 export interface StoreState {
+  ownerWorkflows: OwnerWorkflow[];
   version: 1;
   nextTaskNo: number;
   nextDeliverySequence: number;
@@ -365,7 +367,7 @@ export interface SessionLink {
   updatedAt: string;
 }
 
-const emptyState = (): StoreState => ({ version: 1, nextTaskNo: 1, nextDeliverySequence: 1, nextSeq: {}, tasks: [], cursors: {}, endpoints: {}, events: [], rules: [], nextRuleNo: 1, sessions: [], links: [], nextLinkNo: 1, identities: [], stageOperations: [], computerOperations: [], mutationReceipts: [], multiplayerTaskContexts: {}, connectionClaims: [], connectionBindings: [], activeProviderTurns: [], ownerConversationTurns: [], providerUpdates: createInitialProviderUpdateState().providers, cursorColors: {} });
+const emptyState = (): StoreState => ({ version: 1, ownerWorkflows: [], nextTaskNo: 1, nextDeliverySequence: 1, nextSeq: {}, tasks: [], cursors: {}, endpoints: {}, events: [], rules: [], nextRuleNo: 1, sessions: [], links: [], nextLinkNo: 1, identities: [], stageOperations: [], computerOperations: [], mutationReceipts: [], multiplayerTaskContexts: {}, connectionClaims: [], connectionBindings: [], activeProviderTurns: [], ownerConversationTurns: [], providerUpdates: createInitialProviderUpdateState().providers, cursorColors: {} });
 
 function recordDeliveryOrder(state: StoreState, task: Task, at: string): void {
   task.deliveredAt = at;
@@ -1932,7 +1934,9 @@ export function createLocalStore(root: string, deps: LocalStoreDeps = {}, integr
         // Retire aged or over-budget resolved work before admitting a task. Anything still in flight, awaiting
         // approval, undelivered, or unread is retained, so a full backlog becomes an explicit send failure.
         const retainedTasks = pruneTasks(s.tasks, {
-          preserveIds: workingContextRetentionIds(s.tasks),
+          preserveIds: new Set([...workingContextRetentionIds(s.tasks), ...s.ownerWorkflows
+            .filter((workflow) => workflow.state === "collecting" || workflow.state === "synthesizing")
+            .flatMap((workflow) => workflow.branches.map((branch) => branch.taskId))]),
           maxCount: MAX_STORED_TASKS - 1,
           maxAgeMs: RESOLVED_TASK_RETENTION_MS,
           now: now().getTime(),
@@ -1955,13 +1959,165 @@ export function createLocalStore(root: string, deps: LocalStoreDeps = {}, integr
       });
     },
 
+    listOwnerWorkflows(scope: string, view: "open" | "answers"): OwnerWorkflow[] {
+      const scoped = readState().ownerWorkflows.filter((workflow) => workflow.scope === normCwd(scope));
+      return structuredClone(view === "open"
+        ? scoped.filter((workflow) => workflow.state === "collecting" || workflow.state === "synthesizing")
+        : scoped.filter((workflow) => workflow.answer && workflow.finishedAt).slice(-20));
+    },
+
+    hasOwnerWorkflowRequest(scope: string, requestId: string): boolean {
+      return readState().ownerWorkflows.some((workflow) => workflow.scope === normCwd(scope) && workflow.requestId === requestId);
+    },
+
+    createOwnerWorkflow(input: { scope: string; requestId: string; goal: string; lead: string; branches: readonly { agent: string; cwd: string }[] }) {
+      return update((s) => {
+        const goal = redactSecrets(input.goal.trim());
+        const scope = normCwd(input.scope);
+        const members = input.branches.map(({ agent }) => normalizeHandle(agent));
+        if (goal.length > MAX_GOAL_CHARS) throw new Error("The shared request is too long to pass intact to the assigned agents.");
+        if (!scope || !input.requestId || input.requestId.length > 128 || !goal || members.length < 2 || members.length > 8
+          || new Set(members).size !== members.length || !members.includes(input.lead)) throw new Error("The collaboration request is invalid.");
+        const existing = s.ownerWorkflows.find((workflow) => workflow.scope === scope && workflow.requestId === input.requestId);
+        if (existing) {
+          if (existing.goal !== goal || existing.lead !== input.lead || existing.branches.map((branch) => branch.agent).join() !== members.join()) {
+            throw new Error("This request ID already belongs to another collaboration.");
+          }
+          return { workflow: existing, created: false };
+        }
+        if (s.ownerWorkflows.length >= 128 || s.tasks.length + members.length > MAX_STORED_TASKS) {
+          throw new Error("There is no room to record another team request.");
+        }
+        const id = randomUUID();
+        const createdAt = now().toISOString();
+        const branches = input.branches.map(({ agent, cwd }) => {
+          const scopedCwd = projectCwd(root, cwd);
+          const to = normalizeHandle(agent);
+          const seq = (s.nextSeq[to] ?? 0) + 1;
+          s.nextSeq[to] = seq;
+          const task = newTask({ from: "you", to, goal, origin: "human_typed", idempotencyKey: `owner-workflow:${id}:${to}`,
+            broadcastId: id, broadcastRecipients: members, ...(scopedCwd ? { cwd: scopedCwd } : {}) },
+          { id: `T${s.nextTaskNo++}`, seq }, createdAt);
+          task.delivery = { state: "deferred", attempts: 0 };
+          s.tasks.push(task);
+          pushEvent(s, { kind: "task.created", taskId: task.id, handle: to, text: taskActivityLabel(task, "created") });
+          return { taskId: task.id, agent: to };
+        });
+        const workflow: OwnerWorkflow = { id, scope, requestId: input.requestId, goal, lead: input.lead, branches, state: "collecting", createdAt, offered: {}, reviewed: {} };
+        s.ownerWorkflows.push(workflow);
+        return { workflow, created: true };
+      }, (result) => result.created);
+    },
+
+    reviewOwnerWorkflowBranch(taskId: string, review: "complete" | "gap") {
+      return update((s) => {
+        const workflow = s.ownerWorkflows.find((item) => item.state === "collecting" && item.branches.some((branch) => branch.taskId === taskId));
+        if (!workflow || workflow.reviewed[taskId]) return false;
+        workflow.reviewed[taskId] = review;
+        return true;
+      }, Boolean);
+    },
+
+    claimOwnerWorkflowEvidence(token: string, taskId: string) {
+      return update((s) => {
+        const identity = s.identities.find((item) => item.token === token && !item.revokedAt);
+        const task = s.tasks.find((item) => item.id === taskId);
+        const workflow = s.ownerWorkflows.find((item) => item.state === "collecting" && item.branches.some((branch) => branch.taskId === taskId));
+        if (!workflow || !task || !identity || normalizeHandle(identity.handle) !== task.to
+          || task.deliveredSession !== identity.sessionId || task.retiredAt || task.resultSummary
+          || ["completed", "paused", "canceled", "failed", "uncertain"].includes(task.receipt?.state ?? "")) return [];
+        const offered = workflow.offered[taskId] ?? [];
+        const evidence = workflowEvidence(workflow, s.tasks).filter((item) => item.state === "complete" && item.taskId !== taskId && !offered.includes(item.taskId));
+        if (evidence.length) workflow.offered[taskId] = [...offered, ...evidence.map((item) => item.taskId)];
+        return evidence;
+      }, (result) => result.length > 0);
+    },
+
+    claimOwnerWorkflowSynthesis(id: string) {
+      return update((s) => {
+        const workflow = s.ownerWorkflows.find((item) => item.id === id && item.state === "collecting");
+        if (!workflow) return undefined;
+        const evidence = workflowEvidence(workflow, s.tasks);
+        if (evidence.length !== workflow.branches.length) return undefined;
+        const claim = randomUUID();
+        workflow.state = "synthesizing";
+        workflow.synthesisClaim = claim;
+        return { claim, goal: workflow.goal, lead: workflow.lead, evidence };
+      }, Boolean);
+    },
+
+    finishOwnerWorkflow(id: string, claim: string, state: "complete" | "incomplete", text: string) {
+      return update((s) => {
+        const workflow = s.ownerWorkflows.find((item) => item.id === id && item.state === "synthesizing" && item.synthesisClaim === claim);
+        if (!workflow) return false;
+        workflow.state = state;
+        workflow.finishedAt = now().toISOString();
+        workflow.answer = ownerWorkflowVisibleText(redactSecrets(text)).slice(0, 12_000);
+        return true;
+      }, Boolean);
+    },
+
+    cancelOwnerWorkflow(id: string): Promise<boolean> {
+      return update((s) => {
+        const workflow = s.ownerWorkflows.find((item) => item.id === id && (item.state === "collecting" || item.state === "synthesizing"));
+        if (!workflow) return false;
+        workflow.state = "canceled";
+        const at = now().toISOString();
+        workflow.finishedAt = at;
+        for (const { taskId } of workflow.branches) {
+          const task = s.tasks.find((item) => item.id === taskId);
+          if (!task || task.receipt?.state === "completed" || task.receipt?.state === "canceled") continue;
+          recordTaskReceipt(task, { state: "canceled", at, source: "owner-broker", error: "The owner canceled the shared request." });
+          pushEvent(s, { kind: "task.canceled", taskId: task.id, handle: task.to, text: "The owner canceled the shared request." });
+        }
+        return true;
+      }, Boolean);
+    },
+
+    reconcileOwnerWorkflows(scope: string) {
+      return update((s) => {
+        let changed = false;
+        for (const workflow of s.ownerWorkflows) {
+          if (workflow.scope !== normCwd(scope)) continue;
+          if (workflow.state === "collecting") {
+            for (const { taskId } of workflow.branches) {
+              const task = s.tasks.find((item) => item.id === taskId);
+              if (!task) continue;
+              if (task.receipt?.state === "completed" && !workflow.reviewed[taskId]) {
+                workflow.reviewed[taskId] = "gap";
+                changed = true;
+              }
+              if (!task.resultSummary && (task.delivery?.state === "sending" || task.delivery?.state === "queued")
+                && !["completed", "paused", "canceled", "failed", "uncertain"].includes(task.receipt?.state ?? "")) {
+                const at = now().toISOString();
+                const reason = "The broker restarted after this branch was dispatched. Its unfinished attempt was not replayed.";
+                task.delivery = { ...task.delivery, state: "uncertain", uncertainAt: at, error: reason };
+                recordTaskReceipt(task, { state: "uncertain", at, source: "owner-broker", error: reason });
+                applyTaskLifecycle(task, { state: "failed", source: "push" });
+                workflow.reviewed[taskId] = "gap";
+                changed = true;
+              }
+            }
+          }
+          if (workflow.state !== "synthesizing") continue;
+          workflow.state = "incomplete";
+          workflow.finishedAt = now().toISOString();
+          workflow.answer = ownerWorkflowVisibleText(["The broker restarted while the team answer was being prepared. The synthesis was not replayed.",
+            ...workflowEvidence(workflow, s.tasks).map((item) => `@${item.agent} — ${item.state === "complete" ? "Branch findings" : "Coverage gap"}\n${item.text}`)]
+            .join("\n\n")).slice(0, 12_000);
+          changed = true;
+        }
+        return changed;
+      }, Boolean);
+    },
+
     /** Records that these tasks were shown to their target; the first time only. */
     markDelivered(ids: readonly string[], sessionId?: string): Promise<void> {
       if (ids.length === 0) return Promise.resolve();
       return update((s) => {
         for (const id of ids) {
           const t = s.tasks.find((x) => x.id === id);
-          if (!t || t.retiredAt) continue;
+          if (!t || t.retiredAt || isOwnerWorkflowBranch(t)) continue;
           const targetSession = t.targetSession;
           if (targetSession && targetSession !== sessionId) continue;
           const firstDelivery = !t.deliveredAt;
@@ -2091,7 +2247,7 @@ export function createLocalStore(root: string, deps: LocalStoreDeps = {}, integr
       return update((s) => {
         const identity = s.identities.find((item) => item.token === token && !item.revokedAt);
         const task = s.tasks.find((item) => item.id === id);
-        if (!identity || !task || task.resultSummary || task.receipt?.state === "paused" || task.receipt?.state === "canceled" || !canQueue(task) || normalizeHandle(task.to) !== normalizeHandle(identity.handle)) return false;
+        if (!identity || !task || isOwnerWorkflowBranch(task) || task.resultSummary || task.receipt?.state === "paused" || task.receipt?.state === "canceled" || !canQueue(task) || normalizeHandle(task.to) !== normalizeHandle(identity.handle)) return false;
         const owner = task.targetSession ?? task.deliveredSession ?? task.delivery?.threadId;
         if (owner && owner !== identity.sessionId) return false;
         // Same staleness bound as sessionHasUnfinishedDelivery (task-delivery-pump.ts), and for the
@@ -3079,7 +3235,7 @@ export function createLocalStore(root: string, deps: LocalStoreDeps = {}, integr
           // A selected exact reply can sit behind a cursor advanced by other
           // context. The global delivery receipt below, not cursor position,
           // proves it was shown. All ordinary reads still preview their delta.
-          if (task.retiredAt) continue;
+          if (task.retiredAt || isOwnerWorkflowBranch(task)) continue;
           // A push may already be executing. Inbox fallback must not race or replay it.
           if (task.delivery?.state === "sending" || task.delivery?.state === "uncertain") continue;
           const failedPush = task.delivery?.state === "failed";
@@ -3178,7 +3334,7 @@ export function createLocalStore(root: string, deps: LocalStoreDeps = {}, integr
     claimCodexDelivery(id: string): Promise<Task | undefined> {
       return update((s) => {
         const task = s.tasks.find((item) => item.id === id);
-        if (!task || task.to !== "codex" || task.resultSummary || task.deliveredAt || task.receipt?.state === "completed" || task.receipt?.state === "uncertain" || task.receipt?.state === "canceled" || task.receipt?.state === "paused" || !canQueue(task)
+        if (!task || isOwnerWorkflowBranch(task) || task.to !== "codex" || task.resultSummary || task.deliveredAt || task.receipt?.state === "completed" || task.receipt?.state === "uncertain" || task.receipt?.state === "canceled" || task.receipt?.state === "paused" || !canQueue(task)
           || !isFreshInboxTask(task.createdAt, now().getTime(), inboxMaxAgeMs())) return undefined;
         if (task.delivery && task.delivery.state !== "failed" && task.delivery.state !== "deferred") return undefined;
         const claimedAt = now().toISOString();
@@ -3429,7 +3585,7 @@ export function createLocalStore(root: string, deps: LocalStoreDeps = {}, integr
         // `delivery` is the durable at-most-once fence. `deliveredAt` also
         // fences records created by older releases that advanced the inbox
         // cursor before delivery metadata existed. Neither may be replayed.
-        if (!task || normalizeHandle(task.to) !== handle
+        if (!task || isOwnerWorkflowBranch(task) || normalizeHandle(task.to) !== handle
           || (task.delivery && task.delivery.state !== "deferred")
           || task.receipt?.state === "completed"
           || task.receipt?.state === "uncertain"
@@ -4011,6 +4167,13 @@ const localStoreMutations = {
   addRule: true,
   addOwnerConversationTurn: true,
   addTask: true,
+  createOwnerWorkflow: true,
+  reviewOwnerWorkflowBranch: true,
+  claimOwnerWorkflowEvidence: true,
+  claimOwnerWorkflowSynthesis: true,
+  finishOwnerWorkflow: true,
+  cancelOwnerWorkflow: true,
+  reconcileOwnerWorkflows: true,
   approvePendingPeerDelivery: true,
   beginProviderTurn: true,
   bindActiveProviderTurn: true,

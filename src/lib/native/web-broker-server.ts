@@ -153,7 +153,8 @@ export interface WebBrokerServerOptions {
     hasObservedWindow?(identity: VerifiedIdentity, surfaceId: string): boolean;
     primeCursorForOwner?(taskId: string): Promise<unknown> };
   /** The owner process applies narrowly scoped MCP mutations after verifying the per-session token. */
-  agentMcpStore?: Pick<LocalStore, "verifyIdentity" | "addTask" | "delegationParentFor" | "setCursor" | "getTask" | "setResult" | "setDelivery" | "claimInboxTasks" | "recordTaskResult" | "markResultShown">;
+  agentMcpStore?: Pick<LocalStore, "verifyIdentity" | "addTask" | "delegationParentFor" | "setCursor" | "getTask" | "setResult" | "setDelivery" | "claimInboxTasks" | "recordTaskResult" | "markResultShown">
+    & Partial<Pick<LocalStore, "claimOwnerWorkflowEvidence">>;
   /** Production owner broker has a native desktop route; no extension handshake is required. */
   nativeDesktopRoute?: boolean;
   key: string;
@@ -227,6 +228,7 @@ type AgentMcpStoreResult = {
     recipientAgentIds?: string[];
     delivery?: { state: "queued" | "already-present" | "pending" | "uncertain" | "completed" | "held-no-progress" | "not-configured" | "failed"; taskId?: string; created?: boolean; error?: string };
     context?: TaskContext;
+    evidence?: import("./owner-workflow").OwnerWorkflowEvidence[];
   };
 };
 
@@ -237,7 +239,7 @@ type AgentMcpStoreResult = {
  * own user ACL. This is intentionally not a generic store/RPC endpoint.
  */
 export async function applyAgentMcpStoreMutation(
-  store: Pick<LocalStore, "verifyIdentity" | "addTask" | "delegationParentFor" | "setCursor" | "getTask" | "setResult" | "setDelivery" | "claimInboxTasks" | "recordTaskResult" | "markResultShown">,
+  store: NonNullable<WebBrokerServerOptions["agentMcpStore"]>,
   input: unknown,
   multiplayerRuntime?: MultiplayerRuntime,
   hasObservedWindow?: (identity: VerifiedIdentity, surfaceId: string) => boolean,
@@ -254,6 +256,13 @@ export async function applyAgentMcpStoreMutation(
   const inboxHandle = inRoom ? `web-${ownHandle}` : ownHandle;
 
   try {
+    if (value.action === "claim_workflow_evidence") {
+      if (!store.claimOwnerWorkflowEvidence || typeof value.taskId !== "string" || !/^T[0-9]{1,12}$/.test(value.taskId)) {
+        return { status: 400, body: { ok: false, error: "The collaboration update request is invalid." } };
+      }
+      const evidence = await store.claimOwnerWorkflowEvidence(value.token, value.taskId);
+      return { status: 200, body: { ok: true, evidence } };
+    }
     if (value.action === "a2a") {
       if (!multiplayerRuntime || Object.keys(value).some((key) => !["action", "token", "to", "summary", "kind", "priority", "taskId", "conversationId", "details", "idempotencyKey", "replyToMessageId", "supersedesMessageId", "progressFingerprint", "progressKind"].includes(key))
         || typeof value.to !== "string" || typeof value.summary !== "string" || value.summary.trim().length < 1 || value.summary.length > 280

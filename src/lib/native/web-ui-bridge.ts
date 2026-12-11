@@ -446,6 +446,10 @@ export interface SessionsPort {
   deliver(handle: string, text: string, taskId?: string, broadcastId?: string): Promise<{ ok: true; mode: "sent" | "interrupted" | "started" | "restarted-worker" } | { ok: false; error: string }> | { ok: true; mode: "sent" | "interrupted" | "started" | "restarted-worker" } | { ok: false; error: string };
   deliverOwnerTurn?(input: { handle: string; text: string; intent: "work" | "steer"; requestId: string;
     broadcastId?: string; broadcastRecipients?: readonly string[]; expectedTaskId?: string }): Promise<OwnerTurnDelivery> | OwnerTurnDelivery;
+  deliverOwnerWorkflow?(input: { agents: string[]; text: string; requestId: string }): Promise<void>;
+  ownerWorkflowAnswers?(): UiThreadEntry[];
+  hasSharedOwnerWorkflow?(agents: readonly string[], taskId?: string): boolean;
+  cancelSharedOwnerWorkflow?(agents: readonly string[], taskId?: string): Promise<readonly string[]>;
   ownerTaskStatus?(handle: string): string;
   cancelOwnerTurn?(handle: string, expectedTaskId?: string): boolean;
   hasOwnerTurnRequest?(requestId: string): boolean;
@@ -668,7 +672,10 @@ export function createWebUiBridge(options: { ownerWorkMode?: () => OwnerWorkMode
       return { id: p.id, agent: p.actor, provider: known?.provider ?? providerOf(p.actor), text: redact(`${text}${p.origin ? ` on ${hostOf(p.origin) ?? p.origin}` : ""}`) };
     });
     const models = options.modelState?.();
-    return { type: "ui-state", agents, thread: thread.map((e) => ({ ...e })), approvals, collaboration, ...(options.ownerWorkMode ? { ownerWorkMode: options.ownerWorkMode() } : {}), ...(models ? { models } : {}), ...(desktopPill ? { desktopPill: true as const } : {}), ...(chatter ? { chatter } : {}) };
+    const workflowAnswers = sessions?.ownerWorkflowAnswers?.() ?? [];
+    const ownerThread = workflowAnswers.length
+      ? [...thread, ...workflowAnswers].sort((left, right) => left.at.localeCompare(right.at)).slice(-THREAD_LIMIT) : thread;
+    return { type: "ui-state", agents, thread: ownerThread.map((e) => ({ ...e })), approvals, collaboration, ...(options.ownerWorkMode ? { ownerWorkMode: options.ownerWorkMode() } : {}), ...(models ? { models } : {}), ...(desktopPill ? { desktopPill: true as const } : {}), ...(chatter ? { chatter } : {}) };
   }
 
   /** Bounded identity/content fingerprint used only to suppress no-op UI frames. */
@@ -1039,6 +1046,15 @@ export function createWebUiBridge(options: { ownerWorkMode?: () => OwnerWorkMode
       return;
     }
     if (cancel && sessions?.cancelOwnerTurn) {
+      if (sessions.cancelSharedOwnerWorkflow && (targets.length > 1 || !cancel[1])
+        && sessions.hasSharedOwnerWorkflow?.(targets, cancel[1]?.toUpperCase())) {
+        void sessions.cancelSharedOwnerWorkflow(targets, cancel[1]?.toUpperCase()).then((canceled) => {
+          if (!canceled.length) { system("The shared request has already settled."); return; }
+          for (const approval of broker?.pendingApprovals() ?? []) if (canceled.includes(approval.actor)) broker?.decideApproval(approval.id, "deny");
+          system("Canceled the shared request. An action already underway may need verification.");
+        }).catch(() => system("M9R could not cancel the request."));
+        return;
+      }
       for (const handle of targets) {
         const taskId = cancel[1]?.toUpperCase();
         if (sessions.cancelOwnerTurn(handle, taskId)) {
@@ -1051,6 +1067,12 @@ export function createWebUiBridge(options: { ownerWorkMode?: () => OwnerWorkMode
     }
     if (!sessions?.deliverOwnerTurn || intent === "work" || intent === "steer") broker?.noteOwnerUrls?.(message.text);
     if (everyone) system(`Sent to ${targets.join(", ")}`);
+    if (targets.length > 1 && intent !== "steer" && sessions?.deliverOwnerWorkflow) {
+      void sessions.deliverOwnerWorkflow({ agents: targets, text: composeAgentMessage(message.text, message.context, targets, targets[0]!, known),
+        requestId: message.requestId ?? newId() }).then(() => system(`Shared request recorded for ${targets.join(", ")}.`))
+        .catch(() => system("M9R could not record the shared request."));
+      return;
+    }
     // One owner message addressing several agents creates one task per recipient; tag them all with
     // the same broadcastId so a later teammate delegation recognizes a recipient already has this
     // same request in flight, instead of queuing a second, independent task for it.

@@ -41,6 +41,7 @@ import { createWebAuthorityStore } from "@/lib/native/web-authority-store";
 import { createMultiplayerDispatchFence } from "@/lib/native/multiplayer-dispatch-fence";
 import { createMultiplayerInboxDelivery } from "@/lib/native/multiplayer-inbox-delivery";
 import { createMultiplayerRuntime, sharedBroadcastRoot } from "@/lib/native/multiplayer-runtime";
+import { createOwnerWorkflowSynthesis } from "@/lib/native/owner-workflow-synthesis";
 import { subscribeA2ACursorChatter } from "@/lib/native/multiplayer-cursor-chatter";
 import { formatA2aThreadText } from "@/lib/native/a2a-thread-format";
 import type { MultiplayerRoster } from "@/lib/native/multiplayer-contract";
@@ -105,6 +106,8 @@ async function main(): Promise<void> {
   const runtimeIdentity = readRuntimeBuildIdentity(process.execPath);
   const verifiedRuntimeBuildId = runtimeIdentity.status === "verified" ? runtimeIdentity.buildId : undefined;
   const runtimeBuildFingerprint = verifiedRuntimeBuildId;
+  const workflowSynthesis = createOwnerWorkflowSynthesis(process.env.M9R_TEAM_SYNTHESIS_OPENAI_KEY, process.env.M9R_TEAM_SYNTHESIS_MODEL);
+  delete process.env.M9R_TEAM_SYNTHESIS_OPENAI_KEY;
   const managedEnvironment: Record<string, string | undefined> = { ...process.env };
   const root = defaultStoreRoot(homedir(), process.env);
   // The broker is normally started by its own hidden Scheduled Task
@@ -333,7 +336,7 @@ async function main(): Promise<void> {
   const stopPillStartup = startDesktopOverlay(root);
   const providerSessions = createManagedProviderOwner({
     agents: config.agents, storeRoot: root, repoRoot: projectRoot, brokerPort: broker.port,
-    store, env: managedEnvironment, runtimeBuildFingerprint, verifiedRuntimeBuildId, onEvent: (event) => ui.onSessionEvent(event),
+    store, env: managedEnvironment, synthesizeOwnerWorkflow: workflowSynthesis, runtimeBuildFingerprint, verifiedRuntimeBuildId, onEvent: (event) => ui.onSessionEvent(event),
     onOwnerTaskCreated: (taskId) => { void taskStages.primeCursorForOwner(taskId); },
   });
   sessionOwner.current = providerSessions;

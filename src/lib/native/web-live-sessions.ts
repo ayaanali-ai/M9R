@@ -341,6 +341,15 @@ export interface WebLiveSessionsDeps {
     prepareLogicalTaskContext?(id: string, previousId?: string, continuation?: boolean): Promise<Task | undefined>;
     lifecycleEvents?: import("./local-store").LocalStore["lifecycleEvents"];
     addOwnerConversationTurn?: import("./local-store").LocalStore["addOwnerConversationTurn"];
+    listOwnerWorkflows?: import("./local-store").LocalStore["listOwnerWorkflows"];
+    hasOwnerWorkflowRequest?: import("./local-store").LocalStore["hasOwnerWorkflowRequest"];
+    claimOwnerWorkflowEvidence?: import("./local-store").LocalStore["claimOwnerWorkflowEvidence"];
+    createOwnerWorkflow?: import("./local-store").LocalStore["createOwnerWorkflow"];
+    reviewOwnerWorkflowBranch?: import("./local-store").LocalStore["reviewOwnerWorkflowBranch"];
+    claimOwnerWorkflowSynthesis?: import("./local-store").LocalStore["claimOwnerWorkflowSynthesis"];
+    finishOwnerWorkflow?: import("./local-store").LocalStore["finishOwnerWorkflow"];
+    cancelOwnerWorkflow?: import("./local-store").LocalStore["cancelOwnerWorkflow"];
+    reconcileOwnerWorkflows?: import("./local-store").LocalStore["reconcileOwnerWorkflows"];
     setOwnerConversationTurn?: import("./local-store").LocalStore["setOwnerConversationTurn"];
     hasOwnerTurnRequest?: import("./local-store").LocalStore["hasOwnerTurnRequest"];
     reconcileOwnerConversationTurns?: import("./local-store").LocalStore["reconcileOwnerConversationTurns"];
