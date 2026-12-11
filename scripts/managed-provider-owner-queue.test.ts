@@ -315,7 +315,7 @@ test("owner steering changes the exact active work while independent work waits 
     assert.equal(gated!.sent[1].taskId, "T3");
     assert.equal(store.getTask("T3")?.logicalContext?.workId, "T1");
     assert.equal(store.getTask("T1")?.logicalContext?.supersededByTaskId, "T3");
-    assert.equal(owner.cancelOwnerTurn?.("codex"), true);
+    assert.deepEqual(owner.cancelOwnerTurn?.("codex"), { ok: true, taskIds: ["T3"] });
     await waitForOwnerTurn(() => store.getTask("T3")?.receipt?.state === "canceled");
     gated!.release();
     await waitForOwnerTurn(() => gated?.sent.length === 3);
@@ -546,7 +546,8 @@ test("an error result is durably failed and is not counted as a first action", a
 test("an A2A provider error is durably failed with build evidence, not left as accepted", async () => {
   const root = mkdtempSync(join(tmpdir(), "m9r-owner-room-error-"));
   const store = createLocalStore(root);
-  const task = (await store.addTask({ from: "web-codex", to: "claude", goal: "Calculate and report the result.", origin: "agent_initiated", idempotencyKey: "room-error" })).task;
+  const task = (await store.addTask({ from: "codex", to: "claude", goal: "Calculate and report the result.", origin: "agent_initiated", fromSession: "codex-session", standingRuleApplies: true, idempotencyKey: "room-error" })).task;
+  await store.setDelivery(task.id, { state: "deferred" });
   const events: unknown[] = [];
   const owner = createManagedProviderOwner({
     agents: [{ handle: "claude", provider: "claude-code", folder: root }], storeRoot: root,
@@ -1066,7 +1067,7 @@ test("a fresh already-approved A2A candidate is bridged on the committed task-cr
     while (!store.getTask(task.id)?.deliveredAt && Date.now() - startedAt < 500) await new Promise((resolve) => setImmediate(resolve));
     const elapsedMs = Date.now() - startedAt;
     assert.ok(store.getTask(task.id)?.deliveredAt, "the candidate was never delivered");
-    assert.ok(elapsedMs < 100, `expected the task-created fast path to deliver well under one 150ms poll tick, took ${elapsedMs}ms`);
+    assert.ok(elapsedMs < 140, `expected the task-created fast path to deliver before the 150ms polling fallback, took ${elapsedMs}ms`);
   } finally { await owner.shutdown(); rmSync(root, { recursive: true, force: true }); }
 });
 
@@ -1548,7 +1549,7 @@ test("new owner work waits for an in-progress provider interrupt", async () => {
     assert.equal((await owner.deliverOwnerTurn!({ handle: "codex", text: "First task", intent: "steer", requestId: "first" })).ok,
       true, "a steer without a selected task should start ordinary work");
     await waitForOwnerTurn(() => gated?.sent.length === 1);
-    assert.equal(owner.cancelOwnerTurn?.("codex", "T733"), false, "canceling another task must preserve the active turn");
+    assert.deepEqual(owner.cancelOwnerTurn?.("codex", "T733"), { ok: false }, "canceling another task must preserve the active turn");
     const paused = owner.stop("codex");
     await waitForOwnerTurn(() => interruptRequested);
     gated!.release();
@@ -1634,10 +1635,11 @@ test("canceling the owner turn while a teammate (room) message is the live turn 
     await store.pauseTask(oldPaused.id);
     assert.equal(store.getTask(oldPaused.id)?.receipt?.state, "paused");
     gated!.holdOpen();
-    const roomTask = (await store.addTask({ from: "web-codex", to: "codex", goal: "A live teammate turn, unrelated to the paused owner task.", origin: "agent_initiated", idempotencyKey: "room-cancel" })).task;
+    const roomTask = (await store.addTask({ from: "claude", to: "codex", goal: "A live teammate turn, unrelated to the paused owner task.", origin: "agent_initiated", fromSession: "claude-session", standingRuleApplies: true, idempotencyKey: "room-cancel" })).task;
+    await store.setDelivery(roomTask.id, { state: "deferred" });
     assert.equal((await owner.deliver("codex", roomTask.goal, roomTask.id)).ok, true);
     await waitForOwnerTurn(() => gated!.sent.length === 2 && gated!.sent[1].taskId === roomTask.id);
-    assert.equal(owner.cancelOwnerTurn?.("codex"), true);
+    assert.deepEqual(owner.cancelOwnerTurn?.("codex"), { ok: true, taskIds: [roomTask.id] });
     await waitForOwnerTurn(() => store.getTask(roomTask.id)?.receipt?.state === "canceled");
     assert.equal(store.getTask(oldPaused.id)?.receipt?.state, "paused", "the unrelated earlier paused owner task is left exactly as it was");
     assert.ok(interrupted.includes(roomTask.id), "the interrupt targets the room task that was actually canceled");

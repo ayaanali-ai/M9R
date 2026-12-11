@@ -7,11 +7,12 @@ import { createWebBroker } from "../src/lib/native/web-broker-core";
 import { desktopWindowMutationTarget } from "../src/lib/native/multiplayer-dispatch-fence";
 
 test("pre-dispatch refusals preserve a safe way to continue work", () => {
-  for (const code of ["foreground-lease", "background-unavailable", "target-identity", "stale-observation", "overlay-not-visible", "unsupported-target-action", "unknown-gate"]) {
+  assert.equal(preDispatchRetry("foreground-lease"), "wait", "a temporary foreground lease is a resource wait");
+  for (const code of ["background-unavailable", "target-identity", "stale-observation", "overlay-not-visible", "unsupported-target-action", "unknown-gate"]) {
     assert.equal(preDispatchRetry(code), "refresh-target", code);
   }
   assert.equal(preDispatchRetry("operation-receipt-unavailable"), "same-operation-id");
-  assert.equal(preDispatchRetry("mutation-lease"), "same-operation-id");
+  assert.equal(preDispatchRetry("mutation-lease"), "wait");
   assert.equal(preDispatchRetry("mutation-operation-conflict"), "new-operation-id");
   assert.equal(preDispatchRetry("task-canceled"), "never");
 });

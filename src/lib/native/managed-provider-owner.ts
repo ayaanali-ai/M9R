@@ -736,8 +736,10 @@ export function createManagedProviderOwner(deps: ManagedProviderOwnerDeps): Mana
   }
 
   async function markQueued(profile: ManagedProviderConnectionProfile, taskId: string, kind: ActiveTask["kind"], context: ManagedProviderOwnerConnectionContext): Promise<void> {
-    if (kind === "owner" || (kind === "room" && deps.store.getTask?.(taskId)?.delivery?.correlation === "internal-context")) {
-      const current = deps.store.getTask?.(taskId);
+    const task = deps.store.getTask?.(taskId);
+    if (kind === "owner" || (kind === "room" && task?.origin === "human_typed"
+      && task.delivery?.correlation === "internal-context")) {
+      const current = task;
       const queued = await deps.store.setDelivery?.(taskId, {
         state: "queued",
         attempts: current?.delivery?.attempts ?? 1,
@@ -761,7 +763,7 @@ export function createManagedProviderOwner(deps: ManagedProviderOwnerDeps): Mana
     } else if (kind === "conversation") {
       deps.store.setOwnerConversationTurn?.(taskId, "received");
     } else if (kind === "room") {
-      deps.store.markDelivered?.([taskId], context.sessionId);
+      await deps.store.markDelivered?.([taskId], context.sessionId);
     }
   }
 
@@ -1079,10 +1081,10 @@ export function createManagedProviderOwner(deps: ManagedProviderOwnerDeps): Mana
             const reason = event.text.trim() || "Provider returned an error result.";
             recordCompletion("error", reason, { at: eventAt, tick: eventTick, result: true });
             if (kind === "owner" && !fenced.has(taskId)) {
-              if (deps.store.recordTaskFailure) deps.store.recordTaskFailure(taskId, `Provider session failed: ${reason}`);
-              else deps.store.setDelivery?.(taskId, { state: "failed", threadId: context.sessionId, failedAt: now().toISOString(), correlation: "internal-context", error: reason });
+              if (deps.store.recordTaskFailure) await deps.store.recordTaskFailure(taskId, `Provider session failed: ${reason}`);
+              else await deps.store.setDelivery?.(taskId, { state: "failed", threadId: context.sessionId, failedAt: now().toISOString(), correlation: "internal-context", error: reason });
             } else if (kind === "room" && !fenced.has(taskId)) {
-              deps.store.recordTaskFailure?.(taskId, `Provider session failed: ${reason}`);
+              await deps.store.recordTaskFailure?.(taskId, `Provider session failed: ${reason}`);
             }
             accept(taskId, { ok: false, error: reason });
           } else {
@@ -1107,10 +1109,10 @@ export function createManagedProviderOwner(deps: ManagedProviderOwnerDeps): Mana
           recordCompletion("error", reason, { at: eventAt, tick: eventTick, result: false });
           emit({ kind: "system", handle: profile.handle, provider: profile.provider, text: reason, runId });
           if (kind === "owner" && !fenced.has(taskId)) {
-            if (deps.store.recordTaskFailure) deps.store.recordTaskFailure(taskId, `Provider session failed: ${reason}`);
-            else deps.store.setDelivery?.(taskId, { state: "failed", threadId: context.sessionId, failedAt: now().toISOString(), correlation: "internal-context", error: reason });
+            if (deps.store.recordTaskFailure) await deps.store.recordTaskFailure(taskId, `Provider session failed: ${reason}`);
+            else await deps.store.setDelivery?.(taskId, { state: "failed", threadId: context.sessionId, failedAt: now().toISOString(), correlation: "internal-context", error: reason });
           } else if (kind === "room") {
-            if (deps.store.recordTaskFailure) deps.store.recordTaskFailure(taskId, `Provider session failed: ${reason}`);
+            if (deps.store.recordTaskFailure) await deps.store.recordTaskFailure(taskId, `Provider session failed: ${reason}`);
           }
           accept(taskId, { ok: false, error: reason });
         }
@@ -1127,10 +1129,10 @@ export function createManagedProviderOwner(deps: ManagedProviderOwnerDeps): Mana
       if (!fenced.has(taskId)) emit({ kind: "system", handle: profile.handle, provider: profile.provider, text: reason, runId });
       const current = deps.store.getTask?.(taskId);
       if (kind === "owner" && !fenced.has(taskId) && current?.delivery?.state !== "uncertain") {
-        if (deps.store.recordTaskFailure) deps.store.recordTaskFailure(taskId, `Provider session failed: ${reason}`);
-        else deps.store.setDelivery?.(taskId, { state: "failed", threadId: context.sessionId, failedAt: now().toISOString(), correlation: "internal-context", error: reason });
+        if (deps.store.recordTaskFailure) await deps.store.recordTaskFailure(taskId, `Provider session failed: ${reason}`);
+        else await deps.store.setDelivery?.(taskId, { state: "failed", threadId: context.sessionId, failedAt: now().toISOString(), correlation: "internal-context", error: reason });
       } else if (kind === "room" && !fenced.has(taskId)) {
-        if (deps.store.recordTaskFailure) deps.store.recordTaskFailure(taskId, `Provider session failed: ${reason}`);
+        if (deps.store.recordTaskFailure) await deps.store.recordTaskFailure(taskId, `Provider session failed: ${reason}`);
       }
       accept(taskId, { ok: false, error: reason });
     } finally {
