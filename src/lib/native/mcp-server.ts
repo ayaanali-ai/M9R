@@ -1090,13 +1090,10 @@ export function createM9rMcpServer(deps: McpServerDeps): McpServer {
           goal,
           fromSession: identity.sessionId,
           origin: "agent_initiated",
-          idempotencyKey: `mcp:${identity.sessionId}:${to}:${createHash("sha256").update(goal).digest("hex")}`,
+          idempotencyKey: `mcp:${identity.sessionId}:${parent?.id ?? "standalone"}:${to}:${createHash("sha256").update(goal).digest("hex")}`,
           replyDepth,
           ...(parent ? { standingRuleApplies: true, parentTaskId: parent.id } : {}),
         });
-        if (result.existingBroadcastAssignment) {
-          throw new Error(`@${to} already holds owner assignment ${result.task.id} for this request. Use m9r_team_message to coordinate the shared task.`);
-        }
         if (result.created && canQueue(result.task)) await deps.store.setDelivery(result.task.id, { state: "deferred" });
         taskId = result.task.id;
         created = result.created;
@@ -1651,9 +1648,10 @@ export function createM9rMcpServer(deps: McpServerDeps): McpServer {
           if (!next) break;
           parent = next;
           if (parent.from !== "you") continue;
-          return parent.to === identity.handle ? parent : parent.broadcastId
-            ? deps.store.tasksForSession(identity.handle, identity.sessionId).find(task => task.from === "you" && task.broadcastId === parent.broadcastId)
-            : undefined;
+          if (parent.to === identity.handle) return parent;
+          return deps.store.tasksForSession(identity.handle, identity.sessionId).find(task => task.from === "you"
+            && (parent.ownerWorkflowId ? task.ownerWorkflowId === parent.ownerWorkflowId
+              : parent.broadcastId !== undefined && task.broadcastId === parent.broadcastId));
         }
         return undefined;
       })();

@@ -2,15 +2,30 @@ name: CI
 
 on:
   push:
-    branches: [main]
+    branches: [main, 'codex/recovery-build-20261110']
   pull_request:
-    branches: [main]
+    branches: [main, 'codex/recovery-build-20261110']
+
+permissions:
+  contents: read
 
 jobs:
   typecheck-and-lint:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+      - name: Check desktop trunk configuration
+        env:
+          CHECKED_BRANCH: ${{ github.base_ref || github.ref_name }}
+          DESKTOP_CI_BRANCH: codex/recovery-build-20261110
+        run: |
+          if [[ "$CHECKED_BRANCH" == "$DESKTOP_CI_BRANCH" ]]; then
+            trunk="$(tr -d '\r\n' < scripts/trunk-branch.txt)"
+            if [[ "$trunk" != "$DESKTOP_CI_BRANCH" ]]; then
+              echo "Update the CI branch filters to match scripts/trunk-branch.txt."
+              exit 1
+            fi
+          fi
       - uses: actions/setup-node@v4
         with:
           node-version: 20

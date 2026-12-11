@@ -43,7 +43,8 @@ function resolveWorkingKey(task: Task, byId: ReadonlyMap<string, Task>): string 
       current = previous;
       continue;
     }
-    if (current.broadcastId) return current.broadcastId;
+    const workflowId = current.ownerWorkflowId ?? current.broadcastId;
+    if (workflowId) return workflowId;
     const parentId = current.a2a?.taskId ?? current.replyToTaskId ?? current.parentTaskId;
     if (!parentId) return current.id;
     const parent = byId.get(parentId);

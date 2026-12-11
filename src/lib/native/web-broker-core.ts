@@ -25,6 +25,8 @@ export interface WebRequest {
   agent: string;
   provider: string;
   sessionId: string;
+  /** Exact owner task whose cancellation may withdraw this request's approval. */
+  taskId?: string;
   /** Owner of the requesting agent when it belongs to someone other than this browser's owner. */
   owner?: string;
   action: WebAction;
@@ -136,6 +138,8 @@ export const ROOM_MODES: readonly RoomMode[] = ["watch", "ask", "hands-off"];
 
 export interface StageApprovalRequest {
   signal?: AbortSignal;
+  /** Exact owner task which owns this pending decision. */
+  taskId?: string;
   agent: string;
   provider: string;
   sessionId: string;
@@ -475,6 +479,7 @@ export function createWebBroker(deps: WebBrokerDeps) {
   interface ApprovalEntry {
     id: string;
     actor: string;
+    taskId?: string;
     request: WebRequest;
     risk: string;
     origin?: string;
@@ -1226,7 +1231,8 @@ export function createWebBroker(deps: WebBrokerDeps) {
       const persisted = onAudit("action.timed_out", risk.category ?? "risky");
       entry.resolve(fail(persisted ? "owner approval timed out; the action was not sent to the browser" : "approval timeout could not be audited; the action was refused"));
     }, approvalTimeoutMs);
-    approvals.set(id, { id, actor, request: approvedRequest, risk: risk.category ?? "risky", origin, createdAt, expiresAt: createdAt + approvalTimeoutMs, resolve: resolveResponse, timer });
+    approvals.set(id, { id, actor, ...(request.taskId ? { taskId: request.taskId } : {}), request: approvedRequest,
+      risk: risk.category ?? "risky", origin, createdAt, expiresAt: createdAt + approvalTimeoutMs, resolve: resolveResponse, timer });
     advanceFeed();
     emit({ kind: "approval", id, agent: actor, provider: request.provider, step: narrateStep(request, "start") });
     void result.then(() => emit({ kind: "approvals-changed" }));
@@ -1234,8 +1240,8 @@ export function createWebBroker(deps: WebBrokerDeps) {
   }
 
   function pendingApprovals(): Array<Omit<ApprovalEntry, "request" | "resolve" | "timer"> & Pick<WebRequest, "action" | "tab" | "selector" | "targetLabel">> {
-    return [...approvals.values()].map(({ id, actor, request, risk, origin, createdAt, expiresAt }) => ({
-      id, actor, risk, origin, createdAt, expiresAt,
+    return [...approvals.values()].map(({ id, actor, taskId, request, risk, origin, createdAt, expiresAt }) => ({
+      id, actor, ...(taskId ? { taskId } : {}), risk, origin, createdAt, expiresAt,
       action: request.action,
       tab: request.tab,
       selector: request.selector,
@@ -1316,7 +1322,7 @@ export function createWebBroker(deps: WebBrokerDeps) {
       resolveDecision(false);
     }, waitMs);
     approvals.set(id, {
-      id,
+      id, ...(request.taskId ? { taskId: request.taskId } : {}),
       actor: request.agent,
       request: syntheticRequest,
       risk,

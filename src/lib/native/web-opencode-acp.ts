@@ -105,14 +105,7 @@ export function createOpenCodeAcpRuntime(options: OpenCodeLiveRuntimeOptions): O
     },
     async *prompt(text: string, promptOptions?: { onRequestSubmitted?: () => void }): AsyncIterable<InteractiveProviderEvent> {
       if (closed || !session) throw new Error("OpenCode ACP session is not ready.");
-      // The ACP adapter's prompt call is the transport submission boundary.
-      // Notify the managed owner immediately after creating that request; the
-      // adapter then streams the provider result through the same iterator.
-      // Keep the callback at this wrapper boundary rather than widening the
-      // shared ACP protocol type with an M9R-only option.
-      const events = adapter.prompt({ session, text });
-      promptOptions?.onRequestSubmitted?.();
-      yield* events;
+      yield* adapter.prompt({ session, text, onRequestSubmitted: promptOptions?.onRequestSubmitted });
     },
     async cancelTurn(): Promise<void> {
       if (closed || !session) return;

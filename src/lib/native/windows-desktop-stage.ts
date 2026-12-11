@@ -217,6 +217,7 @@ export interface NativeWindowStructure {
   status: "complete" | "partial";
   elements: NativeWindowStructureElement[];
   truncated: boolean;
+  budgetExceeded?: boolean;
 }
 
 type NativeWindowSubtreeRoot = { path: number[]; runtimeId: number[] };
@@ -901,20 +902,22 @@ export function createWindowsDesktopStageManager(deps: WindowsStageDependencies 
   }
 
   async function windowStructure(pid: number, windowId: string,
-    options: { maxElements?: number; maxDepth?: number; root?: NativeWindowSubtreeRoot; identityOnly?: boolean; fresh?: boolean } = {}): Promise<NativeWindowStructure> {
+    options: { maxElements?: number; maxDepth?: number; maxDurationMs?: number; root?: NativeWindowSubtreeRoot; identityOnly?: boolean; fresh?: boolean } = {}): Promise<NativeWindowStructure> {
     assertWindows();
     assertOwner();
     parsePid(String(pid)); parseWindowId(windowId);
     const maxElements = options.maxElements ?? 256;
     const maxDepth = options.maxDepth ?? 32;
+    const maxDurationMs = options.maxDurationMs;
     if (!Number.isSafeInteger(maxElements) || maxElements < 1 || maxElements > 4096
-      || !Number.isSafeInteger(maxDepth) || maxDepth < 0 || maxDepth > 64) {
+      || !Number.isSafeInteger(maxDepth) || maxDepth < 0 || maxDepth > 64
+      || (maxDurationMs !== undefined && (!Number.isSafeInteger(maxDurationMs) || maxDurationMs < 10 || maxDurationMs > 5_000))) {
       throw new Error("Windows window structure bounds are invalid.");
     }
     if (options.identityOnly && (!options.root || options.fresh !== true || maxElements !== 1 || maxDepth !== 0)) {
       throw new Error("Identity-only UI Automation reads require one fresh, rooted element with depth zero.");
     }
-    if (options.root || options.fresh) return fetchWindowStructureUncached(pid, windowId, maxElements, maxDepth, options.root, options.identityOnly);
+    if (options.root || options.fresh || maxDurationMs !== undefined) return fetchWindowStructureUncached(pid, windowId, maxElements, maxDepth, options.root, options.identityOnly, maxDurationMs);
     const key = windowStructureCacheKey(pid, windowId, maxElements, maxDepth);
     const cached = windowStructureCache.get(key);
     const cacheFresh = cached !== undefined && now().getTime() - cached.fetchedAtMs < UI_TREE_CACHE_TTL_MS;
@@ -943,17 +946,19 @@ export function createWindowsDesktopStageManager(deps: WindowsStageDependencies 
   }
 
   async function fetchWindowStructureUncached(pid: number, windowId: string, maxElements: number, maxDepth: number,
-    root?: NativeWindowSubtreeRoot, identityOnly = false): Promise<NativeWindowStructure> {
+    root?: NativeWindowSubtreeRoot, identityOnly = false, maxDurationMs?: number): Promise<NativeWindowStructure> {
     const snapshotId = randomUUID();
     const inspected = await invokeNative({ op: "inspect", pid, windowId });
     if (!inspected.ok) throw new Error(inspected.error ?? "Windows could not inspect the target window.");
     const result = await invokeNative({ op: "inspectWindowStructure", pid, windowId, maxElements, maxDepth, snapshotId,
+      ...(maxDurationMs === undefined ? {} : { maxDurationMs }),
       ...(root ? { root } : {}), ...(identityOnly ? { identityOnly: true } : {}) });
     if (!result.ok) throw new Error(result.error ?? "Windows UI Automation could not inspect the target window.");
     const structure = result.windowStructure;
     if (!structure || structure.scope !== "window" || structure.windowId !== windowId || (root && structure.rooted !== true)
       || !["complete", "partial"].includes(structure.status) || !Array.isArray(structure.elements)
-      || structure.elements.length > maxElements || typeof structure.truncated !== "boolean") {
+      || structure.elements.length > maxElements || typeof structure.truncated !== "boolean"
+      || (structure.budgetExceeded !== undefined && typeof structure.budgetExceeded !== "boolean")) {
       throw new Error("Windows returned an invalid window UI Automation structure.");
     }
     for (const element of structure.elements) {

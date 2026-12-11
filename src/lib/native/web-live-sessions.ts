@@ -310,6 +310,8 @@ export interface WebLiveSessionsDeps {
       goal: string;
       origin: "human_typed";
       idempotencyKey: string;
+      ownerRequestId?: string;
+      ownerWorkflowId?: string;
       cwd?: string;
       broadcastId?: string;
       broadcastRecipients?: readonly string[];
@@ -354,8 +356,8 @@ export interface WebLiveSessionsDeps {
     hasOwnerTurnRequest?: import("./local-store").LocalStore["hasOwnerTurnRequest"];
     reconcileOwnerConversationTurns?: import("./local-store").LocalStore["reconcileOwnerConversationTurns"];
     /** Owner-pilled tasks use one atomic state-store claim before a resident worker receives the task text. */
-    claimProviderDelivery?(id: string, token: string, expected: { handle: string; provider: string; cwd: string }): Promise<Task | undefined>;
-    setDelivery?(id: string, patch: { state: "deferred" | "queued" | "failed" | "uncertain"; attempts?: number; threadId?: string; queuedAt?: string; failedAt?: string; uncertainAt?: string; correlation?: "internal-context"; error?: string }): Promise<Task | undefined>;
+    claimProviderDelivery?(id: string, token: string, expected: { handle: string; provider: string; cwd: string; peer?: boolean }): Promise<Task | undefined>;
+    setDelivery?(id: string, patch: { state: "deferred" | "queued" | "failed" | "uncertain"; attempts?: number; threadId?: string; queuedAt?: string; failedAt?: string; uncertainAt?: string; correlation?: "internal-context"; error?: string }, expectedUnacknowledged?: { sessionId: string; attempt: number }): Promise<Task | undefined>;
     reconcileOrphanedOwnerTasks?(handles: string[]): Promise<number>;
     recordTaskResult?(token: string, id: string, summary: string, completion?: import("./task-completion-contract").TaskCompletionReport): Promise<{ ok: boolean; error?: string; alreadyRecorded?: boolean }>;
     setApproval?(id: string, approval: Approval): Promise<unknown>;

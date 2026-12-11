@@ -260,7 +260,7 @@ export function createOwnerWorkPolicy(root: string,
             action: "global_media_key", risk: "global-media-input" }
         : { step: `Allow @${turn.agent} to use this window in the foreground for this task? M9R will restore your current window after each operation and yield if you interact.`,
             action: "foreground_turn", risk: "foreground-input" };
-      try { accepted = await route.requestApproval({ agent: turn.agent, provider: turn.provider, sessionId: turn.sessionId,
+      try { accepted = await route.requestApproval({ taskId: turn.taskId, agent: turn.agent, provider: turn.provider, sessionId: turn.sessionId,
         ...approval, timeoutMs: 55_000, signal: waiting.signal }); }
       catch (error) {
         if (!globalMediaInput && turn.grants.size === 0) {

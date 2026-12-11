@@ -154,7 +154,7 @@ export interface WebBrokerServerOptions {
     primeCursorForOwner?(taskId: string): Promise<unknown> };
   /** The owner process applies narrowly scoped MCP mutations after verifying the per-session token. */
   agentMcpStore?: Pick<LocalStore, "verifyIdentity" | "addTask" | "delegationParentFor" | "setCursor" | "getTask" | "setResult" | "setDelivery" | "claimInboxTasks" | "recordTaskResult" | "markResultShown">
-    & Partial<Pick<LocalStore, "claimOwnerWorkflowEvidence">>;
+    & Partial<Pick<LocalStore, "claimOwnerWorkflowEvidence" | "recordOwnerProviderActivity">>;
   /** Production owner broker has a native desktop route; no extension handshake is required. */
   nativeDesktopRoute?: boolean;
   key: string;
@@ -291,6 +291,9 @@ export async function applyAgentMcpStoreMutation(
         ...(typeof value.progressKind === "string" ? { progressKind: value.progressKind as MultiplayerA2ASendInput["progressKind"] } : {}),
       });
       if (!result.ok) return { status: 409, body: { ok: false, error: result.error } };
+      if (typeof value.taskId === "string") {
+        await store.recordOwnerProviderActivity?.(value.taskId, value.token, "authenticated-active");
+      }
       if (result.message.taskId) {
         const persisted = await multiplayerRuntime.flushTaskContext(result.message.taskId);
         if (!persisted.ok) return { status: 503, body: { ok: false, error: persisted.error ?? "Shared task board persistence failed." } };
@@ -413,6 +416,7 @@ export async function applyAgentMcpStoreMutation(
       const taskTo = inRoom && !to.startsWith("web-") ? `web-${to}` : to;
       const taskFrom = inboxHandle;
       const parent = store.delegationParentFor(ownHandle, identity.sessionId, value.goal);
+      if (parent) await store.recordOwnerProviderActivity?.(parent.id, value.token, "authenticated-active");
       const replyDepth = parent ? (parent.replyDepth ?? 0) + 1 : 0;
       if (replyDepth > MAX_AGENT_REPLY_DEPTH) {
         return { status: 409, diagnosticCode: "delegation-depth", body: { ok: false, error: `M9R paused this teammate exchange at its bounded reply depth (${MAX_AGENT_REPLY_DEPTH}); start a new owner task instead of continuing the loop.` } };
@@ -423,13 +427,10 @@ export async function applyAgentMcpStoreMutation(
         goal: value.goal,
         fromSession: identity.sessionId,
         origin: "agent_initiated",
-        idempotencyKey: `mcp:${identity.sessionId}:${to}:${createHash("sha256").update(value.goal).digest("hex")}`,
+        idempotencyKey: `mcp:${identity.sessionId}:${parent?.id ?? "standalone"}:${to}:${createHash("sha256").update(value.goal).digest("hex")}`,
         replyDepth,
         ...(parent ? { standingRuleApplies: true, parentTaskId: parent.id } : {}),
       });
-      if (result.existingBroadcastAssignment) {
-        return { status: 409, diagnosticCode: "existing-owner-assignment", body: { ok: false, error: `@${to} already holds owner assignment ${result.task.id} for this request. Use m9r_team_message to coordinate the shared task.` } };
-      }
       if (result.created && canQueue(result.task)) await store.setDelivery(result.task.id, { state: "deferred" });
       return { status: 200, body: { ok: true, taskId: result.task.id, created: result.created } };
     }

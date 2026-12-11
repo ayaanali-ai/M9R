@@ -257,6 +257,15 @@ interface TargetRecord {
   issuingCallId?: string;
 }
 
+/** Retry fences are per authenticated task attempt and physical observation scope, never per actor alone. */
+function computerActionReviewKey(record: TargetRecord): string {
+  const resource = record.context.kind === "desktop"
+    ? record.context.windowRef ?? record.context.appWindowHandle ?? record.context.view
+    : record.context.tabId ?? record.context.browserInstanceId ?? record.context.tab ?? "browser";
+  return JSON.stringify([record.identityKey, record.context.taskId, record.work?.workId ?? record.context.taskId,
+    record.work?.planRevision ?? 0, record.scopeKey, record.context.kind, resource]);
+}
+
 interface IssuedTargetRevision {
   revision: string;
   fingerprintHash: string;
@@ -911,11 +920,9 @@ export function registerComputerUseTools(server: McpServer, deps: ComputerUseMcp
   // authorize another mutation. Require an explicit fresh observe call (or a
   // verified postcondition) before the next action can dispatch.
   const pendingActionReview = new Set<string>();
-  const consecutiveActionRefusals = new Map<string, number>();
   const consecutiveVerificationFailures = new Map<string, number>();
   const lastContradictingPostcondition = new Map<string, ComputerUsePostcondition>();
-  const consecutiveFailureCount = (key: string) => (consecutiveActionRefusals.get(key) ?? 0)
-    + (consecutiveVerificationFailures.get(key) ?? 0);
+  const consecutiveFailureCount = (key: string) => consecutiveVerificationFailures.get(key) ?? 0;
   const issuedTargetRevisions = new Map<string, IssuedTargetRevision[]>();
   const logicalTargets = new Map<string, string>();
   const changeBaselines = new Map<string, StoredObservationFingerprint>();
@@ -981,9 +988,8 @@ export function registerComputerUseTools(server: McpServer, deps: ComputerUseMcp
         else activeTaskIds.delete(event.taskId);
         for (const [targetId, record] of records) {
           if (record.context.taskId !== event.taskId) continue;
-          const reviewKey = `${record.identityKey}\0${record.scopeKey}`;
+          const reviewKey = computerActionReviewKey(record);
           pendingActionReview.delete(reviewKey);
-          consecutiveActionRefusals.delete(reviewKey);
           consecutiveVerificationFailures.delete(reviewKey);
           lastContradictingPostcondition.delete(reviewKey);
           changeBaselines.delete(`${record.logicalKey}\0${record.context.kind}`);
@@ -2027,16 +2033,12 @@ export function registerComputerUseTools(server: McpServer, deps: ComputerUseMcp
   }
 
   function refusal(action: ComputerUseAction, targetId: string, code: string, message: string,
-    retry: ComputerUseRetry = preDispatchRetry(code), nextStep?: string, trackFailure = true) {
-    const record = records.get(targetId);
-    const failureKey = record ? `${record.identityKey}\0${record.scopeKey}` : targetId;
+    retry: ComputerUseRetry = preDispatchRetry(code), nextStep?: string) {
     const countsAsInput = ["click", "key", "text", "text_then_enter", "drag", "scroll"].includes(action.kind);
-    let failureCount = consecutiveFailureCount(failureKey);
-    if (trackFailure && countsAsInput && failureCount < MAX_CONSECUTIVE_ACTION_FAILURES) {
-      consecutiveActionRefusals.set(failureKey, (consecutiveActionRefusals.get(failureKey) ?? 0) + 1);
-      failureCount = consecutiveFailureCount(failureKey);
-    }
-    const breakerOpen = countsAsInput && failureCount >= MAX_CONSECUTIVE_ACTION_FAILURES;
+    // A proven pre-dispatch refusal has no uncertain effect to contain. Policy,
+    // stale-reference, schema, and busy-resource errors must not consume the
+    // separate post-dispatch verification budget.
+    const breakerOpen = countsAsInput && code === "action-safety-breaker-open";
     const result = createComputerUseResult({
       operationId: action.operationId,
       targetId,
@@ -2222,8 +2224,7 @@ export function registerComputerUseTools(server: McpServer, deps: ComputerUseMcp
       timing.bindTask(resolvedTaskId);
       const observed = await timing.measure("observationMs", () => observeDesktop({ token: authToken, identity, taskId: resolvedTaskId, mode: mode ?? "owner-preview", view: target === "app-window" ? "app" : "desktop",
         representation: resolvedRepresentation, appWindowHandle }));
-      const observedReviewKey = `${observed.record.identityKey}\0${observed.record.scopeKey}`;
-      consecutiveActionRefusals.delete(observedReviewKey);
+      const observedReviewKey = computerActionReviewKey(observed.record);
       // This is a new, explicit read by the agent. A mismatched old expectation
       // must not keep the target in a permanent correction loop: the fresh
       // state is now available for a different plan. The durable operation
@@ -2285,13 +2286,7 @@ export function registerComputerUseTools(server: McpServer, deps: ComputerUseMcp
       recordMcpRefusal(record ? "identity-mismatch" : "target-unknown");
       return refusal(action, action.targetId, "target-not-found", "This target is unknown to the current M9R session. Attach the intended app window when applicable and observe it again in this session.", "refresh-target");
     }
-    const actionReviewKey = `${record.identityKey}\0${record.scopeKey}`;
-    if (action.kind !== "observe"
-      && consecutiveFailureCount(actionReviewKey) >= MAX_CONSECUTIVE_ACTION_FAILURES) {
-      return refusal(action, action.targetId, "action-safety-breaker-open",
-        "Repeated input refusals or unverified effects exhausted this target's safety retry budget.",
-        "refresh-target", "Verify a concrete current-state postcondition before taking another action.", false);
-    }
+    const actionReviewKey = computerActionReviewKey(record);
     if (record.context.kind === "browser") {
       return refusal(action, action.targetId, "browser-route-retired", RETIRED_BROWSER_ROUTE);
     }
@@ -2314,6 +2309,11 @@ export function registerComputerUseTools(server: McpServer, deps: ComputerUseMcp
       if (!rebased) return refreshStaleTarget(action, identity, record, authToken, timing,
         "The action's control could not be uniquely re-resolved as the same enabled control in the same task, window, and mutation epoch.");
       action = rebased;
+    }
+    if (action.kind !== "observe" && consecutiveFailureCount(actionReviewKey) >= MAX_CONSECUTIVE_ACTION_FAILURES) {
+      return refusal(action, action.targetId, "action-safety-breaker-open",
+        "Repeated post-dispatch effect failures exhausted this task attempt's safety retry budget.",
+        "refresh-target", "Verify a concrete current-state postcondition before taking another action.");
     }
     if (pendingActionReview.has(actionReviewKey) && action.kind !== "observe") {
       return refusal(action, action.targetId, "post-action-review-required",
@@ -2450,7 +2450,6 @@ export function registerComputerUseTools(server: McpServer, deps: ComputerUseMcp
         // false, so the agent can correct the current state instead of being
         // forced to satisfy a stale expectation first.
         pendingActionReview.delete(actionReviewKey);
-        consecutiveActionRefusals.delete(actionReviewKey);
         consecutiveVerificationFailures.delete(actionReviewKey);
         lastContradictingPostcondition.delete(actionReviewKey);
         const result = createComputerUseResult({
@@ -2628,10 +2627,7 @@ export function registerComputerUseTools(server: McpServer, deps: ComputerUseMcp
       if (postconditionFailed && consecutiveFailureCount(actionReviewKey) < MAX_CONSECUTIVE_ACTION_FAILURES) {
         consecutiveVerificationFailures.set(actionReviewKey, (consecutiveVerificationFailures.get(actionReviewKey) ?? 0) + 1);
         if (action.postcondition) lastContradictingPostcondition.set(actionReviewKey, action.postcondition);
-      } else if (ordinaryDispatchRefused && consecutiveFailureCount(actionReviewKey) < MAX_CONSECUTIVE_ACTION_FAILURES) {
-        consecutiveActionRefusals.set(actionReviewKey, (consecutiveActionRefusals.get(actionReviewKey) ?? 0) + 1);
       } else if (dispatchStatus === "dispatched" && actionReviewSatisfied) {
-        consecutiveActionRefusals.delete(actionReviewKey);
         consecutiveVerificationFailures.delete(actionReviewKey);
         lastContradictingPostcondition.delete(actionReviewKey);
       }
@@ -2669,6 +2665,7 @@ export function registerComputerUseTools(server: McpServer, deps: ComputerUseMcp
           : dispatchStatus === "unknown"
           ? { code: "dispatch-outcome-unknown", message: "The desktop broker did not return a conclusive dispatch receipt. Reconcile with the same operation ID before doing anything else.", retry: "same-operation-id" as const }
           : dispatchStatus === "dispatched" && !updated && !targetClosed && !systemControl
+            && !(action.kind === "clipboard" && action.mode === "write")
             ? { code: "post-action-observation-failed", message: "Input was dispatched, but no fresh desktop observation is available. Reconcile with the same operation ID before another input.", retry: "same-operation-id" as const }
             : postActionReviewRequired
               ? { code: effectPostconditionStatus === "mismatch" ? "postcondition-mismatch" : "post-action-review-required",
@@ -2731,6 +2728,8 @@ export function registerComputerUseTools(server: McpServer, deps: ComputerUseMcp
         : postActionReviewRequired
           ? "No further input is allowed on this target until you observe and inspect its current state."
         : systemControl && !action.postcondition ? undefined
+        : action.kind === "clipboard" && action.mode === "write" && dispatchStatus === "dispatched" && !updated
+          ? "Clipboard text was written. The destination application effect was not verified; observe that app after pasting if needed."
         : dispatchStatus === "dispatched" && !action.postcondition
           ? updated ? "Inspect the fresh desktop observation before reporting task success; the effect is observed, not verified." : "Reconcile with the same operation ID to obtain a fresh observation."
           : action.postcondition && effectStatus !== "verified" ? "The action was observed, but its requested postcondition was not verified; do not report task completion until the effect is checked." : undefined);

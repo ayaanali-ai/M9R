@@ -1,0 +1,58 @@
+# M9R reliability evidence ledger
+
+Use the family ID in fixes, regression records, and Windows acceptance notes. Each ID matches its family number in the December 8 audit and recovery plan. Those records retain repair counts, incident traces, and older test outcomes. [Historical audit](STALE_STATE_SYSTEMIC_AUDIT_2026-12-08.md) · [Recovery plan](M9R_RECOVERY_PLAN_2026-12-10.md)
+
+The owner column assigns engineering responsibility by subsystem. The linked suite gives a regression entry point for the invariant. Record the exact case and run before claiming coverage. Installed acceptance is pending for any family without a matching installed receipt.
+
+| ID | Family | Owner | Invariant | Regression entry point |
+| --- | --- | --- | --- | --- |
+| M9R-01 | Cursor ownership and teardown | Desktop/cursor | An ended task’s marker is hidden after disconnect. | [Suite](../scripts/agent-cursor-overlay-host.test.ts) |
+| M9R-02 | Cursor rendering, positioning and chatter | Desktop/cursor | Frame evidence follows actual dispatch targets and activity. | [Suite](../scripts/agent-cursor-overlay-host.test.ts) |
+| M9R-03 | Helper and MCP process cleanup | Broker/lifecycle | Shutdown drains or terminates owned processes. | [Suite](../scripts/web-broker-runtime.test.ts) |
+| M9R-04 | Stale observation and action rebase | Desktop/tools | Stale observations cannot authorize new input. | [Suite](../scripts/computer-use-recovery.test.ts) |
+| M9R-05 | Native observation quality and geometry | Desktop/observations | Partial structure and coordinate bounds remain explicit. | [Suite](../scripts/windows-desktop-stage.test.ts) |
+| M9R-06 | App inventory and alias identity | Desktop/inventory | Aliases resolve to verified app identities. | [Suite](../scripts/windows-installed-apps.test.ts) |
+| M9R-07 | Window binding, launch and reuse | Desktop/windows | Actions bind to the selected process and window generation. | [Suite](../scripts/windows-desktop-stage.test.ts) |
+| M9R-08 | Background launch and existing-window intent | Desktop/launch | Existing-only selection cannot launch a new app. | [Suite](../scripts/task-desktop-stage.test.ts) |
+| M9R-09 | Window claim retention and capacity | Multiplayer/claims | Ended holders release their exact claim. | [Suite](../scripts/multiplayer-target-identity.test.ts) |
+| M9R-10 | Semantic action outcome and Calculator inputs | Desktop/native actions | Input dispatch and verified effect stay distinct. | [Suite](../scripts/task-desktop-stage.test.ts) |
+| M9R-11 | Text delivery, focus and edit semantics | Desktop/text | Inserts and edits preserve intended text on the observed control. | [Suite](../scripts/windows-desktop-stage.test.ts) |
+| M9R-12 | Input routing, foreground arbitration and pointer | Desktop/foreground | Input requires scoped authority and foreground restoration. | [Suite](../scripts/owner-work-mode.test.ts) |
+| M9R-13 | Save dialogs and artifact verification | Desktop/save | Save success requires the final path and artifact to verify. | [Suite](../scripts/task-desktop-stage.test.ts) |
+| M9R-14 | Program timeout and uncertain dispatch | Desktop/programs | Uncertain dispatch never replays automatically. | [Suite](../scripts/computer-use-program.test.ts) |
+| M9R-15 | Action evidence, effect review and false completion | Desktop/effect review | Recoverable refusals do not exhaust the effect budget. | [Suite](../scripts/computer-use-recovery.test.ts) |
+| M9R-16 | Owner action requests routed as conversation | Provider/owner routing | Affirmative work receives the correct task authority. | [Suite](../scripts/managed-provider-owner-queue.test.ts) |
+| M9R-17 | Provider grounding, tool registration and stale instructions | Provider/tool registration | The authenticated turn controls tool scope. | [Suite](../scripts/mcp-inbox.test.ts) |
+| M9R-18 | Session identity, resume and reconnect | Provider/reconnect | A stale provider generation cannot act for a new attempt. | [Suite](../scripts/managed-provider-supervisor.test.ts) |
+| M9R-19 | Delivery, replay and wakeup | Provider/delivery | Submission, active work, and settlement use distinct receipts. | [Suite](../scripts/managed-provider-owner-queue.test.ts) |
+| M9R-20 | Task scoping, continuation and aging | Broker/task state | Retry, expiry, and continuation use exact task attempts. | [Suite](../scripts/local-store-worker.test.ts) |
+| M9R-21 | Pause, cancel and incomplete results | Provider/pause | Pausing or canceling exact work preserves unrelated approvals. | [Suite](../scripts/managed-provider-owner-queue.test.ts) |
+| M9R-22 | A2A approval, routing and answer-back | Multiplayer/messages | Peer work retains lineage and acknowledged delivery across retries. | [Suite](../scripts/multiplayer-a2a.test.ts) |
+| M9R-23 | Shared multiplayer ownership and fences | Multiplayer/dispatch | Overlapping writers serialize and uncertain effects remain fenced. | [Suite](../scripts/multiplayer-dispatch-fence.test.ts) |
+| M9R-24 | Local store locks, latency and integrity | Broker/store | Concurrent writes preserve state and locks respect live owners. | [Suite](../scripts/local-store-sqlite.test.ts) |
+| M9R-25 | Memory, notes and file rollback | Storage/notes | Writes and rollback preserve durable note integrity. | [Suite](../scripts/page-notes-store.test.ts) |
+| M9R-26 | Broker latency, watchdog and shutdown | Broker/operations | Slow or canceled work cannot stall independent tasks. | [Suite](../scripts/web-broker-runtime.test.ts) |
+| M9R-27 | Managed provider failures and startup | Provider/startup | Readiness distinguishes usable providers from unavailable ones. | [Suite](../scripts/resident-provider-adapters.test.ts) |
+| M9R-28 | Installer, updater and release continuity | Release/installer | Install and update verify identity and recover after interruption. | [Suite](../scripts/install-m9r.test.mjs) |
+| M9R-29 | Pill presentation and stream state | Pill/presentation | Pill restart and stream delivery preserve visible state. | [Suite](../scripts/pill-state.test.ts) |
+| M9R-30 | Legacy browser routing and tab behavior | Desktop/browser | Browser input uses the supported exact native window. | [Suite](../scripts/task-desktop-stage.test.ts) |
+| M9R-31 | Approval and action policy scope | Desktop/approvals | Grants and revocation affect the exact task, session, and target. | [Suite](../scripts/owner-work-mode-lifecycle.test.ts) |
+| M9R-32 | Packaging, build and SDK entrypoints | Release/packaging | Published artifacts carry the intended runtime and provenance. | [Suite](../scripts/web-broker-package.test.mjs) |
+| M9R-33 | Action tool schema and ref interoperability | Provider/schemas | Action envelopes preserve fields and observation references. | [Suite](../scripts/mcp-inbox.test.ts) |
+
+## Evidence log
+
+Append a row for each reproduction or acceptance run. Use `pending` or `unavailable` when evidence is missing. Link a maintainer-accessible log or receipt in the outcome column. A focused check covers its named case. An installed run counts toward acceptance when its runtime identity matches the recorded package.
+
+| Family | UTC | Reproduction or acceptance case | Exact check / task | Source commit | Package SHA-256 | Installed build ID | Outcome / evidence |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+
+## Superseded status
+
+- **M9R-16.** The December 8 report documents owner conversation routing at the time of the incident. The recovery branch now uses the work/steer entry point. Packaged acceptance across providers remains pending.
+- **M9R-28 and M9R-32.** The tagged release workflow now signs the update manifest and verifies it against the committed public key before publishing. The earlier unsigned CI diagnosis refers to the older workflow. A tagged run and its installed identity still need receipts.
+- **M9R-30.** Extension-backed browser control is retired. Keep the extension-route acceptance as history and record current native-window acceptance separately.
+
+## Windows handoff
+
+For each accepted candidate, record the source commit, candidate ZIP SHA-256, build ID, installed runtime identity, rollback target, and live scenario IDs. When release CI rebuilds a runtime, compare its identity against the accepted candidate and record the published ZIP hash separately. [Build and install flow](../BUILD_INSTALL_FLOW.md)

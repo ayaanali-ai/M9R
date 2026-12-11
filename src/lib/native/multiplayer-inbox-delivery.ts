@@ -12,7 +12,7 @@ export interface MultiplayerInboxAgent {
  * promises that the owner's durable task queue contains the peer message.
  */
 export function createMultiplayerInboxDelivery(input: {
-  store: Pick<LocalStore, "addTask" | "setDelivery" | "setApproval">;
+  store: Pick<LocalStore, "addTask" | "setDelivery" | "setApproval"> & Partial<Pick<LocalStore, "getTask">>;
   agents: readonly MultiplayerInboxAgent[];
   sessionIdOf?: (handle: string) => string | undefined;
 }): MultiplayerDelivery {
@@ -34,12 +34,15 @@ export function createMultiplayerInboxDelivery(input: {
     // read it at tool boundaries; idle recipients use the normal owner queue.
     const senderSession = input.sessionIdOf?.(sender.handle);
     const recipientSession = input.sessionIdOf?.(recipient.handle);
+    const rootTask = message.taskId ? input.store.getTask?.(message.taskId) : undefined;
     const result = await input.store.addTask({
       to: recipient.handle,
       from: sender.handle,
       goal,
       origin: "agent_initiated",
       idempotencyKey: `a2a:${message.messageId}`,
+      ownerRequestId: rootTask?.ownerRequestId,
+      ownerWorkflowId: rootTask?.ownerWorkflowId,
       replyDepth: message.replyDepth,
       // Receiving a roster-authenticated peer message is not an OS mutation.
       // Any desktop action the recipient chooses to take remains under the

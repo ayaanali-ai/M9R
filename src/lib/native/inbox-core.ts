@@ -191,7 +191,8 @@ export type StageTimingPhase = "queue_wait" | "prepare" | "launch" | "action" | 
   | "window-capture" | "accessibility-read" | "target-resolution" | "input-dispatch" | "post-action-observation" | "desktop-observation" | "image-delivery"
   | "launch-discovery" | "app-resolve" | "stage-warm" | "window-inventory" | "window-bind" | "stage-inspect" | "approval-gate" | "operation-store"
   | "provider-acceptance" | "first-visible-action" | "completion" | "post-action-wrapup" | "inter-action-think"
-  | "provider-first-response-event" | "first-provider-tool-event" | "provider-tool-event-gap" | "provider-last-tool-to-result";
+  | "provider-first-response-event" | "first-provider-tool-event" | "provider-tool-event-gap" | "provider-last-tool-to-result"
+  | "workflow-synthesis";
 
 /**
  * The single source of truth for every valid phase name, used by local-store's
@@ -213,6 +214,7 @@ export const ALL_STAGE_TIMING_PHASES: readonly StageTimingPhase[] = [
   "launch-discovery", "app-resolve", "stage-warm", "window-inventory", "window-bind", "stage-inspect", "approval-gate", "operation-store",
   "provider-acceptance", "first-visible-action", "completion", "post-action-wrapup", "inter-action-think",
   "provider-first-response-event", "first-provider-tool-event", "provider-tool-event-gap", "provider-last-tool-to-result",
+  "workflow-synthesis",
 ];
 
 /**
@@ -405,6 +407,8 @@ export interface Task {
   replyToTaskId?: string;
   /** Internal authorization lineage; never included in provider-facing task text. */
   parentTaskId?: string;
+  ownerRequestId?: string;
+  ownerWorkflowId?: string;
   /** Set when one owner message addresses several agents at once; shared across every resulting per-recipient
    * task so a later teammate delegation can recognize the recipient already has equivalent work in flight. */
   broadcastId?: string;
@@ -438,6 +442,9 @@ export interface TaskDelivery {
   attempts: number;
   threadId?: string;
   claimedAt?: string;
+  submittedAt?: string;
+  authenticatedActiveAt?: string;
+  confirmationUncertainAt?: string;
   queuedAt?: string;
   uncertainAt?: string;
   failedAt?: string;
@@ -493,6 +500,8 @@ export interface NewTaskInput {
   fromSession?: string;
   /** Internal authorization lineage; trusted broker code derives this from an active owner-approved task. */
   parentTaskId?: string;
+  ownerRequestId?: string;
+  ownerWorkflowId?: string;
   /** Set only for an M9R-generated result reply; the referenced task is the request being answered. */
   replyToTaskId?: string;
   /** Set only when one owner message addresses several agents at once; shared across each resulting task. */
@@ -614,6 +623,8 @@ export function newTask(input: NewTaskInput, ids: { id: string; seq: number }, n
     ...(input.targetSession ? { targetSession: input.targetSession } : {}),
     ...(input.fromSession ? { fromSession: input.fromSession } : {}),
     ...(input.parentTaskId ? { parentTaskId: input.parentTaskId } : {}),
+    ...(input.ownerRequestId ? { ownerRequestId: input.ownerRequestId } : {}),
+    ...(input.ownerWorkflowId ? { ownerWorkflowId: input.ownerWorkflowId } : {}),
     ...(input.replyToTaskId ? { replyToTaskId: input.replyToTaskId } : {}),
     ...(input.broadcastId ? { broadcastId: input.broadcastId } : {}),
   };
@@ -753,7 +764,8 @@ export function hasActiveDeliveredAttempt(task: Task, now: number): boolean {
   if (!receipt || receipt.sessionId !== sessionId || (receipt.state !== "provider_received" && receipt.state !== "started")) return false;
   const delivery = task.delivery;
   if (delivery && (delivery.attempts !== receipt.attempt || (delivery.threadId && delivery.threadId !== sessionId)
-    || (delivery.state !== "queued" && delivery.state !== "deferred"))) return false;
+    || (delivery.state !== "queued" && delivery.state !== "deferred"
+      && !(delivery.state === "sending" && delivery.authenticatedActiveAt)))) return false;
   const createdAt = Date.parse(task.createdAt);
   const deliveredAt = Date.parse(task.deliveredAt ?? "");
   if (!(createdAt <= deliveredAt && deliveredAt <= now)) return false;

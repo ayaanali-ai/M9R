@@ -246,7 +246,7 @@ pub fn apply_command_at(state: &SharedState, line: &str, now: Instant) -> bool {
         None => return false,
     };
     let mut guard = state.lock().unwrap_or_else(|poison| poison.into_inner());
-    if matches!(cmd, "upsert" | "say" | "hide") {
+    if matches!(cmd, "upsert" | "say" | "pulse" | "hide") {
         PRESENTATION_DIRTY.store(true, Ordering::Release);
     }
     match cmd {
@@ -344,6 +344,28 @@ pub fn apply_command_at(state: &SharedState, line: &str, now: Instant) -> bool {
                     started_at: now,
                 });
             }
+        }
+        "pulse" => {
+            let Some(agent) = guard.get_mut(&id) else { return false };
+            let x = value.get("x").and_then(Value::as_f64).map(|value| value as f32);
+            let y = value.get("y").and_then(Value::as_f64).map(|value| value as f32);
+            if x.is_some() != y.is_some() || x.is_some_and(|value| !value.is_finite()) || y.is_some_and(|value| !value.is_finite()) {
+                return false;
+            }
+            let cue_at = if let (Some(x), Some(y)) = (x, y) {
+                let (control_x, control_y, duration_ms) = movement_profile(agent.x, agent.y, x, y);
+                agent.anim_from_x = agent.x;
+                agent.anim_from_y = agent.y;
+                agent.anim_control_x = control_x;
+                agent.anim_control_y = control_y;
+                agent.target_x = x;
+                agent.target_y = y;
+                agent.anim_start = now;
+                agent.anim_duration_ms = duration_ms;
+                now + Duration::from_secs_f32(duration_ms.max(0.0) / 1000.0)
+            } else { now };
+            agent.action_cue_at = Some(cue_at);
+            agent.last_action_at = now;
         }
         "hide" => {
             guard.remove(&id);

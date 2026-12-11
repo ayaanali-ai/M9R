@@ -12,7 +12,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { basename, join, posix, win32 } from "node:path";
 import { isProtectedAction, lapsedPending, ruleCovers, type StandingRule } from "./approval-core";
-import { ALL_STAGE_TIMING_PHASES, MAX_AGENT_REPLY_DEPTH, MAX_GOAL_CHARS, MAX_RESULT_SUMMARY_CHARS, TRUNCATION_MARKER, addStageTimingToSummary, compareTaskDeliveryOrder, findByIdempotencyKey, hasActiveDeliveredAttempt, inboxMaxAgeMs, isFreshInboxTask, newTask, normalizeHandle, pruneTasks, redactSecrets, summarizeStageTimingEvents, transitionTaskReceipt, type Approval, type NewTaskInput, type StageTimingEvent, type Task, type TaskDelivery, type TaskLifecycle, type TaskReceiptSource, type TaskReceiptState } from "./inbox-core";
+import { ALL_STAGE_TIMING_PHASES, MAX_AGENT_REPLY_DEPTH, MAX_GOAL_CHARS, MAX_RESULT_SUMMARY_CHARS, TRUNCATION_MARKER, addStageTimingToSummary, compareTaskDeliveryOrder, findByIdempotencyKey, hasActiveDeliveredAttempt, inboxMaxAgeMs, isFreshInboxTask, isTaskLifecycleActive, newTask, normalizeHandle, pruneTasks, redactSecrets, summarizeStageTimingEvents, transitionTaskReceipt, type Approval, type NewTaskInput, type StageTimingEvent, type Task, type TaskDelivery, type TaskLifecycle, type TaskReceiptSource, type TaskReceiptState } from "./inbox-core";
 import { canQueue, normCwd } from "./codex-delivery-core";
 import { issueIdentity, verifyToken, type IdentityToken, type VerifiedIdentity } from "./identity-core";
 import { CONNECTION_CLAIM_TTL_MS, MAX_CONNECTION_RECORDS, PROVIDER_SESSION_RECOVERY_TTL_MS, PROVIDER_TURN_TTL_MS, newConnectionId, sameConnectionCwd, sameConnectionProvider, usableConnectionClaim, validConnectionProcessId, type ConnectionBinding, type ConnectionClaim, type ConnectionClaimInput, type BindConnectionInput } from "./mcp-connection-core";
@@ -20,7 +20,7 @@ import { createInitialProviderUpdateState, normalizeProviderUpdateState, type Pr
 import { taskContextSchema, type TaskContext } from "./multiplayer-task-context";
 import { createReadOnlySqliteStateReader, createSqliteStateEngine, type SqliteStateEngine } from "./local-store-sqlite";
 import { createTaskLifecycleBus, type TaskLifecycleBus } from "./task-lifecycle-events";
-import { isOwnerWorkflowBranch, ownerWorkflowVisibleText, workflowEvidence, type OwnerWorkflow } from "./owner-workflow";
+import { isOwnerWorkflowBranch, ownerWorkflowSteps, ownerWorkflowVisibleText, workflowEvidence, type OwnerWorkflow, type OwnerWorkflowStep } from "./owner-workflow";
 
 /**
  * Findings I/AD: this is the one place a native cursor/feed color is chosen for an agent handle.
@@ -1890,7 +1890,7 @@ export function createLocalStore(root: string, deps: LocalStoreDeps = {}, integr
     },
 
     /** Same idempotency key for the same recipient returns the existing task, so a repeated send delivers once. */
-    addTask(input: NewTaskInput): Promise<{ task: Task; created: boolean; existingBroadcastAssignment?: boolean }> {
+    addTask(input: NewTaskInput): Promise<{ task: Task; created: boolean }> {
       const scopedCwd = projectCwd(root, input.cwd);
       const { cwd: _ignoredInstallCwd, ...inputWithoutCwd } = input;
       const normalizedInput = {
@@ -1901,22 +1901,6 @@ export function createLocalStore(root: string, deps: LocalStoreDeps = {}, integr
         to: normalizeHandle(input.to),
       };
       return update((s) => {
-        if (normalizedInput.origin === "agent_initiated" && normalizedInput.idempotencyKey.startsWith("mcp:")
-          && normalizedInput.parentTaskId && normalizedInput.fromSession) {
-          const parent = s.tasks.find((task) => task.id === normalizedInput.parentTaskId);
-          const room = normalizedInput.fromSession.startsWith("web-");
-          const handle = (value: string) => room ? normalizeHandle(value).replace(/^web-/, "") : normalizeHandle(value);
-          if (parent?.broadcastId && parent.from === "you" && parent.origin === "human_typed"
-            && handle(parent.to) === handle(normalizedInput.from)
-            && (parent.targetSession ?? parent.deliveredSession ?? parent.delivery?.threadId) === normalizedInput.fromSession) {
-            const recipient = handle(normalizedInput.to);
-            const at = now().getTime();
-            const existingAssignment = s.tasks.find((task) => task.broadcastId === parent.broadcastId
-              && task.from === "you" && task.origin === "human_typed" && handle(task.to) === recipient
-              && isLiveAssignment(task, at));
-            if (existingAssignment) return { task: existingAssignment, created: false, existingBroadcastAssignment: true };
-          }
-        }
         const existing = findByIdempotencyKey(s.tasks, normalizedInput.to, normalizedInput.idempotencyKey);
         // Idempotency dedup exists to collapse an accidental double-submit (a retried network
         // call sending the identical request twice within moments), not to permanently block a
@@ -1936,7 +1920,7 @@ export function createLocalStore(root: string, deps: LocalStoreDeps = {}, integr
         const retainedTasks = pruneTasks(s.tasks, {
           preserveIds: new Set([...workingContextRetentionIds(s.tasks), ...s.ownerWorkflows
             .filter((workflow) => workflow.state === "collecting" || workflow.state === "synthesizing")
-            .flatMap((workflow) => workflow.branches.map((branch) => branch.taskId))]),
+            .flatMap((workflow) => ownerWorkflowSteps(workflow).map((step) => step.taskId))]),
           maxCount: MAX_STORED_TASKS - 1,
           maxAgeMs: RESOLVED_TASK_RETENTION_MS,
           now: now().getTime(),
@@ -1951,8 +1935,38 @@ export function createLocalStore(root: string, deps: LocalStoreDeps = {}, integr
         s.nextTaskNo += 1;
         const sameRoom = normalizedInput.origin === "agent_initiated" && normalizedInput.standingRuleApplies === undefined && String(normalizedInput.from).startsWith("web-") && String(normalizedInput.to).startsWith("web-");
         const rule = sameRoom ? undefined : normalizedInput.origin === "agent_initiated" && normalizedInput.standingRuleApplies === undefined ? ruleCovers(s.rules, { from: normalizedInput.from, to: normalizedInput.to, goal: normalizedInput.goal }, now()) : undefined;
-        const task = newTask({ ...normalizedInput, standingRuleApplies: normalizedInput.standingRuleApplies ?? (sameRoom || !!rule) }, { id, seq }, now().toISOString());
+        const parent = normalizedInput.parentTaskId ? s.tasks.find((task) => task.id === normalizedInput.parentTaskId) : undefined;
+        const parentWorkflow = parent?.ownerWorkflowId ? s.ownerWorkflows.find((workflow) => workflow.id === parent.ownerWorkflowId) : undefined;
+        const inheritsOwnerLineage = parent && normalizedInput.fromSession
+          && normalizeHandle(parent.to) === normalizeHandle(normalizedInput.from)
+          && (parent.targetSession ?? parent.deliveredSession) === normalizedInput.fromSession
+          && (!parent.ownerWorkflowId || parentWorkflow?.state === "collecting" || parentWorkflow?.state === "synthesizing");
+        const task = newTask({ ...normalizedInput,
+          ...(inheritsOwnerLineage ? { ownerRequestId: parent.ownerRequestId, ownerWorkflowId: parent.ownerWorkflowId } : {}),
+          standingRuleApplies: normalizedInput.standingRuleApplies ?? (sameRoom || !!rule) }, { id, seq }, now().toISOString());
         s.tasks.push(task);
+        if (inheritsOwnerLineage && parentWorkflow && task.ownerWorkflowId === parentWorkflow.id
+          && task.origin === "agent_initiated") {
+          parentWorkflow.steps ??= ownerWorkflowSteps(parentWorkflow);
+          if (!parentWorkflow.steps.some((step) => step.taskId === task.id)) {
+            parentWorkflow.steps.push({ stepId: task.id, taskId: task.id, agent: task.to,
+              dependsOn: [parent!.id], resourceKeys: [], kind: "peer-handoff" });
+            // In an ordered owner plan, a new child handoff from a step must
+            // finish before that step's existing successor may begin.
+            for (const successor of parentWorkflow.steps) {
+              if (successor.taskId !== task.id && successor.dependsOn.includes(parent!.id)
+                && !successor.dependsOn.includes(task.id)) successor.dependsOn.push(task.id);
+            }
+            // A peer handoff can arrive while the optional synthesis is running.
+            // Reopen collection; a stale synthesis claim can no longer settle it.
+            if (parentWorkflow.state === "synthesizing") {
+              parentWorkflow.state = "collecting";
+              parentWorkflow.synthesisClaim = undefined;
+              parentWorkflow.finishedAt = undefined;
+              parentWorkflow.answer = undefined;
+            }
+          }
+        }
         if (rule) pushEvent(s, { kind: "task.approved", taskId: id, handle: task.to, text: `${id} approved by standing rule ${rule.id}` });
         pushEvent(s, { kind: "task.created", taskId: id, handle: task.to, text: taskActivityLabel(task, "created") });
         return { task, created: true };
@@ -1970,22 +1984,47 @@ export function createLocalStore(root: string, deps: LocalStoreDeps = {}, integr
       return readState().ownerWorkflows.some((workflow) => workflow.scope === normCwd(scope) && workflow.requestId === requestId);
     },
 
-    createOwnerWorkflow(input: { scope: string; requestId: string; goal: string; lead: string; branches: readonly { agent: string; cwd: string }[] }) {
+    createOwnerWorkflow(input: { scope: string; requestId: string; goal: string; lead: string; execution?: OwnerWorkflow["execution"]; branches: readonly { agent: string; cwd: string }[] }) {
       return update((s) => {
         const goal = redactSecrets(input.goal.trim());
         const scope = normCwd(input.scope);
         const members = input.branches.map(({ agent }) => normalizeHandle(agent));
+        const requestFingerprint = createHash("sha256").update(JSON.stringify({ goal, lead: input.lead, execution: input.execution, members })).digest("hex");
         if (goal.length > MAX_GOAL_CHARS) throw new Error("The shared request is too long to pass intact to the assigned agents.");
         if (!scope || !input.requestId || input.requestId.length > 128 || !goal || members.length < 2 || members.length > 8
           || new Set(members).size !== members.length || !members.includes(input.lead)) throw new Error("The collaboration request is invalid.");
         const existing = s.ownerWorkflows.find((workflow) => workflow.scope === scope && workflow.requestId === input.requestId);
         if (existing) {
-          if (existing.goal !== goal || existing.lead !== input.lead || existing.branches.map((branch) => branch.agent).join() !== members.join()) {
+          const existingFingerprint = existing.requestFingerprint ?? createHash("sha256").update(JSON.stringify({
+            goal: existing.goal, lead: existing.lead, execution: existing.execution, members: existing.branches.map((branch) => branch.agent),
+          })).digest("hex");
+          if (existingFingerprint !== requestFingerprint) {
             throw new Error("This request ID already belongs to another collaboration.");
           }
           return { workflow: existing, created: false };
         }
-        if (s.ownerWorkflows.length >= 128 || s.tasks.length + members.length > MAX_STORED_TASKS) {
+        // Keep full settled answers for the newest 20 workflows per scope.
+        // Older rows become compact idempotency receipts, not capacity debt.
+        const settledForScope = s.ownerWorkflows.filter((workflow) => workflow.scope === scope
+          && ["complete", "incomplete", "canceled"].includes(workflow.state))
+          .sort((a, b) => Date.parse(b.finishedAt ?? b.createdAt) - Date.parse(a.finishedAt ?? a.createdAt));
+        for (const old of settledForScope.slice(20)) {
+          if (old.archived) continue;
+          old.requestFingerprint ??= createHash("sha256").update(JSON.stringify({ goal: old.goal, lead: old.lead,
+            execution: old.execution, members: old.branches.map((branch) => branch.agent) })).digest("hex");
+          old.archived = true;
+          old.goal = "";
+          old.lead = "";
+          old.execution = undefined;
+          old.branches = [];
+          old.steps = [];
+          old.offered = {};
+          old.acknowledged = {};
+          old.reviewed = {};
+          old.answer = undefined;
+        }
+        const activeWorkflowCount = s.ownerWorkflows.filter((workflow) => workflow.state === "collecting" || workflow.state === "synthesizing").length;
+        if (activeWorkflowCount >= 128 || s.tasks.length + members.length > MAX_STORED_TASKS) {
           throw new Error("There is no room to record another team request.");
         }
         const id = randomUUID();
@@ -1996,6 +2035,7 @@ export function createLocalStore(root: string, deps: LocalStoreDeps = {}, integr
           const seq = (s.nextSeq[to] ?? 0) + 1;
           s.nextSeq[to] = seq;
           const task = newTask({ from: "you", to, goal, origin: "human_typed", idempotencyKey: `owner-workflow:${id}:${to}`,
+            ownerRequestId: input.requestId, ownerWorkflowId: id,
             broadcastId: id, broadcastRecipients: members, ...(scopedCwd ? { cwd: scopedCwd } : {}) },
           { id: `T${s.nextTaskNo++}`, seq }, createdAt);
           task.delivery = { state: "deferred", attempts: 0 };
@@ -2003,7 +2043,10 @@ export function createLocalStore(root: string, deps: LocalStoreDeps = {}, integr
           pushEvent(s, { kind: "task.created", taskId: task.id, handle: to, text: taskActivityLabel(task, "created") });
           return { taskId: task.id, agent: to };
         });
-        const workflow: OwnerWorkflow = { id, scope, requestId: input.requestId, goal, lead: input.lead, branches, state: "collecting", createdAt, offered: {}, reviewed: {} };
+        const steps: OwnerWorkflowStep[] = branches.map((branch, index) => ({ stepId: branch.taskId, taskId: branch.taskId, agent: branch.agent,
+          dependsOn: input.execution === "ordered" && index > 0 ? [branches[index - 1]!.taskId] : [], resourceKeys: [], kind: "owner-assignment" }));
+        const workflow: OwnerWorkflow = { id, scope, requestId: input.requestId, goal, lead: input.lead, execution: input.execution, branches, steps,
+          state: "collecting", createdAt, offered: {}, reviewed: {}, acknowledged: {}, requestFingerprint };
         s.ownerWorkflows.push(workflow);
         return { workflow, created: true };
       }, (result) => result.created);
@@ -2011,7 +2054,7 @@ export function createLocalStore(root: string, deps: LocalStoreDeps = {}, integr
 
     reviewOwnerWorkflowBranch(taskId: string, review: "complete" | "gap") {
       return update((s) => {
-        const workflow = s.ownerWorkflows.find((item) => item.state === "collecting" && item.branches.some((branch) => branch.taskId === taskId));
+        const workflow = s.ownerWorkflows.find((item) => item.state === "collecting" && ownerWorkflowSteps(item).some((step) => step.taskId === taskId));
         if (!workflow || workflow.reviewed[taskId]) return false;
         workflow.reviewed[taskId] = review;
         return true;
@@ -2022,15 +2065,52 @@ export function createLocalStore(root: string, deps: LocalStoreDeps = {}, integr
       return update((s) => {
         const identity = s.identities.find((item) => item.token === token && !item.revokedAt);
         const task = s.tasks.find((item) => item.id === taskId);
-        const workflow = s.ownerWorkflows.find((item) => item.state === "collecting" && item.branches.some((branch) => branch.taskId === taskId));
+        const workflow = s.ownerWorkflows.find((item) => item.state === "collecting" && ownerWorkflowSteps(item).some((step) => step.taskId === taskId));
         if (!workflow || !task || !identity || normalizeHandle(identity.handle) !== task.to
           || task.deliveredSession !== identity.sessionId || task.retiredAt || task.resultSummary
           || ["completed", "paused", "canceled", "failed", "uncertain"].includes(task.receipt?.state ?? "")) return [];
         const offered = workflow.offered[taskId] ?? [];
-        const evidence = workflowEvidence(workflow, s.tasks).filter((item) => item.state === "complete" && item.taskId !== taskId && !offered.includes(item.taskId));
-        if (evidence.length) workflow.offered[taskId] = [...offered, ...evidence.map((item) => item.taskId)];
-        return evidence;
+        const acknowledged = workflow.acknowledged?.[taskId] ?? [];
+        const evidence = workflowEvidence(workflow, s.tasks).filter((item) => item.state === "complete" && item.taskId !== taskId);
+        const newlyOffered = evidence.filter((item) => !offered.includes(item.taskId));
+        if (newlyOffered.length) workflow.offered[taskId] = [...offered, ...newlyOffered.map((item) => item.taskId)];
+        return evidence.filter((item) => !acknowledged.includes(item.taskId));
       }, (result) => result.length > 0);
+    },
+
+    acknowledgeOwnerWorkflowEvidence(token: string, recipientTaskId: string, evidenceTaskIds: readonly string[]) {
+      return update((s) => {
+        const identity = s.identities.find((item) => item.token === token && !item.revokedAt);
+        const task = s.tasks.find((item) => item.id === recipientTaskId);
+        const workflow = task?.ownerWorkflowId && s.ownerWorkflows.find((item) => item.id === task.ownerWorkflowId && item.state === "collecting");
+        if (!identity || !task || !workflow || normalizeHandle(identity.handle) !== task.to
+          || task.deliveredSession !== identity.sessionId || task.retiredAt || task.resultSummary) return false;
+        const offered = new Set(workflow.offered[recipientTaskId] ?? []);
+        const valid = evidenceTaskIds.filter((id) => offered.has(id));
+        if (!valid.length) return false;
+        const acknowledged = new Set(workflow.acknowledged?.[recipientTaskId] ?? []);
+        const before = acknowledged.size;
+        for (const id of valid) acknowledged.add(id);
+        if (acknowledged.size === before) return false;
+        workflow.acknowledged ??= {};
+        workflow.acknowledged[recipientTaskId] = [...acknowledged];
+        return true;
+      }, Boolean);
+    },
+
+    recordOwnerWorkflowResource(taskId: string, resourceKey: string) {
+      return update((s) => {
+        if (!resourceKey || resourceKey.length > 512) return false;
+        const task = s.tasks.find((item) => item.id === taskId);
+        const workflow = task?.ownerWorkflowId && s.ownerWorkflows.find((item) => item.id === task.ownerWorkflowId
+          && (item.state === "collecting" || item.state === "synthesizing"));
+        if (!workflow) return false;
+        workflow.steps ??= ownerWorkflowSteps(workflow);
+        const step = workflow.steps.find((item) => item.taskId === taskId);
+        if (!step || step.resourceKeys.includes(resourceKey)) return false;
+        step.resourceKeys.push(resourceKey);
+        return true;
+      }, Boolean);
     },
 
     claimOwnerWorkflowSynthesis(id: string) {
@@ -2038,7 +2118,7 @@ export function createLocalStore(root: string, deps: LocalStoreDeps = {}, integr
         const workflow = s.ownerWorkflows.find((item) => item.id === id && item.state === "collecting");
         if (!workflow) return undefined;
         const evidence = workflowEvidence(workflow, s.tasks);
-        if (evidence.length !== workflow.branches.length) return undefined;
+        if (evidence.length !== ownerWorkflowSteps(workflow).length) return undefined;
         const claim = randomUUID();
         workflow.state = "synthesizing";
         workflow.synthesisClaim = claim;
@@ -2064,7 +2144,7 @@ export function createLocalStore(root: string, deps: LocalStoreDeps = {}, integr
         workflow.state = "canceled";
         const at = now().toISOString();
         workflow.finishedAt = at;
-        for (const { taskId } of workflow.branches) {
+        for (const { taskId } of ownerWorkflowSteps(workflow)) {
           const task = s.tasks.find((item) => item.id === taskId);
           if (!task || task.receipt?.state === "completed" || task.receipt?.state === "canceled") continue;
           recordTaskReceipt(task, { state: "canceled", at, source: "owner-broker", error: "The owner canceled the shared request." });
@@ -2080,13 +2160,12 @@ export function createLocalStore(root: string, deps: LocalStoreDeps = {}, integr
         for (const workflow of s.ownerWorkflows) {
           if (workflow.scope !== normCwd(scope)) continue;
           if (workflow.state === "collecting") {
-            for (const { taskId } of workflow.branches) {
+            for (const { taskId } of ownerWorkflowSteps(workflow)) {
               const task = s.tasks.find((item) => item.id === taskId);
               if (!task) continue;
-              if (task.receipt?.state === "completed" && !workflow.reviewed[taskId]) {
-                workflow.reviewed[taskId] = "gap";
-                changed = true;
-              }
+              // A completed-but-unreviewed task is retained as a reported,
+              // unverified result by workflowEvidence(); restart must neither
+              // promote it to verified nor downgrade it to a coverage gap.
               if (!task.resultSummary && (task.delivery?.state === "sending" || task.delivery?.state === "queued")
                 && !["completed", "paused", "canceled", "failed", "uncertain"].includes(task.receipt?.state ?? "")) {
                 const at = now().toISOString();
@@ -2099,13 +2178,15 @@ export function createLocalStore(root: string, deps: LocalStoreDeps = {}, integr
               }
             }
           }
-          if (workflow.state !== "synthesizing") continue;
-          workflow.state = "incomplete";
-          workflow.finishedAt = now().toISOString();
-          workflow.answer = ownerWorkflowVisibleText(["The broker restarted while the team answer was being prepared. The synthesis was not replayed.",
-            ...workflowEvidence(workflow, s.tasks).map((item) => `@${item.agent} — ${item.state === "complete" ? "Branch findings" : "Coverage gap"}\n${item.text}`)]
-            .join("\n\n")).slice(0, 12_000);
-          changed = true;
+          if (workflow.state === "synthesizing") {
+            // Synthesis is optional and can be safely recomputed from durable
+            // task receipts. Preserve completed evidence across broker restart.
+            workflow.state = "collecting";
+            workflow.synthesisClaim = undefined;
+            workflow.finishedAt = undefined;
+            workflow.answer = undefined;
+            changed = true;
+          }
         }
         return changed;
       }, Boolean);
@@ -2270,7 +2351,7 @@ export function createLocalStore(root: string, deps: LocalStoreDeps = {}, integr
     },
 
     /** Atomically assign one explicitly deferred owner task to the configured resident provider worker. */
-    claimProviderDelivery(id: string, token: string, expected: { handle: string; provider: string; cwd: string }): Promise<Task | undefined> {
+    claimProviderDelivery(id: string, token: string, expected: { handle: string; provider: string; cwd: string; peer?: boolean }): Promise<Task | undefined> {
       return update((s) => {
         const identity = s.identities.find((item) => item.token === token && !item.revokedAt);
         const task = s.tasks.find((item) => item.id === id);
@@ -2281,15 +2362,18 @@ export function createLocalStore(root: string, deps: LocalStoreDeps = {}, integr
           || normalizeHandle(identity.handle) !== handle
           || identity.provider.trim().toLowerCase() !== provider
           || normalizeHandle(task.to) !== handle
-          || normalizeHandle(task.from) !== "you"
-          || task.origin !== "human_typed"
+          || (expected.peer
+            ? task.origin !== "agent_initiated" || !task.fromSession || (task.targetSession !== undefined && task.targetSession !== identity.sessionId)
+            : normalizeHandle(task.from) !== "you" || task.origin !== "human_typed" || task.targetSession !== undefined)
           || !canQueue(task)
           || task.delivery?.state !== "deferred"
           || task.receipt?.state === "completed"
           || task.receipt?.state === "uncertain"
           || task.receipt?.state === "canceled" || task.receipt?.state === "paused"
-          || task.resultSummary || task.deliveredAt || task.deliveredSession || task.targetSession
+          || task.resultSummary || task.deliveredAt || task.deliveredSession
           || task.delivery.threadId
+          || (identity.sessionId.startsWith("m9r-owner-") && task.receipt?.history.some((event) =>
+            event.sessionId === identity.sessionId && event.state === "dispatched"))
           || (task.cwd && normCwd(task.cwd) !== folder)
           || !isFreshInboxTask(task.createdAt, now().getTime(), inboxMaxAgeMs())) return undefined;
 
@@ -2314,6 +2398,9 @@ export function createLocalStore(root: string, deps: LocalStoreDeps = {}, integr
           threadId: identity.sessionId,
           claimedAt,
           correlation: "internal-context",
+          submittedAt: undefined,
+          authenticatedActiveAt: undefined,
+          confirmationUncertainAt: undefined,
           error: undefined,
         };
         // Re-entering from a terminal failure must also reopen the lifecycle
@@ -3200,7 +3287,10 @@ export function createLocalStore(root: string, deps: LocalStoreDeps = {}, integr
         if (task.approval !== "approved" && task.approval !== "not_needed") return false;
         if (task.lifecycle?.state === "failed" || task.lifecycle?.state === "completed") return false;
         const owner = task.targetSession ?? task.deliveredSession ?? task.delivery?.threadId;
-        if (owner !== sessionId || !task.deliveredAt) return false;
+        if (owner !== sessionId || !isTaskLifecycleActive(task)) return false;
+        if (!task.deliveredAt) return task.delivery?.state === "sending"
+          && task.delivery.correlation === "internal-context" && task.delivery.threadId === sessionId
+          && task.deliveredSession === sessionId && Boolean(task.delivery.claimedAt);
         const createdAt = Date.parse(task.createdAt);
         const deliveredAt = Date.parse(task.deliveredAt);
         const current = now().getTime();
@@ -3208,6 +3298,8 @@ export function createLocalStore(root: string, deps: LocalStoreDeps = {}, integr
           && createdAt >= cutoff && deliveredAt <= current;
       });
       if (candidates.length === 0) return undefined;
+      const currentClaim = candidates.filter((task) => task.delivery?.state === "sending");
+      if (currentClaim.length) return currentClaim.length === 1 ? currentClaim[0] : undefined;
       return candidates.reduce((latest, task) => compareTaskDeliveryOrder(task, latest) > 0 ? task : latest);
     },
 
@@ -3361,11 +3453,48 @@ export function createLocalStore(root: string, deps: LocalStoreDeps = {}, integr
       });
     },
 
+    /** An authenticated desktop request is evidence that the pinned attempt has started. */
+    recordOwnerProviderActivity(id: string, token: string, milestone: "submitted" | "authenticated-active" | "confirmation-uncertain"): Promise<boolean> {
+      const initial = readState().tasks.find((task) => task.id === id);
+      const field = milestone === "submitted" ? "submittedAt"
+        : milestone === "authenticated-active" ? "authenticatedActiveAt" : "confirmationUncertainAt";
+      const matchable = (delivery: TaskDelivery | undefined): delivery is TaskDelivery => Boolean(delivery
+        && delivery.correlation === "internal-context" && ["sending", "queued"].includes(delivery.state) && !delivery[field]
+        && (milestone !== "confirmation-uncertain" || (delivery.state === "sending" && delivery.submittedAt && !delivery.authenticatedActiveAt)));
+      if (!matchable(initial?.delivery)) return Promise.resolve(false);
+      return update((s) => {
+        const identity = verifyToken(s.identities, token);
+        const task = s.tasks.find((item) => item.id === id);
+        const delivery = task?.delivery;
+        if (!identity || !task || task.retiredAt || !isTaskLifecycleActive(task) || !matchable(delivery)
+          || !["approved", "not_needed"].includes(task.approval)
+          || delivery.attempts !== initial?.delivery?.attempts
+          || normalizeHandle(task.to) !== normalizeHandle(identity.handle)
+          || delivery.threadId !== identity.sessionId || task.deliveredSession !== identity.sessionId
+          || (task.targetSession && task.targetSession !== identity.sessionId)) return false;
+        const at = now().toISOString();
+        delivery[field] = at;
+        if (milestone === "authenticated-active") {
+          if (!task.deliveredAt) {
+            recordDeliveryOrder(s, task, at);
+            task.deliverySource = "push";
+            pushEvent(s, { kind: "task.delivered", taskId: id, handle: task.to, text: `${id} started in @${task.to}'s session` });
+          }
+          recordTaskReceipt(task, { state: "started", at, attempt: delivery.attempts, source: "provider-session", sessionId: identity.sessionId });
+          applyTaskLifecycle(task, { state: "acknowledged", sessionId: identity.sessionId, source: "push", acknowledgedAt: at });
+        }
+        return true;
+      }, Boolean);
+    },
+
     /** Records how far native delivery got (queued, failed, done); attempts are counted for the ledger. */
-    setDelivery(id: string, patch: Partial<TaskDelivery> & Pick<TaskDelivery, "state">): Promise<Task | undefined> {
+    setDelivery(id: string, patch: Partial<TaskDelivery> & Pick<TaskDelivery, "state">, expectedUnacknowledged?: { sessionId: string; attempt: number }): Promise<Task | undefined> {
       return update((s) => {
         const t = s.tasks.find((x) => x.id === id);
         if (!t) return undefined;
+        if (expectedUnacknowledged && (t.delivery?.state !== "sending"
+          || t.delivery.attempts !== expectedUnacknowledged.attempt
+          || t.delivery.threadId !== expectedUnacknowledged.sessionId || t.delivery.submittedAt || t.delivery.authenticatedActiveAt || t.completion)) return t;
         if (t.retiredAt) return t;
         if (t.delivery?.state === "done" || t.resultSummary || t.receipt?.state === "completed" || t.receipt?.state === "canceled" || t.receipt?.state === "paused") return t;
         // A failed receipt may only be reopened through an explicit retry
@@ -3376,7 +3505,8 @@ export function createLocalStore(root: string, deps: LocalStoreDeps = {}, integr
         // An uncertain send has no proof that the provider did not receive
         // it. It may be reconciled by a later result or canceled explicitly,
         // but it must never be reopened as a new transport attempt here.
-        if (t.receipt?.state === "uncertain" && (patch.state === "sending" || patch.state === "deferred" || patch.state === "failed")) return t;
+        if (t.receipt?.state === "uncertain" && (patch.state === "sending" || patch.state === "deferred" || patch.state === "failed"
+          || (patch.state === "queued" && t.delivery?.correlation === "internal-context"))) return t;
         const at = now().toISOString();
         const receiptState = receiptStateForDelivery(t, patch.state);
         rememberDelivery(t);
@@ -3988,6 +4118,8 @@ export function createLocalStore(root: string, deps: LocalStoreDeps = {}, integr
           replyDepth,
           standingRuleApplies: true,
           parentTaskId: task.id,
+          ownerRequestId: task.ownerRequestId,
+          ownerWorkflowId: task.ownerWorkflowId,
           replyToTaskId: task.id,
           ...(task.cwd ? { cwd: task.cwd } : {}),
         };
@@ -4013,7 +4145,12 @@ export function createLocalStore(root: string, deps: LocalStoreDeps = {}, integr
         }
         const owner = task.targetSession ?? task.deliveredSession;
         if (owner && owner !== identity.sessionId) return { ok: false, error: `Task ${id} belongs to another session of this agent.` };
-        if (!identity.sessionId.startsWith("web-") && (!task.deliveredAt || !owner)) {
+        const claimedOwnerAttempt = owner === identity.sessionId && task.deliveredSession === identity.sessionId
+          && !task.retiredAt && ["approved", "not_needed"].includes(task.approval)
+          && task.delivery?.threadId === identity.sessionId && task.delivery.correlation === "internal-context"
+          && task.delivery.attempts === 1 && Boolean(task.delivery.claimedAt)
+          && (task.delivery.state === "sending" || task.delivery.state === "uncertain");
+        if (!identity.sessionId.startsWith("web-") && ((!task.deliveredAt && !claimedOwnerAttempt) || !owner)) {
           return { ok: false, error: `Task ${id} has not been delivered to this session.` };
         }
         if (replyMessageId !== undefined) {
@@ -4069,6 +4206,13 @@ export function createLocalStore(root: string, deps: LocalStoreDeps = {}, integr
         }
         if (task.targetSession && task.targetSession === identity.sessionId) task.deliveredSession = identity.sessionId;
         const at = now().toISOString();
+        if (claimedOwnerAttempt && !task.deliveredAt) {
+          recordDeliveryOrder(s, task, at);
+          task.deliverySource = "push";
+        }
+        if (claimedOwnerAttempt && task.delivery?.state === "sending" && !task.delivery.authenticatedActiveAt) {
+          task.delivery.authenticatedActiveAt = at;
+        }
         task.completion = { ...report, summary: bounded, updatedAt: at };
         task.resultReplyMessageId = replyMessageId;
         if (report.status === "incomplete") {
@@ -4170,6 +4314,8 @@ const localStoreMutations = {
   createOwnerWorkflow: true,
   reviewOwnerWorkflowBranch: true,
   claimOwnerWorkflowEvidence: true,
+  acknowledgeOwnerWorkflowEvidence: true,
+  recordOwnerWorkflowResource: true,
   claimOwnerWorkflowSynthesis: true,
   finishOwnerWorkflow: true,
   cancelOwnerWorkflow: true,
@@ -4187,6 +4333,7 @@ const localStoreMutations = {
   claimMutationReceipt: true,
   claimOpenCodeTask: true,
   claimProviderDelivery: true,
+  recordOwnerProviderActivity: true,
   claimStageOperation: true,
   colorFor: true,
   dismiss: true,

@@ -872,7 +872,7 @@ export async function runSend(io: NativeIo, input: { to: string; text: string; f
   // remains a compatibility escape hatch for an already provider-owned
   // session; normal owner sends intentionally have no session selector.
   if (ownerTask && ownerPipeReady && ownerPipe) {
-    const result = await requestOwnerPipe<{ ok?: unknown; sessionId?: unknown; error?: unknown }>(ownerPipe, {
+    const result = await requestOwnerPipe<{ ok?: unknown; sessionId?: unknown; delivery?: unknown; error?: unknown }>(ownerPipe, {
       method: "POST", path: "/web/provider-delivery", body: { taskId: task.id },
     }, 70_000);
     if (!result) {
@@ -884,7 +884,9 @@ export async function runSend(io: NativeIo, input: { to: string; text: string; f
       io.err(`M9R owner delivery rejected task ${task.id}: ${reason}`);
       return 1;
     }
-    io.out(`Sent to @${task.to} as task ${task.id}; M9R owner accepted it on the managed provider connection.`);
+    io.out(result.delivery === "submitted"
+      ? `Submitted task ${task.id} to @${task.to}'s provider connection. Provider receipt is pending.`
+      : `Sent to @${task.to} as task ${task.id}; M9R owner accepted it on the managed provider connection.`);
     return 0;
   }
   if (ownerTask) {

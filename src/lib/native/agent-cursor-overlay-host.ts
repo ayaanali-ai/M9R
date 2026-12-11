@@ -25,6 +25,7 @@ export interface AgentCursorOverlayHost {
   /** Start the transparent renderer before the first task, without showing a marker. */
   warm?(): Promise<boolean>;
   upsert(point: AgentCursorOverlayPoint): Promise<boolean>;
+  pulse?(id: string, point?: { x: number; y: number }): Promise<boolean>;
   say(input: { id: string; text: string }): Promise<boolean>;
   /** True once the marker is confirmed hidden (or was already not visible). False on a dropped/timed-out ack -- the caller must retry rather than forget the marker. */
   hide(id: string): Promise<boolean>;
@@ -430,6 +431,11 @@ export function createAgentCursorOverlayHost(input: {
       if (!possiblyVisible.has(message.id) || !text) return false;
       return forMarker(message.id, async () =>
         visible.has(message.id) && await send({ cmd: "say", id: message.id, text }));
+    },
+    async pulse(id, point) {
+      if (!possiblyVisible.has(id)) return false;
+      if (point && (![point.x, point.y].every(Number.isFinite) || Math.abs(point.x) > 1_000_000 || Math.abs(point.y) > 1_000_000)) return false;
+      return forMarker(id, async () => visible.has(id) && await send({ cmd: "pulse", id, ...(point ?? {}) }));
     },
     async hide(id) {
       return hide(id);

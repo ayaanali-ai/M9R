@@ -1,4 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
+import { AsyncLocalStorage } from "node:async_hooks";
 import { performance } from "node:perf_hooks";
 import { StageCaptureRefreshError, StageInputNotDispatchedError, StageAuthorizationError, StageValidationError } from "./stage-errors";
 import { DesktopInputNotDispatchedError } from "./desktop-input-errors";
@@ -81,6 +82,7 @@ function stageMode(value: unknown): TaskStageMode {
 
 interface CoordinationTask {
   id: string;
+  ownerWorkflowId?: string;
   broadcastId?: string;
   a2a?: { conversationId?: string; taskId?: string };
   replyToTaskId?: string;
@@ -107,7 +109,7 @@ export function coordinationRootKey(task: CoordinationTask, getTask?: (id: strin
     const current = pending.shift()!;
     if (seen.has(current.id)) continue;
     seen.add(current.id);
-    if (current.broadcastId) broadcasts.push(current.broadcastId);
+    if (current.ownerWorkflowId ?? current.broadcastId) broadcasts.push((current.ownerWorkflowId ?? current.broadcastId)!);
     if (current.a2a?.conversationId) conversations.push(current.a2a.conversationId);
     if (current.logicalContext?.workId) logicalRoots.push(current.logicalContext.workId);
     const parentIds = [current.a2a?.taskId, current.replyToTaskId, current.parentTaskId, current.logicalContext?.workId]
@@ -431,7 +433,14 @@ export function createTaskDesktopStageService(input: {
       process.stderr.write(`[native-stage-host-warm] ${error instanceof Error ? error.message : String(error)}\n`);
     });
   }
-  const activeTimingTasks = new Map<string, { taskId: string; operationId?: string; observationDetail?: string; callId?: string }>();
+  const stageTiming = new AsyncLocalStorage<{
+    taskId: string;
+    operationId?: string;
+    observationDetail?: string;
+    callId?: string;
+    target?: string;
+    routes: Map<string, string>;
+  }>();
   const driver = input.driver ?? createCuaStageDriver({
     stage: stageDeps,
     manager,
@@ -443,9 +452,11 @@ export function createTaskDesktopStageService(input: {
     // provider tokens, task text, or session identifiers. This is diagnostic
     // only; it must never affect stage control or recovery.
     onTiming: (event) => {
-      const activeTimingTask = event.stageName ? activeTimingTasks.get(event.stageName) : undefined;
+      const activeTimingTask = stageTiming.getStore();
+      const dispatch = event.phase === "input-dispatch" && /^route=([^;]+);dispatch=([^;]+)$/.exec(event.detail ?? "");
+      if (dispatch && activeTimingTask) activeTimingTask.routes.set(dispatch[1]!, dispatch[2]!);
       const observation = ["window-capture", "post-action-observation", "accessibility-read"].includes(event.phase);
-      const detail = [event.detail, observation ? activeTimingTask?.observationDetail : undefined].filter(Boolean).join(";");
+      const detail = [event.detail, activeTimingTask?.target, observation ? activeTimingTask?.observationDetail : undefined].filter(Boolean).join(";");
       process.stderr.write(`[stage-timing] ${JSON.stringify({ ...event, ...(detail ? { detail } : {}),
         ...(activeTimingTask ? { taskId: activeTimingTask.taskId } : {}),
         ...(activeTimingTask?.callId ? { callId: activeTimingTask.callId } : {}),
@@ -536,17 +547,6 @@ export function createTaskDesktopStageService(input: {
     try { input.store.recordStageTiming(taskId, correlateStageTiming(event, callId)); } catch { /* telemetry must not alter control flow */ }
   }
 
-  async function withActiveTimingTask<T>(stageName: string, taskId: string, operationId: string | undefined, run: () => Promise<T>,
-    observationDetail?: string): Promise<T> {
-    const prior = activeTimingTasks.get(stageName);
-    activeTimingTasks.set(stageName, { taskId, operationId, observationDetail, callId: currentStageCallId() });
-    try { return await run(); }
-    finally {
-      if (prior === undefined) activeTimingTasks.delete(stageName);
-      else activeTimingTasks.set(stageName, prior);
-    }
-  }
-
   async function timedStagePhase<T>(taskId: string, phase: Exclude<StageTimingPhase, "queue_wait">,
     operationId: string | undefined, run: () => Promise<T>, detail?: string): Promise<T> {
     const startedMs = Date.now();
@@ -590,7 +590,8 @@ export function createTaskDesktopStageService(input: {
       const dequeuedMs = Date.now();
       recordStageTiming(taskId, { phase: "queue_wait", startedAt: new Date(requestedMs).toISOString(), endedAt: new Date(dequeuedMs).toISOString(),
         durationMs: performance.now() - requestedTick, status: "ok", operationId });
-      return withActiveTimingTask(timingStageName, taskId, operationId, () => timedStagePhase(taskId, phase, operationId, run), observationDetail);
+      return stageTiming.run({ taskId, operationId, observationDetail, callId: currentStageCallId(), routes: new Map() },
+        () => timedStagePhase(taskId, phase, operationId, run, `stage=${timingStageName}`));
     });
   }
 
@@ -993,6 +994,12 @@ export function createTaskDesktopStageService(input: {
       || (task.delivery?.threadId && task.delivery.threadId !== identity.sessionId)) {
       throw new StageAuthorizationError("This task does not belong to the requesting agent session.");
     }
+    if (identity.sessionId.startsWith("m9r-owner-") && (task.deliveredSession !== identity.sessionId
+      || (!task.deliveredAt && !(task.delivery?.state === "sending"
+        && task.delivery.correlation === "internal-context" && task.delivery.threadId === identity.sessionId
+        && task.delivery.claimedAt)))) {
+      throw new StageAuthorizationError("This task has no active delivery claim for the requesting managed provider.");
+    }
     if (!(["approved", "not_needed"] as string[]).includes(task.approval)
       || task.resultSummary !== undefined || task.delivery?.state === "done") {
       throw new StageAuthorizationError("Only an unfinished owner-authorized or approved task can use an agent stage.");
@@ -1101,9 +1108,11 @@ export function createTaskDesktopStageService(input: {
     try { action = parseTaskStageAction(value); }
     catch (error) { throw new StageValidationError(error instanceof Error ? error.message : "Invalid stage action.", { cause: error }); }
     if (operationId !== undefined && !/^[a-zA-Z0-9._:-]{1,128}$/.test(operationId)) throw new Error("Invalid desktop-stage operation ID.");
+    const actionId = operationId ?? `stage-${randomUUID()}`;
     // Only used to route this call to its own stage's queue; run() below re-authorizes
     // at dequeue time, exactly as before this call existed.
     const authorized = authorize(token, taskId, defaultMode);
+    await input.store.recordOwnerProviderActivity?.(taskId, token, "authenticated-active");
     const streamIdentity = authorized.identity;
     // A coordination key groups app discovery, never input streams. Two agents
     // collaborating on one goal retain independent action lanes; the target fence
@@ -1178,7 +1187,7 @@ export function createTaskDesktopStageService(input: {
     }
     let dispatchStarted = false;
     const run = async () => {
-      const { identity } = authorize(token, taskId, mode);
+      const { identity, task } = authorize(token, taskId, mode);
       const name = stageName;
       if (stoppedTaskInputs.has(`${name}\0${taskId}`)) throw new DesktopInputNotDispatchedError("This task was explicitly stopped; no input was sent.");
       if (!readPolicy().controlHandles?.includes(normalizeHandle(identity.handle))) throw new Error("The owner has not enabled stage computer control for this agent.");
@@ -1261,10 +1270,10 @@ export function createTaskDesktopStageService(input: {
       const approvalLifetime = { assertReadyForInput, streamSignal, programDeadlineAt };
       let approvalGated = false;
       if (action.kind === "click" || action.kind === "double_click" || action.kind === "right_click" || action.kind === "middle_click") {
-        approvalGated = await moneyGate(name, identity, { x: action.x, y: action.y, visualFrameId: action.visualFrameId }, effectiveAction.view === "app" ? "background" : mode, approvalLifetime,
+        approvalGated = await moneyGate(taskId, name, identity, { x: action.x, y: action.y, visualFrameId: action.visualFrameId }, effectiveAction.view === "app" ? "background" : mode, approvalLifetime,
           effectiveAction.view === "popup");
       } else if (action.kind === "click_element") {
-        approvalGated = await timedStagePhase(taskId, "approval-gate", operationId, () => moneyGate(name, identity, { ref: action.ref, expectedRole: action.expectedRole, expectedLabel: action.expectedLabel }, effectiveAction.view === "app" ? "background" : mode, approvalLifetime, false, inspected), "purpose=element-approval");
+        approvalGated = await timedStagePhase(taskId, "approval-gate", operationId, () => moneyGate(taskId, name, identity, { ref: action.ref, expectedRole: action.expectedRole, expectedLabel: action.expectedLabel }, effectiveAction.view === "app" ? "background" : mode, approvalLifetime, false, inspected), "purpose=element-approval");
       }
       // The approval wait above can outlast a revocation: recheck before anything executes.
       assertReadyForInput();
@@ -1347,7 +1356,7 @@ export function createTaskDesktopStageService(input: {
             agent: identity.handle,
             provider: identity.provider,
             sessionId: identity.sessionId,
-            operationId: operationId ?? `stage-${randomUUID()}`,
+            operationId: actionId,
             target: fenceTarget,
             ...(observedRevision === undefined ? {} : { expectedMutationRevision: observedRevision }),
             ...(expectedRegionRevision === undefined ? {} : { expectedRegionRevision }),
@@ -1360,7 +1369,7 @@ export function createTaskDesktopStageService(input: {
               begun.error,
               begun.code === "stale-revision" || begun.code === "surface-unresolved" || begun.code === "already-claimed" ? "mutation-revision"
                 : begun.code === "lease-unavailable" ? "mutation-lease"
-                  : begun.code === "target-identity-conflict" ? "target-identity"
+                  : begun.code === "target-identity-conflict" ? "mutation-lease"
                     : "dispatch-gate",
             );
           }
@@ -1383,6 +1392,14 @@ export function createTaskDesktopStageService(input: {
       }
       const windowSurfaceId = selected && inspected.anchor
         ? desktopWindowMutationTarget({ ...selected, processGeneration: inspected.anchor.processGeneration }).surfaceId : undefined;
+      const workflowResourceId = mutationSurfaceId ?? windowSurfaceId;
+      if (task.ownerWorkflowId && workflowResourceId) {
+        // Persist the exact generation-bound resource on this assignment once.
+        // Dispatch exclusivity remains enforced by the mutation fence below.
+        await input.store.recordOwnerWorkflowResource(taskId, workflowResourceId).catch(() => false);
+      }
+      const actionTiming = stageTiming.getStore();
+      if (actionTiming) actionTiming.target = `surface=${windowSurfaceId ?? "desktop"};scope=${effectiveAction.view ?? mode}`;
       const withMutationRevision = (value: unknown): unknown => mutationRevision === undefined && !windowSurfaceId
         ? value
         : { ...(value && typeof value === "object" ? value : { result: value }),
@@ -1421,8 +1438,13 @@ export function createTaskDesktopStageService(input: {
       try {
         assertProgramDeadline();
         if (windowSurfaceId && mutating && !["cursor", "focus", "window_frame", "window_state", "snap", "system_control", "clipboard_read", "clipboard_write"].includes(action.kind)) {
-          const writer = input.beginWindowWrite?.(identity, taskId, windowSurfaceId);
-          if (writer && !writer.ok) throw new DesktopInputNotDispatchedError(writer.error, "dispatch-gate");
+          // An exact attachment is already queued by window generation above. The
+          // broker grants that queued action the window for this dispatch only.
+          // The manual board handoff still governs non-workflow and unbound actions.
+          const automaticWriter = Boolean(task.ownerWorkflowId && attachment && queueName === windowSurfaceId && fenceTransaction
+            && effectiveAction.view === "app");
+          const writer = automaticWriter ? undefined : input.beginWindowWrite?.(identity, taskId, windowSurfaceId);
+          if (writer && !writer.ok) throw new DesktopInputNotDispatchedError(writer.error, "mutation-lease");
           finishWindowWrite = writer?.finish;
         }
         dispatchStarted = mutating;
@@ -1450,6 +1472,14 @@ export function createTaskDesktopStageService(input: {
         }
         const proof = result !== null && typeof result === "object" ? result as Record<string, unknown> : undefined;
         const actionOutcome = proof?.outcome && typeof proof.outcome === "object" ? proof.outcome as Record<string, unknown> : undefined;
+        const routes = [...(actionTiming?.routes ?? [])].map(([route, dispatch]) => `${route}:${dispatch}`).join(",");
+        if (actionOutcome) {
+          const at = new Date().toISOString();
+          recordStageTiming(taskId, {
+            phase: "action", operationId: actionId, stageName: name, startedAt: at, endedAt: at, durationMs: 0, status: "ok",
+            detail: `kind=${effectiveAction.kind};${actionTiming?.target};routes=${routes || actionOutcome.route || "unspecified"};effect=${String(actionOutcome.status)}`,
+          }, actionTiming?.callId);
+        }
         if (mode === "owner-preview" && selected && attachment && windowsBeforeInvoke && actionOutcome?.uiaMechanism === "invoke-pattern") {
           const previousIds = new Set(windowsBeforeInvoke.map((window) => window.windowId));
           let newWindows: Awaited<ReturnType<typeof manager.listOwnedWindowsForProcess>> = [];
@@ -1559,7 +1589,7 @@ export function createTaskDesktopStageService(input: {
     const outcome = await inInputStream(streamIdentity, taskId, "action", (context) => {
       streamSignal = context.signal;
       const observationDetail = `parent=${action.observationParent ?? action.kind}${action.observationReason ? `;request-reason=${action.observationReason}` : ""}`;
-      return enqueueTimedStage(queueName, taskId, "action", operationId, guardedRun, stageName, observationDetail);
+      return enqueueTimedStage(queueName, taskId, "action", actionId, guardedRun, stageName, observationDetail);
     }, { stageName, ...(attachment ? { windowKey: queueName } : {}), ...(operationId ? { operationId } : {}) });
     return outcome;
   }
@@ -1570,7 +1600,7 @@ export function createTaskDesktopStageService(input: {
    * The signal is the control's readable label. A control with no label (icons, thumbnails, canvases)
    * carries no money signal, so it is not held; holding every one stalled ordinary media and app work.
    */
-  async function moneyGate(name: string, identity: { handle: string; sessionId: string; provider: string },
+  async function moneyGate(taskId: string, name: string, identity: { handle: string; sessionId: string; provider: string },
     clickTarget: { x: number; y: number; visualFrameId?: string } | { ref: string; expectedRole?: string; expectedLabel?: string }, mode: TaskStageMode,
     lifetime: { assertReadyForInput: () => void; streamSignal?: AbortSignal; programDeadlineAt?: number },
     popupTargeted = false, inspected?: Awaited<ReturnType<typeof manager.inspectStage>>): Promise<boolean> {
@@ -1592,7 +1622,7 @@ export function createTaskDesktopStageService(input: {
     if (!gate.hold) return false;
     const approvals = input.approvals?.();
     const target = gate.label ? `“${gate.label}”` : "the unlabeled control in the exact current visual observation";
-    if (!approvals) throw new DesktopInputNotDispatchedError(`This click targets ${target}, which requires owner review, and this broker has no owner approval route attached; no input was sent.`);
+    if (!approvals) throw new DesktopInputNotDispatchedError(`This click targets ${target}, which requires owner review, and this broker has no owner approval route attached; no input was sent.`, "foreground-approval");
     const { assertReadyForInput, streamSignal, programDeadlineAt } = lifetime;
     assertReadyForInput();
     const waiting = new AbortController();
@@ -1613,6 +1643,7 @@ export function createTaskDesktopStageService(input: {
     try {
       // Release the window even if an injected approval route ignores the abort signal.
       const approved = await Promise.race([canceled, approvals.requestApproval({
+        taskId,
         agent: normalizeHandle(identity.handle),
         provider: identity.provider,
         sessionId: identity.sessionId,
@@ -1624,7 +1655,7 @@ export function createTaskDesktopStageService(input: {
       })]);
       waiting.signal.throwIfAborted();
       assertReadyForInput();
-      if (!approved) throw new DesktopInputNotDispatchedError(`The owner did not approve clicking ${target}; the action was not sent. Ask them to approve it in the pill, then try again.`);
+      if (!approved) throw new DesktopInputNotDispatchedError(`The owner did not approve clicking ${target}; the action was not sent. Ask them to approve it in the pill, then try again.`, "foreground-approval");
       return true;
     } finally {
       clearInterval(authorizationPoll);
@@ -1646,6 +1677,7 @@ export function createTaskDesktopStageService(input: {
     // Only used to route this call to its own stage's queue; run() below re-authorizes
     // at dequeue time, exactly as before this call existed.
     const initial = authorize(token, taskId, mode);
+    await input.store.recordOwnerProviderActivity?.(taskId, token, "authenticated-active");
     if (manager.list().find((stage) => stage.name === initial.name)?.fencedBinding && !input.mutationFence) {
       throw new DesktopInputNotDispatchedError("This app target requires the owner broker's mutation fence; no launch or focus action was sent.", "dispatch-gate");
     }

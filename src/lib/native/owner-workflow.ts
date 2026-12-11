@@ -3,10 +3,16 @@ import type { Task } from "./inbox-core";
 export interface OwnerWorkflow {
   id: string;
   requestId: string;
+  /** Stable retry fingerprint retained when old settled workflow bodies are compacted. */
+  requestFingerprint?: string;
+  archived?: boolean;
   scope: string;
   goal: string;
   lead: string;
+  execution?: "parallel" | "ordered";
   branches: { taskId: string; agent: string }[];
+  /** Durable work graph. `branches` remains the legacy/root assignment view. */
+  steps?: OwnerWorkflowStep[];
   state: "collecting" | "synthesizing" | "complete" | "incomplete" | "canceled";
   createdAt: string;
   synthesisClaim?: string;
@@ -14,28 +20,90 @@ export interface OwnerWorkflow {
   finishedAt?: string;
   offered: Record<string, string[]>;
   reviewed: Record<string, "complete" | "gap">;
+  acknowledged?: Record<string, string[]>;
+}
+
+export interface OwnerWorkflowStep {
+  /** Stable assignment identity; currently the durable task ID. */
+  stepId: string;
+  taskId: string;
+  agent: string;
+  /** A step is ready only after each dependency has a completed evidence receipt. */
+  dependsOn: string[];
+  /** Filled from exact broker resource claims as work touches shared surfaces. */
+  resourceKeys: string[];
+  kind: "owner-assignment" | "peer-handoff";
+}
+
+export function ownerWorkflowSteps(workflow: OwnerWorkflow): OwnerWorkflowStep[] {
+  if (workflow.steps?.length) return workflow.steps;
+  let previous: string | undefined;
+  return workflow.branches.map((branch) => {
+    const step: OwnerWorkflowStep = {
+      stepId: branch.taskId,
+      taskId: branch.taskId,
+      agent: branch.agent,
+      dependsOn: workflow.execution === "ordered" && previous ? [previous] : [],
+      resourceKeys: [],
+      kind: "owner-assignment",
+    };
+    previous = branch.taskId;
+    return step;
+  });
+}
+
+/** Infer collaboration from shared resources, dependencies, and agent assignments, not recipient count. */
+export function ownerWorkflowExecution(text: string, agents: readonly string[] = []): OwnerWorkflow["execution"] {
+  const clauses = text.replace(/[’]/g, "'").toLowerCase();
+  if (/\b(?:answer|reply|report|work) separately\b|\b(?:do not|don't|without) (?:collaborate|coordinate|consult|contact|share with)\b/.test(clauses)) return undefined;
+  const mentions = agents.map((agent) => {
+    const normalized = agent.replace(/^@/, "").trim().toLowerCase();
+    const escaped = normalized.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    const match = escaped ? new RegExp(`(?:^|[^\\w])@?${escaped}(?=$|[^\\w])`).exec(clauses) : null;
+    const tokenOffset = match?.[0].toLowerCase().lastIndexOf(normalized) ?? -1;
+    return match && tokenOffset >= 0 ? { agent: normalized, index: match.index + tokenOffset } : undefined;
+  }).filter((entry): entry is { agent: string; index: number } => Boolean(entry))
+    .sort((a, b) => a.index - b.index);
+  const betweenAgents = mentions.length > 1 ? clauses.slice(mentions[0]!.index, mentions[1]!.index) : "";
+  const hasAction = /\b(?:calculate|compute|open|launch|read|write|edit|append|type|update|add|change|fill|review|solve|research|investigate|verify|check|create|prepare|save|send|hand off|pass|share)\b/.test(clauses);
+  const dependency = /\b(?:after|once|when|before|until|then|next|following|wait for|take turns|one at a time|in turn|hand off|hand over|pass (?:it|that|the result) to|tell)\b/;
+  if (/\b(?:take turns|one at a time|in turn|wait (?:for|until)|after [^.!?;]{1,120}\b(?:finishes|completes|tells you|is done)|once [^.!?;]{1,120}\b(?:finishes|completes|is done))\b/.test(clauses)
+    || (mentions.length > 1 && hasAction && dependency.test(betweenAgents))
+    || /\b(?:the same|a shared|the shared)\s+(?:open\s+)?(?:note|document|file|sheet|window|tab|canvas|editor|presentation|spreadsheet|workspace|report|plan|diagram|deck)\b/.test(clauses)
+      && /\b(?:write|edit|append|type|update|add|change|fill|review|save|present)\b/.test(clauses)) return "ordered";
+  if (/\b(?:work|research|investigate|build|write|prepare|review|solve) together\b|\b(?:collaborate|coordinate) (?:with|on|to)\b|\b(?:combine|reconcile|merge) (?:your|the|both) (?:findings|results|reports|answers|work)\b|\bshared (?:task|demo|deliverable|result)\b/.test(clauses)) return "parallel";
+  return undefined;
 }
 
 export interface OwnerWorkflowEvidence {
   taskId: string;
   agent: string;
-  state: "complete" | "gap";
+  state: "complete" | "reported" | "gap";
   text: string;
 }
 
-export function isOwnerWorkflowBranch(task: Pick<Task, "idempotencyKey"> | undefined): boolean {
-  return task?.idempotencyKey?.startsWith("owner-workflow:") === true;
+export function isOwnerWorkflowBranch(task: Pick<Task, "idempotencyKey" | "ownerWorkflowId" | "origin"> | undefined): boolean {
+  return Boolean(task && (task.ownerWorkflowId && task.origin === "human_typed"
+    || task.idempotencyKey?.startsWith("owner-workflow:")));
+}
+
+export function isOwnerWorkflowTask(task: Pick<Task, "ownerWorkflowId"> | undefined): boolean {
+  return Boolean(task?.ownerWorkflowId);
 }
 
 export function workflowEvidence(workflow: OwnerWorkflow, tasks: readonly Task[]): OwnerWorkflowEvidence[] {
-  return workflow.branches.flatMap<OwnerWorkflowEvidence>(({ taskId, agent }) => {
+  return ownerWorkflowSteps(workflow).flatMap<OwnerWorkflowEvidence>(({ taskId, agent }) => {
     const task = tasks.find((item) => item.id === taskId);
-    if (task?.receipt?.state === "completed" && task.completion?.status === "completed" && task.resultSummary) {
-      if (workflow.reviewed[taskId] === "complete") {
-        return [{ taskId, agent, state: "complete", text: task.resultSummary.slice(0, 4_000) }];
+    if (task?.receipt?.state === "completed") {
+      if (task.completion?.status === "completed" && task.resultSummary) {
+        if (workflow.reviewed[taskId] === "complete") {
+          return [{ taskId, agent, state: "complete", text: task.resultSummary.slice(0, 4_000) }];
+        }
+        return workflow.reviewed[taskId] === "gap"
+          ? [{ taskId, agent, state: "gap", text: "The branch report could not be verified." }]
+          : [{ taskId, agent, state: "reported", text: task.resultSummary.slice(0, 4_000) }];
       }
-      return workflow.reviewed[taskId] === "gap"
-        ? [{ taskId, agent, state: "gap", text: "The branch report could not be verified." }] : [];
+      return [{ taskId, agent, state: "gap", text: (task.completion?.summary || task.resultSummary || "The completed task has no verified completion report.").slice(0, 1_000) }];
     }
     const stopped = !task || task.retiredAt || task.completion?.status === "incomplete"
       || ["paused", "canceled", "failed", "uncertain"].includes(task.receipt?.state ?? "")

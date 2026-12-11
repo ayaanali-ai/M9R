@@ -1111,17 +1111,22 @@ class OpenCodeManagedProviderConnection extends ManagedProviderConnectionBase {
     let answer = "";
     let completed = false;
     let failure: string | undefined;
-    let requestSubmitted = false;
     try {
-      const response = runtime.prompt(task.prompt, { onRequestSubmitted: () => { requestSubmitted = true; } });
+      let notifySubmitted!: () => void;
+      const submitted = new Promise<"submitted">((resolve) => { notifySubmitted = () => resolve("submitted"); });
+      const response = runtime.prompt(task.prompt, { onRequestSubmitted: notifySubmitted });
       const iterator = response[Symbol.asyncIterator]();
-      let next = await iterator.next();
+      const first = iterator.next();
+      const initial = await Promise.race([submitted, first]);
+      if (initial === "submitted") yield { kind: "submitted" };
+      let next = initial === "submitted" ? await first : initial;
+      let accepted = false;
       while (!next.done) {
-        if (requestSubmitted) {
-          requestSubmitted = false;
+        const event = next.value;
+        if (!accepted && ["provider.reply_text", "provider.activity", "provider.completed"].includes(event.type)) {
+          accepted = true;
           yield { kind: "accepted" };
         }
-        const event = next.value;
         if (event.type === "provider.reply_text" && typeof event.payload.text === "string") {
           answer += event.payload.text;
           yield { kind: "text", text: event.payload.text, delta: true };
@@ -1134,9 +1139,6 @@ class OpenCodeManagedProviderConnection extends ManagedProviderConnectionBase {
           completed = true;
         }
         next = await iterator.next();
-      }
-      if (requestSubmitted) {
-        yield { kind: "accepted" };
       }
     } catch (error) {
       failure = error instanceof Error ? error.message : String(error);

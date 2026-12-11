@@ -315,7 +315,7 @@ export const computerUseResultSchema = z.object({
   deliveryReceipt: z.object({
     delivery: z.enum(["delivered", "not-delivered", "uncertain"]),
     verification: z.enum(["verified", "unverified"]),
-    retry: z.enum(["never", "same-operation-id", "refresh-target", "new-operation-id"]),
+    retry: z.enum(["never", "wait", "same-operation-id", "refresh-target", "new-operation-id"]),
   }).strict().optional(),
   operationReceipt: z.object({
     status: z.enum(["in_progress", "applied", "uncertain"]),
@@ -344,7 +344,7 @@ export const computerUseResultSchema = z.object({
   error: z.object({
     code: z.string().min(1).max(128),
     message: z.string().min(1).max(2_000),
-    retry: z.enum(["never", "same-operation-id", "refresh-target", "new-operation-id"]),
+    retry: z.enum(["never", "wait", "same-operation-id", "refresh-target", "new-operation-id"]),
   }).strict().optional(),
   batchOutcome: z.object({
     status: z.enum(["complete", "partial"]),

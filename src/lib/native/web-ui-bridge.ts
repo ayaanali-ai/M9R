@@ -1,3 +1,5 @@
+import { ownerWorkflowExecution } from "./owner-workflow";
+
 /**
  * The message contract between the local web broker and the extension's in-page pill, plus the plain-words narration of
  * every browser action (design: M9R_WEB_WORKSPACE_DESIGN_2026-09-24.md, owner decisions 2026-09-24).
@@ -446,12 +448,12 @@ export interface SessionsPort {
   deliver(handle: string, text: string, taskId?: string, broadcastId?: string): Promise<{ ok: true; mode: "sent" | "interrupted" | "started" | "restarted-worker" } | { ok: false; error: string }> | { ok: true; mode: "sent" | "interrupted" | "started" | "restarted-worker" } | { ok: false; error: string };
   deliverOwnerTurn?(input: { handle: string; text: string; intent: "work" | "steer"; requestId: string;
     broadcastId?: string; broadcastRecipients?: readonly string[]; expectedTaskId?: string }): Promise<OwnerTurnDelivery> | OwnerTurnDelivery;
-  deliverOwnerWorkflow?(input: { agents: string[]; text: string; requestId: string }): Promise<void>;
+  deliverOwnerWorkflow?(input: { agents: string[]; text: string; requestId: string; execution?: "parallel" | "ordered" }): Promise<void>;
   ownerWorkflowAnswers?(): UiThreadEntry[];
   hasSharedOwnerWorkflow?(agents: readonly string[], taskId?: string): boolean;
-  cancelSharedOwnerWorkflow?(agents: readonly string[], taskId?: string): Promise<readonly string[]>;
+  cancelSharedOwnerWorkflow?(agents: readonly string[], taskId?: string): Promise<readonly string[] | { agents: readonly string[]; taskIds: readonly string[] }>;
   ownerTaskStatus?(handle: string): string;
-  cancelOwnerTurn?(handle: string, expectedTaskId?: string): boolean;
+  cancelOwnerTurn?(handle: string, expectedTaskId?: string): boolean | { ok: boolean; taskIds?: readonly string[] };
   hasOwnerTurnRequest?(requestId: string): boolean;
   /** Pause one active provider turn without closing M9R task state. */
   stop(handle: string, expectedTaskId?: string): boolean | Promise<boolean>;
@@ -472,7 +474,7 @@ export type SessionEvent =
   | { kind: "state"; handle: string; status?: SessionStatus; doing?: string };
 
 export interface BrokerPort {
-  pendingApprovals(): Array<{ id: string; actor: string; action: string; tab?: string; selector?: string; targetLabel?: string; origin?: string }>;
+  pendingApprovals(): Array<{ id: string; actor: string; taskId?: string; action: string; tab?: string; selector?: string; targetLabel?: string; origin?: string }>;
   decideApproval(id: string, decision: "approve" | "deny"): boolean;
   /** URLs the owner typed to an agent become pages an agent may open directly. */
   noteOwnerUrls?(text: string): void;
@@ -930,7 +932,7 @@ export function createWebUiBridge(options: { ownerWorkMode?: () => OwnerWorkMode
       const handle = exactStopHandle;
       const taskId = exactStop[2]!.toUpperCase();
       push({ kind: "say", agent: "you", provider: "you", to: handle, text: message.text });
-      const approvalIds = (broker?.pendingApprovals() ?? []).filter((p) => p.actor === handle).map((p) => p.id);
+      const approvalIds = (broker?.pendingApprovals() ?? []).filter((p) => p.taskId === taskId).map((p) => p.id);
       const reportPause = (paused: boolean) => {
         if (!paused) {
           system(`Pause did not apply because ${taskId} is no longer the active owner work item for @${handle}.`, handle);
@@ -960,13 +962,15 @@ export function createWebUiBridge(options: { ownerWorkMode?: () => OwnerWorkMode
       // clearly aimed at a different, named agent.
       const handles = control.handle ? [control.handle] : !everyone && selected.length ? selected : [];
       if (control.kind === "pause") {
-        for (const p of broker?.pendingApprovals() ?? []) if (!handles.length || handles.includes(p.actor)) broker?.decideApproval(p.id, "deny");
         if (handles.length) {
           for (const handle of handles) {
+            const activeTaskId = sessions?.snapshot().find((item) => item.handle === handle)?.activeTaskId;
+            for (const p of broker?.pendingApprovals() ?? []) if (activeTaskId && p.taskId === activeTaskId) broker?.decideApproval(p.id, "deny");
             sessions?.stop(handle);
             system(`Paused @${handle}. M9R task state is kept; send the next instruction to redirect or continue.`, handle);
           }
         } else {
+          for (const p of broker?.pendingApprovals() ?? []) broker?.decideApproval(p.id, "deny");
           if (sessions?.pauseAll) sessions.pauseAll();
           else sessions?.stopAll();
           system(`Paused ${known.join(", ")} and withdrew anything waiting for approval. M9R task state is kept; message an agent to redirect or continue.`);
@@ -996,7 +1000,8 @@ export function createWebUiBridge(options: { ownerWorkMode?: () => OwnerWorkMode
       if (unknown.length) { system(`There is no agent called @${unknown[0]} here.`); return; }
       if (named.length && !everyone) {
         for (const handle of named) {
-          for (const p of broker?.pendingApprovals() ?? []) if (p.actor === handle) broker?.decideApproval(p.id, "deny");
+          const activeTaskId = sessions?.snapshot().find((item) => item.handle === handle)?.activeTaskId;
+          for (const p of broker?.pendingApprovals() ?? []) if (activeTaskId && p.taskId === activeTaskId) broker?.decideApproval(p.id, "deny");
           sessions?.stop(handle);
           system(`Paused @${handle}. M9R task state is kept; send the next instruction to redirect or continue.`, handle);
         }
@@ -1046,19 +1051,25 @@ export function createWebUiBridge(options: { ownerWorkMode?: () => OwnerWorkMode
       return;
     }
     if (cancel && sessions?.cancelOwnerTurn) {
-      if (sessions.cancelSharedOwnerWorkflow && (targets.length > 1 || !cancel[1])
-        && sessions.hasSharedOwnerWorkflow?.(targets, cancel[1]?.toUpperCase())) {
+      if (sessions.cancelSharedOwnerWorkflow && sessions.hasSharedOwnerWorkflow?.(targets, cancel[1]?.toUpperCase())) {
         void sessions.cancelSharedOwnerWorkflow(targets, cancel[1]?.toUpperCase()).then((canceled) => {
-          if (!canceled.length) { system("The shared request has already settled."); return; }
-          for (const approval of broker?.pendingApprovals() ?? []) if (canceled.includes(approval.actor)) broker?.decideApproval(approval.id, "deny");
+          const receipt = Array.isArray(canceled) ? undefined : canceled as { agents: readonly string[]; taskIds: readonly string[] };
+          const taskIds = receipt?.taskIds ?? [];
+          const canceledAgents = receipt?.agents ?? canceled as readonly string[];
+          if (!canceledAgents.length) { system("The shared request has already settled."); return; }
+          const taskIdSet = new Set(taskIds);
+          for (const approval of broker?.pendingApprovals() ?? []) if (approval.taskId && taskIdSet.has(approval.taskId)) broker?.decideApproval(approval.id, "deny");
           system("Canceled the shared request. An action already underway may need verification.");
         }).catch(() => system("M9R could not cancel the request."));
         return;
       }
       for (const handle of targets) {
         const taskId = cancel[1]?.toUpperCase();
-        if (sessions.cancelOwnerTurn(handle, taskId)) {
-          for (const p of broker?.pendingApprovals() ?? []) if (p.actor === handle) broker?.decideApproval(p.id, "deny");
+        const canceled = sessions.cancelOwnerTurn(handle, taskId);
+        const canceledOk = typeof canceled === "boolean" ? canceled : canceled.ok;
+        if (canceledOk) {
+          const taskIds = new Set(typeof canceled === "boolean" ? [] : canceled.taskIds ?? []);
+          for (const p of broker?.pendingApprovals() ?? []) if (p.taskId && taskIds.has(p.taskId)) broker?.decideApproval(p.id, "deny");
           system(`Canceled @${handle}'s work item. An action already underway may need verification.`, handle);
         } else system(taskId ? `@${handle} has no active or paused owner work matching ${taskId}.`
           : `@${handle} has no active or paused owner work to cancel.`, handle);
@@ -1067,17 +1078,19 @@ export function createWebUiBridge(options: { ownerWorkMode?: () => OwnerWorkMode
     }
     if (!sessions?.deliverOwnerTurn || intent === "work" || intent === "steer") broker?.noteOwnerUrls?.(message.text);
     if (everyone) system(`Sent to ${targets.join(", ")}`);
-    if (targets.length > 1 && intent !== "steer" && sessions?.deliverOwnerWorkflow) {
-      void sessions.deliverOwnerWorkflow({ agents: targets, text: composeAgentMessage(message.text, message.context, targets, targets[0]!, known),
-        requestId: message.requestId ?? newId() }).then(() => system(`Shared request recorded for ${targets.join(", ")}.`))
-        .catch(() => system("M9R could not record the shared request."));
+    const requestId = message.requestId ?? newId();
+    const execution = intent === "work" && targets.length > 1 ? ownerWorkflowExecution(message.text, targets) : undefined;
+    if (execution && sessions?.deliverOwnerWorkflow) {
+      void sessions.deliverOwnerWorkflow({
+        agents: targets,
+        text: composeAgentMessage(message.text, message.context, targets, targets[0]!, known),
+        requestId, execution,
+      }).catch(() => system("M9R could not start the shared work."));
       return;
     }
-    // One owner message addressing several agents creates one task per recipient; tag them all with
-    // the same broadcastId so a later teammate delegation recognizes a recipient already has this
-    // same request in flight, instead of queuing a second, independent task for it.
-    const broadcastId = targets.length > 1 ? randomUUID() : undefined;
-    const requestId = message.requestId ?? newId();
+    // Recipient selection controls delivery. Shared-work intent needs its own
+    // signal before the managed owner should create a workflow.
+    const broadcastId = !sessions?.deliverOwnerTurn && targets.length > 1 ? requestId : undefined;
     for (const handle of targets) {
       const text = composeAgentMessage(message.text, message.context, targets, handle, known);
       if (sessions?.deliverOwnerTurn) {
@@ -1132,7 +1145,10 @@ export function createWebUiBridge(options: { ownerWorkMode?: () => OwnerWorkMode
       }
       case "ui-stop":
         if (!sessions?.handles().includes(message.agent)) { system(`There is no agent called @${message.agent} to stop.`); return true; }
-        for (const p of broker?.pendingApprovals() ?? []) if (p.actor === message.agent) broker?.decideApproval(p.id, "deny");
+        {
+          const activeTaskId = sessions.snapshot().find((item) => item.handle === message.agent)?.activeTaskId;
+          for (const p of broker?.pendingApprovals() ?? []) if (activeTaskId && p.taskId === activeTaskId) broker?.decideApproval(p.id, "deny");
+        }
         sessions.stop(message.agent);
         doing.delete(message.agent);
         blocked.delete(message.agent);

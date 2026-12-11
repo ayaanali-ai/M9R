@@ -613,6 +613,8 @@ pub fn window_structure(value: &Value) -> Result<Value, String> {
         .and_then(Value::as_u64)
         .unwrap_or(MAX_DESKTOP_STRUCTURE_DEPTH as u64)
         .clamp(0, MAX_DESKTOP_STRUCTURE_DEPTH as u64) as usize;
+    let max_duration = value.get("maxDurationMs").and_then(Value::as_u64)
+        .filter(|millis| (10..=5_000).contains(millis)).map(std::time::Duration::from_millis);
     let rooted = value.get("root").is_some();
     let identity_only = value.get("identityOnly").and_then(Value::as_bool).unwrap_or(false);
     if identity_only && (!rooted || max_elements != 1 || max_depth != 0) {
@@ -675,8 +677,10 @@ pub fn window_structure(value: &Value) -> Result<Value, String> {
     }
     let mut elements = Vec::with_capacity(max_elements);
     let mut truncated = false;
+    let mut budget_exceeded = false;
     let mut next_ref = 0usize;
     let mut remaining_visits = rooted.then_some(512usize);
+    let traversal_started = std::time::Instant::now();
     walk_window_element(
         &walker,
         &cache_request,
@@ -690,6 +694,9 @@ pub fn window_structure(value: &Value) -> Result<Value, String> {
         &mut path,
         snapshot_id,
         &mut remaining_visits,
+        traversal_started,
+        max_duration,
+        &mut budget_exceeded,
     );
     Ok(json!({
         "scope": "window",
@@ -698,6 +705,7 @@ pub fn window_structure(value: &Value) -> Result<Value, String> {
         "status": if truncated { "partial" } else { "complete" },
         "elements": elements,
         "truncated": truncated,
+        "budgetExceeded": budget_exceeded,
     }))
 }
 
@@ -714,7 +722,15 @@ fn walk_window_element(
     path: &mut Vec<usize>,
     snapshot_id: &str,
     remaining_visits: &mut Option<usize>,
+    traversal_started: std::time::Instant,
+    max_duration: Option<std::time::Duration>,
+    budget_exceeded: &mut bool,
 ) {
+    if max_duration.is_some_and(|budget| traversal_started.elapsed() >= budget) {
+        *truncated = true;
+        *budget_exceeded = true;
+        return;
+    }
     if elements.len() >= max_elements || *remaining_visits == Some(0) {
         *truncated = true;
         return;
@@ -847,6 +863,12 @@ fn walk_window_element(
             if emitted { elements[own_index]["childrenTruncated"] = json!(true); }
             return;
         }
+        if max_duration.is_some_and(|budget| traversal_started.elapsed() >= budget) {
+            *truncated = true;
+            *budget_exceeded = true;
+            if emitted { elements[own_index]["childrenTruncated"] = json!(true); }
+            return;
+        }
         path.push(child_index);
         walk_window_element(
             walker,
@@ -861,6 +883,9 @@ fn walk_window_element(
             path,
             snapshot_id,
             remaining_visits,
+            traversal_started,
+            max_duration,
+            budget_exceeded,
         );
         path.pop();
         child_index += 1;

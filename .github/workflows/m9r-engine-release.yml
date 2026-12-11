@@ -13,6 +13,23 @@ jobs:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Validate stable release source
+        id: release
+        shell: pwsh
+        run: |
+          $tag = [regex]::Match($env:GITHUB_REF_NAME, '^m9r-engine-v(?<version>[0-9]+\.[0-9]+\.[0-9]+)$')
+          if (-not $tag.Success) { throw "Refusing non-stable engine release tag: $env:GITHUB_REF_NAME" }
+          $trunk = (Get-Content -LiteralPath ./scripts/trunk-branch.txt -Raw).Trim()
+          if (-not $trunk) { throw 'The designated desktop trunk is empty.' }
+          git check-ref-format "refs/heads/$trunk"
+          if ($LASTEXITCODE -ne 0) { throw 'The designated desktop trunk is not a valid Git branch name.' }
+          $commit = git rev-parse --verify 'HEAD^{commit}'
+          if ($LASTEXITCODE -ne 0) { throw 'Unable to resolve the checked-out release commit.' }
+          git merge-base --is-ancestor $commit "refs/remotes/origin/$trunk"
+          if ($LASTEXITCODE -ne 0) { throw 'Release source must be a commit on the designated remote desktop trunk.' }
+          "version=$($tag.Groups['version'].Value)" >> $env:GITHUB_OUTPUT
       - uses: actions/setup-node@v4
         with:
           node-version: 22
@@ -25,19 +42,19 @@ jobs:
       - run: npm run build:engine
       - run: node --test ./scripts/install-m9r.test.mjs
       - name: Package standalone installer assets
+        env:
+          M9R_RELEASE_VERSION: ${{ steps.release.outputs.version }}
         shell: pwsh
-        run: ./scripts/package-engine-release.ps1 -OutputDirectory "$env:RUNNER_TEMP/m9r-release"
+        run: ./scripts/package-engine-release.ps1 -OutputDirectory "$env:RUNNER_TEMP/m9r-release" -Version $env:M9R_RELEASE_VERSION
       - name: Sign update manifest
         env:
           M9R_UPDATE_SIGNING_PRIVATE_KEY_BASE64: ${{ secrets.M9R_UPDATE_SIGNING_PRIVATE_KEY_BASE64 }}
+          M9R_RELEASE_VERSION: ${{ steps.release.outputs.version }}
         shell: pwsh
         run: |
-          $tag = [regex]::Match($env:GITHUB_REF_NAME, '^m9r-engine-v(?<version>\d+\.\d+\.\d+)$')
-          if (-not $tag.Success) { throw "Refusing to sign a non-stable engine release tag: $env:GITHUB_REF_NAME" }
           if ([string]::IsNullOrWhiteSpace($env:M9R_UPDATE_SIGNING_PRIVATE_KEY_BASE64)) {
             throw 'Required Actions secret M9R_UPDATE_SIGNING_PRIVATE_KEY_BASE64 is not configured; refusing to publish an unsigned update manifest.'
           }
-          $version = $tag.Groups['version'].Value
           $keyPath = Join-Path $env:RUNNER_TEMP ("m9r-update-signing-" + [guid]::NewGuid().ToString('N') + '.pem')
           try {
             try { $keyBytes = [Convert]::FromBase64String($env:M9R_UPDATE_SIGNING_PRIVATE_KEY_BASE64) }
@@ -46,7 +63,7 @@ jobs:
             [IO.File]::WriteAllBytes($keyPath, $keyBytes)
             [Array]::Clear($keyBytes, 0, $keyBytes.Length)
             Remove-Item Env:M9R_UPDATE_SIGNING_PRIVATE_KEY_BASE64 -ErrorAction SilentlyContinue
-            node ./scripts/sign-update-manifest.mjs --version $version --zip "$env:RUNNER_TEMP/m9r-release/m9r-engine-windows-x64.zip" --key $keyPath --public-key ./release-assets/update-public-key.pem
+            node ./scripts/sign-update-manifest.mjs --version $env:M9R_RELEASE_VERSION --zip "$env:RUNNER_TEMP/m9r-release/m9r-engine-windows-x64.zip" --key $keyPath --public-key ./release-assets/update-public-key.pem
             if ($LASTEXITCODE -ne 0) { throw 'Update manifest signing failed.' }
             foreach ($asset in @('m9r-update-manifest.json', 'm9r-update-manifest.json.sig')) {
               if (-not (Test-Path -LiteralPath (Join-Path "$env:RUNNER_TEMP/m9r-release" $asset) -PathType Leaf)) {

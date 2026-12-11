@@ -85,6 +85,7 @@ export type ManagedProviderModelApply =
   | { readonly ok: false; readonly applies: "next-restart"; readonly error: string };
 
 export type ManagedProviderEvent =
+  | { readonly kind: "submitted" }
   /** The provider transport has accepted the prompt for this connection. */
   | { readonly kind: "accepted" }
   | { readonly kind: "status"; readonly status: ManagedProviderStatus; readonly doing?: string }
