@@ -118,12 +118,17 @@ function safeId(prefix: string, value: string): string {
   return `${prefix}-${createHash("sha256").update(value).digest("hex").slice(0, 24)}`;
 }
 
-/** Resolve only a delivered owner broadcast shared by both named participants.
+/** Resolve only an owner broadcast assigned to this exact provider session.
  * Older broadcasts with conversations rooted on multiple tasks remain intact. */
 export function sharedBroadcastRoot(tasks: readonly Task[], taskId: string, identity: VerifiedIdentity, recipient: string): string | undefined {
   const own = tasks.find(task => task.id === taskId && task.from === "you" && task.origin === "human_typed"
     && safeHandle(task.to) === safeHandle(identity.handle) && task.broadcastId
-    && (task.approval === "approved" || task.approval === "not_needed") && task.deliveredAt && !task.retiredAt
+    && (task.approval === "approved" || task.approval === "not_needed") && !task.retiredAt
+    // A managed provider can call MCP after it starts consuming the prompt but
+    // before its queued acknowledgement is committed. The durable claim pins
+    // both identities to the same session before that prompt can be sent.
+    && (task.deliveredAt || (task.delivery?.state === "sending" && task.delivery.correlation === "internal-context"
+      && task.delivery.claimedAt && task.delivery.threadId === identity.sessionId))
     && task.deliveredSession === identity.sessionId && (task.targetSession ?? identity.sessionId) === identity.sessionId);
   if (!own?.broadcastId) return undefined;
   // Keep the original canonical ID stable even if another recipient's older
@@ -567,10 +572,26 @@ export function createMultiplayerRuntime(input: {
     },
     readTaskContext(identity, taskId) {
       const sender = resolveSender(identity.handle, identity.provider);
-      const context = contexts.get(contextIdFor(identity, taskId));
+      let context = contexts.get(contextIdFor(identity, taskId));
+      if (sender && (!context || !context.snapshot().members.includes(sender.agentId)) && input.resolveSharedBroadcastRoot) {
+        const peers = roster.agents.flatMap((agent) => {
+          if (agent.agentId === sender.agentId) return [];
+          const root = input.resolveSharedBroadcastRoot!(taskId, identity, agent.handle ?? agent.agentId);
+          return root ? [{ agentId: agent.agentId, root }] : [];
+        });
+        const root = peers[0]?.root;
+        if (root) {
+          context = contextFor(root, safeId("conversation", root));
+          context.addMembers([sender.agentId, ...peers.filter((peer) => peer.root === root).map((peer) => peer.agentId)], now());
+          contextAliases.set(taskId, root);
+          persistContext(root, context);
+        }
+      }
       if (!sender || !context || !context.snapshot().members.includes(sender.agentId)) {
         return { ok: false, error: `No shared task state is available to this agent for ${taskId}.` };
       }
+      const contextId = context.snapshot().taskId;
+      if (contextPersistenceErrors.has(contextId)) persistContext(contextId, context);
       return { ok: true, context: writerSnapshot(context.snapshot()) };
     },
     updateWindowWriter(identity, taskId, request) {

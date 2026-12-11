@@ -514,6 +514,10 @@ export function createManagedProviderOwner(deps: ManagedProviderOwnerDeps): Mana
     // string prevents the internal M9R transport preface and the same room
     // memory from appearing as a fresh visible user message every turn.
     return (task ? logicalTaskHandoff(task) + "\n\n" : "")
+      + (task?.broadcastRecipients?.length
+        ? "This owner request already has these assigned participants: " + JSON.stringify(task.broadcastRecipients)
+          + ". Share findings and coordinate existing assignments through the shared task with m9r_team_message, using your current task ID. Use m9r_send only for separate work the owner has not assigned.\n\n"
+        : "")
       + COMPLETION_DISCIPLINE + "\n\n"
       + "The owner's latest instruction for M9R task " + taskId + ":\n" + text;
   }

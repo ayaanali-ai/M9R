@@ -145,8 +145,11 @@ function computerUseDeliveryProfile(action: ComputerUseAction): {
  * validation, but accept that transport representation at the boundary so a
  * bridge quirk cannot turn a valid provider-neutral action into a schema error.
  */
+const [observeAction, ...otherActions] = computerUseActionSchema.options;
+const nativeComputerUseActionSchema = z.discriminatedUnion("kind", [observeAction,
+  ...otherActions.filter((option) => option.shape.kind.value !== "navigate" && option.shape.kind.value !== "browser_tab")]);
 const computerUseActionWireSchema = z.union([
-  computerUseActionSchema,
+  nativeComputerUseActionSchema,
   z.string().min(2).max(32_768),
 ]);
 
@@ -2402,7 +2405,9 @@ export function registerComputerUseTools(server: McpServer, deps: ComputerUseMcp
     if (!delivery.ok) {
       return refusal(action, action.targetId, `delivery-${delivery.code}`,
         `${action.kind} via ${selection.routeId}: ${delivery.reason}`,
-        preDispatchRetry(delivery.code));
+        preDispatchRetry(delivery.code), delivery.code === "background-unavailable"
+          ? "Use an independently advertised semantic control on this target. If the task permits foreground input, use an owner-preview attachment and the normal approval gate."
+          : undefined);
     }
 
     // Exact identity is checked by the stage at dequeue and immediately before

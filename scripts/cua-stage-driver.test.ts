@@ -36,6 +36,29 @@ function setNativeFixture(root: string, fixture: Partial<NativeStageFixture>): v
   Object.assign(nativeFixture(root), fixture);
 }
 
+test("app hotkey and clipboard read do not wait on full-window accessibility evidence", async () => withRoot(async root => {
+  await registerStage(root);
+  const fixture = nativeFixture(root);
+  fixture.responses = { clipboardRead: { ok: true, result: { text: "clipboard result" } } };
+  const stage = stageDependencies(root);
+  const driver = createCuaStageDriver({ stage: {
+    ...stage,
+    invokeNative: async (request) => {
+      assert.notEqual(request.op, "inspectWindowStructure", "do not start a full-window UIA read");
+      return stage.invokeNative!(request);
+    },
+  } });
+  try {
+    const proof = await driver.hotkey("stage", ["Ctrl", "A"], undefined, { confirmFocusForeground: true });
+    assert.ok("capture" in proof && proof.capture.dataUrl);
+    assert.equal(fixture.calls.filter((call) => call.op === "sendKeyCombo").length, 1);
+    fixture.calls.length = 0;
+    const clipboard = await driver.clipboardRead("stage", true);
+    assert.deepEqual(clipboard.clipboard, { text: "clipboard result" });
+    assert.equal(fixture.calls.some((call) => call.op === "captureWindow"), false);
+  } finally { await driver.shutdown(); }
+}));
+
 test("native refs survive token-prefix rotation and revalidate changed control identity before dispatch", async () => withRoot(async root => {
   await registerStage(root);
   const calls: Array<{method: string; value?: unknown}> = [];

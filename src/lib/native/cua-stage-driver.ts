@@ -2001,7 +2001,7 @@ async function driverInputAction(name: string, args: Record<string, unknown>, fa
     windowId: bigint;
     processGeneration?: string;
     captureFrame: () => Promise<CuaStageWindowFrame>;
-    capture: () => Promise<CuaStageWindowFrame>;
+    capture: (includeStructure?: boolean) => Promise<CuaStageWindowFrame>;
     visualInputFrame: (captureId?: string) => Promise<CuaStageWindowFrame>;
     readStructure: (preferStructureOnly?: boolean, preservePopupEvidence?: boolean) => Promise<CuaStageStructure>;
     elementAt: (x: number, y: number) => Promise<string | undefined>;
@@ -2260,8 +2260,18 @@ async function driverInputAction(name: string, args: Record<string, unknown>, fa
       return { ownedPopups, popupCaptureStatus };
     };
 
-    const capture = async (): Promise<CuaStageWindowFrame> => {
+    const capture = async (includeStructure = true): Promise<CuaStageWindowFrame> => {
       const reason = timingContext.getStore()?.afterDispatch ? "action-visual-evidence" : "window-visual-evidence";
+      if (!includeStructure) {
+        const frame = await captureNativeFrame(reason);
+        // A hotkey can change the selected browser tab. Pixels alone cannot
+        // identify the tab for the next coordinate dispatch.
+        if (browserWindow) {
+          appVisualFrames.delete(observationKey);
+          return frame;
+        }
+        return rememberVisualFrame(frame);
+      }
       const [{ frame, observed, browserTab }, popups] = await Promise.all([captureNativeWindowWithStructure(reason), captureOwnedPopups()]);
       return rememberVisualFrame({ ...frame, ...popups, ...(observed ? { structure: projectStructure(frame, observed) } : {}) }, browserTab);
     };
@@ -3232,7 +3242,7 @@ async function driverInputAction(name: string, args: Record<string, unknown>, fa
         preferForeground: options.confirmFocusForeground, deliveryMode: options.deliveryMode, signal: options.signal,
         nativeForeground: nativeStageInput(pid, windowId, () => manager.sendKeyCombo(pid, windowId.toString(), keys)),
       });
-      try { return { capture: stageCapture(await captureWindow(), now), outcome }; }
+      try { return { capture: stageCapture(await captureWindow(false), now), outcome }; }
       catch (captureFailure) {
         let state: string | undefined;
         try { state = await manager.windowStatus(pid, windowId.toString()); } catch { /* lack of lifecycle proof remains uncertain */ }
@@ -4538,10 +4548,10 @@ async function driverInputAction(name: string, args: Record<string, unknown>, fa
 
   async function clipboardRead(name: string, includeText: boolean, cursorIdentity?: CuaAgentCursorIdentity,
     options: CuaStageInputOptions = {}) {
-    return withRegisteredWindow(name, async ({ capture: captureWindow }) => {
+    return withRegisteredWindow(name, async () => {
       options.signal?.throwIfAborted();
       const text = includeText ? await manager.clipboardRead() : undefined;
-      return { capture: stageCapture(await captureWindow(), now), outcome: { status: "unverified" as const,
+      return { outcome: { status: "unverified" as const,
         summary: includeText ? "Native clipboard text was read." : "Native clipboard availability was read." },
         clipboard: includeText ? { text } : { available: true } };
     }, cursorIdentity);

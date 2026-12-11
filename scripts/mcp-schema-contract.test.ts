@@ -29,7 +29,12 @@ test("M9R tools/list emits valid 2020-12 schemas and preserves live tool registr
     await client.connect(clientTransport);
     const ajv = new Ajv2020({ strict: false, validateFormats: false });
     const list = await client.listTools();
-    assert.ok(list.tools.some(tool => tool.name === "m9r_computer_action"));
+    const computerAction = list.tools.find(tool => tool.name === "m9r_computer_action");
+    assert.ok(computerAction);
+    const validateComputerAction = ajv.compile(computerAction.inputSchema);
+    const target = { targetId: "target", targetRevision: "revision", operationId: "operation" };
+    assert.equal(validateComputerAction({ action: { ...target, kind: "navigate", url: "https://example.com/" } }), false);
+    assert.equal(validateComputerAction({ action: { ...target, kind: "browser_tab", operation: "close" } }), false);
     assert.ok(list.tools.some(tool => tool.name === "m9r_network_join"));
     assert.ok(list.tools.length > 10);
     const stageAction = list.tools.find(tool => tool.name === "m9r_stage_action");

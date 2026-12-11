@@ -2228,6 +2228,11 @@ function createPersistentWindowsStageHost(executable: string, recordProcess?: (p
           request.timeout = setTimeout(() => {
             const elapsedMs = Date.now() - request.startedAt!;
             const error = new Error(`Native Windows desktop-stage operation “${request.operation}” (${request.requestId}) did not return after ${elapsedMs}ms; its outcome is uncertain, the helper was terminated, and the target must be re-observed before retrying.`);
+            process.stderr.write(`[native-stage-helper-timeout] ${JSON.stringify({
+              operation: request.operation, requestId: request.requestId, helperPid: child.pid,
+              queueMs: request.sentAt! - request.queuedAt, startAckMs: request.startedAt! - request.sentAt!,
+              elapsedMs, timeoutMs: request.timeoutMs,
+            })}\n`);
             terminate(child);
             failAll(error,
               (queued) => notDispatchedError(queued, `Native Windows desktop-stage operation “${queued.operation}” was not dispatched because the preceding ${request.operation} request timed out.`),

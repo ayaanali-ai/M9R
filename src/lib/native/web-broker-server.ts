@@ -208,6 +208,8 @@ export interface WebBrokerServerOptions {
 
 type AgentMcpStoreResult = {
   status: number;
+  diagnosticCode?: "invalid-request" | "identity-state-unavailable" | "inactive-identity" | "shared-context-unavailable"
+    | "shared-context-persistence" | "delegation-depth" | "existing-owner-assignment" | "store-unavailable";
   body: {
     ok: boolean;
     error?: string;
@@ -242,11 +244,11 @@ export async function applyAgentMcpStoreMutation(
 ): Promise<AgentMcpStoreResult> {
   if (!input || typeof input !== "object" || Array.isArray(input)) return { status: 400, body: { ok: false, error: "request body must be an object" } };
   const value = input as Record<string, unknown>;
-  if (typeof value.token !== "string" || !/^[A-Za-z0-9_-]{32}$/.test(value.token)) return { status: 400, body: { ok: false, error: "M9R session token is malformed." } };
+  if (typeof value.token !== "string" || !/^[A-Za-z0-9_-]{32}$/.test(value.token)) return { status: 400, diagnosticCode: "invalid-request", body: { ok: false, error: "M9R session token is malformed." } };
   let identity: VerifiedIdentity | null;
   try { identity = store.verifyIdentity(value.token); }
-  catch { return { status: 503, body: { ok: false, error: "M9R identity state could not be read by the owner broker." } }; }
-  if (!identity) return { status: 403, body: { ok: false, error: "This M9R session identity is not active in the owner broker." } };
+  catch { return { status: 503, diagnosticCode: "identity-state-unavailable", body: { ok: false, error: "M9R identity state could not be read by the owner broker." } }; }
+  if (!identity) return { status: 403, diagnosticCode: "inactive-identity", body: { ok: false, error: "This M9R session identity is not active in the owner broker." } };
   const inRoom = identity.sessionId.startsWith("web-");
   const ownHandle = identity.handle.toLowerCase();
   const inboxHandle = inRoom ? `web-${ownHandle}` : ownHandle;
@@ -304,9 +306,10 @@ export async function applyAgentMcpStoreMutation(
         return { status: 400, body: { ok: false, error: "Invalid shared task-state request." } };
       }
       const result = multiplayerRuntime.readTaskContext(identity, value.taskId);
-      return result.ok
-        ? { status: 200, body: { ok: true, context: result.context } }
-        : { status: 404, body: { ok: false, error: result.error ?? "Shared task state is unavailable." } };
+      if (!result.ok || !result.context) return { status: 404, diagnosticCode: "shared-context-unavailable", body: { ok: false, error: result.error ?? "Shared task state is unavailable." } };
+      const persisted = await multiplayerRuntime.flushTaskContext(result.context.taskId);
+      if (!persisted.ok) return { status: 503, diagnosticCode: "shared-context-persistence", body: { ok: false, error: persisted.error ?? "Shared task board persistence failed." } };
+      return { status: 200, body: { ok: true, context: result.context } };
     }
     if (value.action === "task_update") {
       const lease = value.lease;
@@ -403,7 +406,7 @@ export async function applyAgentMcpStoreMutation(
       const parent = store.delegationParentFor(ownHandle, identity.sessionId, value.goal);
       const replyDepth = parent ? (parent.replyDepth ?? 0) + 1 : 0;
       if (replyDepth > MAX_AGENT_REPLY_DEPTH) {
-        return { status: 409, body: { ok: false, error: `M9R paused this teammate exchange at its bounded reply depth (${MAX_AGENT_REPLY_DEPTH}); start a new owner task instead of continuing the loop.` } };
+        return { status: 409, diagnosticCode: "delegation-depth", body: { ok: false, error: `M9R paused this teammate exchange at its bounded reply depth (${MAX_AGENT_REPLY_DEPTH}); start a new owner task instead of continuing the loop.` } };
       }
       const result = await store.addTask({
         to: taskTo,
@@ -416,7 +419,7 @@ export async function applyAgentMcpStoreMutation(
         ...(parent ? { standingRuleApplies: true, parentTaskId: parent.id } : {}),
       });
       if (result.existingBroadcastAssignment) {
-        return { status: 409, body: { ok: false, error: `@${to} already holds owner assignment ${result.task.id} for this request. Use m9r_team_message to coordinate the shared task.` } };
+        return { status: 409, diagnosticCode: "existing-owner-assignment", body: { ok: false, error: `@${to} already holds owner assignment ${result.task.id} for this request. Use m9r_team_message to coordinate the shared task.` } };
       }
       if (result.created && canQueue(result.task)) await store.setDelivery(result.task.id, { state: "deferred" });
       return { status: 200, body: { ok: true, taskId: result.task.id, created: result.created } };
@@ -876,15 +879,15 @@ export async function startWebBroker(options: WebBrokerServerOptions): Promise<{
         return handleOwnerRequest(request);
       }
       if (request.method === "POST" && request.path === "/web/mcp/store") return callMonitor.run(request.callId, request.path, request.body, async () => {
-        if (!options.agentMcpStore) return { ok: false, error: "Owner-brokered M9R task state writes are unavailable." };
+        if (!options.agentMcpStore) return { status: 503, diagnosticCode: "store-unavailable", body: { ok: false, error: "Owner-brokered M9R task state writes are unavailable." } };
         const result = await applyAgentMcpStoreMutation(options.agentMcpStore, request.body, options.multiplayerRuntime, options.taskStages?.hasObservedWindow);
         const body = request.body && typeof request.body === "object" ? request.body as Record<string, unknown> : undefined;
         if (result.body.ok && result.body.created === true && typeof result.body.taskId === "string"
           && body?.action === "send" && typeof body.token === "string") {
           void Promise.resolve(options.onAgentTaskCreated?.(body.token, result.body.taskId)).catch(() => undefined);
         }
-        return result.body;
-      });
+        return result;
+      }).then((result) => result.body);
       if (request.method === "POST" && request.path === ownerCursorPath) return handleAgentStage(request.path, request.body).then((result) => result.body);
       if (request.method === "POST" && agentStagePaths.has(request.path)) return callMonitor.run(request.callId, request.path, request.body,
         () => handleAgentStage(request.path, request.body).then((result) => result.body));

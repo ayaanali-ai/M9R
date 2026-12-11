@@ -432,6 +432,8 @@ test("the pill sends a natural Codex-and-OpenCode research task to both agents a
     assert.equal(tasks.length, 2);
     assert.ok(tasks.every((task) => task.origin === "human_typed"));
     assert.ok([...connections.values()].every((connection) => !/This is an owner conversation message\. Reply in text\./.test(connection.sent[0]?.prompt ?? "")));
+    assert.ok([...connections.values()].every((connection) =>
+      /already has these assigned participants: \["codex","opencode"\]/.test(connection.sent[0]?.prompt ?? "")));
     assert.deepEqual([...connections.keys()].sort(), ["codex", "opencode"]);
   } finally {
     for (const connection of connections.values()) connection.release();

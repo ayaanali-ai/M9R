@@ -83,6 +83,12 @@ test("both delivered broadcast recipients start one durable conversation without
     const codex = (await store.addTask({ from: "you", to: "codex", goal: "Work together", origin: "human_typed", broadcastId: "shared", idempotencyKey: "codex" })).task;
     assert.equal(sharedBroadcastRoot(store.snapshot().tasks, claude.id, claudeIdentity, "codex"), undefined,
       "an undelivered owner task cannot be used to join a shared conversation");
+    const alreadyClaimed = { ...claude, deliveredSession: claudeIdentity.sessionId,
+      delivery: { state: "sending" as const, attempts: 1, correlation: "internal-context" as const,
+        claimedAt: new Date().toISOString(), threadId: claudeIdentity.sessionId } };
+    assert.equal(sharedBroadcastRoot([alreadyClaimed, codex], claude.id, claudeIdentity, "codex"), claude.id,
+      "a managed provider may coordinate after the durable claim and before the queued acknowledgement");
+    assert.equal(sharedBroadcastRoot([alreadyClaimed, codex], claude.id, { ...claudeIdentity, sessionId: "foreign" }, "codex"), undefined);
     await store.markDelivered([claude.id], claudeIdentity.sessionId);
     await store.markDelivered([codex.id], codexIdentity.sessionId);
     const delivery = createMultiplayerInboxDelivery({ store, agents: roster.agents.map(agent => ({ handle: agent.handle!, agentId: agent.agentId })),
@@ -96,6 +102,15 @@ test("both delivered broadcast recipients start one durable conversation without
     const secondInput = { to: "claude", taskId: codex.id, kind: "surface-handoff" as const, summary: "Tell me when ready",
       progressKind: "observation" as const, progressFingerprint: "waiting", idempotencyKey: "second" };
     const runtime = makeRuntime();
+    const sharedState = await Promise.all([
+      applyAgentMcpStoreMutation(store, { action: "task_state", token: claudeToken, taskId: claude.id }, runtime),
+      applyAgentMcpStoreMutation(store, { action: "task_state", token: codexToken, taskId: codex.id }, runtime),
+    ]);
+    assert.ok(sharedState.every((result) => result.status === 200));
+    const savedContexts = store.listMultiplayerTaskContexts();
+    assert.deepEqual(savedContexts.map((context) => context.taskId), [claude.id]);
+    assert.deepEqual([...savedContexts[0]!.members].sort(), roster.agents.map((agent) => agent.agentId).sort());
+    assert.equal(makeRuntime().readTaskContext(codexIdentity, codex.id).context?.taskId, claude.id);
     const throughBroker = (token: string, message: typeof firstInput | typeof secondInput) =>
       applyAgentMcpStoreMutation(store, { action: "a2a", token, ...message }, runtime);
     const firstResponse = await throughBroker(claudeToken, firstInput);

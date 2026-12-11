@@ -28,6 +28,8 @@ const stamp = () => new Date().toISOString();
 const milliseconds = (value: number) => Math.round(value * 100) / 100;
 const revision = (value: unknown) => typeof value === "string" && revisionPattern.test(value) ? value : undefined;
 const fields = (value: unknown) => value && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : undefined;
+const brokerStoreOperations = new Set(["a2a", "task_state", "task_update", "claim_work", "complete_work", "release_work",
+  "send", "cursor", "claim_inbox", "mark_results_shown", "result"]);
 
 export function currentMcpCallId(): string | undefined {
   return mcpCalls.getStore()?.callId;
@@ -139,14 +141,23 @@ export function createBrokerCallMonitor() {
     stop() { histogram.disable(); },
     async run<T>(callId: unknown, route: string, body: unknown, operation: () => T | Promise<T>): Promise<T> {
       if (!isMcpCallId(callId)) return operation();
-      const taskId = fields(body)?.taskId;
+      const request = fields(body);
+      const taskId = request?.taskId;
+      const operationName = route === "/web/mcp/store"
+        ? (typeof request?.action === "string" && brokerStoreOperations.has(request.action) ? request.action : "unknown")
+        : undefined;
       const trace = { callId, operationStoreMs: 0, operationStoreCalls: 0 };
       const receivedAt = stamp();
       const started = performance.now();
       let outcome: "ok" | "error" = "error";
+      let status: number | undefined;
+      let diagnosticCode: string | undefined;
       try {
         const result = await brokerCalls.run(trace, operation);
-        if (fields(result)?.ok === true || fields(fields(result)?.body)?.ok === true) outcome = "ok";
+        const response = fields(result);
+        if (response?.ok === true || fields(response?.body)?.ok === true) outcome = "ok";
+        if (typeof response?.status === "number") status = response.status;
+        if (operationName && typeof response?.diagnosticCode === "string") diagnosticCode = response.diagnosticCode;
         return result;
       } finally {
         try {
@@ -155,6 +166,7 @@ export function createBrokerCallMonitor() {
           const eventLoopDelay = histogram.count ? { sampleCount: histogram.count, p95Ms: milliseconds(histogram.percentile(95) / 1e6),
             maxMs: milliseconds(histogram.max / 1e6) } : null;
           process.stderr.write(`[broker-call] ${JSON.stringify({ callId, route,
+            operation: operationName, status, diagnosticCode,
             taskId: typeof taskId === "string" && taskPattern.test(taskId) ? taskId : null,
             receivedAt, handledAt: stamp(), durationMs: milliseconds(now - started), outcome,
             operationStoreMs: milliseconds(trace.operationStoreMs), operationStoreCalls: trace.operationStoreCalls,
