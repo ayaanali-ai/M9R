@@ -601,7 +601,11 @@ export function createM9rMcpServer(deps: McpServerDeps): McpServer {
       // M9R owns this child process and the exact session selector in its
       // private environment. If an older runtime dropped an active credential,
       // repair it internally; never make the model or owner paste a token.
-      const managedIdentity = await deps.store.ensureManagedIdentityCredential(deps.connectionProvider, deps.connectionSessionId);
+      // Section 6-3A: the hot path is a read-only lookup. ensureManagedIdentityCredential is a BEGIN IMMEDIATE write
+      // transaction that re-parses the whole state; it cost ~0.3 s twice per call while the broker was writing.
+      // Revoked or ambiguous credentials return null from both paths, so the repair path is only for a missing one.
+      const managedIdentity = deps.store.identityCredentialForSession(deps.connectionProvider, deps.connectionSessionId)
+        ?? await deps.store.ensureManagedIdentityCredential(deps.connectionProvider, deps.connectionSessionId);
       if (managedIdentity) return managedIdentity.identity;
       throw new Error("M9R could not authorize this connected agent. No action was sent.");
     }
