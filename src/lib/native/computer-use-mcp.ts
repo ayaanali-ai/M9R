@@ -22,6 +22,7 @@ import { preDispatchRetry, type ComputerUseRetry } from "./computer-use-recovery
 import { bindMcpTimingTask, currentMcpCallId, recordComputerUseLatency, recordMcpRefusal } from "./computer-use-latency";
 import { runComputerUseProgram } from "./computer-use-program";
 import { compactObservationPayload } from "./observation-payload";
+import { buildNumberedList, isNumberedRef, nextNumberStart, resolveNumberedActionRefs } from "./observation-numbered-list";
 import { observedCommitPolicyError } from "./computer-use-policy";
 import { isOrdinaryReversibleAction, ordinaryActionEffectStatus, ordinaryActionMayContinue } from "./action-evidence";
 import type { WorkflowPreferenceLedger } from "./workflow-preferences";
@@ -237,7 +238,9 @@ type TargetContext =
   | { kind: "desktop"; taskId: string; mode: "owner-preview" | "background"; view: "desktop" | "app"; representation: "structured" | "visual";
       structureStatus?: string; windowRef?: string; appWindowHandle?: string; buttonEvidenceComplete?: boolean; ownedPopupsClear?: boolean;
       width: number; height: number; visualFrameId?: string;
-      popupFrame?: { id: string; width: number; height: number }; controls: Map<string, DesktopControl>; inputSelectionConfirmed: boolean }
+      popupFrame?: { id: string; width: number; height: number }; controls: Map<string, DesktopControl>; inputSelectionConfirmed: boolean;
+      /** Section 6-2: "1".."N" -> control ref for THIS observation only; a new observation gets a fresh table. */
+      numbered?: Map<string, string> }
   | { kind: "browser"; taskId: string; tab?: string; browserInstanceId?: string; tabId?: string; structureStatus?: string; url?: string; title?: string; text?: string; elements: Map<string, BrowserElement> };
 
 interface TargetRecord {
@@ -332,6 +335,8 @@ function sequenceAXDiff(value: unknown): SequenceAXDiff | undefined {
 }
 
 interface ComputerUseMcpDeps {
+  /** Section 6-2: hand the model one compact numbered list instead of the controls + structure.elements arrays. Off keeps the legacy payload. */
+  numberedObservations?: boolean;
   web?: WebBrokerClient;
   store: Pick<LocalStore, "claimComputerOperation" | "inspectComputerOperation" | "releaseComputerOperation" | "settleComputerOperation">
     & Partial<Pick<LocalStore, "flushStageTiming" | "lifecycleEvents">>;
@@ -925,6 +930,8 @@ export function registerComputerUseTools(server: McpServer, deps: ComputerUseMcp
   const consecutiveFailureCount = (key: string) => consecutiveVerificationFailures.get(key) ?? 0;
   const issuedTargetRevisions = new Map<string, IssuedTargetRevision[]>();
   const logicalTargets = new Map<string, string>();
+  /** Section 6-2: next list number per observed target. Numbers keep counting across re-observations, so a superseded number is never re-pointed. */
+  const numberedCursors = new Map<string, number>();
   const changeBaselines = new Map<string, StoredObservationFingerprint>();
   // Item 7 of the latency plan: observeDesktop() already defaults to a structured
   // (tree-only) observation and only falls back to a screenshot when the tree itself
@@ -1374,6 +1381,14 @@ export function registerComputerUseTools(server: McpServer, deps: ComputerUseMcp
       ? { id: popup.captureId, width: popup.width, height: popup.height } : undefined;
     const kind = input.view === "app" ? "desktop-window" : "desktop";
     const contextRepresentation = input.representation;
+    const numberedList = deps.numberedObservations === true && input.representation === "structured" && input.view === "app"
+      ? buildNumberedList(controls.filter((control) => control.stageRef || control.rect || control.canReplaceValue),
+        { startAt: numberedCursors.get(`${identityKey(input.identity)}\0${input.logicalKey}`) ?? 1 }) : undefined;
+    if (numberedList) {
+      const cursorKey = `${identityKey(input.identity)}\0${input.logicalKey}`;
+      numberedCursors.set(cursorKey, nextNumberStart(numberedList, numberedCursors.get(cursorKey) ?? 1));
+      while (numberedCursors.size > MAX_TARGETS) numberedCursors.delete(numberedCursors.keys().next().value!);
+    }
     const rectByStageRef = new Map(controls.filter((control) => control.stageRef && control.rect).map((control) => [control.stageRef!, control.rect!]));
     const fingerprintElements = structuredControls.map((element) => ({
       ...element,
@@ -1395,7 +1410,8 @@ export function registerComputerUseTools(server: McpServer, deps: ComputerUseMcp
         ownedPopupsClear,
         width: width ?? 0, height: height ?? 0,
         ...(typeof visibleCapture?.captureId === "string" ? { visualFrameId: visibleCapture.captureId } : {}),
-        ...(popupFrame ? { popupFrame } : {}), controls: map, inputSelectionConfirmed },
+        ...(popupFrame ? { popupFrame } : {}), controls: map, inputSelectionConfirmed,
+        ...(numberedList ? { numbered: numberedList.byNumber } : {}) },
       fingerprint,
       ...(mutationRevision === undefined ? {} : { mutationRevision }),
     });
@@ -1492,7 +1508,15 @@ export function registerComputerUseTools(server: McpServer, deps: ComputerUseMcp
         ...(input.operationId ? { operationId: input.operationId } : {}),
         detail: `parent=${input.observationParent ?? "observe"};reason=${input.representation === "visual" ? "visual-requested" : popupEvidenceNeeded ? "popup-evidence" : exactButtonEvidence ? "exact-button-effect" : unlabeledFallbackReason ?? (structureStatus === "complete" ? "structure-complete" : "structure-incomplete")};source=${input.captureOverride ? "action-observation" : "stage-read"};has-image=${Boolean(image)}` });
     } catch { /* telemetry must not alter a tool response */ }
-    const observation = input.representation === "structured"
+    const observation = numberedList
+      ? { representation: "structured", trustBoundary: UNTRUSTED_EVIDENCE_BOUNDARY, targetId: record.target.targetId, revision: record.target.revision,
+          numberedTree: numberedList.text,
+          numberedHint: "Pass the number as locator.ref (with this revision as snapshotId). Numbers are valid only for this observation.",
+          ...(numberedList.omittedOffscreen ? { omittedOffscreen: numberedList.omittedOffscreen } : {}),
+          ...(structuredObservation ? { structure: Object.fromEntries(Object.entries(structuredObservation).filter(([key]) => key !== "elements")) } : {}),
+          change: record.change,
+          ...(visibleCapture ? { capture: publicStageCapture(visibleCapture) } : {}) }
+      : input.representation === "structured"
       ? { representation: "structured", trustBoundary: UNTRUSTED_EVIDENCE_BOUNDARY, targetId: record.target.targetId, revision: record.target.revision,
           ...(structuredObservation ? { structure: structuredObservation } : {}), controls: publicControls,
           change: record.change,
@@ -2269,6 +2293,15 @@ export function registerComputerUseTools(server: McpServer, deps: ComputerUseMcp
     let action: ComputerUseAction;
     try { action = parseComputerUseAction(normalizeComputerUseActionWire(actionValue)); }
     catch (error) { return toolResponse({ error: error instanceof Error ? error.message : "Invalid computer-use action." }, undefined, true); }
+    {
+      // A short number from the numbered list resolves against the observation it was issued for; an unknown number is a typed stale target.
+      const issued = records.get(action.targetId);
+      const resolved = resolveNumberedActionRefs(action, issued && issued.identityKey === identityKey(identity) && issued.context.kind === "desktop" ? issued.context.numbered : undefined, issued?.target.revision);
+      if ("unresolved" in resolved) {
+        return refusal(action, action.targetId, "stale-target", `Number ${resolved.unresolved} is not in the current numbered observation. Observe the target again and use a number from the fresh list. No input was sent.`);
+      }
+      action = resolved.action;
+    }
     const receiptInput = action.kind === "observe" ? undefined : operationInput(identity, action);
     if (receiptInput) {
       let previous: StageOperationClaim | undefined;
@@ -2549,7 +2582,8 @@ export function registerComputerUseTools(server: McpServer, deps: ComputerUseMcp
       const pointAction = (action.kind === "click" && action.locator.kind === "point") || action.kind === "drag"
         || (action.kind === "scroll" && action.at?.kind === "point");
       let updated: { record: TargetRecord; observation: Record<string, unknown>; image?: ImageBlock } | undefined;
-      if (capture) {
+      // Section 6-2: a clipboard read/write never changes the window's controls, so it must not pay for a full structure read.
+      if (capture && action.kind !== "clipboard") {
         try {
           updated = await timing.measure("observationMs", () => observeDesktop({ token: authToken, identity, taskId: desktopContext.taskId, mode: desktopContext.mode, view: desktopContext.view,
             appWindowHandle: desktopContext.appWindowHandle,
@@ -2665,7 +2699,7 @@ export function registerComputerUseTools(server: McpServer, deps: ComputerUseMcp
           : dispatchStatus === "unknown"
           ? { code: "dispatch-outcome-unknown", message: "The desktop broker did not return a conclusive dispatch receipt. Reconcile with the same operation ID before doing anything else.", retry: "same-operation-id" as const }
           : dispatchStatus === "dispatched" && !updated && !targetClosed && !systemControl
-            && !(action.kind === "clipboard" && action.mode === "write")
+            && action.kind !== "clipboard"
             ? { code: "post-action-observation-failed", message: "Input was dispatched, but no fresh desktop observation is available. Reconcile with the same operation ID before another input.", retry: "same-operation-id" as const }
             : postActionReviewRequired
               ? { code: effectPostconditionStatus === "mismatch" ? "postcondition-mismatch" : "post-action-review-required",
@@ -3069,13 +3103,14 @@ export function registerComputerUseTools(server: McpServer, deps: ComputerUseMcp
     // Never guess by label/position or accept a ref from another task/session.
     resolveStageReference(identity: VerifiedIdentity, taskId: string, mode: string | undefined, view: string | undefined, ref: string, kind?: string,
       expected: { role?: string; label?: string } = {}, appWindowHandle?: string) {
-      if (!ref.startsWith("control_")) return undefined;
+      if (!ref.startsWith("control_") && !isNumberedRef(ref)) return undefined;
       for (const record of records.values()) {
         if (record.identityKey !== identityKey(identity) || record.context.kind !== "desktop"
           || record.context.taskId !== taskId || (mode !== undefined && record.context.mode !== mode)
           || view !== "app" || record.context.view !== "app" || record.context.appWindowHandle !== appWindowHandle
           || logicalTargets.get(record.logicalKey) !== record.target.targetId) continue;
-        const control = record.context.controls.get(ref);
+        // A short number resolves against this record's own numbered table (its latest observation), never another target's.
+        const control = record.context.controls.get(isNumberedRef(ref) ? record.context.numbered?.get(ref) ?? "" : ref);
         if (!control) continue;
         const work = deps.resolveWorkIdentity?.(taskId);
         if (work && (record.work?.workId !== work.workId || record.work.planRevision !== work.planRevision)) break;

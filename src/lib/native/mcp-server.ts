@@ -784,6 +784,7 @@ export function createM9rMcpServer(deps: McpServerDeps): McpServer {
   // MCP server as the legacy tools. It owns observation/action routing; the existing
   // web broker and owner-launched desktop stage remain its only dispatch backends.
   const computerUseTools = registerComputerUseTools(server, {
+    numberedObservations: true,
     store: deps.store,
     recordStageTiming: (taskId, event) => deps.store.recordStageTiming(taskId, correlateStageTiming(event)),
     web: deps.web,

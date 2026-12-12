@@ -354,7 +354,7 @@ test("public app observation and append reuse an explicitly attached background 
     assert.match(await t.call("m9r_stage_action", { ...scope, ...target, operationId: "refused",
       action: { kind: "press_key", view: "app", key: "Enter" } }), /No safe background route/);
     const observed = JSON.parse(await t.call("m9r_computer_observe", { ...scope, ...target, target: "app-window" }));
-    const ref = observed.observation.structure.elements[0].ref;
+    const ref = "1"; // Section 6-2: the production observation is a numbered list; "1" is the first listed control
     await t.call("m9r_stage_action", { ...scope, ...target, operationId: "append", action: { kind: "append_element", view: "app", ref, text: "New line", separator: "newline" } });
     assert.deepEqual(calls, [["notepad", "background"], ["press_key", "background"],
       ["read_structure", "background"], ["append_element", "background"]]);
@@ -379,8 +379,8 @@ test("structured observation refs work in stage actions without losing native id
     const observe = async () => JSON.parse(await t.call("m9r_computer_observe", { token: t.codex, taskId: work.id, target: "app-window", appWindowHandle }));
     const first = await observe();
     assert.ok(first.observation, JSON.stringify(first));
-    const ref = first.observation.structure.elements[0].ref;
-    assert.match(ref, /^control_/);
+    const ref = "1";
+    assert.match(ref, /^\d+$/, "production observations hand out short numbers (Section 6-2)");
     const act = (token = t.codex, controlRef = ref, taskId = work.id, mode = "owner-preview") => t.call("m9r_stage_action", {
       token, taskId, mode, appWindowHandle, operationId: `mapped-${sent.length}`, action: {
         kind: "click_element", view: "app", ref: controlRef, expectedRole: "edit", expectedLabel: "Note Editor",
@@ -399,7 +399,7 @@ test("structured observation refs work in stage actions without losing native id
     assert.equal(sent.length, 2, "foreign, wrong-mode, and superseded refs never reach dispatch");
     await act(t.codex, "uia:legacy-control");
     assert.equal((sent[2].action as { ref: string }).ref, "uia:legacy-control", "native stage refs remain supported");
-    const freshRef = refreshed.observation.structure.elements[0].ref;
+    const freshRef = String(refreshed.observation.numberedTree).split(".")[0]!;
     for (const action of [
       { kind: "replace_element", text: "Updated note" },
       { kind: "scroll_element", direction: "down" },
@@ -1613,7 +1613,7 @@ test("a fresh explicitly selected observation can act despite an older task's op
     const target = observed.target;
     const result = JSON.parse(await t.call("m9r_computer_action", { token: t.codex, action: {
       kind: "click", operationId: "handoff-click", targetId: target.targetId, targetRevision: target.revision,
-      locator: { kind: "element", ref: observed.observation.controls[0].ref, snapshotId: target.revision },
+      locator: { kind: "element", ref: "1", snapshotId: target.revision },
       postcondition: { kind: "accessible-control-present", label: "Action" }
     } }));
     assert.notEqual(result.result?.error?.code, "task-context-changed");
