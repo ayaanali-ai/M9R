@@ -2,7 +2,7 @@
  * N5 commands: `tasks`, `approve`, `deny`, `allow`, `rules`, `revoke`. Approving, denying and setting rules need a
  * person at a terminal: an agent's shell has none, so an agent can never approve its own or another agent's work.
  */
-import { createLocalStore, handleForProvider, MAX_LOCAL_EVENT_HISTORY, MAX_STAGE_TIMING_EVENTS_PER_TASK } from "./local-store";
+import { createLocalStore, handleForProvider, MAX_LOCAL_EVENT_HISTORY, MAX_STAGE_TIMING_EVENTS_PER_TASK, type LocalStore } from "./local-store";
 import { deliverToCodex, realDeps, type DeliveryDeps } from "./codex-delivery";
 import { isHumanContext, lapsedPending, parseDuration, PENDING_TTL_MS } from "./approval-core";
 import { summarizeStageTimingEvents, summarizeTaskThinkTime, type Task } from "./inbox-core";
@@ -21,6 +21,13 @@ export interface ApprovalIo {
 
 /** A command counts as typed by a person only with a real terminal and no agent markers (see approval-core). */
 export const isHuman = (io: Pick<ApprovalIo, "env" | "confirm">) => isHumanContext({ hasTerminal: !!io.confirm, env: io.env });
+
+/** Open the store for exactly one command and always close it: an unclosed SQLite handle makes the state directory
+ * undeletable on Windows (EPERM) for as long as this process lives. */
+async function withStore<T>(storeRoot: string, run: (store: LocalStore) => Promise<T> | T, deps?: Parameters<typeof createLocalStore>[1]): Promise<T> {
+  const store = createLocalStore(storeRoot, deps);
+  try { return await run(store); } finally { store.close(); }
+}
 
 const oneLine = (text: string, max: number) => text.replace(/\s+/g, " ").trim().slice(0, max);
 
@@ -53,23 +60,24 @@ export const HUMAN_ONLY = "That needs a person at a terminal. An agent cannot ap
 
 /** Dry-run by default. Applying only expires stale requests; their task and audit history are deliberately retained. */
 export async function runPurgeStaleApprovals(io: ApprovalIo, storeRoot: string, apply: boolean, now: () => Date = () => new Date()): Promise<number> {
-  const store = createLocalStore(storeRoot, { now });
-  const tasks = store.snapshot().tasks;
-  const pendingCount = tasks.filter((task) => task.approval === "pending").length;
-  const stale = lapsedPending(tasks, now(), PENDING_TTL_MS);
-  if (stale.length === 0) { io.out(`No stale pending approvals found (${pendingCount} still within the 24-hour window); nothing changed.`); return 0; }
-  if (!apply) {
-    io.out(`Dry run: ${stale.length} stale approval${stale.length === 1 ? "" : "s"} (of ${pendingCount} pending) would be marked expired. No state changed. To apply: m9r-cli approvals purge --apply`);
+  return withStore(storeRoot, async (store) => {
+    const tasks = store.snapshot().tasks;
+    const pendingCount = tasks.filter((task) => task.approval === "pending").length;
+    const stale = lapsedPending(tasks, now(), PENDING_TTL_MS);
+    if (stale.length === 0) { io.out(`No stale pending approvals found (${pendingCount} still within the 24-hour window); nothing changed.`); return 0; }
+    if (!apply) {
+      io.out(`Dry run: ${stale.length} stale approval${stale.length === 1 ? "" : "s"} (of ${pendingCount} pending) would be marked expired. No state changed. To apply: m9r-cli approvals purge --apply`);
+      return 0;
+    }
+    if (!isHuman(io) || !io.confirm) { io.err(`${HUMAN_ONLY} The purge apply step also requires an interactive confirmation.`); return 1; }
+    if (!(await io.confirm(`Mark ${stale.length} stale approval(s) expired? Their task and audit history will be retained.`))) {
+      io.out("Cancelled. Nothing was changed.");
+      return 1;
+    }
+    const expired = await store.sweepExpired(PENDING_TTL_MS);
+    io.out(`Expired ${expired.length} stale approval(s). Task and audit history were retained.`);
     return 0;
-  }
-  if (!isHuman(io) || !io.confirm) { io.err(`${HUMAN_ONLY} The purge apply step also requires an interactive confirmation.`); return 1; }
-  if (!(await io.confirm(`Mark ${stale.length} stale approval(s) expired? Their task and audit history will be retained.`))) {
-    io.out("Cancelled. Nothing was changed.");
-    return 1;
-  }
-  const expired = await store.sweepExpired(PENDING_TTL_MS);
-  io.out(`Expired ${expired.length} stale approval(s). Task and audit history were retained.`);
-  return 0;
+  }, { now });
 }
 
 /**
@@ -112,30 +120,69 @@ const RECONNECT_PROVIDERS: Record<string, { command: string; args: string[] }> =
  * non-interactive-friendly subcommands (distinct from the TUI's `/login`), so this never touches
  * a credential or token itself -- it only asks the provider's own CLI to re-authenticate.
  */
-export function runReconnectProvider(io: ApprovalIo, provider: string | undefined): number {
+export interface ReconnectDependencies {
+  spawnProcess?: typeof spawn;
+  /** How long a freshly started sign-in process must stay up before the launch counts as started. */
+  settleMs?: number;
+  platform?: NodeJS.Platform;
+}
+
+export async function runReconnectProvider(io: ApprovalIo, provider: string | undefined, dependencies: ReconnectDependencies = {}): Promise<number> {
   const target = provider && RECONNECT_PROVIDERS[provider];
   if (!target) { io.err(`Usage: m9r-cli reconnect <${Object.keys(RECONNECT_PROVIDERS).join("|")}>`); return 1; }
-  try {
-    const child = spawn(target.command, target.args, { detached: true, stdio: "ignore", windowsHide: true });
-    child.on("error", (e) => io.err(`Could not start ${target.command}: ${e.message}`));
-    child.unref();
-  } catch (e) {
-    io.err(`Could not start ${target.command}: ${e instanceof Error ? e.message : String(e)}`);
-    return 1;
-  }
-  io.out(`Opening sign-in for ${provider}. Finish it in the browser window that just opened.`);
-  return 0;
+  if (!isHuman(io)) { io.err(HUMAN_ONLY); return 1; }
+  const spawnProcess = dependencies.spawnProcess ?? spawn;
+  const settleMs = dependencies.settleMs ?? 750;
+  // npm-installed CLIs are `.cmd` shims on Windows, which Node cannot execute without a shell. The command and
+  // arguments are this module's own constants (never user input), so letting cmd.exe resolve the shim is safe.
+  const useShell = (dependencies.platform ?? process.platform) === "win32";
+  return new Promise<number>((resolve) => {
+    let settled = false;
+    const finish = (code: number, line: string, channel: "out" | "err") => {
+      if (settled) return;
+      settled = true;
+      io[channel](line);
+      resolve(code);
+    };
+    let child: ReturnType<typeof spawn>;
+    try {
+      child = spawnProcess(target.command, target.args, { detached: true, stdio: "ignore", windowsHide: true, shell: useShell });
+    } catch (e) {
+      finish(1, `Could not start ${target.command}: ${e instanceof Error ? e.message : String(e)}`, "err");
+      return;
+    }
+    // A launch that fails (missing CLI) reports on the next tick, and a shell reports a missing command as a fast
+    // non-zero exit. Only a process that stays up past the settle window is reported as a started sign-in.
+    child.once("error", (e) => finish(1, `Could not start ${target.command}: ${e.message}`, "err"));
+    child.once("exit", (code) => {
+      if (code === 0) finish(0, `Opening sign-in for ${provider}. Finish it in the browser window that just opened.`, "out");
+      else finish(1, `Could not start ${target.command}: it exited with code ${code ?? "unknown"}. Is the ${target.command} CLI installed and on PATH?`, "err");
+    });
+    const timer = setTimeout(() => {
+      child.unref();
+      finish(0, `Opening sign-in for ${provider}. Finish it in the browser window that just opened.`, "out");
+    }, settleMs);
+    timer.unref?.();
+  });
 }
 
 export async function runTasks(io: ApprovalIo, storeRoot: string): Promise<number> {
-  const store = createLocalStore(storeRoot);
-  await store.sweepExpired();
-  const tasks = store.snapshot().tasks.slice(-20).reverse();
-  if (tasks.length === 0) { io.out("No tasks yet."); return 0; }
-  for (const t of tasks) io.out(`${t.id}  @${t.from} -> @${t.to}  [${stateLabel(t)}]  ${oneLine(t.goal, 70)}`);
-  const waiting = tasks.filter((t) => t.approval === "pending");
-  if (waiting.length) io.out(`${waiting.length} waiting for you: m9r-cli approve <id>  or  m9r-cli deny <id>`);
-  return 0;
+  return withStore(storeRoot, async (store) => {
+    await store.sweepExpired();
+    const all = store.snapshot().tasks;
+    const tasks = all.slice(-20).reverse();
+    if (tasks.length === 0) { io.out("No tasks yet."); return 0; }
+    for (const t of tasks) io.out(`${t.id}  @${t.from} -> @${t.to}  [${stateLabel(t)}]  ${oneLine(t.goal, 70)}`);
+    // Pending approvals are counted across EVERY task, not just the 20 shown: an older request still waits for the
+    // owner, and hiding it behind newer, unrelated tasks would leave it un-approvable and un-deniable.
+    const waiting = all.filter((t) => t.approval === "pending");
+    const shown = new Set(tasks.map((t) => t.id));
+    for (const t of waiting.filter((entry) => !shown.has(entry.id)).reverse()) {
+      io.out(`${t.id}  @${t.from} -> @${t.to}  [${stateLabel(t)}]  ${oneLine(t.goal, 70)}  (older than the last 20 tasks)`);
+    }
+    if (waiting.length) io.out(`${waiting.length} waiting for you: m9r-cli approve <id>  or  m9r-cli deny <id>`);
+    return 0;
+  });
 }
 
 /**
@@ -288,22 +335,32 @@ export async function runTaskLog(io: ApprovalIo, storeRoot: string, rawId: strin
 export async function runDecision(io: ApprovalIo, storeRoot: string, decision: "approved" | "denied", id: string | undefined, yes: boolean): Promise<number> {
   if (!id) { io.err(`Usage: m9r-cli ${decision === "approved" ? "approve" : "deny"} <task id>`); return 1; }
   if (!isHuman(io)) { io.err(HUMAN_ONLY); return 1; }
-  const store = createLocalStore(storeRoot);
-  await store.sweepExpired();
-  const task = store.getTask(id.toUpperCase());
-  if (!task) { io.err(`No task ${id}. See: m9r-cli tasks`); return 1; }
-  if (task.approval !== "pending") { io.out(`${task.id} is not waiting for approval (${stateLabel(task)}).`); return 0; }
-  io.out(`${task.id}: @${task.from} asks @${task.to}: ${oneLine(task.goal, 300)}`);
-  if (!yes && !(await io.confirm?.(decision === "approved" ? "Approve this task?" : "Deny this task?"))) { io.out("Nothing was changed."); return 1; }
-  await store.setApproval(task.id, decision);
-  if (decision === "denied") { io.out(`Denied ${task.id}. It will not be delivered.`); return 0; }
-  io.out(`Approved ${task.id}.`);
-  if (task.to === "codex") {
-    const outcome = await deliverToCodex(store, task.id, io.codexDeps ?? realDeps(io.env));
-    if (outcome.state === "queued") io.out("Pushed into the Codex session; it runs there now.");
-    else if (outcome.state === "failed") io.out(`Could not push it now (${outcome.reason}); it will show at Codex's next prompt.`);
-  } else io.out(`It appears at @${task.to}'s next prompt.`);
-  return 0;
+  return withStore(storeRoot, async (store) => {
+    await store.sweepExpired();
+    const task = store.getTask(id.toUpperCase());
+    if (!task) { io.err(`No task ${id}. See: m9r-cli tasks`); return 1; }
+    if (task.approval !== "pending") { io.out(`${task.id} is not waiting for approval (${stateLabel(task)}).`); return 0; }
+    io.out(`${task.id}: @${task.from} asks @${task.to}: ${oneLine(task.goal, 300)}`);
+    if (!yes && !(await io.confirm?.(decision === "approved" ? "Approve this task?" : "Deny this task?"))) { io.out("Nothing was changed."); return 1; }
+    // The prompt can sit open for minutes, during which the task may be denied, canceled, or expire. Only a task that
+    // is STILL pending is changed, and that check is made inside the same store transaction as the write.
+    const applied = await store.setApproval(task.id, decision, "pending");
+    if (!applied) {
+      const latest = store.getTask(task.id);
+      io.out(`${task.id} is no longer waiting for approval${latest ? ` (${stateLabel(latest)})` : ""}; nothing was changed.`);
+      return 1;
+    }
+    if (decision === "denied") { io.out(`Denied ${task.id}. It will not be delivered.`); return 0; }
+    io.out(`Approved ${task.id}.`);
+    if (task.to === "codex") {
+      const outcome = await deliverToCodex(store, task.id, io.codexDeps ?? realDeps(io.env));
+      if (outcome.state === "queued") io.out("Pushed into the Codex session; it runs there now.");
+      else if (outcome.state === "failed") io.out(`Could not push it now (${outcome.reason}); it will show at Codex's next prompt.`);
+      else if (outcome.state === "deferred") io.out(`Approved, but it is waiting its turn (${outcome.reason}); it starts automatically.`);
+      else io.out(`Approved, but not pushed now (${outcome.reason}); it will show at Codex's next prompt.`);
+    } else io.out(`It appears at @${task.to}'s next prompt.`);
+    return 0;
+  });
 }
 
 export async function runAllow(io: ApprovalIo, storeRoot: string, from: string | undefined, to: string | undefined, duration: string | undefined): Promise<number> {
@@ -311,7 +368,7 @@ export async function runAllow(io: ApprovalIo, storeRoot: string, from: string |
   if (!isHuman(io)) { io.err(HUMAN_ONLY); return 1; }
   const ttlMs = parseDuration(duration);
   if (ttlMs == null) { io.err("Use a duration like 30m, 2h or 1d (at most one day)."); return 1; }
-  const rule = await createLocalStore(storeRoot).addRule({ from: handleForProvider(from.replace(/^@/, "")), to: handleForProvider(to.replace(/^@/, "")), ttlMs });
+  const rule = await withStore(storeRoot, (store) => store.addRule({ from: handleForProvider(from.replace(/^@/, "")), to: handleForProvider(to.replace(/^@/, "")), ttlMs }));
   io.out(`Rule ${rule.id}: @${rule.from} may hand work to @${rule.to} without asking until ${rule.expiresAt}.`);
   io.out(`Protected actions (deleting, deploying or publishing, secrets, payments, messages to other people) still ask every time. Undo: m9r-cli revoke ${rule.id}`);
   return 0;
@@ -320,7 +377,9 @@ export async function runAllow(io: ApprovalIo, storeRoot: string, from: string |
 /** Lists the sessions M9R has seen for an agent, so a task can be aimed with `send --session`. */
 export function runSessions(io: ApprovalIo, storeRoot: string, handle: string | undefined): number {
   const who = handleForProvider((handle ?? "codex").replace(/^@/, ""));
-  const sessions = createLocalStore(storeRoot).sessionsFor(who);
+  const store = createLocalStore(storeRoot);
+  let sessions: ReturnType<LocalStore["sessionsFor"]>;
+  try { sessions = store.sessionsFor(who); } finally { store.close(); }
   if (sessions.length === 0) { io.out(`No @${who} sessions seen yet.`); return 0; }
   for (const s of sessions) io.out(`${s.sessionId}  last seen ${s.lastSeenAt}  ${s.cwd ?? ""}`);
   if (sessions.length > 1) io.out(`Aim a task at one: m9r-cli send @${who} --session <first characters of the id> "..."`);
@@ -331,7 +390,8 @@ export function runSessions(io: ApprovalIo, storeRoot: string, handle: string | 
 export function runSessionsJson(io: ApprovalIo, storeRoot: string, handle: string | undefined): number {
   const who = handleForProvider((handle ?? "codex").replace(/^@/, ""));
   const store = createLocalStore(storeRoot);
-  const sessions = store.sessionsFor(who).map((s) => ({ sessionId: s.sessionId, cwd: s.cwd, lastSeenAt: s.lastSeenAt }));
+  let sessions: Array<{ sessionId: string; cwd?: string; lastSeenAt: string }>;
+  try { sessions = store.sessionsFor(who).map((s) => ({ sessionId: s.sessionId, cwd: s.cwd, lastSeenAt: s.lastSeenAt })); } finally { store.close(); }
   io.out(JSON.stringify(sessions));
   return 0;
 }
@@ -340,10 +400,9 @@ export function runSessionsJson(io: ApprovalIo, storeRoot: string, handle: strin
 export async function runLink(io: ApprovalIo, storeRoot: string, fromHandle: string | undefined, fromSession: string | undefined, toHandle: string | undefined, toSession: string | undefined): Promise<number> {
   if (!isHuman(io)) { io.err(HUMAN_ONLY); return 1; }
   if (!fromHandle || !fromSession || !toHandle || !toSession) { io.err('Usage: m9r-cli link --from-handle @agent --from-session <id> --to-handle @agent --to-session <id>'); return 1; }
-  const store = createLocalStore(storeRoot);
   const a = { handle: handleForProvider(fromHandle.replace(/^@/, "")), sessionId: fromSession };
   const b = { handle: handleForProvider(toHandle.replace(/^@/, "")), sessionId: toSession };
-  const link = await store.setLink(a, b, "picked");
+  const link = await withStore(storeRoot, (store) => store.setLink(a, b, "picked"));
   io.out(`Linked ${link.id}: @${a.handle} (${a.sessionId.slice(0, 8)}) <-> @${b.handle} (${b.sessionId.slice(0, 8)}). Undo: m9r-cli unlink ${link.id}`);
   return 0;
 }
@@ -351,13 +410,15 @@ export async function runLink(io: ApprovalIo, storeRoot: string, fromHandle: str
 export async function runUnlink(io: ApprovalIo, storeRoot: string, id: string | undefined): Promise<number> {
   if (!isHuman(io)) { io.err(HUMAN_ONLY); return 1; }
   if (!id) { io.err("Usage: m9r-cli unlink <link id>"); return 1; }
-  await createLocalStore(storeRoot).removeLink(id.toUpperCase());
+  await withStore(storeRoot, (store) => store.removeLink(id.toUpperCase()));
   io.out(`Removed link ${id.toUpperCase()}.`);
   return 0;
 }
 
 export function runRules(io: ApprovalIo, storeRoot: string): number {
-  const rules = createLocalStore(storeRoot).activeRules();
+  const store = createLocalStore(storeRoot);
+  let rules: ReturnType<LocalStore["activeRules"]>;
+  try { rules = store.activeRules(); } finally { store.close(); }
   if (rules.length === 0) { io.out("No standing rules."); return 0; }
   for (const r of rules) io.out(`${r.id}  @${r.from} -> @${r.to}  until ${r.expiresAt}`);
   return 0;
@@ -366,6 +427,6 @@ export function runRules(io: ApprovalIo, storeRoot: string): number {
 export async function runRevoke(io: ApprovalIo, storeRoot: string, id: string | undefined): Promise<number> {
   if (!id) { io.err("Usage: m9r-cli revoke <rule id>"); return 1; }
   if (!isHuman(io)) { io.err(HUMAN_ONLY); return 1; }
-  io.out((await createLocalStore(storeRoot).revokeRule(id.toUpperCase())) ? `Revoked ${id}.` : `No rule ${id}. See: m9r-cli standing`);
+  io.out((await withStore(storeRoot, (store) => store.revokeRule(id.toUpperCase()))) ? `Revoked ${id}.` : `No rule ${id}. See: m9r-cli standing`);
   return 0;
 }

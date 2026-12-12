@@ -12,6 +12,7 @@ export const NATIVE_TEST_FILES = Object.freeze([
   "cua-stage-driver.test.ts", "windows-desktop-stage.test.ts", "task-stage-actions.test.ts",
   "page-notes-store.test.ts", "process-tree-termination.test.ts", "local-store-sqlite.test.ts", "local-store-perf.test.ts",
   "local-store-performance-gate.test.ts", "process-liveness.test.ts", "daemon-fault-recovery.test.ts",
+  "approval-commands.test.ts", "rollback-git.test.ts", "foreground-input-lease.test.ts",
 ]);
 
 export function requireNativeReleaseCoverage(files) {

@@ -256,5 +256,8 @@
   "local-store-perf.test.ts",
   "local-store-performance-gate.test.ts",
   "process-liveness.test.ts",
-  "daemon-fault-recovery.test.ts"
+  "daemon-fault-recovery.test.ts",
+  "approval-commands.test.ts",
+  "rollback-git.test.ts",
+  "foreground-input-lease.test.ts"
 ]

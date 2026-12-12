@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 import { spawn } from "node:child_process";
-import { createForegroundInputLease } from "./foreground-input-lease";
+import { createForegroundInputLease } from "@/lib/native/foreground-input-lease";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 
@@ -25,9 +25,9 @@ function spawnHolder(lockPath: string, owner: string): Promise<ReturnType<typeof
       [
         "--disable-warning=ExperimentalWarning", "--disable-warning=MODULE_TYPELESS_PACKAGE_JSON",
         "--import", "./scripts/register-alias.mjs",
-        join(__dirname, "foreground-input-lease-cross-process-worker.ts"), lockPath, owner,
+        join(__dirname, "..", "src", "lib", "native", "foreground-input-lease-cross-process-worker.ts"), lockPath, owner,
       ],
-      { cwd: join(__dirname, "..", "..", ".."), stdio: ["ignore", "pipe", "pipe"] },
+      { cwd: join(__dirname, ".."), stdio: ["ignore", "pipe", "pipe"] },
     );
     let out = "";
     const onData = (chunk: Buffer) => {

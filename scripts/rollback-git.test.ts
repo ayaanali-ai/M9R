@@ -2,11 +2,12 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { createRequire, syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { captureSnapshotForTask, createRollbackLedger, revertTask } from "./rollback";
-import { deliverToCodex } from "./codex-delivery";
-import { createLocalStore } from "./local-store";
+import { captureSnapshotForTask, createRollbackLedger, revertTask } from "@/lib/native/rollback";
+import { deliverToCodex } from "@/lib/native/codex-delivery";
+import { createLocalStore } from "@/lib/native/local-store";
 
 function git(cwd: string, args: string[]): { code: number; stdout: string; stderr: string } {
   const result = spawnSync("git", args, {
@@ -252,5 +253,105 @@ test("the rollback ledger survives concurrent record() calls for different tasks
     assert.equal(ledger.forTask("concurrent-b").length, 1);
   } finally {
     rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+// ---- Section 3A-2 additions -----------------------------------------------------------------------------------------
+
+const nodeFs = createRequire(import.meta.url)("node:fs") as typeof import("node:fs");
+
+function refs(dir: string): string[] {
+  return git(dir, ["for-each-ref", "--format=%(refname)", "refs/m9r/rollback"]).stdout.split(/\r?\n/).filter(Boolean);
+}
+
+test("undoing a dirty-repo task restores the uncommitted pre-task edits as working-tree changes and never rewrites HEAD or adds a WIP merge commit", async () => {
+  const dir = makeRepo();
+  try {
+    const headBefore = git(dir, ["rev-parse", "HEAD"]).stdout.trim();
+    writeFileSync(join(dir, "a.txt"), "dirty-before-task\n");
+    const ledger = createRollbackLedger(dir);
+    await captureSnapshotForTask(ledger, "task-wip", dir);
+    writeFileSync(join(dir, "a.txt"), "task-edit\n");
+    writeFileSync(join(dir, "task-created.txt"), "new file the task made\n");
+
+    const outcome = await revertTask(ledger, "task-wip", true);
+    assert.equal(outcome.ok, true);
+    assert.equal(git(dir, ["rev-parse", "HEAD"]).stdout.trim(), headBefore, "HEAD is exactly where it was: no reset onto the synthetic stash commit");
+    assert.equal(git(dir, ["rev-list", "--count", "HEAD"]).stdout.trim(), "1", "no WIP merge commit was added to the branch");
+    assert.equal(git(dir, ["rev-parse", "--abbrev-ref", "HEAD"]).stdout.trim(), "main");
+    assert.equal(readFileSync(join(dir, "a.txt"), "utf8"), "dirty-before-task\n");
+    assert.match(git(dir, ["status", "--porcelain"]).stdout, /a\.txt/, "the owner's edit is still an uncommitted working-tree change");
+    assert.ok(outcome.ok && /new untracked file/.test(outcome.message), "files the task created are reported, not deleted");
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test("a machine with no usable git identity can still capture a snapshot of a dirty repo", async () => {
+  const dir = makeRepo();
+  const emptyHome = mkdtempSync(join(tmpdir(), "m9r-rollback-nohome-"));
+  const saved = { HOME: process.env.HOME, USERPROFILE: process.env.USERPROFILE };
+  try {
+    git(dir, ["config", "user.useConfigOnly", "true"]); // auto-detected identities are refused: only configured ones count
+    process.env.HOME = emptyHome; process.env.USERPROFILE = emptyHome;
+    writeFileSync(join(dir, "a.txt"), "uncommitted user work\n");
+    const ledger = createRollbackLedger(dir);
+    const snapshot = await captureSnapshotForTask(ledger, "task-noid", dir);
+    assert.ok(snapshot && snapshot.hadUncommittedChanges, "the dirty tree was captured despite there being no git identity");
+  } finally {
+    for (const [key, value] of Object.entries(saved)) { if (value === undefined) delete process.env[key]; else process.env[key] = value; }
+    rmSync(emptyHome, { recursive: true, force: true });
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("even a clean-tree HEAD baseline is pinned under a private ref, and every retry's pin is released after a revert", async () => {
+  const dir = makeRepo();
+  try {
+    const ledger = createRollbackLedger(dir);
+    await captureSnapshotForTask(ledger, "task-pins", dir, () => new Date("2026-01-01T00:00:00Z"));
+    assert.equal(refs(dir).length, 1, "the HEAD baseline of a clean tree is anchored against git gc and branch rewrites");
+    writeFileSync(join(dir, "a.txt"), "first attempt\n");
+    await captureSnapshotForTask(ledger, "task-pins", dir, () => new Date("2026-01-01T00:05:00Z"));
+    assert.equal(refs(dir).length, 2, "a retry pins its own baseline");
+    writeFileSync(join(dir, "a.txt"), "second attempt\n");
+    assert.equal((await revertTask(ledger, "task-pins", true)).ok, true);
+    assert.deepEqual(refs(dir), [], "no rollback pins are left behind once the task is undone");
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test("a revert refuses to touch the tree when the current branch cannot be determined", async () => {
+  const dir = makeRepo();
+  try {
+    const ledger = createRollbackLedger(dir);
+    await captureSnapshotForTask(ledger, "task-nobranch", dir);
+    writeFileSync(join(dir, "a.txt"), "task edit\n");
+    writeFileSync(join(dir, ".git", "HEAD"), "not a ref\n");
+    const outcome = await revertTask(ledger, "task-nobranch", true);
+    assert.equal(outcome.ok, false);
+    assert.ok(!outcome.ok && /branch/i.test(outcome.reason) && !/read-tree/.test(outcome.reason), `refused on the branch check: ${!outcome.ok && outcome.reason}`);
+    assert.equal(readFileSync(join(dir, "a.txt"), "utf8"), "task edit\n", "the working tree was not touched");
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test("trimming the ledger retries a transient EACCES on the atomic replace instead of silently keeping an oversized ledger", { skip: process.platform !== "win32" }, async () => {
+  const root = mkdtempSync(join(tmpdir(), "m9r-rollback-ledger-"));
+  const original = nodeFs.renameSync;
+  let injected = 0;
+  const snapshot = (index: number) => ({ taskId: `T${index}`, cwd: root, ref: "a".repeat(40), hadUncommittedChanges: false, capturedAt: "2026-01-01T00:00:00.000Z" });
+  try {
+    const ledger = createRollbackLedger(root);
+    for (let index = 1; index <= 500; index++) ledger.record(snapshot(index));
+    (nodeFs as unknown as { renameSync: typeof original }).renameSync = ((from: string, to: string) => {
+      if (String(from).includes("rollback-snapshots.jsonl.tmp-") && injected < 2) { injected += 1; throw Object.assign(new Error("EACCES"), { code: "EACCES" }); }
+      return original(from, to);
+    }) as typeof original;
+    syncBuiltinESMExports();
+    ledger.record(snapshot(501)); // the 501st triggers the trim
+    assert.ok(injected > 0, "the fault was actually injected");
+    assert.deepEqual(ledger.forTask("T1"), [], "the oldest snapshot was trimmed despite the transient EACCES");
+    assert.equal(ledger.forTask("T501").length, 1);
+  } finally {
+    (nodeFs as unknown as { renameSync: typeof original }).renameSync = original;
+    syncBuiltinESMExports();
+    rmSync(root, { recursive: true, force: true });
   }
 });

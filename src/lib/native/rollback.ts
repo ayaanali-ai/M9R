@@ -8,9 +8,10 @@
  */
 import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { appendFileSync, readFileSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
+import { appendFileSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { gitReadEnvironment } from "../bridge/governed-agent-tools";
+import { renameStateFile } from "./atomic-file";
 import {
   REVERT_TIMEOUT_MS, SNAPSHOT_TIMEOUT_MS, anchorRefArgs, currentBranchArgs, deleteAnchorRefArgs,
   describeBranchMismatch, describeDryRun, describeRevert, newUntrackedPaths, resolveSnapshotRef,
@@ -89,7 +90,8 @@ function rewrite(path: string, entries: RollbackSnapshot[]): void {
   const temp = `${path}.tmp-${process.pid}-${randomUUID()}`;
   try {
     retrySync(() => writeFileSync(temp, entries.map((e) => JSON.stringify(e)).join("\n") + (entries.length ? "\n" : ""), { encoding: "utf8", mode: 0o600 }));
-    retrySync(() => renameSync(temp, path));
+    // The shared atomic replace retries the Windows EPERM/EACCES/EBUSY a scanner or reader causes, instead of losing the trim.
+    renameStateFile(temp, path);
   } catch {
     try { unlinkSync(temp); } catch { /* best effort */ }
     throw new Error(`Could not trim the rollback ledger at ${path}.`);
@@ -157,12 +159,18 @@ export async function captureSnapshotForTask(ledger: RollbackLedger, taskId: str
     if (dirty) throw captureError(stash.stderr.trim() || "Git could not preserve the existing worktree changes.");
   }
   const { ref, hadUncommittedChanges } = resolveSnapshotRef(stash.code === 0 ? stash.stdout : "", head.stdout);
-  if (hadUncommittedChanges) {
-    // Anchor the stash object before recording its receipt so Git cannot prune the snapshot.
-    const anchor = anchorRefName(taskId, ref);
-    const result = await runGit(cwd, anchorRefArgs(anchor, ref), SNAPSHOT_TIMEOUT_MS);
-    if (result.code !== 0) throw captureError(result.stderr.trim() || "Git could not retain the snapshot object.");
+  if (!hadUncommittedChanges && statusBefore && statusBefore.code === 0 && trackedChanges(statusBefore.stdout)) {
+    // `stash create` succeeded but returned nothing while `status` reports edited tracked files. Recording plain HEAD here
+    // would make a later undo wipe the owner's pre-task uncommitted work, so refuse instead of trusting the empty answer.
+    throw captureError("Git reported uncommitted changes but produced no snapshot object for them.");
   }
+  // Anchor the baseline object under M9R's own ref namespace so `git gc` can never prune it. A stash object is
+  // unreachable by construction, so failing to anchor it refuses the capture; a plain HEAD baseline is also reachable
+  // from its branch, so a failed anchor there (e.g. a transient ref-lock) is not worth blocking the task over -- but a
+  // later branch rewrite can orphan it, which is exactly what the anchor is for.
+  const anchor = anchorRefName(taskId, ref);
+  const anchored = await runGit(cwd, anchorRefArgs(anchor, ref), SNAPSHOT_TIMEOUT_MS).catch((error) => ({ code: 1, stdout: "", stderr: error instanceof Error ? error.message : String(error) }));
+  if (anchored.code !== 0 && hadUncommittedChanges) throw captureError(anchored.stderr.trim() || "Git could not retain the snapshot object.");
   const snapshot: RollbackSnapshot = { taskId, cwd, ref, hadUncommittedChanges, capturedAt: now().toISOString(), branch, untrackedAtCapture };
   try {
     ledger.record(snapshot);
@@ -170,6 +178,11 @@ export async function captureSnapshotForTask(ledger: RollbackLedger, taskId: str
     throw captureError(error instanceof Error ? error.message : String(error));
   }
   return snapshot;
+}
+
+/** Status lines for edited/staged/deleted TRACKED files (everything except untracked "??" and ignored "!!" entries). */
+function trackedChanges(statusOutput: string): boolean {
+  return statusOutput.split(/\r?\n/).some((line) => line.length > 3 && !line.startsWith("??") && !line.startsWith("!!"));
 }
 
 function anchorRefName(taskId: string, sha: string): string {
@@ -191,7 +204,11 @@ export async function revertTask(ledger: RollbackLedger, taskId: string, apply: 
   if (snapshot.branch !== undefined) {
     const branchResult = await runGit(snapshot.cwd, currentBranchArgs(), REVERT_TIMEOUT_MS).catch(() => null);
     const currentBranch = branchResult && branchResult.code === 0 ? branchResult.stdout.trim() : undefined;
-    if (currentBranch !== undefined && currentBranch !== snapshot.branch) {
+    // Not being able to tell which branch is checked out is not permission to rewrite the working tree.
+    if (currentBranch === undefined) {
+      return { ok: false, reason: `Could not determine the branch currently checked out in ${snapshot.cwd}, so task ${taskId} was not reverted (it was captured on "${snapshot.branch}"). Fix the repository state and retry.` };
+    }
+    if (currentBranch !== snapshot.branch) {
       return { ok: false, reason: describeBranchMismatch(snapshot, currentBranch) };
     }
   }
@@ -208,9 +225,9 @@ export async function revertTask(ledger: RollbackLedger, taskId: string, apply: 
   const currentUntracked = status.code === 0 ? untrackedPaths(status.stdout) : [];
   const leftover = newUntrackedPaths(currentUntracked, snapshot.untrackedAtCapture);
 
-  if (snapshot.hadUncommittedChanges) {
-    const anchor = anchorRefName(taskId, snapshot.ref);
-    await runGit(snapshot.cwd, deleteAnchorRefArgs(anchor), REVERT_TIMEOUT_MS).catch(() => null); // best effort cleanup
+  // The revert is done, so every baseline this task pinned (one per retry) can be released. Best effort.
+  for (const entry of snapshots) {
+    await runGit(entry.cwd, deleteAnchorRefArgs(anchorRefName(taskId, entry.ref)), REVERT_TIMEOUT_MS).catch(() => null);
   }
   return { ok: true, message: describeRevert(snapshot, leftover) };
 }

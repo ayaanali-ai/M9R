@@ -3425,9 +3425,12 @@ export function createLocalStore(root: string, deps: LocalStoreDeps = {}, integr
       });
     },
 
-    setApproval(id: string, approval: Approval): Promise<Task | undefined> {
+    /** `expected` makes the change conditional, atomically with the write: a task whose approval is no longer
+     * `expected` is left untouched and undefined is returned (a denied/expired task is never overwritten). */
+    setApproval(id: string, approval: Approval, expected?: Approval): Promise<Task | undefined> {
       return update((s) => {
         const t = s.tasks.find((x) => x.id === id);
+        if (t && expected !== undefined && t.approval !== expected) return undefined;
         if (t) {
           const wasPending = t.approval === "pending";
           t.approval = approval;

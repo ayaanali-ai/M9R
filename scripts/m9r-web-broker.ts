@@ -295,7 +295,7 @@ async function main(): Promise<void> {
       },
       async reconnect(provider) {
         const output: string[] = [], errors: string[] = [];
-        const code = runReconnectProvider(pillActionIo(output, errors), provider);
+        const code = await runReconnectProvider(pillActionIo(output, errors), provider);
         const message = output.at(-1) ?? errors.at(-1);
         if (code !== 0) throw new Error(message ?? "Provider reconnect could not start.");
         return message ?? "Provider sign-in opened.";
