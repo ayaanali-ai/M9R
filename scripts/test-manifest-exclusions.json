@@ -563,11 +563,6 @@
       "reason": "Web/mission/room/bench product test with no npm script wiring it (run manually: node --import ./scripts/register-alias.mjs --test scripts/sender-names.test.ts)."
     },
     {
-      "file": "scripts/stage-popup-click-gate.test.ts",
-      "category": "quarantined",
-      "reason": "All 5 fail with DesktopInputNotDispatchedError(target-identity) \"Attach or launch the exact app with m9r_stage_app and pass its current appWindowHandle\": the popup-click path now requires an exact app handle these fixtures never supply. Belongs with Section 3B (stage / cua-stage-driver)."
-    },
-    {
       "file": "scripts/support-health.test.ts",
       "category": "B",
       "reason": "Web/mission/room product or separate package; run with npm run test:task-regressions."

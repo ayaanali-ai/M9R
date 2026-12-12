@@ -1,5 +1,5 @@
 import { AsyncLocalStorage } from "node:async_hooks";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { monitorEventLoopDelay } from "node:perf_hooks";
 import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
 import type { ComputerUseTelemetry } from "./computer-use-contract";
@@ -61,6 +61,17 @@ export function recordMcpRefusal(code: string, issuingCallId?: string, supersedi
   if (trace) Object.assign(trace, { refusalCode: code, issuingCallId, supersedingCallId });
 }
 
+/**
+ * A failing call's message text never enters the log, but a size alone cannot distinguish two different failures (the 2026-12
+ * observe tool-error audit could not name its throw sites). The fingerprint is the first 8 hex of a SHA-256 over the message with
+ * digit runs and long hex ids collapsed, so one failure keeps one fingerprint across tasks/stages and any candidate source string
+ * can be matched offline by hashing it the same way.
+ */
+export function errorFingerprint(message: string): string {
+  const normalized = message.replace(/[0-9a-f]{12,}/gi, "#").replace(/[0-9]+/g, "#").trim();
+  return createHash("sha256").update(normalized).digest("hex").slice(0, 8);
+}
+
 /** Records only numeric sizes, validated identifiers, and fixed classification metadata. */
 export async function traceMcpCall(tool: string, args: unknown, run: () => Promise<CallToolResult>,
   log?: (line: string) => void): Promise<CallToolResult> {
@@ -92,6 +103,7 @@ export async function traceMcpCall(tool: string, args: unknown, run: () => Promi
           if (block.type === "text") responseTextBytes += Buffer.byteLength(block.text, "utf8");
           if (block.type === "image") { imageBlocks++; imageBase64Bytes += block.data.length; }
         }
+        const errorText = typeof value?.error === "string" ? value.error : undefined;
         const toolError = typeof error?.code === "string" && /^[a-z][a-z0-9-]{0,63}$/.test(error.code) ? error.code : undefined;
         const refusalCode = result?.isError ? trace.refusalCode ?? (action?.dispatchStatus === "not-dispatched" ? toolError : undefined) : undefined;
         const dispatchStatus = typeof action?.dispatchStatus === "string"
@@ -105,6 +117,7 @@ export async function traceMcpCall(tool: string, args: unknown, run: () => Promi
           outcome: !result ? "handler-error" : result.isError ? refusalCode ? "refused" : "tool-error" : "ok",
           refusalCode: refusalCode ?? null, responseTextBytes, imageBlocks, imageBase64Bytes,
           ...(result?.isError && actionKind ? { actionKind } : {}), ...(result?.isError && targetMode ? { requestedMode: targetMode } : {}),
+          ...(result?.isError && errorText ? { errorFingerprint: errorFingerprint(errorText) } : {}),
           ...(dispatchStatus ? { dispatchStatus } : {}), ...(effectStatus ? { effectStatus } : {}),
           issuedRevision: issuedRevision ?? null, suppliedRevision: suppliedRevision ?? null,
           ...(rawRevision !== undefined && !suppliedRevision ? { suppliedRevisionFormat: "invalid" } : {}),

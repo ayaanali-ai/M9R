@@ -1,0 +1,181 @@
+{
+  "_provenance": "MODELED from the documented Windows 11 UIA shape of this application (control types, class names, automation ids). NOT captured from a live machine: owner capture is still pending. Refresh with a real capture before relying on exact rects/runtime ids.",
+  "app": "Google Chrome",
+  "structure": {
+    "scope": "window",
+    "windowId": "7006",
+    "status": "complete",
+    "truncated": false,
+    "elements": [
+      {
+        "ref": "e1",
+        "label": "New Tab - Google Chrome",
+        "role": "Window",
+        "className": "Chrome_WidgetWin_1",
+        "rect": {
+          "x": 104,
+          "y": 86,
+          "width": 120,
+          "height": 24
+        },
+        "depth": 1,
+        "enabled": true,
+        "focused": false,
+        "path": [
+          0
+        ],
+        "automationId": "",
+        "runtimeId": [
+          42,
+          700601
+        ],
+        "actions": {
+          "invoke": false,
+          "select": false,
+          "toggle": false,
+          "legacy": false,
+          "setValue": false,
+          "readValue": false,
+          "scroll": false
+        }
+      },
+      {
+        "ref": "e2",
+        "label": "Address and search bar",
+        "role": "Edit",
+        "className": "OmniboxViewViews",
+        "rect": {
+          "x": 108,
+          "y": 92,
+          "width": 600,
+          "height": 24
+        },
+        "depth": 3,
+        "enabled": true,
+        "focused": false,
+        "path": [
+          0,
+          0,
+          0
+        ],
+        "automationId": "",
+        "runtimeId": [
+          42,
+          700602
+        ],
+        "actions": {
+          "invoke": false,
+          "select": false,
+          "toggle": false,
+          "legacy": false,
+          "setValue": true,
+          "readValue": true,
+          "scroll": false
+        }
+      },
+      {
+        "ref": "e3",
+        "label": "Search form",
+        "role": "Document",
+        "className": "Chrome_RenderWidgetHostHWND",
+        "rect": {
+          "x": 112,
+          "y": 98,
+          "width": 900,
+          "height": 600
+        },
+        "depth": 2,
+        "enabled": true,
+        "focused": false,
+        "path": [
+          0,
+          1
+        ],
+        "automationId": "RootWebArea",
+        "runtimeId": [
+          42,
+          700603
+        ],
+        "actions": {
+          "invoke": false,
+          "select": false,
+          "toggle": false,
+          "legacy": false,
+          "setValue": false,
+          "readValue": false,
+          "scroll": true
+        }
+      },
+      {
+        "ref": "e4",
+        "label": "Search",
+        "role": "Edit",
+        "className": "",
+        "rect": {
+          "x": 116,
+          "y": 104,
+          "width": 120,
+          "height": 24
+        },
+        "depth": 4,
+        "enabled": true,
+        "focused": false,
+        "path": [
+          0,
+          1,
+          0,
+          0
+        ],
+        "automationId": "APjFqb",
+        "runtimeId": [
+          42,
+          700604
+        ],
+        "actions": {
+          "invoke": false,
+          "select": false,
+          "toggle": false,
+          "legacy": false,
+          "setValue": true,
+          "readValue": true,
+          "scroll": false
+        }
+      },
+      {
+        "ref": "e5",
+        "label": "Google Search",
+        "role": "Button",
+        "className": "",
+        "rect": {
+          "x": 120,
+          "y": 110,
+          "width": 120,
+          "height": 24
+        },
+        "depth": 4,
+        "enabled": true,
+        "focused": false,
+        "path": [
+          0,
+          1,
+          0,
+          1
+        ],
+        "automationId": "",
+        "runtimeId": [
+          42,
+          700605
+        ],
+        "actions": {
+          "invoke": true,
+          "select": false,
+          "toggle": false,
+          "legacy": false,
+          "setValue": false,
+          "readValue": false,
+          "scroll": false
+        }
+      }
+    ]
+  }
+}

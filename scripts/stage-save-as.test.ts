@@ -75,9 +75,9 @@ test("overwrite prompts are handled only when they name the requested target and
     { role: "Button", label: "Yes", automationId: "6", enabled: true, actions: { invoke: true } },
     { role: "Button", label: "No", automationId: "7", enabled: true, actions: { invoke: true } },
   ];
-  assert.deepEqual(classifySaveAsConflict(prompt, "M9R-demo-smoke.txt", true), { recognized: true, confirm: true });
+  assert.deepEqual(classifySaveAsConflict(prompt, "M9R-demo-smoke.txt", true), { recognized: true, confirm: true, buttonLabel: "yes" });
   assert.deepEqual(classifySaveAsConflict(prompt, "M9R-demo-smoke.txt", false), {
-    recognized: true, dismiss: true, reason: "The existing file was preserved because replacement was not authorized.",
+    recognized: true, dismiss: true, buttonLabel: "no", reason: "The existing file was preserved because replacement was not authorized.",
   });
   assert.equal(classifySaveAsConflict(prompt, "other.txt", true).recognized, false);
   assert.equal(classifySaveAsConflict([{ ...prompt[0]!, label: "M9R-demo-smoke.txt.backup already exists. Replace it?" }, ...prompt.slice(1)],
@@ -107,7 +107,7 @@ test("P1-09: classifySaveAsConflict recognizes a generic [Yes][No][Cancel] overw
     { role: "Button", label: "Cancel", automationId: "3", enabled: true, actions: { invoke: true } },
   ];
   assert.deepEqual(classifySaveAsConflict(prompt, "M9R-demo-smoke.txt", false), {
-    recognized: true, dismiss: true, reason: "The existing file was preserved because replacement was not authorized.",
+    recognized: true, dismiss: true, buttonLabel: "cancel", reason: "The existing file was preserved because replacement was not authorized.",
   });
   // When replacement IS authorized but the dialog named no exact target text,
   // M9R still refuses to guess which file it would actually be replacing.

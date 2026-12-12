@@ -1264,6 +1264,33 @@ export function createCuaStageDriver(deps: CuaStageDriverDependencies = {}) {
   const nativeObservedElements = new Map<string, Map<string, NativeWindowStructureElement>[]>();
   const nativeObservedComplete = new Map<string, boolean>();
 
+  /**
+   * Every popup owned by `rootWindowId`, transitively: "Confirm Save As" is owned by the "Save As" dialog, which is owned by
+   * the app window, so listing only the app window's own popups never saw it. Bounded (8 popups in total, matching the
+   * native listing's own cap), cycle-safe, and fail-closed: an owner whose popups cannot be listed rejects the whole
+   * enumeration. Each hop is still pid-checked by manager.ownedPopups.
+   *
+   * Used for OBSERVATION only, so the agent can see a prompt owned by a dialog. Selecting a popup to click stays on the
+   * app window's direct popups (withRegisteredPopup): widening that selection would make a foreground-less pair of
+   * dialogs ambiguous for the existing Save As flow, which walks its own owner chain.
+   */
+  async function ownedPopupChain(pid: number, rootWindowId: string): Promise<Awaited<ReturnType<typeof manager.ownedPopups>>> {
+    const found: Awaited<ReturnType<typeof manager.ownedPopups>> = [];
+    const seen = new Set<string>([rootWindowId]);
+    const queue = [rootWindowId];
+    while (queue.length && found.length < 8) {
+      const owner = queue.shift()!;
+      for (const popup of await manager.ownedPopups(pid, owner)) {
+        if (seen.has(popup.windowId)) continue;
+        seen.add(popup.windowId);
+        found.push(popup);
+        queue.push(popup.windowId);
+        if (found.length >= 8) break;
+      }
+    }
+    return found;
+  }
+
   function emitTiming(event: CuaStageTimingEvent): void {
     try { deps.onTiming?.(event); } catch { /* diagnostics must never affect desktop control */ }
   }
@@ -2267,7 +2294,7 @@ async function driverInputAction(name: string, args: Record<string, unknown>, fa
         const timing = timingContext.getStore();
         let popupCount: number | undefined;
         const popups = await timed("accessibility-read", async () => {
-          const result = await manager.ownedPopups(pid, windowId.toString());
+          const result = await ownedPopupChain(pid, windowId.toString());
           popupCount = result.length;
           return result;
         }, () => ({ detail: `scope=owned-popups;point=${timing?.afterDispatch ? "post-dispatch" : "pre-dispatch"}${popupCount === undefined ? "" : `;popups=${popupCount}`}` }));
@@ -3770,10 +3797,11 @@ async function driverInputAction(name: string, args: Record<string, unknown>, fa
         }
         if (conflict?.structure) {
           const decision = classifySaveAsConflict(conflict.structure.elements, target.fileName, options.replaceExisting === true);
-          const actionLabel = decision.confirm ? /^(?:replace|yes|overwrite)$/i : decision.dismiss ? /^(?:no|cancel|keep both)$/i : undefined;
+          // The classifier names the one button to press (it prefers Cancel over No when a prompt offers both).
+          const actionLabel = decision.confirm || decision.dismiss ? decision.buttonLabel : undefined;
           const button = actionLabel && conflict.structure.elements.filter((element) => element.enabled
             && /^button$/i.test(element.role) && (element.actions?.invoke || element.actions?.legacy)
-            && actionLabel.test(element.label.replace(/&/g, "").replace(/[.…]+$/g, "").trim()));
+            && element.label.replace(/&/g, "").replace(/[:.…]+$/g, "").replace(/\s+/g, " ").trim().toLocaleLowerCase("en-US") === actionLabel);
           if (!button || button.length !== 1) {
             return { capture: before, captureScope: "popup" as const, outcome: { status: "partial" as const,
               summary: decision.reason ?? "The exact filename conflict could not be resolved safely; the prompt remains open for inspection." },

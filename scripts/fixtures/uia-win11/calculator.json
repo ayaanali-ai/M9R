@@ -1,0 +1,247 @@
+{
+  "_provenance": "MODELED from the documented Windows 11 UIA shape of this application (control types, class names, automation ids). NOT captured from a live machine: owner capture is still pending. Refresh with a real capture before relying on exact rects/runtime ids.",
+  "app": "Windows 11 Calculator (Standard)",
+  "structure": {
+    "scope": "window",
+    "windowId": "7005",
+    "status": "complete",
+    "truncated": false,
+    "elements": [
+      {
+        "ref": "e1",
+        "label": "Calculator",
+        "role": "Window",
+        "className": "ApplicationFrameWindow",
+        "rect": {
+          "x": 104,
+          "y": 86,
+          "width": 120,
+          "height": 24
+        },
+        "depth": 1,
+        "enabled": true,
+        "focused": false,
+        "path": [
+          0
+        ],
+        "automationId": "",
+        "runtimeId": [
+          42,
+          700501
+        ],
+        "actions": {
+          "invoke": false,
+          "select": false,
+          "toggle": false,
+          "legacy": false,
+          "setValue": false,
+          "readValue": false,
+          "scroll": false
+        }
+      },
+      {
+        "ref": "e2",
+        "label": "",
+        "role": "Group",
+        "className": "NamedContainerAutomationPeer",
+        "rect": {
+          "x": 108,
+          "y": 92,
+          "width": 120,
+          "height": 24
+        },
+        "depth": 2,
+        "enabled": true,
+        "focused": false,
+        "path": [
+          0,
+          0
+        ],
+        "automationId": "",
+        "runtimeId": [
+          42,
+          700502
+        ],
+        "actions": {
+          "invoke": false,
+          "select": false,
+          "toggle": false,
+          "legacy": false,
+          "setValue": false,
+          "readValue": false,
+          "scroll": false
+        }
+      },
+      {
+        "ref": "e3",
+        "label": "Display is 0",
+        "role": "Text",
+        "className": "TextBlock",
+        "rect": {
+          "x": 112,
+          "y": 98,
+          "width": 120,
+          "height": 24
+        },
+        "depth": 3,
+        "enabled": true,
+        "focused": false,
+        "path": [
+          0,
+          0,
+          0
+        ],
+        "automationId": "CalculatorResults",
+        "runtimeId": [
+          42,
+          700503
+        ],
+        "actions": {
+          "invoke": false,
+          "select": false,
+          "toggle": false,
+          "legacy": false,
+          "setValue": false,
+          "readValue": false,
+          "scroll": false
+        }
+      },
+      {
+        "ref": "e4",
+        "label": "One",
+        "role": "Button",
+        "className": "Button",
+        "rect": {
+          "x": 116,
+          "y": 104,
+          "width": 120,
+          "height": 24
+        },
+        "depth": 3,
+        "enabled": true,
+        "focused": false,
+        "path": [
+          0,
+          1,
+          0
+        ],
+        "automationId": "num1Button",
+        "runtimeId": [
+          42,
+          700504
+        ],
+        "actions": {
+          "invoke": true,
+          "select": false,
+          "toggle": false,
+          "legacy": false,
+          "setValue": false,
+          "readValue": false,
+          "scroll": false
+        }
+      },
+      {
+        "ref": "e5",
+        "label": "Two",
+        "role": "Button",
+        "className": "Button",
+        "rect": {
+          "x": 120,
+          "y": 110,
+          "width": 120,
+          "height": 24
+        },
+        "depth": 3,
+        "enabled": true,
+        "focused": false,
+        "path": [
+          0,
+          1,
+          1
+        ],
+        "automationId": "num2Button",
+        "runtimeId": [
+          42,
+          700505
+        ],
+        "actions": {
+          "invoke": true,
+          "select": false,
+          "toggle": false,
+          "legacy": false,
+          "setValue": false,
+          "readValue": false,
+          "scroll": false
+        }
+      },
+      {
+        "ref": "e6",
+        "label": "Plus",
+        "role": "Button",
+        "className": "Button",
+        "rect": {
+          "x": 124,
+          "y": 116,
+          "width": 120,
+          "height": 24
+        },
+        "depth": 3,
+        "enabled": true,
+        "focused": false,
+        "path": [
+          0,
+          1,
+          2
+        ],
+        "automationId": "plusButton",
+        "runtimeId": [
+          42,
+          700506
+        ],
+        "actions": {
+          "invoke": true,
+          "select": false,
+          "toggle": false,
+          "legacy": false,
+          "setValue": false,
+          "readValue": false,
+          "scroll": false
+        }
+      },
+      {
+        "ref": "e7",
+        "label": "Equals",
+        "role": "Button",
+        "className": "Button",
+        "rect": {
+          "x": 128,
+          "y": 122,
+          "width": 120,
+          "height": 24
+        },
+        "depth": 3,
+        "enabled": true,
+        "focused": false,
+        "path": [
+          0,
+          1,
+          3
+        ],
+        "automationId": "equalButton",
+        "runtimeId": [
+          42,
+          700507
+        ],
+        "actions": {
+          "invoke": true,
+          "select": false,
+          "toggle": false,
+          "legacy": false,
+          "setValue": false,
+          "readValue": false,
+          "scroll": false
+        }
+      }
+    ]
+  }
+}

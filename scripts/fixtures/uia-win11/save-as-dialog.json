@@ -1,0 +1,380 @@
+{
+  "_provenance": "MODELED from the documented Windows 11 UIA shape of this application (control types, class names, automation ids). NOT captured from a live machine: owner capture is still pending. Refresh with a real capture before relying on exact rects/runtime ids.",
+  "app": "Common Item Dialog (IFileSaveDialog) hosted by Notepad",
+  "structure": {
+    "scope": "window",
+    "windowId": "7002",
+    "status": "complete",
+    "truncated": false,
+    "elements": [
+      {
+        "ref": "e1",
+        "label": "Save As",
+        "role": "Window",
+        "className": "#32770",
+        "rect": {
+          "x": 104,
+          "y": 86,
+          "width": 120,
+          "height": 24
+        },
+        "depth": 1,
+        "enabled": true,
+        "focused": false,
+        "path": [
+          0
+        ],
+        "automationId": "",
+        "runtimeId": [
+          42,
+          700201
+        ],
+        "actions": {
+          "invoke": false,
+          "select": false,
+          "toggle": false,
+          "legacy": false,
+          "setValue": false,
+          "readValue": false,
+          "scroll": false
+        }
+      },
+      {
+        "ref": "e2",
+        "label": "Address: Documents",
+        "role": "ComboBox",
+        "className": "ComboBox",
+        "rect": {
+          "x": 108,
+          "y": 92,
+          "width": 120,
+          "height": 24
+        },
+        "depth": 3,
+        "enabled": true,
+        "focused": false,
+        "path": [
+          0,
+          1,
+          0
+        ],
+        "automationId": "41477",
+        "runtimeId": [
+          42,
+          700202
+        ],
+        "actions": {
+          "invoke": true,
+          "select": false,
+          "toggle": false,
+          "legacy": false,
+          "setValue": false,
+          "readValue": false,
+          "scroll": false
+        }
+      },
+      {
+        "ref": "e3",
+        "label": "Search Documents",
+        "role": "Edit",
+        "className": "UniversalSearchBand",
+        "rect": {
+          "x": 112,
+          "y": 98,
+          "width": 120,
+          "height": 24
+        },
+        "depth": 3,
+        "enabled": true,
+        "focused": false,
+        "path": [
+          0,
+          2,
+          0
+        ],
+        "automationId": "SearchEditBox",
+        "runtimeId": [
+          42,
+          700203
+        ],
+        "actions": {
+          "invoke": false,
+          "select": false,
+          "toggle": false,
+          "legacy": false,
+          "setValue": true,
+          "readValue": true,
+          "scroll": false
+        }
+      },
+      {
+        "ref": "e4",
+        "label": "Navigation pane",
+        "role": "Tree",
+        "className": "SysTreeView32",
+        "rect": {
+          "x": 116,
+          "y": 104,
+          "width": 120,
+          "height": 24
+        },
+        "depth": 2,
+        "enabled": true,
+        "focused": false,
+        "path": [
+          0,
+          3
+        ],
+        "automationId": "100",
+        "runtimeId": [
+          42,
+          700204
+        ],
+        "actions": {
+          "invoke": false,
+          "select": false,
+          "toggle": false,
+          "legacy": false,
+          "setValue": false,
+          "readValue": false,
+          "scroll": true
+        }
+      },
+      {
+        "ref": "e5",
+        "label": "Items View",
+        "role": "List",
+        "className": "DirectUIHWND",
+        "rect": {
+          "x": 120,
+          "y": 110,
+          "width": 120,
+          "height": 24
+        },
+        "depth": 2,
+        "enabled": true,
+        "focused": false,
+        "path": [
+          0,
+          4
+        ],
+        "automationId": "listview",
+        "runtimeId": [
+          42,
+          700205
+        ],
+        "actions": {
+          "invoke": false,
+          "select": false,
+          "toggle": false,
+          "legacy": false,
+          "setValue": false,
+          "readValue": false,
+          "scroll": true
+        }
+      },
+      {
+        "ref": "e6",
+        "label": "File name:",
+        "role": "ComboBox",
+        "className": "AppControlHost",
+        "rect": {
+          "x": 124,
+          "y": 116,
+          "width": 120,
+          "height": 24
+        },
+        "depth": 3,
+        "enabled": true,
+        "focused": false,
+        "path": [
+          0,
+          5,
+          0
+        ],
+        "automationId": "FileNameControlHost",
+        "runtimeId": [
+          42,
+          700206
+        ],
+        "actions": {
+          "invoke": true,
+          "select": false,
+          "toggle": false,
+          "legacy": false,
+          "setValue": true,
+          "readValue": true,
+          "scroll": false
+        }
+      },
+      {
+        "ref": "e7",
+        "label": "File name:",
+        "role": "Edit",
+        "className": "Edit",
+        "rect": {
+          "x": 128,
+          "y": 122,
+          "width": 120,
+          "height": 24
+        },
+        "depth": 4,
+        "enabled": true,
+        "focused": true,
+        "path": [
+          0,
+          5,
+          0,
+          0
+        ],
+        "automationId": "1001",
+        "runtimeId": [
+          42,
+          700207
+        ],
+        "actions": {
+          "invoke": false,
+          "select": false,
+          "toggle": false,
+          "legacy": false,
+          "setValue": true,
+          "readValue": true,
+          "scroll": false
+        }
+      },
+      {
+        "ref": "e8",
+        "label": "Save as type:",
+        "role": "ComboBox",
+        "className": "AppControlHost",
+        "rect": {
+          "x": 132,
+          "y": 128,
+          "width": 120,
+          "height": 24
+        },
+        "depth": 3,
+        "enabled": true,
+        "focused": false,
+        "path": [
+          0,
+          6,
+          0
+        ],
+        "automationId": "FilterControlHost",
+        "runtimeId": [
+          42,
+          700208
+        ],
+        "actions": {
+          "invoke": true,
+          "select": false,
+          "toggle": false,
+          "legacy": false,
+          "setValue": false,
+          "readValue": false,
+          "scroll": false
+        }
+      },
+      {
+        "ref": "e9",
+        "label": "Hide Folders",
+        "role": "Button",
+        "className": "Button",
+        "rect": {
+          "x": 136,
+          "y": 134,
+          "width": 120,
+          "height": 24
+        },
+        "depth": 2,
+        "enabled": true,
+        "focused": false,
+        "path": [
+          0,
+          7
+        ],
+        "automationId": "",
+        "runtimeId": [
+          42,
+          700209
+        ],
+        "actions": {
+          "invoke": true,
+          "select": false,
+          "toggle": false,
+          "legacy": false,
+          "setValue": false,
+          "readValue": false,
+          "scroll": false
+        }
+      },
+      {
+        "ref": "e10",
+        "label": "Save",
+        "role": "Button",
+        "className": "Button",
+        "rect": {
+          "x": 140,
+          "y": 140,
+          "width": 120,
+          "height": 24
+        },
+        "depth": 2,
+        "enabled": true,
+        "focused": false,
+        "path": [
+          0,
+          8
+        ],
+        "automationId": "1",
+        "runtimeId": [
+          42,
+          700210
+        ],
+        "actions": {
+          "invoke": true,
+          "select": false,
+          "toggle": false,
+          "legacy": true,
+          "setValue": false,
+          "readValue": false,
+          "scroll": false
+        }
+      },
+      {
+        "ref": "e11",
+        "label": "Cancel",
+        "role": "Button",
+        "className": "Button",
+        "rect": {
+          "x": 144,
+          "y": 146,
+          "width": 120,
+          "height": 24
+        },
+        "depth": 2,
+        "enabled": true,
+        "focused": false,
+        "path": [
+          0,
+          9
+        ],
+        "automationId": "2",
+        "runtimeId": [
+          42,
+          700211
+        ],
+        "actions": {
+          "invoke": true,
+          "select": false,
+          "toggle": false,
+          "legacy": true,
+          "setValue": false,
+          "readValue": false,
+          "scroll": false
+        }
+      }
+    ]
+  }
+}

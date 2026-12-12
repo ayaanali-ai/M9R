@@ -36,7 +36,9 @@ function containsExactFileName(text: string, fileName: string): boolean {
  */
 export function resolveSaveAsTarget(input: string, pathApi: typeof win32 = win32): SaveAsTarget {
   if (typeof input !== "string" || input.length === 0 || input.length > 32_760
-    || /[\u0000-\u001f\u007f]/.test(input) || /[\\/]$/.test(input) || !pathApi.isAbsolute(input)) {
+    || /[\u0000-\u001f\u007f]/.test(input) || /[\\/]$/.test(input) || !pathApi.isAbsolute(input)
+    // `\\notes.txt` is "absolute" to Node but resolves against whichever drive the dialog is currently on: require a drive or a UNC share.
+    || !/^(?:[A-Za-z]:[\\/]|[\\/]{2}[^\\/]+[\\/][^\\/]+[\\/])/.test(input)) {
     throw new Error("Save As needs one absolute Windows file path; no dialog input was sent.");
   }
   const windowsInput = input.replace(/\//g, "\\").toLocaleLowerCase("en-US");
@@ -66,6 +68,19 @@ function saveControlIdentity(control: SaveAsControl): string | undefined {
 }
 
 /**
+ * Win11's IFileSaveDialog exposes ONE logical file-name field as two UIA layers: the `FileNameControlHost` ComboBox and the
+ * `1001` Edit inside it, both accepting a value. When every match sits on a single ancestor chain they are the same field and
+ * the innermost (the real text box) is used; matches that are not nested are a genuine ambiguity and stay refused.
+ */
+function innermostIfNested<T extends SaveAsControl>(matches: T[]): T[] {
+  if (matches.length < 2 || matches.some((control) => !control.path?.length)) return matches;
+  const ordered = [...matches].sort((a, b) => a.path!.length - b.path!.length);
+  const nested = ordered.every((control, index) => index === 0
+    || (control.path!.length > ordered[index - 1]!.path!.length && ordered[index - 1]!.path!.every((segment, i) => control.path![i] === segment)));
+  return nested ? [ordered[ordered.length - 1]!] : matches;
+}
+
+/**
  * Resolve one uniquely identified editable control in the current owned
  * dialog. A real IFileSaveDialog exposes several editable controls (the
  * breadcrumb/Search box, a navigation ComboBox, the file-name Edit, and the
@@ -77,7 +92,7 @@ export function findSaveAsNameField<T extends SaveAsControl>(controls: readonly 
   const editable = controls.filter((control) => control.enabled
     && /^(?:edit|combobox)$/i.test(control.role)
     && control.actions?.setValue === true && saveControlIdentity(control) !== undefined);
-  const byAutomationId = editable.filter((control) => control.automationId === "1001" || control.automationId === "FileNameControlHost");
+  const byAutomationId = innermostIfNested(editable.filter((control) => control.automationId === "1001" || control.automationId === "FileNameControlHost"));
   const byLabel = editable.filter((control) => normalizeSaveLabel(control.label) === "file name");
   const candidates = byAutomationId.length === 1 ? byAutomationId : byLabel.length === 1 ? byLabel : editable.length === 1 ? editable : [];
   if (candidates.length !== 1) return undefined;
@@ -111,6 +126,8 @@ export function findDialogButton<T extends SaveAsControl>(controls: readonly T[]
 
 export interface SaveAsConflictDecision {
   recognized: boolean;
+  /** Normalized label of the one button to activate for this decision (the driver matches it exactly). */
+  buttonLabel?: string;
   confirm?: boolean;
   dismiss?: boolean;
   reason?: string;
@@ -127,6 +144,16 @@ export function classifySaveAsConflict(controls: readonly SaveAsControl[], fileN
   const buttonLabels = buttonControls.map((control) => normalizeSaveLabel(control.label));
   const positive = buttonLabels.filter((label) => /^(?:replace|yes|overwrite)$/i.test(label));
   const negative = buttonLabels.filter((label) => /^(?:no|cancel|keep both)$/i.test(label));
+  // Win11's Confirm Save As can offer [Yes][No][Cancel]: two dismissals. Prefer the one that aborts outright, then No; "Keep both"
+  // creates a different file, so it is used only when it is the sole dismissal. Two buttons of the same label stay ambiguous.
+  const dismissLabel = ((): string | undefined => {
+    for (const label of ["cancel", "no", "keep both"]) {
+      const count = negative.filter((candidate) => candidate === label).length;
+      if (count === 1 && (label === "keep both" ? negative.length === 1 : true)) return label;
+      if (count > 1) return undefined;
+    }
+    return undefined;
+  })();
   // Non-button labels (static text, the folder path shown in the dialog body)
   // can themselves legitimately contain the word "replace" -- e.g. a target
   // path like "C:\Projects\replace-logo\out.txt", where \b still matches
@@ -141,8 +168,8 @@ export function classifySaveAsConflict(controls: readonly SaveAsControl[], fileN
   const namesTarget = containsExactFileName(promptText, fileName);
   const asksReplace = /\b(?:already exists|overwrite|want to replace\b|replace it\b)/i.test(promptText);
   if (namesTarget && asksReplace) {
-    if (replaceAuthorized && positive.length === 1) return { recognized: true, confirm: true };
-    if (!replaceAuthorized && negative.length === 1) return { recognized: true, dismiss: true, reason: "The existing file was preserved because replacement was not authorized." };
+    if (replaceAuthorized && positive.length === 1) return { recognized: true, confirm: true, buttonLabel: positive[0]! };
+    if (!replaceAuthorized && dismissLabel) return { recognized: true, dismiss: true, buttonLabel: dismissLabel, reason: "The existing file was preserved because replacement was not authorized." };
     return { recognized: true, reason: replaceAuthorized
       ? "The exact target conflict was recognized, but there is no unique Replace/Yes control."
       : "The exact target conflict was recognized, but there is no unique safe dismissal control." };
@@ -152,8 +179,8 @@ export function classifySaveAsConflict(controls: readonly SaveAsControl[], fileN
   // overwrite conflict by its button shape alone, and still has an
   // always-safe dismissal: Cancel (preferred, since it aborts outright) or
   // No, either of which never risks a replace the caller didn't authorize.
-  if (!replaceAuthorized && positive.length === 1 && negative.length > 0) {
-    return { recognized: true, dismiss: true, reason: "The existing file was preserved because replacement was not authorized." };
+  if (!replaceAuthorized && positive.length === 1 && dismissLabel) {
+    return { recognized: true, dismiss: true, buttonLabel: dismissLabel, reason: "The existing file was preserved because replacement was not authorized." };
   }
   return { recognized: false, reason: "The conflict dialog did not identify the exact requested file." };
 }

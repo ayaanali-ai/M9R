@@ -1,0 +1,176 @@
+{
+  "_provenance": "MODELED from the documented Windows 11 UIA shape of this application (control types, class names, automation ids). NOT captured from a live machine: owner capture is still pending. Refresh with a real capture before relying on exact rects/runtime ids.",
+  "app": "Confirm Save As prompt, owned by the Save As dialog (not by the app window)",
+  "structure": {
+    "scope": "window",
+    "windowId": "7004",
+    "status": "complete",
+    "truncated": false,
+    "elements": [
+      {
+        "ref": "e1",
+        "label": "Confirm Save As",
+        "role": "Window",
+        "className": "#32770",
+        "rect": {
+          "x": 104,
+          "y": 86,
+          "width": 120,
+          "height": 24
+        },
+        "depth": 1,
+        "enabled": true,
+        "focused": false,
+        "path": [
+          0
+        ],
+        "automationId": "",
+        "runtimeId": [
+          42,
+          700401
+        ],
+        "actions": {
+          "invoke": false,
+          "select": false,
+          "toggle": false,
+          "legacy": false,
+          "setValue": false,
+          "readValue": false,
+          "scroll": false
+        }
+      },
+      {
+        "ref": "e2",
+        "label": "notes.txt already exists.\nDo you want to replace it?",
+        "role": "Text",
+        "className": "Static",
+        "rect": {
+          "x": 108,
+          "y": 92,
+          "width": 120,
+          "height": 24
+        },
+        "depth": 2,
+        "enabled": true,
+        "focused": false,
+        "path": [
+          0,
+          1
+        ],
+        "automationId": "ContentText",
+        "runtimeId": [
+          42,
+          700402
+        ],
+        "actions": {
+          "invoke": false,
+          "select": false,
+          "toggle": false,
+          "legacy": false,
+          "setValue": false,
+          "readValue": false,
+          "scroll": false
+        }
+      },
+      {
+        "ref": "e3",
+        "label": "Yes",
+        "role": "Button",
+        "className": "Button",
+        "rect": {
+          "x": 112,
+          "y": 98,
+          "width": 120,
+          "height": 24
+        },
+        "depth": 2,
+        "enabled": true,
+        "focused": false,
+        "path": [
+          0,
+          2
+        ],
+        "automationId": "6",
+        "runtimeId": [
+          42,
+          700403
+        ],
+        "actions": {
+          "invoke": true,
+          "select": false,
+          "toggle": false,
+          "legacy": true,
+          "setValue": false,
+          "readValue": false,
+          "scroll": false
+        }
+      },
+      {
+        "ref": "e4",
+        "label": "No",
+        "role": "Button",
+        "className": "Button",
+        "rect": {
+          "x": 116,
+          "y": 104,
+          "width": 120,
+          "height": 24
+        },
+        "depth": 2,
+        "enabled": true,
+        "focused": false,
+        "path": [
+          0,
+          3
+        ],
+        "automationId": "7",
+        "runtimeId": [
+          42,
+          700404
+        ],
+        "actions": {
+          "invoke": true,
+          "select": false,
+          "toggle": false,
+          "legacy": true,
+          "setValue": false,
+          "readValue": false,
+          "scroll": false
+        }
+      },
+      {
+        "ref": "e5",
+        "label": "Cancel",
+        "role": "Button",
+        "className": "Button",
+        "rect": {
+          "x": 120,
+          "y": 110,
+          "width": 120,
+          "height": 24
+        },
+        "depth": 2,
+        "enabled": true,
+        "focused": false,
+        "path": [
+          0,
+          4
+        ],
+        "automationId": "2",
+        "runtimeId": [
+          42,
+          700405
+        ],
+        "actions": {
+          "invoke": true,
+          "select": false,
+          "toggle": false,
+          "legacy": true,
+          "setValue": false,
+          "readValue": false,
+          "scroll": false
+        }
+      }
+    ]
+  }
+}

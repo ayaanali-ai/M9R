@@ -32,7 +32,7 @@ const pngPixel = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x
 
 type NativeCall = Record<string, unknown>;
 
-function nativeHost(state: { popups: Array<{ pid: number; windowId: string }>; foreground: { pid: number; windowId: string } }, calls: NativeCall[]) {
+function nativeHost(state: { popups: Array<{ pid: number; windowId: string }>; foreground: { pid: number; windowId: string }; ownership?: Record<string, Array<{ pid: number; windowId: string }>> }, calls: NativeCall[]) {
   const boundsFor = (windowId: unknown) => String(windowId) === POPUP.windowId ? POPUP_BOUNDS : APP_BOUNDS;
   return async (request: Record<string, unknown>): Promise<Record<string, unknown>> => {
     calls.push({ ...request });
@@ -55,7 +55,8 @@ function nativeHost(state: { popups: Array<{ pid: number; windowId: string }>; f
       case "presentOwnerWindow":
         return { ok: true, window: { pid: Number(request.pid), windowId: String(request.windowId) } };
       case "listOwnedPopups":
-        return { ok: true, windows: state.popups };
+        // `ownership` models a popup OWNED BY ANOTHER POPUP (e.g. "Confirm Save As" owned by "Save As"); without it every owner reports the app's popups.
+        return { ok: true, windows: state.ownership ? (state.ownership[String(request.windowId)] ?? []) : state.popups };
       case "captureWindow": {
         const bounds = boundsFor(request.windowId);
         return { ok: true, capture: { dataUrl: `data:image/png;base64,${pngPixel}`, width: bounds.width, height: bounds.height, originX: bounds.x, originY: bounds.y } };
@@ -86,7 +87,8 @@ function nativeHost(state: { popups: Array<{ pid: number; windowId: string }>; f
 async function withPopupStage(run: (input: {
   act: (action: Record<string, unknown>) => Promise<unknown>;
   calls: NativeCall[];
-  state: { popups: Array<{ pid: number; windowId: string }>; foreground: { pid: number; windowId: string } };
+  state: { popups: Array<{ pid: number; windowId: string }>; foreground: { pid: number; windowId: string }; ownership?: Record<string, Array<{ pid: number; windowId: string }>> };
+  prepareDesktop: () => Promise<unknown>;
   manager: ReturnType<typeof createWindowsDesktopStageManager>;
   stageName: string;
   approvals: string[];
@@ -97,7 +99,7 @@ async function withPopupStage(run: (input: {
   setOwnerWorkMode(root, "agents-free");
   const calls: NativeCall[] = [];
   // The app starts in front with no dialog; the dialog opens mid-task below.
-  const state: { popups: Array<{ pid: number; windowId: string }>; foreground: { pid: number; windowId: string } } = { popups: [], foreground: { ...APP } };
+  const state: { popups: Array<{ pid: number; windowId: string }>; foreground: { pid: number; windowId: string }; ownership?: Record<string, Array<{ pid: number; windowId: string }>> } = { popups: [], foreground: { ...APP } };
   const stageDeps: WindowsStageDependencies = { platform: "win32", root, terminal: true, env: {}, invokeNative: nativeHost(state, calls) as never };
   const manager = createWindowsDesktopStageManager(stageDeps);
   // The cursor overlay is presentation-only; no Cua runtime is available here.
@@ -128,7 +130,10 @@ async function withPopupStage(run: (input: {
     // The app now opens its own dialog (File > Save As), which takes the foreground.
     state.popups = [POPUP];
     state.foreground = { ...POPUP };
-    await run({ act: (action) => service.act(identity.token, task.id, action, "owner-preview"), calls, state, manager, stageName: prepared.name, approvals });
+    // The production guard requires every app/popup action to carry the exact appWindowHandle that prepare() issued for
+    // this window (m9r_stage_app returns it); an action without it is refused, by design. The fixture now supplies it.
+    assert.ok(prepared.appWindowHandle, "prepare() issued an appWindowHandle for the bound window");
+    await run({ act: (action) => service.act(identity.token, task.id, action, "owner-preview", undefined, undefined, undefined, (action as { view?: string }).view === "desktop" ? undefined : prepared.appWindowHandle), prepareDesktop: () => service.prepare(identity.token, task.id, "owner-preview"), calls, state, manager, stageName: prepared.name, approvals });
   } finally {
     await service.close();
     rmSync(root, { recursive: true, force: true });
@@ -161,14 +166,25 @@ test("the popup click money gate still holds a payment-shaped control inside the
   assert.equal(calls.some((call) => call.op === "sendClick"), false, "no click is sent when approval is declined");
 }));
 
-test("a popup click after a desktop observation re-binds the selected app and resolves its owned popup", async () => withPopupStage(async ({ act, calls, manager, stageName }) => {
+test("a desktop observation does not disturb the app attachment: the popup click still resolves through the app's handle", async () => withPopupStage(async ({ act, prepareDesktop, calls, manager, stageName }) => {
+  // The desktop view runs on its own (unbound) desktop stage; the app keeps its per-window attachment stage.
+  await prepareDesktop();
   await act({ kind: "capture", view: "desktop" });
-  assert.equal(manager.list().find((stage) => stage.name === stageName)?.anchor, null, "precondition: the desktop observation detached the app binding");
+  assert.ok(manager.list().find((stage) => stage.name === stageName)?.anchor, "the app stage is still bound to its window");
   await act({ kind: "click", view: "popup", x: saveLocal.x, y: saveLocal.y });
-  assert.ok(manager.list().find((stage) => stage.name === stageName)?.anchor, "the selected app was re-bound for popup input");
   const clicks = calls.filter((call) => call.op === "postClickToWindow");
   assert.equal(clicks.length, 1);
   assert.equal(String(clicks[0]!.windowId), POPUP.windowId);
+}));
+
+const NESTED = { pid: 4321, windowId: "7004" };
+
+test("a popup owned by another popup (parent -> Save As -> Confirm Save As) is discovered by the app observation (Section 3B-2)", async () => withPopupStage(async ({ act, state }) => {
+  state.ownership = { [APP.windowId]: [POPUP], [POPUP.windowId]: [NESTED] };
+  state.foreground = { ...NESTED };
+  const result = await act({ kind: "capture", view: "app" }) as { capture?: { ownedPopups?: unknown[] }; ownedPopups?: unknown[] };
+  const popups = result.capture?.ownedPopups ?? result.ownedPopups ?? [];
+  assert.equal(popups.length, 2, "both the Save As dialog and the Confirm Save As prompt it owns were captured");
 }));
 
 test("with no owned popup open, a popup click still fails closed with no input sent", async () => withPopupStage(async ({ act, calls, state }) => {
