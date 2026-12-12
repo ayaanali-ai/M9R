@@ -232,7 +232,8 @@ export const computerUseActionSchema = z.discriminatedUnion("kind", [
   z.object({
     ...actionEnvelope,
     kind: z.literal("text_then_enter"),
-    /** A bounded two-step desktop batch: insert into the confirmed caret, then press Enter. */
+    /** A bounded two-step desktop batch: with a locator, set that exact field, confirm it holds focus, then press Enter; without one, insert at the confirmed caret. */
+    locator: computerUseLocatorSchema.optional(),
     text: z.string().min(1).max(500)
       .regex(/^[^\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]+$/, "Text contains unsupported control characters."),
     confirmFocusForeground: z.boolean().optional(),
@@ -416,7 +417,7 @@ export function computerUseActionRequirements(action: ComputerUseAction): Comput
     }
     case "text": return { capabilities: [action.mode === "insert" ? "input.text.insert" : "input.text.replace",
       ...(action.confirmFocusForeground ? ["input.shared-os" as const] : [])], match: "all" };
-    case "text_then_enter": return { capabilities: ["input.text.insert", "input.key",
+    case "text_then_enter": return { capabilities: [action.locator ? "input.text.replace" : "input.text.insert", "input.key",
       ...(action.confirmFocusForeground ? ["input.shared-os" as const] : [])], match: "all" };
     case "key": return { capabilities: ["input.key", ...(action.confirmFocusForeground ? ["input.shared-os" as const] : [])], match: "all" };
     case "select_text": return { capabilities: [action.selection.kind === "all" ? "input.select-text.all" : "input.select-text.text"], match: "all" };

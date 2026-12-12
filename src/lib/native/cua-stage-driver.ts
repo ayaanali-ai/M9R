@@ -179,6 +179,8 @@ export interface CuaStageActionOutcome {
   uiaMechanism?: string;
   /** Read-back of a state-bearing UIA pattern, independent of the fresh capture. */
   stateVerification?: { pattern: string; status: "verified" | "mismatch"; before: unknown; after: unknown };
+  /** The field was read back natively after the edit and holds exactly the requested text. */
+  valueConfirmed?: true;
 }
 
 export interface CuaStageActionProof {
@@ -265,6 +267,9 @@ export interface CuaStageStructure {
     enabled?: boolean;
     selected?: boolean;
     focused?: boolean;
+    /** Bounded field contents; a password field carries valueRedacted and never a value. */
+    value?: string;
+    valueRedacted?: true;
     actions?: string[];
     canReplaceValue?: boolean;
     canReadValue?: boolean;
@@ -2269,6 +2274,7 @@ async function driverInputAction(name: string, args: Record<string, unknown>, fa
           ...(typeof native.selected === "boolean" ? { selected: native.selected } : {}),
           actions: mapped.actions, ...(native.actions?.setValue ? { canReplaceValue: true } : {}),
           ...(native.actions?.readValue ? { canReadValue: true } : {}),
+          ...(native.valueRedacted ? { valueRedacted: true as const } : typeof native.value === "string" ? { value: native.value } : {}),
           ...(native.scroll ? { scroll: native.scroll } : {}),
           rect: { x: (native.rect.x - bounds.x) * frame.width / bounds.width,
             y: (native.rect.y - bounds.y) * frame.height / bounds.height,
@@ -4329,6 +4335,9 @@ async function driverInputAction(name: string, args: Record<string, unknown>, fa
           expectedAutomationId: selected!.nativeElement.automationId,
           ...(selected!.nativeElement.runtimeId?.length ? { expectedRuntimeId: selected!.nativeElement.runtimeId } : {}),
           ...(cursorIdentity ? { includeEditPoint: true } : {}),
+          // ValuePattern leaves keyboard focus where it was, so a following key
+          // went to another field (T804). A background stage never moves focus.
+          ...(options.deliveryMode === "background" ? {} : { moveFocus: true }),
           text,
         });
         if (semantic.dispatched) {
@@ -4343,7 +4352,7 @@ async function driverInputAction(name: string, args: Record<string, unknown>, fa
           return {
             capture: structureFirst ? await captureWithStructure(() => readStructure(true, true), now) : stageCapture(await captureWindow(), now),
             outcome: semantic.valueConfirmed
-              ? { status: "confirmed", summary: "Native UI Automation set the exact observed value and confirmed, by reading it back, that the field now holds exactly that text." }
+              ? { status: "confirmed", valueConfirmed: true, summary: "Native UI Automation set the exact observed value and confirmed, by reading it back, that the field now holds exactly that text." }
               : { status: "unverified", summary: "Native UI Automation set the exact observed value; the refreshed window capture is the separate effect check." },
           };
         }
@@ -4371,6 +4380,41 @@ async function driverInputAction(name: string, args: Record<string, unknown>, fa
   }
 
   /** Append to one observed ValuePattern field without moving focus or risking a replace-vs-insert guess. */
+  /** Atomic field entry: one foreground turn sets the exact observed field, proves its value and keyboard focus, then presses Enter. */
+  async function enterElement(name: string, ref: string, text: string, cursorIdentity?: CuaAgentCursorIdentity,
+    options: CuaStageInputOptions & { expectedRole?: string; expectedLabel?: string } = {}): Promise<CuaStageActionProof & { enterStopped?: string }> {
+    return withRegisteredWindow(name, async ({ session, pid, windowId, readStructure, elementByToken }) => {
+      const selected = await elementByToken(ref, { role: options.expectedRole, label: options.expectedLabel, verifyDocument: true });
+      const field = selected?.nativeElement;
+      if (!selected?.element.elementToken || selected.element.enabled === false || !field?.actions?.setValue) {
+        throw new DesktopInputNotDispatchedError("The field is stale, disabled, or does not support value replacement; neither the text nor Enter was sent.", "target-identity");
+      }
+      let enterStopped: string | undefined;
+      const delivered = await driverInputAction("press_key", { pid, window_id: Number(windowId), key: "Enter", session }, "Windows could not enter text in the observed field.", {
+        preferForeground: true, deliveryMode: options.deliveryMode, signal: options.signal, allowForegroundEscalation: options.allowForegroundEscalation,
+        nativeForeground: nativeStageInput(pid, windowId, async () => {
+          const set = await manager.invokeWindowElement(pid, windowId.toString(), { path: field.path, action: "setValue", text, moveFocus: true,
+            expectedRole: field.role, expectedLabel: field.label, expectedClassName: field.className, expectedAutomationId: field.automationId,
+            ...(field.runtimeId?.length ? { expectedRuntimeId: field.runtimeId } : {}) });
+          if (!set.dispatched) throw new DesktopInputNotDispatchedError("The field did not accept the text; neither the text nor Enter was sent.", "background-unavailable");
+          if (set.valueConfirmed !== true || set.focused !== true) {
+            enterStopped = set.valueConfirmed !== true ? "The field did not confirm the exact text, so Enter was not sent."
+              : "The text is in the field, but keyboard focus could not be confirmed there, so Enter was not sent.";
+            return;
+          }
+          if (options.signal?.aborted) { enterStopped = "The action was cancelled after the text was entered; Enter was not sent."; return; }
+          try { await manager.sendKeyCombo(pid, windowId.toString(), ["Enter"]); }
+          catch (error) {
+            if (!(error instanceof DesktopInputNotDispatchedError)) throw error;
+            enterStopped = error.message;
+          }
+        }),
+      });
+      if (cursorIdentity && !options.signal?.aborted) await showVerifiedEdit(session, selected.screenRect, undefined);
+      return { capture: await captureWithStructure(() => readStructure(true, true), now), outcome: delivered, ...(enterStopped ? { enterStopped } : {}) };
+    }, cursorIdentity);
+  }
+
   async function appendElement(name: string, ref: string, text: string, separator: "none" | "newline",
     cursorIdentity?: CuaAgentCursorIdentity, options: CuaStageInputOptions & { expectedRole?: string; expectedLabel?: string; captureOnSuccess?: boolean } = {}): Promise<Omit<CuaStageActionProof, "capture"> & { capture?: CuaStageCapture }> {
     return withRegisteredWindow(name, async ({ session, pid, windowId, capture: captureWindow, elementByToken }) => {
@@ -4416,7 +4460,7 @@ async function driverInputAction(name: string, args: Record<string, unknown>, fa
       return {
         ...(!verified || options.captureOnSuccess ? { capture: stageCapture(await captureWindow(), now) } : {}),
         outcome: verified
-          ? { status: "confirmed", summary: separator === "newline"
+          ? { status: "confirmed", valueConfirmed: true, summary: separator === "newline"
             ? "Appended the requested text as a new line in the exact observed field and verified the complete resulting value."
             : "Appended the requested text directly to the exact observed field and verified the complete resulting value." }
           : { status: "unverifiable", summary: "The text-field update may have been applied, but a fresh complete read did not confirm the expected appended value. Inspect before retrying." },
@@ -4687,7 +4731,7 @@ async function driverInputAction(name: string, args: Record<string, unknown>, fa
     return cursorOverlayHost?.generation?.() ?? 0;
   }
   return { capture, readStructure, inspectSubtree, readElementValue, readDesktopStructure, describeTarget, describeElementTarget, valueMutationRegion, observedValueMutationRegions, showAgentCursor, sayAgentCursor, cursorPosition, cursorHostGeneration, cueKeyboardActivity, moveCursor, listWindows, listVisibleWindows, click, typeText, scroll, scrollDelta, scrollElement, drag,
-    clickElement, replaceElement, appendElement, windowFrame, snapWindow, windowState, focusWindow, systemControl, invokeMenu, clipboardRead, clipboardWrite,
+    clickElement, replaceElement, enterElement, appendElement, windowFrame, snapWindow, windowState, focusWindow, systemControl, invokeMenu, clipboardRead, clipboardWrite,
     captureDesktop, describeDesktopTarget, moveDesktopCursor, clickDesktop, typeTextDesktop, scrollDesktop, scrollDeltaDesktop, dragDesktop,
     pressKey, hotkey, pressKeyDesktop, hotkeyDesktop, closeAgentCursor, shutdown,
     clickPopup, pressKeyPopup, hotkeyPopup, typeTextPopup, capturePopup, describePopupTarget, saveAs, confirmDialogButton };

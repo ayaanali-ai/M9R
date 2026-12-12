@@ -260,6 +260,7 @@
   "workflow-store-invariants.test.ts",
   "owner-dispatch-invariants.test.ts",
   "numbered-observation.test.ts",
+  "execution-accuracy.test.ts",
   "mcp-call-overhead.test.ts",
   "multiplayer-coordination-invariants.test.ts",
   "connection-dispatcher.test.ts",

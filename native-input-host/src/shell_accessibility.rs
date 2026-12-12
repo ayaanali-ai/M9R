@@ -709,6 +709,49 @@ pub fn window_structure(value: &Value) -> Result<Value, String> {
     }))
 }
 
+/// Fields read per tree, and characters per field: enough to recognize an edit
+/// without turning an observation into a document dump.
+const MAX_FIELD_VALUES: usize = 40;
+const MAX_FIELD_VALUE_CHARS: usize = 160;
+
+fn is_value_field_role(role: &str) -> bool {
+    matches!(role.to_ascii_lowercase().replace(' ', "").as_str(), "edit" | "combobox" | "document" | "spinner")
+}
+
+/// TextPattern first because its read is length-bounded inside the provider; a
+/// ValuePattern read always marshals the whole value across processes.
+fn bounded_field_value(element: &IUIAutomationElement) -> Option<String> {
+    use windows::Win32::UI::Accessibility::{IUIAutomationTextPattern, UIA_TextPatternId};
+    let text = unsafe { element.GetCurrentPattern(UIA_TextPatternId) }
+        .and_then(|pattern| pattern.cast::<IUIAutomationTextPattern>())
+        .and_then(|pattern| unsafe { pattern.DocumentRange()?.GetText((MAX_FIELD_VALUE_CHARS * 2) as i32) })
+        .or_else(|_| unsafe { element.GetCurrentPattern(UIA_ValuePatternId) }
+            .and_then(|pattern| pattern.cast::<IUIAutomationValuePattern>())
+            .and_then(|pattern| unsafe { pattern.CurrentValue() }))
+        .ok()?
+        .to_string();
+    Some(truncate_text(text.trim_end_matches(['\r', '\n']), MAX_FIELD_VALUE_CHARS))
+}
+
+/// Keyboard focus may move only inside the window the owner already has in
+/// front (or its owned dialog), so this can never pull a window forward.
+fn focus_within_foreground(hwnd: windows::Win32::Foundation::HWND, element: &IUIAutomationElement) -> bool {
+    use windows::Win32::UI::WindowsAndMessaging::{GetAncestor, GetForegroundWindow, GA_ROOTOWNER};
+    let foreground = unsafe { GetForegroundWindow() };
+    if foreground.is_invalid() || unsafe { GetAncestor(foreground, GA_ROOTOWNER) != GetAncestor(hwnd, GA_ROOTOWNER) } {
+        return false;
+    }
+    let focused = || unsafe { element.CurrentHasKeyboardFocus() }.map(|value| value.as_bool()).unwrap_or(false);
+    if focused() { return true; }
+    if unsafe { element.SetFocus() }.is_err() { return false; }
+    // Browsers apply UIA focus asynchronously.
+    for _ in 0..15 {
+        if focused() { return true; }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    false
+}
+
 fn walk_window_element(
     walker: &IUIAutomationTreeWalker,
     cache_request: &IUIAutomationCacheRequest,
@@ -825,6 +868,13 @@ fn walk_window_element(
             && unsafe { element.CachedIsPassword() }
                 .map(|password| !password.as_bool())
                 .unwrap_or(false);
+        // A field's current contents let the agent check its own edit. Passwords
+        // (and fields whose password state is unknown) are only marked hidden.
+        let is_field = supports_value && is_value_field_role(&role);
+        let value_hidden = is_field && unsafe { element.CachedIsPassword() }.map(|password| password.as_bool()).unwrap_or(true);
+        let field_value = if is_field && !value_hidden && elements.iter().filter(|item| item["value"].is_string()).count() < MAX_FIELD_VALUES {
+            bounded_field_value(element)
+        } else { None };
         let scroll_state = cached_scroll_state(element);
         let supports_scroll = scroll_state.as_ref().is_some_and(|state| {
             state["horizontal"]["scrollable"].as_bool().unwrap_or(false)
@@ -844,6 +894,8 @@ fn walk_window_element(
             "actions": { "invoke": supports_invoke, "select": supports_select, "toggle": supports_toggle, "legacy": supports_legacy, "setValue": supports_value, "readValue": supports_read_value, "scroll": supports_scroll },
             "scroll": scroll_state,
         }));
+        if value_hidden { elements[own_index]["valueRedacted"] = json!(true); }
+        if let Some(value) = field_value { elements[own_index]["value"] = json!(value); }
     }
     let emitted = own_index < elements.len();
     if depth >= max_depth {
@@ -1152,6 +1204,8 @@ pub fn invoke_window_element(value: &Value) -> Result<Value, crate::InputDispatc
         // stress barrier. Ordinary release builds compile this call out.
         #[cfg(feature = "test-fixtures")]
         fixture_dispatch_barrier(value)?;
+        let move_focus = value.get("moveFocus").and_then(Value::as_bool) == Some(true);
+        if move_focus { focus_within_foreground(hwnd, &element); }
         let dispatch_started = unix_nanos();
         unsafe { pattern.SetValue(&BSTR::from(text)) }
             .map_err(|error| crate::InputDispatchError::uncertain(error.to_string()))?;
@@ -1164,6 +1218,7 @@ pub fn invoke_window_element(value: &Value) -> Result<Value, crate::InputDispatc
             .unwrap_or(false);
         let mut result = json!({"dispatched":true,"mechanism":"value-pattern","valueConfirmed":value_confirmed,
             "nativeDispatch": { "helperPid": std::process::id(), "startedUnixNanos": dispatch_started, "endedUnixNanos": dispatch_ended }});
+        if move_focus { result["focused"] = json!(focus_within_foreground(hwnd, &element)); }
         if value_confirmed && value.get("includeEditPoint").and_then(Value::as_bool) == Some(true)
             && !text.is_empty() && text.len() <= 4096 {
             if let Some(point) = appended_text_point(&element, text) { result["editPoint"] = point; }
@@ -1470,6 +1525,12 @@ fn uia_control_type_name(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn field_contents_are_read_only_from_value_bearing_roles() {
+        for role in ["Edit", "Combo Box", "ComboBox", "document", "spinner"] { assert!(is_value_field_role(role), "{role}"); }
+        for role in ["button", "text", "listitem", "dataitem", "window"] { assert!(!is_value_field_role(role), "{role}"); }
+    }
 
     #[test]
     fn activation_state_readback_checks_expected_state_and_preserves_controls_without_patterns() {

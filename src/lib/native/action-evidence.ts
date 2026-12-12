@@ -6,6 +6,27 @@ export function isOrdinaryReversibleAction(action: { kind: string; intent?: { al
     && action.intent?.allowSubmit !== true && action.intent?.allowNavigationCommit !== true;
 }
 
+interface FocusableControl { stableIdentity?: string; role?: string; label?: string; enabled?: boolean; focused?: boolean; canReplaceValue?: boolean }
+
+/** A control that takes typed text when it holds keyboard focus. */
+export function isTextInputControl(control: FocusableControl): boolean {
+  return /^(?:edit|textfield|textarea)$/i.test(control.role ?? "")
+    || (control.canReplaceValue === true && /^(?:document|combo\s?box)$/i.test(control.role ?? ""));
+}
+
+/**
+ * A bare Enter goes to whatever holds focus. Right after an edit, if focus is in a different
+ * text input, that Enter would submit someone else's text (T804), so name that input and refuse.
+ */
+export function enterFocusMismatch(edited: FocusableControl | undefined, controls: Iterable<FocusableControl>): FocusableControl | undefined {
+  if (!edited?.stableIdentity) return undefined;
+  for (const control of controls) {
+    if (control.focused && control.enabled !== false && isTextInputControl(control)
+      && control.stableIdentity && control.stableIdentity !== edited.stableIdentity) return control;
+  }
+  return undefined;
+}
+
 /**
  * Classify whether a dispatched, ordinary action has enough current evidence
  * to let the caller continue. Observation is deliberately weaker than proof:

@@ -367,6 +367,37 @@ test("semantic owner-preview replacement asks for pixels only when requested", a
   assert.equal(nativeFixture(root).calls.filter(call => call.op === "captureWindow").length, 1);
 }));
 
+test("a field edit moves keyboard focus only on the owner-visible route, and its native read-back is carried as valueConfirmed", async () => withRoot(async (root) => {
+  await registerStage(root);
+  setNativeFixture(root, { responses: { listOwnedPopups: { ok: true, windows: [] } }, state: { elementsComplete: true, elements: [
+    { role: "Edit", label: "Search", runtimeId: [17], actions: ["set_value"], value: "old text", frame: { x: 120, y: 70, w: 80, h: 24 } },
+    { role: "Edit", label: "Password", runtimeId: [18], actions: ["set_value"], valueRedacted: true, frame: { x: 120, y: 100, w: 80, h: 24 } }] } });
+  const driver = createCuaStageDriver({ stage: stageDependencies(root) });
+  const before = await driver.readStructure("stage", undefined, true);
+  assert.equal(before.elements[0]!.value, "old text");
+  assert.equal(before.elements[1]!.valueRedacted, true);
+  assert.equal("value" in before.elements[1]!, false);
+  const visible = await driver.replaceElement("stage", before.elements[0]!.ref, "first", undefined, { deliveryMode: "owner-preview" });
+  assert.equal(visible.outcome.valueConfirmed, true);
+  await driver.replaceElement("stage", visible.capture.structure!.elements[0]!.ref, "second", undefined, { deliveryMode: "background" });
+  assert.deepEqual(nativeFixture(root).calls.filter((call) => call.op === "invokeWindowElement").map((call) => call.moveFocus), [true, undefined]);
+}));
+
+test("enterElement presses Enter once only after the exact field confirms its text and keyboard focus", async () => withRoot(async (root) => {
+  await registerStage(root);
+  for (const [state, enters] of [[{ valueConfirmed: true, focusConfirmed: true }, 1], [{ valueConfirmed: true, focusConfirmed: false }, 0], [{ valueConfirmed: false, focusConfirmed: true }, 0]] as const) {
+    setNativeFixture(root, { calls: [], responses: { listOwnedPopups: { ok: true, windows: [] } }, state: { elementsComplete: true, ...state,
+      elements: [{ role: "Edit", label: "Address", runtimeId: [17], actions: ["set_value"], frame: { x: 120, y: 70, w: 80, h: 24 } }] } });
+    const driver = createCuaStageDriver({ stage: stageDependencies(root) });
+    const before = await driver.readStructure("stage", undefined, true);
+    const entered = await driver.enterElement("stage", before.elements[0]!.ref, "https://example.test/", undefined, { deliveryMode: "owner-preview" });
+    const calls = nativeFixture(root).calls;
+    assert.equal(calls.filter((call) => call.op === "sendKeyCombo").length, enters, JSON.stringify(state));
+    assert.equal(Boolean(entered.enterStopped), enters === 0);
+    assert.equal(calls.filter((call) => call.op === "invokeWindowElement" && call.action === "setValue").length, 1);
+  }
+}));
+
 test("replace_element moves the M9R cursor to the field before dispatch, even when the value is not yet confirmed", async () => withRoot(async (root) => {
   await registerStage(root);
   setNativeFixture(root, { responses: { listOwnedPopups: { ok: true, windows: [] } }, state: { elementsComplete: true, valueConfirmed: false,
@@ -776,6 +807,8 @@ function stageDependencies(root: string): NonNullable<CuaStageDriverDependencies
             enabled: element.enabled !== false, focused: element.focused === true,
             ...(typeof element.selected === "boolean" ? { selected: element.selected } : {}),
             ...(element.childrenTruncated === true ? { childrenTruncated: true as const } : {}),
+            ...(typeof element.value === "string" ? { value: element.value } : {}),
+            ...(element.valueRedacted === true ? { valueRedacted: true as const } : {}),
             rect: { x: Number(frame.x ?? 100), y: Number(frame.y ?? 50),
               width: Number(frame.width ?? frame.w ?? 10), height: Number(frame.height ?? frame.h ?? 10) },
             actions: {
@@ -827,7 +860,8 @@ function stageDependencies(root: string): NonNullable<CuaStageDriverDependencies
             ...(fixture.state?.stateVerification !== undefined ? { stateVerification: fixture.state.stateVerification as {
               pattern: string; status: "verified" | "mismatch"; before: unknown; after: unknown;
             } | null } : {}),
-            ...(input.action === "setValue" ? { valueConfirmed: fixture.state?.valueConfirmed !== false } : {}),
+            ...(input.action === "setValue" ? { valueConfirmed: fixture.state?.valueConfirmed !== false,
+              ...(input.moveFocus === true ? { focused: fixture.state?.focusConfirmed !== false } : {}) } : {}),
             ...(input.action === "scroll" ? { scrollBefore: { horizontal: null, vertical: Number(fixture.state?.scrollBeforePercent ?? 20) },
               scrollAfter: { horizontal: null, vertical: Number(fixture.state?.scrollAfterPercent ?? 25) }, moved: fixture.state?.scrollMoved !== false } : {}) } }
           : { ok: true, semanticAction: { dispatched: false, reason: input.action === "scroll" ? "scroll-pattern-unavailable" : "activation-pattern-unavailable" } };

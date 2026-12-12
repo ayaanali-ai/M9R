@@ -101,7 +101,7 @@ interface NativeStageResponse {
   window?: NativeWindowStageInfo;
   desktopStructure?: NativeDesktopStructure;
   windowStructure?: NativeWindowStructure;
-  semanticAction?: { dispatched: boolean; mechanism?: string; reason?: string; valueConfirmed?: boolean;
+  semanticAction?: { dispatched: boolean; mechanism?: string; reason?: string; valueConfirmed?: boolean; focused?: boolean;
     stateVerification?: { pattern: string; status: "verified" | "mismatch"; before: unknown; after: unknown } | null;
     read?: boolean; value?: string; truncated?: boolean; redacted?: boolean;
     caret?: { x: number; y: number };
@@ -200,6 +200,9 @@ export interface NativeWindowStructureElement extends NativeDesktopStructureElem
   automationId: string;
   /** Live UIA identity, independent of generated snapshot refs and tree position. */
   runtimeId?: number[] | null;
+  /** Bounded current contents of an editable field. Never present for a password field, which reports valueRedacted instead. */
+  value?: string;
+  valueRedacted?: true;
   actions?: { invoke: boolean; select: boolean; toggle: boolean; legacy: boolean; setValue: boolean; readValue?: boolean; scroll?: boolean };
   /** UIA ScrollPattern progress when this element is a scroll container. Percent can be null when the provider omits it. */
   scroll?: {
@@ -881,7 +884,7 @@ export function createWindowsDesktopStageManager(deps: WindowsStageDependencies 
         label: element.label, role: element.role, className: element.className,
         automationId: element.automationId, depth: element.depth, path: element.path,
         enabled: element.enabled, focused: element.focused, selected: element.selected, rect: element.rect,
-        actions: element.actions, scroll: element.scroll,
+        actions: element.actions, scroll: element.scroll, value: element.value,
       })),
     });
   }
@@ -975,6 +978,8 @@ export function createWindowsDesktopStageManager(deps: WindowsStageDependencies 
         || !Number.isSafeInteger(element.depth) || element.depth < 0 || element.depth > maxDepth
         || (element.childrenTruncated !== undefined && element.childrenTruncated !== true)
         || typeof element.enabled !== "boolean" || typeof element.focused !== "boolean"
+        || (element.value !== undefined && (typeof element.value !== "string" || element.value.length > 400 || element.valueRedacted === true))
+        || (element.valueRedacted !== undefined && element.valueRedacted !== true)
         || !element.rect || ![element.rect.x, element.rect.y, element.rect.width, element.rect.height].every(Number.isFinite)
         || element.rect.width <= 0 || element.rect.height <= 0
         || (element.actions !== undefined && Object.values(element.actions).some((action) => typeof action !== "boolean"))) {
@@ -995,7 +1000,9 @@ export function createWindowsDesktopStageManager(deps: WindowsStageDependencies 
     expectedClassName: string; expectedAutomationId: string; expectedRuntimeId?: number[]; expectedProcessGeneration?: string;
     text?: string; direction?: "up" | "down" | "left" | "right";
     granularity?: "small" | "large"; maxChars?: number; includeCaret?: boolean; appendedText?: string; includeEditPoint?: boolean;
-  }): Promise<{ dispatched: boolean; mechanism?: string; reason?: string; valueConfirmed?: boolean;
+    /** setValue only: also put keyboard focus on the field, and only inside the window already in front. */
+    moveFocus?: boolean;
+  }): Promise<{ dispatched: boolean; mechanism?: string; reason?: string; valueConfirmed?: boolean; focused?: boolean;
     stateVerification?: { pattern: string; status: "verified" | "mismatch"; before: unknown; after: unknown };
     read?: boolean; value?: string; truncated?: boolean; redacted?: boolean;
     caret?: { x: number; y: number };
@@ -1047,6 +1054,7 @@ export function createWindowsDesktopStageManager(deps: WindowsStageDependencies 
       || (semanticAction.mechanism !== undefined && typeof semanticAction.mechanism !== "string")
       || (semanticAction.reason !== undefined && typeof semanticAction.reason !== "string")
       || (semanticAction.valueConfirmed !== undefined && typeof semanticAction.valueConfirmed !== "boolean")
+      || (semanticAction.focused !== undefined && typeof semanticAction.focused !== "boolean")
       || (semanticAction.stateVerification != null && (typeof semanticAction.stateVerification.pattern !== "string"
         || !["verified", "mismatch"].includes(semanticAction.stateVerification.status)
         || !Object.hasOwn(semanticAction.stateVerification, "before") || !Object.hasOwn(semanticAction.stateVerification, "after")))
