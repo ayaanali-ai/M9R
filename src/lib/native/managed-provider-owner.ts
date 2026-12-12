@@ -2082,7 +2082,15 @@ export function createManagedProviderOwner(deps: ManagedProviderOwnerDeps): Mana
       return true;
     },
     async resume(handle) {
-      if (halted.value || closed) return false;
+      if (closed) return false;
+      // Opus #20: stopAll's halt was one-way (only a broker restart cleared it). resume() is reachable only through the owner
+      // pipe (sessions.resume in web-ui-bridge); agents hold just the HTTP x-m9r-key, and POST /web/ui/* over HTTP is refused.
+      // So an explicit owner resume is the single deliberate un-halt; ordinary agent traffic can never clear it.
+      if (halted.value) {
+        halted.value = false;
+        for (const profile of profiles) emitState(profile);
+        return true;
+      }
       const selected = handle ? (() => {
         const profile = resolveProfile(handle);
         return profile ? [profile] : [];

@@ -909,11 +909,13 @@ export async function startWebBroker(options: WebBrokerServerOptions): Promise<{
     // This is process liveness only. Desktop capture/control is task-scoped and is
     // verified by an actual stage capture; do not imply that liveness proves it.
     if (req.method === "GET" && req.url === "/health") {
+      const healthIdentity = options.runtimeIdentity ?? runtimeIdentityAtProcessStart;
       return reply(res, 200, {
         ok: true,
         broker: "alive",
         desktopStage: "not-probed",
-        runtimeIdentity: options.runtimeIdentity ?? runtimeIdentityAtProcessStart,
+        buildId: healthIdentity.status === "verified" ? healthIdentity.buildId ?? null : null,
+        runtimeIdentity: healthIdentity,
       });
     }
     const requestUrl = new URL(req.url ?? "/", "http://127.0.0.1");

@@ -555,6 +555,36 @@ test("authenticated owner shutdown closes the loopback broker", async () => {
   }
 });
 
+test("health surfaces buildId from a verified runtime identity and null when there is none (Section 5-1)", async () => {
+  const verified = await startWebBroker({ key: randomBytes(32).toString("hex"), port: 0,
+    runtimeIdentity: { status: "verified", buildId: "b".repeat(64), sourceCommit: "abc", sourceDirty: false } });
+  try {
+    const body = await (await fetch(`http://127.0.0.1:${verified.port}/health`)).json() as { buildId?: string | null };
+    assert.equal(body.buildId, "b".repeat(64));
+  } finally { await verified.close(); }
+  const dev = await startWebBroker({ key: randomBytes(32).toString("hex"), port: 0 });
+  try {
+    const body = await (await fetch(`http://127.0.0.1:${dev.port}/health`)).json() as { buildId?: string | null };
+    assert.equal(body.buildId, null, "an unmanaged/dev broker reports a null buildId, never undefined or a guess");
+  } finally { await dev.close(); }
+  const mismatched = await startWebBroker({ key: randomBytes(32).toString("hex"), port: 0,
+    runtimeIdentity: { status: "mismatch", buildId: "c".repeat(64) } });
+  try {
+    const body = await (await fetch(`http://127.0.0.1:${mismatched.port}/health`)).json() as { buildId?: string | null };
+    assert.equal(body.buildId, null, "only a verified identity may claim a buildId");
+  } finally { await mismatched.close(); }
+});
+
+test("an agent holding the broker key cannot un-halt or resume over HTTP (Section 5-1, Opus #20)", async () => {
+  const t = await setup();
+  try {
+    for (const path of ["/web/ui/command", "/web/ui/resume", "/web/ui/resume-all"]) {
+      const response = await ownerRequest(t.broker.port, t.key, path, "POST", { text: "resume" });
+      assert.equal(response.status, 403, `${path} must be owner-pipe only`);
+    }
+  } finally { await t.done(); }
+});
+
 test("authenticated shutdown keeps health available until owned cleanup finishes", async () => {
   let finishCleanup!: () => void;
   const cleanup = new Promise<void>((resolve) => { finishCleanup = resolve; });

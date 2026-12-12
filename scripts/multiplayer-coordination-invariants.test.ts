@@ -489,3 +489,22 @@ test("4-3 #18: a failed durable context write is surfaced on the next operation,
   assert.equal(second.ok, false, "the previous write failed, so the next operation reports the real store error");
   if (!second.ok) assert.match(second.error, /could not durably save|disk full/i);
 });
+
+test("5-1 #20: stopAll halts dispatch; only the owner's resume lifts it, with no broker restart", async () => {
+  const h = makeHarness("m9r-gate-s51-", ["codex"]);
+  try {
+    await h.owner.start();
+    const first = await h.owner.deliverOwnerTurn!({ handle: "codex", text: "first", requestId: "s51-1", intent: "work" });
+    assert.equal(first.ok, true);
+    await waitFor(() => conn(h, "codex").sent.length >= 1, "first turn running");
+    h.owner.stopAll!();
+    const blocked = await h.owner.deliverOwnerTurn!({ handle: "codex", text: "while halted", requestId: "s51-2", intent: "work" });
+    assert.equal(blocked.ok, false, "stopAll blocks further dispatch");
+    assert.equal(conn(h, "codex").sent.length, 1, "nothing new reached the provider while halted");
+    conn(h, "codex").release();
+    await h.owner.resume!("codex"); // the owner-only control: owner pipe -> sessions.resume
+    const after = await h.owner.deliverOwnerTurn!({ handle: "codex", text: "after resume", requestId: "s51-3", intent: "work" });
+    assert.equal(after.ok, true, "the owner un-halted the supervisor without restarting the broker ");
+    await waitFor(() => conn(h, "codex").sent.some((entry) => String(JSON.stringify(entry)).includes("after resume")), "the new turn dispatches ");
+  } finally { await h.cleanup(); }
+});

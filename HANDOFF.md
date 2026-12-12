@@ -244,3 +244,8 @@ Current preview status: user-requested `localhost:3000` was restarted and verifi
 
 - Gates: tsc clean; lint:native 179/0; lint:floating-promises 1009/0; check:native passed 757 failed 0 skipped 0 cancelled 0 (94 s); check:full passed 3692 failed 0 skipped 0 cancelled 0 (399 s).
 
+## Section 5-1 results (2026-12-12)
+- Opus #20 CLOSED (now 21/22 closed; only benign #19 remains): `managed-provider-owner.ts` `resume()` clears `halted` (previously returned false forever). It is reachable only via the owner pipe (`sessions.resume` in web-ui-bridge); agents hold only the HTTP x-m9r-key and POST /web/ui/* over HTTP is 403 (pinned by a new web-broker-server test). stopAll still halts everything immediately until the owner resumes.
+- /health now carries top-level `buildId` (verified runtime identity only, else null) in `web-broker-server.ts`.
+- Tests (all failed pre-fix): web-broker-server "health surfaces buildId..."; multiplayer-coordination-invariants "5-1 #20..."; web-broker-server "an agent holding the broker key cannot un-halt" (passes pre-fix too: pins existing 403).
+- Gates: tsc clean; lint:native 179/0; lint:floating-promises 1009/0; check:native passed 758 failed 0 skipped 0 cancelled 0 (176 s).
