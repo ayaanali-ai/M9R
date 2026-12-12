@@ -170,3 +170,7 @@ release-assets/recovery/*.exe
 
 # Local Vite preview logs are generated when the pill UI is opened for review.
 /pill/.vite*.log
+
+# Retained local pill-build evidence (ignored content only); the build provenance check lists a directory whose contents are all ignored as untracked.
+/docs/recovery/pill-installed-*/
+/docs/recovery/pill-preview-*/
