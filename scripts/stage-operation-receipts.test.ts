@@ -1,9 +1,9 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
-import { createLocalStore } from "../src/lib/native/local-store";
+import { createLocalStore, rmSync } from "./test-store-cleanup";
 
 test("stage operation claims and final receipts survive LocalStore recreation and reject id reuse", async () => {
   const root = mkdtempSync(join(tmpdir(), "m9r-stage-operation-receipt-"));

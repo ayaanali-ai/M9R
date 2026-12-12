@@ -1,8 +1,8 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync } from "node:fs";
 import { resolve, join } from "node:path";
-import { createLocalStore } from "../src/lib/native/local-store";
+import { createLocalStore, rmSync } from "./test-store-cleanup";
 import { taskCompletionReport } from "../src/lib/native/task-completion-contract";
 import { nextLogicalTaskContext, logicalTaskHandoff, ownerBroadcastProgress } from "../src/lib/native/logical-task-context";
 

@@ -1,9 +1,9 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { registerComputerUseTools } from "../src/lib/native/computer-use-mcp";
-import { createLocalStore } from "../src/lib/native/local-store";
+import { createLocalStore, rmSync } from "./test-store-cleanup";
 import type { WebBrokerClient } from "../src/lib/native/web-broker-client";
 
 const appWindowHandle = "10c9f8a7-b654-4321-89ab-000000000001";

@@ -1,10 +1,10 @@
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import { createCuaStageDriver } from "../src/lib/native/cua-stage-driver";
-import { createLocalStore } from "../src/lib/native/local-store";
+import { createLocalStore, rmSync } from "./test-store-cleanup";
 import { createTaskDesktopStageService } from "../src/lib/native/task-desktop-stage";
 import { createWindowsDesktopStageManager, type WindowsStageDependencies } from "../src/lib/native/windows-desktop-stage";
 import { setOwnerWorkMode } from "../src/lib/native/owner-work-mode";

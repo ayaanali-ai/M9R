@@ -1,12 +1,12 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import { createWindowsDesktopStageManager } from "../src/lib/native/windows-desktop-stage";
 import { agentInputStreamId } from "../src/lib/native/agent-input-stream";
 import { createMultiplayerDispatchFence } from "../src/lib/native/multiplayer-dispatch-fence";
-import { createLocalStore } from "../src/lib/native/local-store";
+import { createLocalStore, rmSync } from "./test-store-cleanup";
 
 test("manager routes two streams through separate persistent channels and retains the default channel", async () => {
   const opened: Array<string | undefined> = [];

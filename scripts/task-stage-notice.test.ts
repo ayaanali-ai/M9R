@@ -1,11 +1,11 @@
 import assert from "node:assert/strict";
 import { createServer } from "node:http";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import test from "node:test";
 import { brokerKeyPath } from "../src/lib/native/web-broker-paths";
-import { createLocalStore } from "../src/lib/native/local-store";
+import { createLocalStore, rmSync } from "./test-store-cleanup";
 import { runHookRequest } from "../src/lib/native/hook-run";
 import { requiresExistingTarget, shouldFallbackMissingBackgroundLaunch } from "../src/lib/native/task-stage-apps";
 
@@ -46,7 +46,7 @@ test("task delivery describes actual stage modes and typed dispatch recovery", a
     assert.ok(address && typeof address !== "string");
 
     const store = createLocalStore(root);
-    store.issueIdentity("claude", "claude-code", SESSION);
+    await store.issueIdentity("claude", "claude-code", SESSION);
     const task = (await store.addTask({
       from: "codex",
       to: "claude",

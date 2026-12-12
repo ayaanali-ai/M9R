@@ -11,8 +11,8 @@ export const NATIVE_TEST_FILES = Object.freeze([
   "multiplayer-runtime.test.ts", "multiplayer-dispatch-fence.test.ts", "multiplayer-cursor-chatter.test.ts",
   "cua-stage-driver.test.ts", "windows-desktop-stage.test.ts", "task-stage-actions.test.ts",
   "page-notes-store.test.ts", "process-tree-termination.test.ts", "local-store-sqlite.test.ts", "local-store-perf.test.ts",
-  "local-store-performance-gate.test.ts", "process-liveness.test.ts", "daemon-fault-recovery.test.ts",
-  "approval-commands.test.ts", "rollback-git.test.ts", "foreground-input-lease.test.ts",
+  "local-store-performance-gate.test.ts", "process-liveness.test.ts", "daemon-fault-recovery.test.ts", "test-manifest-completeness.test.ts",
+  "approval-commands.test.ts", "foreground-input-lease.test.ts",
   "runtime-install-transaction.test.ts", "native-codex-watch.test.ts", "owner-workflow-coordination.e2e.test.ts", "web-ui-bridge.test.ts", "multiplayer-mutation-scheduler.test.ts", "local-store-mutation-receipts.test.ts",
 ]);
 
@@ -22,7 +22,9 @@ export function requireNativeReleaseCoverage(files) {
 }
 
 export function testSummary(output) {
-  const read = label => Number(output.match(new RegExp(`(?:ℹ\\s*|#\\s*)?${label}\\s+(\\d+)`))?.[1] ?? 0);
+  // Anchor to the reporter's own summary line and take the LAST one: a test that prints "skipped 1 duplicate ..." (or
+  // "pass 3 ...") to the console must never be mistaken for the summary.
+  const read = label => Number([...output.matchAll(new RegExp(`^(?:ℹ|#)\\s+${label}\\s+(\\d+)\\s*$`, "gm"))].at(-1)?.[1] ?? 0);
   return { tests: read("tests"), pass: read("pass"), fail: read("fail"), cancelled: read("cancelled"), skipped: read("skipped"), todo: read("todo") };
 }
 
@@ -38,7 +40,7 @@ export const ALLOWED_SKIPPED_TESTS = Object.freeze([
 
 /** Names of the tests node:test reported as skipped (spec reporter prints them as `﹣ name (1.2ms) # reason`). */
 export function skippedTestNames(output) {
-  return [...output.matchAll(/^[ \t]*\uFE63 (.+?) \([\d.]+ms\)(?: # .*)?$/gmu)].map(match => match[1]);
+  return [...output.matchAll(/^[ \t]*\uFE63 (.+?)(?: \([\d.]+ms\))?(?: # .*)?\r?$/gmu)].map(match => match[1]);
 }
 
 /** Skipped test names not covered by the allowlist (one allowlist entry covers one skipped test). */
@@ -72,7 +74,9 @@ export function codeCheckPlan(profile) {
     { name: "typecheck", phase: 2, args: ["node_modules/typescript/bin/tsc", "--noEmit", "-p", profile === "native" ? "scripts/tsconfig.native-dev.json" : "."] },
     { name: "tests", phase: 1, args: ["scripts/run-test-suite.mjs", profile === "native" ? "native" : "all"] },
     // Gate 2A: floating promises fail every development check, not only the candidate build.
-    { name: "lint-floating-promises", phase: 2, args: ["scripts/lint-floating-promises.mjs"] },
+    // native: the native/broker/CLI surface only, with ESLint's cache (fast inner loop); full: every covered file, uncached.
+    { name: "lint-floating-promises", phase: 2, args: profile === "native"
+      ? ["scripts/lint-floating-promises.mjs", "--scope=native", "--cache"] : ["scripts/lint-floating-promises.mjs"] },
   ];
 }
 

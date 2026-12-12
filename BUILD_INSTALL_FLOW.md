@@ -50,7 +50,7 @@ guard on a live build/install run.
   guard ever ran it as part of the build. 3B runs first, before the ~10
   minute from-source compile, so a typecheck failure fails fast instead of
   burning a full build first. The second half of 3B runs
-  `node scripts/lint-floating-promises.mjs` (`npm run lint:native`): type-aware
+  `node scripts/lint-floating-promises.mjs` (`npm run lint:floating-promises`; `npm run lint:native` is the faster, cached, native-only local variant): type-aware
   ESLint `@typescript-eslint/no-floating-promises` as a hard error over `src/`
   and the broker/CLI entry scripts (`scripts/m9r-*.ts`), configured in
   `eslint.config.mjs`. A dropped durable-store write typechecks and passes

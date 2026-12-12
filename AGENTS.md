@@ -32,6 +32,7 @@ Follow `BUILD_INSTALL_FLOW.md` for all builds, packaging, and installs. Read `HA
 4. **Never skip tests or dismiss failures as "unrelated flakes":** Reproduce every failing test in isolation and root-cause it before declaring done.
 5. **Fallback-removal rule:** Any commit removing an existing fallback, retry, or guard MUST name the original commit/bug that added it and prove why that failure mode is still covered.
 6. **Separate source status from live status:** Passing unit tests != installed acceptance. Never claim a fix is live until the installed runtime's `/health` buildId matches HEAD and the live scenario is verified.
+7. **No real side effects while proving a failure:** Never execute real OS side effects, live auth CLIs, browser tabs, or real `~/.m9r` writes when proving a test fails against pre-fix code — stub external launchers/side effects first.
 
 ## 4. Required Completion Report (Every Task / Handoff)
 Always output these 5 items verbatim and update `HANDOFF.md`:

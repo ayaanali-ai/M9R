@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
@@ -16,7 +16,7 @@ import { fromUiState } from "../pill/src/shells/convert";
 import { createWebBroker } from "../src/lib/native/web-broker-core";
 import { createWebAuthority } from "../src/lib/native/web-authority-core";
 import { createTaskDesktopStageService } from "../src/lib/native/task-desktop-stage";
-import { createLocalStore } from "../src/lib/native/local-store";
+import { createLocalStore, rmSync } from "./test-store-cleanup";
 import type { createCuaStageDriver } from "../src/lib/native/cua-stage-driver";
 import { runNativeCommand } from "../src/lib/native/native-commands";
 

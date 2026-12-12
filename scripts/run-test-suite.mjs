@@ -15,11 +15,7 @@ const webBrokerFiles = new Set([
   "web-authority-store.test.ts", "web-authority-cli.test.ts", "owner-pipe.test.ts",
 ]);
 
-// Historical provider-hook/extension delivery contracts remain excluded as before.
-const retiredDeliveryContractFiles = new Set([
-  "cli-package.test.ts", "native-approvals.test.ts", "native-codex-delivery.test.ts",
-  "native-commands.test.ts", "native-identity.test.ts", "native-store-and-hook.test.ts",
-]);
+// Retired provider-hook/extension delivery contracts are recorded as category D in scripts/test-manifest-exclusions.json.
 
 function belongsToSuite(name) {
   if (suite === "bench") return ["bench-data.test.ts", "bench-site.test.ts", "bench-strategies-core.test.ts", "bench-temp-cleanup.test.ts", "bench-codex-cli.test.ts", "bench-usage-report.test.ts", "bench-prompts.test.ts"].includes(name);
@@ -41,7 +37,6 @@ if (!suite || !["all", "native", "bench", "web-broker", "web-all"].includes(suit
 }
 const files = suite === "all"
   ? validateTestFileManifest(JSON.parse(readFileSync(join(scriptsDir, "test-files.json"), "utf8")), allTestFiles)
-    .filter(file => !retiredDeliveryContractFiles.has(file))
   : suite === "native" ? validateTestFileManifest([...NATIVE_TEST_FILES], allTestFiles) : allTestFiles.filter(belongsToSuite);
 if (!files.length) throw new Error(`No test files selected for ${suite}.`);
 if (suite === "all") requireNativeReleaseCoverage(files);
@@ -54,6 +49,7 @@ const started = performance.now();
 let failedBatches = 0;
 const totals = { tests: 0, pass: 0, fail: 0, cancelled: 0, skipped: 0, todo: 0 };
 const skippedNames = [];
+const skipEvidence = [];
 for (const [index, batch] of batches.entries()) {
   const batchStarted = performance.now();
   const isolated = batch.length === 1 && isolatedPerformanceFiles.has(batch[0]);
@@ -63,7 +59,10 @@ for (const [index, batch] of batches.entries()) {
   const output = String(result.stdout ?? "") + "\n" + String(result.stderr ?? "");
   const summary = testSummary(output);
   for (const key of Object.keys(totals)) totals[key] += summary[key];
-  skippedNames.push(...skippedTestNames(output));
+  const batchSkips = skippedTestNames(output);
+  skippedNames.push(...batchSkips);
+  // Node counted a skip it did not print in a form we can name: keep the raw evidence so the failure is diagnosable.
+  if (summary.skipped > batchSkips.length) skipEvidence.push(...output.split(/\r?\n/).filter(line => /(^|\s)(#\s*SKIP|skip(ped)?\b)/i.test(line) && !/^ℹ /.test(line)).slice(0, 8).map(line => `batch ${index + 1}: ${line.trim().slice(0, 240)}`));
   process.stdout.write(`TEST_BATCH ${index + 1}/${batches.length} suite=${suite} files=${batch.length} isolated=${isolated} tests=${summary.tests} pass=${summary.pass} fail=${summary.fail} cancelled=${summary.cancelled} skipped=${summary.skipped} elapsedMs=${Math.round(performance.now() - batchStarted)} exit=${result.status ?? "spawn-error-or-timeout"}\n`);
   if (result.status !== 0 || result.error) {
     failedBatches++;
@@ -79,6 +78,7 @@ const skipCountMismatch = totals.skipped > skippedNames.length;
 for (const name of unexpectedSkips) process.stdout.write(`TEST_SKIP_VIOLATION unexpected skipped test: ${name}\n`);
 if (skipCountMismatch && unexpectedSkips.length === 0) {
   process.stdout.write(`TEST_SKIP_VIOLATION node reported ${totals.skipped} skipped test(s) but only ${skippedNames.length} could be named; treating the unnamed skips as unapproved\n`);
+  for (const line of skipEvidence) process.stdout.write(`TEST_SKIP_EVIDENCE ${line}\n`);
 }
 const skipViolations = unexpectedSkips.length + (skipCountMismatch && unexpectedSkips.length === 0 ? 1 : 0);
 process.stdout.write(`TEST_TOTAL suite=${suite} files=${files.length} batches=${batches.length} tests=${totals.tests} pass=${totals.pass} fail=${totals.fail} cancelled=${totals.cancelled} skipped=${totals.skipped} todo=${totals.todo} unexpectedSkips=${skipViolations} failedBatches=${failedBatches} elapsedMs=${Math.round(performance.now() - started)}\n`);

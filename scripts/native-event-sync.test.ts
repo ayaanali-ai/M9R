@@ -4,7 +4,7 @@ import { mkdtemp, mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { randomUUID } from "node:crypto";
-import { createLocalStore } from "../src/lib/native/local-store.ts";
+import { closeTrackedStores, createLocalStore } from "./test-store-cleanup";
 import { syncNativeEventsOnce } from "../src/lib/native-event-sync.ts";
 
 async function credential(home: string, workspaceId: string, repoRoot: string, connectedAt: string): Promise<void> {
@@ -21,7 +21,7 @@ test("native sync requires consent, persists offline metadata, and never sends t
   try {
     const repo = join(home, "project-a");
     const store = createLocalStore(join(home, ".m9r"));
-    store.addTask({ from: "you", to: "codex", goal: "private goal that must not upload", origin: "human_typed", cwd: repo, idempotencyKey: randomUUID() });
+    await store.addTask({ from: "you", to: "codex", goal: "private goal that must not upload", origin: "human_typed", cwd: repo, idempotencyKey: randomUUID() });
     let calls = 0;
     const bodies: string[] = [];
     const post = (async (_url: string | URL | Request, init?: RequestInit) => {
@@ -45,7 +45,7 @@ test("native sync requires consent, persists offline metadata, and never sends t
     assert.equal(calls, 2);
     assert.doesNotMatch(bodies.join("\n"), /private goal/);
     assert.equal(JSON.parse(bodies[0]).events[0].id, JSON.parse(bodies[1]).events[0].id);
-  } finally { await rm(home, { recursive: true, force: true }); }
+  } finally { closeTrackedStores(home); await rm(home, { recursive: true, force: true }); }
 });
 
 test("native sync separates two connected repos and skips old or ambiguous events", async () => {
@@ -58,9 +58,9 @@ test("native sync separates two connected repos and skips old or ambiguous event
     await credential(home, first, a, new Date(Date.now() - 60_000).toISOString());
     await credential(home, second, b, new Date(Date.now() - 60_000).toISOString());
     const store = createLocalStore(join(home, ".m9r"));
-    store.addTask({ from: "you", to: "codex", goal: "alpha", origin: "human_typed", cwd: a, idempotencyKey: randomUUID() });
-    store.addTask({ from: "you", to: "codex", goal: "beta", origin: "human_typed", cwd: b, idempotencyKey: randomUUID() });
-    store.addTask({ from: "you", to: "codex", goal: "unknown", origin: "human_typed", cwd: home, idempotencyKey: randomUUID() });
+    await store.addTask({ from: "you", to: "codex", goal: "alpha", origin: "human_typed", cwd: a, idempotencyKey: randomUUID() });
+    await store.addTask({ from: "you", to: "codex", goal: "beta", origin: "human_typed", cwd: b, idempotencyKey: randomUUID() });
+    await store.addTask({ from: "you", to: "codex", goal: "unknown", origin: "human_typed", cwd: home, idempotencyKey: randomUUID() });
     const sent = new Map<string, Array<{ taskId?: string }>>();
     await syncNativeEventsOnce({ home, post: (async (_url: string | URL | Request, init?: RequestInit) => {
       const auth = (init?.headers as Record<string, string>).authorization;
@@ -70,5 +70,5 @@ test("native sync separates two connected repos and skips old or ambiguous event
     assert.equal(sent.get(`Bearer token-${first}`)?.length, 1);
     assert.equal(sent.get(`Bearer token-${second}`)?.length, 1);
     assert.notEqual(sent.get(`Bearer token-${first}`)?.[0].taskId, sent.get(`Bearer token-${second}`)?.[0].taskId);
-  } finally { await rm(home, { recursive: true, force: true }); }
+  } finally { closeTrackedStores(home); await rm(home, { recursive: true, force: true }); }
 });

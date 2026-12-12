@@ -1,0 +1,11 @@
+{
+  "extends": "../tsconfig.json",
+  "compilerOptions": {
+    "plugins": [],
+    "incremental": false
+  },
+  "include": [
+    "../src/lib/native/**/*.ts",
+    "./m9r-*.ts"
+  ]
+}

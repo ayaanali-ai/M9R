@@ -67,14 +67,18 @@ test("named suites batch the same validated files with bounded Node test concurr
   assert.throws(() => testNodeArgs(["../one.test.ts"]));
   assert.deepEqual(testSummary("ℹ tests 10\nℹ pass 6\nℹ fail 1\nℹ cancelled 1\nℹ skipped 1\nℹ todo 1"), { tests: 10, pass: 6, fail: 1, cancelled: 1, skipped: 1, todo: 1 });
   assert.deepEqual(testSummary("# tests 10\n# pass 8\n# fail 1\n# skipped 1"), { tests: 10, pass: 8, fail: 1, cancelled: 0, skipped: 1, todo: 0 });
+  // Console noise from the tests themselves is not the summary.
+  assert.deepEqual(testSummary("[memory-export] skipped 1 duplicate archived session\n[x] pass 7 of 9\nℹ tests 4\nℹ pass 4\nℹ fail 0\nℹ cancelled 0\nℹ skipped 0\nℹ todo 0"), { tests: 4, pass: 4, fail: 0, cancelled: 0, skipped: 0, todo: 0 });
 });
 
 test("development profiles never substitute scoped checks for the full project/release test gate", () => {
   const native = codeCheckPlan("native"), full = codeCheckPlan("full");
   assert.equal(native[0].args.at(-1), "scripts/tsconfig.native-dev.json");
   assert.equal(full[0].args.at(-1), "."); assert.equal(full[1].args.at(-1), "all");
-  for (const plan of [native, full]) {
-    assert.deepEqual(plan.at(-1), { name: "lint-floating-promises", phase: 2, args: ["scripts/lint-floating-promises.mjs"] });
+  for (const [profile, plan] of [["native", native], ["full", full]]) {
+    assert.equal(plan.at(-1).name, "lint-floating-promises");
+    assert.equal(plan.at(-1).phase, 2);
+    assert.deepEqual(plan.at(-1).args, profile === "native" ? ["scripts/lint-floating-promises.mjs", "--scope=native", "--cache"] : ["scripts/lint-floating-promises.mjs"]);
     assert.deepEqual(plan.filter(step => step.phase === 1).map(step => step.name), ["tests"], "timer-sensitive tests run alone, before the CPU-heavy static checks");
     assert.deepEqual(plan.filter(step => step.phase === 2).map(step => step.name).sort(), ["lint-floating-promises", "typecheck"]);
   }

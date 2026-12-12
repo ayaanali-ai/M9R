@@ -35,4 +35,4 @@ jobs:
       - run: npm run typecheck
       - run: npm --prefix pill run typecheck
       - run: npm run lint
-      - run: npm run lint:native
+      - run: npm run lint:floating-promises

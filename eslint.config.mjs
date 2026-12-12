@@ -1,6 +1,7 @@
 import { defineConfig, globalIgnores } from "eslint/config";
 import nextVitals from "eslint-config-next/core-web-vitals";
 import nextTs from "eslint-config-next/typescript";
+import { floatingPromisesRule } from "./eslint.floating-promises.shared.mjs";
 
 const eslintConfig = defineConfig([
   ...nextVitals,
@@ -18,13 +19,7 @@ const eslintConfig = defineConfig([
   {
     files: ["src/**/*.ts", "src/**/*.tsx", "scripts/m9r-*.ts"],
     languageOptions: { parserOptions: { projectService: true, tsconfigRootDir: import.meta.dirname } },
-    rules: {
-      "@typescript-eslint/no-floating-promises": ["error", {
-        // node:test's runner owns the promise a top-level test()/describe()/it() call returns; the
-        // test's own outcome is reported by the runner, so that promise is never "floating".
-        allowForKnownSafeCalls: [{ from: "package", package: "node:test", name: ["test", "it", "describe", "suite"] }],
-      }],
-    },
+    rules: { "@typescript-eslint/no-floating-promises": floatingPromisesRule },
   },
   // Override default ignores of eslint-config-next.
   globalIgnores([

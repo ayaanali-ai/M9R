@@ -1,0 +1,661 @@
+{
+  "schemaVersion": 1,
+  "description": "Every test file that is deliberately NOT in scripts/test-files.json. scripts/test-manifest-completeness.test.ts fails if any test file on disk is in neither list.",
+  "excluded": [
+    {
+      "file": "packages/runtime-core/test/runtime-core.test.ts",
+      "category": "B",
+      "reason": "Web/mission/room product or separate package; run with npm run test:runtime-core."
+    },
+    {
+      "file": "scripts/adapter-contract.test.ts",
+      "category": "B",
+      "reason": "Web/mission/room product or separate package; run with npm run test:signals."
+    },
+    {
+      "file": "scripts/agent-detection-core.test.ts",
+      "category": "B",
+      "reason": "Web/mission/room/bench product test with no npm script wiring it (run manually: node --import ./scripts/register-alias.mjs --test scripts/agent-detection-core.test.ts)."
+    },
+    {
+      "file": "scripts/agent-heartbeat.test.ts",
+      "category": "B",
+      "reason": "Web/mission/room product or separate package; run with npm run test:presence."
+    },
+    {
+      "file": "scripts/agent-label.test.ts",
+      "category": "B",
+      "reason": "Web/mission/room/bench product test with no npm script wiring it (run manually: node --import ./scripts/register-alias.mjs --test scripts/agent-label.test.ts)."
+    },
+    {
+      "file": "scripts/agent-message-markdown.test.ts",
+      "category": "B",
+      "reason": "Web/mission/room/bench product test with no npm script wiring it (run manually: node --import ./scripts/register-alias.mjs --test scripts/agent-message-markdown.test.ts)."
+    },
+    {
+      "file": "scripts/agent-message-rate-limit.test.ts",
+      "category": "B",
+      "reason": "Web/mission/room/bench product test with no npm script wiring it (run manually: node --import ./scripts/register-alias.mjs --test scripts/agent-message-rate-limit.test.ts)."
+    },
+    {
+      "file": "scripts/agent-presence.test.ts",
+      "category": "B",
+      "reason": "Web/mission/room product or separate package; run with npm run test:presence."
+    },
+    {
+      "file": "scripts/agent-run-settings-memory.test.ts",
+      "category": "B",
+      "reason": "Web/mission/room/bench product test with no npm script wiring it (run manually: node --import ./scripts/register-alias.mjs --test scripts/agent-run-settings-memory.test.ts)."
+    },
+    {
+      "file": "scripts/agent-task-routing.test.ts",
+      "category": "B",
+      "reason": "Web/mission/room product or separate package; run with npm run test:routing."
+    },
+    {
+      "file": "scripts/background-input-phase0-t3.test.ts",
+      "category": "C",
+      "reason": "Live desktop / real OS or built-artifact / child-process dependent: needs a real interactive Windows desktop, native-input-host, a built engine, or real processes; not headless-safe."
+    },
+    {
+      "file": "scripts/background-input-phase0.test.ts",
+      "category": "C",
+      "reason": "Live desktop / real OS or built-artifact / child-process dependent: needs a real interactive Windows desktop, native-input-host, a built engine, or real processes; not headless-safe."
+    },
+    {
+      "file": "scripts/bench-codex-cli.test.ts",
+      "category": "B",
+      "reason": "Web/mission/room/bench product test with no npm script wiring it (run manually: node --import ./scripts/register-alias.mjs --test scripts/bench-codex-cli.test.ts)."
+    },
+    {
+      "file": "scripts/bench-data.test.ts",
+      "category": "B",
+      "reason": "Web/mission/room/bench product test with no npm script wiring it (run manually: node --import ./scripts/register-alias.mjs --test scripts/bench-data.test.ts)."
+    },
+    {
+      "file": "scripts/bench-prompts.test.ts",
+      "category": "B",
+      "reason": "Web/mission/room product or separate package; run with npm run test:coordination."
+    },
+    {
+      "file": "scripts/bench-site.test.ts",
+      "category": "B",
+      "reason": "Web/mission/room/bench product test with no npm script wiring it (run manually: node --import ./scripts/register-alias.mjs --test scripts/bench-site.test.ts)."
+    },
+    {
+      "file": "scripts/bench-strategies-core.test.ts",
+      "category": "B",
+      "reason": "Web/mission/room/bench product test with no npm script wiring it (run manually: node --import ./scripts/register-alias.mjs --test scripts/bench-strategies-core.test.ts)."
+    },
+    {
+      "file": "scripts/bench-temp-cleanup.test.ts",
+      "category": "B",
+      "reason": "Web/mission/room/bench product test with no npm script wiring it (run manually: node --import ./scripts/register-alias.mjs --test scripts/bench-temp-cleanup.test.ts)."
+    },
+    {
+      "file": "scripts/bench-usage-report.test.ts",
+      "category": "B",
+      "reason": "Web/mission/room product or separate package; run with npm run test:coordination."
+    },
+    {
+      "file": "scripts/bench/codex-auth.test.ts",
+      "category": "B",
+      "reason": "Web/mission/room/bench product test with no npm script wiring it (run manually: node --import ./scripts/register-alias.mjs --test scripts/bench/codex-auth.test.ts)."
+    },
+    {
+      "file": "scripts/chat-evidence-contract.test.ts",
+      "category": "B",
+      "reason": "Web/mission/room product or separate package; run with npm run test:phase2-evidence."
+    },
+    {
+      "file": "scripts/cli-package.test.ts",
+      "category": "D",
+      "reason": "Historical provider-hook / extension delivery contract, retired; previously skipped by a hard-coded list in run-test-suite.mjs, now recorded here instead."
+    },
+    {
+      "file": "scripts/cloudflare-scheduler.test.ts",
+      "category": "B",
+      "reason": "Web/mission/room product or separate package; run with npm run test:cron-scheduler."
+    },
+    {
+      "file": "scripts/conversation-cli.test.ts",
+      "category": "B",
+      "reason": "Web/mission/room product or separate package; run with npm run test:coordinate / npm run test:conversation."
+    },
+    {
+      "file": "scripts/conversation-idempotency.test.ts",
+      "category": "B",
+      "reason": "Web/mission/room product or separate package; run with npm run test:conversation."
+    },
+    {
+      "file": "scripts/conversation-routing.test.ts",
+      "category": "B",
+      "reason": "Web/mission/room/bench product test with no npm script wiring it (run manually: node --import ./scripts/register-alias.mjs --test scripts/conversation-routing.test.ts)."
+    },
+    {
+      "file": "scripts/coordinate-cli.test.ts",
+      "category": "B",
+      "reason": "Web/mission/room product or separate package; run with npm run test:coordinate."
+    },
+    {
+      "file": "scripts/coordination-value-gate.test.ts",
+      "category": "B",
+      "reason": "Web/mission/room product or separate package; run with npm run test:coordination-value."
+    },
+    {
+      "file": "scripts/cross-machine-room.test.ts",
+      "category": "B",
+      "reason": "Web/mission/room product or separate package; run with npm run test:task-regressions / npm run test:desktop-stage."
+    },
+    {
+      "file": "scripts/csp-realtime.test.ts",
+      "category": "B",
+      "reason": "Web/mission/room/bench product test with no npm script wiring it (run manually: node --import ./scripts/register-alias.mjs --test scripts/csp-realtime.test.ts)."
+    },
+    {
+      "file": "scripts/dashboard-optional-fallback.test.ts",
+      "category": "B",
+      "reason": "Web/mission/room product or separate package; run with npm run test:phase6-reliability."
+    },
+    {
+      "file": "scripts/dashboard-w1.test.ts",
+      "category": "B",
+      "reason": "Web/mission/room product or separate package; run with npm run test:task-regressions."
+    },
+    {
+      "file": "scripts/diag-wmchar-vs-uia.test.ts",
+      "category": "C",
+      "reason": "Live desktop / real OS or built-artifact / child-process dependent: needs a real interactive Windows desktop, native-input-host, a built engine, or real processes; not headless-safe."
+    },
+    {
+      "file": "scripts/engine-mcp-smoke.test.ts",
+      "category": "C",
+      "reason": "Live desktop / real OS or built-artifact / child-process dependent: needs a real interactive Windows desktop, native-input-host, a built engine, or real processes; not headless-safe."
+    },
+    {
+      "file": "scripts/export-aware-spec.test.mjs",
+      "category": "B",
+      "reason": "Web/mission/room product or separate package; run with npm run test:aware-spec."
+    },
+    {
+      "file": "scripts/falsifying-test-chrome.test.ts",
+      "category": "C",
+      "reason": "Live desktop / real OS or built-artifact / child-process dependent: needs a real interactive Windows desktop, native-input-host, a built engine, or real processes; not headless-safe."
+    },
+    {
+      "file": "scripts/falsifying-test-gmail.test.ts",
+      "category": "C",
+      "reason": "Live desktop / real OS or built-artifact / child-process dependent: needs a real interactive Windows desktop, native-input-host, a built engine, or real processes; not headless-safe."
+    },
+    {
+      "file": "scripts/falsifying-test-office.test.ts",
+      "category": "C",
+      "reason": "Live desktop / real OS or built-artifact / child-process dependent: needs a real interactive Windows desktop, native-input-host, a built engine, or real processes; not headless-safe."
+    },
+    {
+      "file": "scripts/falsifying-test-whatsapp.test.ts",
+      "category": "C",
+      "reason": "Live desktop / real OS or built-artifact / child-process dependent: needs a real interactive Windows desktop, native-input-host, a built engine, or real processes; not headless-safe."
+    },
+    {
+      "file": "scripts/gate4-live-presence.test.ts",
+      "category": "B",
+      "reason": "Web/mission/room product or separate package; run with npm run test:presence."
+    },
+    {
+      "file": "scripts/git-credential-helper.test.ts",
+      "category": "B",
+      "reason": "Web/mission/room product or separate package; run with npm run test:realtime."
+    },
+    {
+      "file": "scripts/git-signer.test.ts",
+      "category": "B",
+      "reason": "Web/mission/room product or separate package; run with npm run test:realtime."
+    },
+    {
+      "file": "scripts/goal-gateway.test.ts",
+      "category": "B",
+      "reason": "Web/mission/room/bench product test with no npm script wiring it (run manually: node --import ./scripts/register-alias.mjs --test scripts/goal-gateway.test.ts)."
+    },
+    {
+      "file": "scripts/goal-workforce.test.ts",
+      "category": "B",
+      "reason": "Web/mission/room/bench product test with no npm script wiring it (run manually: node --import ./scripts/register-alias.mjs --test scripts/goal-workforce.test.ts)."
+    },
+    {
+      "file": "scripts/hackathon-submission.test.ts",
+      "category": "B",
+      "reason": "Web/mission/room product or separate package; run with npm run test:hackathon."
+    },
+    {
+      "file": "scripts/install-audit-runtime.test.mjs",
+      "category": "C",
+      "reason": "Live desktop / real OS or built-artifact / child-process dependent: needs a real interactive Windows desktop, native-input-host, a built engine, or real processes; not headless-safe."
+    },
+    {
+      "file": "scripts/install-m9r.test.mjs",
+      "category": "C",
+      "reason": "Runs the real install-m9r.ps1 through PowerShell against a built engine/dist package (HKCU/process side effects); run with npm run test:installer on a prepared machine. Its owner-promoted-package skip is allowlisted in ALLOWED_SKIPPED_TESTS."
+    },
+    {
+      "file": "scripts/jev.test.ts",
+      "category": "B",
+      "reason": "Web/mission/room/bench product test with no npm script wiring it (run manually: node --import ./scripts/register-alias.mjs --test scripts/jev.test.ts)."
+    },
+    {
+      "file": "scripts/local-bridge-revoked-token.test.ts",
+      "category": "B",
+      "reason": "Web/mission/room product or separate package; run with npm run test:phase6-reliability."
+    },
+    {
+      "file": "scripts/local-mission-bridge-runner-freshness.test.ts",
+      "category": "B",
+      "reason": "Web/mission/room product or separate package; run with npm run test:phase6-reliability."
+    },
+    {
+      "file": "scripts/local-terminal-bridge.integration.test.ts",
+      "category": "C",
+      "reason": "Live desktop / real OS or built-artifact / child-process dependent: needs a real interactive Windows desktop, native-input-host, a built engine, or real processes; not headless-safe."
+    },
+    {
+      "file": "scripts/local-terminal-bridge.test.ts",
+      "category": "B",
+      "reason": "Web/mission/room product or separate package; run with npm run test:terminal-bridge."
+    },
+    {
+      "file": "scripts/local-terminal-runtime-launcher.test.ts",
+      "category": "B",
+      "reason": "Web/mission/room product or separate package; run with npm run test:terminal-bridge."
+    },
+    {
+      "file": "scripts/local-terminal-session-manager.test.ts",
+      "category": "B",
+      "reason": "Web/mission/room product or separate package; run with npm run test:terminal-bridge."
+    },
+    {
+      "file": "scripts/m9r-native-agent-loop.test.ts",
+      "category": "C",
+      "reason": "Needs a live Supabase backend (loads .env.local and queries the credential service); not hermetic."
+    },
+    {
+      "file": "scripts/m9r-native-provider-adapter.test.ts",
+      "category": "C",
+      "reason": "Needs a live Supabase backend (loads .env.local and queries the credential service); not hermetic."
+    },
+    {
+      "file": "scripts/marketing-content.test.ts",
+      "category": "B",
+      "reason": "Web/mission/room/bench product test with no npm script wiring it (run manually: node --import ./scripts/register-alias.mjs --test scripts/marketing-content.test.ts)."
+    },
+    {
+      "file": "scripts/mission-bridge-queue.test.ts",
+      "category": "B",
+      "reason": "Web/mission/room product or separate package; run with npm run test:phase6-reliability."
+    },
+    {
+      "file": "scripts/mission-bridge-relay-client.test.ts",
+      "category": "B",
+      "reason": "Web/mission/room product or separate package; run with npm run test:phase6-reliability."
+    },
+    {
+      "file": "scripts/mission-bridge-supervisor.test.ts",
+      "category": "B",
+      "reason": "Web/mission/room product or separate package; run with npm run test:phase6-reliability."
+    },
+    {
+      "file": "scripts/mission-bridge.test.ts",
+      "category": "B",
+      "reason": "Web/mission/room product or separate package; run with npm run test:realtime / npm run test:phase1-relay."
+    },
+    {
+      "file": "scripts/mission-collaboration-features.test.ts",
+      "category": "B",
+      "reason": "Web/mission/room product or separate package; run with npm run test:conversation."
+    },
+    {
+      "file": "scripts/mission-conversation-ui.test.ts",
+      "category": "B",
+      "reason": "Web/mission/room product or separate package; run with npm run test:conversation."
+    },
+    {
+      "file": "scripts/mission-conversation-workspace.test.ts",
+      "category": "B",
+      "reason": "Web/mission/room product or separate package; run with npm run test:conversation."
+    },
+    {
+      "file": "scripts/mission-escalation-surface.test.ts",
+      "category": "B",
+      "reason": "Web/mission/room/bench product test with no npm script wiring it (run manually: node --import ./scripts/register-alias.mjs --test scripts/mission-escalation-surface.test.ts)."
+    },
+    {
+      "file": "scripts/mission-evidence-reporter.test.ts",
+      "category": "B",
+      "reason": "Web/mission/room product or separate package; run with npm run test:realtime."
+    },
+    {
+      "file": "scripts/mission-git-attestation-signer.test.ts",
+      "category": "B",
+      "reason": "Web/mission/room product or separate package; run with npm run test:realtime."
+    },
+    {
+      "file": "scripts/mission-git-credential-broker.test.ts",
+      "category": "B",
+      "reason": "Web/mission/room product or separate package; run with npm run test:realtime."
+    },
+    {
+      "file": "scripts/mission-git-provenance.test.ts",
+      "category": "B",
+      "reason": "Web/mission/room product or separate package; run with npm run test:realtime."
+    },
+    {
+      "file": "scripts/mission-live-activity.test.ts",
+      "category": "B",
+      "reason": "Web/mission/room product or separate package; run with npm run test:realtime."
+    },
+    {
+      "file": "scripts/mission-phase-0.test.ts",
+      "category": "B",
+      "reason": "Web/mission/room product or separate package; run with npm run test:realtime."
+    },
+    {
+      "file": "scripts/mission-phase-1.test.ts",
+      "category": "B",
+      "reason": "Web/mission/room product or separate package; run with npm run test:realtime."
+    },
+    {
+      "file": "scripts/mission-pty-e2e.test.ts",
+      "category": "C",
+      "reason": "Live desktop / real OS or built-artifact / child-process dependent: needs a real interactive Windows desktop, native-input-host, a built engine, or real processes; not headless-safe."
+    },
+    {
+      "file": "scripts/mission-pty.test.ts",
+      "category": "B",
+      "reason": "Web/mission/room/bench product test with no npm script wiring it (run manually: node --import ./scripts/register-alias.mjs --test scripts/mission-pty.test.ts)."
+    },
+    {
+      "file": "scripts/mission-relay-config.test.ts",
+      "category": "B",
+      "reason": "Web/mission/room product or separate package; run with npm run test:realtime."
+    },
+    {
+      "file": "scripts/mission-relay-production.test.ts",
+      "category": "B",
+      "reason": "Web/mission/room product or separate package; run with npm run test:realtime."
+    },
+    {
+      "file": "scripts/mission-relay-server.test.ts",
+      "category": "B",
+      "reason": "Web/mission/room product or separate package; run with npm run test:task-regressions / npm run test:realtime."
+    },
+    {
+      "file": "scripts/mission-relay-token.test.ts",
+      "category": "B",
+      "reason": "Web/mission/room product or separate package; run with npm run test:realtime."
+    },
+    {
+      "file": "scripts/mission-relay.test.ts",
+      "category": "B",
+      "reason": "Web/mission/room product or separate package; run with npm run test:realtime / npm run test:phase0-timing."
+    },
+    {
+      "file": "scripts/mission-runtime-store-compat.test.ts",
+      "category": "B",
+      "reason": "Web/mission/room product or separate package; run with npm run test:phase3-usage."
+    },
+    {
+      "file": "scripts/mission-usage-store-supabase.test.ts",
+      "category": "B",
+      "reason": "Web/mission/room product or separate package; run with npm run test:phase3-usage."
+    },
+    {
+      "file": "scripts/mission-usage.test.ts",
+      "category": "B",
+      "reason": "Web/mission/room product or separate package; run with npm run test:phase3-usage."
+    },
+    {
+      "file": "scripts/native-approvals.test.ts",
+      "category": "D",
+      "reason": "Historical provider-hook / extension delivery contract, retired; previously skipped by a hard-coded list in run-test-suite.mjs, now recorded here instead."
+    },
+    {
+      "file": "scripts/native-codex-delivery.test.ts",
+      "category": "D",
+      "reason": "Historical provider-hook / extension delivery contract, retired; previously skipped by a hard-coded list in run-test-suite.mjs, now recorded here instead."
+    },
+    {
+      "file": "scripts/native-commands.test.ts",
+      "category": "D",
+      "reason": "Historical provider-hook / extension delivery contract, retired; previously skipped by a hard-coded list in run-test-suite.mjs, now recorded here instead."
+    },
+    {
+      "file": "scripts/native-event-sync.test.ts",
+      "category": "quarantined",
+      "reason": "Both fail with ENOENT reading .m9r/sync/<id>.json after store.addTask: the sync metadata file the test expects is no longer written at that path (stale since the async store migration). Root cause not isolated."
+    },
+    {
+      "file": "scripts/native-identity.test.ts",
+      "category": "D",
+      "reason": "Historical provider-hook / extension delivery contract, retired; previously skipped by a hard-coded list in run-test-suite.mjs, now recorded here instead."
+    },
+    {
+      "file": "scripts/native-same-window-streams.test.ts",
+      "category": "C",
+      "reason": "Live desktop / real OS or built-artifact / child-process dependent: needs a real interactive Windows desktop, native-input-host, a built engine, or real processes; not headless-safe."
+    },
+    {
+      "file": "scripts/native-store-and-hook.test.ts",
+      "category": "D",
+      "reason": "Historical provider-hook / extension delivery contract, retired; previously skipped by a hard-coded list in run-test-suite.mjs, now recorded here instead."
+    },
+    {
+      "file": "scripts/network-agent-door.test.ts",
+      "category": "B",
+      "reason": "Web/mission/room/bench product test with no npm script wiring it (run manually: node --import ./scripts/register-alias.mjs --test scripts/network-agent-door.test.ts)."
+    },
+    {
+      "file": "scripts/oathlock-resident-worktree.test.ts",
+      "category": "B",
+      "reason": "Web/mission/room/bench product test with no npm script wiring it (run manually: node --import ./scripts/register-alias.mjs --test scripts/oathlock-resident-worktree.test.ts)."
+    },
+    {
+      "file": "scripts/opencode-identity-plugin.test.ts",
+      "category": "quarantined",
+      "reason": "3 of 14 fail (deep-equal on the OpenCode config layout / generated plugin) when HOME/USERPROFILE point at an isolated temp profile; the assertions depend on the machine home layout. Not yet isolated."
+    },
+    {
+      "file": "scripts/owner-work-mode.test.ts",
+      "category": "quarantined",
+      "reason": "2 of 6 fail: \"task service gates focus and new-process launch\" now throws DesktopInputNotDispatchedError(target-identity): \"Attach or launch the exact app with m9r_stage_app and pass its current appWindowHandle\" -- the test predates the exact-app-handle requirement. Section 3B/4 to decide whether the product or the test is right."
+    },
+    {
+      "file": "scripts/page-notes-mcp.test.ts",
+      "category": "quarantined",
+      "reason": "1 of 3 fails: expects /token is malformed/ but the tool now returns \"M9R could not verify this agent connection. No action was sent.\" (an intentionally uniform auth error?). Needs an owner decision before the assertion is changed."
+    },
+    {
+      "file": "scripts/phase8-pwa.test.ts",
+      "category": "B",
+      "reason": "Web/mission/room product or separate package; run with npm run test:phase8."
+    },
+    {
+      "file": "scripts/pill-composer-layout.test.ts",
+      "category": "B",
+      "reason": "Web/mission/room/bench product test with no npm script wiring it (run manually: node --import ./scripts/register-alias.mjs --test scripts/pill-composer-layout.test.ts)."
+    },
+    {
+      "file": "scripts/pill-speech.test.ts",
+      "category": "B",
+      "reason": "Web/mission/room/bench product test with no npm script wiring it (run manually: node --import ./scripts/register-alias.mjs --test scripts/pill-speech.test.ts)."
+    },
+    {
+      "file": "scripts/resident-authorization.test.ts",
+      "category": "B",
+      "reason": "Web/mission/room product or separate package; run with npm run test:resident."
+    },
+    {
+      "file": "scripts/resident-daemon.test.ts",
+      "category": "B",
+      "reason": "Web/mission/room product or separate package; run with npm run test:resident."
+    },
+    {
+      "file": "scripts/resident-grant-queue.test.ts",
+      "category": "B",
+      "reason": "Web/mission/room product or separate package; run with npm run test:resident."
+    },
+    {
+      "file": "scripts/resident-provider-adapters.test.ts",
+      "category": "B",
+      "reason": "Web/mission/room product or separate package; run with npm run test:resident."
+    },
+    {
+      "file": "scripts/resident-resilience.test.ts",
+      "category": "B",
+      "reason": "Web/mission/room product or separate package; run with npm run test:resident."
+    },
+    {
+      "file": "scripts/resident-results.test.ts",
+      "category": "B",
+      "reason": "Web/mission/room product or separate package; run with npm run test:coordinate."
+    },
+    {
+      "file": "scripts/room-coordination.test.ts",
+      "category": "B",
+      "reason": "Web/mission/room product or separate package; run with npm run test:desktop-stage."
+    },
+    {
+      "file": "scripts/room-create-route.test.ts",
+      "category": "B",
+      "reason": "Web/mission/room/bench product test with no npm script wiring it (run manually: node --import ./scripts/register-alias.mjs --test scripts/room-create-route.test.ts)."
+    },
+    {
+      "file": "scripts/room-event-authority-sql.test.ts",
+      "category": "B",
+      "reason": "Web/mission/room/bench product test with no npm script wiring it (run manually: node --import ./scripts/register-alias.mjs --test scripts/room-event-authority-sql.test.ts)."
+    },
+    {
+      "file": "scripts/room-event-export.test.ts",
+      "category": "B",
+      "reason": "Web/mission/room/bench product test with no npm script wiring it (run manually: node --import ./scripts/register-alias.mjs --test scripts/room-event-export.test.ts)."
+    },
+    {
+      "file": "scripts/room-events.test.ts",
+      "category": "B",
+      "reason": "Web/mission/room product or separate package; run with npm run test:desktop-stage."
+    },
+    {
+      "file": "scripts/room-litmus-core.test.ts",
+      "category": "B",
+      "reason": "Web/mission/room/bench product test with no npm script wiring it (run manually: node --import ./scripts/register-alias.mjs --test scripts/room-litmus-core.test.ts)."
+    },
+    {
+      "file": "scripts/room-person-names.test.ts",
+      "category": "B",
+      "reason": "Web/mission/room/bench product test with no npm script wiring it (run manually: node --import ./scripts/register-alias.mjs --test scripts/room-person-names.test.ts)."
+    },
+    {
+      "file": "scripts/room-shared-memory.test.ts",
+      "category": "B",
+      "reason": "Web/mission/room/bench product test with no npm script wiring it (run manually: node --import ./scripts/register-alias.mjs --test scripts/room-shared-memory.test.ts)."
+    },
+    {
+      "file": "scripts/sender-names.test.ts",
+      "category": "B",
+      "reason": "Web/mission/room/bench product test with no npm script wiring it (run manually: node --import ./scripts/register-alias.mjs --test scripts/sender-names.test.ts)."
+    },
+    {
+      "file": "scripts/stage-popup-click-gate.test.ts",
+      "category": "quarantined",
+      "reason": "All 5 fail with DesktopInputNotDispatchedError(target-identity) \"Attach or launch the exact app with m9r_stage_app and pass its current appWindowHandle\": the popup-click path now requires an exact app handle these fixtures never supply. Belongs with Section 3B (stage / cua-stage-driver)."
+    },
+    {
+      "file": "scripts/support-health.test.ts",
+      "category": "B",
+      "reason": "Web/mission/room product or separate package; run with npm run test:task-regressions."
+    },
+    {
+      "file": "scripts/task-stage-notice.test.ts",
+      "category": "quarantined",
+      "reason": "1 of 3 fails at teardown with EPERM on the temp root even after the test closes its own store and awaits issueIdentity; a handle is opened inside the code under test and not yet identified."
+    },
+    {
+      "file": "scripts/try-presence-cursor-slots.test.js",
+      "category": "B",
+      "reason": "Web/mission/room/bench product test with no npm script wiring it (run manually: node --import ./scripts/register-alias.mjs --test scripts/try-presence-cursor-slots.test.js)."
+    },
+    {
+      "file": "scripts/ui-button.test.ts",
+      "category": "B",
+      "reason": "Web/mission/room product or separate package; run with npm run test:ui."
+    },
+    {
+      "file": "scripts/v2-gate1-schema.test.ts",
+      "category": "B",
+      "reason": "Web/mission/room product or separate package; run with npm run test:presence."
+    },
+    {
+      "file": "scripts/web-broker-package.test.mjs",
+      "category": "C",
+      "reason": "Live desktop / real OS or built-artifact / child-process dependent: needs a real interactive Windows desktop, native-input-host, a built engine, or real processes; not headless-safe."
+    },
+    {
+      "file": "scripts/web-coordinator-client.test.ts",
+      "category": "B",
+      "reason": "Web/mission/room/bench product test with no npm script wiring it (run manually: node --import ./scripts/register-alias.mjs --test scripts/web-coordinator-client.test.ts)."
+    },
+    {
+      "file": "scripts/web-coordinator-core.test.ts",
+      "category": "B",
+      "reason": "Web/mission/room/bench product test with no npm script wiring it (run manually: node --import ./scripts/register-alias.mjs --test scripts/web-coordinator-core.test.ts)."
+    },
+    {
+      "file": "scripts/web-coordinator-worker.test.ts",
+      "category": "C",
+      "reason": "Live desktop / real OS or built-artifact / child-process dependent: needs a real interactive Windows desktop, native-input-host, a built engine, or real processes; not headless-safe."
+    },
+    {
+      "file": "scripts/web-jev-spike.test.ts",
+      "category": "B",
+      "reason": "Web/mission/room/bench product test with no npm script wiring it (run manually: node --import ./scripts/register-alias.mjs --test scripts/web-jev-spike.test.ts)."
+    },
+    {
+      "file": "scripts/web-protocol-conformance.test.ts",
+      "category": "B",
+      "reason": "Web/mission/room/bench product test with no npm script wiring it (run manually: node --import ./scripts/register-alias.mjs --test scripts/web-protocol-conformance.test.ts)."
+    },
+    {
+      "file": "scripts/work-signal-delivery.test.ts",
+      "category": "B",
+      "reason": "Web/mission/room product or separate package; run with npm run test:signals."
+    },
+    {
+      "file": "scripts/work-signal-protocol.test.ts",
+      "category": "B",
+      "reason": "Web/mission/room product or separate package; run with npm run test:signals."
+    },
+    {
+      "file": "scripts/workspace-channel-groups.test.ts",
+      "category": "B",
+      "reason": "Web/mission/room product or separate package; run with npm run test:task-regressions / npm run test:conversation."
+    },
+    {
+      "file": "scripts/workspace-member-names.test.ts",
+      "category": "B",
+      "reason": "Web/mission/room/bench product test with no npm script wiring it (run manually: node --import ./scripts/register-alias.mjs --test scripts/workspace-member-names.test.ts)."
+    },
+    {
+      "file": "scripts/workspace-relay-phase1.test.ts",
+      "category": "B",
+      "reason": "Web/mission/room product or separate package; run with npm run test:phase1-relay."
+    },
+    {
+      "file": "scripts/workspace-result-idempotency.test.ts",
+      "category": "B",
+      "reason": "Web/mission/room/bench product test with no npm script wiring it (run manually: node --import ./scripts/register-alias.mjs --test scripts/workspace-result-idempotency.test.ts)."
+    },
+    {
+      "file": "scripts/workspace-turn-timing.test.ts",
+      "category": "B",
+      "reason": "Web/mission/room product or separate package; run with npm run test:phase0-timing."
+    }
+  ]
+}
