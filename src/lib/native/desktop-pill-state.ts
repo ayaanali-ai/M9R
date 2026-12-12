@@ -1,7 +1,8 @@
 import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdir, rm, writeFile } from "node:fs/promises";
 import { randomUUID } from "node:crypto";
 import { dirname, join } from "node:path";
-import { renameStateFile } from "./atomic-file";
+import { renameStateFile, renameStateFileAsync } from "./atomic-file";
 import type { UiState } from "./web-ui-bridge";
 
 /**
@@ -32,6 +33,28 @@ function writeAtomic(path: string, text: string): void {
 /** Publish the latest broker state without exposing provider credentials or session internals. */
 export function writeDesktopPillState(root: string, state: UiState): void {
   writeAtomic(desktopPillStatePath(root), `${JSON.stringify({ version: 1, surface: "desktop-pill", state })}\n`);
+}
+
+/** Latest-wins, non-blocking publish for the live broker: writes to one path are serialized so an older snapshot can
+ * never be renamed over a newer one, and a Windows rename retry backs off on a timer instead of blocking the event loop. */
+const pendingWrites = new Map<string, Promise<void>>();
+export function writeDesktopPillStateAsync(root: string, state: UiState): Promise<void> {
+  const path = desktopPillStatePath(root);
+  const text = `${JSON.stringify({ version: 1, surface: "desktop-pill", state })}\n`;
+  const write = async (): Promise<void> => {
+    await mkdir(dirname(path), { recursive: true });
+    const temporary = `${path}.tmp-${process.pid}-${randomUUID()}`;
+    await writeFile(temporary, text, { encoding: "utf8", flag: "wx" });
+    try {
+      await renameStateFileAsync(temporary, path);
+    } finally {
+      await rm(temporary, { force: true }).catch(() => undefined);
+    }
+  };
+  const next = (pendingWrites.get(path) ?? Promise.resolve()).catch(() => undefined).then(write);
+  pendingWrites.set(path, next);
+  void next.then(() => undefined, () => undefined).then(() => { if (pendingWrites.get(path) === next) pendingWrites.delete(path); });
+  return next;
 }
 
 export function clearDesktopPillState(root: string): void {

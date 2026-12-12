@@ -42,7 +42,9 @@ async function run(step) {
 }
 const steps = [];
 if (serial) for (const step of plan) steps.push(await run(step));
-else steps.push(...await Promise.all(plan.map(run)));
+else for (const phase of [...new Set(plan.map(step => step.phase))].sort((a, b) => a - b)) {
+  steps.push(...await Promise.all(plan.filter(step => step.phase === phase).map(run)));
+}
 // Exact totals, parsed from the child steps' own summary lines, so a report never says only "ok".
 const summaryLine = (step, prefix) => {
   try { return readFileSync(join(root, step.logPath), "utf8").split(/\r?\n/).findLast(line => line.startsWith(prefix)); } catch { return undefined; }
@@ -55,7 +57,7 @@ for (const step of steps) {
 const testCounts = steps.find(step => step.name === "tests")?.counts;
 if (testCounts) console.log(`CHECK_TEST_COUNTS profile=${profile} passed=${testCounts.pass} failed=${testCounts.fail} skipped=${testCounts.skipped} cancelled=${testCounts.cancelled}`);
 const ok = steps.every(step => step.exitCode === 0 && !step.error);
-const report = { schemaVersion: 1, profile, developmentOnly: true, releaseAcceptance: false, execution: serial ? "serial" : "parallel",
+const report = { schemaVersion: 1, profile, developmentOnly: true, releaseAcceptance: false, execution: serial ? "serial" : "phased",
   sourceCommit, sourceDirty: sourceDirty === null ? null : Boolean(sourceDirty), elapsedMs: Math.round(performance.now() - started), ok, steps };
 writeFileSync(join(directory, "report.json"), JSON.stringify(report, null, 2) + "\n");
 console.log(`CHECK_REPORT ${relative(root, join(directory, "report.json"))}`);

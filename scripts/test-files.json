@@ -254,5 +254,7 @@
   "local-store-sqlite.test.ts",
   "local-store-worker.test.ts",
   "local-store-perf.test.ts",
-  "local-store-performance-gate.test.ts"
+  "local-store-performance-gate.test.ts",
+  "process-liveness.test.ts",
+  "daemon-fault-recovery.test.ts"
 ]

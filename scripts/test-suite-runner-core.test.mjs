@@ -73,7 +73,11 @@ test("development profiles never substitute scoped checks for the full project/r
   const native = codeCheckPlan("native"), full = codeCheckPlan("full");
   assert.equal(native[0].args.at(-1), "scripts/tsconfig.native-dev.json");
   assert.equal(full[0].args.at(-1), "."); assert.equal(full[1].args.at(-1), "all");
-  for (const plan of [native, full]) assert.deepEqual(plan.at(-1), { name: "lint-floating-promises", args: ["scripts/lint-floating-promises.mjs"] });
+  for (const plan of [native, full]) {
+    assert.deepEqual(plan.at(-1), { name: "lint-floating-promises", phase: 2, args: ["scripts/lint-floating-promises.mjs"] });
+    assert.deepEqual(plan.filter(step => step.phase === 1).map(step => step.name), ["tests"], "timer-sensitive tests run alone, before the CPU-heavy static checks");
+    assert.deepEqual(plan.filter(step => step.phase === 2).map(step => step.name).sort(), ["lint-floating-promises", "typecheck"]);
+  }
   const scoped = JSON.parse(readFileSync(new URL("./tsconfig.native-dev.json", import.meta.url), "utf8"));
   assert.equal(scoped.extends, "../tsconfig.json");
   assert.ok(scoped.include.includes("../src/lib/native/**/*.ts"));

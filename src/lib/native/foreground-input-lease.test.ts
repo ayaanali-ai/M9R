@@ -139,20 +139,27 @@ test("the TOCTOU guard in removeStaleSharedLock does not blow away a lock that c
   // the guard's contract via readSharedOwner-shaped data and asserts the
   // lease as a whole still behaves correctly end-to-end: a live, different
   // owner is never stolen out from under a concurrent acquirer.
-  const livePid = process.pid;
-  writeFileSync(ownerPath, JSON.stringify({ pid: livePid, token: "live-token", owner: "still-here", startedAt: Date.now() }));
+  // A genuinely different, live process. (This process's own pid with a token it does not hold is debris from a
+  // failed release and IS reclaimable -- see the daemon-fault-recovery gate -- so it cannot stand in for "someone else".)
+  const liveOwner = spawn(process.execPath, ["-e", "setTimeout(() => {}, 30000)"], { stdio: "ignore" });
+  try {
+    await new Promise<void>((resolve, reject) => { liveOwner.once("spawn", () => resolve()); liveOwner.once("error", reject); });
+    writeFileSync(ownerPath, JSON.stringify({ pid: liveOwner.pid, token: "live-token", owner: "still-here", startedAt: Date.now() }));
 
-  const lease = createForegroundInputLease({ lockPath, pollMs: 5, staleMs: 60_000 });
-  const signal = AbortSignal.timeout(200);
-  await assert.rejects(
-    lease.run("agent-d", signal, async () => "should-not-run"),
-    /lease could not be acquired|lease is held by another live process/,
-  );
-  // The live owner's record must still be intact -- a buggy removal would
-  // have deleted the directory out from under the "live" owner.
-  assert.ok(existsSync(ownerPath));
-  const stillThere = JSON.parse(readFileSync(ownerPath, "utf8"));
-  assert.equal(stillThere.token, "live-token");
+    const lease = createForegroundInputLease({ lockPath, pollMs: 5, staleMs: 60_000 });
+    const signal = AbortSignal.timeout(200);
+    await assert.rejects(
+      lease.run("agent-d", signal, async () => "should-not-run"),
+      /lease could not be acquired|lease is held by another live process/,
+    );
+    // The live owner's record must still be intact -- a buggy removal would
+    // have deleted the directory out from under the "live" owner.
+    assert.ok(existsSync(ownerPath));
+    const stillThere = JSON.parse(readFileSync(ownerPath, "utf8"));
+    assert.equal(stillThere.token, "live-token");
+  } finally {
+    liveOwner.kill();
+  }
 
   rmSync(root, { recursive: true, force: true });
 });

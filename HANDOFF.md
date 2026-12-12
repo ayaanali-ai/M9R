@@ -10,7 +10,8 @@ Read this at the start of every session; update it before ending every session.
 ## Stabilization roadmap
 - [x] **Section 1:** Repo safety, agent contract & zero-risk subtraction (this pass)
 - [x] **Section 2 (mechanical gates, this pass):** no-floating-promises (Gate 2A), exact counts + zero-new-skips (Gate 2B), 10 MB event-loop + handle-cleanup test (Gate 2C)
-  - [ ] Deferred out of this pass (not asked for in the Section 2 prompt, still open): fault-injection recovery tests, captured Win11 UIA fixtures
+  - [x] Fault-injection recovery tests: `scripts/daemon-fault-recovery.test.ts` (Section 3A-1)
+  - [ ] Still open: captured Win11 UIA fixtures
 - [ ] **Section 3:** P0 single-agent, storage, safety & rollback fixes — foreground-input-lease, process-liveness, atomic-file, approval-commands handle leaks, rollback.ts Git fix, runtime-install-transaction + replaceRuntimeFile, computer-use-policy + web-ui-bridge control/redact fixes, 40% observe failure rate + Win11 Save As/Notepad
 - [ ] **Section 4:** Multiplayer & owner-workflow coordination rewrite (~900 lines replacing ~4,000+): 6 E2E invariant tests first (done: `scripts/owner-workflow-coordination.e2e.test.ts`) -> 1 SQLite workflow DAG + 1 per-connection dispatcher actor + post_note/handoff_step + 1 short-lived window fence
 - [ ] **Section 5:** Clean-machine install/rollback verification & first live acceptance receipts
@@ -106,6 +107,15 @@ Nothing below was deleted in this pass.
 - Real worker-backed SQLite store, 10,325,414-byte state (450 tasks x 64 stage timings, 2,500 receipts), 2 writers x 6 rounds, task polls every 25 ms, full-state `snapshot()` every 100 ms, `monitorEventLoopDelay({ resolution: 10 })`.
 - Measured: **p50 16.679 / p95 21.955 / p99 24.150 / max 24.183 ms** (budgets: p99 < 50, max < 150). Not a Section 3 blocker. Note `monitorEventLoopDelay` includes the 10 ms timer resolution, so an idle loop reads ~10-17 ms.
 - Handle cleanup: a directly opened `LocalStore` closed with `close()` and then `rmSync(dir, { recursive: true, force: false, maxRetries: 0 })` succeeds on the first try. A control run without `close()` fails with `EPERM`, so the check is sensitive.
+
+## Section 3A-1 results (OS primitives + daemon fault-injection gate)
+- `check:full`/`check:native` now run in two phases (`codeCheckPlan`): the tests alone, then typecheck + floating-promise lint in parallel. The 2026-12-11 548 s `oathlock-watchdog` stall was the type-aware lint and `tsc` saturating the CPU beside 20 s timer tests.
+- `process-liveness.ts`: pid validated up front (`isProcessAlive(0)`, `(1.5)`, `(NaN)` were reported ALIVE before: signal 0 is the caller's own process group, and a non-integer throws a non-ESRCH error). New `isProcessAliveAsync` (bounded async `execFile`); `startParentLivenessWatchdog` now uses it with an in-flight guard (no sync `powershell.exe` on the event loop). Sync `isProcessAlive` stays for the store's sync lease checks (`local-store.ts`) and still blocks up to 5 s on a Windows EPERM — those sync callers remain open for Section 3B/4.
+- `foreground-input-lease.ts`: shared async liveness; an `owner.json` naming our OWN pid but a token we do not hold is debris, not a live holder (`heldTokens`); release atomically renames the lock to a `.gone-<uuid>` sibling before deleting; stale reclaim does the same with a re-check of the renamed directory and ENOENT-as-reclaimed; the stale-reclaim branch is bounded by the 20 s acquire deadline; a second lease instance on the same path re-enters from inside a leased operation (`heldLockPaths` AsyncLocalStorage). Known residual: a rename cannot be compare-and-swapped, so a still narrower reclaim race remains by construction (documented in code); a failed graveyard delete leaves a `<lock>.gone-*` sibling.
+- `process-tree-termination.ts`: pid validated (never `taskkill` for `0`, negatives, fractions or our own pid), absolute `%SystemRoot%\System32\taskkill.exe`, timer `unref()`, throwing fallback contained, returns a `Promise<void>` (callers `void` it).
+- `atomic-file.ts`: `renameStateFileAsync` (timer backoff). Migrated: `desktop-pill-state` publish (`writeDesktopPillStateAsync`, serialized latest-wins, used by the broker's 150 ms snapshot timer). Audited and NOT migrated (synchronous callers behind synchronous interfaces, rare writes, worst case ~110 ms): `task-desktop-stage` policy, `windows-desktop-stage` registry (under a sync file lock), `browser-space-ledger`, `owner-work-mode`, and the CLI-process-only `native-commands`/`m9r-cli`.
+- `multiplayer-dispatch-fence.ts`: `beginSettling()` clears the heartbeat synchronously before every awaited receipt write (`commit`, `abort`, `release`, `markUncertain`) and `markUncertain` is shared, so a tick during `await persist(committed)` can no longer write an `uncertain` receipt over a successful commit.
+- New gate `scripts/daemon-fault-recovery.test.ts` (+ `process-liveness.test.ts`), registered in `test-files.json` and `NATIVE_TEST_FILES`. Closes the Section 2 "fault-injection recovery tests" item. Captured Win11 UIA fixtures remain open.
 
 ## Last Session Handoff
 - Model: Claude Sonnet 5.5 (`claude-sonnet-5-5`)

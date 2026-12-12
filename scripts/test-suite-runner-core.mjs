@@ -11,7 +11,7 @@ export const NATIVE_TEST_FILES = Object.freeze([
   "multiplayer-runtime.test.ts", "multiplayer-dispatch-fence.test.ts", "multiplayer-cursor-chatter.test.ts",
   "cua-stage-driver.test.ts", "windows-desktop-stage.test.ts", "task-stage-actions.test.ts",
   "page-notes-store.test.ts", "process-tree-termination.test.ts", "local-store-sqlite.test.ts", "local-store-perf.test.ts",
-  "local-store-performance-gate.test.ts",
+  "local-store-performance-gate.test.ts", "process-liveness.test.ts", "daemon-fault-recovery.test.ts",
 ]);
 
 export function requireNativeReleaseCoverage(files) {
@@ -62,11 +62,15 @@ export function testNodeArgs(files, concurrency = 8) {
 /** Development feedback only. Candidate builds still run their own full gates. */
 export function codeCheckPlan(profile) {
   if (profile !== "native" && profile !== "full") throw new Error("Choose native or full code checks.");
+  // Phases run one after another; steps inside a phase run in parallel. The tests run ALONE (phase 1): several of
+  // them assert 20-second child-process and timer deadlines, and a whole-project typecheck plus a type-aware lint
+  // saturating the CPU beside them starved those timers (a 548 s watchdog test, 2026-12-11). The two CPU-heavy
+  // static checks share phase 2, after the tests are done.
   return [
-    { name: "typecheck", args: ["node_modules/typescript/bin/tsc", "--noEmit", "-p", profile === "native" ? "scripts/tsconfig.native-dev.json" : "."] },
-    { name: "tests", args: ["scripts/run-test-suite.mjs", profile === "native" ? "native" : "all"] },
+    { name: "typecheck", phase: 2, args: ["node_modules/typescript/bin/tsc", "--noEmit", "-p", profile === "native" ? "scripts/tsconfig.native-dev.json" : "."] },
+    { name: "tests", phase: 1, args: ["scripts/run-test-suite.mjs", profile === "native" ? "native" : "all"] },
     // Gate 2A: floating promises fail every development check, not only the candidate build.
-    { name: "lint-floating-promises", args: ["scripts/lint-floating-promises.mjs"] },
+    { name: "lint-floating-promises", phase: 2, args: ["scripts/lint-floating-promises.mjs"] },
   ];
 }
 

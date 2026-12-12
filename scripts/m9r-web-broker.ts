@@ -45,7 +45,7 @@ import { createOwnerWorkflowSynthesis } from "@/lib/native/owner-workflow-synthe
 import { subscribeA2ACursorChatter } from "@/lib/native/multiplayer-cursor-chatter";
 import { formatA2aThreadText } from "@/lib/native/a2a-thread-format";
 import type { MultiplayerRoster } from "@/lib/native/multiplayer-contract";
-import { clearDesktopPillState, writeDesktopPillState } from "@/lib/native/desktop-pill-state";
+import { clearDesktopPillState, writeDesktopPillState, writeDesktopPillStateAsync } from "@/lib/native/desktop-pill-state";
 import { readRuntimeBuildIdentity } from "@/lib/native/runtime-build-identity";
 import { findStalledProgressTasks } from "@/lib/native/progress-watchdog";
 
@@ -184,7 +184,8 @@ async function main(): Promise<void> {
     // for startup recovery, coalescing streamed token/activity changes.
     desktopStateWriteTimer = setTimeout(() => {
       desktopStateWriteTimer = null;
-      try { writeDesktopPillState(root, ui.snapshot()); } catch { /* the pill keeps its last good state */ }
+      // Off the event loop; a failed write leaves the pill its last good state.
+      void writeDesktopPillStateAsync(root, ui.snapshot()).catch(() => undefined);
     }, 150);
     desktopStateWriteTimer.unref?.();
   };

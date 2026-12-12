@@ -9,11 +9,11 @@
  * provider workers need to serialize the one real OS foreground stream.
  */
 
-import { lstatSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { lstatSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { randomUUID } from "node:crypto";
 import { join, resolve } from "node:path";
 import { AsyncLocalStorage } from "node:async_hooks";
-import { isProcessAlive } from "./process-liveness";
+import { isProcessAliveAsync } from "./process-liveness";
 
 export interface ForegroundInputLeaseOptions {
   /** A shared M9R-owned directory used to coordinate separate worker processes. */
@@ -49,6 +49,8 @@ interface PendingOperation {
   cancelled: boolean;
   started: boolean;
   onAbort?: () => void;
+  /** Lock paths the caller of run() already held, so the operation's own nested leases can re-enter them. */
+  callerHeld?: ReadonlySet<string>;
 }
 
 function cancellationReason(signal: AbortSignal): unknown {
@@ -57,13 +59,20 @@ function cancellationReason(signal: AbortSignal): unknown {
 
 type SharedOwner = { pid: number; token: string; owner: string; startedAt: number };
 
-function isAlive(pid: number): boolean {
-  if (!Number.isSafeInteger(pid) || pid <= 0) return false;
-  if (pid === process.pid) return true;
-  // Windows can report EPERM/EACCES for a PID that has already exited (a timing
-  // artifact of handle reuse, not proof of life). isProcessAlive() already falls
-  // back to the OS process list in that case instead of assuming either answer.
-  return isProcessAlive(pid);
+/** Tokens of the leases THIS process holds right now. An owner.json that names our own pid but a token we do not
+ * hold is the debris of a release that could not finish cleaning up -- not a live holder -- so it is reclaimable at
+ * once instead of wedging every later acquisition behind our own, perfectly alive, pid. */
+const heldTokens = new Set<string>();
+
+/** Lock paths the current async continuation already holds. A second lease instance on the same path, entered from
+ * inside a leased operation, must re-enter rather than wait for a lock its own caller holds. */
+const heldLockPaths = new AsyncLocalStorage<ReadonlySet<string>>();
+
+async function ownerIsLive(owner: SharedOwner): Promise<boolean> {
+  if (owner.pid === process.pid) return heldTokens.has(owner.token);
+  // The shared check is async and bounded, and treats a Windows EPERM/EACCES as "ask the OS process list", never as
+  // proof of life on its own.
+  return isProcessAliveAsync(owner.pid);
 }
 
 function sleep(ms: number): Promise<void> {
@@ -93,6 +102,28 @@ async function removeWithRetry(targetPath: string, recursive: boolean): Promise<
     }
   }
   return false;
+}
+
+/**
+ * Take a lock directory out of service with ONE atomic rename to a unique sibling, so the lock path is free the
+ * instant the rename returns even if the later recursive delete is blocked (antivirus, a straggler handle).
+ * ENOENT means someone else already reclaimed it.
+ */
+async function takeOutOfService(lock: string): Promise<{ state: "taken"; graveyard: string } | { state: "gone" } | { state: "blocked" }> {
+  const graveyard = `${lock}.gone-${randomUUID()}`;
+  const attempts = process.platform === "win32" ? 8 : 1;
+  for (let attempt = 1; attempt <= attempts; attempt += 1) {
+    try {
+      renameSync(lock, graveyard);
+      return { state: "taken", graveyard };
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code;
+      if (code === "ENOENT") return { state: "gone" };
+      if (!RETRYABLE_REMOVAL_CODES.has(code ?? "") || attempt === attempts) return { state: "blocked" };
+      await sleep(Math.min(200, 25 * attempt));
+    }
+  }
+  return { state: "blocked" };
 }
 
 function waitForRetry(signal: AbortSignal | undefined, delayMs: number): Promise<void> {
@@ -131,15 +162,32 @@ function readSharedOwner(path: string): SharedOwner | undefined {
  * longer matches what we judged stale, or is alive again, this is a no-op and
  * the caller's loop simply re-evaluates current state on its next iteration.
  */
-async function removeStaleSharedLock(lockPath: string, ownerPath: string, expectedToken: string | undefined): Promise<void> {
-  const info = lstatSync(lockPath);
-  if (info.isSymbolicLink() || !info.isDirectory()) throw new Error("Foreground lease path is not a managed directory; preserved for inspection.");
-  const entries = readdirSync(lockPath);
-  if (entries.some((entry) => entry !== "owner.json")) throw new Error("Foreground lease contains unexpected files; preserved for inspection.");
+async function removeStaleSharedLock(lockPath: string, ownerPath: string, expectedToken: string | undefined): Promise<"reclaimed" | "kept" | "blocked"> {
+  try {
+    const info = lstatSync(lockPath);
+    if (info.isSymbolicLink() || !info.isDirectory()) throw new Error("Foreground lease path is not a managed directory; preserved for inspection.");
+    const entries = readdirSync(lockPath);
+    if (entries.some((entry) => entry !== "owner.json")) throw new Error("Foreground lease contains unexpected files; preserved for inspection.");
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return "reclaimed"; // another process already took it
+    throw error;
+  }
   const latest = readSharedOwner(ownerPath);
-  if (latest?.token !== expectedToken) return;
-  if (latest && isAlive(latest.pid)) return;
-  await removeWithRetry(lockPath, true);
+  if (latest?.token !== expectedToken) return "kept";
+  if (latest && await ownerIsLive(latest)) return "kept";
+  const taken = await takeOutOfService(lockPath);
+  if (taken.state === "gone") return "reclaimed";
+  if (taken.state === "blocked") return "blocked";
+  // Re-check what we actually removed: between the judgment above and the rename, a third process may have reclaimed
+  // and re-acquired this path. If so, put it back (only possible while the path is still free) rather than delete a
+  // live holder's lock. A rename cannot be compared-and-swapped, so a still narrower window remains by construction.
+  const moved = readSharedOwner(join(taken.graveyard, "owner.json"));
+  if (moved?.token !== expectedToken || (moved && await ownerIsLive(moved))) {
+    try { renameSync(taken.graveyard, lockPath); } catch { /* the path was re-taken; the displaced record is left for inspection */ }
+    return "kept";
+  }
+  await removeWithRetry(taken.graveyard, true);
+  return "reclaimed";
 }
 
 function boundedOption(value: number | undefined, fallback: number, minimum: number, maximum: number): number {
@@ -175,27 +223,30 @@ async function acquireSharedLease(
       try {
         writeFileSync(ownerPath, JSON.stringify(record), { encoding: "utf8", mode: 0o600, flag: "wx" });
       } catch (error) {
-        rmSync(lock, { recursive: true, force: true });
+        await removeWithRetry(lock, true);
         throw error;
       }
+      heldTokens.add(token);
       return async () => {
+        // Stop claiming the lease first. Whatever cleanup below manages to do, an owner.json left behind under our own
+        // (live) pid now reads as debris and is reclaimed by the next acquirer, so a blocked delete can never brick us.
+        heldTokens.delete(token);
         const latest = readSharedOwner(ownerPath);
         if (latest?.token !== token) return;
+        // One atomic rename frees the lock path immediately; deleting the renamed directory is then best-effort.
+        const taken = await takeOutOfService(lock);
+        if (taken.state === "taken") { await removeWithRetry(taken.graveyard, true); return; }
+        if (taken.state === "gone") return;
+        // Even the rename was refused. Try the whole directory, then just the owner record (Windows AV can hold a
+        // handle open inside a just-written directory); either leaves the next acquirer a reclaimable path.
         if (await removeWithRetry(lock, true)) return;
-        // The whole directory wouldn't come down (e.g. Windows AV briefly
-        // holding a handle open inside it just after it was written). Falling
-        // back to deleting only the owner record is a narrower, more-likely-
-        // to-succeed operation, and it is enough on its own: once owner.json
-        // is gone, the next acquirer's readSharedOwner() sees no current
-        // owner instead of treating this already-finished process as still
-        // holding the lease forever.
         await removeWithRetry(ownerPath, false);
       };
     } catch (error) {
       const code = (error as NodeJS.ErrnoException).code;
       if (code === "EEXIST") {
         const current = readSharedOwner(ownerPath);
-        if (current && isAlive(current.pid)) {
+        if (current && await ownerIsLive(current)) {
           if (now() >= acquireDeadline) throw new Error("The foreground input lease is held by another live process and did not free up in time; no input was sent.");
           await waitForRetry(signal, pollMs);
           continue;
@@ -205,7 +256,11 @@ async function acquireSharedLease(
         // A dead PID can be reclaimed immediately. A partially written owner
         // record needs the age guard so a live owner is never stolen mid-write.
         if (current || ageMs >= staleMs) {
-          await removeStaleSharedLock(lock, ownerPath, current?.token);
+          if (await removeStaleSharedLock(lock, ownerPath, current?.token) !== "reclaimed") {
+            // Not reclaimed (another process won the race, or the delete is blocked): bounded like every other retry.
+            if (now() >= acquireDeadline) throw new Error("The stale foreground input lease could not be reclaimed; it did not clear in time.");
+            await waitForRetry(signal, pollMs);
+          }
           continue;
         }
         // A persistently corrupt or just-created owner record that never
@@ -281,7 +336,8 @@ export function createForegroundInputLease(options: ForegroundInputLeaseOptions 
         if (process.env.M9R_DEBUG_FOREGROUND_LEASE) {
           console.error(`[foreground-lease] acquired owner=${item.owner} at=${new Date(now()).toISOString()}; running operation`);
         }
-        try { item.resolve(await reentrancy.run(true, () => item.operation())); }
+        const held = options.lockPath ? new Set([...(item.callerHeld ?? []), resolve(options.lockPath)]) : item.callerHeld;
+        try { item.resolve(await heldLockPaths.run(held ?? new Set<string>(), () => reentrancy.run(true, () => item.operation()))); }
         catch (error) { item.reject(error); }
         finally {
           if (process.env.M9R_DEBUG_FOREGROUND_LEASE) {
@@ -305,7 +361,8 @@ export function createForegroundInputLease(options: ForegroundInputLeaseOptions 
   return {
     run<T>(owner: string, signal: AbortSignal | undefined, operation: () => Promise<T>): Promise<T> {
       signal?.throwIfAborted();
-      if (reentrancy.getStore()) return reentrancy.run(true, () => operation());
+      const callerHeld = heldLockPaths.getStore();
+      if (reentrancy.getStore() || (options.lockPath !== undefined && callerHeld?.has(resolve(options.lockPath)))) return reentrancy.run(true, () => operation());
       return new Promise<T>((resolve, reject) => {
         const item: PendingOperation = {
           owner,
@@ -315,6 +372,7 @@ export function createForegroundInputLease(options: ForegroundInputLeaseOptions 
           reject,
           cancelled: false,
           started: false,
+          callerHeld,
         };
         const onAbort = () => {
           if (item.started || item.cancelled) return;

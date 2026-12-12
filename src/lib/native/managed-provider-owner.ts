@@ -155,7 +155,7 @@ function defaultClaudeSpawn(command: string, args: string[], cwd: string) {
   (child as unknown as { kill(): unknown }).kill = () => {
     if (killRequested) return true;
     killRequested = true;
-    if (process.platform === "win32" && child.pid) terminateProcessTree(child.pid, fallbackKill);
+    if (process.platform === "win32" && child.pid) void terminateProcessTree(child.pid, fallbackKill);
     else fallbackKill();
     return true;
   };

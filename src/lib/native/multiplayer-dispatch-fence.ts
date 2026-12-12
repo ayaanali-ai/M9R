@@ -651,11 +651,29 @@ export function createMultiplayerDispatchFence(options: MultiplayerDispatchFence
         clearHeartbeat();
         return result;
       };
-      const markUncertain = async (reason: string, dispatchFinished: boolean): Promise<MutationFenceReadback> => {
+      // Settling begins the instant a transaction decides its own outcome -- BEFORE the awaited receipt write. The
+      // heartbeat must be gone by then: otherwise a tick landing while commit() is suspended inside persist() sees the
+      // already-committed lease fail to renew, calls markUncertain(), and writes an "uncertain" receipt that poisons
+      // unresolvedScopes (and the durable surface) for an operation that actually succeeded.
+      let settling = false;
+      const beginSettling = (): void => { settling = true; clearHeartbeat(); };
+      // markUncertain is shared: a second caller (commit() after the heartbeat already marked this operation) gets the
+      // same in-flight result instead of aborting, persisting, and finishing a second time.
+      let uncertainSettle: Promise<MutationFenceReadback> | undefined;
+      const markUncertain = (reason: string, dispatchFinished: boolean): Promise<MutationFenceReadback> => {
         if (terminal) {
           if (dispatchFinished) releaseInFlight();
-          return terminal;
+          return Promise.resolve(terminal);
         }
+        if (uncertainSettle) {
+          if (dispatchFinished) releaseInFlight();
+          return uncertainSettle;
+        }
+        beginSettling();
+        uncertainSettle = recordUncertain(reason, dispatchFinished);
+        return uncertainSettle;
+      };
+      const recordUncertain = async (reason: string, dispatchFinished: boolean): Promise<MutationFenceReadback> => {
         const stopped = scheduler.abort(schedulerOperationId, reason);
         targetRegistry.release(schedulerOperationId);
         unresolvedScopes.set(scopeKey, scope);
@@ -676,7 +694,7 @@ export function createMultiplayerDispatchFence(options: MultiplayerDispatchFence
       };
       const heartbeatMs = Math.max(25, Math.floor(leaseTtlMs / 3));
       heartbeat = setInterval(() => {
-        if (terminal) return;
+        if (terminal || settling) return;
         if (!scheduler.renew(schedulerOperationId)) {
           // A timed-out dispatch must keep the surface closed until a read can
           // establish what the browser/desktop actually did. The heartbeat
@@ -691,9 +709,10 @@ export function createMultiplayerDispatchFence(options: MultiplayerDispatchFence
         surfaceId,
         surfaceRevision,
         async commit(outcome) {
-          if (terminal) {
-            if (terminal.status === "uncertain") releaseInFlight();
-            return terminal;
+          const prior = terminal ?? (uncertainSettle ? await uncertainSettle : undefined);
+          if (prior) {
+            if (prior.status === "uncertain") releaseInFlight();
+            return prior;
           }
           if (outcome.status === "uncertain") return markUncertain(outcome.detail ?? "The action outcome is uncertain.", true);
           if (outcome.status === "refused") return transaction.abort(outcome.detail ?? "The action was refused before it could be applied.", outcome);
@@ -705,6 +724,7 @@ export function createMultiplayerDispatchFence(options: MultiplayerDispatchFence
           }
           const receipt = committed.receipt;
           const revision = receipt.resultingSurfaceRevision ?? surfaceRevision + 1;
+          beginSettling();
           const persisted = await persist({
             branchId, agentId, handle, provider: input.provider, operationId: input.operationId,
             surfaceId, targetKey: input.target.targetKey, status: "committed", surfaceRevision: revision,
@@ -722,9 +742,10 @@ export function createMultiplayerDispatchFence(options: MultiplayerDispatchFence
           return result;
         },
         async abort(reason, outcome = { status: "refused" }) {
-          if (terminal) {
-            if (terminal.status === "uncertain") releaseInFlight();
-            return terminal;
+          const prior = terminal ?? (uncertainSettle ? await uncertainSettle : undefined);
+          if (prior) {
+            if (prior.status === "uncertain") releaseInFlight();
+            return prior;
           }
           if (outcome.status === "uncertain") return markUncertain(outcome.detail ?? reason, true);
           const aborted = scheduler.abort(schedulerOperationId, reason);
@@ -733,6 +754,7 @@ export function createMultiplayerDispatchFence(options: MultiplayerDispatchFence
             : receipt?.status === "stale" ? "stale" : "aborted";
           const revision = receipt?.resultingSurfaceRevision ?? receipt?.baseSurfaceRevision ?? surfaceRevision;
           const detail = outcome.detail ?? reason;
+          beginSettling();
           const persisted = await persist({
             branchId, agentId, handle, provider: input.provider, operationId: input.operationId,
             surfaceId, targetKey: input.target.targetKey, status, surfaceRevision: revision,
@@ -747,9 +769,10 @@ export function createMultiplayerDispatchFence(options: MultiplayerDispatchFence
           return result;
         },
         async release(reason) {
-          if (terminal) return false;
+          if (terminal || uncertainSettle) return false;
           const released = scheduler.release(schedulerOperationId);
           if (!released) return false;
+          beginSettling();
           try {
             await store.removeMutationReceipt({
               runId, branchId, agentId, surfaceId, operationId: input.operationId,

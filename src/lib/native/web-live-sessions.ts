@@ -476,7 +476,7 @@ function killTree(child: { pid?: number; kill(): unknown }): void {
   if (treeKillRequested.has(child)) return;
   treeKillRequested.add(child);
   const fallbackKill = child.kill.bind(child);
-  if (process.platform === "win32" && child.pid) terminateProcessTree(child.pid, fallbackKill);
+  if (process.platform === "win32" && child.pid) void terminateProcessTree(child.pid, fallbackKill);
   else fallbackKill();
 }
 
@@ -488,7 +488,7 @@ function defaultSpawnClaude(command: string, args: string[], cwd: string) {
   (proc as { kill: () => unknown }).kill = () => {
     if (killRequested) return true;
     killRequested = true;
-    if (process.platform === "win32" && child.pid) terminateProcessTree(child.pid, fallbackKill);
+    if (process.platform === "win32" && child.pid) void terminateProcessTree(child.pid, fallbackKill);
     else fallbackKill();
     return true;
   };
