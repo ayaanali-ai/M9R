@@ -1,10 +1,10 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
-import { calculateRuntimeBuildId, createRuntimeBuildInfo, readRuntimeBuildIdentity } from "../src/lib/native/runtime-build-identity";
+import { calculateRuntimeBuildId, createRuntimeBuildInfo, readManagedWebBrokerIdentity, readRuntimeBuildIdentity } from "../src/lib/native/runtime-build-identity";
 import { writeRuntimeBuildManifest } from "./engine-build-transaction.mjs";
 
 test("runtime identity verifies the running executable against the adjacent build manifest", () => {
@@ -78,5 +78,28 @@ test("the engine packager manifest is accepted by the runtime identity verifier"
     assert.equal(identity.status, "verified");
     assert.equal(identity.buildId, manifest.buildId);
     assert.equal(identity.actualSha256, createHash("sha256").update("packaged engine").digest("hex"));
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test("a broker verified through its managed install record still reports the adjacent manifest's buildId (Section 5, live /health gap)", () => {
+  const root = mkdtempSync(join(tmpdir(), "m9r-managed-buildid-"));
+  try {
+    const bin = join(root, "bin");
+    mkdirSync(bin);
+    const executable = join(bin, "m9r-web-broker.exe");
+    const image = Buffer.from("managed broker image");
+    writeFileSync(executable, image);
+    const digest = createHash("sha256").update(image).digest("hex");
+    const info = createRuntimeBuildInfo({ "m9r-web-broker.exe": digest });
+    writeFileSync(join(bin, "m9r-build-info.json"), JSON.stringify(info));
+    writeFileSync(join(root, "web-broker-install.json"), JSON.stringify({ version: 1, path: executable, sha256: digest }));
+    const identity = readManagedWebBrokerIdentity(executable);
+    assert.equal(identity.status, "verified");
+    assert.equal(identity.reason, "managed_broker_record");
+    assert.equal(identity.buildId, readRuntimeBuildIdentity(executable).buildId);
+    assert.match(identity.buildId ?? "", /^[a-f0-9]{64}$/);
+    // Without a verifying adjacent manifest the record still verifies the exe but claims no buildId.
+    rmSync(join(bin, "m9r-build-info.json"));
+    assert.equal(readManagedWebBrokerIdentity(executable).buildId, undefined);
   } finally { rmSync(root, { recursive: true, force: true }); }
 });

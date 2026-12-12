@@ -196,15 +196,22 @@ export function readManagedWebBrokerIdentity(
   const expectedSha256 = parsed.sha256.toLowerCase();
   try {
     const actualSha256 = createHash("sha256").update(readFileSync(executablePath)).digest("hex");
-    return actualSha256 === expectedSha256
-      ? {
-          status: "verified",
-          artifact: basename(executablePath),
-          expectedSha256,
-          actualSha256,
-          reason: "managed_broker_record",
-        }
-      : { status: "mismatch", artifact: basename(executablePath), expectedSha256, actualSha256, reason: "broker_executable_hash_mismatch" };
+    if (actualSha256 !== expectedSha256) {
+      return { status: "mismatch", artifact: basename(executablePath), expectedSha256, actualSha256, reason: "broker_executable_hash_mismatch" };
+    }
+    // The record proves the executable's bytes; the adjacent build manifest names the build. Report its buildId only when
+    // that manifest independently verifies this same executable, so /health can show which build is live.
+    const manifest = readRuntimeBuildIdentity(executablePath);
+    return {
+      status: "verified",
+      artifact: basename(executablePath),
+      expectedSha256,
+      actualSha256,
+      reason: "managed_broker_record",
+      ...(manifest.status === "verified" && manifest.buildId
+        ? { buildId: manifest.buildId, ...(manifest.sourceCommit ? { sourceCommit: manifest.sourceCommit } : {}), ...(manifest.sourceDirty !== undefined ? { sourceDirty: manifest.sourceDirty } : {}) }
+        : {}),
+    };
   } catch {
     return { status: "unavailable", artifact: basename(executablePath), expectedSha256, reason: "broker_executable_unreadable" };
   }
