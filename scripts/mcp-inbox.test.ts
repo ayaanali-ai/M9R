@@ -1643,3 +1643,24 @@ test("legacy stage-action image attachments are counted separately from generate
     assert.deepEqual(delivery?.images, { count: 1, decodedBytes: 3, base64Bytes: 4, omitted: 0 });
   } finally { t.done(); }
 });
+
+test("Section 6-3B: a complete UIA structure on a key press or typed text ships no screenshot; partial or absent structure still does", async () => {
+  let structure: { status: string } | undefined = { status: "complete" };
+  const t = await setup({ web: { taskStageAction: async () => ({ ok: true, result: { actionExecuted: true, capture: { dataUrl: "data:image/png;base64,eA==", width: 10, height: 10,
+    ownedPopups: [{ dataUrl: "data:image/png;base64,eQ==" }], ...(structure ? { structure } : {}) } } }) } });
+  try {
+    const work = (await t.store.addTask({ from: "you", to: "codex", goal: "Type in Notepad", origin: "human_typed", idempotencyKey: "image-uia-complete" })).task;
+    await t.store.markDelivered([work.id], "x1");
+    const handler = (t.server as unknown as ToolServer)._registeredTools.m9r_stage_action.handler;
+    const images = async (action: unknown, extra: Record<string, unknown> = {}) =>
+      (await handler({ token: t.codex, taskId: work.id, appWindowHandle, operationId: `img-${Math.random()}`, action, ...extra })).content.filter(block => block.type === "image").length;
+    assert.equal(await images({ kind: "press_key", key: "Enter", view: "app" }), 0, "complete structure: no pixels after a key press");
+    assert.equal(await images({ kind: "save_as", path: "C:\\tmp\\a.txt", view: "app" }), 0, "complete structure: no pixels for Save As");
+    assert.equal(await images({ kind: "press_key", key: "Enter", view: "app" }, { includeScreenshot: true }), 2, "an explicit request still returns the window and popup pixels");
+    assert.equal(await images({ kind: "capture", view: "app" }), 2, "an explicit capture action still returns pixels");
+    structure = { status: "partial" };
+    assert.equal(await images({ kind: "press_key", key: "Enter", view: "app" }), 2, "partial structure keeps the visual evidence");
+    structure = undefined;
+    assert.equal(await images({ kind: "press_key", key: "Enter", view: "app" }), 2, "no structure keeps the visual evidence");
+  } finally { t.done(); }
+});

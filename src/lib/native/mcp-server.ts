@@ -39,6 +39,7 @@ import { createObservationModalityLedger } from "./observation-modality-ledger";
 import { createMemoryLog, type MemoryScope } from "./memory-log";
 import { createRelationshipLog, type RelationshipKind } from "./relationship-log";
 import type { MultiplayerA2ASendInput } from "./multiplayer-runtime";
+import { shouldDeliverStageImage } from "@/lib/native/stage-image-delivery";
 
 export interface McpServerDeps {
   store: LocalStore;
@@ -1007,8 +1008,9 @@ export function createM9rMcpServer(deps: McpServerDeps): McpServer {
     const capture = result?.capture ?? result?.fallbackCapture ?? (recovery?.kind === "capture_refreshed" ? recovery.capture : undefined);
     const verifiedAppend = dispatchAction.kind === "append_element" && result?.outcome?.status === "confirmed";
     const captureHasRecoveryImage = capture?.dataUrl?.startsWith("data:image/png;base64,") === true;
-    const deliverScreenshot = !response.ok || includeScreenshot === true
-      || (includeScreenshot === undefined && (semanticAction ? captureHasRecoveryImage : !verifiedAppend));
+    const deliverScreenshot = shouldDeliverStageImage({ ok: response.ok, includeScreenshot, semanticAction, actionKind: dispatchAction.kind,
+      verifiedAppend, captureHasRecoveryImage,
+      structureStatus: (capture as { structure?: { status?: string } } | undefined)?.structure?.status });
     const content: Array<{ type: "text"; text: string } | { type: "image"; data: string; mimeType: string }> = [
       { type: "text", text: JSON.stringify(!deliverScreenshot
         ? { ...response, imageDelivery: { status: "not-requested" } } : response, (key, value) => key === "dataUrl" || key === "captureId" ? undefined : value) },

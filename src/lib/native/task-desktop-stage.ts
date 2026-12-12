@@ -1972,7 +1972,12 @@ export function createTaskDesktopStageService(input: {
         // Owner work mode: starting a NEW process needs the scoped launch approval BEFORE anything is spawned (Agents Free passes).
         // Commit 7765f0b6 (2026-12-05, "Track launch ownership by PID") deleted this call while rewriting launch tracking, so safe
         // and working modes spawned new processes unapproved; scripts/owner-work-mode.test.ts caught it once it could run again.
+        // Section 6-3B: a launch's 9-18 s could not be split from retained data (sub-phase rows are pruned and the first poll
+        // succeeds in ~13 ms, so the time is before polling). Authorization can include a human approval click; log each
+        // part so the next live run shows pre-work vs approval wait vs activation.
+        const authorizeStartedAt = Date.now();
         await ownerWorkPolicy.authorize({ op: "launch", windowId: `app:${appId}` });
+        const authorizeMs = Date.now() - authorizeStartedAt;
         launchAttempted = true;
         const child = launchSpec.launchRoute ? undefined
           : (input.launchStageAppForTest ?? launchStageApp)(launchSpec, { windowsHide: false, cwd: stageAppLaunchCwd(task.cwd) });
@@ -1983,6 +1988,7 @@ export function createTaskDesktopStageService(input: {
           if (launchSpec.launchRoute) launchedPid = input.activateInstalledAppForTest
             ? await input.activateInstalledAppForTest(launchSpec) : await installedApps.activate(launchSpec);
           const pollStartedAt = Date.now();
+          process.stderr.write(`[stage-launch-timing] ${taskId}: preWorkMs=${authorizeStartedAt - preLoopStartedAt} authorizeMs=${authorizeMs} activateMs=${pollStartedAt - authorizeStartedAt - authorizeMs}\n`);
           // Window enumeration can be slow while Windows is creating a packaged
           // ApplicationFrameHost view or delegating a browser launch. Use an
           // elapsed-time budget rather than a fixed number of probes, and leave
