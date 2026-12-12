@@ -114,12 +114,12 @@ function projectCwdForStore(store: Pick<LocalStore, "root">, cwd: string | undef
  * multiple sessions. Ambiguous, revoked, or otherwise unrecoverable state
  * remains fail-closed.
  */
-function identityForProviderSession(
+async function identityForProviderSession(
   ctx: Pick<HookContext, "provider" | "providerProcessId" | "store">,
   handle: string,
   sessionId: string,
   cwd: string | undefined,
-): string | null {
+): Promise<string | null> {
   const current = ctx.store.identityTokenFor(handle, sessionId);
   // A live provider hook is also the reconnect signal. Refresh the exact
   // session's process claim even when its durable identity already exists;
@@ -128,7 +128,7 @@ function identityForProviderSession(
   // ownerless one merely because an older adapter invoked this helper.
   if (current && ctx.providerProcessId === undefined) return current;
   try {
-    ctx.store.reconcileLiveProviderConnection({
+    await ctx.store.reconcileLiveProviderConnection({
       provider: ctx.provider,
       sessionId,
       ...(cwd ? { cwd } : {}),
@@ -334,7 +334,7 @@ export async function handleHookEvent(input: HookInput, ctx: HookContext): Promi
       // Identity tokens outlive terminal sessions. Only recent sessions may compete
       // for an unpinned task; otherwise a closed terminal blocks delivery forever.
       await ctx.store.registerEndpoint({ provider: ctx.provider, sessionId, cwd: projectCwd });
-      const identityToken = identityForProviderSession(ctx, self, sessionId, projectCwd);
+      const identityToken = await identityForProviderSession(ctx, self, sessionId, projectCwd);
       if (!identityToken) return null;
       const sessions = ctx.store.sessionsWithIdentity(self, projectCwd)
         .filter((session) => now.getTime() - Date.parse(session.lastSeenAt) < activeWindow);
@@ -370,7 +370,7 @@ export async function handleHookEvent(input: HookInput, ctx: HookContext): Promi
       if (self !== "opencode" || !input.session_id || !/^T\d{1,12}$/.test(input.task_id ?? "")) return null;
       const sessionId = input.session_id;
       await ctx.store.registerEndpoint({ provider: ctx.provider, sessionId, cwd: projectCwd });
-      const identityToken = identityForProviderSession(ctx, self, sessionId, projectCwd);
+      const identityToken = await identityForProviderSession(ctx, self, sessionId, projectCwd);
       if (!identityToken) return null;
       const sessions = ctx.store.sessionsWithIdentity(self, projectCwd)
         .filter((session) => now.getTime() - Date.parse(session.lastSeenAt) < activeWindow);
@@ -394,7 +394,7 @@ export async function handleHookEvent(input: HookInput, ctx: HookContext): Promi
       if (self !== "opencode" || !input.session_id || !/^T\d{1,12}$/.test(input.task_id ?? "")) return null;
       const sessionId = input.session_id;
       await ctx.store.registerEndpoint({ provider: ctx.provider, sessionId, cwd: projectCwd });
-      const identityToken = identityForProviderSession(ctx, self, sessionId, projectCwd);
+      const identityToken = await identityForProviderSession(ctx, self, sessionId, projectCwd);
       if (!identityToken) return null;
       const sessions = ctx.store.sessionsWithIdentity(self, projectCwd)
         .filter((session) => now.getTime() - Date.parse(session.lastSeenAt) < activeWindow);
@@ -418,7 +418,7 @@ export async function handleHookEvent(input: HookInput, ctx: HookContext): Promi
       if (self !== "opencode" || !input.session_id || !/^T\d{1,12}$/.test(input.task_id ?? "")) return null;
       const sessionId = input.session_id;
       await ctx.store.registerEndpoint({ provider: ctx.provider, sessionId, cwd: projectCwd });
-      const identityToken = identityForProviderSession(ctx, self, sessionId, projectCwd);
+      const identityToken = await identityForProviderSession(ctx, self, sessionId, projectCwd);
       if (!identityToken) return null;
       const sessions = ctx.store.sessionsWithIdentity(self, projectCwd)
         .filter((session) => now.getTime() - Date.parse(session.lastSeenAt) < activeWindow);

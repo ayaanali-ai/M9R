@@ -549,13 +549,19 @@ export function createManagedProviderOwner(deps: ManagedProviderOwnerDeps): Mana
       + "The owner's latest instruction for M9R task " + taskId + ":\n" + text;
   }
 
+  /** Synchronous owner controls (stop, cancel, pause-all) cannot await a durable write. Surface a rejected write to the
+   * owner instead of leaving it as an unhandled rejection or a silent success. */
+  function persistInBackground(profile: ManagedProviderConnectionProfile, what: string, work: Promise<unknown> | undefined): void {
+    void work?.catch((error) => emit({ kind: "system", handle: profile.handle, provider: profile.provider, text: `M9R could not record ${what}: ${errorText(error)}` }));
+  }
+
   async function startOwnerTask(profile: ManagedProviderConnectionProfile, taskId: string, text: string, predecessor?: string | null,
     canStart?: () => boolean): Promise<boolean> {
     let prompt: string;
     try { prompt = await ownerTurnPrompt(profile, taskId, text, predecessor); }
     catch (error) {
       const reason = errorText(error);
-      deps.store.setDelivery?.(taskId, { state: "failed", error: reason });
+      await deps.store.setDelivery?.(taskId, { state: "failed", error: reason });
       emit({ kind: "system", handle: profile.handle, provider: profile.provider, text: reason });
       return false;
     }
@@ -571,7 +577,7 @@ export function createManagedProviderOwner(deps: ManagedProviderOwnerDeps): Mana
     });
     if (!claimed) {
       const reason = "M9R could not bind this owner task to its managed provider connection.";
-      deps.store.setDelivery?.(taskId, { state: "failed", error: reason });
+      await deps.store.setDelivery?.(taskId, { state: "failed", error: reason });
       emit({ kind: "system", handle: profile.handle, provider: profile.provider, text: reason });
       return false;
     }
@@ -671,8 +677,8 @@ export function createManagedProviderOwner(deps: ManagedProviderOwnerDeps): Mana
     const queue = queuedOwnerPrompts.get(profile.connectionId);
     if (!queue?.length) return;
     for (const queued of queue) {
-      if (queued.conversation) deps.store.setOwnerConversationTurn?.(queued.taskId, "canceled");
-      else deps.store.cancelTask?.(queued.taskId, "Owner paused this agent before the queued message started.");
+      if (queued.conversation) persistInBackground(profile, "the canceled queued message", deps.store.setOwnerConversationTurn?.(queued.taskId, "canceled"));
+      else persistInBackground(profile, "the canceled queued message", deps.store.cancelTask?.(queued.taskId, "Owner paused this agent before the queued message started."));
     }
     queuedOwnerPrompts.delete(profile.connectionId);
   }
@@ -726,7 +732,7 @@ export function createManagedProviderOwner(deps: ManagedProviderOwnerDeps): Mana
       await deps.store.setOwnerConversationTurn?.(turn.taskId, "canceled");
       return false;
     }
-    deps.store.setOwnerConversationTurn?.(turn.taskId, "dispatching", context.sessionId);
+    await deps.store.setOwnerConversationTurn?.(turn.taskId, "dispatching", context.sessionId);
     void runTask(profile, turn.taskId, "This is an owner conversation message. Reply in text. Do not perform actions, report a task result, or treat it as a change to earlier work.\n\n" + turn.text, "conversation", context)
       .catch(async (error) => {
         emit({ kind: "system", handle: profile.handle, provider: profile.provider, text: errorText(error) });
@@ -748,7 +754,7 @@ export function createManagedProviderOwner(deps: ManagedProviderOwnerDeps): Mana
         correlation: "internal-context",
       });
       if (!queued || (!["queued", "done"].includes(queued.delivery?.state ?? "") && !queued.completion && !queued.resultSummary)) {
-        deps.store.setDelivery?.(taskId, {
+        await deps.store.setDelivery?.(taskId, {
           state: "uncertain",
           attempts: current?.delivery?.attempts ?? 1,
           threadId: context.sessionId,
@@ -761,7 +767,7 @@ export function createManagedProviderOwner(deps: ManagedProviderOwnerDeps): Mana
       }
       accept(taskId, { ok: true, sessionId: context.sessionId });
     } else if (kind === "conversation") {
-      deps.store.setOwnerConversationTurn?.(taskId, "received");
+      await deps.store.setOwnerConversationTurn?.(taskId, "received");
     } else if (kind === "room") {
       await deps.store.markDelivered?.([taskId], context.sessionId);
     }
@@ -789,19 +795,21 @@ export function createManagedProviderOwner(deps: ManagedProviderOwnerDeps): Mana
     resolvedContext?: ManagedProviderOwnerConnectionContext): Promise<void> {
     const context = resolvedContext ?? await contextFor(profile);
     if (halted.value || closed) {
-      if (kind === "room") deps.store.setDelivery?.(taskId, { state: "deferred" });
-      else if (kind === "conversation") deps.store.setOwnerConversationTurn?.(taskId, "canceled");
-      else deps.store.setDelivery?.(taskId, { state: "failed", error: "The M9R owner supervisor stopped before provider dispatch." });
+      if (kind === "room") await deps.store.setDelivery?.(taskId, { state: "deferred" });
+      else if (kind === "conversation") await deps.store.setOwnerConversationTurn?.(taskId, "canceled");
+      else await deps.store.setDelivery?.(taskId, { state: "failed", error: "The M9R owner supervisor stopped before provider dispatch." });
       return;
     }
     // A pause may land while context creation is in flight. Do not clear the
     // pause as a side effect of starting a room/provider turn after that stop.
     if (pausedConnections.has(profile.connectionId) && kind !== "owner") {
-      if (kind === "room") deps.store.setDelivery?.(taskId, { state: "deferred" });
-      else deps.store.setOwnerConversationTurn?.(taskId, "canceled");
+      if (kind === "room") await deps.store.setDelivery?.(taskId, { state: "deferred" });
+      else await deps.store.setOwnerConversationTurn?.(taskId, "canceled");
       return;
     }
-    if (deps.verifiedRuntimeBuildId) deps.store.recordTaskRuntimeBuild?.(taskId, deps.verifiedRuntimeBuildId);
+    // Evidence only, and kept off the await path: a pause can land during an extra round trip here, and the
+    // pausedConnections.delete below must not run after it.
+    if (deps.verifiedRuntimeBuildId) void deps.store.recordTaskRuntimeBuild?.(taskId, deps.verifiedRuntimeBuildId)?.catch(() => undefined);
     // Every provider turn gets a short-lived UI fence. The provider may emit
     // late events while a stop/restart is unwinding; tagging the live turn
     // prevents those fragments from being merged into a later turn from the
@@ -994,8 +1002,8 @@ export function createManagedProviderOwner(deps: ManagedProviderOwnerDeps): Mana
           if (kind === "conversation" && !event.isError) conversationAnswered = true;
           // Measurement is additive; a missing provider report stays unknown,
           // and telemetry failure must never change or replay the task result.
-          try { deps.store.recordTaskProviderUsage?.(taskId, { dispatchId: runId, provider: profile.provider,
-            recordedAt: now().toISOString(), counters: event.usage ?? null, providerReportedCostUsd: event.providerReportedCostUsd ?? null }); }
+          try { void deps.store.recordTaskProviderUsage?.(taskId, { dispatchId: runId, provider: profile.provider,
+            recordedAt: now().toISOString(), counters: event.usage ?? null, providerReportedCostUsd: event.providerReportedCostUsd ?? null })?.catch(() => undefined); }
           catch { /* the report exposes absent coverage rather than invented zero cost */ }
           terminalObserved = true;
           // recordStageTiming batches non-terminal phases (like "action") to
@@ -1152,7 +1160,7 @@ export function createManagedProviderOwner(deps: ManagedProviderOwnerDeps): Mana
     } finally {
       clearTimeout(confirmationWatchdog);
       if (kind === "conversation") {
-        try { deps.store.setOwnerConversationTurn?.(taskId, conversationAnswered && !fenced.has(taskId) ? "completed" : "uncertain"); }
+        try { await deps.store.setOwnerConversationTurn?.(taskId, conversationAnswered && !fenced.has(taskId) ? "completed" : "uncertain"); }
         catch (error) { emit({ kind: "system", handle: profile.handle, provider: profile.provider, text: `M9R could not record the conversation outcome: ${errorText(error)}` }); }
       }
       if (!acceptanceRecorded) {
@@ -1452,11 +1460,11 @@ export function createManagedProviderOwner(deps: ManagedProviderOwnerDeps): Mana
       accept(taskId, { ok: false, error: "The shared request stopped before delivery." });
       return acceptance;
     }
-    void runTask(profile, taskId, prompt, "owner").catch((error) => {
+    void runTask(profile, taskId, prompt, "owner").catch(async (error) => {
       const reason = errorText(error);
-      deps.store.setDelivery?.(taskId, { state: "failed", error: reason });
-      accept(taskId, { ok: false, error: reason });
-    });
+      try { await deps.store.setDelivery?.(taskId, { state: "failed", error: reason }); }
+      finally { accept(taskId, { ok: false, error: reason }); }
+    }).catch(() => undefined);
     return acceptance;
   }
 
@@ -1752,7 +1760,7 @@ export function createManagedProviderOwner(deps: ManagedProviderOwnerDeps): Mana
   // broker restarted" -- it never did, same process throughout. Call it only
   // once, at owner.start(), where the invariant it depends on actually holds.
   const retirementTimer = setInterval(() => {
-    try { deps.store.retireStaleTasks?.(); } catch { /* best-effort; next tick tries again */ }
+    try { void deps.store.retireStaleTasks?.()?.catch(() => undefined); } catch { /* best-effort; next tick tries again */ }
   }, deps.retirementIntervalMs ?? 5 * 60_000);
   retirementTimer.unref?.();
   let shutdownPromise: Promise<void> | undefined;
@@ -1797,13 +1805,13 @@ export function createManagedProviderOwner(deps: ManagedProviderOwnerDeps): Mana
       const failures: Array<{ handle: string; error: string }> = [];
       if (!startupReconciled) {
         await prepareOwnerWorkflows();
-        deps.store.reconcileOwnerConversationTurns?.();
+        await deps.store.reconcileOwnerConversationTurns?.();
         startupReconciled = true;
       }
       // A prior broker may have died after claiming a task but before the
       // provider acknowledged it. Fence those claims before any new provider
       // connection is started; never replay them automatically.
-      try { deps.store.retireStaleTasks?.(); } catch (error) {
+      try { await deps.store.retireStaleTasks?.(); } catch (error) {
         emit({ kind: "system", handle: "m9r", provider: "m9r", text: `M9R could not reconcile stale provider deliveries: ${errorText(error)}` });
       }
       // Do not use supervisor.restore() here: its all-or-nothing contract is
@@ -1934,8 +1942,8 @@ export function createManagedProviderOwner(deps: ManagedProviderOwnerDeps): Mana
         if (expectedTaskId && expectedTaskId !== current.taskId) return { ok: false };
         if (!deps.store.cancelTask) return { ok: false };
         fenced.add(current.taskId);
-        if (current.kind === "conversation") deps.store.setOwnerConversationTurn?.(current.taskId, "canceled");
-        else deps.store.cancelTask(current.taskId, "Owner canceled this work item.");
+        if (current.kind === "conversation") persistInBackground(profile, "the canceled turn", deps.store.setOwnerConversationTurn?.(current.taskId, "canceled"));
+        else persistInBackground(profile, "the canceled work item", deps.store.cancelTask(current.taskId, "Owner canceled this work item."));
         accept(current.taskId, { ok: false, error: "The owner canceled this work item." });
         void supervisor.interrupt(profile.connectionId, current.taskId).catch((error) => {
           emit({ kind: "system", handle: profile.handle, provider: profile.provider, text: `M9R could not interrupt the canceled provider turn: ${errorText(error)}` });
@@ -1945,7 +1953,7 @@ export function createManagedProviderOwner(deps: ManagedProviderOwnerDeps): Mana
       const task = current?.kind === "owner" ? deps.store.getTask?.(current.taskId) : resumableOwnerTask(profile);
       if (!task || ["completed", "canceled"].includes(task.receipt?.state ?? "") || !deps.store.cancelTask) return { ok: false };
       if (expectedTaskId && expectedTaskId !== task.id) return { ok: false };
-      deps.store.cancelTask(task.id, "Owner canceled this work item.");
+      persistInBackground(profile, "the canceled work item", deps.store.cancelTask(task.id, "Owner canceled this work item."));
       const canceledTaskIds = [task.id];
       if (current?.taskId === task.id) {
         fenced.add(task.id);
@@ -1957,7 +1965,7 @@ export function createManagedProviderOwner(deps: ManagedProviderOwnerDeps): Mana
       const queue = queuedOwnerPrompts.get(profile.connectionId);
       if (queue) {
         for (const entry of queue) if (entry.predecessor === task.id) {
-          deps.store.cancelTask(entry.taskId, "Owner canceled the work item this change belonged to.");
+          persistInBackground(profile, "the canceled queued change", deps.store.cancelTask(entry.taskId, "Owner canceled the work item this change belonged to."));
           canceledTaskIds.push(entry.taskId);
         }
         queuedOwnerPrompts.set(profile.connectionId, queue.filter((entry) => entry.predecessor !== task.id));
@@ -2034,8 +2042,8 @@ export function createManagedProviderOwner(deps: ManagedProviderOwnerDeps): Mana
         const task = active.get(profile.connectionId);
         if (task) {
           fenced.add(task.taskId);
-          if (task.kind === "conversation") deps.store.setOwnerConversationTurn?.(task.taskId, "canceled");
-          else deps.store.cancelTask?.(task.taskId, "All provider tasks canceled by the owner.");
+          if (task.kind === "conversation") persistInBackground(profile, "the canceled turn", deps.store.setOwnerConversationTurn?.(task.taskId, "canceled"));
+          else persistInBackground(profile, "the canceled work item", deps.store.cancelTask?.(task.taskId, "All provider tasks canceled by the owner."));
           accept(task.taskId, { ok: false, error: "All provider tasks canceled by the owner." });
         }
         const connection = connections.get(profile.connectionId);
@@ -2061,8 +2069,11 @@ export function createManagedProviderOwner(deps: ManagedProviderOwnerDeps): Mana
           // P1-06: an active "conversation" turn has no cancelTask-eligible receipt state the
           // way an owner/room task does -- it must be settled via setOwnerConversationTurn, the
           // same distinction stopAll() already makes, or the durable record is left stuck.
-          if (task.kind === "conversation") deps.store.setOwnerConversationTurn?.(task.taskId, "canceled");
-          else deps.store.cancelTask?.(task.taskId, "All provider tasks canceled by shutdown.");
+          // Shutdown must still drain the transports if a durable write fails; the task stays fenced in memory.
+          try {
+            if (task.kind === "conversation") await deps.store.setOwnerConversationTurn?.(task.taskId, "canceled");
+            else await deps.store.cancelTask?.(task.taskId, "All provider tasks canceled by shutdown.");
+          } catch { /* best-effort at shutdown */ }
           accept(task.taskId, { ok: false, error: "All provider tasks canceled by shutdown." });
         }
         await supervisor.stop();

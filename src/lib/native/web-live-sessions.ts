@@ -239,6 +239,11 @@ child.on("exit", (code) => process.exit(code ?? 0));
 
 const toml = (value: string) => JSON.stringify(value);
 
+/** The provider lifecycle callbacks here are synchronous, so a durable-store write cannot be awaited. Attach an
+ * explicit catch so a rejection is never unhandled; each call site keeps its own recovery path (the no-replay
+ * fence, a retried lifecycle callback, or the stale-delivery reconciler). */
+const inBackground = (work: Promise<unknown> | undefined): void => { void work?.catch(() => undefined); };
+
 export function codexWorkerArgs(options: {
   prompt: string;
   folder: string;
@@ -617,7 +622,7 @@ export function createWebLiveSessions(deps: WebLiveSessionsDeps) {
       slot.pendingOwnerText = undefined;
       const sessionId = slot.sessionId;
       if (sessionId) {
-        try { deps.store.revokeIdentity(sessionId); } catch { /* a failed claim must not leave a reusable identity */ }
+        try { inBackground(deps.store.revokeIdentity(sessionId)); } catch { /* a failed claim must not leave a reusable identity */ }
       }
       slot.sessionId = undefined;
       slot.token = undefined;
@@ -711,15 +716,15 @@ export function createWebLiveSessions(deps: WebLiveSessionsDeps) {
       // A provider failure is terminal failure evidence, never a successful
       // result summary. Keeping this on the failure path prevents the inbox
       // and receipt projections from treating an exited session as completed.
-      if (deps.store.recordTaskFailure) deps.store.recordTaskFailure(taskId, "Provider session failed: " + clean);
-      else if (slot.ownerTaskId) deps.store.setDelivery?.(taskId, {
+      if (deps.store.recordTaskFailure) inBackground(deps.store.recordTaskFailure(taskId, "Provider session failed: " + clean));
+      else if (slot.ownerTaskId) inBackground(deps.store.setDelivery?.(taskId, {
         state: "failed",
         attempts: existing?.delivery?.attempts ?? 1,
         threadId: slot.sessionId,
         failedAt: now().toISOString(),
         correlation: "internal-context",
         error: clean,
-      });
+      }));
       settleOwnerDelivery(slot, { ok: false, error: "The provider session failed before it accepted the task." });
       clearActiveTask(slot);
     } catch {
@@ -893,11 +898,11 @@ export function createWebLiveSessions(deps: WebLiveSessionsDeps) {
       if (isStopping(slot)) return state(slot, "stopped", "Stopped by you");
       if (code === 0) {
         void completeOwnerTask(slot, lastSay);
-        try { if (slot.sessionId) deps.store.revokeIdentity(slot.sessionId); } catch { /* a busy state file must not take the broker down */ }
+        try { if (slot.sessionId) inBackground(deps.store.revokeIdentity(slot.sessionId)); } catch { /* a busy state file must not take the broker down */ }
         emit({ ...base, kind: "result", text: lastSay, isError: false });
         return state(slot, "idle", `Done${PERSISTENCE.codex}`);
       }
-      try { if (slot.sessionId) deps.store.revokeIdentity(slot.sessionId); } catch { /* a busy state file must not take the broker down */ }
+      try { if (slot.sessionId) inBackground(deps.store.revokeIdentity(slot.sessionId)); } catch { /* a busy state file must not take the broker down */ }
       finalizeFailedTask(slot, failureEvidence || "Codex exited with code " + (code ?? "unknown") + ".");
       const cooldownUntil = detectProviderUsageLimitCooldownUntil(failureEvidence, now().getTime());
       if (cooldownUntil !== null) {
@@ -1143,8 +1148,8 @@ export function createWebLiveSessions(deps: WebLiveSessionsDeps) {
     // An explicit cancelTask:true remains available for destructive shutdowns.
     const taskId = slot.activeTaskId ?? slot.ownerTaskId ?? slot.pendingOwnerTaskId;
     if (taskId) {
-      if (options.cancelTask === true && deps.store.cancelTask) deps.store.cancelTask(taskId, "Task canceled by the owner.");
-      else if (options.cancelTask !== true) deps.store.pauseTask?.(taskId);
+      if (options.cancelTask === true && deps.store.cancelTask) inBackground(deps.store.cancelTask(taskId, "Task canceled by the owner."));
+      else if (options.cancelTask !== true) inBackground(deps.store.pauseTask?.(taskId));
       else if (options.cancelTask === true && slot.ownerTaskId) {
         // Compatibility fallback for older injected stores. Production uses
         // the durable cancellation operation above; it must never report a
@@ -1254,7 +1259,7 @@ export function createWebLiveSessions(deps: WebLiveSessionsDeps) {
         if (ask && from) {
           const witness = `${normalizeHandle(from.handle)}\0${normalizeHandle(handle)}\0${ask.goal.trim()}`;
           if (exchangeWitnesses.has(witness)) continue;
-          if (ask.approval === "pending") store.setApproval(ask.id, "approved");
+          if (ask.approval === "pending") await store.setApproval(ask.id, "approved");
           const text = ask.a2a
             ? `@${from.handle} sent one message in M9R conversation ${ask.a2a.conversationId} (${ask.id}; message ${ask.a2a.messageId}${ask.a2a.replyToMessageId ? `, replying to ${ask.a2a.replyToMessageId}` : ""}): ${ask.goal}
 
@@ -1320,14 +1325,14 @@ Continue the task with this result. Do not automatically send another teammate m
         try { current = deps.store.getTask?.(taskId); } catch { /* preserve the no-replay fence if the store is temporarily unreadable */ }
         if (current && !current.resultSummary && current.delivery?.state !== "done") {
           try {
-            deps.store.setDelivery?.(taskId, {
+            inBackground(deps.store.setDelivery?.(taskId, {
               state: "uncertain",
               attempts: current.delivery?.attempts ?? 1,
               threadId: slot.sessionId,
               uncertainAt: now().toISOString(),
               correlation: "internal-context",
               error: "provider startup or prompt submission exceeded the owner-pipe delivery window",
-            });
+            }));
           } catch { /* the original atomic sending claim remains a no-replay fence */ }
         }
         settleOwnerDelivery(slot, { ok: false, error: "The resident provider did not confirm receipt in time; M9R will not replay this task." });

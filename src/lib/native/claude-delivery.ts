@@ -77,7 +77,7 @@ function liveIdleCandidates(task: Task, sessions: readonly ClaudeSession[]): Cla
   return scoped;
 }
 
-function chooseSession(store: LocalStore, task: Task, sessions: readonly ClaudeSession[], active: ReadonlyMap<string, ActiveDelivery>): ClaudeSession | undefined {
+async function chooseSession(store: LocalStore, task: Task, sessions: readonly ClaudeSession[], active: ReadonlyMap<string, ActiveDelivery>): Promise<ClaudeSession | undefined> {
   // Do not hide an unauthenticated competitor before deciding whether the
   // target is ambiguous. That would let one known session win merely because
   // another live session has not republished its claim yet.
@@ -90,7 +90,7 @@ function chooseSession(store: LocalStore, task: Task, sessions: readonly ClaudeS
     // restart, or missed hook, but only for this exact live PID/session/folder.
     // A revoked identity remains revoked because recoverProviderConnection
     // checks that boundary before issuing anything.
-    store.registerEndpoint({
+    await store.registerEndpoint({
       provider: "claude-code",
       sessionId: session.sessionId,
       cwd: session.cwd,
@@ -98,7 +98,7 @@ function chooseSession(store: LocalStore, task: Task, sessions: readonly ClaudeS
         ? { seenAt: new Date(session.updatedAt).toISOString() }
         : {}),
     });
-    const recovered = store.reconcileLiveProviderConnection({
+    const recovered = await store.reconcileLiveProviderConnection({
       provider: "claude-code",
       sessionId: session.sessionId,
       cwd: session.cwd,
@@ -108,7 +108,7 @@ function chooseSession(store: LocalStore, task: Task, sessions: readonly ClaudeS
       // Identity publication and connection binding are one recovery decision
       // from the adapter's perspective. Do not leave a half-recovered token
       // that could make a later transport look authenticated without a claim.
-      store.revokeIdentity(session.sessionId);
+      await store.revokeIdentity(session.sessionId);
       return undefined;
     }
   }
@@ -143,7 +143,7 @@ export function createClaudeDeliveryAdapter(options: ClaudeDeliveryOptions, stor
       CLAUDE_CONFIG_DIR: options.env.CLAUDE_CONFIG_DIR?.trim() || join(options.homeDir, ".claude"),
     };
     const sessions = readClaudeSessions(claudeSessionsDir(sessionsEnv));
-    const session = chooseSession(store, task, sessions, active);
+    const session = await chooseSession(store, task, sessions, active);
     if (!session) return { state: "unavailable", reason: "no one unambiguous idle M9R Claude session is available" };
     const token = store.identityTokenFor("claude", session.sessionId);
     if (!token || active.has(session.sessionId)) return { state: "unavailable", reason: "the selected Claude session has no usable M9R identity" };

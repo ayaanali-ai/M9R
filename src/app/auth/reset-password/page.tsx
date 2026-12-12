@@ -31,7 +31,7 @@ export default function ResetPasswordPage() {
 
   useEffect(() => {
     let cancelled = false;
-    (async () => {
+    void (async () => {
       const supabase = createClient();
       if (!supabase) {
         if (!cancelled) setStatus("invalid");
@@ -41,7 +41,7 @@ export default function ResetPasswordPage() {
       // redirecting here — this only confirms it actually landed.
       const { data } = await supabase.auth.getSession();
       if (!cancelled) setStatus(data.session ? "ready" : "invalid");
-    })();
+    })().catch(() => { if (!cancelled) setStatus("invalid"); });
     return () => { cancelled = true; };
   }, []);
 

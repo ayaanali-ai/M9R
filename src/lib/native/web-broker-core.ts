@@ -1164,7 +1164,7 @@ export function createWebBroker(deps: WebBrokerDeps) {
         const entry = pending.get(id);
         pending.delete(id);
         // Nothing reached the page, so this lease may be retried with the same operation ID.
-        entry?.mutation?.release("no browser transport was connected");
+        void entry?.mutation?.release("no browser transport was connected").catch(() => undefined);
         if (entry?.turnLaneKey && entry.turnToken) completeTurnLane(entry.turnLaneKey, entry.turnToken);
         if (addedOpenCandidate) forgetTab(actorKey, tab);
         resolve(fail("no browser extension is connected", "browser-transport-unavailable"));

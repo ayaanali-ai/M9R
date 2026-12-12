@@ -614,6 +614,13 @@ export function createWebUiBridge(options: { ownerWorkMode?: () => OwnerWorkMode
     if (web.length > 30) web.length = 30;
   }
 
+  // The UI handlers that pause an agent are synchronous, so a rejected stop cannot be awaited
+  // there. Surface it to the owner instead of leaving an unhandled rejection or a silent success.
+  function pauseAgent(handle: string): void {
+    const settle = (error: unknown) => system(`M9R could not confirm the pause for @${handle}: ${error instanceof Error ? error.message : String(error)}`, handle);
+    try { void Promise.resolve(sessions?.stop(handle)).catch(settle); } catch (error) { settle(error); }
+  }
+
   function system(text: string, agent = "m9r"): void {
     push({ kind: "system", agent, provider: providers.get(agent) ?? "m9r", text });
   }
@@ -966,7 +973,7 @@ export function createWebUiBridge(options: { ownerWorkMode?: () => OwnerWorkMode
           for (const handle of handles) {
             const activeTaskId = sessions?.snapshot().find((item) => item.handle === handle)?.activeTaskId;
             for (const p of broker?.pendingApprovals() ?? []) if (activeTaskId && p.taskId === activeTaskId) broker?.decideApproval(p.id, "deny");
-            sessions?.stop(handle);
+            pauseAgent(handle);
             system(`Paused @${handle}. M9R task state is kept; send the next instruction to redirect or continue.`, handle);
           }
         } else {
@@ -1002,7 +1009,7 @@ export function createWebUiBridge(options: { ownerWorkMode?: () => OwnerWorkMode
         for (const handle of named) {
           const activeTaskId = sessions?.snapshot().find((item) => item.handle === handle)?.activeTaskId;
           for (const p of broker?.pendingApprovals() ?? []) if (activeTaskId && p.taskId === activeTaskId) broker?.decideApproval(p.id, "deny");
-          sessions?.stop(handle);
+          pauseAgent(handle);
           system(`Paused @${handle}. M9R task state is kept; send the next instruction to redirect or continue.`, handle);
         }
         return;
@@ -1149,7 +1156,7 @@ export function createWebUiBridge(options: { ownerWorkMode?: () => OwnerWorkMode
           const activeTaskId = sessions.snapshot().find((item) => item.handle === message.agent)?.activeTaskId;
           for (const p of broker?.pendingApprovals() ?? []) if (activeTaskId && p.taskId === activeTaskId) broker?.decideApproval(p.id, "deny");
         }
-        sessions.stop(message.agent);
+        pauseAgent(message.agent);
         doing.delete(message.agent);
         blocked.delete(message.agent);
         system(`Paused @${message.agent}. M9R task state is kept; send the next instruction to redirect or continue.`, message.agent);

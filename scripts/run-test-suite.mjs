@@ -3,7 +3,7 @@ import { readFileSync, readdirSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { performance } from "node:perf_hooks";
-import { NATIVE_TEST_FILES, requireNativeReleaseCoverage, testNodeArgs, testSummary, splitTestFilesIntoBatches, validateTestFileManifest } from "./test-suite-runner-core.mjs";
+import { NATIVE_TEST_FILES, requireNativeReleaseCoverage, skippedTestNames, testNodeArgs, testSummary, splitTestFilesIntoBatches, unexpectedSkippedTests, validateTestFileManifest } from "./test-suite-runner-core.mjs";
 
 const scriptsDir = dirname(fileURLToPath(import.meta.url));
 const repoRoot = resolve(scriptsDir, "..");
@@ -48,11 +48,12 @@ if (suite === "all") requireNativeReleaseCoverage(files);
 
 // All named suites use bounded process-isolated batching, like the release gate.
 // Run latency benchmarks alone so unrelated test workers do not distort their samples.
-const isolatedPerformanceFiles = new Set(["owner-pipe.test.ts", "local-store-perf.test.ts"]);
+const isolatedPerformanceFiles = new Set(["owner-pipe.test.ts", "local-store-perf.test.ts", "local-store-performance-gate.test.ts"]);
 const batches = splitTestFilesIntoBatches(files, { isolateFiles: [...isolatedPerformanceFiles] });
 const started = performance.now();
 let failedBatches = 0;
-const totals = { tests: 0, pass: 0, fail: 0, skipped: 0 };
+const totals = { tests: 0, pass: 0, fail: 0, cancelled: 0, skipped: 0, todo: 0 };
+const skippedNames = [];
 for (const [index, batch] of batches.entries()) {
   const batchStarted = performance.now();
   const isolated = batch.length === 1 && isolatedPerformanceFiles.has(batch[0]);
@@ -62,7 +63,8 @@ for (const [index, batch] of batches.entries()) {
   const output = String(result.stdout ?? "") + "\n" + String(result.stderr ?? "");
   const summary = testSummary(output);
   for (const key of Object.keys(totals)) totals[key] += summary[key];
-  process.stdout.write(`TEST_BATCH ${index + 1}/${batches.length} suite=${suite} files=${batch.length} isolated=${isolated} tests=${summary.tests} pass=${summary.pass} fail=${summary.fail} skipped=${summary.skipped} elapsedMs=${Math.round(performance.now() - batchStarted)} exit=${result.status ?? "spawn-error-or-timeout"}\n`);
+  skippedNames.push(...skippedTestNames(output));
+  process.stdout.write(`TEST_BATCH ${index + 1}/${batches.length} suite=${suite} files=${batch.length} isolated=${isolated} tests=${summary.tests} pass=${summary.pass} fail=${summary.fail} cancelled=${summary.cancelled} skipped=${summary.skipped} elapsedMs=${Math.round(performance.now() - batchStarted)} exit=${result.status ?? "spawn-error-or-timeout"}\n`);
   if (result.status !== 0 || result.error) {
     failedBatches++;
     const marker = output.lastIndexOf("✖ failing tests:");
@@ -70,5 +72,14 @@ for (const [index, batch] of batches.entries()) {
     if (result.error) process.stderr.write(`TEST_BATCH_ERROR ${result.error.message}\n`);
   }
 }
-process.stdout.write(`TEST_TOTAL suite=${suite} files=${files.length} batches=${batches.length} tests=${totals.tests} pass=${totals.pass} fail=${totals.fail} skipped=${totals.skipped} failedBatches=${failedBatches} elapsedMs=${Math.round(performance.now() - started)}\n`);
-process.exitCode = failedBatches ? 1 : 0;
+// Gate 2B: zero new skips. A skipped test proves nothing; only ALLOWED_SKIPPED_TESTS may skip, and every other skip
+// (including a runtime t.skip() or a conditional { skip } that fired) fails the whole suite by name.
+const unexpectedSkips = unexpectedSkippedTests(skippedNames);
+const skipCountMismatch = totals.skipped > skippedNames.length;
+for (const name of unexpectedSkips) process.stdout.write(`TEST_SKIP_VIOLATION unexpected skipped test: ${name}\n`);
+if (skipCountMismatch && unexpectedSkips.length === 0) {
+  process.stdout.write(`TEST_SKIP_VIOLATION node reported ${totals.skipped} skipped test(s) but only ${skippedNames.length} could be named; treating the unnamed skips as unapproved\n`);
+}
+const skipViolations = unexpectedSkips.length + (skipCountMismatch && unexpectedSkips.length === 0 ? 1 : 0);
+process.stdout.write(`TEST_TOTAL suite=${suite} files=${files.length} batches=${batches.length} tests=${totals.tests} pass=${totals.pass} fail=${totals.fail} cancelled=${totals.cancelled} skipped=${totals.skipped} todo=${totals.todo} unexpectedSkips=${skipViolations} failedBatches=${failedBatches} elapsedMs=${Math.round(performance.now() - started)}\n`);
+process.exitCode = failedBatches || skipViolations || totals.cancelled ? 1 : 0;

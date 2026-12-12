@@ -9,7 +9,8 @@ Read this at the start of every session; update it before ending every session.
 
 ## Stabilization roadmap
 - [x] **Section 1:** Repo safety, agent contract & zero-risk subtraction (this pass)
-- [ ] **Section 2:** Minimum CI gates — ESLint `no-floating-promises` in CI and Guard 3B, zero-new-skip gate, 10 MB event-loop-lag test, fault-injection recovery tests, captured Win11 UIA fixtures
+- [x] **Section 2 (mechanical gates, this pass):** no-floating-promises (Gate 2A), exact counts + zero-new-skips (Gate 2B), 10 MB event-loop + handle-cleanup test (Gate 2C)
+  - [ ] Deferred out of this pass (not asked for in the Section 2 prompt, still open): fault-injection recovery tests, captured Win11 UIA fixtures
 - [ ] **Section 3:** P0 single-agent, storage, safety & rollback fixes — foreground-input-lease, process-liveness, atomic-file, approval-commands handle leaks, rollback.ts Git fix, runtime-install-transaction + replaceRuntimeFile, computer-use-policy + web-ui-bridge control/redact fixes, 40% observe failure rate + Win11 Save As/Notepad
 - [ ] **Section 4:** Multiplayer & owner-workflow coordination rewrite (~900 lines replacing ~4,000+): 6 E2E invariant tests first (done: `scripts/owner-workflow-coordination.e2e.test.ts`) -> 1 SQLite workflow DAG + 1 per-connection dispatcher actor + post_note/handoff_step + 1 short-lived window fence
 - [ ] **Section 5:** Clean-machine install/rollback verification & first live acceptance receipts
@@ -88,7 +89,26 @@ Nothing below was deleted in this pass.
 - `prototypes/aware/` (3 files; code survives on branch `prototype/aware-generator`)
 - 62 unreferenced top-level docs moved to `docs/archive/` via `git mv`.
 
+## Section 2 results (2026-12-11)
+### Gate 2A: `@typescript-eslint/no-floating-promises` (hard error)
+- Config: `eslint.config.mjs` (type-aware `projectService`) over `src/**/*.ts(x)` and `scripts/m9r-*.ts` (1,010 files). Runner: `scripts/lint-floating-promises.mjs` (`npm run lint:native`). Wired into `check:native`, `check:full` (`codeCheckPlan`), `.github/workflows/ci.yml`, and Guard 3B in `scripts/build-candidate.mjs` (after `tsc`, before any compile). `BUILD_INSTALL_FLOW.md` Guard 3B updated.
+- Initial violations (before any code edit): **112** in 26 files. 41 of them were top-level `node:test` `test(...)` calls (the runner owns that promise) — handled by `allowForKnownSafeCalls` for `node:test`, not by any disable comment. The other **71** were real and are fixed. Zero `eslint-disable` comments were added.
+- Real bugs among them: `claude-delivery.ts` assigned `const recovered = store.reconcileLiveProviderConnection(...)` (a Promise) and tested `!recovered`, which is always false, so a failed recovery never revoked the identity. `hook-handler.ts` wrapped the same async call in `try/catch` without awaiting, so its `catch` could never fire.
+- Awaited (durable state / lifecycle): `approval-commands.ts` (`runTasks`, `runTaskLog`, `runDecision` now async), `m9r-cli.ts` (issue/revoke identity), `mcp-server.ts` (`markResultShown`, `setCursor`), `task-desktop-stage.ts` (`pauseTask`), `codex-watch.ts` (`refresh()` now async), `feed-writer.ts`, `claude-delivery.ts`, `hook-handler.ts`, and most sites in `managed-provider-owner.ts`.
+- Explicit `.catch` / surfaced to the owner (synchronous call sites that cannot await): `web-ui-bridge.ts` (`pauseAgent` helper reports a failed pause to the owner), `managed-provider-owner.ts` (`persistInBackground` for stop/cancel/pause-all; `recordTaskRuntimeBuild`/`recordTaskProviderUsage` are telemetry), `web-live-sessions.ts` (dead in production; `inBackground`), UI components, `mission-relay-client.ts` reconnect resends, `owner-pipe.ts`, `web-broker-core.ts`.
+- Deliberate non-await: `managed-provider-owner.ts` `recordTaskRuntimeBuild` in `runTask` stays off the await path, because a pause can land during an extra round trip before `pausedConnections.delete` runs.
+### Gate 2B: exact counts + zero new skips
+- `scripts/run-test-suite.mjs` prints `tests / pass / fail / cancelled / skipped / todo` per batch and in `TEST_TOTAL`; `scripts/check-code.mjs` copies the exact counts into `.workcache/code-check/<run>/report.json` and prints `CHECK_TEST_COUNTS`.
+- Any skipped test not in `ALLOWED_SKIPPED_TESTS` (`scripts/test-suite-runner-core.mjs`) fails the suite by name (`TEST_SKIP_VIOLATION`), as does any `cancelled` test. The allowlist holds the one owner-promoted installer test (`install-m9r.test.mjs`, "standalone package consent, setup, integrity, and uninstall paths"), which is not in the `all` manifest today.
+- Verified live: a dummy `test.skip` in `m9r-compatibility.test.ts` made `node scripts/run-test-suite.mjs native` print `TEST_SKIP_VIOLATION ... DUMMY ZERO-NEW-SKIPS PROBE` and exit 1 while every node batch exited 0. The dummy was removed.
+- Risk to know: `engine-mcp-smoke.test.ts` skips when `engine/dist/m9r-engine.exe` is absent. It is not in the manifest today, so it cannot trip the gate; if it is ever added, a clean-machine build (Section 5) will need the engine built first.
+### Gate 2C: `scripts/local-store-performance-gate.test.ts` (registered in `test-files.json` and `NATIVE_TEST_FILES`; run isolated)
+- Real worker-backed SQLite store, 10,325,414-byte state (450 tasks x 64 stage timings, 2,500 receipts), 2 writers x 6 rounds, task polls every 25 ms, full-state `snapshot()` every 100 ms, `monitorEventLoopDelay({ resolution: 10 })`.
+- Measured: **p50 16.679 / p95 21.955 / p99 24.150 / max 24.183 ms** (budgets: p99 < 50, max < 150). Not a Section 3 blocker. Note `monitorEventLoopDelay` includes the 10 ms timer resolution, so an idle loop reads ~10-17 ms.
+- Handle cleanup: a directly opened `LocalStore` closed with `close()` and then `rmSync(dir, { recursive: true, force: false, maxRetries: 0 })` succeeds on the first try. A control run without `close()` fails with `EPERM`, so the check is sensitive.
+
 ## Last Session Handoff
 - Model: Claude Sonnet 5.5 (`claude-sonnet-5-5`)
-- Last commit before this pass: `aff1a59d`
-- Next exact step: Section 2 — add the ESLint `no-floating-promises` CI gate (start by running it and counting current violations).
+- Last commit before this pass: `18ecebb7` (Section 1)
+- Section 2 commit: see `git log -1 --format=%h` for "ci: enforce no-floating-promises, zero-new-skips, and 10MB event-loop gate (Section 2)"
+- Next exact step: Section 3 — start with `foreground-input-lease` / `process-liveness` / `atomic-file` and the `approval-commands` store-handle leaks (`runTasks`, `runTaskLog`, `runDecision` still never call `store.close()`), each with a failing test first.

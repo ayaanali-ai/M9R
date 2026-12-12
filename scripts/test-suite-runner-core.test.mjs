@@ -4,7 +4,7 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "nod
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { validateCliRelativeImports } from "./cli-import-validation.mjs";
-import { NATIVE_TEST_FILES, codeCheckPlan, requireNativeReleaseCoverage, testNodeArgs, testSummary, splitTestFilesIntoBatches, validateTestFileManifest } from "./test-suite-runner-core.mjs";
+import { ALLOWED_SKIPPED_TESTS, NATIVE_TEST_FILES, codeCheckPlan, requireNativeReleaseCoverage, skippedTestNames, testNodeArgs, testSummary, splitTestFilesIntoBatches, unexpectedSkippedTests, validateTestFileManifest } from "./test-suite-runner-core.mjs";
 
 test("CLI validation catches extensionless and missing local imports before publishing", () => {
   const root = mkdtempSync(join(tmpdir(), "m9r-cli-imports-"));
@@ -65,14 +65,15 @@ test("named suites batch the same validated files with bounded Node test concurr
   assert.throws(() => testNodeArgs(["one.test.ts"], 0));
   assert.throws(() => testNodeArgs(["one.test.ts"], 99));
   assert.throws(() => testNodeArgs(["../one.test.ts"]));
-  assert.deepEqual(testSummary("ℹ tests 10\nℹ pass 8\nℹ fail 1\nℹ skipped 1"), { tests: 10, pass: 8, fail: 1, skipped: 1 });
-  assert.deepEqual(testSummary("# tests 10\n# pass 8\n# fail 1\n# skipped 1"), { tests: 10, pass: 8, fail: 1, skipped: 1 });
+  assert.deepEqual(testSummary("ℹ tests 10\nℹ pass 6\nℹ fail 1\nℹ cancelled 1\nℹ skipped 1\nℹ todo 1"), { tests: 10, pass: 6, fail: 1, cancelled: 1, skipped: 1, todo: 1 });
+  assert.deepEqual(testSummary("# tests 10\n# pass 8\n# fail 1\n# skipped 1"), { tests: 10, pass: 8, fail: 1, cancelled: 0, skipped: 1, todo: 0 });
 });
 
 test("development profiles never substitute scoped checks for the full project/release test gate", () => {
   const native = codeCheckPlan("native"), full = codeCheckPlan("full");
   assert.equal(native[0].args.at(-1), "scripts/tsconfig.native-dev.json");
   assert.equal(full[0].args.at(-1), "."); assert.equal(full[1].args.at(-1), "all");
+  for (const plan of [native, full]) assert.deepEqual(plan.at(-1), { name: "lint-floating-promises", args: ["scripts/lint-floating-promises.mjs"] });
   const scoped = JSON.parse(readFileSync(new URL("./tsconfig.native-dev.json", import.meta.url), "utf8"));
   assert.equal(scoped.extends, "../tsconfig.json");
   assert.ok(scoped.include.includes("../src/lib/native/**/*.ts"));
@@ -80,4 +81,19 @@ test("development profiles never substitute scoped checks for the full project/r
   const root = JSON.parse(readFileSync(new URL("../tsconfig.json", import.meta.url), "utf8"));
   assert.ok(root.include.includes("**/*.tsx"));
   assert.throws(() => codeCheckPlan("skip-tests"));
+});
+
+test("zero-new-skips: only the exact allowlisted test may skip, however it was skipped", () => {
+  const output = [
+    "﹣ dummy skipped one (1.8ms) # SKIP",
+    "﹣ a conditional skip (0.1ms) # because reasons",
+    "  ﹣ nested runtime skip (0.1ms) # later",
+    "✔ a passing test (0.6ms)",
+    `﹣ ${ALLOWED_SKIPPED_TESTS[0].test} (0.2ms) # needs a promoted package`,
+  ].join("\n");
+  assert.deepEqual(skippedTestNames(output), ["dummy skipped one", "a conditional skip", "nested runtime skip", ALLOWED_SKIPPED_TESTS[0].test]);
+  assert.deepEqual(unexpectedSkippedTests(skippedTestNames(output)), ["dummy skipped one", "a conditional skip", "nested runtime skip"]);
+  assert.deepEqual(unexpectedSkippedTests([ALLOWED_SKIPPED_TESTS[0].test]), []);
+  assert.deepEqual(unexpectedSkippedTests([ALLOWED_SKIPPED_TESTS[0].test, ALLOWED_SKIPPED_TESTS[0].test]), [ALLOWED_SKIPPED_TESTS[0].test],
+    "an allowlist entry covers exactly one skipped test");
 });

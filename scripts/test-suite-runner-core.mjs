@@ -11,6 +11,7 @@ export const NATIVE_TEST_FILES = Object.freeze([
   "multiplayer-runtime.test.ts", "multiplayer-dispatch-fence.test.ts", "multiplayer-cursor-chatter.test.ts",
   "cua-stage-driver.test.ts", "windows-desktop-stage.test.ts", "task-stage-actions.test.ts",
   "page-notes-store.test.ts", "process-tree-termination.test.ts", "local-store-sqlite.test.ts", "local-store-perf.test.ts",
+  "local-store-performance-gate.test.ts",
 ]);
 
 export function requireNativeReleaseCoverage(files) {
@@ -20,7 +21,34 @@ export function requireNativeReleaseCoverage(files) {
 
 export function testSummary(output) {
   const read = label => Number(output.match(new RegExp(`(?:ℹ\\s*|#\\s*)?${label}\\s+(\\d+)`))?.[1] ?? 0);
-  return { tests: read("tests"), pass: read("pass"), fail: read("fail"), skipped: read("skipped") };
+  return { tests: read("tests"), pass: read("pass"), fail: read("fail"), cancelled: read("cancelled"), skipped: read("skipped"), todo: read("todo") };
+}
+
+/** Gate 2B: the only skips the suite may contain. Anything else that skips is a test that silently stopped
+ * proving something, so it fails the run. Add an entry only with the exact test name and the reason it must skip. */
+export const ALLOWED_SKIPPED_TESTS = Object.freeze([
+  Object.freeze({
+    file: "install-m9r.test.mjs",
+    test: "standalone package consent, setup, integrity, and uninstall paths",
+    reason: "Needs the owner-promoted installer package identity; a local engine/dist fixture is deliberately not accepted.",
+  }),
+]);
+
+/** Names of the tests node:test reported as skipped (spec reporter prints them as `﹣ name (1.2ms) # reason`). */
+export function skippedTestNames(output) {
+  return [...output.matchAll(/^[ \t]*\uFE63 (.+?) \([\d.]+ms\)(?: # .*)?$/gmu)].map(match => match[1]);
+}
+
+/** Skipped test names not covered by the allowlist (one allowlist entry covers one skipped test). */
+export function unexpectedSkippedTests(skippedNames, allowed = ALLOWED_SKIPPED_TESTS) {
+  const budget = new Map();
+  for (const entry of allowed) budget.set(entry.test, (budget.get(entry.test) ?? 0) + 1);
+  const unexpected = [];
+  for (const name of skippedNames) {
+    const left = budget.get(name) ?? 0;
+    if (left > 0) budget.set(name, left - 1); else unexpected.push(name);
+  }
+  return unexpected;
 }
 
 export function testNodeArgs(files, concurrency = 8) {
@@ -37,6 +65,8 @@ export function codeCheckPlan(profile) {
   return [
     { name: "typecheck", args: ["node_modules/typescript/bin/tsc", "--noEmit", "-p", profile === "native" ? "scripts/tsconfig.native-dev.json" : "."] },
     { name: "tests", args: ["scripts/run-test-suite.mjs", profile === "native" ? "native" : "all"] },
+    // Gate 2A: floating promises fail every development check, not only the candidate build.
+    { name: "lint-floating-promises", args: ["scripts/lint-floating-promises.mjs"] },
   ];
 }
 

@@ -104,7 +104,7 @@ export default function LiveRunsPanel({
       }
     }
     const id = setInterval(poll, 7000);
-    poll();
+    void poll();
     return () => {
       cancelled = true;
       clearInterval(id);

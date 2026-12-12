@@ -1,5 +1,5 @@
 import { spawn, spawnSync } from "node:child_process";
-import { mkdirSync, writeFileSync, createWriteStream } from "node:fs";
+import { mkdirSync, readFileSync, writeFileSync, createWriteStream } from "node:fs";
 import { dirname, join, resolve, relative } from "node:path";
 import { fileURLToPath } from "node:url";
 import { performance } from "node:perf_hooks";
@@ -43,6 +43,17 @@ async function run(step) {
 const steps = [];
 if (serial) for (const step of plan) steps.push(await run(step));
 else steps.push(...await Promise.all(plan.map(run)));
+// Exact totals, parsed from the child steps' own summary lines, so a report never says only "ok".
+const summaryLine = (step, prefix) => {
+  try { return readFileSync(join(root, step.logPath), "utf8").split(/\r?\n/).findLast(line => line.startsWith(prefix)); } catch { return undefined; }
+};
+const keyValues = line => Object.fromEntries([...(line ?? "").matchAll(/(\w+)=(\d+)/g)].map(([, key, value]) => [key, Number(value)]));
+for (const step of steps) {
+  if (step.name === "tests") step.counts = keyValues(summaryLine(step, "TEST_TOTAL"));
+  if (step.name === "lint-floating-promises") step.counts = keyValues(summaryLine(step, "FLOATING_PROMISES"));
+}
+const testCounts = steps.find(step => step.name === "tests")?.counts;
+if (testCounts) console.log(`CHECK_TEST_COUNTS profile=${profile} passed=${testCounts.pass} failed=${testCounts.fail} skipped=${testCounts.skipped} cancelled=${testCounts.cancelled}`);
 const ok = steps.every(step => step.exitCode === 0 && !step.error);
 const report = { schemaVersion: 1, profile, developmentOnly: true, releaseAcceptance: false, execution: serial ? "serial" : "parallel",
   sourceCommit, sourceDirty: sourceDirty === null ? null : Boolean(sourceDirty), elapsedMs: Math.round(performance.now() - started), ok, steps };

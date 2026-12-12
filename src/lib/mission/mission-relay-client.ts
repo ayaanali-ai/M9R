@@ -433,10 +433,11 @@ export class MissionRelayClient {
             socket.removeListener("error", fail);
             for (const [missionId, cursor] of this.subscriptions) this.sendMissionSubscription(socket, missionId, cursor);
             for (const [channelId, cursor] of this.workspaceSubscriptions) this.sendWorkspaceSubscription(socket, channelId, cursor);
-            for (const [missionId, presence] of this.participantPresence) this.sendParticipantPresence(socket, { missionId, ...presence }, this.options.workspaceId);
-            for (const [missionId, typing] of this.participantTyping) this.sendParticipantTyping(socket, { missionId, ...typing }, this.options.workspaceId);
-            for (const [channelId, presence] of this.workspacePresence) this.sendWorkspacePresence(socket, { channelId, ...presence });
-            for (const [channelId, typing] of this.workspaceTyping) this.sendWorkspaceTyping(socket, { channelId, ...typing });
+            // Best-effort resends on reconnect; the next presence/typing change resends anyway.
+            for (const [missionId, presence] of this.participantPresence) void this.sendParticipantPresence(socket, { missionId, ...presence }, this.options.workspaceId).catch(() => undefined);
+            for (const [missionId, typing] of this.participantTyping) void this.sendParticipantTyping(socket, { missionId, ...typing }, this.options.workspaceId).catch(() => undefined);
+            for (const [channelId, presence] of this.workspacePresence) void this.sendWorkspacePresence(socket, { channelId, ...presence }).catch(() => undefined);
+            for (const [channelId, typing] of this.workspaceTyping) void this.sendWorkspaceTyping(socket, { channelId, ...typing }).catch(() => undefined);
             for (const queue of this.pendingWorkspacePosts.values()) for (const pending of queue) this.sendWorkspacePost(socket, pending);
             for (const [huddleId, state] of this.huddleMemberships) {
               const [missionId, scopedHuddleId] = huddleId.split("\u0000");

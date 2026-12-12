@@ -1452,7 +1452,7 @@ export function createM9rMcpServer(deps: McpServerDeps): McpServer {
           const saved = await deps.web.markAgentResultsShown(authToken, taskIds);
           if (!saved.ok) throw new Error(saved.error ?? "The owner broker could not record which teammate replies were shown.");
         } else {
-          deps.store.markResultShown(taskIds);
+          await deps.store.markResultShown(taskIds);
         }
       };
       const outgoingWaitStatus = (tasks: readonly Task[]): string => {
@@ -1540,7 +1540,7 @@ export function createM9rMcpServer(deps: McpServerDeps): McpServer {
               const saved = await deps.web.advanceAgentInboxCursor(authToken, delivered.newCursor);
               if (!saved.ok) throw new Error(saved.error ?? "The owner broker could not record which M9R messages were shown.");
             } else {
-              deps.store.setCursor(handle, cursorSession, delivered.newCursor);
+              await deps.store.setCursor(handle, cursorSession, delivered.newCursor);
             }
           }
           await markOutgoingResultsShown(results.ids);

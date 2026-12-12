@@ -51,7 +51,7 @@ test("a mention typed in a Codex session becomes a task; history is not replayed
   writeFileSync(file, meta() + turn() + user("@claude old mention from before we started"));
   await new Promise((r) => setTimeout(r, 60)); // file clocks and Date.now() differ by a few ms; a session that pre-dates the watcher must look older
   const watcher = start();
-  watcher.refresh();
+  await watcher.refresh();
   assert.equal(watcher.tick(), 0, "history that was already there is skipped");
   appendFileSync(file, turn() + user("what is 2+2?") + turn() + user("@claude please summarize a.txt"));
   assert.equal(watcher.tick(), 1);
@@ -62,12 +62,12 @@ test("a mention typed in a Codex session becomes a task; history is not replayed
   assert.equal(watcher.tick(), 0, "nothing new, nothing routed");
 });
 
-test("if Codex starts working on a forwarded mention, the pill's recent list says so once", () => {
+test("if Codex starts working on a forwarded mention, the pill's recent list says so once", async () => {
   const { day, store, start } = watchSetup();
   const file = join(day, "rollout-2026-09-21T10-00-00-019f-test.jsonl");
   const watcher = start();
   writeFileSync(file, meta());
-  watcher.refresh();
+  await watcher.refresh();
   appendFileSync(file, turn() + user("@claude count the lines in a.txt") + tool() + tool());
   watcher.tick();
   const doubles = store.snapshot().events.filter((e) => e.kind === "mention.double");
@@ -96,7 +96,7 @@ test("inside the engine, codex.js is run with the node on PATH, never with the e
   assert.equal(nodeForCodex(real, [tools], exists), real);
 });
 
-test("every real Codex session of the last day becomes a target for @codex without any Codex hook; sub-agents and old sessions do not", () => {
+test("every real Codex session of the last day becomes a target for @codex without any Codex hook; sub-agents and old sessions do not", async () => {
   const { day, store, start } = watchSetup();
   const real = join(day, "rollout-2026-09-21T09-00-00-01a0aaaa-0000-7000-8000-000000000001.jsonl");
   writeFileSync(real, line({ type: "session_meta", payload: { id: "01a0aaaa-0000-7000-8000-000000000001", cwd: "C:/proj", source: "vscode" } }) + turn());
@@ -106,7 +106,7 @@ test("every real Codex session of the last day becomes a target for @codex witho
   writeFileSync(old, line({ type: "session_meta", payload: { id: "01a0aaaa-0000-7000-8000-000000000003", cwd: "C:/proj", source: "vscode" } }));
   const longAgo = new Date(Date.now() - 3 * 24 * 60 * 60_000);
   utimesSync(old, longAgo, longAgo);
-  start().refresh();
+  await start().refresh();
   const ids = store.sessionsFor("codex").map((s) => s.sessionId);
   assert.deepEqual(ids, ["01a0aaaa-0000-7000-8000-000000000001"]);
 });
@@ -128,29 +128,29 @@ test("a typed mention in Codex is forwarded only where Codex was told to stand d
   assert.equal(codexNoteInEffect(join(home, "elsewhere2"), codexHome, () => t0), true, "the user-level note covers every folder");
 });
 
-test("a Codex prompt is not routed when the watcher is told the session's folder has no stand-down note", () => {
+test("a Codex prompt is not routed when the watcher is told the session's folder has no stand-down note", async () => {
   const { day, store, start } = watchSetup();
   const file = join(day, "rollout-2026-09-21T10-00-00-019f-test.jsonl");
   void store;
   const watcher = createCodexWatcher(store, { codexHome: join(day, "..", "..", "..", ".."), routeMentions: () => false });
   writeFileSync(file, meta());
-  watcher.refresh();
+  await watcher.refresh();
   appendFileSync(file, turn() + user("@claude do a thing"));
   assert.equal(watcher.tick(), 0);
   assert.equal(store.snapshot().tasks.length, 0);
   void start;
 });
 
-test("a thread that sat idle for hours and then gets a new prompt still has that prompt read", () => {
+test("a thread that sat idle for hours and then gets a new prompt still has that prompt read", async () => {
   const { day, store, start } = watchSetup();
   const file = join(day, "rollout-2026-09-21T09-00-00-019f-idle.jsonl");
   writeFileSync(file, meta() + turn() + user("an old prompt"));
   const twoHoursAgo = new Date(Date.now() - 2 * 60 * 60_000);
   utimesSync(file, twoHoursAgo, twoHoursAgo);
   const watcher = start();
-  watcher.refresh();
+  await watcher.refresh();
   appendFileSync(file, turn() + user("@claude wake up and help"));
-  watcher.refresh();
+  await watcher.refresh();
   assert.equal(watcher.tick(), 1);
   assert.equal(store.snapshot().tasks[0].to, "claude");
 });
@@ -163,7 +163,7 @@ test("a thread picked up part-way still knows its own folder, so the stand-down 
   const seenFolders: Array<string | undefined> = [];
   const watcher = createCodexWatcher(store, { codexHome: join(day, "..", "..", "..", ".."), routeMentions: (cwd) => { seenFolders.push(cwd); return true; } });
   void start;
-  watcher.refresh();
+  await watcher.refresh();
   appendFileSync(file, turn() + user("@claude please help"));
   assert.equal(watcher.tick(), 1);
   assert.deepEqual(seenFolders, ["C:/proj"]);

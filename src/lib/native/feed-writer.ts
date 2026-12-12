@@ -96,12 +96,12 @@ async function probe(store: ReturnType<typeof createLocalStore>, deps: FeedDeps)
 
   // Claude Code: its own registry says which sessions are open and whether each is busy. No hook needed.
   for (const c of (deps.claudeSessions ?? (() => readClaudeSessions()))()) {
-    if (!store.sessionsFor("claude").some((s) => s.sessionId === c.sessionId)) store.registerEndpoint({ provider: "claude-code", sessionId: c.sessionId, cwd: c.cwd, seenAt: c.updatedAt ? new Date(c.updatedAt).toISOString() : undefined });
+    if (!store.sessionsFor("claude").some((s) => s.sessionId === c.sessionId)) await store.registerEndpoint({ provider: "claude-code", sessionId: c.sessionId, cwd: c.cwd, seenAt: c.updatedAt ? new Date(c.updatedAt).toISOString() : undefined });
     // The provider-owned session registry is a live, exact observation. Use
     // it to reattach the durable M9R lease after a reboot or Claude update;
     // delivery must not wait for a new hook or a manual inbox read.
     try {
-      store.reconcileLiveProviderConnection({
+      await store.reconcileLiveProviderConnection({
         provider: "claude-code",
         sessionId: c.sessionId,
         ...(c.cwd ? { cwd: c.cwd } : {}),
@@ -200,10 +200,10 @@ export async function runFeed(options: FeedRunOptions): Promise<Feed | null> {
     const poll = setInterval(() => { const current = storeStamp(); if (current !== seen) { seen = current; void tick(false); } }, options.pollEveryMs ?? 500);
     const slow = setInterval(() => void tick(true), options.probeEveryMs ?? 8000);
     const watcher = options.codexWatcher;
-    const safely = (fn: () => void) => { try { fn(); } catch { /* the watcher must never stop the feed */ } };
-    if (watcher) safely(() => watcher.refresh());
+    const safely = async (fn: () => void | Promise<void>) => { try { await fn(); } catch { /* the watcher must never stop the feed */ } };
+    if (watcher) void safely(() => watcher.refresh());
     const codexRead = watcher ? setInterval(() => { void watcher.tick().catch(() => undefined); }, 1500) : undefined;
-    const codexFind = watcher ? setInterval(() => safely(() => watcher.refresh()), 10_000) : undefined;
+    const codexFind = watcher ? setInterval(() => { void safely(() => watcher.refresh()); }, 10_000) : undefined;
     const deliveryTimer = options.deliveryPump ? setInterval(() => { void options.deliveryPump!.tick().catch(() => {}); }, 1500) : undefined;
     const stop = () => {
       clearInterval(poll); clearInterval(slow);

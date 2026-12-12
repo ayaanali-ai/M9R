@@ -109,7 +109,7 @@ export function LiquidMetalButton({
       }
     };
 
-    loadShader();
+    void loadShader();
 
     return () => {
       if (shaderMount.current?.dispose) {

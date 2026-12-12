@@ -1298,7 +1298,7 @@ async function runVendorLaunch(args: string[]): Promise<number> {
   const storeRoot = defaultStoreRoot(homedir(), process.env);
   const store = createLocalStore(storeRoot);
   const sessionId = randomUUID();
-  store.issueIdentity(vendor, vendor === "claude" ? "claude-code" : "codex-cli", sessionId);
+  await store.issueIdentity(vendor, vendor === "claude" ? "claude-code" : "codex-cli", sessionId);
   const tempDir = await mkdtemp(join(tmpdir(), "m9r-launch-"));
   try {
     const compiledMcp = join(dirname(fileURLToPath(import.meta.url)), "m9r-mcp.js");
@@ -1343,7 +1343,7 @@ async function runVendorLaunch(args: string[]): Promise<number> {
     process.stderr.write(`m9r launch failed: ${error instanceof Error ? error.message : String(error)}\n`);
     return 1;
   } finally {
-    store.revokeIdentity(sessionId);
+    await store.revokeIdentity(sessionId);
     await rm(tempDir, { recursive: true, force: true });
   }
 }

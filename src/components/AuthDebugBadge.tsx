@@ -24,9 +24,9 @@ export default function AuthDebugBadge() {
     if (process.env.NODE_ENV === "production") return;
 
     const supabase = createClient();
-    supabase?.auth.getSession().then(({ data }) => {
+    void supabase?.auth.getSession().then(({ data }) => {
       setBrowserSession(Boolean(data.session));
-    });
+    }).catch(() => undefined);
 
     fetch("/api/auth/debug")
       .then((r) => (r.ok ? r.json() : null))

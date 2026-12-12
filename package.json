@@ -18,6 +18,7 @@
     "start": "next start",
     "typecheck": "tsc --noEmit --allowImportingTsExtensions",
     "lint": "eslint",
+    "lint:native": "node scripts/lint-floating-promises.mjs",
     "test:routing": "node --disable-warning=ExperimentalWarning --disable-warning=MODULE_TYPELESS_PACKAGE_JSON --import ./scripts/register-alias.mjs --test ./scripts/agent-task-routing.test.ts",
     "test:bench": "node ./scripts/run-test-suite.mjs bench",
     "test:coordination": "node --disable-warning=ExperimentalWarning --disable-warning=MODULE_TYPELESS_PACKAGE_JSON --import ./scripts/register-alias.mjs --test ./scripts/mcp-inbox.test.ts ./scripts/bench-prompts.test.ts ./scripts/bench-usage-report.test.ts",

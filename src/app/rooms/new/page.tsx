@@ -20,7 +20,7 @@ export default function NewRoomPage() {
 
   useEffect(() => {
     let cancelled = false;
-    (async () => {
+    void (async () => {
       try {
         const supabase = createClient();
         if (!supabase) {

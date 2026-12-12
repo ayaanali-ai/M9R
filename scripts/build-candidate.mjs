@@ -54,6 +54,14 @@ if (!process.env.CI && resolve(root).toLowerCase() !== CANONICAL_ROOT.toLowerCas
   if (typecheck.status !== 0) {
     throw new Error(`Refusing to build: the project does not typecheck (flow guard 3B).\n${typecheck.stdout}${typecheck.stderr}`);
   }
+  // Flow guard 3B (second half): no floating promises. Type-aware ESLint `@typescript-eslint/no-floating-promises`
+  // over src/ and the broker/CLI entry scripts. A dropped durable-store write is a type-correct, test-passing bug
+  // (it only shows up as lost state or a crash under load), so it fails here, in seconds, before the ~10 minute compile.
+  const floating = spawnSync(process.execPath, [join(root, "scripts", "lint-floating-promises.mjs")], { cwd: root, encoding: "utf8", maxBuffer: 16 * 1024 * 1024 });
+  if (floating.error) throw new Error(`Could not run the floating-promise check (flow guard 3B): ${floating.error.message}`);
+  if (floating.status !== 0) {
+    throw new Error(`Refusing to build: the source has floating promises (flow guard 3B).\n${floating.stdout}${floating.stderr}`);
+  }
 }
 
 // Flow guard 3C: the real behavioral test suite, immediately after typechecking and before any

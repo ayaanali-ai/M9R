@@ -12,6 +12,20 @@ const eslintConfig = defineConfig([
     files: ["scripts/try-presence-cursor-slots.test.js"],
     rules: { "@typescript-eslint/no-require-imports": "off" },
   },
+  // Gate 2A: floating promises are a hard error in product source and broker/CLI entry scripts.
+  // Type-aware (projectService) because no-floating-promises needs the checker. Never silence
+  // this with eslint-disable: await the promise, or attach an explicit .catch and void it.
+  {
+    files: ["src/**/*.ts", "src/**/*.tsx", "scripts/m9r-*.ts"],
+    languageOptions: { parserOptions: { projectService: true, tsconfigRootDir: import.meta.dirname } },
+    rules: {
+      "@typescript-eslint/no-floating-promises": ["error", {
+        // node:test's runner owns the promise a top-level test()/describe()/it() call returns; the
+        // test's own outcome is reported by the runner, so that promise is never "floating".
+        allowForKnownSafeCalls: [{ from: "package", package: "node:test", name: ["test", "it", "describe", "suite"] }],
+      }],
+    },
+  },
   // Override default ignores of eslint-config-next.
   globalIgnores([
     // Default ignores of eslint-config-next:
@@ -31,6 +45,10 @@ const eslintConfig = defineConfig([
     // source tree. Linting them duplicates failures and makes the root result
     // depend on another agent's temporary workspace.
     ".claude/**",
+    "docs/archive/**",
+    "launch-site/**",
+    "engine/**",
+    ".workcache/**",
   ]),
 ]);
 

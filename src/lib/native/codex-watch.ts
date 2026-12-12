@@ -24,7 +24,7 @@ export interface CodexWatchOptions {
 
 export interface CodexWatcher {
   /** Finds active rollout files (walks the sessions folder; call every few seconds). */
-  refresh(): void;
+  refresh(): Promise<void>;
   /** Reads new lines from tracked files and routes typed mentions. Returns the number of tasks created. */
   tick(): Promise<number>;
 }
@@ -62,7 +62,7 @@ export function createCodexWatcher(store: LocalStore, options: CodexWatchOptions
   const known = new Set<string>();
 
   return {
-    refresh() {
+    async refresh() {
       if (!existsSync(sessionsDir)) return;
       const found: string[] = [];
       walk(sessionsDir, found);
@@ -74,10 +74,10 @@ export function createCodexWatcher(store: LocalStore, options: CodexWatchOptions
         if (!known.has(path) && now() - st.mtimeMs <= KNOWN_WINDOW_MS) {
           known.add(path);
           const meta = readMeta(path);
-          if (meta) store.registerEndpoint({ provider: "codex", sessionId: meta.id, cwd: meta.cwd, seenAt: new Date(st.mtimeMs).toISOString() });
+          if (meta) await store.registerEndpoint({ provider: "codex", sessionId: meta.id, cwd: meta.cwd, seenAt: new Date(st.mtimeMs).toISOString() });
         }
         const tracked = files.get(path);
-        if (tracked) { if (st.size > tracked.offset) { tracked.touchedAt = now(); if (tracked.id) store.registerEndpoint({ provider: "codex", sessionId: tracked.id, cwd: tracked.cwd, seenAt: new Date(st.mtimeMs).toISOString() }); } continue; }
+        if (tracked) { if (st.size > tracked.offset) { tracked.touchedAt = now(); if (tracked.id) await store.registerEndpoint({ provider: "codex", sessionId: tracked.id, cwd: tracked.cwd, seenAt: new Date(st.mtimeMs).toISOString() }); } continue; }
         // Every session of the last 12 h is followed from now on, not only recently active ones: a thread that sat idle for an hour and then
         // gets a new prompt must have that prompt read, and it is the first line written after we started watching.
         if (now() - st.mtimeMs > KNOWN_WINDOW_MS) continue;
@@ -113,7 +113,7 @@ export function createCodexWatcher(store: LocalStore, options: CodexWatchOptions
             if (tasks.length > 0) { created += tasks.length; f.turn = { taskId: tasks[0].id, worked: false }; }
           } else if (ev.kind === "work" && f.turn && !f.turn.worked) {
             f.turn.worked = true;
-            store.noteEvent("mention.double", `Codex started working on a message that M9R forwarded (${f.turn.taskId}). It may be done twice.`, f.turn.taskId);
+            await store.noteEvent("mention.double", `Codex started working on a message that M9R forwarded (${f.turn.taskId}). It may be done twice.`, f.turn.taskId);
           } else if (ev.kind === "turn_end") f.turn = undefined;
         }
       }

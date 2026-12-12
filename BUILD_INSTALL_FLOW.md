@@ -49,7 +49,15 @@ guard on a live build/install run.
   `tsc --noEmit` catches that class of error in seconds; nothing before this
   guard ever ran it as part of the build. 3B runs first, before the ~10
   minute from-source compile, so a typecheck failure fails fast instead of
-  burning a full build first.
+  burning a full build first. The second half of 3B runs
+  `node scripts/lint-floating-promises.mjs` (`npm run lint:native`): type-aware
+  ESLint `@typescript-eslint/no-floating-promises` as a hard error over `src/`
+  and the broker/CLI entry scripts (`scripts/m9r-*.ts`), configured in
+  `eslint.config.mjs`. A dropped durable-store write typechecks and passes
+  tests but loses state or crashes under load, so any violation refuses the
+  build. Fix it by awaiting the promise, or by attaching an explicit `.catch`
+  on a genuinely best-effort call; `eslint-disable` for this rule is not
+  allowed. `check:native`, `check:full`, and CI run the same check.
 
 - **3C**, immediately after the typecheck: runs `node scripts/run-test-suite.mjs all`
   and refuses compilation if the aggregate behavioral suite fails. Its explicit

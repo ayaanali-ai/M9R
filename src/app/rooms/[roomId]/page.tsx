@@ -328,7 +328,7 @@ export default function RoomPage({ params }: { params: Promise<{ roomId: string 
 
   useEffect(() => {
     let cancelled = false;
-    (async () => {
+    void (async () => {
       const supabase = createClient();
       if (!supabase) { setError("Supabase is not configured."); return; }
       const { data: userData } = await supabase.auth.getUser().catch(() => ({ data: { user: null } }));
@@ -338,7 +338,7 @@ export default function RoomPage({ params }: { params: Promise<{ roomId: string 
       // and email first, so the host sees a real person, not a blank "Someone" in the request list.
       if (userData.user) { void completeJoin(); return; }
       setNeedsGuestIdentity(true);
-    })();
+    })().catch(() => { if (!cancelled) setError("Could not load this room. Reload the page and try again."); });
     return () => { cancelled = true; if (pollRef.current) clearInterval(pollRef.current); };
   }, [completeJoin]);
 

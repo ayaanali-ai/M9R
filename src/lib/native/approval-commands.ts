@@ -127,9 +127,9 @@ export function runReconnectProvider(io: ApprovalIo, provider: string | undefine
   return 0;
 }
 
-export function runTasks(io: ApprovalIo, storeRoot: string): number {
+export async function runTasks(io: ApprovalIo, storeRoot: string): Promise<number> {
   const store = createLocalStore(storeRoot);
-  store.sweepExpired();
+  await store.sweepExpired();
   const tasks = store.snapshot().tasks.slice(-20).reverse();
   if (tasks.length === 0) { io.out("No tasks yet."); return 0; }
   for (const t of tasks) io.out(`${t.id}  @${t.from} -> @${t.to}  [${stateLabel(t)}]  ${oneLine(t.goal, 70)}`);
@@ -171,7 +171,7 @@ export function runObservationStats(io: ApprovalIo, storeRoot: string): number {
 }
 
 /** Read-only, owner-terminal export of the evidence M9R actually retained for one task. */
-export function runTaskLog(io: ApprovalIo, storeRoot: string, rawId: string | undefined): number {
+export async function runTaskLog(io: ApprovalIo, storeRoot: string, rawId: string | undefined): Promise<number> {
   const id = rawId?.trim().toUpperCase();
   if (!id || !/^T[0-9]{1,12}$/.test(id)) {
     io.err("Usage: m9r-cli task-log <task id>  (writes a JSON evidence bundle to stdout)");
@@ -188,7 +188,7 @@ export function runTaskLog(io: ApprovalIo, storeRoot: string, rawId: string | un
   // only "completion"/"stop" flush eagerly. Reading the snapshot straight
   // away silently missed every other phase recorded moments earlier --
   // exactly the evidence an owner reaches for task-log to see.
-  store.flushStageTiming();
+  await store.flushStageTiming();
   const snapshot = store.snapshot();
   const task = snapshot.tasks.find((candidate) => candidate.id === id);
   if (!task) {
@@ -289,13 +289,13 @@ export async function runDecision(io: ApprovalIo, storeRoot: string, decision: "
   if (!id) { io.err(`Usage: m9r-cli ${decision === "approved" ? "approve" : "deny"} <task id>`); return 1; }
   if (!isHuman(io)) { io.err(HUMAN_ONLY); return 1; }
   const store = createLocalStore(storeRoot);
-  store.sweepExpired();
+  await store.sweepExpired();
   const task = store.getTask(id.toUpperCase());
   if (!task) { io.err(`No task ${id}. See: m9r-cli tasks`); return 1; }
   if (task.approval !== "pending") { io.out(`${task.id} is not waiting for approval (${stateLabel(task)}).`); return 0; }
   io.out(`${task.id}: @${task.from} asks @${task.to}: ${oneLine(task.goal, 300)}`);
   if (!yes && !(await io.confirm?.(decision === "approved" ? "Approve this task?" : "Deny this task?"))) { io.out("Nothing was changed."); return 1; }
-  store.setApproval(task.id, decision);
+  await store.setApproval(task.id, decision);
   if (decision === "denied") { io.out(`Denied ${task.id}. It will not be delivered.`); return 0; }
   io.out(`Approved ${task.id}.`);
   if (task.to === "codex") {

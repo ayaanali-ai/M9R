@@ -18,7 +18,7 @@ test("task evidence records only validated build ids for the runtime that execut
     assert.equal(await store.recordTaskRuntimeBuild("T1", "not-a-build-id"), false);
     assert.equal(await store.recordTaskRuntimeBuild("T999", buildId), false);
 
-    assert.equal(runTaskLog({ env: {}, out: (line) => out.push(line), err: (line) => err.push(line), confirm: async () => true }, root, "T1"), 0);
+    assert.equal(await runTaskLog({ env: {}, out: (line) => out.push(line), err: (line) => err.push(line), confirm: async () => true }, root, "T1"), 0);
     const report = JSON.parse(out[0] ?? "null") as { task: { runtimeBuildIds: string[] } };
     assert.deepEqual(report.task.runtimeBuildIds, [buildId]);
     assert.deepEqual(err, []);

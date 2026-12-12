@@ -157,7 +157,7 @@ export function requestOwnerPipe<T = unknown>(path: string, request: OwnerPipeRe
       if (!connected && attemptNumber < OWNER_PIPE_CONNECT_ATTEMPTS) {
         settled = true;
         try { socket.destroy(); } catch { /* already closed */ }
-        setTimeout(() => { attempt(attemptNumber + 1).then(resolve); }, OWNER_PIPE_RETRY_DELAY_MS);
+        setTimeout(() => { void attempt(attemptNumber + 1).then(resolve, () => resolve(null)); }, OWNER_PIPE_RETRY_DELAY_MS);
         return;
       }
       console.error(`[owner-pipe] connect failed after ${attemptNumber} attempt(s): ${error.message}`);

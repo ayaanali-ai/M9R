@@ -1205,7 +1205,7 @@ export function createTaskDesktopStageService(input: {
       // Stop is an interruption boundary, not a destructive cancellation. The
       // receipt stays paused so late input from this turn is fenced, while a
       // subsequent owner message can create a fresh redirect task.
-      input.store.pauseTask(taskId);
+      await input.store.pauseTask(taskId);
       return { stopped: active.length > 0, paused: true, cancellationRequested: false };
     }
     let dispatchStarted = false;
