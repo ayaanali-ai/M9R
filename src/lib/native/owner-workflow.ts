@@ -109,6 +109,26 @@ export function orderOwnerWorkflowAgents(text: string, agents: readonly string[]
   return order.map((name) => unique.find((agent) => agent.replace(/^@/, "").toLowerCase() === name)!);
 }
 
+/**
+ * An explicit turn sequence that names an agent again ("Codex ... Then Claude ... Then Codex ..."): the agent names in order of
+ * appearance, consecutive repeats collapsed. Returns undefined unless the sequence repeats an agent AND is joined by ordering words,
+ * so ordinary prose that merely mentions a teammate twice keeps the one-step-per-agent behavior.
+ */
+export function sequenceOwnerWorkflowAgents(text: string, agents: readonly string[]): string[] | undefined {
+  const clauses = withoutLeadingMentions(text.replace(/[’]/g, "'").toLowerCase());
+  const unique = [...new Set(agents.map((agent) => agent.replace(/^@/, "").toLowerCase()))];
+  if (unique.length < 2 || !/\b(?:then|next|finally|afterwards|after that)\b/.test(clauses)) return undefined;
+  const hits: Array<{ agent: string; index: number }> = [];
+  for (const agent of unique) {
+    const pattern = new RegExp(`(?:^|[^\\w])@?${agent.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?=$|[^\\w])`, "g");
+    for (const match of clauses.matchAll(pattern)) hits.push({ agent, index: match.index + match[0].toLowerCase().lastIndexOf(agent) });
+  }
+  hits.sort((a, b) => a.index - b.index);
+  const sequence: string[] = [];
+  for (const hit of hits) if (sequence.at(-1) !== hit.agent) sequence.push(hit.agent);
+  return sequence.length > unique.length && unique.every((agent) => sequence.includes(agent)) ? sequence : undefined;
+}
+
 /** Infer collaboration from shared resources, dependencies, and agent assignments, not recipient count. */
 export function ownerWorkflowExecution(text: string, agents: readonly string[] = []): OwnerWorkflow["execution"] {
   const clauses = withoutLeadingMentions(text.replace(/[’]/g, "'").toLowerCase());

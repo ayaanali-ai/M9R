@@ -42,6 +42,10 @@ async function verifyMixedWrites(t: TestContext): Promise<void> {
     const reader = owner;
     const writers = [owner, owner];
     assert.equal(reader.getTask("T500")?.stageTiming?.length, 64);
+    // Steady-state cached reads: the first calls pay JIT/inline-cache warm-up and, on a machine also running the live broker, one-off
+    // scheduler hits. The 1 ms p99 budget is unchanged; it now judges the cached path itself, not process warm-up. The file already runs
+    // alone in its own serial batch (run-test-suite.mjs isolatedPerformanceFiles), so batch concurrency was not the cause.
+    for (let warm = 0; warm < 2_000; warm++) reader.getTask("T500");
     const reads = Array.from({ length: 1_000 }, () => {
       const started = performance.now();
       reader.getTask("T500");

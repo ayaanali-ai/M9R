@@ -96,7 +96,7 @@ type Harness = {
   cleanup: () => Promise<void>;
 };
 
-function makeHarness(prefix: string, handles: readonly string[], options: { hang?: boolean; ownerDeliveryTimeoutMs?: number } = {}): Harness {
+function makeHarness(prefix: string, handles: readonly string[], options: { hang?: boolean; ownerDeliveryTimeoutMs?: number; onEvent?: (event: import("@/lib/native/web-ui-bridge").SessionEvent) => void } = {}): Harness {
   const root = mkdtempSync(join(tmpdir(), prefix));
   const store = createLocalStore(root);
   const connections = new Map<string, ReturnType<typeof scriptedConnection>>();
@@ -106,6 +106,7 @@ function makeHarness(prefix: string, handles: readonly string[], options: { hang
     agents: handles.map((handle) => ({ handle, provider: handle === "codex" ? "codex" as const : "claude-code" as const, folder: root })),
     storeRoot: root, repoRoot: root, brokerPort: 0, store, env: {},
     ...(options.ownerDeliveryTimeoutMs ? { ownerDeliveryTimeoutMs: options.ownerDeliveryTimeoutMs } : {}),
+    ...(options.onEvent ? { onEvent: options.onEvent } : {}),
     createConnection: (profile, context) => {
       sessions.set(profile.handle, context.sessionId);
       const scripted = scriptedConnection(profile, { hangAfterSubmitted: options.hang === true });
@@ -207,4 +208,35 @@ test("4-2 #16: ordering cues and leading @mentions decide step order and executi
   assert.deepEqual(orderOwnerWorkflowAgents("Codex do X and OpenCode do Y with the result", agents), ["codex", "opencode"]);
   assert.equal(ownerWorkflowExecution("Codex do X and OpenCode do Y with the result", agents), "ordered");
   assert.equal(ownerWorkflowExecution("codex and opencode, answer separately", agents), undefined);
+});
+
+test("6-1: a plain-text owner turn whose prose mentions 'desktop' is not stamped 'Not verified in the desktop app'", async () => {
+  const events: import("@/lib/native/web-ui-bridge").SessionEvent[] = [];
+  const h = makeHarness("m9r-s61-footer-", ["codex"], { onEvent: (event) => events.push(event) });
+  try {
+    await h.owner.start();
+    const turn = await h.owner.deliverOwnerTurn!({ handle: "codex", text: 'reply with "un-halt verified" (no desktop actions needed)', requestId: "s61-footer", intent: "work" });
+    assert.equal(turn.ok, true);
+    h.connections.get("codex")!.release();
+    await waitFor(() => events.some((event) => event.kind === "result"), "the turn's result is emitted");
+    const result = events.find((event) => event.kind === "result") as { text: string };
+    assert.doesNotMatch(result.text, /Not verified/, "no desktop tool was used, so this is a plain-text turn; user prose is not a control gate");
+  } finally { await h.cleanup(); }
+});
+
+test("6-1: '@codex @claude Codex ... Then Claude ... Then Codex ...' produces three ordered steps [codex, claude, codex]", async () => {
+  const h = makeHarness("m9r-s61-seq-", ["codex", "claude"]);
+  try {
+    const text = '@codex @claude Codex, add "Step 1 by Codex" to the open Notepad window. Then Claude, add "Step 2 by Claude". Then Codex, add "Step 3 by Codex".';
+    const wf = await h.createWorkflow({ requestId: "s61-seq", goal: text, agents: ["codex", "claude"], execution: "ordered" });
+    assert.deepEqual(wf.steps!.map((step) => step.agent), ["codex", "claude", "codex"]);
+  } finally { await h.cleanup(); }
+});
+
+test("6-1: a two-agent ordered request with no repeated naming stays two steps", async () => {
+  const h = makeHarness("m9r-s61-two-", ["codex", "claude"]);
+  try {
+    const wf = await h.createWorkflow({ requestId: "s61-two", goal: "@codex @claude Codex, compute 347 * 89 in Calculator. Then pass the result to Claude, who types it in Notepad.", agents: ["codex", "claude"], execution: "ordered" });
+    assert.deepEqual(wf.steps!.map((step) => step.agent), ["codex", "claude"]);
+  } finally { await h.cleanup(); }
 });

@@ -72,6 +72,14 @@ export function errorFingerprint(message: string): string {
   return createHash("sha256").update(normalized).digest("hex").slice(0, 8);
 }
 
+/** Splits one MCP call into time before the broker request (bridge/schema/boundary work), the broker round trips, and time after. */
+export function phaseSplit(receivedAt: string, firstRequestAt?: string, lastResponseAt?: string): { preBrokerMs?: number; brokerMs?: number; postBrokerMs?: number } {
+  const received = Date.parse(receivedAt), first = firstRequestAt ? Date.parse(firstRequestAt) : NaN, last = lastResponseAt ? Date.parse(lastResponseAt) : NaN;
+  if (!Number.isFinite(first) || !Number.isFinite(last)) return {};
+  const ended = Date.now();
+  return { preBrokerMs: Math.max(0, first - received), brokerMs: Math.max(0, last - first), postBrokerMs: Math.max(0, ended - last) };
+}
+
 /** Records only numeric sizes, validated identifiers, and fixed classification metadata. */
 export async function traceMcpCall(tool: string, args: unknown, run: () => Promise<CallToolResult>,
   log?: (line: string) => void): Promise<CallToolResult> {
@@ -114,6 +122,7 @@ export async function traceMcpCall(tool: string, args: unknown, run: () => Promi
           callId, tool, taskId: trace.taskId ?? null, receivedAt,
           firstBrokerRequestAt: trace.firstBrokerRequestAt ?? null, lastBrokerResponseAt: trace.lastBrokerResponseAt ?? null,
           respondedAt: stamp(), durationMs: milliseconds(performance.now() - tick),
+          ...phaseSplit(receivedAt, trace.firstBrokerRequestAt, trace.lastBrokerResponseAt),
           outcome: !result ? "handler-error" : result.isError ? refusalCode ? "refused" : "tool-error" : "ok",
           refusalCode: refusalCode ?? null, responseTextBytes, imageBlocks, imageBase64Bytes,
           ...(result?.isError && actionKind ? { actionKind } : {}), ...(result?.isError && targetMode ? { requestedMode: targetMode } : {}),

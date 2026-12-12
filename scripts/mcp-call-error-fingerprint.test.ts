@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { traceMcpCall } from "../src/lib/native/computer-use-latency";
+import { markMcpBrokerRequest, markMcpBrokerResponse, phaseSplit, traceMcpCall } from "../src/lib/native/computer-use-latency";
 
 // Section 3B-2: the observe tool-error rate could not be root-caused from mcp-calls.log because a failing call recorded only its
 // byte size. Two different messages of the same size are indistinguishable, and the size alone cannot name the throw site. The
@@ -37,4 +37,26 @@ test("a successful call carries no fingerprint", async () => {
   const lines: string[] = [];
   await traceMcpCall("m9r_computer_observe", {}, async () => ({ content: [{ type: "text", text: "{}" }], structuredContent: {} }), (l) => lines.push(l));
   assert.equal("errorFingerprint" in JSON.parse(lines[0]!.slice(lines[0]!.indexOf("{"))), false);
+});
+
+test("Section 6-1: a call that reached the broker records its pre-broker, broker and post-broker split (numbers only)", async () => {
+  const lines: string[] = [];
+  await traceMcpCall("m9r_computer_observe", {}, async () => {
+    await new Promise((resolve) => setTimeout(resolve, 15));
+    markMcpBrokerRequest();
+    await new Promise((resolve) => setTimeout(resolve, 15));
+    markMcpBrokerResponse();
+    await new Promise((resolve) => setTimeout(resolve, 15));
+    return { content: [{ type: "text", text: "{}" }], structuredContent: {} };
+  }, (line) => lines.push(line));
+  const record = JSON.parse(lines[0]!.slice(lines[0]!.indexOf("{"))) as { preBrokerMs: number; brokerMs: number; postBrokerMs: number };
+  assert.ok(record.preBrokerMs >= 10 && record.brokerMs >= 10 && record.postBrokerMs >= 10, JSON.stringify(record));
+});
+
+test("Section 6-1: a call that never reached the broker carries no split, and the split helper tolerates missing stamps", () => {
+  assert.deepEqual(phaseSplit(new Date().toISOString(), undefined, undefined), {});
+  const base = Date.parse("2026-12-12T00:00:00.000Z");
+  const split = phaseSplit(new Date(base).toISOString(), new Date(base + 1_300).toISOString(), new Date(base + 2_000).toISOString());
+  assert.equal(split.preBrokerMs, 1_300);
+  assert.equal(split.brokerMs, 700);
 });

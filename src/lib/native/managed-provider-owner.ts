@@ -42,7 +42,7 @@ import { terminateProcessTree } from "./process-tree-termination";
 import { isProtectedAction } from "./approval-core";
 import type { LocalStore } from "./local-store";
 import { createConnectionDispatcher } from "./connection-dispatcher";
-import { isOwnerWorkflowBranch, isOwnerWorkflowTask, orderOwnerWorkflowAgents, ownerWorkflowSteps, ownerWorkflowVisibleText, workflowEvidence, type OwnerWorkflowSynthesis } from "./owner-workflow";
+import { isOwnerWorkflowBranch, isOwnerWorkflowTask, orderOwnerWorkflowAgents, ownerWorkflowSteps, sequenceOwnerWorkflowAgents, ownerWorkflowVisibleText, workflowEvidence, type OwnerWorkflowSynthesis } from "./owner-workflow";
 
 /**
  * The desktop owner boundary. M9R creates this once per broker and owns every
@@ -874,7 +874,10 @@ export function createManagedProviderOwner(deps: ManagedProviderOwnerDeps): Mana
     let runtimeStartedMs = turnStartedMs;
     let runtimeStartedTick = turnStartedTick;
     const storedTask = deps.store.getTask?.(taskId);
-    let desktopTurn = /\b(?:desktop|background actions|foreground control|physical pointer)\b/i.test(storedTask?.goal ?? "");
+    // c6169a92 seeded this from English words in the owner's own prose ("desktop"), so "(no desktop actions needed)" got a false
+    // "Not verified" footer. A desktop turn is now one that actually called a desktop tool (set below); observe-only turns that
+    // claim completion stay covered, and a plain-text turn is indistinguishable from any other plain-text answer.
+    let desktopTurn = false;
     const createdMs = storedTask ? Date.parse(storedTask.createdAt) : Number.NaN;
     const ownerQueueTiming = queuedOwnerPromptTiming.get(taskId);
     queuedOwnerPromptTiming.delete(taskId);
@@ -1720,6 +1723,7 @@ export function createManagedProviderOwner(deps: ManagedProviderOwnerDeps): Mana
           const fallback = (reason: string) => [reason, ...claim.evidence.map((item) => `@${item.agent} — ${label(item.state)}\n${item.text}`)].join("\n\n");
           let answer: string;
           const incomplete = claim.evidence.some((item) => item.state !== "complete");
+          const synthesisTick = performance.now();
           try {
             if (!reports.length || !deps.synthesizeOwnerWorkflow) {
               synthesisOutcome = "synthesis-skipped";
@@ -1739,6 +1743,8 @@ export function createManagedProviderOwner(deps: ManagedProviderOwnerDeps): Mana
             synthesisOutcome = synthesisTimeout?.aborted ? "timeout-fallback" : "error-fallback";
             answer = fallback("The team could not prepare a combined answer. Here are the recorded findings.");
           }
+          // Numbers only (no text): lets a live run report synthesis time separately from step time.
+          process.stderr.write(`[owner-synthesis] ${JSON.stringify({ synthesisMs: Math.round(performance.now() - synthesisTick), outcome: synthesisOutcome, steps: claim.evidence.length })}\n`);
           if (!controller.signal.aborted) {
             pendingWorkflowAnswers.set(workflow.id, { lead: workflow.lead, claim: claim.claim,
               status: incomplete ? "incomplete" : "complete", text: ownerWorkflowVisibleText(answer) });
@@ -1924,7 +1930,9 @@ export function createManagedProviderOwner(deps: ManagedProviderOwnerDeps): Mana
       if (halted.value || closed || !deps.store.createOwnerWorkflow) throw new Error("The owner workflow store is unavailable.");
       await prepareOwnerWorkflows();
       if (halted.value || closed) throw new Error("The owner workflow store is closing.");
-      const branches = agents.map((agent) => {
+      // "Codex ... Then Claude ... Then Codex" is three explicit turns, not two agents.
+      const sequence = execution === "ordered" && agents.length > 1 ? sequenceOwnerWorkflowAgents(text, agents) : undefined;
+      const branches = (sequence ?? agents).map((agent) => {
         const profile = resolveProfile(agent);
         if (!profile) throw new Error("A selected team member is unavailable.");
         return { agent: profile.handle, cwd: profile.cwd };
