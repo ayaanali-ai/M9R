@@ -130,11 +130,17 @@ export function sharedBroadcastRoot(tasks: readonly Task[], taskId: string, iden
     && (task.deliveredAt || (task.delivery?.state === "sending" && task.delivery.correlation === "internal-context"
       && task.delivery.claimedAt && task.delivery.threadId === identity.sessionId))
     && task.deliveredSession === identity.sessionId && (task.targetSession ?? identity.sessionId) === identity.sessionId);
-  if (!own?.broadcastId) return undefined;
+  // An authenticated peer-handoff step that carries the workflow id (folded into the owner's step graph) resolves to the
+  // same canonical root, so plain handoffs and structured m9r_team_message share one context (Section 4-3, audit #10).
+  const peerStep = own ? undefined : tasks.find(task => task.id === taskId && task.origin === "agent_initiated" && task.ownerWorkflowId
+    && safeHandle(task.to) === safeHandle(identity.handle) && (task.approval === "approved" || task.approval === "not_needed") && !task.retiredAt
+    && task.deliveredSession === identity.sessionId && (task.targetSession ?? identity.sessionId) === identity.sessionId);
+  const groupId = own?.broadcastId ?? peerStep?.ownerWorkflowId;
+  if (!groupId) return undefined;
   // Keep the original canonical ID stable even if another recipient's older
   // task is later retired; a retired recipient cannot start new sharing.
   const roots = tasks.filter(task => task.from === "you" && task.origin === "human_typed"
-    && task.broadcastId === own.broadcastId);
+    && (task.broadcastId === groupId || task.ownerWorkflowId === groupId));
   if (!roots.some(task => safeHandle(task.to) === safeHandle(recipient)
     && (task.approval === "approved" || task.approval === "not_needed") && !task.retiredAt)) return undefined;
   const canonical = [...roots].sort((a, b) => a.seq - b.seq || Number(a.id.slice(1)) - Number(b.id.slice(1)))[0];
@@ -185,7 +191,13 @@ export function createMultiplayerRuntime(input: {
    * context key. A context is keyed by the a2a correlation taskId callers pass in (contextFor() is
    * always called with message.taskId, never the real store task id) -- for an a2a-delivered task
    * those two ids are different, so the lifecycle subscription above cannot assume they match. */
-  getTask?: (taskId: string) => { a2a?: { taskId?: string } } | undefined;
+  getTask?: (taskId: string) => { a2a?: { taskId?: string }; to?: string; ownerWorkflowId?: string } | undefined;
+  /** True once the owner workflow is settled/canceled or every one of its steps has ended. While false, one
+   * step or peer message ending must NOT terminate the workflow's shared task context (audit #10). */
+  workflowFinished?: (workflowId: string) => boolean;
+  /** Live (not yet ended) store tasks correlated to one shared context. Without a workflow the context ends
+   * only when the LAST of them ends, not when the first peer message does (audit #10). */
+  liveTasksForContext?: (contextKey: string) => number;
 }): MultiplayerRuntime {
   const now = input.now ?? Date.now;
   const roster = input.roster;
@@ -246,8 +258,12 @@ export function createMultiplayerRuntime(input: {
     return created;
   };
 
+  // Returns false when the PREVIOUS durable write for this context failed, so callers surface the real store error at the
+  // next operation instead of a hardcoded true feeding dead error branches (audit #18). The new write is always queued,
+  // so a recovered store clears the error on its own.
   const persistContext = (taskId: string, context: TaskContextStore): boolean => {
     if (!input.persistTaskContext) return true;
+    const previousFailure = contextPersistenceErrors.has(taskId);
     const prior = pendingContextWrites.get(taskId) ?? Promise.resolve();
     const snapshot = context.snapshot();
     const write = prior.catch(() => undefined).then(() => input.persistTaskContext!(snapshot)).then(() => {
@@ -256,7 +272,7 @@ export function createMultiplayerRuntime(input: {
       contextPersistenceErrors.set(taskId, error instanceof Error ? error.message : String(error));
     });
     pendingContextWrites.set(taskId, write);
-    return true;
+    return !previousFailure;
   };
 
   const contextPersistenceError = (taskId: string): string =>
@@ -266,9 +282,20 @@ export function createMultiplayerRuntime(input: {
     committed(batch) {
       for (const event of batch.events) {
         if (event.kind !== "task-ended") continue;
-        const contextKey = input.getTask?.(event.taskId)?.a2a?.taskId ?? event.taskId;
+        const ended = input.getTask?.(event.taskId);
+        const contextKey = ended?.a2a?.taskId ?? event.taskId;
         const context = contexts.get(contextKey);
         if (!context) continue;
+        // Release only the ended task's own agent's writer claims.
+        const endedAgent = ended?.to ? byHandle.get(safeHandle(ended.to)) : undefined;
+        if (endedAgent) for (const [key, writer] of writers) {
+          if (writer.taskId === contextKey && writer.holder.agentId === endedAgent.agentId && writer.inFlightStarts.length === 0) writers.delete(key);
+        }
+        // The shared context ends with its workflow, or with its canonical root task when there is no workflow; one
+        // step or a peer message ending (or pausing) never kills the context the other steps still depend on.
+        if (ended?.ownerWorkflowId) {
+          if (!input.workflowFinished?.(ended.ownerWorkflowId)) continue;
+        } else if ((input.liveTasksForContext?.(contextKey) ?? 0) > 0) continue;
         context.complete(now());
         persistContext(contextKey, context);
       }
@@ -514,7 +541,9 @@ export function createMultiplayerRuntime(input: {
 
   const writerTtl = 30_000;
   type WriterIdentity = { agentId: string; sessionId: string; expiresAt: number };
-  const writers = new Map<string, { taskId: string; planRevision: number; holder: WriterIdentity; pending: Map<string, WriterIdentity>; inFlight: number }>();
+  const writers = new Map<string, { taskId: string; planRevision: number; holder: WriterIdentity; pending: Map<string, WriterIdentity>; inFlightStarts: number[] }>();
+  /** A write whose caller never invoked finish() must not pin the writer forever (audit #18). */
+  const inFlightTtl = 120_000;
   const writerKey = (taskId: string, surfaceId: string) => `${taskId}\0${surfaceId}`;
   const interestedAgents = (context: TaskContext, surfaceId: string) => new Set(context.windowLeases
     .filter((lease) => lease.surfaceId === surfaceId && lease.expiresAt > now())
@@ -523,8 +552,9 @@ export function createMultiplayerRuntime(input: {
     const key = writerKey(taskId, surfaceId);
     const writer = writers.get(key);
     if (!writer) return undefined;
+    writer.inFlightStarts = writer.inFlightStarts.filter((startedAt) => now() - startedAt < inFlightTtl);
     const context = contexts.get(writer.taskId)?.snapshot();
-    if (writer.inFlight === 0 && (writer.holder.expiresAt <= now() || !context || context.state !== "active"
+    if (writer.inFlightStarts.length === 0 && (writer.holder.expiresAt <= now() || !context || context.state !== "active"
       || context.planRevision !== writer.planRevision || !interestedAgents(context, surfaceId).has(writer.holder.agentId))) {
       writers.delete(key);
       return undefined;
@@ -608,7 +638,7 @@ export function createMultiplayerRuntime(input: {
       const ownsWriter = writer?.holder.agentId === caller.agentId && writer.holder.sessionId === caller.sessionId;
       if (request.operation === "release") {
         if (!writer || !ownsWriter) return { ok: false, error: "Only the current writer session can release the writer." };
-        if (writer.inFlight) return { ok: false, error: "Wait for the current write to finish before releasing the writer." };
+        if (writer.inFlightStarts.length) return { ok: false, error: "Wait for the current write to finish before releasing the writer." };
         if (writer.pending.size) return { ok: false, error: "A teammate has requested the writer. Grant their request to hand it off." };
         writers.delete(key);
       } else {
@@ -616,13 +646,13 @@ export function createMultiplayerRuntime(input: {
           return { ok: false, error: "At least two joined agents must claim interest in this same observed window before using writer handoff." };
         }
         if (request.operation === "request") {
-          if (!writer) writers.set(key, { taskId: context.taskId, planRevision: context.planRevision, holder: caller, pending: new Map(), inFlight: 0 });
+          if (!writer) writers.set(key, { taskId: context.taskId, planRevision: context.planRevision, holder: caller, pending: new Map(), inFlightStarts: [] });
           else if (ownsWriter) writer.holder.expiresAt = caller.expiresAt;
           else if (writer.holder.agentId === caller.agentId) return { ok: false, error: "Another session of this agent holds the writer." };
           else writer.pending.set(caller.agentId, caller);
         } else {
           if (!writer || !ownsWriter) return { ok: false, error: "Only the current writer session can grant a handoff." };
-          if (writer.inFlight) return { ok: false, error: "Wait for the current write to finish before granting the handoff." };
+          if (writer.inFlightStarts.length) return { ok: false, error: "Wait for the current write to finish before granting the handoff." };
           const recipient = writer.pending.get(request.agentId);
           if (!recipient || !interested.has(recipient.agentId)) return { ok: false, error: "The recipient needs a live request and interest in this window." };
           writer.holder = { ...recipient, expiresAt: now() + writerTtl };
@@ -645,9 +675,15 @@ export function createMultiplayerRuntime(input: {
         const holder = writer?.holder.agentId;
         return { ok: false, error: `Shared window ${surfaceId} ${holder ? `has active writer ${holder}` : "requires an active writer"}. Use m9r_task_update writer.request and wait for the handoff before writing.` };
       }
-      writer.inFlight++;
+      const startedAt = now();
+      writer.inFlightStarts.push(startedAt);
       let finished = false;
-      return { ok: true, finish: () => { if (!finished) { finished = true; writer.inFlight--; } } };
+      return { ok: true, finish: () => {
+        if (finished) return;
+        finished = true;
+        const index = writer.inFlightStarts.indexOf(startedAt);
+        if (index !== -1) writer.inFlightStarts.splice(index, 1);
+      } };
     },
     updateTaskBoard(identity, request) {
       const sender = resolveSender(identity.handle, identity.provider);

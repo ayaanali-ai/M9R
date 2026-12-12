@@ -41,6 +41,7 @@ import { createWebAuthorityStore } from "@/lib/native/web-authority-store";
 import { createMultiplayerDispatchFence } from "@/lib/native/multiplayer-dispatch-fence";
 import { createMultiplayerInboxDelivery } from "@/lib/native/multiplayer-inbox-delivery";
 import { createMultiplayerRuntime, sharedBroadcastRoot } from "@/lib/native/multiplayer-runtime";
+import { ownerWorkflowSteps } from "@/lib/native/owner-workflow";
 import { createOwnerWorkflowSynthesis } from "@/lib/native/owner-workflow-synthesis";
 import { subscribeA2ACursorChatter } from "@/lib/native/multiplayer-cursor-chatter";
 import { formatA2aThreadText } from "@/lib/native/a2a-thread-format";
@@ -235,6 +236,17 @@ async function main(): Promise<void> {
     priorMessages: priorA2AMessages,
     lifecycleEvents: store.lifecycleEvents,
     getTask: store.getTask,
+    liveTasksForContext: (contextKey) => store.snapshot().tasks.filter((task) => task.a2a?.taskId === contextKey && !task.retiredAt
+      && !["completed", "canceled", "failed", "paused"].includes(task.receipt?.state ?? "") && !task.resultSummary).length,
+    workflowFinished: (workflowId) => {
+      const workflow = store.listOwnerWorkflows(projectRoot, "open").find((item) => item.id === workflowId);
+      if (!workflow) return true; // settled or compacted
+      return ownerWorkflowSteps(workflow).every((step) => {
+        const task = store.getTask(step.taskId);
+        return !task || task.retiredAt || ["completed", "canceled", "failed", "paused"].includes(task.receipt?.state ?? "")
+          || ["done", "failed"].includes(task.delivery?.state ?? "");
+      });
+    },
   });
   multiplayer.setDelivery(createMultiplayerInboxDelivery({
     store,

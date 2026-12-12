@@ -1929,7 +1929,8 @@ export function createManagedProviderOwner(deps: ManagedProviderOwnerDeps): Mana
         if (!profile) throw new Error("A selected team member is unavailable.");
         return { agent: profile.handle, cwd: profile.cwd };
       });
-      if (execution === "ordered") {
+      // A repeated agent (A -> B -> A) is an explicit sequence the caller already ordered; only a set of distinct agents is reordered by cues.
+      if (execution === "ordered" && new Set(branches.map((branch) => branch.agent)).size === branches.length) {
         const order = orderOwnerWorkflowAgents(text, branches.map((branch) => branch.agent));
         branches.sort((a, b) => order.indexOf(a.agent) - order.indexOf(b.agent));
       }
