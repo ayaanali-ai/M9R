@@ -8,12 +8,35 @@ This block is written and re-added by `next dev` — verify at `node_modules/nex
 
 <!-- END:nextjs-agent-rules -->
 
-# M9R build / update / install flow
+# M9R Engineering Contract (Mandatory for Claude Code & Codex)
 
-Before building, updating, or installing M9R (not the Next.js app above —
-the desktop-agent product itself), read [`BUILD_INSTALL_FLOW.md`](./BUILD_INSTALL_FLOW.md)
-in this same folder. It documents the locked, code-enforced flow (one
-build folder, one trunk branch, no dirty-tree builds, the pill always
-compiled from source, installs only from a tagged release) and is the
-canonical reference for any agent working on this repo's build/install
-scripts.
+Follow `BUILD_INSTALL_FLOW.md` for all builds, packaging, and installs. Read `HANDOFF.md` at the start of every session and update it before ending every session.
+
+## 1. Architecture Invariants (Hard Rules)
+- **One source of truth per concept:** Never add a second registry, status flag, polling timer, or fallback map that decides something another module already decides.
+- **Subtract before adding:** Bug fixes must stay small and targeted (under 250 net changed lines unless explicitly executing an approved rewrite section in `HANDOFF.md`). Never stack workarounds on top of broken code.
+- **No English regexes as safety or control gates:** Stop, pause, cancel, approve, and recipient targeting must use structured UI events or a tiny strict grammar. High-risk clicks are gated by the broker approval gate, never by loose regexes on goal prose.
+- **Never block the broker main thread:** No `execFileSync`/`spawnSync` (never `powershell.exe`), no `Atomics.wait`, and no synchronous `DatabaseSync` `busy_timeout` sleeps on the broker event loop.
+- **No one-way daemon bricks:** Every error latch, lease, or fence guard must have a proven recovery path that does NOT require restarting `m9r-web-broker.exe`.
+- **Resource & Promise hygiene:** Every `LocalStore` opened outside the broker must close in `try { ... } finally { store.close(); }`. Every async store mutation and promise must be `await`ed or explicitly `.catch()`-handled (`@typescript-eslint/no-floating-promises` must pass with 0 errors).
+
+## 2. Repo & Build Discipline
+- **One working folder, one trunk:** Work only in `C:\RunLeak\runleak` on the branch in `scripts/trunk-branch.txt`. Do NOT create new git worktrees.
+- **Ignore archived/web clutter:** Never read, edit, or copy patterns from `docs/archive/`, `launch-site/`, `diagnostics/`, or dead modules.
+- **Stop growing monoliths:** When fixing logic in a file over 1,000 lines, extract a small focused helper module rather than bloating the file further.
+
+## 3. Mandatory Fix Workflow (No Exceptions)
+1. **Reproduce first:** Write a deterministic failing test proving the exact bug across the real interacting modules (no toy 2-control UIA mocks; no mocking away the cross-module seam under test).
+2. **Fix the class, not just one trigger:** Check sibling call sites for the same wrong assumption before editing.
+3. **Never stack unverified phases:** Run `npx tsc --noEmit -p .` and targeted tests after EVERY fix. Never batch multiple features before running tests.
+4. **Never skip tests or dismiss failures as "unrelated flakes":** Reproduce every failing test in isolation and root-cause it before declaring done.
+5. **Fallback-removal rule:** Any commit removing an existing fallback, retry, or guard MUST name the original commit/bug that added it and prove why that failure mode is still covered.
+6. **Separate source status from live status:** Passing unit tests != installed acceptance. Never claim a fix is live until the installed runtime's `/health` buildId matches HEAD and the live scenario is verified.
+
+## 4. Required Completion Report (Every Task / Handoff)
+Always output these 5 items verbatim and update `HANDOFF.md`:
+1. Root cause (`file:line` and wrong assumption)
+2. Files changed + net lines added/deleted (`git diff --stat`)
+3. New regression test name + proof it failed before the fix
+4. Exact commands run + exact pass/fail/skip counts
+5. Status (`source-only` | `dev-tested` | `candidate-built` | `installed-live-verified`)

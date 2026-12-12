@@ -1,0 +1,6 @@
+docs/archive/
+engine/candidates/
+.workcache/
+launch-site/
+public/
+diagnostics/
