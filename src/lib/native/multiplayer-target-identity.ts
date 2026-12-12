@@ -72,7 +72,13 @@ export interface TargetIdentityOwner {
 
 export interface TargetIdentityRegistry {
   claim(binding: MultiplayerTargetBinding, operationId: string): TargetIdentityClaim;
-  /** Release only the active operation. Ownership remains bound to the agent. */
+  /**
+   * Release the active operation. Ownership exists only to fence CONCURRENT overlapping operations on one target,
+   * so it ends with the operation; it must never pin a shared window to one agent across unrelated turns
+   * (Section 4-1; replaces the P1-02 "persistent ownership" of 2e257c8c, whose fear -- forget() wiping ownership
+   * mid-sequence -- is still covered because overlap is fenced by the active operation, by the durable
+   * surface receipt, and by the scheduler for the whole duration of each operation).
+   */
   release(operationId: string): void;
   /** Explicitly forget a target after the caller has observed it close or be replaced. */
   forget(binding: MultiplayerTargetBinding): void;
@@ -101,7 +107,7 @@ export function targetIdentityKey(target: ComputerUseTarget): string {
     case "browser-frame":
       return `browser-frame|target=${safePart(target.targetId)}|instance=${safePart(target.browserInstanceId ?? "")}|tab=${safePart(target.tabId ?? "")}|frame=${safePart(target.frameId ?? "")}`;
     case "web-element":
-      return `web-element|target=${safePart(target.targetId)}|instance=${safePart(target.browserInstanceId ?? "")}|tab=${safePart(target.tabId ?? "")}|frame=${safePart(target.frameId ?? "")}|document=${safePart(target.documentId ?? "")}|snapshot=${safePart(target.snapshotId)}|element=${safePart(target.elementRef)}`;
+      return `web-element|target=${safePart(target.targetId)}|instance=${safePart(target.browserInstanceId ?? "")}|tab=${safePart(target.tabId ?? "")}|frame=${safePart(target.frameId ?? "")}|document=${safePart(target.documentId ?? "")}|element=${safePart(target.elementRef)}`;
   }
 }
 
@@ -196,9 +202,10 @@ export function createTargetIdentityRegistry(): TargetIdentityRegistry {
       const key = operations.get(operationId);
       if (!key) return;
       operations.delete(operationId);
-      if (active.get(key) === operationId) active.delete(key);
-      const owner = owners.get(key);
-      if (owner?.operationId === operationId) owners.set(key, { ...owner, operationId: undefined });
+      if (active.get(key) === operationId) {
+        active.delete(key);
+        owners.delete(key);
+      }
     },
     forget(binding) {
       const validated = validateStableIdentity(binding);

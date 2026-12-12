@@ -20,7 +20,7 @@ import { createInitialProviderUpdateState, normalizeProviderUpdateState, type Pr
 import { taskContextSchema, type TaskContext } from "./multiplayer-task-context";
 import { createReadOnlySqliteStateReader, createSqliteStateEngine, type SqliteStateEngine } from "./local-store-sqlite";
 import { createTaskLifecycleBus, type TaskLifecycleBus } from "./task-lifecycle-events";
-import { isOwnerWorkflowBranch, ownerWorkflowSteps, ownerWorkflowVisibleText, workflowEvidence, type OwnerWorkflow, type OwnerWorkflowStep } from "./owner-workflow";
+import { isExplicitWorkflowHandoff, isOwnerWorkflowBranch, ownerWorkflowSteps, syncOwnerWorkflowBranches, ownerWorkflowVisibleText, workflowEvidence, type OwnerWorkflow, type OwnerWorkflowStep } from "./owner-workflow";
 
 /**
  * Findings I/AD: this is the one place a native cursor/feed color is chosen for an agent handle.
@@ -84,7 +84,16 @@ function isLiveAssignment(task: Task, at: number): boolean {
     && !["completed", "failed"].includes(task.coordination?.completion ?? "");
 }
 
-function unfinishedAssignment(state: StoreState, parent: Task, at: number): string | undefined {
+/** A deferred step of a still-collecting workflow waits for its predecessors, not for an inbox deadline (audit #14). */
+const WORKFLOW_STEP_MAX_QUEUE_MS = 6 * 60 * 60_000;
+function isQueuedWorkflowStep(state: StoreState, task: Task, at: number): boolean {
+  if (!task.ownerWorkflowId || task.delivery?.state !== "deferred") return false;
+  const workflow = state.ownerWorkflows.find((item) => item.id === task.ownerWorkflowId && item.state === "collecting");
+  return Boolean(workflow && at - Date.parse(workflow.createdAt) <= WORKFLOW_STEP_MAX_QUEUE_MS
+    && ownerWorkflowSteps(workflow).some((step) => step.taskId === task.id));
+}
+
+function unfinishedAssignment(state: StoreState, parent: Task, at: number, handoffMayOverlap = false): string | undefined {
   const session = parent.targetSession ?? parent.deliveredSession ?? parent.delivery?.threadId;
   const rootIds = new Set([parent.id]);
   if (parent.broadcastId) {
@@ -92,7 +101,9 @@ function unfinishedAssignment(state: StoreState, parent: Task, at: number): stri
       if (task.broadcastId === parent.broadcastId && task.origin === "human_typed" && task.from === "you") rootIds.add(task.id);
     }
   }
-  const child = session && state.tasks.find((task) => task.origin === "agent_initiated" && !task.replyToTaskId
+  // A workflow step hands control FORWARD: the successor depends on this step, so this step
+  // may never wait on the successor it handed off to (audit #1: a cyclic wait).
+  const child = !handoffMayOverlap && session && state.tasks.find((task) => task.origin === "agent_initiated" && !task.replyToTaskId
     && task.fromSession === session && task.from === parent.to && isLiveAssignment(task, at)
     && (task.a2a ? task.a2a.kind === "delegate" && task.a2a.taskId && rootIds.has(task.a2a.taskId) : task.parentTaskId === parent.id));
   if (child) return child.id;
@@ -1709,11 +1720,15 @@ export function createLocalStore(root: string, deps: LocalStoreDeps = {}, integr
         const existing = s.mutationReceipts.find((record) => record.key === key);
         if (existing) return { claimed: false, reason: "operation-exists", record: { ...existing } };
         const regionScoped = targetKey.includes("|region=");
-        const unresolved = s.mutationReceipts.find((record) => record.surfaceId === surfaceId
-          && (record.status === "claimed" || record.status === "uncertain")
-          // Independent semantic regions may proceed concurrently. A whole-
-          // surface receipt (or the same region) still fences every overlap.
-          && (!regionScoped || !record.targetKey.includes("|region=") || record.targetKey === targetKey));
+        const desktopKind = (key: string) => key.startsWith("desktop|physical") ? "physical" : key.startsWith("desktop-window|") ? "window" : undefined;
+        const mineDesktop = desktopKind(targetKey);
+        const unresolved = s.mutationReceipts.find((record) => (record.status === "claimed" || record.status === "uncertain")
+          && (record.surfaceId === surfaceId
+            // Independent semantic regions may proceed concurrently. A whole-
+            // surface receipt (or the same region) still fences every overlap.
+            ? (!regionScoped || !record.targetKey.includes("|region=") || record.targetKey === targetKey)
+            // Whole-desktop input durably fences every window and vice versa (same rule as scopesConflict()).
+            : Boolean(mineDesktop && desktopKind(record.targetKey) && mineDesktop !== desktopKind(record.targetKey))));
         if (unresolved) return { claimed: false, reason: "surface-unresolved", record: { ...unresolved } };
         if (s.mutationReceipts.length >= MAX_MUTATION_RECEIPTS) {
           throw new MutationReceiptCapacityError();
@@ -1946,7 +1961,7 @@ export function createLocalStore(root: string, deps: LocalStoreDeps = {}, integr
           standingRuleApplies: normalizedInput.standingRuleApplies ?? (sameRoom || !!rule) }, { id, seq }, now().toISOString());
         s.tasks.push(task);
         if (inheritsOwnerLineage && parentWorkflow && task.ownerWorkflowId === parentWorkflow.id
-          && task.origin === "agent_initiated") {
+          && isExplicitWorkflowHandoff(task)) {
           parentWorkflow.steps ??= ownerWorkflowSteps(parentWorkflow);
           if (!parentWorkflow.steps.some((step) => step.taskId === task.id)) {
             // The receiving agent can already have its own queued owner-assignment
@@ -1964,6 +1979,14 @@ export function createLocalStore(root: string, deps: LocalStoreDeps = {}, integr
             });
             if (foldInto) {
               const oldTaskId = foldInto.taskId;
+              const replaced = s.tasks.find((candidate) => candidate.id === oldTaskId);
+              if (replaced) {
+                const supersededAt = now().toISOString();
+                replaced.logicalContext ??= nextLogicalTaskContext(replaced);
+                replaced.logicalContext.supersededByTaskId = task.id;
+                replaced.delivery = { ...(replaced.delivery ?? { attempts: 0 }), state: "failed", error: "Superseded by an explicit teammate handoff." };
+                recordTaskReceipt(replaced, { state: "canceled", at: supersededAt, source: "owner-broker", error: "Superseded by an explicit teammate handoff." });
+              }
               foldInto.taskId = task.id;
               foldInto.stepId = task.id;
               foldInto.kind = "peer-handoff";
@@ -1983,6 +2006,7 @@ export function createLocalStore(root: string, deps: LocalStoreDeps = {}, integr
                   && !successor.dependsOn.includes(task.id)) successor.dependsOn.push(task.id);
               }
             }
+            syncOwnerWorkflowBranches(parentWorkflow);
             // A peer handoff can arrive while the optional synthesis is running.
             // Reopen collection; a stale synthesis claim can no longer settle it.
             if (parentWorkflow.state === "synthesizing") {
@@ -2113,11 +2137,11 @@ export function createLocalStore(root: string, deps: LocalStoreDeps = {}, integr
           || task.deliveredSession !== identity.sessionId || task.retiredAt || task.resultSummary
           || ["completed", "paused", "canceled", "failed", "uncertain"].includes(task.receipt?.state ?? "")) return [];
         const offered = workflow.offered[taskId] ?? [];
-        const acknowledged = workflow.acknowledged?.[taskId] ?? [];
-        const evidence = workflowEvidence(workflow, s.tasks).filter((item) => item.state === "complete" && item.taskId !== taskId);
-        const newlyOffered = evidence.filter((item) => !offered.includes(item.taskId));
+        // Return ONLY evidence this step has never been offered; a no-op boundary read persists nothing (audit #2).
+        const newlyOffered = workflowEvidence(workflow, s.tasks)
+          .filter((item) => item.state === "complete" && item.taskId !== taskId && !offered.includes(item.taskId));
         if (newlyOffered.length) workflow.offered[taskId] = [...offered, ...newlyOffered.map((item) => item.taskId)];
-        return evidence.filter((item) => !acknowledged.includes(item.taskId));
+        return newlyOffered;
       }, (result) => result.length > 0);
     },
 
@@ -2162,6 +2186,9 @@ export function createLocalStore(root: string, deps: LocalStoreDeps = {}, integr
         if (!workflow) return undefined;
         const evidence = workflowEvidence(workflow, s.tasks);
         if (evidence.length !== ownerWorkflowSteps(workflow).length) return undefined;
+        // A completed step is only "reported" until review settles it; synthesizing earlier marks a fully
+        // successful workflow "Unverified" (audit #3).
+        if (evidence.some((item) => item.state === "reported")) return undefined;
         const claim = randomUUID();
         workflow.state = "synthesizing";
         workflow.synthesisClaim = claim;
@@ -2187,9 +2214,9 @@ export function createLocalStore(root: string, deps: LocalStoreDeps = {}, integr
         workflow.state = "canceled";
         const at = now().toISOString();
         workflow.finishedAt = at;
-        for (const { taskId } of ownerWorkflowSteps(workflow)) {
-          const task = s.tasks.find((item) => item.id === taskId);
-          if (!task || task.receipt?.state === "completed" || task.receipt?.state === "canceled") continue;
+        const stepIds = new Set(ownerWorkflowSteps(workflow).map((step) => step.taskId));
+        for (const task of s.tasks.filter((item) => stepIds.has(item.id) || item.ownerWorkflowId === workflow.id)) {
+          if (task.receipt?.state === "completed" || task.receipt?.state === "canceled" || task.receipt?.state === "failed" || task.resultSummary) continue;
           recordTaskReceipt(task, { state: "canceled", at, source: "owner-broker", error: "The owner canceled the shared request." });
           pushEvent(s, { kind: "task.canceled", taskId: task.id, handle: task.to, text: "The owner canceled the shared request." });
         }
@@ -2418,7 +2445,7 @@ export function createLocalStore(root: string, deps: LocalStoreDeps = {}, integr
           || (identity.sessionId.startsWith("m9r-owner-") && task.receipt?.history.some((event) =>
             event.sessionId === identity.sessionId && event.state === "dispatched"))
           || (task.cwd && normCwd(task.cwd) !== folder)
-          || !isFreshInboxTask(task.createdAt, now().getTime(), inboxMaxAgeMs())) return undefined;
+          || (!isFreshInboxTask(task.createdAt, now().getTime(), inboxMaxAgeMs()) && !isQueuedWorkflowStep(s, task, now().getTime()))) return undefined;
 
         const claimedAt = now().toISOString();
         task.deliveredSession = identity.sessionId;
@@ -3671,6 +3698,7 @@ export function createLocalStore(root: string, deps: LocalStoreDeps = {}, integr
         for (const task of s.tasks) {
           if (task.retiredAt || task.resultSummary || task.receipt?.state === "completed"
             || isFreshInboxTask(task.createdAt, at.getTime(), maxAgeMs)
+            || isQueuedWorkflowStep(s, task, at.getTime())
             || hasActiveDeliveredAttempt(task, at.getTime())) continue;
           // A task can sit on a non-terminal receipt (accepted/dispatched/provider_received/started)
           // forever with no agent ever calling m9r_result for it -- confirmed live on 2026-11-13, where
@@ -4194,7 +4222,7 @@ export function createLocalStore(root: string, deps: LocalStoreDeps = {}, integr
         const claimedOwnerAttempt = owner === identity.sessionId && task.deliveredSession === identity.sessionId
           && !task.retiredAt && ["approved", "not_needed"].includes(task.approval)
           && task.delivery?.threadId === identity.sessionId && task.delivery.correlation === "internal-context"
-          && task.delivery.attempts === 1 && Boolean(task.delivery.claimedAt)
+          && task.delivery.attempts >= 1 && Boolean(task.delivery.claimedAt)
           && (task.delivery.state === "sending" || task.delivery.state === "uncertain");
         if (!identity.sessionId.startsWith("web-") && ((!task.deliveredAt && !claimedOwnerAttempt) || !owner)) {
           return { ok: false, error: `Task ${id} has not been delivered to this session.` };
@@ -4246,7 +4274,9 @@ export function createLocalStore(root: string, deps: LocalStoreDeps = {}, integr
         if (s.computerOperations.some((operation) => operation.taskId === id && operation.state === "running")) {
           return { ok: false, error: `Task ${id} still has an in-flight computer action; reconcile its receipt before completion.` };
         }
-        const unfinished = report.status === "completed" ? unfinishedAssignment(s, task, now().getTime()) : undefined;
+        const inWorkflowStep = Boolean(task.ownerWorkflowId && s.ownerWorkflows.some((item) => item.id === task.ownerWorkflowId
+          && item.state === "collecting" && ownerWorkflowSteps(item).some((step) => step.taskId === task.id)));
+        const unfinished = report.status === "completed" ? unfinishedAssignment(s, task, now().getTime(), inWorkflowStep) : undefined;
         if (unfinished) {
           return { ok: false, error: `Task ${id} still depends on assignment ${unfinished}. Wait for its result or report the remaining work as incomplete.` };
         }

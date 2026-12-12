@@ -48,17 +48,18 @@ test("two agents may bind separate tabs, but a target identity cannot be silentl
   if (!duplicate.ok) assert.equal(duplicate.conflict?.existingAgentId, "codex");
 });
 
-test("the registry keeps ownership after a completed operation until the target is explicitly forgotten", () => {
+test("ownership fences only the active operation and ends cleanly when it is released (Section 4-1)", () => {
   const registry = createTargetIdentityRegistry();
-  const first = registry.claim(binding("codex"), "op-1");
-  assert.deepEqual(first, { ok: true, duplicate: false, key: targetIdentityKey(browserTarget()) });
+  assert.deepEqual(registry.claim(binding("codex"), "op-1"), { ok: true, duplicate: false, key: targetIdentityKey(browserTarget()) });
+  const concurrent = registry.claim(binding("claude"), "op-2");
+  assert.equal(concurrent.ok, false, "an overlapping operation on the same target is refused while op-1 is active");
+  if (!concurrent.ok) assert.equal(concurrent.code, "duplicate-target");
   registry.release("op-1");
-  const otherAgent = registry.claim(binding("claude"), "op-2");
-  assert.equal(otherAgent.ok, false);
-  if (!otherAgent.ok) assert.equal(otherAgent.code, "duplicate-target");
-  registry.forget(binding("codex"));
-  const afterForget = registry.claim(binding("claude"), "op-2");
-  assert.equal(afterForget.ok, true, "an explicit close/replacement forget permits a fresh agent binding");
+  assert.equal(registry.snapshot().length, 0, "nothing stays pinned to the first agent after release");
+  assert.equal(registry.claim(binding("claude"), "op-2").ok, true, "the next agent may take the same shared target after the first committed");
+  registry.release("op-2");
+  registry.forget(binding("codex")); // explicit close/replacement stays a harmless no-op
+  assert.equal(registry.snapshot().length, 0);
 });
 
 test("desktop-window bindings preserve explicit windowRef and reject a missing reference", () => {

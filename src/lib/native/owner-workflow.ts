@@ -35,6 +35,18 @@ export interface OwnerWorkflowStep {
   kind: "owner-assignment" | "peer-handoff";
 }
 
+/** branches is only a derived view of the one authoritative step graph (steps); never write it independently. */
+export function syncOwnerWorkflowBranches(workflow: OwnerWorkflow): void {
+  workflow.steps ??= ownerWorkflowSteps(workflow);
+  workflow.branches = workflow.steps.map(({ taskId, agent }) => ({ taskId, agent }));
+}
+
+/** Only a deliberate assignment (m9r_send, delegate, surface-handoff) may become/replace a workflow step; replies and status notes never do. */
+export function isExplicitWorkflowHandoff(task: Pick<Task, "origin" | "a2a" | "replyToTaskId">): boolean {
+  if (task.origin !== "agent_initiated" || task.replyToTaskId) return false;
+  return !task.a2a || task.a2a.kind === "delegate" || task.a2a.kind === "surface-handoff";
+}
+
 export function ownerWorkflowSteps(workflow: OwnerWorkflow): OwnerWorkflowStep[] {
   if (workflow.steps?.length) return workflow.steps;
   let previous: string | undefined;

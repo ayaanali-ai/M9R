@@ -284,22 +284,20 @@ test("P1-14: the same agent reconnecting with a different-case handle is not ref
   }
 });
 
-test("P1-02: ownership of a target survives a committed action instead of being forgotten after every call", async () => {
-  const root = mkdtempSync(join(tmpdir(), "m9r-ownership-persists-"));
+test("Section 4-1: agent B can mutate the same shared window right after agent A committed (no permanent lockout)", async () => {
+  const root = mkdtempSync(join(tmpdir(), "m9r-ownership-released-"));
   const fence = createMultiplayerDispatchFence({ store: createLocalStore(root) });
   const target = desktopWindowMutationTarget({ pid: 1, windowId: "w1" });
   try {
     const first = await fence.begin({ agent: "codex", provider: "codex", sessionId: "s1", operationId: "op-1", target });
     assert.equal(first.ok, true);
+    // While A's transaction is open, an overlapping operation is still fenced.
+    const overlap = await fence.begin({ agent: "claude", provider: "claude-code", sessionId: "s2", operationId: "op-overlap", target });
+    assert.equal(overlap.ok, false);
     if (first.ok && !first.duplicate) await first.transaction.commit({ status: "applied" });
-    // A different agent trying the same still-live target must be refused: forget() must not have
-    // run after the first commit and silently released the first agent's ownership.
-    const intruder = await fence.begin({ agent: "claude", provider: "claude-code", sessionId: "s2", operationId: "op-intruder", target });
-    assert.equal(intruder.ok, false);
-    // The original owner continuing its own sequence of actions on the same target must still work.
-    const second = await fence.begin({ agent: "codex", provider: "codex", sessionId: "s1", operationId: "op-2", target });
-    assert.equal(second.ok, true);
-    if (second.ok && !second.duplicate) await second.transaction.commit({ status: "applied" });
+    const next = await fence.begin({ agent: "claude", provider: "claude-code", sessionId: "s2", operationId: "op-b", target });
+    assert.equal(next.ok, true, "once A committed, B owns the next short transaction on the same window");
+    if (next.ok && !next.duplicate) await next.transaction.commit({ status: "applied" });
   } finally {
     rmSync(root, { recursive: true, force: true });
   }

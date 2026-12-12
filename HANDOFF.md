@@ -90,6 +90,12 @@ Nothing below was deleted in this pass.
 - `prototypes/aware/` (3 files; code survives on branch `prototype/aware-generator`)
 - 62 unreferenced top-level docs moved to `docs/archive/` via `git mv`.
 
+## Section 4-1 results (2026-12-12)
+- Fixed in local-store/owner-workflow/target-identity: step graph is authoritative (branches derived via syncOwnerWorkflowBranches); only explicit handoffs (m9r_send/delegate/surface-handoff) fold, and the replaced step is canceled+superseded; a workflow step may complete after handing off (#1); evidence is offered once, no-op reads persist nothing (#2); synthesis waits for review (#3); cancel covers every task with the workflow id (#15); queued future steps survive stale retirement for up to 6h (#14); retried owner tasks (attempts>=1) complete; claimMutationReceipt fences desktop|physical vs desktop-window durably; target ownership now lasts only for the active operation (replaces P1-02 persistent ownership from 2e257c8c; overlap stays fenced by active op + durable receipts); web-element key no longer embeds snapshotId. Already done before: A->B->A + pruneTasks in createOwnerWorkflow (aff1a59d), forget() in reconcileClosedWindows (b8ea9a62).
+- New test: scripts/workflow-store-invariants.test.ts (9 tests, all failed pre-fix) + rewritten ownership tests in multiplayer-target-identity/dispatch-fence tests.
+- Gates: tsc clean; lint:native 179/0; lint:floating-promises 1009/0; check:native passed 735 failed 0 skipped 0 cancelled 0 (73 s).
+- Status: source-only. Next: 4-2 (connection dispatcher actor, managed-provider-owner, mcp afterTool, owner-workflow ordering).
+
 ## Section 2 results (2026-12-11)
 ### Gate 2A: `@typescript-eslint/no-floating-promises` (hard error)
 - Config: `eslint.config.mjs` (type-aware `projectService`) over `src/**/*.ts(x)` and `scripts/m9r-*.ts` (1,010 files). Runner: `scripts/lint-floating-promises.mjs` (`npm run lint:native`). Wired into `check:native`, `check:full` (`codeCheckPlan`), `.github/workflows/ci.yml`, and Guard 3B in `scripts/build-candidate.mjs` (after `tsc`, before any compile). `BUILD_INSTALL_FLOW.md` Guard 3B updated.
