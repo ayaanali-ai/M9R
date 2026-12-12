@@ -168,6 +168,10 @@ Nothing below was deleted in this pass.
 - **Section 3 is complete.** Next: **Section 4 (Multiplayer & Owner-Workflow Coordination Rewrite: `owner-workflow.ts`, `multiplayer-runtime.ts`)**. Not started. Open items carried: slow-fail observe root cause via `errorFingerprint` after install; owner capture of real Win11 UIA trees; approval-gate routing of ambiguous high-risk clicks; Category B/C test debt.
 - Status: **source-only** (not built or installed).
 
+## Section 3 checkpoint install (2026-12-12)
+- Installed candidate `2026-12-12T07-16-00-608Z-13c1a79e` from `13c1a79e` (tag `release-20261212-sec3-stable`), buildId `9464715e...7cef0`, ZIP SHA-256 `4fe4055d...a17e3d`, `sourceDirty: false`. Owner website files were committed as `eb6718da` (page.tsx imports them); `13c1a79e` gitignores the two retained `docs/recovery/pill-*` dirs. Live: build identity verified, HTTP `POST /web/ui/*` with the key returns 403. Full receipt in the evidence ledger.
+- Status: **installed-live-verified** (build + 403). Live scenario for the restored launch approval still to run. Next: Section 4.
+
 ## Last Session Handoff
 - Model: Claude Sonnet 5.5 (`claude-sonnet-5-5`)
 - Last commit before this pass: `6d3404a9` (Section 3A-3)

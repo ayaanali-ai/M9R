@@ -57,3 +57,11 @@ Append a row for each reproduction or acceptance run. Use `pending` or `unavaila
 ## Windows handoff
 
 For each accepted candidate, record the source commit, candidate ZIP SHA-256, build ID, installed runtime identity, rollback target, and live scenario IDs. When release CI rebuilds a runtime, compare its identity against the accepted candidate and record the published ZIP hash separately. [Build and install flow](../BUILD_INSTALL_FLOW.md)
+
+## Section 3 checkpoint candidate (2026-12-12)
+- Source commit `13c1a79e6842c413776274050124325227da463c` (branch `codex/recovery-build-20261110`), tag `release-20261212-sec3-stable`. `sourceDirty: false`.
+- Candidate `engine/candidates/2026-12-12T07-16-00-608Z-13c1a79e`; ZIP SHA-256 `4fe4055d6d856825003f7d26614bd0237f1605f2947d144cad6449d73aa17e3d`; runtime buildId `9464715eb0beb93a7fd0f262e2f0b44d4d124fbf30a1e2bd0a6aa0500b27cef0`.
+- Guards 3A/3B/3C/4A all passed (build exit 0; fresh overlay compile). Earlier same-day builds at `eb6718da` were `sourceDirty: true` (ignored-only `docs/recovery/pill-*` dirs flagged by provenance) and were deleted, not installed.
+- Installed through `install-m9r.ps1 -AllowLocalCandidate -Yes`. `install-manifest.json` carries the same buildId; broker `/health` reports `runtimeIdentity.status: verified` (broker SHA-256 `b8eb887e...5b0a`); broker and pill running.
+- Live check: `POST /web/ui/work-mode` over HTTP with the broker key returned **403** (no key: 401); the owner work-mode file was unchanged. This verifies the 389325b2 fix. The restored pre-spawn launch approval (7765f0b6) is covered by `owner-work-mode.test.ts` only; no live launch-approval scenario has been run yet.
+- Status: **installed-live-verified for the HTTP 403 and build identity; launch-approval fix is source/test verified only.**
