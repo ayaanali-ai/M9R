@@ -421,3 +421,82 @@ test("setChatter republishes state with an incrementing revision each call", () 
   ui.setChatter({ provider: "claude", text: "Found it.", x: 30, y: 40 });
   assert.deepEqual(ui.snapshot().chatter, { revision: 2, provider: "claude", text: "Found it.", x: 30, y: 40 });
 });
+
+// ---- Section 3B-1 additions -----------------------------------------------------------------------------------------
+
+test("ordinary typed numbers and short values are never redacted out of the thread, but a real secret still is (Section 3B-1)", () => {
+  const { ui } = bridgeWith();
+  for (const typedText of ["20", "42", "2026", "10:30", "$1,299.00", "2026-12-12", "yes"]) {
+    ui.onActivity({ kind: "action", phase: "start", id: `t-${typedText}`, agent: "claude", provider: "claude-code", sessionId: "s1", tab: "claude", action: "type", step: "Typing", typedText });
+  }
+  ui.onActivity({ kind: "action", phase: "start", id: "secret", agent: "claude", provider: "claude-code", sessionId: "s1", tab: "claude", action: "type", step: "Typing into the password field", typedText: "Tr0ub4dor&3x" });
+  ui.onSessionEvent({ kind: "say", handle: "claude", provider: "claude-code", text: "In 2026 I found 42 items and 20 more at $1,299.00 on 2026-12-12 at 10:30; the password Tr0ub4dor&3x was entered" });
+  const said = ui.snapshot().thread.filter((e) => e.kind === "say" && e.agent === "claude").pop()!;
+  assert.match(said.text, /In 2026 I found 42 items and 20 more at \$1,299\.00 on 2026-12-12 at 10:30/, said.text);
+  assert.doesNotMatch(said.text, /Tr0ub4dor/);
+});
+
+test("an unknown @handle alongside a real recipient does not abort the whole message (Section 3B-1)", async () => {
+  const { ui, sessions } = bridgeWith(["claude", "codex"]);
+  const ownerTurns: string[] = [];
+  // The production owner implements deliverOwnerTurn; the unknown-handle abort only applies on that path.
+  sessions.port.deliverOwnerTurn = async (input) => { ownerTurns.push(input.handle); return { ok: true, mode: "started", taskId: "T1" }; };
+  ui.handleExtensionMessage({ type: "ui-command", text: "@codex please review the patch @sarah wrote, and check @openai's docs", context: {} });
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.deepEqual(ownerTurns, ["codex"], "the valid recipient still receives the work");
+  assert.ok(ui.snapshot().thread.some((e) => e.kind === "system" && /no agent called @sarah/.test(e.text)), "the owner is told @sarah is not an agent");
+  ui.handleExtensionMessage({ type: "ui-command", text: "@sarah hello", context: {} });
+  ui.handleExtensionMessage({ type: "ui-command", text: "@codex @missing open Calculator", context: {} });
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.deepEqual(ownerTurns, ["codex"], "a message addressed ONLY to an unknown handle, or with an unknown name in its opening roster, is still not delivered");
+});
+
+test("buffered streaming text is flushed, not dropped, when the agent's state changes to working (Section 3B-1)", () => {
+  const { ui } = bridgeWith();
+  ui.onSessionEvent({ kind: "say", handle: "claude", provider: "claude-code", text: "Half a sen", delta: true, runId: "r1" } as never);
+  ui.onSessionEvent({ kind: "state", handle: "claude", provider: "claude-code", status: "working" } as never);
+  const texts = ui.snapshot().thread.filter((e) => e.kind === "say" && e.agent === "claude").map((e) => e.text);
+  assert.ok(texts.some((text) => text.includes("Half a sen")), `the buffered fragment survived: ${JSON.stringify(texts)}`);
+});
+
+test("closing the bridge cancels pending streaming-flush timers (Section 3B-1)", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const { ui, advance } = bridgeWith();
+  ui.onSessionEvent({ kind: "say", handle: "claude", provider: "claude-code", text: "partial", delta: true, runId: "r1" } as never);
+  const before = ui.snapshot().thread.length;
+  advance(60_000); // the idle-flush condition is now true, so a timer that survives close() WOULD publish
+  ui.close();
+  t.mock.timers.tick(60_000);
+  assert.equal(ui.snapshot().thread.length, before, "no flush fired after close()");
+});
+
+test("a command whose delivery failed can be retried with the same request id (Section 3B-1)", async () => {
+  const { ui, sessions } = bridgeWith(["claude"]);
+  let attempts = 0;
+  const original = sessions.port.deliver;
+  sessions.port.deliver = (handle, text, taskId, broadcastId) => {
+    attempts += 1;
+    return attempts === 1 ? { ok: false, error: "provider not ready yet" } : original(handle, text, taskId, broadcastId);
+  };
+  ui.handleExtensionMessage({ type: "ui-command", text: "@claude summarise this", requestId: "retry-1", context: {} });
+  await new Promise((resolve) => setImmediate(resolve));
+  ui.handleExtensionMessage({ type: "ui-command", text: "@claude summarise this", requestId: "retry-1", context: {} });
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(attempts, 2, "the retry was not swallowed by the 30-minute duplicate-request window");
+  assert.equal(sessions.delivered.length, 1);
+});
+
+test("stop phrasing and task-id cancel are classified correctly, and a steer with nothing to steer is just work (Section 3B-1 guard)", async () => {
+  assert.equal(isStopCommand("Can you stop"), true);
+  assert.equal(isStopCommand("could you please stop"), true);
+  assert.equal(isStopCommand("stop the video and read the comments"), false, "an instruction that merely uses the word is not an emergency stop");
+  const { ui, sessions } = bridgeWith(["codex"]);
+  const turns: Array<{ intent: string; text: string }> = [];
+  sessions.port.deliverOwnerTurn = async (input) => { turns.push({ intent: input.intent, text: input.text }); return { ok: true, mode: "started", taskId: "T1" }; };
+  sessions.port.cancelOwnerTurn = (handle, taskId) => ({ ok: false, taskIds: taskId ? [taskId] : [] });
+  ui.handleExtensionMessage({ type: "ui-command", text: "@codex cancel T733", context: {} });
+  assert.ok(ui.snapshot().thread.some((e) => e.kind === "system" && /no active or paused owner work matching T733/.test(e.text)), "an unmatched cancel is reported, not silently dropped");
+  ui.handleExtensionMessage({ type: "ui-command", text: "@codex actually use the other window", context: {} });
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.deepEqual(turns.map((turn) => turn.intent), ["steer"], "the bridge asks for a steer; the owner degrades it to new work when nothing is active (see managed-provider-owner-queue)");
+});

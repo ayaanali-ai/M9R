@@ -93,8 +93,8 @@ function inferSystem(text: string): UniversalIntentContract["entities"] {
   // brightness movement ("turn up/down", "louder", "quieter", "raise", "lower").
   const systemAction = /\b(?:mute|silence)\b/.test(lower) ? "mute"
     : /\bunmute\b/.test(lower) ? "unmute"
-      : /\b(?:increase|raise|turn\s+up|louder)\b/.test(lower) ? "increase"
-        : /\b(?:decrease|lower|turn\s+down|quieter)\b/.test(lower) ? "decrease"
+      : /\b(?:increase|raise|louder)\b|\bturn\s+(?:\w+\s+){0,3}up\b|\b(?:volume|brightness|audio|sound)\s+up\b/.test(lower) ? "increase"
+        : /\b(?:decrease|lower|quieter)\b|\bturn\s+(?:\w+\s+){0,3}down\b|\b(?:volume|brightness|audio|sound)\s+down\b/.test(lower) ? "decrease"
           : /\b(?:set|change)\b/.test(lower) ? "set"
             : /\b(?:play|pause)\b/.test(lower) ? "play_pause"
               : /\bnext\b/.test(lower) ? "next" : /\b(?:previous|back)\b/.test(lower) ? "previous" : "get";
@@ -172,6 +172,8 @@ export function resolveUniversalIntent(rawText: string, hint?: IntentObservation
   // either an explicit navigation verb (go to/navigate to/visit/open) OR a bare domain-like
   // token on its own (someone just pasting a URL). localhost/IP:port targets have no TLD at
   // all and are matched separately.
+  // A web address is not an application name ("Open example.com" must not try to launch an app called example.com).
+  if (entities.app && (DOMAIN_LIKE.test(entities.app) || LOCAL_HOST_LIKE.test(entities.app) || /^https?:\/\//i.test(entities.app))) delete entities.app;
   const navigationVerbPresent = /\b(?:go\s+to|navigate\s+to|visit|open)\b/i.test(normalizedText);
   const navigationTargetPresent = DOMAIN_LIKE.test(normalizedText) || LOCAL_HOST_LIKE.test(normalizedText)
     || /\b(?:https?:\/\/|www\.|site|website|page)\b/i.test(normalizedText);

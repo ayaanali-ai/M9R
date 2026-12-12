@@ -79,3 +79,23 @@ test("sign-in and cookie-consent are not false-positive commit actions (P0-10)",
   assert.match(observedCommitPolicyError(ownerGoal, "Sign the contract") ?? "", /did not explicitly request/);
   assert.match(observedCommitPolicyError(ownerGoal, "Accept and continue") ?? "", /did not explicitly request/);
 });
+
+test("a wire-transfer control is recognized as a commit action and needs an explicit wire request (Section 3B-1)", () => {
+  assert.ok(observedCommitPolicyError("Read the invoice", "Wire funds"), "a bare Wire control was not in any commit group, so any goal 'authorized' it");
+  assert.ok(observedCommitPolicyError("Open it, don't wire anything", "Wire funds"));
+  assert.equal(observedCommitPolicyError("Wire $500 to Sam", "Wire funds"), undefined);
+});
+
+test("a commit word used as a NOUN in the goal does not authorize clicking the matching control (Section 3B-1)", () => {
+  for (const [goal, label] of [
+    ["Look at the transfer page", "Transfer"], ["Check the order history", "Place order"], ["Read the checkout page", "Checkout"],
+    ["Open the deploy log", "Deploy"], ["Review the merge request", "Merge"], ["Summarize the approval status", "Approve"],
+    ["Read the submit form instructions", "Submit"], ["Open the payment page", "Pay now"],
+  ] as const) {
+    assert.ok(observedCommitPolicyError(goal, label), `"${goal}" must not authorize "${label}"`);
+  }
+  // A real instruction still authorizes the same controls.
+  assert.equal(observedCommitPolicyError("Transfer $20 to savings", "Transfer"), undefined);
+  assert.equal(observedCommitPolicyError("Click the submit button", "Submit"), undefined);
+  assert.equal(observedCommitPolicyError("Approve the invoice", "Approve"), undefined);
+});

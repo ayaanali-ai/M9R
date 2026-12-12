@@ -357,7 +357,7 @@ export function parseOwnerControl(text: string, known: readonly string[]): Owner
 export function parseMentions(text: string): string[] {
   const stripped = text.replace(/```[\s\S]*?```/g, (m) => " ".repeat(m.length)).replace(/`[^`\n]*`/g, (m) => " ".repeat(m.length));
   const out: string[] = [];
-  for (const match of stripped.matchAll(/(^|[\s(,;:])@([A-Za-z][A-Za-z0-9_-]{0,39})(?=$|[\s,;:!?)]|\.(?=$|\s))/g)) {
+  for (const match of stripped.matchAll(/(^|[\s(,;:*\u201C\u2018>])@([A-Za-z][A-Za-z0-9_-]{0,39})(?=$|[\s,;:!?)*\u201D\u2019\u2014\u2013]|\.(?=$|\s))/g)) {
     const handle = match[2].toLowerCase();
     if (!out.includes(handle)) out.push(handle);
   }
@@ -528,6 +528,17 @@ export function createWebUiBridge(options: { ownerWorkMode?: () => OwnerWorkMode
   let coalescedStates = 0;
   let lastDeliveredFingerprint: string | null = null;
 
+  /** Only a value that could plausibly be a credential is remembered for global redaction. Remembering an ordinary
+   * number or short word ("20", "2026", "$1,299.00") and replacing it everywhere turned "In 2026" into "In [redacted]26". */
+  function looksLikeTypedSecret(value: string): boolean {
+    const v = value.trim();
+    if (v.length < 6) return false;
+    if (/^[\p{L}][\p{L} ]{0,30}$/u.test(v)) return false;          // ordinary words
+    if (v.split(/\s+/).length > 3) return false;                      // prose, not a credential
+    if (!/\p{L}/u.test(v)) return v.replace(/\D/g, "").length >= 12; // numbers/dates: only card- or account-length digit runs
+    return true;
+  }
+
   function redact(text: string): string {
     let safe = redactSecrets(text);
     const values = [...(sessions?.secrets() ?? []).filter((s) => s.length >= 6)];
@@ -536,7 +547,7 @@ export function createWebUiBridge(options: { ownerWorkMode?: () => OwnerWorkMode
       typedValues.set(key, alive);
       values.push(...alive.map((v) => v.value));
     }
-    for (const value of values.filter((v) => v.length >= 2).sort((a, b) => b.length - a.length)) {
+    for (const value of values.filter((v) => v.length >= 6).sort((a, b) => b.length - a.length)) {
       safe = safe.split(value).join("[redacted]");
     }
     return safe;
@@ -711,7 +722,7 @@ export function createWebUiBridge(options: { ownerWorkMode?: () => OwnerWorkMode
         blocked.delete(activity.agent);
         if (activity.phase === "start") {
           // Ordinary words (a search term) are not secrets; blanking them would garble the whole thread.
-          if (activity.typedText && !/^[\p{L}][\p{L} ]{0,30}$/u.test(activity.typedText)) {
+          if (activity.typedText && looksLikeTypedSecret(activity.typedText)) {
             const list = typedValues.get(activity.sessionId) ?? [];
             list.push({ value: activity.typedText, expiresAt: now() + 10 * 60_000 });
             while (list.length > 32) list.shift();
@@ -905,7 +916,9 @@ export function createWebUiBridge(options: { ownerWorkMode?: () => OwnerWorkMode
         return;
       case "state":
         if (event.status === "starting" || event.status === "working") {
-          for (const [key, pending] of liveSay) if (key === event.handle || key.startsWith(`${event.handle}\0`)) {
+          // A new turn starts: publish whatever was buffered (it is the previous turn's text) before dropping the buffer.
+          for (const [key, pending] of [...liveSay]) if (key === event.handle || key.startsWith(`${event.handle}\0`)) {
+            if (pending.raw.trim()) flushLiveSay(key);
             if (pending.flushTimer) clearTimeout(pending.flushTimer);
             liveSay.delete(key);
           }
@@ -1048,7 +1061,14 @@ export function createWebUiBridge(options: { ownerWorkMode?: () => OwnerWorkMode
     for (const handle of unknown) {
       system(`There is no agent called @${handle} here. ${known.length ? `You can talk to ${known.map((h) => `@${h}`).join(", ")}.` : "No agents are set up."} Add more in agents.json in your M9R folder.`);
     }
-    if (targets.length === 0 || (unknown.length > 0 && sessions?.deliverOwnerTurn)) {
+    // An unknown @name (a person, a product, "@openai") is only a reason to stop when it is ALL the owner addressed. With a
+    // real recipient present the message still goes out, and the owner is told which name is not an agent here.
+    // A name inside the roster the message OPENS with ("@codex @missing do X") is an addressing mistake and still stops;
+    // a name used in the body ("review the patch @sarah wrote") is just prose.
+    const openingRoster = new Set(parseMentions(/^\s*(?:@[A-Za-z0-9_.-]+[\s,]+)+/.exec(message.text)?.[0] ?? ""));
+    const addressedKnown = mentioned.some((handle) => known.includes(handle) || handle === "all");
+    const rosterMistake = unknown.some((handle) => openingRoster.has(handle));
+    if (targets.length === 0 || (unknown.length > 0 && sessions?.deliverOwnerTurn && (!addressedKnown || rosterMistake))) {
       if (unknown.length === 0) system(`Who is this for? Start with ${known.map((h) => `@${h}`).join(" or ") || "an agent name"}.`);
       return;
     }
@@ -1086,13 +1106,20 @@ export function createWebUiBridge(options: { ownerWorkMode?: () => OwnerWorkMode
     if (!sessions?.deliverOwnerTurn || intent === "work" || intent === "steer") broker?.noteOwnerUrls?.(message.text);
     if (everyone) system(`Sent to ${targets.join(", ")}`);
     const requestId = message.requestId ?? newId();
+    // If EVERY delivery fails the owner will retry with the same request id; do not let the duplicate window swallow it.
+    // (A partial failure keeps the id, so the targets that did receive it are not sent the message twice.)
+    let failedDeliveries = 0;
+    const deliveryFailed = (): void => {
+      failedDeliveries += 1;
+      if (message.requestId && failedDeliveries >= targets.length) seenCommandIds.delete(message.requestId);
+    };
     const execution = intent === "work" && targets.length > 1 ? ownerWorkflowExecution(message.text, targets) : undefined;
     if (execution && sessions?.deliverOwnerWorkflow) {
       void sessions.deliverOwnerWorkflow({
         agents: targets,
         text: composeAgentMessage(message.text, message.context, targets, targets[0]!, known),
         requestId, execution,
-      }).catch(() => system("M9R could not start the shared work."));
+      }).catch(() => { if (message.requestId) seenCommandIds.delete(message.requestId); system("M9R could not start the shared work."); });
       return;
     }
     // Recipient selection controls delivery. Shared-work intent needs its own
@@ -1103,19 +1130,19 @@ export function createWebUiBridge(options: { ownerWorkMode?: () => OwnerWorkMode
       if (sessions?.deliverOwnerTurn) {
         void Promise.resolve(sessions.deliverOwnerTurn({ handle, text, intent, requestId, broadcastId,
           ...(broadcastId ? { broadcastRecipients: targets } : {}), ...(exactSteer ? { expectedTaskId: exactSteer[2]!.toUpperCase() } : {}) })).then((outcome) => {
-          if (!outcome.ok) system(`Couldn't reach @${handle}: ${outcome.error}`, handle);
+          if (!outcome.ok) { deliveryFailed(); system(`Couldn't reach @${handle}: ${outcome.error}`, handle); }
           else if (outcome.mode === "queued") system(outcome.taskId
             ? `Queued work item ${outcome.taskId} for @${handle}.`
             : `@${handle} will answer this message after the current turn.`, handle);
           else if (outcome.mode === "redirecting") system(`Recorded the change as ${outcome.taskId}. @${handle}'s current turn is stopping before the change starts.`, handle);
-        });
+        }).catch(() => { deliveryFailed(); system(`Couldn't reach @${handle}.`, handle); });
         continue;
       }
       void Promise.resolve(sessions!.deliver(handle, text, undefined, broadcastId)).then((result) => {
-        if (!result.ok) system(`Couldn't reach @${handle}: ${result.error}`, handle);
+        if (!result.ok) { deliveryFailed(); system(`Couldn't reach @${handle}: ${result.error}`, handle); }
         else if (result.mode === "interrupted") system(`Interrupted @${handle} with your new message.`, handle);
         else if (result.mode === "restarted-worker") system(`Stopped @${handle}'s current run and started again with your new message.`, handle);
-      });
+      }).catch(() => { deliveryFailed(); system(`Couldn't reach @${handle}.`, handle); });
     }
   }
 
@@ -1236,6 +1263,8 @@ export function createWebUiBridge(options: { ownerWorkMode?: () => OwnerWorkMode
     close() {
       if (timer) clearTimeout(timer);
       if (statePushTimer) clearTimeout(statePushTimer);
+      for (const pending of liveSay.values()) if (pending.flushTimer) clearTimeout(pending.flushTimer);
+      liveSay.clear();
       timer = null; statePushTimer = null; sink = null; lastDeliveredFingerprint = null; stateSubscribers.clear();
     },
   };

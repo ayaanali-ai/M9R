@@ -29,6 +29,7 @@ const COMMIT_VERB_GROUPS: readonly CommitVerbGroup[] = [
   // "Sign in" / "sign up" / "sign out" are authentication, not committing external state.
   { id: "sign", pattern: /\bsign\b(?!\s*(?:in|up|out)\b)/i },
   { id: "transfer", pattern: /\btransfer\b/i },
+  { id: "wire", pattern: /\bwire\b/i },
   { id: "checkout", pattern: /\bcheck\s*-?\s*out\b/i },
   { id: "deploy", pattern: /\bdeploy\b/i },
   { id: "merge", pattern: /\bmerge\b/i },
@@ -37,6 +38,10 @@ const COMMIT_VERB_GROUPS: readonly CommitVerbGroup[] = [
 
 const NEGATION_WORD = /\b(?:do\s+not|don't|never|without|avoid|not)\b/i;
 
+/** "the transfer page", "order history", "merge request": the commit word is the first half of a noun phrase the owner
+ * is asking us to LOOK at, not an instruction to perform it. "Click the submit button" is deliberately absent. */
+const NOUN_COMPOUND_FOLLOWER = /^\s+(?:page|pages|history|form|forms|screen|tab|status|receipt|receipts|confirmation|number|numbers|fee|fees|limit|limits|details|detail|summary|statement|statements|policy|policies|log|logs|list|request|requests|queue|section|menu|link|links|instructions?|approval|settings?|amount|id|date|dates|report|reports|record|records|stub|stubs)\b/i;
+
 function hasPositiveCommitIntent(goal: string, pattern: RegExp): boolean {
   // Scan clause by clause (a clause is a sentence, delimited by . ! ? ; or a newline).
   // A negation anywhere earlier in the SAME clause hard-blocks that clause's match --
@@ -44,11 +49,13 @@ function hasPositiveCommitIntent(goal: string, pattern: RegExp): boolean {
   // matter what the page asks for" still blocks "submit" however far into the clause
   // the verb appears. A clause boundary (new sentence) always resets negation scope.
   for (const clause of goal.split(/[.!?;\n]+/)) {
-    const match = pattern.exec(clause);
-    if (!match || match.index === undefined) continue;
-    const prefix = clause.slice(0, match.index);
-    if (NEGATION_WORD.test(prefix)) continue;
-    return true;
+    // Every occurrence is considered: an earlier noun-use ("the transfer page") must not hide a later real instruction.
+    for (const match of clause.matchAll(new RegExp(pattern.source, pattern.flags.includes("g") ? pattern.flags : `${pattern.flags}g`))) {
+      if (match.index === undefined) continue;
+      if (NEGATION_WORD.test(clause.slice(0, match.index))) continue;
+      if (NOUN_COMPOUND_FOLLOWER.test(clause.slice(match.index + match[0].length))) continue;
+      return true;
+    }
   }
   return false;
 }

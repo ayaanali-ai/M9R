@@ -52,3 +52,15 @@ test("noSubmit negation scans the whole clause and does not leak across sentence
   const realSubmit = resolveUniversalIntent("Fill out the form and submit it.");
   assert.equal(realSubmit.constraints.allowSubmit, true);
 });
+
+test("navigation commits, system actions and app names stay accurate for the spec's edge phrases (Section 3B-1)", () => {
+  for (const text of ["Open example.com", "Go to x.com", "Go to localhost:3000", "Open example.xyz", "Go to 127.0.0.1:8080"]) {
+    assert.equal(resolveUniversalIntent(text).constraints.allowNavigationCommit, true, text);
+  }
+  const scrolled = resolveUniversalIntent("Scroll up and mute speaker").entities;
+  assert.deepEqual([scrolled.systemControl, scrolled.systemAction], ["output_audio", "mute"]);
+  assert.equal(resolveUniversalIntent("Look at social media").entities.systemControl, undefined);
+  assert.equal(resolveUniversalIntent("Turn the volume up").entities.systemAction, "increase");
+  assert.equal(resolveUniversalIntent("Turn the volume down").entities.systemAction, "decrease");
+  assert.equal(resolveUniversalIntent("Open example.com").entities.app, undefined, "a web address is not an application name");
+});

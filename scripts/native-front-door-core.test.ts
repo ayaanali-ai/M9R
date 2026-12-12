@@ -177,3 +177,18 @@ test("the sent acknowledgement tells the sender not to do the work itself", () =
   assert.match(ack, /do not do that work yourself/i);
   assert.match(ack, /tell the user it was sent to @codex/);
 });
+
+test("a 39-character alias (the longest ALIAS_PATTERN allows) can actually be mentioned (Section 3B-1)", () => {
+  const longest = `a${"b".repeat(37)}c`;
+  assert.equal(longest.length, 39);
+  assert.deepEqual(findEndpointMentions(`hello @${longest} please`, { aliases: [longest] }), [longest]);
+});
+
+test("mentions are recognized across comma, Markdown emphasis and smart-quote boundaries (Section 3B-1)", () => {
+  for (const prompt of ["ask,@codex to look", "ask *@codex* to look", "ask _@codex_ to look", "ask “@codex” to look", "ask ‘@codex’ to look", "ask (@codex), then stop", "ask @codex— now"]) {
+    assert.deepEqual(findEndpointMentions(prompt, { aliases: ["codex"] }), ["codex"], prompt);
+  }
+  for (const prompt of ["mail a@codex.com", "see @codex/file.ts", "open @codex.js", "x@codex"]) {
+    assert.deepEqual(findEndpointMentions(prompt, { aliases: ["codex"] }), [], prompt);
+  }
+});

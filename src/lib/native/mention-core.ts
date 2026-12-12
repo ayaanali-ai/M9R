@@ -31,7 +31,10 @@ export function findEndpointMentions(prompt: string, options: MentionOptions): s
   const text = stripCode(prompt);
   // Preceded by start or a separator (so `a@b.com` and `x@codex` never match); followed by end, whitespace or trailing
   // punctuation (so `@codex.` matches but `@codex/file.ts` and `@codex.js` do not).
-  const re = /(^|[\s(\["'])@([A-Za-z0-9][A-Za-z0-9-]{0,37})(?=$|[\s,:;!?)\]"']|\.(?=$|\s))/g;
+  // A mention may sit after whitespace, an opening bracket/quote, a comma, or Markdown emphasis, and may be followed by
+  // whitespace, closing punctuation/quotes (straight or smart), emphasis, or a dash. The length bound is the alias
+  // pattern's own: 1 leading + up to 37 middle + 1 trailing = 39 characters, so the body here allows 38 after the first.
+  const re = /(^|[\s(\["'\u201C\u2018,*_>])@([A-Za-z0-9][A-Za-z0-9-]{0,38})(?=$|[\s,:;!?)\]"'\u201D\u2019*_\u2014\u2013]|\.(?=$|\s))/g;
   const found: string[] = [];
   for (let m = re.exec(text); m; m = re.exec(text)) {
     const token = m[2].toLowerCase();
