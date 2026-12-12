@@ -64,23 +64,65 @@ export function ownerWorkflowSteps(workflow: OwnerWorkflow): OwnerWorkflowStep[]
   });
 }
 
-/** Infer collaboration from shared resources, dependencies, and agent assignments, not recipient count. */
-export function ownerWorkflowExecution(text: string, agents: readonly string[] = []): OwnerWorkflow["execution"] {
-  const clauses = text.replace(/[’]/g, "'").toLowerCase();
-  if (/\b(?:answer|reply|report|work) separately\b|\b(?:do not|don't|without) (?:collaborate|coordinate|consult|contact|share with)\b/.test(clauses)) return undefined;
-  const mentions = agents.map((agent) => {
+/** Blank out leading "@a @b," addressing so it neither counts as a mention order nor as text between agents. */
+function withoutLeadingMentions(text: string): string {
+  return text.replace(/^\s*(?:@[\w.-]+[\s,;:]*)+/, (lead) => " ".repeat(lead.length));
+}
+
+function agentPositions(clauses: string, agents: readonly string[]): { agent: string; index: number }[] {
+  return agents.map((agent) => {
     const normalized = agent.replace(/^@/, "").trim().toLowerCase();
     const escaped = normalized.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
     const match = escaped ? new RegExp(`(?:^|[^\\w])@?${escaped}(?=$|[^\\w])`).exec(clauses) : null;
     const tokenOffset = match?.[0].toLowerCase().lastIndexOf(normalized) ?? -1;
     return match && tokenOffset >= 0 ? { agent: normalized, index: match.index + tokenOffset } : undefined;
-  }).filter((entry): entry is { agent: string; index: number } => Boolean(entry))
-    .sort((a, b) => a.index - b.index);
+  }).filter((entry): entry is { agent: string; index: number } => Boolean(entry)).sort((a, b) => a.index - b.index);
+}
+
+/**
+ * Run order for an ordered workflow. First mention wins by default, but explicit cues override it:
+ * "OpenCode should go after Codex", "after Codex finishes, OpenCode ...", "Codex goes before OpenCode".
+ * Leading "@a @b," addressing never decides the order.
+ */
+export function orderOwnerWorkflowAgents(text: string, agents: readonly string[]): string[] {
+  const clauses = withoutLeadingMentions(text.replace(/[’]/g, "'").toLowerCase());
+  const unique = [...new Set(agents)];
+  const names = unique.map((agent) => agent.replace(/^@/, "").toLowerCase());
+  const positions = new Map(agentPositions(clauses, unique).map((entry) => [entry.agent, entry.index]));
+  let order = [...names].sort((a, b) => (positions.get(a) ?? Infinity) - (positions.get(b) ?? Infinity));
+  const constraints: Array<[before: string, after: string]> = [];
+  const token = "@?([\\w.-]+)";
+  for (const m of clauses.matchAll(new RegExp(`${token}\\s+(?:should\\s+|will\\s+|must\\s+)?(?:go|goes|run|runs|start|starts|work|works|act|acts|do|does)?\\s*(?:only\\s+)?after\\s+@?([\\w.-]+)`, "g"))) constraints.push([m[2]!, m[1]!]);
+  for (const m of clauses.matchAll(new RegExp(`${token}\\s+(?:should\\s+)?(?:go|goes|run|runs|start|starts|work|works)?\\s*before\\s+@?([\\w.-]+)`, "g"))) constraints.push([m[1]!, m[2]!]);
+  for (const m of clauses.matchAll(new RegExp(`\\bafter\\s+@?([\\w.-]+)(?:\\s+(?:finishes|is done|completes|has finished))?\\s*[,;:]\\s*@?([\\w.-]+)`, "g"))) constraints.push([m[1]!, m[2]!]);
+  for (let pass = 0; pass < names.length * names.length; pass++) {
+    let moved = false;
+    for (const [before, after] of constraints) {
+      const b = order.indexOf(before), a = order.indexOf(after);
+      if (b === -1 || a === -1 || b === a || b < a) continue;
+      order = order.filter((name) => name !== after);
+      order.splice(order.indexOf(before) + 1, 0, after);
+      moved = true;
+    }
+    if (!moved) break;
+  }
+  return order.map((name) => unique.find((agent) => agent.replace(/^@/, "").toLowerCase() === name)!);
+}
+
+/** Infer collaboration from shared resources, dependencies, and agent assignments, not recipient count. */
+export function ownerWorkflowExecution(text: string, agents: readonly string[] = []): OwnerWorkflow["execution"] {
+  const clauses = withoutLeadingMentions(text.replace(/[’]/g, "'").toLowerCase());
+  if (/\b(?:answer|reply|report|work) separately\b|\b(?:do not|don't|without) (?:collaborate|coordinate|consult|contact|share with)\b/.test(clauses)) return undefined;
+  const mentions = agentPositions(clauses, agents);
   const betweenAgents = mentions.length > 1 ? clauses.slice(mentions[0]!.index, mentions[1]!.index) : "";
   const hasAction = /\b(?:calculate|compute|open|launch|read|write|edit|append|type|update|add|change|fill|review|solve|research|investigate|verify|check|create|prepare|save|send|hand off|pass|share)\b/.test(clauses);
   const dependency = /\b(?:after|once|when|before|until|then|next|following|wait for|take turns|one at a time|in turn|hand off|hand over|pass (?:it|that|the result) to|tell)\b/;
   if (/\b(?:take turns|one at a time|in turn|wait (?:for|until)|after [^.!?;]{1,120}\b(?:finishes|completes|tells you|is done)|once [^.!?;]{1,120}\b(?:finishes|completes|is done))\b/.test(clauses)
     || (mentions.length > 1 && hasAction && dependency.test(betweenAgents))
+    // Plain ordering cues need no action verb: "OpenCode should go after Codex", "Codex first, then OpenCode".
+    || (mentions.length > 1 && /\b(?:go|goes|run|runs|start|starts|work|works|act|acts)\s+(?:only\s+)?(?:after|before)\b|\bafter\s+@?[\w.-]+\s*(?:finishes|is done|completes)?\s*[,;:]/.test(clauses))
+    // "Codex do X and OpenCode do Y with the result": the second agent consumes the first's output.
+    || (mentions.length > 1 && /\bwith\s+(?:the|its|their|that|this)\s+(?:result|output|findings|answer|number|value)s?\b/.test(clauses))
     || /\b(?:the same|a shared|the shared)\s+(?:open\s+)?(?:note|document|file|sheet|window|tab|canvas|editor|presentation|spreadsheet|workspace|report|plan|diagram|deck)\b/.test(clauses)
       && /\b(?:write|edit|append|type|update|add|change|fill|review|save|present)\b/.test(clauses)) return "ordered";
   if (/\b(?:work|research|investigate|build|write|prepare|review|solve) together\b|\b(?:collaborate|coordinate) (?:with|on|to)\b|\b(?:combine|reconcile|merge) (?:your|the|both) (?:findings|results|reports|answers|work)\b|\bshared (?:task|demo|deliverable|result)\b/.test(clauses)) return "parallel";
