@@ -2017,8 +2017,12 @@ export function createLocalStore(root: string, deps: LocalStoreDeps = {}, integr
         const members = input.branches.map(({ agent }) => normalizeHandle(agent));
         const requestFingerprint = createHash("sha256").update(JSON.stringify({ goal, lead: input.lead, execution: input.execution, members })).digest("hex");
         if (goal.length > MAX_GOAL_CHARS) throw new Error("The shared request is too long to pass intact to the assigned agents.");
+        // An agent may legitimately appear in more than one step of the same ordered
+        // workflow (A->B->A: hand off, then hand back to finish). Only the member COUNT
+        // bounds are enforced here; idempotencyKey below is made unique per branch INDEX,
+        // not per agent, so a repeated agent's steps never collide.
         if (!scope || !input.requestId || input.requestId.length > 128 || !goal || members.length < 2 || members.length > 8
-          || new Set(members).size !== members.length || !members.includes(input.lead)) throw new Error("The collaboration request is invalid.");
+          || !members.includes(input.lead)) throw new Error("The collaboration request is invalid.");
         const existing = s.ownerWorkflows.find((workflow) => workflow.scope === scope && workflow.requestId === input.requestId);
         if (existing) {
           const existingFingerprint = existing.requestFingerprint ?? createHash("sha256").update(JSON.stringify({
@@ -2068,12 +2072,12 @@ export function createLocalStore(root: string, deps: LocalStoreDeps = {}, integr
         }
         const id = randomUUID();
         const createdAt = now().toISOString();
-        const branches = input.branches.map(({ agent, cwd }) => {
+        const branches = input.branches.map(({ agent, cwd }, index) => {
           const scopedCwd = projectCwd(root, cwd);
           const to = normalizeHandle(agent);
           const seq = (s.nextSeq[to] ?? 0) + 1;
           s.nextSeq[to] = seq;
-          const task = newTask({ from: "you", to, goal, origin: "human_typed", idempotencyKey: `owner-workflow:${id}:${to}`,
+          const task = newTask({ from: "you", to, goal, origin: "human_typed", idempotencyKey: `owner-workflow:${id}:${index}:${to}`,
             ownerRequestId: input.requestId, ownerWorkflowId: id,
             broadcastId: id, broadcastRecipients: members, ...(scopedCwd ? { cwd: scopedCwd } : {}) },
           { id: `T${s.nextTaskNo++}`, seq }, createdAt);

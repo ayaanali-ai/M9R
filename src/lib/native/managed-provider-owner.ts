@@ -1567,7 +1567,14 @@ export function createManagedProviderOwner(deps: ManagedProviderOwnerDeps): Mana
         const task = deps.store.getTask?.(branch.taskId);
         if (!task || task.delivery?.state !== "deferred" || workflowBranches.has(branch.taskId)
           || ["completed", "canceled", "failed", "paused", "uncertain"].includes(task.receipt?.state ?? "")) continue;
-        if (profile && (active.has(profile.connectionId) || queuedOwnerPrompts.get(profile.connectionId)?.length || connectionPauses.has(profile.connectionId))) continue;
+        // MP#9: pausedConnections (the persistent pause flag pauseAll()/stop() sets) must be
+        // checked here too, not just connectionPauses (the transient in-flight pause
+        // operation) -- otherwise, once that operation settles and clears itself from
+        // connectionPauses, this check sees "not paused" and dispatches the branch anyway,
+        // which then fails and gets recorded as a permanent "failed" instead of staying
+        // queued until resume.
+        if (profile && (active.has(profile.connectionId) || queuedOwnerPrompts.get(profile.connectionId)?.length
+          || connectionPauses.has(profile.connectionId) || pausedConnections.has(profile.connectionId))) continue;
         workflowBranches.add(branch.taskId);
         void (async () => {
           try {
@@ -1583,6 +1590,16 @@ export function createManagedProviderOwner(deps: ManagedProviderOwnerDeps): Mana
       }
       if (!deps.store.claimOwnerWorkflowSynthesis || !deps.store.finishOwnerWorkflow) continue;
       if (evidence.length !== steps.length) continue;
+      // A completed branch's auto-review ("complete" vs "gap") is set by its own provider
+      // turn's "result" event, a separate async path from this timer -- when two branches
+      // finish close together (parallel execution especially), synthesis can otherwise claim
+      // evidence before that review lands, permanently recording "reported" (unverified)
+      // instead of "complete" and marking the whole workflow "incomplete" even though every
+      // branch genuinely succeeded. Give the review a bounded grace window to land first.
+      const awaitingReview = tasks.some((task) => task.receipt?.state === "completed" && task.completion?.status === "completed"
+        && workflow.reviewed[task.id] === undefined
+        && Date.now() - Date.parse(task.completion.updatedAt) < 5_000);
+      if (awaitingReview) continue;
       if (!workflowSynthesis.has(workflow.id) && workflowSynthesis.size >= MAX_CONCURRENT_OWNER_WORKFLOW_SYNTHESIS) {
         if (!workflowSynthesisQueuedAt.has(workflow.id)) workflowSynthesisQueuedAt.set(workflow.id, Date.now());
         continue;
