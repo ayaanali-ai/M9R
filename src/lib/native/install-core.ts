@@ -90,6 +90,22 @@ export function mergeHooks(existingJsonText: string | null, specs: readonly Hook
     hooks[spec.event] = groups;
   }
 
+  // A spec whose matcher changed does not match the group an earlier install wrote, so the loop above added a fresh
+  // group and left the old one: both would fire. Drop OUR hook from any group whose matcher no spec for that event
+  // still asks for. Groups holding only someone else's hooks, and our hooks under a still-wanted matcher, stay.
+  for (const event of new Set(specs.map((spec) => spec.event))) {
+    const wanted = new Set(specs.filter((spec) => spec.event === event).map((spec) => spec.matcher));
+    const kept: unknown[] = [];
+    for (const group of hooks[event] as unknown[]) {
+      const matcher = isRecord(group) && typeof group.matcher === "string" ? group.matcher : undefined;
+      if (!isRecord(group) || !Array.isArray(group.hooks) || wanted.has(matcher) || !group.hooks.some((h) => isOurs(h, marker))) { kept.push(group); continue; }
+      changed = true;
+      const rest = group.hooks.filter((h) => !isOurs(h, marker));
+      if (rest.length > 0) kept.push({ ...group, hooks: rest });
+    }
+    hooks[event] = kept;
+  }
+
   if (!changed) return { content: existingJsonText ?? "", changed: false };
   return { content: serialize({ ...root, hooks }), changed: true };
 }
@@ -183,7 +199,10 @@ function escapeRegExp(s: string): string {
 }
 
 function tomlString(s: string): string {
-  return `"${s.replace(/\\/g, "\\\\").replace(/"/g, '\\"').replace(/\n/g, "\\n").replace(/\r/g, "\\r").replace(/\t/g, "\\t")}"`;
+  // TOML basic strings forbid every control character raw; \n \r \t have short escapes, the rest are \uXXXX.
+  const escaped = s.replace(/\\/g, "\\\\").replace(/"/g, '\\"').replace(/\n/g, "\\n").replace(/\r/g, "\\r").replace(/\t/g, "\\t")
+    .replace(/[\u0000-\u001f\u007f]/g, (character) => `\\u${character.charCodeAt(0).toString(16).padStart(4, "0")}`);
+  return `"${escaped}"`;
 }
 
 function existingMcpTomlEnvLines(existing: string, name: string): string[] {
@@ -255,7 +274,7 @@ function codexBlockBounds(text: string, name: string): { start: number; end: num
   const markerPrefix = `# ${MCP_MARKER} `;
   // The marker comment only counts when it is immediately followed by our own table header -- a stray leftover
   // marker comment sitting anywhere above an unrelated table must not be trusted as our block's start.
-  const markerHeaderRe = new RegExp(`^# ${escapeRegExp(MCP_MARKER)} .*\\n\\s*\\[mcp_servers\\.${escapedName}(\\.|\\])`, "m");
+  const markerHeaderRe = new RegExp(`^# ${escapeRegExp(MCP_MARKER)} [^\\n]*\\n\\s*\\[mcp_servers\\.${escapedName}(\\.|\\])`, "m");
   const markerMatch = text.match(markerHeaderRe);
   let start: number;
   if (markerMatch && markerMatch.index !== undefined) {
@@ -275,14 +294,18 @@ function codexBlockBounds(text: string, name: string): { start: number; end: num
   const lines = rest.split("\n");
   let end = start;
   let sawOwnTable = false;
+  // Start of the run of comment lines directly above the current line (no blank line between). Such a run describes
+  // the table BELOW it, so when that table is not ours the run is left out of our block instead of being swallowed.
+  let commentRunStart: number | undefined;
   for (const line of lines) {
     const isTableHeader = /^\s*\[/.test(line);
     if (isTableHeader) {
-      if (ownTable.test(line)) { sawOwnTable = true; end += line.length + 1; continue; }
-      if (sawOwnTable) break;
+      if (ownTable.test(line)) { sawOwnTable = true; commentRunStart = undefined; end += line.length + 1; continue; }
+      if (sawOwnTable) { if (commentRunStart !== undefined) end = commentRunStart; break; }
     }
     // A foreign marker comment belongs to the NEXT table it precedes, not to ours -- stop before capturing it.
-    if (sawOwnTable && line.startsWith(markerPrefix)) break;
+    if (sawOwnTable && line.startsWith(markerPrefix)) { if (commentRunStart !== undefined) end = commentRunStart; break; }
+    if (sawOwnTable && /^\s*#/.test(line)) commentRunStart ??= end; else commentRunStart = undefined;
     end += line.length + 1;
   }
   return { start, end: Math.min(end, text.length) };
@@ -308,14 +331,19 @@ export function mergeMcpServerToml(existingTomlText: string | null, name: string
   while (preservedEnvLines[0]?.trim() === "") preservedEnvLines.shift();
   while (preservedEnvLines.at(-1)?.trim() === "") preservedEnvLines.pop();
   const block = codexBlock(name, spec, preservedEnvLines);
+  // Write in the file's own line-ending style: a CRLF config.toml must not turn into a mixed-ending file, and an
+  // up-to-date block must compare equal however it is terminated (otherwise every run rewrites it).
+  const eol = existing.includes("\r\n") ? "\r\n" : "\n";
+  const styled = (text: string) => (eol === "\n" ? text : text.replace(/\n/g, eol));
   const bounds = codexBlockBounds(existing, name);
   if (!bounds) {
-    const separator = existing.length === 0 ? "" : existing.endsWith("\n\n") ? "" : existing.endsWith("\n") ? "\n" : "\n\n";
-    return { content: `${existing}${separator}${block}\n`, changed: true };
+    const lf = existing.replace(/\r\n/g, "\n");
+    const separator = lf.length === 0 ? "" : lf.endsWith("\n\n") ? "" : lf.endsWith("\n") ? "\n" : "\n\n";
+    return { content: `${existing}${styled(separator)}${styled(block)}${eol}`, changed: true };
   }
   const current = existing.slice(bounds.start, bounds.end).replace(/\r\n/g, "\n").replace(/\n+$/, "");
   if (current === block) return { content: existing, changed: false };
-  return { content: existing.slice(0, bounds.start) + block + "\n" + existing.slice(bounds.end), changed: true };
+  return { content: existing.slice(0, bounds.start) + styled(block) + eol + existing.slice(bounds.end), changed: true };
 }
 
 /** Removes only our marked block; every other `[mcp_servers.*]` table is left untouched. */
@@ -325,7 +353,8 @@ export function removeMcpServerToml(existingTomlText: string, name: string): { c
   const end = bounds.end;
   const before = existingTomlText.slice(0, bounds.start);
   const after = existingTomlText.slice(end);
-  const content = before.endsWith("\n\n") && after === "" ? before.slice(0, -1) : before + after;
+  const doubleBreak = before.endsWith("\r\n\r\n") ? 2 : before.endsWith("\n\n") ? 1 : 0;
+  const content = doubleBreak > 0 && after === "" ? before.slice(0, -doubleBreak) : before + after;
   return { content, changed: true };
 }
 

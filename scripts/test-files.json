@@ -259,5 +259,17 @@
   "daemon-fault-recovery.test.ts",
   "approval-commands.test.ts",
   "rollback-git.test.ts",
-  "foreground-input-lease.test.ts"
+  "foreground-input-lease.test.ts",
+  "runtime-install-transaction.test.ts",
+  "native-codex-watch.test.ts",
+  "owner-workflow-coordination.e2e.test.ts",
+  "web-ui-bridge.test.ts",
+  "web-broker-server.test.ts",
+  "task-delivery-pump.test.ts",
+  "task-lifecycle-events.test.ts",
+  "local-store-mutation-receipts.test.ts",
+  "multiplayer-mutation-scheduler.test.ts",
+  "multiplayer-target-identity.test.ts",
+  "runtime-build-identity.test.ts",
+  "owner-work-mode-lifecycle.test.ts"
 ]

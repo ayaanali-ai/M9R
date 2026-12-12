@@ -52,14 +52,14 @@ test("a mention typed in a Codex session becomes a task; history is not replayed
   await new Promise((r) => setTimeout(r, 60)); // file clocks and Date.now() differ by a few ms; a session that pre-dates the watcher must look older
   const watcher = start();
   await watcher.refresh();
-  assert.equal(watcher.tick(), 0, "history that was already there is skipped");
+  assert.equal(await watcher.tick(), 0, "history that was already there is skipped");
   appendFileSync(file, turn() + user("what is 2+2?") + turn() + user("@claude please summarize a.txt"));
-  assert.equal(watcher.tick(), 1);
+  assert.equal(await watcher.tick(), 1);
   const [task] = store.snapshot().tasks;
   assert.equal(task.from, "codex");
   assert.equal(task.to, "claude");
   assert.equal(task.approval, "not_needed");
-  assert.equal(watcher.tick(), 0, "nothing new, nothing routed");
+  assert.equal(await watcher.tick(), 0, "nothing new, nothing routed");
 });
 
 test("if Codex starts working on a forwarded mention, the pill's recent list says so once", async () => {
@@ -69,11 +69,11 @@ test("if Codex starts working on a forwarded mention, the pill's recent list say
   writeFileSync(file, meta());
   await watcher.refresh();
   appendFileSync(file, turn() + user("@claude count the lines in a.txt") + tool() + tool());
-  watcher.tick();
+  await watcher.tick();
   const doubles = store.snapshot().events.filter((e) => e.kind === "mention.double");
   assert.equal(doubles.length, 1);
   appendFileSync(file, done() + turn() + user("plain question") + tool());
-  watcher.tick();
+  await watcher.tick();
   assert.equal(store.snapshot().events.filter((e) => e.kind === "mention.double").length, 1, "a normal turn is never flagged");
 });
 
@@ -136,7 +136,7 @@ test("a Codex prompt is not routed when the watcher is told the session's folder
   writeFileSync(file, meta());
   await watcher.refresh();
   appendFileSync(file, turn() + user("@claude do a thing"));
-  assert.equal(watcher.tick(), 0);
+  assert.equal(await watcher.tick(), 0);
   assert.equal(store.snapshot().tasks.length, 0);
   void start;
 });
@@ -151,7 +151,7 @@ test("a thread that sat idle for hours and then gets a new prompt still has that
   await watcher.refresh();
   appendFileSync(file, turn() + user("@claude wake up and help"));
   await watcher.refresh();
-  assert.equal(watcher.tick(), 1);
+  assert.equal(await watcher.tick(), 1);
   assert.equal(store.snapshot().tasks[0].to, "claude");
 });
 
@@ -165,6 +165,6 @@ test("a thread picked up part-way still knows its own folder, so the stand-down 
   void start;
   await watcher.refresh();
   appendFileSync(file, turn() + user("@claude please help"));
-  assert.equal(watcher.tick(), 1);
+  assert.equal(await watcher.tick(), 1);
   assert.deepEqual(seenFolders, ["C:/proj"]);
 });

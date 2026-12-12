@@ -726,3 +726,55 @@ test("buildLocalBrokerScheduledTaskStartScript and the register script target th
   assert.match(registerScript, /WindowsIdentity\]::GetCurrent\(\)\.Name/);
   assert.doesNotMatch(registerScript, /USERDOMAIN/);
 });
+
+// ---- Section 3A-3 additions -----------------------------------------------------------------------------------------
+
+const MCP_SPEC = { command: "node", args: ["C:\\m9r\\mcp.js"], env: { M9R_HOME: "C:\\Users\\me\\.m9r" } };
+const toCrlf = (text: string) => text.replace(/\r?\n/g, "\r\n");
+
+test("a Codex config.toml with CRLF line endings is recognized as already current and never grows a second marker", () => {
+  const first = mergeMcpServerToml("[other]\nx = 1\n", "m9r", MCP_SPEC).content;
+  const crlf = toCrlf(first);
+  const again = mergeMcpServerToml(crlf, "m9r", MCP_SPEC);
+  assert.equal(again.changed, false, "an up-to-date CRLF block must not be rewritten on every run");
+  const changed = mergeMcpServerToml(crlf, "m9r", { ...MCP_SPEC, args: ["C:\\m9r\\other.js"] });
+  assert.equal(changed.changed, true);
+  assert.equal((changed.content.match(new RegExp(`# ${MCP_MARKER} `, "g")) ?? []).length, 1, "the managed marker comment is replaced, not duplicated");
+  assert.equal(/(^|[^\r])\n/.test(changed.content), false, "no bare LF was mixed into a CRLF file");
+  assert.match(changed.content, /other\.js/);
+  assert.match(changed.content, /\[other\]\r\nx = 1/);
+});
+
+test("replacing or removing our Codex block keeps the comment that belongs to the table after it", () => {
+  const text = `${mergeMcpServerToml(null, "m9r", MCP_SPEC).content}\n# GitHub MCP, keep this note\n[mcp_servers.github]\ncommand = "gh"\n`;
+  const replaced = mergeMcpServerToml(text, "m9r", { ...MCP_SPEC, args: ["C:\\m9r\\new.js"] });
+  assert.match(replaced.content, /# GitHub MCP, keep this note\n\[mcp_servers\.github\]/);
+  const removed = removeMcpServerToml(text, "m9r");
+  assert.match(removed.content, /# GitHub MCP, keep this note\n\[mcp_servers\.github\]\ncommand = "gh"/);
+  assert.equal(removed.content.includes("mcp_servers.m9r"), false);
+});
+
+test("TOML strings escape every control character, not just newline, carriage return and tab", () => {
+  const { content } = mergeMcpServerToml(null, "m9r", { command: "node", args: ["a\u0001b\u007fc"] });
+  assert.match(content, /"a\\u0001b\\u007fc"/);
+  assert.equal(/[\u0000-\u0008\u000b-\u001f\u007f]/.test(content), false, "no raw control character reaches config.toml");
+});
+
+test("a hook whose matcher changed is updated in place, not duplicated as a second group that fires twice", () => {
+  const spec = (matcher: string) => [{ event: "PreToolUse", command: `node ${HOOK_MARKER} pre`, matcher }];
+  const first = mergeHooks(null, spec("Bash"), "settings").content;
+  const second = mergeHooks(first, spec("Bash|Write"), "settings");
+  assert.equal(second.changed, true);
+  const groups = (JSON.parse(second.content) as { hooks: { PreToolUse: Array<{ matcher?: string; hooks: unknown[] }> } }).hooks.PreToolUse;
+  assert.equal(groups.length, 1, "one group, not an old and a new one");
+  assert.equal(groups[0]!.matcher, "Bash|Write");
+  // Two specs for one event with different matchers must still coexist untouched.
+  const both = mergeHooks(null, [{ event: "PreToolUse", command: `node ${HOOK_MARKER} a`, matcher: "Bash" }, { event: "PreToolUse", command: `node ${HOOK_MARKER} b`, matcher: "Write" }], "settings");
+  assert.equal((JSON.parse(both.content) as { hooks: { PreToolUse: unknown[] } }).hooks.PreToolUse.length, 2);
+  assert.equal(mergeHooks(both.content, [{ event: "PreToolUse", command: `node ${HOOK_MARKER} a`, matcher: "Bash" }, { event: "PreToolUse", command: `node ${HOOK_MARKER} b`, matcher: "Write" }], "settings").changed, false);
+  // A user's own hook in a differently-matched group is never touched.
+  const mixed = JSON.stringify({ hooks: { PreToolUse: [{ matcher: "Edit", hooks: [{ type: "command", command: "echo mine" }] }] } });
+  const merged = JSON.parse(mergeHooks(mixed, spec("Bash"), "settings").content) as { hooks: { PreToolUse: Array<{ matcher?: string }> } };
+  assert.equal(merged.hooks.PreToolUse.length, 2);
+  assert.equal(merged.hooks.PreToolUse[0]!.matcher, "Edit");
+});

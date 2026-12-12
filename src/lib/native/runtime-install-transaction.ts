@@ -10,6 +10,11 @@ const DEFAULT_COMPLETED_TRANSACTION_RETENTION = 0;
 // avoids racing a concurrent install that is still staging the same transaction.
 const ABANDONED_PREPARING_MAX_AGE_MS = 24 * 60 * 60 * 1000;
 
+/** Remove a whole transaction directory, retrying the transient Windows sharing violations an AV scan causes. */
+function removeTransactionDirectory(path: string): void {
+  rmSync(path, { recursive: true, force: true, maxRetries: process.platform === "win32" ? 8 : 0, retryDelay: 100 });
+}
+
 /** Retry a filesystem mutation across the same transient Windows lock codes the runtime
  * replacer already tolerates (AV scans and briefly-held handles), instead of failing
  * recovery on the first contended unlink/rmdir. */
@@ -141,9 +146,14 @@ function removeVerifiedSnapshot(snapshotRoot: string, expectedFiles: SnapshotMan
     if (info.isSymbolicLink() || !info.isFile() || digest(file.path) !== file.sha256) {
       throw new Error("Completed runtime snapshot changed during cleanup.");
     }
-    unlinkSync(file.path);
+    withFsRetry(() => unlinkSync(file.path));
   }
-  for (const directory of directories) rmdirSync(directory);
+  for (const directory of directories) withFsRetry(() => rmdirSync(directory));
+}
+
+function sameDirectory(left: string, right: string): boolean {
+  const a = resolve(left), b = resolve(right);
+  return (process.platform === "win32" ? a.toLowerCase() === b.toLowerCase() : a === b);
 }
 
 function rejectRedirectedAncestors(path: string): void {
@@ -165,6 +175,8 @@ export function hasPendingRuntimeTransaction(targetDir: string): boolean {
     if (!lstatSync(journal).isFile() || lstatSync(journal).size > 2 * 1024 * 1024) throw new Error("Runtime recovery journal is unsafe; preserved for inspection.");
     try {
       const record = JSON.parse(readFileSync(journal, "utf8"));
+      // A journal that belongs to a sibling installation is that installation's to recover, not a reason to block this one.
+      if (typeof record.targetDir === "string" && !sameDirectory(record.targetDir, targetDir)) return false;
       return record.status === "applying" || record.status === "rollback_failed";
     } catch { throw new Error("Runtime recovery journal is unreadable; preserved for inspection."); }
   });
@@ -221,6 +233,13 @@ export function pruneCompletedRuntimeTransactions(targetDir: string, keepCount =
       let record: { status?: unknown; targetDir?: unknown; files?: unknown };
       try { record = JSON.parse(readFileSync(journal, "utf8")) as typeof record; } catch { continue; }
       const recordedTarget = typeof record.targetDir === "string" ? resolve(record.targetDir) : "";
+      if (record.status === "preparing" && journalInfo && Date.now() - journalInfo.mtimeMs > ABANDONED_PREPARING_MAX_AGE_MS
+        && (process.platform === "win32" ? recordedTarget.toLowerCase() : recordedTarget) === normalizedRoot) {
+        // Staging never reached "applying", so no live runtime file was touched and the staged copies are disposable.
+        // The age floor keeps this from racing a concurrent install that is still staging the same transaction.
+        try { removeTransactionDirectory(transaction); } catch { /* a locked staging directory is retried on a later pass */ }
+        continue;
+      }
       if ((record.status !== "committed" && record.status !== "rolled_back")
         || (process.platform === "win32" ? recordedTarget.toLowerCase() : recordedTarget) !== normalizedRoot
         || !isCompletedFileManifest(record.files)) continue;
@@ -401,7 +420,9 @@ export function installRuntimeTransaction(targetDir: string, files: readonly Run
       } catch { failures.push(file.path); }
     }
     record.status = failures.length ? "rollback_failed" : "rolled_back";
-    journal();
+    // The rollback itself is already done (or has recorded its failures above); a journal write that now fails must
+    // not replace the error that explains why the update failed. Recovery re-reads whatever journal state exists.
+    try { journal(); } catch { /* preserve the original update error */ }
     // A transaction preserved for recovery must still exist by the time this message is
     // read. Prune (which may delete it) only when there is nothing left to preserve.
     let prunedTransaction = false;
@@ -429,9 +450,9 @@ export function recoverRuntimeTransactions(targetDir: string, replace: (from: st
   if (!existsSync(backupRoot)) return;
   if (lstatSync(backupRoot).isSymbolicLink()) throw new Error("Runtime backup directory is a symbolic link.");
 
-  // Deterministic order (oldest first by journal mtime, name as a stable tiebreaker) --
-  // not the filesystem's arbitrary readdir/UUID ordering -- so repeated recovery runs
-  // behave the same way and one transaction's position can't mask another's.
+  // Deterministic order, NEWEST first by journal mtime (name as a stable tiebreaker), not the filesystem's arbitrary
+  // readdir/UUID ordering. Interrupted updates are undone in reverse: each journal's backup is the state just before
+  // ITS update, so restoring the newest first and the oldest last ends at the original instead of a middle state.
   const entries = readdirSync(backupRoot)
     .filter((name) => /^[a-f0-9-]{36}$/.test(name))
     .map((name) => {
@@ -441,7 +462,7 @@ export function recoverRuntimeTransactions(targetDir: string, replace: (from: st
       try { mtimeMs = existsSync(journal) ? lstatSync(journal).mtimeMs : lstatSync(transaction).mtimeMs; } catch { /* sorted last below */ }
       return { name, transaction, journal, mtimeMs };
     })
-    .sort((a, b) => a.mtimeMs - b.mtimeMs || a.name.localeCompare(b.name));
+    .sort((a, b) => b.mtimeMs - a.mtimeMs || b.name.localeCompare(a.name));
 
   const unsafe: string[] = [];
   for (const { transaction, journal } of entries) {
@@ -452,7 +473,7 @@ export function recoverRuntimeTransactions(targetDir: string, replace: (from: st
         try {
           const info = lstatSync(transaction);
           if (!info.isSymbolicLink() && info.isDirectory() && Date.now() - info.mtimeMs > ABANDONED_PREPARING_MAX_AGE_MS) {
-            rmSync(transaction, { recursive: true, force: true });
+            removeTransactionDirectory(transaction);
           }
         } catch { /* best-effort; a later pass retries */ }
         continue;
@@ -463,14 +484,17 @@ export function recoverRuntimeTransactions(targetDir: string, replace: (from: st
         // Staging never reached "applying": no target file was touched, so the whole
         // transaction directory can be discarded once it is clearly abandoned, not racing
         // a concurrent install still actively staging it.
-        rmSync(transaction, { recursive: true, force: true });
+        removeTransactionDirectory(transaction);
         continue;
       }
       if (record.status !== "applying" && record.status !== "rollback_failed") continue;
       const recordedTarget = typeof record.targetDir === "string" ? resolve(record.targetDir) : "";
-      if ((process.platform === "win32" ? recordedTarget.toLowerCase() : recordedTarget) !== normalizedRoot || !Array.isArray(record.files)) throw new Error("Runtime recovery journal does not match this installation.");
+      // A well-formed journal for ANOTHER installation (a sibling bin directory sharing this backup root) is not ours to
+      // touch and not an error. Only a journal with no usable target at all is unsafe.
+      if (recordedTarget && (process.platform === "win32" ? recordedTarget.toLowerCase() : recordedTarget) !== normalizedRoot && Array.isArray(record.files)) continue;
+      if (!recordedTarget || !Array.isArray(record.files)) throw new Error("Runtime recovery journal does not match this installation.");
       const seen = new Set<string>();
-      const files: Array<{ existed: boolean; applied?: boolean; target: string; previous: string; previousSha256?: string }> = record.files.map((file: { path: string; existed: boolean; applied?: boolean; previousSha256?: string }) => {
+      const files: Array<{ existed: boolean; applied?: boolean; target: string; previous: string; previousSha256?: string; sha256?: string }> = record.files.map((file: { path: string; existed: boolean; applied?: boolean; previousSha256?: string; sha256?: string }) => {
         if (!file || typeof file !== "object") throw new Error("Invalid runtime recovery file.");
         if (typeof file.path !== "string" || !file.path || isAbsolute(file.path) || /(?:^|[\\/])\.\.(?:[\\/]|$)/.test(file.path)
           || file.path.includes(":") || typeof file.existed !== "boolean") throw new Error("Invalid runtime recovery destination.");
@@ -499,9 +523,16 @@ export function recoverRuntimeTransactions(targetDir: string, replace: (from: st
         // the already-existed case) must not be touched -- in particular, a brand-new
         // file that never got as far as being created must not be deleted just because
         // something unrelated happens to occupy its target path now.
-        if (file.applied === false && !file.existed) continue;
+        if (file.applied === false) continue;
         try {
-          if (file.existed) {
+          if (!file.existed && file.applied !== true) {
+            // An older journal never recorded whether this new file was started. Without that, removing whatever sits
+            // at the path could delete a file the update refused to overwrite, so remove it only when it is byte-for-
+            // byte the file this update was installing; anything else is left alone for the owner to inspect.
+            if (typeof file.sha256 === "string" && existsSync(file.target) && lstatSync(file.target).isFile() && digest(file.target) === file.sha256) {
+              withFsRetry(() => rmSync(file.target, { force: true }));
+            }
+          } else if (file.existed) {
             mkdirSync(dirname(file.target), { recursive: true });
             replace(file.previous, file.target);
             if (digest(file.target) !== file.previousSha256) throw new Error("Runtime recovery did not restore the verified backup.");

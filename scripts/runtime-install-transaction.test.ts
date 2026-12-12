@@ -1,9 +1,10 @@
 import assert from "node:assert/strict";
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, utimesSync, writeFileSync } from "node:fs";
+import { createRequire, syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
-import { hasPendingRuntimeTransaction, installRuntimeTransaction, recoverRuntimeTransactions } from "@/lib/native/runtime-install-transaction";
+import { hasPendingRuntimeTransaction, installRuntimeTransaction, pruneCompletedRuntimeTransactions, recoverRuntimeTransactions } from "@/lib/native/runtime-install-transaction";
 import { createHash, randomUUID } from "node:crypto";
 
 test("interrupted updates restore verified backups and reject tampering before replacement", () => {
@@ -257,5 +258,117 @@ test("invalid or missing sources cannot partially update a runtime", () => {
     assert.throws(() => installRuntimeTransaction(bin, [{ from, to }, { from: join(home, "missing"), to: join(bin, "broker") }], () => { throw new Error("must not replace"); }));
     assert.equal(readFileSync(to, "utf8"), "old");
     assert.throws(() => installRuntimeTransaction(bin, [{ from, to: join(home, "outside") }], () => []), /outside/);
+  } finally { rmSync(home, { recursive: true, force: true }); }
+});
+
+// ---- Section 3A-3 additions -----------------------------------------------------------------------------------------
+
+const sha = (text: string) => createHash("sha256").update(text).digest("hex");
+const nodeFs = createRequire(import.meta.url)("node:fs") as typeof import("node:fs");
+
+function applyingTransaction(home: string, bin: string, entries: Array<{ path: string; previous?: string; existed: boolean; applied?: boolean; sha256?: string }>, options: { targetDir?: string; mtime?: Date } = {}): string {
+  const transaction = join(home, "runtime-backups", randomUUID());
+  mkdirSync(join(transaction, "previous"), { recursive: true });
+  for (const entry of entries) if (entry.previous !== undefined) writeFileSync(join(transaction, "previous", entry.path), entry.previous);
+  const journal = join(transaction, "transaction.json");
+  writeFileSync(journal, JSON.stringify({ status: "applying", targetDir: options.targetDir ?? bin,
+    files: entries.map((entry) => ({ path: entry.path, existed: entry.existed, previousSha256: entry.previous === undefined ? null : sha(entry.previous),
+      ...(entry.applied === undefined ? {} : { applied: entry.applied }), ...(entry.sha256 ? { sha256: entry.sha256 } : {}) })) }));
+  if (options.mtime) utimesSync(journal, options.mtime, options.mtime);
+  return transaction;
+}
+
+test("a failing final rollback journal write never masks the original update error", () => {
+  const home = mkdtempSync(join(tmpdir(), "m9r-runtime-journal-fail-"));
+  const bin = join(home, "bin"); mkdirSync(bin);
+  const files = ["engine", "broker"].map((name) => ({ from: join(home, name), to: join(bin, name) }));
+  for (const file of files) writeFileSync(file.from, "new");
+  writeFileSync(files[0]!.to, "old-engine"); writeFileSync(files[1]!.to, "old-broker");
+  const original = nodeFs.renameSync;
+  let failJournal = false;
+  (nodeFs as unknown as { renameSync: typeof original }).renameSync = ((from: string, to: string) => {
+    if (failJournal && String(to).endsWith("transaction.json")) throw Object.assign(new Error("EIO: injected journal write failure"), { code: "EIO" });
+    return original(from, to);
+  }) as typeof original;
+  syncBuiltinESMExports();
+  let calls = 0;
+  try {
+    assert.throws(() => installRuntimeTransaction(bin, files, (from, to) => {
+      copyFileSync(from, to);
+      if (++calls === 2) { failJournal = true; throw new Error("simulated second-component failure"); }
+      return [];
+    }), (error: Error) => /previous runtime was restored|rollback requires recovery/.test(error.message) && /simulated second-component failure/.test(error.message),
+    "the thrown error explains the update failure, not the journal write that failed afterwards");
+    assert.equal(readFileSync(files[0]!.to, "utf8"), "old-engine");
+  } finally {
+    (nodeFs as unknown as { renameSync: typeof original }).renameSync = original;
+    syncBuiltinESMExports();
+    rmSync(home, { recursive: true, force: true });
+  }
+});
+
+test("recovery skips a journal that belongs to a sibling installation instead of failing the whole pass", () => {
+  const home = mkdtempSync(join(tmpdir(), "m9r-runtime-sibling-"));
+  const bin = join(home, "bin"); mkdirSync(bin);
+  const sibling = join(home, "other-bin"); mkdirSync(sibling);
+  writeFileSync(join(bin, "engine"), "new"); writeFileSync(join(sibling, "engine"), "sibling-new");
+  const own = applyingTransaction(home, bin, [{ path: "engine", previous: "old", existed: true, applied: true }]);
+  const foreign = applyingTransaction(home, bin, [{ path: "engine", previous: "sibling-old", existed: true, applied: true }], { targetDir: sibling });
+  try {
+    assert.doesNotThrow(() => recoverRuntimeTransactions(bin, (from, to) => { copyFileSync(from, to); return []; }));
+    assert.equal(readFileSync(join(bin, "engine"), "utf8"), "old", "this installation's own transaction was recovered");
+    assert.equal(readFileSync(join(sibling, "engine"), "utf8"), "sibling-new", "the sibling installation was not touched by this pass");
+    assert.equal(JSON.parse(readFileSync(join(foreign, "transaction.json"), "utf8")).status, "applying", "its journal is left for its own recovery");
+    void own;
+  } finally { rmSync(home, { recursive: true, force: true }); }
+});
+
+test("two interrupted updates on one file are undone newest first, ending at the original", () => {
+  const home = mkdtempSync(join(tmpdir(), "m9r-runtime-order-"));
+  const bin = join(home, "bin"); mkdirSync(bin);
+  writeFileSync(join(bin, "engine"), "v3");
+  // v1 -> v2 was interrupted first (its backup holds v1); v2 -> v3 was interrupted later (its backup holds v2).
+  applyingTransaction(home, bin, [{ path: "engine", previous: "v1", existed: true, applied: true }], { mtime: new Date("2026-01-01T00:00:00Z") });
+  applyingTransaction(home, bin, [{ path: "engine", previous: "v2", existed: true, applied: true }], { mtime: new Date("2026-01-02T00:00:00Z") });
+  try {
+    recoverRuntimeTransactions(bin, (from, to) => { copyFileSync(from, to); return []; });
+    assert.equal(readFileSync(join(bin, "engine"), "utf8"), "v1", "undoing newest then oldest ends at the original, not at a middle state");
+  } finally { rmSync(home, { recursive: true, force: true }); }
+});
+
+test("a legacy journal without per-file applied flags never deletes a new-file target unless it is exactly what the update installed", () => {
+  const home = mkdtempSync(join(tmpdir(), "m9r-runtime-legacy-"));
+  const bin = join(home, "bin"); mkdirSync(bin);
+  writeFileSync(join(bin, "ours.exe"), "exactly what the update installed");
+  writeFileSync(join(bin, "theirs.exe"), "a pre-existing file the update refused to overwrite");
+  applyingTransaction(home, bin, [
+    { path: "ours.exe", existed: false, sha256: sha("exactly what the update installed") },
+    { path: "theirs.exe", existed: false, sha256: sha("the new build's theirs.exe") },
+  ]);
+  try {
+    recoverRuntimeTransactions(bin, () => { throw new Error("must not replace"); });
+    assert.equal(existsSync(join(bin, "ours.exe")), false, "a file that is byte-identical to the install is removed as part of the rollback");
+    assert.equal(readFileSync(join(bin, "theirs.exe"), "utf8"), "a pre-existing file the update refused to overwrite", "anything else is preserved");
+  } finally { rmSync(home, { recursive: true, force: true }); }
+});
+
+test("pruning discards a long-abandoned 'preparing' transaction but keeps a fresh one", () => {
+  const home = mkdtempSync(join(tmpdir(), "m9r-runtime-preparing-"));
+  const bin = join(home, "bin"); mkdirSync(bin);
+  const make = (age: Date) => {
+    const transaction = join(home, "runtime-backups", randomUUID());
+    mkdirSync(join(transaction, "next"), { recursive: true });
+    writeFileSync(join(transaction, "next", "engine"), "staged");
+    const journal = join(transaction, "transaction.json");
+    writeFileSync(journal, JSON.stringify({ status: "preparing", targetDir: bin, files: [] }));
+    utimesSync(journal, age, age);
+    return transaction;
+  };
+  const stale = make(new Date(Date.now() - 3 * 24 * 3600 * 1000));
+  const fresh = make(new Date());
+  try {
+    pruneCompletedRuntimeTransactions(bin);
+    assert.equal(existsSync(stale), false, "an abandoned staging directory is removed");
+    assert.equal(existsSync(fresh), true, "a concurrent install still staging is never raced");
   } finally { rmSync(home, { recursive: true, force: true }); }
 });
