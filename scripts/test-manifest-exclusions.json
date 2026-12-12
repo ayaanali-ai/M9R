@@ -463,16 +463,6 @@
       "reason": "3 of 14 fail (deep-equal on the OpenCode config layout / generated plugin) when HOME/USERPROFILE point at an isolated temp profile; the assertions depend on the machine home layout. Not yet isolated."
     },
     {
-      "file": "scripts/owner-work-mode.test.ts",
-      "category": "quarantined",
-      "reason": "2 of 6 fail: \"task service gates focus and new-process launch\" now throws DesktopInputNotDispatchedError(target-identity): \"Attach or launch the exact app with m9r_stage_app and pass its current appWindowHandle\" -- the test predates the exact-app-handle requirement. Section 3B/4 to decide whether the product or the test is right."
-    },
-    {
-      "file": "scripts/page-notes-mcp.test.ts",
-      "category": "quarantined",
-      "reason": "1 of 3 fails: expects /token is malformed/ but the tool now returns \"M9R could not verify this agent connection. No action was sent.\" (an intentionally uniform auth error?). Needs an owner decision before the assertion is changed."
-    },
-    {
       "file": "scripts/phase8-pwa.test.ts",
       "category": "B",
       "reason": "Web/mission/room product or separate package; run with npm run test:phase8."
@@ -566,11 +556,6 @@
       "file": "scripts/support-health.test.ts",
       "category": "B",
       "reason": "Web/mission/room product or separate package; run with npm run test:task-regressions."
-    },
-    {
-      "file": "scripts/task-stage-notice.test.ts",
-      "category": "quarantined",
-      "reason": "1 of 3 fails at teardown with EPERM on the temp root even after the test closes its own store and awaits issueIdentity; a handle is opened inside the code under test and not yet identified."
     },
     {
       "file": "scripts/try-presence-cursor-slots.test.js",

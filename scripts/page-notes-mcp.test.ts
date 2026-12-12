@@ -41,7 +41,7 @@ test("m9r_note refuses invalid identity and missing append fields", async () => 
     const server = createM9rMcpServer({ store: createLocalStore(root) });
     const tool = (server as unknown as ToolServer)._registeredTools.m9r_note;
     assert.ok(tool);
-    await assert.rejects(tool.handler({ token: "invalid", action: "list", room: "repo" }), /token is malformed/);
+    await assert.rejects(tool.handler({ token: "invalid", action: "list", room: "repo" }), /could not verify this agent connection/); // generic by design since 595f3703: a bad token never reveals which check failed
     const response = await tool.handler({ token: (await createLocalStore(root).issueIdentity("codex", "codex", "s")).token, action: "append", room: "repo" });
     assert.equal(response.isError, true);
     assert.match(response.content[0].text, /text and source are required/);

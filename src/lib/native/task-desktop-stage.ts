@@ -1969,6 +1969,10 @@ export function createTaskDesktopStageService(input: {
         // Use the resolved launcher. Supported browser adapters request a
         // normal-profile window when no existing exact match can be reused.
         const launchSpec = ownedBrowserLaunch(root, name, approved);
+        // Owner work mode: starting a NEW process needs the scoped launch approval BEFORE anything is spawned (Agents Free passes).
+        // Commit 7765f0b6 (2026-12-05, "Track launch ownership by PID") deleted this call while rewriting launch tracking, so safe
+        // and working modes spawned new processes unapproved; scripts/owner-work-mode.test.ts caught it once it could run again.
+        await ownerWorkPolicy.authorize({ op: "launch", windowId: `app:${appId}` });
         launchAttempted = true;
         const child = launchSpec.launchRoute ? undefined
           : (input.launchStageAppForTest ?? launchStageApp)(launchSpec, { windowsHide: false, cwd: stageAppLaunchCwd(task.cwd) });

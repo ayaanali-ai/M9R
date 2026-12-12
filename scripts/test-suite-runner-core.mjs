@@ -11,6 +11,7 @@ export const NATIVE_TEST_FILES = Object.freeze([
   "multiplayer-runtime.test.ts", "multiplayer-dispatch-fence.test.ts", "multiplayer-cursor-chatter.test.ts",
   "cua-stage-driver.test.ts", "windows-desktop-stage.test.ts", "task-stage-actions.test.ts",
   "stage-popup-click-gate.test.ts", "uia-win11-fixtures.test.ts", "mcp-stage-text-cap-parity.test.ts",
+  "owner-work-mode.test.ts", "task-stage-notice.test.ts", "native-dismiss-command.test.ts",
   "page-notes-store.test.ts", "process-tree-termination.test.ts", "local-store-sqlite.test.ts", "local-store-perf.test.ts",
   "local-store-performance-gate.test.ts", "process-liveness.test.ts", "daemon-fault-recovery.test.ts", "test-manifest-completeness.test.ts",
   "approval-commands.test.ts", "foreground-input-lease.test.ts",

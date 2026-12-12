@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
-import { existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { basename, join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { randomBytes } from "node:crypto";
 import test from "node:test";
@@ -10,7 +10,7 @@ import { createWindowsDesktopStageManager } from "../src/lib/native/windows-desk
 import { createWebUiBridge } from "../src/lib/native/web-ui-bridge";
 import { startWebBroker } from "../src/lib/native/web-broker-server";
 import { requestOwnerPipe } from "../src/lib/native/owner-pipe";
-import { ownerPipePath } from "../src/lib/native/web-broker-paths";
+import { brokerKeyPath, ownerPipePath } from "../src/lib/native/web-broker-paths";
 import { createDesktopTransport } from "../pill/src/shells/desktop";
 import { fromUiState } from "../pill/src/shells/convert";
 import { createWebBroker } from "../src/lib/native/web-broker-core";
@@ -165,9 +165,9 @@ test("task service gates focus and new-process launch while semantic observation
       pid: 123, windowId: "456", processGeneration: "000000000000000a", physicalInputEpoch: 0, visible: true, minimized: false,
     } };
     if (request.op === "physicalInputEpoch") return { ok: true, physicalInputEpoch: 0 };
-    if (request.op === "currentForegroundWindow") return { ok: true, foregroundWindow: { pid: 123, windowId: "456" } };
+    if (request.op === "currentForegroundWindow") return { ok: true, foregroundWindow: { pid: 123, windowId: "456", title: "Fixture app", className: "FixtureWindow", visible: true, minimized: false } };
     if (request.op === "releaseForegroundContextMonitor") return { ok: true, released: true };
-    if (request.op === "inspect" || request.op === "presentOwnerWindow") return { ok: true, window: { pid: Number(request.pid), windowId: String(request.windowId) } };
+    if (request.op === "inspect" || request.op === "presentOwnerWindow") return { ok: true, window: { pid: Number(request.pid), windowId: String(request.windowId), processGeneration: "000000000000000a" } };
     if (request.op === "listVisibleWindows") {
       if (revokeAfterSpawn && launched() && !launchRevoked) { launchRevoked = true; setOwnerWorkMode(root, "working"); accepted = false; }
       return { ok: true, windows: launched() ? [{ pid: launched()!, windowId: "789", title: "Disposable launcher fixture",
@@ -185,29 +185,33 @@ test("task service gates focus and new-process launch while semantic observation
     readPolicy: () => ({ handles: ["codex"], controlHandles: ["codex"] }), approvals: () => ({ requestApproval: async () => { promptCount++; return accepted; } }),
     resolveStageAppForTest: () => ({ executable: process.execPath, args: ["-e", `require('node:fs').writeFileSync(${JSON.stringify(marker)},String(process.pid));setTimeout(()=>{},1500)`] }) });
   try {
-    const prepared = await service.prepare(identity.token, task.id);
-    await manager.register(prepared.name, "123", "456");
-    await service.act(identity.token, task.id, { kind: "capture", view: "app" });
-    await assert.rejects(service.act(identity.token, task.id, { kind: "focus", view: "app" }), /waiting for owner approval/);
+    // App-view actions require the appWindowHandle issued when the exact window is attached (production guard; not weakened here).
+    const prepared = await service.prepare(identity.token, task.id, undefined, { bindForeground: true });
+    const appWindowHandle = prepared.appWindowHandle;
+    assert.ok(appWindowHandle, "attaching the foreground window issued an appWindowHandle");
+    const actOnApp = (action: Record<string, unknown>) => service.act(identity.token, task.id, action, undefined, undefined, undefined, undefined, appWindowHandle);
+    await actOnApp({ kind: "capture", view: "app" });
+    await assert.rejects(actOnApp({ kind: "focus", view: "app" }), /waiting for owner approval/);
     assert.equal(calls.includes("bringToForeground"), false);
     await assert.rejects(service.launch(identity.token, task.id, "fixture", "owner-preview", "scoped-launch"), /waiting for owner approval/);
     assert.equal(existsSync(marker), false, "denial happens before starting even the disposable child");
     assert.equal(calls.includes("bringToForeground"), false);
     accepted = true;
-    await service.act(identity.token, task.id, { kind: "focus", view: "app" });
+    await actOnApp({ kind: "focus", view: "app" });
     assert.equal(calls.filter(op => op === "bringToForeground").length, 1);
     const beforeLaunch = promptCount;
     const approved = await service.launch(identity.token, task.id, "fixture", "owner-preview", "scoped-launch");
     assert.equal(approved.running, true); assert.ok(launched());
     assert.equal(promptCount - beforeLaunch, 1, "one launch approval covers only the exact system-resolved new HWND and its initial focus");
     await delay(1700); rmSync(marker, { force: true });
-    await service.closeApp(identity.token, task.id);
+    assert.ok(approved.appWindowHandle, "the approved launch issued the handle for its exact window");
+    await service.closeApp(identity.token, task.id, undefined, approved.appWindowHandle);
     accepted = false; setOwnerWorkMode(root, "agents-free");
     const beforeFree = promptCount;
     const free = await service.launch(identity.token, task.id, "fixture");
     assert.equal(free.running, true); assert.ok(launched(), "Agents Free preserves the existing new-process launch path");
     assert.equal(promptCount, beforeFree);
-    await delay(1700); rmSync(marker, { force: true }); await service.closeApp(identity.token, task.id);
+    await delay(1700); rmSync(marker, { force: true }); assert.ok(free.appWindowHandle); await service.closeApp(identity.token, task.id, undefined, free.appWindowHandle);
     setOwnerWorkMode(root, "working"); accepted = true; revokeAfterSpawn = true;
     await assert.rejects(service.launch(identity.token, task.id, "fixture", "owner-preview", "post-spawn-denial"), /launch outcome is uncertain/);
     assert.ok(launchRevoked && launched(), "the refusal happened after a real disposable process was launched");
@@ -224,6 +228,9 @@ test("owner pill mode transport is authenticated, persisted and reflected after 
   const root = mkdtempSync(join(tmpdir(), "m9r-work-ui-"));
   const key = randomBytes(32).toString("hex");
   const ui = createWebUiBridge({ ownerWorkMode: () => readOwnerWorkMode(root), setOwnerWorkMode: mode => setOwnerWorkMode(root, mode) });
+  // The pill-work-mode CLI authenticates to the owner pipe with the owner's key file, exactly as the installed broker provisions it.
+  mkdirSync(dirname(brokerKeyPath(root)), { recursive: true });
+  writeFileSync(brokerKeyPath(root), `${key}\n`);
   const broker = await startWebBroker({ key, port: 0, ownerPipePath: ownerPipePath(root), ui });
   try {
     const desktop = createDesktopTransport(async (command, args) => {

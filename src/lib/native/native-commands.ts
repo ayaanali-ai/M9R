@@ -1172,7 +1172,7 @@ export async function runNativeCommand(command: string, rest: string[], io: Nati
       release();
     }
   }
-  if (command === "dismiss") { const n = createLocalStore(root).dismiss(positionals.map((p) => p.toUpperCase())); io.out(n ? `Cleared ${n} from the overlay list.` : "Nothing to clear."); return 0; }
+  if (command === "dismiss") { const dismissStore = createLocalStore(root); let n: number; try { n = await dismissStore.dismiss(positionals.map((p) => p.toUpperCase())); } finally { dismissStore.close(); } io.out(n ? `Cleared ${n} from the overlay list.` : "Nothing to clear."); return 0; }
   if (command === "tasks") return runTasks(io, root);
   if (command === "task-log") return runTaskLog(io, root, positionals[0]);
   if (command === "observation-stats") return runObservationStats(io, root);

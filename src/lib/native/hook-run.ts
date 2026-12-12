@@ -110,6 +110,23 @@ export async function runHookRequest(req: HookRequest, runnerEntry: string, base
   const env = { ...baseEnv, ...(req.env ?? {}) };
   const root = defaultStoreRoot(homedir(), env);
   const store = createLocalStore(root);
+  // This request opened the store, so it must close it. The resident engine calls this in-process once per hook, and an
+  // unclosed store leaks an SQLite worker/handle per call (and makes the store directory undeletable on Windows). In-process
+  // Codex delivery continues after the hook output is returned and still uses the store, so closing waits for it to settle.
+  const background = new Set<Promise<unknown>>();
+  const track = (work: Promise<unknown>): void => {
+    const settled = work.catch(() => undefined).finally(() => background.delete(settled));
+    background.add(settled);
+  };
+  try { return await runHookRequestOnStore(req, runnerEntry, env, inProcess, root, store, track); }
+  finally {
+    if (background.size === 0) store.close();
+    else void Promise.allSettled([...background]).finally(() => store.close());
+  }
+}
+
+async function runHookRequestOnStore(req: HookRequest, runnerEntry: string, env: Record<string, string | undefined>, inProcess: boolean,
+  root: string, store: ReturnType<typeof createLocalStore>, track: (work: Promise<unknown>) => void): Promise<string> {
   const deps = realDeps(env);
   const input: HookInput = { ...(req.input ?? {}) };
   const sessionMetadata = resolveHookSessionMetadata(store, req.provider, handleForProvider(req.provider), input);
@@ -169,10 +186,10 @@ export async function runHookRequest(req: HookRequest, runnerEntry: string, base
       const token = input.session_id ? store.identityTokenFor(handleForProvider(req.provider), input.session_id) : null;
       if (token && web.primeAgentCursor) void web.primeAgentCursor(token, taskId).catch(() => undefined);
     },
-    dispatch: (id) => { if (inProcess) void deliverToCodex(store, id, deps).catch(() => undefined); else spawnDeliveryRunner(runnerEntry, id, env); },
-    collect: () => { void collectCodexResults(store, deps).catch(() => undefined); },
+    dispatch: (id) => { if (inProcess) track(deliverToCodex(store, id, deps)); else spawnDeliveryRunner(runnerEntry, id, env); },
+    collect: () => { track(collectCodexResults(store, deps)); },
     lastAnswer: (i) => lastClaudeAnswer(i, env),
-    answerBack: (id) => { if (inProcess) void pushAnswerToCodex(store, id, deps).catch(() => undefined); else spawnDeliveryRunner(runnerEntry, id, env, "answer"); },
+    answerBack: (id) => { if (inProcess) track(pushAnswerToCodex(store, id, deps)); else spawnDeliveryRunner(runnerEntry, id, env, "answer"); },
   });
   // OpenCode's resident poller owns the real prompt transport. It claims the
   // task atomically first, so prepare the same native stage contract only for

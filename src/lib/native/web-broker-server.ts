@@ -928,13 +928,12 @@ export async function startWebBroker(options: WebBrokerServerOptions): Promise<{
           () => handleAgentStage(requestUrl.pathname, body));
         return reply(res, result.status, result.body);
       }
+      // Owner mutations (work mode, approvals, commands) are reachable ONLY through the owner pipe. The x-m9r-key above is the
+      // credential every agent MCP/hook process holds, so serving /web/ui/* POST over HTTP let an agent flip itself to Agents Free.
+      // Added by 389325b2 (2026-12-01) for the pill; the pill (overlay main.rs pill_owner_action, runDesktopPillOwnerRequest) uses the
+      // pipe, and scripts/owner-work-mode.test.ts pins the refusal.
       if (req.method === "POST" && requestUrl.pathname.startsWith("/web/ui/")) {
-        const bodyText = await readBody(req);
-        if (bodyText === null) return reply(res, 413, { ok: false, error: "desktop pill request is too large" });
-        let body: unknown;
-        try { body = JSON.parse(bodyText || "{}"); } catch { return reply(res, 400, { ok: false, error: "desktop pill request must be JSON" }); }
-        const result = await handleOwnerRequest({ method: "POST", path: requestUrl.pathname, body });
-        return reply(res, result.ok === true ? 200 : 400, result);
+        return reply(res, 403, { ok: false, error: "desktop pill mutations are accepted only on the owner pipe" });
       }
       if (req.method === "GET" && requestUrl.pathname === "/web/status") {
         const nativeDesktopRoute = options.nativeDesktopRoute === true;
