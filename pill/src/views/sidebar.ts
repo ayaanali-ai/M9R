@@ -31,7 +31,7 @@ export function buildSidebar(actions: ViewActions): SidebarHost {
 
   const search = h("input", { class: "chats-panel-search-input", type: "text", placeholder: "Search", "aria-label": "Search chats" }) as HTMLInputElement;
   const searchGroup = h("label", { class: "chats-panel-search" }, svg(ICONS.search, 12, { stroke: 2.2 }), search);
-  const newBtn = railIcon(ICONS.compose, 14, "New chat", () => { actions.blip(); State.composeTo = null; actions.setView("prompt"); });
+  const newBtn = railIcon(ICONS.compose, 14, "New chat", () => { actions.blip(); State.startNewChat(); actions.setView("prompt"); });
   const panelHead = h("div", { class: "chats-panel-head" }, searchGroup, newBtn);
   const rows = h("div", { class: "chats-panel-rows", role: "listbox", "aria-label": "Chats" });
   const panel = h("div", { class: "chats-panel" }, panelHead, rows);
@@ -49,7 +49,7 @@ export function buildSidebar(actions: ViewActions): SidebarHost {
     actions.blip(); setPanelOpen(true); actions.focusWindow?.(true); search.focus();
   });
   const agentsBtn = railIcon(ICONS.railGoals, 18, "Agents", () => { setPanelOpen(false); go("overview"); });
-  const composeBtn = railIcon(ICONS.railNew, 18, "New chat", () => { State.composeTo = null; go("prompt"); });
+  const composeBtn = railIcon(ICONS.railNew, 18, "New chat", () => { State.startNewChat(); go("prompt"); });
   const soundBtn = railIcon(ICONS.railSoundOff, 18, "Sound", () => actions.toggleSound());
   // Hidden: core/sound.ts plays nothing yet, so this toggle had no audible effect. Kept wired
   // (not deleted) so it comes back by flipping this line once the pill has real sounds.

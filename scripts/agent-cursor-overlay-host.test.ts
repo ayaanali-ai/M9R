@@ -126,40 +126,11 @@ test("warming starts the transparent renderer once before the first task marker"
   await host.close();
 });
 
-test("A2A bubbles require an acknowledged visible sender and sanitize bounded text", async () => {
-  const launched: FakeOverlayChild[] = [];
-  const spawnProcess = ((..._args: unknown[]) => {
-    const child = new FakeOverlayChild();
-    launched.push(child);
-    return child;
-  }) as never;
-  const host = createTestOverlayHost({ logRoot: TEST_LOG_ROOT, executablePath: "M9R-host.exe", spawnProcess, pathExists: () => true });
-
-  assert.equal(await host.say({ id: "agent-codex", text: "hello" }), false,
-    "an invisible sender cannot produce a free-floating bubble");
-  assert.equal(launched.length, 0, "a rejected bubble does not start the renderer");
-  const firstFrame = host.upsert({ id: "agent-codex", label: "Codex", color: [40, 140, 230], x: 20, y: 30 });
-  const firstBubble = host.say({ id: "agent-codex", text: "  review\nthis\tfirst  " });
-  assert.equal(await firstFrame, true);
-  assert.equal(await firstBubble, true, "chatter during first presentation waits for the sender acknowledgement");
-  assert.deepEqual(launched[0]?.commands.at(-1), {
-    cmd: "say", id: "agent-codex", text: "review this first", requestId: 2,
-  });
-  launched[0]!.kill();
-  await new Promise<void>((resolve) => setImmediate(resolve));
-  assert.equal(await host.say({ id: "agent-codex", text: "after renderer exit" }), false,
-    "a dead renderer cannot acknowledge a bubble for a marker it no longer owns");
-  await host.hide("agent-codex");
-  assert.equal(await host.say({ id: "agent-codex", text: "after hide" }), false);
-  await host.close();
-});
-
-test("a timed-out upsert still sends a real hide and cannot speak as a confirmed marker", async () => {
+test("a timed-out upsert still sends a real hide", async () => {
   const child = new FakeOverlayChild(message => message.cmd !== "upsert");
   const host = createTestOverlayHost({ logRoot: TEST_LOG_ROOT, executablePath: "fixture.exe", pathExists: () => true, spawnProcess: (() => child) as never });
   try {
     assert.equal(await host.upsert({ id: "uncertain", label: "Codex", x: 10, y: 10, color: [1, 2, 3] }), false);
-    assert.equal(await host.say({ id: "uncertain", text: "hello" }), false);
     assert.equal(await host.hide("uncertain"), true);
     assert.deepEqual(child.commands.map(command => command.cmd), ["upsert", "hide"],
       "lost acknowledgement does not prove the renderer never displayed the marker");

@@ -2305,12 +2305,17 @@ mod tests {
         );
     }
 
+    /// One test moves the real pointer while another asserts it did not move, and cargo runs
+    /// tests in parallel, so both hold this while they look at it.
+    static REAL_POINTER: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
     #[test]
     #[cfg(windows)]
     fn owner_cursor_position_round_trips_through_get_and_restore() {
         // Real system-call round trip, not a mock: read the owner's actual current pointer
         // position, ask to restore it to a nearby point, confirm getCursorPosition reports that
         // exact point, then restore it back to where it started so the test leaves no trace.
+        let _pointer = REAL_POINTER.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
         let original = handle_desktop_stage_request(&json!({ "op": "getCursorPosition" }));
         // CI and service sessions can be attached to a non-interactive desktop where
         // GetCursorPos is unavailable. That is an environment limitation, not a
@@ -2501,6 +2506,7 @@ mod tests {
         unsafe { GetWindowThreadProcessId(window, Some(&mut pid)) };
         assert_ne!(unsafe { GetForegroundWindow() }, window, "the test target must remain out of foreground");
 
+        let _pointer = REAL_POINTER.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
         let mut cursor_before = POINT::default();
         unsafe { GetCursorPos(&mut cursor_before) }.expect("reading the system cursor before posting input");
         let response = handle_desktop_stage_request(&json!({

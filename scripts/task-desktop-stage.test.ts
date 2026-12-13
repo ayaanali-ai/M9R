@@ -129,8 +129,6 @@ async function fixture(control = false, resolveStageAppForTest?: (root: string, 
   const nativeOps: string[] = [];
   const presentedWindows: Array<{ pid: number; windowId: string }> = [];
   const cursorEvents: string[] = [];
-  const sayEvents: Array<{ from: string; to: string; text: string }> = [];
-  let fakeCursorPosition: { x: number; y: number } | undefined;
   let visibleWindows: TestVisibleWindow[] = [];
   const previewCapture = { dataUrl: "data:image/png;base64,eA==", width: 1280, height: 720, capturedAt: new Date(0).toISOString() };
   const driver = {
@@ -143,11 +141,6 @@ async function fixture(control = false, resolveStageAppForTest?: (root: string, 
     focusWindow: async () => ({ capture: previewCapture, outcome: { status: "confirmed" as const } }),
     showAgentCursor: async (_stageName: string, cursorIdentity: { handle: string; sessionId: string }) => { cursorEvents.push(`show:${cursorIdentity.sessionId}`); },
     closeAgentCursor: async (cursorIdentity: { handle: string; sessionId: string }) => { cursorEvents.push(`close:${cursorIdentity.sessionId}`); },
-    sayAgentCursor: async (sender: { handle: string }, recipient: { handle: string }, text: string) => {
-      sayEvents.push({ from: sender.handle, to: recipient.handle, text });
-      return true;
-    },
-    cursorPosition: () => fakeCursorPosition,
     shutdown: async () => undefined,
   } as unknown as ReturnType<typeof createCuaStageDriver>;
   const mutationFence = fenced ? createMultiplayerDispatchFence({ store }) : undefined;
@@ -192,8 +185,7 @@ async function fixture(control = false, resolveStageAppForTest?: (root: string, 
     ...(launchTestSeams?.launchDiscoveryBudgetMsForTest !== undefined ? { launchDiscoveryBudgetMsForTest: launchTestSeams.launchDiscoveryBudgetMsForTest } : {}),
     ...(cursorMaxLifetimeMsForTest !== undefined ? { cursorMaxLifetimeMsForTest } : {}), stage });
   return { root, store, identity, task, service, driver, nativeOps, presentedWindows,
-    cursorEvents, sayEvents,
-    setCursorPosition: (position: { x: number; y: number } | undefined) => { fakeCursorPosition = position; },
+    cursorEvents,
     setForegroundWindow: (pid: number, windowId: string) => { foregroundWindow = { pid, windowId }; },
     setVisibleWindows: (windows: TestVisibleWindow[]) => { visibleWindows = windows; },
     retiredDesktopOpCount: () => retiredDesktopOpCount, creations: () => retiredDesktopOpCount, desktopActions,
@@ -411,39 +403,6 @@ test("transient cursor policy reads do not close the agent overlay until three c
   }
 });
 
-test("sayAgentCursor resolves sender and recipient by handle alone when given no M9R task id", async () => {
-  // A teammate message's own taskId is the sender's free-form A2A room label, never a real "T<number>"
-  // M9R task id -- subscribeA2ACursorChatter never passes it through for exactly that reason, so this
-  // must resolve correctly on handle alone when both agents have exactly one active cursor each.
-  const f = await fixture(false, undefined, () => ({ handles: ["codex", "claude"] }));
-  try {
-    await f.store.registerEndpoint({ provider: "codex", sessionId: "session-one" });
-    const claudeIdentity = await f.store.issueIdentity("claude", "claude-code", "session-claude");
-    await f.store.registerEndpoint({ provider: "claude-code", sessionId: "session-claude" });
-    const claudeTask = (await f.store.addTask({ from: "you", to: "claude", goal: "Other stage", origin: "human_typed", idempotencyKey: "claude-stage-one", targetSession: "session-claude" })).task;
-    const primedCodex = await f.service.primeCursor(f.identity.token, f.task.id);
-    const primedClaude = await f.service.primeCursor(claudeIdentity.token, claudeTask.id);
-    assert.deepEqual(primedCodex, { shown: true, agent: "codex" }, "codex cursor must prime");
-    assert.deepEqual(primedClaude, { shown: true, agent: "claude" }, "claude cursor must prime");
-    const ok = await f.service.sayAgentCursor("codex", "claude", "Pick a number");
-    assert.equal(ok, true);
-    assert.deepEqual(f.sayEvents, [{ from: "codex", to: "claude", text: "Pick a number" }]);
-  } finally { await f.service.close(); f.cleanup(); }
-});
-
-test("cursorPositionFor returns the driver's confirmed position only for a handle with an active cursor, never a guess", async () => {
-  const f = await fixture();
-  try {
-    await f.store.registerEndpoint({ provider: "codex", sessionId: "session-one" });
-    assert.equal(f.service.cursorPositionFor("codex"), undefined, "nothing has primed a cursor yet");
-    const primed = await f.service.primeCursor(f.identity.token, f.task.id);
-    assert.deepEqual(primed, { shown: true, agent: "codex" });
-    f.setCursorPosition({ x: 87, y: 52 });
-    assert.deepEqual(f.service.cursorPositionFor("codex"), { x: 87, y: 52 });
-    assert.equal(f.service.cursorPositionFor("someone-else"), undefined, "an unrelated handle must never resolve a position");
-  } finally { await f.service.close(); f.cleanup(); }
-});
-
 test("a cursor is force-reaped once it outlives the safety-net bound even if its task never reaches a terminal state", async () => {
   // A task stuck forever in a non-terminal lifecycle state (e.g. "acknowledged" with no further
   // provider activity) never makes taskActive() go false, so the ordinary reap path above never fires.
@@ -497,7 +456,7 @@ test("a cursor is reaped promptly when its task authorization is revoked after p
 test("a cursor is never primed in the first place for a task whose receipt is already paused/failed/uncertain", async () => {
   // resolveCursorTarget() only excluded a "canceled" receipt, while taskActive() in this same file (the
   // reaper's own reference predicate, confirmed correct by the two tests above) also excludes "failed",
-  // "uncertain", and "paused". Priming could show a cursor/chatter bubble for a task every other part of
+  // "uncertain", and "paused". Priming could show a cursor for a task every other part of
   // the system -- window claims, action routing, the reaper itself -- already treated as dead.
   const f = await fixture(false);
   try {

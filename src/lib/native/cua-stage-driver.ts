@@ -1138,10 +1138,7 @@ export function createCuaStageDriver(deps: CuaStageDriverDependencies = {}) {
     return color;
   }
   const cursorSessionNames = new Map<string, string>();
-  // position is the last screen point `updateM9rCursorOverlay` actually drew this cursor at;
-  // absent until that cursor's first move, and never a guess -- a chatter caller with no
-  // position on record must fall back to no visual anchor rather than invent one.
-  const cursorOverlayPresentations = new Map<string, { id: string; label: string; color: readonly [number, number, number]; position?: { x: number; y: number } }>();
+  const cursorOverlayPresentations = new Map<string, { id: string; label: string; color: readonly [number, number, number] }>();
   const cursorPresentationQueues = new Map<string, Promise<void>>();
   const cursorPresentationWork = new Map<string, CursorPresentationWork>();
   // Cursor presentation can be requested concurrently by several provider
@@ -1328,9 +1325,6 @@ export function createCuaStageDriver(deps: CuaStageDriverDependencies = {}) {
     let visible = false;
     try {
       visible = await cursorOverlayHost.upsert({ ...presentation, x, y, ...(cue ? { cue } : {}), ...(dragSample ? { dragSample } : {}) });
-      // Only a confirmed-visible draw counts as "where this cursor actually is" --
-      // a presentation that failed to show must not leave behind a stale position.
-      if (visible) presentation.position = { x, y };
     } catch { /* presentation must never change the input action result */ }
     if (!dragSample) {
       const stageName = timingContext.getStore()?.stageName;
@@ -1350,7 +1344,6 @@ export function createCuaStageDriver(deps: CuaStageDriverDependencies = {}) {
       const marker = cursorOverlayPresentations.get(cursor.session);
       if (signal.aborted || !marker || agentSessions.get(cursor.key) !== cursor) return;
       visible = await cursorOverlayHost?.pulse?.(marker.id, point) ?? false;
-      if (visible && point) marker.position = point;
     });
     recordCursorPresentation(presentation, `cue=keyboard;pointerMoved=false${point ? ";target=last-observed-field" : ";target=last-confirmed-marker"}`);
     if (presentation.outcome.status === "superseded") return "superseded";
@@ -1371,32 +1364,6 @@ export function createCuaStageDriver(deps: CuaStageDriverDependencies = {}) {
       updating = true;
       void updateM9rCursorOverlay(session, x, y, undefined, true).finally(() => { updating = false; });
     };
-  }
-
-  async function sayAgentCursor(
-    fromIdentity: CuaAgentCursorIdentity,
-    _toIdentity: CuaAgentCursorIdentity,
-    text: string,
-  ): Promise<boolean> {
-    if (!cursorOverlayHost) return false;
-    try {
-      const from = agentCursorDetails(fromIdentity);
-      const speaker = agentSessions.get(from.key);
-      const speakerPresentation = speaker && cursorOverlayPresentations.get(speaker.session);
-      if (!speakerPresentation) return false;
-      return await cursorOverlayHost.say({ id: speakerPresentation.id, text });
-    } catch {
-      return false;
-    }
-  }
-
-  /** Last confirmed on-screen point for this identity's cursor, when one is currently
-   * presented; undefined whenever there is nothing honest to anchor a chatter bubble to. */
-  function cursorPosition(identity: CuaAgentCursorIdentity): { x: number; y: number } | undefined {
-    const details = agentCursorDetails(identity);
-    const session = agentSessions.get(details.key);
-    const presentation = session && cursorOverlayPresentations.get(session.session);
-    return presentation?.position;
   }
 
   function recordCursorPresentation(
@@ -4785,7 +4752,7 @@ async function driverInputAction(name: string, args: Record<string, unknown>, fa
   function cursorHostGeneration(): number {
     return cursorOverlayHost?.generation?.() ?? 0;
   }
-  return { capture, readStructure, inspectSubtree, readElementValue, readDesktopStructure, describeTarget, describeElementTarget, valueMutationRegion, observedValueMutationRegions, showAgentCursor, sayAgentCursor, cursorPosition, cursorHostGeneration, cueKeyboardActivity, moveCursor, listWindows, listVisibleWindows, click, typeText, scroll, scrollDelta, scrollElement, drag,
+  return { capture, readStructure, inspectSubtree, readElementValue, readDesktopStructure, describeTarget, describeElementTarget, valueMutationRegion, observedValueMutationRegions, showAgentCursor, cursorHostGeneration, cueKeyboardActivity, moveCursor, listWindows, listVisibleWindows, click, typeText, scroll, scrollDelta, scrollElement, drag,
     clickElement, replaceElement, enterElement, appendElement, windowFrame, snapWindow, windowState, focusWindow, systemControl, invokeMenu, clipboardRead, clipboardWrite,
     captureDesktop, describeDesktopTarget, moveDesktopCursor, clickDesktop, typeTextDesktop, scrollDesktop, scrollDeltaDesktop, dragDesktop,
     pressKey, pressKeys, hotkey, pressKeyDesktop, hotkeyDesktop, closeAgentCursor, shutdown,

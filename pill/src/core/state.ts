@@ -53,7 +53,7 @@ export interface PillSnapshot {
   models?: PillModelState;
   approvals: Array<{ id: string; agent: string; title: string; detail: string }>;
   /** Replies and notices from agents, newest last. */
-  thread: Array<{ id: string; from: string; to?: string; text: string; link?: LinkOffer; dismissTaskId?: string; completedTaskId?: string }>;
+  thread: Array<{ id: string; at?: string; from: string; to?: string; text: string; link?: LinkOffer; dismissTaskId?: string; completedTaskId?: string }>;
   /** Browser-broker connection health, when the host can observe it. */
   connection?: "connecting" | "connected" | "disconnected";
   /** A connection-only update must not replace the last provider snapshot. */
@@ -64,10 +64,6 @@ export interface PillSnapshot {
   usage?: PillUsage[];
   /** What the OS says is playing, when the host can read it; null when nothing is. */
   media?: PillMedia | null;
-  /** One agent-to-agent chatter line, already formatted and anchored to a real cursor
-   * position; the desktop shell forwards a new revision to the chatter window and never
-   * re-shows a revision already presented. */
-  chatter?: { revision: number; provider: Provider; text: string; x: number; y: number };
 }
 
 /** A message that could not be delivered, with the details needed to pick a session to link and try again. */
@@ -207,7 +203,18 @@ const RUN_TO_BOT: Record<AgentRunState, BotStateName> = {
 type Listener = () => void;
 const APPROVAL_RECOVERY_MS = 24 * 60 * 60_000;
 
-class AppState {
+const CHAT_SINCE_KEY = "m9r-chat-since";
+
+/** When the owner last pressed New chat, kept by the window so a reload does not bring the old conversation back. */
+function savedChatSince(): number {
+  try { return Number(localStorage.getItem(CHAT_SINCE_KEY)) || 0; } catch { return 0; }
+}
+
+export class AppState {
+  private chatSince: number;
+  constructor(chatSince = savedChatSince()) { this.chatSince = chatSince; }
+
+
   mode: IslandMode = "hidden";
   view: IslandViewName = "overview";
   /** Settings renders as a modal over whatever view is active, not a swapped-in view of its own. */
@@ -367,13 +374,14 @@ class AppState {
 
     // The first authoritative snapshot hydrates the visible transcript without firing arrival effects.
     // A disconnect carries no authority to seed or replace conversation history.
-    const ids = snapshot.thread.map((m) => m.id);
+    const thread = snapshot.thread.filter((message) => !message.at || !(Date.parse(message.at) < this.chatSince));
+    const ids = thread.map((m) => m.id);
     let newReplies: PillSnapshot["thread"] = [];
     // The owner's own messages come back through the shared thread; they are the owner's bubble, not an agent reply.
     const own = (message: PillSnapshot["thread"][number]) => message.from === "you";
     const content = (message: PillSnapshot["thread"][number]) => own(message) ? message.text : `${message.from}: ${message.text}`;
     if (!this.threadSeeded && snapshot.connection !== "disconnected") {
-      this.chatHistory = snapshot.thread.map((message, index) => ({
+      this.chatHistory = thread.map((message, index) => ({
         id: Date.now() + index,
         sourceId: message.id,
         role: own(message) ? "user" : "assistant",
@@ -389,9 +397,9 @@ class AppState {
     } else if (this.threadSeeded && snapshot.connection !== "disconnected") {
       const at = this.lastThread === "" ? 0 : ids.indexOf(this.lastThread) + 1;
       newReplies = at <= 0 && this.lastThread !== ""
-        ? snapshot.thread.filter((message) => !this.chatHistory.some((entry) => entry.sourceId === message.id))
-        : snapshot.thread.slice(at);
-      for (const message of snapshot.thread) {
+        ? thread.filter((message) => !this.chatHistory.some((entry) => entry.sourceId === message.id))
+        : thread.slice(at);
+      for (const message of thread) {
         const existing = this.chatHistory.find((entry) => entry.sourceId === message.id);
         if (existing) {
           existing.content = content(message);
@@ -429,6 +437,16 @@ class AppState {
     }
     this.notify();
     return { newApprovals, newReplies, newFinished };
+  }
+
+  /** Start a clean conversation. Running agents, approvals and the broker's own record are untouched. */
+  startNewChat(now = Date.now()) {
+    this.chatSince = now;
+    try { localStorage.setItem(CHAT_SINCE_KEY, String(now)); } catch { /* the view still clears; only a reload would show it again */ }
+    this.chatHistory = [];
+    this.lastThread = "";
+    this.composeTo = null;
+    this.notify();
   }
 
   dismissChatMessage(id: number) {

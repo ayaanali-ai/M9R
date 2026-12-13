@@ -22,21 +22,12 @@ const threadText = (text: unknown) => typeof text === "string" ? text.slice(0, M
 // ── Browser shell: the broker's `ui-state` as the extension delivers it ──────────────────────────────
 
 interface UiAgent { id: string; provider?: string; state?: string; doing?: string; activeTaskId?: string }
-interface UiThread { id: string; kind: string; agent?: string; to?: string; text: string; phase?: string; completedTaskId?: string }
+interface UiThread { id: string; at?: string; kind: string; agent?: string; to?: string; text: string; phase?: string; completedTaskId?: string }
 interface UiApproval { id: string; agent?: string; provider?: string; text: string; site?: string; url?: string; action?: string }
 interface UiModelEffort { id?: unknown; label?: unknown }
 interface UiModelOption { id?: unknown; label?: unknown; efforts?: unknown; description?: unknown }
 interface UiModelAgent { handle?: unknown; provider?: unknown; availability?: unknown; models?: unknown; currentModel?: unknown; currentEffort?: unknown; selectedModel?: unknown; selectedEffort?: unknown; status?: unknown }
-interface UiChatter { revision?: unknown; provider?: unknown; text?: unknown; x?: unknown; y?: unknown }
-export interface UiState { agents?: UiAgent[]; thread?: UiThread[]; approvals?: UiApproval[]; collaboration?: unknown; models?: unknown; desktopPill?: boolean; ownerWorkMode?: unknown; chatter?: UiChatter }
-
-function chatterState(raw: unknown): PillSnapshot["chatter"] {
-  if (!raw || typeof raw !== "object") return undefined;
-  const c = raw as UiChatter;
-  if (!Number.isSafeInteger(c.revision) || typeof c.provider !== "string" || typeof c.text !== "string"
-    || typeof c.x !== "number" || typeof c.y !== "number" || !Number.isFinite(c.x) || !Number.isFinite(c.y)) return undefined;
-  return { revision: c.revision as number, provider: providerOf(c.provider), text: clip(c.text, 200), x: c.x, y: c.y };
-}
+export interface UiState { agents?: UiAgent[]; thread?: UiThread[]; approvals?: UiApproval[]; collaboration?: unknown; models?: unknown; desktopPill?: boolean; ownerWorkMode?: unknown }
 
 const RUN_STATES = new Set<AgentRunState>(["idle", "starting", "working", "waiting", "blocked", "stopped", "failed", "seen", "unknown", "not_connected"]);
 
@@ -107,13 +98,12 @@ export function fromUiState(message: UiState): PillSnapshot {
   const replies = thread
     .filter((t) => t.kind === "say" || t.kind === "system" || t.kind === "block")
     .slice(-30)
-    .map((t) => ({ id: String(t.id), from: String(t.agent ?? "").replace(/^@/, "") || "m9r", text: threadText(t.text),
+    .map((t) => ({ id: String(t.id), ...(typeof t.at === "string" ? { at: t.at } : {}), from: String(t.agent ?? "").replace(/^@/, "") || "m9r", text: threadText(t.text),
       ...(t.to && t.to !== "you" ? { to: String(t.to).replace(/^@/, "") } : {}),
       ...(t.kind === "say" && typeof t.completedTaskId === "string" && /^T[0-9]{1,12}$/.test(t.completedTaskId) ? { completedTaskId: t.completedTaskId } : {}) }));
   const collaboration = sanitizePillCollaboration(message.collaboration) ?? collaborationFromAgents(agents);
   const models = modelState(message.models);
-  const chatter = chatterState(message.chatter);
-  return { agents, collaboration, approvals, thread: replies, ...(message.ownerWorkMode === "working" || message.ownerWorkMode === "agents-free" ? { ownerWorkMode: message.ownerWorkMode } : {}), ...(models ? { models } : {}), ...(message.desktopPill === true ? { desktopPill: true } : {}), ...(chatter ? { chatter } : {}) };
+  return { agents, collaboration, approvals, thread: replies, ...(message.ownerWorkMode === "working" || message.ownerWorkMode === "agents-free" ? { ownerWorkMode: message.ownerWorkMode } : {}), ...(models ? { models } : {}), ...(message.desktopPill === true ? { desktopPill: true } : {}) };
 }
 
 // ── Desktop shell: the engine's feed.json merged with web-activity.json ────────────────────────────

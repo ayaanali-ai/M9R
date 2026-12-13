@@ -36,7 +36,6 @@ import { setTimeout as delay } from "node:timers/promises";
 import { createWindowsInstalledAppInventory, type ResolvedWindowIdentity } from "./windows-installed-apps";
 import { createBrowserSpaceLedger, type BrowserSpaceLedger } from "./browser-space-ledger";
 import { agentInputStreamId, createAgentInputStreams, type InputStreamContext, type InputStreamIdentity } from "./agent-input-stream";
-import { uniqueActiveCursorIdentity } from "./multiplayer-cursor-chatter";
 import { createOwnerWorkPolicy } from "./owner-work-mode";
 import { correlateStageTiming, currentStageCallId, observeBrokerOperationStore } from "./computer-use-latency";
 import type { MultiplayerRuntime } from "./multiplayer-runtime";
@@ -808,7 +807,7 @@ export function createTaskDesktopStageService(input: {
     // Only excluded "canceled" here, while taskActive() below (the same file's own
     // reference predicate, used by the cursor reaper and the owner-preview window
     // claim) also excludes "failed", "uncertain", and "paused" receipt states. A
-    // cursor/chatter bubble could be primed (or kept alive) for a task every other
+    // cursor could be primed (or kept alive) for a task every other
     // part of the system had already decided was dead -- the same "independent,
     // disagreeing active-task predicate" class of bug fixed in pendingTasksFor
     // (mcp-server.ts). Match taskActive()'s exclusion list here too.
@@ -919,39 +918,6 @@ export function createTaskDesktopStageService(input: {
     } finally {
       cursorPresentationPending.delete(key);
     }
-  }
-
-  /**
-   * Render only a real A2A summary from one uniquely active roster identity.
-   * Bubble presentation is best-effort and never changes message delivery.
-   */
-  // taskId is M9R's own internal "T<number>" task id, used only to disambiguate when a handle has more
-  // than one concurrently active cursor; it is NOT the free-form, model-chosen A2A room label a teammate
-  // message's own taskId field carries (those never match a real task id, which silently failed every
-  // chatter-bubble lookup before this was optional). Omit it when the caller only knows that room label.
-  async function sayAgentCursor(fromHandle: string, toHandle: string, text: string, taskId?: string): Promise<boolean> {
-    const from = uniqueActiveCursorIdentity(activeAgentCursors.values(), fromHandle, taskActive, taskId);
-    if (!from) return false;
-    const to = uniqueActiveCursorIdentity(activeAgentCursors.values(), toHandle, taskActive, taskId);
-    const targetIdentity = to ?? { handle: normalizeHandle(toHandle), sessionId: from.sessionId };
-    const driverWithCursor = driver as ReturnType<typeof createCuaStageDriver> & {
-      sayAgentCursor?: (sender: CuaAgentCursorIdentity, recipient: CuaAgentCursorIdentity, summary: string) => Promise<boolean> | boolean;
-    };
-    if (typeof driverWithCursor.sayAgentCursor !== "function") return false;
-    try { return await driverWithCursor.sayAgentCursor(from, targetIdentity, text); }
-    catch { return false; }
-  }
-
-  /** Last confirmed on-screen point for a handle's active cursor, for the M9R presentation
-   * layer to anchor a chatter bubble to; undefined whenever no cursor is actually showing --
-   * never a guessed or stale position. */
-  function cursorPositionFor(handle: string, taskId?: string): { x: number; y: number } | undefined {
-    const identity = uniqueActiveCursorIdentity(activeAgentCursors.values(), handle, taskActive, taskId);
-    if (!identity) return undefined;
-    const driverWithPosition = driver as ReturnType<typeof createCuaStageDriver> & {
-      cursorPosition?: (cursorIdentity: CuaAgentCursorIdentity) => { x: number; y: number } | undefined;
-    };
-    return typeof driverWithPosition.cursorPosition === "function" ? driverWithPosition.cursorPosition(identity) : undefined;
   }
 
   async function ensureCursorPrimed(stageName: string, identity: CuaAgentCursorIdentity, taskId: string): Promise<void> {
@@ -2423,5 +2389,5 @@ export function createTaskDesktopStageService(input: {
     }
   }
 
-  return { prepare, primeCursor, primeCursorForOwner, act, launch, closeApp, sayAgentCursor, cursorPositionFor, close, hasObservedWindow, isWindowGone, inputStreamSnapshot: inputStreams.snapshot };
+  return { prepare, primeCursor, primeCursorForOwner, act, launch, closeApp, close, hasObservedWindow, isWindowGone, inputStreamSnapshot: inputStreams.snapshot };
 }

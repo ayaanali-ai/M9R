@@ -413,13 +413,13 @@ test("a failed or unavailable memory save is reported, and an empty or oversized
   assert.deepEqual(spy, []);
 });
 
-test("setChatter republishes state with an incrementing revision each call", () => {
-  const { ui } = bridgeWith();
-  assert.equal(ui.snapshot().chatter, undefined, "no chatter line exists until the first real message");
-  ui.setChatter({ provider: "codex", text: "On it.", x: 10, y: 20 });
-  assert.deepEqual(ui.snapshot().chatter, { revision: 1, provider: "codex", text: "On it.", x: 10, y: 20 });
-  ui.setChatter({ provider: "claude", text: "Found it.", x: 30, y: 40 });
-  assert.deepEqual(ui.snapshot().chatter, { revision: 2, provider: "claude", text: "Found it.", x: 30, y: 40 });
+test("answers from before this session stay out of the thread, and this session's answers still arrive", () => {
+  const start = Date.parse("2026-12-13T18:00:00.000Z");
+  const answer = (id: string, offsetMs: number) => ({ id: `workflow-${id}`, at: new Date(start + offsetMs).toISOString(), kind: "say" as const, agent: "codex", provider: "m9r", to: "you", text: `${id} answer` });
+  const scoped = createWebUiBridge({ now: () => start, debounceMs: 0 });
+  scoped.attachSessions({ ...fakeSessions().port, ownerWorkflowAnswers: () => [answer("247 x 36", -3_600_000), answer("today", 60_000)] });
+  assert.deepEqual(scoped.snapshot().thread.map((entry) => entry.text), ["today answer"]);
+  scoped.close();
 });
 
 // ---- Section 3B-1 additions -----------------------------------------------------------------------------------------

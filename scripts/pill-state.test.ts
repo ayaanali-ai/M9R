@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { State, type PillSnapshot } from "../pill/src/core/state";
-import { mentionAt } from "../pill/src/views/composer";
+import { AppState, State, type PillSnapshot } from "../pill/src/core/state";
+import { mentionAt, sentMessage } from "../pill/src/views/composer";
 
 const snap = (over: Partial<PillSnapshot> = {}): PillSnapshot => ({
   agents: [
@@ -103,4 +103,29 @@ test("conversation speaker and recipient survive hydration and streamed updates"
   assert.equal(State.chatHistory.filter(entry => entry.sourceId === "peer-participants").length, 1);
   assert.ok(message.content.includes("\n"));
   assert.equal(message.to, "codex");
+});
+
+test("the owner's bubble keeps every word they typed, including the leading @names", () => {
+  State.apply(snap());
+  const typed = "@codex and @claude each multiply 247 by 36";
+  const { to, body } = sentMessage(typed);
+  assert.equal(body, typed);
+  assert.deepEqual(to.map((task) => task.name), ["codex"], "the recipient logos still come from the leading names");
+  assert.equal(sentMessage("@codex @claude go").body, "@codex @claude go");
+});
+
+test("New chat clears the conversation, stays clear across a reload, and shows only what comes after it", () => {
+  const at = Date.parse("2026-12-13T18:00:00.000Z");
+  const message = (id: string, offsetMs: number) => ({ id, from: "codex", text: id, at: new Date(at + offsetMs).toISOString() });
+  const old = message("247 x 36", -60_000); const fresh = message("new run", 1_000);
+  State.apply(snap({ thread: [old] }));
+  State.startNewChat(at);
+  assert.deepEqual(State.chatHistory, []);
+  assert.deepEqual(State.apply(snap({ thread: [old] })).newReplies, []);
+  assert.deepEqual(State.chatHistory, [], "the broker still holding the old thread does not bring it back");
+  assert.deepEqual(State.apply(snap({ thread: [old, fresh] })).newReplies.map((entry) => entry.id), ["new run"]);
+
+  const reloaded = new AppState(at);
+  reloaded.apply(snap({ thread: [old, fresh] }));
+  assert.deepEqual(reloaded.chatHistory.map((entry) => entry.sourceId), ["new run"]);
 });

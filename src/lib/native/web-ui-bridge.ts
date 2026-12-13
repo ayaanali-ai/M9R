@@ -206,13 +206,7 @@ export interface UiCollaboration {
   overflowCount: number;
   headline: string;
 }
-/** One agent-to-agent chatter line, positioned at the sending agent's own on-screen cursor.
- * `revision` increments on every call to `setChatter`; the pill only ever acts on a revision
- * it has not already shown. Absent until the first real chatter message of this broker's run. */
-export interface UiChatter { revision: number; provider: string; text: string; x: number; y: number }
-
-/** `desktopPill` is present (true) only while the desktop pill is running, so the in-page pill can step aside. */
-export interface UiState { type: "ui-state"; agents: UiAgent[]; thread: UiThreadEntry[]; approvals: UiApproval[]; collaboration?: UiCollaboration; models?: ProviderModelUiState; desktopPill?: true; ownerWorkMode?: OwnerWorkMode; chatter?: UiChatter }
+export interface UiState { type: "ui-state"; agents: UiAgent[]; thread: UiThreadEntry[]; approvals: UiApproval[]; collaboration?: UiCollaboration; models?: ProviderModelUiState; desktopPill?: true; ownerWorkMode?: OwnerWorkMode }
 
 export interface UiPageContext { url?: string; title?: string; selection?: string }
 export type UiInbound =
@@ -498,6 +492,10 @@ export function createWebUiBridge(options: { ownerWorkMode?: () => OwnerWorkMode
   const now = options.now ?? Date.now;
   const debounceMs = options.debounceMs ?? 100;
   const newId = options.newId ?? (() => randomUUID());
+  // The chat thread lives in memory, so it holds this session only. Saved answers must follow the same
+  // rule or a restart shows old answers with no questions above them. An answer that finishes after a
+  // restart is still this session's, which is the recovery f69ccf72 saved them for.
+  const sessionStartedAt = now();
   let sessions: SessionsPort | null = null;
   let broker: BrokerPort | null = null;
   let sink: ((message: UiState) => boolean) | null = null;
@@ -522,7 +520,6 @@ export function createWebUiBridge(options: { ownerWorkMode?: () => OwnerWorkMode
   const stateSubscribers = new Set<(state: UiState) => void>();
   let statePushTimer: ReturnType<typeof setTimeout> | null = null;
   let desktopPill = false;
-  let chatter: UiChatter | undefined;
   let changeSignals = 0;
   let deliveredStates = 0;
   let coalescedStates = 0;
@@ -692,10 +689,10 @@ export function createWebUiBridge(options: { ownerWorkMode?: () => OwnerWorkMode
       return { id: p.id, agent: p.actor, provider: known?.provider ?? providerOf(p.actor), text: redact(`${text}${p.origin ? ` on ${hostOf(p.origin) ?? p.origin}` : ""}`) };
     });
     const models = options.modelState?.();
-    const workflowAnswers = sessions?.ownerWorkflowAnswers?.() ?? [];
+    const workflowAnswers = (sessions?.ownerWorkflowAnswers?.() ?? []).filter((entry) => Date.parse(entry.at) >= sessionStartedAt);
     const ownerThread = workflowAnswers.length
       ? [...thread, ...workflowAnswers].sort((left, right) => left.at.localeCompare(right.at)).slice(-THREAD_LIMIT) : thread;
-    return { type: "ui-state", agents, thread: ownerThread.map((e) => ({ ...e })), approvals, collaboration, ...(options.ownerWorkMode ? { ownerWorkMode: options.ownerWorkMode() } : {}), ...(models ? { models } : {}), ...(desktopPill ? { desktopPill: true as const } : {}), ...(chatter ? { chatter } : {}) };
+    return { type: "ui-state", agents, thread: ownerThread.map((e) => ({ ...e })), approvals, collaboration, ...(options.ownerWorkMode ? { ownerWorkMode: options.ownerWorkMode() } : {}), ...(models ? { models } : {}), ...(desktopPill ? { desktopPill: true as const } : {}) };
   }
 
   /** Bounded identity/content fingerprint used only to suppress no-op UI frames. */
@@ -711,7 +708,6 @@ export function createWebUiBridge(options: { ownerWorkMode?: () => OwnerWorkMode
       models: state.models ? state.models.agents.map((agent) => [agent.handle, agent.provider, agent.generation, agent.availability, agent.currentModel ?? "", agent.currentEffort ?? "", agent.selectedModel ?? "", agent.selectedEffort ?? "", agent.models.map((model) => [model.id, model.label, model.description ?? "", model.efforts?.map((effort) => [effort.id, effort.label]) ?? null])]) : null,
       desktopPill: state.desktopPill === true,
       ownerWorkMode: state.ownerWorkMode,
-      chatter: state.chatter?.revision ?? null,
     });
   }
 
@@ -1248,12 +1244,6 @@ export function createWebUiBridge(options: { ownerWorkMode?: () => OwnerWorkMode
     setDesktopPill(running: boolean) {
       if (desktopPill === running) return;
       desktopPill = running;
-      changed();
-    },
-    /** One agent-to-agent chatter line, already formatted and already anchored to a real,
-     * confirmed cursor position by the caller -- this only ever republishes it. */
-    setChatter(input: { provider: string; text: string; x: number; y: number }) {
-      chatter = { revision: (chatter?.revision ?? 0) + 1, provider: input.provider, text: input.text, x: input.x, y: input.y };
       changed();
     },
     /** Newest first, up to 30, already redacted; persisted separately as surface=web. */

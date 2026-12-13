@@ -1,8 +1,7 @@
 //! M9R's own agent-cursor visual overlay: a per-pixel-alpha layered window.
 //! M9R's stage driver supplies verified screen positions to this renderer.
 //! This module owns only presentation pixels for a custom shape,
-//! persistent per-agent color/label, and fading agent-to-agent chatter
-//! bubbles -- it never dispatches input and is never on the action path.
+//! and persistent per-agent color/label -- it never dispatches input and is never on the action path.
 //!
 //! Driven entirely by newline-delimited JSON commands on stdin so the TS
 //! driver layer can feed it real positions without this module knowing
@@ -38,7 +37,7 @@ fn presentation_snapshot(state: &SharedState, pending: &mut PendingFrame) -> Has
 }
 
 /// Set whenever a command actually changes presentation state (a new/moved
-/// marker, a chatter bubble, or a removal) and consumed with the next snapshot.
+/// marker or a removal) and consumed with the next snapshot.
 static PRESENTATION_DIRTY: AtomicBool = AtomicBool::new(true);
 
 pub const MARKER_SIZE: f32 = 30.0;
@@ -49,68 +48,12 @@ const MOVE_MS_PER_PIXEL: f32 = 0.20;
 const MOVE_CURVE_MAX_PX: f32 = 32.0;
 const EYE_BLINK_MIN_MS: u64 = 2000;
 const EYE_BLINK_MAX_MS: u64 = 5000;
-const BUBBLE_FADE_IN_MS: f32 = 220.0;
-const BUBBLE_HOLD_MS: f32 = 2900.0;
-const BUBBLE_FADE_OUT_MS: f32 = 700.0;
-const BUBBLE_TOTAL_MS: f32 = BUBBLE_FADE_IN_MS + BUBBLE_HOLD_MS + BUBBLE_FADE_OUT_MS;
-const BUBBLE_MAX_CHARS: usize = 48;
 const ACTION_CUE_MS: u64 = 280;
 const THINKING_DELAY: Duration = Duration::from_millis(650);
 const THINKING_FRAME_INTERVAL: Duration = Duration::from_millis(80);
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Rgb(pub u8, pub u8, pub u8);
-
-#[derive(Clone, Debug)]
-pub struct Bubble {
-    pub text: String,
-    pub started_at: Instant,
-}
-
-/// Flatten chat text to one compact line and cap it before rendering. DirectWrite
-/// applies a second width-aware ellipsis so unusually wide glyphs still fit.
-pub fn normalize_bubble_text(text: &str) -> String {
-    let line = text.chars().map(|c| if c.is_control() { ' ' } else { c })
-        .collect::<String>().split_whitespace().collect::<Vec<_>>().join(" ");
-    let mut chars = line.chars();
-    let bounded = chars.by_ref().take(BUBBLE_MAX_CHARS).collect::<String>();
-    if chars.next().is_some() {
-        let prefix = bounded.chars().take(BUBBLE_MAX_CHARS - 1).collect::<String>();
-        let mut shortened = prefix.rsplit_once(' ')
-            .map_or(prefix.as_str(), |(words, _)| words)
-            .trim_end().to_string();
-        shortened.push('…');
-        shortened
-    } else { bounded }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct BubblePlacement {
-    pub left: f32,
-    pub top: f32,
-    pub tail_tip_x: f32,
-    pub tail_tip_y: f32,
-}
-
-/// Place the bubble over the marker with its tail aimed at the live marker
-/// position. This is evaluated from the animated marker coordinates every frame.
-pub fn bubble_placement(cursor_x: f32, cursor_y: f32, bubble_height: f32) -> BubblePlacement {
-    BubblePlacement {
-        left: cursor_x - 5.0,
-        top: cursor_y - bubble_height - 14.0,
-        tail_tip_x: cursor_x + 17.0,
-        tail_tip_y: cursor_y + 18.0,
-    }
-}
-
-pub fn bubble_ink_color(fill: Rgb) -> Rgb {
-    let linear = |channel: u8| {
-        let value = channel as f32 / 255.0;
-        if value <= 0.04045 { value / 12.92 } else { ((value + 0.055) / 1.055).powf(2.4) }
-    };
-    let luminance = 0.2126 * linear(fill.0) + 0.7152 * linear(fill.1) + 0.0722 * linear(fill.2);
-    if luminance > 0.42 { Rgb(22, 24, 28) } else { Rgb(255, 255, 255) }
-}
 
 #[derive(Clone, Debug)]
 pub struct AgentState {
@@ -129,7 +72,6 @@ pub struct AgentState {
     pub label: String,
     pub next_blink_at: Instant,
     pub blink_until: Option<Instant>,
-    pub bubble: Option<Bubble>,
     pub action_cue_at: Option<Instant>,
     pub last_action_at: Instant,
 }
@@ -246,7 +188,7 @@ pub fn apply_command_at(state: &SharedState, line: &str, now: Instant) -> bool {
         None => return false,
     };
     let mut guard = state.lock().unwrap_or_else(|poison| poison.into_inner());
-    if matches!(cmd, "upsert" | "say" | "pulse" | "hide") {
+    if matches!(cmd, "upsert" | "pulse" | "hide") {
         PRESENTATION_DIRTY.store(true, Ordering::Release);
     }
     match cmd {
@@ -327,23 +269,9 @@ pub fn apply_command_at(state: &SharedState, line: &str, now: Instant) -> bool {
                     label,
                     next_blink_at: now + Duration::from_millis(EYE_BLINK_MIN_MS),
                     blink_until: None,
-                    bubble: None,
                     action_cue_at: has_action_cue.then_some(now),
                     last_action_at: now,
                 });
-        }
-        "say" => {
-            let text = value
-                .get("text")
-                .and_then(Value::as_str)
-                .map(normalize_bubble_text)
-                .unwrap_or_default();
-            if let Some(agent) = guard.get_mut(&id) {
-                agent.bubble = Some(Bubble {
-                    text,
-                    started_at: now,
-                });
-            }
         }
         "pulse" => {
             let Some(agent) = guard.get_mut(&id) else { return false };
@@ -375,32 +303,6 @@ pub fn apply_command_at(state: &SharedState, line: &str, now: Instant) -> bool {
     true
 }
 
-/// Bubble opacity (0..1) at the given elapsed time since it started speaking,
-/// following fade-in / hold / fade-out. Returns None once it should be
-/// removed entirely.
-pub fn bubble_opacity(elapsed_ms: f32) -> Option<f32> {
-    if elapsed_ms >= BUBBLE_TOTAL_MS {
-        return None;
-    }
-    if elapsed_ms < BUBBLE_FADE_IN_MS {
-        return Some((elapsed_ms / BUBBLE_FADE_IN_MS).clamp(0.0, 1.0));
-    }
-    if elapsed_ms < BUBBLE_FADE_IN_MS + BUBBLE_HOLD_MS {
-        return Some(1.0);
-    }
-    let into_fade = elapsed_ms - BUBBLE_FADE_IN_MS - BUBBLE_HOLD_MS;
-    Some((1.0 - into_fade / BUBBLE_FADE_OUT_MS).clamp(0.0, 1.0))
-}
-
-/// A bubble needs continuous frames only while its opacity changes. During
-/// the hold interval, the existing frame remains correct unless the marker
-/// itself is moving (which is tracked separately by the caller).
-fn bubble_animating(bubble: &Bubble, now: Instant, last_presented: Instant) -> bool {
-    let elapsed_ms = now.saturating_duration_since(bubble.started_at).as_secs_f32() * 1000.0;
-    // Paint the fully opaque endpoint even if the timer skipped the boundary.
-    last_presented.saturating_duration_since(bubble.started_at).as_secs_f32() * 1000.0 < BUBBLE_FADE_IN_MS
-        || (elapsed_ms >= BUBBLE_FADE_IN_MS + BUBBLE_HOLD_MS && elapsed_ms < BUBBLE_TOTAL_MS)
-}
 
 /// Raw marker outline in the preview's 100x100 viewBox space. The body is
 /// this polygon filled AND stroked 22 units wide with round joins, which is
@@ -421,22 +323,21 @@ const FACE_PIVOT: (f32, f32) = (48.0, 52.0);
 #[cfg(windows)]
 pub mod win {
     use super::*;
-    use std::mem::ManuallyDrop;
     use windows::core::{w, BOOL, Interface, PCWSTR};
     use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, POINT, RECT, SIZE, WPARAM};
     use windows::Win32::Graphics::Direct2D::Common::{
-        D2D1_ALPHA_MODE_PREMULTIPLIED, D2D1_BEZIER_SEGMENT, D2D1_COLOR_F, D2D1_FILL_MODE_ALTERNATE, D2D1_COMPOSITE_MODE_SOURCE_OVER,
+        D2D1_ALPHA_MODE_PREMULTIPLIED, D2D1_COLOR_F, D2D1_COMPOSITE_MODE_SOURCE_OVER,
         D2D1_FIGURE_BEGIN_FILLED, D2D1_FIGURE_BEGIN_HOLLOW, D2D1_FIGURE_END_CLOSED,
         D2D1_FIGURE_END_OPEN, D2D1_PIXEL_FORMAT, D2D_RECT_F, D2D_SIZE_F,
     };
     use windows::Win32::Graphics::Direct2D::{
         D2D1CreateFactory, ID2D1Brush, ID2D1DCRenderTarget, ID2D1DeviceContext, ID2D1Factory,
-        ID2D1Layer, ID2D1PathGeometry, ID2D1RenderTarget, ID2D1StrokeStyle,
+        ID2D1PathGeometry, ID2D1RenderTarget, ID2D1StrokeStyle,
         CLSID_D2D1GaussianBlur, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE, D2D1_CAP_STYLE_ROUND,
         D2D1_COMPATIBLE_RENDER_TARGET_OPTIONS_NONE, D2D1_DASH_STYLE_SOLID,
-        D2D1_DRAW_TEXT_OPTIONS_CLIP, D2D1_DRAW_TEXT_OPTIONS_NONE, D2D1_ELLIPSE, D2D1_FACTORY_TYPE_SINGLE_THREADED,
+        D2D1_DRAW_TEXT_OPTIONS_NONE, D2D1_ELLIPSE, D2D1_FACTORY_TYPE_SINGLE_THREADED,
         D2D1_FEATURE_LEVEL_DEFAULT, D2D1_GAUSSIANBLUR_PROP_STANDARD_DEVIATION,
-        D2D1_INTERPOLATION_MODE_LINEAR, D2D1_LAYER_OPTIONS_NONE, D2D1_LAYER_PARAMETERS,
+        D2D1_INTERPOLATION_MODE_LINEAR,
         D2D1_LINE_JOIN_ROUND, D2D1_PROPERTY_TYPE_FLOAT, D2D1_QUADRATIC_BEZIER_SEGMENT,
         D2D1_RENDER_TARGET_PROPERTIES, D2D1_RENDER_TARGET_TYPE_DEFAULT,
         D2D1_RENDER_TARGET_USAGE_NONE, D2D1_ROUNDED_RECT, D2D1_STROKE_STYLE_PROPERTIES,
@@ -445,10 +346,10 @@ pub mod win {
     use windows::Win32::Graphics::DirectWrite::{
         DWriteCreateFactory, IDWriteFactory, IDWriteFontCollection, IDWriteTextFormat,
         IDWriteTextLayout, DWRITE_FACTORY_TYPE_SHARED, DWRITE_FONT_STRETCH_NORMAL,
-        DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_WEIGHT, DWRITE_FONT_WEIGHT_NORMAL,
+        DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_WEIGHT,
         DWRITE_FONT_WEIGHT_SEMI_BOLD,
         DWRITE_TEXT_METRICS,
-        DWRITE_TRIMMING, DWRITE_TRIMMING_GRANULARITY_WORD, DWRITE_WORD_WRAPPING_NO_WRAP,
+        DWRITE_WORD_WRAPPING_NO_WRAP,
     };
     use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM;
     use windows::Win32::Graphics::Gdi::{
@@ -499,260 +400,6 @@ pub mod win {
         s.encode_utf16().collect()
     }
 
-    // Provider logos (pill/src/assets/providers/*.svg, viewBox 0 0 24 24, evenodd).
-    #[allow(dead_code)]
-    const LOGO_CLAUDE_D: &str = "M4.709 15.955l4.72-2.647.08-.23-.08-.128H9.2l-.79-.048-2.698-.073-2.339-.097-2.266-.122-.571-.121L0 11.784l.055-.352.48-.321.686.06 1.52.103 2.278.158 1.652.097 2.449.255h.389l.055-.157-.134-.098-.103-.097-2.358-1.596-2.552-1.688-1.336-.972-.724-.491-.364-.462-.158-1.008.656-.722.881.06.225.061.893.686 1.908 1.476 2.491 1.833.365.304.145-.103.019-.073-.164-.274-1.355-2.446-1.446-2.49-.644-1.032-.17-.619a2.97 2.97 0 01-.104-.729L6.283.134 6.696 0l.996.134.42.364.62 1.414 1.002 2.229 1.555 3.03.456.898.243.832.091.255h.158V9.01l.128-1.706.237-2.095.23-2.695.08-.76.376-.91.747-.492.584.28.48.685-.067.444-.286 1.851-.559 2.903-.364 1.942h.212l.243-.242.985-1.306 1.652-2.064.73-.82.85-.904.547-.431h1.033l.76 1.129-.34 1.166-1.064 1.347-.881 1.142-1.264 1.7-.79 1.36.073.11.188-.02 2.856-.606 1.543-.28 1.841-.315.833.388.091.395-.328.807-1.969.486-2.309.462-3.439.813-.042.03.049.061 1.549.146.662.036h1.622l3.02.225.79.522.474.638-.079.485-1.215.62-1.64-.389-3.829-.91-1.312-.329h-.182v.11l1.093 1.068 2.006 1.81 2.509 2.33.127.578-.322.455-.34-.049-2.205-1.657-.851-.747-1.926-1.62h-.128v.17l.444.649 2.345 3.521.122 1.08-.17.353-.608.213-.668-.122-1.374-1.925-1.415-2.167-1.143-1.943-.14.08-.674 7.254-.316.37-.729.28-.607-.461-.322-.747.322-1.476.389-1.924.315-1.53.286-1.9.17-.632-.012-.042-.14.018-1.434 1.967-2.18 2.945-1.726 1.845-.414.164-.717-.37.067-.662.401-.589 2.388-3.036 1.44-1.882.93-1.086-.006-.158h-.055L4.132 18.56l-1.13.146-.487-.456.061-.746.231-.243 1.908-1.312-.006.006z";
-    #[allow(dead_code)]
-    const LOGO_CODEX_D: &str = "M8.086.457a6.105 6.105 0 013.046-.415c1.333.153 2.521.72 3.564 1.7a.117.117 0 00.107.029c1.408-.346 2.762-.224 4.061.366l.063.03.154.076c1.357.703 2.33 1.77 2.918 3.198.278.679.418 1.388.421 2.126a5.655 5.655 0 01-.18 1.631.167.167 0 00.04.155 5.982 5.982 0 011.578 2.891c.385 1.901-.01 3.615-1.183 5.14l-.182.22a6.063 6.063 0 01-2.934 1.851.162.162 0 00-.108.102c-.255.736-.511 1.364-.987 1.992-1.199 1.582-2.962 2.462-4.948 2.451-1.583-.008-2.986-.587-4.21-1.736a.145.145 0 00-.14-.032c-.518.167-1.04.191-1.604.185a5.924 5.924 0 01-2.595-.622 6.058 6.058 0 01-2.146-1.781c-.203-.269-.404-.522-.551-.821a7.74 7.74 0 01-.495-1.283 6.11 6.11 0 01-.017-3.064.166.166 0 00.008-.074.115.115 0 00-.037-.064 5.958 5.958 0 01-1.38-2.202 5.196 5.196 0 01-.333-1.589 6.915 6.915 0 01.188-2.132c.45-1.484 1.309-2.648 2.577-3.493.282-.188.55-.334.802-.438.286-.12.573-.22.861-.304a.129.129 0 00.087-.087A6.016 6.016 0 015.635 2.31C6.315 1.464 7.132.846 8.086.457zm-.804 7.85a.848.848 0 00-1.473.842l1.694 2.965-1.688 2.848a.849.849 0 001.46.864l1.94-3.272a.849.849 0 00.007-.854l-1.94-3.393zm5.446 6.24a.849.849 0 000 1.695h4.848a.849.849 0 000-1.696h-4.848z";
-    #[allow(dead_code)]
-    const LOGO_OPENCODE_D: &str = "M16 6H8v12h8V6zm4 16H4V2h16v20z";
-
-    /// Minimal SVG path-data tokenizer (numbers, single-char arc flags).
-    struct PathLexer<'a> {
-        s: &'a [u8],
-        i: usize,
-    }
-    impl<'a> PathLexer<'a> {
-        fn skip_sep(&mut self) {
-            while self.i < self.s.len() && matches!(self.s[self.i], b' ' | b',' | b'\t' | b'\n' | b'\r') {
-                self.i += 1;
-            }
-        }
-        /// Next command letter, if one is next (after separators).
-        fn peek_cmd(&mut self) -> Option<u8> {
-            self.skip_sep();
-            self.s.get(self.i).copied().filter(|c| c.is_ascii_alphabetic() && *c != b'e' && *c != b'E')
-        }
-        fn at_end(&mut self) -> bool {
-            self.skip_sep();
-            self.i >= self.s.len()
-        }
-        fn num(&mut self) -> Option<f32> {
-            self.skip_sep();
-            let start = self.i;
-            let s = self.s;
-            if self.i < s.len() && matches!(s[self.i], b'+' | b'-') {
-                self.i += 1;
-            }
-            let mut digits = false;
-            while self.i < s.len() && s[self.i].is_ascii_digit() {
-                self.i += 1;
-                digits = true;
-            }
-            if self.i < s.len() && s[self.i] == b'.' {
-                self.i += 1;
-                while self.i < s.len() && s[self.i].is_ascii_digit() {
-                    self.i += 1;
-                    digits = true;
-                }
-            }
-            if !digits {
-                self.i = start;
-                return None;
-            }
-            if self.i < s.len() && matches!(s[self.i], b'e' | b'E') {
-                let save = self.i;
-                self.i += 1;
-                if self.i < s.len() && matches!(s[self.i], b'+' | b'-') {
-                    self.i += 1;
-                }
-                let ds = self.i;
-                while self.i < s.len() && s[self.i].is_ascii_digit() {
-                    self.i += 1;
-                }
-                if ds == self.i {
-                    self.i = save;
-                }
-            }
-            std::str::from_utf8(&s[start..self.i]).ok()?.parse().ok()
-        }
-        /// Arc flag: exactly one '0' or '1' character.
-        fn flag(&mut self) -> Option<bool> {
-            self.skip_sep();
-            let c = *self.s.get(self.i)?;
-            match c {
-                b'0' | b'1' => {
-                    self.i += 1;
-                    Some(c == b'1')
-                }
-                _ => None,
-            }
-        }
-    }
-
-    /// Elliptical arc (SVG endpoint form) -> cubic Beziers, each <= 90 degrees.
-    fn arc_to_beziers(p0: (f32, f32), rx: f32, ry: f32, phi_deg: f32, large: bool, sweep: bool, p1: (f32, f32), out: &mut Vec<[(f32, f32); 3]>) {
-        let (x1, y1) = (p0.0 as f64, p0.1 as f64);
-        let (x2, y2) = (p1.0 as f64, p1.1 as f64);
-        let mut rx = (rx as f64).abs();
-        let mut ry = (ry as f64).abs();
-        if x1 == x2 && y1 == y2 {
-            return;
-        }
-        if rx == 0.0 || ry == 0.0 {
-            out.push([p0, p1, p1]);
-            return;
-        }
-        let phi = (phi_deg as f64).to_radians();
-        let (sp, cp) = phi.sin_cos();
-        let dx = (x1 - x2) / 2.0;
-        let dy = (y1 - y2) / 2.0;
-        let x1p = cp * dx + sp * dy;
-        let y1p = -sp * dx + cp * dy;
-        let lambda = (x1p * x1p) / (rx * rx) + (y1p * y1p) / (ry * ry);
-        if lambda > 1.0 {
-            let s = lambda.sqrt();
-            rx *= s;
-            ry *= s;
-        }
-        let num = rx * rx * ry * ry - rx * rx * y1p * y1p - ry * ry * x1p * x1p;
-        let den = rx * rx * y1p * y1p + ry * ry * x1p * x1p;
-        let mut coef = if den == 0.0 { 0.0 } else { (num / den).max(0.0).sqrt() };
-        if large == sweep {
-            coef = -coef;
-        }
-        let cxp = coef * rx * y1p / ry;
-        let cyp = -coef * ry * x1p / rx;
-        let cx = cp * cxp - sp * cyp + (x1 + x2) / 2.0;
-        let cy = sp * cxp + cp * cyp + (y1 + y2) / 2.0;
-        let ang = |ux: f64, uy: f64, vx: f64, vy: f64| -> f64 {
-            let a = (ux * vy - uy * vx).atan2(ux * vx + uy * vy);
-            a
-        };
-        let ux = (x1p - cxp) / rx;
-        let uy = (y1p - cyp) / ry;
-        let vx = (-x1p - cxp) / rx;
-        let vy = (-y1p - cyp) / ry;
-        let theta1 = ang(1.0, 0.0, ux, uy);
-        let mut dtheta = ang(ux, uy, vx, vy);
-        if !sweep && dtheta > 0.0 {
-            dtheta -= std::f64::consts::TAU;
-        } else if sweep && dtheta < 0.0 {
-            dtheta += std::f64::consts::TAU;
-        }
-        let segs = (dtheta.abs() / std::f64::consts::FRAC_PI_2 - 1e-9).ceil().max(1.0) as usize;
-        let delta = dtheta / segs as f64;
-        let k = 4.0 / 3.0 * (delta / 4.0).tan();
-        let pt = |t: f64| -> (f64, f64) {
-            let (st, ct) = t.sin_cos();
-            (cx + rx * ct * cp - ry * st * sp, cy + rx * ct * sp + ry * st * cp)
-        };
-        let deriv = |t: f64| -> (f64, f64) {
-            let (st, ct) = t.sin_cos();
-            (-rx * st * cp - ry * ct * sp, -rx * st * sp + ry * ct * cp)
-        };
-        let mut t = theta1;
-        for n in 0..segs {
-            let t2 = t + delta;
-            let a = pt(t);
-            let b = if n + 1 == segs { (x2, y2) } else { pt(t2) };
-            let da = deriv(t);
-            let db = deriv(t2);
-            let c1 = (a.0 + k * da.0, a.1 + k * da.1);
-            let c2 = (b.0 - k * db.0, b.1 - k * db.1);
-            out.push([(c1.0 as f32, c1.1 as f32), (c2.0 as f32, c2.1 as f32), (b.0 as f32, b.1 as f32)]);
-            t = t2;
-        }
-    }
-
-    /// Build an evenodd-filled path geometry from SVG path data
-    /// (supports M L H V C A Z, absolute and relative, implicit repeats).
-    fn svg_path_geometry(factory: &ID2D1Factory, d: &str) -> R<ID2D1PathGeometry> {
-        unsafe {
-            let geom = factory.CreatePathGeometry()?;
-            let sink = geom.Open()?;
-            sink.SetFillMode(D2D1_FILL_MODE_ALTERNATE);
-            let mut lx = PathLexer { s: d.as_bytes(), i: 0 };
-            let (mut cur, mut start) = ((0.0f32, 0.0f32), (0.0f32, 0.0f32));
-            let mut open = false;
-            let mut cmd = 0u8;
-            let mut arcs: Vec<[(f32, f32); 3]> = Vec::new();
-            macro_rules! n {
-                () => {
-                    match lx.num() {
-                        Some(v) => v,
-                        None => break,
-                    }
-                };
-            }
-            while !lx.at_end() {
-                if let Some(c) = lx.peek_cmd() {
-                    cmd = c;
-                    lx.i += 1;
-                    if c == b'z' || c == b'Z' {
-                        if open {
-                            sink.EndFigure(D2D1_FIGURE_END_CLOSED);
-                            open = false;
-                        }
-                        cur = start;
-                        continue;
-                    }
-                } else if cmd == 0 || cmd == b'z' || cmd == b'Z' {
-                    break; // malformed: numbers without a command
-                }
-                let rel = cmd.is_ascii_lowercase();
-                let (ox, oy) = if rel { cur } else { (0.0, 0.0) };
-                match cmd.to_ascii_uppercase() {
-                    b'M' => {
-                        let x = n!() + ox;
-                        let y = n!() + oy;
-                        if open {
-                            sink.EndFigure(D2D1_FIGURE_END_CLOSED);
-                        }
-                        sink.BeginFigure(v2(x, y), D2D1_FIGURE_BEGIN_FILLED);
-                        open = true;
-                        cur = (x, y);
-                        start = cur;
-                        // Subsequent pairs are implicit lineto.
-                        cmd = if rel { b'l' } else { b'L' };
-                    }
-                    b'L' => {
-                        let x = n!() + ox;
-                        let y = n!() + oy;
-                        sink.AddLine(v2(x, y));
-                        cur = (x, y);
-                    }
-                    b'H' => {
-                        let x = n!() + ox;
-                        sink.AddLine(v2(x, cur.1));
-                        cur.0 = x;
-                    }
-                    b'V' => {
-                        let y = n!() + oy;
-                        sink.AddLine(v2(cur.0, y));
-                        cur.1 = y;
-                    }
-                    b'C' => {
-                        let (x1, y1, x2, y2, x, y) = (n!() + ox, n!() + oy, n!() + ox, n!() + oy, n!() + ox, n!() + oy);
-                        sink.AddBezier(&D2D1_BEZIER_SEGMENT { point1: v2(x1, y1), point2: v2(x2, y2), point3: v2(x, y) });
-                        cur = (x, y);
-                    }
-                    b'A' => {
-                        let rx = n!();
-                        let ry = n!();
-                        let rot = n!();
-                        let large = match lx.flag() { Some(f) => f, None => break };
-                        let sweep = match lx.flag() { Some(f) => f, None => break };
-                        let x = n!() + ox;
-                        let y = n!() + oy;
-                        arcs.clear();
-                        arc_to_beziers(cur, rx, ry, rot, large, sweep, (x, y), &mut arcs);
-                        for b in &arcs {
-                            sink.AddBezier(&D2D1_BEZIER_SEGMENT { point1: v2(b[0].0, b[0].1), point2: v2(b[1].0, b[1].1), point3: v2(b[2].0, b[2].1) });
-                        }
-                        cur = (x, y);
-                    }
-                    _ => break, // unsupported command
-                }
-            }
-            if open {
-                sink.EndFigure(D2D1_FIGURE_END_CLOSED);
-            }
-            sink.Close()?;
-            Ok(geom)
-        }
-    }
-
     struct TextBox {
         layout: IDWriteTextLayout,
         w: f32,
@@ -775,24 +422,11 @@ pub mod win {
 
     const CHIP_OFFSET_X: f32 = 30.0 * CHIP_OFFSET_SCALE;
     const CHIP_OFFSET_Y: f32 = 44.0 * CHIP_OFFSET_SCALE;
-    const BUBBLE_PAD_X: f32 = 14.0;
-    const BUBBLE_PAD_Y: f32 = 10.0;
-    const BUBBLE_MAX_TEXT_W: f32 = 224.0;
-    const BUBBLE_TEXT_H: f32 = 22.0;
-
-    struct FrameBubble {
-        text: TextBox,
-        w: f32,
-        h: f32,
-        opacity: f32,
-    }
-
     struct FrameAgent<'a> {
         agent: &'a AgentState,
         label: TextBox,
         chip_w: f32,
         chip_h: f32,
-        bubble: Option<FrameBubble>,
         bounds: D2D_RECT_F,
     }
 
@@ -816,10 +450,8 @@ pub mod win {
         flag: ID2D1PathGeometry,
         highlight: ID2D1PathGeometry,
         mouth: ID2D1PathGeometry,
-        bubble_tail: ID2D1PathGeometry,
         round: ID2D1StrokeStyle,
         fmt_chip: IDWriteTextFormat,
-        fmt_msg: IDWriteTextFormat,
     }
 
     impl Renderer {
@@ -897,11 +529,8 @@ pub mod win {
                 };
                 let fmt_chip = fmt(DWRITE_FONT_WEIGHT_SEMI_BOLD, 12.0)?;
                 fmt_chip.SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP)?;
-                let fmt_msg = fmt(DWRITE_FONT_WEIGHT_NORMAL, 13.0)?;
-                fmt_msg.SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP)?;
-                let bubble_tail = svg_path_geometry(&factory, "M 0 0 L 30 0 L 14 32 Z")?;
 
-                Ok(Self { dwrite, rt, dc, flag, highlight, mouth, bubble_tail, round, fmt_chip, fmt_msg })
+                Ok(Self { dwrite, rt, dc, flag, highlight, mouth, round, fmt_chip })
             }
         }
 
@@ -914,15 +543,15 @@ pub mod win {
             }
         }
 
-        fn prepare_agents<'a>(&self, agents: &'a HashMap<String, AgentState>, now: Instant) -> R<Vec<FrameAgent<'a>>> {
+        fn prepare_agents<'a>(&self, agents: &'a HashMap<String, AgentState>) -> R<Vec<FrameAgent<'a>>> {
             // Stable z-order regardless of HashMap iteration order.
             let mut ids: Vec<&String> = agents.keys().collect();
             ids.sort();
             ids.into_iter().map(|id| &agents[id]).filter(|agent| agent.x.is_finite() && agent.y.is_finite())
-                .map(|agent| self.prepare_agent(agent, now)).collect()
+                .map(|agent| self.prepare_agent(agent)).collect()
         }
 
-        fn prepare_agent<'a>(&self, agent: &'a AgentState, now: Instant) -> R<FrameAgent<'a>> {
+        fn prepare_agent<'a>(&self, agent: &'a AgentState) -> R<FrameAgent<'a>> {
             let (x, y) = (agent.x, agent.y);
             // Cover the full cue ring, marker shadow, and anti-alias fringe.
             let mut bounds = padded(rect(x, y, MARKER_SIZE + 4.0, MARKER_SIZE + 6.0), 40.0);
@@ -935,32 +564,12 @@ pub mod win {
             // the painted chip. Include their padding and drop offset.
             bounds = union(bounds, padded(rect(chip_x, chip_y, chip_w, chip_h), 50.0));
             bounds = union(bounds, padded(label.ink_bounds(chip_x + 10.0, chip_y + (chip_h - label.h) / 2.0)?, 2.0));
-            let mut bubble = None;
-            if let Some(speech) = &agent.bubble {
-                let elapsed = now.saturating_duration_since(speech.started_at).as_millis() as f32;
-                if let Some(opacity) = bubble_opacity(elapsed).filter(|alpha| *alpha > 0.0) {
-                    let text = self.text(&speech.text, &self.fmt_msg, BUBBLE_MAX_TEXT_W, BUBBLE_TEXT_H)?;
-                    unsafe {
-                        let ellipsis = self.dwrite.CreateEllipsisTrimmingSign(&self.fmt_msg)?;
-                        text.layout.SetTrimming(&DWRITE_TRIMMING {
-                            granularity: DWRITE_TRIMMING_GRANULARITY_WORD, delimiter: 0, delimiterCount: 0,
-                        }, &ellipsis)?;
-                    }
-                    let w = (text.w.min(BUBBLE_MAX_TEXT_W) + BUBBLE_PAD_X * 2.0).max(64.0).ceil();
-                    let h = BUBBLE_TEXT_H + BUBBLE_PAD_Y * 2.0;
-                    let p = bubble_placement(x, y, h);
-                    let tail = rect(p.tail_tip_x - 14.0, p.tail_tip_y - 32.0, 30.0, 32.0);
-                    let ink = text.ink_bounds(p.left + BUBBLE_PAD_X, p.top + (h - text.h) / 2.0)?;
-                    bounds = union(bounds, padded(union(union(rect(p.left, p.top, w, h), tail), ink), 2.0));
-                    bubble = Some(FrameBubble { text, w, h, opacity });
-                }
-            }
-            Ok(FrameAgent { agent, label, chip_w, chip_h, bubble, bounds })
+            Ok(FrameAgent { agent, label, chip_w, chip_h, bounds })
         }
 
         /// Render one complete frame into the selected premultiplied BGRA DIB.
         pub(crate) fn render(&self, hdc: HDC, w: i32, h: i32, agents: &HashMap<String, AgentState>, now: Instant) -> R<()> {
-            let agents = self.prepare_agents(agents, now)?;
+            let agents = self.prepare_agents(agents)?;
             self.render_frame(hdc, w, h, (0, 0), &agents, now)
         }
 
@@ -1067,18 +676,7 @@ pub mod win {
                 for cx in [39.0, 57.0] {
                     rt.FillEllipse(&D2D1_ELLIPSE { point: v2(cx, 45.0), radiusX: 3.6, radiusY: 4.8 }, &white);
                 }
-                // Talking: while a bubble is visible, the smile's belly
-                // drops open and snaps shut (~5.5x/sec), easing out with
-                // the bubble's fade. Corners (y=58) stay anchored.
-                let talk_scale = agent
-                    .bubble
-                    .as_ref()
-                    .and_then(|b| {
-                        let ms = now.saturating_duration_since(b.started_at).as_millis() as f32;
-                        bubble_opacity(ms).map(|o| 1.0 + 0.6 * o * (ms * std::f32::consts::PI / 180.0).sin().abs())
-                    })
-                    .unwrap_or(1.0);
-                rt.SetTransform(&(Matrix3x2::scale_around(1.0, talk_scale, v2(48.0, 58.0)) * tilt));
+                rt.SetTransform(&tilt);
                 rt.DrawGeometry(&self.mouth, &white, 4.0, &self.round);
                 rt.SetTransform(&Matrix3x2::identity());
 
@@ -1107,10 +705,8 @@ pub mod win {
                 rt.DrawRoundedRectangle(&edge, &chip_edge, 1.0, None::<&ID2D1StrokeStyle>);
                 rt.DrawTextLayout(v2(chip_x + 10.0, chip_y + (chip_h - label.h) / 2.0), &label.layout, &white, D2D1_DRAW_TEXT_OPTIONS_NONE);
 
-                // --- chatter bubble -----------------------------------------
-                if let Some(bubble) = &frame.bubble {
-                    self.draw_bubble(ox, oy, agent.color, bubble)?;
-                } else if let Some(elapsed) = now.checked_duration_since(thinking_start(agent)) {
+                // --- working dots -------------------------------------------
+                if let Some(elapsed) = now.checked_duration_since(thinking_start(agent)) {
                     let start_x = chip_x + chip_w + 10.0;
                     let y = chip_y + chip_h / 2.0;
                     for index in 0..3 {
@@ -1127,46 +723,6 @@ pub mod win {
             }
         }
 
-        fn draw_bubble(&self, x: f32, y: f32, color: Rgb, bubble: &FrameBubble) -> R<()> {
-            unsafe {
-                let rt: &ID2D1RenderTarget = &self.rt;
-                let msg = &bubble.text;
-                let (bw, bh) = (bubble.w, bubble.h);
-                let placement = bubble_placement(x, y, bh);
-                let bx = placement.left;
-                let by = placement.top;
-                let card = rrect(bx, by, bw, bh, 12.0);
-
-                // One layer carries the whole card's fade so overlapping
-                // pieces (shadow, fill, accent, text) fade as a unit.
-                let infinite = D2D_RECT_F { left: -f32::MAX, top: -f32::MAX, right: f32::MAX, bottom: f32::MAX };
-                let fade = D2D1_LAYER_PARAMETERS {
-                    contentBounds: infinite,
-                    geometricMask: ManuallyDrop::new(None),
-                    maskAntialiasMode: D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
-                    maskTransform: Matrix3x2::identity(),
-                    opacity: bubble.opacity,
-                    opacityBrush: ManuallyDrop::new(None),
-                    layerOptions: D2D1_LAYER_OPTIONS_NONE,
-                };
-                rt.PushLayer(&fade, None::<&ID2D1Layer>);
-
-                let body = (|| -> R<()> {
-                    // The speaker's identity color fills both body and tail.
-                    // The base is redrawn over the tail seam for one clean shape.
-                    let fill = rt.CreateSolidColorBrush(&col(color, 1.0), None)?;
-                    rt.SetTransform(&(Matrix3x2::translation(placement.tail_tip_x - 14.0, placement.tail_tip_y - 32.0)));
-                    rt.FillGeometry(&self.bubble_tail, &fill, None::<&ID2D1Brush>);
-                    rt.SetTransform(&Matrix3x2::identity());
-                    rt.FillRoundedRectangle(&card, &fill);
-                    let ink = rt.CreateSolidColorBrush(&col(bubble_ink_color(color), 1.0), None)?;
-                    rt.DrawTextLayout(v2(bx + BUBBLE_PAD_X, by + (bh - msg.h) / 2.0), &msg.layout, &ink, D2D1_DRAW_TEXT_OPTIONS_CLIP);
-                    Ok(())
-                })();
-                rt.PopLayer();
-                body
-            }
-        }
     }
 
     pub(crate) struct DibBuffer {
@@ -1268,7 +824,7 @@ pub mod win {
 
     fn render_live_frame(renderer: &Renderer, buffer: &mut Option<DibBuffer>, screen: RECT,
         snapshot: &HashMap<String, AgentState>, now: Instant) -> R<RECT> {
-        let mut agents = renderer.prepare_agents(snapshot, now)?;
+        let mut agents = renderer.prepare_agents(snapshot)?;
         let mut bounds: Option<RECT> = None;
         agents.retain(|agent| {
             let Some(rect) = clipped_rect(agent.bounds, screen) else { return false; };
@@ -1365,11 +921,6 @@ pub mod win {
                     EYE_BLINK_MIN_MS + (rand_u64() % (EYE_BLINK_MAX_MS - EYE_BLINK_MIN_MS)));
                 changed = true;
             }
-            if agent.bubble.as_ref().is_some_and(|bubble|
-                now.saturating_duration_since(bubble.started_at).as_millis() as f32 >= BUBBLE_TOTAL_MS) {
-                agent.bubble = None;
-                changed = true;
-            }
         }
         changed
     }
@@ -1381,19 +932,15 @@ pub mod win {
             let cue = agent.action_cue_at.is_some_and(|start|
                 now >= start && last_presented < start + Duration::from_millis(ACTION_CUE_MS));
             moving || cue
-                || agent.bubble.as_ref().is_some_and(|bubble| bubble_animating(bubble, now, last_presented))
-                || (agent.bubble.is_none() && now >= thinking_frame_at(agent, last_presented))
+                || now >= thinking_frame_at(agent, last_presented)
         })
     }
 
     fn next_transition(agents: &HashMap<String, AgentState>, now: Instant, last_presented: Instant) -> Option<Instant> {
         agents.values().flat_map(|agent| {
-            let bubble_fade = agent.bubble.as_ref().map(|bubble|
-                bubble.started_at + Duration::from_millis((BUBBLE_FADE_IN_MS + BUBBLE_HOLD_MS) as u64))
-                .filter(|fade| *fade > now);
             let cue_start = agent.action_cue_at.filter(|start| *start > now);
-            let thinking = agent.bubble.is_none().then(|| thinking_frame_at(agent, last_presented));
-            [Some(agent.blink_until.unwrap_or(agent.next_blink_at)), bubble_fade, cue_start, thinking].into_iter().flatten()
+            let thinking = Some(thinking_frame_at(agent, last_presented));
+            [Some(agent.blink_until.unwrap_or(agent.next_blink_at)), cue_start, thinking].into_iter().flatten()
         }).min()
     }
 
@@ -1688,7 +1235,6 @@ pub mod win {
                 next_blink_at: now + Duration::from_secs(5), blink_until: None,
                 action_cue_at: None,
                 last_action_at: now,
-                bubble: None,
             },
         );
         agents.insert(
@@ -1703,10 +1249,6 @@ pub mod win {
                 next_blink_at: now + Duration::from_secs(5), blink_until: None,
                 action_cue_at: None,
                 last_action_at: now,
-                bubble: Some(Bubble {
-                    text: "Mind if I grab the sidebar? You've got the API.".to_string(),
-                    started_at: now - Duration::from_millis(500),
-                }),
             },
         );
         agents.insert(
@@ -1721,10 +1263,6 @@ pub mod win {
                 next_blink_at: now + Duration::from_secs(5), blink_until: Some(now + Duration::from_secs(5)),
                 action_cue_at: None,
                 last_action_at: now,
-                bubble: Some(Bubble {
-                    text: "Heads up, I'm touching the config too.".to_string(),
-                    started_at: now - Duration::from_millis(500),
-                }),
             },
         );
         let renderer = Renderer::new().expect("initializing Direct2D/DirectWrite");
@@ -1798,45 +1336,12 @@ mod movement_tests {
     }
 
     #[test]
-    fn chatter_text_is_one_line_and_truncated_with_an_ellipsis() {
-        assert_eq!(normalize_bubble_text("  review\nthis\tfirst  "), "review this first");
-        let long = normalize_bubble_text(&"word ".repeat(20));
-        assert_eq!(long, format!("{}word…", "word ".repeat(8)));
-        assert!(long.chars().count() <= BUBBLE_MAX_CHARS);
-        assert!(!long.contains('\n'));
-    }
-
-    #[test]
-    fn bubble_tail_anchor_tracks_the_live_cursor_position() {
-        let first = bubble_placement(100.0, 80.0, 42.0);
-        let moved = bubble_placement(260.0, 140.0, 42.0);
-        assert_eq!(moved.tail_tip_x - first.tail_tip_x, 160.0);
-        assert_eq!(moved.tail_tip_y - first.tail_tip_y, 60.0);
-        assert_eq!(first.tail_tip_x, 117.0);
-        assert_eq!(first.tail_tip_y, 98.0);
-        assert_eq!(first.top + 42.0, 66.0, "bubble body stays just above the cursor while its tail points down to it");
-        assert!(first.top < 80.0);
-    }
-
-    #[test]
-    fn bubble_ink_contrasts_with_dark_and_light_agent_identity_fills() {
-        assert_eq!(bubble_ink_color(Rgb(20, 40, 80)), Rgb(255, 255, 255));
-        assert_eq!(bubble_ink_color(Rgb(240, 180, 70)), Rgb(22, 24, 28));
-    }
-
-    #[test]
-    fn a_new_agent_message_replaces_the_prior_bubble_and_uses_the_supplied_clock() {
+    fn the_cursor_has_no_speech_bubble_command() {
         let state: SharedState = Arc::new(Mutex::new(HashMap::new()));
         let now = Instant::now();
         upsert(&state, "codex", 10.0, 20.0, now);
-        assert!(apply_command_at(&state, r#"{"cmd":"say","id":"codex","to":"Claude","toColor":[1,2,3],"text":"first"}"#, now));
-        let later = now + Duration::from_millis(500);
-        assert!(apply_command_at(&state, r#"{"cmd":"say","id":"codex","to":"Claude","toColor":[1,2,3],"text":"second"}"#, later));
-        let guard = state.lock().unwrap();
-        let bubble = guard["codex"].bubble.as_ref().unwrap();
-        assert_eq!(bubble.text, "second");
-        assert_eq!(bubble.started_at, later);
-        assert!(bubble_opacity(0.0).is_some());
+        assert!(!apply_command_at(&state, r#"{"cmd":"say","id":"codex","text":"hello"}"#, now));
+        assert_eq!(state.lock().unwrap().len(), 1, "the marker itself is untouched");
     }
 
     #[test]

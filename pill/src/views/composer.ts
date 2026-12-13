@@ -63,13 +63,13 @@ function linkPicker(offer: LinkOffer, linking: NonNullable<ViewActions["linking"
   return wrap;
 }
 
-/** The leading "@codex @claude " routing prefix of a sent message, split from what the owner actually wrote. */
-function splitRecipients(text: string): { to: AgentTask[]; body: string } {
+/** A sent message exactly as the owner typed it, plus who its leading "@codex @claude" names, for the logos beside it. */
+export function sentMessage(text: string): { to: AgentTask[]; body: string } {
   const lead = /^(?:@[A-Za-z0-9-]+\s+)+/.exec(text)?.[0] ?? "";
   const to = [...lead.matchAll(/@([A-Za-z0-9-]+)/g)]
     .map((m) => State.tasks.find((t) => t.name.toLowerCase() === m[1].toLowerCase()))
     .filter((t): t is AgentTask => !!t);
-  return to.length ? { to, body: text.slice(lead.length) } : { to: [], body: text };
+  return { to, body: text };
 }
 
 /** React / Reply / More -- Muse's own hover row, vertically centred beside the bubble: to its left
@@ -108,7 +108,7 @@ function msgActions(message: ChatMessage, side: "left" | "right", startReply: ((
 function bubble(message: ChatMessage, actions: ViewActions, onHeightChange: () => void, startReply: (to: string) => void,
   undoFor: (taskId: string) => HTMLElement | null): HTMLElement {
   if (message.role === "user") {
-    const { to, body } = splitRecipients(message.content);
+    const { to, body } = sentMessage(message.content);
     const who = to.length
       ? h("span", { class: "sent-to", title: `To ${to.map(displayName).join(", ")}` }, ...to.map((t) => providerLogo(t.provider, 11)))
       : null;
@@ -133,7 +133,7 @@ function bubble(message: ChatMessage, actions: ViewActions, onHeightChange: () =
   const from = /^([A-Za-z0-9-]+):\s/.exec(message.content);
   const sender = from ? State.tasks.find((t) => t.name.toLowerCase() === from[1].toLowerCase()) : undefined;
   // An agent-to-agent hand-off is tinted by the sender's own provider color (same jelly-pill
-  // palette locked for the floating chatter bubble) so it reads as a distinct teammate exchange
+  // palette as their cursor) so it reads as a distinct teammate exchange
   // at a glance, never mistaken for the owner's own 1:1 conversation with their agent.
   const isA2a = Boolean(message.to);
   const reply = h("div", { class: isA2a ? "bubble a2a" : "bubble", text: from ? message.content.slice(from[0].length) : message.content });
