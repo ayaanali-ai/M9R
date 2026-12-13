@@ -90,6 +90,8 @@ mod native_screenshot;
 mod shell_accessibility;
 mod system_controls;
 mod windows_stage;
+#[cfg(windows)]
+mod foreground_guard;
 
 pub use windows_stage::handle_desktop_stage_request;
 pub use windows_stage::handle_desktop_stage_request_with_drag_progress;

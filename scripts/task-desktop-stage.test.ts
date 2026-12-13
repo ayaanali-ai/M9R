@@ -19,7 +19,7 @@ import { setOwnerWorkMode } from "../src/lib/native/owner-work-mode";
 
 type TestVisibleWindow = { pid: number; windowId: string; title: string; width: number; height: number;
   appName?: string; processName?: string | null; className?: string; zOrder?: number; processPath?: string | null; appUserModelId?: string | null; minimized?: boolean;
-  processGeneration?: string };
+  processGeneration?: string; hostedProcessId?: number };
 
 test("owner-preview launch queues coalesce same-app joins without blocking different apps", () => {
   const goal = "Work together: Codex handles Calculator while Claude handles Edge";
@@ -158,7 +158,7 @@ async function fixture(control = false, resolveStageAppForTest?: (root: string, 
       if (request.op === "currentForegroundWindow") return { ok: true, foregroundWindow: { ...foregroundWindow,
         title: "Active window", className: "Chrome_WidgetWin_1", visible: true, minimized: false } };
       if (request.op === "listVisibleWindows") return { ok: true, windows: visibleWindows };
-      if (request.op === "listOwnedWindows") return { ok: true, windows: visibleWindows.filter((window) => window.pid === Number(request.pid)) };
+      if (request.op === "listOwnedWindows") return { ok: true, windows: visibleWindows.filter((window) => window.pid === Number(request.pid) || window.hostedProcessId === Number(request.pid)) };
       if (request.op === "windowStatus") return { ok: true, windowState: "visible" };
       if (request.op === "windowRect") return { ok: true, rect: { x: -120, y: 40, width: 640, height: 480 } };
       if (request.op === "presentOwnerWindow") { presentedWindows.push({ pid: Number(request.pid), windowId: String(request.windowId) });
@@ -1580,6 +1580,22 @@ test("an accepted shortcut activation without a PID binds the new exact-identity
     const result = await f.service.launch(f.identity.token, f.task.id, "canvas", "owner-preview");
     assert.equal(result.reused, false);
     assert.deepEqual(f.presentedWindows.at(-1), { pid: 5400, windowId: "9010" });
+  } finally { await f.service.close(); f.cleanup(); }
+});
+
+test("Section 6-5B, T810: a packaged app launch binds the frame that can hold the foreground, not the inner window seen before the frame exists", async () => {
+  const aumid = "Orchid.Canvas_abc123!App";
+  const app: StageAppLaunchSpec = { executable: "C:\\Windows\\explorer.exe", args: [`shell:AppsFolder\\${aumid}`], launchRoute: "packaged", appUserModelId: aumid };
+  const inner: TestVisibleWindow = { pid: 24556, windowId: "2557258", processName: "Canvas.exe", className: "Windows.UI.Core.CoreWindow", appUserModelId: aumid, title: "Canvas", width: 400, height: 600 };
+  const frame: TestVisibleWindow = { pid: 19552, hostedProcessId: 24556, windowId: "657016", processName: "ApplicationFrameHost.exe", className: "ApplicationFrameWindow", appUserModelId: aumid, title: "Canvas", width: 400, height: 600 };
+  const f: Awaited<ReturnType<typeof fixture>> = await fixture(true, () => app, undefined, false, undefined, undefined, "Open the canvas.", undefined, undefined, {
+    activateInstalledAppForTest: async () => { f.setVisibleWindows([inner]); setTimeout(() => f.setVisibleWindows([frame]), 250); return inner.pid; },
+    launchDiscoveryBudgetMsForTest: 3_000,
+  });
+  try {
+    const result = await f.service.launch(f.identity.token, f.task.id, "canvas", "owner-preview");
+    assert.equal(result.reused, false);
+    assert.deepEqual(f.presentedWindows.at(-1), { pid: frame.pid, windowId: frame.windowId });
   } finally { await f.service.close(); f.cleanup(); }
 });
 

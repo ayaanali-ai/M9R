@@ -201,7 +201,7 @@ test("numbered mode: an unknown number is a typed stale-target refusal with no i
   } finally { f.close(); }
 });
 
-test("numbered mode: numbers are per-observation; an old revision's number is refused after re-observing", async () => {
+test("numbered mode: an old revision's number is refused after re-observing, even though numbers themselves now stay stable", async () => {
   const f = await fixture({ numbered: true });
   try {
     f.startCalculator();
@@ -209,7 +209,7 @@ test("numbered mode: numbers are per-observation; an old revision's number is re
     const second = await f.call("m9r_computer_observe", { target: "app-window", appWindowHandle, mode: "background" });
     const secondTree = String((second.observation as unknown as Record<string, unknown>).numberedTree).split("\n");
     const firstTree = String((first.observation as unknown as Record<string, unknown>).numberedTree).split("\n");
-    assert.equal(Number.parseInt(secondTree[0]!, 10), firstTree.length + 1, "numbering keeps counting across re-observations of one target, so no number is ever reused");
+    assert.equal(Number.parseInt(secondTree[0]!, 10), firstTree.length + 1, "this fixture reports no native identity, so nothing proves a control is the same one and every number is fresh");
     const sent = f.actionsSent.length;
     const stale = await f.call("m9r_computer_action", { action: { kind: "click", operationId: "numbered-old-1", targetId: first.target.targetId,
       targetRevision: first.target.revision, locator: { kind: "element", ref: "2", snapshotId: first.target.revision }, button: "left", count: 1 } });

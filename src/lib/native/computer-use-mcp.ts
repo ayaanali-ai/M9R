@@ -24,7 +24,7 @@ import { preDispatchRetry, type ComputerUseRetry } from "./computer-use-recovery
 import { bindMcpTimingTask, currentMcpCallId, recordComputerUseLatency, recordMcpRefusal } from "./computer-use-latency";
 import { runComputerUseProgram } from "./computer-use-program";
 import { compactObservationPayload } from "./observation-payload";
-import { buildNumberedList, isNumberedRef, nextNumberStart, recallNumber, rememberNumbers, resolveNumberedActionRefs, type NumberedIdentity } from "./observation-numbered-list";
+import { buildNumberedList, createWindowNumbering, isNumberedRef, recallNumber, resolveNumberedActionRefs, type WindowNumbering } from "./observation-numbered-list";
 import { shouldDeliverActionImage } from "./stage-image-delivery";
 import { observedCommitPolicyError } from "./computer-use-policy";
 import { enterFocusMismatch, isOrdinaryReversibleAction, isTextInputControl, ordinaryActionEffectStatus, ordinaryActionMayContinue } from "./action-evidence";
@@ -236,8 +236,8 @@ type TargetContext =
       popupFrame?: { id: string; width: number; height: number }; controls: Map<string, DesktopControl>; inputSelectionConfirmed: boolean;
       /** Section 6-2: "1".."N" -> control ref for THIS observation only; a new observation gets a fresh table. */
       numbered?: Map<string, string>;
-      /** What every recent number of this window named, for a number carried over from an earlier list. */
-      issuedNumbers?: Map<string, NumberedIdentity> }
+      /** This window's shared number memory, for a control that is still present but not in the newest list (for example scrolled away). */
+      numbering?: WindowNumbering }
   | { kind: "browser"; taskId: string; tab?: string; browserInstanceId?: string; tabId?: string; structureStatus?: string; url?: string; title?: string; text?: string; elements: Map<string, BrowserElement> };
 
 interface TargetRecord {
@@ -932,8 +932,8 @@ export function registerComputerUseTools(server: McpServer, deps: ComputerUseMcp
   const consecutiveFailureCount = (key: string) => consecutiveVerificationFailures.get(key) ?? 0;
   const issuedTargetRevisions = new Map<string, IssuedTargetRevision[]>();
   const logicalTargets = new Map<string, string>();
-  /** Section 6-2: next list number per observed target. Numbers keep counting across re-observations, so a superseded number is never re-pointed. */
-  const numberedCursors = new Map<string, number>();
+  /** Section 6-5B: the numbers of each observed window. An unchanged control keeps its number; a retired number never names another control. */
+  const windowNumberings = new Map<string, WindowNumbering>();
   const changeBaselines = new Map<string, StoredObservationFingerprint>();
   // Item 7 of the latency plan: observeDesktop() already defaults to a structured
   // (tree-only) observation and only falls back to a screenshot when the tree itself
@@ -1384,17 +1384,16 @@ export function registerComputerUseTools(server: McpServer, deps: ComputerUseMcp
       ? { id: popup.captureId, width: popup.width, height: popup.height } : undefined;
     const kind = input.view === "app" ? "desktop-window" : "desktop";
     const contextRepresentation = input.representation;
-    // One counter per window: explicit and post-action observations must never hand out the same number twice.
-    const cursorKey = `${identityKey(input.identity)}\0${logicalKey}`;
+    // One registry per window, shared by explicit and post-action observations.
+    const numberingKey = `${identityKey(input.identity)}\0${logicalKey}`;
     const numberable = controls.filter((control) => control.stageRef || control.rect || control.canReplaceValue);
-    const numberedList = deps.numberedObservations === true && input.representation === "structured" && input.view === "app"
-      ? buildNumberedList(numberable, { startAt: numberedCursors.get(cursorKey) ?? 1 }) : undefined;
-    const priorContext = records.get(logicalTargets.get(cursorKey) ?? "")?.context;
-    const issuedNumbers = numberedList ? rememberNumbers(priorContext?.kind === "desktop" && priorContext.windowRef === windowRef
-      ? priorContext.issuedNumbers : undefined, numberedList, numberable) : undefined;
-    if (numberedList) {
-      numberedCursors.set(cursorKey, nextNumberStart(numberedList, numberedCursors.get(cursorKey) ?? 1));
-      while (numberedCursors.size > MAX_TARGETS) numberedCursors.delete(numberedCursors.keys().next().value!);
+    const numbering = deps.numberedObservations === true && input.representation === "structured" && input.view === "app"
+      ? windowNumberings.get(numberingKey) ?? createWindowNumbering() : undefined;
+    const numberedList = numbering ? buildNumberedList(numberable, { numbering }) : undefined;
+    if (numbering) {
+      windowNumberings.delete(numberingKey);
+      windowNumberings.set(numberingKey, numbering);
+      while (windowNumberings.size > MAX_TARGETS) windowNumberings.delete(windowNumberings.keys().next().value!);
     }
     const rectByStageRef = new Map(controls.filter((control) => control.stageRef && control.rect).map((control) => [control.stageRef!, control.rect!]));
     const fingerprintElements = structuredControls.map((element) => ({
@@ -1418,7 +1417,7 @@ export function registerComputerUseTools(server: McpServer, deps: ComputerUseMcp
         width: width ?? 0, height: height ?? 0,
         ...(typeof visibleCapture?.captureId === "string" ? { visualFrameId: visibleCapture.captureId } : {}),
         ...(popupFrame ? { popupFrame } : {}), controls: map, inputSelectionConfirmed,
-        ...(numberedList ? { numbered: numberedList.byNumber, issuedNumbers } : {}) },
+        ...(numberedList ? { numbered: numberedList.byNumber, numbering } : {}) },
       fingerprint,
       ...(mutationRevision === undefined ? {} : { mutationRevision }),
     });
@@ -1518,7 +1517,7 @@ export function registerComputerUseTools(server: McpServer, deps: ComputerUseMcp
     const observation = numberedList
       ? { representation: "structured", trustBoundary: UNTRUSTED_EVIDENCE_BOUNDARY, targetId: record.target.targetId, revision: record.target.revision,
           numberedTree: numberedList.text,
-          numberedHint: "Pass the number as locator.ref, with the newest revision as snapshotId. A number keeps naming the same control until that control changes.",
+          numberedHint: "Pass the number as locator.ref, with the newest revision as snapshotId. An unchanged control keeps its number in every later list of this window. A number that has left the list is never given to another control.",
           ...(numberedList.omittedOffscreen ? { omittedOffscreen: numberedList.omittedOffscreen } : {}),
           ...(structuredObservation ? { structure: Object.fromEntries(Object.entries(structuredObservation).filter(([key]) => key !== "elements")) } : {}),
           change: record.change,
@@ -2341,7 +2340,7 @@ export function registerComputerUseTools(server: McpServer, deps: ComputerUseMcp
       const issued = records.get(action.targetId);
       const desktop = issued && issued.identityKey === identityKey(identity) && issued.context.kind === "desktop" ? issued.context : undefined;
       const resolved = resolveNumberedActionRefs(action, desktop?.numbered, issued?.target.revision,
-        (number) => desktop && recallNumber(desktop.issuedNumbers, number, desktop.controls.values()));
+        (number) => desktop && recallNumber(desktop.numbering, number, desktop.controls.values()));
       if ("unresolved" in resolved) {
         if (!desktop) return refusal(action, action.targetId, "target-not-found", "This target is unknown to the current M9R session. Observe it again in this session.", "refresh-target");
         return refusal(action, action.targetId, "stale-target", `Number ${resolved.unresolved} is not in the current numbered observation. Observe the target again and use a number from the fresh list. No input was sent.`);

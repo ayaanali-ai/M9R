@@ -534,7 +534,7 @@ fn to_json(window: WindowIdentity) -> Value {
 }
 
 #[cfg(windows)]
-mod platform {
+pub(crate) mod platform {
     #[repr(C)]
     #[derive(Default)]
     struct ProcessFileTime {
@@ -954,6 +954,7 @@ mod platform {
         fn GetMonitorInfoW(monitor: isize, info: *mut MonitorInfo) -> i32;
         fn WindowFromPoint(point: Point) -> Hwnd;
         fn GetAncestor(window: Hwnd, flags: u32) -> Hwnd;
+        fn GetWindow(window: Hwnd, relation: u32) -> Hwnd;
         fn GetClassNameW(window: Hwnd, buffer: *mut u16, count: i32) -> i32;
         fn OpenClipboard(window: Hwnd) -> i32;
         fn CloseClipboard() -> i32;
@@ -1880,15 +1881,35 @@ mod platform {
     pub(super) fn bring_to_real_foreground(value: &serde_json::Value) -> Result<(), String> {
         let (pid, handle) = super::parse_window_identity(value)?;
         let window = validate_window(pid, handle)?;
+        // Raising an app over its own modal dialog cannot succeed, and the last
+        // raise attempt would minimize the app. The dialog already has the input.
+        if foreground_window_serves(window as usize, pid, unsafe { GetForegroundWindow() } as usize) {
+            return Ok(());
+        }
         crate::win32::bring_window_to_real_foreground(window as usize).map_err(str::to_owned)
     }
 
     fn require_real_foreground(pid: u32, handle: usize) -> Result<Hwnd, crate::InputDispatchError> {
         let window = validate_window(pid, handle)?;
-        if unsafe { GetForegroundWindow() } != window {
-            return Err(crate::InputDispatchError::not_dispatched("the target window is not the real OS foreground window; bring it to the foreground before sending raw input"));
+        let foreground = unsafe { GetForegroundWindow() } as usize;
+        if !foreground_window_serves(window as usize, pid, foreground) {
+            return Err(crate::InputDispatchError::not_dispatched(crate::foreground_guard::foreground_mismatch_message(
+                window as usize, pid, foreground, window_pid(foreground))));
         }
         Ok(window)
+    }
+
+    fn window_pid(window: usize) -> u32 {
+        let mut pid = 0;
+        unsafe { GetWindowThreadProcessId(window as Hwnd, &mut pid) };
+        pid
+    }
+
+    /// The live Win32 owner chain behind `foreground_serves_target`.
+    pub(crate) fn foreground_window_serves(target: usize, pid: u32, foreground: usize) -> bool {
+        const GW_OWNER: u32 = 4;
+        crate::foreground_guard::foreground_serves_target(target, pid, foreground, window_pid(foreground),
+            |window| unsafe { GetWindow(window as Hwnd, GW_OWNER) } as usize)
     }
 
     fn screen_point(

@@ -5,7 +5,7 @@ import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { computerUseActionWireSchema, registerComputerUseTools } from "../src/lib/native/computer-use-mcp";
 import { createLocalStore } from "../src/lib/native/local-store";
-import { buildNumberedList } from "../src/lib/native/observation-numbered-list";
+import { buildNumberedList, createWindowNumbering, isNumberedRef } from "../src/lib/native/observation-numbered-list";
 import type { WebBrokerClient } from "../src/lib/native/web-broker-client";
 import type { StageTimingEvent } from "../src/lib/native/inbox-core";
 
@@ -180,16 +180,65 @@ test("an old number whose control is gone, replaced, or ambiguous is refused wit
   } finally { f.close(); }
 });
 
-test("numbers never repeat between explicit observations and post-action observations of one window", async () => {
+test("Section 6-5B, T810: an unchanged control keeps its number across explicit and post-action observations", async () => {
   const f = await harness({ elements: [button("Two", "2"), button("Five", "5")] });
   try {
     const seen = await f.observe();
     const reply = await f.act({ kind: "click", operationId: "count-1", targetId: seen.targetId, targetRevision: seen.revision, locator: { kind: "element", ref: numberOf(seen.tree, /\] Two$/), snapshotId: seen.revision } });
     const afterAction = String((reply.structuredContent.observation as Json).numberedTree).split("\n");
     const again = await f.observe();
-    const numbers = [...seen.tree, ...afterAction, ...again.tree].map((line) => line.split(".")[0]);
-    assert.equal(new Set(numbers).size, numbers.length, numbers.join(","));
+    const numbers = (tree: string[]) => ["Two", "Five"].map((label) => numberOf(tree, new RegExp(`\\] ${label}$`)));
+    assert.deepEqual(numbers(afterAction), numbers(seen.tree));
+    assert.deepEqual(numbers(again.tree), numbers(seen.tree));
   } finally { f.close(); }
+});
+
+test("Section 6-5B: new controls get fresh numbers, and a retired number is refused instead of naming another control", async () => {
+  const [two, five, six] = [button("Two", "2"), button("Five", "5"), button("Six", "6")];
+  const state = { elements: [two, five] };
+  const f = await harness(state);
+  const press = (target: { targetId: string; revision: string }, number: string, operationId: string) => f.act({ kind: "click", operationId,
+    targetId: target.targetId, targetRevision: target.revision, locator: { kind: "element", ref: number, snapshotId: target.revision } });
+  try {
+    const first = await f.observe();
+    const [numberTwo, numberFive] = [numberOf(first.tree, /\] Two$/), numberOf(first.tree, /\] Five$/)];
+    state.elements = [six, five];
+    const second = await f.observe();
+    assert.equal(numberOf(second.tree, /\] Five$/), numberFive, "still present, same number, even though its position changed");
+    const numberSix = numberOf(second.tree, /\] Six$/);
+    assert.equal(Number(numberSix) > Math.max(Number(numberTwo), Number(numberFive)), true, "a new control never takes over an issued number");
+    assert.equal(result(await press(second, numberTwo, "retired")).error?.code, "stale-target");
+    assert.equal(f.sent.some((action) => action.kind === "click_element"), false);
+    // The native identity stays but the control now means something else, as in a recycled list row.
+    five.label = "Delete";
+    const third = await f.observe();
+    assert.notEqual(numberOf(third.tree, /\] Delete$/), numberFive);
+    assert.equal(result(await press(third, numberFive, "recycled")).error?.code, "stale-target");
+    five.label = "Five"; state.elements = [two, five, six];
+    const back = await f.observe();
+    assert.deepEqual([/\] Two$/, /\] Five$/, /\] Six$/].map((label) => numberOf(back.tree, label)), [numberTwo, numberFive, numberSix], "the same control coming back keeps its number");
+    const reply = await press(back, numberFive, "five-again");
+    assert.equal(result(reply).error, undefined);
+    assert.match(String(f.sent.find((action) => action.kind === "click_element")?.ref), /^uia:Five/);
+  } finally { f.close(); }
+});
+
+test("Section 6-5B: controls that cannot be told apart are never given a remembered number", () => {
+  const numbering = createWindowNumbering();
+  const twins = [{ ref: "a", role: "Button", label: "Close", actions: ["invoke"], stableIdentity: "t" }, { ref: "b", role: "Button", label: "Close", actions: ["invoke"], stableIdentity: "t" }];
+  assert.deepEqual([...buildNumberedList(twins, { numbering }).byNumber.keys()], ["1", "2"]);
+  assert.deepEqual([...buildNumberedList(twins, { numbering }).byNumber.keys()], ["3", "4"]);
+  assert.deepEqual([...buildNumberedList([{ ref: "c", role: "Button", label: "Close", actions: ["invoke"] }], { numbering }).byNumber.keys()], ["5"], "no native identity, no reuse");
+});
+
+test("Section 6-5B: numbering never wraps back onto an issued number in a long-lived window", () => {
+  const numbering = createWindowNumbering();
+  const seen = new Set<string>();
+  for (let page = 0; page < 40; page++) {
+    const controls = Array.from({ length: 300 }, (_, index) => ({ ref: `r${page}-${index}`, role: "Button", label: `Row ${index}`, actions: ["invoke"], stableIdentity: `${page}-${index}` }));
+    for (const number of buildNumberedList(controls, { numbering }).byNumber.keys()) { assert.equal(seen.has(number), false, number); assert.equal(isNumberedRef(number), true, number); seen.add(number); }
+  }
+  assert.equal(seen.size, 12_000);
 });
 
 test("text_then_enter accepts a numbered field and reaches the broker as one atomic action on that exact control", async () => {

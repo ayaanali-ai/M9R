@@ -3297,6 +3297,24 @@ test("an incomplete browser tree is paired with one screenshot instead of being 
   await driver.shutdown();
 }));
 
+test("Section 6-5B: every approved key press brings its window forward first, and sends nothing when Windows will not give it the foreground", async () => withRoot(async root => {
+  await registerStage(root);
+  const fixture = nativeFixture(root);
+  const physical = () => fixture.calls.map((call) => String(call.op)).filter((op) => ["bringToForeground", "sendKeyCombo"].includes(op));
+  const driver = createCuaStageDriver({ stage: stageDependencies(root) });
+  const preview = { confirmFocusForeground: true, deliveryMode: "owner-preview" as const };
+  setNativeFixture(root, { responses: { listOwnedPopups: { ok: true, windows: [] } } });
+  await driver.pressKeys("stage", [["Ctrl", "A"], ["1"]], undefined, preview);
+  await driver.pressKey("stage", "Tab", undefined, preview);
+  assert.deepEqual(physical(), Array(3).fill(["bringToForeground", "sendKeyCombo"]).flat());
+  fixture.calls.length = 0;
+  setNativeFixture(root, { responses: { listOwnedPopups: { ok: true, windows: [] }, bringToForeground: { ok: false, error: "Windows declined to raise the target window to the foreground" } } });
+  await assert.rejects(driver.pressKeys("stage", [["1"]], undefined, preview),
+    (error) => error instanceof DesktopInputNotDispatchedError && error.code === "foreground-lease");
+  assert.deepEqual(physical(), ["bringToForeground"]);
+  await driver.shutdown();
+}));
+
 test("a key sequence stops the moment the app opens a dialog, and never re-sends keys that already landed", async () => withRoot(async root => {
   await registerStage(root);
   const fixture = nativeFixture(root);

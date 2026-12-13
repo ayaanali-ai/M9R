@@ -2037,7 +2037,10 @@ export function createTaskDesktopStageService(input: {
             const pidMatches = await matchesLaunchedWindows(processWindows.map((window) => ({
               ...window,
               appName: window.processName ?? window.className ?? "",
-            })).filter((window) => !skippedClaimedWindows.has(windowKey(window))));
+            })).filter((window) => !skippedClaimedWindows.has(windowKey(window))
+              // Section 6-5B (T810): for a moment after a packaged app starts, its inner CoreWindow is still top-level. Windows then moves it into a
+              // frame owned by another process, and only that frame can be the foreground window. Keep polling for the frame.
+              && window.className !== "Windows.UI.Core.CoreWindow"));
             noPidWindowIterations = processWindows.length === 0 ? noPidWindowIterations + 1 : 0;
             const iterationMs = Date.now() - iterationStartedAt;
             maxPollMs = Math.max(maxPollMs, iterationMs);

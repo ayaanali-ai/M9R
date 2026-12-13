@@ -229,6 +229,7 @@ test("public stage-action schema exposes popup capture and native filename editi
     assert.match(tools["m9r_stage_action"]?.description ?? "", /prefer current tree actions[\s\S]*semantic UIA and WM_CHAR routes run in the background first/);
     assert.match(tools["m9r_stage_action"]?.description ?? "", /approval applies to the same task and target until owner input, mode, task, or session changes/);
     assert.match(tools["m9r_stage_action"]?.description ?? "", /Explicit background mode never falls back to physical input or activates a window/);
+    assert.match(tools["m9r_stage_action"]?.description ?? "", /Save As dialog must already be open[\s\S]*Ctrl\+Shift\+S/);
   } finally { t.done(); }
 });
 
