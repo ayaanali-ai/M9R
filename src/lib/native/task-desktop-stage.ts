@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { performance } from "node:perf_hooks";
-import { StageCaptureRefreshError, StageInputNotDispatchedError, StageAuthorizationError, StageValidationError } from "./stage-errors";
+import { isWindowHandleGone, StageCaptureRefreshError, StageInputNotDispatchedError, StageAuthorizationError, StageValidationError } from "./stage-errors";
 import { DesktopInputNotDispatchedError } from "./desktop-input-errors";
 import { existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
@@ -1767,9 +1767,9 @@ export function createTaskDesktopStageService(input: {
             ownsProcess: existing?.ownsProcess ?? false, ...(existing?.process ? { process: existing.process } : {}) });
           bindBrowserSpace(stage.name, executable, target.pid, target.windowId);
           if (options.launched) ownerWorkPolicy.carryLaunchGrant(appId, target.pid, target.windowId);
-          const focused = mode === "owner-preview" ? await driver.focusWindow(stage.name, identity) : undefined;
+          if (mode === "owner-preview") await driver.focusWindow(stage.name, identity, { captureAfter: false });
           return finishLaunch({ name: stage.name, taskId, appId, running: true, reused: !options.launched, view: "app",
-            foregroundConfirmed: mode === "owner-preview", ...(focused ? { capture: focused.capture } : {}) });
+            foregroundConfirmed: mode === "owner-preview" });
         });
       };
       if (receiptInput) {
@@ -2416,8 +2416,7 @@ export function createTaskDesktopStageService(input: {
       return Boolean(identity.processGeneration && window.processGeneration
         && identity.processGeneration !== window.processGeneration);
     } catch (error) {
-      return error instanceof Error && (error.message === "window handle is no longer valid"
-        || error.message === "window handle does not belong to the supplied process id");
+      return isWindowHandleGone(error);
     }
   }
 

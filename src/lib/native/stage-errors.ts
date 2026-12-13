@@ -11,6 +11,12 @@ export class StageInputNotDispatchedError extends Error {
   }
 }
 
+/** The native host's two answers for a handle whose window was destroyed (the second when Windows already reused the number). */
+export function isWindowHandleGone(error: unknown): boolean {
+  return error instanceof Error && (error.message === "window handle is no longer valid"
+    || error.message === "window handle does not belong to the supplied process id");
+}
+
 export class StageCaptureRefreshError extends StageInputNotDispatchedError {
   readonly capture: CuaStageCapture;
   readonly nextAppWindow?: { appWindowHandle: string; mode: "owner-preview" | "background" };

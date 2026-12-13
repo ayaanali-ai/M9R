@@ -202,6 +202,17 @@ test("stage app returns a compact selection receipt and omits its redundant seri
   } finally { t.done(); }
 });
 
+test("Section 6-5: a launch that carries no capture still says to observe next", async () => {
+  const t = await setup({ web: { taskStageApp: async () => ({ ok: true, result: { name: "s", taskId: "T1", appId: "chrome", running: true, foregroundConfirmed: true, view: "app", appWindowHandle, mode: "owner-preview" } }) } });
+  try {
+    const work = (await t.store.addTask({ from: "you", to: "codex", goal: "Use Chrome", origin: "human_typed", idempotencyKey: "launch-next-step" })).task;
+    await t.store.markDelivered([work.id], "x1");
+    const response = JSON.parse((await (t.server as unknown as ToolServer)._registeredTools.m9r_stage_app!.handler({ token: t.codex, taskId: work.id, operation: "launch", appId: "chrome" }, { requestId: 9 })).content[0]!.text);
+    assert.equal(response.observationRequired, true);
+    assert.match(response.nextStep, /appWindowHandle and mode to observe/);
+  } finally { t.done(); }
+});
+
 test("public stage-action schema exposes popup capture and native filename editing without enabling popup structure routing", async () => {
   const t = await setup();
   try {
@@ -218,6 +229,74 @@ test("public stage-action schema exposes popup capture and native filename editi
     assert.match(tools["m9r_stage_action"]?.description ?? "", /prefer current tree actions[\s\S]*semantic UIA and WM_CHAR routes run in the background first/);
     assert.match(tools["m9r_stage_action"]?.description ?? "", /approval applies to the same task and target until owner input, mode, task, or session changes/);
     assert.match(tools["m9r_stage_action"]?.description ?? "", /Explicit background mode never falls back to physical input or activates a window/);
+  } finally { t.done(); }
+});
+
+test("T808/T809: save_as accepts destinationPath with no view, and kind:key is press_key, without loosening anything else", async () => {
+  const sent: unknown[] = [];
+  const t = await setup({ web: { taskStageAction: async (_token, _task, action) => { sent.push(action); return { ok: true, result: { actionExecuted: true } }; } } });
+  try {
+    const work = (await t.store.addTask({ from: "you", to: "codex", goal: "Save in Notepad", origin: "human_typed", idempotencyKey: "save-as-alias" })).task;
+    await t.store.markDelivered([work.id], "x1");
+    const tool = (t.server as unknown as ToolServer)._registeredTools["m9r_stage_action"]!;
+    const schema = (tool.inputSchema as { shape?: { action?: { parse(value: unknown): unknown; safeParse(value: unknown): { success: boolean } } } }).shape!.action!;
+    const path = "C:\\tmp\\m9r-live-test01.txt";
+    const run = async (action: unknown) => tool.handler({ token: t.codex, taskId: work.id, appWindowHandle, operationId: `alias-${sent.length}`, action: schema.parse(action) });
+    await run({ kind: "save_as", destinationPath: path });
+    await run({ kind: "save_as", path });
+    await run({ view: "app", kind: "key", key: "ENTER" });
+    assert.deepEqual(sent, [{ kind: "save_as", view: "app", path }, { kind: "save_as", view: "app", path }, { kind: "press_key", view: "app", key: "ENTER" }]);
+    for (const bad of [{ kind: "save_as", path, destinationPath: "C:\\tmp\\other.txt" }, { kind: "save_as" }, { kind: "save_as", view: "desktop", path }])
+      assert.equal(schema.safeParse(bad).success, false, JSON.stringify(bad));
+  } finally { t.done(); }
+});
+
+test("Section 6-5: m9r_stage_action answers with the numbered list, not the 40-60 KB element array, and its numbers work in the next call", async () => {
+  const label = (index: number) => `Inbox message number ${index} from a sender with an ordinary length subject line`;
+  let generation = 0; let status = "complete"; let outcome: Record<string, unknown> = { status: "unverified" };
+  const sent: Array<Record<string, unknown>> = [];
+  const structure = () => { generation += 1; return { status, windowRef: "w", capturedAt: new Date().toISOString(), screenRect: { x: 0, y: 0, width: 1200, height: 9000 },
+    elements: Array.from({ length: 167 }, (_, index) => ({ ref: `uia:${index}-g${generation}`, stableIdentity: index.toString(16).padStart(64, "0"), depth: 3, role: "Button", label: label(index),
+      labelSource: "uia-name", enabled: true, focused: false, actions: ["invoke"], rect: { x: 4, y: index * 50, width: 900, height: 40 } })) }; };
+  const t = await setup({ web: { prepareTaskStage: async () => ({ ok: true }), taskStageAction: async (_token, _task, raw) => {
+    const action = raw as Record<string, unknown>; sent.push(action);
+    if (action.kind === "read_structure") return { ok: true, result: structure() };
+    const pixels = status === "complete" ? "" : "data:image/png;base64,eA==";
+    return { ok: true, result: { actionExecuted: true, mutationRevision: sent.length, outcome, operationReceipt: { status: "applied" },
+      capture: { dataUrl: pixels, width: pixels ? 1200 : 0, height: pixels ? 900 : 0, capturedAt: new Date().toISOString(), structure: structure() } } };
+  } } });
+  try {
+    const work = (await t.store.addTask({ from: "you", to: "codex", goal: "Read my mail", origin: "human_typed", idempotencyKey: "stage-action-compact" })).task;
+    await t.store.markDelivered([work.id], "x1");
+    const tools = (t.server as unknown as ToolServer)._registeredTools; let step = 0;
+    const stage = async (action: Record<string, unknown>) => {
+      const reply = await tools.m9r_stage_action!.handler({ token: t.codex, taskId: work.id, mode: "owner-preview", appWindowHandle, operationId: `compact-${++step}`, action: { view: "app", ...action } });
+      return { text: reply.content[0]!.text, body: JSON.parse(reply.content[0]!.text), images: reply.content.filter((block) => block.type === "image").length };
+    };
+    const seen = JSON.parse(await t.call("m9r_computer_observe", { token: t.codex, taskId: work.id, target: "app-window", mode: "owner-preview", appWindowHandle }));
+    const numberFor = (tree: string, index: number) => tree.split("\n").find((line) => line.includes(`"${label(index)}"`) || line.includes(label(index)))!.trim().split(".")[0]!;
+    const before = sent.length;
+    const clicked = await stage({ kind: "click_element", ref: numberFor(seen.observation.numberedTree, 7) });
+    assert.equal(sent.length - before, 1, "one broker call: no follow-up read or screenshot");
+    assert.match(String(sent.at(-1)!.ref), /^uia:7-g/);
+    assert.ok(!clicked.text.includes('"elements"') && !clicked.text.includes("stableIdentity"), clicked.text.slice(0, 600));
+    assert.ok(clicked.text.length < 24_000, `${clicked.text.length} bytes`);
+    assert.equal(clicked.images, 0);
+    assert.equal(clicked.body.result.operationReceipt.status, "applied", "the receipt and outcome are untouched");
+    const { target, observation } = clicked.body;
+    assert.equal(target.targetId, seen.target.targetId, "the same window keeps one target across both tools");
+    await stage({ kind: "click_element", ref: numberFor(observation.numberedTree, 9) });
+    assert.match(String(sent.at(-1)!.ref), /^uia:9-g/, "a number from the stage_action answer drives the next stage_action");
+    const read = await stage({ kind: "read_structure" });
+    assert.ok(!read.text.includes('"elements"'), "read_structure uses the same list");
+    const next = JSON.parse(await t.call("m9r_computer_action", { token: t.codex, action: { kind: "click", operationId: "after-stage", targetId: read.body.target.targetId,
+      targetRevision: read.body.target.revision, locator: { kind: "element", ref: numberFor(read.body.observation.numberedTree, 11), snapshotId: read.body.target.revision } } }));
+    assert.equal(next.result.dispatchStatus, "dispatched", JSON.stringify(next.result));
+    assert.match(String(sent.at(-1)!.ref), /^uia:11-g/, "and drives m9r_computer_action without another observe");
+    status = "partial";
+    assert.equal((await stage({ kind: "click_element", ref: "uia:1-g1" })).images, 1, "an unverified click with an incomplete tree still carries its recovery pixels");
+    outcome = { status: "confirmed", valueConfirmed: true };
+    assert.equal((await stage({ kind: "replace_element", ref: "uia:1-g1", text: "x" })).images, 0, "an edit Windows read back as exact needs no picture of a half-loaded page");
   } finally { t.done(); }
 });
 

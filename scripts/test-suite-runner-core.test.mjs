@@ -17,6 +17,9 @@ test("CLI validation catches extensionless and missing local imports before publ
     mkdirSync(join(root, "folder"));
     writeFileSync(join(root, "runtime.js"), 'import "./folder";\n');
     assert.throws(() => validateCliRelativeImports(root), /missing relative import \.\/folder/);
+    writeFileSync(join(root, "runtime.js"), 'import { ready } from "@/lib/native/multiplayer-a2a";\n');
+    assert.throws(() => validateCliRelativeImports(root), /unresolved source alias @\/lib\/native\/multiplayer-a2a/,
+      "Section 6-5: Node cannot resolve the TypeScript alias, so a leftover one breaks the module at load");
     writeFileSync(join(root, "runtime.js"), 'import { ready } from "./multiplayer-a2a.js";\nimport { join } from "node:path";\n');
     assert.doesNotThrow(() => validateCliRelativeImports(root));
   } finally { rmSync(root, { recursive: true, force: true }); }

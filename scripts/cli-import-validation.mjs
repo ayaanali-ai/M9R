@@ -11,7 +11,9 @@ export function validateCliRelativeImports(directory) {
     for (const statement of source.statements) {
       if (!ts.isImportDeclaration(statement) && !ts.isExportDeclaration(statement)) continue;
       const specifier = statement.moduleSpecifier;
-      if (!specifier || !ts.isStringLiteral(specifier) || !specifier.text.startsWith(".")) continue;
+      if (!specifier || !ts.isStringLiteral(specifier)) continue;
+      if (specifier.text.startsWith("@/")) throw new Error(`CLI module ${name} still has the unresolved source alias ${specifier.text}.`);
+      if (!specifier.text.startsWith(".")) continue;
       const target = resolve(dirname(path), specifier.text);
       const within = relative(resolve(directory), target);
       if (!within || within === ".." || within.startsWith(`..${sep}`) || isAbsolute(within) || !existsSync(target) || !statSync(target).isFile()) {

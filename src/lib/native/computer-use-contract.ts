@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { normalizeActionAliases } from "./action-wire-aliases";
 
 /**
  * Provider-neutral wire contract shared by native desktop, browser-chrome,
@@ -134,7 +135,7 @@ export const isActivationKey = (key: string): boolean => ["enter", "return", "sp
 
 /**
  * Accept spellings with exactly one possible meaning: a JSON-serialized action, a chord inside `key`, modifier
- * aliases and case, and a locator that says `type` for `kind`. Anything else is left for the schema to refuse.
+ * aliases and case, and the locator and submit spellings in action-wire-aliases.ts. Anything else is left for the schema to refuse.
  */
 export function normalizeComputerUseActionWire(value: unknown): unknown {
   if (typeof value === "string") {
@@ -142,13 +143,7 @@ export function normalizeComputerUseActionWire(value: unknown): unknown {
     catch { return value; }
   }
   if (value === null || typeof value !== "object" || Array.isArray(value)) return value;
-  const action = { ...value as Record<string, unknown> };
-  for (const name of ["locator", "at", "from", "to"]) {
-    const locator = action[name] as Record<string, unknown> | null | undefined;
-    if (!locator || typeof locator !== "object" || locator.kind !== undefined || typeof locator.type !== "string") continue;
-    const { type, ...rest } = locator;
-    action[name] = { ...rest, kind: type };
-  }
+  const action = normalizeActionAliases(value as Record<string, unknown>);
   if (action.kind !== "key") return action;
   if (Array.isArray(action.modifiers)) action.modifiers = action.modifiers.map((item) => typeof item === "string" ? MODIFIER_NAMES[item.toLowerCase()] ?? item : item);
   const chord = typeof action.key === "string" && action.modifiers === undefined && action.key.includes("+") ? parseKeyChord(action.key) : undefined;
@@ -258,7 +253,12 @@ export const computerUseActionSchema = z.discriminatedUnion("kind", [
     confirmFocusForeground: z.boolean().optional(),
     /** Send caret insertion to the selected app's current owned popup, after a popup-targeted click. */
     targetPopup: z.boolean().optional(),
+    submit: z.boolean().optional().describe("With mode:'replace' and an element locator: set the field, verify its exact value and focus, then press Enter, all in one action. Enter is not sent if either check fails. Text up to 500 characters."),
   }).strict().superRefine((action, context) => {
+    // The wire step already turned a valid submit into text_then_enter, so one that is still here was not valid.
+    if (action.submit) {
+      context.addIssue({ code: "custom", path: ["submit"], message: "Nothing was sent. submit:true needs mode:'replace', an element locator, no popup, and at most 500 characters of text." });
+    }
     if (action.confirmFocusForeground && action.mode !== "insert") {
       context.addIssue({ code: "custom", path: ["confirmFocusForeground"], message: "Foreground delivery is only valid for caret insertion, not whole-field replacement." });
     }
@@ -296,8 +296,9 @@ export const computerUseActionSchema = z.discriminatedUnion("kind", [
     /** Up to eight chords pressed in order in one exact app window, such as ["Ctrl+A", "Delete"] or ["1", "2", "*", "3", "="]. */
     keys: z.array(z.string().min(1).max(48)
       .refine((chord) => /^[\w;=,\-./`[\]\\'*]+$/.test(parseKeyChord(chord)?.key ?? "+"), "Each item is one key, optionally with Ctrl+, Alt+, Shift+ or Win+ before it.")
-      .refine((chord) => !isActivationKey(parseKeyChord(chord)?.key ?? ""), "Enter and Space activate whatever has focus, so they cannot be in a sequence. Use text_then_enter, or send that key as its own action."))
-      .min(1).max(8),
+      .refine((chord) => !isActivationKey(parseKeyChord(chord)?.key ?? ""), "Enter and Space activate whatever has focus, so they cannot be in a sequence. Nothing was sent. Send the same list without it, then press it as its own kind:'key' action, or use submit:true when filling a field."))
+      .min(1).max(8)
+      .describe("1 to 8 keys or chords pressed in order. Never put Enter, Return or Space in this list: the whole list is refused and nothing is pressed. End a calculation with \"=\", fill a field with submit:true, or press Enter afterwards as its own kind:'key' action."),
     confirmFocusForeground: z.boolean().optional(),
   }).strict(),
   z.object({

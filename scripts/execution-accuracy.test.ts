@@ -268,3 +268,87 @@ test("unambiguous spellings from T804-T806 are accepted at the tool boundary, an
   assert.equal(parse({ ...base, kind: "click", locator: { type: "element", kind: "point", ref: "4", snapshotId: "r1" } }).success, false, "a contradictory locator is not guessed");
   assert.deepEqual(z.toJSONSchema(z.object({ action: computerUseActionWireSchema }), { io: "input" }).required, ["action"]);
 });
+
+// Section 6-5. The exact payload shapes T807-T809 bounced off as -32602, replayed against the real schema and handlers.
+test("T808: a locator named after the control's role, or under `element`, or as a bare ref reaches the same exact control", async () => {
+  const f = await harness({ elements: [field(), button("Save", "c")] });
+  try {
+    const seen = await f.observe(); let revision = seen.revision; let step = 0;
+    const ref = numberOf(seen.tree, /File name/);
+    const send = async (extra: Json) => {
+      const parsed = computerUseActionWireSchema.safeParse({ targetId: seen.targetId, targetRevision: revision, operationId: `t808-${++step}`, ...extra });
+      assert.ok(parsed.success, `${JSON.stringify(extra)} -> ${JSON.stringify(parsed.error?.issues)}`);
+      const reply = await f.act(parsed.data as Json);
+      assert.equal(result(reply).dispatchStatus, "dispatched", JSON.stringify(result(reply)));
+      revision = result(reply).observation!.revision;
+      return f.sent.filter((action) => action.kind !== "read_structure").at(-1)!;
+    };
+    const name = { kind: "text", mode: "replace", text: "m9r-live-test01.txt" };
+    for (const extra of [
+      { ...name, locator: { kind: "text", ref, snapshotId: revision } },
+      { ...name, element: { kind: "text", ref, snapshotId: revision } },
+      { ...name, locator: { kind: "edit", ref } },
+      { ...name, locator: ref },
+      { ...name, ref },
+    ]) {
+      if ("locator" in extra && typeof extra.locator === "object" && "snapshotId" in extra.locator) extra.locator.snapshotId = revision;
+      if ("element" in extra && extra.element) extra.element.snapshotId = revision;
+      const sent = await send(extra);
+      assert.equal(sent.kind, "replace_element"); assert.match(String(sent.ref), /^uia:field/);
+    }
+    const clicked = await send({ kind: "click", locator: { kind: "button", ref: numberOf(seen.tree, /Save/), snapshotId: revision } });
+    assert.equal(clicked.kind, "click_element"); assert.match(String(clicked.ref), /^uia:Save/);
+  } finally { f.close(); }
+});
+
+test("locator aliases never guess: points, contradictions, unknown kinds, two locators, and stale refs are still refused", async () => {
+  const base = { operationId: "alias", targetId: "target", targetRevision: "r1" };
+  const ok = (action: Json) => computerUseActionWireSchema.safeParse({ ...base, ...action }).success;
+  for (const kind of ["edit", "text", "button", "link", "combobox", "menuitem", "tab", "Edit", "MenuItem"])
+    assert.ok(ok({ kind: "click", locator: { kind, ref: "4", snapshotId: "r1" } }), kind);
+  assert.equal(ok({ kind: "click", locator: { kind: "point", ref: "4", snapshotId: "r1" } }), false);
+  assert.equal(ok({ kind: "click", locator: { kind: "button", x: 4, y: 5, coordinateSpace: "target-local" } }), false);
+  assert.equal(ok({ kind: "click", locator: { kind: "banana", ref: "4", snapshotId: "r1" } }), false);
+  assert.equal(ok({ kind: "click", ref: "4", locator: { kind: "element", ref: "5", snapshotId: "r1" } }), false);
+  assert.equal(ok({ kind: "key", key: "Tab", ref: "4" }), false, "a ref on an action without a locator is not dropped silently");
+  const f = await harness({ elements: [field()] });
+  try {
+    const seen = await f.observe();
+    const reply = await f.act({ kind: "click", locator: { kind: "edit", ref: "999" }, operationId: "missing", targetId: seen.targetId, targetRevision: seen.revision });
+    assert.notEqual(result(reply)?.dispatchStatus, "dispatched");
+    assert.equal(f.sent.filter((action) => action.kind !== "read_structure").length, 0);
+  } finally { f.close(); }
+});
+
+test("submit:true on a field replacement is the one atomic set-verify-Enter action, with every Enter gate intact", async () => {
+  const f = await harness({ elements: [field({ label: "Address and search bar" })], outcome: { status: "confirmed", valueConfirmed: true } });
+  try {
+    const seen = await f.observe();
+    const locator = { kind: "edit", ref: numberOf(seen.tree, /Address/) };
+    const submit = { kind: "text", mode: "replace", text: "https://example.test/", submit: true, locator, targetId: seen.targetId, targetRevision: seen.revision };
+    const inputs = () => f.sent.filter((action) => action.kind !== "read_structure");
+    const refused = await f.act({ ...submit, operationId: "submit-refused", intent: { mode: "prepare", allowAdvance: false, allowSubmit: false } });
+    assert.notEqual(result(refused)?.dispatchStatus, "dispatched", "an owner intent that forbids submitting still stops Enter");
+    assert.equal(inputs().length, 0);
+    const again = await f.observe();
+    const sent = await f.act({ ...submit, operationId: "submit-ok", targetRevision: again.revision });
+    assert.equal(result(sent).dispatchStatus, "dispatched", JSON.stringify(result(sent)));
+    assert.deepEqual(inputs().map((action) => action.kind), ["type_then_enter"], "one broker action, no separate Enter");
+    assert.match(String(inputs()[0]!.ref), /^uia:field/);
+  } finally { f.close(); }
+  const parse = (action: Json) => computerUseActionWireSchema.safeParse({ operationId: "s", targetId: "t", targetRevision: "r1", kind: "text", text: "x", ...action });
+  const at = { locator: { kind: "element", ref: "4", snapshotId: "r1" } };
+  assert.equal((parse({ mode: "replace", submit: false, ...at }).data as Json).kind, "text");
+  for (const bad of [{ mode: "insert", submit: true, ...at }, { mode: "replace", submit: true }, { mode: "replace", submit: true, text: "x".repeat(501), ...at },
+    { mode: "insert", submit: true, targetPopup: true }, { mode: "replace", submit: "yes", ...at }]) assert.equal(parse(bad).success, false, JSON.stringify(bad).slice(0, 80));
+  assert.match(JSON.stringify(parse({ mode: "replace", submit: true, text: "x".repeat(501), ...at }).error?.issues), /submit/);
+});
+
+test("T807: a key list ending in Enter is refused with the exact fix, and the schema says so before the call", () => {
+  const refused = computerUseActionWireSchema.safeParse({ operationId: "k", targetId: "t", targetRevision: "r1", kind: "keys", keys: ["1", "2", "5", "*", "4", "Enter"] });
+  assert.equal(refused.success, false);
+  assert.match(JSON.stringify(refused.error!.issues), /Nothing was sent.*Send the same list without it.*kind:'key'/);
+  const schema = JSON.stringify(z.toJSONSchema(z.object({ action: computerUseActionWireSchema }), { io: "input" }));
+  assert.match(schema, /Never put Enter, Return or Space in this list/);
+  assert.match(schema, /"submit"/);
+});

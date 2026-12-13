@@ -173,6 +173,26 @@ test("native installed-app inventory persists a snapshot and serves later lookup
   } finally { await rm(root, { recursive: true, force: true }); }
 });
 
+test("Section 6-5: a failed scan is logged with its reason and duration even when an older list still answers", async (t) => {
+  const root = await mkdtemp(join(tmpdir(), "m9r-installed-apps-"));
+  const logged: string[] = [];
+  t.mock.method(console, "error", (...parts: unknown[]) => { logged.push(parts.join(" ")); });
+  try {
+    const snapshot = JSON.stringify({ version: 1, appPaths: [], packaged: [{ ...PACKAGED_NOTEPAD, registeredNames: ["Orchid Canvas"] }], shortcuts: [] });
+    await createWindowsInstalledAppInventory({ root, nativeHostPath: "native-host.exe", env: {}, runNative: async () => snapshot }).discover("Orchid Canvas");
+    assert.equal(logged.length, 0, "a successful scan logs no failure");
+    const restarted = createWindowsInstalledAppInventory({ root, nativeHostPath: "native-host.exe", env: {},
+      runNative: async () => { throw new Error("scan timed out\nC:\\private\\second line"); } });
+    assert.ok(await restarted.discover("Orchid Canvas"), "the older list still answers");
+    for (let wait = 0; wait < 50 && !logged.length; wait++) await new Promise((done) => setTimeout(done, 10));
+    assert.equal(logged.length, 1);
+    assert.match(logged[0]!, /^\[app-inventory\] \{/);
+    const entry = JSON.parse(logged[0]!.slice("[app-inventory] ".length));
+    assert.equal(entry.status, "error"); assert.equal(entry.reason, "scan timed out"); assert.equal(entry.olderListInUse, true);
+    assert.ok(Number.isFinite(entry.durationMs) && entry.durationMs >= 0);
+  } finally { await rm(root, { recursive: true, force: true }); }
+});
+
 test("native installed-app discovery failure does not invoke PowerShell unless explicitly enabled", async () => {
   const root = await mkdtemp(join(tmpdir(), "m9r-installed-apps-"));
   try {

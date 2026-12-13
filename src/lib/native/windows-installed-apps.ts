@@ -337,6 +337,7 @@ export function createWindowsInstalledAppInventory(options: {
     if (refresh) return refresh;
     if (!supported || Date.now() < refreshAfter) return Promise.resolve();
     refresh = (async () => {
+      const startedAt = performance.now();
       try {
         await restored;
         snapshot = parseSnapshot(await runNative(["--installed-app-inventory"], 25_000));
@@ -354,6 +355,9 @@ export function createWindowsInstalledAppInventory(options: {
       } catch (error) {
         if (refreshAfter <= Date.now()) refreshAfter = Date.now() + INVENTORY_RETRY_MS;
         if (!snapshot) refreshFailure = error;
+        // An older list hides this failure from every caller, and a list without packaged apps costs about 7 s per app launch.
+        console.error(`[app-inventory] ${JSON.stringify({ status: "error", durationMs: Math.round(performance.now() - startedAt), olderListInUse: snapshot !== undefined,
+          reason: (error instanceof Error ? error.message : String(error)).split("\n")[0]!.slice(0, 200) })}`);
       }
     })().finally(() => { refresh = undefined; });
     return refresh;

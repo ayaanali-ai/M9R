@@ -10,7 +10,8 @@ export interface StageImageDeliveryInput {
   includeScreenshot?: boolean;
   semanticAction: boolean;
   actionKind: string;
-  verifiedAppend: boolean;
+  /** The host read the edited field back and it holds exactly the requested text. */
+  verifiedEdit: boolean;
   captureHasRecoveryImage: boolean;
   /** `capture.structure.status` of the returned capture, when the native route supplied one. */
   structureStatus?: string;
@@ -19,8 +20,8 @@ export interface StageImageDeliveryInput {
 export function shouldDeliverStageImage(input: StageImageDeliveryInput): boolean {
   if (!input.ok || input.includeScreenshot === true) return true;
   if (input.includeScreenshot === false) return false;
+  if (input.verifiedEdit) return false;
   if (input.semanticAction) return input.captureHasRecoveryImage;
-  if (input.verifiedAppend) return false;
   if (input.actionKind === "capture") return true;
   return input.structureStatus !== "complete";
 }

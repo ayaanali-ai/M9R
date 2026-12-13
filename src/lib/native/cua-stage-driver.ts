@@ -9,7 +9,7 @@ import { dirname, join, win32 } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import type { ActionResult, ActionTarget, ClickPosition as CuaClickPosition, CuaDriverLike, ToolResult } from "@trycua/cua-driver";
 import { DesktopInputNotDispatchedError, DesktopInputOutcomeUnknownError } from "./desktop-input-errors";
-import { StageCaptureRefreshError, StageInputNotDispatchedError } from "./stage-errors";
+import { isWindowHandleGone, StageCaptureRefreshError, StageInputNotDispatchedError } from "./stage-errors";
 import { CUA_DRIVER_VERSION, startCuaDriverHost, validateCuaDriverPackageVersion, type CuaDriverHostConnection } from "./cua-driver-host";
 import { createWindowsDesktopStageManager, type WindowsStageDependencies, type NativeDesktopLayoutWindow, type NativePointControl, type NativeWindowStructureElement, type WindowsSystemControlRequest } from "./windows-desktop-stage";
 import type { VerifiedIdentity } from "./identity-core";
@@ -1279,13 +1279,22 @@ export function createCuaStageDriver(deps: CuaStageDriverDependencies = {}) {
    * app window's direct popups (withRegisteredPopup): widening that selection would make a foreground-less pair of
    * dialogs ambiguous for the existing Save As flow, which walks its own owner chain.
    */
+  /** A dialog can close between being listed and being asked what it owns: a destroyed dialog owns nothing. A missing app window is still an error. */
+  async function popupsOwnedBy(pid: number, owner: string, ownerIsPopup: boolean) {
+    try { return await manager.ownedPopups(pid, owner); }
+    catch (error) {
+      if (ownerIsPopup && isWindowHandleGone(error)) return [];
+      throw error;
+    }
+  }
+
   async function ownedPopupChain(pid: number, rootWindowId: string): Promise<Awaited<ReturnType<typeof manager.ownedPopups>>> {
     const found: Awaited<ReturnType<typeof manager.ownedPopups>> = [];
     const seen = new Set<string>([rootWindowId]);
     const queue = [rootWindowId];
     while (queue.length && found.length < 8) {
       const owner = queue.shift()!;
-      for (const popup of await manager.ownedPopups(pid, owner)) {
+      for (const popup of await popupsOwnedBy(pid, owner, owner !== rootWindowId)) {
         if (seen.has(popup.windowId)) continue;
         seen.add(popup.windowId);
         found.push(popup);
@@ -3796,7 +3805,9 @@ async function driverInputAction(name: string, args: Record<string, unknown>, fa
           saveAs: { ...baseEvidence, persisted: false, ...(directoryCreated ? { directoryCreated } : {}) } };
       }
 
+      let originalDialogOpen = true;
       const inspectOwnedPopups = async () => {
+        originalDialogOpen = false;
         // "Confirm Save As" is owned by the Save As dialog itself, not by the
         // app's main window -- walk the owner chain transitively from both
         // the app window and the Save As popup, and from anything found
@@ -3807,7 +3818,8 @@ async function driverInputAction(name: string, args: Record<string, unknown>, fa
         while (queue.length) {
           const ownerId = queue.shift()!;
           const ownerKey = ownerId.toString();
-          const owned = await manager.ownedPopups(pid, ownerKey);
+          const owned = await popupsOwnedBy(pid, ownerKey, ownerId !== parentWindowId);
+          if (owned.some((popup) => BigInt(popup.windowId) === popupWindowId)) originalDialogOpen = true;
           for (const popup of owned) {
             const id = BigInt(popup.windowId);
             const idKey = id.toString();
@@ -3880,7 +3892,6 @@ async function driverInputAction(name: string, args: Record<string, unknown>, fa
           targetResolved = undefined;
         }
         const targetStat = targetResolved?.stat;
-        const originalDialogOpen = latestPopups.some((popup) => popup.windowId === popupWindowId);
         // Once an overwrite conflict prompt was actually confirmed through
         // the UI, the replace is already proven by that explicit dispatch --
         // don't additionally require the stat to differ from `beforeVersion`.
@@ -3899,7 +3910,6 @@ async function driverInputAction(name: string, args: Record<string, unknown>, fa
         await delay(100);
       }
       const targetStat = targetResolved?.stat;
-      const originalDialogOpen = latestPopups.some((popup) => popup.windowId === popupWindowId);
       const sameVersion = Boolean(beforeVersion && targetStat
         && beforeVersion.size === targetStat.size
         && beforeVersion.mtimeMs === targetStat.mtimeMs
@@ -4257,8 +4267,8 @@ async function driverInputAction(name: string, args: Record<string, unknown>, fa
         }
         if (semantic.dispatched) {
           if (cursorIdentity && screenPoint) await cueElementCursor(session, screenPoint, "click");
-          const structureFirst = options.captureOnSuccess === false
-            || (options.deliveryMode === "background" && options.captureOnSuccess !== true);
+          // Pixels are opt-in in every mode, as for scroll and replace; readStructure still captures when the tree is incomplete.
+          const structureFirst = options.captureOnSuccess !== true;
           return {
             capture: await captureWithStructure(() => readStructure(structureFirst, structureFirst), now),
             outcome: { status: semantic.stateVerification?.status === "verified" ? "confirmed"
@@ -4602,7 +4612,10 @@ async function driverInputAction(name: string, args: Record<string, unknown>, fa
     }, cursorIdentity);
   }
 
-  async function focusWindow(name: string, cursorIdentity?: CuaAgentCursorIdentity, options: CuaStageInputOptions = {}): Promise<CuaStageActionProof> {
+  async function focusWindow(name: string, cursorIdentity?: CuaAgentCursorIdentity, options?: CuaStageInputOptions & { captureAfter?: true }): Promise<CuaStageActionProof>;
+  /** captureAfter:false only brings the window forward and confirms it. Launch uses it: nothing read its tree and screenshot, and the Chrome walk alone took 8.7 s. */
+  async function focusWindow(name: string, cursorIdentity: CuaAgentCursorIdentity | undefined, options: CuaStageInputOptions & { captureAfter: false }): Promise<{ capture?: undefined; outcome: CuaStageActionOutcome }>;
+  async function focusWindow(name: string, cursorIdentity?: CuaAgentCursorIdentity, options: CuaStageInputOptions & { captureAfter?: boolean } = {}): Promise<{ capture?: CuaStageCapture; outcome: CuaStageActionOutcome }> {
     if (options.deliveryMode === "background") {
       throw new DesktopInputNotDispatchedError("A background stage cannot bring a window to the owner's foreground; no input was sent.");
     }
@@ -4620,7 +4633,7 @@ async function driverInputAction(name: string, args: Record<string, unknown>, fa
         if (foreground.pid !== pid || BigInt(foreground.windowId) !== windowId) {
           throw new Error("Windows focused a different window; the selected application was not confirmed in front.");
         }
-        return { capture: stageCapture(await captureWindow(), now), outcome };
+        return options.captureAfter === false ? { outcome } : { capture: stageCapture(await captureWindow(), now), outcome };
       }), cursorIdentity);
   }
 

@@ -2850,6 +2850,53 @@ test("generic Save As creates only the requested parent folder and verifies the 
   await driver.shutdown();
 }));
 
+// Section 6-5 (T808 call 8). Windows destroys the dialog's HWND the moment Save succeeds, and the native host then answers any
+// question about it with exactly this error.
+async function saveWithClosingDialog(root: string, after: { writeFile: boolean; dialogCloses: boolean }) {
+  await registerStage(root);
+  const target = join(root, "m9r-live-test01.txt");
+  const dialog = { pid: 4321, windowId: "1234" };
+  setNativeFixture(root, {
+    windows: [
+      { pid: 4321, windowId: BigInt(windowId), title: "Editor", appName: "editor.exe", bounds: { x: 100, y: 50, width: 600, height: 400 }, isOnScreen: true },
+      { pid: 4321, windowId: BigInt(dialog.windowId), title: "Save As", appName: "editor.exe", bounds: { x: 300, y: 200, width: 600, height: 400 }, isOnScreen: true },
+    ],
+    state: { elementsComplete: true, windowBounds: { x: 100, y: 50, width: 600, height: 400 }, elements: [
+      { role: "Edit", label: "File name:", className: "Edit", automationId: "FileName", enabled: true, actions: ["set_value"], rect: { x: 320, y: 250, width: 220, height: 24 } },
+      { role: "Button", label: "&Save", className: "Button", automationId: "1", enabled: true, actions: ["invoke"], rect: { x: 500, y: 550, width: 80, height: 28 } },
+    ] },
+  });
+  const base = stageDependencies(root);
+  let saved = false;
+  const driver = createCuaStageDriver({ stage: { ...base, invokeNative: async (request: Record<string, unknown>) => {
+    const gone = saved && after.dialogCloses;
+    if (gone && String(request.windowId) === dialog.windowId) return { ok: false, error: "window handle is no longer valid" };
+    if (request.op === "listOwnedPopups") return { ok: true, windows: gone || String(request.windowId) === dialog.windowId ? [] : [dialog] };
+    const response = await base.invokeNative!(request);
+    if (request.op === "invokeWindowElement" && request.action === "activate") { saved = true; if (after.writeFile) writeFileSync(target, "saved", { flag: "wx" }); }
+    return response;
+  } } as never });
+  try { return await driver.saveAs("stage", target); } finally { await driver.shutdown(); }
+}
+
+test("Section 6-5: Save As whose dialog window is destroyed by the save is confirmed from the app window and the file, not an uncertain error", async () => withRoot(async root => {
+  const result = await saveWithClosingDialog(root, { writeFile: true, dialogCloses: true });
+  assert.equal(result.saveAs?.persisted, true, JSON.stringify(result.outcome));
+  assert.equal(result.outcome.status, "confirmed");
+  assert.equal(result.captureScope, "app", "the evidence is the parent app window, not the closed dialog");
+}));
+
+test("Section 6-5: a closed dialog alone never counts as saved, and a file alone never counts while the dialog is still open", async () => {
+  await withRoot(async root => {
+    const missing = await saveWithClosingDialog(root, { writeFile: false, dialogCloses: true });
+    assert.equal(missing.saveAs?.persisted, false); assert.equal(missing.outcome.status, "partial");
+  });
+  await withRoot(async root => {
+    const open = await saveWithClosingDialog(root, { writeFile: true, dialogCloses: false });
+    assert.equal(open.saveAs?.persisted, false, JSON.stringify(open.outcome)); assert.equal(open.outcome.status, "partial");
+  });
+});
+
 test("generic Save As reports the path the file actually landed at when the app silently appends an extension", async () => withRoot(async root => {
   // Notepad's common "Save as type: Text Documents (*.txt)" dialog silently appends ".txt" to an
   // extensionless requested filename, so the file that lands on disk differs from the exact path
@@ -3156,6 +3203,44 @@ test("a fixed browser HWND refuses point and key input after selection changes t
 
 // Section 6-4B: T806 spent 68 s on 36 Chrome tree reads. A whole-window walk costs 4-9 s there; one control costs ~0.15 s.
 const wholeTreeReads = (calls: Array<Record<string, unknown>>) => calls.filter((call) => call.op === "inspectWindowStructure" && !call.root);
+
+test("Section 6-5: presenting a window for launch does no tree walk or screenshot, so launch then observe is one full walk of the live window", async () => withRoot(async root => {
+  await registerStage(root);
+  const fixture = nativeFixture(root);
+  const item = { role: "button", label: "Inbox", actions: ["invoke"], runtimeId: [42, 3], path: [0], depth: 1 };
+  fixture.state = { elementsComplete: true, elements: [item] };
+  const driver = createCuaStageDriver({ stage: stageDependencies(root) });
+  const presented = await driver.focusWindow("stage", undefined, { captureAfter: false });
+  assert.equal(presented.capture, undefined);
+  assert.equal(fixture.calls.filter((call) => call.op === "bringToForeground").length, 1, "the window is still brought forward and confirmed");
+  assert.equal(wholeTreeReads(fixture.calls).length, 0);
+  assert.equal(fixture.calls.filter((call) => call.op === "captureWindow").length, 0);
+  item.label = "Inbox (1)";
+  assert.deepEqual((await driver.readStructure("stage", undefined, true)).elements.map((element) => element.label), ["Inbox (1)"],
+    "nothing read at launch can be served later: a change right after launch is seen at once");
+  assert.equal(wholeTreeReads(fixture.calls).length, 1);
+  assert.ok((await driver.focusWindow("stage")).capture, "an explicit focus action still returns its evidence");
+  await driver.shutdown();
+}));
+
+test("Section 6-5: an owner-preview element click on a page with a complete tree takes no screenshot and one bounded post-action walk", async () => withRoot(async root => {
+  await registerStage(root);
+  const fixture = nativeFixture(root);
+  fixture.responses = { listOwnedPopups: { ok: true, windows: [] } };
+  fixture.state = { elementsComplete: true, elements: [{ role: "tab item", label: "Mail", selected: true, runtimeId: [42, 1], path: [0], depth: 1 },
+    { role: "button", label: "Archive", actions: ["invoke"], runtimeId: [42, 3], path: [1], depth: 1 }] };
+  const driver = createCuaStageDriver({ stage: stageDependencies(root), isBrowserWindow: () => true });
+  const ref = (await driver.readStructure("stage", undefined, true)).elements.find((element) => element.label === "Archive")!.ref;
+  fixture.calls.length = 0;
+  const proof = await driver.clickElement("stage", ref, undefined, { expectedRole: "button", expectedLabel: "Archive", deliveryMode: "owner-preview" });
+  assert.equal(fixture.calls.filter((call) => call.op === "captureWindow").length, 0, "m9r_stage_action never asked for pixels");
+  assert.equal(wholeTreeReads(fixture.calls).length, 1);
+  assert.equal(wholeTreeReads(fixture.calls)[0]!.maxElements, 2048, "and that one walk is the bounded post-action read");
+  assert.equal(proof.capture.structure?.status, "complete");
+  await driver.clickElement("stage", ref, undefined, { deliveryMode: "owner-preview", captureOnSuccess: true });
+  assert.equal(fixture.calls.filter((call) => call.op === "captureWindow").length, 1, "an explicit request still gets them");
+  await driver.shutdown();
+}));
 
 test("an element action on an observed browser page re-reads only that control, its document and its tab before input", async () => withRoot(async root => {
   await registerStage(root);

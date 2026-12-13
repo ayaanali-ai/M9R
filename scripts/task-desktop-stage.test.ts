@@ -316,6 +316,21 @@ test("owner-preview existing selection prefers the matching foreground HWND, the
   } finally { await f.service.close(); f.cleanup(); }
 });
 
+test("Section 6-5: an owner-preview launch asks the driver only to bring the window forward and returns no capture", async () => {
+  const f = await fixture(true, () => ({ executable: "notepad.exe", args: [] }));
+  try {
+    f.setVisibleWindows([{ pid: 123, windowId: "456", title: "Notes", width: 600, height: 400, processName: "notepad.exe" }]);
+    const options: unknown[] = [];
+    const original = f.driver.focusWindow;
+    f.driver.focusWindow = (async (...args: Parameters<typeof original>) => { options.push(args[2]); return original(...args); }) as typeof original;
+    const launched = await f.service.launch(f.identity.token, f.task.id, "notepad", "owner-preview", "launch-no-walk");
+    assert.ok(launched.appWindowHandle);
+    assert.equal(launched.foregroundConfirmed, true);
+    assert.deepEqual(options, [{ captureAfter: false }]);
+    assert.equal(Object.hasOwn(launched, "capture"), false);
+  } finally { await f.service.close(); f.cleanup(); }
+});
+
 test("explicit background foreground-binding only observes and shares the exact HWND under the real fence", async () => {
   const f = await fixture(true, undefined, undefined, true);
   try {
