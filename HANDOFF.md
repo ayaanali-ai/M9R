@@ -3,6 +3,11 @@
 Read this at the start of every session; update it before ending every session.
 
 ## Current state
+- 2026-12-13 website split. Edit public marketing and the waitlist in C:\RunLeak\m9r-web on main (e588458). Annotated backup/pre-web-split-2026-12-13 preserves the clean engine trunk at eac632b1.
+- Root cause (src/app/page.tsx:1 and scripts/build-engine.mjs:97) — marketing shares the product entry and packaged brand asset. Retain the Next product tree and public assets here. Only the independent launch-site Worker and static site moved. No deployment or domain change.
+- Files changed + net lines added/deleted — 10 launch-site files removed (1,336 deletions), this handoff updated (+5). All 10 committed blob IDs match the sibling baseline. No m9r-logo-head.png or tentui-typing-indicator found.
+- New regression test name + proof it failed before the fix — repository split, no runtime fix. The excluded cursor-slot test failed 0/1 when pointed at the demo because it never sets --slot. Original test unchanged here. Standalone node --test scripts/try-presence.test.js verifies snapshot membership (1 passed, 0 failed, 0 skipped).
+- Exact commands run + exact pass/fail/skip counts — npx tsc --noEmit -p ., npm run lint:native (183 files), npm run lint:floating-promises (1013 files), npm run check:native (814 passed, 0 failed, 0 skipped, 0 cancelled) all passed. Web npm install --prefer-offline --no-audit --no-fund, npm run build, local Next dev HTTP 200/200/400 and npm run worker:check passed. Status dev-tested.
 - Trunk branch: `codex/recovery-build-20261110` (from `scripts/trunk-branch.txt`)
 - Base HEAD before Section 1 cleanup: `aff1a59d` (three owner-workflow coordination fixes + 6 e2e baseline tests)
 - Safety tag: `backup/pre-cleanup-2026-12-11` (annotated, on `aff1a59d`)
