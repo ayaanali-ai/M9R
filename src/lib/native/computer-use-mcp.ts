@@ -6,8 +6,10 @@ import {
   computerUseActionSchema,
   computerUseIntentSchema,
   computerUseResultSchema,
+  normalizeComputerUseActionWire,
   parseComputerUseAction,
   parseComputerUseTarget,
+  parseKeyChord,
   type ComputerUseAction,
   type ComputerUseCapability,
   type ComputerUseLocator,
@@ -23,6 +25,7 @@ import { bindMcpTimingTask, currentMcpCallId, recordComputerUseLatency, recordMc
 import { runComputerUseProgram } from "./computer-use-program";
 import { compactObservationPayload } from "./observation-payload";
 import { buildNumberedList, isNumberedRef, nextNumberStart, recallNumber, rememberNumbers, resolveNumberedActionRefs, type NumberedIdentity } from "./observation-numbered-list";
+import { shouldDeliverActionImage } from "./stage-image-delivery";
 import { observedCommitPolicyError } from "./computer-use-policy";
 import { enterFocusMismatch, isOrdinaryReversibleAction, isTextInputControl, ordinaryActionEffectStatus, ordinaryActionMayContinue } from "./action-evidence";
 import type { WorkflowPreferenceLedger } from "./workflow-preferences";
@@ -133,7 +136,7 @@ function computerUseDeliveryProfile(action: ComputerUseAction): {
       return { backgroundSafe: true };
     case "focus": case "window_state":
       return { backgroundSafe: false, requiresForegroundTurn: true };
-    case "text_then_enter": case "key": case "select_text": case "scroll": case "drag":
+    case "text_then_enter": case "key": case "keys": case "select_text": case "scroll": case "drag":
       return { backgroundSafe: false, requiresPhysicalInput: true };
     case "navigate": case "browser_tab":
       return { backgroundSafe: false };
@@ -149,20 +152,10 @@ function computerUseDeliveryProfile(action: ComputerUseAction): {
 const [observeAction, ...otherActions] = computerUseActionSchema.options;
 const nativeComputerUseActionSchema = z.discriminatedUnion("kind", [observeAction,
   ...otherActions.filter((option) => option.shape.kind.value !== "navigate" && option.shape.kind.value !== "browser_tab")]);
-const computerUseActionWireSchema = z.union([
+export const computerUseActionWireSchema = z.preprocess(normalizeComputerUseActionWire, z.union([
   nativeComputerUseActionSchema,
   z.string().min(2).max(32_768),
-]);
-
-function normalizeComputerUseActionWire(value: unknown): unknown {
-  if (typeof value !== "string") return value;
-  try {
-    const parsed: unknown = JSON.parse(value);
-    return parsed !== null && typeof parsed === "object" && !Array.isArray(parsed) ? parsed : value;
-  } catch {
-    return value;
-  }
-}
+])).nonoptional();
 
 function buildInputSchemas(authField: ComputerUseMcpDeps["authField"]) {
   const tokenField = authField ?? LEGACY_TOKEN_FIELD_FALLBACK;
@@ -177,7 +170,7 @@ function buildInputSchemas(authField: ComputerUseMcpDeps["authField"]) {
     },
     observe: {
       ...tokenField,
-      target: z.enum(COMPUTER_USE_OBSERVE_TARGETS),
+      target: z.enum(COMPUTER_USE_OBSERVE_TARGETS).describe("Required: what to look at. Use app-window with the appWindowHandle from m9r_stage_app. This is separate from mode."),
       taskId: z.string().regex(/^T[0-9]{1,12}$/).optional(),
       mode: z.enum(["owner-preview", "background"]).optional().describe("Use the mode returned with the app attachment. Defaults to owner-preview."),
       representation: z.enum(["structured", "visual"]).optional().describe("App windows default to structured accessibility; desktop targets default to a bounded composite of visible windows and controls. Request visual when pixels are needed. Incomplete structure is reported as partial or unavailable; it does not prove a control or content is absent."),
@@ -1711,6 +1704,17 @@ export function registerComputerUseTools(server: McpServer, deps: ComputerUseMcp
 
   function actionPreflight(record: TargetRecord, action: ComputerUseAction): string | undefined {
     const ordinaryReversibleAction = isOrdinaryReversibleAction(action);
+    if (action.kind === "keys") {
+      if (record.context.kind !== "desktop" || record.context.view !== "app") return "A key sequence is available only on one exact desktop app window; no input was sent.";
+      // One sequence never gets past a gate that would have refused one of its keys on its own.
+      const { keys, ...shared } = action;
+      for (const chord of keys) {
+        const parsed = parseKeyChord(chord);
+        const error = parsed ? actionPreflight(record, { ...shared, kind: "key", ...parsed }) : "That key sequence is not valid; no input was sent.";
+        if (error) return error;
+      }
+      return undefined;
+    }
     if ((action.kind === "click" || action.kind === "key" || action.kind === "text") && action.targetPopup
       && (record.context.kind !== "desktop" || !record.context.popupFrame)) {
       return "Popup input requires a fresh visual observation showing exactly one owned dialog. No input was sent.";
@@ -2023,6 +2027,9 @@ export function registerComputerUseTools(server: McpServer, deps: ComputerUseMcp
           ...(action.confirmFocusForeground ? { confirmFocusForeground: true } : {}) }
         : { kind: "hotkey", keys, view: keyView, ...(action.targetPopup ? popupFrame : {}),
           ...(action.confirmFocusForeground ? { confirmFocusForeground: true } : {}) };
+    } else if (action.kind === "keys") {
+      stageAction = { kind: "press_keys", view: "app", keys: action.keys.map((chord) => { const { key, modifiers } = parseKeyChord(chord)!; return [...modifiers, key]; }),
+        ...(action.confirmFocusForeground ? { confirmFocusForeground: true } : {}) };
     } else if (action.kind === "drag") {
       // Element endpoints resolve to their visual centers, exactly as click does.
       const from = desktopPoint(record, action.from);
@@ -2089,7 +2096,7 @@ export function registerComputerUseTools(server: McpServer, deps: ComputerUseMcp
 
   function refusal(action: ComputerUseAction, targetId: string, code: string, message: string,
     retry: ComputerUseRetry = preDispatchRetry(code), nextStep?: string) {
-    const countsAsInput = ["click", "key", "text", "text_then_enter", "drag", "scroll"].includes(action.kind);
+    const countsAsInput = ["click", "key", "keys", "text", "text_then_enter", "drag", "scroll"].includes(action.kind);
     // A proven pre-dispatch refusal has no uncertain effect to contain. Policy,
     // stale-reference, schema, and busy-resource errors must not consume the
     // separate post-dispatch verification budget.
@@ -2615,11 +2622,9 @@ export function registerComputerUseTools(server: McpServer, deps: ComputerUseMcp
       const inputSelectionConfirmed = action.kind === "click"
         ? response.ok && (outcome?.status === "confirmed"
           || outcome?.foregroundConfirmed === true)
-        : (action.kind === "text" && action.mode === "insert" || action.kind === "key" || action.kind === "text_then_enter")
+        : (action.kind === "text" && action.mode === "insert" || action.kind === "key" || action.kind === "keys" || action.kind === "text_then_enter")
           ? response.ok && record.context.inputSelectionConfirmed
           : false;
-      const pointAction = (action.kind === "click" && action.locator.kind === "point") || action.kind === "drag"
-        || (action.kind === "scroll" && action.at?.kind === "point");
       let updated: { record: TargetRecord; observation: Record<string, unknown>; image?: ImageBlock } | undefined;
       let refreshFailure: string | undefined;
       // Section 6-2: a clipboard read/write never changes the window's controls, so it must not pay for a full structure read.
@@ -2629,7 +2634,7 @@ export function registerComputerUseTools(server: McpServer, deps: ComputerUseMcp
             appWindowHandle: desktopContext.appWindowHandle,
             representation: exactButtonEffect || structuredSemanticAction ? "structured" : desktopContext.representation, logicalKey: record.scopeKey, captureOverride: capture, inputSelectionConfirmed,
             observationParent, operationId: action.operationId, exactButtonEffect,
-            retainActionPixels: action.includeScreenshot === true || pointAction,
+            retainActionPixels: action.includeScreenshot === true,
             confirmInputSelectionFromFocus: response.ok && action.kind === "click" && !action.targetPopup,
             ...(responseMutationRevision === undefined ? {} : { mutationRevision: responseMutationRevision }) }));
           // The action response already contains this fresh capture; retain that exact observation as evidence.
@@ -2664,7 +2669,7 @@ export function registerComputerUseTools(server: McpServer, deps: ComputerUseMcp
         ? timing.measureSync("verificationMs", () => verifyPostcondition(updated.record, action.postcondition!))
         : undefined;
       const requiresActionReview = observationParent === "action"
-        && ["click", "key", "text", "text_then_enter", "drag", "scroll"].includes(action.kind);
+        && ["click", "key", "keys", "text", "text_then_enter", "drag", "scroll"].includes(action.kind);
       const effectPostconditionStatus = isEffectPostcondition(action.postcondition) ? postconditionStatus : undefined;
       const actionControl = structuredSemanticAction && action.kind === "click" && action.locator.kind === "element"
         ? desktopContext.controls.get(action.locator.ref)
@@ -2720,7 +2725,7 @@ export function registerComputerUseTools(server: McpServer, deps: ComputerUseMcp
       }
       if (updated && dispatchStatus !== "not-dispatched") {
         if (action.kind === "text" && action.mode === "replace" && actionControl) updated.record.lastEdited = actionControl;
-        else if (["click", "key", "text", "text_then_enter", "drag", "focus"].includes(action.kind)) delete updated.record.lastEdited;
+        else if (["click", "key", "keys", "text", "text_then_enter", "drag", "focus"].includes(action.kind)) delete updated.record.lastEdited;
       }
       const systemControl = response.ok && dispatchStatus === "dispatched" && action.kind === "system_control"
         ? systemControlEvidence(action, resultObject, now().getTime()) : undefined;
@@ -2738,6 +2743,7 @@ export function registerComputerUseTools(server: McpServer, deps: ComputerUseMcp
               ?? (dispatchStatus === "dispatched" && updated ? "observed" : "unknown");
       const notDispatchedRetry = preDispatchRetry(response.gateCode ?? response.code ?? "desktop-action-failed");
       const partialBatch = batchOutcomeRecord?.status === "partial";
+      const batchSteps = action.kind === "keys" ? action.keys.length : 2;
       const resultError = partialBatch
         ? { code: "input-batch-partial", message: typeof batchOutcomeRecord.message === "string"
             ? batchOutcomeRecord.message.slice(0, 2_000)
@@ -2774,11 +2780,11 @@ export function registerComputerUseTools(server: McpServer, deps: ComputerUseMcp
           : targetClosed ? { observation: { revision: nativePostcondition!.evidenceRef as string, observedAt: Date.parse(nativePostcondition!.observedAt as string), evidenceRef: nativePostcondition!.evidenceRef as string } } : {}),
         ...(windowFrame ? { windowFrame } : {}),
         ...(systemControl ? { systemControl } : {}),
-        ...(batchOutcomeRecord?.status === "complete" && batchOutcomeRecord.completedSteps === 2
-          ? { batchOutcome: { status: "complete" as const, completedSteps: 2, totalSteps: 2 as const } }
+        ...(batchOutcomeRecord?.status === "complete"
+          ? { batchOutcome: { status: "complete" as const, completedSteps: batchSteps, totalSteps: batchSteps } }
           : partialBatch
-            ? { batchOutcome: { status: "partial" as const, completedSteps: 1, totalSteps: 2 as const,
-                stoppedAt: "enter" as const, message: typeof batchOutcomeRecord.message === "string"
+            ? { batchOutcome: { status: "partial" as const, completedSteps: Number(batchOutcomeRecord.completedSteps), totalSteps: batchSteps,
+                stoppedAt: action.kind === "keys" ? "key" as const : "enter" as const, message: typeof batchOutcomeRecord.message === "string"
                   ? batchOutcomeRecord.message.slice(0, 500) : "Text was entered, but Enter was not sent." } }
             : {}),
         ...(resultError ? { error: resultError } : {}),
@@ -2790,12 +2796,11 @@ export function registerComputerUseTools(server: McpServer, deps: ComputerUseMcp
       const verifiedButtonEffect = exactButtonEffect && updatedContext?.kind === "desktop"
         && updatedContext.buttonEvidenceComplete && updatedContext.windowRef === exactButtonEffect.windowRef
         && countButtonEffects(updatedContext.controls.values(), exactButtonEffect.expected) === 1;
-      const deliveryNeedsPixels = action.includeScreenshot === true
-        || Boolean(resultError && resultError.code !== "post-action-review-required") || pointAction
-        || (!verifiedButtonEffect && (updatedStructure?.status !== "complete"
-          || (!structuredSemanticAction && desktopContext.representation === "visual")))
-        || (updatedContext?.kind === "desktop" && updatedContext.popupFrame !== undefined)
-        || (Array.isArray(capture?.ownedPopups) && capture.ownedPopups.length > 0);
+      const deliveryNeedsPixels = shouldDeliverActionImage({ includeScreenshot: action.includeScreenshot === true,
+        failed: Boolean(resultError && resultError.code !== "post-action-review-required"),
+        popupOpen: (updatedContext?.kind === "desktop" && updatedContext.popupFrame !== undefined)
+          || (Array.isArray(capture?.ownedPopups) && capture.ownedPopups.length > 0),
+        effectVerified: Boolean(verifiedButtonEffect), structureStatus: updatedStructure?.status });
       if (!deliveryNeedsPixels && updated && updatedContext?.kind === "desktop") {
         updated.record.target.capabilities = capabilitiesForDesktop([...updatedContext.controls.values()], updatedContext.view,
           updatedContext.inputSelectionConfirmed, false, updatedContext.structureStatus);
@@ -2836,7 +2841,7 @@ export function registerComputerUseTools(server: McpServer, deps: ComputerUseMcp
   }
 
   server.registerTool("m9r_computer_action", {
-    description: "Execute one action against an observed desktop targetId and targetRevision with a stable operationId. Element locators carry ref and snapshotId from the same observation; when the observation is a numbered list, ref is just the short number (for example \"4\"). Fewer round trips: use text_then_enter for text plus Enter, and m9r_background_buttons for a run of exact named buttons instead of one click per turn. Inspect the refreshed observation after an input. A successfully dispatched element click on an ordinary button can proceed from the returned revision when the same button remains enabled. If the result requires post-action review, call m9r_computer_observe and inspect the fresh state before another action. When possible, attach a postcondition so M9R can verify it and stop on mismatch. The extension-backed browser-tab route is retired; use M9R's native app-window tools. Select the action surface from the target's current observation, mode, and advertised capabilities; do not probe overlapping routes. Use this tool for one-off or dynamic actions. A short exact named-button sequence on a compatible already-observed background target may use m9r_background_buttons; a short mixed sequence needing branching/checkpoints may use m9r_computer_program. Neither is mandatory when the target or mode does not fit. Semantic UIA actions return fresh structured evidence and omit screenshot delivery by default; keep screenshots for incomplete structure, pixel-only surfaces, ambiguous controls, and visual effect checks. A refused action may be replanned once only when its receipt proves no dispatch and a compatible alternate capability is independently advertised; never retry an uncertain or dispatched mutation. On editable fields, use an observed element locator with kind:'text' and mode:'replace' instead of click-then-type when supported. A raw drawing surface has no semantic child controls; use a point locator grounded in a visual capture. Reuse operationId to reconcile a lost response. Background work never takes global focus. Before text input, verify the field is empty or already contains the expected value; inspect before correcting unexpected content.",
+    description: "Execute one action against an observed desktop targetId and targetRevision with a stable operationId. Element locators carry ref and snapshotId from the same observation; when the observation is a numbered list, ref is just the short number (for example \"4\"). Fewer round trips: use text_then_enter for text plus Enter, kind:'keys' for up to eight keys or shortcuts in a row (keys:[\"Ctrl+A\",\"Delete\"], never Enter or Space), and m9r_background_buttons for a run of exact named buttons instead of one click per turn. Field names: the action and every locator use kind, not type; modifiers are Control, Alt, Shift, Meta or Win; clipboard takes mode:'read' or mode:'write' plus confirmSharedClipboard:true for its text. Inspect the refreshed observation after an input. A successfully dispatched element click on an ordinary button can proceed from the returned revision when the same button remains enabled. If the result requires post-action review, call m9r_computer_observe and inspect the fresh state before another action. When possible, attach a postcondition so M9R can verify it and stop on mismatch. The extension-backed browser-tab route is retired; use M9R's native app-window tools. Select the action surface from the target's current observation, mode, and advertised capabilities; do not probe overlapping routes. Use this tool for one-off or dynamic actions. A short exact named-button sequence on a compatible already-observed background target may use m9r_background_buttons; a short mixed sequence needing branching/checkpoints may use m9r_computer_program. Neither is mandatory when the target or mode does not fit. A successful action returns the fresh control list and no screenshot when that list is complete. Pass includeScreenshot: true when you must see the effect, such as on a canvas, or need another point click. A refused action may be replanned once only when its receipt proves no dispatch and a compatible alternate capability is independently advertised; never retry an uncertain or dispatched mutation. On editable fields, use an observed element locator with kind:'text' and mode:'replace' instead of click-then-type when supported. A raw drawing surface has no semantic child controls; use a point locator grounded in a visual capture. Reuse operationId to reconcile a lost response. Background work never takes global focus. Before text input, verify the field is empty or already contains the expected value; inspect before correcting unexpected content.",
     inputSchema: inputSchemas.action, outputSchema: COMPUTER_USE_OUTPUT_SCHEMA,
   }, withComputerUseTelemetry(executeComputerAction, monotonicNow, deps.recordStageTiming, "action", flushStageTiming));
 

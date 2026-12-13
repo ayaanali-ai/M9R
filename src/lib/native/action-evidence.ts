@@ -1,7 +1,7 @@
 import type { ComputerUseResult } from "./computer-use-contract";
 
 export function isOrdinaryReversibleAction(action: { kind: string; intent?: { allowSubmit?: boolean; allowNavigationCommit?: boolean } }): boolean {
-  return ["click", "key", "text", "drag", "scroll"].includes(action.kind)
+  return ["click", "key", "keys", "text", "drag", "scroll"].includes(action.kind)
     && action.kind !== "text_then_enter"
     && action.intent?.allowSubmit !== true && action.intent?.allowNavigationCommit !== true;
 }

@@ -327,3 +327,16 @@ test("Save As targets one exact app-owned dialog and keeps destination policy ex
     { createParentDirectories: true, replaceExisting: false, signal: undefined }] }]);
   assert.equal((result as typeof proof).saveAs.persisted, true);
 });
+
+test("a key sequence is bounded, refuses activation keys at the broker too, and reports exactly where it stopped", async () => {
+  assert.deepEqual(parseTaskStageAction({ kind: "press_keys", view: "app", keys: [["ctrl", "a"], ["delete"]] }), { kind: "press_keys", view: "app", keys: [["Ctrl", "a"], ["Delete"]] });
+  for (const keys of [[], [["Tab"], ["Enter"]], [["space"]], [["Ctrl", "Return"]], Array.from({ length: 9 }, () => ["1"]), ["1"], [["nonsense"]]]) {
+    assert.throws(() => parseTaskStageAction({ kind: "press_keys", view: "app", keys }), /key sequence/i, JSON.stringify(keys));
+  }
+  assert.throws(() => parseTaskStageAction({ kind: "press_keys", view: "popup", keys: [["1"]] }));
+  const identity = { handle: "codex", taskId: "T1" } as never;
+  const capture = { dataUrl: "", width: 0, height: 0, capturedAt: new Date().toISOString() };
+  const driver = { pressKeys: async () => ({ capture, outcome: { status: "unverified" }, completed: 1, stopped: "A new dialog opened." }) } as never;
+  const partial = await runTaskStageAction(driver, "preview", { kind: "press_keys", view: "app", keys: [["1"], ["2"]] }, identity) as { batchOutcome: unknown };
+  assert.deepEqual(partial.batchOutcome, { status: "partial", completedSteps: 1, totalSteps: 2, stoppedAt: "key", message: "A new dialog opened." });
+});

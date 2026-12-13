@@ -1,11 +1,11 @@
 import assert from "node:assert/strict";
-import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import test from "node:test";
 import { createLocalStore, createReadOnlyLocalStore, isLocalStoreWriteMethod, LocalStateCapacityError, LocalStoreReadOnlyError, type LocalStore } from "@/lib/native/local-store";
-import { createSqliteStateEngine } from "@/lib/native/local-store-sqlite";
+import { createSqliteStateEngine, WAL_CHECKPOINT_TARGET_BYTES } from "@/lib/native/local-store-sqlite";
 
 function tempRoot() {
   return mkdtempSync(join(tmpdir(), "m9r-store-sqlite-"));
@@ -545,10 +545,10 @@ test("SQLite snapshot keeps revision and payload paired when a writer commits ju
     // Inject a commit immediately after the first SQL read. A split implementation
     // would label "second" with the old revision. The atomic read returns "first".
     const statement = prototypeSource.prepare("SELECT 1");
-    const get = statement.get;
+    const all = statement.all;
     let committed = false;
-    const statementSpy = t.mock.method(Object.getPrototypeOf(statement), "get", function (this: typeof statement, ...args: Parameters<typeof get>) {
-      const row = get.apply(this, args);
+    const statementSpy = t.mock.method(Object.getPrototypeOf(statement), "all", function (this: typeof statement, ...args: Parameters<typeof all>) {
+      const row = all.apply(this, args);
       if (!committed) {
         committed = true;
         writer.transact(() => ({ nextRaw: "second", result: undefined }));
@@ -612,4 +612,100 @@ test("SQLite cached tasks cannot be mutated and a rejected write leaves the cach
     store.close();
     rmSync(root, { recursive: true, force: true });
   }
+});
+
+test("one desktop action's receipts never reload the whole state, and another process's write costs exactly one reload", async (t) => {
+  const root = tempRoot();
+  const mcp = createLocalStore(root); const broker = createLocalStore(root);
+  try {
+    const marker = "whole-state-marker-91c4";
+    const { task } = await mcp.addTask({ from: "you", to: "codex", goal: marker, origin: "human_typed", idempotencyKey: "hot-path" });
+    const input = { handle: "codex", sessionId: "s", targetId: "target", taskId: task.id, operationId: "op-1", fingerprint: "a".repeat(64) };
+    mcp.getTask(task.id);
+    const parse = JSON.parse; let loads = 0;
+    t.mock.method(JSON, "parse", ((text: string, reviver?: never) => { if (typeof text === "string" && text.includes(marker)) loads += 1; return parse(text, reviver); }) as typeof JSON.parse);
+    const costOf = async (run: () => unknown) => { loads = 0; await run(); return loads; };
+    assert.equal(await costOf(async () => {
+      assert.equal((await mcp.claimComputerOperation(input)).state, "claimed");
+      mcp.getTask(task.id); mcp.inspectComputerOperation(input);
+      assert.equal(await mcp.settleComputerOperation({ ...input, state: "applied" }), true);
+      mcp.getTask(task.id); mcp.inspectComputerOperation(input);
+    }), 0, "claim, settle and the reads between them reuse the state this process just wrote");
+    await broker.claimStageOperation({ handle: "codex", sessionId: "s", taskId: task.id, operationId: "op-2", fingerprint: "b".repeat(64) });
+    assert.equal(await costOf(() => { for (let read = 0; read < 5; read += 1) mcp.getTask(task.id); }), 1);
+    assert.equal(mcp.inspectStageOperation({ handle: "codex", sessionId: "s", taskId: task.id, operationId: "op-2", fingerprint: "b".repeat(64) })?.state, "in_progress", "the other process's receipt is visible");
+  } finally {
+    t.mock.restoreAll(); mcp.close(); broker.close(); rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("SQLite never rebuilds the state document: its reads return stored rows, not a re-encoded document", (t) => {
+  const root = tempRoot();
+  const prepared: string[] = [];
+  const prepare = DatabaseSync.prototype.prepare;
+  t.mock.method(DatabaseSync.prototype, "prepare", function (this: DatabaseSync, sql: string) { prepared.push(sql); return prepare.call(this, sql); });
+  try {
+    createLocalStore(root).close();
+    assert.ok(prepared.length > 0);
+    assert.deepEqual(prepared.filter((sql) => /json_(?:set|patch|group_array|each)/.test(sql)), []);
+  } finally { t.mock.restoreAll(); rmSync(root, { recursive: true, force: true }); }
+});
+
+test("settled desktop receipts are retired with age or with their task, and every receipt that still guards work is kept", async () => {
+  const root = tempRoot();
+  const start = Date.parse("2026-12-01T00:00:00Z"); let at = start;
+  const store = createLocalStore(root, { now: () => new Date(at) });
+  try {
+    const add = async (key: string) => (await store.addTask({ from: "you", to: "codex", goal: key, origin: "human_typed", idempotencyKey: key })).task.id;
+    const ended = await add("ended"); const active = await add("active");
+    const computer = (operationId: string, taskId?: string) => ({ handle: "codex", sessionId: "s", targetId: "target", operationId, fingerprint: "a".repeat(64), ...(taskId ? { taskId } : {}) });
+    const stage = (operationId: string, taskId: string) => ({ handle: "codex", sessionId: "s", taskId, operationId, fingerprint: "b".repeat(64) });
+    for (let index = 0; index < 60; index += 1) {
+      await store.claimComputerOperation(computer(`old-${index}`, ended)); await store.settleComputerOperation({ ...computer(`old-${index}`, ended), state: "applied" });
+      await store.claimStageOperation(stage(`old-${index}`, ended)); await store.settleStageOperation({ ...stage(`old-${index}`, ended), state: "applied" });
+    }
+    for (const input of [computer("active-applied", active), computer("no-task")]) { await store.claimComputerOperation(input); await store.settleComputerOperation({ ...input, state: "applied" }); }
+    await store.claimComputerOperation(computer("ended-uncertain", ended)); await store.settleComputerOperation({ ...computer("ended-uncertain", ended), state: "uncertain" });
+    await store.claimComputerOperation(computer("active-running", active));
+    await store.cancelTask(ended, "you");
+    at = start + 60 * 60_000;
+    await add("an hour later");
+    assert.equal(store.inspectComputerOperation(computer("old-0", ended))?.state, "applied", "a fresh receipt still answers a replay");
+    assert.equal(storedReceipts(root), 124);
+    at = start + 25 * 60 * 60_000;
+    await add("a day later");
+    assert.equal(storedReceipts(root), 3);
+    assert.equal(store.inspectComputerOperation(computer("active-applied", active))?.state, "applied");
+    assert.equal(store.inspectComputerOperation(computer("active-running", active))?.state, "in_progress");
+    assert.equal(store.inspectComputerOperation(computer("ended-uncertain", ended))?.state, "uncertain");
+    assert.ok(store.getTask(ended) && store.getTask(active), "no task is lost");
+  } finally { store.close(); rmSync(root, { recursive: true, force: true }); }
+});
+function storedReceipts(root: string): number {
+  const db = new DatabaseSync(join(root, "state.db"));
+  try {
+    const state = JSON.parse(String(db.prepare("SELECT value FROM kv WHERE id = 1").get()!.value)) as { stageOperations: unknown[]; computerOperations: unknown[] };
+    return state.stageOperations.length + state.computerOperations.length;
+  } finally { db.close(); }
+}
+
+test("an oversized write-ahead log left by an earlier process is folded back on open, and the log stays bounded", async () => {
+  const root = tempRoot();
+  const first = createLocalStore(root);
+  await first.noteEvent("task.created", "kept through the checkpoint");
+  const holder = new DatabaseSync(join(root, "state.db"));
+  const wal = () => statSync(join(root, "state.db-wal")).size;
+  try {
+    holder.exec("PRAGMA wal_autocheckpoint = 0; CREATE TABLE filler (value BLOB)");
+    holder.exec(`INSERT INTO filler VALUES (zeroblob(${WAL_CHECKPOINT_TARGET_BYTES + 4 * 1024 * 1024}))`);
+    const oversized = wal();
+    assert.ok(oversized > WAL_CHECKPOINT_TARGET_BYTES);
+    const second = createLocalStore(root);
+    try {
+      assert.ok(wal() < 1024 * 1024, `log is ${wal()} bytes after open, was ${oversized}`);
+      await second.noteEvent("task.created", "written after the checkpoint");
+      const engine = createSqliteStateEngine(root, { busyTimeoutMs: 0 });
+      try { assert.equal(engine.readRaw()!.match(/through the checkpoint|after the checkpoint/g)?.length, 2, "no committed event is lost"); } finally { engine.close(); }
+    } finally { second.close(); }
+  } finally { holder.close(); first.close(); rmSync(root, { recursive: true, force: true }); }
 });

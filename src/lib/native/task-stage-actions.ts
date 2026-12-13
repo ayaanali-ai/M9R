@@ -4,6 +4,7 @@ import { requestedActionDelivery, selectActionDelivery } from "./multiplayer-act
 import { DesktopInputNotDispatchedError } from "./desktop-input-errors";
 import { StageInputNotDispatchedError } from "./stage-errors";
 import { classifyWebActionRisk } from "./risk-core";
+import { isActivationKey } from "./computer-use-contract";
 import { resolveSaveAsTarget } from "./stage-save-as";
 import { appendFileSync } from "node:fs";
 import { homedir } from "node:os";
@@ -39,6 +40,7 @@ type TaskStageActionBody =
   | { kind: "drag"; fromX: number; fromY: number; toX: number; toY: number; durationMs?: number; confirmFocusForeground?: boolean }
   | { kind: "press_key"; key: string; confirmFocusForeground?: boolean }
   | { kind: "hotkey"; keys: string[]; confirmFocusForeground?: boolean }
+  | { kind: "press_keys"; keys: string[][]; confirmFocusForeground?: boolean }
   | { kind: "click_element"; ref: string; expectedRole?: string; expectedLabel?: string; confirmFocusForeground?: boolean; captureOnSuccess?: boolean }
   | { kind: "scroll_element"; ref: string; direction: "up" | "down" | "left" | "right"; granularity?: "small" | "large"; expectedRole?: string; expectedLabel?: string; confirmFocusForeground?: boolean; semanticOnly?: boolean; captureOnSuccess?: boolean }
   | { kind: "read_value"; ref: string; maxChars?: number; expectedRole?: string; expectedLabel?: string }
@@ -102,7 +104,7 @@ export function taskStageActionDeliveryProfile(action: TaskStageAction): TaskSta
     case "window_state": case "focus":
       return { capabilities: ["window.foreground"], backgroundSafe: false, requiresForegroundTurn: true };
     case "click": case "double_click": case "middle_click": case "right_click": case "drag":
-    case "scroll": case "scroll_delta": case "press_key": case "hotkey": case "type_then_enter":
+    case "scroll": case "scroll_delta": case "press_key": case "press_keys": case "hotkey": case "type_then_enter":
       return { capabilities: ["input.shared-os"], backgroundSafe: false, requiresPhysicalInput: true };
     case "stop":
       return { capabilities: [], backgroundSafe: false };
@@ -133,7 +135,7 @@ export function parseTaskStageAction(value: unknown): TaskStageAction {
   if (!value || typeof value !== "object" || Array.isArray(value)) throw new Error("Invalid stage action.");
   const action = value as Record<string, unknown>;
   const fields: Record<string, string[]> = { capture: [], stop: [], read_structure: ["preferStructureOnly", "preservePopupEvidence"], inspect_subtree: ["ref", "limit"], window_status: [], click: ["x", "y"], double_click: ["x", "y"], middle_click: ["x", "y"], right_click: ["x", "y"], cursor: ["x", "y"],
-    type: ["text", "mode", "x", "y", "expectedRole", "expectedLabel"], type_then_enter: ["text", "ref", "expectedRole", "expectedLabel"], scroll: ["x", "y", "direction", "amount"], drag: ["fromX", "fromY", "toX", "toY", "durationMs"], press_key: ["key"], hotkey: ["keys"],
+    type: ["text", "mode", "x", "y", "expectedRole", "expectedLabel"], type_then_enter: ["text", "ref", "expectedRole", "expectedLabel"], scroll: ["x", "y", "direction", "amount"], drag: ["fromX", "fromY", "toX", "toY", "durationMs"], press_key: ["key"], press_keys: ["keys"], hotkey: ["keys"],
     // snapshotId rides along on every ref-based kind below, accepted and ignored: these refs are
     // already re-resolved by stable identity, not by snapshot generation (see mcp-server.ts's
     // matching schema fields), but a model primed by another M9R tool's ref+snapshotId locator
@@ -191,7 +193,7 @@ export function parseTaskStageAction(value: unknown): TaskStageAction {
     throw new Error("Subtree inspection requires one exact app reference and a limit from 1 to 100.");
   }
   if (action.kind === "window_state" && (action.view !== "app" || !["minimized", "maximized", "restored"].includes(String(action.state)))) throw new Error("Invalid exact-app window state.");
-  if (["click_element", "scroll_element", "read_value", "replace_element", "append_element", "type_then_enter", "window_frame", "snap", "window_status", "focus", "invoke_menu", "clipboard_read", "clipboard_write", "save_as"].includes(action.kind)
+  if (["click_element", "scroll_element", "read_value", "replace_element", "append_element", "type_then_enter", "press_keys", "window_frame", "snap", "window_status", "focus", "invoke_menu", "clipboard_read", "clipboard_write", "save_as"].includes(action.kind)
     && action.view !== "app") throw new Error("This semantic stage action requires the exact app view.");
   if (action.kind === "snap" && !["left", "right", "top", "bottom", "maximize"].includes(String(action.position))) throw new Error("Invalid snap position.");
   if (action.kind === "click_element" || action.kind === "scroll_element" || action.kind === "read_value" || action.kind === "replace_element" || action.kind === "append_element"
@@ -282,6 +284,14 @@ export function parseTaskStageAction(value: unknown): TaskStageAction {
   if (action.kind === "press_key" && !validKey(action.key)) throw new Error("Invalid key name.");
   if (action.kind === "hotkey" && (!Array.isArray(action.keys) || action.keys.length < 1 || action.keys.length > 4
     || !action.keys.every(validKey))) throw new Error("A hotkey must contain 1–4 supported key names.");
+  if (action.kind === "press_keys") {
+    const chords = action.keys;
+    if (!Array.isArray(chords) || chords.length < 1 || chords.length > 8 || !chords.every((chord) => Array.isArray(chord)
+      && chord.length >= 1 && chord.length <= 4 && chord.every(validKey) && !chord.some(isActivationKey))) {
+      throw new Error("A key sequence must contain 1–8 supported keys or combinations, without Enter or Space.");
+    }
+    return { ...action, keys: (chords as string[][]).map((chord) => chord.map((key) => CANONICAL_KEYS.get(key.toLowerCase()) ?? key)) } as TaskStageAction;
+  }
   if (action.kind === "press_key") return { ...action, key: CANONICAL_KEYS.get((action.key as string).toLowerCase()) ?? action.key } as TaskStageAction;
   if (action.kind === "hotkey") return { ...action, keys: (action.keys as string[]).map((key) => CANONICAL_KEYS.get(key.toLowerCase()) ?? key) } as TaskStageAction;
   return action as TaskStageAction;
@@ -412,6 +422,11 @@ export async function runTaskStageAction(driver: ReturnType<typeof createCuaStag
       : driver.drag(name, action.fromX, action.fromY, action.toX, action.toY, identity, stageOptions({ durationMs: action.durationMs, confirmFocusForeground }));
     case "press_key": return popupTargeted ? driver.pressKeyPopup(name, action.key, stageOptions({ confirmFocusForeground })!, identity)
       : desktopWide ? driver.pressKeyDesktop(name, action.key, identity, stageOptions({ confirmFocusForeground })) : driver.pressKey(name, action.key, identity, stageOptions({ confirmFocusForeground }));
+    case "press_keys": {
+      const { completed, stopped, ...pressed } = await driver.pressKeys(name, action.keys, identity, stageOptions({ confirmFocusForeground }));
+      return { ...pressed, batchOutcome: stopped === undefined ? { status: "complete", completedSteps: completed, totalSteps: action.keys.length }
+        : { status: "partial", completedSteps: completed, totalSteps: action.keys.length, stoppedAt: "key", message: stopped.slice(0, 500) } };
+    }
     case "hotkey": return popupTargeted ? driver.hotkeyPopup(name, action.keys, stageOptions({ confirmFocusForeground })!, identity)
       : desktopWide ? driver.hotkeyDesktop(name, action.keys, identity, stageOptions({ confirmFocusForeground })) : driver.hotkey(name, action.keys, identity, stageOptions({ confirmFocusForeground }));
     case "click_element": return driver.clickElement(name, action.ref, identity, stageOptions({ confirmFocusForeground, expectedRole: action.expectedRole, expectedLabel: action.expectedLabel,

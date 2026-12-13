@@ -9,14 +9,14 @@ import { dirname, join, win32 } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import type { ActionResult, ActionTarget, ClickPosition as CuaClickPosition, CuaDriverLike, ToolResult } from "@trycua/cua-driver";
 import { DesktopInputNotDispatchedError, DesktopInputOutcomeUnknownError } from "./desktop-input-errors";
-import { StageCaptureRefreshError } from "./stage-errors";
+import { StageCaptureRefreshError, StageInputNotDispatchedError } from "./stage-errors";
 import { CUA_DRIVER_VERSION, startCuaDriverHost, validateCuaDriverPackageVersion, type CuaDriverHostConnection } from "./cua-driver-host";
 import { createWindowsDesktopStageManager, type WindowsStageDependencies, type NativeDesktopLayoutWindow, type NativePointControl, type NativeWindowStructureElement, type WindowsSystemControlRequest } from "./windows-desktop-stage";
 import type { VerifiedIdentity } from "./identity-core";
 import type { StageImageCounters } from "./inbox-core";
 import { createForegroundInputLease, ForegroundInputLeaseError, type ForegroundInputLease } from "./foreground-input-lease";
 import { classifySaveAsConflict, findDialogButton, findSaveAsButton, findSaveAsNameField, resolveSaveAsTarget } from "./stage-save-as";
-import { nativeDocumentAncestor, nativeValueControlRegion, sameNativeControlEpoch } from "./native-control-region";
+import { nativeDocumentAncestor, nativeElementActions, nativeValueControlRegion, readObservedControl, sameNativeControlEpoch } from "./native-control-region";
 import { createAgentCursorOverlayHost, type AgentCursorOverlayHost } from "./agent-cursor-overlay-host";
 
 const CUA_PACKAGE = "@trycua/cua-driver";
@@ -2158,15 +2158,7 @@ async function driverInputAction(name: string, args: Record<string, unknown>, fa
           parentPath.pop();
           parentIndex = indexByPath.get(JSON.stringify(parentPath));
         }
-        const actions = [
-          ...(element.actions?.invoke ? ["invoke"] : []),
-          ...(element.actions?.select ? ["select"] : []),
-          ...(element.actions?.toggle ? ["toggle"] : []),
-          ...(element.actions?.legacy ? ["click"] : []),
-          ...(element.actions?.setValue ? ["set_value"] : []),
-          ...(element.actions?.readValue ? ["read_value"] : []),
-          ...(element.actions?.scroll ? ["scroll"] : []),
-        ];
+        const actions = nativeElementActions(element);
         const nativeLabel = normalizeAccessibleLabel(element.label);
         const automationLabel = nativeLabel ? undefined : humanizeAutomationId(element.automationId);
         const resolvedLabel = nativeLabel ?? automationLabel;
@@ -2211,7 +2203,8 @@ async function driverInputAction(name: string, args: Record<string, unknown>, fa
         identityKey: cursorDetails?.key ?? session };
     };
 
-    const captureNativeWindowWithStructure = async (reason?: string): Promise<{
+    /** `already` is a tree this same observation just read; pairing it with the capture avoids a second whole-window walk. */
+    const captureNativeWindowWithStructure = async (reason?: string, already?: Awaited<ReturnType<typeof readNativeElements>>): Promise<{
       frame: CuaStageWindowFrame;
       observed?: Awaited<ReturnType<typeof readNativeElements>>;
       browserTab?: BrowserTabIdentity;
@@ -2224,7 +2217,7 @@ async function driverInputAction(name: string, args: Record<string, unknown>, fa
       // relax the stale-target guard.
       const [imageFrame, observed] = await Promise.all([
         captureNativeFrame(reason),
-        readNativeElements().catch(() => undefined),
+        already ?? readNativeElements().catch(() => undefined),
       ]);
       // The full window observation already identifies the selected tab. Check
       // that one snapshot-qualified tab item once after capture instead of
@@ -2372,7 +2365,7 @@ async function driverInputAction(name: string, args: Record<string, unknown>, fa
       const { frame, observed, browserTab } = bounds && structureOnly
         ? { frame: { width: bounds.width, height: bounds.height, windowBounds: bounds, capturedAt: now().toISOString() }, observed: semantic, browserTab: undefined }
         : preferStructureOnly && !browserWindow ? { frame: await captureNativeFrame(fallbackReason), observed: semantic, browserTab: undefined }
-          : await captureNativeWindowWithStructure(fallbackReason);
+          : await captureNativeWindowWithStructure(fallbackReason, semantic);
       const capturedAt = frame.capturedAt ?? now().toISOString();
       const popupEvidence = popups?.popupCaptureStatus === "complete" && popups.ownedPopups.length === 0
         ? { ownedPopupsClear: true as const } : {};
@@ -2408,9 +2401,24 @@ async function driverInputAction(name: string, args: Record<string, unknown>, fa
       const normalizedLabel = normalizeAccessibleLabel(observed.label) ?? "";
       if ((expected?.role !== undefined && observed.role !== expected.role)
         || (expected?.label !== undefined && normalizedLabel !== expected.label)) return undefined;
+      const generationTab = browserWindow && generation ? observedBrowserTab(generation.values()) : undefined;
+      const mapped = observedElementByToken(token);
+      if (generation && mapped && (!browserWindow || generationTab)) {
+        const [current, currentTab] = await Promise.all([
+          readObservedControl(observed, (target) => timed("accessibility-read", () => manager.windowStructure(pid, windowId.toString(),
+            { maxElements: 1, maxDepth: 0, root: target, fresh: true }), { detail: "scope=observed-control;point=pre-dispatch" }),
+          expected?.verifyDocument ? nativeDocumentAncestor(observed, generation.values()) : undefined),
+          generationTab ? readBrowserTab(generationTab) : undefined,
+        ]);
+        if (current && generationTab?.identity === currentTab?.identity) {
+          if (browserWindow) expectedBrowserTab = generationTab;
+          return { element: { ...mapped, role: current.role, label: normalizeAccessibleLabel(current.label) ?? mapped.label, enabled: current.enabled,
+            actions: nativeElementActions(current), frame: { x: current.rect.x, y: current.rect.y, w: current.rect.width, h: current.rect.height },
+            elementToken: token } as CuaWindowElement, screenRect: current.rect, nativeElement: current };
+        }
+      }
       const { structure, elements } = await readNativeElements();
       if (browserWindow && generation) {
-        const generationTab = observedBrowserTab(generation.values());
         if (!generationTab || generationTab.identity !== observedBrowserTab(structure.elements)?.identity) return undefined;
         expectedBrowserTab = generationTab;
       }
@@ -3290,6 +3298,40 @@ async function driverInputAction(name: string, args: Record<string, unknown>, fa
       });
       requestKeyboardActivity(cursorIdentity, options.signal, selected?.field);
       return { capture: stageCapture(await captureWindow(), now), outcome };
+    }, cursorIdentity);
+  }
+
+  /** Press each chord in order in one exact window. Stops, reporting how many landed, if the window opens a dialog or refuses a key. */
+  async function pressKeys(name: string, chords: string[][], cursorIdentity?: CuaAgentCursorIdentity, options: CuaStageInputOptions = {}): Promise<CuaStageActionProof & { completed: number; stopped?: string }> {
+    return withRegisteredWindow(name, async ({ session, pid, windowId, capture: captureWindow }) => {
+      const selected = cursorIdentity
+        ? fieldStillInThisWindow(desktopInputTargets.get(desktopInputKey(name, cursorIdentity)), pid, windowId)
+        : undefined;
+      const popups = async () => (await manager.ownedPopups(pid, windowId.toString())).map((popup) => popup.windowId).sort().join();
+      const popupsBefore = await popups().catch((error) => { throw new DesktopInputNotDispatchedError(
+        `Owned dialogs could not be checked before the key sequence; no input was sent. ${error instanceof Error ? error.message : String(error)}`, "target-identity"); });
+      let outcome: CuaStageActionProof["outcome"] | undefined; let completed = 0; let stopped: string | undefined;
+      for (const keys of chords) {
+        if (completed > 0) {
+          if (options.signal?.aborted) stopped = "The action was cancelled; the remaining keys were not sent.";
+          else if (await popups().catch(() => undefined) !== popupsBefore) stopped = "The app's open dialogs changed, so the remaining keys were not sent. Observe the window before continuing.";
+          if (stopped) break;
+        }
+        try {
+          outcome = await driverInputAction(keys.length === 1 ? "press_key" : "hotkey", {
+            pid, window_id: Number(windowId), ...(keys.length === 1 ? { key: keys[0]! } : { keys }), session,
+          }, "Cua Driver could not press the requested keys in the registered stage window.", {
+            preferForeground: options.confirmFocusForeground, deliveryMode: options.deliveryMode, signal: options.signal,
+            nativeForeground: nativeStageInput(pid, windowId, () => manager.sendKeyCombo(pid, windowId.toString(), keys)),
+          });
+        } catch (error) {
+          if (completed === 0 || !(error instanceof DesktopInputNotDispatchedError || error instanceof StageInputNotDispatchedError)) throw error;
+          stopped = error.message; break;
+        }
+        completed += 1;
+      }
+      requestKeyboardActivity(cursorIdentity, options.signal, selected?.field);
+      return { capture: stageCapture(await captureWindow(), now), outcome: outcome!, completed, ...(stopped === undefined ? {} : { stopped }) };
     }, cursorIdentity);
   }
 
@@ -4733,7 +4775,7 @@ async function driverInputAction(name: string, args: Record<string, unknown>, fa
   return { capture, readStructure, inspectSubtree, readElementValue, readDesktopStructure, describeTarget, describeElementTarget, valueMutationRegion, observedValueMutationRegions, showAgentCursor, sayAgentCursor, cursorPosition, cursorHostGeneration, cueKeyboardActivity, moveCursor, listWindows, listVisibleWindows, click, typeText, scroll, scrollDelta, scrollElement, drag,
     clickElement, replaceElement, enterElement, appendElement, windowFrame, snapWindow, windowState, focusWindow, systemControl, invokeMenu, clipboardRead, clipboardWrite,
     captureDesktop, describeDesktopTarget, moveDesktopCursor, clickDesktop, typeTextDesktop, scrollDesktop, scrollDeltaDesktop, dragDesktop,
-    pressKey, hotkey, pressKeyDesktop, hotkeyDesktop, closeAgentCursor, shutdown,
+    pressKey, pressKeys, hotkey, pressKeyDesktop, hotkeyDesktop, closeAgentCursor, shutdown,
     clickPopup, pressKeyPopup, hotkeyPopup, typeTextPopup, capturePopup, describePopupTarget, saveAs, confirmDialogButton };
 }
 

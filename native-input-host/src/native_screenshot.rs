@@ -27,23 +27,58 @@ pub struct NativeWindowCapture {
     pub origin_y: i32,
 }
 
-#[cfg(windows)]
+/// A capture larger than this is re-encoded with 252 fixed colors.
+const EXACT_COLOR_LIMIT_BYTES: usize = 256 * 1024;
+/// If that is still larger than this, neighboring pixels are merged until it fits.
+const CAPTURE_LIMIT_BYTES: usize = 512 * 1024;
+
+fn encode_png(width: u32, height: u32, color: png::ColorType, palette: Option<Vec<u8>>, data: &[u8]) -> Result<Vec<u8>, String> {
+    let mut bytes = Vec::new();
+    let mut encoder = png::Encoder::new(&mut bytes, width, height);
+    encoder.set_color(color);
+    encoder.set_depth(png::BitDepth::Eight);
+    if let Some(palette) = palette {
+        encoder.set_palette(palette);
+        // The crate's default only folds runs of one byte; the reduced image needs real matching to shrink.
+        encoder.set_compression(png::Compression::Default);
+        encoder.set_filter(png::FilterType::NoFilter);
+    }
+    let mut writer = encoder.write_header().map_err(|error| error.to_string())?;
+    writer.write_image_data(data).map_err(|error| error.to_string())?;
+    writer.finish().map_err(|error| error.to_string())?;
+    Ok(bytes)
+}
+
+/// Encode a capture within a bounded size. The image always keeps the window's own width and height,
+/// because point actions are addressed in these pixel coordinates; only color and detail are reduced.
 fn png_data_url(width: u32, height: u32, bgra: &[u8]) -> Result<String, String> {
-    let mut rgba = Vec::new();
-    rgba.try_reserve_exact(bgra.len())
+    let mut rgb = Vec::new();
+    rgb.try_reserve_exact(bgra.len() / 4 * 3)
         .map_err(|error| format!("Windows could not allocate PNG pixels: {error}"))?;
     for px in bgra.chunks_exact(4) {
-        rgba.extend_from_slice(&[px[2], px[1], px[0], 255]);
+        rgb.extend_from_slice(&[px[2], px[1], px[0]]);
     }
-    let mut bytes = Vec::new();
-    {
-        let mut encoder = png::Encoder::new(&mut bytes, width, height);
-        encoder.set_color(png::ColorType::Rgba);
-        encoder.set_depth(png::BitDepth::Eight);
-        let mut writer = encoder.write_header().map_err(|error| error.to_string())?;
-        writer
-            .write_image_data(&rgba)
-            .map_err(|error| error.to_string())?;
+    let mut bytes = encode_png(width, height, png::ColorType::Rgb, None, &rgb)?;
+    if bytes.len() > EXACT_COLOR_LIMIT_BYTES {
+        let level = |value: u8, steps: u32| (u32::from(value) * (steps - 1) + 127) / 255;
+        let palette: Vec<u8> = (0..252u32)
+            .flat_map(|index| [index / 42 * 51, index / 6 % 7 * 255 / 6, index % 6 * 51])
+            .map(|value| value as u8)
+            .collect();
+        let columns = width as usize;
+        for block in [1usize, 2, 4, 8] {
+            let indexed: Vec<u8> = (0..columns * height as usize)
+                .map(|at| {
+                    let (x, y) = (at % columns / block * block, at / columns / block * block);
+                    let px = &rgb[(y * columns + x) * 3..][..3];
+                    (level(px[0], 6) * 42 + level(px[1], 7) * 6 + level(px[2], 6)) as u8
+                })
+                .collect();
+            bytes = encode_png(width, height, png::ColorType::Indexed, Some(palette.clone()), &indexed)?;
+            if bytes.len() <= CAPTURE_LIMIT_BYTES {
+                break;
+            }
+        }
     }
     Ok(format!("data:image/png;base64,{}", BASE64.encode(bytes)))
 }
@@ -211,6 +246,41 @@ mod tests {
         };
         assert_eq!(window_capture_dimensions(&rect).unwrap(), (1600, 900));
         assert_eq!((rect.left, rect.top), (-1200, 40));
+    }
+
+    fn decoded(url: &str) -> (u32, u32, Vec<u8>) {
+        let bytes = BASE64.decode(url.strip_prefix("data:image/png;base64,").unwrap()).unwrap();
+        let mut decoder = png::Decoder::new(std::io::Cursor::new(bytes));
+        decoder.set_transformations(png::Transformations::EXPAND);
+        let mut reader = decoder.read_info().unwrap();
+        let mut pixels = vec![0; reader.output_buffer_size()];
+        let info = reader.next_frame(&mut pixels).unwrap();
+        (info.width, info.height, pixels)
+    }
+
+    #[test]
+    fn a_photo_sized_window_stays_bounded_and_keeps_its_pixel_coordinates() {
+        // Worst case: every pixel differs, so nothing compresses. A real Chrome window sent 921 KB of base64.
+        let (width, height) = (1936u32, 1048u32);
+        let mut seed = 7u32;
+        let pixels: Vec<u8> = (0..width * height * 4).map(|_| {
+            seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            (seed >> 24) as u8
+        }).collect();
+        let url = png_data_url(width, height, &pixels).unwrap();
+        assert!(url.len() <= 700 * 1024, "{} bytes", url.len());
+        let (w, h, _) = decoded(&url);
+        assert_eq!((w, h), (width, height), "point locators use these pixel coordinates");
+    }
+
+    #[test]
+    fn an_ordinary_window_keeps_its_exact_colors() {
+        let pixels: Vec<u8> = (0..400 * 300).flat_map(|i| if i % 37 == 0 { [10, 20, 30, 0] } else { [201, 202, 203, 0] }).collect();
+        let (w, h, out) = decoded(&png_data_url(400, 300, &pixels).unwrap());
+        assert_eq!((w, h), (400, 300));
+        let step = out.len() / (400 * 300);
+        assert_eq!(&out[..3], &[30, 20, 10]);
+        assert_eq!(&out[step..step + 3], &[203, 202, 201]);
     }
 
     #[test]

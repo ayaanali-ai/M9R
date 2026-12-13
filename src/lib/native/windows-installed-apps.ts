@@ -319,6 +319,16 @@ export function createWindowsInstalledAppInventory(options: {
   let refreshFailure: unknown;
   let refreshAfter = 0;
   let refresh: Promise<void> | undefined;
+  // Answers that each cost a child process, kept until the next inventory refresh. A failure is not kept.
+  const answers = new Map<string, Promise<unknown>>();
+  function once<T>(key: string, ask: () => Promise<T>): Promise<T> {
+    const known = answers.get(key) as Promise<T> | undefined;
+    if (known) return known;
+    const answer = ask();
+    answers.set(key, answer);
+    answer.catch(() => { if (answers.get(key) === answer) answers.delete(key); });
+    return answer;
+  }
   const restored = supported ? readFile(file, "utf8").then((disk) => {
     if (Buffer.byteLength(disk) <= INVENTORY_LIMIT_BYTES) snapshot = parseSnapshot(disk);
   }).catch(() => {}) : Promise.resolve();
@@ -331,6 +341,7 @@ export function createWindowsInstalledAppInventory(options: {
         await restored;
         snapshot = parseSnapshot(await runNative(["--installed-app-inventory"], 25_000));
         refreshFailure = undefined;
+        answers.clear();
         refreshAfter = Date.now() + INVENTORY_REFRESH_MS;
         const temporary = file + "." + randomUUID() + ".tmp";
         try {
@@ -382,17 +393,16 @@ export function createWindowsInstalledAppInventory(options: {
       if (!inventory) return fallback && supported ? discoverInstalledWindowsApp(name, runPowerShell) : undefined;
       const key = appNameKey(name);
       let packagedMatches = inventory.packaged.filter((app) => hasPackagedName(app, key));
-      // Confirmed live: the native packaged-app scan (packaged_apps() in
-      // installed_apps.rs) can succeed -- no error -- yet return zero
-      // packaged apps system-wide, while the registry-based App Paths data
-      // in the very same call stays healthy; see packaged-apps-diagnostic.log
-      // for the native-side forensic trail. Before the native rewrite this
-      // ran entirely through PowerShell's Get-StartApps and worked. When the
+      // An empty packaged list was the rule, not a rare native failure: the
+      // host wrote windowExecutable as an object and parseSnapshot dropped
+      // every packaged app (fixed in installed_apps.rs). The fallback added by
+      // d8b7fd5b stays for a scan that really is empty, or a snapshot saved by
+      // an older host. It costs seconds, so it runs once per app. When the
       // native scan's own packaged list is empty, ask that proven path for
       // this one name's packaged identity rather than silently losing it.
       if (packagedMatches.length === 0 && inventory.packaged.length === 0 && supported) {
         try {
-          const viaPowerShell = await discoverInstalledWindowsApp(name, runPowerShell);
+          const viaPowerShell = await once(`packaged:${key}`, () => discoverInstalledWindowsApp(name, runPowerShell));
           if (viaPowerShell?.appUserModelId) packagedMatches = [viaPowerShell];
         } catch { /* best effort -- appPaths/shortcuts below still apply */ }
       }
@@ -412,7 +422,8 @@ export function createWindowsInstalledAppInventory(options: {
         }
         let description: ExecutableDescription | undefined;
         try {
-          description = parseExecutableDescription(await runNative(["--describe-executable", executable], 5_000));
+          description = parseExecutableDescription(await once(`describe:${executable.toLowerCase()}`,
+            () => runNative(["--describe-executable", executable], 5_000)));
         } catch (error) {
           if (!fallback) throw error;
         }

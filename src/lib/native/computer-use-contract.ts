@@ -118,6 +118,43 @@ export const computerUseLocatorSchema = z.discriminatedUnion("kind", [
 
 const textValue = z.string().min(1).max(5_000)
   .regex(/^[^\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]+$/, "Text contains unsupported control characters.");
+const MODIFIER_NAMES: Record<string, "Control" | "Alt" | "Shift" | "Meta" | "Win"> = { ctrl: "Control", control: "Control", alt: "Alt", shift: "Shift", meta: "Meta", win: "Win" };
+
+/** "Ctrl+Shift+S" as canonical modifiers plus one key; undefined when a prefix is not a known modifier. */
+export function parseKeyChord(chord: string): { key: string; modifiers: Array<"Control" | "Alt" | "Shift" | "Meta" | "Win"> } | undefined {
+  const parts = chord.split("+");
+  const key = parts.pop()!;
+  const modifiers = parts.map((part) => MODIFIER_NAMES[part.toLowerCase()]);
+  if (!key || modifiers.some((modifier) => !modifier) || new Set(modifiers).size !== modifiers.length) return undefined;
+  return { key, modifiers: modifiers as Array<"Control" | "Alt" | "Shift" | "Meta" | "Win"> };
+}
+
+/** These press whatever holds focus, so each must be its own action, checked against a fresh observation. */
+export const isActivationKey = (key: string): boolean => ["enter", "return", "space"].includes(key.toLowerCase());
+
+/**
+ * Accept spellings with exactly one possible meaning: a JSON-serialized action, a chord inside `key`, modifier
+ * aliases and case, and a locator that says `type` for `kind`. Anything else is left for the schema to refuse.
+ */
+export function normalizeComputerUseActionWire(value: unknown): unknown {
+  if (typeof value === "string") {
+    try { const parsed: unknown = JSON.parse(value); return parsed !== null && typeof parsed === "object" ? normalizeComputerUseActionWire(parsed) : value; }
+    catch { return value; }
+  }
+  if (value === null || typeof value !== "object" || Array.isArray(value)) return value;
+  const action = { ...value as Record<string, unknown> };
+  for (const name of ["locator", "at", "from", "to"]) {
+    const locator = action[name] as Record<string, unknown> | null | undefined;
+    if (!locator || typeof locator !== "object" || locator.kind !== undefined || typeof locator.type !== "string") continue;
+    const { type, ...rest } = locator;
+    action[name] = { ...rest, kind: type };
+  }
+  if (action.kind !== "key") return action;
+  if (Array.isArray(action.modifiers)) action.modifiers = action.modifiers.map((item) => typeof item === "string" ? MODIFIER_NAMES[item.toLowerCase()] ?? item : item);
+  const chord = typeof action.key === "string" && action.modifiers === undefined && action.key.includes("+") ? parseKeyChord(action.key) : undefined;
+  return chord ? { ...action, ...chord } : action;
+}
+
 const navigationUrl = z.string().max(4096).url().refine((value) => {
   const protocol = new URL(value).protocol;
   return protocol === "http:" || protocol === "https:";
@@ -241,7 +278,7 @@ export const computerUseActionSchema = z.discriminatedUnion("kind", [
   z.object({
     ...actionEnvelope,
     kind: z.literal("key"),
-    key: z.string().min(1).max(32).regex(/^(?:[\w-]+|\*)$/),
+    key: z.string().min(1).max(32).regex(/^(?:[\w-]+|\*)$/, "Use one key name, with Ctrl/Alt/Shift/Win in modifiers; for several keys in a row use kind:'keys'."),
     // "Win" is the actual OS modifier key on Windows (Win+E, Win+D, Win+L, ...). It is not
     // an alias of "Meta" downstream -- task-stage-actions.ts's KEY_NAMES and mcp-server.ts's
     // press_key schema already treat them as distinct supported key names -- so it must be
@@ -252,6 +289,16 @@ export const computerUseActionSchema = z.discriminatedUnion("kind", [
     // Sends the key/hotkey to the exact app's currently owned popup window
     // instead of the app's own window. See `targetPopup` on "click".
     targetPopup: z.boolean().optional(),
+  }).strict(),
+  z.object({
+    ...actionEnvelope,
+    kind: z.literal("keys"),
+    /** Up to eight chords pressed in order in one exact app window, such as ["Ctrl+A", "Delete"] or ["1", "2", "*", "3", "="]. */
+    keys: z.array(z.string().min(1).max(48)
+      .refine((chord) => /^[\w;=,\-./`[\]\\'*]+$/.test(parseKeyChord(chord)?.key ?? "+"), "Each item is one key, optionally with Ctrl+, Alt+, Shift+ or Win+ before it.")
+      .refine((chord) => !isActivationKey(parseKeyChord(chord)?.key ?? ""), "Enter and Space activate whatever has focus, so they cannot be in a sequence. Use text_then_enter, or send that key as its own action."))
+      .min(1).max(8),
+    confirmFocusForeground: z.boolean().optional(),
   }).strict(),
   z.object({
     ...actionEnvelope,
@@ -349,16 +396,16 @@ export const computerUseResultSchema = z.object({
   }).strict().optional(),
   batchOutcome: z.object({
     status: z.enum(["complete", "partial"]),
-    completedSteps: z.number().int().min(0).max(2),
-    totalSteps: z.literal(2),
-    stoppedAt: z.literal("enter").optional(),
+    completedSteps: z.number().int().min(0).max(8),
+    totalSteps: z.number().int().min(1).max(8),
+    stoppedAt: z.enum(["enter", "key"]).optional(),
     message: z.string().min(1).max(500).optional(),
   }).strict().superRefine((outcome, context) => {
-    if (outcome.status === "complete" && (outcome.completedSteps !== 2 || outcome.stoppedAt !== undefined || outcome.message !== undefined)) {
-      context.addIssue({ code: "custom", path: ["completedSteps"], message: "A complete batch must report both steps and no failure details." });
+    if (outcome.status === "complete" && (outcome.completedSteps !== outcome.totalSteps || outcome.stoppedAt !== undefined || outcome.message !== undefined)) {
+      context.addIssue({ code: "custom", path: ["completedSteps"], message: "A complete batch must report every step and no failure details." });
     }
-    if (outcome.status === "partial" && (outcome.completedSteps !== 1 || outcome.stoppedAt !== "enter" || !outcome.message)) {
-      context.addIssue({ code: "custom", path: ["completedSteps"], message: "A partial text/Enter batch must report text delivered and Enter stopped with a reason." });
+    if (outcome.status === "partial" && (outcome.completedSteps < 1 || outcome.completedSteps >= outcome.totalSteps || !outcome.stoppedAt || !outcome.message)) {
+      context.addIssue({ code: "custom", path: ["completedSteps"], message: "A partial batch must report the steps delivered, where it stopped, and why." });
     }
   }).optional(),
 }).strict().superRefine((result, context) => {
@@ -419,7 +466,7 @@ export function computerUseActionRequirements(action: ComputerUseAction): Comput
       ...(action.confirmFocusForeground ? ["input.shared-os" as const] : [])], match: "all" };
     case "text_then_enter": return { capabilities: [action.locator ? "input.text.replace" : "input.text.insert", "input.key",
       ...(action.confirmFocusForeground ? ["input.shared-os" as const] : [])], match: "all" };
-    case "key": return { capabilities: ["input.key", ...(action.confirmFocusForeground ? ["input.shared-os" as const] : [])], match: "all" };
+    case "key": case "keys": return { capabilities: ["input.key", ...(action.confirmFocusForeground ? ["input.shared-os" as const] : [])], match: "all" };
     case "select_text": return { capabilities: [action.selection.kind === "all" ? "input.select-text.all" : "input.select-text.text"], match: "all" };
     case "scroll": {
       const capabilities: ComputerUseCapability[] = [];

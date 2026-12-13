@@ -24,3 +24,12 @@ export function shouldDeliverStageImage(input: StageImageDeliveryInput): boolean
   if (input.actionKind === "capture") return true;
   return input.structureStatus !== "complete";
 }
+
+/**
+ * The same rule for m9r_computer_action. A successful action whose window has a complete tree sends no pixels, however
+ * it was addressed: a point click or a visually observed target used to attach 68-921 KB every time. An owned popup has
+ * no tree of its own, so its pixels are its only evidence. Pass includeScreenshot to judge a canvas or visual effect.
+ */
+export function shouldDeliverActionImage(input: { includeScreenshot: boolean; failed: boolean; popupOpen: boolean; effectVerified: boolean; structureStatus?: unknown }): boolean {
+  return input.includeScreenshot || input.failed || input.popupOpen || (!input.effectVerified && input.structureStatus !== "complete");
+}

@@ -339,23 +339,29 @@ fn shortcuts(explorer: &Path) -> Vec<Value> {
     matches
 }
 
+fn packaged_app(explorer: &Path, registered_name: &str, identity: &str, image: Option<&Path>) -> Value {
+    let mut app = json!({ "executable": explorer, "args": [format!(r"shell:AppsFolder\{identity}")],
+        "launchRoute": "packaged", "appUserModelId": identity, "registeredNames": [registered_name] });
+    if let Some(path) = image {
+        // As text: serde writes a Windows OsStr as {"Windows":[...]}, which the broker's inventory validator
+        // rejected, dropping every packaged app and sending each launch to a 13 s PowerShell lookup.
+        app["windowExecutable"] = json!(path.file_name().and_then(OsStr::to_str));
+        app["windowExecutablePath"] = json!(path);
+    }
+    app
+}
+
 fn inventory() -> windows::core::Result<Value> {
     let explorer = known_folder(&FOLDERID_Windows).unwrap_or_else(|| PathBuf::from(r"C:\Windows")).join("explorer.exe");
     let mut packaged = Vec::new();
     for (registered_name, identity, link_target) in packaged_apps()? {
-        let mut app = json!({ "executable": explorer, "args": [format!(r"shell:AppsFolder\{identity}")],
-            "launchRoute": "packaged", "appUserModelId": identity, "registeredNames": [registered_name] });
         let image = link_target.or_else(|| {
             let mut paths = package_images(&identity);
             paths.sort();
             paths.dedup();
             if let [path] = paths.as_slice() { Some(path.clone()) } else { None }
         });
-        if let Some(path) = image {
-            app["windowExecutable"] = json!(path.file_name());
-            app["windowExecutablePath"] = json!(path);
-        }
-        packaged.push(app);
+        packaged.push(packaged_app(&explorer, &registered_name, &identity, image.as_deref()));
     }
     Ok(json!({ "version": 1, "appPaths": app_paths(), "packaged": packaged, "shortcuts": shortcuts(&explorer) }))
 }
@@ -401,5 +407,18 @@ pub fn command(operation: &str, target: &str) -> Result<Value, String> {
             Ok(json!({ "activated": true, "processId": process_id }))
         }
         _ => Err("invalid installed-app command".into()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn packaged_app_names_its_window_executable_as_text() {
+        let app = packaged_app(Path::new(r"C:\Windows\explorer.exe"), "Orchid Canvas", "Orchid.Canvas_1!App",
+            Some(Path::new(r"C:\Apps\Orchid\Canvas.exe")));
+        assert_eq!(app["windowExecutable"], json!("Canvas.exe"));
+        assert_eq!(app["windowExecutablePath"], json!(r"C:\Apps\Orchid\Canvas.exe"));
     }
 }

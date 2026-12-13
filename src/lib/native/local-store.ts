@@ -18,7 +18,7 @@ import { issueIdentity, verifyToken, type IdentityToken, type VerifiedIdentity }
 import { CONNECTION_CLAIM_TTL_MS, MAX_CONNECTION_RECORDS, PROVIDER_SESSION_RECOVERY_TTL_MS, PROVIDER_TURN_TTL_MS, newConnectionId, sameConnectionCwd, sameConnectionProvider, usableConnectionClaim, validConnectionProcessId, type ConnectionBinding, type ConnectionClaim, type ConnectionClaimInput, type BindConnectionInput } from "./mcp-connection-core";
 import { createInitialProviderUpdateState, normalizeProviderUpdateState, type ProviderUpdateState } from "./provider-update-lifecycle-core";
 import { taskContextSchema, type TaskContext } from "./multiplayer-task-context";
-import { createReadOnlySqliteStateReader, createSqliteStateEngine, type SqliteStateEngine } from "./local-store-sqlite";
+import { createReadOnlySqliteStateReader, createSqliteStateEngine, type SqliteStateEngine, type StoredState } from "./local-store-sqlite";
 import { createTaskLifecycleBus, type TaskLifecycleBus } from "./task-lifecycle-events";
 import { isExplicitWorkflowHandoff, isOwnerWorkflowBranch, ownerWorkflowSteps, syncOwnerWorkflowBranches, ownerWorkflowVisibleText, workflowEvidence, type OwnerWorkflow, type OwnerWorkflowStep } from "./owner-workflow";
 
@@ -186,6 +186,23 @@ function pruneTerminalMutationReceipts(receipts: MutationReceiptRecord[], nowMs:
     return !Number.isFinite(updatedAtMs) || nowMs - updatedAtMs < MUTATION_RECEIPT_TERMINAL_RETENTION_MS;
   });
 }
+/**
+ * Desktop receipts exist to refuse a replay while their task can still act. One is dropped once its task is gone, or
+ * once it is a settled "applied" receipt older than a day whose task has ended (or that never named a task).
+ * Running and uncertain receipts of a retained task are never dropped: they still guard an unknown outcome.
+ */
+function pruneOperationReceipts<T extends { taskId?: string; state: string; updatedAt: string }>(receipts: T[], tasks: readonly Task[], nowMs: number): T[] {
+  const ended = new Map(tasks.map((task) => [task.id, isEndedTask(task) && task.receipt?.state !== "paused"]));
+  return receipts.filter((receipt) => {
+    if (receipt.taskId !== undefined && !ended.has(receipt.taskId)) return false;
+    if (receipt.state !== "applied" || (receipt.taskId !== undefined && !ended.get(receipt.taskId))) return true;
+    const updatedAtMs = Date.parse(receipt.updatedAt);
+    return !Number.isFinite(updatedAtMs) || nowMs - updatedAtMs < MUTATION_RECEIPT_TERMINAL_RETENTION_MS;
+  });
+}
+const isEndedTask = (task: Task): boolean => Boolean(task.resultSummary
+  || ["paused", "canceled", "failed", "completed"].includes(task.receipt?.state ?? "")
+  || task.lifecycle?.state === "completed" || task.lifecycle?.state === "failed");
 /** Shared task coordination remains durable across owner-broker restarts. */
 const MAX_MULTIPLAYER_TASK_CONTEXTS = 512;
 /** Hard ceiling for the complete local snapshot, including extensible cursor and rule maps. */
@@ -756,8 +773,8 @@ export function createLocalStore(root: string, deps: LocalStoreDeps = {}, integr
     if (sqliteReader) {
       const refreshed = refreshSqliteEvents();
       if (refreshed) return refreshed;
-      const snapshot = sqliteReader.readSnapshot(cachedState ? cachedSqliteRevision : undefined);
-      return readStateSqlite(snapshot.revision, () => snapshot.raw);
+      const snapshot = sqliteReader.readStored(cachedState ? cachedSqliteRevision : undefined);
+      return readStateSqlite(snapshot.revision, () => snapshot.stored);
     }
     if (!existsSync(statePath)) {
       cachedState = undefined;
@@ -775,15 +792,16 @@ export function createLocalStore(root: string, deps: LocalStoreDeps = {}, integr
     return parsedState;
   }
 
-  function readStateSqlite(revision: number, readRaw: () => string | null): StoreState {
+  function readStateSqlite(revision: number, readStored: () => StoredState | null): StoreState {
     if (cachedState && cachedSqliteRevision === revision) return cachedState;
     const refreshed = refreshSqliteEvents();
     if (refreshed) return refreshed;
     // The reader supplies an atomic snapshot. A writer supplies a lazy read inside BEGIN IMMEDIATE.
-    const raw = readRaw();
-    const bytes = raw === null ? 0 : Buffer.byteLength(raw, "utf8");
-    const state = raw === null ? emptyState() : parseSqliteState(raw, join(root, "state.db"),
-      "The committed row was preserved; restore a verified backup before retrying.", bytes);
+    const stored = readStored();
+    const bytes = stored?.bytes ?? 0;
+    if (bytes > maxStateBytes) throw new LocalStateCapacityError(bytes, maxStateBytes);
+    const state = stored === null ? emptyState() : stored.value ? reconcileState(stored.value, join(root, "state.db"))
+      : parseSqliteState(stored.raw!, join(root, "state.db"), "The committed row was preserved; restore a verified backup before retrying.", bytes);
     freezeSnapshot(state);
     cachedState = state;
     cachedSqliteRevision = revision;
@@ -846,9 +864,7 @@ export function createLocalStore(root: string, deps: LocalStoreDeps = {}, integr
     // A provider turn can be paused or canceled while a native request is still
     // in flight. Such a request must remain non-replayable, but it must not stay
     // "running" forever and block later completion or claim reconciliation.
-    const terminalTasks = new Set(state.tasks.filter((task) => task.resultSummary
-      || ["paused", "canceled", "failed", "completed"].includes(task.receipt?.state ?? "")
-      || task.lifecycle?.state === "completed" || task.lifecycle?.state === "failed").map((task) => task.id));
+    const terminalTasks = new Set(state.tasks.filter(isEndedTask).map((task) => task.id));
     const reconciledAt = now().toISOString();
     for (const operation of state.stageOperations) {
       if (operation.state === "running" && terminalTasks.has(operation.taskId)) {
@@ -1062,11 +1078,11 @@ export function createLocalStore(root: string, deps: LocalStoreDeps = {}, integr
 
   function prepareWorkerLayout(): void {
     if (!sqliteEngine || !commitObserver) throw new Error("Preparing the worker layout requires its owned SQLite store.");
-    sqliteEngine.transact((revision, readRaw, layout) => {
+    sqliteEngine.transact((revision, readStored, layout) => {
       if (layout.events && layout.receipts && layout.timing) return { result: undefined };
-      const raw = readRaw();
-      if (raw === null) return { result: undefined };
-      const state = readStateSqlite(revision, () => raw);
+      const stored = readStored();
+      if (stored === null) return { result: undefined };
+      const state = readStateSqlite(revision, () => stored);
       const receiptRows = layout.receipts ? undefined : new Map<string, string>();
       if (receiptRows) for (const receipt of state.mutationReceipts) {
         if (typeof receipt.key !== "string" || !receipt.key || receiptRows.has(receipt.key)) {
@@ -1111,9 +1127,9 @@ export function createLocalStore(root: string, deps: LocalStoreDeps = {}, integr
    */
   function updateSqlite<T>(engine: SqliteStateEngine, fn: (state: StoreState) => T, shouldPersist?: (result: T) => boolean, scope?: StoreUpdateScope): Promise<T> {
     let changedCache: { state: StoreState; bytes: number; previousRevision: number } | undefined;
-    return engine.transactAsync((revision, readRaw, layout) => {
+    return engine.transactAsync((revision, readStored, layout) => {
       const receiptsPartitioned = layout.receipts;
-      const current = readStateSqlite(revision, readRaw);
+      const current = readStateSqlite(revision, readStored);
       const timingOnly = scope === "timing";
       const state = timingOnly ? current
         : scope ? { ...current, [scope]: structuredClone(current[scope]) }
@@ -1245,7 +1261,9 @@ export function createLocalStore(root: string, deps: LocalStoreDeps = {}, integr
           // going directly through this LocalStore, so a worker-backed mirror must re-derive and
           // publish on its own copy of state once it installs that snapshot (see local-store-worker.ts).
           lifecycleEvents.publishCommitted(current.tasks, persistedState.tasks);
-          if (commitObserver) {
+          // A desktop receipt write returns only plain claim data, so its snapshot can serve the next read
+          // here. Dropping it made this process re-read and re-parse the state it had just written.
+          if (commitObserver || scope === "stageOperations" || scope === "computerOperations") {
             try {
               // Match the normalization performed on a SQLite cache miss.
               // Publish after COMMIT and avoid rehydrating the large base row
@@ -1260,7 +1278,7 @@ export function createLocalStore(root: string, deps: LocalStoreDeps = {}, integr
             } catch (error) {
               cachedState = undefined;
               cachedSqliteRevision = undefined;
-              commitObserver.onPublicationError(error);
+              commitObserver?.onPublicationError(error);
             }
           } else {
             cachedState = undefined;
@@ -1942,8 +1960,8 @@ export function createLocalStore(root: string, deps: LocalStoreDeps = {}, integr
         });
         if (retainedTasks.length >= MAX_STORED_TASKS) throw new LocalTaskCapacityError(retainedTasks.length);
         s.tasks = retainedTasks;
-        const retainedTaskIds = new Set(retainedTasks.map((task) => task.id));
-        s.stageOperations = s.stageOperations.filter((operation) => retainedTaskIds.has(operation.taskId));
+        s.stageOperations = pruneOperationReceipts(s.stageOperations, retainedTasks, now().getTime());
+        s.computerOperations = pruneOperationReceipts(s.computerOperations, retainedTasks, now().getTime());
         const seq = (s.nextSeq[normalizedInput.to] ?? 0) + 1;
         s.nextSeq[normalizedInput.to] = seq;
         const id = `T${s.nextTaskNo}`;
@@ -2091,6 +2109,8 @@ export function createLocalStore(root: string, deps: LocalStoreDeps = {}, integr
           maxAgeMs: RESOLVED_TASK_RETENTION_MS,
           now: now().getTime(),
         });
+        s.stageOperations = pruneOperationReceipts(s.stageOperations, s.tasks, now().getTime());
+        s.computerOperations = pruneOperationReceipts(s.computerOperations, s.tasks, now().getTime());
         if (activeWorkflowCount >= 128 || s.tasks.length + members.length > MAX_STORED_TASKS) {
           throw new Error("There is no room to record another team request.");
         }

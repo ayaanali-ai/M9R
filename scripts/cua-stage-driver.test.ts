@@ -3153,3 +3153,85 @@ test("a fixed browser HWND refuses point and key input after selection changes t
     "browser tab safety checks must not issue the old 512-element whole-window traversal");
   await driver.shutdown();
 }));
+
+// Section 6-4B: T806 spent 68 s on 36 Chrome tree reads. A whole-window walk costs 4-9 s there; one control costs ~0.15 s.
+const wholeTreeReads = (calls: Array<Record<string, unknown>>) => calls.filter((call) => call.op === "inspectWindowStructure" && !call.root);
+
+test("an element action on an observed browser page re-reads only that control, its document and its tab before input", async () => withRoot(async root => {
+  await registerStage(root);
+  const fixture = nativeFixture(root);
+  const tab = { role: "tab item", label: "Mail", selected: true, runtimeId: [42, 1], path: [0], depth: 1 };
+  const page = { role: "document", label: "Mail", runtimeId: [42, 2], path: [1], depth: 1 };
+  const send = { role: "button", label: "Archive", actions: ["invoke"], runtimeId: [42, 3], path: [2], depth: 1 };
+  fixture.state = { elementsComplete: true, elements: [tab, page, send] };
+  const driver = createCuaStageDriver({ stage: stageDependencies(root), isBrowserWindow: () => true });
+  const seen = await driver.readStructure("stage");
+  const ref = seen.elements.find((element) => element.label === "Archive")!.ref;
+  fixture.calls.length = 0;
+  await driver.clickElement("stage", ref, undefined, { expectedRole: "button", expectedLabel: "Archive", captureOnSuccess: false });
+  const sent = fixture.calls.findIndex((call) => call.op === "invokeWindowElement");
+  assert.ok(sent > 0, "the click was dispatched");
+  assert.equal(wholeTreeReads(fixture.calls.slice(0, sent)).length, 0, "no whole-window walk before input");
+  assert.ok(wholeTreeReads(fixture.calls.slice(sent)).length <= 1, "one whole-window walk after input");
+  await driver.shutdown();
+}));
+
+test("a bounded control read never accepts a replaced control, a disabled control, or another selected tab", async () => withRoot(async root => {
+  await registerStage(root);
+  const fixture = nativeFixture(root);
+  const tab = { role: "tab item", label: "Mail", selected: true, runtimeId: [42, 1], path: [0], depth: 1 };
+  const other = { role: "tab item", label: "Mail", selected: false, runtimeId: [42, 9], path: [1], depth: 1 };
+  const send: Record<string, unknown> = { role: "button", label: "Archive", actions: ["invoke"], runtimeId: [42, 3], path: [2], depth: 1 };
+  fixture.state = { elementsComplete: true, elements: [tab, other, send] };
+  const driver = createCuaStageDriver({ stage: stageDependencies(root), isBrowserWindow: () => true });
+  const options = { expectedRole: "button", expectedLabel: "Archive", captureOnSuccess: false };
+  const observe = async () => (await driver.readStructure("stage")).elements.find((element) => element.label === "Archive")!.ref;
+  let ref = await observe();
+  send.runtimeId = [42, 4];
+  await assert.rejects(driver.clickElement("stage", ref, undefined, options), /no click was sent/, "same place and name, different control");
+  ref = await observe();
+  send.enabled = false;
+  await assert.rejects(driver.clickElement("stage", ref, undefined, options), /no click was sent/, "disabled since it was seen");
+  send.enabled = true;
+  ref = await observe();
+  tab.selected = false; other.selected = true;
+  await assert.rejects(driver.clickElement("stage", ref, undefined, options), /no click was sent/, "another tab is selected");
+  assert.equal(fixture.calls.some((call) => call.op === "invokeWindowElement"), false);
+  await driver.shutdown();
+}));
+
+test("an incomplete browser tree is paired with one screenshot instead of being walked a second time", async () => withRoot(async root => {
+  await registerStage(root);
+  const fixture = nativeFixture(root);
+  fixture.state = { elementsComplete: false, elements: [{ role: "tab item", label: "Mail", selected: true, runtimeId: [42, 1], path: [0], depth: 1 }] };
+  const driver = createCuaStageDriver({ stage: stageDependencies(root), isBrowserWindow: () => true });
+  const seen = await driver.readStructure("stage", undefined, true);
+  assert.equal(seen.status, "partial");
+  assert.ok(seen.fallbackCapture?.dataUrl);
+  assert.equal(wholeTreeReads(fixture.calls).length, 1);
+  await driver.shutdown();
+}));
+
+test("a key sequence stops the moment the app opens a dialog, and never re-sends keys that already landed", async () => withRoot(async root => {
+  await registerStage(root);
+  const fixture = nativeFixture(root);
+  const clear = { ok: true, windows: [] };
+  const sequence = async (popups: unknown[]) => {
+    fixture.calls.length = 0;
+    setNativeFixture(root, { responses: { listOwnedPopups: clear }, responseSequences: { listOwnedPopups: popups } as never });
+    const driver = createCuaStageDriver({ stage: stageDependencies(root) });
+    try { return await driver.pressKeys("stage", [["Ctrl", "A"], ["Delete"], ["Tab"]], undefined, { confirmFocusForeground: true }); }
+    finally { await driver.shutdown(); }
+  };
+  const sent = () => fixture.calls.filter((call) => call.op === "sendKeyCombo").map((call) => (call as unknown as { keys: string[] }).keys);
+  const whole = await sequence([clear, clear, clear]);
+  assert.equal(whole.completed, 3); assert.equal(whole.stopped, undefined);
+  assert.deepEqual(sent(), [["Ctrl", "A"], ["Delete"], ["Tab"]]);
+  const dialog = await sequence([clear, { ok: true, windows: [{ pid: 4321, windowId: "1234" }] }]);
+  assert.equal(dialog.completed, 1); assert.match(dialog.stopped!, /dialogs changed/);
+  assert.deepEqual(sent(), [["Ctrl", "A"]]);
+  const unreadable = await sequence([clear, { ok: false, error: "enumeration failed" }]);
+  assert.equal(unreadable.completed, 1, "an unreadable popup list is not treated as clear");
+  await assert.rejects(() => sequence([{ ok: false, error: "enumeration failed" }]), /no input was sent/);
+  assert.deepEqual(sent(), []);
+}));

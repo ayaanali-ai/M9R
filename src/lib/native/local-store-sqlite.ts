@@ -12,20 +12,79 @@
  * still marked experimental by Node itself; that is a property of the runtime, not of this file.
  */
 import { DatabaseSync } from "node:sqlite";
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 
-// Whole-state commits can append 10 MiB or more. Batch their checkpoints so the
-// default 1,000-page threshold does not force a checkpoint on almost every commit.
-const WAL_CHECKPOINT_TARGET_BYTES = 64 * 1024 * 1024;
+// Whole-state commits append several MiB. Batch their checkpoints so the default 1,000-page threshold does not force
+// one on almost every commit. 16 MiB, not the earlier 64: measured on a real 3 MB state, the larger batch made the
+// slowest commits slower (404 ms vs 231 ms) and left a 70 MB log that never shrank.
+export const WAL_CHECKPOINT_TARGET_BYTES = 16 * 1024 * 1024;
+
+/** Fold an oversized log left by an earlier process back into the database. Never waits: a busy reader just postpones it to the next open. */
+function truncateOversizedWal(db: DatabaseSync, walPath: string): void {
+  let bytes = 0;
+  try { bytes = statSync(walPath).size; } catch { return; }
+  if (bytes <= WAL_CHECKPOINT_TARGET_BYTES) return;
+  db.exec("PRAGMA busy_timeout = 0");
+  try { db.prepare("PRAGMA wal_checkpoint(TRUNCATE)").get(); } catch { /* maintenance is optional; the log stays valid */ }
+}
 
 export function isSqliteBusy(error: unknown): boolean {
   return error instanceof Error && "errcode" in error
     && typeof error.errcode === "number" && (error.errcode & 0xff) === 5;
 }
 
+/** A committed document, already parsed. `raw` is set instead of `value` only for a base row that is not a JSON object, which is passed through unchanged. */
+export type StoredState = { value: Record<string, unknown>; bytes: number; raw?: undefined } | { raw: string; bytes: number; value?: undefined };
+type StoredPart = { kind: string; ord: number; value: string | null };
+
+/** RFC 7396 merge, the rule timing rows were always joined with: null removes, objects merge, anything else replaces. */
+function mergePatch(target: unknown, patch: unknown): unknown {
+  if (!patch || typeof patch !== "object" || Array.isArray(patch)) return patch;
+  const merged: Record<string, unknown> = target && typeof target === "object" && !Array.isArray(target) ? { ...target as Record<string, unknown> } : {};
+  for (const [key, value] of Object.entries(patch)) {
+    if (value === null) delete merged[key];
+    else merged[key] = value && typeof value === "object" && !Array.isArray(value) ? mergePatch(merged[key], value) : value;
+  }
+  return merged;
+}
+
+function composeState(baseRaw: string, parts: readonly StoredPart[]): StoredState {
+  let bytes = Buffer.byteLength(baseRaw, "utf8");
+  let base: unknown;
+  try { base = JSON.parse(baseRaw); } catch { return { raw: baseRaw, bytes }; }
+  if (!base || typeof base !== "object" || Array.isArray(base)) return { raw: baseRaw, bytes };
+  const value = base as Record<string, unknown>;
+  const has = (kind: string) => parts.some((part) => part.kind === kind);
+  if (has("timing-layout") && Array.isArray(value.tasks)) {
+    const timing = new Map(parts.filter((part) => part.kind.startsWith("timing:")).map((part) => [part.kind.slice("timing:".length), part.value!]));
+    value.version = 1;
+    value.tasks = value.tasks.map((task) => {
+      const raw = task && typeof task === "object" ? timing.get(String((task as { id?: unknown }).id)) : undefined;
+      if (raw === undefined) return task;
+      bytes += Buffer.byteLength(raw, "utf8") - 1;
+      return mergePatch(task, JSON.parse(raw));
+    });
+  }
+  if (has("receipt-layout")) {
+    const receipts = parts.filter((part) => part.kind === "receipt").sort((left, right) => left.ord - right.ord).map((part) => part.value!);
+    value.version = 1;
+    value.mutationReceipts = receipts.map((raw) => JSON.parse(raw) as unknown);
+    bytes += ',"mutationReceipts":[]'.length + Math.max(0, receipts.length - 1) + receipts.reduce((sum, raw) => sum + Buffer.byteLength(raw, "utf8"), 0);
+  }
+  const events = parts.find((part) => part.kind === "events");
+  if (events) {
+    value.version = 1;
+    value.events = JSON.parse(events.value!) as unknown;
+    bytes += ',"events":'.length + Buffer.byteLength(events.value!, "utf8");
+  }
+  return { value, bytes };
+}
+
 export interface SqliteStateReader {
+  /** The committed document, parsed once; null when the caller's cached revision is current or nothing was ever written. */
+  readStored(cachedRevision?: number): { revision: number; stored: StoredState | null };
   /** Database-wide revision for the last committed snapshot. */
   revision(): number;
   /** Read the cache revision and, only when it changed, the payload in one statement snapshot. */
@@ -49,7 +108,7 @@ export interface SqliteStateEngine extends SqliteStateReader {
 }
 
 type SqliteLayout = { receipts: boolean; timing: boolean; events: boolean };
-type SqliteWrite<T> = (revision: number, readRaw: () => string | null, layout: SqliteLayout) => {
+type SqliteWrite<T> = (revision: number, readStored: () => StoredState | null, layout: SqliteLayout) => {
   nextRaw?: string;
   receiptRows?: ReadonlyMap<string, string | null>;
   timingRows?: ReadonlyMap<string, string | null>;
@@ -83,27 +142,23 @@ function isInitialized(db: DatabaseSync, statePath: string): boolean {
 }
 
 function prepareStateReads(db: DatabaseSync, checkReady = () => {}): SqliteStateReader {
-  // Version 2 is the physical format. Rebuild the version 1 document expected by
-  // LocalStore in one SQLite read snapshot so base state and receipts cannot disagree.
-  const timingValue = `CASE WHEN EXISTS (SELECT 1 FROM timing_layout WHERE id = 1)
-    THEN json_set(kv.value, '$.version', 1, '$.tasks', json((
-      SELECT json_group_array(json_patch(task.value, coalesce(timing.value, '{}')) ORDER BY task.key)
-      FROM json_each(kv.value, '$.tasks') AS task
-      LEFT JOIN stage_timing AS timing ON timing.task_id = json_extract(task.value, '$.id')
-    ))) ELSE kv.value END`;
-  const receiptValue = `CASE WHEN EXISTS (SELECT 1 FROM receipt_layout WHERE id = 1)
-    THEN json_set(${timingValue}, '$.version', 1, '$.mutationReceipts',
-      json((SELECT json_group_array(json(value) ORDER BY rowid) FROM mutation_receipts)))
-    ELSE ${timingValue} END`;
-  const partitionedValue = `CASE WHEN EXISTS (SELECT 1 FROM event_history WHERE id = 1)
-    THEN json_set(${receiptValue}, '$.version', 1, '$.events', json((SELECT value FROM event_history WHERE id = 1)))
-    ELSE ${receiptValue} END`;
-  // Pass malformed base data to LocalStore's validation and recovery message unchanged.
-  const value = `CASE WHEN json_valid(kv.value) THEN ${partitionedValue} ELSE kv.value END`;
-  const readStatement = db.prepare(`SELECT ${value} AS value FROM kv WHERE id = 1`);
-  const readSnapshotStatement = db.prepare(`SELECT meta.rev AS revision,
-    CASE WHEN meta.rev = ? THEN NULL ELSE ${value} END AS value
-    FROM meta LEFT JOIN kv ON kv.id = 1 WHERE meta.id = 1`);
+  // Version 2 is the physical format. One statement reads every part in one snapshot, so base state
+  // and receipts cannot disagree; composeState then rebuilds the version 1 document LocalStore expects.
+  // Rebuilding it inside SQLite (json_set over json_group_array of json_patch) cost ~350 ms per read of a
+  // 3 MB state, on the event loop of every process that shares the store, after every write by any of them.
+  const readParts = db.prepare(`SELECT 'base' AS kind, meta.rev AS ord, CASE WHEN meta.rev = ?1 THEN NULL ELSE kv.value END AS value
+      FROM meta LEFT JOIN kv ON kv.id = 1 WHERE meta.id = 1
+    UNION ALL SELECT 'timing-layout', 0, NULL FROM timing_layout WHERE id = 1
+    UNION ALL SELECT 'receipt-layout', 0, NULL FROM receipt_layout WHERE id = 1
+    UNION ALL SELECT 'timing:' || task_id, 0, value FROM stage_timing WHERE (SELECT rev FROM meta WHERE id = 1) IS NOT ?1
+    UNION ALL SELECT 'receipt', rowid, value FROM mutation_receipts WHERE (SELECT rev FROM meta WHERE id = 1) IS NOT ?1
+    UNION ALL SELECT 'events', 0, value FROM event_history WHERE id = 1 AND (SELECT rev FROM meta WHERE id = 1) IS NOT ?1`);
+  const readStored = (cachedRevision?: number): { revision: number; stored: StoredState | null } => {
+    const rows = readParts.all(cachedRevision ?? -1) as unknown as StoredPart[];
+    const base = rows.find((row) => row.kind === "base")!;
+    return { revision: base.ord, stored: base.value === null ? null : composeState(base.value, rows) };
+  };
+  const text = (stored: StoredState | null) => stored === null ? null : stored.raw ?? JSON.stringify(stored.value);
   const readRevision = db.prepare("SELECT rev FROM meta WHERE id = 1");
   const readEventDelta = db.prepare("SELECT meta.rev AS revision, event_history.value AS raw FROM meta JOIN event_history ON event_history.id = 1 WHERE meta.id = 1 AND meta.rev > ? AND event_history.base_revision <= ?");
   let closed = false;
@@ -112,15 +167,18 @@ function prepareStateReads(db: DatabaseSync, checkReady = () => {}): SqliteState
       checkReady();
       return (readRevision.get() as { rev: number }).rev;
     },
+    readStored(cachedRevision) {
+      checkReady();
+      return readStored(cachedRevision);
+    },
     readRaw() {
       checkReady();
-      const row = readStatement.get() as { value: string } | undefined;
-      return row?.value ?? null;
+      return text(readStored().stored);
     },
     readSnapshot(cachedRevision) {
       checkReady();
-      const row = readSnapshotStatement.get(cachedRevision ?? -1) as { revision: number; value: string | null };
-      return { revision: row.revision, raw: row.value ?? null };
+      const { revision, stored } = readStored(cachedRevision);
+      return { revision, raw: text(stored) };
     },
     readEventRefresh(cachedRevision) {
       checkReady();
@@ -187,6 +245,9 @@ export function createSqliteStateEngine(root: string, options: {
     db.exec("PRAGMA synchronous = NORMAL");
     const { page_size: pageSize } = db.prepare("PRAGMA page_size").get() as { page_size: number };
     db.exec(`PRAGMA wal_autocheckpoint = ${Math.ceil(WAL_CHECKPOINT_TARGET_BYTES / pageSize)}`);
+    db.exec(`PRAGMA journal_size_limit = ${WAL_CHECKPOINT_TARGET_BYTES}`);
+    truncateOversizedWal(db, join(root, "state.db-wal"));
+    db.exec(`PRAGMA busy_timeout = ${busyTimeoutMs}`);
     const statePath = join(root, "state.json");
     // Pollers opening an initialized WAL database should not compete for its write lock.
     if (!isInitialized(db, statePath)) {
@@ -228,7 +289,7 @@ export function createSqliteStateEngine(root: string, options: {
     let write: ReturnType<SqliteWrite<T>>;
     try {
       const layout = readLayout.get()!;
-      write = fn(reader.revision(), reader.readRaw, {
+      write = fn(reader.revision(), () => reader.readStored().stored, {
         receipts: Boolean(layout.receipts), timing: Boolean(layout.timing), events: Boolean(layout.events),
       });
       const { nextRaw, receiptRows, timingRows, eventRaw } = write;

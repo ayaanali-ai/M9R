@@ -62,3 +62,38 @@ export function nativeDocumentAncestor(element: NativeWindowStructureElement,
   }
   return nearest;
 }
+
+export function nativeElementActions(element: NativeWindowStructureElement): string[] {
+  return [
+    ...(element.actions?.invoke ? ["invoke"] : []),
+    ...(element.actions?.select ? ["select"] : []),
+    ...(element.actions?.toggle ? ["toggle"] : []),
+    ...(element.actions?.legacy ? ["click"] : []),
+    ...(element.actions?.setValue ? ["set_value"] : []),
+    ...(element.actions?.readValue ? ["read_value"] : []),
+    ...(element.actions?.scroll ? ["scroll"] : []),
+  ];
+}
+
+type RootedRead = (root: { path: number[]; runtimeId: number[] }) => Promise<{ elements: NativeWindowStructureElement[] }>;
+
+/**
+ * Re-read one observed control where it was seen. The native host walks to its path and refuses unless the RuntimeId
+ * there is still the observed one, so this proves identity as strictly as finding it in a whole-window walk, which
+ * costs 4-9 s in a browser. With `document`, the page that owned the control must also still be the same element.
+ * Undefined means "not proven here" (moved, replaced, disabled, no RuntimeId): the caller must then walk the whole
+ * window, which alone decides a refusal.
+ */
+export async function readObservedControl(observed: NativeWindowStructureElement, read: RootedRead,
+  document?: NativeWindowStructureElement): Promise<NativeWindowStructureElement | undefined> {
+  const exact = async (control: NativeWindowStructureElement) => {
+    if (!control.runtimeId?.length) return undefined;
+    const { elements } = await read({ path: control.path, runtimeId: control.runtimeId });
+    return elements.length === 1 && sameNativeControlEpoch(control, elements[0]!) ? elements[0] : undefined;
+  };
+  try {
+    if (document && !sameNativeControlEpoch(document, observed) && !await exact(document)) return undefined;
+    const current = await exact(observed);
+    return current?.enabled ? current : undefined;
+  } catch { return undefined; }
+}

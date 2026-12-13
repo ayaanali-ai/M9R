@@ -210,6 +210,27 @@ test("falls back to PowerShell for packaged identity when native enumeration suc
   } finally { await rm(root, { recursive: true, force: true }); }
 });
 
+test("an empty packaged scan pays the slow PowerShell lookup and executable description once per app, not once per launch", async () => {
+  const root = await mkdtemp(join(tmpdir(), "m9r-installed-apps-"));
+  const calls: string[] = [];
+  try {
+    const inventory = createWindowsInstalledAppInventory({
+      root, nativeHostPath: "native-host.exe", env: {},
+      runNative: async (args) => {
+        calls.push(args[0]!);
+        return args[0] === "--describe-executable" ? JSON.stringify({ fileDescription: "Orchid" })
+          : JSON.stringify({ version: 1, appPaths: [{ executable: "C:\\Apps\\orchid.exe", args: [], registeredNames: ["orchid.exe"] }], packaged: [], shortcuts: [] });
+      },
+      runPowerShell: async () => { calls.push("powershell"); return "[]"; },
+    });
+    for (let launch = 0; launch < 3; launch++) {
+      assert.equal((await inventory.discover("orchid"))?.executable, "C:\\Apps\\orchid.exe");
+      await inventory.resolveWindowIdentity("C:\\Apps\\orchid.exe");
+    }
+    assert.deepEqual(calls, ["--installed-app-inventory", "powershell", "--describe-executable"]);
+  } finally { await rm(root, { recursive: true, force: true }); }
+});
+
 test("does not fall back to PowerShell when native packaged apps exist but simply do not match this name", async () => {
   const root = await mkdtemp(join(tmpdir(), "m9r-installed-apps-"));
   let powerShellCalls = 0;

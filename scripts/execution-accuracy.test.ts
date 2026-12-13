@@ -1,8 +1,9 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { z } from "zod";
 import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { join, resolve } from "node:path";
-import { registerComputerUseTools } from "../src/lib/native/computer-use-mcp";
+import { computerUseActionWireSchema, registerComputerUseTools } from "../src/lib/native/computer-use-mcp";
 import { createLocalStore } from "../src/lib/native/local-store";
 import { buildNumberedList } from "../src/lib/native/observation-numbered-list";
 import type { WebBrokerClient } from "../src/lib/native/web-broker-client";
@@ -67,6 +68,37 @@ test("Error A: a dispatched edit whose truncated post-action read carries pixels
     assert.ok(result(reply).observation?.revision, "the next action has a fresh revision to bind to");
     const capabilities = (reply.structuredContent.target as { capabilities: string[] }).capabilities;
     assert.equal(new Set(capabilities).size, capabilities.length);
+  } finally { f.close(); }
+});
+
+test("a successful action whose window has a complete tree returns zero images: element click, key, point click, and text plus Enter", async () => {
+  const popup = { popupCaptureStatus: "complete", ownedPopups: [{ popupRef: "suggestions", dataUrl: PNG, width: 80, height: 60 }] };
+  const elements = [field(), button("Two", "2")];
+  const complete = (extra: Json = {}): Json => ({ dataUrl: PNG, width: 800, height: 600, capturedAt: new Date().toISOString(), captureId: "00000000-0000-4000-8000-000000000001",
+    structure: { status: "complete", appName: "fixture", windowRef: "fixture-window", capturedAt: new Date().toISOString(), elements }, ...extra });
+  const images = (reply: Reply) => reply.content.filter((block) => block.type === "image").length;
+  const state: Parameters<typeof harness>[0] = { elements, capture: complete() };
+  const f = await harness(state);
+  try {
+    const seen = await f.observe();
+    let revision = seen.revision; let step = 0;
+    const act = async (action: Json, review = false) => {
+      const reply = await f.act({ ...action, operationId: `images-${++step}`, targetId: seen.targetId, targetRevision: revision });
+      assert.equal(result(reply).dispatchStatus, "dispatched", JSON.stringify(result(reply).error));
+      assert.equal(result(reply).error?.code, review ? "post-action-review-required" : undefined);
+      revision = result(reply).observation!.revision;
+      return reply;
+    };
+    assert.equal(images(await act({ kind: "click", locator: { kind: "element", ref: numberOf(seen.tree, /\] Two$/), snapshotId: revision } })), 0, "element click");
+    assert.equal(images(await act({ kind: "key", key: "Escape" })), 0, "key");
+    assert.equal(images(await act({ kind: "key", key: "Escape", includeScreenshot: true })), 1, "an explicit request is honored");
+    assert.equal(images(await act({ kind: "click", locator: { kind: "point", x: 20, y: 20, coordinateSpace: "target-local" } })), 0, "point click");
+    state.capture = { ...complete(), structure: { ...(complete().structure as Json), status: "partial" } };
+    assert.equal(images(await act({ kind: "key", key: "Down" })), 1, "an incomplete tree still needs pixels");
+    state.capture = complete(popup);
+    assert.equal(images(await act({ kind: "key", key: "Down" })), 2, "a popup has no tree of its own, so the window and popup pixels are its only evidence");
+    state.capture = complete();
+    assert.equal(images(await act({ kind: "text_then_enter", text: "hello", locator: { kind: "element", ref: numberOf(seen.tree, /File name/), snapshotId: revision } }, true)), 0, "text plus Enter");
   } finally { f.close(); }
 });
 
@@ -196,4 +228,43 @@ test("T804 focus bleed: Enter right after an edit is refused when a different te
     revision = await edit("edit-3", revision);
     assert.equal(result(await press("enter-3", revision)).dispatchStatus, "dispatched", "Enter into the field just edited is normal");
   } finally { f.close(); }
+});
+
+test("a bounded key sequence is one broker action, and every key in it still passes the single-key gates", async () => {
+  const f = await harness({ elements: [field()] });
+  try {
+    const seen = await f.observe();
+    let revision = seen.revision; let step = 0;
+    const press = async (keys: string[], extra: Json = {}) => {
+      const reply = await f.act({ kind: "keys", keys, operationId: `keys-${++step}`, targetId: seen.targetId, targetRevision: revision, ...extra });
+      revision = result(reply)?.observation?.revision ?? revision;
+      return reply;
+    };
+    assert.equal(result(await press(["1", "2", "*", "3", "="])).dispatchStatus, "dispatched");
+    assert.equal(result(await press(["ctrl+a", "Delete"])).dispatchStatus, "dispatched");
+    const inputs = () => f.sent.filter((action) => action.kind !== "read_structure");
+    assert.deepEqual(inputs().map((action) => [action.kind, action.keys]), [["press_keys", [["1"], ["2"], ["*"], ["3"], ["="]]], ["press_keys", [["Control", "a"], ["Delete"]]]]);
+    for (const keys of [["Tab", "Enter"], ["Tab", "return"], ["Tab", "Space"], ["Ctrl+Enter"], ["1", "2", "3", "4", "5", "6", "7", "8", "9"], []]) {
+      const refused = await press(keys);
+      assert.notEqual(result(refused)?.dispatchStatus, "dispatched", keys.join(","));
+    }
+    assert.equal(inputs().length, 2, "an activation key or an unbounded list sends nothing at all");
+  } finally { f.close(); }
+});
+
+test("unambiguous spellings from T804-T806 are accepted at the tool boundary, and the rest are still refused", () => {
+  const base = { operationId: "spelling", targetId: "target", targetRevision: "r1" };
+  const parse = (action: Json) => computerUseActionWireSchema.safeParse(action);
+  const key = parse({ ...base, kind: "key", key: "Ctrl+Shift+S" });
+  assert.ok(key.success, JSON.stringify(key.error?.issues));
+  assert.deepEqual([(key.data as Json).key, (key.data as Json).modifiers], ["S", ["Control", "Shift"]]);
+  const upper = parse({ ...base, kind: "key", key: "S", modifiers: ["CTRL", "SHIFT"] });
+  assert.deepEqual((upper.data as Json).modifiers, ["Control", "Shift"]);
+  const typed = parse({ ...base, kind: "click", locator: { type: "element", ref: "4", snapshotId: "r1" } });
+  assert.deepEqual((typed.data as Json).locator, { kind: "element", ref: "4", snapshotId: "r1" });
+  assert.ok(parse(JSON.stringify({ ...base, kind: "key", key: "Escape" }) as never).success, "a bridge-serialized action still works");
+  assert.equal(parse({ ...base, kind: "clipboard", mode: "write", text: "x" }).success, false, "the shared clipboard still needs explicit confirmation");
+  assert.equal(parse({ ...base, kind: "key", key: "Hyper+S" }).success, false);
+  assert.equal(parse({ ...base, kind: "click", locator: { type: "element", kind: "point", ref: "4", snapshotId: "r1" } }).success, false, "a contradictory locator is not guessed");
+  assert.deepEqual(z.toJSONSchema(z.object({ action: computerUseActionWireSchema }), { io: "input" }).required, ["action"]);
 });
