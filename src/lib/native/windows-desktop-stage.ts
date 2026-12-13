@@ -1849,12 +1849,18 @@ export function createWindowsDesktopStageManager(deps: WindowsStageDependencies 
     if (!result.ok) throw new Error(result.error ?? "Could not restore the owner's real pointer position.");
   }
 
+  /**
+   * Make sure this stage no longer records that exact window. Registry cleanup may already have
+   * dropped the record of a finished task, so "nothing to clear" is success: treating it as an
+   * error left the caller's own stale copy in place and failed every later launch (T832). A
+   * record of any other window is left untouched.
+   */
   function clearOwnedAnchor(nameInput: string, pid: number, windowId: string) {
     assertWindows(); assertOwner();
     const name = normalizedName(nameInput), release = acquireRegistryLock(root);
     try {
       const registry = readRegistry(root), stage = registry.stages.find((item) => item.name === name);
-      if (!stage || stage.anchor?.pid !== pid || stage.anchor.windowId !== windowId) throw new Error("The task app is no longer this stage's registered window.");
+      if (!stage || stage.anchor?.pid !== pid || !sameWindowId(stage.anchor.windowId, windowId)) return;
       stage.anchor = null; stage.roomWindowId = null; delete stage.appId;
       writeRegistryWhileLocked(root, registry);
     } finally { release(); }

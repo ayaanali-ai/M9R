@@ -1599,6 +1599,50 @@ test("Section 6-5B, T810: a packaged app launch binds the frame that can hold th
   } finally { await f.service.close(); f.cleanup(); }
 });
 
+test("T832: an app launches again on the first try after its finished task's window record was cleaned up", async () => {
+  const alive = new Set([4242, 5151, 6262]);
+  let nextWindow: TestVisibleWindow | undefined;
+  const app = (id: string): StageAppLaunchSpec => ({ executable: `C:\\Apps\\${id}.exe`, args: [] });
+  const win = (id: string, pid: number, windowId: string): TestVisibleWindow => ({ pid, windowId, processName: `${id}.exe`,
+    processPath: `C:\\Apps\\${id}.exe`, title: id, width: 800, height: 600 });
+  const f: Awaited<ReturnType<typeof fixture>> = await fixture(true, (_root, id) => app(id), undefined, false, { processAlive: (pid) => alive.has(pid) }, undefined, "Use the editor.",
+    () => { setTimeout(() => { if (nextWindow) f.setVisibleWindows([nextWindow]); }, 20);
+      return Object.assign(new EventEmitter(), { pid: nextWindow!.pid, exitCode: null, killed: false, kill: () => true, unref: () => undefined }) as never; });
+  try {
+    f.setVisibleWindows([win("editor", 4242, "901")]);
+    const first = await f.service.launch(f.identity.token, f.task.id, "editor", "owner-preview");
+    await f.store.markDelivered([f.task.id], f.identity.sessionId);
+    assert.equal((await f.store.recordTaskResult(f.identity.token, f.task.id, "Done", { status: "completed", remainingWork: [] })).ok, true);
+    alive.delete(4242); f.setVisibleWindows([]);
+
+    const { task } = await f.store.addTask({ from: "you", to: "codex", goal: "Use the editor again.", origin: "human_typed", idempotencyKey: "stage-two", targetSession: "session-one" });
+    // Binding any other app compacts the registry, which drops the finished task's dead window record.
+    f.setVisibleWindows([win("browser", 5151, "902")]);
+    await f.service.launch(f.identity.token, task.id, "browser", "owner-preview");
+    nextWindow = win("editor", 6262, "903"); f.setVisibleWindows([]);
+    const again = await f.service.launch(f.identity.token, task.id, "editor", "owner-preview", "editor-again");
+    assert.equal(again.reused, false);
+    assert.notEqual(again.name, first.name);
+    assert.deepEqual(f.presentedWindows.at(-1), { pid: 6262, windowId: "903" });
+  } finally { await f.service.close(); f.cleanup(); }
+});
+
+test("clearing a stage's window record is safe to repeat and never clears a different window", async () => {
+  const root = mkdtempSync(join(tmpdir(), "m9r-clear-anchor-"));
+  const manager = createWindowsDesktopStageManager({ platform: "win32", env: {}, root, terminal: true, invokeNative: async (request) => ({ ok: true,
+    window: { pid: Number(request.pid), windowId: String(request.windowId), processGeneration: "0000000000000001" } }) });
+  try {
+    await manager.ensureStage("editor");
+    await manager.attachWindow("editor", "4242", "901");
+    manager.clearOwnedAnchor("editor", 4242, "999");
+    assert.equal(manager.list()[0]?.anchor?.windowId, "901");
+    manager.clearOwnedAnchor("editor", 4242, "901");
+    assert.equal(manager.list()[0]?.anchor, null);
+    manager.clearOwnedAnchor("editor", 4242, "901");
+    manager.clearOwnedAnchor("never-registered", 4242, "901");
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
 test("a persisted ApplicationFrameHost HWND is not reused after Windows changes its app identity", async () => {
   const settingsAumid = "Microsoft.Windows.Settings_8wekyb3d8bbwe!App";
   const calculatorAumid = "Microsoft.WindowsCalculator_8wekyb3d8bbwe!App";

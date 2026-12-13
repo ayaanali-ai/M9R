@@ -283,7 +283,9 @@ pub fn vk_for_key_name(name: &str) -> Option<(u16, bool)> {
             '\\' => 0xDC,
             ']' => 0xDD,
             '\'' => 0xDE,
+            // The numeric keypad's operator keys type the same character on every layout.
             '*' => 0x6A,
+            '+' => 0x6B,
             _ => return None,
         };
         return Some((oem, false));
@@ -320,6 +322,51 @@ pub fn vk_for_key_name(name: &str) -> Option<(u16, bool)> {
         "printscreen" => (0x2C, true),
         _ => return None,
     })
+}
+
+/// The key that types this punctuation together with Shift on the same US
+/// layout `vk_for_key_name` uses. `*` and `+` are absent: they have their own keys.
+fn shifted_base_key(name: &str) -> Option<&'static str> {
+    Some(match name {
+        "!" => "1",
+        "@" => "2",
+        "#" => "3",
+        "$" => "4",
+        "%" => "5",
+        "^" => "6",
+        "&" => "7",
+        "(" => "9",
+        ")" => "0",
+        "_" => "-",
+        "{" => "[",
+        "}" => "]",
+        "|" => "\\",
+        ":" => ";",
+        "\"" => "'",
+        "<" => ",",
+        ">" => ".",
+        "?" => "/",
+        "~" => "`",
+        _ => return None,
+    })
+}
+
+/// Resolves the key names of one combination, adding Shift for punctuation
+/// that needs it. An unknown name fails the whole combination before any input.
+pub fn key_specs_for_names(names: &[&str]) -> Result<Vec<KeySpec>, String> {
+    let mut specs = Vec::with_capacity(names.len() + 1);
+    let mut shift_held = names.iter().any(|name| name.eq_ignore_ascii_case("shift"));
+    for name in names {
+        let base = shifted_base_key(name);
+        if base.is_some() && !shift_held {
+            specs.push(KeySpec::Virtual { vk: 0x10, extended: false });
+            shift_held = true;
+        }
+        let (vk, extended) = vk_for_key_name(base.unwrap_or(name))
+            .ok_or_else(|| format!("unsupported key name \"{name}\""))?;
+        specs.push(KeySpec::Virtual { vk, extended });
+    }
+    Ok(specs)
 }
 
 fn send_key_event(key: KeySpec, up: bool) -> bool {
@@ -579,9 +626,9 @@ pub fn bring_window_to_real_foreground(window: usize) -> Result<(), &'static str
 /// whichever window currently has that, never to a window the caller merely
 /// intends to target.
 pub fn send_key_combo(keys: &[KeySpec]) -> Result<(), InputDispatchError> {
-    if keys.is_empty() || keys.len() > 4 {
+    if keys.is_empty() || keys.len() > 5 {
         return Err(InputDispatchError::not_dispatched(
-            "a key combination must contain 1-4 keys",
+            "a key combination must contain 1-4 keys, plus Shift for a shifted symbol",
         ));
     }
     let mut input_sent = false;
@@ -693,6 +740,44 @@ pub fn post_text_to_window(window: usize, text: &str) -> Result<(), InputDispatc
         if index != last { unsafe { Sleep(8) }; }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod key_name_tests {
+    use super::{key_specs_for_names, KeySpec};
+
+    fn codes(names: &[&str]) -> Option<Vec<u16>> {
+        key_specs_for_names(names).ok().map(|specs| {
+            specs
+                .iter()
+                .map(|spec| match spec {
+                    KeySpec::Virtual { vk, .. } => *vk,
+                    KeySpec::Unicode(_) => panic!("key names map to virtual keys"),
+                })
+                .collect()
+        })
+    }
+
+    #[test]
+    fn operators_and_shifted_punctuation_map_to_real_keys() {
+        assert_eq!(codes(&["+"]), Some(vec![0x6B]));
+        assert_eq!(codes(&["*"]), Some(vec![0x6A]));
+        assert_eq!(codes(&["-"]), Some(vec![0xBD]));
+        assert_eq!(codes(&["/"]), Some(vec![0xBF]));
+        assert_eq!(codes(&["?"]), Some(vec![0x10, 0xBF]));
+        assert_eq!(codes(&["("]), Some(vec![0x10, b'9' as u16]));
+        assert_eq!(codes(&["Ctrl", "+"]), Some(vec![0x11, 0x6B]));
+        assert_eq!(codes(&["Ctrl", "Shift", "?"]), Some(vec![0x11, 0x10, 0xBF]));
+        assert_eq!(codes(&["Ctrl", "nonsense"]), None);
+    }
+
+    #[test]
+    fn every_printable_ascii_symbol_is_a_key() {
+        for byte in b'!'..=b'~' {
+            let name = (byte as char).to_string();
+            assert!(codes(&[&name]).is_some(), "{name}");
+        }
+    }
 }
 
 #[cfg(test)]

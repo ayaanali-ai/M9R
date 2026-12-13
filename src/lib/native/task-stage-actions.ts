@@ -5,6 +5,7 @@ import { DesktopInputNotDispatchedError } from "./desktop-input-errors";
 import { StageInputNotDispatchedError } from "./stage-errors";
 import { classifyWebActionRisk } from "./risk-core";
 import { isActivationKey } from "./computer-use-contract";
+import { canonicalKeyName, isKeyName } from "./key-names";
 import { resolveSaveAsTarget } from "./stage-save-as";
 import { appendFileSync } from "node:fs";
 import { homedir } from "node:os";
@@ -109,25 +110,6 @@ export function taskStageActionDeliveryProfile(action: TaskStageAction): TaskSta
     case "stop":
       return { capabilities: [], backgroundSafe: false };
   }
-}
-
-const KEY_NAMES = new Set([
-  "Ctrl", "Control", "Alt", "Shift", "Meta", "Win", "Enter", "Return", "Escape", "Esc", "Tab", "Space",
-  "Backspace", "Delete", "Insert", "Home", "End", "PageUp", "PageDown", "ArrowUp", "ArrowDown", "ArrowLeft",
-  "ArrowRight", "Up", "Down", "Left", "Right", "CapsLock", "PrintScreen",
-  "Multiply", "NumpadMultiply",
-]);
-const CANONICAL_KEYS = new Map([...KEY_NAMES].map((key) => [key.toLowerCase(), key]));
-
-function validKey(value: unknown): value is string {
-  // Letters and digits already pass through as a single literal character to
-  // the underlying driver; ordinary punctuation shortcut keys (;, =, ,, -, .,
-  // /, `, [, ], \, ') are the same single-character case and were simply
-  // missing from the allowed set, which made every punctuation shortcut
-  // (e.g. Ctrl+/, Ctrl+-) unavailable even though nothing downstream rejects
-  // them.
-  return typeof value === "string" && value.length <= 20
-    && (/^[a-z0-9;=,\-./`[\]\\'*]$/i.test(value) || /^F(?:[1-9]|1[0-9]|2[0-4])$/i.test(value) || CANONICAL_KEYS.has(value.toLowerCase()));
 }
 
 /** Reject extra fields so an action cannot carry a desktop name, HWND, or command. */
@@ -281,19 +263,19 @@ export function parseTaskStageAction(value: unknown): TaskStageAction {
   if (action.kind === "clipboard_read" && action.includeText && action.confirmSharedClipboard !== true) throw new Error("Reading clipboard text requires explicit shared-clipboard confirmation.");
   if (action.kind === "clipboard_write" && action.confirmSharedClipboard !== true) throw new Error("Writing the shared clipboard requires explicit confirmation.");
   if (action.confirmFocusForeground !== undefined && typeof action.confirmFocusForeground !== "boolean") throw new Error("Invalid foreground-delivery flag.");
-  if (action.kind === "press_key" && !validKey(action.key)) throw new Error("Invalid key name.");
+  if (action.kind === "press_key" && !isKeyName(action.key)) throw new Error("Invalid key name.");
   if (action.kind === "hotkey" && (!Array.isArray(action.keys) || action.keys.length < 1 || action.keys.length > 4
-    || !action.keys.every(validKey))) throw new Error("A hotkey must contain 1–4 supported key names.");
+    || !action.keys.every(isKeyName))) throw new Error("A hotkey must contain 1–4 supported key names.");
   if (action.kind === "press_keys") {
     const chords = action.keys;
     if (!Array.isArray(chords) || chords.length < 1 || chords.length > 8 || !chords.every((chord) => Array.isArray(chord)
-      && chord.length >= 1 && chord.length <= 4 && chord.every(validKey) && !chord.some(isActivationKey))) {
+      && chord.length >= 1 && chord.length <= 4 && chord.every(isKeyName) && !chord.some(isActivationKey))) {
       throw new Error("A key sequence must contain 1–8 supported keys or combinations, without Enter or Space.");
     }
-    return { ...action, keys: (chords as string[][]).map((chord) => chord.map((key) => CANONICAL_KEYS.get(key.toLowerCase()) ?? key)) } as TaskStageAction;
+    return { ...action, keys: (chords as string[][]).map((chord) => chord.map(canonicalKeyName)) } as TaskStageAction;
   }
-  if (action.kind === "press_key") return { ...action, key: CANONICAL_KEYS.get((action.key as string).toLowerCase()) ?? action.key } as TaskStageAction;
-  if (action.kind === "hotkey") return { ...action, keys: (action.keys as string[]).map((key) => CANONICAL_KEYS.get(key.toLowerCase()) ?? key) } as TaskStageAction;
+  if (action.kind === "press_key") return { ...action, key: canonicalKeyName(action.key as string) } as TaskStageAction;
+  if (action.kind === "hotkey") return { ...action, keys: (action.keys as string[]).map(canonicalKeyName) } as TaskStageAction;
   return action as TaskStageAction;
 }
 

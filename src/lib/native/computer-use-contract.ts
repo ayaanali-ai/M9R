@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { normalizeActionAliases } from "./action-wire-aliases";
+import { isKeyName } from "./key-names";
 
 /**
  * Provider-neutral wire contract shared by native desktop, browser-chrome,
@@ -123,8 +124,10 @@ const MODIFIER_NAMES: Record<string, "Control" | "Alt" | "Shift" | "Meta" | "Win
 
 /** "Ctrl+Shift+S" as canonical modifiers plus one key; undefined when a prefix is not a known modifier. */
 export function parseKeyChord(chord: string): { key: string; modifiers: Array<"Control" | "Alt" | "Shift" | "Meta" | "Win"> } | undefined {
-  const parts = chord.split("+");
-  const key = parts.pop()!;
+  // A "+" that ends the text is the plus key itself: "+", or "Ctrl++".
+  const plus = chord === "+" || chord.endsWith("++");
+  const parts = (plus ? chord.slice(0, -1) : chord).split("+");
+  const key = plus ? (parts.pop(), "+") : parts.pop()!;
   const modifiers = parts.map((part) => MODIFIER_NAMES[part.toLowerCase()]);
   if (!key || modifiers.some((modifier) => !modifier) || new Set(modifiers).size !== modifiers.length) return undefined;
   return { key, modifiers: modifiers as Array<"Control" | "Alt" | "Shift" | "Meta" | "Win"> };
@@ -278,7 +281,7 @@ export const computerUseActionSchema = z.discriminatedUnion("kind", [
   z.object({
     ...actionEnvelope,
     kind: z.literal("key"),
-    key: z.string().min(1).max(32).regex(/^(?:[\w-]+|\*)$/, "Use one key name, with Ctrl/Alt/Shift/Win in modifiers; for several keys in a row use kind:'keys'."),
+    key: z.string().min(1).max(32).regex(/^(?:[\w-]+|[!-~])$/, "Use one key name, with Ctrl/Alt/Shift/Win in modifiers; for several keys in a row use kind:'keys'."),
     // "Win" is the actual OS modifier key on Windows (Win+E, Win+D, Win+L, ...). It is not
     // an alias of "Meta" downstream -- task-stage-actions.ts's KEY_NAMES and mcp-server.ts's
     // press_key schema already treat them as distinct supported key names -- so it must be
@@ -293,9 +296,9 @@ export const computerUseActionSchema = z.discriminatedUnion("kind", [
   z.object({
     ...actionEnvelope,
     kind: z.literal("keys"),
-    /** Up to eight chords pressed in order in one exact app window, such as ["Ctrl+A", "Delete"] or ["1", "2", "*", "3", "="]. */
+    /** Up to eight chords pressed in order in one exact app window, such as ["Ctrl+A", "Delete"] or ["1", "2", "+", "3", "="]. */
     keys: z.array(z.string().min(1).max(48)
-      .refine((chord) => /^[\w;=,\-./`[\]\\'*]+$/.test(parseKeyChord(chord)?.key ?? "+"), "Each item is one key, optionally with Ctrl+, Alt+, Shift+ or Win+ before it.")
+      .refine((chord) => isKeyName(parseKeyChord(chord)?.key), "Each item is one key, optionally with Ctrl+, Alt+, Shift+ or Win+ before it.")
       .refine((chord) => !isActivationKey(parseKeyChord(chord)?.key ?? ""), "Enter and Space activate whatever has focus, so they cannot be in a sequence. Nothing was sent. Send the same list without it, then press it as its own kind:'key' action, or use submit:true when filling a field."))
       .min(1).max(8)
       .describe("1 to 8 keys or chords pressed in order. Never put Enter, Return or Space in this list: the whole list is refused and nothing is pressed. End a calculation with \"=\", fill a field with submit:true, or press Enter afterwards as its own kind:'key' action."),

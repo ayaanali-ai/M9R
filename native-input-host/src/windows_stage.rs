@@ -2074,18 +2074,16 @@ pub(crate) mod platform {
                 "keys must contain 1-4 key names",
             ));
         }
-        let mut keys = Vec::with_capacity(names.len());
-        for name in names {
-            let name = name.as_str().ok_or_else(|| {
-                crate::InputDispatchError::not_dispatched("each key name must be a string")
-            })?;
-            let (vk, extended) = crate::win32::vk_for_key_name(name).ok_or_else(|| {
-                crate::InputDispatchError::not_dispatched(format!(
-                    "unsupported key name \"{name}\""
-                ))
-            })?;
-            keys.push(crate::win32::KeySpec::Virtual { vk, extended });
-        }
+        let names = names
+            .iter()
+            .map(|name| {
+                name.as_str().ok_or_else(|| {
+                    crate::InputDispatchError::not_dispatched("each key name must be a string")
+                })
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        let keys = crate::win32::key_specs_for_names(&names)
+            .map_err(crate::InputDispatchError::not_dispatched)?;
         crate::win32::send_key_combo(&keys)
     }
 

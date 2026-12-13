@@ -328,6 +328,18 @@ test("Save As targets one exact app-owned dialog and keeps destination policy ex
   assert.equal((result as typeof proof).saveAs.persisted, true);
 });
 
+test("T834: operator names and every printable symbol are keys, with one canonical spelling", () => {
+  for (const [name, symbol] of [["Plus", "+"], ["Add", "+"], ["NumpadAdd", "+"], ["Subtract", "-"], ["Minus", "-"], ["Divide", "/"], ["NumpadDivide", "/"], ["Equals", "="], ["Decimal", "."]]) {
+    assert.deepEqual(parseTaskStageAction({ kind: "press_key", key: name }), { kind: "press_key", key: symbol });
+  }
+  for (const symbol of "+-*/=!@#$%^&()_{}|:\"<>?~") {
+    assert.deepEqual(parseTaskStageAction({ kind: "press_key", key: symbol }), { kind: "press_key", key: symbol });
+    assert.deepEqual(parseTaskStageAction({ kind: "hotkey", keys: ["Ctrl", symbol] }), { kind: "hotkey", keys: ["Ctrl", symbol] });
+  }
+  assert.deepEqual(parseTaskStageAction({ kind: "press_keys", view: "app", keys: [["1"], ["Plus"], ["2"], ["+"], ["Divide"]] }),
+    { kind: "press_keys", view: "app", keys: [["1"], ["+"], ["2"], ["+"], ["/"]] });
+});
+
 test("a key sequence is bounded, refuses activation keys at the broker too, and reports exactly where it stopped", async () => {
   assert.deepEqual(parseTaskStageAction({ kind: "press_keys", view: "app", keys: [["ctrl", "a"], ["delete"]] }), { kind: "press_keys", view: "app", keys: [["Ctrl", "a"], ["Delete"]] });
   for (const keys of [[], [["Tab"], ["Enter"]], [["space"]], [["Ctrl", "Return"]], Array.from({ length: 9 }, () => ["1"]), ["1"], [["nonsense"]]]) {

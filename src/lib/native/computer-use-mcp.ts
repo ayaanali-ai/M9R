@@ -2700,8 +2700,14 @@ export function registerComputerUseTools(server: McpServer, deps: ComputerUseMcp
         dispatchStatus, responseOk: response.ok, hasFreshObservation: Boolean(updated),
         contradiction: postconditionStatus === "mismatch" || actionControlContradicted || stateVerificationMismatch, approvalGated,
       });
+      // Text plus Enter that fully dispatched comes back with the fresh observation the review asks for,
+      // so with nothing left to verify it is complete (T826/T831/T832), not an error.
+      const submitContinuation = action.kind === "text_then_enter" && batchOutcomeRecord?.status !== "partial"
+        && (!action.postcondition || postconditionStatus === "verified")
+        && ordinaryActionMayContinue({ dispatchStatus, responseOk: response.ok, hasFreshObservation: Boolean(updated),
+          contradiction: stateVerificationMismatch, approvalGated });
       const actionReviewSatisfied = !stateVerificationMismatch
-        && (effectPostconditionStatus === "verified" || buttonReviewSatisfied || ordinaryContinuation);
+        && (effectPostconditionStatus === "verified" || buttonReviewSatisfied || ordinaryContinuation || submitContinuation);
       const postActionReviewRequired = dispatchStatus !== "not-dispatched" && requiresActionReview
         && !actionReviewSatisfied;
       const ordinaryDispatchRefused = dispatchStatus === "not-dispatched" && requiresActionReview;
@@ -2763,7 +2769,7 @@ export function registerComputerUseTools(server: McpServer, deps: ComputerUseMcp
                   message: effectPostconditionStatus === "mismatch" ? "The fresh desktop observation did not match the requested postcondition. Replan before any further input."
                     : "Input was dispatched, but the supplied postcondition did not verify an effect. Inspect the fresh target in a separate observation before sending another action.",
                   retry: "refresh-target" as const }
-            : action.postcondition && effectStatus !== "verified" && !ordinaryContinuation
+            : action.postcondition && effectStatus !== "verified" && !ordinaryContinuation && !submitContinuation
               ? { code: effectStatus === "mismatch" ? "postcondition-mismatch" : "postcondition-unverified",
                   message: "The fresh desktop observation did not verify the requested postcondition.", retry: "refresh-target" as const }
               : undefined;

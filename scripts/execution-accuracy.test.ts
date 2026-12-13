@@ -15,7 +15,7 @@ type Reply = { structuredContent: Json; content: Array<{ type: string; text?: st
 const appWindowHandle = "10c9f8a7-b654-4321-89ab-000000000001";
 const PNG = "data:image/png;base64,eA==";
 
-async function harness(state: { elements: Json[]; postStatus?: "complete" | "partial"; postImage?: boolean; outcome?: Json; capture?: Json; onAction?: (action: Json) => void }) {
+async function harness(state: { elements: Json[]; postStatus?: "complete" | "partial"; postImage?: boolean; outcome?: Json; capture?: Json; batch?: Json; onAction?: (action: Json) => void }) {
   const temp = resolve(".test-tmp"); mkdirSync(temp, { recursive: true });
   const root = mkdtempSync(join(temp, "execution-accuracy-"));
   const store = createLocalStore(root);
@@ -37,7 +37,7 @@ async function harness(state: { elements: Json[]; postStatus?: "complete" | "par
       const status = state.postStatus ?? "complete";
       const pixels = state.postImage ?? status === "partial";
       return { ok: true, result: { capture: state.capture ?? { dataUrl: pixels ? PNG : "", width: pixels ? 800 : 0, height: pixels ? 600 : 0, capturedAt: new Date().toISOString(), structure: structure(status) },
-        outcome: state.outcome ?? { status: "unverified" }, operationReceipt: { status: "applied" }, actionExecuted: true } };
+        outcome: state.outcome ?? { status: "unverified" }, operationReceipt: { status: "applied" }, actionExecuted: true, ...(state.batch ? { batchOutcome: state.batch } : {}) } };
     },
   };
   registerComputerUseTools({ registerTool(name: string, _d: unknown, handler: (input: Json) => Promise<Reply>) { handlers.set(name, handler); } } as never,
@@ -82,10 +82,10 @@ test("a successful action whose window has a complete tree returns zero images: 
   try {
     const seen = await f.observe();
     let revision = seen.revision; let step = 0;
-    const act = async (action: Json, review = false) => {
+    const act = async (action: Json) => {
       const reply = await f.act({ ...action, operationId: `images-${++step}`, targetId: seen.targetId, targetRevision: revision });
       assert.equal(result(reply).dispatchStatus, "dispatched", JSON.stringify(result(reply).error));
-      assert.equal(result(reply).error?.code, review ? "post-action-review-required" : undefined);
+      assert.equal(result(reply).error, undefined);
       revision = result(reply).observation!.revision;
       return reply;
     };
@@ -98,7 +98,7 @@ test("a successful action whose window has a complete tree returns zero images: 
     state.capture = complete(popup);
     assert.equal(images(await act({ kind: "key", key: "Down" })), 2, "a popup has no tree of its own, so the window and popup pixels are its only evidence");
     state.capture = complete();
-    assert.equal(images(await act({ kind: "text_then_enter", text: "hello", locator: { kind: "element", ref: numberOf(seen.tree, /File name/), snapshotId: revision } }, true)), 0, "text plus Enter");
+    assert.equal(images(await act({ kind: "text_then_enter", text: "hello", locator: { kind: "element", ref: numberOf(seen.tree, /File name/), snapshotId: revision } })), 0, "text plus Enter");
   } finally { f.close(); }
 });
 
@@ -299,6 +299,60 @@ test("a bounded key sequence is one broker action, and every key in it still pas
     }
     assert.equal(inputs().length, 2, "an activation key or an unbounded list sends nothing at all");
   } finally { f.close(); }
+});
+
+test("T827/T834: plus, the operator names and shifted symbols reach the broker as keys", async () => {
+  const f = await harness({ elements: [field()] });
+  try {
+    const seen = await f.observe();
+    let revision = seen.revision; let step = 0;
+    const press = async (action: Json) => {
+      const reply = await f.act({ ...action, operationId: `operator-${++step}`, targetId: seen.targetId, targetRevision: revision });
+      assert.equal(result(reply)?.dispatchStatus, "dispatched", JSON.stringify(reply.structuredContent).slice(0, 400));
+      revision = result(reply).observation!.revision;
+    };
+    await press({ kind: "keys", keys: ["Escape", "2", "5", "3", "+", "1", "Plus", "3"] });
+    await press({ kind: "keys", keys: ["Ctrl++", "?", "Shift+Tab"] });
+    await press({ kind: "key", key: "+" });
+    await press({ kind: "key", key: "/" });
+    assert.deepEqual(f.sent.filter((action) => action.kind !== "read_structure").map((action) => action.keys ?? action.key),
+      [[["Escape"], ["2"], ["5"], ["3"], ["+"], ["1"], ["Plus"], ["3"]], [["Control", "+"], ["?"], ["Shift", "Tab"]], "+", "/"]);
+    for (const keys of [["1+2"], ["Ctrl+"], ["Plus", "Enter"], ["nonsense"]]) {
+      assert.notEqual(result(await f.act({ kind: "keys", keys, operationId: `bad-${++step}`, targetId: seen.targetId, targetRevision: revision }))?.dispatchStatus, "dispatched", keys.join());
+    }
+  } finally { f.close(); }
+});
+
+test("T826/T831/T832: a completed text-and-Enter with a fresh observation is a success and does not block the next action", async () => {
+  const f = await harness({ elements: [field()] });
+  try {
+    const seen = await f.observe();
+    const locator = { kind: "element", ref: numberOf(seen.tree, /File name/), snapshotId: seen.revision };
+    const submitted = await f.act({ kind: "text", mode: "replace", text: "https://example.com", submit: true, locator,
+      operationId: "submit-1", targetId: seen.targetId, targetRevision: seen.revision });
+    assert.equal(result(submitted).dispatchStatus, "dispatched");
+    assert.equal(result(submitted).effectStatus, "observed", "observed is never upgraded to verified");
+    assert.equal(result(submitted).error, undefined, JSON.stringify(result(submitted).error));
+    const next = await f.act({ kind: "key", key: "Escape", operationId: "submit-next", targetId: seen.targetId, targetRevision: result(submitted).observation!.revision });
+    assert.equal(result(next).dispatchStatus, "dispatched", JSON.stringify(result(next).error));
+  } finally { f.close(); }
+});
+
+test("a text-and-Enter that misses its stated effect, or never sent Enter, is still an error that holds the next action", async () => {
+  for (const [postcondition, batch, code] of [
+    [{ kind: "accessible-control-selected", label: "File name:", selected: true }, undefined, "postcondition-mismatch"],
+    [undefined, { status: "partial", completedSteps: 1, totalSteps: 2, stoppedAt: "enter", message: "Enter was not sent." }, "input-batch-partial"],
+  ] as const) {
+    const f = await harness({ elements: [field({ selected: false })], ...(batch ? { batch } : {}) });
+    try {
+      const seen = await f.observe();
+      const reply = await f.act({ kind: "text_then_enter", text: "hello", operationId: "held-1", targetId: seen.targetId, targetRevision: seen.revision,
+        locator: { kind: "element", ref: numberOf(seen.tree, /File name/), snapshotId: seen.revision }, ...(postcondition ? { postcondition } : {}) });
+      assert.equal(result(reply).error?.code, code);
+      const next = await f.act({ kind: "key", key: "Escape", operationId: "held-2", targetId: seen.targetId, targetRevision: result(reply).observation!.revision });
+      assert.equal(result(next).dispatchStatus, "not-dispatched");
+    } finally { f.close(); }
+  }
 });
 
 test("unambiguous spellings from T804-T806 are accepted at the tool boundary, and the rest are still refused", () => {
