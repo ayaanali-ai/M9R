@@ -332,3 +332,10 @@ Current preview status: user-requested `localhost:3000` was restarted and verifi
 - **5. Found while checking the bundle:** the CLI `mcp-server.js` could not load, because `@/lib/native/stage-image-delivery` (Section 6-3B) was never rewritten for Node. `mcp-server.ts` now uses relative imports for it, and `cli-import-validation.mjs` fails the build on any leftover `@/` import.
 - Two new runtime modules are listed in `scripts/build-cli.mjs`.
 - Gates: tsc 0 errors; lint:native 183 files / 0; lint:floating-promises 1013 files / 0; check:native 809 pass / 0 fail / 0 skip / 0 cancelled (104 s); check:full 3751 / 0 / 0 / 0 (393 s). Status: **dev-tested**; no live latency measured on real windows.
+
+## Section 6-5 candidate build and live install receipt (2026-12-13)
+- Candidate `2026-12-13T06-04-26-449Z-fccf84b9`: sourceCommit `fccf84b978d67a656fcaf0d86e6bc27bff97bad1`, tag `release-20261213-sec6-complete`, sourceDirty false, runtime buildId `09757996a378c630ac5c35ce1097d9fc65f2e27dbd7ba0c6517d3406a884c819`, ZIP SHA-256 `c23cd90bb1cd76821f3a743b45b3559c2280e5248607d3d76d2c5eb1da974679`, pill SHA-256 `3fc0a488fe0ddd785a160c6d479fc2ba811d5ee71bfcc335af496373b3eacc8a` (compiled fresh, guard 4A). Build exit 0 through guards 3A/3B/3C.
+- Installed via `install-m9r.ps1 -AllowLocalCandidate` (prompt answered y, exit 0) after confirming no open task and stopping two `~/.m9r/bin` m9r-engine MCP bridges. All four installed executables match the candidate by SHA-256. The native host is byte-identical to the previous release (no Rust change).
+- Live `GET /health` on port 47821: buildId exact match, `runtimeIdentity.status` verified, sourceCommit `fccf84b9...`, sourceDirty false, broker SHA-256 expected = actual. `POST /web/ui/work-mode` without a key = 401; the agent-key 403 was not re-checked live.
+- The installed engine's `tools/list` contains `submit`, `destinationPath`, the Enter rule for `keys`, and the numbered-answer note for `m9r_stage_action`.
+- Status: **installed-live-verified** for build identity, /health and tool schemas. Live task latency on this build, and the under-60 s goal for Notepad and Chrome, are **pending-owner-live-run**.
