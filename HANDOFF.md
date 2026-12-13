@@ -3,6 +3,7 @@
 Read this at the start of every session; update it before ending every session.
 
 ## Current state
+- 2026-12-13 pre-demo build INSTALLED: `50550077`, tag `release-20261213-pre-demo`, buildId `656a869668d2602c4b34d2c1e0467cc5636416001e3b67ee20e69af47f2db444`, /health verified, sourceDirty false. Receipt in `docs/M9R_RELIABILITY_EVIDENCE_LEDGER.md`. Real multi-agent run on this build is pending the owner.
 - 2026-12-13 pre-demo notch and cursor cleanup (commit 2; commit 1 is `9fff11be`).
   - Root causes: `pill/src/views/composer.ts:72` cut the leading `@name` run out of the owner's bubble, assuming it was only routing. `src/lib/native/web-ui-bridge.ts:695` merged up to 20 saved workflow answers (added by `f69ccf72`) into an in-memory thread after every broker restart. New chat only cleared recipients. The speech bubbles had one producer, `subscribeA2ACursorChatter` in `scripts/m9r-web-broker.ts`.
   - Now: the bubble shows the typed text verbatim. Saved answers show only when they finished in this broker session, so one that finishes after a restart still appears (the `f69ccf72` case). New chat hides earlier messages from the view and survives reload; it does NOT reset the agents' own conversation context. Both bubble surfaces are removed; cursor, face, name tag and working dots stay.
