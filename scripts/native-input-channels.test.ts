@@ -37,6 +37,42 @@ test("manager routes two streams through separate persistent channels and retain
   assert.throws(() => manager.withInputStream(one, () => manager.getOwnerCursorPosition()), /closed/);
 });
 
+// T836-T839, 2026-12-13: six helper processes were still alive half an hour after the work ended, one for every agent and
+// app window that had been touched. Nothing ever closed them.
+test("an idle stream's helper process is closed, but never mid-request or while it watches the owner's input", async () => {
+  const opened: string[] = [];
+  const closed: string[] = [];
+  let release!: () => void;
+  const gate = new Promise<void>((resolve) => { release = resolve; });
+  const manager = createWindowsDesktopStageManager({ platform: "win32", terminal: true, env: {}, streamHostIdleMs: 30,
+    nativeHostFactory: (streamId) => {
+      opened.push(streamId ?? "shared");
+      return { invoke: async (request) => {
+        if (streamId === busy) await gate;
+        return request.op === "captureForegroundContext" ? { ok: true, foregroundContext: { pid: 1, windowId: "2", processGeneration: "0000000000000001",
+          physicalInputEpoch: 3, visible: true, minimized: false } } as never : { ok: true, position: { x: 1, y: 2 } };
+      }, close: () => { closed.push(streamId ?? "shared"); } };
+    } });
+  const lane = (window: string) => agentInputStreamId({ handle: "claude", sessionId: "one" }, window);
+  const [calculator, notepad, busy, watching] = ["calculator", "notepad", "busy", "watching"].map(lane) as [string, string, string, string];
+  const pause = () => new Promise((resolve) => setTimeout(resolve, 120));
+  try {
+    await manager.getOwnerCursorPosition();
+    for (const id of [calculator, notepad]) await manager.withInputStream(id, () => manager.getOwnerCursorPosition());
+    const inFlight = manager.withInputStream(busy, () => manager.getOwnerCursorPosition());
+    await manager.withInputStream(watching, () => manager.captureOwnerInputEpoch("lease"));
+    await pause();
+    assert.deepEqual(closed.sort(), [calculator, notepad].sort(), "finished work leaves no helper behind; the shared, busy and watching ones stay");
+    release(); await inFlight;
+    await manager.releaseOwnerInputMonitor("lease", watching);
+    await manager.withInputStream(calculator, () => manager.getOwnerCursorPosition());
+    assert.equal(opened.filter((id) => id === calculator).length, 2, "the next action simply opens a new helper");
+    await pause();
+    assert.equal(closed.length, 5);
+    assert.equal(closed.includes("shared"), false);
+  } finally { release(); manager.close(); }
+});
+
 test("target-window mouse messages use independent agent input-stream helpers concurrently", async () => {
   const opened: Array<string | undefined> = [];
   const dispatched: Array<{ streamId: string | undefined; op: string }> = [];

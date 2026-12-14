@@ -11,6 +11,8 @@ import type { ActionResult, ActionTarget, ClickPosition as CuaClickPosition, Cua
 import { DesktopInputNotDispatchedError, DesktopInputOutcomeUnknownError } from "./desktop-input-errors";
 import { isWindowHandleGone, StageCaptureRefreshError, StageInputNotDispatchedError } from "./stage-errors";
 import { CUA_DRIVER_VERSION, startCuaDriverHost, validateCuaDriverPackageVersion, type CuaDriverHostConnection } from "./cua-driver-host";
+import { createBrowserTabStrips, observedBrowserTab, type BrowserTabIdentity } from "./browser-tab-identity";
+import { createOwnerPointerGuard, hasSemanticClick, type OwnerPointer } from "./owner-pointer-guard";
 import { createWindowsDesktopStageManager, type WindowsStageDependencies, type NativeDesktopLayoutWindow, type NativePointControl, type NativeWindowStructureElement, type WindowsSystemControlRequest } from "./windows-desktop-stage";
 import type { VerifiedIdentity } from "./identity-core";
 import type { StageImageCounters } from "./inbox-core";
@@ -426,7 +428,7 @@ export interface CuaStageDriverDependencies {
   windowAtPoint?: (x: number, y: number) => Promise<{ pid: number; windowId: bigint; shell?: boolean; keyboardWindow?: boolean; screenOrigin?: { x: number; y: number } }>;
   pointControl?: (x: number, y: number, expected?: NativePointControl) => Promise<NativePointControl>;
   /** Test seam: replaces the real native owner-pointer get/restore (production always uses the Windows stage manager's). */
-  ownerPointer?: { get(): Promise<{ x: number; y: number }>; restore(x: number, y: number): Promise<void> };
+  ownerPointer?: OwnerPointer;
   /** Optional privacy-safe phase timings for diagnosing live stage latency. */
   onTiming?: (event: CuaStageTimingEvent) => void;
   /** Broker-wide serialization for the one real Windows foreground input stream. */
@@ -865,19 +867,6 @@ function backgroundInputRefused(value: unknown): boolean {
   return /background[_ ](?:delivery|route).*?(?:unavailable|unsupported|refus|not available)|background_unavailable|target window class.*(?:background|input)|(?:background|posted) input.*(?:ignored|dropped)/i.test(message);
 }
 
-type BrowserTabIdentity = { identity: string; path: number[]; runtimeId: number[] };
-
-function observedBrowserTab(elements: Iterable<NativeWindowStructureElement>): BrowserTabIdentity | undefined {
-  const tree = [...elements];
-  const documents = tree.filter((element) => element.role === "document").map((element) => element.path);
-  const selected = tree.filter((element) => element.role === "tab item" && element.selected === true
-    && !documents.some((path) => path.length < element.path.length && path.every((part, index) => part === element.path[index])));
-  const shallowest = Math.min(...selected.map((element) => element.depth));
-  const candidates = selected.filter((element) => element.depth === shallowest);
-  const tab = candidates.length === 1 ? candidates[0] : undefined;
-  return tab?.runtimeId?.length ? { identity: JSON.stringify(tab.runtimeId), path: [...tab.path], runtimeId: [...tab.runtimeId] } : undefined;
-}
-
 function validPoint(x: number, y: number, capture: { width: number; height: number }): boolean {
   return Number.isSafeInteger(x) && Number.isSafeInteger(y) && x >= 0 && y >= 0 && x < capture.width && y < capture.height;
 }
@@ -1036,7 +1025,10 @@ function desktopTargetAt(result: ToolResult, x: number, y: number): CuaStageTarg
  * PID/HWND pair; frames and window labels remain local to the native pill.
  */
 export function createCuaStageDriver(deps: CuaStageDriverDependencies = {}) {
-  const manager = deps.manager ?? createWindowsDesktopStageManager(deps.stage);
+  const nativeManager = deps.manager ?? createWindowsDesktopStageManager(deps.stage);
+  const { manager, preserve: preserveOwnerPointer } = createOwnerPointerGuard(nativeManager, deps.ownerPointer ?? {
+    get: () => nativeManager.getOwnerCursorPosition(),
+    restore: (x, y, injected) => nativeManager.restoreOwnerCursorPosition(x, y, injected) });
   const timingContext = new AsyncLocalStorage<{ stageName: string; afterDispatch: boolean; verifyTarget?: () => Promise<void> }>();
   // M9R's Direct2D host is the only visible agent cursor. The Cua package
   // remains an action/perception adapter; its separate cursor is never started
@@ -1215,6 +1207,11 @@ export function createCuaStageDriver(deps: CuaStageDriverDependencies = {}) {
     }
   }
   const desktopCaptures = new Map<string, CachedDesktopCapture>();
+  const browserTabStrips = createBrowserTabStrips(manager);
+  /** The tab each remembered window read belongs to, including a read that was cut off before the tab strip. */
+  const observedTabs = new WeakMap<object, BrowserTabIdentity>();
+  /** The tab of the last read actually handed to the agent. Reads M9R makes for its own checks never count as seen. */
+  const seenTabs = new Map<string, BrowserTabIdentity>();
   const appVisualFrames = new Map<string, { id: string; bounds: CuaStageWindowBounds; capturedAtMs: number; browserTab?: BrowserTabIdentity }>();
   const popupVisualFrames = new Map<string, { stage: string; pid: number; parentWindowId: bigint; popupWindowId: bigint;
     generation?: string; bounds: CuaStageWindowBounds; capturedAt: number }>();
@@ -1344,16 +1341,28 @@ export function createCuaStageDriver(deps: CuaStageDriverDependencies = {}) {
       const marker = cursorOverlayPresentations.get(cursor.session);
       if (signal.aborted || !marker || agentSessions.get(cursor.key) !== cursor) return;
       visible = await cursorOverlayHost?.pulse?.(marker.id, point) ?? false;
+      // A marker that is not on screen yet cannot be pulsed; draw it at the target instead.
+      if (!visible && point) visible = await updateM9rCursorOverlay(cursor, point.x, point.y, "edit");
     });
     recordCursorPresentation(presentation, `cue=keyboard;pointerMoved=false${point ? ";target=last-observed-field" : ";target=last-confirmed-marker"}`);
     if (presentation.outcome.status === "superseded") return "superseded";
     return presentation.outcome.status === "completed" && visible ? "presented" : "unavailable";
   }
 
+  /** Glides the agent's own cursor to where its keys go: the known field, else the exact window. Call it before sending; it never delays input. */
   function requestKeyboardActivity(identity: CuaAgentCursorIdentity | undefined, signal: AbortSignal | undefined,
-    point?: { x: number; y: number }): void {
+    window: { pid: number; windowId: string | bigint }, field?: { x: number; y: number }): void {
     if (!identity || signal?.aborted) return;
-    void cueKeyboardActivity(identity, signal ?? new AbortController().signal, point).catch(() => undefined);
+    void (async () => {
+      const point = field ?? elementScreenPoint(await manager.windowRect(window.pid, window.windowId.toString()));
+      await cueKeyboardActivity(identity, signal ?? new AbortController().signal, point);
+    })().catch(() => undefined);
+  }
+
+  /** Glides the agent's cursor onto a dialog control that is about to be activated through UI Automation. */
+  async function cueDialogControl(identity: CuaAgentCursorIdentity | undefined, rect: NativeWindowStructureElement["rect"], cue: "edit" | "click"): Promise<void> {
+    const point = elementScreenPoint(rect);
+    if (identity && point) await cueElementCursor(agentCursorDetails(identity).session, point, cue);
   }
 
   function dragCursorProgress(session: string, signal?: AbortSignal) {
@@ -1617,7 +1626,6 @@ async function driverInputAction(name: string, args: Record<string, unknown>, fa
   // explicit request and may only use a semantic caller path that does not
   // reach this physical sender.
   const deliveryMode = options.deliveryMode ?? "owner-preview";
-  const ownerPointer = deps.ownerPointer ?? { get: () => manager.getOwnerCursorPosition(), restore: (x: number, y: number) => manager.restoreOwnerCursorPosition(x, y) };
   const deliverForeground = async (headlessAlreadyAttempted: boolean): Promise<CuaStageActionOutcome> => {
     const pid = args.pid;
     const windowId = args.window_id;
@@ -1627,20 +1635,19 @@ async function driverInputAction(name: string, args: Record<string, unknown>, fa
     }
     const targetPid = pid as number;
     const targetWindowId = windowId as number;
-    let saved: { x: number; y: number } | undefined;
     // The manager's native owner-work policy authorizes this exact foreground
     // operation before it reaches this callback. Pointer movement is not used
-    // as a dispatch gate; its resting position is preserved for restoration.
+    // as a dispatch gate.
     assertNotAbortedBeforeInput(options.signal);
     if (!options.nativeForeground) throw new DesktopInputNotDispatchedError(
       "Native desktop input is unavailable for the exact target window; no input was sent.", "native-dispatch-unavailable");
     await timingContext.getStore()?.verifyTarget?.();
-    let outcome: CuaStageActionOutcome | undefined;
-    let actionError: unknown;
-    try {
+    const nativeForeground = options.nativeForeground;
+    const { value, restoreFailed } = await preserveOwnerPointer(async (): Promise<CuaStageActionOutcome> => {
+      let outcome: CuaStageActionOutcome | undefined;
       assertNotAbortedBeforeInput(options.signal);
       try {
-        await options.nativeForeground.bringToFront();
+        await nativeForeground.bringToFront();
       } catch (error) {
         if (error instanceof DesktopInputNotDispatchedError) throw error;
         throw new DesktopInputNotDispatchedError(
@@ -1671,9 +1678,6 @@ async function driverInputAction(name: string, args: Record<string, unknown>, fa
         }
       }
       if (!outcome) {
-        // Sample and restore the owner pointer only if the target-message route
-        // proved unavailable and we are about to use global SendInput.
-        saved = await ownerPointer.get().catch(() => undefined);
         // bringToFront only activates the top-level HWND; it does not establish
         // *where inside* that window keyboard focus lands. For a window hosting a
         // modern XAML/WinUI island (e.g. the Store Paint app), that distinction
@@ -1689,27 +1693,20 @@ async function driverInputAction(name: string, args: Record<string, unknown>, fa
         // and the text never appeared. A real SendInput click at the remembered
         // field point, right before SendInput keystrokes, re-establishes focus
         // through the same input pipeline WinUI itself relies on.
-        if (options.nativeForeground.refocus) await options.nativeForeground.refocus();
+        if (nativeForeground.refocus) await nativeForeground.refocus();
         if (process.env.M9R_DEBUG_CHILD_EDIT_LOOKUP) {
           const foreground = await manager.currentForegroundWindow().catch((error) => `<error: ${error instanceof Error ? error.message : error}>`);
           console.error(`[deliverForeground] about to SendInput targetPid=${targetPid} targetWindowId=${targetWindowId} currentForeground=${JSON.stringify(foreground)}`);
         }
-        await options.nativeForeground.send();
+        await nativeForeground.send();
         // Native SendInput reports only OS-level delivery. The caller's
         // refreshed UIA capture is the separate semantic verification signal.
         outcome = { status: "unverified" };
       }
-    } catch (error) {
-      actionError = error;
-    }
-    let restoreError: unknown;
-    if (saved) {
-      try { await ownerPointer.restore(saved.x, saved.y); }
-      catch (error) { restoreError = error; }
-    }
-    if (actionError !== undefined) throw actionError;
-    return { ...outcome!, foregroundConfirmed: true,
-      ...(restoreError ? { summary: "Native input was delivered. Restoring the owner's pointer was unavailable; this presentation detail did not affect delivery." } : {}) };
+      return outcome;
+    });
+    return { ...value, foregroundConfirmed: true,
+      ...(restoreFailed ? { summary: "Native input was delivered. Restoring the owner's pointer was unavailable; this presentation detail did not affect delivery." } : {}) };
   };
   const runForeground = async (headlessAlreadyAttempted: boolean) => {
     // The owner-work policy inside the native manager gates the foreground
@@ -2088,7 +2085,8 @@ async function driverInputAction(name: string, args: Record<string, unknown>, fa
     const session = cursorSession?.session ?? (cursorDetails ? cursorDetails.session : safeSessionName(stage.name));
     const observationKey = stage.name + "\0" + (cursorDetails?.key ?? session) + "\0" + pid + "\0" + windowId + "\0" + (anchor.processGeneration ?? "");
     const browserWindow = deps.isBrowserWindow?.(stage.name, pid, windowId.toString()) === true;
-    let expectedBrowserTab = browserWindow ? observedBrowserTab(latestObservationGeneration(nativeObservedElements, observationKey)?.values() ?? []) : undefined;
+    const latestRead = browserWindow ? latestObservationGeneration(nativeObservedElements, observationKey) : undefined;
+    let expectedBrowserTab = latestRead ? observedTabs.get(latestRead) : undefined;
     // Browser-tab identity is needed as a dispatch guard, but a full Chrome UIA
     // traversal for every key press was taking 12–28 seconds on the owner's
     // machine. The selected tab's RuntimeId and path came from the preceding
@@ -2120,8 +2118,9 @@ async function driverInputAction(name: string, args: Record<string, unknown>, fa
       // or text) so a later fallback to a window capture has a visible cause.
       let readOutcome = "";
       const structure = await timed("accessibility-read", async () => {
-        const result = await manager.windowStructure(pid, windowId.toString(),
+        const read = () => manager.windowStructure(pid, windowId.toString(),
           afterDispatch ? { maxElements: 2048, maxDepth: 40, maxDurationMs: 500, fresh: true } : { maxElements: 4096, maxDepth: 64 });
+        const result = browserWindow ? await browserTabStrips.attribute(observationKey, pid, windowId.toString(), afterDispatch, read) : await read();
         readOutcome = `;result=${String(result.status).replace(/[^a-z-]/gi, "").slice(0, 24)};elements=${result.elements.length}${result.truncated ? ";truncated" : ""}${result.budgetExceeded ? ";budget-exceeded" : ""}`;
         return result;
       }, () => ({ detail: `scope=window;point=${afterDispatch ? "post-dispatch" : "pre-dispatch"}${readOutcome}` }));
@@ -2160,7 +2159,10 @@ async function driverInputAction(name: string, args: Record<string, unknown>, fa
         }
       }
       pushObservationGeneration(observedElements, observationKey, new Map(elements.map(({ native, mapped }) => [native.ref, mapped])));
-      pushObservationGeneration(nativeObservedElements, observationKey, new Map(structure.elements.map((element) => [element.ref, element])));
+      const generation = new Map(structure.elements.map((element) => [element.ref, element]));
+      const tab = browserWindow ? browserTabStrips.tabOf(structure) : undefined;
+      if (tab) observedTabs.set(generation, tab);
+      pushObservationGeneration(nativeObservedElements, observationKey, generation);
       nativeObservedComplete.set(observationKey, structure.status === "complete" && !structure.truncated);
       while (observedElements.size > 64) observedElements.delete(observedElements.keys().next().value!);
       while (nativeObservedElements.size > 64) {
@@ -2198,7 +2200,7 @@ async function driverInputAction(name: string, args: Record<string, unknown>, fa
       // The full window observation already identifies the selected tab. Check
       // that one snapshot-qualified tab item once after capture instead of
       // making two more full-window UIA walks around the capture.
-      const observedTab = browserWindow && observed ? observedBrowserTab(observed.structure.elements) : undefined;
+      const observedTab = browserWindow && observed ? browserTabStrips.tabOf(observed.structure) : undefined;
       const currentTab = observedTab ? await readBrowserTab(observedTab) : undefined;
       const bounds = imageFrame.windowBounds!;
       const image = { dataUrl: imageFrame.dataUrl, width: imageFrame.width, height: imageFrame.height };
@@ -2226,6 +2228,10 @@ async function driverInputAction(name: string, args: Record<string, unknown>, fa
     const projectStructure = (frame: Omit<CuaStageWindowFrame, "dataUrl">, observed: Awaited<ReturnType<typeof readNativeElements>>): Omit<CuaStageStructure, "fallbackCapture"> => {
       const bounds = frame.windowBounds!;
       const { structure, elements } = observed;
+      const tab = browserWindow ? browserTabStrips.tabOf(structure) : undefined;
+      seenTabs.delete(observationKey);
+      if (tab) seenTabs.set(observationKey, tab);
+      while (seenTabs.size > 64) seenTabs.delete(seenTabs.keys().next().value!);
       const refs = new Map(elements.map(({ native, mapped }) => [mapped.elementIndex, native.ref]));
       return {
         status: structure.status === "partial" || structure.truncated ? "partial" : "complete",
@@ -2301,6 +2307,7 @@ async function driverInputAction(name: string, args: Record<string, unknown>, fa
         // identify the tab for the next coordinate dispatch.
         if (browserWindow) {
           appVisualFrames.delete(observationKey);
+          seenTabs.delete(observationKey);
           return frame;
         }
         return rememberVisualFrame(frame);
@@ -2316,7 +2323,8 @@ async function driverInputAction(name: string, args: Record<string, unknown>, fa
         || (observed && !sameWindowFrame(observed.bounds, bounds))) {
         throw new StaleAppVisualFrame();
       }
-      if (browserWindow && observed && (captureId === undefined || observed.id === captureId)) expectedBrowserTab = observed.browserTab;
+      // A click that names no screenshot belongs to the last read the agent was given, never to an older screenshot.
+      if (browserWindow) expectedBrowserTab = captureId === undefined ? seenTabs.get(observationKey) : observed!.browserTab;
       return { dataUrl: "", width: bounds.width, height: bounds.height, windowBounds: bounds };
     };
 
@@ -2377,7 +2385,7 @@ async function driverInputAction(name: string, args: Record<string, unknown>, fa
       const normalizedLabel = normalizeAccessibleLabel(observed.label) ?? "";
       if ((expected?.role !== undefined && observed.role !== expected.role)
         || (expected?.label !== undefined && normalizedLabel !== expected.label)) return undefined;
-      const generationTab = browserWindow && generation ? observedBrowserTab(generation.values()) : undefined;
+      const generationTab = browserWindow && generation ? observedTabs.get(generation) : undefined;
       const mapped = observedElementByToken(token);
       if (generation && mapped && (!browserWindow || generationTab)) {
         const [current, currentTab] = await Promise.all([
@@ -2793,7 +2801,7 @@ async function driverInputAction(name: string, args: Record<string, unknown>, fa
         // this; skip the doomed attempt instead of paying its full
         // dispatch-and-verify round trip for a known outcome.
         if (control?.windowPid === point.target.pid && control.windowId === point.target.windowId.toString()
-          && control.supportsInvoke !== false) {
+          && hasSemanticClick(control)) {
           try {
             const invoked = await timedInputDispatch("uia-point", () => manager.pointControl(point.screenPoint.x, point.screenPoint.y, control),
               (result) => result.invoked === true);
@@ -2902,11 +2910,9 @@ async function driverInputAction(name: string, args: Record<string, unknown>, fa
       invalidateDesktopCaptures();
       return { capture: await captureOwnerDesktop(name, identity, true, true), outcome };
     }
-    let keyboardPoint: { x: number; y: number } | undefined;
     const outcome = await withOwnerDesktop(name, identity, async ({ runtime, session }) => {
       await inspectOwnerDesktop(name, identity);
       const selected = await verifiedDesktopInputTarget(runtime, name, identity);
-      keyboardPoint = selected.field;
       try {
         if (selected.field) {
           const point = await resolveOwnerWindowPoint(runtime, session, selected.field);
@@ -2921,6 +2927,7 @@ async function driverInputAction(name: string, args: Record<string, unknown>, fa
           });
           await inspectOwnerDesktop(name, identity);
         }
+        requestKeyboardActivity(identity, options.signal, selected, selected.field);
         return await deliverTextToExactWindow({ session: session.session, pid: selected.pid,
           windowId: selected.windowId, selected, text, delayMs, preferForeground: options.confirmFocusForeground,
           deliveryMode: options.deliveryMode, allowForegroundEscalation: options.allowForegroundEscalation,
@@ -2931,7 +2938,6 @@ async function driverInputAction(name: string, args: Record<string, unknown>, fa
         throw error;
       }
     });
-    requestKeyboardActivity(identity, options.signal, keyboardPoint);
     invalidateDesktopCaptures();
     return { capture: await captureOwnerDesktop(name, identity, true, true), outcome };
   }
@@ -3030,13 +3036,13 @@ async function driverInputAction(name: string, args: Record<string, unknown>, fa
       await inspectOwnerDesktop(name, identity);
       const selected = await verifiedDesktopInputTarget(runtime, name, identity);
       try {
+        requestKeyboardActivity(identity, options.signal, selected, selected.field);
         const outcome = await driverInputAction("press_key", {
           pid: selected.pid, window_id: Number(selected.windowId), key, session: session.session,
         }, "Cua Driver could not press the requested key in the selected window.", {
           preferForeground: options.confirmFocusForeground, deliveryMode: options.deliveryMode, signal: options.signal,
           nativeForeground: nativeStageInput(selected.pid, selected.windowId, () => manager.sendKeyCombo(selected.pid, selected.windowId.toString(), [key])),
         });
-        requestKeyboardActivity(identity, options.signal, selected.field);
         return outcome;
       } catch (error) {
         forgetDesktopInputTarget(name, identity);
@@ -3052,13 +3058,13 @@ async function driverInputAction(name: string, args: Record<string, unknown>, fa
       await inspectOwnerDesktop(name, identity);
       const selected = await verifiedDesktopInputTarget(runtime, name, identity);
       try {
+        requestKeyboardActivity(identity, options.signal, selected, selected.field);
         const outcome = await driverInputAction("hotkey", {
           pid: selected.pid, window_id: Number(selected.windowId), keys, session: session.session,
         }, "Cua Driver could not send the key combination to the selected window.", {
           preferForeground: options.confirmFocusForeground, deliveryMode: options.deliveryMode, signal: options.signal,
           nativeForeground: nativeStageInput(selected.pid, selected.windowId, () => manager.sendKeyCombo(selected.pid, selected.windowId.toString(), keys)),
         });
-        requestKeyboardActivity(identity, options.signal, selected.field);
         return outcome;
       } catch (error) {
         forgetDesktopInputTarget(name, identity);
@@ -3194,7 +3200,9 @@ async function driverInputAction(name: string, args: Record<string, unknown>, fa
         // invocation anyway risks an ambiguous native outcome that can't
         // safely fall through to the pointer-input route below; skip straight
         // to it instead, the same way the shellControl branch above does.
-        if (control?.pid === pid && control.windowPid === pid && control.windowId === windowId.toString() && control.supportsInvoke !== false) {
+        // A control that only toggles or only selects is just as semantic. The exact top-level window is the identity:
+        // a frame-hosted app (Calculator) draws its controls from another process inside this same window.
+        if (control?.windowPid === pid && control.windowId === windowId.toString() && hasSemanticClick(control)) {
           try {
             const invoked = await timedInputDispatch("uia-point", () => manager.pointControl(targetScreenPoint!.x, targetScreenPoint!.y, control),
               (result) => result.invoked === true);
@@ -3263,6 +3271,7 @@ async function driverInputAction(name: string, args: Record<string, unknown>, fa
       const selected = cursorIdentity
         ? fieldStillInThisWindow(desktopInputTargets.get(desktopInputKey(name, cursorIdentity)), pid, windowId)
         : undefined;
+      requestKeyboardActivity(cursorIdentity, options.signal, { pid, windowId }, selected?.field);
       const outcome = await driverInputAction("press_key", {
         pid, window_id: Number(windowId), key, session,
       }, "Cua Driver could not press the requested key in the registered stage window.", {
@@ -3272,7 +3281,6 @@ async function driverInputAction(name: string, args: Record<string, unknown>, fa
         // set our own native vk_for_key_name mapping covers.
         nativeForeground: nativeStageInput(pid, windowId, () => manager.sendKeyCombo(pid, windowId.toString(), [key])),
       });
-      requestKeyboardActivity(cursorIdentity, options.signal, selected?.field);
       return { capture: stageCapture(await captureWindow(), now), outcome };
     }, cursorIdentity);
   }
@@ -3286,6 +3294,7 @@ async function driverInputAction(name: string, args: Record<string, unknown>, fa
       const popups = async () => (await manager.ownedPopups(pid, windowId.toString())).map((popup) => popup.windowId).sort().join();
       const popupsBefore = await popups().catch((error) => { throw new DesktopInputNotDispatchedError(
         `Owned dialogs could not be checked before the key sequence; no input was sent. ${error instanceof Error ? error.message : String(error)}`, "target-identity"); });
+      requestKeyboardActivity(cursorIdentity, options.signal, { pid, windowId }, selected?.field);
       let outcome: CuaStageActionProof["outcome"] | undefined; let completed = 0; let stopped: string | undefined;
       for (const keys of chords) {
         if (completed > 0) {
@@ -3306,7 +3315,6 @@ async function driverInputAction(name: string, args: Record<string, unknown>, fa
         }
         completed += 1;
       }
-      requestKeyboardActivity(cursorIdentity, options.signal, selected?.field);
       return { capture: stageCapture(await captureWindow(), now), outcome: outcome!, completed, ...(stopped === undefined ? {} : { stopped }) };
     }, cursorIdentity);
   }
@@ -3316,13 +3324,13 @@ async function driverInputAction(name: string, args: Record<string, unknown>, fa
       const selected = cursorIdentity
         ? fieldStillInThisWindow(desktopInputTargets.get(desktopInputKey(name, cursorIdentity)), pid, windowId)
         : undefined;
+      requestKeyboardActivity(cursorIdentity, options.signal, { pid, windowId }, selected?.field);
       const outcome = await driverInputAction("hotkey", {
         pid, window_id: Number(windowId), keys, session,
       }, "Cua Driver could not send the requested key combination to the registered stage window.", {
         preferForeground: options.confirmFocusForeground, deliveryMode: options.deliveryMode, signal: options.signal,
         nativeForeground: nativeStageInput(pid, windowId, () => manager.sendKeyCombo(pid, windowId.toString(), keys)),
       });
-      requestKeyboardActivity(cursorIdentity, options.signal, selected?.field);
       try { return { capture: stageCapture(await captureWindow(false), now), outcome }; }
       catch (captureFailure) {
         let state: string | undefined;
@@ -3483,6 +3491,7 @@ async function driverInputAction(name: string, args: Record<string, unknown>, fa
       const before = await capture();
       if (!validPoint(x, y, before)) throw new DesktopInputNotDispatchedError("Click coordinates must fall inside the current popup window snapshot.");
       const screen = await localToScreenPoint(pid, popupWindowId, x, y, before.width, before.height);
+      requestKeyboardActivity(identity, options.signal, { pid, windowId: popupWindowId }, screen);
       const outcome = await driverInputAction("click", {
         pid, window_id: Number(popupWindowId), x, y,
         ...(options.button ? { button: options.button === "right" ? "right" : options.button === "middle" ? "middle" : "left" } : {}),
@@ -3500,7 +3509,6 @@ async function driverInputAction(name: string, args: Record<string, unknown>, fa
             });
           }),
       });
-      requestKeyboardActivity(identity, options.signal);
       return captureAfterPopupDispatch(name, before, outcome, identity);
     }, options.visualFrameId);
   }
@@ -3508,6 +3516,7 @@ async function driverInputAction(name: string, args: Record<string, unknown>, fa
   async function pressKeyPopup(name: string, key: string, options: CuaStageInputOptions = {}, identity?: CuaAgentCursorIdentity): Promise<CuaStageActionProof> {
     return withRegisteredPopup(name, async ({ driver, session, pid, popupWindowId, capture }) => {
       const before = await capture();
+      requestKeyboardActivity(identity, options.signal, { pid, windowId: popupWindowId });
       const outcome = await driverInputAction("press_key", {
         pid, window_id: Number(popupWindowId), key, session,
       }, "Cua Driver could not press the requested key in the owned popup window.", {
@@ -3521,13 +3530,13 @@ async function driverInputAction(name: string, args: Record<string, unknown>, fa
   async function hotkeyPopup(name: string, keys: string[], options: CuaStageInputOptions = {}, identity?: CuaAgentCursorIdentity): Promise<CuaStageActionProof> {
     return withRegisteredPopup(name, async ({ driver, session, pid, popupWindowId, capture }) => {
       const before = await capture();
+      requestKeyboardActivity(identity, options.signal, { pid, windowId: popupWindowId });
       const outcome = await driverInputAction("hotkey", {
         pid, window_id: Number(popupWindowId), keys, session,
       }, "Cua Driver could not send the requested key combination to the owned popup window.", {
         preferForeground: options.confirmFocusForeground, deliveryMode: options.deliveryMode, signal: options.signal,
         nativeForeground: nativeStageInput(pid, popupWindowId, () => manager.sendKeyCombo(pid, popupWindowId.toString(), keys)),
       });
-      requestKeyboardActivity(identity, options.signal);
       return captureAfterPopupDispatch(name, before, outcome, identity);
     }, options.visualFrameId);
   }
@@ -3547,6 +3556,7 @@ async function driverInputAction(name: string, args: Record<string, unknown>, fa
     return withRegisteredPopup(name, async ({ session, pid, popupWindowId, capture }) => {
       const before = await capture();
       let outcome: CuaStageActionOutcome;
+      if (options.mode !== "replace") requestKeyboardActivity(identity, options.signal, { pid, windowId: popupWindowId });
       if (options.mode === "replace") {
         if (options.x === undefined || options.y === undefined) throw new DesktopInputNotDispatchedError("Replace mode requires an exact popup field point; no text was sent.");
         if (!validPoint(options.x, options.y, before)) throw new DesktopInputNotDispatchedError("Replace coordinates must fall inside the current popup snapshot.", "target-identity");
@@ -3575,6 +3585,7 @@ async function driverInputAction(name: string, args: Record<string, unknown>, fa
           throw new DesktopInputNotDispatchedError("The popup field at that point does not match the observed role and label; no text was sent.", "target-identity");
         }
         let semantic: Awaited<ReturnType<typeof manager.invokeWindowElement>>;
+        await cueDialogControl(identity, nativeElement.rect, "edit");
         try {
           semantic = await invokeWindowElementTimed(pid, popupWindowId.toString(), {
             path: nativeElement.path, action: "setValue", expectedRole: nativeElement.role,
@@ -3603,13 +3614,12 @@ async function driverInputAction(name: string, args: Record<string, unknown>, fa
           nativeForeground: nativeStageInput(pid, popupWindowId, () => manager.sendText(pid, popupWindowId.toString(), text)),
           signal: options.signal });
       }
-      requestKeyboardActivity(identity, options.signal);
       return captureAfterPopupDispatch(name, before, outcome, identity);
     }, options.visualFrameId);
   }
 
   async function saveAs(name: string, requestedPath: string, options: {
-    createParentDirectories?: boolean; replaceExisting?: boolean; signal?: AbortSignal;
+    createParentDirectories?: boolean; replaceExisting?: boolean; signal?: AbortSignal; cursorIdentity?: CuaAgentCursorIdentity;
   } = {}): Promise<CuaStageActionProof> {
     let target: ReturnType<typeof resolveSaveAsTarget>;
     try { target = resolveSaveAsTarget(requestedPath, win32); }
@@ -3712,6 +3722,7 @@ async function driverInputAction(name: string, args: Record<string, unknown>, fa
 
       options.signal?.throwIfAborted();
       let setPath: Awaited<ReturnType<typeof manager.invokeWindowElement>>;
+      await cueDialogControl(options.cursorIdentity, nameField.rect, "edit");
       try {
         setPath = await invokeWindowElementTimed(pid, popupWindowId.toString(), {
           path: nameField.path, action: "setValue", expectedRole: nameField.role,
@@ -3761,6 +3772,7 @@ async function driverInputAction(name: string, args: Record<string, unknown>, fa
           saveAs: { ...baseEvidence, persisted: false, ...(directoryCreated ? { directoryCreated } : {}) } };
       }
       options.signal?.throwIfAborted();
+      await cueDialogControl(options.cursorIdentity, currentSave.rect, "click");
       const saveDispatch = await invokeWindowElementTimed(pid, popupWindowId.toString(), {
         path: currentSave.path, action: "activate", expectedRole: currentSave.role,
         expectedLabel: currentSave.label, expectedClassName: currentSave.className,
@@ -3834,6 +3846,7 @@ async function driverInputAction(name: string, args: Record<string, unknown>, fa
               summary: decision.reason ?? "The exact filename conflict could not be resolved safely; the prompt remains open for inspection." },
               saveAs: { ...baseEvidence, persisted: false, ...(directoryCreated ? { directoryCreated } : {}) } };
           }
+          await cueDialogControl(options.cursorIdentity, button[0]!.rect, "click");
           const resolved = await invokeWindowElementTimed(pid, conflict.windowId.toString(), {
             path: button[0]!.path, action: "activate", expectedRole: button[0]!.role,
             expectedLabel: button[0]!.label, expectedClassName: button[0]!.className,
@@ -3952,7 +3965,7 @@ async function driverInputAction(name: string, args: Record<string, unknown>, fa
    * in background mode (there is no semantic target behind a bare point), so
    * this is the only background-safe way to answer such a dialog.
    */
-  async function confirmDialogButton(name: string, label: string, options: { signal?: AbortSignal } = {}): Promise<CuaStageActionProof> {
+  async function confirmDialogButton(name: string, label: string, options: { signal?: AbortSignal; cursorIdentity?: CuaAgentCursorIdentity } = {}): Promise<CuaStageActionProof> {
     if (typeof label !== "string" || label.length < 1 || label.length > 64) {
       throw new DesktopInputNotDispatchedError("A dialog button label is required; no dialog input was sent.");
     }
@@ -3971,6 +3984,7 @@ async function driverInputAction(name: string, args: Record<string, unknown>, fa
           summary: `Could not uniquely resolve an enabled "${label}" button in the owned dialog (status=${structure.status}${structure.truncated ? ", truncated" : ""}).` } };
       }
       options.signal?.throwIfAborted();
+      await cueDialogControl(options.cursorIdentity, button.rect, "click");
       const dispatch = await invokeWindowElementTimed(pid, popupWindowId.toString(), {
         path: button.path, action: "activate", expectedRole: button.role,
         expectedLabel: button.label, expectedClassName: button.className, expectedAutomationId: button.automationId,
@@ -4078,13 +4092,13 @@ async function driverInputAction(name: string, args: Record<string, unknown>, fa
         // and this type action still gets refocused at the right spot.
         refocusScreenPoint = await localToScreenPoint(pid, windowId, point.x, point.y, before.width, before.height, before.windowBounds);
       }
+      requestKeyboardActivity(cursorIdentity, options.signal, { pid, windowId }, refocusScreenPoint ?? selected?.field);
       const outcome = await deliverTextToExactWindow({ session, pid, windowId,
         text, selected, allowForegroundEscalation: options.allowForegroundEscalation,
         delayMs, preferForeground: options.confirmFocusForeground, deliveryMode: options.deliveryMode,
         nativeForeground: nativeStageInput(pid, windowId, () => manager.sendText(pid, windowId.toString(), text),
           refocusScreenPoint ? () => manager.sendClick(pid, windowId.toString(), refocusScreenPoint!.x, refocusScreenPoint!.y, {}) : undefined),
         signal: options.signal });
-      requestKeyboardActivity(cursorIdentity, options.signal, refocusScreenPoint ?? selected?.field);
       return { capture: stageCapture(await captureWindow(), now), outcome };
     }, cursorIdentity);
   }

@@ -8,6 +8,7 @@ import { redactSession } from "@/lib/session-redaction";
 import {
   commandTouchesDeniedPath,
   conversationIdForChannelMission,
+  createMessageJoiner,
   matchesDenyPattern,
   reportPendingPermissionToApp,
   requestFileLockFromApp,
@@ -70,6 +71,7 @@ interface CodexPromptInput {
 
 interface SessionState {
   handle: AgentSessionHandle;
+  messages?: ReturnType<typeof createMessageJoiner>;
   threadId: string;
   queue: EventQueue | null;
   activeTurnId: string | null;
@@ -493,6 +495,7 @@ export class CodexAppServerAdapter implements InteractiveProviderAdapter {
     if (session.queue) throw new Error("Codex session already has an active prompt.");
     const queue = new EventQueue();
     session.queue = queue;
+    session.messages = createMessageJoiner();
     session.lastError = null;
     const fail = (reason: string) => {
       turnTools?.scope.abort();
@@ -684,7 +687,8 @@ export class CodexAppServerAdapter implements InteractiveProviderAdapter {
     switch (method) {
       case "item/agentMessage/delta": {
         if (session.queue && typeof params.delta === "string" && params.delta) {
-          session.queue.push({ type: "provider.reply_text", sessionId: session.handle.sessionId, occurredAt: this.now(), payload: { text: params.delta } });
+          session.queue.push({ type: "provider.reply_text", sessionId: session.handle.sessionId, occurredAt: this.now(), payload: {
+            text: (session.messages ??= createMessageJoiner()).piece(params.delta, typeof params.itemId === "string" ? params.itemId : null) } });
         }
         return;
       }

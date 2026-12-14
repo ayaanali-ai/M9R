@@ -324,7 +324,7 @@ test("Save As targets one exact app-owned dialog and keeps destination policy ex
   const result = await runTaskStageAction(driver, "editor", parseTaskStageAction({ kind: "save_as", view: "app",
     path: proof.saveAs.path, createParentDirectories: true, replaceExisting: false }), { handle: "codex", sessionId: "session" }, "background");
   assert.deepEqual(calls, [{ method: "saveAs", args: ["editor", proof.saveAs.path,
-    { createParentDirectories: true, replaceExisting: false, signal: undefined }] }]);
+    { createParentDirectories: true, replaceExisting: false, signal: undefined, cursorIdentity: { handle: "codex", sessionId: "session" } }] }]);
   assert.equal((result as typeof proof).saveAs.persisted, true);
 });
 

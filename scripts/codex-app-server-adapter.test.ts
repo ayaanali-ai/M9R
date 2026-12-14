@@ -289,3 +289,12 @@ test("the default registry uses the persistent Codex app-server unless the legac
     if (prior === undefined) delete process.env.M9R_CODEX_LEGACY_ACP; else process.env.M9R_CODEX_LEGACY_ACP = prior;
   }
 });
+
+// T836, 2026-12-13: the owner's chat showed "...two scores.M9R could select Chrome...".
+test("two messages in one turn are separated, and the pieces of one message are not", async () => {
+  const { adapter, session, stop } = await start();
+  try {
+    assert.equal(replyText(await collect(adapter, session, "two-messages")), "I'll hand Claude the two scores.\n\nM9R could select Chrome.");
+    assert.equal(replyText(await collect(adapter, session, "two-messages")), "I'll hand Claude the two scores.\n\nM9R could select Chrome.", "a new turn starts clean");
+  } finally { await stop(); }
+});

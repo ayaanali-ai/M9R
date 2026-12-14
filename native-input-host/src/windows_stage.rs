@@ -50,11 +50,18 @@ pub(crate) mod owner_pointer {
         Ok((point.x, point.y))
     }
 
-    pub fn restore_cursor_position(x: i32, y: i32) -> Result<(), &'static str> {
+    /// Gives the pointer back after injected input, but only while it is still where that input
+    /// left it (within SendInput's coordinate rounding). Anywhere else, the owner is moving the
+    /// mouse and is never pulled back. Returns whether the pointer was moved.
+    pub fn restore_cursor_position(x: i32, y: i32, injected: (i32, i32)) -> Result<bool, &'static str> {
+        let (now_x, now_y) = get_cursor_position()?;
+        if now_x.abs_diff(injected.0) > 2 || now_y.abs_diff(injected.1) > 2 {
+            return Ok(false);
+        }
         if unsafe { SetCursorPos(x, y) } == 0 {
             return Err("could not restore the owner's pointer position");
         }
-        Ok(())
+        Ok(true)
     }
 }
 
@@ -63,7 +70,7 @@ pub(crate) mod owner_pointer {
     pub fn get_cursor_position() -> Result<(i32, i32), &'static str> {
         Err("owner pointer position is available only on Windows")
     }
-    pub fn restore_cursor_position(_x: i32, _y: i32) -> Result<(), &'static str> {
+    pub fn restore_cursor_position(_x: i32, _y: i32, _injected: (i32, i32)) -> Result<bool, &'static str> {
         Err("owner pointer position is available only on Windows")
     }
 }
@@ -450,25 +457,15 @@ pub fn handle_desktop_stage_request_with_drag_progress(value: &Value, _progress:
             Err(error) => json!({ "ok": false, "requestId": request_id, "error": error }),
         },
         Some("restoreCursorPosition") => {
-            let point = value
-                .get("x")
-                .and_then(Value::as_i64)
-                .zip(value.get("y").and_then(Value::as_i64));
-            match point {
-                Some((x, y))
-                    if (i32::MIN as i64..=i32::MAX as i64).contains(&x)
-                        && (i32::MIN as i64..=i32::MAX as i64).contains(&y) =>
-                {
-                    match owner_pointer::restore_cursor_position(x as i32, y as i32) {
-                        Ok(()) => json!({ "ok": true, "requestId": request_id }),
-                        Err(error) => {
-                            json!({ "ok": false, "requestId": request_id, "error": error })
-                        }
+            let coordinate = |key: &str| value.get(key).and_then(Value::as_i64).and_then(|n| i32::try_from(n).ok());
+            match (coordinate("x"), coordinate("y"), coordinate("expectedX"), coordinate("expectedY")) {
+                (Some(x), Some(y), Some(injected_x), Some(injected_y)) => {
+                    match owner_pointer::restore_cursor_position(x, y, (injected_x, injected_y)) {
+                        Ok(restored) => json!({ "ok": true, "requestId": request_id, "restored": restored }),
+                        Err(error) => json!({ "ok": false, "requestId": request_id, "error": error }),
                     }
                 }
-                _ => {
-                    json!({ "ok": false, "requestId": request_id, "error": "invalid cursor restore coordinates" })
-                }
+                _ => json!({ "ok": false, "requestId": request_id, "error": "invalid cursor restore coordinates" }),
             }
         }
         _ => {
@@ -2311,6 +2308,26 @@ mod tests {
 
     #[test]
     #[cfg(windows)]
+    fn a_pointer_the_owner_has_moved_is_never_pulled_back() {
+        // T837: the owner was moving the mouse while an action ran. The pointer is no longer where the action left it,
+        // so handing it back must do nothing.
+        let _pointer = REAL_POINTER.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        let before = handle_desktop_stage_request(&json!({ "op": "getCursorPosition" }));
+        if before["ok"] != true {
+            return;
+        }
+        let (x, y) = (before["position"]["x"].as_i64().unwrap(), before["position"]["y"].as_i64().unwrap());
+        let kept = handle_desktop_stage_request(
+            &json!({ "op": "restoreCursorPosition", "x": x + 40, "y": y + 40, "expectedX": x + 200, "expectedY": y + 200 }),
+        );
+        let after = handle_desktop_stage_request(&json!({ "op": "getCursorPosition" }));
+        assert_eq!(kept["ok"], true);
+        assert_eq!(kept["restored"], false);
+        assert_ne!(after["position"], json!({ "x": x + 40, "y": y + 40 }));
+    }
+
+    #[test]
+    #[cfg(windows)]
     fn owner_cursor_position_round_trips_through_get_and_restore() {
         // Real system-call round trip, not a mock: read the owner's actual current pointer
         // position, ask to restore it to a nearby point, confirm getCursorPosition reports that
@@ -2332,7 +2349,7 @@ mod tests {
         let original_y = original["position"]["y"].as_i64().unwrap();
 
         let moved = handle_desktop_stage_request(
-            &json!({ "op": "restoreCursorPosition", "x": original_x + 3, "y": original_y + 3 }),
+            &json!({ "op": "restoreCursorPosition", "x": original_x + 3, "y": original_y + 3, "expectedX": original_x, "expectedY": original_y }),
         );
         if moved["ok"] != true {
             assert_eq!(
@@ -2347,7 +2364,7 @@ mod tests {
         assert_eq!(after["position"]["y"], original_y + 3);
 
         let restored = handle_desktop_stage_request(
-            &json!({ "op": "restoreCursorPosition", "x": original_x, "y": original_y }),
+            &json!({ "op": "restoreCursorPosition", "x": original_x, "y": original_y, "expectedX": original_x + 3, "expectedY": original_y + 3 }),
         );
         assert_eq!(restored["ok"], true);
     }
@@ -2743,6 +2760,7 @@ mod tests {
         for request in [
             json!({ "op": "restoreCursorPosition" }),
             json!({ "op": "restoreCursorPosition", "x": 10 }),
+            json!({ "op": "restoreCursorPosition", "x": 10, "y": 10 }),
             json!({ "op": "restoreCursorPosition", "x": 10, "y": "not a number" }),
             json!({ "op": "restoreCursorPosition", "x": (i32::MAX as i64) + 1, "y": 10 }),
         ] {

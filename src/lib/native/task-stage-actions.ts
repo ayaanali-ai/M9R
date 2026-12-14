@@ -434,7 +434,7 @@ export async function runTaskStageAction(driver: ReturnType<typeof createCuaStag
       action.imagePath || action.filePath ? { imagePath: action.imagePath, filePath: action.filePath } : undefined,
       stageOptions({ confirmFocusForeground }));
     case "save_as": return driver.saveAs(name, action.path, { createParentDirectories: action.createParentDirectories,
-      replaceExisting: action.replaceExisting, signal });
+      replaceExisting: action.replaceExisting, signal, cursorIdentity: identity });
     case "system_control": return driver.systemControl({ control: action.control, action: action.action,
       ...(action.value === undefined ? {} : { value: action.value }), ...(action.step === undefined ? {} : { step: action.step }) }, signal);
   }

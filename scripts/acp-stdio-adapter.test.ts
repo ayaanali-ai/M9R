@@ -4,6 +4,7 @@ import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { pathToFileURL } from "node:url";
 import {
+  AcpStdioProviderAdapter,
   mapAcpSessionUpdate,
   mapAcpUsageEvent,
   workspaceRelativeAcpPath,
@@ -360,4 +361,20 @@ test("approving with no allow_once option cancels instead of guessing", () => {
 test("only bypassPermissions is reset to default; the user's other modes are respected", () => {
   assert.equal(shouldResetPermissionMode("bypassPermissions"), true);
   for (const mode of ["default", "acceptEdits", "plan", undefined]) assert.equal(shouldResetPermissionMode(mode), false);
+});
+
+test("ACP messages in one turn are separated by message id, or by the tool call between them", async () => {
+  const speak = async (updates: Array<Record<string, unknown>>) => {
+    let said = "";
+    const session = { rawSessionId: "raw", handle: { sessionId: "s" }, queue: { push: (event: { type: string; payload: { text?: string } }) => { if (event.type === "provider.reply_text") said += event.payload.text; } } };
+    const adapter = new AcpStdioProviderAdapter({ id: "acp-spacing", command: "unused", args: [] } as never) as unknown as { sessionUpdate(state: unknown, params: unknown): Promise<void> };
+    for (const update of updates) await adapter.sessionUpdate({ sessions: new Map([["s", session]]) }, { sessionId: "raw", update });
+    return said;
+  };
+  const say = (text: string, messageId?: string) => ({ sessionUpdate: "agent_message_chunk", content: { type: "text", text }, ...(messageId ? { messageId } : {}) });
+  const tool = { sessionUpdate: "tool_call", toolCallId: "t", kind: "execute", status: "pending", title: "Run", rawInput: { command: "echo" } };
+  assert.equal(await speak([say("The tab is "), say("usable."), tool, say("Chrome is "), say("still stuck.")]), "The tab is usable.\n\nChrome is still stuck.");
+  assert.equal(await speak([say("One.", "a"), say("Two.", "b")]), "One.\n\nTwo.");
+  assert.equal(await speak([say("Half ", "a"), tool, say("sentence.", "a")]), "Half sentence.");
+  assert.equal(await speak([say("One.\n"), tool, say("Two.")]), "One.\n\nTwo.", "an existing line break is completed, not doubled");
 });

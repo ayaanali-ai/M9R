@@ -51,7 +51,7 @@ test("safe default, scoped approvals and Agents Free guard the actual native for
     await turn("T1", async () => {
       await manager.sendText(123, "456", "approved");
       await manager.sendKeyCombo(123, "456", ["ENTER"]);
-      await manager.restoreOwnerCursorPosition(10, 20);
+      await manager.restoreOwnerCursorPosition(10, 20, { x: 30, y: 40 });
       assert.equal(approvals.length, 2, "one approval authorizes this turn and exact target plus necessary restore");
       await manager.sendText(123, "789", "other target");
       assert.equal(approvals.length, 3, "another target asks again");

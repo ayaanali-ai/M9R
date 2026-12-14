@@ -1,3 +1,4 @@
+import { createStreamHosts } from "./stream-hosts";
 import { randomUUID } from "node:crypto";
 import { execFile, spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, rmSync, statSync, unlinkSync, writeFileSync } from "node:fs";
@@ -160,6 +161,8 @@ export interface NativePointControl {
   // sometimes -- treating that failure as "uncertain" (T276) blocks a safe
   // fallback for a known, not ambiguous, outcome.
   supportsInvoke?: boolean;
+  supportsToggle?: boolean;
+  supportsSelect?: boolean;
 }
 
 export interface WindowsSystemControlRequest {
@@ -242,6 +245,8 @@ export interface WindowsStageDependencies {
   /** Test-only transport seam; production creates one persistent native process per stream. */
   nativeHostFactory?: (streamId?: string) => { invoke(request: Record<string, unknown>, dragProgress?: (x: number, y: number) => void,
     deadline?: ProgramDeadline): Promise<NativeStageResponse>; close(): void };
+  /** How long a stream's helper process may sit unused before it is closed; injectable for tests. */
+  streamHostIdleMs?: number;
   /** Internal API-call evidence. This callback never changes an action's outcome. */
   onNativeDispatch?: (evidence: NativeDispatchEvidence) => void;
   /** Safe foreground restoration outcome; diagnostics only, never changes action success. */
@@ -563,9 +568,9 @@ export function createWindowsDesktopStageManager(deps: WindowsStageDependencies 
   const hostFactory = deps.nativeHostFactory ?? (() => createPersistentWindowsStageHost(
     nativeHostPath, localHelper ? (processes) => recordStageProcess(root, { version: 1, managerId, ownerKind, ...processes }) : undefined, deps.env, adaptTimeout));
   const persistentHost = deps.invokeNative ? undefined : hostFactory();
-  const streamHosts = new Map<string, ReturnType<typeof hostFactory>>();
   const foregroundMonitorLeases = new Map<string, Set<string>>();
   const activeForegroundMonitorHosts = new Set<string>();
+  const streamHosts = createStreamHosts(hostFactory, (streamId) => activeForegroundMonitorHosts.has(streamId), deps.streamHostIdleMs);
   const monitorHostKey = (streamId: string | undefined) => streamId ?? "default";
   let managerClosed = false;
   const invokeNative = async (request: Record<string, unknown>, dragProgress?: (x: number, y: number) => void): Promise<NativeStageResponse> => {
@@ -626,9 +631,7 @@ export function createWindowsDesktopStageManager(deps: WindowsStageDependencies 
     if (deps.invokeNative || deps.nativeHostFactory) deadline?.onDispatch();
     const result = deps.invokeNative ? await deps.invokeNative(request, dragProgress) : !streamId
       ? await persistentHost!.invoke(request, dragProgress, deadline)
-      : await (streamHosts.get(streamId) ?? (() => {
-        const host = hostFactory(streamId); streamHosts.set(streamId, host); return host;
-      })()).invoke(request, dragProgress, deadline);
+      : await streamHosts.use(streamId, (host) => host.invoke(request, dragProgress, deadline));
     const monitorKey = monitorHostKey(streamId);
     if (operation === "captureForegroundContext" && result.ok) activeForegroundMonitorHosts.add(monitorKey);
     if (operation === "releaseForegroundContextMonitor" && result.ok) {
@@ -693,8 +696,7 @@ export function createWindowsDesktopStageManager(deps: WindowsStageDependencies 
     }));
   }
   function closeInputStream(streamId: string): void {
-    streamHosts.get(streamId)?.close();
-    streamHosts.delete(streamId);
+    streamHosts.close(streamId);
     foregroundMonitorLeases.delete(monitorHostKey(streamId));
     activeForegroundMonitorHosts.delete(monitorHostKey(streamId));
   }
@@ -702,8 +704,7 @@ export function createWindowsDesktopStageManager(deps: WindowsStageDependencies 
     if (managerClosed) return;
     managerClosed = true;
     persistentHost?.close();
-    for (const host of streamHosts.values()) host.close();
-    streamHosts.clear();
+    streamHosts.closeAll();
     foregroundMonitorLeases.clear();
     activeForegroundMonitorHosts.clear();
     process.removeListener("exit", closeManager);
@@ -1843,9 +1844,10 @@ export function createWindowsDesktopStageManager(deps: WindowsStageDependencies 
     return result.position;
   }
 
-  async function restoreOwnerCursorPosition(x: number, y: number): Promise<void> {
-    if (!Number.isSafeInteger(x) || !Number.isSafeInteger(y)) throw new Error("Invalid owner pointer restore coordinates.");
-    const result = await invokeNative({ op: "restoreCursorPosition", x, y });
+  /** `injected` is where M9R left the pointer. Windows moves it back only if it is still there; otherwise the owner is moving it. */
+  async function restoreOwnerCursorPosition(x: number, y: number, injected: { x: number; y: number }): Promise<void> {
+    if (![x, y, injected.x, injected.y].every(Number.isSafeInteger)) throw new Error("Invalid owner pointer restore coordinates.");
+    const result = await invokeNative({ op: "restoreCursorPosition", x, y, expectedX: injected.x, expectedY: injected.y });
     if (!result.ok) throw new Error(result.error ?? "Could not restore the owner's real pointer position.");
   }
 

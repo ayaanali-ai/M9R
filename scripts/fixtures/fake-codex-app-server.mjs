@@ -21,6 +21,12 @@ async function runTurn(threadId, turnId, text) {
     return complete(threadId, turnId, "failed", { message: "You've hit your usage limit. Try again later.", codexErrorInfo: null, additionalDetails: null, misalignment: null });
   }
   if (text.includes("crash")) process.exit(3);
+  if (text.includes("two-messages")) {
+    for (const [itemId, piece] of [["msg-1", "I'll hand Claude the two "], ["msg-1", "scores."], ["msg-2", "M9R could select "], ["msg-2", "Chrome."]]) {
+      send({ method: "item/agentMessage/delta", params: { threadId, turnId, itemId, delta: piece } });
+    }
+    return complete(threadId, turnId, "completed");
+  }
   if (text.includes("dynamic-tool")) {
     const thread = threads.get(threadId);
     const tool = thread.params.dynamicTools?.[0]?.name;

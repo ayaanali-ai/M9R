@@ -129,9 +129,32 @@ interface PermissionRecord {
   resolve: (response: acp.RequestPermissionResponse) => void;
 }
 
+/**
+ * Joins the streamed pieces of one turn. A piece that starts a new message gets a paragraph break first; pieces of the same
+ * message are passed through untouched, because providers split words anywhere. The provider's message id decides; without
+ * one, work between two pieces means the next piece is a new message.
+ */
+export function createMessageJoiner(): { piece(text: string, messageId?: string | null): string; interrupted(): void } {
+  let tail = "";
+  let lastId: string | null = null;
+  let worked = false;
+  return {
+    piece(text, messageId = null) {
+      const starts = tail !== "" && (messageId && lastId ? messageId !== lastId : worked);
+      const breaks = starts ? "\n".repeat(Math.max(0, 2 - /\n*$/.exec(tail)![0].length - /^\n*/.exec(text)![0].length)) : "";
+      tail = (tail + breaks + text).slice(-2);
+      lastId = messageId;
+      worked = false;
+      return breaks + text;
+    },
+    interrupted() { worked = true; },
+  };
+}
+
 interface SessionState {
   handle: AgentSessionHandle;
   rawSessionId: string;
+  messages?: ReturnType<typeof createMessageJoiner>;
   queue: AsyncEventQueue<InteractiveProviderEvent> | null;
   permissions: Map<string, PermissionRecord>;
   /** The CONTROLLER-level session id (AcpSessionController.respondToPermission's own key), NOT this adapter's own internal handle.sessionId -- requestPermission needs this to report a pending permission the same way bridge-runtime.ts's poll loop will later look it up. Also carries missionId for the same report. */
@@ -984,6 +1007,7 @@ export class AcpStdioProviderAdapter implements InteractiveProviderAdapter {
     if (session.queue) throw new Error("ACP session already has an active prompt.");
     const queue = new AsyncEventQueue<InteractiveProviderEvent>();
     session.queue = queue;
+    session.messages = createMessageJoiner();
     const prompt = this.connection(state).prompt({ sessionId: session.rawSessionId, prompt: [{ type: "text", text: input.text.slice(0, 32_000) }] });
     input.onRequestSubmitted?.();
     // settled guards against the timeout and a late real response racing
@@ -1202,7 +1226,7 @@ export class AcpStdioProviderAdapter implements InteractiveProviderAdapter {
           type: "provider.reply_text",
           sessionId: session.handle.sessionId,
           occurredAt,
-          payload: { text },
+          payload: { text: (session.messages ??= createMessageJoiner()).piece(text, typeof update.messageId === "string" ? update.messageId : null) },
         });
       }
       return;
@@ -1234,6 +1258,7 @@ export class AcpStdioProviderAdapter implements InteractiveProviderAdapter {
     }
     const event = mapAcpSessionUpdate({ sessionId: session.handle.sessionId, update: params.update, occurredAt, repositoryRoot: state.workingDirectory });
     if (event) {
+      session.messages?.interrupted();
       if (event.payload && typeof event.payload === "object" && "activityKind" in event.payload) {
         if (event.payload.activityKind === "file.read" || event.payload.activityKind === "file.changed") {
           // Capability is runtime-observed, not assumed during initialization.

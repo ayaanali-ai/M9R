@@ -500,6 +500,9 @@ pub fn control_at_point(value: &Value, invoke: bool) -> Result<Value, crate::Inp
     let supports_select = unsafe { element.GetCurrentPattern(UIA_SelectionItemPatternId) }
         .and_then(|p| p.cast::<IUIAutomationSelectionItemPattern>())
         .is_ok();
+    let supports_toggle = unsafe { element.GetCurrentPattern(UIA_TogglePatternId) }
+        .and_then(|p| p.cast::<IUIAutomationTogglePattern>())
+        .is_ok();
     let legacy = unsafe { element.GetCurrentPattern(UIA_LegacyIAccessiblePatternId) }
         .and_then(|p| p.cast::<IUIAutomationLegacyIAccessiblePattern>());
     let default_action = legacy
@@ -517,7 +520,7 @@ pub fn control_at_point(value: &Value, invoke: bool) -> Result<Value, crate::Inp
         })?
         .as_bool();
     Ok(
-        json!({"label":label,"class":class,"pid":pid,"windowId":(root.0 as u64).to_string(),"windowPid":root_pid,"supportsInvoke":supports_invoke,"supportsSelect":supports_select,"defaultAction":default_action,"mechanism":mechanism,"stateVerification":state_verification,"focused":focused,"rect":{"x":rect.left,"y":rect.top,"width":rect.right-rect.left,"height":rect.bottom-rect.top},"invoked":invoke,"confirmed":confirmed}),
+        json!({"label":label,"class":class,"pid":pid,"windowId":(root.0 as u64).to_string(),"windowPid":root_pid,"supportsInvoke":supports_invoke,"supportsSelect":supports_select,"supportsToggle":supports_toggle,"defaultAction":default_action,"mechanism":mechanism,"stateVerification":state_verification,"focused":focused,"rect":{"x":rect.left,"y":rect.top,"width":rect.right-rect.left,"height":rect.bottom-rect.top},"invoked":invoke,"confirmed":confirmed}),
     )
 }
 

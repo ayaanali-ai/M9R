@@ -72,10 +72,23 @@ async function fixture(options: { numbered?: boolean } = {}) {
   const capture = () => ({ dataUrl: "data:image/png;base64,eA==", width: 300, height: 200, capturedAt: new Date().toISOString(),
     ...(ownedPopup ? { popupCaptureStatus: "complete", ownedPopups: [{ captureId: "popup-frame", width: 100, height: 80,
       dataUrl: "data:image/png;base64,eQ==" }] } : {}) });
+  let surfaceRevision: number | undefined;
+  const withRevision = (response: { ok: true; result: Record<string, unknown> }) => ({ ...response, result: { ...response.result, mutationRevision: surfaceRevision } });
+  const structure = async () => ({ ok: true as const, result: { status: "complete", windowRef: "fixture-window", capturedAt: new Date().toISOString(),
+    elements: [{ ref: "uia:1", label: "Address", role: "Edit", enabled: true, actions: ["invoke"], rect: { x: 1, y: 2, width: 50, height: 20 } }], fallbackCapture: capture() } });
   const web: Pick<WebBrokerClient, "prepareTaskStage" | "taskStageAction"> = {
     prepareTaskStage: async () => ({ ok: true }),
-    async taskStageAction(_token, _taskId, input, _mode, operationId) {
+    async taskStageAction(_token, _taskId, input, _mode, operationId, expectedRevision) {
       const action = input as { kind: string; preservePopupEvidence?: boolean };
+      if (surfaceRevision !== undefined) {
+        // The broker's fence: every delivered change advances the window's revision, and a call based on an older one is refused.
+        if (action.kind === "read_structure") return withRevision(await structure());
+        if (expectedRevision !== surfaceRevision) return { ok: false, error: "The observed surface or region revision is stale; refresh and rebase before mutating.",
+          dispatchState: "not-dispatched", gateCode: "mutation-revision" };
+        surfaceRevision++;
+        calls.push({ kind: action.kind, operationId });
+        return withRevision({ ok: true, result: { ...(action.kind.startsWith("clipboard") ? {} : { capture: capture() }), outcome: { status: "unverified" }, operationReceipt: { status: "applied" }, actionExecuted: true } });
+      }
       calls.push({ kind: action.kind, operationId });
       actionsSent.push(input);
       if (action.kind === "read_structure" && heldStructureRead) {
@@ -124,7 +137,7 @@ async function fixture(options: { numbered?: boolean } = {}) {
       recordStageTiming: (_id, event) => { imageDelivery.push(event); return true; },
       resolveWorkIdentity: () => ({ workId: "work-original", planRevision: activeTaskId === "T1" ? 0 : 1 }),
       now: () => new Date(clockMs ?? Date.now()) });
-  return { calls, actionsSent, imageDelivery, holdNextStructureRead: () => { const entered = Promise.withResolvers<void>(); const released = Promise.withResolvers<void>(); heldStructureRead = { entered, released }; return { entered: entered.promise, release: () => released.resolve() }; }, startCalculator: (fromOperand = false, expressionDelay = 1) => { calculatorStep = fromOperand ? -1 : 0; delayedExpressionReads = fromOperand ? expressionDelay : 0; }, setNativeFocus: (value: boolean) => { nativeFocus = value; }, setTask: (taskId: string) => { activeTaskId = taskId; }, setFailure: (value: typeof failure) => { failure = value; }, setUnlabeled: () => { unlabeled = true; }, setObservedLabel: (value: string) => { observedLabel = value; },
+  return { calls, actionsSent, imageDelivery, holdNextStructureRead: () => { const entered = Promise.withResolvers<void>(); const released = Promise.withResolvers<void>(); heldStructureRead = { entered, released }; return { entered: entered.promise, release: () => released.resolve() }; }, startFence: () => { surfaceRevision = 5; }, advanceFence: () => { surfaceRevision!++; }, startCalculator: (fromOperand = false, expressionDelay = 1) => { calculatorStep = fromOperand ? -1 : 0; delayedExpressionReads = fromOperand ? expressionDelay : 0; }, setNativeFocus: (value: boolean) => { nativeFocus = value; }, setTask: (taskId: string) => { activeTaskId = taskId; }, setFailure: (value: typeof failure) => { failure = value; }, setUnlabeled: () => { unlabeled = true; }, setObservedLabel: (value: string) => { observedLabel = value; },
     setCompleteStructure: () => { completeStructure = true; },
     showPopup: () => { ownedPopup = true; },
     setOwnerGoal: (goal: string) => { ownerGoal = goal; },
@@ -277,5 +290,25 @@ test("a clipboard-only action does not trigger a full structure read of the targ
     const kinds = f.calls.slice(before).map((call) => call.kind);
     assert.deepEqual(kinds, ["clipboard_read"], "only the clipboard operation reached the native host; no read_structure");
     assert.equal((result.result as { dispatchStatus?: string }).dispatchStatus, "dispatched");
+  } finally { f.close(); }
+});
+
+// T838, 2026-12-13: Codex wrote the clipboard, then Ctrl+V was refused as "revision-superseded". Its own clipboard write had
+// advanced the window's revision, and nothing told its observation.
+test("a paste right after the agent's own clipboard write is not refused as out of date, but another agent's change still is", async () => {
+  const f = await fixture({ numbered: true });
+  try {
+    f.startFence();
+    const { target } = await f.call("m9r_computer_observe", { target: "app-window", appWindowHandle, mode: "owner-preview" });
+    const base = { targetId: target.targetId, targetRevision: target.revision };
+    const write = (operationId: string) => f.call("m9r_computer_action", { action: { ...base, kind: "clipboard", mode: "write", text: "https://example.com/", confirmSharedClipboard: true, operationId } });
+    assert.equal((await write("clip-1")).result.dispatchStatus, "dispatched");
+    f.advanceFence();
+    assert.equal((await write("clip-2")).result.error?.code, "revision-superseded", "another agent changed the window in between");
+    const fresh = await f.call("m9r_computer_observe", { target: "app-window", appWindowHandle, mode: "owner-preview" });
+    Object.assign(base, { targetId: fresh.target.targetId, targetRevision: fresh.target.revision });
+    assert.equal((await write("clip-3")).result.dispatchStatus, "dispatched");
+    const paste = await f.call("m9r_computer_action", { action: { ...base, kind: "keys", keys: ["Ctrl+V"], operationId: "paste-1" } });
+    assert.equal(paste.result.dispatchStatus, "dispatched", JSON.stringify(paste.result));
   } finally { f.close(); }
 });

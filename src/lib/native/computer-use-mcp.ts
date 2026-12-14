@@ -2597,6 +2597,9 @@ export function registerComputerUseTools(server: McpServer, deps: ComputerUseMcp
       const capture = captureScope === "app" && !(changedAttachment && !response.ok) ? stageCapture(response) : undefined;
       const priorPopup = captureScope === "popup" ? stageCapture(response) : undefined;
       const responseMutationRevision = mutationRevisionOf(resultObject?.mutationRevision);
+      // A clipboard action returns no new look at the window because it changes nothing there, yet its delivery still advances the
+      // window's revision. The broker proved the revision before it matched this observation, so the observation keeps up with it.
+      if (action.kind === "clipboard" && response.ok && responseMutationRevision !== undefined) record.mutationRevision = responseMutationRevision;
       const outcome = recordOf(resultObject?.outcome);
       const stateVerification = recordOf(outcome?.stateVerification);
       const stateVerificationMismatch = stateVerification?.status === "mismatch";

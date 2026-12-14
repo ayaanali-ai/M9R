@@ -1744,3 +1744,52 @@ test("Section 6-3B: a complete UIA structure on a key press or typed text ships 
     assert.equal(await images({ kind: "press_key", key: "Enter", view: "app" }), 2, "no structure keeps the visual evidence");
   } finally { t.done(); }
 });
+
+// T836/T837, 2026-12-13: the owner asked Codex and Claude for one thing in one message. Codex stopped at 23:34:08 without
+// getting the answer, and Claude kept waiting in 30-second blocks, because nothing in its inbox said so.
+async function sharedOwnerRequest(t: Awaited<ReturnType<typeof setup>>) {
+  const assign = async (to: string, session: string, request: string) => {
+    const { task } = await t.store.addTask({ from: "you", to, goal: "Codex finds two numbers, Claude adds them", origin: "human_typed",
+      ownerRequestId: request, idempotencyKey: `${request}-${to}` });
+    await t.store.markDelivered([task.id], session);
+    return task;
+  };
+  return { claude: await assign("claude", "c1", "shared"), codex: await assign("codex", "x1", "shared"), assign };
+}
+
+test("teammate outcome: a waiting agent wakes the moment a teammate on the same owner request stops without the answer, once", async () => {
+  const t = await setup();
+  try {
+    const { codex } = await sharedOwnerRequest(t);
+    let stoppedAt = 0;
+    const stopped = new Promise((done) => setTimeout(done, 300)).then(async () => {
+      await t.call("m9r_result", { token: t.codex, taskId: codex.id, summary: "Chrome was blocked, no numbers.",
+        completion: { status: "incomplete", remainingWork: ["Read the two numbers"] } });
+      stoppedAt = Date.now();
+    });
+    const text = await t.call("m9r_inbox", { token: t.claude, waitSeconds: 6 });
+    const wokeAt = Date.now();
+    await stopped;
+    assert.match(text, /@codex/); assert.match(text, /Chrome was blocked, no numbers\./); assert.match(text, /Read the two numbers/);
+    assert.ok(wokeAt - stoppedAt < 400, `woke ${wokeAt - stoppedAt} ms after the teammate stopped`);
+    const again = Date.now();
+    const quiet = await t.call("m9r_inbox", { token: t.claude, waitSeconds: 6 });
+    assert.doesNotMatch(quiet, /Chrome was blocked/, "the same outcome is not shown twice");
+    assert.ok(Date.now() - again < 1_000, "nobody is left working on the request, so there is nothing to wait for");
+    assert.match(quiet, /no teammate/i);
+  } finally { t.done(); }
+});
+
+test("teammate outcome: a failed delivery wakes the waiting agent too, and other requests never do", async () => {
+  const t = await setup();
+  try {
+    const { codex, assign } = await sharedOwnerRequest(t);
+    const other = await assign("codex", "x1", "unrelated");
+    await t.call("m9r_result", { token: t.codex, taskId: other.id, summary: "Unrelated private answer." });
+    const waited = Date.now();
+    assert.doesNotMatch(await t.call("m9r_inbox", { token: t.claude, waitSeconds: 1 }), /Unrelated private answer/);
+    assert.ok(Date.now() - waited >= 900, "a teammate still working on this request keeps the wait open");
+    await t.store.setDelivery(codex.id, { state: "failed", attempts: 1, error: "provider could not start" });
+    assert.match(await t.call("m9r_inbox", { token: t.claude, waitSeconds: 6 }), /@codex[^\n]*provider could not start/);
+  } finally { t.done(); }
+});

@@ -635,6 +635,11 @@ const RESULT_CHARS = 400;
 const CONVERSATION_ITEMS = 30;
 
 /** Answers to tasks this agent sent, shown once at its next prompt or inbox recovery lookup. */
+/** Bounded teammate text that cannot imitate one of M9R's own bracketed headers. */
+export function quoteTaskText(text: string): string {
+  return neutralizeBracketHeaders(clip(text, RESULT_CHARS).text);
+}
+
 export function renderResultsInjection(tasks: readonly Task[], handle: string, options: { includeTaskIds?: boolean } = {}): { text: string; ids: string[] } {
   const normalizedHandle = normalizeHandle(handle);
   const ready = tasks.filter((t) => normalizeHandle(t.from) === normalizedHandle

@@ -3284,3 +3284,170 @@ test("a key sequence stops the moment the app opens a dialog, and never re-sends
   await assert.rejects(() => sequence([{ ok: false, error: "enumeration failed" }]), /no input was sent/);
   assert.deepEqual(sent(), []);
 }));
+
+// T837, 2026-12-13: Claude pressed eight Calculator keys while the owner moved the mouse. Each key sampled the owner's
+// pointer and forced it back afterwards, and Claude's own cursor stayed over the previous app.
+const pointerOps = (root: string) => nativeFixture(root).calls.map((call) => String(call.op))
+  .filter((op) => ["getCursorPosition", "restoreCursorPosition", "sendClick"].includes(op));
+const noPopups = { listOwnedPopups: { ok: true, windows: [] } };
+const agent = { handle: "claude", sessionId: "zero-steal" };
+
+test("zero steal: keyboard input never reads or moves the owner's mouse", async () => withRoot(async root => {
+  await registerStage(root);
+  setNativeFixture(root, { responses: { ...noPopups, getCursorPosition: { ok: true, position: { x: 7, y: 9 } }, restoreCursorPosition: { ok: true } } });
+  const driver = createCuaStageDriver({ stage: stageDependencies(root) });
+  const foreground = { confirmFocusForeground: true, deliveryMode: "owner-preview" as const };
+  await driver.pressKeys("stage", [["2"], ["Plus"], ["1"]], undefined, foreground);
+  await driver.pressKey("stage", "Enter", undefined, foreground);
+  await driver.hotkey("stage", ["Ctrl", "S"], undefined, foreground);
+  assert.equal(nativeFixture(root).calls.filter((call) => call.op === "sendKeyCombo").length, 5);
+  assert.deepEqual(pointerOps(root), []);
+  await driver.shutdown();
+}));
+
+test("zero steal: an unavoidable physical click tells Windows where it left the pointer, so a moving hand is never yanked back", async () => withRoot(async root => {
+  await registerStage(root);
+  setNativeFixture(root, { responses: { getCursorPosition: { ok: true, position: { x: 7, y: 9 } }, restoreCursorPosition: { ok: true } } });
+  const driver = createCuaStageDriver({ stage: stageDependencies(root) });
+  await driver.click("stage", 42, 24, undefined, { confirmFocusForeground: true });
+  const click = nativeFixture(root).calls.find((call) => call.op === "sendClick")!;
+  const restore = nativeFixture(root).calls.find((call) => call.op === "restoreCursorPosition")!;
+  assert.deepEqual({ x: restore.x, y: restore.y, expectedX: restore.expectedX, expectedY: restore.expectedY },
+    { x: 7, y: 9, expectedX: click.x, expectedY: click.y });
+  await driver.shutdown();
+}));
+
+test("zero steal: a control hosted by another process in the exact window, or one that only toggles or selects, is clicked without the mouse", async () => {
+  for (const control of [{ pid: 999, supportsInvoke: true }, { pid: 4321, supportsInvoke: false, supportsToggle: true },
+    { pid: 4321, supportsInvoke: false, supportsSelect: true }]) await withRoot(async root => {
+    await registerStage(root);
+    const base = { label: "Plus", windowId, windowPid: 4321, rect: { x: 130, y: 60, width: 30, height: 30 }, ...control };
+    setNativeFixture(root, { responses: { inspectPointControl: { ok: true, control: { ...base, invoked: false } },
+      invokePointControl: { ok: true, control: { ...base, invoked: true, mechanism: "invoke-pattern" } },
+      postClickToWindow: { ok: false, dispatchState: "not-dispatched", error: "the control belongs to another process" } } });
+    const driver = createCuaStageDriver({ stage: stageDependencies(root) });
+    await driver.click("stage", 42, 24);
+    assert.deepEqual(pointerOps(root), [], JSON.stringify(control));
+    assert.equal(nativeFixture(root).calls.filter((call) => call.op === "invokePointControl").length, 1);
+    await driver.shutdown();
+  });
+});
+
+test("zero steal: a control whose top-level window is a different one is never invoked as this window's", async () => withRoot(async root => {
+  await registerStage(root);
+  const control = { label: "Plus", pid: 999, supportsInvoke: true, windowId: "777", windowPid: 999, rect: { x: 130, y: 60, width: 30, height: 30 }, invoked: false };
+  setNativeFixture(root, { responses: { inspectPointControl: { ok: true, control } } });
+  const driver = createCuaStageDriver({ stage: stageDependencies(root) });
+  await driver.click("stage", 42, 24);
+  assert.equal(nativeFixture(root).calls.some((call) => call.op === "invokePointControl"), false);
+  await driver.shutdown();
+}));
+
+test("cursor sync: keys in an app glide the agent's cursor to that app's window before the first key lands", async () => withRoot(async root => {
+  await registerStage(root);
+  setNativeFixture(root, { responses: noPopups });
+  const events: string[] = []; const points: Array<{ x: number; y: number }> = [];
+  const stage = stageDependencies(root); const invoke = stage.invokeNative!;
+  const driver = createCuaStageDriver({
+    stage: { ...stage, invokeNative: async (request) => { if (request.op === "sendKeyCombo") events.push("key"); return invoke(request); } },
+    cursorOverlayHost: { ...testCursorOverlayHost(async (point) => { events.push("cursor"); points.push({ x: point.x, y: point.y }); return true; }),
+      pulse: async (_id: string, point?: { x: number; y: number }) => { if (point) { events.push("cursor"); points.push(point); } return Boolean(point); } } });
+  const foreground = { confirmFocusForeground: true, deliveryMode: "owner-preview" as const };
+  const sends = [() => driver.pressKeys("stage", [["2"], ["Plus"]], agent, foreground), () => driver.pressKey("stage", "Enter", agent, foreground),
+    () => driver.hotkey("stage", ["Ctrl", "S"], agent, foreground), () => driver.typeText("stage", "hi", agent, { deliveryMode: "owner-preview" })];
+  await driver.showAgentCursor("stage", agent);
+  for (const send of sends) {
+    events.length = 0; points.length = 0;
+    await send();
+    assert.equal(events[0], "cursor", `${sends.indexOf(send)}: ${events}`);
+    assert.deepEqual(points[0], { x: 200, y: 100 }, "the center of the 200x100 window at 100,50");
+  }
+  await driver.shutdown();
+}));
+
+test("cursor sync: Save As moves the agent's cursor to the filename field and then the Save button", async () => withRoot(async root => {
+  await registerStage(root);
+  const target = join(root, "cursor-sync.txt"); const popup = { pid: 4321, windowId: "1234" }; const points: Array<{ x: number; y: number }> = [];
+  setNativeFixture(root, {
+    windows: [{ pid: 4321, windowId: BigInt(windowId), title: "Editor", bounds: { x: 100, y: 50, width: 600, height: 400 } },
+      { pid: 4321, windowId: BigInt(popup.windowId), title: "Save As", bounds: { x: 300, y: 200, width: 600, height: 400 } }],
+    state: { elementsComplete: true, windowBounds: { x: 100, y: 50, width: 600, height: 400 }, elements: [
+      { role: "Edit", label: "File name", className: "Edit", automationId: "NameField", actions: ["set_value"], rect: { x: 320, y: 250, width: 220, height: 24 } },
+      { role: "Button", label: "&Save", className: "Button", automationId: "1", actions: ["invoke"], rect: { x: 500, y: 550, width: 80, height: 28 } }] },
+    responseSequences: { listOwnedPopups: [...Array(3).fill({ ok: true, windows: [popup] }), ...Array(3).fill({ ok: true, windows: [] })] } });
+  const stage = stageDependencies(root); const invoke = stage.invokeNative!;
+  const driver = createCuaStageDriver({ stage: { ...stage, invokeNative: async (request) => {
+    if (request.op === "invokeWindowElement" && request.action === "activate") writeFileSync(target, "x");
+    return invoke(request);
+  } }, cursorOverlayHost: testCursorOverlayHost(async (point) => { points.push({ x: point.x, y: point.y }); return true; }) });
+  await driver.showAgentCursor("stage", agent);
+  points.length = 0;
+  const result = await driver.saveAs("stage", target, { cursorIdentity: agent } as never);
+  assert.equal(result.saveAs?.persisted, true, JSON.stringify(result.outcome));
+  assert.deepEqual(points.slice(0, 2), [{ x: 430, y: 262 }, { x: 540, y: 564 }]);
+  await driver.shutdown();
+}));
+
+// T836/T838, 2026-12-13: after Ctrl+L the bounded read stopped before Chrome's tab strip. M9R took "tab not seen" as
+// "tab changed" and refused the address bar, although the same tab was selected all along.
+async function browserWithTruncatedReads(root: string, act: (kit: { driver: ReturnType<typeof createCuaStageDriver>; tabs: Array<Record<string, unknown>>;
+  fixture: NativeStageFixture; select: (index: number) => void; address: () => Promise<string>; keys: (combo: string[]) => Promise<string> }) => Promise<void>) {
+  await registerStage(root);
+  const tab = (id: number, selected: boolean) => ({ role: "tab item", label: `Page ${id}`, selected, runtimeId: [42, 10 + id], path: [1, id], depth: 2 });
+  const tabs: Array<Record<string, unknown>> = [tab(0, true), tab(1, false)];
+  const select = (index: number) => tabs.forEach((item, at) => { item.selected = at === index; });
+  setNativeFixture(root, { responses: { listOwnedPopups: { ok: true, windows: [] } }, state: { elementsComplete: true, elements: [
+    { role: "edit", label: "Address and search bar", actions: ["set_value"], runtimeId: [42, 1], path: [0], depth: 1 },
+    { role: "tab", label: "", runtimeId: [42, 2], path: [1], depth: 1 }, ...tabs] } });
+  const fixture = nativeFixture(root);
+  const stage = stageDependencies(root); const invoke = stage.invokeNative!;
+  const driver = createCuaStageDriver({ isBrowserWindow: () => true, stage: { ...stage, invokeNative: async (request) => {
+    const answer = await invoke(request);
+    if (request.op === "sendKeyCombo" && (request.keys as string[]).join("+") === "Ctrl+T") select(1);
+    const tree = answer.windowStructure;
+    if (!tree || request.root || request.maxDurationMs === undefined) return answer;
+    return { ...answer, windowStructure: { ...tree, status: "partial", truncated: true, elements: tree.elements.slice(0, 1) } };
+  } } });
+  const address = async () => (await driver.readStructure("stage")).elements.find((element) => element.role === "edit")!.ref;
+  const keys = async (combo: string[]) => {
+    const proof = await driver.pressKeys("stage", [combo], undefined, { confirmFocusForeground: true, deliveryMode: "owner-preview" });
+    return ("capture" in proof && proof.capture.structure?.elements.find((element) => element.role === "edit")?.ref) as string;
+  };
+  try { await act({ driver, tabs, fixture, select, address, keys }); } finally { await driver.shutdown(); }
+}
+const go = { expectedRole: "edit", expectedLabel: "Address and search bar", confirmFocusForeground: true, deliveryMode: "owner-preview" as const };
+const typed = (fixture: NativeStageFixture) => fixture.calls.filter((call) => call.op === "invokeWindowElement" && call.action === "setValue").length;
+
+test("Chrome tab: a field seen in a cut-off read is still usable while its tab stays selected", async () => withRoot((root) =>
+  browserWithTruncatedReads(root, async ({ driver, fixture, address, keys }) => {
+    await address();
+    await driver.enterElement("stage", await keys(["Ctrl", "L"]), "https://example.com/", undefined, go);
+    assert.equal(typed(fixture), 1);
+    await driver.click("stage", 42, 24);
+  })));
+
+test("Chrome tab: Ctrl+T then the address bar works in the tab it opened", async () => withRoot((root) =>
+  browserWithTruncatedReads(root, async ({ driver, fixture, address, keys }) => {
+    await address();
+    await driver.enterElement("stage", await keys(["Ctrl", "T"]), "https://example.com/", undefined, go);
+    assert.equal(typed(fixture), 1);
+  })));
+
+test("Chrome tab: a field seen in a cut-off read is refused once another tab is selected", async () => withRoot((root) =>
+  browserWithTruncatedReads(root, async ({ driver, fixture, address, keys, select }) => {
+    await address();
+    const ref = await keys(["Ctrl", "T"]);
+    select(0);
+    await assert.rejects(driver.enterElement("stage", ref, "https://example.com/", undefined, go), /neither the text nor Enter was sent/);
+    await assert.rejects(driver.click("stage", 42, 24), /selected browser tab changed/);
+    assert.equal(typed(fixture), 0);
+  })));
+
+test("Chrome tab: a click after a fresh look follows that look, not an older screenshot", async () => withRoot((root) =>
+  browserWithTruncatedReads(root, async ({ driver, fixture, select }) => {
+    await driver.capture("stage");
+    select(1);
+    await driver.readStructure("stage", undefined, true);
+    await driver.click("stage", 42, 24);
+    assert.ok(fixture.calls.some((call) => call.op === "postClickToWindow"));
+  })));

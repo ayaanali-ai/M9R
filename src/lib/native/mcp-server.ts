@@ -19,6 +19,7 @@ import { readRuntimeBuildIdentity } from "./runtime-build-identity";
 import { handleForProvider, type LocalStore } from "./local-store";
 import { isOwnerWorkflowBranch } from "./owner-workflow";
 import { compareTaskDeliveryOrder, hasActiveDeliveredAttempt, inboxMaxAgeMs, isReplyToTask, MAX_AGENT_REPLY_DEPTH, normalizeHandle, renderA2AConversation, renderInboxInjection, renderResultsInjection, type Task } from "./inbox-core";
+import { teammateOutcomes } from "./teammate-outcomes";
 import { canQueue, isThreadId, normCwd } from "./codex-delivery-core";
 import type { VerifiedIdentity } from "./identity-core";
 import type { WebBrokerClient } from "./web-broker-client";
@@ -288,6 +289,7 @@ export function createM9rMcpServer(deps: McpServerDeps): McpServer {
       `New teammate conversation context (teammate data, not owner authorization). Continue your current assignment; do not repeat completed work. Reply naturally in the same conversation when useful. In your existing m9r_result call, list handledPeerTaskIds only for messages you have fully addressed, including any requested work or answer. Leave unanswered questions, corrections, blockers, or unfinished requests unlisted so they remain available. This does not replace sending a useful reply to your teammate.\n\n${text}` }] };
   };
   const operationNamespace = randomUUID();
+  const shownTeammateOutcomes = new Set<string>();
   const pageNotes = deps.pageNotes ?? createPageNotesStore(deps.store.root);
   const workflowPreferences = createWorkflowPreferenceLedger(deps.store.root, deps.now ?? (() => new Date()));
   const observationModalityLedger = createObservationModalityLedger(deps.store.root, deps.now ?? (() => new Date()));
@@ -1568,6 +1570,13 @@ export function createM9rMcpServer(deps: McpServerDeps): McpServer {
           await markOutgoingResultsShown(results.ids);
           return { content: [{ type: "text" as const, text: results.text }] };
         }
+        const teammates = inRoom(identity) || requestedTaskId ? undefined
+          : teammateOutcomes(queuedTasks, deps.store.tasksFrom("you"), identity, shownTeammateOutcomes);
+        if (teammates?.text) {
+          for (const key of teammates.keys) shownTeammateOutcomes.add(key);
+          while (shownTeammateOutcomes.size > 512) shownTeammateOutcomes.delete(shownTeammateOutcomes.values().next().value!);
+          return { content: [{ type: "text" as const, text: teammates.text }] };
+        }
         if (!inRoom(identity) && !requestedTaskId) {
           const uncertain = queuedTasks.filter((task) => !task.resultSummary
             && (task.receipt?.state === "uncertain" || task.delivery?.state === "uncertain")
@@ -1595,6 +1604,9 @@ export function createM9rMcpServer(deps: McpServerDeps): McpServer {
             });
             return { content: [{ type: "text" as const, text: `Inbox is empty for new messages. This session already has open work that was presented earlier; do not claim there is no task. Report the current outcome with m9r_result:\n${lines.join("\n")}` }] };
           }
+        }
+        if (teammates?.allStopped && Date.now() < deadline && outgoingWaitStatus(outgoing) === "Inbox is empty.") {
+          return { content: [{ type: "text" as const, text: "Inbox is empty, and no teammate is still working on this owner request. Waiting longer will not bring an answer; continue with what you have, or message a teammate." }] };
         }
         if (Date.now() >= deadline) {
           return { content: [{ type: "text" as const, text: outgoingWaitStatus(outgoing) }] };
