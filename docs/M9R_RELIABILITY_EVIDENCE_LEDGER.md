@@ -138,3 +138,12 @@ For each accepted candidate, record the source commit, candidate ZIP SHA-256, bu
 - OpenCode: `opencode acp` running under the broker, state "Ready", its log shows `mcp connected server=m9r tools=34` at 19:53:30Z, no start failure in broker.log. The first start succeeded, so the retry path was not exercised live.
 - The pill heartbeat carries the notch width and scale the cursor spacing uses (360 px at 1.25).
 - Status: **installed-live-verified** for build identity, /health and the OpenCode connection. Task close after a handoff, cursor spacing, the glow and the idle float in a real multi-agent run are **pending-owner-live-run**.
+
+## Demo-final candidate build and live install receipt (2026-12-14)
+- Candidate `2026-12-14T22-18-13-319Z-2bb1de73`: sourceCommit `2bb1de73b9a10be9220449debe246cf5e7417b7c`, tag `release-20261214-demo-final`, sourceDirty false, runtime buildId `9b73321b7f27842faa5717e918786370629fbeae22d834d62b528908f07aa2f4`, ZIP SHA-256 `23a39a7021c6b35be08bb29d4aed36853986b74291fef2ad917ce6a5c02efc33`, pill SHA-256 `915b769bdde32d794de16b020330bdcf48460faecc967235b7a8d7a885f4bcb5`, native host SHA-256 `09525ab795c68559e156578d7c4dbead21dc4ee1f558fc125b10ab3ace66d8df`. First build attempt passed (exit 0, AC power).
+- Both Rust binaries were recompiled after `cargo clean --release -p` and match across cargo output, candidate runtime and `~/.m9r/bin`.
+- Installed via `install-m9r.ps1 -AllowLocalCandidate` (prompt answered y, exit 0) after stopping one `~/.m9r/bin` m9r-engine bridge. Last tool call before it: T865, 21:27:54Z.
+- Live `GET /health` at 22:28:31Z on port 47821: buildId exact match, `runtimeIdentity.status` verified, sourceDirty false, broker SHA-256 expected = actual. All four installed executables match the candidate. Broker priority Normal.
+- T865 was closed by the restart as unfinished (`failed`, "no live provider turn"), not as completed; its stranded receipt is now `uncertain`.
+- broker.log has one "pill startup failed" line at 22:27:53Z. The PowerShell process check failed, not the pill, which was running. Earlier installs logged the same line.
+- Status: **installed-live-verified** for build identity and /health. A live result after a database lock is **pending-owner-live-run**; it is covered by the regression tests only.

@@ -3,6 +3,7 @@
 Read this at the start of every session; update it before ending every session.
 
 ## Current state
+- 2026-12-14 demo-final build INSTALLED: `2bb1de73`, tag `release-20261214-demo-final`, buildId `9b73321b7f27842faa5717e918786370629fbeae22d834d62b528908f07aa2f4`, /health verified, sourceDirty false, broker Normal. Rollback tag `release-20261213-demo-polish` unchanged. Receipt in `docs/M9R_RELIABILITY_EVIDENCE_LEDGER.md`. Real multi-agent run on this build is pending the owner.
 - 2026-12-14 stranded-receipt fix, from the T865 run on `c17f8963`.
   - Root cause: `task-desktop-stage.ts:1562` (at `c17f8963`) assumed one failed receipt write could be left alone. Claude's Calculator press `t865b-sum-6` returned at 21:26:19, but another process held the database past the 400 ms lock wait, so its receipt stayed "running". `recordTaskResult` (`local-store.ts:4302`) refuses any result while a receipt is running, so all three results got 400, 80-97 s after the press. The Notepad write was not involved.
   - Now: `receipt-persistence.ts` retries settling or releasing a finished action's receipt until the lock clears. The caller waits up to 5 s; the write keeps going after that. Only lock refusals are retried, the action is never repeated, and the in-flight gate is unchanged. All stage sites and the bridge's own computer-action receipts use it. A broker restart already closes leftovers.
