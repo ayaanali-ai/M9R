@@ -3,6 +3,12 @@
 Read this at the start of every session; update it before ending every session.
 
 ## Current state
+- 2026-12-14 stranded-receipt fix, from the T865 run on `c17f8963`.
+  - Root cause: `task-desktop-stage.ts:1562` (at `c17f8963`) assumed one failed receipt write could be left alone. Claude's Calculator press `t865b-sum-6` returned at 21:26:19, but another process held the database past the 400 ms lock wait, so its receipt stayed "running". `recordTaskResult` (`local-store.ts:4302`) refuses any result while a receipt is running, so all three results got 400, 80-97 s after the press. The Notepad write was not involved.
+  - Now: `receipt-persistence.ts` retries settling or releasing a finished action's receipt until the lock clears. The caller waits up to 5 s; the write keeps going after that. Only lock refusals are retried, the action is never repeated, and the in-flight gate is unchanged. All stage sites and the bridge's own computer-action receipts use it. A broker restart already closes leftovers.
+  - Closing the task is what hides the cursor, so the cursor needed no change of its own.
+  - Not known: which process held the lock.
+  - Gates (AC power): tsc clean, lint:native 191 files/0, floating promises 1021 files/0, check:native 834 pass/0 fail/0 skip, check:full 3785 pass/0 fail/0 skip. No Rust changed, so the cargo tests were not rerun. Status: `dev-tested`.
 - 2026-12-14 demo-polish build INSTALLED: `c17f8963`, tag `release-20261213-demo-polish`, buildId `b96a8ef888a6815df256e82386a45797ba3cb1f1359be1f935b080b2cfe1da05`, /health verified, sourceDirty false, broker Normal. @opencode connected on the first start; no model turn run on it yet. Rollback tag `release-20261213-demo-ready` unchanged. Receipt in `docs/M9R_RELIABILITY_EVIDENCE_LEDGER.md`. Real multi-agent run on this build is pending the owner.
 - 2026-12-14 demo polish pass, from the T852-T856 run on `cc98bf42`.
   - T853: `mcp-server.ts` (`m9r_result`, ~1675 at `cc98bf42`) looked for the agent's own root task by `broadcastId`, which pill requests never carry; they share `ownerRequestId`. Codex was never reminded its task was open and could not close it from the teammate's final message. `linkedOwnerTask` (`teammate-delegation.ts`) now also matches `ownerRequestId`, and the delivery prompt names the open task and what was left. A teammate's result alone still never completes an owner task.

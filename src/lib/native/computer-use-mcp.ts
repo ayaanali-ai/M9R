@@ -24,6 +24,7 @@ import { preDispatchRetry, type ComputerUseRetry } from "./computer-use-recovery
 import { bindMcpTimingTask, currentMcpCallId, recordComputerUseLatency, recordMcpRefusal } from "./computer-use-latency";
 import { runComputerUseProgram } from "./computer-use-program";
 import { compactObservationPayload } from "./observation-payload";
+import { persistFinalReceipt } from "./receipt-persistence";
 import { buildNumberedList, createWindowNumbering, isNumberedRef, recallNumber, resolveNumberedActionRefs, type WindowNumbering } from "./observation-numbered-list";
 import { shouldDeliverActionImage } from "./stage-image-delivery";
 import { observedCommitPolicyError } from "./computer-use-policy";
@@ -2146,7 +2147,7 @@ export function registerComputerUseTools(server: McpServer, deps: ComputerUseMcp
 
   async function settleReceipt(input: ComputerOperationInput, state: "applied" | "uncertain"): Promise<StageOperationClaim> {
     try {
-      await deps.store.settleComputerOperation({ ...input, state });
+      await persistFinalReceipt(() => deps.store.settleComputerOperation({ ...input, state }));
       return deps.store.inspectComputerOperation(input) ?? { state: "in_progress" };
     } catch {
       // The running claim remains a replay barrier even when finalization itself fails.
@@ -2507,7 +2508,7 @@ export function registerComputerUseTools(server: McpServer, deps: ComputerUseMcp
     // A newer observation may arrive while the durable operation claim is
     // being acquired. Never dispatch against the record that lost that race.
     if (action.kind !== "observe" && (records.get(action.targetId) !== record || record.target.revision !== action.targetRevision)) {
-      if (receiptInput) { try { await deps.store.releaseComputerOperation(receiptInput); } catch { /* retain the replay barrier */ } }
+      if (receiptInput) { try { await persistFinalReceipt(() => deps.store.releaseComputerOperation(receiptInput)); } catch { /* retain the replay barrier */ } }
       return refreshStaleTarget(action, identity, record, authToken, timing,
         "The target changed while the action was being prepared; no input was sent.", "surface-mutation-revision");
     }
@@ -2572,7 +2573,7 @@ export function registerComputerUseTools(server: McpServer, deps: ComputerUseMcp
         // nothing to reconcile and no replay restriction is warranted. Only
         // an error from the RPC itself leaves a genuinely unknown outcome.
         if (error instanceof DesktopInputNotDispatchedError) {
-          if (receiptInput) { try { await deps.store.releaseComputerOperation(receiptInput); } catch { /* the running receipt still blocks replay */ } }
+          if (receiptInput) { try { await persistFinalReceipt(() => deps.store.releaseComputerOperation(receiptInput)); } catch { /* the running receipt still blocks replay */ } }
           return refusal(action, action.targetId, "not-dispatched", error.message);
         }
         const receipt = receiptInput ? await settleReceipt(receiptInput, "uncertain") : undefined;
@@ -2584,7 +2585,7 @@ export function registerComputerUseTools(server: McpServer, deps: ComputerUseMcp
       // fresh look at it. Take that look now and return it, instead of spending a provider turn asking.
       if (!response.ok && response.dispatchState === "not-dispatched" && response.gateCode === "mutation-revision") {
         if (receiptInput) {
-          try { await deps.store.releaseComputerOperation(receiptInput); } catch { /* the running receipt still blocks replay */ }
+          try { await persistFinalReceipt(() => deps.store.releaseComputerOperation(receiptInput)); } catch { /* the running receipt still blocks replay */ }
         }
         return refreshStaleTarget(action, identity, record, authToken, timing, response.error ?? "The target changed since it was observed.", "surface-mutation-revision");
       }
@@ -2660,7 +2661,7 @@ export function registerComputerUseTools(server: McpServer, deps: ComputerUseMcp
       if (receiptInput) {
         if (dispatchStatus === "not-dispatched") {
           try {
-            const released = await deps.store.releaseComputerOperation(receiptInput);
+            const released = await persistFinalReceipt(() => deps.store.releaseComputerOperation(receiptInput));
             if (!released) operationReceipt = deps.store.inspectComputerOperation(receiptInput) ?? { state: "in_progress" };
           } catch { operationReceipt = { state: "in_progress" }; }
         } else {

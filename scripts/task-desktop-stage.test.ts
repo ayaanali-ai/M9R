@@ -16,6 +16,8 @@ import type { createCuaStageDriver } from "../src/lib/native/cua-stage-driver";
 import type { StageApprovalRequest } from "../src/lib/native/web-broker-core";
 import { createMultiplayerDispatchFence } from "../src/lib/native/multiplayer-dispatch-fence";
 import { setOwnerWorkMode } from "../src/lib/native/owner-work-mode";
+import { applyAgentMcpStoreMutation } from "../src/lib/native/web-broker-server";
+import { DatabaseSync } from "node:sqlite";
 
 type TestVisibleWindow = { pid: number; windowId: string; title: string; width: number; height: number;
   appName?: string; processName?: string | null; className?: string; zOrder?: number; processPath?: string | null; appUserModelId?: string | null; minimized?: boolean;
@@ -128,10 +130,11 @@ async function fixture(control = false, resolveStageAppForTest?: (root: string, 
     resolveWindowIdentity?: (executable: string, appUserModelId?: string) => Promise<{ windowExecutablePath?: string; appUserModelId?: string } | undefined>;
     activateInstalledAppForTest?: (app: StageAppLaunchSpec) => Promise<number | undefined>;
     launchDiscoveryBudgetMsForTest?: number;
+    lockWaitMs?: number;
   }) {
   const root = mkdtempSync(join(tmpdir(), "m9r-task-stage-"));
   setOwnerWorkMode(root, "agents-free"); // legacy-path regression fixture; safe-default coverage is separate
-  const store = createLocalStore(root, { storageEngine });
+  const store = createLocalStore(root, { storageEngine, lockWaitMs: launchTestSeams?.lockWaitMs });
   const identity = await store.issueIdentity("codex", "codex", "session-one");
   const { task } = await store.addTask({ from: "you", to: "codex", goal: taskGoal, origin: "human_typed", idempotencyKey: "stage-one", targetSession: "session-one" });
   const desktopActions: Array<{ kind: string; x?: number; y?: number }> = [];
@@ -760,6 +763,48 @@ test("an agent's cursor retracts as soon as its own task ends, and a teammate's 
     assert.deepEqual(f.cursorEvents, ["show:session-one", "close:session-one"]);
   } finally { await f.service.close(); f.cleanup(); }
 });
+
+for (const [outcome, dispatch, receiptState] of [
+  ["applied", (): void => undefined, "applied"],
+  ["uncertain", () => { throw new Error("driver connection dropped"); }, "uncertain"],
+  ["not dispatched", () => { throw new DesktopInputNotDispatchedError("target moved", "target-identity"); }, undefined],
+] as const) {
+  test(`a locked database cannot strand an ${outcome} action's receipt and refuse the task's result`, async () => {
+    // Live T865: one Calculator press returned while another process held the database past the lock wait. Its
+    // receipt stayed "running", so every later result was refused with 400 and the cursor never left the screen.
+    const f = await fixture(true, undefined, undefined, false, undefined, undefined, undefined, undefined, "sqlite", { lockWaitMs: 20 });
+    const competing = new DatabaseSync(join(f.root, "state.db"));
+    let unlocked: Promise<void> | undefined;
+    const { moveDesktopCursor } = f.driver;
+    f.driver.moveDesktopCursor = async (...args) => {
+      competing.exec("BEGIN IMMEDIATE");
+      unlocked = new Promise((resolve) => setTimeout(() => { competing.exec("ROLLBACK"); resolve(); }, 400));
+      const moved = await moveDesktopCursor(...args);
+      dispatch();
+      return moved;
+    };
+    try {
+      await f.service.prepare(f.identity.token, f.task.id, "owner-preview");
+      await new Promise((resolve) => setImmediate(resolve));
+      await f.store.markDelivered([f.task.id], f.identity.sessionId);
+      const acted = await f.service.act(f.identity.token, f.task.id, { kind: "cursor", x: 8, y: 9 }, "owner-preview", "locked-receipt")
+        .catch((error: Error) => error) as { operationReceipt?: { status?: string } };
+      assert.ok(unlocked, "the action must reach the driver");
+      await unlocked;
+      const receipts = () => (JSON.parse((competing.prepare("SELECT value FROM kv").get() as { value: string }).value) as
+        { stageOperations: Array<{ state: string }> }).stageOperations.map((operation) => operation.state);
+      const result = await applyAgentMcpStoreMutation(f.store, { action: "result", token: f.identity.token, taskId: f.task.id,
+        summary: "Verdict written.", completion: { status: "completed" } });
+      assert.equal(result.status, 200, JSON.stringify(result.body));
+      assert.deepEqual(receipts(), receiptState ? [receiptState] : []);
+      if (outcome === "applied") assert.equal(acted.operationReceipt?.status, "applied");
+      else assert.ok(acted instanceof Error);
+      assert.equal(f.store.getTask(f.task.id)?.receipt?.state, "completed");
+      await new Promise((resolve) => setTimeout(resolve, 700));
+      assert.deepEqual(f.cursorEvents, ["show:session-one", "close:session-one"]);
+    } finally { await unlocked; competing.close(); await f.service.close(); f.cleanup(); }
+  });
+}
 
 test("state file replacement retries transient Windows sharing errors, but surfaces persistent failures", () => {
   let calls = 0;

@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { z } from "zod";
+import { DatabaseSync } from "node:sqlite";
 import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { computerUseActionWireSchema, registerComputerUseTools } from "../src/lib/native/computer-use-mcp";
@@ -15,10 +16,10 @@ type Reply = { structuredContent: Json; content: Array<{ type: string; text?: st
 const appWindowHandle = "10c9f8a7-b654-4321-89ab-000000000001";
 const PNG = "data:image/png;base64,eA==";
 
-async function harness(state: { elements: Json[]; postStatus?: "complete" | "partial"; postImage?: boolean; outcome?: Json; capture?: Json; batch?: Json; onAction?: (action: Json) => void }) {
+async function harness(state: { elements: Json[]; postStatus?: "complete" | "partial"; postImage?: boolean; outcome?: Json; capture?: Json; batch?: Json; lockWaitMs?: number; onAction?: (action: Json, root: string) => void }) {
   const temp = resolve(".test-tmp"); mkdirSync(temp, { recursive: true });
   const root = mkdtempSync(join(temp, "execution-accuracy-"));
-  const store = createLocalStore(root);
+  const store = createLocalStore(root, { lockWaitMs: state.lockWaitMs });
   const token = (await store.issueIdentity("codex", "codex", "execution-accuracy")).token;
   const identity = store.verifyIdentity(token)!;
   const handlers = new Map<string, (input: Json) => Promise<Reply>>();
@@ -33,7 +34,7 @@ async function harness(state: { elements: Json[]; postStatus?: "complete" | "par
       const action = input as Json;
       sent.push(action);
       if (action.kind === "read_structure") return { ok: true, result: structure("complete") };
-      state.onAction?.(action);
+      state.onAction?.(action, root);
       const status = state.postStatus ?? "complete";
       const pixels = state.postImage ?? status === "partial";
       return { ok: true, result: { capture: state.capture ?? { dataUrl: pixels ? PNG : "", width: pixels ? 800 : 0, height: pixels ? 600 : 0, capturedAt: new Date().toISOString(), structure: structure(status) },
@@ -112,6 +113,23 @@ test("a post-action refresh that really fails names its cause in the tool error 
     assert.match(result(reply).error!.message, /invalid capture dimensions/);
     assert.ok(f.timings.some((event) => event.status === "error" && /invalid capture dimensions/.test(event.detail ?? "")), JSON.stringify(f.timings));
   } finally { f.close(); }
+});
+
+test("a database lock that outlasts one write cannot leave a finished computer action's own receipt running", async () => {
+  // The computer-use bridge keeps a second receipt for each action, and it blocks the task's result the same way (live T865).
+  let competing: DatabaseSync | undefined; let unlocked: Promise<void> | undefined;
+  const f = await harness({ elements: [field()], lockWaitMs: 20, onAction: (_action, root) => {
+    competing = new DatabaseSync(join(root, "state.db")); competing.exec("BEGIN IMMEDIATE");
+    unlocked = new Promise((done) => setTimeout(() => { competing!.exec("ROLLBACK"); done(); }, 300));
+  } });
+  try {
+    const seen = await f.observe();
+    const reply = await f.act({ kind: "key", key: "Escape", operationId: "locked-receipt", targetId: seen.targetId, targetRevision: seen.revision });
+    await unlocked;
+    assert.equal(result(reply).dispatchStatus, "dispatched", JSON.stringify(result(reply).error));
+    const saved = JSON.parse((competing!.prepare("SELECT value FROM kv").get() as { value: string }).value) as { computerOperations: Array<{ state: string }> };
+    assert.deepEqual(saved.computerOperations.map((operation) => operation.state), ["applied"]);
+  } finally { await unlocked; competing?.close(); f.close(); }
 });
 
 test("a set-value the native host read back as exact is reported verified, not unverified", async () => {

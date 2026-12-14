@@ -11,6 +11,7 @@ import { renameStateFile } from "./atomic-file";
 import { isAgentContext } from "./approval-core";
 import { isTaskLifecycleActive, normalizeHandle, type StageTimingPhase } from "./inbox-core";
 import type { LocalStore } from "./local-store";
+import { persistFinalReceipt } from "./receipt-persistence";
 import { createWindowsDesktopStageManager, type WindowsStageDependencies } from "./windows-desktop-stage";
 import { createCuaStageDriver, type CuaAgentCursorIdentity } from "./cua-stage-driver";
 import { parseTaskStageAction, runTaskStageAction, stageClickNeedsApproval } from "./task-stage-actions";
@@ -1318,14 +1319,14 @@ export function createTaskDesktopStageService(input: {
         if (mutating) {
           const priorDesktopEpoch = observedDesktopEpoch.get(name);
           if (fenceTarget.kind === "desktop-window" && priorDesktopEpoch !== undefined && priorDesktopEpoch !== desktopEpoch) {
-            if (receiptInput) await input.store.releaseStageOperation(receiptInput);
+            if (receiptInput) await persistFinalReceipt(() => input.store.releaseStageOperation(receiptInput));
             throw new DesktopInputNotDispatchedError("Shared desktop input changed since this app observation. Observe the exact app again before sending input.", "mutation-revision");
           }
           const observedRegions = observedRegionRevisions.get(name);
           const expectedRegionRevision = mutationRegionId && observedRegions?.surfaceId === fenceTarget.surfaceId
             ? observedRegions.regions.get(mutationRegionId) : undefined;
           if (mutationRegionId && expectedRegionRevision === undefined) {
-            if (receiptInput) await input.store.releaseStageOperation(receiptInput);
+            if (receiptInput) await persistFinalReceipt(() => input.store.releaseStageOperation(receiptInput));
             throw new DesktopInputNotDispatchedError("Read the app structure before independently changing this control; no input was sent.", "mutation-revision");
           }
           const observedRevision = expectedMutationRevision ?? observedSurfaceRevisions.get(name)?.get(fenceTarget.surfaceId)
@@ -1361,7 +1362,7 @@ export function createTaskDesktopStageService(input: {
           });
           if (!begun.ok) {
             // A typed pre-dispatch refusal may release the stage claim: no input reached the OS.
-            if (receiptInput) await input.store.releaseStageOperation(receiptInput);
+            if (receiptInput) await persistFinalReceipt(() => input.store.releaseStageOperation(receiptInput));
             throw new DesktopInputNotDispatchedError(
               begun.error,
               begun.code === "stale-revision" || begun.code === "surface-unresolved" || begun.code === "already-claimed" ? "mutation-revision"
@@ -1374,7 +1375,7 @@ export function createTaskDesktopStageService(input: {
             // A still-claimed duplicate is another in-flight call for this exact
             // operation; leave its durable stage claim in place. Only a terminal
             // duplicate is safe to release, because no input is in flight then.
-            if (receiptInput && begun.receipt.status !== "claimed") await input.store.releaseStageOperation(receiptInput);
+            if (receiptInput && begun.receipt.status !== "claimed") await persistFinalReceipt(() => input.store.releaseStageOperation(receiptInput));
             throw new DesktopInputNotDispatchedError(
               `This operation already has a ${begun.receipt.status} mutation receipt; it will not be replayed automatically.`,
               "dispatch-gate",
@@ -1536,14 +1537,14 @@ export function createTaskDesktopStageService(input: {
           // This typed gate proves the OS input driver was never called. Remove
           // the claim so the exact same operation ID can retry after the gate is fixed.
           await fenceTransaction?.release(error.message);
-          if (receiptInput) await input.store.releaseStageOperation(receiptInput);
+          if (receiptInput) await persistFinalReceipt(() => input.store.releaseStageOperation(receiptInput));
           throw error;
         }
         const detail = error instanceof Error ? error.message : String(error);
         const aborted = await fenceTransaction?.abort(detail, { status: "uncertain" });
         if (aborted) mutationRevision = aborted.surfaceRevision;
         if (receiptInput) {
-          try { await input.store.settleStageOperation({ ...receiptInput, state: "uncertain" }); } catch { /* the durable running claim still blocks a replay */ }
+          try { await persistFinalReceipt(() => input.store.settleStageOperation({ ...receiptInput, state: "uncertain" })); } catch { /* the durable running claim still blocks a replay */ }
           throw new Error(`The desktop input outcome is uncertain; the operation will not be replayed automatically. Capture the stage before issuing a new action. ${detail}`, { cause: error });
         }
         throw error;
@@ -1559,7 +1560,7 @@ export function createTaskDesktopStageService(input: {
         : value;
       if (!receiptInput) return withMutationRevision(withApprovalGate(result));
       try {
-        const settled = await timedOperationStore(taskId, operationId, "settle", () => input.store.settleStageOperation({ ...receiptInput, state: "applied" }));
+        const settled = await timedOperationStore(taskId, operationId, "settle", () => persistFinalReceipt(() => input.store.settleStageOperation({ ...receiptInput, state: "applied" })));
         return settled
           ? { ...(withApprovalGate(result) && typeof withApprovalGate(result) === "object" ? withApprovalGate(result) as Record<string, unknown> : { result: withApprovalGate(result) }), operationReceipt: { operationId, status: "applied", driverReturned: true }, actionExecuted: true, ...(mutationRevision === undefined ? {} : { mutationRevision }) }
           : { ...(withApprovalGate(result) && typeof withApprovalGate(result) === "object" ? withApprovalGate(result) as Record<string, unknown> : { result: withApprovalGate(result) }), operationReceipt: { operationId, status: "uncertain", driverReturned: true }, actionExecuted: true, ...(mutationRevision === undefined ? {} : { mutationRevision }),
@@ -1705,7 +1706,7 @@ export function createTaskDesktopStageService(input: {
         const appWindowHandle = result.name ? issueAppWindowHandle(result.name, identity, mode, operationId ? { taskId, operationId } : undefined) : undefined;
         result = { ...result, mode, ...(appWindowHandle ? { appWindowHandle } : {}) };
         if (!receiptInput) return result;
-        const settled = await timedOperationStore(taskId, operationId, "settle", () => input.store.settleStageOperation({ ...receiptInput, state: "applied" }));
+        const settled = await timedOperationStore(taskId, operationId, "settle", () => persistFinalReceipt(() => input.store.settleStageOperation({ ...receiptInput, state: "applied" })));
         return settled
           ? { ...result, operationReceipt: { operationId, status: "applied", driverReturned: true }, actionExecuted: true }
           : { ...result, operationReceipt: { operationId, status: "uncertain", driverReturned: true }, actionExecuted: true,
@@ -2149,10 +2150,10 @@ export function createTaskDesktopStageService(input: {
       } catch (error) {
         if (receiptInput) {
           if (error instanceof DesktopInputNotDispatchedError && !launchAttempted) {
-            await input.store.releaseStageOperation(receiptInput);
+            await persistFinalReceipt(() => input.store.releaseStageOperation(receiptInput));
             throw error;
           }
-          try { await input.store.settleStageOperation({ ...receiptInput, state: "uncertain" }); } catch { /* preserve the running receipt to block replay */ }
+          try { await persistFinalReceipt(() => input.store.settleStageOperation({ ...receiptInput, state: "uncertain" })); } catch { /* preserve the running receipt to block replay */ }
           const detail = error instanceof Error ? error.message : String(error);
           throw new Error(`The desktop launch outcome is uncertain; inspect the stage before issuing another launch. ${detail}`, { cause: error });
         }

@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import { createLocalStore, rmSync } from "./test-store-cleanup";
+import { persistFinalReceipt } from "../src/lib/native/receipt-persistence";
 
 test("stage operation claims and final receipts survive LocalStore recreation and reject id reuse", async () => {
   const root = mkdtempSync(join(tmpdir(), "m9r-stage-operation-receipt-"));
@@ -23,6 +24,24 @@ test("stage operation claims and final receipts survive LocalStore recreation an
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
+});
+
+test("a final receipt outlives a lock longer than its caller waits, and only a lock refusal is retried", async () => {
+  const busy = () => Object.assign(new Error("database is locked"), { errcode: 5 });
+  let writes = 0;
+  let landed = () => {};
+  const saved = new Promise<void>((resolve) => { landed = resolve; });
+  await assert.rejects(persistFinalReceipt(async () => {
+    writes += 1;
+    if (writes < 4) throw busy();
+    landed();
+  }, 30), /database is locked/);
+  await saved;
+  assert.equal(writes, 4);
+
+  let refused = 0;
+  await assert.rejects(persistFinalReceipt(async () => { refused += 1; throw new Error("store is closed"); }), /store is closed/);
+  assert.equal(refused, 1);
 });
 
 test("an interrupted stage operation remains uncertain and cannot be reclaimed", async () => {
