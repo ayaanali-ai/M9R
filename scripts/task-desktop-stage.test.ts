@@ -48,6 +48,12 @@ test("coordinationRootKey keys shared A2A work by lineage, not by each hop's own
   assert.equal(coordinationRootKey(conversationLinkedTask), "bcast-2",
     "an explicit owner broadcast remains the root even after conversation metadata is added");
 
+  // Live T882/T883: one owner message to two agents makes two root tasks that share only the request ID.
+  const roots = [{ id: "T882", ownerRequestId: "pill-1", logicalContext: { workId: "T882" } }, { id: "T883", ownerRequestId: "pill-1", logicalContext: { workId: "T883" } },
+    { id: "T887", parentTaskId: "T882", ownerRequestId: "pill-1" }, { id: "T889", ownerRequestId: "pill-2" }];
+  const root = (index: number) => coordinationRootKey(roots[index]!, (id) => roots.find((task) => task.id === id));
+  assert.deepEqual([root(0), root(1), root(2), root(3)], ["pill-1", "pill-1", "pill-1", "pill-2"]);
+
   const soloTask = { id: "T6" };
   assert.equal(coordinationRootKey(soloTask), "T6",
     "a task with no lineage falls back to its own id, isolating it exactly like before");
@@ -87,6 +93,63 @@ test("a pre-existing exact-identity window claimed by another stage is refused w
     assert.deepEqual(f.presentedWindows, [{ pid: 6200, windowId: "7722" }]);
   } finally { await f.service.close(); f.cleanup(); }
 });
+
+/** Live T882/T883, 2026-12-14: one owner message to @claude and @codex became two tasks over one Song Maker window. */
+async function sharedWindowPair(sameRequest: boolean) {
+  const f = await fixture(true, () => ({ executable: "songs.exe", args: [] }), () => ({ handles: ["codex", "claude"], controlHandles: ["codex", "claude"] }), true);
+  f.setVisibleWindows([{ pid: 123, windowId: "456", title: "Song Maker", width: 640, height: 480, processName: "songs.exe" }]);
+  const agent = async (handle: "codex" | "claude") => {
+    const session = `${handle}-shared`;
+    const identity = await f.store.issueIdentity(handle, handle, session);
+    const task = (await f.store.addTask({ from: "you", to: handle, goal: "Build a beat together", origin: "human_typed", targetSession: session,
+      idempotencyKey: `shared-${handle}`, ownerRequestId: sameRequest ? "pill-one-message" : `pill-${handle}` })).task;
+    const stage = await f.service.launch(identity.token, task.id, "songs", "owner-preview", undefined, { selectExisting: true });
+    return { session, act: (action: unknown, operationId?: string) =>
+      f.service.act(identity.token, task.id, action, undefined, operationId, undefined, undefined, stage.appWindowHandle) };
+  };
+  return { f, codex: await agent("codex"), claude: await agent("claude") };
+}
+
+for (const sameRequest of [true, false]) {
+  test(`two agents ${sameRequest ? "from one owner message" : "on separate requests"} click and observe one window at the same time, and typing waits for both`, async () => {
+    const { f, codex, claude } = await sharedWindowPair(sameRequest);
+    const running = new Set<string>(); const log: string[] = [];
+    let release = () => {}; const held = new Promise<void>((resolve) => { release = resolve; });
+    let overlapped = () => {}; const bothClicking = new Promise<void>((resolve) => { overlapped = resolve; });
+    const proof = { capture: await f.driver.capture("", undefined), outcome: { status: "unverified" as const } };
+    Object.assign(f.driver, {
+      click: async (_name: string, _x: number, _y: number, identity: { sessionId: string }) => {
+        running.add(identity.sessionId); log.push(`click:${identity.sessionId}`);
+        if (running.size === 2) overlapped();
+        await held; running.delete(identity.sessionId); return proof;
+      },
+      typeText: async () => { assert.equal(running.size, 0, "text never interleaves with a peer's click"); log.push("type"); return proof; },
+      describeTarget: async () => undefined,
+    });
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      await Promise.all([codex.act({ kind: "capture", view: "app" }), claude.act({ kind: "capture", view: "app" })]);
+      const clicks = Promise.all([codex.act({ kind: "click", view: "app", x: 10, y: 400 }, "kick"), claude.act({ kind: "click", view: "app", x: 10, y: 20 }, "chord")]);
+      clicks.catch(() => undefined);
+      await Promise.race([Promise.race([bothClicking, clicks]), new Promise((_, reject) => { timer = setTimeout(() => reject(new Error("One agent's click waited behind the other's.")), 3_000); })]);
+      assert.equal(running.size, 2, "both clicks are in progress together");
+      const typed = codex.act({ kind: "type", view: "app", text: "90" }, "tempo").catch((error: Error) => error);
+      await new Promise((resolve) => setTimeout(resolve, 60));
+      assert.equal(log.includes("type"), false, "typing waits while a peer is clicking in the window");
+      release(); await clicks;
+      // The peer's click changed the window after Codex last looked, so typing still needs a fresh look.
+      assert.match(String(await typed), sameRequest ? /stale/ : /already claimed/);
+      // A peer's click never makes this agent's next click stale.
+      await Promise.all([codex.act({ kind: "click", view: "app", x: 30, y: 400 }, "snare"), claude.act({ kind: "click", view: "app", x: 30, y: 20 }, "chord-two")]);
+      await codex.act({ kind: "capture", view: "app" });
+      const retyped = codex.act({ kind: "type", view: "app", text: "90" }, "tempo-two");
+      if (!sameRequest) { await assert.rejects(retyped, /already claimed/); return; }
+      await retyped; assert.equal(log.at(-1), "type");
+      // Typing did change the window under Claude: its next click must look again first.
+      await assert.rejects(claude.act({ kind: "click", view: "app", x: 50, y: 20 }, "chord-three"), /stale/);
+    } finally { clearTimeout(timer); release(); await f.service.close(); f.cleanup(); }
+  });
+}
 
 test("a teammate's note cannot authorize desktop work, while an ordinary teammate request still can", async () => {
   const f = await fixture(true);
@@ -1001,7 +1064,12 @@ test("a handoff and its plain result can join the owner's exact window across se
     const unrelatedIdentity = await f.store.issueIdentity("codex", "codex", "unrelated-session");
     const unrelated = (await f.store.addTask({ from: "you", to: "codex", goal: "Unrelated work",
       origin: "human_typed", targetSession: "unrelated-session", idempotencyKey: "unrelated-window-work" })).task;
-    await assert.rejects(f.service.launch(unrelatedIdentity.token, unrelated.id, "chrome"), /claimed/);
+    // Unrelated work may look at and click the shared window, but typing in it stays with the request that holds it.
+    const joined = await f.service.launch(unrelatedIdentity.token, unrelated.id, "chrome");
+    const unrelatedAct = (action: unknown) => f.service.act(unrelatedIdentity.token, unrelated.id, action, "owner-preview", undefined, undefined, undefined, joined.appWindowHandle);
+    await unrelatedAct({ kind: "capture", view: "app" });
+    for (const action of [{ kind: "type", view: "app", text: "x" }, { kind: "hotkey", view: "app", keys: ["Ctrl", "W"] },
+      { kind: "click", view: "app", x: 1, y: 1, confirmFocusForeground: true }]) await assert.rejects(unrelatedAct(action), /already claimed/);
   } finally { f.cleanup(); }
 });
 

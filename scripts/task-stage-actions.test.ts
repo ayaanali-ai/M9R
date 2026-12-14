@@ -340,6 +340,26 @@ test("T834: operator names and every printable symbol are keys, with one canonic
     { kind: "press_keys", view: "app", keys: [["1"], ["+"], ["2"], ["+"], ["/"]] });
 });
 
+test("batched clicks are bounded, app-only and never foreground, and report exactly where they stopped", async () => {
+  const points = [{ x: 1, y: 2 }, { x: 3, y: 4 }];
+  const action = { kind: "click_points", view: "app", points, intervalMs: 120 };
+  assert.deepEqual(parseTaskStageAction(action), action);
+  for (const bad of [{ points: [] }, { points: Array.from({ length: 65 }, () => points[0]) }, { points: [{ x: 1 }] }, { points: [{ x: 1, y: 2, button: "right" }] },
+    { points: [{ x: -1, y: 2 }] }, { points: [null] }, { intervalMs: 10 }, { intervalMs: 1_000, points: Array.from({ length: 21 }, () => points[0]) },
+    { confirmFocusForeground: true }]) assert.throws(() => parseTaskStageAction({ ...action, ...bad }), /Batched clicks/, JSON.stringify(bad));
+  for (const view of ["desktop", "popup", undefined]) assert.throws(() => parseTaskStageAction({ ...action, view }));
+  const held: unknown[] = [];
+  const driver = { clickPoints: async (_name: string, _points: unknown, _identity: unknown, options: { needsApproval: (target: object) => unknown }) => {
+    held.push(options.needsApproval({ label: "Pay now" }), options.needsApproval({ label: "Strings" }));
+    return { capture: {}, outcome: { status: "unverified" }, completed: 1, stopped: "A new dialog opened." };
+  } } as never;
+  for (const mode of ["owner-preview", "background"] as const) {
+    const result = await runTaskStageAction(driver, "preview", parseTaskStageAction(action), { handle: "codex", sessionId: "s" }, mode) as { batchOutcome: unknown };
+    assert.deepEqual(result.batchOutcome, { status: "partial", completedSteps: 1, totalSteps: 2, stoppedAt: "point", message: "A new dialog opened." });
+  }
+  assert.deepEqual(held, ["Pay now", undefined, "Pay now", undefined], "the money check applies to every point");
+});
+
 test("a key sequence is bounded, refuses activation keys at the broker too, and reports exactly where it stopped", async () => {
   assert.deepEqual(parseTaskStageAction({ kind: "press_keys", view: "app", keys: [["ctrl", "a"], ["delete"]] }), { kind: "press_keys", view: "app", keys: [["Ctrl", "a"], ["Delete"]] });
   for (const keys of [[], [["Tab"], ["Enter"]], [["space"]], [["Ctrl", "Return"]], Array.from({ length: 9 }, () => ["1"]), ["1"], [["nonsense"]]]) {

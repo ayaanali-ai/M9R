@@ -6,6 +6,7 @@ import { StageInputNotDispatchedError } from "./stage-errors";
 import { classifyWebActionRisk } from "./risk-core";
 import { isActivationKey } from "./computer-use-contract";
 import { canonicalKeyName, isKeyName } from "./key-names";
+import { validClickPoints } from "./shared-window-input";
 import { resolveSaveAsTarget } from "./stage-save-as";
 import { appendFileSync } from "node:fs";
 import { homedir } from "node:os";
@@ -35,6 +36,7 @@ type TaskStageActionBody =
   | { kind: "window_state"; view: "app"; state: "minimized" | "maximized" | "restored" }
   | { kind: "click" | "cursor"; x: number; y: number; confirmFocusForeground?: boolean }
   | { kind: "double_click" | "middle_click" | "right_click"; x: number; y: number; confirmFocusForeground?: boolean }
+  | { kind: "click_points"; points: Array<{ x: number; y: number }>; intervalMs?: number }
   | { kind: "type"; text: string; mode?: "insert" | "replace"; x?: number; y?: number; expectedRole?: string; expectedLabel?: string; confirmFocusForeground?: boolean }
   | { kind: "type_then_enter"; text: string; ref?: string; expectedRole?: string; expectedLabel?: string; confirmFocusForeground?: boolean }
   | { kind: "scroll"; x?: number; y?: number; direction: "up" | "down"; amount?: number; confirmFocusForeground?: boolean }
@@ -85,6 +87,8 @@ export function taskStageActionDeliveryProfile(action: TaskStageAction): TaskSta
       return { capabilities: ["input.text.replace"], backgroundSafe: true };
     case "click_element":
       return { capabilities: ["input.click.element"], backgroundSafe: true };
+    case "click_points":
+      return { capabilities: ["input.click.points"], backgroundSafe: true };
     case "scroll_element":
       return { capabilities: ["input.scroll.element"], backgroundSafe: true };
     case "invoke_menu":
@@ -116,7 +120,7 @@ export function taskStageActionDeliveryProfile(action: TaskStageAction): TaskSta
 export function parseTaskStageAction(value: unknown): TaskStageAction {
   if (!value || typeof value !== "object" || Array.isArray(value)) throw new Error("Invalid stage action.");
   const action = value as Record<string, unknown>;
-  const fields: Record<string, string[]> = { capture: [], stop: [], read_structure: ["preferStructureOnly", "preservePopupEvidence"], inspect_subtree: ["ref", "limit"], window_status: [], click: ["x", "y"], double_click: ["x", "y"], middle_click: ["x", "y"], right_click: ["x", "y"], cursor: ["x", "y"],
+  const fields: Record<string, string[]> = { capture: [], stop: [], read_structure: ["preferStructureOnly", "preservePopupEvidence"], inspect_subtree: ["ref", "limit"], window_status: [], click: ["x", "y"], double_click: ["x", "y"], middle_click: ["x", "y"], right_click: ["x", "y"], click_points: ["points", "intervalMs"], cursor: ["x", "y"],
     type: ["text", "mode", "x", "y", "expectedRole", "expectedLabel"], type_then_enter: ["text", "ref", "expectedRole", "expectedLabel"], scroll: ["x", "y", "direction", "amount"], drag: ["fromX", "fromY", "toX", "toY", "durationMs"], press_key: ["key"], press_keys: ["keys"], hotkey: ["keys"],
     // snapshotId rides along on every ref-based kind below, accepted and ignored: these refs are
     // already re-resolved by stable identity, not by snapshot generation (see mcp-server.ts's
@@ -144,7 +148,7 @@ export function parseTaskStageAction(value: unknown): TaskStageAction {
       : action.kind === "drag" ? ["fromX", "fromY", "toX", "toY"]
       : action.kind === "clipboard_read" ? ["includeText"] : action.kind === "clipboard_write" ? ["confirmSharedClipboard"] : action.kind === "click_element" ? ["ref"]
         : action.kind === "replace_element" || action.kind === "append_element" ? ["ref", "text"] : action.kind === "scroll_element" ? ["ref", "direction"]
-          : action.kind === "read_value" ? ["ref"] : allowedFields;
+          : action.kind === "read_value" ? ["ref"] : action.kind === "click_points" ? ["points"] : allowedFields;
   const commonOptionalFields = ["view", "confirmFocusForeground", "visualFrameId", "observationParent", "observationReason"];
   if (Object.keys(action).some((key) => key !== "kind" && !commonOptionalFields.includes(key) && !allowedFields.includes(key))
     || requiredFields.some((key) => !Object.hasOwn(action, key))) throw new Error("Invalid stage action fields.");
@@ -155,7 +159,7 @@ export function parseTaskStageAction(value: unknown): TaskStageAction {
   }
   if (action.visualFrameId !== undefined && (typeof action.visualFrameId !== "string"
     || !/^[A-Za-z0-9._:-]{1,128}$/.test(action.visualFrameId)
-    || (!["click", "double_click", "middle_click", "right_click", "drag", "scroll", "scroll_delta", "type"].includes(action.kind)
+    || (!["click", "click_points", "double_click", "middle_click", "right_click", "drag", "scroll", "scroll_delta", "type"].includes(action.kind)
       && !(action.view === "popup" && ["press_key", "hotkey"].includes(action.kind))))) {
     throw new Error("A visual frame ID requires a coordinate action or direct input in an observed owned popup.");
   }
@@ -175,7 +179,10 @@ export function parseTaskStageAction(value: unknown): TaskStageAction {
     throw new Error("Subtree inspection requires one exact app reference and a limit from 1 to 100.");
   }
   if (action.kind === "window_state" && (action.view !== "app" || !["minimized", "maximized", "restored"].includes(String(action.state)))) throw new Error("Invalid exact-app window state.");
-  if (["click_element", "scroll_element", "read_value", "replace_element", "append_element", "type_then_enter", "press_keys", "window_frame", "snap", "window_status", "focus", "invoke_menu", "clipboard_read", "clipboard_write", "save_as"].includes(action.kind)
+  if (action.kind === "click_points" && (!validClickPoints(action.points, action.intervalMs) || action.confirmFocusForeground !== undefined)) {
+    throw new Error("Batched clicks need 1–64 {x, y} points, an interval of 50–1000 ms and at most 20 seconds in total, and never take the foreground.");
+  }
+  if (["click_element", "click_points", "scroll_element", "read_value", "replace_element", "append_element", "type_then_enter", "press_keys", "window_frame", "snap", "window_status", "focus", "invoke_menu", "clipboard_read", "clipboard_write", "save_as"].includes(action.kind)
     && action.view !== "app") throw new Error("This semantic stage action requires the exact app view.");
   if (action.kind === "snap" && !["left", "right", "top", "bottom", "maximize"].includes(String(action.position))) throw new Error("Invalid snap position.");
   if (action.kind === "click_element" || action.kind === "scroll_element" || action.kind === "read_value" || action.kind === "replace_element" || action.kind === "append_element"
@@ -342,6 +349,15 @@ export async function runTaskStageAction(driver: ReturnType<typeof createCuaStag
     case "window_state": return driver.windowState(name, action.state);
     case "cursor": return cursor(action.x, action.y);
     case "click": return click(action.x, action.y, { confirmFocusForeground });
+    case "click_points": {
+      const { completed, stopped, ...clicked } = await driver.clickPoints(name, action.points, identity, { intervalMs: action.intervalMs,
+        visualFrameId: action.visualFrameId, signal, needsApproval: (target) => {
+          const gate = stageClickNeedsApproval(target);
+          return gate.hold ? gate.label : undefined;
+        } });
+      return { ...clicked, batchOutcome: stopped === undefined ? { status: "complete", completedSteps: completed, totalSteps: action.points.length }
+        : { status: "partial", completedSteps: completed, totalSteps: action.points.length, stoppedAt: "point", message: stopped.slice(0, 500) } };
+    }
     case "double_click": return click(action.x, action.y, { count: 2, confirmFocusForeground });
     case "middle_click": return click(action.x, action.y, { button: "middle", confirmFocusForeground });
     case "right_click": return click(action.x, action.y, { button: "right", confirmFocusForeground });

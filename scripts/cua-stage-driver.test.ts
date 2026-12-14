@@ -3451,3 +3451,70 @@ test("Chrome tab: a click after a fresh look follows that look, not an older scr
     await driver.click("stage", 42, 24);
     assert.ok(fixture.calls.some((call) => call.op === "postClickToWindow"));
   })));
+
+const canvasMiss = { ...noPopups, inspectPointControl: { ok: false, error: "No accessible element at this point." } };
+const labelled = { ...noPopups, inspectPointControl: { ok: true, control: { label: "Pay now", pid: 4321, windowPid: 4321, windowId, invoked: false, rect: { x: 0, y: 0, width: 5, height: 5 } } } };
+const postedPoints = (root: string) => nativeFixture(root).calls.filter((call) => call.op === "postClickToWindow");
+
+test("a canvas with no accessible element still receives a single exact-window click", async () => withRoot(async root => {
+  await registerStage(root);
+  setNativeFixture(root, { responses: canvasMiss });
+  const driver = createCuaStageDriver({ stage: stageDependencies(root) });
+  await driver.click("stage", 10, 10, agent, { deliveryMode: "owner-preview" });
+  assert.equal(postedPoints(root).length, 1);
+  await driver.shutdown();
+}));
+
+test("click_points sends every canvas click in order, moves the agent's own cursor to each, and reads the window once", async () => withRoot(async root => {
+  await registerStage(root);
+  setNativeFixture(root, { responses: canvasMiss });
+  const moves: Array<{ id: string; x: number }> = [];
+  const driver = createCuaStageDriver({ stage: stageDependencies(root),
+    cursorOverlayHost: testCursorOverlayHost(async (point) => { moves.push({ id: String((point as { id?: unknown }).id), x: point.x }); return true; }) });
+  const points = [{ x: 10, y: 10 }, { x: 20, y: 10 }, { x: 30, y: 10 }];
+  const peer = { handle: "codex", sessionId: "peer" };
+  await driver.showAgentCursor("stage", agent); await driver.showAgentCursor("stage", peer);
+  moves.length = 0;
+  const proof = await driver.clickPoints("stage", points, agent, { intervalMs: 50 });
+  assert.equal(proof.completed, 3); assert.equal(proof.stopped, undefined);
+  const sent = postedPoints(root).map((call) => Number(call.x));
+  assert.equal(sent.length, 3); assert.ok(sent[0]! < sent[1]! && sent[1]! < sent[2]!);
+  assert.deepEqual(moves.map((move) => move.x), sent, "the cursor visits each point");
+  assert.equal(new Set(moves.map((move) => move.id)).size, 1, "only this agent's own marker moves");
+  const ops = nativeFixture(root).calls.map((call) => String(call.op));
+  assert.equal(ops.filter((op) => op === "captureWindow").length, 1);
+  assert.equal(ops.filter((op) => op === "inspectWindowStructure").length, 1);
+  assert.ok(ops.indexOf("captureWindow") > ops.lastIndexOf("postClickToWindow"), "the one observation follows the last click");
+  assert.equal(ops.some((op) => ["sendClick", "bringToForeground"].includes(op)), false);
+  moves.length = 0;
+  await Promise.all([driver.clickPoints("stage", points, agent, { intervalMs: 50 }), driver.clickPoints("stage", points, peer, { intervalMs: 50 })]);
+  const byMarker = Map.groupBy(moves, (move) => move.id);
+  assert.equal(byMarker.size, 2, "two agents on one window each drive their own marker");
+  for (const own of byMarker.values()) assert.equal(own.length, 3);
+  await driver.shutdown();
+}));
+
+test("click_points refuses a bad point before any click, and stops partway at a dialog, a money control or a cancel", async () => withRoot(async root => {
+  await registerStage(root);
+  const driver = createCuaStageDriver({ stage: stageDependencies(root) });
+  const points = [{ x: 10, y: 10 }, { x: 20, y: 10 }, { x: 30, y: 10 }];
+  const batch = async (options: object = {}, sequences: object = {}, list = points) => {
+    const responses = "needsApproval" in options ? labelled : canvasMiss;
+    nativeFixture(root).calls.length = 0;
+    setNativeFixture(root, { responses, responseSequences: sequences as never });
+    return driver.clickPoints("stage", list, agent, { intervalMs: 50, ...options });
+  };
+  await assert.rejects(batch({}, {}, [...points, { x: 9_000, y: 10 }]), DesktopInputNotDispatchedError);
+  assert.equal(postedPoints(root).length, 0);
+  const dialog = await batch({}, { listOwnedPopups: [noPopups.listOwnedPopups, { ok: true, windows: [{ pid: 4321, windowId: "1234" }] }] });
+  assert.equal(dialog.completed, 1); assert.match(dialog.stopped!, /dialogs changed/); assert.equal(postedPoints(root).length, 1);
+  let seen = 0;
+  const money = await batch({ needsApproval: () => ++seen === 2 ? "Pay now" : undefined });
+  assert.equal(money.completed, 1); assert.match(money.stopped!, /Pay now/); assert.equal(postedPoints(root).length, 1);
+  await assert.rejects(batch({ needsApproval: () => "Pay now" }), (error) => error instanceof DesktopInputNotDispatchedError && error.code === "foreground-approval");
+  assert.equal(postedPoints(root).length, 0);
+  const stop = new AbortController(); let checks = 0;
+  const canceled = await batch({ signal: stop.signal, needsApproval: () => { if (++checks === 2) stop.abort(); return undefined; } });
+  assert.ok(canceled.completed < 3); assert.match(canceled.stopped!, /cancel/i);
+  await driver.shutdown();
+}));

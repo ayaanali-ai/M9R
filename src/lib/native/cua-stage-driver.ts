@@ -17,6 +17,7 @@ import { createOwnerPointerGuard, hasSemanticClick, type OwnerPointer } from "./
 import { createWindowsDesktopStageManager, type WindowsStageDependencies, type NativeDesktopLayoutWindow, type NativePointControl, type NativeWindowStructureElement, type WindowsSystemControlRequest } from "./windows-desktop-stage";
 import type { VerifiedIdentity } from "./identity-core";
 import type { StageImageCounters } from "./inbox-core";
+import { CLICK_POINTS_LIMITS, runClickPoints } from "./shared-window-input";
 import { createForegroundInputLease, ForegroundInputLeaseError, type ForegroundInputLease } from "./foreground-input-lease";
 import { classifySaveAsConflict, findDialogButton, findSaveAsButton, findSaveAsNameField, resolveSaveAsTarget } from "./stage-save-as";
 import { nativeDocumentAncestor, nativeElementActions, nativeValueControlRegion, readObservedControl, sameNativeControlEpoch } from "./native-control-region";
@@ -3265,6 +3266,46 @@ async function driverInputAction(name: string, args: Record<string, unknown>, fa
     }, cursorIdentity);
   }
 
+  /** Click many points of one exact window without taking the foreground, then look at the window once. */
+  async function clickPoints(name: string, points: ReadonlyArray<{ x: number; y: number }>, cursorIdentity?: CuaAgentCursorIdentity,
+    options: { intervalMs?: number; visualFrameId?: string; signal?: AbortSignal; needsApproval?: (target: CuaStageTargetDescription) => string | undefined } = {},
+  ): Promise<CuaStageActionProof & { completed: number; stopped?: string }> {
+    return withRegisteredWindow(name, async ({ session, pid, windowId, visualInputFrame, capture: captureWindow }) => {
+      const before = await visualInputFrame(options.visualFrameId);
+      if (!points.length || points.some((point) => !validPoint(point.x, point.y, before))) {
+        throw new DesktopInputNotDispatchedError("Every click point must fall inside the current stage window snapshot; nothing was clicked.");
+      }
+      const popups = async () => (await manager.ownedPopups(pid, windowId.toString())).map((popup) => popup.windowId).sort().join();
+      const popupsBefore = await popups().catch((error) => { throw new DesktopInputNotDispatchedError(
+        `Owned dialogs could not be checked before the clicks; no input was sent. ${error instanceof Error ? error.message : String(error)}`, "target-identity"); });
+      const context = timingContext.getStore();
+      let last: { x: number; y: number } | undefined;
+      const batch = await runClickPoints(points, options.intervalMs ?? CLICK_POINTS_LIMITS.defaultIntervalMs, options.signal, async (point, index) => {
+        if (index > 0 && await popups().catch(() => undefined) !== popupsBefore) {
+          throw new DesktopInputNotDispatchedError("The app's open dialogs changed, so the remaining points were not clicked. Observe the window before continuing.", "target-identity");
+        }
+        // Refuses when the window moved or resized since the points were chosen.
+        const screen = await localToScreenPoint(pid, windowId, point.x, point.y, before.width, before.height, before.windowBounds, true);
+        // A canvas has no accessible element here; that carries no label to hold, exactly as for a single click.
+        const control = await timed("target-resolution", () => manager.pointControl(screen.x, screen.y), { detail: "source=uia-element-at-point" }).catch(() => undefined);
+        const label = control && normalizeAccessibleLabel(control.label);
+        const held = label ? options.needsApproval?.({ label, rect: control!.rect }) : undefined;
+        if (held) throw new DesktopInputNotDispatchedError(`“${held}” needs the owner's approval, so it was not clicked here. Click it on its own to ask.`, "foreground-approval");
+        if (cursorIdentity) await moveAndVerifyCursor({ session, pid, windowId }, point.x, point.y, before);
+        assertNotAbortedBeforeInput(options.signal);
+        // Each click proves its own target, so a tab change between clicks is a clean stop rather than an unknown outcome.
+        if (context) context.afterDispatch = false;
+        const { send, route } = nativeWindowClick(pid, windowId, screen.x, screen.y);
+        await timedInputDispatch(route, send, (result) => result.dispatched === true);
+        last = screen;
+      });
+      if (context) context.afterDispatch = true;
+      if (cursorIdentity && last) rememberDesktopInputTarget(name, cursorIdentity, { pid, windowId, field: last });
+      return { ...batch, capture: stageCapture(await captureWindow(), now), outcome: { status: "unverified",
+        summary: `Windows queued ${batch.completed} of ${points.length} clicks to the exact target window; the refreshed window is the effect check.` } };
+    }, cursorIdentity);
+  }
+
   // A remembered field that belongs to a window other than the one this call is
   // actually targeting (e.g. the app was relaunched since the field was
   // remembered) is not a reason to block the action -- it just means there is
@@ -4776,7 +4817,7 @@ async function driverInputAction(name: string, args: Record<string, unknown>, fa
   return { capture, readStructure, inspectSubtree, readElementValue, readDesktopStructure, describeTarget, describeElementTarget, valueMutationRegion, observedValueMutationRegions, showAgentCursor, cursorHostGeneration, cueKeyboardActivity, moveCursor, listWindows, listVisibleWindows, click, typeText, scroll, scrollDelta, scrollElement, drag,
     clickElement, replaceElement, enterElement, appendElement, windowFrame, snapWindow, windowState, focusWindow, systemControl, invokeMenu, clipboardRead, clipboardWrite,
     captureDesktop, describeDesktopTarget, moveDesktopCursor, clickDesktop, typeTextDesktop, scrollDesktop, scrollDeltaDesktop, dragDesktop,
-    pressKey, pressKeys, hotkey, pressKeyDesktop, hotkeyDesktop, closeAgentCursor, shutdown,
+    clickPoints, pressKey, pressKeys, hotkey, pressKeyDesktop, hotkeyDesktop, closeAgentCursor, shutdown,
     clickPopup, pressKeyPopup, hotkeyPopup, typeTextPopup, capturePopup, describePopupTarget, saveAs, confirmDialogButton };
 }
 

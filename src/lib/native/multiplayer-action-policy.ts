@@ -48,7 +48,7 @@ export function selectActionDelivery(request: ActionDeliveryRequest): ActionDeli
   // management and system-global input as background-safe merely because
   // they started with a familiar prefix.
   const backgroundRoute = has(request.target, "observe.screenshot") || has(request.target, "observe.accessibility") || has(request.target, "observe.dom")
-    || has(request.target, "input.click.element") || has(request.target, "input.text.insert")
+    || has(request.target, "input.click.element") || has(request.target, "input.click.points") || has(request.target, "input.text.insert")
     || has(request.target, "input.text.replace") || has(request.target, "input.scroll.element")
     || has(request.target, "input.menu.invoke") || has(request.target, "menu.invoke") || has(request.target, "clipboard.read")
     || has(request.target, "clipboard.write") || has(request.target, "system.background-api")

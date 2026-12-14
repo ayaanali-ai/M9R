@@ -11,6 +11,7 @@ import { renameStateFile } from "./atomic-file";
 import { isAgentContext } from "./approval-core";
 import { isTaskLifecycleActive, normalizeHandle, type StageTimingPhase } from "./inbox-core";
 import type { LocalStore } from "./local-store";
+import { createStageQueue, pointerRegionId, sharedWindowUse } from "./shared-window-input";
 import { persistFinalReceipt } from "./receipt-persistence";
 import { createWindowsDesktopStageManager, type WindowsStageDependencies } from "./windows-desktop-stage";
 import { createCuaStageDriver, type CuaAgentCursorIdentity } from "./cua-stage-driver";
@@ -89,6 +90,7 @@ interface CoordinationTask {
   a2a?: { conversationId?: string; taskId?: string };
   replyToTaskId?: string;
   parentTaskId?: string;
+  ownerRequestId?: string;
   logicalContext?: { workId: string };
 }
 
@@ -124,8 +126,11 @@ export function coordinationRootKey(task: CoordinationTask, getTask?: (id: strin
     }
     if (resolvedParents === 0) lineageRoots.push(current.id);
   }
-  return broadcasts.sort()[0] ?? logicalRoots.sort()[0] ?? (cyclicLineage ? task.id : undefined)
+  if (broadcasts.length) return broadcasts.sort()[0]!;
+  const root = logicalRoots.sort()[0] ?? (cyclicLineage ? task.id : undefined)
     ?? (followedTaskLink ? lineageRoots.sort()[0] : undefined) ?? conversations.sort()[0] ?? [...seen].sort()[0] ?? task.id;
+  // One owner message to several agents becomes one root task each (live T882/T883). Only its request ID joins them.
+  return (root === task.id ? task : getTask?.(root))?.ownerRequestId ?? root;
 }
 
 /**
@@ -521,17 +526,7 @@ export function createTaskDesktopStageService(input: {
   // it, often past the 70s client timeout. `name` already partitions identity/session
   // (see authorize()), so queuing per name keeps the original duplicate-desktop
   // protection for one stage while letting unrelated stages run fully concurrently.
-  const stageQueues = new Map<string, Promise<unknown>>();
-  function enqueueStage<T>(name: string, run: () => Promise<T>): Promise<T> {
-    const previous = stageQueues.get(name) ?? Promise.resolve();
-    const result = previous.then(run, run);
-    const tail = result.catch(() => undefined);
-    stageQueues.set(name, tail);
-    void tail.then(() => {
-      if (stageQueues.get(name) === tail) stageQueues.delete(name);
-    });
-    return result;
-  }
+  const { enqueue: enqueueStage, settled: stageQueuesSettled } = createStageQueue();
 
   /**
    * Durable timing is intentionally orthogonal to the driver timing logger. The latter is useful
@@ -588,7 +583,7 @@ export function createTaskDesktopStageService(input: {
   }
 
   function enqueueTimedStage<T>(name: string, taskId: string, phase: Exclude<StageTimingPhase, "queue_wait" | "stop">,
-    operationId: string | undefined, run: () => Promise<T>, timingStageName = name, observationDetail?: string): Promise<T> {
+    operationId: string | undefined, run: () => Promise<T>, timingStageName = name, observationDetail?: string, lane?: string): Promise<T> {
     const requestedMs = Date.now();
     const requestedTick = performance.now();
     return enqueueStage(name, async () => {
@@ -597,7 +592,7 @@ export function createTaskDesktopStageService(input: {
         durationMs: performance.now() - requestedTick, status: "ok", operationId });
       return stageTiming.run({ taskId, operationId, observationDetail, callId: currentStageCallId(), routes: new Map() },
         () => timedStagePhase(taskId, phase, operationId, run, `stage=${timingStageName}`));
-    });
+    }, lane);
   }
 
   function inInputStream<T>(identity: InputStreamIdentity & { provider?: string }, taskId: string, kind: string,
@@ -1140,6 +1135,11 @@ export function createTaskDesktopStageService(input: {
       }
     }
     const queueName = attachment ? desktopWindowMutationTarget(attachment).surfaceId : stageName;
+    // Beside a peer on the same window, this agent's clicks and reads run in its own lane. Everything else keeps the
+    // window to itself, so text never interleaves with a click.
+    const windowUse = action.view === "popup" ? "exclusive" : sharedWindowUse(action);
+    const pointerRegion = attachment && windowUse !== "exclusive"
+      && manager.hasWindowPeer(stageName, attachment.pid, attachment.windowId) ? pointerRegionId(streamIdentity) : undefined;
     let streamSignal: AbortSignal | undefined;
     const assertProgramDeadline = () => {
       if (programDeadlineAt !== undefined && Date.now() >= programDeadlineAt) {
@@ -1265,6 +1265,10 @@ export function createTaskDesktopStageService(input: {
         : { ...action, view: action.view ?? (attachment ? "app" : "desktop") };
       // Recheck after inspection and at dequeue time: queued work cannot survive revocation.
       assertReadyForInput();
+      // Before any approval prompt: never ask the owner about input this window would refuse anyway.
+      if (attachment && windowUse === "exclusive") {
+        manager.assertWindowClaim(name, attachment.pid, attachment.windowId, inspected.stage.coordinationKey, "exclusive");
+      }
       const approvalLifetime = { assertReadyForInput, streamSignal, programDeadlineAt };
       let approvalGated = false;
       if (action.kind === "click" || action.kind === "double_click" || action.kind === "right_click" || action.kind === "middle_click") {
@@ -1276,6 +1280,7 @@ export function createTaskDesktopStageService(input: {
       // The approval wait above can outlast a revocation: recheck before anything executes.
       assertReadyForInput();
       const mutating = action.kind !== "capture" && action.kind !== "read_structure" && action.kind !== "read_value";
+      const sharedPointer = pointerRegion !== undefined && windowUse === "pointer";
       if (mutating && inspected.stage.fencedBinding && !input.mutationFence) {
         throw new DesktopInputNotDispatchedError("This shared app target requires the owner broker's mutation fence; no input was sent.", "dispatch-gate");
       }
@@ -1310,7 +1315,7 @@ export function createTaskDesktopStageService(input: {
           && typeof driver.valueMutationRegion === "function") {
           mutationRegionId = await driver.valueMutationRegion(name, effectiveAction.ref,
             { role: effectiveAction.expectedRole, label: effectiveAction.expectedLabel }, identity);
-        }
+        } else if (sharedPointer) mutationRegionId = pointerRegion;
         const fenceTarget = action.kind !== "system_control" && (effectiveAction.view === "app" || effectiveAction.view === "popup") && selected
           ? desktopWindowMutationTarget({ pid: selected.pid, windowId: selected.windowId, processGeneration: inspected.anchor?.processGeneration,
             ...(mutationRegionId ? { regionId: mutationRegionId } : {}) })
@@ -1323,7 +1328,10 @@ export function createTaskDesktopStageService(input: {
             throw new DesktopInputNotDispatchedError("Shared desktop input changed since this app observation. Observe the exact app again before sending input.", "mutation-revision");
           }
           const observedRegions = observedRegionRevisions.get(name);
-          const expectedRegionRevision = mutationRegionId && observedRegions?.surfaceId === fenceTarget.surfaceId
+          // A pointer region belongs to this agent alone, so its epoch is never stale. The whole-window revision still
+          // is: any typing, scrolling or dialog input since the last look refuses the click until a fresh look.
+          const expectedRegionRevision = sharedPointer ? input.mutationFence.regionRevision(fenceTarget.surfaceId, pointerRegion)
+            : mutationRegionId && observedRegions?.surfaceId === fenceTarget.surfaceId
             ? observedRegions.regions.get(mutationRegionId) : undefined;
           if (mutationRegionId && expectedRegionRevision === undefined) {
             if (receiptInput) await persistFinalReceipt(() => input.store.releaseStageOperation(receiptInput));
@@ -1439,7 +1447,8 @@ export function createTaskDesktopStageService(input: {
           // An exact attachment is already queued by window generation above. The
           // broker grants that queued action the window for this dispatch only.
           // The manual board handoff still governs non-workflow and unbound actions.
-          const automaticWriter = Boolean(task.ownerWorkflowId && attachment && queueName === windowSurfaceId && fenceTransaction
+          // A click beside a peer needs no handoff either: its region and the window queue already order it.
+          const automaticWriter = Boolean((task.ownerWorkflowId || sharedPointer) && attachment && queueName === windowSurfaceId && fenceTransaction
             && effectiveAction.view === "app");
           const writer = automaticWriter ? undefined : input.beginWindowWrite?.(identity, taskId, windowSurfaceId);
           if (writer && !writer.ok) throw new DesktopInputNotDispatchedError(writer.error, "mutation-lease");
@@ -1447,7 +1456,7 @@ export function createTaskDesktopStageService(input: {
         }
         dispatchStarted = mutating;
         const runAction = () => runTaskStageAction(driver, name, effectiveAction, identity, mode, controller.signal,
-          { semanticOnly: Boolean(mutationRegionId) });
+          { semanticOnly: Boolean(mutationRegionId) && !sharedPointer });
         result = programDeadlineAt === undefined ? await runAction()
           : await manager.withProgramDeadline(programDeadlineAt, controller.signal, runAction, () => { programNativeInputSent = true; });
         if (fenceTransaction) {
@@ -1587,7 +1596,7 @@ export function createTaskDesktopStageService(input: {
     const outcome = await inInputStream(streamIdentity, taskId, "action", (context) => {
       streamSignal = context.signal;
       const observationDetail = `parent=${action.observationParent ?? action.kind}${action.observationReason ? `;request-reason=${action.observationReason}` : ""}`;
-      return enqueueTimedStage(queueName, taskId, "action", actionId, guardedRun, stageName, observationDetail);
+      return enqueueTimedStage(queueName, taskId, "action", actionId, guardedRun, stageName, observationDetail, pointerRegion);
     }, { stageName, ...(attachment ? { windowKey: queueName } : {}), ...(operationId ? { operationId } : {}) });
     return outcome;
   }
@@ -1721,7 +1730,7 @@ export function createTaskDesktopStageService(input: {
           if (manager.list().find((item) => item.name === stage.name)?.fencedBinding && !input.mutationFence) {
             throw new DesktopInputNotDispatchedError("This app target requires the owner broker's mutation fence; no launch or focus action was sent.", "dispatch-gate");
           }
-          if (!manager.canClaimWindow(stage.name, target.pid, target.windowId, coordinationKey)) {
+          if (!manager.canClaimWindow(stage.name, target.pid, target.windowId, coordinationKey, "shared")) {
             throw new DesktopInputNotDispatchedError("The selected app window is already claimed by another active agent. Re-observe and select an unclaimed window or coordinate with its owner.", "target-identity");
           }
           // Persist the broker-wide window claim before presenting/focusing it.
@@ -1890,7 +1899,11 @@ export function createTaskDesktopStageService(input: {
         });
         const matchingWindows = await timedStagePhase(taskId, "app-resolve", operationId,
           () => matchesLaunchedWindows(before), "purpose=match-existing");
-        const existingMatches = matchingWindows.filter((window) => manager.canClaimWindow(name, window.pid, window.windowId, coordinationKey));
+        // A window nobody else holds comes first; one held by another agent is joined for looking and clicking.
+        const claimable = (use: "exclusive" | "shared") => matchingWindows.filter((window) =>
+          manager.canClaimWindow(name, window.pid, window.windowId, coordinationKey, use));
+        const unheldMatches = claimable("exclusive");
+        const existingMatches = unheldMatches.length ? unheldMatches : claimable("shared");
         // A same-intent task from another provider may already have selected
         // this exact window. Join that durable coordination group instead of
         // launching a second window. The registry
@@ -2362,7 +2375,7 @@ export function createTaskDesktopStageService(input: {
     unsubscribeLifecycleCursorReap();
     for (const active of activeInputs.values()) active.controller.abort(new Error("Stage service closing."));
     await inputStreams.close();
-    await Promise.all([...stageQueues.values(), reaperPending]);
+    await Promise.all([stageQueuesSettled(), reaperPending]);
     activeAgentCursors.clear();
     cursorPresentationTask.clear();
     cursorHideFailures.clear();

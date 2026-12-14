@@ -1144,8 +1144,7 @@ export function createWindowsDesktopStageManager(deps: WindowsStageDependencies 
         && stage.anchor?.pid === info.pid && sameWindowId(stage.anchor.windowId, info.windowId)
         && !(stage.agentAssignment?.taskId && !taskActive(stage.agentAssignment.taskId)));
       if (shared && liveClaimants.some((stage) => !stage.fencedBinding)) throw new Error("An unfenced stage already owns this window; re-observe it through the owner broker before sharing it.");
-      const claimed = shared ? undefined : liveClaimants.find((stage) => !(deps.sharedWindowFence && stage.fencedBinding
-        && savedCoordinationKey && stage.coordinationKey === savedCoordinationKey));
+      const claimed = shared ? undefined : liveClaimants.find((stage) => blocksClaim(name, stage, "shared"));
       if (claimed) throw new Error(`The requested window is already claimed by stage “${claimed.name}”; release or coordinate that ownership first.`);
       const savedAppId = appId ?? existing?.appId;
       const record: WindowsStageRecord = {
@@ -1430,16 +1429,10 @@ export function createWindowsDesktopStageManager(deps: WindowsStageDependencies 
     return verifiedWindowInfo(result.window);
   }
 
-  function assertWindowUnclaimed(name: string, pid: number, windowId: string, coordinationKey?: string) {
-    // A claim from a stage whose process has already exited is leftover registry
-    // state, not a live hold -- the same staleness rule register() already uses to
-    // prune dead preview stages. Checking it here too, not only at registration
-    // time, stops a finished or crashed earlier session from permanently locking
-    // a window out of every later task that happens to reuse the same app.
-    const claimants = withoutStaleOwnerPreviewStages(readRegistry(root).stages, processAlive, taskActive, now().getTime());
-    const claimed = claimants.find((stage) => stage.name !== name
+  /** Other live stages on this exact window. */
+  function windowClaimants(name: string, pid: number, windowId: string) {
+    return withoutStaleOwnerPreviewStages(readRegistry(root).stages, processAlive, taskActive, now().getTime()).filter((stage) => stage.name !== name
       && stage.anchor?.pid === pid && sameWindowId(stage.anchor.windowId, windowId)
-      && !(deps.sharedWindowFence && stage.fencedBinding && coordinationKey && stage.coordinationKey === coordinationKey)
       // A window host like explorer.exe or chrome.exe outlives any one task, so the
       // process never exits between tasks and the staleness check above never fires.
       // The real signal for "is this still a live hold" is whether the claimant's own
@@ -1447,24 +1440,45 @@ export function createWindowsDesktopStageManager(deps: WindowsStageDependencies 
       // bookkeeping the same way a dead process's claim is, and must not block a
       // different, later task (even from a different session) from using the window.
       && !(stage.agentAssignment?.taskId && !taskActive(stage.agentAssignment.taskId)));
+  }
+
+  /**
+   * Attaching, looking and clicking share a window between fenced stages. Exclusive use still needs one shared request,
+   * or both stages to have been bound on purpose to the window the owner was looking at (attachSharedWindow).
+   */
+  function blocksClaim(name: string, stage: WindowsStageRecord, use: "shared" | "exclusive", coordinationKey?: string): boolean {
+    if (!deps.sharedWindowFence || !stage.fencedBinding) return true;
+    return use === "exclusive" && !(coordinationKey && stage.coordinationKey === coordinationKey)
+      && !(stage.sharedBinding && readRegistry(root).stages.some((own) => own.name === name && own.sharedBinding));
+  }
+
+  /** Whether another live stage shares this window, so this stage's clicks need their own lane beside it. */
+  function hasWindowPeer(name: string, pid: number, windowId: string): boolean {
+    return Boolean(deps.sharedWindowFence) && windowClaimants(normalizedName(name), pid, windowId).some((stage) => stage.fencedBinding);
+  }
+
+  function assertWindowUnclaimed(name: string, pid: number, windowId: string, coordinationKey?: string, use: "shared" | "exclusive" = "shared") {
+    // A claim from a stage whose process has already exited is leftover registry
+    // state, not a live hold -- the same staleness rule register() already uses to
+    // prune dead preview stages. Checking it here too, not only at registration
+    // time, stops a finished or crashed earlier session from permanently locking
+    // a window out of every later task that happens to reuse the same app.
+    const claimed = windowClaimants(name, pid, windowId).find((stage) => blocksClaim(name, stage, use, coordinationKey));
     if (claimed) throw new Error(`The requested window is already claimed by stage “${claimed.name}”; release or coordinate that ownership first.`);
   }
 
-  function canClaimWindow(name: string, pid: number, windowId: string, coordinationKey?: string): boolean {
-    const claimants = withoutStaleOwnerPreviewStages(readRegistry(root).stages, processAlive, taskActive, now().getTime());
-    return !claimants.some((stage) => stage.name !== name
-      && stage.anchor?.pid === pid && sameWindowId(stage.anchor.windowId, windowId)
-      && !(deps.sharedWindowFence && stage.fencedBinding && coordinationKey && stage.coordinationKey === coordinationKey)
-      && !(stage.agentAssignment?.taskId && !taskActive(stage.agentAssignment.taskId)));
+  function canClaimWindow(name: string, pid: number, windowId: string, coordinationKey?: string, use: "shared" | "exclusive" = "exclusive"): boolean {
+    return !windowClaimants(name, pid, windowId).some((stage) => blocksClaim(name, stage, use, coordinationKey));
   }
 
-  function assertWindowClaim(nameInput: string, pid: number, windowId: string, coordinationKey?: string): void {
+  function assertWindowClaim(nameInput: string, pid: number, windowId: string, coordinationKey?: string, use: "shared" | "exclusive" = "shared"): void {
     const name = normalizedName(nameInput);
     const stage = readRegistry(root).stages.find((item) => item.name === name);
     if (!stage?.anchor || stage.anchor.pid !== pid || !sameWindowId(stage.anchor.windowId, windowId)) {
       throw new DesktopInputNotDispatchedError("The broker window claim no longer matches this stage's exact process and window. Refresh the attachment before acting.", "target-identity");
     }
-    assertWindowUnclaimed(name, pid, windowId, coordinationKey ?? stage.coordinationKey);
+    try { assertWindowUnclaimed(name, pid, windowId, coordinationKey ?? stage.coordinationKey, use); }
+    catch (error) { throw new DesktopInputNotDispatchedError(error instanceof Error ? error.message : String(error), "target-identity"); }
   }
 
   async function windowStatus(pid: number, windowId: string) {
@@ -1870,7 +1884,7 @@ export function createWindowsDesktopStageManager(deps: WindowsStageDependencies 
 
   return { inspectWindow, windowAtPoint, pointControl, desktopStructure, windowStructure, invalidateWindowStructureCache, uiTreeCacheStats, invokeWindowElement, captureWindow, captureDesktop, register, create, ensureStage, inspectStage, resolveWindowReplacement, attachWindow, roomKeys, list, assignAgent, forget, listOwnedWindows, listOwnedWindowsForProcess, listVisibleWindows, canClaimWindow, assertWindowClaim, presentOwnerWindow, clearOwnedAnchor, getOwnerCursorPosition, restoreOwnerCursorPosition, windowStatus, foregroundWindow, currentForegroundWindow, physicalInputEpoch, captureOwnerInputEpoch, releaseOwnerInputMonitor, systemControl, setWindowState, setWindowFrame, clipboardRead, clipboardWrite, ownedPopups, warm,
     close: closeManager,
-    withInputStream, closeInputStream, attachSharedWindow, withForegroundAuthorization, withProgramDeadline,
+    withInputStream, closeInputStream, attachSharedWindow, hasWindowPeer, withForegroundAuthorization, withProgramDeadline,
     bringToForeground, sendClick, postClickToWindow, sendDrag, sendScroll, postScrollToWindow, sendKeyCombo, sendText, sendTextToWindow, postCloseWindow, findEditChildWindow, listChildWindowClasses, getWindowText, windowRect, workArea };
 }
 

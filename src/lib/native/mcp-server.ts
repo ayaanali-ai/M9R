@@ -43,6 +43,7 @@ import { createMemoryLog, type MemoryScope } from "./memory-log";
 import { createRelationshipLog, type RelationshipKind } from "./relationship-log";
 import type { MultiplayerA2ASendInput } from "./multiplayer-runtime";
 import { shouldDeliverStageImage } from "./stage-image-delivery";
+import { CLICK_POINTS_LIMITS } from "./shared-window-input";
 import { normalizeStageActionWire } from "./action-wire-aliases";
 import { compactStageReply, stageActionTree } from "./stage-action-evidence";
 
@@ -929,6 +930,9 @@ export function createM9rMcpServer(deps: McpServerDeps): McpServer {
       z.object({ view: z.enum(["desktop", "app", "popup"]).optional(), kind: z.literal("capture") }).strict(),
       z.object({ view: z.enum(["desktop", "app"]), kind: z.literal("read_structure") }).strict(),
       z.object({ view: z.enum(["desktop", "app", "popup"]).optional(), kind: z.literal("click"), x: z.number().int().min(0).max(16383), y: z.number().int().min(0).max(16383), confirmFocusForeground: z.boolean().optional() }).strict(),
+      z.object({ view: z.literal("app"), kind: z.literal("click_points"), points: z.array(z.object({ x: z.number().int().min(0).max(16383), y: z.number().int().min(0).max(16383) }).strict()).min(1).max(CLICK_POINTS_LIMITS.maxPoints),
+        intervalMs: z.number().int().min(CLICK_POINTS_LIMITS.minIntervalMs).max(CLICK_POINTS_LIMITS.maxIntervalMs).optional() }).strict()
+        .describe("Click up to 64 points of one app window in order, in one call: canvas grids, note or pixel grids, any run of plain left clicks whose positions you already know from the latest screenshot. Always use this instead of one click call per point. Waits 120 ms between clicks by default, never takes the foreground, and looks at the window once after the last click (add includeScreenshot: true to see a canvas). batchOutcome says how many points were clicked; if it stopped early, look again and continue from the next point only."),
       z.object({ view: z.enum(["desktop", "app"]).optional(), kind: z.literal("cursor"), x: z.number().int().min(0).max(16383), y: z.number().int().min(0).max(16383), confirmFocusForeground: z.boolean().optional() }).strict(),
       z.object({ view: z.enum(["desktop", "app", "popup"]).optional(), kind: z.enum(["double_click", "middle_click", "right_click"]), x: z.number().int().min(0).max(16383), y: z.number().int().min(0).max(16383), confirmFocusForeground: z.boolean().optional() }).strict(),
       z.object({ view: z.enum(["desktop", "app", "popup"]).optional(), kind: z.literal("type"), text: z.string().min(1).max(5_000), mode: z.enum(["insert", "replace"]).optional(), x: z.number().int().min(0).max(16383).optional(), y: z.number().int().min(0).max(16383).optional(), expectedRole: z.string().max(160).optional(), expectedLabel: z.string().max(160).optional(), confirmFocusForeground: z.boolean().optional() }).strict(),
