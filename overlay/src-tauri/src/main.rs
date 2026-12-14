@@ -229,7 +229,8 @@ fn heartbeat_json(at_ms: u128, visible: bool, pid: u32, ui_at: u64) -> String {
 struct PillWindowPulse {
     at: u64,
     visible: Option<bool>,
-    cursor_origin: Option<(f64, f64)>,
+    /// Bottom-centre x and y, width, and scale of the drawn island, in physical pixels.
+    cursor_origin: Option<(f64, f64, f64, f64)>,
 }
 
 #[derive(Clone, Copy)]
@@ -337,6 +338,8 @@ fn spawn_heartbeat(app: AppHandle) {
                             (rect.w > 0.0 && rect.h > 0.0).then_some((
                                 origin.x as f64 + (rect.x + rect.w / 2.0) * *scale,
                                 origin.y as f64 + (rect.y + rect.h) * *scale,
+                                rect.w * *scale,
+                                *scale,
                             ))
                         })
                     } else { None };
@@ -379,8 +382,8 @@ fn spawn_heartbeat(app: AppHandle) {
                 beat["lastSuspendGap"] = gap.clone();
             }
             if visible {
-                if let Some((x, y)) = window.cursor_origin {
-                    beat["cursorOrigin"] = serde_json::json!({ "x": x, "y": y });
+                if let Some((x, y, width, scale)) = window.cursor_origin {
+                    beat["cursorOrigin"] = serde_json::json!({ "x": x, "y": y, "width": width, "scale": scale });
                 }
             }
             // Write beside, then rename, so the broker never reads half a file.

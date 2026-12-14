@@ -191,7 +191,7 @@ export function buildIdentity(actions: ViewActions): ViewHost {
         name.textContent = displayName(task);
         status.classList.toggle("is-connected", task.runState !== "failed" && task.runState !== "not_connected");
         status.querySelector(".identity-status-text")!.textContent =
-          task.runState === "failed" || task.runState === "not_connected" ? "Disconnected" : "Connected";
+          task.runState === "failed" || task.runState === "not_connected" ?  (task.problem ? `Disconnected — ${task.problem}` : "Disconnected") : "Connected";
       } else {
         name.textContent = "No agent";
         status.querySelector(".identity-status-text")!.textContent = "";

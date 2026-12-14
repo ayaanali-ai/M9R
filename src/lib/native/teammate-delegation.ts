@@ -36,3 +36,32 @@ export function resolveDelegation(store: Pick<LocalStore, "delegationParentFor">
   const shared = store.broadcastParentFor?.(handle, sessionId, to);
   return shared ? { parent: shared, approval: { standingRuleApplies: true, parentTaskId: shared.id, coordinationIntent: "message" } } : { approval: {} };
 }
+
+/**
+ * The recipient's own owner task behind a teammate message or result. The message chain can end at the teammate's root; the
+ * recipient's root is then its task from the same owner request. Finding it proves nothing about completion.
+ */
+export function linkedOwnerTask(task: Task, handle: string, getTask: (id: string) => Task | undefined, own: readonly Task[]): Task | undefined {
+  if (task.origin !== "agent_initiated") return undefined;
+  const seen = new Set<string>();
+  let current = task;
+  while (!seen.has(current.id)) {
+    seen.add(current.id);
+    const parentId = current.a2a?.taskId ?? current.replyToTaskId ?? current.parentTaskId;
+    const parent = parentId ? getTask(parentId) : undefined;
+    if (!parent) return undefined;
+    current = parent;
+    if (parent.from !== "you") continue;
+    if (normalizeHandle(parent.to) === normalizeHandle(handle)) return parent;
+    const same = (key: "ownerWorkflowId" | "broadcastId" | "ownerRequestId") =>
+      parent[key] ? own.find((item) => item.from === "you" && item[key] === parent[key]) : undefined;
+    return parent.ownerWorkflowId ? same("ownerWorkflowId") : same("broadcastId") ?? same("ownerRequestId");
+  }
+  return undefined;
+}
+
+/** Shown with a teammate message when the recipient's own task is still open, so its last turn can close it. */
+export function openOwnerTaskReminder(owner: Task | undefined): string {
+  if (!owner || owner.resultSummary || owner.completion?.status !== "incomplete" || owner.receipt?.state !== "uncertain") return "";
+  return `\n\nYour own owner task ${owner.id} is still open. You reported this left: ${JSON.stringify(owner.completion.remainingWork)}. If this message settles it and you have verified that, include ownerTaskResult for ${owner.id} in the same m9r_result call; otherwise leave it incomplete.`;
+}

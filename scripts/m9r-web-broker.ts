@@ -260,7 +260,7 @@ async function main(): Promise<void> {
   // a second broker startup cannot terminate a helper owned by a live broker.
   await killStaleAgentCursorOverlayHosts(nativeInputHostPath);
   setInterval(() => { void killOrphanedAgentCursorOverlayHosts(nativeInputHostPath); }, 5 * 60_000).unref();
-  const taskStages = createTaskDesktopStageService({ store, mutationFence, beginWindowWrite: multiplayer.beginWindowWrite,
+  const taskStages = createTaskDesktopStageService({ store, mutationFence, onCursorEmerged: (event) => ui.cursorEmerged(event), beginWindowWrite: multiplayer.beginWindowWrite,
     approvals: () => stageApprovals.requestApproval ? { requestApproval: stageApprovals.requestApproval } : undefined });
   const pillActionIo = (output: string[], errors: string[]): ApprovalIo => ({
     env: { ...process.env, M9R_SEND_AS_HUMAN: "1" },
@@ -332,6 +332,7 @@ async function main(): Promise<void> {
   const providerSessions = createManagedProviderOwner({
     agents: config.agents, storeRoot: root, repoRoot: projectRoot, brokerPort: broker.port,
     store, env: managedEnvironment, synthesizeOwnerWorkflow: workflowSynthesis, runtimeBuildFingerprint, verifiedRuntimeBuildId, onEvent: (event) => ui.onSessionEvent(event),
+    onProviderStart: (line) => { process.stderr.write(`${line}\n`); },
     onOwnerTaskCreated: (taskId) => { void taskStages.primeCursorForOwner(taskId); },
   });
   sessionOwner.current = providerSessions;

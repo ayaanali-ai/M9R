@@ -742,6 +742,25 @@ test("a completed task's cursor is hidden immediately on the committed task-ende
   } finally { await f.service.close(); f.cleanup(); }
 });
 
+test("an agent's cursor retracts as soon as its own task ends, and a teammate's later messages never bring it back", async () => {
+  // Live T853: Codex reported its part unfinished-but-done-for-now while Claude's update and result were still arriving.
+  const f = await fixture(true);
+  try {
+    await f.service.prepare(f.identity.token, f.task.id, "owner-preview");
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.deepEqual(f.cursorEvents, ["show:session-one"]);
+    await f.store.markDelivered([f.task.id], f.identity.sessionId);
+    const peer = async (key: string) => (await f.store.addTask({ from: "claude", to: "codex", goal: "Verdict written.", origin: "agent_initiated",
+      standingRuleApplies: true, targetSession: f.identity.sessionId, replyToTaskId: f.task.id, idempotencyKey: key })).task;
+    await peer("retract-update");
+    await f.store.recordTaskResult(f.identity.token, f.task.id, "Price sent.", { status: "incomplete", remainingWork: ["Verify the verdict."] });
+    const result = await peer("retract-result");
+    await f.store.markDelivered([result.id], f.identity.sessionId);
+    await new Promise((resolve) => setTimeout(resolve, 700));
+    assert.deepEqual(f.cursorEvents, ["show:session-one", "close:session-one"]);
+  } finally { await f.service.close(); f.cleanup(); }
+});
+
 test("state file replacement retries transient Windows sharing errors, but surfaces persistent failures", () => {
   let calls = 0;
   const waits: number[] = [];

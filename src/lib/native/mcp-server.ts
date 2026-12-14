@@ -5,7 +5,7 @@
  * tool argument. An optional token field remains only for unbound legacy MCP registrations.
  */
 
-import { isTeammateNote, resolveDelegation } from "./teammate-delegation";
+import { isTeammateNote, resolveDelegation, linkedOwnerTask } from "./teammate-delegation";
 import { fetchPublicMedia } from "./public-media";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { createHash, randomUUID } from "node:crypto";
@@ -1667,25 +1667,8 @@ export function createM9rMcpServer(deps: McpServerDeps): McpServer {
       const existing = deps.store.getTask?.(taskId);
       if (!existing) throw new Error(`No task ${taskId} found.`);
       if (existing.to !== identity.handle && existing.to !== roomHandle(identity, identity.handle)) throw new Error(`Task ${taskId} was not sent to you (@${identity.handle}), refusing to report a result for it.`);
-      const linkedOwner = (() => {
-        if (existing.origin !== "agent_initiated" || inRoom(identity)) return undefined;
-        const seen = new Set<string>();
-        let parent = existing;
-        while (!seen.has(parent.id)) {
-          seen.add(parent.id);
-          const parentId = parent.a2a?.taskId ?? parent.replyToTaskId ?? parent.parentTaskId;
-          if (!parentId) break;
-          const next = deps.store.getTask(parentId);
-          if (!next) break;
-          parent = next;
-          if (parent.from !== "you") continue;
-          if (parent.to === identity.handle) return parent;
-          return deps.store.tasksForSession(identity.handle, identity.sessionId).find(task => task.from === "you"
-            && (parent.ownerWorkflowId ? task.ownerWorkflowId === parent.ownerWorkflowId
-              : parent.broadcastId !== undefined && task.broadcastId === parent.broadcastId));
-        }
-        return undefined;
-      })();
+      const linkedOwner = inRoom(identity) ? undefined : linkedOwnerTask(existing, identity.handle,
+        (id) => deps.store.getTask(id), deps.store.tasksForSession(identity.handle, identity.sessionId));
       if (ownerTaskResult && (report.status !== "completed" || ownerTaskResult.completion.status !== "completed"
         || !linkedOwner || linkedOwner.id !== ownerTaskResult.taskId || linkedOwner.deliveredSession !== identity.sessionId
         || linkedOwner.receipt?.state === "paused" || linkedOwner.receipt?.state === "canceled" || linkedOwner.receipt?.state === "failed")) {

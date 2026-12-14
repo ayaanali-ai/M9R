@@ -46,7 +46,9 @@ export interface PillMedia {
 
 export interface PillSnapshot {
   ownerWorkMode?: "working" | "agents-free";
-  agents: Array<{ handle: string; provider: Provider; state: AgentRunState; activity: string[]; task?: string; activeTaskId?: string }>;
+  agents: Array<{ handle: string; provider: Provider; state: AgentRunState; activity: string[]; task?: string; activeTaskId?: string; problem?: string }>;
+  /** Agent cursors that just left the notch; offset is logical pixels from its centre. */
+  emergences?: Array<{ id: string; color: string; offset: number }>;
   /** Optional structured collaboration layer; older hosts may omit it. */
   collaboration?: PillCollaboration;
   /** Live provider-reported model choices; omitted when the host has no model surface. */
@@ -87,6 +89,8 @@ export interface AgentTask {
   /** Current task goal supplied by the host feed when one is active. */
   task?: string;
   activeTaskId?: string;
+  /** Why the agent is disconnected; shown in Settings only. */
+  problem?: string;
   pillBadge?: PillBadge | null;
   presenceState?: PillPresenceState;
 }
@@ -363,6 +367,7 @@ export class AppState {
         steps,
         ...(a.task ? { task: a.task } : {}),
         ...(a.activeTaskId ? { activeTaskId: a.activeTaskId } : {}),
+        ...(a.problem ? { problem: a.problem } : {}),
         ...(this.collaboration?.agents.find((presence) => presence.agentId === a.handle)?.state ? { presenceState: this.collaboration.agents.find((presence) => presence.agentId === a.handle)!.state } : {}),
         pillBadge: waiting.has(a.handle) ? "approval" : a.state === "failed" ? "error" : null,
       };

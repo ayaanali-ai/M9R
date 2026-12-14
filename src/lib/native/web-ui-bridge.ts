@@ -1,3 +1,4 @@
+import type { CursorEmergence } from "./cursor-notch-spawn";
 import { ownerWorkflowExecution } from "./owner-workflow";
 
 /**
@@ -206,7 +207,10 @@ export interface UiCollaboration {
   overflowCount: number;
   headline: string;
 }
-export interface UiState { type: "ui-state"; agents: UiAgent[]; thread: UiThreadEntry[]; approvals: UiApproval[]; collaboration?: UiCollaboration; models?: ProviderModelUiState; desktopPill?: true; ownerWorkMode?: OwnerWorkMode }
+export interface UiState { type: "ui-state"; agents: UiAgent[]; thread: UiThreadEntry[]; approvals: UiApproval[]; collaboration?: UiCollaboration; models?: ProviderModelUiState; desktopPill?: true; ownerWorkMode?: OwnerWorkMode; emergences?: UiCursorEmergence[] }
+
+/** An agent's cursor just left the notch; `offset` is logical pixels right of the notch's centre. */
+export interface UiCursorEmergence { id: string; agent: string; color: string; offset: number }
 
 export interface UiPageContext { url?: string; title?: string; selection?: string }
 export type UiInbound =
@@ -520,6 +524,7 @@ export function createWebUiBridge(options: { ownerWorkMode?: () => OwnerWorkMode
   const stateSubscribers = new Set<(state: UiState) => void>();
   let statePushTimer: ReturnType<typeof setTimeout> | null = null;
   let desktopPill = false;
+  let emergences: Array<UiCursorEmergence & { at: number }> = [];
   let changeSignals = 0;
   let deliveredStates = 0;
   let coalescedStates = 0;
@@ -637,6 +642,9 @@ export function createWebUiBridge(options: { ownerWorkMode?: () => OwnerWorkMode
     return providers.get(handle) ?? sessions?.snapshot().find((s) => s.handle === handle)?.provider ?? "unknown";
   }
 
+  /** Momentary by nature: a pill that connects later must not replay them. */
+  function recentEmergences() { return emergences = emergences.filter((event) => now() - event.at < 2_000); }
+
   function snapshot(): UiState {
     const pending = broker?.pendingApprovals() ?? [];
     const waiting = new Set(pending.map((p) => p.actor));
@@ -663,7 +671,7 @@ export function createWebUiBridge(options: { ownerWorkMode?: () => OwnerWorkMode
       provider: agent.provider,
       handle: agent.id,
       state: presenceStateForUi(agent.state, sessionRows.find((session) => session.handle === agent.id)?.waitingOn),
-      summary: agent.doing,
+      ...(agent.state === "failed" ? {} : { summary: agent.doing }),
       updatedAt: now(),
     })));
     const collaboration: UiCollaboration = {
@@ -692,7 +700,8 @@ export function createWebUiBridge(options: { ownerWorkMode?: () => OwnerWorkMode
     const workflowAnswers = (sessions?.ownerWorkflowAnswers?.() ?? []).filter((entry) => Date.parse(entry.at) >= sessionStartedAt);
     const ownerThread = workflowAnswers.length
       ? [...thread, ...workflowAnswers].sort((left, right) => left.at.localeCompare(right.at)).slice(-THREAD_LIMIT) : thread;
-    return { type: "ui-state", agents, thread: ownerThread.map((e) => ({ ...e })), approvals, collaboration, ...(options.ownerWorkMode ? { ownerWorkMode: options.ownerWorkMode() } : {}), ...(models ? { models } : {}), ...(desktopPill ? { desktopPill: true as const } : {}) };
+    return { type: "ui-state", agents, thread: ownerThread.map((e) => ({ ...e })), approvals, collaboration, ...(options.ownerWorkMode ? { ownerWorkMode: options.ownerWorkMode() } : {}), ...(models ? { models } : {}), ...(desktopPill ? { desktopPill: true as const } : {}),
+      ...(recentEmergences().length ? { emergences: recentEmergences().map(({ id, agent, color, offset }) => ({ id, agent, color, offset })) } : {}) };
   }
 
   /** Bounded identity/content fingerprint used only to suppress no-op UI frames. */
@@ -1239,6 +1248,10 @@ export function createWebUiBridge(options: { ownerWorkMode?: () => OwnerWorkMode
       stateSubscribers.add(listener);
       try { listener(snapshot()); } catch { /* initial delivery is best effort */ }
       return () => stateSubscribers.delete(listener);
+    },
+    cursorEmerged({ agent, color, offset }: CursorEmergence) {
+      emergences = [...recentEmergences(), { id: `emerge-${randomUUID()}`, agent, color: `rgb(${color.join(", ")})`, offset, at: now() }].slice(-16);
+      changed();
     },
     /** The desktop pill started or stopped; subscribers get the new state at once, and only when it actually changed. */
     setDesktopPill(running: boolean) {

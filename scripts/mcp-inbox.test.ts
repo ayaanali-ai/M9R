@@ -1806,3 +1806,32 @@ test("a teammate's note that lands mid-task is never picked as the task an actio
     assert.deepEqual(prepared, [work.id]);
   } finally { t.done(); }
 });
+
+test("an agent finishing the last teammate message is told its own task from the same owner request is still open, and can close it", async () => {
+  // Live T852-T856: the pill stamps one ownerRequestId on both root tasks and no broadcastId, so the linked root was never found.
+  const t = await setup();
+  try {
+    const root = async (to: string, request: string) => (await t.store.addTask({ from: "you", to, goal: "Price it, add it up, leave a verdict.",
+      origin: "human_typed", ownerRequestId: request, idempotencyKey: `same-request-${request}-${to}` })).task;
+    const [mine, theirs, unrelated] = [await root("codex", "pill-1"), await root("claude", "pill-1"), await root("codex", "pill-2")];
+    await t.store.markDelivered([mine.id, unrelated.id], "x1");
+    await t.call("m9r_result", { token: t.codex, taskId: mine.id, summary: "Price sent; the verdict is being written.",
+      completion: { status: "incomplete", remainingWork: ["Verify the teammate wrote the verdict."] } });
+    const asked = (await t.store.addTask({ from: "codex", to: "claude", goal: "The price is $329.", origin: "agent_initiated", standingRuleApplies: true,
+      fromSession: "x1", targetSession: "c1", idempotencyKey: "same-request-price", a2a: { taskId: theirs.id, conversationId: "price-conversation",
+        messageId: "price-message", senderAgentId: "agent-codex", recipientAgentId: "agent-claude", replyDepth: 0, kind: "help-result", summary: "The price is $329." } })).task;
+    const result = (await t.store.addTask({ from: "claude", to: "codex", goal: "Teammate result: verdict written.", origin: "agent_initiated",
+      standingRuleApplies: true, fromSession: "c1", targetSession: "x1", replyToTaskId: asked.id, idempotencyKey: "same-request-result" })).task;
+    await t.store.markDelivered([result.id], "x1");
+    const done = { status: "completed", remainingWork: [] };
+    const report = (t.server as unknown as ToolServer)._registeredTools.m9r_result.handler;
+    const reminded = await report({ token: t.codex, taskId: result.id, summary: "Received.", completion: done });
+    assert.match(reminded.content[0].text, new RegExp(`not owner task ${mine.id}`));
+    assert.equal(t.store.getTask(mine.id)?.receipt?.state, "uncertain", "the teammate's result alone never completes it");
+    await report({ token: t.codex, taskId: result.id, summary: "Received.", completion: done,
+      ownerTaskResult: { taskId: mine.id, summary: "Verdict confirmed in Notepad.", completion: done } });
+    assert.equal(t.store.getTask(mine.id)?.receipt?.state, "completed");
+    assert.equal(t.store.getTask(mine.id)?.delivery?.state ?? "done", "done");
+    assert.equal(t.store.getTask(unrelated.id)?.resultSummary, undefined, "another owner request is untouched");
+  } finally { t.done(); }
+});

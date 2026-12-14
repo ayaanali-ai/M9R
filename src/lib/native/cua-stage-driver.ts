@@ -1,3 +1,4 @@
+import { freeSpawnSlot, readNotchEdge, spawnPoint, type CursorEmergence } from "./cursor-notch-spawn";
 import { appendFileSync, existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { setTimeout as delay } from "node:timers/promises";
 import { AsyncLocalStorage, AsyncResource } from "node:async_hooks";
@@ -435,6 +436,8 @@ export interface CuaStageDriverDependencies {
   foregroundLease?: ForegroundInputLease;
   /** Optional M9R-owned marker renderer; absence reports presentation unavailable without blocking native input. */
   cursorOverlayHost?: AgentCursorOverlayHost;
+  /** Presentation only: a marker just left the notch, so the pill can light that spot. */
+  onCursorEmerged?: (event: CursorEmergence) => void;
 }
 // Best-effort cursor art may lead an action briefly, but a stalled compositor
 // must not hold a real desktop action for a quarter second. The presentation
@@ -1130,7 +1133,7 @@ export function createCuaStageDriver(deps: CuaStageDriverDependencies = {}) {
     return color;
   }
   const cursorSessionNames = new Map<string, string>();
-  const cursorOverlayPresentations = new Map<string, { id: string; label: string; color: readonly [number, number, number] }>();
+  const cursorOverlayPresentations = new Map<string, { id: string; label: string; color: readonly [number, number, number]; slot: number; emerged?: true }>();
   const cursorPresentationQueues = new Map<string, Promise<void>>();
   const cursorPresentationWork = new Map<string, CursorPresentationWork>();
   // Cursor presentation can be requested concurrently by several provider
@@ -1466,10 +1469,11 @@ export function createCuaStageDriver(deps: CuaStageDriverDependencies = {}) {
       cursorSessionNames.set(details.key, label);
     }
     details.session = label;
-    cursorOverlayPresentations.set(label, {
+    if (!cursorOverlayPresentations.has(label)) cursorOverlayPresentations.set(label, {
       id: `agent-${createHash("sha256").update(details.key).digest("hex")}`,
       label,
       color: assignCursorColor(details.key),
+      slot: freeSpawnSlot([...cursorOverlayPresentations.values()].map((presentation) => presentation.slot)),
     });
     // Cursor identity is M9R-owned presentation state. It deliberately does
     // not start a CUA driver session; native input dispatch has its own path.
@@ -1480,17 +1484,20 @@ export function createCuaStageDriver(deps: CuaStageDriverDependencies = {}) {
   /** Seed the marker at the visible pill when geometry is available. */
   async function showAgentCursor(name: string, identity: CuaAgentCursorIdentity): Promise<{ label: string; visible: boolean }> {
     const { session } = await ensureAgentSession(identity, name);
-    if (cursorOverlayHost) {
+    const presentation = cursorOverlayPresentations.get(session.session);
+    // A missing pill origin leaves placement to the first resolved action.
+    const edge = cursorOverlayHost && presentation ? readNotchEdge(root) : undefined;
+    if (cursorOverlayHost && presentation && edge) {
       try {
-        const beat = JSON.parse(readFileSync(join(root, "pill-desktop.json"), "utf8"));
-        const point = beat.cursorOrigin;
-        const presentation = cursorOverlayPresentations.get(session.session);
-        if (beat.visible === true && Number.isFinite(beat.at) && Math.abs(Date.now() - beat.at) <= 6000
-          && presentation && Number.isFinite(point?.x) && Number.isFinite(point?.y)) {
-          const visible = await cursorOverlayHost.upsert({ ...presentation, x: point.x, y: point.y, prime: true });
-          return { label: session.session, visible };
+        const { id, label, color, slot } = presentation;
+        const point = spawnPoint(edge, slot);
+        const visible = await cursorOverlayHost.upsert({ id, label, color, x: point.x, y: point.y, prime: true });
+        if (visible && !presentation.emerged) {
+          presentation.emerged = true;
+          deps.onCursorEmerged?.({ agent: identity.handle, color, offset: point.offset });
         }
-      } catch { /* A missing pill origin leaves placement to the first resolved action. */ }
+        return { label: session.session, visible };
+      } catch { /* Presentation only: the first action still places the cursor. */ }
     }
     return { label: session.session, visible: false };
   }

@@ -50,7 +50,11 @@ const EYE_BLINK_MIN_MS: u64 = 2000;
 const EYE_BLINK_MAX_MS: u64 = 5000;
 const ACTION_CUE_MS: u64 = 280;
 const THINKING_DELAY: Duration = Duration::from_millis(650);
-const THINKING_FRAME_INTERVAL: Duration = Duration::from_millis(80);
+const THINKING_FRAME_INTERVAL: Duration = Duration::from_millis(40);
+/// Frame pace while waiting when the cursor itself rests and only its waiting mark changes.
+const THINKING_STILL_FRAME_INTERVAL: Duration = Duration::from_millis(80);
+/// Ambient float while an agent waits between actions, in pixels from the resting point.
+const IDLE_FLOAT_PX: f32 = 2.6;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Rgb(pub u8, pub u8, pub u8);
@@ -74,6 +78,8 @@ pub struct AgentState {
     pub blink_until: Option<Instant>,
     pub action_cue_at: Option<Instant>,
     pub last_action_at: Instant,
+    /// Windows animation effects are off: the cursor rests exactly on its point.
+    pub still: bool,
 }
 
 fn thinking_start(agent: &AgentState) -> Instant {
@@ -84,14 +90,46 @@ fn thinking_start(agent: &AgentState) -> Instant {
 
 fn thinking_frame_at(agent: &AgentState, last_presented: Instant) -> Instant {
     let starts = thinking_start(agent);
-    if last_presented < starts { starts } else { last_presented + THINKING_FRAME_INTERVAL }
+    if last_presented < starts { starts } else {
+        last_presented + if agent.still { THINKING_STILL_FRAME_INTERVAL } else { THINKING_FRAME_INTERVAL }
+    }
 }
 
 fn position_frame(agents: &mut HashMap<String, AgentState>, now: Instant) {
     for agent in agents.values_mut() {
-        (agent.x, agent.y) = animated_position(agent, now);
+        (agent.x, agent.y) = presented_position(agent, now);
     }
 }
+
+/// A slow float that starts from nothing once the agent has been quiet, so a waiting cursor reads as alive.
+/// Two unrelated periods keep the path from looking like a loop.
+fn idle_offset(agent: &AgentState, now: Instant) -> (f32, f32) {
+    let seconds = now.saturating_duration_since(thinking_start(agent)).as_secs_f32();
+    if agent.still || seconds <= 0.0 { return (0.0, 0.0); }
+    let ease = (seconds / 1.2).min(1.0);
+    let reach = IDLE_FLOAT_PX * ease * ease * (3.0 - 2.0 * ease);
+    let wave = |period: f32| (seconds * std::f32::consts::TAU / period).sin();
+    (reach * wave(5.3), reach * wave(3.7))
+}
+
+/// What is on screen: the glide position plus the idle float. Every new glide starts here, so it never jumps.
+fn presented_position(agent: &AgentState, now: Instant) -> (f32, f32) {
+    let (x, y) = animated_position(agent, now);
+    let (dx, dy) = idle_offset(agent, now);
+    (x + dx, y + dy)
+}
+
+/// Windows' own "animation effects" setting, the desktop equivalent of prefers-reduced-motion.
+#[cfg(windows)]
+fn system_reduces_motion() -> bool {
+    use windows::Win32::UI::WindowsAndMessaging::{SystemParametersInfoW, SPI_GETCLIENTAREAANIMATION, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS};
+    let mut enabled = windows::core::BOOL(1);
+    let read = unsafe { SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION, 0, Some((&mut enabled as *mut windows::core::BOOL).cast()),
+        SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0)) };
+    read.is_ok() && !enabled.as_bool()
+}
+#[cfg(not(windows))]
+fn system_reduces_motion() -> bool { false }
 
 /// Eased position along the current cursor glide. Uses monotonic time so
 /// system-clock changes cannot jump a rendered cursor.
@@ -214,9 +252,9 @@ pub fn apply_command_at(state: &SharedState, line: &str, now: Instant) -> bool {
             guard
                 .entry(id)
                 .and_modify(|a| {
-                    if drag_sample || a.target_x != x || a.target_y != y {
+                    if drag_sample || a.target_x != x || a.target_y != y || idle_offset(a, now) != (0.0, 0.0) {
                         // Drag samples follow the in-progress stroke at its actual position.
-                        let (current_x, current_y) = if drag_sample { (x, y) } else { animated_position(a, now) };
+                        let (current_x, current_y) = if drag_sample { (x, y) } else { presented_position(a, now) };
                         let (control_x, control_y, duration_ms) = if drag_sample { (x, y, 0.0) }
                             else { movement_profile(current_x, current_y, x, y) };
                         a.x = current_x;
@@ -252,6 +290,7 @@ pub fn apply_command_at(state: &SharedState, line: &str, now: Instant) -> bool {
                     a.dark = dark;
                     a.label = label.clone();
                     a.last_action_at = now;
+                    a.still = system_reduces_motion();
                 })
                 .or_insert_with(|| AgentState {
                     x,
@@ -271,6 +310,7 @@ pub fn apply_command_at(state: &SharedState, line: &str, now: Instant) -> bool {
                     blink_until: None,
                     action_cue_at: has_action_cue.then_some(now),
                     last_action_at: now,
+                    still: system_reduces_motion(),
                 });
         }
         "pulse" => {
@@ -280,18 +320,23 @@ pub fn apply_command_at(state: &SharedState, line: &str, now: Instant) -> bool {
             if x.is_some() != y.is_some() || x.is_some_and(|value| !value.is_finite()) || y.is_some_and(|value| !value.is_finite()) {
                 return false;
             }
-            let cue_at = if let (Some(x), Some(y)) = (x, y) {
-                let (control_x, control_y, duration_ms) = movement_profile(agent.x, agent.y, x, y);
-                agent.anim_from_x = agent.x;
-                agent.anim_from_y = agent.y;
+            let moves = x.zip(y);
+            let floating = idle_offset(agent, now) != (0.0, 0.0);
+            let mut cue_at = now;
+            if moves.is_some() || floating {
+                let (from_x, from_y) = presented_position(agent, now);
+                let (x, y) = moves.unwrap_or((agent.target_x, agent.target_y));
+                let (control_x, control_y, duration_ms) = movement_profile(from_x, from_y, x, y);
+                agent.anim_from_x = from_x;
+                agent.anim_from_y = from_y;
                 agent.anim_control_x = control_x;
                 agent.anim_control_y = control_y;
                 agent.target_x = x;
                 agent.target_y = y;
                 agent.anim_start = now;
                 agent.anim_duration_ms = duration_ms;
-                now + Duration::from_secs_f32(duration_ms.max(0.0) / 1000.0)
-            } else { now };
+                if moves.is_some() { cue_at = now + Duration::from_secs_f32(duration_ms.max(0.0) / 1000.0); }
+            }
             agent.action_cue_at = Some(cue_at);
             agent.last_action_at = now;
         }
@@ -1166,6 +1211,46 @@ pub mod win {
     }
 
     #[test]
+    fn a_waiting_cursor_floats_gently_and_moves_off_without_a_jump() {
+        let state: SharedState = Arc::new(Mutex::new(HashMap::new()));
+        let start = Instant::now();
+        assert!(apply_command_at(&state, r#"{"cmd":"upsert","id":"a","x":400,"y":300}"#, start));
+        state.lock().unwrap().get_mut("a").unwrap().still = false;
+        let at = |now: Instant| {
+            let mut snapshot = state.lock().unwrap().clone();
+            position_frame(&mut snapshot, now);
+            (snapshot["a"].x, snapshot["a"].y)
+        };
+        assert_eq!(at(start + THINKING_DELAY), (400.0, 300.0), "the float grows from the resting point");
+        let mut previous = (400.0f32, 300.0f32);
+        let mut furthest = 0.0f32;
+        for frame in 1..500u32 {
+            let now = start + THINKING_DELAY + THINKING_FRAME_INTERVAL * frame;
+            let (x, y) = at(now);
+            assert!((x - previous.0).hypot(y - previous.1) < 0.5, "no visible step between frames");
+            furthest = furthest.max((x - 400.0).hypot(y - 300.0));
+            previous = (x, y);
+        }
+        assert!((2.5..=4.0).contains(&furthest), "{furthest}");
+
+        // Every way the next action can arrive starts from the pixel on screen and lands exactly on target.
+        for (index, command) in [r#"{"cmd":"upsert","id":"a","x":700,"y":500}"#, r#"{"cmd":"upsert","id":"a","x":700,"y":500,"cue":"click"}"#,
+            r#"{"cmd":"pulse","id":"a"}"#, r#"{"cmd":"pulse","id":"a","x":200,"y":100}"#].iter().enumerate() {
+            let now = start + Duration::from_secs(60 + 20 * index as u64) + Duration::from_millis(1_300);
+            let shown = at(now);
+            assert!(apply_command_at(&state, command, now));
+            let next = at(now);
+            assert!((next.0 - shown.0).hypot(next.1 - shown.1) < 0.01, "{command}: {shown:?} -> {next:?}");
+            let target = { let agents = state.lock().unwrap(); (agents["a"].target_x, agents["a"].target_y) };
+            assert_eq!(at(now + Duration::from_millis(500)), target);
+        }
+
+        state.lock().unwrap().get_mut("a").unwrap().still = true;
+        let target = { let agents = state.lock().unwrap(); (agents["a"].target_x, agents["a"].target_y) };
+        for second in 122..136 { assert_eq!(at(start + Duration::from_secs(second)), target, "still when Windows animations are off"); }
+    }
+
+    #[test]
     fn cursor_bitmap_travels_through_intermediate_frames_on_each_action() {
         let state: SharedState = Arc::new(Mutex::new(HashMap::new()));
         let renderer = Renderer::new().expect("Direct2D renderer");
@@ -1235,6 +1320,7 @@ pub mod win {
                 next_blink_at: now + Duration::from_secs(5), blink_until: None,
                 action_cue_at: None,
                 last_action_at: now,
+                still: true,
             },
         );
         agents.insert(
@@ -1249,6 +1335,7 @@ pub mod win {
                 next_blink_at: now + Duration::from_secs(5), blink_until: None,
                 action_cue_at: None,
                 last_action_at: now,
+                still: true,
             },
         );
         agents.insert(
@@ -1263,6 +1350,7 @@ pub mod win {
                 next_blink_at: now + Duration::from_secs(5), blink_until: Some(now + Duration::from_secs(5)),
                 action_cue_at: None,
                 last_action_at: now,
+                still: true,
             },
         );
         let renderer = Renderer::new().expect("initializing Direct2D/DirectWrite");

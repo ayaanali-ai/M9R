@@ -1,5 +1,6 @@
 // The island: DOM shell, sizing animation, mark placement, mouse handling, window collapse.
 
+import { EmergenceGlow } from "./emergence-glow";
 import { Tracked, Spring, clamp, CLOSE_MS } from "../core/anim";
 import {
   PANEL_W, ROUNDED_CORNER, VIEW_LAYOUTS,
@@ -103,6 +104,7 @@ export class Island {
   private markEl!: HTMLElement;
   private markGlow!: HTMLElement;
   private edgeGlow!: SVGSVGElement;
+  private emergence = new EmergenceGlow();
   private glowShape!: SVGGElement;
   private glowIsland!: SVGPathElement;
   private archLeft!: SVGSVGElement;
@@ -449,7 +451,7 @@ export class Island {
     });
     defs.append(grad);
     this.edgeGlow.append(defs, this.glowShape);
-    this.root.append(this.wakeStrip, this.edgeGlow, this.islandEl, this.archLeft, this.archRight);
+    this.root.append(this.wakeStrip, this.edgeGlow, this.emergence.el, this.islandEl, this.archLeft, this.archRight);
     this.applyGeometry();
   }
 
@@ -489,6 +491,7 @@ export class Island {
 
   /** Feed from the host. Opens on a new approval (pinned until answered) and shows a quiet reveal for replies. */
   applySnapshot(snapshot: PillSnapshot) {
+    this.emergence.show(snapshot.emergences, State.mode !== "hidden" && State.settings.glowStyle !== "off");
     const suppressed = snapshot.desktopPill === true;
     if (suppressed !== this.suppressed) {
       this.suppressed = suppressed;
@@ -716,6 +719,7 @@ export class Island {
     this.islandEl.style.transform = `translateX(-50%)`;
     this.applyContentBox(w);
     this.applyArches(w, r, hh);
+    this.emergence.place(w, hh);
     // The glow is a blurred copy of the whole silhouette (island and both ears) sitting behind it, so the light
     // follows the ears' curve too instead of stopping where they begin.
     const gw = w + 2 * r + 2 * GLOW_PAD;

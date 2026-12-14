@@ -27,7 +27,7 @@ interface UiApproval { id: string; agent?: string; provider?: string; text: stri
 interface UiModelEffort { id?: unknown; label?: unknown }
 interface UiModelOption { id?: unknown; label?: unknown; efforts?: unknown; description?: unknown }
 interface UiModelAgent { handle?: unknown; provider?: unknown; availability?: unknown; models?: unknown; currentModel?: unknown; currentEffort?: unknown; selectedModel?: unknown; selectedEffort?: unknown; status?: unknown }
-export interface UiState { agents?: UiAgent[]; thread?: UiThread[]; approvals?: UiApproval[]; collaboration?: unknown; models?: unknown; desktopPill?: boolean; ownerWorkMode?: unknown }
+export interface UiState { agents?: UiAgent[]; thread?: UiThread[]; approvals?: UiApproval[]; collaboration?: unknown; models?: unknown; desktopPill?: boolean; ownerWorkMode?: unknown; emergences?: Array<{ id: string; color: string; offset: number }> }
 
 const RUN_STATES = new Set<AgentRunState>(["idle", "starting", "working", "waiting", "blocked", "stopped", "failed", "seen", "unknown", "not_connected"]);
 
@@ -78,7 +78,8 @@ export function fromUiState(message: UiState): PillSnapshot {
       .map((t) => clip(t.text, 140))
       .filter(Boolean)
       .slice(-12);
-    const doing = clip(a.doing, 140);
+    // Why an agent is disconnected belongs to Settings; the notch only shows that it is.
+    const doing = a.state === "failed" ? "" : clip(a.doing, 140);
     if (doing && activity.at(-1) !== doing) activity.push(doing);
     return {
       handle,
@@ -86,6 +87,7 @@ export function fromUiState(message: UiState): PillSnapshot {
       state: (RUN_STATES.has(a.state as AgentRunState) ? a.state : "unknown") as AgentRunState,
       activity,
       ...(doing ? { task: doing } : {}),
+      ...(a.state === "failed" && a.doing ? { problem: clip(a.doing, 240) } : {}),
       ...(typeof a.activeTaskId === "string" && /^T[0-9]{1,12}$/.test(a.activeTaskId) ? { activeTaskId: a.activeTaskId } : {}),
     };
   });
@@ -103,7 +105,10 @@ export function fromUiState(message: UiState): PillSnapshot {
       ...(t.kind === "say" && typeof t.completedTaskId === "string" && /^T[0-9]{1,12}$/.test(t.completedTaskId) ? { completedTaskId: t.completedTaskId } : {}) }));
   const collaboration = sanitizePillCollaboration(message.collaboration) ?? collaborationFromAgents(agents);
   const models = modelState(message.models);
-  return { agents, collaboration, approvals, thread: replies, ...(message.ownerWorkMode === "working" || message.ownerWorkMode === "agents-free" ? { ownerWorkMode: message.ownerWorkMode } : {}), ...(models ? { models } : {}), ...(message.desktopPill === true ? { desktopPill: true } : {}) };
+  const emergences = (Array.isArray(message.emergences) ? message.emergences : [])
+    .filter((e) => typeof e?.id === "string" && /^rgb\(\d{1,3}, \d{1,3}, \d{1,3}\)$/.test(String(e.color)) && Number.isFinite(e.offset))
+    .map((e) => ({ id: e.id, color: e.color, offset: e.offset }));
+  return { agents, collaboration, approvals, thread: replies, ...(message.ownerWorkMode === "working" || message.ownerWorkMode === "agents-free" ? { ownerWorkMode: message.ownerWorkMode } : {}), ...(models ? { models } : {}), ...(message.desktopPill === true ? { desktopPill: true } : {}), ...(emergences.length ? { emergences } : {}) };
 }
 
 // ── Desktop shell: the engine's feed.json merged with web-activity.json ────────────────────────────

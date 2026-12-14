@@ -1,3 +1,4 @@
+import type { CursorEmergence } from "./cursor-notch-spawn";
 import { createHash, randomUUID } from "node:crypto";
 import { isTeammateNote } from "./teammate-delegation";
 import { AsyncLocalStorage } from "node:async_hooks";
@@ -312,6 +313,8 @@ export function createTaskDesktopStageService(input: {
    */
   manager?: ReturnType<typeof createWindowsDesktopStageManager>;
   readPolicy?: () => { handles: string[]; controlHandles?: string[]; modes?: Record<string, TaskStageAccessMode> };
+  /** Presentation only: an agent's marker just left the notch. */
+  onCursorEmerged?: (event: CursorEmergence) => void;
   /** Test seam: replaces the Cua driver (production always constructs the real one). */
   driver?: ReturnType<typeof createCuaStageDriver>;
   /** Test seam for harmless local fixtures with fixed launch arguments. */
@@ -443,6 +446,7 @@ export function createTaskDesktopStageService(input: {
   }>();
   const driver = input.driver ?? createCuaStageDriver({
     stage: stageDeps,
+    onCursorEmerged: input.onCursorEmerged,
     manager,
     isBrowserWindow: (stage, pid, windowId) => {
       const binding = browserSpaces.get(`space-${stage}`);

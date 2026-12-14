@@ -129,6 +129,16 @@ export function createMockTransport(): PillTransport {
     const source = params.get("widgets") === "apple" ? "apple-music" : "spotify";
     snap.media = { title: "Pink + White", artist: "Frank Ocean", source, playing: true };
   }
+  // Three agent cursors leave the notch every two seconds, to show the edge glow.
+  if (params.has("emerge")) {
+    let round = 0;
+    setInterval(() => {
+      round += 1;
+      snap.emergences = [["rgb(230, 60, 60)", 0], ["rgb(60, 170, 230)", 84], ["rgb(60, 200, 110)", -84]]
+        .map(([color, offset], index) => ({ id: `sample-${round}-${index}`, color: color as string, offset: offset as number }));
+      push();
+    }, 2000);
+  }
   // Claude Code finishes its task a moment after load, to show the task card.
   if (params.has("finish")) {
     setTimeout(() => {
