@@ -3,6 +3,7 @@
 Read this at the start of every session; update it before ending every session.
 
 ## Current state
+- 2026-12-14 demo-polish build INSTALLED: `c17f8963`, tag `release-20261213-demo-polish`, buildId `b96a8ef888a6815df256e82386a45797ba3cb1f1359be1f935b080b2cfe1da05`, /health verified, sourceDirty false, broker Normal. @opencode connected on the first start; no model turn run on it yet. Rollback tag `release-20261213-demo-ready` unchanged. Receipt in `docs/M9R_RELIABILITY_EVIDENCE_LEDGER.md`. Real multi-agent run on this build is pending the owner.
 - 2026-12-14 demo polish pass, from the T852-T856 run on `cc98bf42`.
   - T853: `mcp-server.ts` (`m9r_result`, ~1675 at `cc98bf42`) looked for the agent's own root task by `broadcastId`, which pill requests never carry; they share `ownerRequestId`. Codex was never reminded its task was open and could not close it from the teammate's final message. `linkedOwnerTask` (`teammate-delegation.ts`) now also matches `ownerRequestId`, and the delivery prompt names the open task and what was left. A teammate's result alone still never completes an owner task.
   - Cursor: the log shows no failed hide. Codex's marker sat still from 18:07:17 until its task ended at 18:08:22 because Codex was waiting on Claude. The new test for hiding at task end passed before any change, so it is coverage, not a fix; the idle float is the fix for the frozen look.

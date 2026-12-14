@@ -129,3 +129,12 @@ For each accepted candidate, record the source commit, candidate ZIP SHA-256, bu
 - Live `GET /health` at 05:21:30Z on port 47821: buildId exact match, `runtimeIdentity.status` verified, sourceCommit `cc98bf42...`, sourceDirty false, broker SHA-256 expected = actual. All four installed executables match the candidate.
 - Priority: scheduled task 5, live broker and every m9r process `Normal` (before: `BelowNormal`).
 - Status: **installed-live-verified** for build identity, /health and priority. Teammate-note delivery in a real multi-agent run is **pending-owner-live-run**.
+
+## Demo-polish candidate build and live install receipt (2026-12-14)
+- Candidate `2026-12-14T19-37-52-089Z-c17f8963`: sourceCommit `c17f8963f0d46f74d063a9b0eb07193ce333cf2f`, tag `release-20261213-demo-polish`, sourceDirty false, runtime buildId `b96a8ef888a6815df256e82386a45797ba3cb1f1359be1f935b080b2cfe1da05`, ZIP SHA-256 `c851b5453a3f84cbe36e7090b58fbb5a601ec3a5999b7812cb7f8a30ca1c352e`, pill SHA-256 `c02373d698813dbae49473e8c3e12f6839c9146f6da390f2574bb441442a5f6a`, native host SHA-256 `558f4becdac4e3dd58877f57c4ee8bfce5cca7d3650d80496cde02acfb135374`. First build attempt passed (exit 0, AC power).
+- Both Rust binaries were recompiled after `cargo clean --release -p` and match across cargo output, candidate runtime and `~/.m9r/bin`.
+- Installed via `install-m9r.ps1 -AllowLocalCandidate` (prompt answered y, exit 0) after stopping two `~/.m9r/bin` m9r-engine bridges. Newest task was T857, completed.
+- Live `GET /health` at 19:54Z on port 47821: buildId exact match, `runtimeIdentity.status` verified, sourceDirty false, broker SHA-256 expected = actual. All four installed executables match the candidate. Broker priority Normal.
+- OpenCode: `opencode acp` running under the broker, state "Ready", its log shows `mcp connected server=m9r tools=34` at 19:53:30Z, no start failure in broker.log. The first start succeeded, so the retry path was not exercised live.
+- The pill heartbeat carries the notch width and scale the cursor spacing uses (360 px at 1.25).
+- Status: **installed-live-verified** for build identity, /health and the OpenCode connection. Task close after a handoff, cursor spacing, the glow and the idle float in a real multi-agent run are **pending-owner-live-run**.
