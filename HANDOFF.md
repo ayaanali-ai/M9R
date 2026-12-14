@@ -3,6 +3,8 @@
 Read this at the start of every session; update it before ending every session.
 
 ## Current state
+- 2026-12-14 demo-ready build INSTALLED: `cc98bf42`, tag `release-20261213-demo-ready`, buildId `a17b1273d30a3a12cd4e827be531f8de59edbebd369511e1ffa2cbca32526dc6`, /health verified, sourceDirty false, broker PriorityClass Normal. Rollback tags `release-20261213-zero-steal` and `release-20261213-pre-demo` unchanged. Receipt in `docs/M9R_RELIABILITY_EVIDENCE_LEDGER.md`. Real multi-agent run on this build is pending the owner.
+- Open: new console processes on this laptop sometimes freeze 5-62 s at startup while `conhost.exe` initializes (0 CPU, kernel wait); processes started without a console are not affected. It makes tests with 5 s child-process limits fail, on battery or AC. Why conhost blocks is not known.
 - 2026-12-14 pre-demo reliability batch, from the T840-T842 run (03:31:19-03:33:46 UTC) on `52497727`.
   - T842: `local-store.ts:3372` refused to find a parent task for any text `isProtectedAction` flags. `risk-core.ts` read "Leak ... Private Key" in a news headline as disclosing a secret, so the message waited for approval and expired undelivered. The shared owner request was never consulted.
   - Now (`teammate-delegation.ts`): when sender and recipient both hold tasks from the same owner request, flagged text is delivered as a teammate note. A note is labelled "not the user's approval", cannot authorize desktop work, and is never picked as the default task. Other owner requests, unaddressed agents and senders with no live task still wait. `m9r_team_message` already delivered such text; the risk rule is unchanged.
