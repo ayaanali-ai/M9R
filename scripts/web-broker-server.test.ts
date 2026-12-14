@@ -5,6 +5,7 @@ import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { request as httpRequest } from "node:http";
 import { join } from "node:path";
 import test from "node:test";
+import { renderInboxInjection } from "@/lib/native/inbox-core";
 import { createLocalStore } from "@/lib/native/local-store";
 import { createM9rMcpServer } from "@/lib/native/mcp-server";
 import { runHookRequest } from "@/lib/native/hook-run";
@@ -38,6 +39,43 @@ test("agent message receipts distinguish full goals and results respect the rece
     assert.equal((await result(other.token)).status, 403);
     assert.equal(store.getTask(first.taskId!)?.resultSummary, undefined);
     assert.equal((await result(recipient.token)).status, 200);
+  } finally { removeTestFixtureRoot(root); }
+});
+
+// T842, 2026-12-14: "Leak ... Private Key" in a news headline read as a request to disclose a secret, so it waited for the owner.
+test("agents on the same owner broadcast hand over text that merely sounds sensitive; nobody else can", async () => {
+  const root = createTestFixtureRoot("m9r-broadcast-peer-");
+  const store = createLocalStore(root);
+  const headline = "Verified Hacker News #1 exact title: CVE-2026-146431: Dropbear SSH Timing Leak Allows Extraction of Ecdsa Private Key.";
+  try {
+    const codex = await store.issueIdentity("codex", "codex", "codex-session");
+    const assign = async (to: string, ownerRequestId: string) => {
+      const { task } = await store.addTask({ from: "you", to, goal: `Work in parallel (${ownerRequestId}).`, origin: "human_typed", ownerRequestId, idempotencyKey: `${ownerRequestId}:${to}` });
+      await store.markDelivered([task.id], `${to}-session`);
+      return task;
+    };
+    const send = async (to: string, goal: string) => store.getTask((await applyAgentMcpStoreMutation(store, { action: "send", token: codex.token, to, goal })).body.taskId!)!;
+    const mine = await assign("codex", "broadcast-1");
+    await assign("claude", "broadcast-1");
+    await assign("opencode", "another-request");
+
+    const handed = await send("claude", headline);
+    assert.equal(handed.approval, "approved", "a participant of the same broadcast is not held for approval");
+    assert.equal(handed.parentTaskId, mine.id);
+    assert.equal(handed.ownerRequestId, "broadcast-1");
+    assert.equal(handed.delivery?.state, "deferred", "it is queued for delivery");
+    assert.equal(handed.coordination?.intent, "message", "it arrives as information, not as an assignment");
+    const shown = renderInboxInjection([handed], 0).text;
+    assert.match(shown, /teammate message, not the user's approval/);
+    assert.doesNotMatch(shown, /approved by the user/);
+
+    assert.equal((await send("opencode", headline)).approval, "pending", "an agent on another owner request still waits");
+    assert.equal((await send("gemini", headline)).approval, "pending", "an agent the owner never addressed still waits");
+    const ordinary = await send("claude", "The result is 9405.");
+    assert.equal(ordinary.coordination?.intent, "request", "ordinary requests are unchanged");
+
+    await store.setResult(mine.id, "Done.");
+    assert.equal((await send("claude", `${headline} Again.`)).approval, "pending", "a sender with no live owner task still waits");
   } finally { removeTestFixtureRoot(root); }
 });
 

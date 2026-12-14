@@ -583,6 +583,8 @@ export interface LocalBrokerScheduledTaskSnapshot {
     /** Task Scheduler compatibility target reported by Windows (for example Win7 or Win8). */
     compatibility?: string;
   };
+  /** Outside `settings` on purpose: ownership hashes must not change when M9R changes its own priority. */
+  priority?: number;
 }
 
 function powerShellLiteral(value: string): string {
@@ -840,6 +842,9 @@ export function planLocalBrokerUninstall(state: LocalBrokerUninstallState): {
   };
 }
 
+/** Task Scheduler's normal process priority. Its default, 7, starts the broker and every helper it owns BelowNormal. */
+export const LOCAL_BROKER_TASK_PRIORITY = 5;
+
 /** Register a hidden, current-user logon task without invoking the schtasks CLI. */
 export function buildLocalBrokerScheduledTaskRegisterScript(input: LocalBrokerScheduledTaskInput): string {
   const action = buildLocalBrokerScheduledTaskAction(input);
@@ -855,7 +860,7 @@ export function buildLocalBrokerScheduledTaskRegisterScript(input: LocalBrokerSc
     // Windows terminates that boundary, Task Scheduler must restart it rather
     // than leaving the pill alive with no provider owner behind it. This is a
     // bounded crash-recovery policy, not an unbounded process respawner.
-    "$settings = New-ScheduledTaskSettingsSet -Compatibility Win8 -Hidden -ExecutionTimeLimit ([TimeSpan]::Zero) -RestartCount 3 -RestartInterval (New-TimeSpan -Minutes 1) -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -StartWhenAvailable",
+    "$settings = New-ScheduledTaskSettingsSet -Compatibility Win8 -Hidden -ExecutionTimeLimit ([TimeSpan]::Zero) -RestartCount 3 -RestartInterval (New-TimeSpan -Minutes 1) -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -StartWhenAvailable" + ` -Priority ${LOCAL_BROKER_TASK_PRIORITY}`,
     `Register-ScheduledTask -TaskName ${powerShellLiteral(action.taskName)} -TaskPath '\\' -Action $action -Trigger $trigger -Principal $principal -Settings $settings${input.replaceExisting ? " -Force" : ""} | Out-Null`,
   ].join("\n");
 }
@@ -874,7 +879,7 @@ export function buildLocalBrokerScheduledTaskInspectScript(taskName: string): st
     "  $principalUserId = [string]$task.Principal.UserId",
     "  $principal = [pscustomobject]@{ userId = $principalUserId; userSid = [string](& $resolveSid $principalUserId); logonType = [string]$task.Principal.LogonType; runLevel = [string]$task.Principal.RunLevel }",
     "  $settings = [pscustomobject]@{ hidden = [bool]$task.Settings.Hidden; executionTimeLimit = [string]$task.Settings.ExecutionTimeLimit; allowStartIfOnBatteries = [bool](-not $task.Settings.DisallowStartIfOnBatteries); dontStopIfGoingOnBatteries = [bool](-not $task.Settings.StopIfGoingOnBatteries); startWhenAvailable = [bool]$task.Settings.StartWhenAvailable; compatibility = [string]$task.Settings.Compatibility }",
-    "  [pscustomobject]@{ taskName = [string]$task.TaskName; taskPath = [string]$task.TaskPath; actions = $actions; triggers = $triggers; principal = $principal; settings = $settings; state = [string]$task.State; currentUserId = $currentUserId } | ConvertTo-Json -Compress -Depth 6",
+    "  [pscustomobject]@{ taskName = [string]$task.TaskName; taskPath = [string]$task.TaskPath; actions = $actions; triggers = $triggers; principal = $principal; settings = $settings; priority = [int]$task.Settings.Priority; state = [string]$task.State; currentUserId = $currentUserId } | ConvertTo-Json -Compress -Depth 6",
     "}",
   ].join("\n");
 }

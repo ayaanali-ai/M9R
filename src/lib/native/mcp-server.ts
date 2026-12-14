@@ -5,6 +5,7 @@
  * tool argument. An optional token field remains only for unbound legacy MCP registrations.
  */
 
+import { isTeammateNote, resolveDelegation } from "./teammate-delegation";
 import { fetchPublicMedia } from "./public-media";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { createHash, randomUUID } from "node:crypto";
@@ -718,7 +719,8 @@ export function createM9rMcpServer(deps: McpServerDeps): McpServer {
       selectedTaskBySession.set(sessionKey, successors[0].id);
       return bindMcpTimingTask(successors[0].id);
     }
-    const pending = pendingTasksFor(identity);
+    // A teammate's note that lands mid-task must never become the task an action belongs to.
+    const pending = pendingTasksFor(identity).filter((task) => !isTeammateNote(task));
     const selected = selectedTaskBySession.get(sessionKey);
     if (selected && pending.some((task) => task.id === selected)) return bindMcpTimingTask(selected);
     selectedTaskBySession.delete(sessionKey);
@@ -1092,7 +1094,7 @@ export function createM9rMcpServer(deps: McpServerDeps): McpServer {
       }
       let taskId: string;
       let created = true;
-      const parent = deps.store.delegationParentFor(identity.handle, identity.sessionId, goal);
+      const { parent, approval } = resolveDelegation(deps.store, identity.handle, identity.sessionId, to, goal);
       const replyDepth = parent ? (parent.replyDepth ?? 0) + 1 : 0;
       if (replyDepth > MAX_AGENT_REPLY_DEPTH) {
         throw new Error(`M9R paused this teammate exchange at its bounded reply depth (${MAX_AGENT_REPLY_DEPTH}); start a new owner task instead of continuing the loop.`);
@@ -1111,7 +1113,7 @@ export function createM9rMcpServer(deps: McpServerDeps): McpServer {
           origin: "agent_initiated",
           idempotencyKey: `mcp:${identity.sessionId}:${parent?.id ?? "standalone"}:${to}:${createHash("sha256").update(goal).digest("hex")}`,
           replyDepth,
-          ...(parent ? { standingRuleApplies: true, parentTaskId: parent.id } : {}),
+          ...approval,
         });
         if (result.created && canQueue(result.task)) await deps.store.setDelivery(result.task.id, { state: "deferred" });
         taskId = result.task.id;

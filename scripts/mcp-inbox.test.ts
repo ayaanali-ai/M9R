@@ -1793,3 +1793,16 @@ test("teammate outcome: a failed delivery wakes the waiting agent too, and other
     assert.match(await t.call("m9r_inbox", { token: t.claude, waitSeconds: 6 }), /@codex[^\n]*provider could not start/);
   } finally { t.done(); }
 });
+
+test("a teammate's note that lands mid-task is never picked as the task an action belongs to", async () => {
+  const prepared: string[] = [];
+  const t = await setup({ web: { prepareTaskStage: async (_token: string, taskId: string) => { prepared.push(taskId); return { ok: true }; } } as unknown as WebBrokerClient });
+  try {
+    const work = (await t.store.addTask({ from: "you", to: "codex", goal: "Use Notepad.", origin: "human_typed", idempotencyKey: "note-work" })).task;
+    const note = (await t.store.addTask({ from: "claude", to: "codex", goal: "Title: Timing Leak Exposes Private Key.", origin: "agent_initiated",
+      standingRuleApplies: true, coordinationIntent: "message", idempotencyKey: "note-itself" })).task;
+    await t.store.markDelivered([work.id, note.id], "x1");
+    await t.call("m9r_stage_prepare", { token: t.codex, mode: "owner-preview" });
+    assert.deepEqual(prepared, [work.id]);
+  } finally { t.done(); }
+});

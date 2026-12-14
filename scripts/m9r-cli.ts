@@ -83,6 +83,7 @@ import {
   buildLocalBrokerScheduledTaskAction,
   buildLocalBrokerScheduledTaskInspectScript,
   buildLocalBrokerScheduledTaskRegisterScript,
+  LOCAL_BROKER_TASK_PRIORITY,
   buildLocalBrokerScheduledTaskRemoveScript,
   buildLocalBrokerScheduledTaskStartScript,
   buildLocalBrokerScheduledTaskStopScript,
@@ -1558,6 +1559,7 @@ async function inspectLocalBrokerTask(taskName: string): Promise<InspectedLocalB
       startWhenAvailable: settings.startWhenAvailable as boolean,
       compatibility: settings.compatibility as string,
     },
+    priority: Number(task.priority),
     state: task.state as string,
     currentUserId: task.currentUserId as string,
   };
@@ -1736,7 +1738,7 @@ function buildManagedBrokerTaskRecovery(
 async function readManagedBrokerProcessState(brokerPath: string): Promise<{
   fileHash: string;
   fileLastWriteUtc: string;
-  processes: Array<{ id: number; path: string; startedUtc: string }>;
+  processes: Array<{ id: number; path: string; startedUtc: string; priorityClass?: string }>;
 }> {
   const [fileInfo, fileHash] = await Promise.all([
     stat(brokerPath),
@@ -1750,7 +1752,7 @@ async function readManagedBrokerProcessState(brokerPath: string): Promise<{
   const script = [
     "$ErrorActionPreference = 'Stop'",
     `$target = [IO.Path]::GetFullPath(${literal(brokerPath)})`,
-    "$processes = @(Get-Process -Name 'm9r-web-broker' -ErrorAction SilentlyContinue | ForEach-Object { try { $path = [IO.Path]::GetFullPath($_.Path); if ([string]::Equals($path, $target, [StringComparison]::OrdinalIgnoreCase)) { [pscustomobject]@{ id = [int]$_.Id; path = $path; startedUtc = $_.StartTime.ToUniversalTime().ToString('o') } } } catch {} })",
+    "$processes = @(Get-Process -Name 'm9r-web-broker' -ErrorAction SilentlyContinue | ForEach-Object { try { $path = [IO.Path]::GetFullPath($_.Path); if ([string]::Equals($path, $target, [StringComparison]::OrdinalIgnoreCase)) { [pscustomobject]@{ id = [int]$_.Id; path = $path; startedUtc = $_.StartTime.ToUniversalTime().ToString('o'); priorityClass = [string]$_.PriorityClass } } } catch {} })",
     "[pscustomobject]@{ processes = $processes } | ConvertTo-Json -Compress -Depth 4",
   ].join("\n");
   const { stdout } = await powerShell(script);
@@ -1765,7 +1767,7 @@ async function readManagedBrokerProcessState(brokerPath: string): Promise<{
     if (!row || typeof row !== "object" || Array.isArray(row)) return [];
     const item = row as Record<string, unknown>;
     return Number.isSafeInteger(item.id) && typeof item.path === "string" && typeof item.startedUtc === "string"
-      ? [{ id: Number(item.id), path: item.path, startedUtc: item.startedUtc }]
+      ? [{ id: Number(item.id), path: item.path, startedUtc: item.startedUtc, ...(typeof item.priorityClass === "string" ? { priorityClass: item.priorityClass } : {}) }]
       : [];
   });
   return { fileHash, fileLastWriteUtc: fileInfo.mtime.toISOString(), processes };
@@ -1886,7 +1888,7 @@ async function restoreMissingManagedBrokerTask(
   const registered = await inspectLocalBrokerTask(WEB_TASK_NAME);
   if (!registered || localBrokerTaskActionHash(registered) !== target.recovery.taskActionHash
     || !localBrokerTaskMatchesContract(registered, target.recovery.action)
-    || registered.settings.compatibility !== "Win8") {
+    || registered.settings.compatibility !== "Win8" || registered.priority !== LOCAL_BROKER_TASK_PRIORITY) {
     throw new Error("M9R recreated the broker task but could not verify its exact current-user definition.");
   }
   const definitionHash = hashLocalBrokerScheduledTaskDefinition(registered);
@@ -2080,7 +2082,8 @@ async function runManagedBrokerUpdate(args: string[]): Promise<number> {
       return 0;
     }
     await startManagedBrokerAfterUpdate(target);
-    process.stdout.write(JSON.stringify({ ok: true, phase, managedTask: true, result: "running-current-build" }) + "\n");
+    const priorityClass = (await readManagedBrokerProcessState(target.brokerPath)).processes[0]?.priorityClass;
+    process.stdout.write(JSON.stringify({ ok: true, phase, managedTask: true, result: "running-current-build", priorityClass }) + "\n");
     return 0;
   } catch (error) {
     process.stderr.write(`M9R broker update ${phase} failed: ${error instanceof Error ? error.message : "unknown error"}.\n`);
@@ -2585,7 +2588,7 @@ async function ensureLocalBrokerAutostart(): Promise<{ ok: boolean; message: str
     await powerShell(buildLocalBrokerScheduledTaskRegisterScript({ ...brokerTaskInput, replaceExisting: Boolean(existingTask) }));
     const registeredTask = await inspectLocalBrokerTask(WEB_TASK_NAME);
     if (!registeredTask || localBrokerTaskActionHash(registeredTask) !== desiredTaskHash || !localBrokerTaskMatchesContract(registeredTask, desiredTaskAction)
-      || registeredTask.settings.compatibility !== "Win8") {
+      || registeredTask.settings.compatibility !== "Win8" || registeredTask.priority !== LOCAL_BROKER_TASK_PRIORITY) {
       return { ok: false, message: "Windows Task Scheduler did not retain the exact current-user M9R broker definition that setup requested." };
     }
     const taskDefinitionHash = hashLocalBrokerScheduledTaskDefinition(registeredTask);

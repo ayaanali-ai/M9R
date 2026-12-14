@@ -3,6 +3,12 @@
 Read this at the start of every session; update it before ending every session.
 
 ## Current state
+- 2026-12-14 pre-demo reliability batch, from the T840-T842 run (03:31:19-03:33:46 UTC) on `52497727`.
+  - T842: `local-store.ts:3372` refused to find a parent task for any text `isProtectedAction` flags. `risk-core.ts` read "Leak ... Private Key" in a news headline as disclosing a secret, so the message waited for approval and expired undelivered. The shared owner request was never consulted.
+  - Now (`teammate-delegation.ts`): when sender and recipient both hold tasks from the same owner request, flagged text is delivered as a teammate note. A note is labelled "not the user's approval", cannot authorize desktop work, and is never picked as the default task. Other owner requests, unaddressed agents and senders with no live task still wait. `m9r_team_message` already delivered such text; the risk rule is unchanged.
+  - Broker priority: `install-core.ts` `buildLocalBrokerScheduledTaskRegisterScript` set no priority, so Task Scheduler used 7 (BelowNormal), inherited by every helper. It now registers 5 and setup verifies it. Priority stays out of the ownership hash, so upgrade and rollback still recognise the task.
+  - Latency queue, from the same run (Claude 143.5 s): 86.8 s between calls (provider), 57.2 s inside calls. Largest single items: the Save As call 14.0 s (one structure read 8.6 s), 15.4 s of provider time before it, 12 Calculator calls 27.0 s, and 4-7 s of task-store writes.
+  - Gates: cargo 62/0, overlay 23/0, tsc clean, lint:native 188 files/0, floating promises 1018 files/0, check:native 828 pass/0 fail/0 skip, check:full 3773 pass/0 fail/0 skip. Status: `dev-tested`.
 - 2026-12-13 zero-steal build INSTALLED: `52497727`, tag `release-20261213-zero-steal`, buildId `ee1560e3b72fb446a89eaae4ac5e556291e8d76a9299493efb6fdf542c3e9437`, /health verified, sourceDirty false. Rollback tag `release-20261213-pre-demo` is unchanged. Receipt in `docs/M9R_RELIABILITY_EVIDENCE_LEDGER.md`. Real multi-agent run on this build is pending the owner.
 - Build on AC power: on battery the CPU ran at about 27% of rated speed and the test guard refused the build three times on time limits. Open: the broker's scheduled task has no priority set, so Windows runs it BelowNormal; under load it stopped answering /health and the pill's watchdog restarted it.
 - 2026-12-13 zero-steal pass, from the logs of the T836-T839 run on `50550077`.

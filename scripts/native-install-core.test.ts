@@ -183,6 +183,9 @@ test("broker task plan is a per-user hidden logon task with an exact, hashable a
   assert.match(register, /-TaskPath '\\'/);
   assert.match(register, /New-ScheduledTaskSettingsSet -Compatibility Win8 -Hidden/);
   assert.match(register, /New-ScheduledTaskSettingsSet -Compatibility Win8 -Hidden -ExecutionTimeLimit \(\[TimeSpan\]::Zero\)/);
+  // Task Scheduler's own default (7) runs the broker and every helper it starts BelowNormal, so a busy laptop starved it.
+  assert.match(register, /New-ScheduledTaskSettingsSet [^\n]* -Priority 5(?:\s|$)/m);
+  assert.match(buildLocalBrokerScheduledTaskInspectScript(input.taskName), /priority = \[int\]\$task\.Settings\.Priority/);
   assert.doesNotMatch(register, /-RunLevel Highest|SYSTEM/i);
   assert.doesNotMatch(register, /-Force/);
   assert.match(buildLocalBrokerScheduledTaskRegisterScript({ ...input, replaceExisting: true }), /-Force/);
@@ -319,6 +322,8 @@ test("broker task compatibility is hashed and an exact legacy Win7 marker remain
       startWhenAvailable: true,
     },
   };
+  assert.equal(hashLocalBrokerScheduledTaskDefinition({ ...base, priority: 7 }), hashLocalBrokerScheduledTaskDefinition({ ...base, priority: 5 }),
+    "raising the priority keeps the task recognisably M9R's on upgrade and on rollback");
   const oldWin7Task = { ...base, settings: { ...base.settings, compatibility: "Win7" } };
   const newWin8Task = { ...base, settings: { ...base.settings, compatibility: "Win8" } };
   const legacyDefinition = hashLocalBrokerScheduledTaskDefinition(base);

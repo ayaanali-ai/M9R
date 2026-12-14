@@ -8,6 +8,7 @@
  *   websocket and isolated-browser transports are retired and are not started
  *   by production code.
  */
+import { resolveDelegation } from "./teammate-delegation";
 import { execFileSync } from "node:child_process";
 import { createHash, randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
 import { DesktopInputNotDispatchedError } from "./desktop-input-errors";
@@ -154,7 +155,7 @@ export interface WebBrokerServerOptions {
     primeCursorForOwner?(taskId: string): Promise<unknown> };
   /** The owner process applies narrowly scoped MCP mutations after verifying the per-session token. */
   agentMcpStore?: Pick<LocalStore, "verifyIdentity" | "addTask" | "delegationParentFor" | "setCursor" | "getTask" | "setResult" | "setDelivery" | "claimInboxTasks" | "recordTaskResult" | "markResultShown">
-    & Partial<Pick<LocalStore, "claimOwnerWorkflowEvidence" | "recordOwnerProviderActivity">>;
+    & Partial<Pick<LocalStore, "broadcastParentFor" | "claimOwnerWorkflowEvidence" | "recordOwnerProviderActivity">>;
   /** Production owner broker has a native desktop route; no extension handshake is required. */
   nativeDesktopRoute?: boolean;
   key: string;
@@ -415,7 +416,7 @@ export async function applyAgentMcpStoreMutation(
       if (!/^[a-z][a-z0-9_-]{0,39}$/.test(to) || to === "you") return { status: 400, body: { ok: false, error: "Recipient must be a valid M9R agent handle." } };
       const taskTo = inRoom && !to.startsWith("web-") ? `web-${to}` : to;
       const taskFrom = inboxHandle;
-      const parent = store.delegationParentFor(ownHandle, identity.sessionId, value.goal);
+      const { parent, approval } = resolveDelegation(store, ownHandle, identity.sessionId, taskTo, value.goal);
       if (parent) await store.recordOwnerProviderActivity?.(parent.id, value.token, "authenticated-active");
       const replyDepth = parent ? (parent.replyDepth ?? 0) + 1 : 0;
       if (replyDepth > MAX_AGENT_REPLY_DEPTH) {
@@ -429,7 +430,7 @@ export async function applyAgentMcpStoreMutation(
         origin: "agent_initiated",
         idempotencyKey: `mcp:${identity.sessionId}:${parent?.id ?? "standalone"}:${to}:${createHash("sha256").update(value.goal).digest("hex")}`,
         replyDepth,
-        ...(parent ? { standingRuleApplies: true, parentTaskId: parent.id } : {}),
+        ...approval,
       });
       if (result.created && canQueue(result.task)) await store.setDelivery(result.task.id, { state: "deferred" });
       return { status: 200, body: { ok: true, taskId: result.task.id, created: result.created } };

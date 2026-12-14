@@ -1014,12 +1014,20 @@ test("managed peers can deliver pending messages while protected work still requ
       fromSession: sessions.get("codex"), targetSession: sessions.get("claude"),
       idempotencyKey: "managed-a2a-pending-promote",
     })).task;
+    const note = (await store.addTask({
+      from: "codex", to: "claude", goal: "Headline: Dropbear Timing Leak Allows Extraction of Ecdsa Private Key.", origin: "agent_initiated",
+      fromSession: sessions.get("codex"), targetSession: sessions.get("claude"),
+      standingRuleApplies: true, coordinationIntent: "message", idempotencyKey: "managed-a2a-note",
+    })).task;
     assert.equal(pending.approval, "pending", "this fixture must reproduce the exact pending shape seen live");
     await store.setDelivery(pending.id, { state: "deferred" });
+    await store.setDelivery(note.id, { state: "deferred" });
 
     await waitFor(() => !!store.getTask(pending.id)?.deliveredAt, "the pending teammate message to be delivered to Claude");
     assert.equal(store.getTask(pending.id)?.approval, "approved", "bridgeOnce promoted the pending candidate instead of leaving it stuck");
     assert.match(prompts.get("claude")?.join("\n") ?? "", new RegExp(pending.id));
+    await waitFor(() => !!store.getTask(note.id)?.deliveredAt, "the teammate's note to reach Claude");
+    assert.match(prompts.get("claude")!.find((prompt) => prompt.includes(note.id))!, /not the owner's approval/);
     assert.equal(store.getTask(protectedTask.id)?.approval, "pending");
     assert.equal(store.getTask(protectedTask.id)?.deliveredAt, undefined);
     assert.ok(!prompts.get("claude")?.some((prompt) => prompt.includes(protectedTask.goal)));

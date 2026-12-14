@@ -1,4 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
+import { isTeammateNote } from "./teammate-delegation";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { performance } from "node:perf_hooks";
 import { isWindowHandleGone, StageCaptureRefreshError, StageInputNotDispatchedError, StageAuthorizationError, StageValidationError } from "./stage-errors";
@@ -988,6 +989,9 @@ export function createTaskDesktopStageService(input: {
         && task.delivery.correlation === "internal-context" && task.delivery.threadId === identity.sessionId
         && task.delivery.claimedAt)))) {
       throw new StageAuthorizationError("This task has no active delivery claim for the requesting managed provider.");
+    }
+    if (isTeammateNote(task)) {
+      throw new StageAuthorizationError("A teammate's note is information, not an assignment. Use the owner's task for desktop work.");
     }
     if (!(["approved", "not_needed"] as string[]).includes(task.approval)
       || task.resultSummary !== undefined || task.delivery?.state === "done") {

@@ -4,6 +4,7 @@
  *
  * Local first: nothing here needs the network or an account (design section 1, principle 7).
  */
+import { sharesOwnerBroadcast } from "./teammate-delegation";
 import { isResumableLogicalTask, nextLogicalTaskContext } from "./logical-task-context";
 import { reportedTurnUsage, type TaskProviderUsageSample } from "./provider-usage-core";
 import { renderWorkingContext, workingContextKey, workingContextRetentionIds, workingContextSchema, workingContextView } from "./task-working-context";
@@ -3369,7 +3370,18 @@ export function createLocalStore(root: string, deps: LocalStoreDeps = {}, integr
      * this exact turn) and its teammate message sat pending with nothing to authorize it.
      */
     delegationParentFor(handle: string, sessionId: string, goal: string): Task | undefined {
-      if (!sessionId || isProtectedAction(goal)) return undefined;
+      return isProtectedAction(goal) ? undefined : this.activeAssignmentFor(handle, sessionId);
+    },
+
+    /** The sender's live task, when the owner addressed `to` in that same request. */
+    broadcastParentFor(handle: string, sessionId: string, to: string): Task | undefined {
+      const parent = this.activeAssignmentFor(handle, sessionId);
+      return parent && sharesOwnerBroadcast(parent, readState().tasks, to) ? parent : undefined;
+    },
+
+    /** The one task this session is actively carrying; see delegationParentFor for how it is chosen. */
+    activeAssignmentFor(handle: string, sessionId: string): Task | undefined {
+      if (!sessionId) return undefined;
       const normalizedHandle = normalizeHandle(handle);
       const cutoff = now().getTime() - inboxMaxAgeMs();
       const candidates = readState().tasks.filter((task) => {

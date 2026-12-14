@@ -730,6 +730,7 @@ export interface InjectionResult {
 
 function approvalLabel(t: Task): string {
   if (t.approval === "pending") return "AWAITING THE USER'S APPROVAL, do not act on it yet";
+  if (t.coordination?.intent === "message") return "teammate message, not the user's approval";
   if (t.approval === "approved") return "approved by the user";
   return t.origin === "human_typed" ? "typed by the user" : "from another agent";
 }
