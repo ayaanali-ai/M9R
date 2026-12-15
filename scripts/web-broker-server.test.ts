@@ -1,3 +1,7 @@
+import { Client } from "@modelcontextprotocol/sdk/client/index.js";
+import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
+import { createWebUiBridge } from "@/lib/native/web-ui-bridge";
+import { createCueWriter } from "../pill/src/cue-writer";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
@@ -373,7 +377,50 @@ test("legacy authority snapshots migrate to a bounded v2 audit chain and persist
   }
 });
 
-async function setup(options: { authority?: ReturnType<typeof createWebAuthority>; approvalTimeoutMs?: number; ownerId?: string; requestTimeoutMs?: number; onShutdownRequested?: () => void | Promise<void> } = {}) {
+test("spatial overlays share an id across agents and draw and clear without a stage or window-capture", async () => {
+  const ui = createWebUiBridge();
+  const ctx = await setup({ ui });
+  const client = new Client({ name: "spatial", version: "1" });
+  const [a,b] = InMemoryTransport.createLinkedPair();
+  try {
+    await Promise.all([ctx.server.connect(a), client.connect(b)]);
+    const agents = await Promise.all(["claude", "codex"].map(name => ctx.issueIdentity(name, name, "session-" + name)));
+    const send = async (n: number, args: object) => {
+      const result = await client.callTool({ name: "m9r_spatial_overlay", arguments: { token: agents[n].token, id: "same", ...args } });
+      assert.ok(!result.isError, JSON.stringify(result.content));
+    };
+    const current = () => ui.snapshot().annotations ?? [];
+    const published = Promise.withResolvers<number>();
+    const unsubscribe = ui.subscribeState(state => {
+      if (state.annotations?.length === 2) published.resolve(performance.now());
+    });
+    const start = performance.now();
+    await Promise.all(["alpha", "bravo"].map((text, i) => send(i, { action: "type", text, x: 42, y: 60 })));
+    const cues = current();
+    const timeout = setTimeout(() => published.reject(new Error("no overlay push")), 1500);
+    try { console.info("Spatial pair to UI push ms", await published.promise - start); }
+    finally { clearTimeout(timeout); unsubscribe(); }
+    assert.ok(cues.every(c => c.x === 42 && c.y === 60));
+    assert.deepEqual(cues.map(c => c.agent).sort(), ["claude", "codex"]);
+    assert.equal(new Set(cues.map(c => c.id)).size, 2);
+    assert.deepEqual(cues.map(c => createCueWriter(c.text!, "normal", 0, 9000)(0)).sort(), ["a", "b"]);
+    for (const shape of ["circle", "highlight"]) {
+      await send(0, { id: "mark", action: "draw", shape, x: 4, y: 6, width: 30, height: 40 });
+      assert.equal(current().length, 3);
+      assert.equal(current().find(c => c.rect)?.shape, shape);
+    }
+    await send(0, { action: "clear", id: "mark" });
+    assert.equal(current().length, 2);
+    await send(0, { action: "clear" });
+    assert.deepEqual(current().map(c => c.agent), ["codex"]);
+    for (const shape of ["arrow", "freehand"]) {
+      await send(0, { action: "draw", shape, points: [{ x: 0, y: 0 }, { x: 60, y: 10 }] });
+      assert.equal(current().find(c => c.agent === "claude")?.points?.length, 2);
+    }
+  } finally { await client.close(); await ctx.done(); }
+});
+
+async function setup(options: { ui?: ReturnType<typeof createWebUiBridge>; authority?: ReturnType<typeof createWebAuthority>; approvalTimeoutMs?: number; ownerId?: string; requestTimeoutMs?: number; onShutdownRequested?: () => void | Promise<void> } = {}) {
   // Broker fixtures live in a managed OS-temp root, never in the repository.
   // The helper also sweeps only its own marked roots after an interrupted run.
   const root = createTestFixtureRoot();
@@ -386,6 +433,7 @@ async function setup(options: { authority?: ReturnType<typeof createWebAuthority
     key,
     port: 0,
     agentMcpStore: store,
+    ui: options.ui,
     ownerPipePath: ownerPipePath(root),
     approvalTimeoutMs: options.approvalTimeoutMs,
     timeoutMs: options.requestTimeoutMs ?? 1_000,
@@ -404,6 +452,7 @@ async function setup(options: { authority?: ReturnType<typeof createWebAuthority
     key,
     authorityStore,
     get broker() { return broker; },
+    get server() { return server; },
     store,
     async issueIdentity(agent: string, provider: string, sessionId: string) {
       const identity = await store.issueIdentity(agent, provider, sessionId);
@@ -421,6 +470,7 @@ async function setup(options: { authority?: ReturnType<typeof createWebAuthority
     },
     async done() {
       await broker.close();
+      await store.close();
       removeTestFixtureRoot(root);
     },
   };

@@ -556,9 +556,10 @@ export function createWebUiBridge(options: { ownerWorkMode?: () => OwnerWorkMode
     return safe;
   }
 
-  function changed(): void {
+  function changed(immediate = false): void {
     changeSignals += 1;
     options.onChange?.();
+    if (immediate && statePushTimer) { clearTimeout(statePushTimer); statePushTimer = null; }
     if (stateSubscribers.size && !statePushTimer) {
       // Coalesce high-frequency token/activity events into a bounded stream;
       // the desktop pill needs the latest state, not one full JSON snapshot per token.
@@ -568,7 +569,7 @@ export function createWebUiBridge(options: { ownerWorkMode?: () => OwnerWorkMode
         for (const subscriber of stateSubscribers) {
           try { subscriber(current); } catch { /* a disconnected pill must not affect broker state */ }
         }
-      }, 30);
+      }, immediate ? 0 : 30);
     }
     if (!sink || timer) return;
     timer = setTimeout(() => {
@@ -1253,7 +1254,7 @@ export function createWebUiBridge(options: { ownerWorkMode?: () => OwnerWorkMode
       try { listener(snapshot()); } catch { /* initial delivery is best effort */ }
       return () => stateSubscribers.delete(listener);
     },
-    annotate: workspace.annotate, whisper: workspace.whisper,
+    spatial: workspace.spatial, annotate: workspace.annotate, whisper: workspace.whisper,
     cursorEmerged({ agent, color, offset }: CursorEmergence) {
       emergences = [...recentEmergences(), { id: `emerge-${randomUUID()}`, agent, color: `rgb(${color.join(", ")})`, offset, at: now() }].slice(-16);
       changed();

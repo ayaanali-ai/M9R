@@ -12,6 +12,29 @@ import hermes from "./assets/providers/hermesagent.svg";
 
 const logos = new Map(Object.entries({ claude, codex, opencode, gemini, hermes }));
 
+function stroke(c: Cue, scale: number) {
+  const points = c.points!.map(p => [p.x / scale, p.y / scale]);
+  const x = Math.min(...points.map(p => p[0])), y = Math.min(...points.map(p => p[1]));
+  const box = document.createElement("div");
+  box.className = "stroke";
+  Object.assign(box.style, { left: x + "px", top: y + "px",
+    width: Math.max(1, ...points.map(p => p[0] - x)) + "px",
+    height: Math.max(1, ...points.map(p => p[1] - y)) + "px" });
+  const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+  svg.style.cssText = "width:100%;height:100%;overflow:visible";
+  const path = document.createElementNS(svg.namespaceURI, "path");
+  let d = "M" + points.map(([a,b]) => [a-x,b-y].join(" ")).join(" L");
+  if (c.shape === "arrow") {
+    const [[a,b],[u,v]] = points;
+    const angle = Math.atan2(b-v,a-u);
+    for (const t of [angle-.48, angle+.48]) d += ` M${u-x} ${v-y} l${14*Math.cos(t)} ${14*Math.sin(t)}`;
+  }
+  path.setAttribute("d", d);
+  svg.append(path);
+  box.append(svg);
+  return box;
+}
+
 export async function startAnnotations() {
   const layer = document.createElement("div");
   document.body.append(layer);
@@ -20,11 +43,26 @@ export async function startAnnotations() {
   const writers = new Map<string, ReturnType<typeof createCueWriter>>();
   let frame = 0;
   const clamp = (n: number, max: number) => Math.max(10, Math.min(n, max - 10));
+  const moved = new Map<string, [number, number]>();
+  let dragging: { id: string; dx: number; dy: number } | undefined;
+  function mount(box: HTMLElement, id: string) {
+    if (!box.isConnected) layer.append(box);
+    box.dataset.item = id;
+    const pos = moved.get(id);
+    if (pos) Object.assign(box.style, { left: clamp(pos[0], innerWidth-box.offsetWidth)+"px", top: clamp(pos[1], innerHeight-box.offsetHeight)+"px" });
+    const grip = document.createElement("span");
+    grip.className = "grip";
+    grip.textContent = "⠿ Hold Shift to move";
+    if (box.offsetTop < 22) grip.style.top = "0";
+    box.append(grip);
+  }
   function draw() {
     const now = Date.now();
     cues = cues.filter(c => c.expiresAt > now);
     for (const id of dismissed) if (!cues.some(c => c.id === id)) dismissed.delete(id);
     const visible = cues.filter(c => !dismissed.has(c.id));
+    if (dragging && !visible.some(c => c.id === dragging?.id)) dragging = undefined;
+    for (const id of moved.keys()) if (!visible.some(c => c.id === id)) moved.delete(id);
     const key = visible.map(c => c.id).join(",") + "/" + [innerWidth, innerHeight, devicePixelRatio];
     if (signature === key) return;
     signature = key;
@@ -40,14 +78,15 @@ export async function startAnnotations() {
     const placed: DOMRect[] = [];
     for (const c of visible) {
       const r = c.rect;
-      const x = r ? r.x / scale : innerWidth / 2;
-      const y = r ? r.y / scale : innerHeight - 60;
+      if (c.points) { mount(stroke(c, scale), c.id); continue; }
+      const x = r ? r.x / scale : c.x === undefined ? innerWidth / 2 : c.x / scale;
+      const y = r ? r.y / scale : c.y === undefined ? innerHeight * .32 : c.y / scale;
       const bottom = r ? y + r.height / scale : y;
       if (r) {
         const ring = document.createElement("div");
-        ring.className = "target-ring";
+        ring.className = "target-ring " + (c.shape ?? "");
         Object.assign(ring.style, { left: x + "px", top: y + "px", width: r.width / scale + "px", height: r.height / scale + "px" });
-        layer.append(ring);
+        if (c.text) layer.append(ring); else mount(ring, c.id);
       }
       if (!c.text) continue;
       const bubble = document.createElement("div");
@@ -60,8 +99,7 @@ export async function startAnnotations() {
       const el = document.createElement("span");
       el.className = "cue-line";
       const text = c.to ? c.agent + " → " + c.to + " · " + c.text : c.text;
-      // Measure once, hidden, so new characters never move the anchor or dismiss target.
-      el.style.visibility = "hidden";
+      // Reserve the final size before the first paint so typing never moves the anchor.
       el.textContent = text;
       lines.push({ id: c.id, el, text, expiresAt: c.expiresAt });
       bubble.append(logo, el);
@@ -75,16 +113,15 @@ export async function startAnnotations() {
       const w = bubble.offsetWidth, h = bubble.offsetHeight;
       bubble.style.width = w + "px";
       bubble.style.minHeight = h + "px";
-      el.textContent = "";
-      const left = clamp(r ? x : x - w / 2, innerWidth - w);
-      let top = y - h - 12;
-      if (top < 10) top = bottom + h + 20 < innerHeight ? bottom + 12 : y + 14;
-      top = clamp(top, innerHeight - h);
-      for (const p of placed.slice().sort((a,b) => b.top - a.top)) {
-        if (left < p.right && left + w > p.left && top < p.bottom + 6 && top + h + 6 > p.top)
-          top = p.top > h + 16 ? p.top - h - 6 : p.bottom + 6;
-      }
+      el.textContent = createCueWriter(text, "normal", now, c.expiresAt)(now);
+      el.classList.add("typing");
+      const left = clamp(r || c.x !== undefined ? x : x - w / 2, innerWidth - w);
+      const preferred = clamp(r ? (y > h + 22 ? y - h - 12 : bottom + 12) : y, innerHeight - h);
+      const top = [preferred, ...placed.flatMap(p => [p.bottom + 7, p.top - h - 7])]
+        .find(t => t >= 10 && t+h <= innerHeight-10 && placed.every(p =>
+          left >= p.right || left+w <= p.left || t >= p.bottom+6 || t+h+6 <= p.top)) ?? preferred;
       Object.assign(bubble.style, { left: left + "px", top: top + "px" });
+      mount(bubble, c.id);
       placed.push(bubble.getBoundingClientRect());
     }
     function type() {
@@ -95,7 +132,6 @@ export async function startAnnotations() {
         if (!write) continue;
         const next = write(at);
         if (line.el.textContent !== next) line.el.textContent = next;
-        line.el.style.visibility = "visible";
         line.el.classList.toggle("typing", next !== line.text);
         pending ||= next !== line.text;
       }
@@ -112,8 +148,23 @@ export async function startAnnotations() {
       });
     }
   }
-  await listen<[number, number]>("annotation-pointer", ({ payload }) => {
-    const [x, y] = payload.map(n => n / devicePixelRatio);
+  await listen<[number, number, boolean]>("annotation-pointer", ({ payload: [px, py, shift] }) => {
+    const x = px / devicePixelRatio, y = py / devicePixelRatio;
+    if (!shift) dragging = undefined;
+    for (const box of layer.querySelectorAll<HTMLElement>("[data-item]")) {
+      const id = box.dataset.item!, b = box.getBoundingClientRect();
+      const near = x >= b.left-8 && x <= Math.max(b.right,b.left+118) && y >= b.top-24 && y <= b.bottom+22;
+      box.classList.toggle("near", near);
+      const g = box.querySelector(".grip")!.getBoundingClientRect();
+      if (!dragging && shift && x >= g.left && x <= g.right && y >= g.top && y <= g.bottom)
+        dragging = { id, dx: x-b.left, dy: y-b.top };
+      if (dragging?.id === id) {
+        const a = clamp(x-dragging.dx,innerWidth-b.width), t = clamp(y-dragging.dy,innerHeight-b.height);
+        moved.set(id,[a,t]);
+        Object.assign(box.style, { left: a+"px", top: t+"px" });
+      }
+    }
+    if (shift) return;
     for (const badge of layer.querySelectorAll<HTMLElement>("[data-dismiss]")) {
       const b = badge.getBoundingClientRect();
       const over = x >= b.left && x <= b.right && y >= b.top && y <= b.bottom;

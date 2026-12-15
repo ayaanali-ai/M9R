@@ -478,7 +478,16 @@ fn spawn_click_through_watcher(app: AppHandle) {
             std::thread::sleep(Duration::from_millis(100));
             let Some((cursor_x, cursor_y)) = cursor_screen_position(&window) else { continue };
             if app.state::<ScreenGlowState>().0.try_lock().is_ok_and(|s| s.annotations) {
-                let _ = app.emit_to(SCREEN_GLOW, "annotation-pointer", (cursor_x, cursor_y));
+                // Shift-drag is passive even over another application's controls.
+                #[cfg(windows)]
+                let grab = {
+                    use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_SHIFT};
+                    // SAFETY: reads only the current modifier state.
+                    unsafe { GetAsyncKeyState(VK_SHIFT.0 as i32) < 0 }
+                };
+                #[cfg(not(windows))]
+                let grab = false;
+                let _ = app.emit_to(SCREEN_GLOW, "annotation-pointer", (cursor_x, cursor_y, grab));
             }
             let Ok(next) = NEXT.lock() else { continue };
             let scale = next.scale;

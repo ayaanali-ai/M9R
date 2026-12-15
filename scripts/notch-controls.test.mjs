@@ -6,6 +6,13 @@ import { tmpdir } from "node:os";
 import { typingDelay } from "../src/lib/native/caret-presentation.ts";
 
 const source = p => readFileSync(p, "utf8");
+test("spatial text has no panel, cursor labels have no brand prefix and the pointer stays passive", () => {
+  const css = source("pill/src/screen-glow.css");
+  assert.doesNotMatch(css.match(/\.cue \{\s*display:[^}]+/)[0], /background|border|box-shadow/);
+  assert.match(css, /text-shadow/);
+  assert.doesNotMatch(source("native-input-host/src/cursor_overlay.rs"), /\{badge\}/);
+  assert.match(source("overlay/src-tauri/src/main.rs"), /WS_EX_TRANSPARENT\.0 \| WS_EX_NOACTIVATE/);
+});
 test("notch undo opens a preview via the message menu, with explicit apply", () => {
   const chat = source("pill/src/views/composer.ts");
   assert.doesNotMatch(chat, /Review undo/);

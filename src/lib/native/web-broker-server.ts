@@ -8,6 +8,7 @@
  *   websocket and isolated-browser transports are retired and are not started
  *   by production code.
  */
+import { spatialSchema } from "./workspace-annotations";
 import { resolveDelegation } from "./teammate-delegation";
 import { execFileSync } from "node:child_process";
 import { createHash, randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
@@ -244,6 +245,7 @@ export async function applyAgentMcpStoreMutation(
   input: unknown,
   multiplayerRuntime?: MultiplayerRuntime,
   hasObservedWindow?: (identity: VerifiedIdentity, surfaceId: string) => boolean,
+  spatial?: WebUiBridge["spatial"],
 ): Promise<AgentMcpStoreResult> {
   if (!input || typeof input !== "object" || Array.isArray(input)) return { status: 400, body: { ok: false, error: "request body must be an object" } };
   const value = input as Record<string, unknown>;
@@ -257,6 +259,12 @@ export async function applyAgentMcpStoreMutation(
   const inboxHandle = inRoom ? `web-${ownHandle}` : ownHandle;
 
   try {
+    if (value.action === "spatial") {
+      const parsed = spatialSchema.safeParse(value.overlay);
+      if (inRoom || !parsed.success || !spatial?.(ownHandle, parsed.data))
+        return { status: 400, body: { ok: false, error: "Invalid or unavailable desktop overlay, or agent limit reached (16)." } };
+      return { status: 200, body: { ok: true } };
+    }
     if (value.action === "claim_workflow_evidence") {
       if (!store.claimOwnerWorkflowEvidence || typeof value.taskId !== "string" || !/^T[0-9]{1,12}$/.test(value.taskId)) {
         return { status: 400, body: { ok: false, error: "The collaboration update request is invalid." } };
@@ -892,7 +900,7 @@ export async function startWebBroker(options: WebBrokerServerOptions): Promise<{
       }
       if (request.method === "POST" && request.path === "/web/mcp/store") return callMonitor.run(request.callId, request.path, request.body, async () => {
         if (!options.agentMcpStore) return { status: 503, diagnosticCode: "store-unavailable", body: { ok: false, error: "Owner-brokered M9R task state writes are unavailable." } };
-        const result = await applyAgentMcpStoreMutation(options.agentMcpStore, request.body, options.multiplayerRuntime, options.taskStages?.hasObservedWindow);
+        const result = await applyAgentMcpStoreMutation(options.agentMcpStore, request.body, options.multiplayerRuntime, options.taskStages?.hasObservedWindow, options.ui?.spatial);
         const body = request.body && typeof request.body === "object" ? request.body as Record<string, unknown> : undefined;
         if (result.body.ok && result.body.created === true && typeof result.body.taskId === "string"
           && body?.action === "send" && typeof body.token === "string") {

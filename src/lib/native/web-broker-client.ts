@@ -52,6 +52,7 @@ export interface WebBrokerClient {
     answerTaskId?: string;
     answerDelivery?: "queued" | "explicit-reply-queued" | "depth-limit" | "missing-sender-session" | "capacity" | "not-applicable" | "conflict";
   }>;
+  spatialOverlay?(token: string, overlay: import("./workspace-annotations").Spatial): Promise<{ ok: boolean; error?: string }>;
   taskStageApp?(token: string, taskId: string, appId?: string, mode?: TaskStageMode, operationId?: string, options?: { selectExisting?: boolean; windowTitle?: string; appWindowHandle?: string }): Promise<StageClientResult>;
   taskStageAction?(token: string, taskId: string, action: unknown, mode?: TaskStageMode, operationId?: string, expectedMutationRevision?: number, programDeadlineAt?: number, appWindowHandle?: string): Promise<StageClientResult>;
   prepareTaskStage?(token: string, taskId: string, mode?: TaskStageMode, timeoutMs?: number, options?: { bindForeground?: boolean }): Promise<{ ok: boolean; stage?: unknown; error?: string }>;
@@ -298,6 +299,9 @@ export function createWebBrokerClient(options: WebBrokerClientOptions): WebBroke
         answerTaskId?: string;
         answerDelivery?: "queued" | "explicit-reply-queued" | "depth-limit" | "missing-sender-session" | "capacity" | "not-applicable" | "conflict";
       }>({ ownerPipePath: options.ownerPipePath, body: { action: "result", token, taskId, summary, ...(completion ? { completion } : {}), ...(handledPeerTaskIds?.length ? { handledPeerTaskIds } : {}), ...(replyMessageId ? { replyMessageId } : {}) } });
+    },
+    async spatialOverlay(token, overlay) {
+      return agentStoreRequest({ ownerPipePath: options.ownerPipePath, body: { action: "spatial", token, overlay } });
     },
     async taskStageApp(token, taskId, appId, mode, operationId, stageOptions) {
       return taskStageRequest({ fetchImpl: doFetch, keyPath: options.keyPath, ownerPipePath: options.ownerPipePath,
