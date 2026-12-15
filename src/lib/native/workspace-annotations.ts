@@ -10,7 +10,15 @@ export const annotationSchema = z.union([
 ]);
 export type Annotation = z.infer<typeof annotationSchema>;
 const point = z.object({ x: pixel, y: pixel }).strict();
+const styles = {
+  color: z.string().regex(/^(?:#[a-f\d]{3,4}|#[a-f\d]{6}(?:[a-f\d]{2})?|[a-z]{1,32})$/i).optional(),
+  fontSize: z.number().min(6).max(320).optional(),
+  fontFamily: z.string().trim().min(1).max(80).regex(/^[\p{L}\p{N} _.-]+$/u).optional(),
+  strokeWidth: z.number().positive().max(80).optional(),
+};
+const styleSchema = z.object(styles);
 export const spatialFields = {
+  ...styles,
   action: z.enum(["type", "draw", "clear"]),
   id: z.string().regex(/^[\w.:-]{1,64}$/).default("main").describe("Agent-local key. Reuse to replace or clear an item."),
   text: z.string().trim().min(1).max(240).optional(),
@@ -20,13 +28,14 @@ export const spatialFields = {
 };
 export const spatialSchema = z.object(spatialFields).strict().refine(v => {
   if (v.action === "clear") return true;
+  if (!v.text && !v.shape && Object.values(styleSchema.parse(v)).some(x => x !== undefined)) return true;
   if (v.action === "type") return !!v.text && (v.x === undefined) === (v.y === undefined);
   if (v.shape === "arrow") return v.points?.length === 2;
   if (v.shape === "freehand") return !!v.points;
   return !!v.shape && !!v.width && !!v.height && v.x !== undefined && v.y !== undefined;
 }, "Supply text, a bounding rectangle, or points appropriate to the action.");
 export type Spatial = z.infer<typeof spatialSchema>;
-export type Cue = Partial<Pick<Spatial, "shape" | "points" | "x" | "y">> & { spatialId?: string; id: string; agent: string; to?: string; text?: string; rect?: z.infer<typeof rect>; expiresAt: number };
+export type Cue = z.infer<typeof styleSchema> & Partial<Pick<Spatial, "shape" | "points" | "x" | "y">> & { spatialId?: string; id: string; agent: string; to?: string; text?: string; rect?: z.infer<typeof rect>; expiresAt: number };
 
 export function workspaceAnnotations(now: () => number, changed: (immediate?: boolean) => void, redact: (s: string) => string) {
   let items: Cue[] = [];
@@ -35,11 +44,19 @@ export function workspaceAnnotations(now: () => number, changed: (immediate?: bo
   return {
     current,
     spatial(agent: string, v: Spatial) {
-      const next = current().filter(c => c.agent !== agent || c.spatialId !== v.id);
+      const active = current();
+      const prior = active.find(c => c.agent === agent && c.spatialId === v.id);
+      if (v.action !== "clear" && !v.text && !v.shape) {
+        if (!prior || !!prior.text !== (v.action === "type")) return false;
+        Object.assign(prior, styleSchema.parse(v), { expiresAt: now() + 30000 });
+        changed(true);
+        return true;
+      }
+      const next = active.filter(c => c !== prior);
       if (v.action !== "clear") {
         if (next.filter(c => c.agent === agent && c.spatialId).length >= 16) return false;
         // Stable replacement key is (agent, spatialId). Each revision gets its own animation lifetime.
-        const cue: Cue = { agent, spatialId: v.id, id: crypto.randomUUID(), expiresAt: now() + 30000 };
+        const cue: Cue = { ...styleSchema.parse(v), agent, spatialId: v.id, id: crypto.randomUUID(), expiresAt: now() + 30000 };
         if (v.action === "type") Object.assign(cue, { x: v.x, y: v.y, text: redact(v.text!).replace(/[\p{Cc}]/gu, " ") });
         else {
           cue.shape = v.shape;

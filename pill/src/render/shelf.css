@@ -1,0 +1,10 @@
+.chats-panel [hidden] { display:none!important }
+.render-shelf { display:flex; flex-direction:column; flex:1; min-height:0; padding-top:10px; font-size:12px }
+.render-shelf strong { padding:6px 10px 12px; letter-spacing:-.02em }
+.render-shelf article { display:grid; gap:5px; padding:6px 3px 12px; min-width:0 }
+.render-shelf img { width:100%; border-radius:7px; aspect-ratio:16/9; object-fit:cover }
+.render-shelf b { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; font-weight:500 }
+.render-shelf small { color:var(--dim-3); font:10px Consolas,monospace }
+.render-shelf article div { display:flex; gap:4px }
+.render-shelf button { flex:1; border:1px solid #ffffff12; color:inherit; background:#ffffff09; border-radius:7px; height:28px; font-size:11px }
+.render-shelf button:hover { background:#ffffff20 }

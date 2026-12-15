@@ -8,6 +8,7 @@
  *   websocket and isolated-browser transports are retired and are not started
  *   by production code.
  */
+import { createRenderHost } from "./render-host";
 import { spatialSchema } from "./workspace-annotations";
 import { resolveDelegation } from "./teammate-delegation";
 import { execFileSync } from "node:child_process";
@@ -185,6 +186,7 @@ export interface WebBrokerServerOptions {
     checkForUpdate(): Promise<string> | string;
   };
   /** Where the room mode (watch / ask / hands-off) is kept between runs. Defaults to watch. */
+  renderRoot?: string;
   modeFile?: string;
   /** Test seam for reporting a known process-start identity. Production uses the startup-captured executable identity. */
   runtimeIdentity?: RuntimeBuildIdentity;
@@ -216,6 +218,7 @@ type AgentMcpStoreResult = {
   body: {
     ok: boolean;
     error?: string;
+    image?: string;
     taskId?: string;
     created?: boolean;
     taskIds?: string[];
@@ -246,6 +249,7 @@ export async function applyAgentMcpStoreMutation(
   multiplayerRuntime?: MultiplayerRuntime,
   hasObservedWindow?: (identity: VerifiedIdentity, surfaceId: string) => boolean,
   spatial?: WebUiBridge["spatial"],
+  render?: ReturnType<typeof createRenderHost>["run"],
 ): Promise<AgentMcpStoreResult> {
   if (!input || typeof input !== "object" || Array.isArray(input)) return { status: 400, body: { ok: false, error: "request body must be an object" } };
   const value = input as Record<string, unknown>;
@@ -259,6 +263,11 @@ export async function applyAgentMcpStoreMutation(
   const inboxHandle = inRoom ? `web-${ownHandle}` : ownHandle;
 
   try {
+    if (value.action === "render") {
+      if (inRoom || !render) return {status:403,body:{ok:false,error:"Desktop renderer unavailable"}};
+      try { return {status:200,body:{ok:true,image:await render(value.input,ownHandle)}}; }
+      catch(e) { return {status:400,body:{ok:false,error:e instanceof Error ? e.message : String(e)}}; }
+    }
     if (value.action === "spatial") {
       const parsed = spatialSchema.safeParse(value.overlay);
       if (inRoom || !parsed.success || !spatial?.(ownHandle, parsed.data))
@@ -587,8 +596,9 @@ export async function startWebBroker(options: WebBrokerServerOptions): Promise<{
   });
   options.ui?.attachBroker(broker);
 
+  const renders = options.renderRoot ? createRenderHost(options.renderRoot) : undefined;
   const ownerOnlyPaths = new Set([
-    "/web/mode", "/web/approve", "/web/deny", "/web/revoke", "/web/revoke-all",
+    "/web/render-access", "/web/mode", "/web/approve", "/web/deny", "/web/revoke", "/web/revoke-all",
     "/web/actions/approve", "/web/actions/deny", "/web/aware/members/invite", "/web/aware/members/remove",
     "/web/aware/disclosures/decision", "/web/protocol",
     "/web/ui/command", "/web/ui/approve", "/web/ui/deny", "/web/ui/save-note", "/web/ui/model", "/web/ui/work-mode",
@@ -896,11 +906,12 @@ export async function startWebBroker(options: WebBrokerServerOptions): Promise<{
         if (typeof request.ownerKey !== "string" || !sameSecret(request.ownerKey, options.key)) {
           return ownerReply(false, { error: "owner credential is required for this mutation" });
         }
+        if (request.path === "/web/render-access" && renders) return ownerReply(true,{result:JSON.stringify({port,token:renders.token})});
         return handleOwnerRequest(request);
       }
       if (request.method === "POST" && request.path === "/web/mcp/store") return callMonitor.run(request.callId, request.path, request.body, async () => {
         if (!options.agentMcpStore) return { status: 503, diagnosticCode: "store-unavailable", body: { ok: false, error: "Owner-brokered M9R task state writes are unavailable." } };
-        const result = await applyAgentMcpStoreMutation(options.agentMcpStore, request.body, options.multiplayerRuntime, options.taskStages?.hasObservedWindow, options.ui?.spatial);
+        const result = await applyAgentMcpStoreMutation(options.agentMcpStore, request.body, options.multiplayerRuntime, options.taskStages?.hasObservedWindow, options.ui?.spatial, renders?.run);
         const body = request.body && typeof request.body === "object" ? request.body as Record<string, unknown> : undefined;
         if (result.body.ok && result.body.created === true && typeof result.body.taskId === "string"
           && body?.action === "send" && typeof body.token === "string") {
@@ -929,6 +940,11 @@ export async function startWebBroker(options: WebBrokerServerOptions): Promise<{
       });
     }
     const requestUrl = new URL(req.url ?? "/", "http://127.0.0.1");
+    if (renders && requestUrl.pathname.startsWith("/render-stage/")) {
+      try { await renders.handle(req,res,requestUrl); }
+      catch (e) { if (!res.headersSent) res.writeHead(400); res.end(e instanceof Error ? e.message : "Render request failed"); }
+      return;
+    }
     if (requestUrl.pathname.startsWith("/web/")) {
       if (req.headers.origin !== undefined) return reply(res, 403, { ok: false, error: "browser-originated requests are refused" });
       if (!sameSecret(req.headers["x-m9r-key"] as string | undefined, options.key)) return reply(res, 401, { ok: false, error: "missing or wrong key" });

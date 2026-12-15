@@ -240,7 +240,7 @@ async function main(): Promise<void> {
     // The pill's explicit Undo click confirms the already-previewed operation.
     confirm: async () => true,
   });
-  const broker = await startWebBroker({ key, port, taskStages, nativeDesktopRoute: true, agentMcpStore: store, mutationFence, multiplayerRuntime: multiplayer,
+  const broker = await startWebBroker({ key, port, renderRoot: join(root, "renders"), taskStages, nativeDesktopRoute: true, agentMcpStore: store, mutationFence, multiplayerRuntime: multiplayer,
     onAgentTaskCreated: (token, taskId) => { void taskStages.primeCursor(token, taskId); },
     deliverOwnerTask: (taskId) => sessionOwner.current
       ? sessionOwner.current.deliverOwnerTask(taskId)

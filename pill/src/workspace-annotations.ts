@@ -17,6 +17,8 @@ function stroke(c: Cue, scale: number) {
   const x = Math.min(...points.map(p => p[0])), y = Math.min(...points.map(p => p[1]));
   const box = document.createElement("div");
   box.className = "stroke";
+  box.style.stroke = c.color ?? "";
+  if (c.strokeWidth) box.style.strokeWidth = String(c.strokeWidth / scale);
   Object.assign(box.style, { left: x + "px", top: y + "px",
     width: Math.max(1, ...points.map(p => p[0] - x)) + "px",
     height: Math.max(1, ...points.map(p => p[1] - y)) + "px" });
@@ -63,7 +65,7 @@ export async function startAnnotations() {
     const visible = cues.filter(c => !dismissed.has(c.id));
     if (dragging && !visible.some(c => c.id === dragging?.id)) dragging = undefined;
     for (const id of moved.keys()) if (!visible.some(c => c.id === id)) moved.delete(id);
-    const key = visible.map(c => c.id).join(",") + "/" + [innerWidth, innerHeight, devicePixelRatio];
+    const key = JSON.stringify(visible) + "/" + [innerWidth, innerHeight, devicePixelRatio];
     if (signature === key) return;
     signature = key;
     cancelAnimationFrame(frame);
@@ -84,6 +86,8 @@ export async function startAnnotations() {
       const bottom = r ? y + r.height / scale : y;
       if (r) {
         const ring = document.createElement("div");
+        if (c.color) ring.style.setProperty("--ink", c.color);
+        if (c.strokeWidth) ring.style.outlineWidth = c.strokeWidth / scale + "px";
         ring.className = "target-ring " + (c.shape ?? "");
         Object.assign(ring.style, { left: x + "px", top: y + "px", width: r.width / scale + "px", height: r.height / scale + "px" });
         if (c.text) layer.append(ring); else mount(ring, c.id);
@@ -91,6 +95,10 @@ export async function startAnnotations() {
       if (!c.text) continue;
       const bubble = document.createElement("div");
       bubble.className = c.to ? "cue whisper" : "cue";
+      if (c.color) bubble.style.color = c.color;
+      if (c.fontSize) bubble.style.fontSize = c.fontSize / scale + "px";
+      const fonts = new Map(Object.entries({ sans: "Segoe UI", mono: "Consolas, monospace", monospace: "Consolas, monospace", serif: "Georgia, serif", display: "Bahnschrift, sans-serif" }));
+      if (c.fontFamily) bubble.style.fontFamily = fonts.get(c.fontFamily) ?? JSON.stringify(c.fontFamily);
       const logo = document.createElement("img");
       const name = c.agent.toLowerCase().replace(/^agent-/, "").replace("open-code", "opencode").replace(/-code$/, "");
       logo.src = logos.get(name) ?? agent;

@@ -29,7 +29,7 @@ const milliseconds = (value: number) => Math.round(value * 100) / 100;
 const revision = (value: unknown) => typeof value === "string" && revisionPattern.test(value) ? value : undefined;
 const fields = (value: unknown) => value && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : undefined;
 const brokerStoreOperations = new Set(["a2a", "task_state", "task_update", "claim_work", "complete_work", "release_work", "claim_workflow_evidence",
-  "spatial", "send", "cursor", "claim_inbox", "mark_results_shown", "result"]);
+  "render", "spatial", "send", "cursor", "claim_inbox", "mark_results_shown", "result"]);
 
 export function currentMcpCallId(): string | undefined {
   return mcpCalls.getStore()?.callId;

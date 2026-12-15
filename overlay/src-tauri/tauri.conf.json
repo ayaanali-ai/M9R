@@ -30,6 +30,11 @@
         "visible": false
       },
       {
+        "label": "render", "url": "render.html", "title": "M9R Render", "width": 640, "height": 360,
+        "minWidth": 320, "minHeight": 180, "decorations": false, "transparent": true, "shadow": false,
+        "alwaysOnTop": true, "skipTaskbar": true, "focus": false, "visible": false
+      },
+      {
         "label": "screen-glow",
         "title": "M9R Screen Glow",
         "url": "edge-glow.html",
@@ -47,7 +52,7 @@
         "visible": false
       }
     ],
-    "security": { "csp": "default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self' ipc: http://ipc.localhost" }
+    "security": { "csp": "default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; frame-src http://127.0.0.1:*; connect-src 'self' ipc: http://ipc.localhost http://127.0.0.1:*" }
   },
   "bundle": {
     "active": true,

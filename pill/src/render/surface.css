@@ -1,0 +1,19 @@
+* { box-sizing:border-box }
+body { margin:0; background:transparent; color:white; font:12px "Segoe UI",sans-serif; overflow:hidden }
+main,canvas { width:100vw; height:100vh; display:block }
+main { opacity:0; border-radius:14px; overflow:hidden; background:#121312 }
+main.live { opacity:1 }
+nav,output,aside { position:absolute; border:1px solid #ffffff18; background:#171815ee; box-shadow:0 4px 12px #0003; border-radius:10px }
+nav { top:6px; left:6px; right:6px; display:flex; align-items:center; gap:4px; padding:3px }
+strong { font:600 10px Consolas,monospace; letter-spacing:.08em; flex:1; overflow:hidden; text-overflow:ellipsis; white-space:nowrap }
+button { background:#30312f; color:inherit; font:inherit; min-width:28px; height:28px; border:0; border-radius:7px; cursor:pointer; padding:0 8px }
+button:hover { background:#494a46 }
+button:active { transform:translateY(1px) }
+#play { background:#ff7337; color:#141413; font-weight:700 }
+#drag { cursor:grab; background:none; font-size:18px }
+#resize { position:absolute; bottom:2px; right:2px; background:none; cursor:nwse-resize; text-shadow:0 1px 2px black }
+nav,#resize { opacity:0; transition:opacity .14s }
+main:hover nav, main:hover #resize { opacity:1 }
+aside,output { bottom:16px; left:16px; padding:7px 12px; max-width:88%; pointer-events:none }
+output { bottom:auto; top:49px; overflow-wrap:anywhere }
+aside:empty,output:empty { display:none }

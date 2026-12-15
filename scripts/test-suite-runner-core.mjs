@@ -2,7 +2,7 @@ const TEST_FILE_NAME = /^[a-z0-9][a-z0-9._-]*\.test\.(?:ts|mjs|js)$/i;
 
 /** Critical native workflow coverage: also required in the release manifest. */
 export const NATIVE_TEST_FILES = Object.freeze([
-  "owner-pipe.test.ts", "m9r-compatibility.test.ts", "managed-provider-adapters.test.ts",
+  "spatial-render.test.ts", "owner-pipe.test.ts", "m9r-compatibility.test.ts", "managed-provider-adapters.test.ts",
   "managed-provider-supervisor.test.ts", "managed-provider-owner-queue.test.ts", "efficiency-metrics.test.ts",
   "test-suite-runner-core.test.mjs", "logical-task-context.test.ts", "native-front-door-core.test.ts",
   "task-desktop-stage.test.ts", "computer-execution-loop.test.ts", "computer-use-program.test.ts",

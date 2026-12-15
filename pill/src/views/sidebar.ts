@@ -2,6 +2,7 @@
 // plus a "Chats" panel that slides out as a real layout column -- not a floating dropdown --
 // with a search field and a flat chat list. Every chat is one row, single agent or group.
 
+import { renderShelf } from "../render/shelf";
 import { h, svg } from "./dom";
 import { ICONS } from "./icons";
 import { buddy } from "./buddy";
@@ -34,7 +35,18 @@ export function buildSidebar(actions: ViewActions): SidebarHost {
   const newBtn = railIcon(ICONS.compose, 14, "New chat", () => { actions.blip(); State.startNewChat(); actions.setView("prompt"); });
   const panelHead = h("div", { class: "chats-panel-head" }, searchGroup, newBtn);
   const rows = h("div", { class: "chats-panel-rows", role: "listbox", "aria-label": "Chats" });
-  const panel = h("div", { class: "chats-panel" }, panelHead, rows);
+  const shelf = renderShelf();
+  const panel = h("div", { class: "chats-panel" }, panelHead, rows, shelf.el);
+  const renders = railIcon("M3 4h18v16H3z M10 9l5 3-5 3z",18,"Render Shelf",()=>{
+    const open = !panelOpen || shelf.el.hidden;
+    setPanelOpen(open);
+    if (open) {
+      panelHead.hidden = rows.hidden = true;
+      shelf.el.hidden = false;
+      renders.classList.add("on");
+      void shelf.refresh();
+    }
+  });
 
   // Muse's rail, top to bottom: Chat, Search, (Spaces -- excluded), (Ideas -- no M9R equivalent),
   // Goals -> Agents (what each agent is working on), divider, New chat. Apps (the old model-picker
@@ -58,7 +70,7 @@ export function buildSidebar(actions: ViewActions): SidebarHost {
   updateBtn.hidden = true;
   updateBtn.classList.add("rail-icon-update");
   const gearBtn = railIcon(ICONS.railMenu, 18, "Settings", () => { setPanelOpen(false); actions.blip(); actions.toggleSettings(); });
-  for (const b of [chatsBtn, searchBtn, agentsBtn, composeBtn, soundBtn, updateBtn, gearBtn]) {
+  for (const b of [chatsBtn, searchBtn, agentsBtn, renders, composeBtn, soundBtn, updateBtn, gearBtn]) {
     for (const p of b.querySelectorAll("path")) {
       p.setAttribute("fill", "none"); p.setAttribute("stroke", "currentColor"); p.setAttribute("stroke-width", "1.7");
       p.setAttribute("stroke-linecap", "round"); p.setAttribute("stroke-linejoin", "round");
@@ -71,13 +83,16 @@ export function buildSidebar(actions: ViewActions): SidebarHost {
   }
 
   const rail = h("div", { class: "app-rail" },
-    h("div", { class: "app-rail-top" }, chatsBtn, searchBtn, agentsBtn, h("i", { class: "app-rail-divider" }), composeBtn),
+    h("div", { class: "app-rail-top" }, chatsBtn, searchBtn, agentsBtn, renders, h("i", { class: "app-rail-divider" }), composeBtn),
     h("div", { class: "app-rail-bottom" }, soundBtn, updateBtn, gearBtn),
   );
 
   const el = h("div", { class: "shell-nav" }, rail, panel);
 
   function setPanelOpen(next: boolean) {
+    renders.classList.remove("on");
+    shelf.el.hidden = true;
+    panelHead.hidden = rows.hidden = false;
     panelOpen = next;
     panel.classList.toggle("on", panelOpen);
     chatsBtn.classList.toggle("on", panelOpen);

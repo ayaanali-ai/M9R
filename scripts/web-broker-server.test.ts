@@ -404,11 +404,17 @@ test("spatial overlays share an id across agents and draw and clear without a st
     assert.deepEqual(cues.map(c => c.agent).sort(), ["claude", "codex"]);
     assert.equal(new Set(cues.map(c => c.id)).size, 2);
     assert.deepEqual(cues.map(c => createCueWriter(c.text!, "normal", 0, 9000)(0)).sort(), ["a", "b"]);
+    await send(0, { action: "type", color: "red", fontSize: 48, fontFamily: "mono" });
+    const styled = current().find(c => c.agent === "claude")!;
+    assert.deepEqual([styled.text, styled.x, styled.color, styled.fontSize, styled.fontFamily], ["alpha", 42, "red", 48, "mono"]);
+    assert.equal(styled.id, cues.find(c => c.agent === "claude")?.id);
     for (const shape of ["circle", "highlight"]) {
       await send(0, { id: "mark", action: "draw", shape, x: 4, y: 6, width: 30, height: 40 });
       assert.equal(current().length, 3);
       assert.equal(current().find(c => c.rect)?.shape, shape);
     }
+    await send(0, { action: "draw", id: "mark", strokeWidth: 6, color: "#ff0" });
+    assert.equal(current().find(c => c.rect)?.strokeWidth, 6);
     await send(0, { action: "clear", id: "mark" });
     assert.equal(current().length, 2);
     await send(0, { action: "clear" });
@@ -418,6 +424,35 @@ test("spatial overlays share an id across agents and draw and clear without a st
       assert.equal(current().find(c => c.agent === "claude")?.points?.length, 2);
     }
   } finally { await client.close(); await ctx.done(); }
+});
+
+test("render MCP authenticates the host, commits before display and returns offscreen sheets as images", async () => {
+  const ctx=await setup();
+  const client=new Client({name:"render-test",version:"1"});
+  const [a,b]=InMemoryTransport.createLinkedPair();
+  try {
+    await Promise.all([ctx.server.connect(a),client.connect(b)]);
+    const {token}=await ctx.issueIdentity("codex","codex","render-test");
+    const auth=await requestOwnerPipe<{result:string}>(ownerPipePath(ctx.root),{
+      method:"POST",path:"/web/render-access",ownerKey:ctx.key,body:{}
+    },2000);
+    const access=JSON.parse(auth!.result);
+    const url="http://127.0.0.1:"+access.port+"/render-stage/ui/";
+    const headers={Origin:"http://tauri.localhost",Authorization:"Bearer "+access.token};
+    assert.equal((await fetch(url+"list")).status,403);
+    const sessionId="orbit";
+    for (const shot of [false,true]) {
+      const pending=client.callTool({name:shot?"m9r_spatial_render_snapshot":"m9r_spatial_render",
+        arguments:{token,sessionId,...(shot?{times:[0,1,2,3]}:{slot:"scene",code:"function renderFrame(){}"})}});
+      const job=await (await fetch(url+"next",{headers,signal:AbortSignal.timeout(5000)})).json();
+      assert.equal(job.session.scene,"function renderFrame(){}");
+      const committed=await fetch(url+"result",{method:"POST",headers,body:JSON.stringify({id:job.id,image:"data:image/jpeg;base64,QQ=="})});
+      assert.equal(await committed.json(),!shot);
+      const result=await pending;
+      assert.ok(!result.isError);
+      if (shot) assert.deepEqual(result.content,[{type:"image",mimeType:"image/jpeg",data:"QQ=="}]);
+    }
+  } finally {await client.close();await ctx.done();}
 });
 
 async function setup(options: { ui?: ReturnType<typeof createWebUiBridge>; authority?: ReturnType<typeof createWebAuthority>; approvalTimeoutMs?: number; ownerId?: string; requestTimeoutMs?: number; onShutdownRequested?: () => void | Promise<void> } = {}) {
@@ -433,6 +468,7 @@ async function setup(options: { ui?: ReturnType<typeof createWebUiBridge>; autho
     key,
     port: 0,
     agentMcpStore: store,
+    renderRoot: join(root,"renders"),
     ui: options.ui,
     ownerPipePath: ownerPipePath(root),
     approvalTimeoutMs: options.approvalTimeoutMs,

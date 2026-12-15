@@ -266,6 +266,7 @@
   "connection-dispatcher.test.ts",
   "web-ui-bridge.test.ts",
   "web-broker-server.test.ts",
+  "spatial-render.test.ts",
   "task-delivery-pump.test.ts",
   "task-lifecycle-events.test.ts",
   "local-store-mutation-receipts.test.ts",

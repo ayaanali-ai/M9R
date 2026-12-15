@@ -10,6 +10,7 @@ mod ctrl_alt_hold;
 #[cfg(windows)]
 mod suppress_alt_menu;
 mod overlay_diagnostics;
+mod render_surface;
 #[cfg(windows)]
 mod submit_focus;
 
@@ -412,6 +413,8 @@ fn pill_set_rect(window: WebviewWindow, x: f64, y: f64, width: f64, height: f64)
     next.window_x = position.x as f64;
     next.window_y = position.y as f64;
     next.scale = scale;
+    drop(next);
+    render_surface::changed(&window);
     Ok(())
 }
 
@@ -477,6 +480,7 @@ fn spawn_click_through_watcher(app: AppHandle) {
             // sample at 10 Hz rather than spending cycles on a 16 ms loop.
             std::thread::sleep(Duration::from_millis(100));
             let Some((cursor_x, cursor_y)) = cursor_screen_position(&window) else { continue };
+            render_surface::pointer(&app, cursor_x, cursor_y);
             if app.state::<ScreenGlowState>().0.try_lock().is_ok_and(|s| s.annotations) {
                 // Shift-drag is passive even over another application's controls.
                 #[cfg(windows)]
@@ -1878,6 +1882,8 @@ pub(crate) fn report_hold_to_talk(app: &AppHandle, state: &Mutex<HoldToTalkState
 }
 
 fn main() {
+    let flags = std::env::var("WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS").unwrap_or_default();
+    std::env::set_var("WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS", format!("{flags} --disable-background-timer-throttling --disable-renderer-backgrounding --disable-backgrounding-occluded-windows"));
     overlay_diagnostics::init(m9r_home());
     let toggle_shortcut = Shortcut::new(Some(TOGGLE_HOTKEY_MODS), TOGGLE_HOTKEY_CODE);
     tauri::Builder::default()
@@ -1904,7 +1910,7 @@ fn main() {
         // merged-feed, provider-session linking, or compatibility decision
         // commands to the production window; those paths could resurrect
         // historical provider/session state after a restart.
-        .invoke_handler(tauri::generate_handler![resize_pill, read_pill_state, send_message, select_model, set_owner_work_mode, pill_decide, save_memory, dismiss_task, undo_task, reconnect_provider, connect_provider, start_dictation, stop_dictation, log_debug, pill_set_rect, pill_set_focus, pill_renderer_pulse, open_microphone_settings, open_app_window, app_window_action, open_output_reference, save_settings, load_settings, read_screen_glow, set_screen_glow, set_annotation_layer, check_for_update, apply_update])
+        .invoke_handler(tauri::generate_handler![render_surface::render_access, render_surface::render_snap, render_surface::render_window, resize_pill, read_pill_state, send_message, select_model, set_owner_work_mode, pill_decide, save_memory, dismiss_task, undo_task, reconnect_provider, connect_provider, start_dictation, stop_dictation, log_debug, pill_set_rect, pill_set_focus, pill_renderer_pulse, open_microphone_settings, open_app_window, app_window_action, open_output_reference, save_settings, load_settings, read_screen_glow, set_screen_glow, set_annotation_layer, check_for_update, apply_update])
         .setup(move |app| {
             // If no pill instance exists, the installer handoff can start this process. Exit
             // before creating the tray, heartbeat, feed watcher, or engine supervisor.
@@ -1914,6 +1920,11 @@ fn main() {
             }
             overlay_diagnostics::record("startup", serde_json::Value::Null);
             let window = app.get_webview_window(PILL).expect("pill window");
+            if let Some(surface) = app.get_webview_window("render") {
+                surface.set_focusable(false)?;
+                surface.set_ignore_cursor_events(true)?;
+                surface.show()?;
+            }
             if let Some(screen_glow) = app.get_webview_window(SCREEN_GLOW) {
                 let _ = screen_glow.set_focusable(false);
                 let _ = screen_glow.set_ignore_cursor_events(true);

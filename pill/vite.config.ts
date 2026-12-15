@@ -18,6 +18,7 @@ export default defineConfig({
       // The notch and the full desktop app are two windows of one frontend
       // project. They share all state/components; only their entry shell differs.
       input: {
+        render: resolve(projectRoot, "render.html"),
         pill: resolve(projectRoot, "index.html"),
         app: resolve(projectRoot, "app.html"),
         screenGlow: resolve(projectRoot, "edge-glow.html"),

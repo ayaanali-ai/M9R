@@ -1,3 +1,4 @@
+import { renderFields, snapshotFields, type RenderInput } from "./render-contract";
 import { annotationSchema, spatialFields, spatialSchema } from "./workspace-annotations";
 /**
  * M9R MCP server (P1, design: M9R_IDENTITY_AND_CONTROL_DESIGN.md sections 4 and 6). The M9R-owned launcher scopes
@@ -925,8 +926,23 @@ export function createM9rMcpServer(deps: McpServerDeps): McpServer {
     return { content: [{ type: "text" as const, text: JSON.stringify(response) }], isError: !result.ok };
   });
 
+  async function render(token: string | undefined, input: RenderInput) {
+    const {token:credential} = await authenticate(token);
+    const result = await deps.web?.render?.(credential,input);
+    if (result?.image) return { content:[{type:"image" as const, mimeType:"image/jpeg", data:result.image.split(",")[1]}] };
+    return {content:[{type:"text" as const,text:result?.ok ? "Rendered and saved "+input.sessionId : result?.error ?? "Render host unavailable"}],isError:!result?.ok};
+  }
+  server.registerTool("m9r_spatial_render", {
+    description: "For desktop 3D reels, live shaders, animations or interactive cutaways use this directly. No screen capture. Coordinate one sessionId and distinct slots per agent. scene JS defines function renderFrame(t,width,height,state) using THREE, scene, camera, renderer, EffectComposer, ShaderPass. Configure objects once outside the function. Host draws scene and camera. timeline JS defines function timeline(t,state) returning extra state. t is seconds, state has beat, random(), assets, yaw, pitch, zoom and callout. shader is GLSL ES 3 fragment body with void main(), in vec2 uv, sampler2D image, float time,beat, vec2 resolution and out vec4 color predeclared. Helpers crt(vec3), ascii(uv,cellPx), kana(uv,cellPx) return vec3. Empty code resets a slot. Reel frames must be pure functions of time. Assets are filenames in renders/<sessionId>/assets. Max 48 KB per call.",
+    inputSchema:{...AUTH_FIELD,...renderFields},
+  }, async ({token,...input})=>render(token,input));
+  server.registerTool("m9r_spatial_render_snapshot", {
+    description:"Inspect a saved render with one offscreen JPEG contact sheet. Pass 4 to 6 times in seconds in desired order. No desktop capture.",
+    inputSchema:{...AUTH_FIELD,...snapshotFields},
+  },async ({token,...input})=>render(token,input));
+
   server.registerTool("m9r_spatial_overlay", {
-    description: "When asked to type on screen, point, circle, highlight or draw directly on the desktop, use this visual overlay immediately without stage preparation or capture. Never edits an app or moves the mouse. Physical screen pixels. type takes text and optional x,y. draw takes shape and x,y,width,height or points [{x,y},...] for freehand or arrow (start,end). clear removes your id. Items expire after 30s.",
+    description: "When asked to type on screen, point, circle, highlight or draw directly on the desktop, use this visual overlay immediately without stage preparation or capture. Never edits an app or moves the mouse. Physical screen pixels. type takes text and optional x,y. draw takes shape and x,y,width,height or points [{x,y},...] for freehand or arrow (start,end). To restyle in place, repeat type or draw with the same id and only color (hex or named), fontSize (px), fontFamily (sans/mono/serif/display/custom), or strokeWidth. clear removes your id. Items expire after 30s.",
     inputSchema: { ...AUTH_FIELD, ...spatialFields },
   }, async ({ token, ...input }) => {
     const { token: credential } = await authenticate(token);
