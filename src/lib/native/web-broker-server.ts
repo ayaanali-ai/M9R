@@ -149,7 +149,7 @@ function readBody(req: IncomingMessage): Promise<string | null> {
 export interface WebBrokerServerOptions {
   /** Owner-hosted, task-authorized desktop preparation; absent means desktop access is unavailable. */
   taskStages?: { prepare(token: string, taskId: string, mode?: "background" | "owner-preview", options?: { bindForeground?: boolean }): Promise<unknown>; act?(token: string, taskId: string, action: unknown, mode?: "background" | "owner-preview", operationId?: string, expectedMutationRevision?: number, programDeadlineAt?: number, appWindowHandle?: string): Promise<unknown>;
-    launch?(token: string, taskId: string, appId: string, mode?: "background" | "owner-preview", operationId?: string, options?: { selectExisting?: boolean }): Promise<unknown>; closeApp?(token: string, taskId: string, mode?: "background" | "owner-preview", appWindowHandle?: string): Promise<unknown>;
+    launch?(token: string, taskId: string, appId: string, mode?: "background" | "owner-preview", operationId?: string, options?: { selectExisting?: boolean; windowTitle?: string }): Promise<unknown>; closeApp?(token: string, taskId: string, mode?: "background" | "owner-preview", appWindowHandle?: string): Promise<unknown>;
     primeCursor?(token: string, taskId: string): Promise<unknown>;
     hasObservedWindow?(identity: VerifiedIdentity, surfaceId: string): boolean;
     primeCursorForOwner?(taskId: string): Promise<unknown> };
@@ -805,7 +805,7 @@ export async function startWebBroker(options: WebBrokerServerOptions): Promise<{
           || !options.taskStages?.primeCursorForOwner) return { status: 503, body: { ok: false, error: "Task cursor presentation is unavailable on this broker." } };
         return { status: 200, body: { ok: true, result: await options.taskStages.primeCursorForOwner(value.taskId) } };
       }
-      const extraFields = path.endsWith("/launch") ? ["appId", "operationId", "selectExisting"] : path.endsWith("/action") ? ["action", "operationId", "expectedMutationRevision", "programDeadlineAt", "appWindowHandle"] : path.endsWith("/prepare") ? ["bindForeground"] : path.endsWith("/close") ? ["appWindowHandle"] : [];
+      const extraFields = path.endsWith("/launch") ? ["appId", "operationId", "selectExisting", "windowTitle"] : path.endsWith("/action") ? ["action", "operationId", "expectedMutationRevision", "programDeadlineAt", "appWindowHandle"] : path.endsWith("/prepare") ? ["bindForeground"] : path.endsWith("/close") ? ["appWindowHandle"] : [];
       const fields = path.endsWith("/prime-cursor") ? ["token", "taskId"] : ["token", "taskId", "mode", ...extraFields];
       if (!agentStagePaths.has(path) || Object.keys(value).some((key) => !fields.includes(key))
         || typeof value.token !== "string" || value.token.length > 128
@@ -831,9 +831,10 @@ export async function startWebBroker(options: WebBrokerServerOptions): Promise<{
         error: "This M9R MCP runtime does not send desktop-operation receipts. Update the M9R engine before sending desktop input; no action was dispatched." } };
       if (path.endsWith("/launch")) {
         if (!isStageAppReference(value.appId) || (value.selectExisting !== undefined && value.selectExisting !== true)) throw new Error("Invalid stage request.");
+        if (value.windowTitle !== undefined && (typeof value.windowTitle !== "string" || !value.windowTitle.trim() || value.windowTitle.length > 256)) throw new Error("Invalid window title.");
         if (!options.taskStages.launch) return unavailable();
         return { status: 200, body: { ok: true, result: await options.taskStages.launch(value.token, value.taskId, value.appId, mode,
-          value.operationId as string | undefined, value.selectExisting === true ? { selectExisting: true } : undefined) } };
+          value.operationId as string | undefined, typeof value.windowTitle === "string" ? { selectExisting: true, windowTitle: value.windowTitle } : value.selectExisting === true ? { selectExisting: true } : undefined) } };
       }
       if (value.appWindowHandle !== undefined && (typeof value.appWindowHandle !== "string" || !/^[a-f0-9-]{36}$/i.test(value.appWindowHandle))) {
         throw new Error("Invalid app-window handle.");

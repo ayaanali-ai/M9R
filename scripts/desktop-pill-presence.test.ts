@@ -85,3 +85,35 @@ test("launchDesktopOverlayIfNeeded never rejects when the overlay binary is miss
     rmSync(root, { recursive: true, force: true });
   }
 });
+
+test("wake-probe keeps a stale but running canonical overlay pending without PowerShell", { skip: process.platform !== "win32" }, async t => {
+  const cp = (await import("node:child_process")).default;
+  const { syncBuiltinESMExports } = await import("node:module");
+  const { createRuntimeBuildInfo } = await import("@/lib/native/runtime-build-identity");
+  const { createHash } = await import("node:crypto");
+  const { mkdirSync } = await import("node:fs");
+  const root = mkdtempSync(join(tmpdir(), "m9r-wake-"));
+  try {
+    const bin = join(root, "bin");
+    mkdirSync(bin);
+    const artifacts: Record<string, string> = {};
+    for (const name of ["m9r-overlay.exe", "m9r-native-input-host.exe"]) {
+      writeFileSync(join(bin, name), name);
+      artifacts[name] = createHash("sha256").update(name).digest("hex");
+    }
+    writeFileSync(join(bin, "m9r-build-info.json"), JSON.stringify(createRuntimeBuildInfo(artifacts)));
+    writeFileSync(desktopPillHeartbeatPath(root), beat(1));
+    const spawn = t.mock.method(cp, "spawn", () => { throw new Error("duplicate launch"); });
+    t.mock.method(cp, "execFile", ((file: string, args: string[], _: unknown, done: (err: Error | null, data: string) => void) => {
+      const native = file === join(bin, "m9r-native-input-host.exe") && args[0] === "--overlay-processes";
+      done(native ? null : new Error("probe failed"), JSON.stringify([{ ExecutablePath: join(bin, "m9r-overlay.exe") }]));
+    }) as never);
+    syncBuiltinESMExports();
+    assert.equal(await launchDesktopOverlayIfNeeded(root), "pending");
+    assert.equal(spawn.mock.callCount(), 0);
+  } finally {
+    t.mock.restoreAll();
+    syncBuiltinESMExports();
+    rmSync(root, { recursive: true, force: true });
+  }
+});

@@ -287,3 +287,21 @@ test("broker-frame publication avoids synchronous selection probes and renames",
     await h.cleanup();
   }
 });
+
+test("busy-adapter leaves a peer message deferred until ready and delivers once", async () => {
+  const h = makeHarness("m9r-busy-peer-", ["codex", "claude"]);
+  try {
+    await h.owner.start();
+    const peer = h.connections.get("claude")!;
+    const status = peer.connection.status.bind(peer.connection);
+    peer.connection.status = () => ({ ...status(), status: "working" });
+    await h.call("codex", "m9r_send", { to: "claude", goal: "The screen starts at 275,300" });
+    const task = h.store.tasksFor("claude").find(t => t.from === "codex")!;
+    await h.store.setDelivery(task.id, { state: "deferred" });
+    await new Promise(resolve => setTimeout(resolve, 600));
+    assert.equal(h.store.getTask(task.id)?.delivery?.state, "deferred");
+    peer.connection.status = status;
+    await waitFor(() => peer.sent.length === 1, "peer receives deferred coordinates");
+    assert.equal(h.store.getTask(task.id)?.delivery?.attempts, 1);
+  } finally { await h.cleanup(); }
+});

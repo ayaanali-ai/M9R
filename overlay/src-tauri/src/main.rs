@@ -10,6 +10,8 @@ mod ctrl_alt_hold;
 #[cfg(windows)]
 mod suppress_alt_menu;
 mod overlay_diagnostics;
+#[cfg(windows)]
+mod submit_focus;
 
 use std::{
     fs,
@@ -415,7 +417,13 @@ fn pill_set_rect(window: WebviewWindow, x: f64, y: f64, width: f64, height: f64)
 
 /// Only the message field needs the keyboard. Everywhere else the pill must never pull focus from what you are typing in.
 #[tauri::command]
-fn pill_set_focus(window: WebviewWindow, focused: bool) -> Result<(), String> {
+fn pill_set_focus(window: WebviewWindow, focused: bool, submit: Option<bool>) -> Result<(), String> {
+    #[cfg(windows)]
+    if focused {
+        submit_focus::remember_current();
+    } else if submit == Some(true) {
+        if let Ok(hwnd) = window.hwnd() { submit_focus::restore(hwnd.0 as isize); }
+    }
     window.set_focusable(focused).map_err(|e| e.to_string())?;
     if focused {
         window.set_focus().map_err(|e| e.to_string())?;
@@ -1598,6 +1606,7 @@ fn spawn_fullscreen_watcher(app: AppHandle) {
             // Foreground changes always matter. For location changes, only
             // window-frame changes matter; child accessibility objects are noise.
             if event == 0x0003 {
+                submit_focus::remember_current();
                 FOREGROUND_EVENT_DIRTY.store(true, Ordering::Release);
                 FULLSCREEN_EVENT_DIRTY.store(true, Ordering::Release);
             } else if event == 0x800B && object == -4 && child == 0 {
@@ -1608,6 +1617,7 @@ fn spawn_fullscreen_watcher(app: AppHandle) {
         let location_hook;
         unsafe {
             foreground_hook = SetWinEventHook(0x0003, 0x0003, 0, Some(on_win_event), 0, 0, 0);
+            submit_focus::remember_current();
             location_hook = SetWinEventHook(0x800B, 0x800B, 0, Some(on_win_event), 0, 0, 0);
         }
         if foreground_hook == 0 || location_hook == 0 {

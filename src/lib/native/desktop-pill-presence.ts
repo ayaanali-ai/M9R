@@ -79,14 +79,16 @@ export async function launchDesktopOverlayIfNeeded(root: string, canceled: () =>
     if (!existsSync(exe)) throw new Error("Canonical overlay is missing");
     const identity = readRuntimeBuildIdentity(exe);
     if (identity.status !== "verified") throw new Error(`Canonical overlay integrity is not verified: ${identity.status}`);
+    const host = join(root, "bin", "m9r-native-input-host.exe");
+    const probe = readRuntimeBuildIdentity(host);
+    if (probe.status !== "verified" || probe.buildId !== identity.buildId) throw new Error("Overlay probe integrity is not verified");
     const output = await new Promise<string>((resolveOutput, reject) => {
-      execFile("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command",
-        "@(Get-CimInstance Win32_Process -Filter \"Name='m9r-overlay.exe'\" -ErrorAction Stop | Select-Object ExecutablePath) | ConvertTo-Json -Compress"],
-      { encoding: "utf8", windowsHide: true, timeout: 2_000, maxBuffer: 64 * 1024 },
+      execFile(host, ["--overlay-processes"],
+      { encoding: "utf8", windowsHide: true, timeout: 5_000, maxBuffer: 64 * 1024 },
       (error, stdout) => error ? reject(error) : resolveOutput(stdout));
     });
     if (canceled()) return "pending";
-    const state = classifyOverlayProcesses(output.trim() || "[]", exe);
+    const state = classifyOverlayProcesses(output.trim(), exe);
     if (state === "conflict") throw new Error("Another overlay generation is running; canonical startup was not attempted");
     if (state === "running") {
       let text: string | null = null;

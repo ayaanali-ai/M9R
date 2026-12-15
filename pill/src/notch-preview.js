@@ -89,7 +89,7 @@ $("form").onsubmit = async event => {
       sessionStorage.removeItem(draftKey);
       sendStatus.textContent = "Accepted";
     } catch (error) { sendStatus.textContent = String(error); }
-    finally { input.disabled = false; updateTargets(); input.focus(); }
+    finally { input.disabled = false; updateTargets(); if (input.value) input.focus(); }
     return;
   }
   const nearBottom = thread.scrollHeight - thread.clientHeight - thread.scrollTop < 16;

@@ -468,3 +468,14 @@ export function stageClickNeedsApproval(target: CuaStageTargetDescription | unde
   const risk = classifyWebActionRisk({ action: "click", targetLabel: label });
   return { hold: risk.risky && risk.category === "money", label };
 }
+
+/** Missing native acknowledgement is never proof that the canvas stayed unchanged. */
+export function uncertainDragReceipt(operationId: string, detail: string, capture: unknown, mutationRevision?: number) {
+  return {
+    operationReceipt: { operationId, status: "uncertain", driverReturned: false },
+    outcome: { status: "unverified", detail }, retryable: false, capture, mutationRevision,
+    nextStep: capture
+      ? "Inspect the attached canvas. Only if the intended change is absent, re-observe and issue a new drag with a new operation ID."
+      : "Capture this window and verify the canvas before deciding whether another drag is needed.",
+  };
+}

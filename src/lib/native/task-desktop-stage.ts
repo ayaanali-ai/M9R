@@ -4,7 +4,7 @@ import { isTeammateNote } from "./teammate-delegation";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { performance } from "node:perf_hooks";
 import { isWindowHandleGone, StageCaptureRefreshError, StageInputNotDispatchedError, StageAuthorizationError, StageValidationError } from "./stage-errors";
-import { DesktopInputNotDispatchedError } from "./desktop-input-errors";
+import { DesktopInputNotDispatchedError, DesktopInputOutcomeUnknownError } from "./desktop-input-errors";
 import { existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { renameStateFile } from "./atomic-file";
@@ -15,7 +15,7 @@ import { createStageQueue, pointerRegionId, sharedWindowUse } from "./shared-win
 import { persistFinalReceipt } from "./receipt-persistence";
 import { createWindowsDesktopStageManager, type WindowsStageDependencies } from "./windows-desktop-stage";
 import { createCuaStageDriver, type CuaAgentCursorIdentity } from "./cua-stage-driver";
-import { parseTaskStageAction, runTaskStageAction, stageClickNeedsApproval } from "./task-stage-actions";
+import { parseTaskStageAction, runTaskStageAction, stageClickNeedsApproval, uncertainDragReceipt } from "./task-stage-actions";
 import type { StageApprovalRequest } from "./web-broker-core";
 import {
   desktopMutationTarget,
@@ -1554,6 +1554,11 @@ export function createTaskDesktopStageService(input: {
         if (aborted) mutationRevision = aborted.surfaceRevision;
         if (receiptInput) {
           try { await persistFinalReceipt(() => input.store.settleStageOperation({ ...receiptInput, state: "uncertain" })); } catch { /* the durable running claim still blocks a replay */ }
+          if (effectiveAction.kind === "drag" && effectiveAction.view === "app" && error instanceof DesktopInputOutcomeUnknownError
+            && !controller.signal.aborted && programDeadlineAt === undefined) {
+            authorize(token, taskId, mode);
+            return uncertainDragReceipt(operationId!, detail, await driver.capture(name, identity).catch(() => undefined), mutationRevision);
+          }
           throw new Error(`The desktop input outcome is uncertain; the operation will not be replayed automatically. Capture the stage before issuing a new action. ${detail}`, { cause: error });
         }
         throw error;
@@ -1673,7 +1678,7 @@ export function createTaskDesktopStageService(input: {
   }
 
   async function launch(token: string, taskId: string, appId: string, requestedMode?: TaskStageMode, operationId?: string,
-    options?: { selectExisting?: boolean }): Promise<StageLaunchResult> {
+    options?: { selectExisting?: boolean; windowTitle?: string }): Promise<StageLaunchResult> {
     const requestedStageMode = stageMode(requestedMode);
     // An agent must not downgrade an explicit "use the existing window" task
     // into background mode merely because that window is minimized. Unless the
@@ -1693,7 +1698,8 @@ export function createTaskDesktopStageService(input: {
     const queueName = ownerPreviewLaunchQueueKey(coordinationRootKey(initial.task, id => input.store.getTask(id)), appId);
     const run = async () => {
       const { name, identity, task } = authorize(token, taskId, mode);
-      const selectExisting = options?.selectExisting === true;
+      const windowTitle = options?.windowTitle?.trim().toLowerCase();
+      const selectExisting = !!windowTitle || options?.selectExisting === true;
       const coordinationKey = stageCoordinationKey(coordinationRootKey(task, id => input.store.getTask(id)));
       if (!readPolicy().controlHandles?.includes(normalizeHandle(identity.handle))) throw new Error("The owner has not enabled stage computer control for this agent.");
       // Broker startup warming is intentionally asynchronous, but app launch
@@ -1709,7 +1715,7 @@ export function createTaskDesktopStageService(input: {
         sessionId: identity.sessionId,
         taskId,
         operationId,
-        fingerprint: createHash("sha256").update(JSON.stringify({ mode, appId, ...(selectExisting ? { selectExisting: true } : {}) })).digest("hex"),
+        fingerprint: createHash("sha256").update(JSON.stringify({ mode, appId, windowTitle, ...(selectExisting ? { selectExisting: true } : {}) })).digest("hex"),
       } : undefined;
       const finishLaunch = async (result: StageLaunchResult): Promise<StageLaunchResult> => {
         const appWindowHandle = result.name ? issueAppWindowHandle(result.name, identity, mode, operationId ? { taskId, operationId } : undefined) : undefined;
@@ -1805,9 +1811,10 @@ export function createTaskDesktopStageService(input: {
       }
       const matchesLaunchedWindows = async (windows: Parameters<typeof stageWindowMatchesApp>[0][]) =>
         windows.filter((window) => stageWindowMatchesApp(window, approved));
-      if (requiresExisting && mode === "owner-preview") {
+      if (windowTitle || (requiresExisting && mode === "owner-preview")) {
         const visibleWindows = await listVisibleWindows({ includeMinimized: true });
-        const matches = await matchesLaunchedWindows(visibleWindows);
+        const matches = (await matchesLaunchedWindows(visibleWindows)).filter(w => !windowTitle || w.title?.toLowerCase().includes(windowTitle));
+        if (windowTitle && matches.length > 1) throw new DesktopInputNotDispatchedError("Multiple windows match. Supply a more specific window title.", "target-identity");
         const foreground = matches.length > 1 ? await manager.currentForegroundWindow().catch(() => undefined) : undefined;
         const selected = selectTargetAppWindow(matches, foreground);
         if (!selected) {

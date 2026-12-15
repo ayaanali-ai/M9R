@@ -175,6 +175,7 @@ export function createMultiplayerRuntime(input: {
   roster: MultiplayerRoster;
   now?: () => number;
   delivery?: MultiplayerDelivery;
+  recipientActive?: (agentId: string) => boolean;
   knownMessageIds?: readonly string[];
   knownMessages?: readonly A2AMessage[];
   knownMessageReferences?: readonly A2AMessageReference[];
@@ -373,7 +374,8 @@ export function createMultiplayerRuntime(input: {
   const enqueueForRecipient = (message: A2AMessage): MultiplayerDeliveryReceipt => {
     const existing = deliveries.get(message.messageId);
     if (existing && existing.state !== "failed") return existing;
-    if (message.kind === "update" && message.progressKind === "observation") {
+    if (message.kind === "update" && message.progressKind === "observation"
+      && !(message.recipient.kind === "agent" && input.recipientActive?.(message.recipient.agentId))) {
       const receipt = { state: "held-no-progress" as const,
         error: "Informational update recorded in the conversation. No teammate turn was started." };
       deliveries.set(message.messageId, receipt);
@@ -465,7 +467,6 @@ export function createMultiplayerRuntime(input: {
     catch (error) { return { ok: false, error: error instanceof Error ? error.message : "Structured teammate details are invalid." }; }
     const conversationId = parentReference?.conversationId
       ?? (inputValue.conversationId?.trim() || (taskId ? safeId("conversation", taskId) : undefined));
-    const replyDepth = parentReference ? parentReference.replyDepth + 1 : 0;
     const progressFingerprint = inputValue.progressFingerprint ? storedProgressFingerprint(inputValue.progressFingerprint) : undefined;
     const canonicalDetails = details
       ? Object.fromEntries(Object.keys(details).sort().map((key) => [key, details![key]]))
@@ -485,6 +486,12 @@ export function createMultiplayerRuntime(input: {
       progressKind: inputValue.progressKind,
     });
     const idempotencyKey = safeId("a2a", `${sender.agentId}:${retryIdentity}`);
+    // Preserve the original parent on retries. Only chain direct updates from this sender to this peer.
+    const updates = kind === "update" && !inputValue.replyToMessageId && taskId
+      ? router.historyFor(recipient.agentId).filter(m => m.taskId === taskId && m.conversationId === conversationId
+        && m.agentId === sender.agentId && m.kind === "update" && m.recipient.kind === "agent") : [];
+    const retry = updates.find(m => m.idempotencyKey === idempotencyKey);
+    const parent = retry ? retry.replyToMessageId : inputValue.replyToMessageId ?? updates.at(-1)?.messageId;
     const raw = {
       schemaVersion: 1 as const,
       runId: roster.runId,
@@ -503,10 +510,10 @@ export function createMultiplayerRuntime(input: {
       createdAt: now(),
       summary,
       ...(details ? { details } : {}),
-      ...(inputValue.replyToMessageId ? { replyToMessageId: inputValue.replyToMessageId } : {}),
+      ...(parent ? { replyToMessageId: parent } : {}),
       ...(inputValue.supersedesMessageId ? { supersedesMessageId: inputValue.supersedesMessageId } : {}),
       ...(progressFingerprint && inputValue.progressKind ? { progressFingerprint, progressKind: inputValue.progressKind } : {}),
-      replyDepth,
+      replyDepth: parent ? (router.referenceFor(parent)?.replyDepth ?? 0) + 1 : 0,
     };
     let contextStore: TaskContextStore | undefined;
     if (taskId) {

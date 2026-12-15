@@ -531,7 +531,7 @@ export function buildPrompt(actions: ViewActions, onHeightChange: () => void): V
       resizeDraft();
       State.notify();
       onHeightChange();
-      input.focus();
+      if (outgoing.delivery === "unconfirmed") input.focus();
     }
   }
 

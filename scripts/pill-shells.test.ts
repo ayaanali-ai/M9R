@@ -302,3 +302,17 @@ test("teammate conversation preserves participants and line breaks through pill 
   assert.ok(snap.thread[0].text.includes("\n"));
   assert.equal(snap.thread[1].to, "claude");
 });
+
+test("notch-submit waits for foreground handback before sending to the broker", async () => {
+  const calls: string[] = [];
+  const desktop = createDesktopTransport(async (command, args) => {
+    if (command === "pill_set_focus") {
+      assert.deepEqual(args, { focused: false, submit: true });
+      await Promise.resolve();
+    }
+    calls.push(command);
+    return "";
+  });
+  await desktop.send("Inspect the canvas", ["codex"]);
+  assert.deepEqual(calls, ["pill_set_focus", "send_message"]);
+});

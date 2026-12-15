@@ -1785,3 +1785,42 @@ test("an unconfirmed cursor remains tracked for terminal-task cleanup", async ()
     assert.deepEqual(f.cursorEvents, ["show:session-one", "close:session-one"]);
   } finally { await f.service.close(); f.cleanup(); }
 });
+
+test("explicit-title selection avoids the prior Roland window and respects app identity", async () => {
+  const f = await fixture(true, (root, app) => ({ executable: join(root, app + ".exe"), args: [] }));
+  try {
+    f.setVisibleWindows([
+      { pid: 123, windowId: "456", processName: "chrome.exe", title: "Roland 50", width: 1280, height: 720 },
+      { pid: 321, windowId: "789", processName: "chrome.exe", title: "Canvas - Chrome", width: 960, height: 640 },
+      { pid: 654, windowId: "987", processName: "msedge.exe", title: "Excalidraw - Edge", width: 960, height: 640 },
+    ]);
+    f.setForegroundWindow(123, "456");
+    const select = (app: string, windowTitle?: string) => f.service.launch(f.identity.token, f.task.id, app, "owner-preview", undefined, { windowTitle });
+    await select("chrome");
+    await select("chrome", "Canvas");
+    assert.equal(f.presentedWindows.at(-1)?.windowId, "789");
+    await assert.rejects(select("chrome", "Excalidraw"), /No existing/);
+    await select("msedge", "Excalidraw");
+    assert.equal(f.presentedWindows.at(-1)?.windowId, "987");
+    assert.equal(f.creations(), 0);
+  } finally { await f.service.close(); f.cleanup(); }
+});
+
+test("uncertain-drag returns fresh app evidence without replaying the operation", async () => {
+  const f = await fixture(true, root => ({ executable: join(root, "msedge.exe"), args: [] }));
+  try {
+    f.setVisibleWindows([{ pid: 654, windowId: "987", processName: "msedge.exe", title: "Excalidraw", width: 960, height: 640 }]);
+    const { appWindowHandle } = await f.service.launch(f.identity.token, f.task.id, "msedge");
+    let sends = 0;
+    const { DesktopInputOutcomeUnknownError } = await import("../src/lib/native/desktop-input-errors");
+    f.driver.drag = async () => { sends++; throw new DesktopInputOutcomeUnknownError("release position unknown"); };
+    const drag = () => f.service.act(f.identity.token, f.task.id,
+      { kind: "drag", view: "app", fromX: 240, fromY: 260, toX: 540, toY: 510 }, "owner-preview", "body", undefined, undefined, appWindowHandle);
+    const result = await drag() as { operationReceipt: { status: string }; capture: { width: number }; retryable: boolean };
+    assert.equal(result.operationReceipt.status, "uncertain");
+    assert.equal(result.capture.width, 1280);
+    assert.equal(result.retryable, false);
+    await drag();
+    assert.equal(sends, 1);
+  } finally { await f.service.close(); f.cleanup(); }
+});

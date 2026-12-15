@@ -1389,6 +1389,11 @@ export function createManagedProviderOwner(deps: ManagedProviderOwnerDeps): Mana
         if (active.has(profile.connectionId) || pausedConnections.has(profile.connectionId) || halted.value || closed) {
           return { ok: false, error: "The provider is no longer available for this teammate message." };
         }
+        // An interrupted iterator can outlive its dispatcher slot. Leave the durable
+        // message deferred for bridgeOnce until the adapter can accept another turn.
+        if (connections.get(profile.connectionId)?.status().status === "working") {
+          return { ok: false, error: "The provider is finishing a turn. The teammate message stays queued." };
+        }
         const claimed = await deps.store.claimProviderDelivery(taskId, context.token, {
           handle: profile.handle, provider: profile.provider, cwd: profile.cwd, peer: true,
         });

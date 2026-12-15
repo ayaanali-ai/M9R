@@ -532,7 +532,7 @@ fn run_spawn_foreground_typer() -> ! {
 fn main() {
     #[cfg(windows)]
     if let Some(operation) = std::env::args_os().nth(1) {
-        if let Some(operation @ ("--installed-app-inventory" | "--describe-executable" |
+        if let Some(operation @ ("--installed-app-inventory" | "--overlay-processes" | "--describe-executable" |
             "--activate-installed-app" | "--launch-installed-shortcut")) = operation.to_str() {
             if has_agent_context(|name| std::env::var_os(name)) {
                 eprintln!("agent context cannot perform owner installed-app operations");
@@ -541,6 +541,8 @@ fn main() {
             let mut args = std::env::args_os().skip(2);
             let target = args.next();
             let result = match (target.as_deref().and_then(std::ffi::OsStr::to_str), args.next()) {
+                (None, None) if operation == "--overlay-processes" =>
+                    stage_process_ownership::overlay_processes().map_err(|error| error.to_string()),
                 (None, None) if operation == "--installed-app-inventory" =>
                     installed_apps::command(operation, ""),
                 (Some(target), None) if !target.is_empty() && target.len() <= 131_072 =>

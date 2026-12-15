@@ -52,7 +52,7 @@ export interface WebBrokerClient {
     answerTaskId?: string;
     answerDelivery?: "queued" | "explicit-reply-queued" | "depth-limit" | "missing-sender-session" | "capacity" | "not-applicable" | "conflict";
   }>;
-  taskStageApp?(token: string, taskId: string, appId?: string, mode?: TaskStageMode, operationId?: string, options?: { selectExisting?: boolean; appWindowHandle?: string }): Promise<StageClientResult>;
+  taskStageApp?(token: string, taskId: string, appId?: string, mode?: TaskStageMode, operationId?: string, options?: { selectExisting?: boolean; windowTitle?: string; appWindowHandle?: string }): Promise<StageClientResult>;
   taskStageAction?(token: string, taskId: string, action: unknown, mode?: TaskStageMode, operationId?: string, expectedMutationRevision?: number, programDeadlineAt?: number, appWindowHandle?: string): Promise<StageClientResult>;
   prepareTaskStage?(token: string, taskId: string, mode?: TaskStageMode, timeoutMs?: number, options?: { bindForeground?: boolean }): Promise<{ ok: boolean; stage?: unknown; error?: string }>;
   /** Best-effort delivery-time cursor prime; never blocks the task transport. */
@@ -303,6 +303,7 @@ export function createWebBrokerClient(options: WebBrokerClientOptions): WebBroke
       return taskStageRequest({ fetchImpl: doFetch, keyPath: options.keyPath, ownerPipePath: options.ownerPipePath,
         url: `${baseUrl}/web/stage/${appId === undefined ? "close" : "launch"}`,
         body: { token, taskId, mode, ...(appId === undefined ? {} : { appId }), ...(operationId ? { operationId } : {}),
+          ...(stageOptions?.windowTitle && appId !== undefined ? { windowTitle: stageOptions.windowTitle } : {}),
           ...(stageOptions?.selectExisting && appId !== undefined ? { selectExisting: true } : {}),
           ...(appId === undefined && stageOptions?.appWindowHandle ? { appWindowHandle: stageOptions.appWindowHandle } : {}) },
         timeoutMs: 70_000, ...(operationId ? { operationId } : {}) });

@@ -120,6 +120,7 @@ export function createDesktopTransport(invoke: Invoke, eventListen: typeof liste
       };
     },
     async send(text, recipients) {
+      await invoke("pill_set_focus", { focused: false, submit: true });
       const reply = await invoke("send_message", recipients === undefined ? { text } : { text, recipients });
       return typeof reply === "string" ? reply.trim().slice(0, 300) : undefined;
     },

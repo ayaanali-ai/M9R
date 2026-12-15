@@ -219,6 +219,8 @@ async function main(): Promise<void> {
   }] : []);
   const multiplayer = createMultiplayerRuntime({
     roster: multiplayerRoster,
+    recipientActive: id => sessionOwner.current?.snapshot().some(agent =>
+      `agent-${agent.handle}` === id && (agent.status === "working" || !!agent.activeTaskId)) ?? false,
     resolveSharedBroadcastRoot: (taskId, identity, recipient) => sharedBroadcastRoot(store.snapshot().tasks, taskId, identity, recipient),
     knownMessages: store.snapshot().tasks.flatMap((task) => task.a2a?.wireMessage ? [task.a2a.wireMessage] : []),
     initialTaskContexts: store.listMultiplayerTaskContexts(),

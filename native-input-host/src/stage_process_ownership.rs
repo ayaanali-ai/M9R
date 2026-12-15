@@ -59,6 +59,31 @@ impl ProcessHandle {
     }
 }
 
+pub(crate) fn overlay_processes() -> windows::core::Result<Value> {
+    use windows::Win32::Foundation::ERROR_NO_MORE_FILES;
+    use windows::Win32::System::Diagnostics::ToolHelp::{
+        CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W, TH32CS_SNAPPROCESS,
+    };
+    let snapshot = ProcessHandle(unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0)? });
+    let mut entry = PROCESSENTRY32W {
+        dwSize: std::mem::size_of::<PROCESSENTRY32W>() as u32,
+        ..Default::default()
+    };
+    let mut rows = Vec::new();
+    unsafe { Process32FirstW(snapshot.0, &mut entry)? };
+    loop {
+        let n = entry.szExeFile.iter().position(|&c| c == 0).unwrap_or(entry.szExeFile.len());
+        if String::from_utf16_lossy(&entry.szExeFile[..n]).eq_ignore_ascii_case("m9r-overlay.exe") {
+            let path = inspect(entry.th32ProcessID).map(|identity| identity["imagePath"].clone());
+            rows.push(json!({ "ExecutablePath": path }));
+        }
+        if let Err(error) = unsafe { Process32NextW(snapshot.0, &mut entry) } {
+            if error.code() != HRESULT::from_win32(ERROR_NO_MORE_FILES.0) { return Err(error); }
+            return Ok(Value::Array(rows));
+        }
+    }
+}
+
 fn inspect(pid: u32) -> Option<Value> {
     let handle = ProcessHandle::open(pid, PROCESS_QUERY_LIMITED_INFORMATION).ok()?;
     let (image_path, generation) = handle.identity()?;

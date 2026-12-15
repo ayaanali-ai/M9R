@@ -829,3 +829,28 @@ test("a window-writer lease is released the instant the real task ends, even wit
   }
 });
 
+
+test("active-observation queues coordinates once in the busy recipient inbox", async () => {
+  const root = mkdtempSync(join(tmpdir(), "m9r-active-update-"));
+  const store = createLocalStore(root);
+  try {
+    const runtime = createMultiplayerRuntime({ roster, recipientActive: id => id === "agent-codex",
+      delivery: createMultiplayerInboxDelivery({ store, agents: roster.agents }) });
+    const send = () => runtime.sendFromHandle("claude", "claude-code", { to: "codex", taskId: "T924",
+      kind: "update", summary: "Edge canvas (240,260)", progressKind: "observation",
+      progressFingerprint: "canvas-coordinates", idempotencyKey: "coords" });
+    const sent = send();
+    assert.ok(sent.ok);
+    assert.equal((await settledDelivery(runtime, sent.message.messageId)).state, "queued");
+    assert.ok(send().ok);
+    assert.deepEqual(store.tasksFor("codex").map(t => t.delivery?.state), ["deferred"]);
+    const follow = () => runtime.sendFromHandle("claude", "claude-code", { to: "codex", taskId: "T924",
+      kind: "update", summary: "Screen ready", progressKind: "artifact-changed", progressFingerprint: "screen" });
+    const next = follow();
+    assert.ok(next.ok, JSON.stringify(next));
+    assert.equal(next.message.replyToMessageId, sent.message.messageId);
+    assert.equal((await settledDelivery(runtime, next.message.messageId)).state, "queued");
+    const retry = follow();
+    assert.ok(retry.ok && retry.duplicate);
+  } finally { store.close(); rmSync(root, { recursive: true, force: true }); }
+});
