@@ -655,7 +655,7 @@ export function createManagedProviderOwner(deps: ManagedProviderOwnerDeps): Mana
   async function interruptPausedTask(profile: ManagedProviderConnectionProfile, task: ActiveTask): Promise<void> {
     fenced.add(task.taskId);
     accept(task.taskId, { ok: false, error: "The owner paused this task before provider acceptance." });
-    await supervisor.interrupt(profile.connectionId, task.taskId);
+    await dispatcher.interrupt(profile.connectionId, task, () => supervisor.interrupt(profile.connectionId, task.taskId));
   }
 
   const exactPauses = new Map<string, Promise<boolean>>();
@@ -1985,7 +1985,7 @@ export function createManagedProviderOwner(deps: ManagedProviderOwnerDeps): Mana
           const running = active.get(profile.connectionId);
           if (running && (steps.some((step) => step.taskId === running.taskId) || deps.store.getTask?.(running.taskId)?.ownerWorkflowId === workflow.id)) {
             fenced.add(running.taskId);
-            void supervisor.interrupt(profile.connectionId, running.taskId).catch(() => undefined);
+            void dispatcher.interrupt(profile.connectionId, running, () => supervisor.interrupt(profile.connectionId, running.taskId)).catch(() => undefined);
           }
           const queue = queuedOwnerPrompts.get(profile.connectionId);
           if (queue?.length) {
@@ -2056,7 +2056,7 @@ export function createManagedProviderOwner(deps: ManagedProviderOwnerDeps): Mana
         if (current.kind === "conversation") persistInBackground(profile, "the canceled turn", deps.store.setOwnerConversationTurn?.(current.taskId, "canceled"));
         else persistInBackground(profile, "the canceled work item", deps.store.cancelTask(current.taskId, "Owner canceled this work item."));
         accept(current.taskId, { ok: false, error: "The owner canceled this work item." });
-        void supervisor.interrupt(profile.connectionId, current.taskId).catch((error) => {
+        void dispatcher.interrupt(profile.connectionId, current, () => supervisor.interrupt(profile.connectionId, current.taskId)).catch((error) => {
           emit({ kind: "system", handle: profile.handle, provider: profile.provider, text: `M9R could not interrupt the canceled provider turn: ${errorText(error)}` });
         });
         return { ok: true, taskIds: [current.taskId] };
@@ -2069,7 +2069,7 @@ export function createManagedProviderOwner(deps: ManagedProviderOwnerDeps): Mana
       if (current?.taskId === task.id) {
         fenced.add(task.id);
         accept(task.id, { ok: false, error: "The owner canceled this work item." });
-        void supervisor.interrupt(profile.connectionId, task.id).catch((error) => {
+        void dispatcher.interrupt(profile.connectionId, current, () => supervisor.interrupt(profile.connectionId, task.id)).catch((error) => {
           emit({ kind: "system", handle: profile.handle, provider: profile.provider, text: `M9R could not interrupt the canceled provider turn: ${errorText(error)}` });
         });
       }

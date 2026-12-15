@@ -240,3 +240,50 @@ test("6-1: a two-agent ordered request with no repeated naming stays two steps",
     assert.deepEqual(wf.steps!.map((step) => step.agent), ["codex", "claude"]);
   } finally { await h.cleanup(); }
 });
+
+test("simultaneous desktop branches do not queue repeated mentions as dependent turns", async () => {
+  const h = makeHarness("m9r-concurrent-", ["claude", "codex"]);
+  try {
+    const goal = "yo @claude @codex work at the same time. @codex start, then switch windows. @claude add notes then join @codex. Both must wait until both are ready. @claude draw.";
+    const agents = ["claude", "codex"];
+    const wf = await h.createWorkflow({ requestId: "simultaneous", goal, agents, execution: ownerWorkflowExecution(goal, agents) });
+    assert.deepEqual(wf.steps!.map(s => [s.agent, s.dependsOn]), [["claude", []], ["codex", []]]);
+  } finally { await h.cleanup(); }
+});
+
+for (const action of ["stop", "cancelOwnerTurn"] as const) test("interrupt-ack releases the provider slot before iterator exit: " + action, async () => {
+  const h = makeHarness("m9r-slot-", ["codex", "claude"]);
+  try {
+    await h.owner.start();
+    const first = await h.owner.deliverOwnerTurn!({ handle: "codex", text: "first job", requestId: "slot-first", intent: "work" });
+    assert.ok(first.ok);
+    const connection = h.connections.get("codex")!;
+    await waitFor(() => connection.sent.length === 1, "first turn starts");
+    const start = performance.now();
+    await h.owner[action]!("codex", (first as { taskId: string }).taskId);
+    await h.createWorkflow({ requestId: "slot-next", goal: "work together", agents: ["codex", "claude"], execution: "parallel" });
+    await waitFor(() => connection.sent.length === 2, "next turn starts with prior stream held open");
+    assert.ok(performance.now() - start < 2000);
+  } finally { await h.cleanup(); }
+});
+
+test("broker-frame publication avoids synchronous selection probes and renames", async t => {
+  const fs = (await import("node:fs")).default;
+  const { syncBuiltinESMExports } = await import("node:module");
+  const { writeDesktopPillStateAsync } = await import("@/lib/native/desktop-pill-state");
+  const h = makeHarness("m9r-frame-", ["codex", "claude"]);
+  try {
+    await h.owner.start();
+    const probes = t.mock.method(fs, "existsSync");
+    const renames = t.mock.method(fs, "renameSync");
+    syncBuiltinESMExports();
+    const models = h.owner.modelState();
+    await writeDesktopPillStateAsync(h.root, { models } as never);
+    const calls = [...probes.mock.calls, ...renames.mock.calls].filter(c => /managed-provider-model-selections|desktop-pill-state/.test(String(c.arguments[0])));
+    assert.deepEqual(calls.map(c => String(c.arguments[0])), []);
+  } finally {
+    t.mock.restoreAll();
+    syncBuiltinESMExports();
+    await h.cleanup();
+  }
+});

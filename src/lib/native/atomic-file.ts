@@ -1,4 +1,5 @@
 import { renameSync } from "node:fs";
+import { rename as renameAsync } from "node:fs/promises";
 
 const WINDOWS_RENAME_RETRY_DELAYS_MS = [10, 30, 70] as const;
 const SLEEP_CELL = new Int32Array(new SharedArrayBuffer(Int32Array.BYTES_PER_ELEMENT));
@@ -11,7 +12,7 @@ interface AtomicRenameDependencies {
 
 interface AtomicRenameAsyncDependencies {
   platform?: NodeJS.Platform;
-  rename?: typeof renameSync;
+  rename?: (source: string, destination: string) => void | Promise<void>;
   wait?: (milliseconds: number) => Promise<void>;
 }
 
@@ -24,12 +25,12 @@ const RETRYABLE_RENAME_CODES = ["EPERM", "EACCES", "EBUSY"];
  */
 export async function renameStateFileAsync(source: string, destination: string, dependencies: AtomicRenameAsyncDependencies = {}): Promise<void> {
   const platform = dependencies.platform ?? process.platform;
-  const rename = dependencies.rename ?? renameSync;
+  const rename = dependencies.rename ?? renameAsync;
   const wait = dependencies.wait ?? ((milliseconds: number) => new Promise<void>((resolve) => setTimeout(resolve, milliseconds)));
   let retry = 0;
   while (true) {
     try {
-      rename(source, destination);
+      await rename(source, destination);
       return;
     } catch (error) {
       const code = (error as NodeJS.ErrnoException).code;

@@ -23,6 +23,7 @@ export interface ConnectionDispatcher<TRunning> {
   reserve(connectionId: string, source: string): ConnectionReservation | undefined;
   /** reserving, running or pausing: another dispatch must not start now. */
   busy(connectionId: string): boolean;
+  interrupt(connectionId: string, turn: TRunning, stop: () => Promise<void>): Promise<void>;
   state(connectionId: string): ConnectionDispatchState;
   readonly running: Map<string, TRunning>;
   readonly pausing: Map<string, Promise<boolean>>;
@@ -41,6 +42,13 @@ export function createConnectionDispatcher<TRunning>(options: {
   return {
     running, pausing, paused,
     busy,
+    async interrupt(connectionId, turn, stop) {
+      await stop();
+      // An acknowledged interrupt may precede the stream's final event indefinitely.
+      if (running.get(connectionId) !== turn) return;
+      running.delete(connectionId);
+      if (!busy(connectionId)) options.onIdle?.(connectionId);
+    },
     state(connectionId) {
       if (pausing.has(connectionId)) return "pausing";
       if (running.has(connectionId)) return "running";

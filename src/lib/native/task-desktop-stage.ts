@@ -379,7 +379,7 @@ export function createTaskDesktopStageService(input: {
       detail: `authorization=${event.decision};operation=${event.operation};reason=${event.reason}`,
     });
   } });
-  const browserSpaces: BrowserSpaceLedger = createBrowserSpaceLedger(root);
+  const browserSpaces: BrowserSpaceLedger = createBrowserSpaceLedger(root, () => new Set(manager.list().map(stage => stage.name)));
   function bindBrowserSpace(stageName: string, executable: string, pid: number, windowId: string): void {
     const browser = stageBrowserKind(executable);
     if (!browser) return;

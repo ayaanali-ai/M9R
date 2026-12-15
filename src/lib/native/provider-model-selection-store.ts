@@ -55,14 +55,22 @@ function isPersistedSelection(value: unknown, connectionId: string, profile: Man
  */
 export function createFileManagedProviderModelSelectionStore(root: string): ManagedProviderModelSelectionStore {
   const directory = resolve(root);
+  // The owner is the sole writer. Reuse its profile-bound selection across UI frames.
+  const loaded = new WeakMap<ManagedProviderConnectionProfile, ProviderModelSelection | undefined>();
   return {
     load(connectionId, profile) {
+      if (connectionId === profile.connectionId && loaded.has(profile)) return loaded.get(profile);
       const path = selectionFilePath(directory, connectionId);
-      if (!existsSync(path)) return undefined;
+      if (!existsSync(path)) {
+        if (connectionId === profile.connectionId) loaded.set(profile, undefined);
+        return undefined;
+      }
       try {
         const parsed = JSON.parse(readFileSync(path, "utf8")) as unknown;
         if (!isPersistedSelection(parsed, connectionId, profile)) return undefined;
-        return normalizedSelection({ model: parsed.model, effort: parsed.effort });
+        const selection = normalizedSelection({ model: parsed.model, effort: parsed.effort });
+        if (connectionId === profile.connectionId) loaded.set(profile, selection);
+        return selection;
       } catch {
         return undefined;
       }
@@ -72,6 +80,7 @@ export function createFileManagedProviderModelSelectionStore(root: string): Mana
       const path = selectionFilePath(directory, connectionId);
       if (!normalized.model && !normalized.effort) {
         rmSync(path, { force: true });
+        loaded.delete(profile);
         return;
       }
       mkdirSync(directory, { recursive: true });
@@ -89,6 +98,7 @@ export function createFileManagedProviderModelSelectionStore(root: string): Mana
         writeFileSync(temporary, `${JSON.stringify(record)}\n`, { encoding: "utf8", flag: "wx", mode: 0o600 });
         try { chmodSync(temporary, 0o600); } catch { /* Windows ACLs inherit from the M9R state root. */ }
         renameSync(temporary, path);
+        loaded.delete(profile);
       } catch (error) {
         rmSync(temporary, { force: true });
         throw error;

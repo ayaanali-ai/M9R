@@ -65,7 +65,7 @@ function persist(path: string, records: Map<string, BrowserSpaceRecord>): void {
   }
 }
 
-export function createBrowserSpaceLedger(root: string): BrowserSpaceLedger {
+export function createBrowserSpaceLedger(root: string, liveStages?: () => ReadonlySet<string>): BrowserSpaceLedger {
   const path = join(root, FILE_NAME);
   const records = new Map<string, BrowserSpaceRecord>();
   try {
@@ -90,7 +90,14 @@ export function createBrowserSpaceLedger(root: string): BrowserSpaceLedger {
         ...(input.processGeneration ? { processGeneration: input.processGeneration } : {}),
         createdAt: previous?.createdAt ?? now.toISOString(), updatedAt: now.toISOString(),
       };
-      if (!previous && records.size >= MAX_SPACES) throw new Error("The browser space ledger is full; close an old space before creating another.");
+      if (!previous && records.size >= MAX_SPACES) {
+        const live = liveStages?.();
+        const stale = live && [...records.values()]
+          .filter(r => r.spaceId === `space-${r.stageName}` && !live.has(r.stageName))
+          .sort((a, b) => a.updatedAt.localeCompare(b.updatedAt))[0];
+        if (!stale) throw new Error("The browser space ledger is full; close an old space before creating another.");
+        records.delete(stale.spaceId);
+      }
       records.set(spaceId, record);
       persist(path, records);
       return record;

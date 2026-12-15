@@ -133,6 +133,8 @@ export function sequenceOwnerWorkflowAgents(text: string, agents: readonly strin
 export function ownerWorkflowExecution(text: string, agents: readonly string[] = []): OwnerWorkflow["execution"] {
   const clauses = withoutLeadingMentions(text.replace(/[’]/g, "'").toLowerCase());
   if (/\b(?:answer|reply|report|work) separately\b|\b(?:do not|don't|without) (?:collaborate|coordinate|consult|contact|share with)\b/.test(clauses)) return undefined;
+  // A later rendezvous within simultaneous work isn't a dependency on a finished turn.
+  if (clauses.includes("work at the same time") && !clauses.includes("not work at the same time")) return "parallel";
   const mentions = agentPositions(clauses, agents);
   const betweenAgents = mentions.length > 1 ? clauses.slice(mentions[0]!.index, mentions[1]!.index) : "";
   const hasAction = /\b(?:calculate|compute|open|launch|read|write|edit|append|type|update|add|change|fill|review|solve|research|investigate|verify|check|create|prepare|save|send|hand off|pass|share)\b/.test(clauses);
