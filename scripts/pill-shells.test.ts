@@ -235,21 +235,21 @@ test("the desktop transport forwards the island's window hooks to the overlay co
   ], "a rejected rectangle does not throw into the UI");
 });
 
-test("the desktop transport persists settings through the overlay commands and reads them back, so sound/auto-close survive a restart", async () => {
+test("the desktop transport persists settings through the overlay commands and reads them back, so speed, sound and auto-close survive a restart", async () => {
   const calls: Array<[string, Record<string, unknown> | undefined]> = [];
   const stored: Record<string, unknown> = {};
   const transport = createDesktopTransport(async (command, args) => {
     calls.push([command, args]);
     if (command === "save_settings") { Object.assign(stored, args); return ""; }
-    if (command === "load_settings") return { soundEnabled: stored.soundEnabled ?? null, soundVolume: stored.soundVolume ?? null, autoCloseInterval: stored.autoCloseInterval ?? null };
+    if (command === "load_settings") return { cursorSpeed: stored.cursorSpeed ?? null, soundEnabled: stored.soundEnabled ?? null, soundVolume: stored.soundVolume ?? null, autoCloseInterval: stored.autoCloseInterval ?? null };
     return "";
   });
-  transport.saveSettings!({ ...DEFAULT_SETTINGS, soundEnabled: true, soundVolume: 0.5, autoCloseInterval: 30 });
+  transport.saveSettings!({ ...DEFAULT_SETTINGS, cursorSpeed: "slow", soundEnabled: true, soundVolume: 0.5, autoCloseInterval: 30 });
   await new Promise((r) => setTimeout(r, 5));
-  assert.deepEqual(calls, [["save_settings", { soundEnabled: true, soundVolume: 0.5, autoCloseInterval: 30,
+  assert.deepEqual(calls, [["save_settings", { cursorSpeed: "slow", soundEnabled: true, soundVolume: 0.5, autoCloseInterval: 30,
     glowStyle: DEFAULT_SETTINGS.glowStyle, glowColor: DEFAULT_SETTINGS.glowColor }]]);
   const loaded = await transport.loadSettings!();
-  assert.deepEqual(loaded, { soundEnabled: true, soundVolume: 0.5, autoCloseInterval: 30 }, "a fresh pill process reads back exactly what the last one saved");
+  assert.deepEqual(loaded, { cursorSpeed: "slow", soundEnabled: true, soundVolume: 0.5, autoCloseInterval: 30 }, "a fresh pill process reads back exactly what the last one saved");
 });
 
 test("the desktop transport's loadSettings leaves unset fields out instead of inventing zero/false, and swallows a host that cannot persist yet", async () => {

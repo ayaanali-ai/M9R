@@ -30,7 +30,9 @@ test("bulk UIA tree extraction uses one cache request and Cached* getters", () =
 });
 
 test("live Current* calls are confined to point targeting and fresh action verification", () => {
-  for (const name of ["editor_caret_point", "appended_text_point", "text_range_point", "control_at_point", "invoke_window_element", "scroll_pattern_state"]) {
+  assert.match(rustFunction("text_range_point"), /range_edge\(element, range, false\)/);
+  assert.match(rustFunction("range_edge"), /CurrentBoundingRectangle\(/);
+  for (const name of ["editor_caret_point", "appended_text_point", "range_edge", "control_at_point", "invoke_window_element", "scroll_pattern_state"]) {
     const body = rustFunction(name);
     assert.match(body, /Current[A-Z][A-Za-z0-9_]*\s*\(|ElementFromPoint\s*\(/,
       `${name} is an action-time/live target read and must remain distinct from bulk tree observation`);

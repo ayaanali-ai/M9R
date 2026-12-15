@@ -3,6 +3,7 @@
 Read this at the start of every session; update it before ending every session.
 
 ## Current state
+  - Candidate gate follow-up — scripts/pill-shells.test.ts:249 omitted cursorSpeed and scripts/uia-cache-contract.test.ts:35 inspected the old wrapper. Both reproduced in isolation. node --import ./scripts/register-alias.mjs --test scripts/pill-shells.test.ts scripts/uia-cache-contract.test.ts passed 22/0/0 after asserting the slow-speed round trip and range_edge live bounds. npx tsc --noEmit -p . passed. Follow-up diff +9/-6.
 - 2026-12-15 — release-20261215-caret-ui preparation, dev-tested. Preserve release-20261215-p0-multiplayer at 158b11e5. Use candidate.json, installed hashes, /health and installed m9r-native-input-host.exe --caret-selftest for live verification after tagging.
   - Root cause — pill/src/workspace-annotations.ts:47 appended a completed text node on each redraw. Render by grapheme with a stable per-cue clock, provider SVG, typing caret and the shared cursorSpeed interval. Direct A2A status only, never message contents.
   - Files changed + net lines added/deleted — combined staged diff 36 files +992/-222, including prior caret, annotations and Notch work. New regression “overlay types graphemes at the saved speed and keeps progress across redraws” failed before the writer existed. Private packaged_caret_moves tests actual Win32 dispatcher geometry.
