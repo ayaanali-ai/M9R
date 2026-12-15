@@ -140,6 +140,10 @@ For each accepted candidate, record the source commit, candidate ZIP SHA-256, bu
 - Status: **installed-live-verified** for build identity, /health and the OpenCode connection. Task close after a handoff, cursor spacing, the glow and the idle float in a real multi-agent run are **pending-owner-live-run**.
 
 ## Demo-final candidate build and live install receipt (2026-12-14)
+- Candidate `2026-12-15T00-04-30-957Z-69ee5629`: sourceCommit `69ee56294a6f9fee20fa44aeac20efc1ed425219`, tag `release-20261214-multiplayer-clicks`, sourceDirty false, runtime buildId `3c7912e4c1fcec7722cf3c7fda246400d4322ca61a85ad65c9d72c587fd9078a`, ZIP SHA-256 `8de607d2704c83d04c879a31e1f322897dc4fb4551704cb6595dd1145220de7c`. First build attempt passed (exit 0, AC power).
+- Installed via `install-m9r.ps1 -AllowLocalCandidate` (prompt answered y, exit 0) after stopping two `~/.m9r/bin` m9r-engine `mcp` bridges.
+- Live `GET /health` at 00:15:07Z on port 47821: buildId exact match, `runtimeIdentity.status` verified, sourceDirty false, broker SHA-256 expected = actual. All four installed executables match the candidate. Broker priority Normal.
+- Status: **installed-live-verified** for build identity and /health. Shared-window clicking and `click_points` live: **pending-owner-live-run**.
 - Candidate `2026-12-14T22-18-13-319Z-2bb1de73`: sourceCommit `2bb1de73b9a10be9220449debe246cf5e7417b7c`, tag `release-20261214-demo-final`, sourceDirty false, runtime buildId `9b73321b7f27842faa5717e918786370629fbeae22d834d62b528908f07aa2f4`, ZIP SHA-256 `23a39a7021c6b35be08bb29d4aed36853986b74291fef2ad917ce6a5c02efc33`, pill SHA-256 `915b769bdde32d794de16b020330bdcf48460faecc967235b7a8d7a885f4bcb5`, native host SHA-256 `09525ab795c68559e156578d7c4dbead21dc4ee1f558fc125b10ab3ace66d8df`. First build attempt passed (exit 0, AC power).
 - Both Rust binaries were recompiled after `cargo clean --release -p` and match across cargo output, candidate runtime and `~/.m9r/bin`.
 - Installed via `install-m9r.ps1 -AllowLocalCandidate` (prompt answered y, exit 0) after stopping one `~/.m9r/bin` m9r-engine bridge. Last tool call before it: T865, 21:27:54Z.

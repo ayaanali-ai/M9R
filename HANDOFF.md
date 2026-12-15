@@ -3,6 +3,7 @@
 Read this at the start of every session; update it before ending every session.
 
 ## Current state
+- 2026-12-15 multiplayer-clicks build INSTALLED: `69ee5629`, tag `release-20261214-multiplayer-clicks`, buildId `3c7912e4c1fcec7722cf3c7fda246400d4322ca61a85ad65c9d72c587fd9078a`, /health verified, sourceDirty false, broker Normal. Rollback tag `release-20261214-demo-final` unchanged. Receipt in `docs/M9R_RELIABILITY_EVIDENCE_LEDGER.md`. Real two-agent Song Maker run on this build is pending the owner.
 - 2026-12-14 shared-window clicking and batched clicks, from the T882/T883/T887/T888 Song Maker run on `2bb1de73`.
   - Claim: one owner message makes one root task per agent. They share only `ownerRequestId`, which `coordinationRootKey` (`task-desktop-stage.ts:127` at `cf18ee7a`) ignored, so the window registry treated the two agents as strangers. Both tasks' stages held the window and blocked each other.
   - Now: fenced stages may attach to, look at and click the same window (`blocksClaim`, `windows-desktop-stage.ts`). Typing, keys, scrolling, dragging and foreground clicks still need the same request, or both stages bound with `attachSharedWindow`. An unfenced holder still blocks everyone.
