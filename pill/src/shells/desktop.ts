@@ -132,16 +132,17 @@ export function createDesktopTransport(invoke: Invoke, eventListen: typeof liste
       await invoke("save_memory", { text });
     },
     saveSettings(settings) {
-      void invoke("save_settings", { soundEnabled: settings.soundEnabled, soundVolume: settings.soundVolume,
+      void invoke("save_settings", { cursorSpeed: settings.cursorSpeed, soundEnabled: settings.soundEnabled, soundVolume: settings.soundVolume,
         autoCloseInterval: settings.autoCloseInterval, glowStyle: settings.glowStyle, glowColor: settings.glowColor }).catch(() => { /* the running settings still apply; only persistence failed */ });
     },
     async loadSettings() {
       const raw = await invoke("load_settings").catch(() => null) as {
-        soundEnabled?: boolean | null; soundVolume?: number | null; autoCloseInterval?: number | null;
+        cursorSpeed?: string | null; soundEnabled?: boolean | null; soundVolume?: number | null; autoCloseInterval?: number | null;
         glowStyle?: string | null; glowColor?: string | null;
       } | null;
       if (!raw) return;
       const out: Partial<Settings> = {};
+      if (raw.cursorSpeed === "slow" || raw.cursorSpeed === "normal" || raw.cursorSpeed === "fast") out.cursorSpeed = raw.cursorSpeed;
       if (typeof raw.soundEnabled === "boolean") out.soundEnabled = raw.soundEnabled;
       if (typeof raw.soundVolume === "number" && Number.isFinite(raw.soundVolume)) out.soundVolume = raw.soundVolume;
       if (typeof raw.autoCloseInterval === "number" && Number.isFinite(raw.autoCloseInterval)) out.autoCloseInterval = raw.autoCloseInterval;

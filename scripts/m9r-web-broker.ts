@@ -248,6 +248,7 @@ async function main(): Promise<void> {
       });
     },
   });
+  const stopWhispers = multiplayer.subscribe(ui.whisper);
   multiplayer.setDelivery(createMultiplayerInboxDelivery({
     store,
     agents: config.agents.map((agent) => ({ handle: agent.handle, agentId: `agent-${agent.handle}` })),
@@ -262,7 +263,7 @@ async function main(): Promise<void> {
   // a second broker startup cannot terminate a helper owned by a live broker.
   await killStaleAgentCursorOverlayHosts(nativeInputHostPath);
   setInterval(() => { void killOrphanedAgentCursorOverlayHosts(nativeInputHostPath); }, 5 * 60_000).unref();
-  const taskStages = createTaskDesktopStageService({ store, mutationFence, onCursorEmerged: (event) => ui.cursorEmerged(event), beginWindowWrite: multiplayer.beginWindowWrite,
+  const taskStages = createTaskDesktopStageService({ store, mutationFence, onAnnotation: ui.annotate, onCursorEmerged: (event) => ui.cursorEmerged(event), beginWindowWrite: multiplayer.beginWindowWrite,
     approvals: () => stageApprovals.requestApproval ? { requestApproval: stageApprovals.requestApproval } : undefined });
   const pillActionIo = (output: string[], errors: string[]): ApprovalIo => ({
     env: { ...process.env, M9R_SEND_AS_HUMAN: "1" },
@@ -417,6 +418,7 @@ async function main(): Promise<void> {
   let stopPromise: Promise<void> | undefined;
   const stop = (): Promise<void> => {
     if (stopPromise) return stopPromise;
+    stopWhispers();
     stopPillStartup();
     presenceStopped = true;
     clearInterval(webTimer); clearInterval(presenceTimer); clearInterval(progressWatchdog);

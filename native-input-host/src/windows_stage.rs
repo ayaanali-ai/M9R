@@ -324,6 +324,11 @@ pub fn handle_desktop_stage_request_with_drag_progress(value: &Value, _progress:
             Err(error) => json!({"ok":false,"requestId":request_id,"error":error}),
         },
         #[cfg(windows)]
+        Some("caretPoint") => match platform::caret_point(value) {
+            Ok(point) => json!({"ok":true,"requestId":request_id,"point":point}),
+            Err(error) => json!({"ok":false,"requestId":request_id,"error":error}),
+        },
+        #[cfg(windows)]
         Some("windowRect") => match platform::window_rect(value) {
             Ok(rect) => json!({"ok":true,"requestId":request_id,"rect":rect}),
             Err(error) => json!({"ok":false,"requestId":request_id,"error":error}),
@@ -1805,6 +1810,13 @@ pub(crate) mod platform {
         })
     }
 
+    pub(super) fn caret_point(value: &serde_json::Value) -> Result<Option<serde_json::Value>, String> {
+        let (pid, handle) = super::parse_window_identity(value)?;
+        let hwnd = validate_window(pid, handle)?;
+        let _com = ComApartment::initialize()?;
+        Ok(crate::shell_accessibility::caret::point(windows::Win32::Foundation::HWND(hwnd)))
+    }
+
     /// Reads a window's real screen bounds (including its title bar and
     /// borders, the same frame Cua Driver's own window-state bounds describe)
     /// directly, with no dependency on Cua Driver for it.
@@ -2086,6 +2098,12 @@ pub(crate) mod platform {
 
     /// Types literal text as a sequence of Unicode key events, after
     /// confirming the target is the real foreground window.
+    fn typing_pace(value: &serde_json::Value, text: &str) -> u32 {
+        // Retain the 8ms reliability floor and bound extra time for long pastes.
+        let limit = 8 + 2400 / text.encode_utf16().count().max(1) as u64;
+        value.get("delayMs").and_then(|n| n.as_u64()).unwrap_or(8).clamp(8, limit.min(200)) as u32
+    }
+
     pub(super) fn send_text(value: &serde_json::Value) -> Result<(), crate::InputDispatchError> {
         let (pid, handle) = super::parse_window_identity(value)?;
         let text = value
@@ -2101,7 +2119,7 @@ pub(crate) mod platform {
         // window side effect, so malformed text cannot steal focus and then
         // fail without dispatching input.
         require_real_foreground(pid, handle)?;
-        crate::win32::send_unicode_text(text)
+        crate::win32::send_unicode_text(text, typing_pace(value, text), || require_real_foreground(pid, handle).is_ok())
     }
 
     /// Types literal text into one specific window via `WM_CHAR` messages
@@ -2125,7 +2143,7 @@ pub(crate) mod platform {
                 "invalid input text",
             ));
         }
-        crate::win32::post_text_to_window(window as usize, text)
+        crate::win32::post_text_to_window(window as usize, text, typing_pace(value, text))
     }
 
     pub(super) fn post_close_window(

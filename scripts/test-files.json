@@ -204,6 +204,7 @@
   "task-think-time.test.ts",
   "prune-tasks.test.ts",
   "native-feed.test.ts",
+  "notch-controls.test.mjs",
   "stale-task-retirement.test.ts",
   "native-liveness.test.ts",
   "memory-hint.test.ts",

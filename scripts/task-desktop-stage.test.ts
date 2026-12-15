@@ -192,6 +192,7 @@ async function fixture(control = false, resolveStageAppForTest?: (root: string, 
   launchTestSeams?: {
     resolveWindowIdentity?: (executable: string, appUserModelId?: string) => Promise<{ windowExecutablePath?: string; appUserModelId?: string } | undefined>;
     activateInstalledAppForTest?: (app: StageAppLaunchSpec) => Promise<number | undefined>;
+    onAnnotation?: Parameters<typeof createTaskDesktopStageService>[0]["onAnnotation"];
     launchDiscoveryBudgetMsForTest?: number;
     lockWaitMs?: number;
   }) {
@@ -255,6 +256,7 @@ async function fixture(control = false, resolveStageAppForTest?: (root: string, 
     manager.closeInputStream = (streamId) => { managerHooks.onCloseInputStream!(streamId); closeInputStream(streamId); };
   }
   const service = createTaskDesktopStageService({ store, ...(mutationFence ? { mutationFence } : {}), ...(manager ? { manager } : {}),
+    onAnnotation: launchTestSeams?.onAnnotation,
     readPolicy: readPolicyOverride ?? (() => ({ handles: ["codex"], ...(control ? { controlHandles: ["codex"] } : {}) })), driver,
     ...(resolveStageAppForTest ? { resolveStageAppForTest: (appId: string) => resolveStageAppForTest(root, appId) } : {}),
     ...(launchStageAppForTest ? { launchStageAppForTest } : {}),
@@ -1823,4 +1825,24 @@ test("uncertain-drag returns fresh app evidence without replaying the operation"
     await drag();
     assert.equal(sends, 1);
   } finally { await f.service.close(); f.cleanup(); }
+});
+
+test("workspace-cue dispatches an app-relative ring, callout and clear on the same capture", async () => {
+  const { createWebUiBridge } = await import("../src/lib/native/web-ui-bridge");
+  const ui = createWebUiBridge({});
+  const f = await fixture(true, root => ({ executable: join(root, "chrome.exe"), args: [] }),
+    undefined, false, undefined, undefined, undefined, undefined, undefined, { onAnnotation: ui.annotate });
+  try {
+    f.setVisibleWindows([{ pid: 123, windowId: "456", processName: "chrome.exe", title: "Canvas", width: 640, height: 480 }]);
+    const app = await f.service.launch(f.identity.token, f.task.id, "chrome");
+    const show = (annotation: unknown) => f.service.act(f.identity.token, f.task.id,
+      { kind: "capture", view: "app", annotation }, "owner-preview", undefined, undefined, undefined, app.appWindowHandle);
+    await show({ text: "Which Andrew?", rect: { x: 50, y: 30, width: 90, height: 32 } });
+    const item = ui.snapshot().annotations?.[0];
+    assert.deepEqual(item?.rect, { x: -70, y: 70, width: 90, height: 32 });
+    assert.equal(item?.text, "Which Andrew?");
+    await assert.rejects(show({ text: "x".repeat(200) }));
+    await show({ clear: true });
+    assert.equal(ui.snapshot().annotations?.length ?? 0, 0);
+  } finally { ui.close(); await f.service.close(); f.cleanup(); }
 });

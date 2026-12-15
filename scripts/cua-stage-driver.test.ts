@@ -3518,3 +3518,28 @@ test("click_points refuses a bad point before any click, and stops partway at a 
   assert.ok(canceled.completed < 3); assert.match(canceled.stopped!, /cancel/i);
   await driver.shutdown();
 }));
+
+test("typing-caret follows the exact app after keys and text without pointer input", async () => withRoot(async root => {
+  await registerStage(root);
+  setNativeFixture(root, { responses: noPopups });
+  const stage = stageDependencies(root);
+  const points: { x: number; y: number }[] = [];
+  let x = 131;
+  const driver = createCuaStageDriver({
+    stage: { ...stage, invokeNative: async request => request.op === "caretPoint"
+      ? { ok: true, point: { x, y: 83 } } : stage.invokeNative!(request) },
+    cursorOverlayHost: { ...testCursorOverlayHost(async () => true),
+      pulse: async (_id, point) => { if (point) points.push(point); return true; } },
+  });
+  try {
+    await driver.showAgentCursor("stage", agent);
+    await driver.pressKey("stage", "Enter", agent, { confirmFocusForeground: true, deliveryMode: "owner-preview" });
+    await new Promise(resolve => setImmediate(resolve));
+    assert.deepEqual(points.at(-1), { x: 139, y: 83 });
+    x = 185;
+    await driver.typeText("stage", "hi", agent, { deliveryMode: "owner-preview" });
+    await new Promise(resolve => setImmediate(resolve));
+    assert.deepEqual(points.at(-1), { x: 193, y: 83 });
+    assert.equal(nativeFixture(root).calls.some(c => c.op === "sendClick" || c.op === "sendDrag"), false);
+  } finally { await driver.shutdown(); }
+}));

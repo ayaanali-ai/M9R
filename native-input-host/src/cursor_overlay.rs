@@ -600,7 +600,11 @@ pub mod win {
             let (x, y) = (agent.x, agent.y);
             // Cover the full cue ring, marker shadow, and anti-alias fringe.
             let mut bounds = padded(rect(x, y, MARKER_SIZE + 4.0, MARKER_SIZE + 6.0), 40.0);
-            let label = self.text(&agent.label, &self.fmt_chip, 400.0, 40.0)?;
+            let badge = match agent.label.split_whitespace().next().unwrap_or("") {
+                "Claude" => "✳  ", "Codex" => "❯_  ", "OpenCode" => "◩  ",
+                "Gemini" => "✦  ", "Hermes" => "☤  ", _ => "",
+            };
+            let label = self.text(&format!("{badge}{}", agent.label), &self.fmt_chip, 400.0, 40.0)?;
             let chip_w = (label.w + 20.0).ceil();
             let chip_h = (label.h + 9.0).round();
             let chip_x = x + CHIP_OFFSET_X;

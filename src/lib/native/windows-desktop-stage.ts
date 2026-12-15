@@ -93,6 +93,7 @@ export interface NativeDesktopLayoutWindow {
 }
 
 interface NativeStageResponse {
+  point?: { x: number; y: number } | null;
   ok: boolean;
   dispatchState?: "not-dispatched" | "dispatched" | "uncertain";
   route?: string;
@@ -625,7 +626,8 @@ export function createWindowsDesktopStageManager(deps: WindowsStageDependencies 
           "foreground-approval");
       }
     }
-    const streamId = streamContext.getStore();
+    // Native workers are serial. Never queue a caret probe behind the text it should track.
+    const streamId = operation === "caretPoint" ? "caret-observer" : streamContext.getStore();
     const deadline = programMutationOperations.has(operation) ? programDeadlineContext.getStore() : undefined;
     assertProgramInputDeadline(deadline);
     if (deps.invokeNative || deps.nativeHostFactory) deadline?.onDispatch();
@@ -1602,6 +1604,14 @@ export function createWindowsDesktopStageManager(deps: WindowsStageDependencies 
    * foreground window, since that is the only window `SendInput` keyboard
    * events can ever reach, regardless of what the caller intends to target.
    */
+  async function caretPoint(pid: number, windowId: string) {
+    assertWindows(); assertOwner();
+    parsePid(String(pid)); parseWindowId(windowId);
+    const { ok, point } = await invokeNative({ op: "caretPoint", pid, windowId });
+    if (ok && point && Number.isFinite(point.x) && Number.isFinite(point.y))
+      return { x: Math.round(point.x) + 8, y: Math.round(point.y) };
+  }
+
   async function windowRect(pid: number, windowId: string) {
     assertWindows(); assertOwner();
     parsePid(String(pid)); parseWindowId(windowId);
@@ -1703,10 +1713,10 @@ export function createWindowsDesktopStageManager(deps: WindowsStageDependencies 
     if (!result.ok) throwNativeInputFailure(result, "Windows declined the key combination.");
   }
 
-  async function sendText(pid: number, windowId: string, text: string) {
+  async function sendText(pid: number, windowId: string, text: string, delayMs?: number) {
     assertWindows(); assertOwner();
     parsePid(String(pid)); parseWindowId(windowId);
-    const result = await invokeNative({ op: "sendText", pid, windowId, text });
+    const result = await invokeNative({ op: "sendText", pid, windowId, text, ...(delayMs !== undefined ? { delayMs } : {}) });
     invalidateWindowStructureCache(pid, windowId);
     if (!result.ok) throwNativeInputFailure(result, "Windows declined the typed text.");
   }
@@ -1718,10 +1728,10 @@ export function createWindowsDesktopStageManager(deps: WindowsStageDependencies 
    * with custom input handling must still go through sendText (real foreground) or a UIA
    * SetValue/pattern call.
    */
-  async function sendTextToWindow(pid: number, windowId: string, text: string): Promise<NativeWindowTextDispatchReceipt> {
+  async function sendTextToWindow(pid: number, windowId: string, text: string, delayMs?: number): Promise<NativeWindowTextDispatchReceipt> {
     assertWindows(); assertOwner();
     parsePid(String(pid)); parseWindowId(windowId);
-    const result = await invokeNative({ op: "sendTextToWindow", pid, windowId, text });
+    const result = await invokeNative({ op: "sendTextToWindow", pid, windowId, text, ...(delayMs !== undefined ? { delayMs } : {}) });
     invalidateWindowStructureCache(pid, windowId);
     if (!result.ok) throwNativeInputFailure(result, "Windows declined the background-typed text.");
     if (result.dispatchState !== "dispatched") return {};
@@ -1885,7 +1895,7 @@ export function createWindowsDesktopStageManager(deps: WindowsStageDependencies 
   return { inspectWindow, windowAtPoint, pointControl, desktopStructure, windowStructure, invalidateWindowStructureCache, uiTreeCacheStats, invokeWindowElement, captureWindow, captureDesktop, register, create, ensureStage, inspectStage, resolveWindowReplacement, attachWindow, roomKeys, list, assignAgent, forget, listOwnedWindows, listOwnedWindowsForProcess, listVisibleWindows, canClaimWindow, assertWindowClaim, presentOwnerWindow, clearOwnedAnchor, getOwnerCursorPosition, restoreOwnerCursorPosition, windowStatus, foregroundWindow, currentForegroundWindow, physicalInputEpoch, captureOwnerInputEpoch, releaseOwnerInputMonitor, systemControl, setWindowState, setWindowFrame, clipboardRead, clipboardWrite, ownedPopups, warm,
     close: closeManager,
     withInputStream, closeInputStream, attachSharedWindow, hasWindowPeer, withForegroundAuthorization, withProgramDeadline,
-    bringToForeground, sendClick, postClickToWindow, sendDrag, sendScroll, postScrollToWindow, sendKeyCombo, sendText, sendTextToWindow, postCloseWindow, findEditChildWindow, listChildWindowClasses, getWindowText, windowRect, workArea };
+    bringToForeground, sendClick, postClickToWindow, sendDrag, sendScroll, postScrollToWindow, sendKeyCombo, sendText, sendTextToWindow, postCloseWindow, findEditChildWindow, listChildWindowClasses, getWindowText, caretPoint, windowRect, workArea };
 }
 
 function parsePid(value: string): number {

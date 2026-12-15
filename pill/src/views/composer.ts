@@ -75,7 +75,7 @@ export function sentMessage(text: string): { to: AgentTask[]; body: string } {
 /** React / Reply / More -- Muse's own hover row, vertically centred beside the bubble: to its left
  * for the owner's own (right-aligned) bubble, to its right for an agent's (left-aligned) one. The
  * owner's own bubble gets no Reply (there's no one to @-address), just React and More. */
-function msgActions(message: ChatMessage, side: "left" | "right", startReply: (() => void) | null): HTMLElement {
+function msgActions(message: ChatMessage, side: "left" | "right", startReply: (() => void) | null, undo?: HTMLElement): HTMLElement {
   const react = h("button", { class: "msg-act", type: "button", title: "React" }, svg(ICONS.heart, 13));
   react.classList.toggle("on", !!message.reaction);
   react.addEventListener("click", () => {
@@ -92,15 +92,33 @@ function msgActions(message: ChatMessage, side: "left" | "right", startReply: ((
   copy.addEventListener("click", () => {
     void navigator.clipboard?.writeText(message.content).catch(() => {});
     menu.hidden = true;
+    more.setAttribute("aria-expanded", "false");
   });
   menu.append(copy);
+  if (undo) menu.append(undo);
   const more = h("button", { class: "msg-act", type: "button", title: "More" }, svg(ICONS.ellipsis, 13));
   more.addEventListener("click", (e) => {
     e.stopPropagation();
     menu.hidden = !menu.hidden;
-  });
-  document.addEventListener("pointerdown", (e) => {
-    if (!menu.hidden && !more.contains(e.target as Node) && !menu.contains(e.target as Node)) menu.hidden = true;
+    more.setAttribute("aria-expanded", String(!menu.hidden));
+    if (menu.hidden) return;
+    const feed = menu.closest(".chat-log")?.getBoundingClientRect();
+    if (feed) {
+      menu.style.translate = "";
+      const box = menu.getBoundingClientRect();
+      const dx = Math.max(feed.left - box.left, Math.min(0, feed.right - box.right - 5));
+      const dy = box.bottom > feed.bottom ? Math.max(feed.top - box.top, -box.height - 36) : 0;
+      menu.style.translate = dx + "px " + dy + "px";
+    }
+    const close = (event: PointerEvent) => {
+      if (!menu.hidden && menu.contains(event.target as Node)) return;
+      document.removeEventListener("pointerdown", close);
+      if (!more.contains(event.target as Node)) {
+        menu.hidden = true;
+        more.setAttribute("aria-expanded", "false");
+      }
+    };
+    document.addEventListener("pointerdown", close);
   });
   return h("div", { class: `msg-actions on-${side}` }, react, reply, more, menu);
 }
@@ -153,8 +171,10 @@ function bubble(message: ChatMessage, actions: ViewActions, onHeightChange: () =
     heading.addEventListener("click", () => actions.openIdentity(sender.id));
   }
   reply.prepend(heading);
-  reply.append(msgActions(message, "right", () => startReply(sender?.name ?? message.from ?? from?.[1] ?? speaker)));
-  const undo = message.completedTaskId ? undoFor(message.completedTaskId) : null;
+  const review = message.completedTaskId ? undoFor(message.completedTaskId) : null;
+  const undo = review instanceof HTMLButtonElement ? null : review;
+  reply.append(msgActions(message, "right", () => startReply(sender?.name ?? message.from ?? from?.[1] ?? speaker),
+    review instanceof HTMLButtonElement ? review : undefined));
   const clearNotice = message.dismissTaskId && actions.dismissTask
     ? h("button", { class: "save-note", type: "button", text: "Clear notice", title: "Hide this notice; keep its task record" })
     : null;
@@ -297,7 +317,8 @@ export function buildPrompt(actions: ViewActions, onHeightChange: () => void): V
       try { setReview({ state: apply ? "done" : "review", text: await actions.undoTask!(taskId, apply) }); }
       catch (error) { setReview({ state: "error", text: error instanceof Error ? error.message : String(error) }); }
     };
-    if (!current) return h("button", { type: "button", class: "conversation-control", text: "Review undo", onclick: () => { void run(false); } });
+    if (!current) return h("button", { type: "button", class: "msg-more-item", onclick: () => { void run(false); } },
+      "Undo actions", h("small", { text: "Revert this task’s tracked changes." }));
     return h("div", { class: "conversation-undo" },
       h("span", { role: "status", text: current.text || "Checking undo…" }),
       current.state === "review" ? h("button", { type: "button", class: "conversation-control", text: "Apply undo", onclick: () => { void run(true); } }) : null,

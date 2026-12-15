@@ -854,3 +854,23 @@ test("active-observation queues coordinates once in the busy recipient inbox", a
     assert.ok(retry.ok && retry.duplicate);
   } finally { store.close(); rmSync(root, { recursive: true, force: true }); }
 });
+
+test("workspace-whisper shows a single short-lived transfer without exposing message content", async () => {
+  const { createWebUiBridge } = await import("../src/lib/native/web-ui-bridge");
+  let now = Date.now();
+  const ui = createWebUiBridge({ now: () => now });
+  const runtime = createMultiplayerRuntime({ roster });
+  const off = runtime.subscribe(message => ui.whisper(message));
+  try {
+    const send = () => runtime.sendFromHandle("claude", "claude-code", { to: "codex", taskId: "T31",
+      kind: "update", summary: "private coordinates", progressKind: "observation", progressFingerprint: "drawing" });
+    assert.ok(send().ok && send().ok);
+    const items = ui.snapshot().annotations;
+    assert.equal(items?.length, 1);
+    assert.equal(items?.[0].agent, "claude");
+    assert.equal(items?.[0].to, "codex");
+    assert.doesNotMatch(JSON.stringify(items), /private coordinates/);
+    now += 5000;
+    assert.equal(ui.snapshot().annotations?.length ?? 0, 0);
+  } finally { off(); ui.close(); }
+});

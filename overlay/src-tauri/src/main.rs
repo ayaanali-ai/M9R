@@ -477,6 +477,9 @@ fn spawn_click_through_watcher(app: AppHandle) {
             // sample at 10 Hz rather than spending cycles on a 16 ms loop.
             std::thread::sleep(Duration::from_millis(100));
             let Some((cursor_x, cursor_y)) = cursor_screen_position(&window) else { continue };
+            if app.state::<ScreenGlowState>().0.try_lock().is_ok_and(|s| s.annotations) {
+                let _ = app.emit_to(SCREEN_GLOW, "annotation-pointer", (cursor_x, cursor_y));
+            }
             let Ok(next) = NEXT.lock() else { continue };
             let scale = next.scale;
             let inside = scale.is_finite() && scale > 0.0 && next.rect.hit(
@@ -575,6 +578,7 @@ struct Saved {
     /// reset sound/auto-close to their defaults (Package 4, M9R Source of
     /// Truth 5.0 diagnosis). Stored alongside the window position in the same
     /// file so settings persistence does not depend on any provider session.
+    cursor_speed: Option<String>,
     sound_enabled: Option<bool>,
     sound_volume: Option<f64>,
     auto_close_interval: Option<f64>,
@@ -585,6 +589,8 @@ struct Saved {
 
 #[derive(Clone, Serialize)]
 struct ScreenGlowSnapshot {
+    #[serde(skip)]
+    annotations: bool,
     revision: u64,
     visible: bool,
     style: String,
@@ -594,7 +600,7 @@ struct ScreenGlowSnapshot {
 
 impl Default for ScreenGlowSnapshot {
     fn default() -> Self {
-        Self { revision: 0, visible: false, style: "status".into(), color: "#FFFFFF".into(), live: false }
+        Self { annotations: false, revision: 0, visible: false, style: "status".into(), color: "#FFFFFF".into(), live: false }
     }
 }
 
@@ -1379,7 +1385,7 @@ fn apply_screen_glow_window(app: &AppHandle, desired: &ScreenGlowSnapshot) -> Re
     let pill = app.get_webview_window(PILL).ok_or("the pill window is not registered")?;
     let pill_visible = pill.is_visible().unwrap_or(false);
     let pill_hwnd = pill.hwnd().map(|handle| handle.0 as isize).unwrap_or(0);
-    if !desired.visible || !pill_visible || fullscreen_app_in_front(pill_hwnd) {
+    if !(desired.visible || desired.annotations) || !pill_visible || fullscreen_app_in_front(pill_hwnd) {
         glow.hide().map_err(|error| error.to_string())?;
         return Ok(());
     }
@@ -1393,10 +1399,31 @@ fn apply_screen_glow_window(app: &AppHandle, desired: &ScreenGlowSnapshot) -> Re
     glow.set_focusable(false).map_err(|error| error.to_string())?;
     glow.set_ignore_cursor_events(true).map_err(|error| error.to_string())?;
     glow.set_always_on_top(true).map_err(|error| error.to_string())?;
+    #[cfg(windows)]
+    unsafe {
+        use windows::Win32::{Foundation::HWND, UI::WindowsAndMessaging::*};
+        let hwnd = HWND(glow.hwnd().map_err(|e| e.to_string())?.0);
+        let style = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
+        let required = (WS_EX_TRANSPARENT.0 | WS_EX_NOACTIVATE.0) as isize;
+        SetWindowLongPtrW(hwnd, GWL_EXSTYLE, style | required);
+        if GetWindowLongPtrW(hwnd, GWL_EXSTYLE) & required != required {
+            return Err("Cannot guarantee passive overlay".into());
+        }
+    }
     glow.show().map_err(|error| error.to_string())?;
     // Keep the interactive pill above the transparent frame without activating it.
     let _ = pill.set_always_on_top(true);
     Ok(())
+}
+
+#[tauri::command]
+fn set_annotation_layer(app: AppHandle, state: State<'_, ScreenGlowState>, active: bool) -> Result<(), String> {
+    let snapshot = {
+        let mut current = state.0.lock().map_err(|e| e.to_string())?;
+        current.annotations = active;
+        current.clone()
+    };
+    apply_screen_glow_window(&app, &snapshot)
 }
 
 #[tauri::command]
@@ -1437,7 +1464,7 @@ fn set_screen_glow(
 /// Persists the pill's own settings (sound, auto-close delay) beside its saved window
 /// position, so they survive a restart without depending on any provider session.
 #[tauri::command]
-fn save_settings(app: AppHandle, sound_enabled: bool, sound_volume: f64, auto_close_interval: f64,
+fn save_settings(app: AppHandle, cursor_speed: Option<String>, sound_enabled: bool, sound_volume: f64, auto_close_interval: f64,
     glow_style: String, glow_color: Option<String>) -> Result<(), String> {
     if glow_style != "status" && glow_style != "rainbow" && glow_style != "off" {
         return Err("Edge glow style must be status, rainbow, or off.".into());
@@ -1446,6 +1473,10 @@ fn save_settings(app: AppHandle, sound_enabled: bool, sound_volume: f64, auto_cl
         return Err("Edge glow color must be null or a six-digit hexadecimal color.".into());
     }
     let mut saved = load_saved(&app);
+    if let Some(speed) = cursor_speed {
+        if !matches!(speed.as_str(), "slow" | "normal" | "fast") { return Err("Invalid cursor speed".into()); }
+        saved.cursor_speed = Some(speed);
+    }
     saved.sound_enabled = Some(sound_enabled);
     saved.sound_volume = Some(sound_volume);
     saved.auto_close_interval = Some(auto_close_interval);
@@ -1464,6 +1495,7 @@ fn save_settings(app: AppHandle, sound_enabled: bool, sound_volume: f64, auto_cl
 fn load_settings(app: AppHandle) -> Result<serde_json::Value, String> {
     let saved = load_saved(&app);
     Ok(serde_json::json!({
+        "cursorSpeed": saved.cursor_speed,
         "soundEnabled": saved.sound_enabled,
         "soundVolume": saved.sound_volume,
         "autoCloseInterval": saved.auto_close_interval,
@@ -1863,7 +1895,7 @@ fn main() {
         // merged-feed, provider-session linking, or compatibility decision
         // commands to the production window; those paths could resurrect
         // historical provider/session state after a restart.
-        .invoke_handler(tauri::generate_handler![resize_pill, read_pill_state, send_message, select_model, set_owner_work_mode, pill_decide, save_memory, dismiss_task, undo_task, reconnect_provider, connect_provider, start_dictation, stop_dictation, log_debug, pill_set_rect, pill_set_focus, pill_renderer_pulse, open_microphone_settings, open_app_window, app_window_action, open_output_reference, save_settings, load_settings, read_screen_glow, set_screen_glow, check_for_update, apply_update])
+        .invoke_handler(tauri::generate_handler![resize_pill, read_pill_state, send_message, select_model, set_owner_work_mode, pill_decide, save_memory, dismiss_task, undo_task, reconnect_provider, connect_provider, start_dictation, stop_dictation, log_debug, pill_set_rect, pill_set_focus, pill_renderer_pulse, open_microphone_settings, open_app_window, app_window_action, open_output_reference, save_settings, load_settings, read_screen_glow, set_screen_glow, set_annotation_layer, check_for_update, apply_update])
         .setup(move |app| {
             // If no pill instance exists, the installer handoff can start this process. Exit
             // before creating the tray, heartbeat, feed watcher, or engine supervisor.

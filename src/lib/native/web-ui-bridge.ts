@@ -1,3 +1,4 @@
+import { workspaceAnnotations, type Cue } from "./workspace-annotations";
 import type { CursorEmergence } from "./cursor-notch-spawn";
 import { ownerWorkflowExecution } from "./owner-workflow";
 
@@ -207,7 +208,7 @@ export interface UiCollaboration {
   overflowCount: number;
   headline: string;
 }
-export interface UiState { type: "ui-state"; agents: UiAgent[]; thread: UiThreadEntry[]; approvals: UiApproval[]; collaboration?: UiCollaboration; models?: ProviderModelUiState; desktopPill?: true; ownerWorkMode?: OwnerWorkMode; emergences?: UiCursorEmergence[] }
+export interface UiState { type: "ui-state"; agents: UiAgent[]; thread: UiThreadEntry[]; approvals: UiApproval[]; collaboration?: UiCollaboration; models?: ProviderModelUiState; desktopPill?: true; ownerWorkMode?: OwnerWorkMode; annotations?: Cue[]; emergences?: UiCursorEmergence[] }
 
 /** An agent's cursor just left the notch; `offset` is logical pixels right of the notch's centre. */
 export interface UiCursorEmergence { id: string; agent: string; color: string; offset: number }
@@ -643,6 +644,7 @@ export function createWebUiBridge(options: { ownerWorkMode?: () => OwnerWorkMode
   }
 
   /** Momentary by nature: a pill that connects later must not replay them. */
+  const workspace = workspaceAnnotations(now, changed, redact);
   function recentEmergences() { return emergences = emergences.filter((event) => now() - event.at < 2_000); }
 
   function snapshot(): UiState {
@@ -700,7 +702,8 @@ export function createWebUiBridge(options: { ownerWorkMode?: () => OwnerWorkMode
     const workflowAnswers = (sessions?.ownerWorkflowAnswers?.() ?? []).filter((entry) => Date.parse(entry.at) >= sessionStartedAt);
     const ownerThread = workflowAnswers.length
       ? [...thread, ...workflowAnswers].sort((left, right) => left.at.localeCompare(right.at)).slice(-THREAD_LIMIT) : thread;
-    return { type: "ui-state", agents, thread: ownerThread.map((e) => ({ ...e })), approvals, collaboration, ...(options.ownerWorkMode ? { ownerWorkMode: options.ownerWorkMode() } : {}), ...(models ? { models } : {}), ...(desktopPill ? { desktopPill: true as const } : {}),
+    const annotations = workspace.current();
+    return { type: "ui-state", ...(annotations.length ? { annotations } : {}), agents, thread: ownerThread.map((e) => ({ ...e })), approvals, collaboration, ...(options.ownerWorkMode ? { ownerWorkMode: options.ownerWorkMode() } : {}), ...(models ? { models } : {}), ...(desktopPill ? { desktopPill: true as const } : {}),
       ...(recentEmergences().length ? { emergences: recentEmergences().map(({ id, agent, color, offset }) => ({ id, agent, color, offset })) } : {}) };
   }
 
@@ -716,6 +719,7 @@ export function createWebUiBridge(options: { ownerWorkMode?: () => OwnerWorkMode
       collaboration: state.collaboration ? [state.collaboration.headline, state.collaboration.activeCount, state.collaboration.overflowCount, state.collaboration.agents.map((agent) => [agent.agentId, agent.state, agent.cursor.mode, agent.cursor.visible, agent.summary ?? ""])] : null,
       models: state.models ? state.models.agents.map((agent) => [agent.handle, agent.provider, agent.generation, agent.availability, agent.currentModel ?? "", agent.currentEffort ?? "", agent.selectedModel ?? "", agent.selectedEffort ?? "", agent.models.map((model) => [model.id, model.label, model.description ?? "", model.efforts?.map((effort) => [effort.id, effort.label]) ?? null])]) : null,
       desktopPill: state.desktopPill === true,
+      annotations: state.annotations,
       ownerWorkMode: state.ownerWorkMode,
     });
   }
@@ -1249,6 +1253,7 @@ export function createWebUiBridge(options: { ownerWorkMode?: () => OwnerWorkMode
       try { listener(snapshot()); } catch { /* initial delivery is best effort */ }
       return () => stateSubscribers.delete(listener);
     },
+    annotate: workspace.annotate, whisper: workspace.whisper,
     cursorEmerged({ agent, color, offset }: CursorEmergence) {
       emergences = [...recentEmergences(), { id: `emerge-${randomUUID()}`, agent, color: `rgb(${color.join(", ")})`, offset, at: now() }].slice(-16);
       changed();

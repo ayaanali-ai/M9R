@@ -1,3 +1,41 @@
+.target-ring, .cue { position: fixed; pointer-events: none; }
+.target-ring {
+  border-radius: 9px;
+  outline: 2px solid #6ce3d9;
+  box-shadow: 0 0 0 4px #10242b55, 0 0 18px #42f7dc50;
+}
+.cue {
+  display: flex;
+  align-items: flex-start;
+  gap: 9px;
+  max-width: min(430px, 92vw);
+  padding: 8px 11px;
+  border-radius: 11px;
+  background: rgba(20, 20, 22, .88);
+  box-shadow: 0 3px 14px #0002;
+  color: #fafafa;
+  font: 500 14px/20px "Segoe UI Variable Text", "Segoe UI", sans-serif;
+  letter-spacing: -.12px;
+}
+.cue img { width: 16px; height: 16px; margin-top: 2px; flex: none; }
+.cue img.mono { filter: brightness(0) invert(1); }
+.cue-line { flex: 1 1 auto; min-width: 0; padding-right: 4px; overflow-wrap: anywhere; }
+.cue-line.typing::after {
+  content: "";
+  display: inline-block;
+  width: 1.5px;
+  height: 1.05em;
+  margin: 0 -3px 0 1.5px;
+  vertical-align: -.14em;
+  background: currentColor;
+  animation: cue-blink .86s steps(1) infinite;
+}
+@keyframes cue-blink { 50% { opacity: 0; } }
+.cue [data-dismiss] { white-space: nowrap; border-radius: 6px; padding: 0 4px; font-size: 11px; color: #b9b9bf; }
+.cue [data-since] { background: #ffffff30; color: white; transition: background .45s; }
+.whisper { font-size: 13px; padding: 6px 10px; }
+@media (prefers-reduced-motion: reduce) { .cue-line.typing::after { animation: none; } }
+
 :root {
   color-scheme: dark;
   background: transparent;

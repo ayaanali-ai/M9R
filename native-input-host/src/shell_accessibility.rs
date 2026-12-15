@@ -240,6 +240,9 @@ fn element_runtime_id(element: &IUIAutomationElement) -> Option<Vec<i32>> {
     result
 }
 
+#[path = "caret.rs"]
+pub(crate) mod caret;
+
 fn editor_caret_point(element: &IUIAutomationElement) -> Option<Value> {
     use windows::Win32::UI::Accessibility::{IUIAutomationTextPattern2, UIA_TextPattern2Id};
     let pattern = unsafe { element.GetCurrentPattern(UIA_TextPattern2Id) }.ok()?.cast::<IUIAutomationTextPattern2>().ok()?;
@@ -260,6 +263,10 @@ fn appended_text_point(element: &IUIAutomationElement, suffix: &str) -> Option<V
 }
 
 fn text_range_point(element: &IUIAutomationElement, range: &windows::Win32::UI::Accessibility::IUIAutomationTextRange) -> Option<Value> {
+    range_edge(element, range, false)
+}
+
+fn range_edge(element: &IUIAutomationElement, range: &windows::Win32::UI::Accessibility::IUIAutomationTextRange, right: bool) -> Option<Value> {
     use windows::Win32::System::Ole::{SafeArrayDestroy, SafeArrayGetDim, SafeArrayGetElement,
         SafeArrayGetElemsize, SafeArrayGetLBound, SafeArrayGetUBound};
     let array = unsafe { range.GetBoundingRectangles() }.ok()?;
@@ -284,7 +291,7 @@ fn text_range_point(element: &IUIAutomationElement, range: &windows::Win32::UI::
             if rect.iter().all(|n| n.is_finite()) && width >= 0.0 && height > 0.0
                 && x >= bounds.left as f64 && x < bounds.right as f64
                 && y >= bounds.top as f64 && y + height <= bounds.bottom as f64 {
-                return Some(json!({ "x": x, "y": center_y }));
+                return Some(json!({ "x": caret::range_x(x, width, right), "y": center_y }));
             }
         }
         None

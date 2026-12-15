@@ -1,3 +1,4 @@
+import { followCaret, typingDelay } from "./caret-presentation";
 import { freeSpawnSlot, readNotchEdge, spawnPoint, type CursorEmergence } from "./cursor-notch-spawn";
 import { appendFileSync, existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { setTimeout as delay } from "node:timers/promises";
@@ -124,6 +125,7 @@ export function normalizeCuaSdk(moduleValue: unknown, source = CUA_PACKAGE): Cua
 export type CuaAgentCursorIdentity = Pick<VerifiedIdentity, "handle" | "sessionId">;
 
 interface AgentCursorSession {
+  keyboardCue?: { target: string; live: boolean };
   key: string;
   handle: string;
   sessionId: string;
@@ -1090,7 +1092,7 @@ export function createCuaStageDriver(deps: CuaStageDriverDependencies = {}) {
           await manager.sendClick(pid, targetWindowId, x, y, {});
           dispatched = true;
           await manager.sendKeyCombo(pid, targetWindowId, ["CTRL", "A"]);
-          await manager.sendText(pid, targetWindowId, text);
+          await manager.sendText(pid, targetWindowId, text, await typingDelay(deps.stage?.env ?? process.env));
         } catch (error) {
           if (dispatched) {
             throw new DesktopInputOutcomeUnknownError(
@@ -1322,6 +1324,7 @@ export function createCuaStageDriver(deps: CuaStageDriverDependencies = {}) {
   async function updateM9rCursorOverlay(session: AgentCursorSession | string, x: number, y: number, cue?: "edit" | "click", dragSample?: true): Promise<boolean> {
     const presentation = cursorOverlayPresentations.get(typeof session === "string" ? session : session.session);
     if (!cursorOverlayHost || !presentation) return false;
+    if (typeof session !== "string" && cue !== "edit") session.keyboardCue = undefined;
     const startedAt = performance.now();
     let visible = false;
     try {
@@ -1355,12 +1358,20 @@ export function createCuaStageDriver(deps: CuaStageDriverDependencies = {}) {
 
   /** Glides the agent's own cursor to where its keys go: the known field, else the exact window. Call it before sending; it never delays input. */
   function requestKeyboardActivity(identity: CuaAgentCursorIdentity | undefined, signal: AbortSignal | undefined,
-    window: { pid: number; windowId: string | bigint }, field?: { x: number; y: number }): void {
-    if (!identity || signal?.aborted) return;
+    window: { pid: number; windowId: string | bigint }, field?: { x: number; y: number }) {
+    const cursor = identity && agentSessions.get(agentCursorDetails(identity).key);
+    if (!identity || !cursor || signal?.aborted) return <T>(input: Promise<T>) => input;
+    const target = window.pid + ":" + window.windowId;
+    const continuing = cursor.keyboardCue?.target === target && cursor.keyboardCue.live;
+    const cue = cursor.keyboardCue = { target, live: false as boolean };
+    const active = () => !signal?.aborted && agentSessions.get(cursor.key)?.keyboardCue === cue;
+    const abort = signal ?? new AbortController().signal;
     void (async () => {
       const point = field ?? elementScreenPoint(await manager.windowRect(window.pid, window.windowId.toString()));
-      await cueKeyboardActivity(identity, signal ?? new AbortController().signal, point);
+      if (active() && !cue.live && !continuing) await cueKeyboardActivity(identity, abort, point);
     })().catch(() => undefined);
+    return <T>(input: Promise<T>) => followCaret(input, () => manager.caretPoint(window.pid, window.windowId.toString()),
+      point => { cue.live = true; return cueKeyboardActivity(identity, abort, point); }, active);
   }
 
   /** Glides the agent's cursor onto a dialog control that is about to be activated through UI Automation. */
@@ -1837,7 +1848,7 @@ async function driverInputAction(name: string, args: Record<string, unknown>, fa
       // foreground fallback this delivery mode already used before.
       if (target !== windowId || input.deliveryMode === "background") {
       try {
-        const receipt = await timedInputDispatch("wm-char", () => manager.sendTextToWindow(input.pid, target, input.text));
+        const receipt = await timedInputDispatch("wm-char", () => manager.sendTextToWindow(input.pid, target, input.text, input.delayMs));
         const targetMismatch = receipt.targetMatches === false;
         return {
           status: "unverifiable",
@@ -2888,7 +2899,7 @@ async function driverInputAction(name: string, args: Record<string, unknown>, fa
     if (typeof text !== "string" || text.length < 1 || text.length > MAX_TEXT_ACTION_LENGTH || /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/.test(text)) {
       throw new DesktopInputNotDispatchedError(`Text must contain 1–${MAX_TEXT_ACTION_LENGTH} characters and no control characters.`);
     }
-    const delayMs = normalizeTypeDelayMs(options.delayMs);
+    const delayMs = normalizeTypeDelayMs(options.delayMs ?? await typingDelay(deps.stage?.env ?? process.env));
     // This desktop-wide route ignored `options.mode` entirely before, always using
     // whatever field a prior click remembered regardless of what the caller asked
     // for -- the same "replace never replaces" bug as the app-window route, fixed
@@ -2935,12 +2946,12 @@ async function driverInputAction(name: string, args: Record<string, unknown>, fa
           });
           await inspectOwnerDesktop(name, identity);
         }
-        requestKeyboardActivity(identity, options.signal, selected, selected.field);
-        return await deliverTextToExactWindow({ session: session.session, pid: selected.pid,
+        const track = requestKeyboardActivity(identity, options.signal, selected, selected.field);
+        return await track(deliverTextToExactWindow({ session: session.session, pid: selected.pid,
           windowId: selected.windowId, selected, text, delayMs, preferForeground: options.confirmFocusForeground,
           deliveryMode: options.deliveryMode, allowForegroundEscalation: options.allowForegroundEscalation,
-          nativeForeground: nativeStageInput(selected.pid, selected.windowId, () => manager.sendText(selected.pid, selected.windowId.toString(), text)),
-          signal: options.signal });
+          nativeForeground: nativeStageInput(selected.pid, selected.windowId, () => manager.sendText(selected.pid, selected.windowId.toString(), text, delayMs)),
+          signal: options.signal }));
       } catch (error) {
         forgetDesktopInputTarget(name, identity);
         throw error;
@@ -3044,13 +3055,13 @@ async function driverInputAction(name: string, args: Record<string, unknown>, fa
       await inspectOwnerDesktop(name, identity);
       const selected = await verifiedDesktopInputTarget(runtime, name, identity);
       try {
-        requestKeyboardActivity(identity, options.signal, selected, selected.field);
-        const outcome = await driverInputAction("press_key", {
+        const track = requestKeyboardActivity(identity, options.signal, selected, selected.field);
+        const outcome = await track(driverInputAction("press_key", {
           pid: selected.pid, window_id: Number(selected.windowId), key, session: session.session,
         }, "Cua Driver could not press the requested key in the selected window.", {
           preferForeground: options.confirmFocusForeground, deliveryMode: options.deliveryMode, signal: options.signal,
           nativeForeground: nativeStageInput(selected.pid, selected.windowId, () => manager.sendKeyCombo(selected.pid, selected.windowId.toString(), [key])),
-        });
+        }));
         return outcome;
       } catch (error) {
         forgetDesktopInputTarget(name, identity);
@@ -3066,13 +3077,13 @@ async function driverInputAction(name: string, args: Record<string, unknown>, fa
       await inspectOwnerDesktop(name, identity);
       const selected = await verifiedDesktopInputTarget(runtime, name, identity);
       try {
-        requestKeyboardActivity(identity, options.signal, selected, selected.field);
-        const outcome = await driverInputAction("hotkey", {
+        const track = requestKeyboardActivity(identity, options.signal, selected, selected.field);
+        const outcome = await track(driverInputAction("hotkey", {
           pid: selected.pid, window_id: Number(selected.windowId), keys, session: session.session,
         }, "Cua Driver could not send the key combination to the selected window.", {
           preferForeground: options.confirmFocusForeground, deliveryMode: options.deliveryMode, signal: options.signal,
           nativeForeground: nativeStageInput(selected.pid, selected.windowId, () => manager.sendKeyCombo(selected.pid, selected.windowId.toString(), keys)),
-        });
+        }));
         return outcome;
       } catch (error) {
         forgetDesktopInputTarget(name, identity);
@@ -3319,8 +3330,8 @@ async function driverInputAction(name: string, args: Record<string, unknown>, fa
       const selected = cursorIdentity
         ? fieldStillInThisWindow(desktopInputTargets.get(desktopInputKey(name, cursorIdentity)), pid, windowId)
         : undefined;
-      requestKeyboardActivity(cursorIdentity, options.signal, { pid, windowId }, selected?.field);
-      const outcome = await driverInputAction("press_key", {
+      const track = requestKeyboardActivity(cursorIdentity, options.signal, { pid, windowId }, selected?.field);
+      const outcome = await track(driverInputAction("press_key", {
         pid, window_id: Number(windowId), key, session,
       }, "Cua Driver could not press the requested key in the registered stage window.", {
         preferForeground: options.confirmFocusForeground, deliveryMode: options.deliveryMode, signal: options.signal,
@@ -3328,7 +3339,7 @@ async function driverInputAction(name: string, args: Record<string, unknown>, fa
         // (task-stage-actions.ts's validKey/KEY_NAMES) against exactly the
         // set our own native vk_for_key_name mapping covers.
         nativeForeground: nativeStageInput(pid, windowId, () => manager.sendKeyCombo(pid, windowId.toString(), [key])),
-      });
+      }));
       return { capture: stageCapture(await captureWindow(), now), outcome };
     }, cursorIdentity);
   }
@@ -3342,7 +3353,7 @@ async function driverInputAction(name: string, args: Record<string, unknown>, fa
       const popups = async () => (await manager.ownedPopups(pid, windowId.toString())).map((popup) => popup.windowId).sort().join();
       const popupsBefore = await popups().catch((error) => { throw new DesktopInputNotDispatchedError(
         `Owned dialogs could not be checked before the key sequence; no input was sent. ${error instanceof Error ? error.message : String(error)}`, "target-identity"); });
-      requestKeyboardActivity(cursorIdentity, options.signal, { pid, windowId }, selected?.field);
+      const track = requestKeyboardActivity(cursorIdentity, options.signal, { pid, windowId }, selected?.field);
       let outcome: CuaStageActionProof["outcome"] | undefined; let completed = 0; let stopped: string | undefined;
       for (const keys of chords) {
         if (completed > 0) {
@@ -3351,12 +3362,12 @@ async function driverInputAction(name: string, args: Record<string, unknown>, fa
           if (stopped) break;
         }
         try {
-          outcome = await driverInputAction(keys.length === 1 ? "press_key" : "hotkey", {
+          outcome = await track(driverInputAction(keys.length === 1 ? "press_key" : "hotkey", {
             pid, window_id: Number(windowId), ...(keys.length === 1 ? { key: keys[0]! } : { keys }), session,
           }, "Cua Driver could not press the requested keys in the registered stage window.", {
             preferForeground: options.confirmFocusForeground, deliveryMode: options.deliveryMode, signal: options.signal,
             nativeForeground: nativeStageInput(pid, windowId, () => manager.sendKeyCombo(pid, windowId.toString(), keys)),
-          });
+          }));
         } catch (error) {
           if (completed === 0 || !(error instanceof DesktopInputNotDispatchedError || error instanceof StageInputNotDispatchedError)) throw error;
           stopped = error.message; break;
@@ -3372,13 +3383,13 @@ async function driverInputAction(name: string, args: Record<string, unknown>, fa
       const selected = cursorIdentity
         ? fieldStillInThisWindow(desktopInputTargets.get(desktopInputKey(name, cursorIdentity)), pid, windowId)
         : undefined;
-      requestKeyboardActivity(cursorIdentity, options.signal, { pid, windowId }, selected?.field);
-      const outcome = await driverInputAction("hotkey", {
+      const track = requestKeyboardActivity(cursorIdentity, options.signal, { pid, windowId }, selected?.field);
+      const outcome = await track(driverInputAction("hotkey", {
         pid, window_id: Number(windowId), keys, session,
       }, "Cua Driver could not send the requested key combination to the registered stage window.", {
         preferForeground: options.confirmFocusForeground, deliveryMode: options.deliveryMode, signal: options.signal,
         nativeForeground: nativeStageInput(pid, windowId, () => manager.sendKeyCombo(pid, windowId.toString(), keys)),
-      });
+      }));
       try { return { capture: stageCapture(await captureWindow(false), now), outcome }; }
       catch (captureFailure) {
         let state: string | undefined;
@@ -3564,13 +3575,13 @@ async function driverInputAction(name: string, args: Record<string, unknown>, fa
   async function pressKeyPopup(name: string, key: string, options: CuaStageInputOptions = {}, identity?: CuaAgentCursorIdentity): Promise<CuaStageActionProof> {
     return withRegisteredPopup(name, async ({ driver, session, pid, popupWindowId, capture }) => {
       const before = await capture();
-      requestKeyboardActivity(identity, options.signal, { pid, windowId: popupWindowId });
-      const outcome = await driverInputAction("press_key", {
+      const track = requestKeyboardActivity(identity, options.signal, { pid, windowId: popupWindowId });
+      const outcome = await track(driverInputAction("press_key", {
         pid, window_id: Number(popupWindowId), key, session,
       }, "Cua Driver could not press the requested key in the owned popup window.", {
         preferForeground: options.confirmFocusForeground, deliveryMode: options.deliveryMode, signal: options.signal,
         nativeForeground: nativeStageInput(pid, popupWindowId, () => manager.sendKeyCombo(pid, popupWindowId.toString(), [key])),
-      });
+      }));
       return captureAfterPopupDispatch(name, before, outcome, identity);
     }, options.visualFrameId);
   }
@@ -3578,13 +3589,13 @@ async function driverInputAction(name: string, args: Record<string, unknown>, fa
   async function hotkeyPopup(name: string, keys: string[], options: CuaStageInputOptions = {}, identity?: CuaAgentCursorIdentity): Promise<CuaStageActionProof> {
     return withRegisteredPopup(name, async ({ driver, session, pid, popupWindowId, capture }) => {
       const before = await capture();
-      requestKeyboardActivity(identity, options.signal, { pid, windowId: popupWindowId });
-      const outcome = await driverInputAction("hotkey", {
+      const track = requestKeyboardActivity(identity, options.signal, { pid, windowId: popupWindowId });
+      const outcome = await track(driverInputAction("hotkey", {
         pid, window_id: Number(popupWindowId), keys, session,
       }, "Cua Driver could not send the requested key combination to the owned popup window.", {
         preferForeground: options.confirmFocusForeground, deliveryMode: options.deliveryMode, signal: options.signal,
         nativeForeground: nativeStageInput(pid, popupWindowId, () => manager.sendKeyCombo(pid, popupWindowId.toString(), keys)),
-      });
+      }));
       return captureAfterPopupDispatch(name, before, outcome, identity);
     }, options.visualFrameId);
   }
@@ -3594,7 +3605,7 @@ async function driverInputAction(name: string, args: Record<string, unknown>, fa
       throw new DesktopInputNotDispatchedError(`Text must contain 1–${MAX_TEXT_ACTION_LENGTH} characters and no control characters.`);
     }
     let delayMs: number;
-    try { delayMs = normalizeTypeDelayMs(options.delayMs); }
+    try { delayMs = normalizeTypeDelayMs(options.delayMs ?? await typingDelay(deps.stage?.env ?? process.env)); }
     catch (error) {
       throw new DesktopInputNotDispatchedError(
         `${error instanceof Error ? error.message : String(error)} No popup input was sent.`,
@@ -3604,7 +3615,7 @@ async function driverInputAction(name: string, args: Record<string, unknown>, fa
     return withRegisteredPopup(name, async ({ session, pid, popupWindowId, capture }) => {
       const before = await capture();
       let outcome: CuaStageActionOutcome;
-      if (options.mode !== "replace") requestKeyboardActivity(identity, options.signal, { pid, windowId: popupWindowId });
+      const track = requestKeyboardActivity(identity, options.signal, { pid, windowId: popupWindowId });
       if (options.mode === "replace") {
         if (options.x === undefined || options.y === undefined) throw new DesktopInputNotDispatchedError("Replace mode requires an exact popup field point; no text was sent.");
         if (!validPoint(options.x, options.y, before)) throw new DesktopInputNotDispatchedError("Replace coordinates must fall inside the current popup snapshot.", "target-identity");
@@ -3656,11 +3667,11 @@ async function driverInputAction(name: string, args: Record<string, unknown>, fa
               preferForeground: options.confirmFocusForeground, allowForegroundEscalation: options.allowForegroundEscalation });
         }
       } else {
-        outcome = await deliverTextToExactWindow({ session, pid, windowId: popupWindowId, text, delayMs,
+        outcome = await track(deliverTextToExactWindow({ session, pid, windowId: popupWindowId, text, delayMs,
           preferForeground: options.confirmFocusForeground, deliveryMode: options.deliveryMode,
           allowForegroundEscalation: options.allowForegroundEscalation,
-          nativeForeground: nativeStageInput(pid, popupWindowId, () => manager.sendText(pid, popupWindowId.toString(), text)),
-          signal: options.signal });
+          nativeForeground: nativeStageInput(pid, popupWindowId, () => manager.sendText(pid, popupWindowId.toString(), text, delayMs)),
+          signal: options.signal }));
       }
       return captureAfterPopupDispatch(name, before, outcome, identity);
     }, options.visualFrameId);
@@ -4050,7 +4061,7 @@ async function driverInputAction(name: string, args: Record<string, unknown>, fa
     if (typeof text !== "string" || text.length < 1 || text.length > MAX_TEXT_ACTION_LENGTH || /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/.test(text)) {
       throw new DesktopInputNotDispatchedError(`Text must contain 1–${MAX_TEXT_ACTION_LENGTH} characters and no control characters.`);
     }
-    const delayMs = normalizeTypeDelayMs(options.delayMs);
+    const delayMs = normalizeTypeDelayMs(options.delayMs ?? await typingDelay(deps.stage?.env ?? process.env));
     return withRegisteredWindow(name, async ({ driver, sdk, session, pid, windowId, visualInputFrame, capture: captureWindow, elementAtPoint, elementByToken }) => {
       // Same reasoning as click()/drag()/scroll(): this step only ever uses
       // geometry (field/point mapping, screen reprojection), never pixels.
@@ -4140,13 +4151,13 @@ async function driverInputAction(name: string, args: Record<string, unknown>, fa
         // and this type action still gets refocused at the right spot.
         refocusScreenPoint = await localToScreenPoint(pid, windowId, point.x, point.y, before.width, before.height, before.windowBounds);
       }
-      requestKeyboardActivity(cursorIdentity, options.signal, { pid, windowId }, refocusScreenPoint ?? selected?.field);
-      const outcome = await deliverTextToExactWindow({ session, pid, windowId,
+      const track = requestKeyboardActivity(cursorIdentity, options.signal, { pid, windowId }, refocusScreenPoint ?? selected?.field);
+      const outcome = await track(deliverTextToExactWindow({ session, pid, windowId,
         text, selected, allowForegroundEscalation: options.allowForegroundEscalation,
         delayMs, preferForeground: options.confirmFocusForeground, deliveryMode: options.deliveryMode,
-        nativeForeground: nativeStageInput(pid, windowId, () => manager.sendText(pid, windowId.toString(), text),
+        nativeForeground: nativeStageInput(pid, windowId, () => manager.sendText(pid, windowId.toString(), text, delayMs),
           refocusScreenPoint ? () => manager.sendClick(pid, windowId.toString(), refocusScreenPoint!.x, refocusScreenPoint!.y, {}) : undefined),
-        signal: options.signal });
+        signal: options.signal }));
       return { capture: stageCapture(await captureWindow(), now), outcome };
     }, cursorIdentity);
   }

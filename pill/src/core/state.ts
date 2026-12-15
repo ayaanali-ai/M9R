@@ -165,6 +165,7 @@ export interface Settings {
   voiceRate: number;
   /** How the notch's edge lights up: by what's happening, an always-on living rainbow, a slow
    * Starry-Night-style turbulent flow, or never. */
+  cursorSpeed: "slow" | "normal" | "fast";
   glowStyle: "status" | "rainbow" | "starrynight" | "off";
   /** Optional owner-selected tint; null keeps the existing per-status colors. */
   glowColor: string | null;
@@ -179,6 +180,7 @@ export const DEFAULT_SETTINGS: Settings = {
   autoCloseInterval: 15,
   voiceEnabled: true,
   voiceRate: 1,
+  cursorSpeed: "normal",
   glowStyle: "status",
   glowColor: null,
   approvalDefault: "ask_some",

@@ -719,3 +719,31 @@ test("rejects malformed process ids, handles, and stage names before native call
   await assert.rejects(() => manager.register("stage", "0", "0x10"), /PID must be a positive/);
   await assert.rejects(() => manager.register("stage", "10", "0x00"), /Window id must be a non-zero/);
 }));
+
+test("typing-caret probes bypass the serial native input worker during bursts", async () => withRoot(async root => {
+  const manager = createManager({ platform: "win32", root, terminal: true, env: {}, nativeHostFactory: stream => ({
+    async invoke(request) {
+      assert.equal(request.op, "caretPoint");
+      assert.notEqual(stream, "stream-aaaaaaaaaaaaaaaaaaaaaaaa");
+      return { ok: true, point: { x: -50, y: 32 } };
+    },
+    close() {},
+  }) });
+  try {
+    const point = await manager.withInputStream("stream-aaaaaaaaaaaaaaaaaaaaaaaa", () => manager.caretPoint(anchor.pid, anchor.windowId));
+    assert.deepEqual(point, { x: -42, y: 32 });
+  } finally { manager.close(); }
+}));
+
+test("cursor-speed reaches both native text routes without splitting the input receipt", async () => withRoot(async root => {
+  const delays: unknown[] = [];
+  const manager = createManager({ platform: "win32", root, terminal: true, env: {}, invokeNative: async request => {
+    delays.push(request.delayMs);
+    return { ok: true };
+  } });
+  try {
+    await manager.withForegroundAuthorization(async () => ({ restoreOwnerContext: false }), () => manager.sendText(anchor.pid, anchor.windowId, "foreground", 80));
+    await manager.sendTextToWindow(anchor.pid, anchor.windowId, "background", 32);
+    assert.deepEqual(delays, [80, 32]);
+  } finally { manager.close(); }
+}));

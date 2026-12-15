@@ -6,6 +6,8 @@ use std::io::{stdin, stdout, Read};
 use std::sync::mpsc;
 
 mod cursor_overlay;
+#[cfg(all(test, windows))]
+mod live_notepad;
 #[cfg(windows)]
 mod installed_apps;
 #[cfg(windows)]
@@ -529,7 +531,50 @@ fn run_spawn_foreground_typer() -> ! {
     }
 }
 
+/// Exercise the packaged dispatcher with a private, never-shown edit control.
+/// No caller-supplied handle, coordinates or desktop input.
+#[cfg(windows)]
+fn caret_selftest() -> Result<Value, String> {
+    use windows::{core::w, Win32::UI::WindowsAndMessaging::*};
+    unsafe {
+        let edit = CreateWindowExW(WS_EX_NOACTIVATE, w!("Edit"), None, WS_POPUP,
+            20, 20, 240, 48, None, None, None, None).map_err(|e| e.to_string())?;
+        let probe = || {
+            CreateCaret(edit, None, 2, 16).map_err(|e| e.to_string())?;
+            let mut points = vec![];
+            for x in [10, 70] {
+                SetCaretPos(x, 8).map_err(|e| e.to_string())?;
+                let result = m9r_native_input_host::handle_desktop_stage_request(&json!({
+                    "op":"caretPoint", "pid":std::process::id(), "windowId":(edit.0 as usize).to_string()
+                }));
+                if result["point"]["source"] != "win32" { return Err(result.to_string()); }
+                points.push(result["point"].clone());
+            }
+            if points[1]["x"].as_i64() <= points[0]["x"].as_i64() || points[0]["y"] != points[1]["y"] {
+                return Err(format!("Unexpected caret movement: {points:?}"));
+            }
+            Ok(json!({"op":"caretPoint","ok":true,"points":points}))
+        };
+        let result = probe();
+        let _ = DestroyCaret();
+        let _ = DestroyWindow(edit);
+        result
+    }
+}
+
+#[cfg(windows)]
+#[test]
+fn packaged_caret_moves() { caret_selftest().unwrap(); }
+
 fn main() {
+    #[cfg(windows)]
+    if std::env::args().nth(1).as_deref() == Some("--caret-selftest") {
+        match caret_selftest() {
+            Ok(result) => println!("{result}"),
+            Err(error) => { eprintln!("{error}"); std::process::exit(1); }
+        }
+        return;
+    }
     #[cfg(windows)]
     if let Some(operation) = std::env::args_os().nth(1) {
         if let Some(operation @ ("--installed-app-inventory" | "--overlay-processes" | "--describe-executable" |

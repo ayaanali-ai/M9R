@@ -1,3 +1,4 @@
+import { annotationSchema, type Annotation } from "./workspace-annotations";
 import type { CursorEmergence } from "./cursor-notch-spawn";
 import { createHash, randomUUID } from "node:crypto";
 import { isTeammateNote } from "./teammate-delegation";
@@ -320,6 +321,7 @@ export function createTaskDesktopStageService(input: {
   manager?: ReturnType<typeof createWindowsDesktopStageManager>;
   readPolicy?: () => { handles: string[]; controlHandles?: string[]; modes?: Record<string, TaskStageAccessMode> };
   /** Presentation only: an agent's marker just left the notch. */
+  onAnnotation?: (agent: string, annotation: Annotation) => void;
   onCursorEmerged?: (event: CursorEmergence) => void;
   /** Test seam: replaces the Cua driver (production always constructs the real one). */
   driver?: ReturnType<typeof createCuaStageDriver>;
@@ -1098,7 +1100,15 @@ export function createTaskDesktopStageService(input: {
     programDeadlineAt?: number, appWindowHandle?: string) {
     const defaultMode = stageMode(requestedMode);
     let action: ReturnType<typeof parseTaskStageAction>;
-    try { action = parseTaskStageAction(value); }
+    let annotation: Annotation | undefined;
+    try {
+      if (value && typeof value === "object" && "annotation" in value) {
+        const { annotation: raw, ...rest } = value;
+        annotation = annotationSchema.parse(raw);
+        value = rest;
+      }
+      action = parseTaskStageAction(value);
+    }
     catch (error) { throw new StageValidationError(error instanceof Error ? error.message : "Invalid stage action.", { cause: error }); }
     if (operationId !== undefined && !/^[a-zA-Z0-9._:-]{1,128}$/.test(operationId)) throw new Error("Invalid desktop-stage operation ID.");
     const actionId = operationId ?? `stage-${randomUUID()}`;
@@ -1259,6 +1269,16 @@ export function createTaskDesktopStageService(input: {
           handle ? { appWindowHandle: handle, mode } : undefined);
       }
       assertExactAnchor(inspected.anchor);
+      if (annotation && input.onAnnotation && mode === "owner-preview") {
+        try {
+          if (attachment && !("clear" in annotation) && !("view" in action && action.view === "desktop")) {
+            const frame = await manager.windowRect(attachment.pid, attachment.windowId);
+            const r = annotation.rect;
+            input.onAnnotation(identity.handle, { ...annotation, rect: r
+              ? { ...r, x: frame.x + r.x, y: frame.y + r.y } : frame });
+          } else input.onAnnotation(identity.handle, annotation);
+        } catch { /* Presentation cannot change input delivery. */ }
+      }
       if (action.kind === "inspect_subtree") return driver.inspectSubtree(name, identity, action.ref, action.limit);
       const effectiveAction: typeof action = action.kind === "read_structure" || action.view === "app"
         ? action

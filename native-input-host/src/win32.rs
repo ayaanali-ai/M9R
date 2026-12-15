@@ -660,7 +660,7 @@ pub fn send_key_combo(keys: &[KeySpec]) -> Result<(), InputDispatchError> {
 /// This bypasses virtual-key/keyboard-layout mapping entirely, so it works
 /// for any character the target control can render, not just what the
 /// system's active keyboard layout can produce.
-pub fn send_unicode_text(text: &str) -> Result<(), InputDispatchError> {
+pub fn send_unicode_text(text: &str, pace: u32, focused: impl Fn() -> bool) -> Result<(), InputDispatchError> {
     let normalized = normalize_text_line_endings(text);
     let units = normalized.encode_utf16().collect::<Vec<_>>();
     if units.is_empty() { return Ok(()); }
@@ -672,12 +672,13 @@ pub fn send_unicode_text(text: &str) -> Result<(), InputDispatchError> {
     let mut total_inserted: u32 = 0;
     let expected = (units.len() as u32).saturating_mul(2);
     for unit in units {
+        if total_inserted > 0 && !focused() { break; }
         let key = foreground_text_key(unit);
         let pair = [keyboard_input(key, false), keyboard_input(key, true)];
         let inserted = unsafe { SendInput(2, pair.as_ptr(), size_of::<Input>() as i32) };
         total_inserted += inserted;
         if inserted != 2 { break; }
-        unsafe { Sleep(8) };
+        unsafe { Sleep(pace) };
     }
     let inserted = total_inserted;
     if inserted == expected { return Ok(()); }
@@ -713,7 +714,7 @@ const WM_CHAR: u32 = 0x0102;
 /// character -- the same "best input signal available, verify the real
 /// effect separately" contract every other dispatch primitive in this module
 /// already has.
-pub fn post_text_to_window(window: usize, text: &str) -> Result<(), InputDispatchError> {
+pub fn post_text_to_window(window: usize, text: &str, pace: u32) -> Result<(), InputDispatchError> {
     let window = window as Hwnd;
     if window.is_null() {
         return Err(InputDispatchError::not_dispatched(
@@ -737,7 +738,7 @@ pub fn post_text_to_window(window: usize, text: &str) -> Result<(), InputDispatc
         // controls that process them no faster than they can repaint (the same
         // failure `send_unicode_text` was fixed for in 7179dc8b -- this sibling
         // path never got the same throttle). Pace posts the same way.
-        if index != last { unsafe { Sleep(8) }; }
+        if index != last { unsafe { Sleep(pace) }; }
     }
     Ok(())
 }

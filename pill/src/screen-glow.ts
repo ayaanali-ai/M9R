@@ -1,4 +1,5 @@
 import "./screen-glow.css";
+import { startAnnotations } from "./workspace-annotations";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 
@@ -32,3 +33,4 @@ async function start(): Promise<void> {
 }
 
 void start();
+void startAnnotations().catch(() => undefined);
