@@ -247,8 +247,10 @@ test("pill state: overlapping async publishes land in order, so an older snapsho
   const { writeDesktopPillStateAsync, readDesktopPillState } = await import("@/lib/native/desktop-pill-state");
   const root = mkdtempSync(join(tmpdir(), "m9r-fault-pill-state-"));
   try {
-    const snapshot = (n: number) => ({ thread: [], agents: [], marker: n }) as never;
+    let encodes = 0;
+    const snapshot = (n: number) => ({ thread: [], agents: [], get marker() { encodes++; return n; } }) as never;
     await Promise.all([1, 2, 3, 4, 5].map((n) => writeDesktopPillStateAsync(root, snapshot(n))));
     assert.equal((readDesktopPillState(root) as unknown as { marker: number }).marker, 5);
+    assert.ok(encodes <= 2, `serialized ${encodes} queued snapshots`);
   } finally { removePath(root, { recursive: true, force: true }); }
 });

@@ -16,7 +16,7 @@ import ts from "typescript";
 import { buildSync } from "esbuild";
 import { publishGeneratedDirectory } from "./engine-build-transaction.mjs";
 import { validateCliRelativeImports } from "./cli-import-validation.mjs";
-import { bundleLocalStoreWorker } from "./local-store-worker-bundle.mjs";
+import { brokerBundleOptions } from "./local-store-worker-bundle.mjs";
 
 const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const cliDir = resolve(repoRoot, "cli");
@@ -313,7 +313,7 @@ function build() {
 
   // Native front door (setup, uninstall, send). Modules import each other as "./x", which ESM
   // needs as "./x.js"; every module this list ships must be listed here or the CLI breaks at runtime.
-  for (const name of ["public-media", "agent-input-stream", "owner-work-mode", "owner-pointer-guard", "browser-tab-identity", "native-control-region", "atomic-file", "browser-space-ledger", "windows-desktop-stage", "stream-hosts", "teammate-delegation", "process-liveness", "cua-driver-host", "cursor-notch-spawn", "caret-presentation", "workspace-annotations", "cua-stage-driver", "agent-cursor-overlay-host", "broker-runtime-health", "foreground-input-lease", "desktop-input-errors", "stage-errors", "stage-save-as", "task-desktop-stage", "key-names", "task-stage-actions", "task-stage-apps", "windows-installed-apps", "task-stage-notice", "computer-use-contract", "computer-use-policy", "computer-use-router", "multiplayer-action-policy", "multiplayer-task-context", "multiplayer-runtime", "universal-intent-resolver", "workflow-preferences", "observation-modality-ledger", "action-evidence", "computer-use-mcp", "provider-usage-core", "mention-core", "inbox-core", "teammate-outcomes", "task-lifecycle-events", "approval-core", "risk-core", "approval-commands", "feed-core", "feed-writer", "memory-hint-core", "memory-command", "task-execution-context", "task-delivery-pump", "codex-delivery-core", "codex-liveness", "codex-delivery", "codex-watch-core", "codex-watch", "claude-registry", "claude-delivery", "identity-core", "mcp-connection-core", "mcp-connection-env", "mcp-runtime-path", "local-store", "local-store-sqlite", "owner-workflow", "process-tree-termination", "logical-task-context", "agent-credential-store", "runtime-install-transaction", "runtime-build-identity", "engine-update-core", "update-lifecycle-core", "update-lifecycle", "provider-update-compatibility-core", "provider-update-lifecycle-core", "provider-update-monitor", "provider-update-route-actions", "provider-session-reconciliation", "multiplayer-contract", "multiplayer-presence", "multiplayer-run-coordinator", "multiplayer-a2a", "multiplayer-target-identity", "multiplayer-mutation-scheduler", "multiplayer-dispatch-fence", "runtime-readiness", "latency-telemetry", "web-broker-paths", "web-broker-runtime", "owner-pipe", "web-broker-core", "turn-scheduler-core", "web-broker-server", "web-broker-client", "web-ui-bridge", "desktop-pill-state", "desktop-pill-presence", "web-authority-core", "web-authority-store", "web-authority-cli", "web-setup-core", "opencode-model-core", "opencode-plugin-refresh", "opencode-executable", "legacy-browser-extension-cleanup-core", "web-powers-core", "page-notes-core", "page-notes-store", "network-core-client", "network-core-mcp-tools", "vendor-launch-core", "claude-session-id-core", "live-session-core", "session-activity-core", "project-room", "cloud-memory", "hosted-agent-session-core", "opencode-session-core", "opencode-cli-core", "mcp-stdio-supervisor", "install-core", "onboarding-steps", "native-commands", "a2a-thread-format", "mcp-server", "m9r-prompt-markers", "multiplayer-inbox-delivery", "rollback-core", "rollback", "memory-log", "relationship-log", "capped-log"]) {
+  for (const name of ["public-media", "agent-input-stream", "owner-work-mode", "owner-pointer-guard", "browser-tab-identity", "native-control-region", "atomic-file", "browser-space-ledger", "windows-desktop-stage", "stream-hosts", "teammate-delegation", "process-liveness", "cua-driver-host", "cursor-notch-spawn", "caret-presentation", "workspace-annotations", "cua-stage-driver", "agent-cursor-overlay-host", "broker-runtime-health", "foreground-input-lease", "desktop-input-errors", "stage-errors", "stage-save-as", "task-desktop-stage", "key-names", "task-stage-actions", "task-stage-apps", "windows-installed-apps", "task-stage-notice", "computer-use-contract", "computer-use-policy", "computer-use-router", "multiplayer-action-policy", "multiplayer-task-context", "multiplayer-runtime", "universal-intent-resolver", "workflow-preferences", "observation-modality-ledger", "action-evidence", "computer-use-mcp", "provider-usage-core", "mention-core", "inbox-core", "teammate-outcomes", "task-lifecycle-events", "approval-core", "risk-core", "approval-commands", "feed-core", "feed-writer", "memory-hint-core", "memory-command", "task-execution-context", "task-delivery-pump", "codex-delivery-core", "codex-liveness", "codex-delivery", "codex-watch-core", "codex-watch", "claude-registry", "claude-delivery", "identity-core", "mcp-connection-core", "mcp-connection-env", "mcp-runtime-path", "local-store", "clone-store-json", "local-store-sqlite", "owner-workflow", "process-tree-termination", "logical-task-context", "agent-credential-store", "runtime-install-transaction", "runtime-build-identity", "engine-update-core", "update-lifecycle-core", "update-lifecycle", "provider-update-compatibility-core", "provider-update-lifecycle-core", "provider-update-monitor", "provider-update-route-actions", "provider-session-reconciliation", "multiplayer-contract", "multiplayer-presence", "multiplayer-run-coordinator", "multiplayer-a2a", "multiplayer-target-identity", "multiplayer-mutation-scheduler", "multiplayer-dispatch-fence", "runtime-readiness", "latency-telemetry", "web-broker-paths", "web-broker-runtime", "owner-pipe", "web-broker-core", "turn-scheduler-core", "web-broker-server", "web-broker-client", "web-ui-bridge", "desktop-pill-state", "desktop-pill-presence", "web-authority-core", "web-authority-store", "web-authority-cli", "web-setup-core", "opencode-model-core", "opencode-plugin-refresh", "opencode-executable", "legacy-browser-extension-cleanup-core", "web-powers-core", "page-notes-core", "page-notes-store", "network-core-client", "network-core-mcp-tools", "vendor-launch-core", "claude-session-id-core", "live-session-core", "session-activity-core", "project-room", "cloud-memory", "hosted-agent-session-core", "opencode-session-core", "opencode-cli-core", "mcp-stdio-supervisor", "install-core", "onboarding-steps", "native-commands", "a2a-thread-format", "mcp-server", "m9r-prompt-markers", "multiplayer-inbox-delivery", "rollback-core", "rollback", "memory-log", "relationship-log", "capped-log"]) {
     const source = readFileSync(resolve(repoRoot, `src/lib/native/${name}.ts`), "utf8");
     const js = transpile(source)
       .replace('"../typing-speed"', '"./typing-speed.js"')
@@ -340,32 +340,10 @@ function build() {
   const mcpEntryTs = readFileSync(resolve(repoRoot, "scripts/m9r-mcp.ts"), "utf8");
   writeFileSync(resolve(outDir, "m9r-mcp.js"), transpile(mcpEntryTs).replace(/["']@\/lib\/native\/([a-z-]+)["']/g, '"./$1.js"'));
 
-  // Pre-bundle the LocalStore worker (P0-01) into a sibling CJS asset next to the broker bundle,
-  // the same way the loop above writes plain sibling .js files. The broker reads this file at
-  // startup instead of calling esbuild itself: esbuild is not a declared runtime dependency, and
-  // requiring it from the shipped broker .exe would mean shipping esbuild's own toolchain (and its
-  // native binary) just to start the broker. Pre-bundling here, at CLI-build time where esbuild is
-  // already in use, keeps the shipped runtime free of that dependency entirely.
-  writeFileSync(resolve(outDir, "local-store-worker.cjs"), bundleLocalStoreWorker());
-
   buildSync({
-    absWorkingDir: repoRoot,
+    ...brokerBundleOptions(),
     entryPoints: [resolve(repoRoot, "scripts/m9r-web-broker.ts")],
     outfile: resolve(outDir, "m9r-web-broker.cjs"),
-    bundle: true,
-    platform: "node",
-    format: "cjs",
-    target: "node22",
-    define: { "import.meta.url": "__m9rBrokerUrl" },
-  banner: { js: 'const __m9rBrokerUrl = require("node:url").pathToFileURL(__filename).href;' },
-    tsconfig: resolve(repoRoot, "tsconfig.json"),
-    logLevel: "silent",
-    // The broker's dev-only fallback (no pre-built sibling asset found, e.g. running this file
-    // directly from source without a build step) dynamically imports the esbuild-based bundler.
-    // Keep that import external rather than inlined: esbuild (and its native binary) must never
-    // end up embedded in the shipped broker bundle, only reachable, unresolved, on the rare dev
-    // path that actually calls it.
-    external: ["esbuild", "./local-store-worker-bundle.mjs"],
   });
 
   const missionParticipantIdsTs = readFileSync(resolve(repoRoot, "src/lib/mission/mission-participant-ids.ts"), "utf8");

@@ -5,6 +5,9 @@
 //      report (HANDOFF.md, Section 3), not a reason to loosen the numbers here.
 //   2. A directly-opened LocalStore leaks no SQLite handle: after close(), the directory can be removed on the FIRST
 //      try on Windows (EBUSY/EPERM would mean a handle is still open).
+import { EventEmitter } from "node:events";
+import { PassThrough } from "node:stream";
+import { createAgentCursorOverlayHost } from "@/lib/native/agent-cursor-overlay-host";
 import assert from "node:assert/strict";
 import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -14,7 +17,9 @@ import test from "node:test";
 import { setTimeout as sleep } from "node:timers/promises";
 import { createLocalStore } from "@/lib/native/local-store";
 import { createWorkerLocalStore, type WorkerLocalStore } from "@/lib/native/local-store-worker";
-import { bundleLocalStoreWorker } from "./local-store-worker-bundle.mjs";
+import { buildSync, type BuildOptions } from "esbuild";
+import { createRequire } from "node:module";
+import { brokerBundleOptions, bundleLocalStoreWorker } from "./local-store-worker-bundle.mjs";
 
 const EVENT_LOOP_MAX_BUDGET_MS = 150;
 const EVENT_LOOP_P99_BUDGET_MS = 50;
@@ -116,5 +121,92 @@ test("a directly opened LocalStore leaves no SQLite handle behind: the directory
   } finally {
     if (!closed) store.close();
     if (existsSync(root)) rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("packaged broker keeps cursor acknowledgements flowing through a cold dispatch burst", async t => {
+  const root = mkdtempSync(join(tmpdir(), "m9r-dispatch-"));
+  const at = new Date().toISOString();
+  const tasks = Array.from({ length: 695 }, (_, i) => ({
+    id: "T" + (i + 1), seq: i + 1, from: "you", to: i % 2 ? "claude" : "codex",
+    goal: "Observe", pointers: [], origin: "human_typed", approval: "not_needed", createdAt: at,
+    result: { summary: "x".repeat(4200) }, stageTiming: Array.from({ length: 5 }, () =>
+      ({ phase: "action", startedAt: at, endedAt: at, durationMs: 4, status: "ok", detail: "d".repeat(90) })),
+  }));
+  const stageOperations = Array.from({ length: 1552 }, (_, i) => ({
+    key: "o".repeat(60) + i, handle: "codex", sessionId: "s", taskId: "T1",
+    fingerprint: "a".repeat(64), state: "applied", updatedAt: at,
+  }));
+  const fixture = JSON.stringify({ version: 1, nextTaskNo: 696, tasks, stageOperations });
+  writeFileSync(join(root, "state.json"), fixture);
+  const child = Object.assign(new EventEmitter(), { stdin: new PassThrough(), stdout: new PassThrough(),
+    stderr: new PassThrough(), pid: 127, exitCode: null, killed: false });
+  child.stdin.on("data", chunk => {
+    const { requestId, id, cmd } = JSON.parse(chunk.toString());
+    setTimeout(() => child.stdout.write(JSON.stringify({ event: "ack", requestId, ok: true, markerId: id, cmd }) + "\n"), 5);
+  });
+  child.stdin.on("end", () => child.emit("exit", 0, null));
+  const host = createAgentCursorOverlayHost({ logRoot: root, executablePath: "fixture.exe", pathExists: () => true,
+    spawnProcess: (() => { setImmediate(() => child.stdout.write('{"event":"ready"}\n')); return child; }) as never });
+  let store: ReturnType<typeof createLocalStore> | WorkerLocalStore | undefined;
+  try {
+    // Load only the packaged entry, just like the installed SEA. No worker sidecar or dev imports.
+    const outfile = join(root, "broker-store.cjs");
+    buildSync({ ...brokerBundleOptions() as BuildOptions, entryPoints: ["scripts/broker-local-store.ts"], outfile });
+    const { createBrokerLocalStore } = createRequire(import.meta.url)(outfile) as typeof import("./broker-local-store");
+    store = await createBrokerLocalStore(root);
+    const owner = store;
+    assert.equal(owner.snapshot().tasks.length, 695);
+    const marker = { id: "agent-a", label: "Codex", color: [40,140,230] as const, x: 80, y: 120 };
+    assert.ok(await host.upsert(marker));
+    const lag = monitorEventLoopDelay({ resolution: 5 });
+    lag.enable();
+    await sleep(25);
+    const start = performance.now(), base = process.memoryUsage.rss();
+    let peak = base, maxAck = 0, acks = 0, active = true;
+    const probe = async () => {
+      do {
+        const tick = performance.now();
+        await host.hide(marker.id);
+        maxAck = Math.max(maxAck, performance.now() - tick);
+        assert.ok(await host.upsert(marker));
+        acks++;
+        await sleep(15);
+      } while (active);
+    };
+    const sample = () => { peak = Math.max(peak, process.memoryUsage.rss()); };
+    const sampler = setInterval(sample, 15);
+    const cursor = probe();
+    try {
+      await Promise.all(["codex","claude"].map(async handle => {
+        for (let i = 0; i < 3; i++) {
+          const operationId = handle + "-" + i;
+          const { task } = await owner.addTask({ from: "you", to: handle, goal: "Observe", origin: "human_typed", idempotencyKey: operationId });
+          sample();
+          await owner.setDelivery(task.id, { state: "deferred" });
+          await owner.noteEvent("task.delivered", operationId, task.id);
+          const op = { operationId, taskId: task.id, handle, sessionId: "s", fingerprint: "b".repeat(64) };
+          assert.equal((await owner.claimStageOperation(op)).state, "claimed");
+          assert.ok(await owner.settleStageOperation({ ...op, state: "applied" }));
+          sample();
+        }
+      }));
+    } finally {
+      active = false;
+      clearInterval(sampler);
+      await cursor;
+      await sleep(25);
+      lag.disable();
+    }
+    const mib = (n: number) => (n / 1048576).toFixed(1);
+    t.diagnostic(JSON.stringify({ bytes: Buffer.byteLength(fixture), elapsedMs: Math.round(performance.now()-start),
+      lagMs: ms(lag.max), p99Ms: ms(lag.percentile(99)), maxAck, acks, baseMiB: mib(base), peakMiB: mib(peak), growthMiB: mib(peak-base) }));
+    assert.equal(owner.snapshot().tasks.length, 701);
+    assert.ok(ms(lag.max) < 100 && maxAck < 100 && acks > 1);
+    assert.ok(peak - base < 96 * 1024 * 1024);
+  } finally {
+    await host.close();
+    await store?.close();
+    rmSync(root, { recursive: true, force: true });
   }
 });

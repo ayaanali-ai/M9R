@@ -1,3 +1,4 @@
+import { cloneStoreJson } from "./clone-store-json";
 /**
  * The M9R Node's local state for the native front door: endpoints seen on this machine, tasks and inbox cursors.
  * SQLite is the default backend. The legacy JSON backend uses atomic replacement and a lock directory.
@@ -1056,13 +1057,13 @@ export function createLocalStore(root: string, deps: LocalStoreDeps = {}, integr
   function cloneForWorkerUpdate(current: StoreState): StoreState {
     const { tasks, ...state } = current;
     return {
-      ...structuredClone(state),
+      ...cloneStoreJson(state),
       // Task mutators replace timing fields. Keep committed timing arrays
       // frozen and shared so a task write doesn't copy megabytes of history.
       tasks: tasks.map((task) => {
         const { base, timing } = splitTaskTiming(task);
         const retained = Object.fromEntries(Object.entries(timing).filter(([field]) => Object.hasOwn(task, field)));
-        return Object.assign(structuredClone(base), retained);
+        return Object.assign(cloneStoreJson(base), retained);
       }),
     };
   }
@@ -1133,7 +1134,7 @@ export function createLocalStore(root: string, deps: LocalStoreDeps = {}, integr
       const current = readStateSqlite(revision, readStored);
       const timingOnly = scope === "timing";
       const state = timingOnly ? current
-        : scope ? { ...current, [scope]: structuredClone(current[scope]) }
+        : scope ? { ...current, [scope]: commitObserver ? cloneStoreJson(current[scope]) : structuredClone(current[scope]) }
           : commitObserver && layout.timing ? cloneForWorkerUpdate(current)
           : structuredClone(current);
       const out = fn(state);

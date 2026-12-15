@@ -51,7 +51,10 @@ export async function createWorkerLocalStore(root: string, options: {
   maxStateBytes?: number;
 }): Promise<WorkerLocalStore> {
   const workerData: LocalStoreWorkerData = { root, lockWaitMs: options.lockWaitMs ?? 400, maxStateBytes: options.maxStateBytes };
-  const worker = new Worker(options.workerSource, { eval: true, workerData, execArgv: [] });
+  const worker = new Worker(options.workerSource, { eval: true, workerData, execArgv: [],
+    // Reclaim transaction scratch objects frequently without capping the durable mirror.
+    resourceLimits: { maxYoungGenerationSizeMb: 8 },
+  });
   const ready = Promise.withResolvers<void>();
   const exited = Promise.withResolvers<void>();
   const pending = new Map<number, Pending>();

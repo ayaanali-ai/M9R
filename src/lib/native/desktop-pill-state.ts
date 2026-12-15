@@ -37,11 +37,16 @@ export function writeDesktopPillState(root: string, state: UiState): void {
 
 /** Latest-wins, non-blocking publish for the live broker: writes to one path are serialized so an older snapshot can
  * never be renamed over a newer one, and a Windows rename retry backs off on a timer instead of blocking the event loop. */
-const pendingWrites = new Map<string, Promise<void>>();
+const pendingWrites = new Map<string, { latest?: UiState; work: Promise<void> }>();
 export function writeDesktopPillStateAsync(root: string, state: UiState): Promise<void> {
   const path = desktopPillStatePath(root);
-  const text = `${JSON.stringify({ version: 1, surface: "desktop-pill", state })}\n`;
-  const write = async (): Promise<void> => {
+  const pending = pendingWrites.get(path);
+  if (pending) {
+    pending.latest = state;
+    return pending.work;
+  }
+  const write = async (state: UiState): Promise<void> => {
+    const text = `${JSON.stringify({ version: 1, surface: "desktop-pill", state })}\n`;
     await mkdir(dirname(path), { recursive: true });
     const temporary = `${path}.tmp-${process.pid}-${randomUUID()}`;
     await writeFile(temporary, text, { encoding: "utf8", flag: "wx" });
@@ -51,10 +56,21 @@ export function writeDesktopPillStateAsync(root: string, state: UiState): Promis
       await rm(temporary, { force: true }).catch(() => undefined);
     }
   };
-  const next = (pendingWrites.get(path) ?? Promise.resolve()).catch(() => undefined).then(write);
-  pendingWrites.set(path, next);
-  void next.then(() => undefined, () => undefined).then(() => { if (pendingWrites.get(path) === next) pendingWrites.delete(path); });
-  return next;
+  const entry = { latest: state as UiState | undefined, work: Promise.resolve() };
+  pendingWrites.set(path, entry);
+  entry.work = Promise.resolve().then(async () => {
+    try {
+      while (entry.latest) {
+        const snapshot = entry.latest;
+        entry.latest = undefined;
+        try { await write(snapshot); }
+        catch (error) { if (!entry.latest) throw error; }
+      }
+    } finally {
+      pendingWrites.delete(path);
+    }
+  });
+  return entry.work;
 }
 
 export function clearDesktopPillState(root: string): void {

@@ -7,23 +7,20 @@
  * point. Browser automation goes through the native desktop/UIA route
  * (nativeDesktopRoute) against the owner's own signed-in window.
  */
-import { createWriteStream, readFileSync } from "node:fs";
 import { readFile } from "node:fs/promises";
-import { fileURLToPath } from "node:url";
 import { createBrokerHealthSampler } from "@/lib/native/broker-runtime-health";
 import { createOverlayHangCapture } from "@/lib/native/overlay-hang-capture";
 import { homedir } from "node:os";
-import { dirname, join, resolve } from "node:path";
-import { createLocalStore, defaultStoreRoot } from "@/lib/native/local-store";
-import { createWorkerLocalStore, type WorkerLocalStore } from "@/lib/native/local-store-worker";
-import type { LocalStore } from "@/lib/native/local-store";
+import { join, resolve } from "node:path";
+import { defaultStoreRoot } from "@/lib/native/local-store";
+import { createBrokerLocalStore } from "./broker-local-store";
 import { runReconnectProvider, runUndoTask, type ApprovalIo } from "@/lib/native/approval-commands";
 import { connectOneAgent, parseArgs } from "@/lib/oathlock-cli-core";
 import { createNodeCliDeps } from "@/lib/native/node-cli-deps";
 import { checkEngineUpdate, parseUpdateConfig } from "@/lib/native/update-lifecycle";
 import { createTaskDesktopStageService } from "@/lib/native/task-desktop-stage";
 import { killOrphanedAgentCursorOverlayHosts, killStaleAgentCursorOverlayHosts } from "@/lib/native/agent-cursor-overlay-host";
-import { createCappedLogAppender } from "@/lib/native/capped-log";
+import { createCappedLogStream, DEFAULT_MAX_LOG_BYTES } from "@/lib/native/capped-log";
 import { readOwnerWorkMode, setOwnerWorkMode } from "@/lib/native/owner-work-mode";
 import { writeWebActivity } from "@/lib/native/feed-writer";
 import { apiKeyLaunchBlock } from "@/lib/native/vendor-launch-core";
@@ -44,49 +41,9 @@ import { createMultiplayerRuntime, sharedBroadcastRoot } from "@/lib/native/mult
 import { ownerWorkflowSteps } from "@/lib/native/owner-workflow";
 import { createOwnerWorkflowSynthesis } from "@/lib/native/owner-workflow-synthesis";
 import type { MultiplayerRoster } from "@/lib/native/multiplayer-contract";
-import { clearDesktopPillState, writeDesktopPillState, writeDesktopPillStateAsync } from "@/lib/native/desktop-pill-state";
+import { clearDesktopPillState, writeDesktopPillStateAsync } from "@/lib/native/desktop-pill-state";
 import { readRuntimeBuildIdentity } from "@/lib/native/runtime-build-identity";
 import { findStalledProgressTasks } from "@/lib/native/progress-watchdog";
-
-/**
- * P0-01: the broker is the one process whose main thread every connected agent shares, so it is
- * the one writer that must never stall on the expensive SQLite/JSON work itself. Prefer the
- * worker-backed store, which does that work off this thread and serves reads from a cached
- * committed snapshot.
- *
- * In a packaged build, `scripts/build-cli.mjs` pre-bundles the worker into a sibling
- * `local-store-worker.cjs` next to this file's own bundle (so the shipped broker never needs
- * esbuild at runtime). Running this file directly from source in dev, with no build step run
- * yet, falls back to building that bundle on the spot via the same esbuild-based helper the
- * perf/regression tests use. If neither is available for any reason, fall back to the direct
- * (pre-P0-01, already shipped and tested) store -- a broker that starts in the old mode is
- * always safer than one that fails to start at all.
- */
-async function loadLocalStoreWorkerSource(): Promise<string | undefined> {
-  try {
-    const siblingPath = join(dirname(fileURLToPath(import.meta.url)), "local-store-worker.cjs");
-    return readFileSync(siblingPath, "utf8");
-  } catch { /* not a packaged build; fall through to the dev-only path below */ }
-  try {
-    const { bundleLocalStoreWorker } = await import("./local-store-worker-bundle.mjs");
-    return bundleLocalStoreWorker();
-  } catch { /* esbuild is a dev-only dependency; unavailable here means no worker source either way */ }
-  return undefined;
-}
-
-async function createBrokerLocalStore(root: string): Promise<LocalStore | WorkerLocalStore> {
-  const workerSource = await loadLocalStoreWorkerSource();
-  if (!workerSource) return createLocalStore(root, { lockWaitMs: 400 });
-  try {
-    return await createWorkerLocalStore(root, { workerSource, lockWaitMs: 400 });
-  } catch (error) {
-    // Same reasoning as above: a worker that fails to start (e.g. another worker already owns
-    // this store root) must not take the whole broker down with it when the direct store still
-    // works today.
-    console.error(`[m9r-web-broker] LocalStore worker unavailable, falling back to the direct store: ${error instanceof Error ? error.message : error}`);
-    return createLocalStore(root, { lockWaitMs: 400 });
-  }
-}
 
 async function main(): Promise<void> {
   const args = process.argv.slice(2);
@@ -121,14 +78,14 @@ async function main(): Promise<void> {
   // process was launched, so that is never true again.
   const brokerLogPath = join(root, "broker.log");
   try {
-    const logStream = createWriteStream(brokerLogPath, { flags: "a" });
-    const maxBrokerLogBytes = 5 * 1024 * 1024;
-    const appendBrokerLog = createCappedLogAppender(brokerLogPath, logStream, maxBrokerLogBytes);
+    const logStream = createCappedLogStream(brokerLogPath);
     for (const stream of [process.stdout, process.stderr] as const) {
       const originalWrite = stream.write.bind(stream);
       stream.write = ((chunk: unknown, ...rest: unknown[]) => {
         try {
-          if (typeof chunk === "string" || chunk instanceof Uint8Array) appendBrokerLog(chunk);
+          // Keep the diagnostic tee bounded if disk falls behind. Console output still flows.
+          if ((typeof chunk === "string" || chunk instanceof Uint8Array)
+              && logStream.writableLength + Buffer.byteLength(chunk) <= DEFAULT_MAX_LOG_BYTES) logStream.write(chunk);
         } catch { /* the console output itself is unaffected */ }
         return (originalWrite as (...args: unknown[]) => boolean)(chunk, ...rest);
       }) as typeof stream.write;
@@ -189,8 +146,19 @@ async function main(): Promise<void> {
     desktopStateWriteTimer.unref?.();
   };
   // Keep a local copy of the team's saved notes fresh for the agents' session prompts (no-op until `m9r cloud connect`).
-  void pullCloudNotes(root);
-  setInterval(() => void pullCloudNotes(root), 5 * 60_000).unref();
+  // Schedule from completion so a wake cannot overlap missed refreshes and orphan scans.
+  let maintenanceTimer: NodeJS.Timeout | undefined;
+  let stoppedMaintenance = false;
+  async function refresh(sweep: boolean) {
+    try {
+      if (sweep) await killOrphanedAgentCursorOverlayHosts(nativeInputHostPath);
+      if (!stoppedMaintenance) await pullCloudNotes(root);
+    } finally {
+      if (!stoppedMaintenance) maintenanceTimer = setTimeout(() => {
+        void refresh(true).catch(() => undefined);
+      }, 5 * 60_000).unref();
+    }
+  }
   // A real POST /web/shutdown (m9r web restart, or any owner-triggered restart) must stop this whole process, not just
   // close the HTTP socket, or the unref'd-less feed timer below keeps Node running forever with nothing left listening.
   let requestShutdown: () => Promise<void> = async () => {};
@@ -262,7 +230,7 @@ async function main(): Promise<void> {
   // Sweeps only exact-path helper instances whose recorded parent has exited;
   // a second broker startup cannot terminate a helper owned by a live broker.
   await killStaleAgentCursorOverlayHosts(nativeInputHostPath);
-  setInterval(() => { void killOrphanedAgentCursorOverlayHosts(nativeInputHostPath); }, 5 * 60_000).unref();
+  void refresh(false).catch(() => undefined);
   const taskStages = createTaskDesktopStageService({ store, mutationFence, onAnnotation: ui.annotate, onCursorEmerged: (event) => ui.cursorEmerged(event), beginWindowWrite: multiplayer.beginWindowWrite,
     approvals: () => stageApprovals.requestApproval ? { requestApproval: stageApprovals.requestApproval } : undefined });
   const pillActionIo = (output: string[], errors: string[]): ApprovalIo => ({
@@ -340,18 +308,18 @@ async function main(): Promise<void> {
   });
   sessionOwner.current = providerSessions;
   ui.attachSessions(providerSessions);
-  writeDesktopPillState(root, ui.snapshot());
+  await writeDesktopPillStateAsync(root, ui.snapshot());
   // The broker is the M9R owner boundary for the desktop path. Restore every
   // configured logical provider connection as soon as the broker is alive so
   // the pill does not depend on a provider app, a provider hook, or an inbox
   // read to make the first task usable after sign-in/reboot. Each provider is
   // isolated: one missing CLI/login must not prevent the other connections or
   // the owner broker from coming up.
-  void providerSessions.start().then((startup) => {
+  void providerSessions.start().then(async (startup) => {
     for (const failure of startup.failures) {
       process.stderr.write(`M9R managed provider @${failure.handle} did not start: ${failure.error}\n`);
     }
-    try { writeDesktopPillState(root, ui.snapshot()); } catch { /* the broker remains usable */ }
+    try { await writeDesktopPillStateAsync(root, ui.snapshot()); } catch { /* the broker remains usable */ }
   }).catch((error: unknown) => {
     process.stderr.write(`M9R managed provider startup failed: ${error instanceof Error ? error.message : String(error)}\n`);
   });
@@ -421,6 +389,8 @@ async function main(): Promise<void> {
     stopWhispers();
     stopPillStartup();
     presenceStopped = true;
+    stoppedMaintenance = true;
+    clearTimeout(maintenanceTimer);
     clearInterval(webTimer); clearInterval(presenceTimer); clearInterval(progressWatchdog);
     if (desktopStateWriteTimer) clearTimeout(desktopStateWriteTimer);
     desktopStateWriteTimer = null;
