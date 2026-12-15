@@ -39,7 +39,7 @@ export function renderStore(root: string, preview: (job: Job) => Promise<Preview
     const session = { ...base, ...options, [slot]:code, updated:Date.now(), authors:{...base.authors,[slot]:agent} };
     const dir = join(root,id);
     await mkdir(join(dir,"assets"),{recursive:true});
-    const staged = await preview({session});
+    const staged = await preview({session,editing:slot});
     const temp = join(dir, randomUUID()+".tmp");
     try {
       session.thumbnail = staged.image;

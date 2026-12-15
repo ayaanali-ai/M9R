@@ -2,6 +2,7 @@ import { z } from "zod";
 
 const sessionId = z.string().regex(/^[a-z0-9][a-z0-9_-]{0,47}$/).describe("Shared lowercase render name. Collaborators use the same sessionId and different slots.");
 export const renderFields = {
+  dimension: z.enum(["2d","3d"]).optional().describe("2d for Canvas and SVG, 3d for Three.js. Omit to preserve the session."),
   sessionId, slot: z.enum(["scene","shader","timeline"]),
   code: z.string().max(40000).describe("Replace only this slot. Empty restores its default."),
   prompt: z.string().max(500).optional(), mode: z.enum(["reel","interactive"]).optional(),
@@ -16,4 +17,4 @@ export type Session = Omit<z.infer<typeof update>, "code"|"slot"> & {
   scene: string; shader: string; timeline: string; thumbnail: string; updated: number;
   authors: Record<string,string>;
 };
-export type Job = { session: Session; times?: number[]; export?: boolean };
+export type Job = { session: Session; editing?: keyof Pick<Session,"scene"|"shader"|"timeline">; times?: number[]; export?: boolean };

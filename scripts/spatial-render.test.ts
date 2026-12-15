@@ -9,23 +9,37 @@ import { contactSheet } from "../pill/src/render/contact";
 test("concurrent scene/shader commits preserve other slots and a failed revision never replaces shelf or live frame", async () => {
   const root = await mkdtemp(join(tmpdir(), "render-"));
   const live: string[] = [];
+  const editing: string[] = [];
   const store = renderStore(root, async job => {
+    if (job.editing) editing.push(job.editing+":"+job.session.authors[job.editing]);
     if (job.session.shader === "broken") throw Error("ERROR: 0:7: syntax");
     return { image: "data:image/jpeg;base64,QQ==", commit: () => live.push(job.session.shader) };
   });
   try {
     const sessionId = "loop";
-    await Promise.all([store.run({sessionId,slot:"scene",code:"scene one",prompt:"Orbit"}, "codex"),
+    await Promise.all([store.run({sessionId,slot:"scene",dimension:"2d",code:"scene one",prompt:"Orbit"}, "codex"),
       store.run({sessionId,slot:"shader",code:"shader two"}, "claude")]);
     await store.run({sessionId,slot:"timeline",code:"beat"}, "opencode");
     await assert.rejects(store.run({sessionId,slot:"shader",code:"broken"}, "claude"), /0:7/);
     const reopened = renderStore(root, async () => {throw Error("unexpected render");});
     const saved = await reopened.load(sessionId);
+    assert.equal(saved.dimension, "2d");
+    assert.deepEqual(saved.authors, {scene:"codex",shader:"claude",timeline:"opencode"});
     assert.deepEqual([saved.scene,saved.shader,saved.timeline,saved.prompt], ["scene one","shader two","beat","Orbit"]);
     assert.equal((await reopened.list())[0].thumbnail, "data:image/jpeg;base64,QQ==");
+    assert.deepEqual(editing,["scene:codex","shader:claude","timeline:opencode","shader:claude"]);
     assert.deepEqual(live, ["","shader two","shader two"]);
     await assert.rejects(store.run({sessionId:"../escape",slot:"shader",code:"x"}, "claude"));
   } finally { await rm(root,{recursive:true,force:true}); }
+});
+
+test("video playhead seeks to frame boundaries and labels time consistently", async ()=>{
+  const {clock,seek}=await import("../pill/src/render/playhead");
+  assert.equal(clock(6),"00:06.0");
+  assert.equal(clock(60),"01:00.0");
+  assert.equal(seek(1.008,6),1);
+  assert.equal(seek(6,6),359/60);
+  assert.equal(seek(-1,6),0);
 });
 
 test("contact sheet steps exact requested times in row order, releasing each frame", async () => {

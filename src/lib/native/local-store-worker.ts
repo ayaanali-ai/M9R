@@ -81,9 +81,9 @@ export async function createWorkerLocalStore(root: string, options: {
     void worker.terminate().catch(() => undefined);
   }
 
-  function ensureNextRevision(revision: number): void {
+  function ensureNextRevision(revision: number, base: number | undefined): void {
     if (!Number.isSafeInteger(revision) || revision < 0
-      || committed && revision !== committed.revision + 1
+      || base !== committed?.revision || committed && revision <= committed.revision
       || draft && draft.revision !== revision) {
       throw new Error("LocalStore worker sent a missing or out-of-order committed revision.");
     }
@@ -101,7 +101,7 @@ export async function createWorkerLocalStore(root: string, options: {
       if (message.type === "fatal") {
         fail(deserializeWorkerError(message.error));
       } else if (message.type === "state-chunk") {
-        ensureNextRevision(message.revision);
+        ensureNextRevision(message.revision, message.base);
         draft ??= newDraft(message.revision);
         for (const edit of message.edits) applyEdit(draft, edit);
         // Yield to the broker's I/O before asking for another batch.
@@ -111,7 +111,7 @@ export async function createWorkerLocalStore(root: string, options: {
           catch (error) { fail(error); }
         });
       } else if (message.type === "state-commit") {
-        ensureNextRevision(message.revision);
+        ensureNextRevision(message.revision, message.base);
         draft ??= newDraft(message.revision);
         if (draft.fields.version !== 1) throw new Error("The LocalStore worker sent an invalid snapshot.");
         const state = draft.fields as unknown as StoreState;

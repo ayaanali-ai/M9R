@@ -1910,7 +1910,7 @@ fn main() {
         // merged-feed, provider-session linking, or compatibility decision
         // commands to the production window; those paths could resurrect
         // historical provider/session state after a restart.
-        .invoke_handler(tauri::generate_handler![render_surface::render_access, render_surface::render_snap, render_surface::render_window, resize_pill, read_pill_state, send_message, select_model, set_owner_work_mode, pill_decide, save_memory, dismiss_task, undo_task, reconnect_provider, connect_provider, start_dictation, stop_dictation, log_debug, pill_set_rect, pill_set_focus, pill_renderer_pulse, open_microphone_settings, open_app_window, app_window_action, open_output_reference, save_settings, load_settings, read_screen_glow, set_screen_glow, set_annotation_layer, check_for_update, apply_update])
+        .invoke_handler(tauri::generate_handler![render_surface::render_folder, render_surface::render_access, render_surface::render_snap, render_surface::render_window, resize_pill, read_pill_state, send_message, select_model, set_owner_work_mode, pill_decide, save_memory, dismiss_task, undo_task, reconnect_provider, connect_provider, start_dictation, stop_dictation, log_debug, pill_set_rect, pill_set_focus, pill_renderer_pulse, open_microphone_settings, open_app_window, app_window_action, open_output_reference, save_settings, load_settings, read_screen_glow, set_screen_glow, set_annotation_layer, check_for_update, apply_update])
         .setup(move |app| {
             // If no pill instance exists, the installer handoff can start this process. Exit
             // before creating the tray, heartbeat, feed watcher, or engine supervisor.

@@ -216,7 +216,6 @@ async function main(): Promise<void> {
       });
     },
   });
-  const stopWhispers = multiplayer.subscribe(ui.whisper);
   multiplayer.setDelivery(createMultiplayerInboxDelivery({
     store,
     agents: config.agents.map((agent) => ({ handle: agent.handle, agentId: `agent-${agent.handle}` })),
@@ -386,7 +385,6 @@ async function main(): Promise<void> {
   let stopPromise: Promise<void> | undefined;
   const stop = (): Promise<void> => {
     if (stopPromise) return stopPromise;
-    stopWhispers();
     stopPillStartup();
     presenceStopped = true;
     stoppedMaintenance = true;

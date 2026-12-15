@@ -109,14 +109,14 @@ function start(data: LocalStoreWorkerData): void {
     fail(new LocalStoreWriteUncertainError(`The LocalStore worker lost its committed snapshot. Verify unacknowledged writes before retrying. ${reason}`));
   }
 
-  function sendChunk(revision: number, edits: StoreStateEdit[]): Promise<void> {
+  function sendChunk(base: number | undefined, revision: number, edits: StoreStateEdit[]): Promise<void> {
     return new Promise((resolve) => {
       continueState = { revision, resolve };
-      send({ type: "state-chunk", revision, edits });
+      send({ type: "state-chunk", base, revision, edits });
     });
   }
 
-  async function publish({ revision, state }: CommittedLocalStoreState): Promise<void> {
+  async function publish({ revision, state }: CommittedLocalStoreState, base: number | undefined): Promise<void> {
     // Wait until the broker has applied each chunk to an unpublished draft.
     // It can serve timers and read the previous committed state between chunks.
     let bytes = 0;
@@ -124,26 +124,29 @@ function start(data: LocalStoreWorkerData): void {
     for (const edit of stateEdits(sentState, state)) {
       const size = Buffer.byteLength(JSON.stringify(edit));
       if (edits.length && bytes + size > CHUNK_TARGET_BYTES) {
-        await sendChunk(revision, edits);
+        await sendChunk(base, revision, edits);
         edits = [];
         bytes = 0;
       }
       edits.push(edit);
       bytes += size;
     }
-    if (edits.length) await sendChunk(revision, edits);
-    send({ type: "state-commit", revision });
+    if (edits.length) await sendChunk(base, revision, edits);
+    send({ type: "state-commit", base, revision });
     sentState = state;
   }
 
   function schedulePublication(snapshot: CommittedLocalStoreState): void {
     if (stopped || snapshot.revision === observedRevision) return;
-    if (observedRevision !== undefined && snapshot.revision !== observedRevision + 1) {
-      lostPublication(new Error("LocalStore revision changed outside the broker writer. Restart after stopping other writers."));
+    // SQLite revisions can skip when CLI processes commit. stateEdits compares the entire
+    // latest snapshot to sentState, so validate that exact base on the receiving side.
+    const base = observedRevision;
+    if (base !== undefined && snapshot.revision < base) {
+      lostPublication(new Error("LocalStore revision moved backwards."));
       return;
     }
     observedRevision = snapshot.revision;
-    publications = publications.then(() => publish(snapshot));
+    publications = publications.then(() => publish(snapshot, base));
     void publications.catch(lostPublication);
   }
 
@@ -162,10 +165,11 @@ function start(data: LocalStoreWorkerData): void {
       }
     } catch (error) {
       if (stopped) return;
+      schedulePublication(store[readCommittedLocalStoreState]());
+      await publications;
       if (store.revision() !== before) {
         // Some LocalStore methods compose more than one transaction. A
         // rejection after the first one has already committed is uncertain.
-        await publications;
         error = new LocalStoreWriteUncertainError("The LocalStore operation failed after a commit. Verify the operation before retrying.");
       }
       if (!stopped) send({ type: "refused", id: request.id, error: serializeWorkerError(error) });

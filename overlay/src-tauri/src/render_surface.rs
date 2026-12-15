@@ -72,7 +72,7 @@ pub fn render_snap(window: WebviewWindow, force: bool) -> Result<bool, String> {
         let r = &next.rect;
         (
             next.window_x + (r.x + r.w / 2.) * next.scale,
-            next.window_y + (r.y + r.h + 8.) * next.scale,
+            next.window_y + (r.y + r.h) * next.scale,
             next.scale,
         )
     };
@@ -97,6 +97,33 @@ pub fn render_snap(window: WebviewWindow, force: bool) -> Result<bool, String> {
         return Ok(true);
     }
     Ok(((p.x - x).abs() as f64) < 96. * scale && ((p.y - y).abs() as f64) < 72. * scale)
+}
+
+#[tauri::command]
+pub async fn render_folder(window: WebviewWindow, session_id: String) -> Result<(), String> {
+    if window.label() != "render"
+        || session_id.is_empty()
+        || session_id.len() > 48
+        || !session_id
+            .bytes()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, b'-' | b'_'))
+    {
+        return Err("Invalid render session".into());
+    }
+    let root = super::m9r_home().join("renders");
+    let path = root.join(session_id);
+    let err = |e: std::io::Error| e.to_string();
+    if !path.join("session.json").is_file()
+        || path.canonicalize().map_err(err)?.parent()
+            != Some(root.canonicalize().map_err(err)?.as_path())
+    {
+        return Err("Unknown render session".into());
+    }
+    std::process::Command::new("explorer.exe")
+        .arg(path)
+        .spawn()
+        .map(|_| ())
+        .map_err(err)
 }
 
 pub fn changed(window: &WebviewWindow) {
@@ -125,8 +152,10 @@ pub fn pointer(app: &AppHandle, x: f64, y: f64) {
         && dy >= 0.
         && dy < height
         && (mode == 2
-            || dy < 44. * scale
-            || (dx > width - 32. * scale && dy > height - 32. * scale));
+            || dy < (if width / scale <= 560. { 78. } else { 46. }) * scale
+            || dy >= height - 54. * scale
+            || dx < 7. * scale
+            || dx >= width - 7. * scale);
     if hot != HOT.load(Ordering::Acquire) && w.set_ignore_cursor_events(!hot).is_ok() {
         HOT.store(hot, Ordering::Release);
     }

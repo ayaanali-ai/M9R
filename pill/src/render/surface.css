@@ -1,19 +1,51 @@
-* { box-sizing:border-box }
-body { margin:0; background:transparent; color:white; font:12px "Segoe UI",sans-serif; overflow:hidden }
-main,canvas { width:100vw; height:100vh; display:block }
-main { opacity:0; border-radius:14px; overflow:hidden; background:#121312 }
-main.live { opacity:1 }
-nav,output,aside { position:absolute; border:1px solid #ffffff18; background:#171815ee; box-shadow:0 4px 12px #0003; border-radius:10px }
-nav { top:6px; left:6px; right:6px; display:flex; align-items:center; gap:4px; padding:3px }
-strong { font:600 10px Consolas,monospace; letter-spacing:.08em; flex:1; overflow:hidden; text-overflow:ellipsis; white-space:nowrap }
-button { background:#30312f; color:inherit; font:inherit; min-width:28px; height:28px; border:0; border-radius:7px; cursor:pointer; padding:0 8px }
-button:hover { background:#494a46 }
-button:active { transform:translateY(1px) }
-#play { background:#ff7337; color:#141413; font-weight:700 }
-#drag { cursor:grab; background:none; font-size:18px }
-#resize { position:absolute; bottom:2px; right:2px; background:none; cursor:nwse-resize; text-shadow:0 1px 2px black }
-nav,#resize { opacity:0; transition:opacity .14s }
-main:hover nav, main:hover #resize { opacity:1 }
-aside,output { bottom:16px; left:16px; padding:7px 12px; max-width:88%; pointer-events:none }
-output { bottom:auto; top:49px; overflow-wrap:anywhere }
-aside:empty,output:empty { display:none }
+* {box-sizing:border-box}
+body {margin:0; overflow:hidden; color:#faf9f5; font:12px "Segoe UI",sans-serif}
+main,canvas {display:block; width:100vw; height:100vh}
+main {position:relative; border-radius:12px; overflow:hidden; opacity:0}
+main.live,main.pending {opacity:1}
+main.live {background:#141416}
+main:not(.live) footer {visibility:hidden}
+nav,footer,output,aside {position:absolute; background:#151518ec; box-shadow:0 3px 12px #0004; border:1px solid #ffffff16; border-radius:9px}
+nav,footer {display:flex; align-items:center; left:7px; right:7px; gap:5px; padding:4px}
+nav {top:6px}
+strong {font:600 11px Consolas,monospace; flex:1; min-width:0; overflow:hidden; white-space:nowrap; text-overflow:ellipsis}
+button {flex:none; color:inherit; background:#ffffff0d; border:0; border-radius:6px; height:28px; padding:0 8px; font:inherit; cursor:pointer; white-space:nowrap}
+button:hover {background:#ffffff26}
+button:active {transform:translateY(1px)}
+#drag {font-size:17px; cursor:grab; background:none}
+#play {width:28px; background:#ff7948; color:#141413; font-weight:bold}
+#slots {display:flex; gap:4px}
+#slots span {display:flex; gap:4px; align-items:center; padding:4px 7px; font:11px "Segoe UI",sans-serif; border-radius:20px; color:#ccc; background:#ffffff0c}
+#slots img {width:13px; height:13px}
+.mono {filter:brightness(0) invert(1)}
+#slots .cooking {color:#ffd3b7; animation:heat 1s ease-in-out infinite alternate}
+@keyframes heat {to {background:#f86b284d; box-shadow:0 0 0 1px #ff84448a}}
+footer {bottom:7px; font:11px Consolas,monospace; gap:8px; white-space:nowrap}
+footer b {color:#c6ddcb; font-weight:500; background:#89cb9b1a; padding:3px 5px; border-radius:5px}
+small {color:#bbb9bd; font-size:10px}
+input {appearance:none; flex:1; min-width:20px; height:20px; margin:0 4px; border-radius:4px; cursor:ew-resize;
+  background:linear-gradient(to right,#ff8050 var(--played,0%),#fff3 var(--played,0%)) center/100% 4px no-repeat}
+input::-webkit-slider-thumb {appearance:none; width:10px; height:14px; border-radius:3px; background:#ffede6; box-shadow:0 1px 4px #0008}
+aside,output {pointer-events:none; padding:6px 10px; max-width:90%; left:12px; bottom:54px; overflow-wrap:anywhere}
+output {bottom:auto; top:50px}
+aside:empty,output:empty {display:none}
+@media(max-width:560px){
+  nav {flex-wrap:wrap}
+  #slots {order:1; flex-basis:100%}
+  footer {flex-wrap:wrap; gap:4px; padding:3px; font-size:10px}
+  small {font-size:9px}
+  output {top:77px}
+}
+@media(max-width:400px){
+  footer {padding-bottom:13px}
+  small {position:absolute; right:6px; bottom:1px}
+}
+.edge {position:absolute}
+.North,.South {left:0; right:0; height:6px; cursor:ns-resize}
+.East,.West {top:0; bottom:0; width:7px; cursor:ew-resize}
+.North,.NorthWest,.NorthEast {top:0}
+.South,.SouthWest,.SouthEast {bottom:0}
+.West,.NorthWest,.SouthWest {left:0}
+.East,.NorthEast,.SouthEast {right:0}
+.NorthWest,.SouthEast,.NorthEast,.SouthWest {width:12px; height:12px; cursor:nwse-resize}
+.NorthEast,.SouthWest {cursor:nesw-resize}

@@ -3,7 +3,10 @@
 <link rel="stylesheet" href="./src/render/surface.css"></head>
 <body><main><canvas></canvas><aside></aside>
 <nav><button id="drag" title="Drag">⠿</button><strong>RENDER</strong>
-<button id="play" aria-label="Pause">Ⅱ</button><button id="dock">Dock</button>
-<button id="export">MP4 ↓</button><button id="close" aria-label="Close">×</button></nav>
-<button id="resize" title="Resize">◢</button><output></output>
-</main><script type="module" src="./src/render/surface.ts"></script></body></html>
+<div id="slots"></div>
+<button id="dock">Dock</button><button id="folder" title="Open render folder">Folder</button>
+<button id="export" title="Export MP4">MP4 ↓</button><button id="close" aria-label="Close">×</button></nav>
+<footer><button id="play" aria-label="Pause">Ⅱ</button>
+<input type="range" min="0" step="any" value="0" aria-label="Seek video">
+<time>00:00.0 / 00:06.0</time><b>60fps</b><small title="Frame latency and percentage of the 16.67 ms frame budget"></small></footer>
+<output></output></main><script type="module" src="./src/render/surface.ts"></script></body></html>

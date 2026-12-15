@@ -2,6 +2,7 @@
 import { buildSync } from "esbuild";
 import { createServer } from "node:http";
 import { spawn } from "node:child_process";
+import { readFileSync } from "node:fs";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -10,11 +11,38 @@ import { createRenderHost } from "../src/lib/native/render-host.ts";
 
 const bundle = options=>buildSync({...options,platform:"browser",format:"iife",target:"chrome110",bundle:true,minify:true,write:false}).outputFiles[0].contents;
 globalThis.__renderWorker=Buffer.from(bundle({entryPoints:["pill/src/render/worker.ts"]})).toString("base64");
+const layout=readFileSync("pill/render.html","utf8").replace('<link rel="stylesheet" href="./src/render/surface.css">',"<style>"+readFileSync("pill/src/render/surface.css","utf8")+"</style>").replace("./src/render/surface.ts","/slots.js");
+const slots=bundle({loader:{".svg":"dataurl"},stdin:{resolveDir:process.cwd(),contents:`
+import {slots} from "./pill/src/render/slots";
+document.querySelector("main").className="live";
+document.querySelector("strong").textContent="a-long-render-session";
+document.querySelector("#dock").textContent="Detach";
+document.querySelector("small").textContent="23.3ms · 140%";
+slots({session:{authors:{scene:"codex",shader:"claude",timeline:"opencode"}},editing:"shader"});
+`}});
 const page=bundle({stdin:{resolveDir:process.cwd(),contents:`
+import {handwriting} from "./pill/src/handwriting";
 import {openStage} from "./pill/src/render/client";
 import {exportVideo} from "./pill/src/render/export";
 import {contactSheet} from "./pill/src/render/contact";
 async function test(){
+  for(const width of [320,364,561,640]){
+    const frame=document.createElement("iframe");
+    frame.width=width;frame.height=180;frame.src="/layout";
+    await new Promise(resolve=>{frame.onload=resolve;document.body.append(frame);});
+    const doc=frame.contentDocument;
+    if(doc.querySelectorAll("#slots img").length!==3 || doc.querySelector(".cooking")?.textContent!=="shader")throw Error("Missing live slot");
+    for(const el of doc.querySelectorAll("nav,footer,button,#slots,input")){
+      const r=el.getBoundingClientRect();
+      if(r.right>width || r.left<0 || el.scrollWidth>el.clientWidth+1)throw Error("Clipping "+el.tagName+" at "+width);
+    }
+    frame.remove();
+  }
+  const ink=handwriting("Hello, Codex!", "marker",42,0);
+  document.body.append(ink);
+  const strokes=[...ink.querySelectorAll("path")];
+  if(strokes.length<10 || strokes.some(path=>!path.getTotalLength()||!path.getAnimations().length))throw Error("Missing pen strokes");
+  ink.remove();
   let bytes=0,videoSize=[];
   const client={url:location.origin+"/render-stage/",api:async(_,buf)=>{
     if(new TextDecoder().decode(buf.slice(4,8))!=="ftyp")throw Error("missing MP4 header");
@@ -48,7 +76,23 @@ async function test(){
   retained.bitmap.close();
   stage.close();
   await exportVideo(client,s,()=>{});
-  return {bytes,bright,errors,videoSize};
+  const flat={sessionId:"flat",dimension:"2d",duration:1,timeline:"function timeline(t){return {x:t*100}}",
+    scene:"function renderFrame(t,w,h,state){ctx.fillStyle='#ff6611';ctx.translate(state.x,0);ctx.fill(new Path2D('M0 0H80V80H0Z'));}"};
+  const two=await openStage(client,flat);
+  try {
+    for(const t of [.5,0,.5]){
+      const {bitmap}=await two.frame(t,160,90);
+      ctx.clearRect(0,0,160,90);ctx.drawImage(bitmap,0,0);bitmap.close();
+      if(ctx.getImageData(t*100+2,5,1,1).data[0]!==255 || ctx.getImageData(t*100+85,5,1,1).data[3]) throw Error("Canvas seek mismatch");
+    }
+  } finally {two.close();}
+  const vector=await openStage(client,{...flat,scene:'function renderFrame(){return \\'<svg xmlns="http://www.w3.org/2000/svg" width="160" height="90"><rect width="160" height="90" fill="lime"/></svg>\\'}'});
+  const svg=await vector.frame(0,160,90);
+  ctx.drawImage(svg.bitmap,0,0);svg.bitmap.close();vector.close();
+  if(ctx.getImageData(4,4,1,1).data[1]!==255)throw Error("Missing SVG image");
+  const threeSize=videoSize;
+  await exportVideo(client,flat,()=>{});
+  return {bytes,bright,errors,videoSize,threeSize};
 }
 test().catch(e=>({failure:String(e)})).then(out=>fetch("/result",{method:"POST",body:JSON.stringify(out)}));` }});
 const dir=await mkdtemp(join(tmpdir(),"m9r-smoke-"));
@@ -56,11 +100,13 @@ const host=createRenderHost(dir);
 const done=Promise.withResolvers();
 const server=createServer((req,res)=>{
   if(req.url==="/"){res.setHeader("content-type","text/html");res.end('<body><script src="/test.js"></script>');return;}
+  if(req.url==="/layout"){res.setHeader("content-type","text/html");res.end(layout);return;}
+  if(req.url==="/slots.js"){res.setHeader("content-type","application/javascript");res.end(slots);return;}
   if(req.url==="/test.js"){res.setHeader("content-type","application/javascript");res.end(page);return;}
   if(req.url==="/result"){
     let data="";req.on("data",x=>data+=x);req.on("end",()=>{res.end();done.resolve(JSON.parse(data));});return;
   }
-  if(req.url==="/render-stage/smoke"){
+  if(req.url==="/render-stage/smoke"||req.url==="/render-stage/flat"){
     // In this test the embedding page is the ephemeral loopback origin instead of Tauri.
     const header=res.setHeader.bind(res);
     res.setHeader=(key,value)=>header(key,String(value).replace("frame-ancestors http://tauri.localhost https://tauri.localhost","frame-ancestors "+origin));
@@ -82,6 +128,7 @@ try {
   assert.match(result.errors[0],/0:2/);
   assert.match(result.errors[1],/scene-fault/);
   assert.match(result.errors[2],/webglcontextlost/);
+  assert.deepEqual(result.threeSize,[1920,1080,60]);
   assert.deepEqual(result.videoSize,[1920,1080,60]);
 } finally {
   clearTimeout(timer);server.close();server.closeAllConnections();

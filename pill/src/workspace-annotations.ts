@@ -1,16 +1,9 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import type { Cue } from "../../src/lib/native/workspace-annotations";
+import { handwriting } from "./handwriting";
 import { createCueWriter } from "./cue-writer";
-import claude from "./assets/providers/claude.svg";
-import codex from "./assets/providers/codex.svg";
-import opencode from "./assets/providers/opencode.svg";
-import agent from "./assets/providers/agent.svg";
-// LobeHub icons-static-svg, Gemini Color and Hermes Agent.
-import gemini from "./assets/providers/gemini-color.svg";
-import hermes from "./assets/providers/hermesagent.svg";
-
-const logos = new Map(Object.entries({ claude, codex, opencode, gemini, hermes }));
+import { agentMark } from "./agent-mark";
 
 function stroke(c: Cue, scale: number) {
   const points = c.points!.map(p => [p.x / scale, p.y / scale]);
@@ -82,7 +75,7 @@ export async function startAnnotations() {
       const r = c.rect;
       if (c.points) { mount(stroke(c, scale), c.id); continue; }
       const x = r ? r.x / scale : c.x === undefined ? innerWidth / 2 : c.x / scale;
-      const y = r ? r.y / scale : c.y === undefined ? innerHeight * .32 : c.y / scale;
+      const y = r ? r.y / scale : c.y === undefined ? Math.max(110,innerHeight * .32) : c.y / scale;
       const bottom = r ? y + r.height / scale : y;
       if (r) {
         const ring = document.createElement("div");
@@ -94,24 +87,23 @@ export async function startAnnotations() {
       }
       if (!c.text) continue;
       const bubble = document.createElement("div");
-      bubble.className = c.to ? "cue whisper" : "cue";
+      bubble.className = "cue";
       if (c.color) bubble.style.color = c.color;
       if (c.fontSize) bubble.style.fontSize = c.fontSize / scale + "px";
       const fonts = new Map(Object.entries({ sans: "Segoe UI", mono: "Consolas, monospace", monospace: "Consolas, monospace", serif: "Georgia, serif", display: "Bahnschrift, sans-serif" }));
       if (c.fontFamily) bubble.style.fontFamily = fonts.get(c.fontFamily) ?? JSON.stringify(c.fontFamily);
-      const logo = document.createElement("img");
-      const name = c.agent.toLowerCase().replace(/^agent-/, "").replace("open-code", "opencode").replace(/-code$/, "");
-      logo.src = logos.get(name) ?? agent;
-      logo.alt = c.agent;
-      logo.className = name === "gemini" ? "color" : "mono";
+      const logo = agentMark(c.agent);
       const el = document.createElement("span");
       el.className = "cue-line";
-      const text = c.to ? c.agent + " → " + c.to + " · " + c.text : c.text;
+      const text = c.text;
       // Reserve the final size before the first paint so typing never moves the anchor.
-      el.textContent = text;
-      lines.push({ id: c.id, el, text, expiresAt: c.expiresAt });
+      if (c.style) el.append(handwriting(text,c.style,(c.fontSize??36)/scale,now-(c.startedAt??now)));
+      else {
+        el.textContent = text;
+        lines.push({ id: c.id, el, text, expiresAt: c.expiresAt });
+      }
       bubble.append(logo, el);
-      if (!c.to) {
+      {
         const badge = document.createElement("span");
         badge.textContent = "Hover ×";
         badge.dataset.dismiss = c.id;
@@ -121,12 +113,14 @@ export async function startAnnotations() {
       const w = bubble.offsetWidth, h = bubble.offsetHeight;
       bubble.style.width = w + "px";
       bubble.style.minHeight = h + "px";
-      el.textContent = createCueWriter(text, "normal", now, c.expiresAt)(now);
-      el.classList.add("typing");
+      if (!c.style) {
+        el.textContent = createCueWriter(text, "normal", now, c.expiresAt)(now);
+        el.classList.add("typing");
+      }
       const left = clamp(r || c.x !== undefined ? x : x - w / 2, innerWidth - w);
       const preferred = clamp(r ? (y > h + 22 ? y - h - 12 : bottom + 12) : y, innerHeight - h);
       const top = [preferred, ...placed.flatMap(p => [p.bottom + 7, p.top - h - 7])]
-        .find(t => t >= 10 && t+h <= innerHeight-10 && placed.every(p =>
+        .find(t => t >= (!r && c.y === undefined ? 110 : 10) && t+h <= innerHeight-10 && placed.every(p =>
           left >= p.right || left+w <= p.left || t >= p.bottom+6 || t+h+6 <= p.top)) ?? preferred;
       Object.assign(bubble.style, { left: left + "px", top: top + "px" });
       mount(bubble, c.id);

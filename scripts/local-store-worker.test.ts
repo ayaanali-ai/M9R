@@ -155,3 +155,26 @@ test("a worker exit after SQLite commit but before its reply refuses unacknowled
     rmSync(root, { recursive: true, force: true });
   }
 });
+
+test("worker resyncs after external SQLite commits and accepts Pause without losing either writer", async () => {
+  const root = mkdtempSync(join(tmpdir(), "m9r-worker-resync-"));
+  const store = await createWorkerLocalStore(root, { workerSource });
+  try {
+    const { task } = await store.addTask(taskInput);
+    const cli = createLocalStore(root);
+    try {
+      const other = await cli.addTask({ ...taskInput, idempotencyKey: "external" });
+      await cli.setDelivery(other.task.id, {state:"deferred"});
+      const input = {handle:"codex", sessionId:"s", targetId:"desktop", taskId:task.id, operationId:"dispatch", fingerprint:"a".repeat(64)};
+      assert.equal((await cli.claimComputerOperation(input)).state, "claimed");
+      assert.ok(await cli.settleComputerOperation({...input,state:"applied"}));
+      await store.pauseTask(task.id);
+      assert.equal(store.inspectComputerOperation(input)?.state, "applied");
+      assert.equal(store.getTask(other.task.id)?.delivery?.state, "deferred");
+      assert.equal(cli.getTask(task.id)?.receipt?.state, "paused");
+      await store.cancelTask(other.task.id);
+      assert.equal(store.getTask(other.task.id)?.receipt?.state, "canceled");
+      assert.equal(store.revision(), cli.revision());
+    } finally { await cli.close(); }
+  } finally { await store.close(); rmSync(root,{recursive:true,force:true}); }
+});

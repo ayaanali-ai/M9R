@@ -14,8 +14,8 @@ export type StoreStateEdit =
   | { field: string; kind: "item"; index: number; value: unknown };
 
 export type StoreWorkerReply =
-  | { type: "state-chunk"; revision: number; edits: StoreStateEdit[] }
-  | { type: "state-commit"; revision: number }
+  | { type: "state-chunk"; base: number | undefined; revision: number; edits: StoreStateEdit[] }
+  | { type: "state-commit"; base: number | undefined; revision: number }
   | { type: "ready" }
   | { type: "fatal"; error: WorkerError }
   | { type: "result"; id: number; revision: number; value: unknown }

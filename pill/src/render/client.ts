@@ -35,6 +35,17 @@ export async function openStage(client:Client,session:Session) {
   port1.onmessage=({data})=>{
     if(data.error) fault=String(data.error);
     if(fault) pending?.reject(Error(fault));
+    else if (pending && typeof data.svg==="string") {
+      // Decode SVG strictly as an inert image. Never mount agent markup in the host DOM.
+      const job=pending, img=new Image();
+      img.src="data:image/svg+xml;charset=utf-8,"+encodeURIComponent(data.svg);
+      void img.decode().then(()=>{
+        if(pending!==job)return;
+        const out=new OffscreenCanvas(data.width,data.height);
+        out.getContext("2d")!.drawImage(img,0,0,data.width,data.height);
+        job.resolve({bitmap:out.transferToImageBitmap(),callout:data.callout});
+      }).catch(job.reject);
+    }
     else if (pending && data.bitmap instanceof ImageBitmap) pending.resolve(data);
     else data.bitmap?.close();
   };
@@ -43,7 +54,7 @@ export async function openStage(client:Client,session:Session) {
       if(fault) throw Error(fault);
       if(pending) throw Error("Frame already pending");
       const response=new Promise<Picture>((resolve,reject)=>{pending={resolve,reject};});
-      const timer=setTimeout(()=>pending?.reject(Error("Render timed out")),initial?6500:2500);
+      const timer=setTimeout(()=>pending?.reject(Error("Render timed out for "+session.sessionId+" at "+t+"s ("+width+"×"+height+")")),initial?6500:2500);
       try {
         port1.postMessage({t,width,height,controls,...(initial?{session,files}:{})});
         initial=false;

@@ -403,7 +403,7 @@ const CODEX_STAND_DOWN = [
  * task, browser included, not just a fallback after something else fails.
  */
 const CODEX_PREFER_M9R_NATIVE = [
-  "Use m9r_spatial_render for desktop reels and interactive 3D cutaways. Share a sessionId and divide scene, shader and timeline slots among collaborators. Inspect with m9r_spatial_render_snapshot.",
+  "Never open a browser for desktop renders. Push 2d or 3d to m9r_spatial_render and reuse the active sessionId for edits. Share a sessionId and divide scene, shader and timeline slots among collaborators. Inspect with m9r_spatial_render_snapshot.",
   "For visual-only requests to type on screen, point, draw, circle or highlight, use m9r_spatial_overlay directly without capture. Use app input for edits.",
   "For any task on this computer -- a web page, a desktop app, opening a URL, clicking, typing, reading a page, searching -- use M9R's own tools (m9r_stage_app / m9r_stage_action / m9r_computer_action / m9r_computer_observe), not your own built-in browser or computer-use tool.",
   "Those M9R tools are visible to the person and to other connected agents; your own built-in browser/computer-use tool is not, and using it instead defeats the point of this connection.",

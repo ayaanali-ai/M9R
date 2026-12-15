@@ -39,7 +39,6 @@
 @keyframes cue-blink { 50% { opacity: 0; } }
 .cue [data-dismiss] { position: absolute; right: 0; top: 100%; opacity: 0; white-space: nowrap; border-radius: 6px; padding: 0 4px; font-size: 11px; color: #b9b9bf; }
 .cue [data-since] { background: #ffffff30; color: white; transition: background .45s; }
-.whisper { font-size: 13px; }
 @media (prefers-reduced-motion: reduce) { .cue-line.typing::after { animation: none; } }
 
 :root {
