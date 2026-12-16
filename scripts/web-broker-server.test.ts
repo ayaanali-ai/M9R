@@ -13,6 +13,7 @@ import { renderInboxInjection } from "@/lib/native/inbox-core";
 import { createLocalStore } from "@/lib/native/local-store";
 import { createM9rMcpServer } from "@/lib/native/mcp-server";
 import { runHookRequest } from "@/lib/native/hook-run";
+import { traceMcpCall } from "@/lib/native/computer-use-latency";
 import { requestOwnerPipe } from "@/lib/native/owner-pipe";
 import { createWebBrokerClient } from "@/lib/native/web-broker-client";
 import { brokerKeyPath, ownerPipePath } from "@/lib/native/web-broker-paths";
@@ -261,6 +262,16 @@ test("restricted agent MCP writes go through the owner broker and are identity-s
     assert.equal(malformed.ok, false);
     assert.match(malformed.error ?? "", /malformed/);
     assert.doesNotMatch(malformed.error ?? "", /not-a-session-token/);
+
+    const lines:string[]=[];
+    await assert.rejects(traceMcpCall("m9r_team_message",{},async()=>{
+      const res=await web.sendA2A!("not-a-session-token",{to:"bob",taskId:"T981",summary:"check"});
+      if (!res.ok) throw new Error(res.error);
+      return {content:[]};
+    },line=>lines.push(line)),/malformed/);
+    const failure=JSON.parse(lines[0].slice(lines[0].indexOf("{")));
+    assert.equal(failure.errorCode,400);
+    assert.match(failure.errorMessage,/malformed/);
 
     await ctx.store.revokeIdentity("session-alice");
     const revoked = await web.submitAgentTask!(alice.token, "bob", "revoked identity task");

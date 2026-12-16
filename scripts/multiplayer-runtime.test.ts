@@ -3,7 +3,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
-import { createMultiplayerRuntime, sharedBroadcastRoot, liveTasksForContext } from "../src/lib/native/multiplayer-runtime";
+import { createMultiplayerRuntime, sharedBroadcastRoot } from "../src/lib/native/multiplayer-runtime";
 import { createMultiplayerInboxDelivery } from "../src/lib/native/multiplayer-inbox-delivery";
 import { createLocalStore } from "../src/lib/native/local-store";
 import { renderA2AConversation } from "../src/lib/native/inbox-core";
@@ -900,7 +900,7 @@ test("ending a peer inbox task preserves a running owner root until it ends", as
   try {
     const taskId = (await store.addTask({from:"you",to:"claude",goal:"coordinate",origin:"human_typed",idempotencyKey:"owner"})).task.id;
     const runtime = createMultiplayerRuntime({roster, lifecycleEvents:store.lifecycleEvents, getTask:store.getTask,
-      liveTasksForContext:(key,ended)=>liveTasksForContext(store.snapshot().tasks,key,ended),
+      contextTasks:()=>store.snapshot().tasks,
       delivery:createMultiplayerInboxDelivery({store,agents:roster.agents})});
     const first = runtime.sendFromHandle("claude","claude-code",{taskId,to:"codex",summary:"check",kind:"help-request",
       progressKind:"observation",progressFingerprint:"first"});
@@ -912,5 +912,47 @@ test("ending a peer inbox task preserves a running owner root until it ends", as
     await store.cancelTask(taskId,"end root");
     await new Promise(resolve=>setImmediate(resolve));
     assert.equal(runtime.snapshot().tasks[0]?.state,"completed");
+  } finally {store.close();rmSync(root,{recursive:true,force:true});}
+});
+
+test("T981 peer settlement keeps the owner request routable and completed retries never requeue", async () => {
+  const root=mkdtempSync(join(tmpdir(),"m9r-981-"));
+  const store=createLocalStore(root);
+  try {
+    const owner=async (to:string,session:string)=>{
+      const {task}=await store.addTask({from:"you",to,origin:"human_typed",goal:"coordinate",ownerRequestId:"pill-981",idempotencyKey:to});
+      await store.markDelivered([task.id],session);
+      return task.id;
+    };
+    const peer=(await store.issueIdentity("codex","codex","x1")).token;
+    const sender=(await store.issueIdentity("claude","claude-code","c1")).token;
+    const active=await owner("codex","x1"), taskId=await owner("claude","c1");
+    const runtime=createMultiplayerRuntime({roster,lifecycleEvents:store.lifecycleEvents,getTask:store.getTask,
+      contextTasks:()=>store.snapshot().tasks,
+      delivery:createMultiplayerInboxDelivery({store,agents:roster.agents,sessionIdOf:h=>h==="codex"?"x1":"c1"})});
+    const send=(token:string,to:string,replyToMessageId?:string)=>applyAgentMcpStoreMutation(store,
+      {action:"a2a",token,to,taskId,kind:"update",summary:"score "+to,progressKind:"observation",progressFingerprint:to,replyToMessageId},runtime);
+    const first=await send(sender,"codex");
+    const id=(first.body as {messageId:string}).messageId;
+    const inbox=(await settledDelivery(runtime,id)).taskId!;
+    const finish=async(token:string,id:string)=>{
+      assert.ok((await store.recordTaskResult(token,id,"done",{status:"completed",remainingWork:[]})).ok);
+      await new Promise(resolve=>setImmediate(resolve));
+    };
+    await finish(sender,taskId);
+    await store.markDelivered([inbox],"x1");
+    await finish(peer,inbox);
+    const reply=()=>send(peer,"claude",id);
+    const results=await Promise.all([reply(),reply()]);
+    assert.deepEqual(results.map(r=>r.status),[200,200],JSON.stringify(results[0].body));
+    const next=(await settledDelivery(runtime,(results[0].body as {messageId:string}).messageId)).taskId!;
+    assert.ok(next);
+    await store.markDelivered([next],"c1");
+    await finish(sender,next);
+    await finish(peer,active);
+    assert.equal(runtime.snapshot().tasks[0].state,"completed");
+    assert.equal((await reply()).status,200);
+    assert.equal((await send(peer,"claude")).status,409,"a closed context still rejects new work");
+    assert.equal(store.tasksFor("claude").filter(t=>t.a2a).length,1);
   } finally {store.close();rmSync(root,{recursive:true,force:true});}
 });

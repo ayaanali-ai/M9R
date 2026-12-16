@@ -118,10 +118,17 @@ function safeId(prefix: string, value: string): string {
   return `${prefix}-${createHash("sha256").update(value).digest("hex").slice(0, 24)}`;
 }
 
-export function liveTasksForContext(tasks: readonly Task[], key: string, ended: string) {
-  return tasks.filter(task => task.id !== ended && (task.id === key || task.a2a?.taskId === key)
+function ownerRoots(tasks: readonly Task[], key: string) {
+  const root = tasks.find(t => t.id === key);
+  if (!root?.ownerRequestId || root.from !== "you") return [];
+  return tasks.filter(t => t.from === "you" && t.origin === "human_typed" && t.ownerRequestId === root.ownerRequestId
+    && !t.retiredAt && (t.approval === "approved" || t.approval === "not_needed"));
+}
+
+function hasLiveTask(tasks: readonly Task[], key: string, ended: string, roots: readonly Task[]) {
+  return tasks.some(task => task.id !== ended && (task.id === key || task.a2a?.taskId === key || roots.includes(task))
     && !task.retiredAt && !task.resultSummary && !["completed","canceled","failed","paused"].includes(task.receipt?.state ?? "")
-    && !["done","failed"].includes(task.delivery?.state ?? "")).length;
+    && !["done","failed"].includes(task.delivery?.state ?? ""));
 }
 
 /** Resolve only an owner broadcast assigned to this exact provider session.
@@ -198,13 +205,13 @@ export function createMultiplayerRuntime(input: {
    * context key. A context is keyed by the a2a correlation taskId callers pass in (contextFor() is
    * always called with message.taskId, never the real store task id) -- for an a2a-delivered task
    * those two ids are different, so the lifecycle subscription above cannot assume they match. */
-  getTask?: (taskId: string) => { a2a?: { taskId?: string }; to?: string; deliveredSession?: string; retiredAt?: string; ownerWorkflowId?: string } | undefined;
+  getTask?: (taskId: string) => { a2a?: { taskId?: string }; to?: string; deliveredSession?: string; retiredAt?: string; ownerWorkflowId?: string; ownerRequestId?: string } | undefined;
   /** True once the owner workflow is settled/canceled or every one of its steps has ended. While false, one
    * step or peer message ending must NOT terminate the workflow's shared task context (audit #10). */
   workflowFinished?: (workflowId: string) => boolean;
   /** Live (not yet ended) store tasks correlated to one shared context. Without a workflow the context ends
    * only when the LAST of them ends, not when the first peer message does (audit #10). */
-  liveTasksForContext?: (contextKey: string, ended: string) => number;
+  contextTasks?: () => readonly Task[];
 }): MultiplayerRuntime {
   const now = input.now ?? Date.now;
   const roster = input.roster;
@@ -290,21 +297,26 @@ export function createMultiplayerRuntime(input: {
       for (const event of batch.events) {
         if (event.kind !== "task-ended") continue;
         const ended = input.getTask?.(event.taskId);
-        const contextKey = ended?.a2a?.taskId ?? event.taskId;
-        const context = contexts.get(contextKey);
-        if (!context) continue;
-        // Release only the ended task's own agent's writer claims.
-        const endedAgent = ended?.to ? byHandle.get(safeHandle(ended.to)) : undefined;
-        if (endedAgent) for (const [key, writer] of writers) {
-          if (writer.taskId === contextKey && writer.holder.agentId === endedAgent.agentId && writer.inFlightStarts.length === 0) writers.delete(key);
+        const key = ended?.a2a?.taskId ?? event.taskId;
+        if (!contexts.has(key) && !ended?.ownerRequestId) continue;
+        const tasks = ended?.ownerWorkflowId ? [] : input.contextTasks?.() ?? [];
+        const roots = ownerRoots(tasks,key);
+        for (const contextKey of new Set([key,...roots.map(t=>t.id)])) {
+          const context = contexts.get(contextKey);
+          if (!context || ["completed","canceled"].includes(context.snapshot().state)) continue;
+          // Release only the ended task's own agent's writer claims.
+          const endedAgent = ended?.to ? byHandle.get(safeHandle(ended.to)) : undefined;
+          if (contextKey === key && endedAgent) for (const [key, writer] of writers) {
+            if (writer.taskId === contextKey && writer.holder.agentId === endedAgent.agentId && writer.inFlightStarts.length === 0) writers.delete(key);
+          }
+          // The shared context ends with its workflow, or with its canonical root task when there is no workflow; one
+          // step or a peer message ending (or pausing) never kills the context the other steps still depend on.
+          if (ended?.ownerWorkflowId) {
+            if (!input.workflowFinished?.(ended.ownerWorkflowId)) continue;
+          } else if (hasLiveTask(tasks,contextKey,event.taskId,roots)) continue;
+          context.complete(now());
+          persistContext(contextKey, context);
         }
-        // The shared context ends with its workflow, or with its canonical root task when there is no workflow; one
-        // step or a peer message ending (or pausing) never kills the context the other steps still depend on.
-        if (ended?.ownerWorkflowId) {
-          if (!input.workflowFinished?.(ended.ownerWorkflowId)) continue;
-        } else if ((input.liveTasksForContext?.(contextKey,event.taskId) ?? 0) > 0) continue;
-        context.complete(now());
-        persistContext(contextKey, context);
       }
     },
   });
@@ -494,7 +506,10 @@ export function createMultiplayerRuntime(input: {
     const idempotencyKey = safeId("a2a", `${sender.agentId}:${retryIdentity}`);
     // Preserve the original parent on retries. Only chain direct messages from this sender to this peer.
     const own = identity && inputValue.taskId ? input.getTask?.(inputValue.taskId) : undefined;
-    const liveRoom = Boolean(sharedRoot || (identity && own?.to && !own.retiredAt
+    const sibling = identity && taskId && own?.deliveredSession !== identity.sessionId && input.contextTasks
+      && ownerRoots(input.contextTasks(),taskId).some(t => safeHandle(t.to) === safeHandle(identity.handle)
+        && t.deliveredSession === identity.sessionId && (!t.targetSession || t.targetSession === identity.sessionId));
+    const liveRoom = Boolean(sibling || sharedRoot || (identity && own?.to && !own.retiredAt
       && own.deliveredSession === identity.sessionId && safeHandle(own.to) === safeHandle(identity.handle)));
     const updates = (liveRoom || kind === "update") && !inputValue.replyToMessageId && taskId
       ? router.historyFor(recipient.agentId).filter(m => m.taskId === taskId && m.conversationId === conversationId
@@ -532,11 +547,11 @@ export function createMultiplayerRuntime(input: {
         return { ok: false, error: error instanceof Error ? error.message : "M9R could not restore the shared task state." };
       }
     }
-    if (contextStore && ["completed", "canceled"].includes(contextStore.snapshot().state) && kind !== "stop" && kind !== "supersede") {
-      return { ok: false, error: "This shared task is already terminal; start a new owner task instead of waking another provider turn." };
-    }
-    const result = router.send(parseA2AMessage(raw), { allowSharedRoot: liveRoom });
+    const replayOnly = !!contextStore && ["completed", "canceled"].includes(contextStore.snapshot().state)
+      && kind !== "stop" && kind !== "supersede";
+    const result = router.send(parseA2AMessage(raw), { allowSharedRoot: liveRoom, replayOnly });
     if (!result.ok) return result;
+    if (replayOnly) return {...result, delivery: deliveries.get(result.message.messageId) ?? {state:"already-present",created:false}};
     if (taskId && contextStore && !persistContext(taskId, contextStore)) return { ok: false, error: contextPersistenceError(taskId) };
     const receipt = enqueueForRecipient(result.message, liveRoom);
     return { ...result, delivery: receipt };

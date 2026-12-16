@@ -49,7 +49,7 @@ export interface MultiplayerA2ARouter {
   readonly runId: string;
   readonly roster: MultiplayerRoster;
   /** Validate and route one structured message without invoking a model. */
-  send(message: A2AMessage, options?: { allowSharedRoot?: boolean }): A2ARouteResult;
+  send(message: A2AMessage, options?: { allowSharedRoot?: boolean; replayOnly?: boolean }): A2ARouteResult;
   /** Subscribe to accepted, delivered, duplicate, and expiry events. */
   subscribe(listener: (event: A2ARouterEvent) => void): () => void;
   /** Read recent accepted messages for a recipient without polling a provider. */
@@ -265,6 +265,7 @@ export function createMultiplayerA2ARouter(
         emit({ kind: "message-duplicate", message: existingByKey.message, at: now() });
         return { ok: true, duplicate: true, message: existingByKey.message, recipientAgentIds: recipients };
       }
+      if (sendOptions?.replayOnly) return resultError("This shared task is already terminal; start a new owner task instead of waking another provider turn.");
       if (message.conversationId) {
         const conversationMessages = [...references.values()].filter((reference) => reference.conversationId === message.conversationId).length;
         if (conversationMessages >= MAX_A2A_CONVERSATION_MESSAGES) {

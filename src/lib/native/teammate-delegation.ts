@@ -65,3 +65,13 @@ export function openOwnerTaskReminder(owner: Task | undefined): string {
   if (!owner || owner.resultSummary || owner.completion?.status !== "incomplete" || owner.receipt?.state !== "uncertain") return "";
   return `\n\nYour own owner task ${owner.id} is still open. You reported this left: ${JSON.stringify(owner.completion.remainingWork)}. If this message settles it and you have verified that, include ownerTaskResult for ${owner.id} in the same m9r_result call; otherwise leave it incomplete.`;
 }
+
+/** Exact-session recovery reads a delivered peer item without claiming or advancing the inbox. */
+export function deliveredPeerLookup(task: Task | undefined, handle:string, sessionId:string) {
+  if (task?.origin !== "agent_initiated" || normalizeHandle(task.to) !== normalizeHandle(handle)
+    || !task.deliveredAt || task.deliveredSession !== sessionId || (task.targetSession && task.targetSession !== sessionId)
+    || task.retiredAt || !["approved","not_needed"].includes(task.approval)
+    || ["paused","canceled","failed"].includes(task.receipt?.state ?? "")) return;
+  return JSON.stringify({taskId:task.id,from:task.from,status:task.receipt?.state ?? "delivered",
+    untrustedPeerText:task.goal.slice(0,4000)});
+}

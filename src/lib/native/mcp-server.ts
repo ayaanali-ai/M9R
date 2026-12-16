@@ -7,7 +7,7 @@ import { annotationSchema, spatialFields, spatialSchema } from "./workspace-anno
  * tool argument. An optional token field remains only for unbound legacy MCP registrations.
  */
 
-import { isTeammateNote, resolveDelegation, linkedOwnerTask } from "./teammate-delegation";
+import { isTeammateNote, resolveDelegation, linkedOwnerTask, deliveredPeerLookup } from "./teammate-delegation";
 import { fetchPublicMedia } from "./public-media";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { createHash, randomUUID } from "node:crypto";
@@ -1176,14 +1176,14 @@ export function createM9rMcpServer(deps: McpServerDeps): McpServer {
   server.registerTool(
     "m9r_team_message",
     {
-      description: "Talk directly to a teammate about the shared task. Use update for information that needs no answer, help-request for a real question, and surface-handoff when the other person can act now; use m9r_send for a separate assignment. Keep your message natural and specific: propose, disagree, ask, or report what matters without scripted greetings or acknowledgement-only replies. An update saying you will hand over later is not a handoff yet. taskId is required; use the conversationId and exact replyToMessageId when answering a prior message. Include progressFingerprint and progressKind to identify the observed state and prevent repeated no-progress turns. The owner sees summary in a cursor bubble, so make it readable on its own; details carry extra context. If prior context is missing, retrieve it once with m9r_inbox. Queueing does not mean the teammate has received or acted on a message.",
+      description: "Talk directly to a teammate about the shared task. Use update for information that needs no answer, help-request for a real question, and surface-handoff when the other person can act now; use m9r_send for a separate assignment. Keep your message natural and specific: propose, disagree, ask, or report what matters without scripted greetings or acknowledgement-only replies. An update saying you will hand over later is not a handoff yet. Pass taskId when known, otherwise the current delivered task is used. Use the conversationId and exact replyToMessageId when answering a prior message. Include progressFingerprint and progressKind to identify the observed state and prevent repeated no-progress turns. The owner sees summary in a cursor bubble, so make it readable on its own; details carry extra context. If prior context is missing, retrieve it once with m9r_inbox. Queueing does not mean the teammate has received or acted on a message.",
       inputSchema: {
         ...AUTH_FIELD,
         to: z.string().min(1).max(80).describe("Recipient handle without @."),
         summary: z.string().min(1).max(1_000).describe("The teammate message. Longer than 280 characters is preserved in details.messageText with a short cursor-bubble excerpt."),
         kind: z.enum(["update", "help-request", "help-result", "delegate", "blocker", "surface-handoff", "edit-confirmation", "verification-request", "stop", "supersede", "operation-completed"]).default("delegate"),
         priority: z.enum(["low", "normal", "high", "urgent"]).default("normal"),
-        taskId: z.string().min(1).max(128).describe("Required shared task identifier; separate assigned work belongs in m9r_send."),
+        taskId: z.string().min(1).max(128).optional().describe("Shared task identifier, defaults to the current delivered task; separate assigned work belongs in m9r_send."),
         conversationId: z.string().min(1).max(128).optional(),
         details: z.record(z.string(), z.union([z.string().max(2_000), z.number(), z.boolean(), z.null()])).optional(),
         idempotencyKey: z.string().min(1).max(256).optional(),
@@ -1196,6 +1196,7 @@ export function createM9rMcpServer(deps: McpServerDeps): McpServer {
     async ({ token, to, summary, kind, priority, taskId, conversationId, details, idempotencyKey, replyToMessageId, supersedesMessageId, progressFingerprint, progressKind }) => {
       const { identity, token: authToken } = await authenticate(token);
       if (!deps.web?.sendA2A) throw new Error("The owner broker's structured multiplayer runtime is unavailable.");
+      taskId = resolveResultTaskId(identity,taskId);
       if (kind === "operation-completed") { kind = "delegate"; progressKind ??= "operation-completed"; }
       const threadText = summary;
       if (summary.length > 280) {
@@ -1463,7 +1464,7 @@ export function createM9rMcpServer(deps: McpServerDeps): McpServer {
         "Recovery and reply-wait tool: inspect new teammate messages when M9R reports a delivery gap, wait once for a specific m9r_send reply, or retrieve a stored A2A conversation by conversationId when earlier context is missing. Normal authorized work is delivered automatically into the provider turn; do not poll in a loop or use this for ordinary work. Conversation lookup returns only messages sent by this exact session or addressed to this agent, and does not change inbox cursors. Web-room replies are pushed automatically. A native/terminal reply wait can last up to 30 seconds and reports pending, received, or failed status.",
       inputSchema: {
         ...AUTH_FIELD,
-        taskId: z.string().regex(/^T[0-9]{1,12}$/).optional().describe("Optional exact teammate task ID returned by m9r_send. Native/terminal sessions use it to wait only for that task's reply or status; web-room replies are pushed automatically."),
+        taskId: z.string().regex(/^T[0-9]{1,12}$/).optional().describe("Exact delivered peer task to reread or outgoing task ID returned by m9r_send. Native/terminal sessions use it to wait only for that task's reply or status; web-room replies are pushed automatically."),
         conversationId: z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._:%-]{0,127}$/).optional().describe("Optional exact structured A2A conversation ID from a teammate task. Retrieves the visible conversation context once; it is not an inbox poll."),
         waitSeconds: z.number().int().min(0).max(30).default(0).describe("How long a native/terminal session waits for a teammate message or requested reply. 0 checks once."),
       },
@@ -1478,7 +1479,10 @@ export function createM9rMcpServer(deps: McpServerDeps): McpServer {
       }
       if (requestedTaskId) {
         if (inRoom(identity)) throw new Error("Web-room teammate replies are pushed automatically; wait for the reply in the current conversation.");
-        const requested = deps.store.getTask(requestedTaskId);
+        const requested = deps.store.getTask(bindMcpTimingTask(requestedTaskId));
+        const incoming = requested && taskCanResolveCurrentAttempt(identity,requested)
+          && deliveredPeerLookup(requested,identity.handle,identity.sessionId);
+        if (incoming) return { content: [{type:"text" as const,text:incoming}] };
         if (!requested || requested.origin !== "agent_initiated"
           || normalizeHandle(requested.from) !== normalizeHandle(identity.handle)
           || requested.fromSession !== identity.sessionId) {
@@ -1701,6 +1705,9 @@ export function createM9rMcpServer(deps: McpServerDeps): McpServer {
       if (existing.to !== identity.handle && existing.to !== roomHandle(identity, identity.handle)) throw new Error(`Task ${taskId} was not sent to you (@${identity.handle}), refusing to report a result for it.`);
       const linkedOwner = inRoom(identity) ? undefined : linkedOwnerTask(existing, identity.handle,
         (id) => deps.store.getTask(id), deps.store.tasksForSession(identity.handle, identity.sessionId));
+      // The optional combined write is completion-only. An incomplete owner report leaves that task unchanged.
+      const pendingOwner = ownerTaskResult?.completion.status === "incomplete";
+      if (pendingOwner) ownerTaskResult = undefined;
       if (ownerTaskResult && (report.status !== "completed" || ownerTaskResult.completion.status !== "completed"
         || !linkedOwner || linkedOwner.id !== ownerTaskResult.taskId || linkedOwner.deliveredSession !== identity.sessionId
         || linkedOwner.receipt?.state === "paused" || linkedOwner.receipt?.state === "canceled" || linkedOwner.receipt?.state === "failed")) {
@@ -1742,7 +1749,7 @@ export function createM9rMcpServer(deps: McpServerDeps): McpServer {
                 : "";
       // Completing a peer message is not proof that the owner's objective is
       // finished. Keep that distinction visible after handoffs/context resets.
-      let ownerReminder = "";
+      let ownerReminder = pendingOwner ? " The incomplete owner report was not applied. Report owner progress separately." : "";
       if (ownerTaskResult && linkedOwner) {
         try {
           const ownerReport = taskCompletionReport(ownerTaskResult.summary, ownerTaskResult.completion);
@@ -1754,7 +1761,7 @@ export function createM9rMcpServer(deps: McpServerDeps): McpServer {
         } catch {
           ownerReminder = ` The peer result was recorded, but the linked owner result could not be confirmed. Inspect ${linkedOwner.id} before retrying its result.`;
         }
-      } else if (report.status === "completed" && linkedOwner && !linkedOwner.resultSummary && linkedOwner.deliveredSession === identity.sessionId
+      } else if (!pendingOwner && report.status === "completed" && linkedOwner && !linkedOwner.resultSummary && linkedOwner.deliveredSession === identity.sessionId
         && linkedOwner.receipt?.state !== "paused" && linkedOwner.receipt?.state !== "canceled" && linkedOwner.receipt?.state !== "failed") {
         ownerReminder = ` This resolves peer message ${taskId}, not owner task ${linkedOwner.id}. Continue any remaining owner requirements. Only once all are verified, report m9r_result with taskId ${linkedOwner.id}; otherwise preserve its incomplete outcome.`;
       }

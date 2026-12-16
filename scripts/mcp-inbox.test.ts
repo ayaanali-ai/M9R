@@ -1415,6 +1415,12 @@ test("team-message schema exposes informational updates without normalizing them
     await t.call("m9r_team_message", { ...args, progressFingerprint: undefined, progressKind: undefined });
     assert.equal(received?.progressKind, "observation");
     assert.ok(received?.progressFingerprint);
+    const root=(await t.store.addTask({from:"you",to:"claude",origin:"human_typed",goal:"coordinate",idempotencyKey:"peer-root"})).task;
+    await t.store.markDelivered([root.id],"c1");
+    const implicit={...args,taskId:undefined};
+    await t.call("m9r_team_message",implicit);
+    assert.equal(received?.taskId,root.id);
+    assert.ok(schema.safeParse(implicit).success);
   } finally { t.done(); }
 });
 
@@ -1836,4 +1842,29 @@ test("an agent finishing the last teammate message is told its own task from the
     assert.equal(t.store.getTask(mine.id)?.delivery?.state ?? "done", "done");
     assert.equal(t.store.getTask(unrelated.id)?.resultSummary, undefined, "another owner request is untouched");
   } finally { t.done(); }
+});
+
+test("T985 incoming inbox lookup and incomplete owner report preserve the peer result", async () => {
+  const t = await setup();
+  const lines:string[]=[];
+  try {
+    const server=createM9rMcpServer({store:t.store,logMcpCall:line=>lines.push(line)}) as unknown as ToolServer;
+    const owner=(await t.store.addTask({from:"you",to:"codex",origin:"human_typed",goal:"finish",ownerRequestId:"pill-one",idempotencyKey:"owner"})).task;
+    const other=(await t.store.addTask({from:"you",to:"claude",origin:"human_typed",goal:"check",ownerRequestId:"pill-one",idempotencyKey:"other"})).task;
+    await t.store.markDelivered([owner.id],"x1");
+    const peer=(await t.store.addTask({from:"claude",to:"codex",origin:"agent_initiated",goal:"verify the score",
+      fromSession:"c1",targetSession:"x1",parentTaskId:other.id,standingRuleApplies:true,idempotencyKey:"peer"})).task;
+    await t.store.markDelivered([peer.id],"x1");
+    const args={token:t.codex,taskId:peer.id};
+    const lookup=await server._registeredTools.m9r_inbox.handler({...args,waitSeconds:8}).catch((error:Error)=>error);
+    const report={...args,summary:"verified",completion:{status:"completed"},handledPeerTaskIds:[peer.id],
+      ownerTaskResult:{taskId:owner.id,summary:"waiting",completion:{status:"incomplete",remainingWork:["check score"]}}};
+    const result=await server._registeredTools.m9r_result.handler(report);
+    assert.ok(!(lookup instanceof Error));
+    assert.match(lookup.content[0].text,/verify the score/);
+    assert.match(result.content[0].text,/incomplete/);
+    assert.equal(t.store.getTask(peer.id)?.receipt?.state,"completed");
+    assert.equal(t.store.getTask(owner.id)?.resultSummary,undefined);
+    assert.equal(lines.filter(l=>l.includes("handler-error")).length,0);
+  } finally {t.done();}
 });

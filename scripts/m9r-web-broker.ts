@@ -37,7 +37,7 @@ import { createWebAuthority } from "@/lib/native/web-authority-core";
 import { createWebAuthorityStore } from "@/lib/native/web-authority-store";
 import { createMultiplayerDispatchFence } from "@/lib/native/multiplayer-dispatch-fence";
 import { createMultiplayerInboxDelivery } from "@/lib/native/multiplayer-inbox-delivery";
-import { createMultiplayerRuntime, sharedBroadcastRoot, liveTasksForContext } from "@/lib/native/multiplayer-runtime";
+import { createMultiplayerRuntime, sharedBroadcastRoot } from "@/lib/native/multiplayer-runtime";
 import { ownerWorkflowSteps } from "@/lib/native/owner-workflow";
 import { createOwnerWorkflowSynthesis } from "@/lib/native/owner-workflow-synthesis";
 import type { MultiplayerRoster } from "@/lib/native/multiplayer-contract";
@@ -204,7 +204,7 @@ async function main(): Promise<void> {
     priorMessages: priorA2AMessages,
     lifecycleEvents: store.lifecycleEvents,
     getTask: store.getTask,
-    liveTasksForContext: (key, ended) => liveTasksForContext(store.snapshot().tasks, key, ended),
+    contextTasks: () => store.snapshot().tasks,
     workflowFinished: (workflowId) => {
       const workflow = store.listOwnerWorkflows(projectRoot, "open").find((item) => item.id === workflowId);
       if (!workflow) return true; // settled or compacted

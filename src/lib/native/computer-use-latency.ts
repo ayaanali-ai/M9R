@@ -3,7 +3,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { monitorEventLoopDelay } from "node:perf_hooks";
 import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
 import type { ComputerUseTelemetry } from "./computer-use-contract";
-import type { StageTimingEvent } from "./inbox-core";
+import { redactSecrets, type StageTimingEvent } from "./inbox-core";
 
 const revisionPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const taskPattern = /^T[0-9]{1,12}$/;
@@ -17,6 +17,7 @@ interface McpCallTrace {
   multipleTasks?: boolean;
   firstBrokerRequestAt?: string;
   lastBrokerResponseAt?: string;
+  brokerStatus?: number;
   refusalCode?: string;
   issuingCallId?: string;
   supersedingCallId?: string;
@@ -51,9 +52,12 @@ export function markMcpBrokerRequest(): void {
   if (trace) trace.firstBrokerRequestAt ??= stamp();
 }
 
-export function markMcpBrokerResponse(): void {
+export function markMcpBrokerResponse(status?: number): void {
   const trace = mcpCalls.getStore();
-  if (trace) trace.lastBrokerResponseAt = stamp();
+  if (trace) {
+    trace.lastBrokerResponseAt = stamp();
+    trace.brokerStatus = status && status >= 400 && status < 600 ? status : undefined;
+  }
 }
 
 export function recordMcpRefusal(code: string, issuingCallId?: string, supersedingCallId?: string): void {
@@ -80,7 +84,25 @@ export function phaseSplit(receivedAt: string, firstRequestAt?: string, lastResp
   return { preBrokerMs: Math.max(0, first - received), brokerMs: Math.max(0, last - first), postBrokerMs: Math.max(0, ended - last) };
 }
 
-/** Records only numeric sizes, validated identifiers, and fixed classification metadata. */
+function diagnostic(cause: unknown, result: CallToolResult | undefined, input: ReturnType<typeof fields>) {
+  const value = fields(result?.structuredContent);
+  const failure = cause ?? fields(value?.result)?.error ?? value?.error;
+  const detail = fields(failure);
+  const fallback = result ? "tool-error" : "handler-error";
+  const code = detail?.code ?? value?.errorCode ?? value?.code ?? mcpCalls.getStore()?.brokerStatus ?? detail?.name;
+  const message = detail?.message ?? (typeof failure === "string" ? failure : undefined)
+    ?? value?.errorMessage ?? value?.message ?? result?.content.find(b => b.type === "text")?.text;
+  const sanitize = (s: string) => redactSecrets(s.replace(/\bBearer\s+\S+/gi,"Bearer [redacted]")
+    .replace(/(["']?(?:token|password|secret|api[_-]?key|authorization)["']?\s*[:=]\s*)("[^"]*"|'[^']*'|[^\s,;]+)/gi,"$1[redacted]")
+    .replace(/[\u0000-\u001f\u007f]/g," "));
+  let text = typeof message === "string" ? message : fallback;
+  if (typeof input?.token === "string" && input.token) text = text.replaceAll(input.token,"[redacted]");
+  return {
+    errorCode: typeof code === "number" && Number.isFinite(code) ? code
+      : typeof code === "string" && /^[\w.:-]{1,80}$/.test(code) && code !== input?.token ? sanitize(code) : fallback,
+    errorMessage: sanitize(text).trim().slice(0,512) || fallback,
+  };
+}
 export async function traceMcpCall(tool: string, args: unknown, run: () => Promise<CallToolResult>,
   log?: (line: string) => void): Promise<CallToolResult> {
   const callId = `mcp-${randomUUID()}`;
@@ -94,9 +116,13 @@ export async function traceMcpCall(tool: string, args: unknown, run: () => Promi
   const targetMode = typeof input?.mode === "string" && ["background", "owner-preview"].includes(input.mode) ? input.mode : undefined;
   return mcpCalls.run({ callId }, async () => {
     let result: CallToolResult | undefined;
+    let failure: unknown;
     try {
       result = await run();
       return result;
+    } catch (cause) {
+      failure = cause;
+      throw cause;
     } finally {
       try {
         const trace = mcpCalls.getStore()!;
@@ -124,6 +150,7 @@ export async function traceMcpCall(tool: string, args: unknown, run: () => Promi
           respondedAt: stamp(), durationMs: milliseconds(performance.now() - tick),
           ...phaseSplit(receivedAt, trace.firstBrokerRequestAt, trace.lastBrokerResponseAt),
           outcome: !result ? "handler-error" : result.isError ? refusalCode ? "refused" : "tool-error" : "ok",
+          ...(!result || (result.isError && !refusalCode) ? diagnostic(failure,result,input) : {}),
           refusalCode: refusalCode ?? null, responseTextBytes, imageBlocks, imageBase64Bytes,
           ...(result?.isError && actionKind ? { actionKind } : {}), ...(result?.isError && targetMode ? { requestedMode: targetMode } : {}),
           ...(result?.isError && errorText ? { errorFingerprint: errorFingerprint(errorText) } : {}),

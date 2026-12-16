@@ -918,7 +918,8 @@ export async function startWebBroker(options: WebBrokerServerOptions): Promise<{
           void Promise.resolve(options.onAgentTaskCreated?.(body.token, result.body.taskId)).catch(() => undefined);
         }
         return result;
-      }).then((result) => result.body);
+      }).then(result => request.callId && result.status >= 400
+        ? {...result.body, brokerStatus:result.status} : result.body);
       if (request.method === "POST" && request.path === ownerCursorPath) return handleAgentStage(request.path, request.body).then((result) => result.body);
       if (request.method === "POST" && agentStagePaths.has(request.path)) return callMonitor.run(request.callId, request.path, request.body,
         () => handleAgentStage(request.path, request.body).then((result) => result.body));

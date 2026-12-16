@@ -134,6 +134,8 @@ async function agentStoreRequest<T extends { ok: boolean; error?: string }>(inpu
     if (!result || typeof result !== "object" || typeof (result as { ok?: unknown }).ok !== "boolean") {
       return { ok: false, error: "The owner broker did not confirm this M9R state write before the timeout; it may already have been applied. Retry the same idempotent operation once rather than assuming it was lost." } as T;
     }
+    const status = (result as {brokerStatus?: unknown}).brokerStatus;
+    if (typeof status === "number") markMcpBrokerResponse(status);
     return result as T;
   } catch {
     return { ok: false, error: "The owner broker could not receive this M9R state write; no task was accepted." } as T;
@@ -190,7 +192,7 @@ async function taskStageRequest<T extends { ok: boolean; error?: string }>(input
   } catch {
     return { ok: false, error: `The local M9R web broker returned invalid JSON (HTTP ${response.status}).` } as T;
   } finally {
-    markMcpBrokerResponse();
+    markMcpBrokerResponse(response.status);
   }
   if (!result || typeof result !== "object" || typeof (result as { ok?: unknown }).ok !== "boolean") {
     return { ok: false, error: `The local M9R web broker returned an invalid stage response (HTTP ${response.status}).` } as T;
