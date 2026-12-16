@@ -568,6 +568,11 @@ fn packaged_caret_moves() { caret_selftest().unwrap(); }
 
 fn main() {
     #[cfg(windows)]
+    if std::env::args().nth(1).as_deref() == Some("--eyes-foreground") {
+        if has_agent_context(|name| std::env::var_os(name)) { std::process::exit(1); }
+        if let Err(e) = m9r_native_input_host::eyes::foreground::run() { eprintln!("{e}"); std::process::exit(1); }
+        return;
+    }
     if std::env::args().nth(1).as_deref() == Some("--eyes") {
         if has_agent_context(|name| std::env::var_os(name)) { std::process::exit(1); }
         if let Err(e) = m9r_native_input_host::eyes::run() { eprintln!("{e}"); std::process::exit(1); }

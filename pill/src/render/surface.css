@@ -3,7 +3,10 @@ body {margin:0; overflow:hidden; color:#faf9f5; font:12px "Segoe UI",sans-serif}
 main,canvas {display:block; width:100vw; height:100vh}
 main {position:relative; border-radius:12px; overflow:hidden; opacity:0}
 main.live,main.pending {opacity:1}
-main.live {background:#141416}
+html,body,main,canvas {background:transparent}
+main.desktop {border-radius:0;pointer-events:none}
+main.desktop :is(nav,footer,aside,output,.edge) {display:none}
+main:not(.live):not(.pending) {visibility:hidden}
 main:not(.live) footer {visibility:hidden}
 nav,footer,output,aside {position:absolute; background:#151518ec; box-shadow:0 3px 12px #0004; border:1px solid #ffffff16; border-radius:9px}
 nav,footer {display:flex; align-items:center; left:7px; right:7px; gap:5px; padding:4px}

@@ -49,3 +49,16 @@ test("contact sheet steps exact requested times in row order, releasing each fra
   assert.deepEqual(drawn, [[0,0,0],[.5,1,0],[1,2,0],[2,0,1],[3,1,1],[4,2,1]]);
   assert.deepEqual(closed,times);
 });
+test("desktop show, switch and hide leave saved slots intact",async()=>{
+  const root=await mkdtemp(join(tmpdir(),"render-layer-"));
+  const history:string[]=[];
+  const store=renderStore(root,async job=>({image:"data:image/jpeg;base64,QQ==",
+    commit:()=>history.push([job.session.sessionId,job.session.mode,job.control].join("/"))}));
+  try{
+    for(const sessionId of ["one","two"])await store.run({sessionId,mode:"desktop",slot:"scene",code:"demo"},"claude");
+    for(const [sessionId,control] of [["one","show"],["two","switch"],["two","hide"]])
+      await store.run({sessionId,control},"codex");
+    assert.deepEqual(history.slice(-3),["one/desktop/show","two/desktop/switch","two/desktop/hide"]);
+    assert.equal((await store.load("two")).scene,"demo");
+  }finally{await rm(root,{recursive:true,force:true});}
+});

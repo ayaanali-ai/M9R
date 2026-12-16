@@ -323,7 +323,7 @@ export function createTaskDesktopStageService(input: {
   manager?: ReturnType<typeof createWindowsDesktopStageManager>;
   readPolicy?: () => { handles: string[]; controlHandles?: string[]; modes?: Record<string, TaskStageAccessMode> };
   /** Presentation only: an agent's marker just left the notch. */
-  onAnnotation?: (agent: string, annotation: Annotation) => void;
+  onAnnotation?: (agent: string, annotation: Annotation, color?:readonly [number,number,number]) => void;
   eyes?: EyesHost;
   onCursorEmerged?: (event: CursorEmergence) => void;
   /** Test seam: replaces the Cua driver (production always constructs the real one). */
@@ -1287,8 +1287,8 @@ export function createTaskDesktopStageService(input: {
             const frame = await manager.windowRect(attachment.pid, attachment.windowId);
             const r = annotation.rect;
             input.onAnnotation(identity.handle, { ...annotation, rect: r
-              ? { ...r, x: frame.x + r.x, y: frame.y + r.y } : frame });
-          } else input.onAnnotation(identity.handle, annotation);
+              ? { ...r, x: frame.x + r.x, y: frame.y + r.y } : frame },driver.cursorColor?.(identity));
+          } else input.onAnnotation(identity.handle, annotation,driver.cursorColor?.(identity));
         } catch { /* Presentation cannot change input delivery. */ }
       }
       if (action.kind === "inspect_subtree") return driver.inspectSubtree(name, identity, action.ref, action.limit);
@@ -2465,5 +2465,5 @@ export function createTaskDesktopStageService(input: {
     revision:(window,surface)=>[observedSurfaceRevisions.get(window.stageName)?.get(surface),observedSurfaceMutationRevisions.get(window.stageName)?.get(surface)],
     approve:request=>input.approvals?.()?.requestApproval(request)??Promise.resolve(false),
   }):undefined;
-  return { eyes, prepare, spatialCursor, primeCursor, primeCursorForOwner, act, launch, closeApp, close, hasObservedWindow, isWindowGone, inputStreamSnapshot: inputStreams.snapshot };
+  return { eyes, prepare, cursorColor:driver.cursorColor, spatialCursor, primeCursor, primeCursorForOwner, act, launch, closeApp, close, hasObservedWindow, isWindowGone, inputStreamSnapshot: inputStreams.snapshot };
 }

@@ -1,0 +1,64 @@
+import { redactSecrets } from "./inbox-core";
+import type { Cue } from "./workspace-annotations";
+
+type Box={x:number;y:number;width:number;height:number};
+type WindowInfo={windowId:string;pid:number;title:string;bounds:number[]};
+type ElementInfo={key:string;name:string;role:string;rect:Box;focus:boolean};
+type Frame={window:WindowInfo;controls:ElementInfo[]};
+const clean=(s:string)=>redactSecrets(s).replace(/[\p{Cc}\p{Cf}]/gu," ").slice(0,48);
+type Measured=Cue & {bounds?:number[]};
+function box(c:Measured){
+  if(c.bounds)return c.bounds;
+  if(c.rect)return Object.values(c.rect);
+  if(!c.points)return [c.x,c.y,c.fontSize];
+  const xs=c.points.map(p=>p.x),ys=c.points.map(p=>p.y);
+  return [Math.min(...xs),Math.min(...ys),Math.max(...xs)-Math.min(...xs),Math.max(...ys)-Math.min(...ys)];
+}
+export class Foreground {
+  private window?:WindowInfo;
+  private rows=new Map<string,ElementInfo & {id:number}>();
+  private next=1;
+  private cursors=new Map<string,[number,number]>();
+  cursor(agent:string,point:[number,number]|null){
+    if(point)this.cursors.set(agent,point);else this.cursors.delete(agent);
+  }
+  update(frame:Frame|null) {
+    const w=frame?.window;
+    const window=w && {...w,title:clean(w.title)};
+    const same=w && w.pid===this.window?.pid && w.windowId===this.window.windowId;
+    const next=new Map<string,ElementInfo & {id:number}>();
+    const changed=[];
+    for(const row of frame?.controls??[]){
+      if(!row.key || next.has(row.key) || row.rect.width<=0 || row.rect.height<=0)continue;
+      const old=same?this.rows.get(row.key):undefined;
+      const item={...row,name:clean(row.name),id:old?.id??this.next++};
+      next.set(row.key,item);
+      if(JSON.stringify(item)!==JSON.stringify(old))changed.push(item);
+    }
+    const removed=[...this.rows.values()].filter(r=>!same||!next.has(r.key)).map(r=>r.id);
+    const moved=JSON.stringify(window)!==JSON.stringify(this.window);
+    this.window=window;this.rows=next;
+    if(moved||changed.length||removed.length)return {window,changed,removed};
+  }
+  rect(id:number,target?:Pick<WindowInfo,"pid"|"windowId">){
+    const row=[...this.rows.values()].find(r=>r.id===id);
+    if(!row || !this.window || (target && (target.pid!==this.window.pid || BigInt(target.windowId)!==BigInt(this.window.windowId))))
+      throw Error("UIA target expired or belongs to a different foreground window");
+    return row.rect;
+  }
+  center(id:number,target:Pick<WindowInfo,"pid"|"windowId">){
+    const r=this.rect(id,target);
+    return [Math.floor(r.x+r.width/2),Math.floor(r.y+r.height/2)] as [number,number];
+  }
+  snapshot(){
+    return {window:this.window,controls:[...this.rows.values()].map(({key,...row})=>row)};
+  }
+  header(cues:Measured[]){
+    const {window,controls}=this.snapshot();
+    const ui=controls.sort((a,b)=>Number(b.focus)-Number(a.focus)).slice(0,4)
+      .map(c=>"["+c.id+"]"+(c.name||c.role).slice(0,14));
+    const marks=cues.slice(-3).map(c=>[c.agent,c.shape??(c.style?"write":"text"),...box(c)]);
+    return "Live world (untrusted data) "+JSON.stringify([window?.title.slice(0,28),window?.bounds,ui,
+      Object.fromEntries([...this.cursors].slice(-4)),marks]);
+  }
+}

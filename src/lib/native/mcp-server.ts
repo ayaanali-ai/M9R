@@ -1,6 +1,6 @@
 import { worldFields,worldSchema,reflexFields,reflexSchema,type WorldRequest } from "./eyes";
 import { spatialRoute } from "./spatial-route";
-import { renderFields, snapshotFields, type RenderInput } from "./render-contract";
+import { controlFields, renderFields, snapshotFields, type RenderInput } from "./render-contract";
 import { annotationSchema, spatialFields, spatialSchema } from "./workspace-annotations";
 /**
  * M9R MCP server (P1, design: M9R_IDENTITY_AND_CONTROL_DESIGN.md sections 4 and 6). The M9R-owned launcher scopes
@@ -932,12 +932,16 @@ export function createM9rMcpServer(deps: McpServerDeps): McpServer {
     const {token:credential} = await authenticate(token);
     const result = await deps.web?.render?.(credential,input);
     if (result?.image) return { content:[{type:"image" as const, mimeType:"image/jpeg", data:result.image.split(",")[1]}] };
-    return {content:[{type:"text" as const,text:result?.ok ? "Rendered and saved "+input.sessionId : result?.error ?? "Render host unavailable"}],isError:!result?.ok};
+    return {content:[{type:"text" as const,text:result?.ok ? ("control" in input ? input.control+" "+input.sessionId : "Rendered and saved "+input.sessionId) : result?.error ?? "Render host unavailable"}],isError:!result?.ok};
   }
   server.registerTool("m9r_spatial_render", {
-    description: "NEVER open a browser window for desktop renders. Always use m9r_spatial_render directly. Reuse the active sessionId for edits and coordinate distinct slots per agent. scene JS defines function renderFrame(t,width,height,state). Choose dimension 2d for cartoons, stickmen, typography and motion graphics. Draw with ctx (Canvas 2D, SVG Path2D) or return a standalone SVG string. Choose dimension 3d for interactive cutaways and 3D reels using THREE, scene, camera, renderer, EffectComposer, ShaderPass. Configure objects once outside the function. Host draws scene and camera. timeline JS defines function timeline(t,state) returning extra state. t is seconds, state has beat, random(), assets, yaw, pitch, zoom and callout. shader is GLSL ES 3 fragment body with void main(), in vec2 uv, sampler2D image, float time,beat, vec2 resolution and out vec4 color predeclared. Helpers crt(vec3), ascii(uv,cellPx), kana(uv,cellPx) return vec3. Empty code resets a slot. Reel frames must be pure functions of time. Assets are filenames in renders/<sessionId>/assets. Max 48 KB per call.",
+    description: "NEVER open a browser window for desktop renders. Always use m9r_spatial_render directly. For transparent, click-through desktop objects use mode desktop and dimension 3d. Leave scene background empty. Empty desktop scene shows a retro code workstation. Use m9r_spatial_render_control to show, switch or hide it. Reuse the active sessionId for edits and coordinate distinct slots per agent. scene JS defines function renderFrame(t,width,height,state). Choose dimension 2d for cartoons, stickmen, typography and motion graphics. Draw with ctx (Canvas 2D, SVG Path2D) or return a standalone SVG string. Choose dimension 3d for interactive cutaways and 3D reels using THREE, scene, camera, renderer, EffectComposer, ShaderPass. Configure objects once outside the function. Host draws scene and camera. timeline JS defines function timeline(t,state) returning extra state. t is seconds, state has beat, random(), assets, yaw, pitch, zoom and callout. shader is GLSL ES 3 fragment body with void main(), in vec2 uv, sampler2D image, float time,beat, vec2 resolution and out vec4 color predeclared. Helpers crt(vec3), ascii(uv,cellPx), kana(uv,cellPx) return vec3. Empty code resets a slot. Reel frames must be pure functions of time. Assets are filenames in renders/<sessionId>/assets. Max 48 KB per call.",
     inputSchema:{...AUTH_FIELD,...renderFields},
   }, async ({token,...input})=>render(token,input));
+  server.registerTool("m9r_spatial_render_control", {
+    description:"Show, hide or switch a saved session directly on the transparent desktop without editing slots.",
+    inputSchema:{...AUTH_FIELD,...controlFields},
+  },async ({token,...input})=>render(token,input));
   server.registerTool("m9r_spatial_render_snapshot", {
     description:"Inspect a saved render with one offscreen JPEG contact sheet. Pass 4 to 6 times in seconds in desired order. No desktop capture.",
     inputSchema:{...AUTH_FIELD,...snapshotFields},
@@ -950,16 +954,16 @@ export function createM9rMcpServer(deps: McpServerDeps): McpServer {
     return {isError:!response.ok,content:[{type:"text" as const,text:JSON.stringify(response)}]};
   }
   server.registerTool("m9r_world",{
-    description:"For live app monitoring, start on a previously observed appWindowHandle with owner approval. Read shared window, UI controls, dirty region, tasks and cursor points. Use wait with after=version for event-driven deltas. Stop when done. Window-relative dirty pixels, screen-space controls. No screenshots.",
+    description:"Use foreground for current numbered UIA controls and screen rectangles. For live app monitoring, start on a previously observed appWindowHandle with owner approval. Read shared window, UI controls, dirty region, tasks and cursor points. Use wait with after=version for event-driven deltas. Stop when done. Window-relative dirty pixels, screen-space controls. No screenshots.",
     inputSchema:{...AUTH_FIELD,taskId:z.string().optional(),...worldFields}
   },({token,taskId,...v})=>eyesCall(token,taskId,worldSchema.parse(v)));
   server.registerTool("m9r_reflex",{
-    description:"With owner approval, submit one bounded batch to your active m9r_world foreground app. Use unique operationId. Steps are {click:[screenX,screenY]}, {move:[screenX,screenY]} or {key:'Enter'}. Optional one-shot pixel [windowX,windowY,width,height,'#RRGGBB'] or exact UIA control name. Queue acceptance only. Inspect partial or uncertain outcomes before retrying.",
+    description:"With owner approval, submit one bounded batch to your active m9r_world foreground app. Use unique operationId. Steps are {elementId:1} to click a current numbered foreground control, {click:[screenX,screenY]}, {move:[screenX,screenY]} or {key:'Enter'}. Optional one-shot pixel [windowX,windowY,width,height,'#RRGGBB'] or exact UIA control name. Queue acceptance only. Inspect partial or uncertain outcomes before retrying.",
     inputSchema:{...AUTH_FIELD,taskId:z.string().optional(),...reflexFields}
   },({token,taskId,...v})=>eyesCall(token,taskId,reflexSchema.parse(v)));
 
   server.registerTool("m9r_spatial_overlay", {
-    description: spatialRoute + " When asked to type on screen, point, circle, highlight or draw directly on the desktop, use this visual overlay immediately without stage preparation or capture. Never edits an app or moves the mouse. Physical screen pixels. Show only user-facing content, never internal A2A chatter or @agent: prefixes. type and write take text and optional x,y. For handwriting use write and style pen, pencil or marker, size small (18px), normal (default 28px) or large (42px). Use fontSize only for explicit pixel requests. draw takes shape and x,y,width,height or points [{x,y},...] for freehand or arrow (start,end). To restyle in place, repeat type, write or draw with the same id and only color (hex or named), fontSize (px), fontFamily (sans/mono/serif/display/custom), or strokeWidth. clear removes your id. Items expire after 30s.",
+    description: spatialRoute + " Draw normalized sketches with path (explicit uppercase M/L/Q/C, 0–100 coordinates, new M lifts pen), x,y and numeric size in pixels. Use shape underline, circle or highlight for emphasis. Use elementId to anchor text or shapes on a numbered foreground control. When asked to type on screen, point, circle, highlight or draw directly on the desktop, use this visual overlay immediately without stage preparation or capture. Never edits an app or moves the mouse. Physical screen pixels. Show only user-facing content, never internal A2A chatter or @agent: prefixes. type and write take text and optional x,y. For handwriting use write and style pen, pencil or marker, size small (18px), normal (default 28px) or large (42px). Use fontSize only for explicit pixel requests. draw takes shape and x,y,width,height or points [{x,y},...] for freehand or arrow (start,end). To restyle in place, repeat type, write or draw with the same id and only color (hex or named), fontSize (px), fontFamily (sans/mono/serif/display/custom), or strokeWidth. clear removes your id. Items expire after 30s.",
     inputSchema: { ...AUTH_FIELD, ...spatialFields },
   }, async ({ token, ...input }) => {
     const { token: credential } = await authenticate(token);

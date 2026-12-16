@@ -1,0 +1,130 @@
+//! Passive accessibility events only. No WGC, input or provider calls on this path.
+use super::*;
+use std::sync::{
+    atomic::{AtomicBool, Ordering},
+    OnceLock,
+};
+static RESCAN: AtomicBool = AtomicBool::new(true);
+use windows::Win32::UI::Accessibility::{SetWinEventHook, HWINEVENTHOOK};
+
+static WAKE: OnceLock<mpsc::SyncSender<()>> = OnceLock::new();
+unsafe extern "system" fn event(
+    _: HWINEVENTHOOK,
+    kind: u32,
+    hwnd: HWND,
+    object: i32,
+    _: i32,
+    _: u32,
+    _: u32,
+) {
+    if kind != EVENT_SYSTEM_FOREGROUND {
+        if hwnd.is_invalid()
+            || object == OBJID_CURSOR.0
+            || unsafe { GetAncestor(hwnd, GA_ROOT) } != unsafe { GetForegroundWindow() }
+        {
+            return;
+        }
+    }
+    if kind != EVENT_OBJECT_FOCUS {
+        RESCAN.store(true, Ordering::Release);
+    }
+    if let Some(tx) = WAKE.get() {
+        let _ = tx.try_send(());
+    }
+}
+
+fn focus_delta(last: &Value) -> Option<Value> {
+    let hwnd = unsafe { GetForegroundWindow() };
+    if last["window"]["windowId"] != (hwnd.0 as usize).to_string() {
+        return None;
+    }
+    let key = crate::shell_accessibility::focused_runtime_key()?;
+    let mut next = last.clone();
+    let rows = next["controls"].as_array_mut()?;
+    if !rows.iter().any(|r| r["key"] == key) {
+        return None;
+    }
+    for row in rows {
+        row["focus"] = json!(row["key"] == key);
+    }
+    Some(next)
+}
+
+fn snapshot() -> Value {
+    unsafe {
+        let hwnd = GetForegroundWindow();
+        let mut pid = 0;
+        let mut rect = RECT::default();
+        let mut affinity = 0;
+        if hwnd.is_invalid()
+            || GetWindowThreadProcessId(hwnd, Some(&mut pid)) == 0
+            || IsIconic(hwnd).as_bool()
+            || GetWindowRect(hwnd, &mut rect).is_err()
+            || (GetWindowDisplayAffinity(hwnd, &mut affinity).is_ok() && affinity != 0)
+        {
+            return Value::Null;
+        }
+        let mut title = [0u16; 128];
+        let n = GetWindowTextW(hwnd, &mut title);
+        let title = String::from_utf16_lossy(&title[..n as usize]);
+        let controls = super::controls(hwnd.0 as usize, true);
+        if GetForegroundWindow() != hwnd {
+            return Value::Null;
+        }
+        json!({"window":{"windowId":(hwnd.0 as usize).to_string(),"pid":pid,"title":title,
+          "bounds":[rect.left,rect.top,rect.right-rect.left,rect.bottom-rect.top]},"controls":controls})
+    }
+}
+
+pub fn run() -> Result<(), Box<dyn std::error::Error>> {
+    let (tx, rx) = mpsc::sync_channel(1);
+    WAKE.set(tx.clone())
+        .map_err(|_| "duplicate foreground watcher")?;
+    std::thread::spawn(|| {
+        let mut s = String::new();
+        let _ = std::io::stdin().read_line(&mut s);
+        std::process::exit(0)
+    });
+    std::thread::spawn(move || {
+        let mut last = None;
+        while rx.recv().is_ok() {
+            let next = if RESCAN.swap(false, Ordering::AcqRel) {
+                snapshot()
+            } else {
+                last.as_ref().and_then(focus_delta).unwrap_or_else(snapshot)
+            };
+            if last.as_ref() != Some(&next) {
+                println!("{}", next);
+                last = Some(next);
+            }
+            // A single queued refresh absorbs bursts. No timer wakes an idle watcher.
+            std::thread::sleep(Duration::from_millis(60));
+        }
+    });
+    unsafe {
+        for (lo, hi) in [
+            (EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_FOREGROUND),
+            (EVENT_OBJECT_DESTROY, EVENT_OBJECT_FOCUS),
+            (EVENT_OBJECT_STATECHANGE, EVENT_OBJECT_NAMECHANGE),
+        ] {
+            let hook = SetWinEventHook(
+                lo,
+                hi,
+                None,
+                Some(event),
+                0,
+                0,
+                WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS,
+            );
+            if hook.is_invalid() {
+                return Err("accessibility event subscription failed".into());
+            }
+        }
+        let _ = tx.try_send(());
+        let mut msg = MSG::default();
+        while GetMessageW(&mut msg, None, 0, 0).0 > 0 {
+            let _ = DispatchMessageW(&msg);
+        }
+    }
+    Ok(())
+}

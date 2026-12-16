@@ -82,6 +82,7 @@ export function createRenderHost(root: string) {
       const {id,image,error} = JSON.parse((await bytes(req,2000000)).toString());
       const row = queue.get(id);
       if (!row) return json(false);
+      if(row.job.control==="hide" && !error){row.done.resolve({image:"",commit:json});return;}
       if (typeof error === "string" || !/^data:image\/jpeg;base64,[a-zA-Z0-9+/=]+$/.test(image)) {
         row.done.reject(Error(String(error ?? "Invalid frame").slice(0,8000)));
         return json(false);

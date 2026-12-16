@@ -1432,10 +1432,13 @@ fn apply_screen_glow_window(app: &AppHandle, desired: &ScreenGlowSnapshot) -> Re
 }
 
 #[tauri::command]
-async fn spatial_cursor(window: tauri::WebviewWindow, id: String, x: i32, y: i32, start: bool) -> Result<(), String> {
+async fn spatial_cursor(window: tauri::WebviewWindow, id: String, x: i32, y: i32, start: bool, bounds: Option<[i32; 4]>) -> Result<(), String> {
     if window.label() != SCREEN_GLOW { return Err("Annotation surface only".into()); }
     let origin = window.inner_position().map_err(|e| e.to_string())?;
-    let body = serde_json::json!({"id":id, "x":origin.x.saturating_add(x), "y":origin.y.saturating_add(y), "start":start});
+    let mut body = serde_json::json!({"id":id, "x":origin.x.saturating_add(x), "y":origin.y.saturating_add(y), "start":start});
+    if let Some([x,y,w,h]) = bounds {
+        body["bounds"] = serde_json::json!([origin.x.saturating_add(x), origin.y.saturating_add(y), w,h]);
+    }
     // Presentation samples only use the resident owner pipe. Never launch a CLI per frame.
     tauri::async_runtime::spawn_blocking(move || {
         owner_pipe_request("/web/ui/spatial-cursor", body).map(|_| ()).map_err(|e| match e {
@@ -1936,6 +1939,7 @@ fn main() {
             overlay_diagnostics::record("startup", serde_json::Value::Null);
             let window = app.get_webview_window(PILL).expect("pill window");
             if let Some(surface) = app.get_webview_window("render") {
+                surface.set_background_color(Some(tauri::window::Color(0,0,0,0)))?;
                 surface.set_focusable(false)?;
                 surface.set_ignore_cursor_events(true)?;
                 surface.show()?;

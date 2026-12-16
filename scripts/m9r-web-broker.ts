@@ -121,6 +121,7 @@ async function main(): Promise<void> {
     return "";
   };
   const ui = createWebUiBridge({
+    elementRect: id => eyes.foreground.rect(id),
     ownerWorkMode: () => { try { return readOwnerWorkMode(root); } catch { return "working"; } },
     setOwnerWorkMode: (mode) => setOwnerWorkMode(root, mode),
     colorFor,
@@ -300,7 +301,9 @@ async function main(): Promise<void> {
   // The broker already autostarts at login; piggyback the desktop pill's launch onto that same moment
   // with canonical-path checks, durable launch diagnostics and bounded startup retries.
   const stopPillStartup = startDesktopOverlay(root);
+  eyes.follow();
   const providerSessions = createManagedProviderOwner({
+    worldHeader: () => eyes.foreground.header(ui.currentAnnotations()),
     agents: config.agents, storeRoot: root, repoRoot: projectRoot, brokerPort: broker.port,
     store, env: managedEnvironment, synthesizeOwnerWorkflow: workflowSynthesis, runtimeBuildFingerprint, verifiedRuntimeBuildId, onEvent: (event) => ui.onSessionEvent(event),
     onProviderStart: (line) => { process.stderr.write(`${line}\n`); },

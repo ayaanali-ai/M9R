@@ -1,7 +1,7 @@
 use std::sync::atomic::{AtomicU8, Ordering};
 use tauri::{AppHandle, Manager, WebviewWindow};
 
-// 0 closed, 1 passive reel, 2 explicitly interactive. Reuse the pill's pointer watcher.
+// 0 closed, 1 passive reel, 2 explicitly interactive, 3 transparent desktop. Reuse the pill's pointer watcher.
 static MODE: AtomicU8 = AtomicU8::new(0);
 static HOT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
@@ -20,7 +20,7 @@ pub async fn render_access(window: WebviewWindow) -> Result<String, String> {
 
 #[tauri::command]
 pub fn render_window(window: WebviewWindow, mode: u8, dock: Option<bool>) -> Result<(), String> {
-    if window.label() != "render" || mode > 2 {
+    if window.label() != "render" || mode > 3 {
         return Err("Invalid surface".into());
     }
     let err = |e: tauri::Error| e.to_string();
@@ -38,7 +38,14 @@ pub fn render_window(window: WebviewWindow, mode: u8, dock: Option<bool>) -> Res
             flags | (WS_EX_TRANSPARENT.0 | WS_EX_NOACTIVATE.0) as isize,
         );
     }
-    if let Some(docked) = dock {
+    if mode == 3 {
+        if MODE.load(Ordering::Acquire) != 3 {
+            if let Some(m) = window.primary_monitor().map_err(err)? {
+                window.set_position(*m.position()).map_err(err)?;
+                window.set_size(*m.size()).map_err(err)?;
+            }
+        }
+    } else if let Some(docked) = dock {
         if let Some(m) = window.primary_monitor().map_err(err)? {
             let scale = m.scale_factor();
             let w = (if docked { 364. } else { 640. } * scale) as u32;
@@ -136,7 +143,7 @@ pub fn changed(window: &WebviewWindow) {
 
 pub fn pointer(app: &AppHandle, x: f64, y: f64) {
     let mode = MODE.load(Ordering::Acquire);
-    if mode == 0 {
+    if mode == 0 || mode == 3 {
         return;
     }
     let Some(w) = app.get_webview_window("render") else {

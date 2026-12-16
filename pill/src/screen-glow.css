@@ -10,15 +10,18 @@
   gap: 9px;
   max-width: min(430px, 92vw);
   color: white;
-  text-shadow: 0 0 2px #000, 0 1px 3px #000, 0 0 5px #0009;
+  --halo: #000;
+
+  text-shadow: 0 0 1px var(--halo), 0 0 3px var(--halo), 0 1px 5px #0007;
   font: 500 14px/1.35 "Segoe UI Variable Text", "Segoe UI", sans-serif;
   letter-spacing: -.12px;
 }
-.cue img { width: 16px; height: 16px; margin-top: 2px; flex: none; }
+@supports (color: contrast-color(red)) { .cue { --halo: contrast-color(currentColor); } }
+.cue img { width: .78em; height: .78em; margin-top: .27em; flex: none; }
 .cue img { filter: drop-shadow(0 0 2px #000); }
 .cue img.mono { filter: brightness(0) invert(1) drop-shadow(0 0 2px #000); }
 .target-ring.circle { border-radius: 50%; }
-.target-ring.highlight { background: color-mix(in srgb, var(--ink, #6ce3d9) 20%, transparent); }
+.target-ring.highlight { background: color-mix(in srgb, var(--ink, #6ce3d9) 14%, transparent); }
 .stroke { position: fixed; overflow: visible; fill: none; stroke: #6ce3d9; stroke-width: 3;
   stroke-linecap: round; stroke-linejoin: round; filter: drop-shadow(0 1px 2px #000); }
 .grip { position: absolute; top: -21px; left: 0; opacity: 0; white-space: nowrap;

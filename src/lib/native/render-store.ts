@@ -2,7 +2,7 @@ import { mkdir, readFile, readdir, rename, rm, writeFile } from "node:fs/promise
 import { join } from "node:path";
 import { randomUUID } from "node:crypto";
 import { z } from "zod";
-import { renderFields, update, shot, type Session, type Job, type RenderInput } from "./render-contract";
+import { renderFields, update, shot, control, type Session, type Job, type RenderInput } from "./render-contract";
 const sessionId=renderFields.sessionId;
 export type Preview = { image: string; commit: (ok: boolean) => void };
 
@@ -25,6 +25,12 @@ export function renderStore(root: string, preview: (job: Job) => Promise<Preview
   const pending = new Map<string, Promise<unknown>>();
   async function apply(v: RenderInput, agent: string) {
     const id = v.sessionId;
+    if ("control" in v) {
+      const saved=await load(id);
+      const job=await preview({session:{...saved,mode:"desktop"},control:v.control});
+      job.commit(true);
+      return "";
+    }
     if ("times" in v) {
       const p = await preview({session:await load(id), times:v.times});
       p.commit(false);
@@ -33,7 +39,7 @@ export function renderStore(root: string, preview: (job: Job) => Promise<Preview
     const {slot,code,...options} = v;
     const base: Session = await load(id).catch(error => {
       if (error.code !== "ENOENT") throw error;
-      return { sessionId:id, scene:"", shader:"", timeline:"", mode:"reel" as const, duration:6, bpm:120,
+      return { sessionId:id, scene:"", shader:"", timeline:"", mode:v.dimension==="3d" ? "desktop" as const : "reel" as const, duration:6, bpm:120,
         seed:1, authors:{}, updated:0, thumbnail:"" };
     });
     const session = { ...base, ...options, [slot]:code, updated:Date.now(), authors:{...base.authors,[slot]:agent} };
@@ -54,7 +60,7 @@ export function renderStore(root: string, preview: (job: Job) => Promise<Preview
     return "";
   }
   async function run(input: unknown, agent: string) {
-    const v = z.union([update,shot]).parse(input);
+    const v = z.union([update,shot,control]).parse(input);
     const id = v.sessionId;
     const next = (pending.get(id) ?? Promise.resolve()).catch(()=>undefined).then(()=>apply(v,agent));
     pending.set(id,next);

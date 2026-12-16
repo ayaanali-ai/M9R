@@ -4,6 +4,11 @@ Read this at the start of every session; update it before ending every session.
 
 ## Current state
 
+- 2026-12-16 — Stages 1–3 approved for release-20261216-eyes-sketch-3d on main from 8fa6b6a0. Rollback release-20261216-native-cursors at cce74e7b. Check .workcache/eyes-release.json for local release verification. Local report in .workcache/four-stage-report.md.
+- Eyes previously required an attached window (eyes.rs:207) and turn assembly lacked live context (managed-provider-owner.ts:958). WinEvent foreground cache, stable IDs, target checks and compact headers now cover owner and peer turns. Foreground reorder and missing-header regressions failed first. Eyes/owner 42 passed, native 867 passed.
+- Fixed rigid cadence (cue-writer.ts:8), palette drift and missing normalized paths. Sketch grammar and native caret checks failed first. Deferred peer eligibility after creation missed a wake (task-lifecycle-events.ts:80). Added a committed transition event after reproducing the 140 ms deadline failure. Annotation suite 265 passed, lifecycle/owner 43 passed, native 867 passed.
+- Desktop mode fixes opaque renderer (worker.ts:42), black CSS and retained pixels. Control schema and alpha tests failed before the change. Render/broker 32 passed, native 868 passed. Both TS projects, both Rust checks and headless animation/alpha passed. Retro 1080p frame processing median 3.9 ms, p95 9.6 ms. Live WebView2 presentation and native focus event acceptance remain separate from package verification.
+
 - Stage 0 — main adopts the native-cursors trunk at cce74e7b (backup-pre-merge-20261216). Existing installation verified HTTP 200 and 183 hashes. origin/main dfc9c09c includes squash 2547a00e identical to 8f1e5918, then two patch-equivalent commits. git merge-tree --merge-base=8f1e5918 yielded exactly the release tree. Preserve both parents and use main for future builds.
 
 - Native-only spatial cursors — release-20261216-native-cursors authorized for local installation. Rollback release-20261216-cursor-polish remains 807a6ee1. See .workcache/native-cursors-release.json for local verification when available. 13 files +177/-124 including this entry.

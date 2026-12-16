@@ -1,17 +1,16 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import type { Cue } from "../../src/lib/native/workspace-annotations";
-import { arrivalMs, followStroke, handwriting, type StrokePoint } from "./handwriting";
+import { arrivalMs, followStroke, handwriting, sketch, type StrokePoint } from "./handwriting";
 import { createCueWriter } from "./cue-writer";
 import { agentMark } from "./agent-mark";
 
-import { stablePresenceColor } from "./core/presence";
-import { PROVIDER_COLORS, type Provider } from "./core/state";
+
 
 // One outstanding owner-pipe call per animation. Collapse intermediate samples under backpressure.
 function nativeTrack(id:string) {
   let busy = false, first = true, done = false;
-  let last: {x:number;y:number} | undefined;
+  let last: {x:number;y:number;lift:boolean} | undefined;
   let pending: typeof last;
   async function flush() {
     busy = true;
@@ -20,18 +19,20 @@ function nativeTrack(id:string) {
         const point = pending;
         pending = undefined;
         try {
-          await invoke("spatial_cursor", {id, ...point, start:first});
+          const box = first ? document.querySelector<HTMLElement>('[data-item="'+CSS.escape(id)+'"]')?.getBoundingClientRect() : undefined;
+          const bounds = box && [box.x,box.y,box.width,box.height].map(n=>Math.round(n*devicePixelRatio));
+          await invoke("spatial_cursor", {id, x:point.x,y:point.y, start:first || point.lift, bounds});
           first = false;
         } catch { /* A retired cue or disconnected broker must not interrupt the drawing. */ }
       }
     } finally { busy = false; }
   }
-  return (left:number, top:number, finished:boolean) => {
+  return (left:number, top:number, finished:boolean,lift=false) => {
     if (done) return;
     done = finished;
     const x = Math.round(left * devicePixelRatio), y = Math.round(top * devicePixelRatio);
     if (last?.x === x && last.y === y) return;
-    last = pending = {x,y};
+    last = pending = {x,y,lift:lift || !!pending?.lift};
     if (!busy) void flush().catch(()=>undefined);
   };
 }
@@ -136,14 +137,20 @@ export async function startAnnotations() {
           const ns="http://www.w3.org/2000/svg";
           const svg=document.createElementNS(ns,"svg");
           svg.style.cssText="width:100%;height:100%;fill:none";
-          const outline=document.createElementNS(ns,c.shape==="circle"?"ellipse":"rect");
-          for(const attr of c.shape==="circle"?["cx","cy","rx","ry"]:["width","height"])
-            outline.setAttribute(attr,c.shape==="circle"?"50%":"100%");
-          outline.style.stroke=c.color??"#6ce3d9";
-          outline.style.strokeWidth=String((c.strokeWidth??2)/scale);
           ring.style.outline=ring.style.boxShadow="none";
           ring.append(svg);
+          const ink=c.color??"#6ce3d9";
+          const path=c.path ?? (c.shape==="circle" ? "M51 2 C16 0 0 22 2 53 C4 88 28 99 52 98 C87 97 99 78 98 47 C97 13 73 1 45 2" :
+            c.shape==="underline" ? "M0 92 Q47 82 100 94" : undefined);
+          if(path) sketch(svg,path,(c.strokeWidth??3)*100/Math.max(1,r.width),ink,now-c.startedAt,report);
+          else {
+          const outline=document.createElementNS(ns,"rect");
+          for(const attr of ["width","height"]) outline.setAttribute(attr,"100%");
+          outline.setAttribute("rx","6");
+          outline.style.stroke=c.color??"#6ce3d9";
+          outline.style.strokeWidth=String((c.strokeWidth??2)/scale);
           reveal(svg,outline,c,report);
+          }
         }
         if (c.text) layer.append(ring); else mount(ring, c.id);
       }
@@ -177,8 +184,8 @@ export async function startAnnotations() {
         const caret = document.createElement("span");
         caret.className = "cue-caret";
         el.replaceChildren(node, caret);
-        const name = c.agent.toLowerCase().replace(/^agent-/, "").replace("open-code", "opencode").replace(/-code$/, "");
-        caret.style.background = Object.hasOwn(PROVIDER_COLORS,name) ? PROVIDER_COLORS[name as Provider] : stablePresenceColor(c.agent);
+        if(c.cursorColor)caret.style.background = "rgb("+c.cursorColor.join(",")+")";
+        else caret.hidden=true;
         lines.push({ id: c.id, node, caret, report, text, expiresAt: c.expiresAt });
       }
       const left = clamp(r || c.x !== undefined ? x : x - w / 2, innerWidth - w);

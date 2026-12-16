@@ -19,6 +19,7 @@ export function eyesDispatch(deps:{
   const v=worldSchema.or(reflexSchema).parse(raw);
   const {identity,task}=deps.authorize(token,id);
   const {host,fence}=deps;
+  if("action" in v && v.action==="foreground")return {ok:true,...host.foreground.snapshot()};
   if("action" in v && v.action!=="start"){
     const session=host.session(task);
     if(v.action==="stop"){
@@ -33,17 +34,28 @@ export function eyesDispatch(deps:{
   const session=start?undefined:host.session(task);
   if(session && session.owner!==id)throw Error("Only the originating task may send window input");
   const app=start?v.appWindowHandle:session!.app;
-  const window=app && deps.attachment(app,identity);
+  const window=app ? deps.attachment(app,identity) : undefined;
   if(!window || (session && session.target!==window))throw Error("Attach and observe the exact application first");
+  if(!app)throw Error('Missing app handle');
   const target=desktopWindowMutationTarget(window);
   const [revision,epoch]=deps.revision(window,target.surfaceId);
   if(revision===undefined || epoch===undefined)throw Error("Observe this app window before capture or input");
-  const step=start?"Share live window changes and UI controls with this task’s agents":"Send targeted input "+JSON.stringify(v);
+  function resolveSteps(){
+    if("action" in v)return [];
+    return v.steps.map(s=>{
+      if(!("elementId" in s))return s;
+      if(v.pixel || v.control)throw Error("Reobserve UIA before immediate input. Delayed triggers require explicit points.");
+      return {click:host.foreground.center(s.elementId,window!)};
+    });
+  }
+  const steps=resolveSteps();
+  const step=start?"Share live window changes and UI controls with this task’s agents":"Send targeted input "+JSON.stringify({...v,steps});
   if(!await deps.approve({taskId:id,agent:identity.handle,provider:identity.provider,sessionId:identity.sessionId,
     action:start?"capture":"input",risk:"desktop",targetLabel:"Window "+window.windowId+" PID "+window.pid,step,timeoutMs:40000}))
     throw Error("Owner did not approve");
   const recheck=()=>{
     deps.authorize(token,id);
+    if(JSON.stringify(steps)!==JSON.stringify(resolveSteps()))throw Error("UIA target moved during approval");
     if(deps.attachment(app,identity)!==window)throw Error("Window binding changed");
   };
   recheck();
@@ -66,7 +78,7 @@ export function eyesDispatch(deps:{
       const tx=begun.transaction;
       try{
         recheck();
-        const reply=await session!.submit(v,id);
+        const reply=await session!.submit({...v,steps},id);
         if(reply.ok)await tx.commit({status:"applied"});
         else await tx.abort(String(reply.error),{status:"uncertain"});
         return reply;

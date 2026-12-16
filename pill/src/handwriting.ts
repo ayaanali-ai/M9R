@@ -74,7 +74,7 @@ export function handwriting(text:string, style:"pen"|"pencil"|"marker", size:num
 }
 
 export const arrivalMs = 220;
-export type StrokePoint = (x:number, y:number, done:boolean) => void;
+export type StrokePoint = (x:number, y:number, done:boolean,lift?:boolean) => void;
 
 // Sample the real eased path in viewport CSS pixels. Rendering belongs to the native host.
 export function followStroke(svg: SVGSVGElement, report: StrokePoint) {
@@ -96,6 +96,59 @@ export function followStroke(svg: SVGSVGElement, report: StrokePoint) {
     const done = anim.playState === "finished";
     report(screen.x, screen.y, done);
     if (!done) requestAnimationFrame(tick);
+  }
+  requestAnimationFrame(tick);
+}
+
+// Trace absolute curves once, then reveal short rounded pressure segments without
+// rebuilding the SVG or remeasuring the path on each frame.
+export function sketch(svg:SVGSVGElement,d:string,width:number,color:string,elapsed:number,report?:StrokePoint){
+  const parts=d.split("M").slice(1).map(data=>{
+    const path=document.createElementNS(ns,"path");
+    path.setAttribute("d","M"+data);
+    return {path,length:path.getTotalLength()};
+  });
+  const total=parts.reduce((sum,p)=>sum+p.length,0)||1;
+  const duration=Math.min(8500,Math.max(430,total*4));
+  const points:{x:number;y:number;at:number;lift:boolean;ink?:SVGPathElement}[]=[];
+  let time=0;
+  for (const {path,length} of parts){
+    const count=Math.min(220,Math.max(4,Math.ceil(length/1.5)));
+    for(let i=0;i<=count;i++){
+      const t=i/count;
+      const p=path.getPointAtLength(length*t);
+      const jitter=.32*Math.sin(t*Math.PI);
+      const x=p.x+jitter*Math.sin(length*t*.63),y=p.y+jitter*Math.cos(length*t*.42);
+      const prior=points.at(-1);
+      const ink=prior && i ? document.createElementNS(ns,"path") : undefined;
+      if(ink && prior){
+        ink.setAttribute("d",`M${prior.x} ${prior.y}L${x} ${y}`);
+        ink.style.strokeWidth=String(width*(.38+.62*Math.pow(Math.sin(Math.PI*(i-.5)/count),.32)));
+      }
+      points.push({x,y,at:time+duration*length/total*Math.acos(1-2*t)/Math.PI,lift:i===0,ink});
+    }
+    time+=duration*length/total+85;
+  }
+  svg.setAttribute("viewBox","0 0 100 100");
+  svg.setAttribute("preserveAspectRatio","none");
+  Object.assign(svg.style,{overflow:"visible",stroke:color,strokeLinecap:"round",strokeLinejoin:"round"});
+  let i=0;
+  const start=performance.now()-elapsed;
+  function tick(){
+    if(!svg.isConnected || !points.length)return;
+    const at=performance.now()-start;
+    let lift=false;
+    while(i<points.length && points[i].at<=at){
+      const p=points[i++];
+      if(p.ink)svg.append(p.ink);
+      lift ||= p.lift;
+    }
+    const p=points[Math.max(0,i-1)],matrix=svg.getScreenCTM();
+    if(matrix && report){
+      const screen=new DOMPoint(p.x,p.y).matrixTransform(matrix);
+      report(screen.x,screen.y,i===points.length,lift);
+    }
+    if(i<points.length)requestAnimationFrame(tick);
   }
   requestAnimationFrame(tick);
 }

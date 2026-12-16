@@ -83,7 +83,7 @@ test("each fresh owner work turn reasserts its task boundary on the same provide
   const store = createLocalStore(root);
   let gated: ReturnType<typeof gatedConnection> | undefined;
   const owner = createManagedProviderOwner({ agents: [{ handle: "codex", provider: "codex", folder: root }], storeRoot: root,
-    repoRoot: root, brokerPort: 0, store, env: {}, createConnection: (profile) => (gated = gatedConnection(profile)).connection });
+    repoRoot: root, brokerPort: 0, store, env: {}, worldHeader: () => "Live world [1] Save", createConnection: (profile) => (gated = gatedConnection(profile)).connection });
   try {
     assert.equal((await owner.deliver("codex", "Inspect the first document.")).ok, true);
     await waitForOwnerTurn(() => gated?.sent.length === 1);
@@ -95,6 +95,7 @@ test("each fresh owner work turn reasserts its task boundary on the same provide
     const [first, second] = gated!.sent;
     assert.equal(first?.generation, 1);
     assert.equal(second?.generation, 1, "the regression requires a reused provider process generation");
+    for (const turn of [first,second]) assert.match(turn?.prompt ?? "", /Live world \[1\] Save/);
     assert.match(first?.prompt ?? "", /M9R work-turn boundary for task T1/);
     assert.match(second?.prompt ?? "", /M9R work-turn boundary for task T2/);
     assert.match(second?.prompt ?? "", /The latest owner instruction below governs this turn/);
@@ -1071,7 +1072,12 @@ test("a fresh already-approved A2A candidate is bridged on the committed task-cr
       idempotencyKey: "fast-bridge-task",
     });
     assert.equal(task.approval, "approved", "this fixture must reproduce the exact already-approved shape");
-    await store.setDelivery(task.id, { state: "deferred" });
+    const events:string[]=[];
+    const detach=store.lifecycleEvents.subscribe({committed:batch=>{
+      for(const e of batch.events)if(e.taskId===task.id)events.push(e.kind);
+    }});
+    try { await store.setDelivery(task.id, { state: "deferred" }); } finally { detach(); }
+    assert.ok(events.includes("peer-deferred"),"newly eligible peer must wake the bridge without polling");
     while (!store.getTask(task.id)?.deliveredAt && Date.now() - startedAt < 500) await new Promise((resolve) => setImmediate(resolve));
     const elapsedMs = Date.now() - startedAt;
     assert.ok(store.getTask(task.id)?.deliveredAt, "the candidate was never delivered");

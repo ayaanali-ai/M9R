@@ -153,6 +153,7 @@ export interface WebBrokerServerOptions {
   /** Owner-hosted, task-authorized desktop preparation; absent means desktop access is unavailable. */
   taskStages?: { prepare(token: string, taskId: string, mode?: "background" | "owner-preview", options?: { bindForeground?: boolean }): Promise<unknown>; act?(token: string, taskId: string, action: unknown, mode?: "background" | "owner-preview", operationId?: string, expectedMutationRevision?: number, programDeadlineAt?: number, appWindowHandle?: string): Promise<unknown>;
     launch?(token: string, taskId: string, appId: string, mode?: "background" | "owner-preview", operationId?: string, options?: { selectExisting?: boolean; windowTitle?: string }): Promise<unknown>; closeApp?(token: string, taskId: string, mode?: "background" | "owner-preview", appWindowHandle?: string): Promise<unknown>;
+    cursorColor?(identity: Pick<VerifiedIdentity,"handle"|"sessionId">): readonly [number,number,number];
     spatialCursor?(identity: Pick<VerifiedIdentity,"handle"|"sessionId">, x:number, y:number, start:boolean): Promise<boolean>;
     primeCursor?(token: string, taskId: string): Promise<unknown>;
     hasObservedWindow?(identity: VerifiedIdentity, surfaceId: string): boolean;
@@ -673,11 +674,13 @@ export async function startWebBroker(options: WebBrokerServerOptions): Promise<{
       const keys = Object.keys(body);
       let message: unknown;
       if (request.path === "/web/ui/spatial-cursor") {
-        const {id,x,y,start} = body;
+        const {id,x,y,start,bounds} = body;
         const owner = typeof id === "string" && options.ui.spatialOwner(id);
-        if (!owner || !options.taskStages?.spatialCursor || keys.length !== 4 || typeof start !== "boolean"
+        if (!owner || !options.taskStages?.spatialCursor || keys.length !== (bounds === undefined ? 4 : 5) || typeof start !== "boolean"
           || typeof x !== "number" || typeof y !== "number" || !Number.isSafeInteger(x) || !Number.isSafeInteger(y)
           || Math.abs(x)>65536 || Math.abs(y)>65536) return ownerReply(false,{error:"Invalid or retired spatial cue"});
+        if(start && Array.isArray(bounds) && bounds.length===4 && bounds.every(n=>Number.isSafeInteger(n)&&Math.abs(n)<=65536))
+          options.ui.measureAnnotation(String(id),bounds as [number,number,number,number]);
         return ownerReply(await options.taskStages.spatialCursor(owner,x,y,start), {});
       }
       if (request.path === "/web/ui/dismiss") {
@@ -927,7 +930,9 @@ export async function startWebBroker(options: WebBrokerServerOptions): Promise<{
       }
       if (request.method === "POST" && request.path === "/web/mcp/store") return callMonitor.run(request.callId, request.path, request.body, async () => {
         if (!options.agentMcpStore) return { status: 503, diagnosticCode: "store-unavailable", body: { ok: false, error: "Owner-brokered M9R task state writes are unavailable." } };
-        const result = await applyAgentMcpStoreMutation(options.agentMcpStore, request.body, options.multiplayerRuntime, options.taskStages?.hasObservedWindow, options.ui?.spatial, renders?.run);
+        const result = await applyAgentMcpStoreMutation(options.agentMcpStore, request.body, options.multiplayerRuntime, options.taskStages?.hasObservedWindow,
+          (handle,overlay,sessionId)=>options.ui?.spatial(handle,overlay,sessionId,
+            sessionId && overlay.action!=="clear" ? options.taskStages?.cursorColor?.({handle,sessionId}) : undefined) ?? false, renders?.run);
         const body = request.body && typeof request.body === "object" ? request.body as Record<string, unknown> : undefined;
         if (result.body.ok && result.body.created === true && typeof result.body.taskId === "string"
           && body?.action === "send" && typeof body.token === "string") {

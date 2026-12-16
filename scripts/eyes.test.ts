@@ -48,7 +48,7 @@ test("owner pipe publishes peer cursor, isolates rooms, fences retries and stops
     console.log(JSON.stringify({window:{title:'fixture'}}));
     require('node:readline').createInterface({input:process.stdin}).on('line',line=>{
       const {id,pixel,steps}=JSON.parse(line);
-      console.log(JSON.stringify({id,ok:pixel[4]===255,sent:steps.length}));
+      console.log(JSON.stringify({id,ok:pixel ? pixel[4]===255 : steps[0].click.join(",")==="25,20",sent:steps.length}));
     })`],{windowsHide:true}));
   const target={pid:100,windowId:"100",stageName:"app",processGeneration:"test"};
   const fence=createMultiplayerDispatchFence({store});
@@ -85,7 +85,35 @@ test("owner pipe publishes peer cursor, isolates rooms, fences retries and stops
     const reflex=()=>call(a.token,a.id,{operationId:"test-001",pixel:[0,0,2,2,"#0000FF"],steps:[{click:[10,20]}],timeoutMs:500});
     const outcome=await reflex();assert.ok(outcome.ok,JSON.stringify(outcome));
     assert.equal((await reflex()).ok,false);
+    host.foreground.update({window:{...target,title:"Test",bounds:[0,0,200,100]},controls:[
+      {key:"button",name:"Save",role:"button",focus:true,rect:{x:5,y:10,width:40,height:20}}]});
+    const numeric=await call(a.token,a.id,{operationId:"uia1",timeoutMs:500,steps:[{elementId:1}]});
+    assert.ok(numeric.ok,JSON.stringify(numeric));
     await store.cancelTask(a.id,"stop fixture");
     assert.equal((await call(b.token,b.id,{action:"read"})).ok,false);
   } finally {host.close();await broker?.close();store.close();removeTestFixtureRoot(root);}
+});
+
+test("foreground numbering survives reorder, emits only changed controls and rejects retired IDs",async()=>{
+  const {Foreground}=await import("../src/lib/native/live-foreground");
+  const f=new Foreground();
+  const win={pid:5,windowId:"7",title:"Editor",bounds:[0,0,600,400]};
+  const save={key:"s",name:"Save",role:"button",rect:{x:5,y:10,width:40,height:20},focus:false};
+  const undo={...save,key:"u",name:"Undo"};
+  f.update({window:win,controls:[save,undo]});
+  assert.deepEqual(f.center(1,win),[25,20]);
+  const {workspaceAnnotations,spatialSchema}=await import("../src/lib/native/workspace-annotations");
+  const ui=workspaceAnnotations(Date.now,()=>{},s=>s,id=>f.rect(id));
+  ui.spatial("codex",spatialSchema.parse({action:"draw",shape:"highlight",elementId:1}));
+  assert.deepEqual(ui.current()[0].rect,save.rect);
+  ui.measure(ui.current()[0].id,[5,10,40,20]);
+  f.cursor("claude",[22,33]);
+  assert.match(f.header(ui.measured()),/claude.*22,33.*highlight.*5,10,40,20/);
+  assert.equal(f.update({window:win,controls:[undo,save]}),undefined);
+  const d=f.update({window:win,controls:[undo,{...save,focus:true}]});
+  assert.deepEqual(d?.changed.map(c=>c.id),[1]);
+  assert.match(f.header([]),/\[1\].*Save/);
+  assert.throws(()=>f.center(1,{...win,pid:6}));
+  f.update({window:{...win,pid:8},controls:[save]});
+  assert.throws(()=>f.center(1,win));
 });

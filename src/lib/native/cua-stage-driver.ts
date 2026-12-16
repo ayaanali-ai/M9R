@@ -1132,10 +1132,12 @@ export function createCuaStageDriver(deps: CuaStageDriverDependencies = {}) {
     const used = new Set(
       [...agentSessions.keys()].map((key) => cursorColorAssignments.get(key)).filter(Boolean),
     );
-    const color = CURSOR_COLOR_PALETTE.find((candidate) => !used.has(candidate)) ?? CURSOR_COLOR_PALETTE[0]!;
+    const reserved = new Set(cursorColorAssignments.values());
+    const color = CURSOR_COLOR_PALETTE.find(c=>!reserved.has(c)) ?? CURSOR_COLOR_PALETTE.find(c=>!used.has(c)) ?? CURSOR_COLOR_PALETTE[0]!;
     cursorColorAssignments.set(identityKey, color);
     return color;
   }
+  const cursorColor = (identity:CuaAgentCursorIdentity) => assignCursorColor(agentCursorDetails(identity).key);
   const cursorSessionNames = new Map<string, string>();
   const cursorOverlayPresentations = new Map<string, { id: string; label: string; color: readonly [number, number, number]; slot: number; emerged?: true }>();
   const cursorPresentationQueues = new Map<string, Promise<void>>();
@@ -4836,7 +4838,7 @@ async function driverInputAction(name: string, args: Record<string, unknown>, fa
   function cursorHostGeneration(): number {
     return cursorOverlayHost?.generation?.() ?? 0;
   }
-  return { capture, readStructure, inspectSubtree, readElementValue, readDesktopStructure, describeTarget, describeElementTarget, valueMutationRegion, observedValueMutationRegions, showAgentCursor, spatialCursor, cursorHostGeneration, cueKeyboardActivity, moveCursor, listWindows, listVisibleWindows, click, typeText, scroll, scrollDelta, scrollElement, drag,
+  return { capture, readStructure, inspectSubtree, readElementValue, readDesktopStructure, describeTarget, describeElementTarget, valueMutationRegion, observedValueMutationRegions, showAgentCursor, cursorColor, spatialCursor, cursorHostGeneration, cueKeyboardActivity, moveCursor, listWindows, listVisibleWindows, click, typeText, scroll, scrollDelta, scrollElement, drag,
     clickElement, replaceElement, enterElement, appendElement, windowFrame, snapWindow, windowState, focusWindow, systemControl, invokeMenu, clipboardRead, clipboardWrite,
     captureDesktop, describeDesktopTarget, moveDesktopCursor, clickDesktop, typeTextDesktop, scrollDesktop, scrollDeltaDesktop, dragDesktop,
     clickPoints, pressKey, pressKeys, hotkey, pressKeyDesktop, hotkeyDesktop, closeAgentCursor, shutdown,

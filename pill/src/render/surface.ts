@@ -11,7 +11,7 @@ const win=getCurrentWindow(), main=document.querySelector("main")!, canvas=docum
 const ctx=canvas.getContext("2d")!, note=document.querySelector("aside")!, output=document.querySelector("output")!;
 const button=(id:string)=>document.querySelector<HTMLButtonElement>("#"+id)!;
 type Stage=Awaited<ReturnType<typeof openStage>>;
-type Live={stage:Stage;session:Session;client:Client};
+type Live={stage:Stage;session:Session;client:Client;lastFrame?:number};
 let live:Live|undefined, docked=false, paused=false, elapsed=0, start=0, hide=0;
 const scrub=document.querySelector("input")!, label=document.querySelector("time")!, cost=document.querySelector("small")!;
 let lastCost=-Infinity;
@@ -39,12 +39,13 @@ function display(pic:Picture) {
   if(canvas.width!==bitmap.width||canvas.height!==bitmap.height) {
     canvas.width=bitmap.width;canvas.height=bitmap.height;
   }
+  ctx.globalCompositeOperation="copy";
   ctx.drawImage(bitmap,0,0);
   bitmap.close();
   note.textContent=pic.callout;
 }
 function surface(dock?:boolean) {
-  return invoke("render_window",{mode:live?(live.session.mode==="interactive"?2:1):0,dock});
+  return invoke("render_window",{mode:live?(live.session.mode==="desktop"?3:live.session.mode==="interactive"?2:1):0,dock});
 }
 function playing(play:boolean){
   if(!play) elapsed=time(); else start=performance.now()-elapsed*1000;
@@ -59,13 +60,19 @@ async function tick() {
   try {
     if(!paused||dirty) {
       dirty=false;
-      const width=Math.max(2,Math.min(1920,Math.round(innerWidth*devicePixelRatio)));
-      const height=Math.max(2,Math.min(1080,Math.round(innerHeight*devicePixelRatio)));
+      const scale=Math.min(devicePixelRatio,1920/innerWidth,1080/innerHeight);
+      const width=Math.max(2,Math.round(innerWidth*scale)), height=Math.max(2,Math.round(innerHeight*scale));
       const duration=current.session.duration??6, at=performance.now(), t=seek(time()%duration,duration);
+      const desktop=current.session.mode==="desktop";
+      if(desktop && current.lastFrame===t){
+        requestAnimationFrame(()=>void tick().catch(error));
+        return;
+      }
+      current.lastFrame=t;
       const pic=await current.stage.frame(t,width,height,controls);
       if(current===live) {
         display(pic);
-        if(!dirty) timeline(t,duration,performance.now()-at);
+        if(!desktop && !dirty) timeline(t,duration,performance.now()-at);
       } else pic.bitmap.close();
     }
   } catch(e) {
@@ -90,7 +97,12 @@ async function processJob(client:Client,job:Job & {id:string}) {
   const {session,id,times}=job;
   let candidate:Stage|undefined,first:Picture|undefined;
   try {
-    if(job.editing) {
+    if(job.control==="hide"){
+      if(live && live.session.sessionId!==session.sessionId)throw Error("Another session is visible");
+      if(await client.api<boolean>("result",JSON.stringify({id})))closeSurface();
+      return;
+    }
+    if(job.editing && session.mode!=="desktop") {
       slots(job);
       main.classList.add("pending");
     }
@@ -103,7 +115,10 @@ async function processJob(client:Client,job:Job & {id:string}) {
     if(times) {
       await contactSheet(times,async t=>(await stage.frame(t,w,h)).bitmap,(bitmap,x,y)=>paint.drawImage(bitmap,x*w,y*h));
     } else {
-      first=await stage.frame(0,960,540);
+      const desktop=session.mode==="desktop";
+      const w0=desktop?screen.width:960, h0=desktop?screen.height:540;
+      const scale=Math.min(devicePixelRatio,1920/w0,1080/h0);
+      first=await stage.frame(0,Math.round(w0*scale),Math.round(h0*scale));
       paint.drawImage(first.bitmap,0,0,w,h);
     }
     const image=thumb.toDataURL("image/jpeg",.85);
@@ -115,7 +130,8 @@ async function processJob(client:Client,job:Job & {id:string}) {
     elapsed=0;lastCost=-Infinity;playing(true);
     display(first);first=undefined;
     document.querySelector("strong")!.textContent=session.sessionId;
-    await surface(previous?undefined:docked);
+    main.classList.toggle("desktop",session.mode==="desktop");
+    await surface(previous && previous.session.mode!=="desktop"?undefined:docked);
     main.classList.add("live");
     void tick().catch(error);
     if(job.export) void exportCurrent().catch(error);
@@ -124,7 +140,7 @@ async function processJob(client:Client,job:Job & {id:string}) {
   } finally {
     candidate?.close();first?.bitmap.close();
     main.classList.remove("pending");
-    if(live) slots({session:live.session});
+    if(live && live.session.mode!=="desktop") slots({session:live.session});
   }
 }
 
@@ -139,10 +155,12 @@ button("folder").onclick=()=>{
 };
 button("play").onclick=()=>playing(paused);
 button("export").onclick=()=>void exportCurrent().catch(error);
-button("close").onclick=()=>{
-  live?.stage.close();live=undefined;main.classList.remove("live");
+function closeSurface(){
+  live?.stage.close();live=undefined;main.classList.remove("live","desktop");
+  canvas.width=canvas.height=1;
   void surface().catch(error);
-};
+}
+button("close").onclick=closeSurface;
 function dock(value:boolean){
   docked=value;button("dock").textContent=value?"Detach":"Dock";
   void surface(value).catch(error);

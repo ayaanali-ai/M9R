@@ -425,6 +425,7 @@ test("spatial overlays share an id across agents and draw and clear without a st
     },2000);
     for(const cue of cues) assert.equal((await point(cue.id,true))?.ok,true);
     assert.equal(new Set(markers.map(m=>m.id)).size,2);
+    cues.forEach((cue,i)=>assert.deepEqual(cue.cursorColor,markers[i].color));
     assert.deepEqual(markers.map(m=>[m.x,m.y]),[[222,333],[222,333]]);
     assert.deepEqual(cues.map(c => c.fontSize), [28,28]);
     await send(1, { action:"type", size:"large" });
@@ -455,6 +456,10 @@ test("spatial overlays share an id across agents and draw and clear without a st
     await send(1, {action:"text",text:"@codex: Welcome"});
     assert.equal(current().find(c=>c.agent==="codex")?.fontSize,28);
     assert.equal(current().find(c=>c.agent==="codex")?.text,"Welcome");
+    await send(0,{action:"draw",path:"M0 50 Q25 0 50 50 C65 90 80 40 100 50 M0 0 L100 100",x:120,y:130,size:240});
+    const art=current().find(c=>c.agent==="claude")!;
+    assert.equal(art.shape,"path");
+    assert.deepEqual(art.rect,{x:120,y:130,width:240,height:240});
     for (const shape of ["arrow", "freehand"]) {
       await send(0, { action: "draw", shape, points: [{ x: 0, y: 0 }, { x: 60, y: 10 }] });
       const draw=current().find(c => c.agent === "claude")!;
@@ -494,6 +499,16 @@ test("render MCP authenticates the host, commits before display and returns offs
       const result=await pending;
       assert.ok(!result.isError);
       if (shot) assert.deepEqual(result.content,[{type:"image",mimeType:"image/jpeg",data:"QQ=="}]);
+    }
+    for(const control of ["show","switch","hide"]){
+      const pending=client.callTool({name:"m9r_spatial_render_control",arguments:{token,sessionId,control}});
+      const job=await (await fetch(url+"next",{headers,signal:AbortSignal.timeout(5000)})).json();
+      assert.equal(job.control,control);
+      assert.equal(job.session.mode,"desktop");
+      const ack=await fetch(url+"result",{method:"POST",headers,body:JSON.stringify({
+        id:job.id,image:control==="hide"?undefined:"data:image/jpeg;base64,QQ=="})});
+      assert.equal(await ack.json(),true);
+      assert.ok(!(await pending).isError);
     }
   } finally {await client.close();await ctx.done();}
 });
@@ -853,4 +868,11 @@ test("Windows key ACL failures fail closed, without rotating an existing key or 
   } finally {
     removeTestFixtureRoot(root);
   }
+});
+
+test("sketch grammar rejects malformed and out-of-range coordinates",async()=>{
+  const {spatialSchema}=await import("../src/lib/native/workspace-annotations");
+  for(const path of ["M1 1","M0 0L101 2","M0 0Z","L0 0","M0 0 Q1 2","M0 0 L2 3<script>"])
+    assert.equal(spatialSchema.safeParse({action:"draw",x:0,y:0,size:100,path}).success,false);
+  assert.ok(spatialSchema.safeParse({action:"draw",shape:"underline",x:0,y:0,width:200,height:20}).success);
 });

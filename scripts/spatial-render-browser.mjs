@@ -20,6 +20,7 @@ document.querySelector("#dock").textContent="Detach";
 document.querySelector("small").textContent="23.3ms · 140%";
 slots({session:{authors:{scene:"codex",shader:"claude",timeline:"opencode"}},editing:"shader"});
 `}});
+const alphaOnly=process.argv.includes("--alpha-only");
 const annotationsOnly=process.argv.includes("--annotations-only");
 const page=bundle({loader:{".svg":"dataurl"},stdin:{resolveDir:process.cwd(),contents:`
 import {handwriting} from "./pill/src/handwriting";
@@ -89,23 +90,23 @@ async function test(){
   await startAnnotations();
   const show=annotations=>events["pill-state"]({payload:JSON.stringify({annotations})});
   const paint=()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)));
-  const cue={agent:"claude",id:"a",spatialId:"main",text:"Hello",expiresAt:31000,x:120,y:120};
+  const cue={cursorColor:[230,60,60],agent:"claude",id:"a",spatialId:"main",text:"Hello",expiresAt:31000,x:120,y:120};
   show([cue]);
   await paint();
   const line=()=>document.querySelector(".cue-line");
   const tip=()=>samples.findLast(p=>p.id==="a");
-  if(getComputedStyle(line()).fontSize!=="28px" || getComputedStyle(line().querySelector(".cue-caret")).backgroundColor!=="rgb(217, 119, 87)")throw Error("Default size or caret color");
+  if(getComputedStyle(line()).fontSize!=="28px" || getComputedStyle(line().querySelector(".cue-caret")).backgroundColor!=="rgb(230, 60, 60)")throw Error("Default size or caret color");
   noDuplicate();
   if(line().textContent || !tip()?.start)throw Error("Missing glide");
   const origin=tip().x;
   now+=280;
   await paint();
   const caret=line().querySelector(".cue-caret").getBoundingClientRect();
-  if(line().textContent!=="Hel" || Math.abs(tip().x/devicePixelRatio-caret.left)>1 || origin>=tip().x || tip().start)
+  if(line().textContent!=="He" || Math.abs(tip().x/devicePixelRatio-caret.left)>1 || origin>=tip().x || tip().start)
     throw Error("Typing cursor detached");
   show([cue,{id:"b",spatialId:"main",agent:"codex",shape:"circle",rect:{x:80,y:70,width:120,height:70},expiresAt:31000}]);
   await paint();
-  if(!samples.some(p=>p.id==="b") || line().textContent!=="Hel")throw Error("Peer interrupted typing");
+  if(!samples.some(p=>p.id==="b") || line().textContent!=="He")throw Error("Peer interrupted typing");
   now=2840;
   await paint();
   if(!tip() || line().textContent!=="Hello")throw Error("Cursor did not hold");
@@ -113,13 +114,20 @@ async function test(){
   now+=250;
   await paint();
   if(samples.filter(p=>p.id==="a").length!==count)throw Error("Completed text kept moving cursor");
-  for(const shape of ["rect","highlight","circle","arrow","freehand"]){
+  for(const shape of ["rect","highlight","underline","circle","arrow","freehand"]){
     const geometry=["arrow","freehand"].includes(shape)?{points:[{x:80,y:120},{x:270,y:220}]}:{rect:{x:80,y:120,width:190,height:100}};
     show([{id:shape,spatialId:"main",agent:"codex",shape,...geometry,expiresAt:31000}]);
     await paint();
     noDuplicate();
     if(!samples.some(p=>p.id===shape && p.start))throw Error("No cursor for "+shape);
   }
+  show([{id:"pen",spatialId:"sketch",agent:"codex",shape:"path",path:"M0 0 Q50 100 100 0 M0 100 C50 50 75 25 100 100",
+    rect:{x:50,y:80,width:180,height:180},expiresAt:31000}]);
+  await new Promise(resolve=>setTimeout(resolve,2100));
+  const trace=samples.filter(s=>s.id==="pen");
+  if(trace.filter(s=>s.start).length<2 || Math.abs(trace.at(-1).x/devicePixelRatio-230)>1 ||
+     document.querySelectorAll(".target-ring path").length<4)throw Error("Missing sketch or pen lift "+JSON.stringify(trace.slice(-2)));
+  noDuplicate();
   show([]);
   Date.now=realNow;
   if(${annotationsOnly})return {annotations:true};
@@ -139,6 +147,49 @@ async function test(){
     } finally { URL.revokeObjectURL(url); }
   }};
   const s={sessionId:"smoke",duration:1,shader:"void main(){color=vec4(crt(texture(image,uv).rgb)+.05*ascii(uv,8.)+.05*kana(uv,8.),1.);}"};
+  if(${alphaOnly}){
+    const probe=document.createElement("canvas");
+    probe.width=320;probe.height=180;
+    const paint=probe.getContext("2d",{willReadFrequently:true});
+    const baseline=document.querySelectorAll("iframe").length;
+    let frames=0;
+    const started=performance.now();
+    for(const shader of ["",s.shader]){
+      const layer=await openStage(client,{...s,mode:"desktop",shader,scene:\`
+        if(renderer.getClearAlpha()!==0 || !renderer.getContext().getContextAttributes().premultipliedAlpha)throw Error("nontransparent WebGL context");
+        scene.background=new THREE.Color(0);
+        const mesh=new THREE.Mesh(new THREE.BoxGeometry(),new THREE.MeshNormalMaterial());
+        scene.add(mesh);
+        function renderFrame(t){mesh.position.x=t*2-1;}
+      \`});
+      try{
+        for(let i=0;i<12;i++){
+          const pic=await layer.frame(i/11,320,180);
+          paint.globalCompositeOperation="copy";
+          paint.drawImage(pic.bitmap,0,0);pic.bitmap.close();
+          const pixels=paint.getImageData(0,0,320,180).data;
+          if(pixels[3]!==0 || pixels.at(-1)!==0 || !pixels.some((v,i)=>i%4===3&&v>200))throw Error("Alpha coverage lost");
+          frames++;
+        }
+      }finally{layer.close();}
+      if(document.querySelectorAll("iframe").length!==baseline)throw Error("Leaked stage");
+    }
+    const retro=await openStage(client,{...s,mode:"desktop",scene:"",shader:""});
+    const timings=[];
+    try {
+      for(let i=0;i<34;i++){
+        const t=performance.now();
+        const {bitmap}=await retro.frame(i/60,320,180);
+        paint.drawImage(bitmap,0,0);bitmap.close();
+        if(i>=4)timings.push(performance.now()-t);
+      }
+      const image=paint.getImageData(0,0,320,180).data;
+      if(image[3]!==0 || image[(90*320+160)*4+3]<240)throw Error("Retro layer coverage lost");
+    }finally{retro.close();}
+    if(document.querySelectorAll("iframe").length!==baseline)throw Error("Leaked demo");
+    timings.sort((a,b)=>a-b);
+    return {clearAlpha:0,frames,retroFrames:34,medianMs:timings[15],p95Ms:timings[28],elapsedMs:performance.now()-started};
+  }
   const stage=await openStage(client,s);
   const canvas=document.createElement("canvas");
   canvas.width=320;canvas.height=180;
@@ -198,13 +249,15 @@ const server=createServer((req,res)=>{
 await new Promise(resolve=>server.listen(0,"127.0.0.1",resolve));
 const origin="http://127.0.0.1:"+server.address().port;
 const chrome=spawn(join(process.env.ProgramFiles,"Google/Chrome/Application/chrome.exe"),["--headless=new","--no-first-run","--disable-background-networking","--user-data-dir="+dir,"--enable-logging=stderr",origin],{windowsHide:true});
-chrome.stderr.on("data",b=>{if(String(b).includes("CONSOLE")) console.error(String(b).slice(0,500));});
+const consoleErrors=[];
+chrome.stderr.on("data",b=>{if(alphaOnly&&/CONSOLE.*(?:Uncaught|ERROR|Shader Error)/i.test(String(b)))consoleErrors.push(String(b).slice(0,300));if(String(b).includes("CONSOLE")) console.error(String(b).slice(0,500));});
 chrome.on("error",done.reject);
 const timer=setTimeout(()=>done.reject(Error("Browser timeout")),90000);
 try {
   const result=await done.promise;
   console.log(result);
-  if(annotationsOnly)assert.equal(result.annotations,true,result.failure);
+  if(alphaOnly){assert.equal(result.clearAlpha,0,result.failure);assert.equal(result.frames,24);assert.deepEqual(consoleErrors,[]);}
+  else if(annotationsOnly)assert.equal(result.annotations,true,result.failure);
   else {
   assert.ok(result.bright>1000 && result.bytes>1000);
   assert.match(result.errors[0],/0:2/);

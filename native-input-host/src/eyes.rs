@@ -204,15 +204,25 @@ fn dispatch(hwnd: HWND, pid: u32, step: &Step) -> Result<(), String> {
         },
     }
 }
-fn controls(handle: usize) -> Value {
+#[path="eyes_foreground.rs"]
+pub mod foreground;
+fn controls(handle: usize, passive:bool) -> Value {
     let Ok(tree) = crate::shell_accessibility::window_structure(
-        &json!({"windowId":handle.to_string(),"maxElements":96,"maxDepth":9,"maxDurationMs":65}),
+        &json!({"windowId":handle.to_string(),"maxElements":96,"maxDepth":9,"maxDurationMs":65,"passive":passive}),
     ) else {
-        return Value::Null;
+        return Value::Array(vec![]);
     };
     Value::Array(tree["elements"].as_array().into_iter().flatten().filter(|e|e["valueRedacted"]!=true && e["enabled"]==true &&
-  (e["focused"]==true || ["invoke","select","toggle","setValue"].iter().any(|k|e["actions"][*k]==true)))
-  .take(32).map(|e|json!({"name":e["label"].as_str().unwrap_or("").chars().take(60).collect::<String>(),"role":e["role"],"rect":e["rect"],"focus":e["focused"]})).collect())
+  (e["focused"]==true || matches!(e["role"].as_str(),Some("button"|"edit"|"tabitem"|"hyperlink"|"menuitem"|"menu")) || ["invoke","select","toggle","setValue"].iter().any(|k|e["actions"][*k]==true)))
+  .take(32).map(|e|{
+      let mut row=json!({"name":e["label"].as_str().unwrap_or("").chars().take(60).collect::<String>(),"role":e["role"],"rect":e["rect"],"focus":e["focused"]});
+      if passive {
+        let runtime=&e["runtimeId"];
+        row["key"]=if runtime.as_array().is_some_and(|v|!v.is_empty()) {json!(runtime.to_string())}
+            else {json!(format!("{}:{}:{}",e["automationId"],e["role"],e["path"]))};
+      }
+      row
+    }).collect())
 }
 fn ms() -> u128 {
     SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_millis()
@@ -247,7 +257,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
     let (ready, trees) = mpsc::sync_channel(1);
     std::thread::spawn(move || {
         while requests.recv().is_ok() {
-            if ready.send(controls(handle)).is_err() {
+            if ready.send(controls(handle,false)).is_err() {
                 break;
             }
         }

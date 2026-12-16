@@ -1,3 +1,4 @@
+import { Foreground } from "./live-foreground";
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { createInterface } from "node:readline";
 import { randomUUID } from "node:crypto";
@@ -11,6 +12,29 @@ export function roomOf(task:Task){return task.ownerRequestId ?? task.broadcastId
 export function createEyesHost(executable:string,store:LocalStore,
   launch:(args:string[])=>ChildProcessWithoutNullStreams=args=>spawn(executable,args,{windowsHide:true})){
   let current:ReturnType<typeof connect>|undefined;
+  const foreground=new Foreground();
+  let monitor:ChildProcessWithoutNullStreams|undefined, retry:NodeJS.Timeout|undefined;
+  let closed=false;
+  function follow(){
+    if(closed || monitor)return;
+    const child=monitor=launch(["--eyes-foreground"]);
+    child.stderr.resume();
+    const lines=createInterface({input:child.stdout});
+    lines.on("line",line=>{
+      if(child!==monitor)return;
+      try{
+        const delta=foreground.update(JSON.parse(line));
+        if(delta)current?.world.publish({foreground:foreground.snapshot()});
+      }catch{child.kill();}
+    });
+    function lost(){
+      if(child!==monitor)return;
+      lines.close();monitor=undefined;foreground.update(null);
+      current?.world.publish({foreground:null});
+      if(!closed)retry=setTimeout(follow,5000).unref();
+    }
+    child.once("error",lost).once("exit",lost);
+  }
   const active=new Map<string,Task>();
   function update(){
     if(!current)return;
@@ -75,19 +99,21 @@ export function createEyesHost(executable:string,store:LocalStore,
     return {world,owner:task.id,room,app,target,started,stop,submit,pendingTask:()=>pending?.task};
   }
   return {
+    foreground,follow,
     start(task:Task,target:Parameters<typeof connect>[1],app:string){
       if(current)throw Error("A live window is already being observed");
-      current=connect(task,target,app);update();return current;
+      current=connect(task,target,app);if(monitor)current.world.publish({foreground:foreground.snapshot()});update();return current;
     },
     session(task:Task){
       if(!current||roomOf(task)!==current.room)throw Error("Start an authorized world for this owner request first");
       return current;
     },
     cursor(agent:string,session:string,xy:[number,number]|null){
+      foreground.cursor(agent,xy);
       if(current && [...active.values()].some(t=>t.to===agent && roomOf(t)===current?.room &&
         (store.getTask(t.id)?.deliveredSession===session))) current.world.cursor(agent,xy);
     },
-    close(){unsubscribe();current?.stop();}
+    close(){closed=true;clearTimeout(retry);monitor?.kill();unsubscribe();current?.stop();}
   };
 }
 export type EyesHost=ReturnType<typeof createEyesHost>;

@@ -45,15 +45,19 @@ test("saved cursor speed controls native pacing with a normal first-run default"
 test("overlay types graphemes at the saved speed and keeps progress across redraws", async () => {
   const { createCueWriter } = await import("../pill/src/cue-writer.ts");
   const text = "A👩‍💻é!";
-  for (const [speed, interval] of [["slow",95],["normal",30],["fast",15]]) {
-    const write = createCueWriter(text, speed, 1000, 9000);
-    assert.equal(write(999), "");
-    assert.equal(write(1000), "A");
-    assert.equal(write(1000 + interval), "A👩‍💻");
-    assert.equal(write(1000 + interval), "A👩‍💻");
-    assert.equal(write(1000 + interval * 2), "A👩‍💻é");
-    assert.equal(write(1000 + interval * 3), text);
+  for (const speed of ["slow","normal","fast"]) {
+    const write=createCueWriter(text,speed,1000,9000);
+    assert.equal(write(999),"");
+    const frames=Array.from({length:500},(_,i)=>write(1000+i));
+    assert.deepEqual([...new Set(frames)],["A","A👩‍💻","A👩‍💻é",text]);
+    assert.equal(write(1050),frames[50]);
   }
+  const run=createCueWriter("abcde. f","normal",0,9000);
+  const first=Array.from({length:8},(_,i)=>Array.from({length:700},(_,ms)=>ms).find(ms=>run(ms).length===i+1));
+  const gaps=first.slice(1).map((t,i)=>t-first[i]);
+  assert.ok(new Set(gaps.slice(0,5)).size>1);
+  assert.ok(gaps.slice(0,5).every(n=>n>=22 && n<=45));
+  assert.ok(gaps[5]>45 && gaps[6]>45);
   assert.equal(createCueWriter("x".repeat(120), "slow", 0, 9000)(8300).length, 120);
 });
 

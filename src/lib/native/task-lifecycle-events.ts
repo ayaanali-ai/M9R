@@ -21,6 +21,7 @@ import { isTaskLifecycleActive } from "./inbox-core";
  */
 export type CommittedLifecycleEvent =
   | { kind: "task-created"; taskId: string }
+  | { kind: "peer-deferred"; taskId: string }
   | { kind: "task-started"; taskId: string; attempt: number }
   | { kind: "task-ended"; taskId: string; attempt: number; reason: "completed" | "failed" | "canceled" | "paused" | "delivered" | "retired" }
   | { kind: "authorization-revoked"; taskId: string; reason: Approval };
@@ -74,6 +75,9 @@ export function diffCommittedLifecycleEvents(before: readonly Task[], after: rea
   for (const task of after) {
     const prior = beforeById.get(task.id);
     if (!prior) events.push({ kind: "task-created", taskId: task.id });
+    // Creation can precede the separate durable handoff to provider delivery.
+    if (prior && task.origin === "agent_initiated" && prior.delivery?.state !== "deferred" && task.delivery?.state === "deferred")
+      events.push({kind:"peer-deferred",taskId:task.id});
     const wasActive = prior ? isTaskLifecycleActive(prior) : false;
     const isActive = isTaskLifecycleActive(task);
     const attempt = attemptOf(task);

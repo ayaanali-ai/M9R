@@ -19,16 +19,38 @@ const styles = {
   strokeWidth: z.number().positive().max(80).optional(),
 };
 const styleSchema = z.object(styles);
+// Explicit absolute commands only. Keep parsing bounded and never interpolate markup.
+export function validSketch(d:string){
+  const tokens=d.match(/[MLQC]|\d+(?:\.\d+)?/g);
+  if(!tokens || tokens.length>768 || tokens[0]!=="M" || tokens.join("")!==d.replace(/[\s,]/g,""))return false;
+  let drawn=false;
+  for(let i=0;i<tokens.length;){
+    const cmd=tokens[i++];
+    if(cmd==="M"){if(i>1&&!drawn)return false;drawn=false;}
+    else if(["L","Q","C"].includes(cmd))drawn=true;
+    else return false;
+    const count=cmd==="C"?6:cmd==="Q"?4:2;
+    for(let n=0;n<count;n++)if(!(Number(tokens[i++])<=100))return false;
+  }
+  return drawn;
+}
 export const spatialFields = {
   ...styles,
+  size:z.union([styles.size.unwrap(),z.number().int().min(1).max(4096)]).optional(),
+  path:z.string().min(1).max(4096).refine(validSketch).optional(),
+  elementId: z.number().int().positive().optional(),
   action: z.enum(["type", "text", "write", "draw", "clear"]),
   id: z.string().regex(/^[\w.:-]{1,64}$/).default("main").describe("Agent-local key. Reuse to replace or clear an item."),
   text: z.string().trim().min(1).max(240).optional(),
   x: pixel.optional(), y: pixel.optional(), width: pixel.positive().optional(), height: pixel.positive().optional(),
-  shape: z.enum(["circle", "rect", "highlight", "arrow", "freehand"]).optional(),
+  shape: z.enum(["circle", "rect", "highlight", "arrow", "freehand", "path", "underline"]).optional(),
   points: z.array(point).min(2).max(256).optional(),
 };
 export const spatialSchema = z.object(spatialFields).strict().refine(v => {
+  if(v.path || v.shape==="path" || typeof v.size==="number")
+    return v.action==="draw" && !!v.path && (!v.shape || v.shape==="path") && typeof v.size==="number"
+      && v.x!==undefined && v.y!==undefined && !v.points && !v.elementId && !v.text;
+  if (v.elementId !== undefined) return v.x===undefined && v.y===undefined && !v.points && (v.action==="draw" ? ["circle","highlight","rect","underline"].includes(v.shape??"") : !!v.text && v.action!=="clear");
   if (v.action === "clear") return true;
   if (!v.text && !v.shape && Object.values(styleSchema.parse(v)).some(x => x !== undefined)) return true;
   if (v.action !== "draw") return !!v.text && (v.x === undefined) === (v.y === undefined);
@@ -37,28 +59,43 @@ export const spatialSchema = z.object(spatialFields).strict().refine(v => {
   return !!v.shape && !!v.width && !!v.height && v.x !== undefined && v.y !== undefined;
 }, "Supply text, a bounding rectangle, or points appropriate to the action.");
 export type Spatial = z.infer<typeof spatialSchema>;
-export type Cue = z.infer<typeof styleSchema> & Partial<Pick<Spatial, "shape" | "points" | "x" | "y">> & { spatialId?: string; id: string; agent: string; startedAt?: number; text?: string; rect?: z.infer<typeof rect>; expiresAt: number };
+export type Cue = z.infer<typeof styleSchema> & Partial<Pick<Spatial, "shape" | "path" | "points" | "x" | "y">> & { cursorColor?:readonly [number,number,number]; spatialId?: string; id: string; agent: string; startedAt?: number; text?: string; rect?: z.infer<typeof rect>; expiresAt: number };
 
-export function workspaceAnnotations(now: () => number, changed: (immediate?: boolean) => void, redact: (s: string) => string) {
+export function workspaceAnnotations(now: () => number, changed: (immediate?: boolean) => void, redact: (s: string) => string, elementRect?: (id:number)=>NonNullable<Cue["rect"]>) {
   let items: Cue[] = [];
   // Keep verified session IDs out of UI snapshots. Replacing a cue retires its binding.
   const owners = new WeakMap<Cue, string>();
+  const measured = new WeakMap<Cue,[number,number,number,number]>();
   const current = () => items.filter(item => item.expiresAt > now());
   const clean = (s:string) => redact(s.replace(/^(?:@(?:claude|codex|opencode|gemini|hermes):\s*)+/i,"")).replace(/[\p{Cc}]/gu," ");
   return {
     current,
+    measured: () => current().map(c=>({...c, bounds:measured.get(c)})),
+    measure(id:string, bounds:[number,number,number,number]){
+      const cue=items.find(c=>c.id===id);
+      if(cue)measured.set(cue,bounds);
+    },
     spatialOwner(id: string) {
       const cue = items.find(c => c.id === id && c.expiresAt > now());
       const sessionId = cue && owners.get(cue);
       return cue && sessionId ? {handle:cue.agent, sessionId} : undefined;
     },
-    spatial(agent: string, v: Spatial, sessionId?: string) {
+    spatial(agent: string, v: Spatial, sessionId?: string, cursorColor?: Cue["cursorColor"]) {
+      if(typeof v.size==="number"){
+        const {size,...rest}=v;
+        v={...rest,width:size,height:size,shape:"path"};
+      }
+      if(v.elementId){
+        const target=elementRect?.(v.elementId);
+        if(!target)return false;
+        v={...v,...target};
+      }
       const active = current();
       const prior = active.find(c => c.agent === agent && c.spatialId === v.id);
       if (v.action !== "clear" && !v.text && !v.shape) {
         if (!prior || !!prior.text !== (v.action !== "draw")) return false;
         Object.assign(prior, styleSchema.parse(v), { expiresAt: now() + 30000 });
-        if (v.action !== "draw" && v.size && v.fontSize === undefined) prior.fontSize = sizes[v.size];
+        if (v.action !== "draw" && v.size && v.fontSize === undefined) prior.fontSize = sizes[v.size as keyof typeof sizes];
         changed(true);
         return true;
       }
@@ -66,13 +103,14 @@ export function workspaceAnnotations(now: () => number, changed: (immediate?: bo
       if (v.action !== "clear") {
         if (next.filter(c => c.agent === agent && c.spatialId).length >= 16) return false;
         // Stable replacement key is (agent, spatialId). Each revision gets its own animation lifetime.
-        const cue: Cue = { ...styleSchema.parse(v), agent, spatialId: v.id, id: crypto.randomUUID(), expiresAt: now() + 30000 };
+        const cue: Cue = { ...styleSchema.parse(v), agent, cursorColor, spatialId: v.id, id: crypto.randomUUID(), expiresAt: now() + 30000 };
         if (v.action !== "draw") Object.assign(cue, { x:v.x, y:v.y, text:clean(v.text!), startedAt:now(),
-          fontSize:v.fontSize ?? sizes[v.size ?? "normal"],
+          fontSize:v.fontSize ?? sizes[typeof v.size==="string"?v.size:"normal"],
           style:v.action === "write" ? v.style ?? "pen" : undefined });
         else {
           cue.startedAt = now();
           cue.shape = v.shape;
+          cue.path = v.path;
           if (v.shape === "arrow" || v.shape === "freehand") cue.points = v.points;
           else cue.rect = { x: v.x!, y: v.y!, width: v.width!, height: v.height! };
         }
@@ -83,11 +121,11 @@ export function workspaceAnnotations(now: () => number, changed: (immediate?: bo
       changed(true);
       return true;
     },
-    annotate(agent: string, annotation: Annotation) {
+    annotate(agent: string, annotation: Annotation, cursorColor?: Cue["cursorColor"]) {
       items = current().filter(item => item.spatialId || item.agent !== agent);
       if (!("clear" in annotation)) {
         const text = annotation.text && clean(annotation.text).replace(/[\p{Cc}\p{Cf}]/gu, " ").slice(0, 120);
-        items.push({ id: crypto.randomUUID(), agent, text, fontSize: sizes.normal, rect: annotation.rect, expiresAt: now() + 9000 });
+        items.push({ id: crypto.randomUUID(), agent, cursorColor, text, fontSize: sizes.normal, rect: annotation.rect, expiresAt: now() + 9000 });
       }
       changed();
     },

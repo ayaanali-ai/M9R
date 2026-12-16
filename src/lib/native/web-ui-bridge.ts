@@ -493,7 +493,7 @@ const TOOL_WORDS: Record<string, string> = {
   m9r_result: "Reporting back",
 };
 
-export function createWebUiBridge(options: { ownerWorkMode?: () => OwnerWorkMode; setOwnerWorkMode?: (mode: OwnerWorkMode) => void; now?: () => number; debounceMs?: number; newId?: () => string; onChange?: () => void; colorFor?: (handle: string) => string; saveNote?: (text: string) => Promise<{ ok: boolean; error?: string }> | { ok: boolean; error?: string }; modelState?: () => ProviderModelUiState | undefined; selectModel?: (handle: string, selection: ProviderModelSelection) => Promise<ManagedProviderModelApply> | ManagedProviderModelApply } = {}) {
+export function createWebUiBridge(options: { elementRect?: (id:number)=>NonNullable<Cue["rect"]>; ownerWorkMode?: () => OwnerWorkMode; setOwnerWorkMode?: (mode: OwnerWorkMode) => void; now?: () => number; debounceMs?: number; newId?: () => string; onChange?: () => void; colorFor?: (handle: string) => string; saveNote?: (text: string) => Promise<{ ok: boolean; error?: string }> | { ok: boolean; error?: string }; modelState?: () => ProviderModelUiState | undefined; selectModel?: (handle: string, selection: ProviderModelSelection) => Promise<ManagedProviderModelApply> | ManagedProviderModelApply } = {}) {
   const now = options.now ?? Date.now;
   const debounceMs = options.debounceMs ?? 100;
   const newId = options.newId ?? (() => randomUUID());
@@ -645,7 +645,7 @@ export function createWebUiBridge(options: { ownerWorkMode?: () => OwnerWorkMode
   }
 
   /** Momentary by nature: a pill that connects later must not replay them. */
-  const workspace = workspaceAnnotations(now, changed, redact);
+  const workspace = workspaceAnnotations(now, changed, redact, options.elementRect);
   function recentEmergences() { return emergences = emergences.filter((event) => now() - event.at < 2_000); }
 
   function snapshot(): UiState {
@@ -1254,7 +1254,7 @@ export function createWebUiBridge(options: { ownerWorkMode?: () => OwnerWorkMode
       try { listener(snapshot()); } catch { /* initial delivery is best effort */ }
       return () => stateSubscribers.delete(listener);
     },
-    spatial: workspace.spatial, spatialOwner: workspace.spatialOwner, annotate: workspace.annotate,
+    measureAnnotation:workspace.measure, currentAnnotations: workspace.measured, spatial: workspace.spatial, spatialOwner: workspace.spatialOwner, annotate: workspace.annotate,
     cursorEmerged({ agent, color, offset }: CursorEmergence) {
       emergences = [...recentEmergences(), { id: `emerge-${randomUUID()}`, agent, color: `rgb(${color.join(", ")})`, offset, at: now() }].slice(-16);
       changed();

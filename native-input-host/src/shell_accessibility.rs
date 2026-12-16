@@ -601,6 +601,14 @@ pub fn desktop_structure(value: &Value) -> Result<Value, String> {
 /// Reads a control-view tree rooted at one already validated HWND.  Unlike the
 /// desktop snapshot this never walks sibling application windows, so a stage
 /// observation cannot spend its budget on unrelated surfaces.
+pub(crate) fn focused_runtime_key() -> Option<String> {
+    unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) }.ok().ok()?;
+    let _apartment = ComApartment;
+    let automation = create_non_focusing_automation().ok()?;
+    let element = unsafe { automation.GetFocusedElement() }.ok()?;
+    serde_json::to_string(&element_runtime_id(&element)?).ok()
+}
+
 pub fn window_structure(value: &Value) -> Result<Value, String> {
     let handle = value
         .get("windowId")
@@ -692,6 +700,7 @@ pub fn window_structure(value: &Value) -> Result<Value, String> {
     let mut remaining_visits = rooted.then_some(512usize);
     let traversal_started = std::time::Instant::now();
     walk_window_element(
+        value["passive"].as_bool().unwrap_or(false),
         &walker,
         &cache_request,
         &root,
@@ -763,6 +772,7 @@ fn focus_within_foreground(hwnd: windows::Win32::Foundation::HWND, element: &IUI
 }
 
 fn walk_window_element(
+    passive: bool,
     walker: &IUIAutomationTreeWalker,
     cache_request: &IUIAutomationCacheRequest,
     element: &IUIAutomationElement,
@@ -882,7 +892,7 @@ fn walk_window_element(
         // (and fields whose password state is unknown) are only marked hidden.
         let is_field = supports_value && is_value_field_role(&role);
         let value_hidden = is_field && unsafe { element.CachedIsPassword() }.map(|password| password.as_bool()).unwrap_or(true);
-        let field_value = if is_field && !value_hidden && elements.iter().filter(|item| item["value"].is_string()).count() < MAX_FIELD_VALUES {
+        let field_value = if !passive && is_field && !value_hidden && elements.iter().filter(|item| item["value"].is_string()).count() < MAX_FIELD_VALUES {
             bounded_field_value(element)
         } else { None };
         let scroll_state = cached_scroll_state(element);
@@ -933,6 +943,7 @@ fn walk_window_element(
         }
         path.push(child_index);
         walk_window_element(
+            passive,
             walker,
             cache_request,
             &child,
