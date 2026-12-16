@@ -44,13 +44,16 @@ async function test(){
   const strokes=[...ink.querySelectorAll("path")];
   if(strokes.length<10 || strokes.some(path=>!path.getTotalLength()||!path.getAnimations().length))throw Error("Missing pen strokes");
   ink.remove();
-  const wrapped=handwriting("aaaaaaaaaa hello...", "pen",42,0,"claude");
+  const tips={};
+  const sample=agent=>(x,y)=>tips[agent]={x,y};
+  function noDuplicate(){if(document.querySelector("[data-nib],svg circle"))throw Error("Duplicate SVG cursor");}
+  const wrapped=handwriting("aaaaaaaaaa hello...", "pen",42,0,sample("claude"));
   document.body.append(wrapped);
   const rows=[...wrapped.querySelectorAll("path")].map(p=>Math.round(p.transform.baseVal[0].matrix.f/19));
-  if(!wrapped.querySelector("[data-nib=claude]"))throw Error("Missing handwriting cursor");
+  noDuplicate();
   if(rows[9]===rows[10] || rows.at(-1)!==rows[10])throw Error("Split word or ellipsis");
   const {stroke}=await import("./pill/src/workspace-annotations");
-  const box=stroke({points:[{x:0,y:0},{x:500,y:0}],shape:"freehand",agent:"codex",startedAt:Date.now()},1);
+  const box=stroke({points:[{x:0,y:0},{x:500,y:0}],shape:"freehand",agent:"codex",startedAt:Date.now()},1,sample("codex"));
   document.body.append(box);
   for (const [root,agent] of [[wrapped,"claude"],[box,"codex"]]) {
     const path=root.querySelector("path"), anim=path.getAnimations()[0];
@@ -59,19 +62,20 @@ async function test(){
     for(const fraction of [.25,.5,.75]){
     anim.currentTime=anim.effect.getTiming().duration*fraction;
     await new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)));
-    const tip=root.querySelector("[data-nib="+agent+"]");
+    noDuplicate();
     const visible=1-parseFloat(getComputedStyle(path).strokeDashoffset);
     const pt=path.getPointAtLength(path.getTotalLength()*visible).matrixTransform(path.getScreenCTM());
-    const r=tip?.getBoundingClientRect();
-    if(!r || Math.hypot(r.x+r.width/2-pt.x,r.y+r.height/2-pt.y)>1)throw Error("Wrong tip "+agent+JSON.stringify([r,pt,anim.currentTime,tip?.outerHTML]));
+    const r=tips[agent];
+    if(!r || Math.hypot(r.x-pt.x,r.y-pt.y)>1)throw Error("Wrong tip "+agent);
     }
     root.remove();
   }
   const {startAnnotations}=await import("./pill/src/workspace-annotations");
-  const events={};
+  const events={}, samples=[];
   window.__TAURI_INTERNALS__={
     transformCallback:fn=>fn,
     invoke:async(cmd,args)=>{
+      if(cmd==="spatial_cursor")samples.push(args);
       if(cmd==="plugin:event|listen")events[args.event]=args.handler;
       return {cursorSpeed:"normal"};
     }
@@ -85,33 +89,36 @@ async function test(){
   await startAnnotations();
   const show=annotations=>events["pill-state"]({payload:JSON.stringify({annotations})});
   const paint=()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)));
-  const cue={agent:"claude",id:"a",text:"Hello",expiresAt:31000,x:120,y:120};
+  const cue={agent:"claude",id:"a",spatialId:"main",text:"Hello",expiresAt:31000,x:120,y:120};
   show([cue]);
   await paint();
   const line=()=>document.querySelector(".cue-line");
-  const tip=()=>document.querySelector("[data-nib=claude]");
+  const tip=()=>samples.findLast(p=>p.id==="a");
   if(getComputedStyle(line()).fontSize!=="28px" || getComputedStyle(line().querySelector(".cue-caret")).backgroundColor!=="rgb(217, 119, 87)")throw Error("Default size or caret color");
-  if(line().textContent || !tip() || getComputedStyle(tip()).visibility!=="visible")throw Error("Missing glide");
-  const origin=tip().getBoundingClientRect().x;
+  noDuplicate();
+  if(line().textContent || !tip()?.start)throw Error("Missing glide");
+  const origin=tip().x;
   now+=280;
   await paint();
   const caret=line().querySelector(".cue-caret").getBoundingClientRect();
-  if(line().textContent!=="Hel" || Math.abs(tip().getBoundingClientRect().x+4-caret.left)>1 || origin>=caret.left-30)
+  if(line().textContent!=="Hel" || Math.abs(tip().x/devicePixelRatio-caret.left)>1 || origin>=tip().x || tip().start)
     throw Error("Typing cursor detached");
-  show([cue,{id:"b",agent:"codex",shape:"circle",rect:{x:80,y:70,width:120,height:70},expiresAt:31000}]);
+  show([cue,{id:"b",spatialId:"main",agent:"codex",shape:"circle",rect:{x:80,y:70,width:120,height:70},expiresAt:31000}]);
   await paint();
-  if(!document.querySelector("[data-nib=codex]") || line().textContent!=="Hel")throw Error("Peer interrupted typing");
+  if(!samples.some(p=>p.id==="b") || line().textContent!=="Hel")throw Error("Peer interrupted typing");
   now=2840;
   await paint();
   if(!tip() || line().textContent!=="Hello")throw Error("Cursor did not hold");
+  const count=samples.filter(p=>p.id==="a").length;
   now+=250;
   await paint();
-  if(tip())throw Error("Cursor did not retire");
+  if(samples.filter(p=>p.id==="a").length!==count)throw Error("Completed text kept moving cursor");
   for(const shape of ["rect","highlight","circle","arrow","freehand"]){
     const geometry=["arrow","freehand"].includes(shape)?{points:[{x:80,y:120},{x:270,y:220}]}:{rect:{x:80,y:120,width:190,height:100}};
-    show([{id:shape,agent:"codex",shape,...geometry,expiresAt:31000}]);
+    show([{id:shape,spatialId:"main",agent:"codex",shape,...geometry,expiresAt:31000}]);
     await paint();
-    if(!document.querySelector("[data-nib=codex]"))throw Error("No cursor for "+shape);
+    noDuplicate();
+    if(!samples.some(p=>p.id===shape && p.start))throw Error("No cursor for "+shape);
   }
   show([]);
   Date.now=realNow;

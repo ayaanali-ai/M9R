@@ -1432,6 +1432,19 @@ fn apply_screen_glow_window(app: &AppHandle, desired: &ScreenGlowSnapshot) -> Re
 }
 
 #[tauri::command]
+async fn spatial_cursor(window: tauri::WebviewWindow, id: String, x: i32, y: i32, start: bool) -> Result<(), String> {
+    if window.label() != SCREEN_GLOW { return Err("Annotation surface only".into()); }
+    let origin = window.inner_position().map_err(|e| e.to_string())?;
+    let body = serde_json::json!({"id":id, "x":origin.x.saturating_add(x), "y":origin.y.saturating_add(y), "start":start});
+    // Presentation samples only use the resident owner pipe. Never launch a CLI per frame.
+    tauri::async_runtime::spawn_blocking(move || {
+        owner_pipe_request("/web/ui/spatial-cursor", body).map(|_| ()).map_err(|e| match e {
+            OwnerPipeCallError::Unavailable(reason) | OwnerPipeCallError::Request(reason) => reason,
+        })
+    }).await.map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
 fn set_annotation_layer(app: AppHandle, state: State<'_, ScreenGlowState>, active: bool) -> Result<(), String> {
     let snapshot = {
         let mut current = state.0.lock().map_err(|e| e.to_string())?;
@@ -1912,7 +1925,7 @@ fn main() {
         // merged-feed, provider-session linking, or compatibility decision
         // commands to the production window; those paths could resurrect
         // historical provider/session state after a restart.
-        .invoke_handler(tauri::generate_handler![render_surface::render_folder, render_surface::render_access, render_surface::render_snap, render_surface::render_window, resize_pill, read_pill_state, send_message, select_model, set_owner_work_mode, pill_decide, save_memory, dismiss_task, undo_task, reconnect_provider, connect_provider, start_dictation, stop_dictation, log_debug, pill_set_rect, pill_set_focus, pill_renderer_pulse, open_microphone_settings, open_app_window, app_window_action, open_output_reference, save_settings, load_settings, read_screen_glow, set_screen_glow, set_annotation_layer, check_for_update, apply_update])
+        .invoke_handler(tauri::generate_handler![render_surface::render_folder, render_surface::render_access, render_surface::render_snap, render_surface::render_window, resize_pill, read_pill_state, send_message, select_model, set_owner_work_mode, pill_decide, save_memory, dismiss_task, undo_task, reconnect_provider, connect_provider, start_dictation, stop_dictation, log_debug, pill_set_rect, pill_set_focus, pill_renderer_pulse, open_microphone_settings, open_app_window, app_window_action, open_output_reference, save_settings, load_settings, read_screen_glow, set_screen_glow, set_annotation_layer, spatial_cursor, check_for_update, apply_update])
         .setup(move |app| {
             // If no pill instance exists, the installer handoff can start this process. Exit
             // before creating the tray, heartbeat, feed watcher, or engine supervisor.

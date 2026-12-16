@@ -1,6 +1,3 @@
-import { stablePresenceColor } from "./core/presence";
-import { PROVIDER_COLORS, type Provider } from "./core/state";
-
 // Single-line pen paths in a 10 by 16 design grid. Each M lifts the nib.
 const glyphs: Record<string,string> = {
   A:"M0 12Q3 3 5 1L9 12M2 8L8 7", B:"M1 12L1 1M1 2C9 -1 11 5 2 6C12 5 10 13 1 12",
@@ -36,7 +33,7 @@ const glyphs: Record<string,string> = {
   "-":"M1 8L7 7",":":"M2 6l.2 0M2 11l.2 0","'":"M3 1L2 4","/":"M0 13L8 1","+":"M1 7L9 7M5 3L5 11"
 };
 const ns="http://www.w3.org/2000/svg";
-export function handwriting(text:string, style:"pen"|"pencil"|"marker", size:number, elapsed:number, agent="") {
+export function handwriting(text:string, style:"pen"|"pencil"|"marker", size:number, elapsed:number, report?: StrokePoint) {
   const svg=document.createElementNS(ns,"svg");
   const letters=Array.from(text);
   const step=Math.min(82,21000/letters.length);
@@ -72,70 +69,19 @@ export function handwriting(text:string, style:"pen"|"pencil"|"marker", size:num
   }
   svg.setAttribute("viewBox",`0 0 ${width+2} ${y+18}`);
   svg.style.cssText=`display:block;width:${(width+2)*size/16}px;max-width:100%;fill:none;stroke:currentColor;stroke-linecap:round;stroke-linejoin:round;stroke-width:${style==="marker"?2.1:style==="pencil"?.69:1.1};opacity:${style==="pencil"?.82:1};filter:drop-shadow(0 1px 1px #0009)`;
-  trackNib(svg,agent);
+  if (report) followStroke(svg, report);
   return svg;
 }
 
 export const arrivalMs = 220;
-export function cursorPhase(relativeMs: number) {
-  return {
-    offset: 38 * Math.min(1, Math.max(0, -relativeMs / arrivalMs)) ** 3,
-    opacity: Math.max(0, 1 - Math.max(0, relativeMs - 1500) / 220),
-  };
-}
+export type StrokePoint = (x:number, y:number, done:boolean) => void;
 
-// One screen-sized marker for both SVG strokes and the live DOM insertion point.
-export function cueCursor(svg: SVGSVGElement, agent: string) {
-  const name = agent.toLowerCase().replace(/^agent-/, "").replace("open-code", "opencode").replace(/-code$/, "");
-  const color = Object.hasOwn(PROVIDER_COLORS,name) ? PROVIDER_COLORS[name as Provider] : stablePresenceColor(agent);
-  svg.style.overflow = "visible";
-  const group = document.createElementNS(ns, "g");
-  group.style.cssText = "pointer-events:none;visibility:hidden;stroke:none;letter-spacing:normal";
-  const nib = document.createElementNS(ns, "circle");
-  nib.dataset.nib = agent;
-  nib.setAttribute("r", "4");
-  nib.style.cssText = "fill:" + color + ";stroke:white;stroke-width:1.4;filter:drop-shadow(0 1px 2px #000a)";
-  const pill = document.createElementNS(ns, "rect");
-  const label = document.createElementNS(ns, "text");
-  label.textContent = agent.slice(0, 16);
-  label.style.cssText = "font:600 11px Segoe UI;fill:white;text-shadow:none";
-  pill.setAttribute("rx","8");
-  pill.setAttribute("height","18");
-  pill.style.cssText = "fill:#141416;stroke:" + color + ";stroke-width:1";
-  group.append(nib, pill, label);
-  svg.append(group);
-  let width = 0;
-  function move(x: number, y: number, relativeMs: number) {
-    const {offset, opacity} = cursorPhase(relativeMs);
-    if (!opacity) { group.remove(); return false; }
-    const root = svg.getScreenCTM();
-    if (!root || !root.a) return true;
-    width ||= Math.ceil(label.getComputedTextLength()) + 14;
-    x += x < 45 ? offset : -offset;
-    y += y > innerHeight - 32 ? -offset / 2 : offset / 2;
-    const dx = x + width + 10 > innerWidth ? -width - 8 : 8;
-    const dy = y < 26 ? 6 : -24;
-    pill.setAttribute("x",String(dx));
-    pill.setAttribute("y",String(dy));
-    label.setAttribute("x",String(dx + 7));
-    label.setAttribute("y",String(dy + 13));
-    const local = new DOMPoint(x,y).matrixTransform(root.inverse());
-    group.setAttribute("transform",`translate(${local.x} ${local.y}) scale(${1/root.a})`);
-    group.style.opacity = String(opacity);
-    group.style.visibility = "visible";
-    return true;
-  }
-  return { color, move };
-}
-
-/** Follow the actual eased animation, including fallback glyphs and pen lifts. */
-export function trackNib(svg: SVGSVGElement, agent: string) {
+// Sample the real eased path in viewport CSS pixels. Rendering belongs to the native host.
+export function followStroke(svg: SVGSVGElement, report: StrokePoint) {
   const strokes = Array.from(svg.querySelectorAll<SVGGeometryElement | SVGTextElement>("path,ellipse,rect,text"));
-  if (!agent || !strokes.length) return;
-  const cursor = cueCursor(svg, agent);
+  if (!strokes.length) return;
   let index = 0;
-  let doneAt: number | undefined;
-  function tick(now: number) {
+  function tick() {
     if (!svg.isConnected) return;
     while (index < strokes.length-1 && strokes[index].getAnimations()[0]?.playState === "finished") index++;
     const path = strokes[index], anim = path.getAnimations()[0];
@@ -147,10 +93,9 @@ export function trackNib(svg: SVGSVGElement, agent: string) {
       ? new DOMPoint(path.getComputedTextLength()*progress, 12)
       : path.getPointAtLength(progress*path.getTotalLength());
     const screen = pt.matrixTransform(matrix);
-    const delay = timing.delay ?? 0;
-    if (anim.playState === "finished") doneAt ??= now + Math.min(0, delay + Number(timing.duration));
-    const phase = doneAt !== undefined ? now-doneAt : index ? 0 : Math.min(0, Number(anim.currentTime)-delay);
-    if (cursor.move(screen.x, screen.y, phase)) requestAnimationFrame(tick);
+    const done = anim.playState === "finished";
+    report(screen.x, screen.y, done);
+    if (!done) requestAnimationFrame(tick);
   }
   requestAnimationFrame(tick);
 }

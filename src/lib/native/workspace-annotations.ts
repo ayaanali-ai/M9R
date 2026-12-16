@@ -41,11 +41,18 @@ export type Cue = z.infer<typeof styleSchema> & Partial<Pick<Spatial, "shape" | 
 
 export function workspaceAnnotations(now: () => number, changed: (immediate?: boolean) => void, redact: (s: string) => string) {
   let items: Cue[] = [];
+  // Keep verified session IDs out of UI snapshots. Replacing a cue retires its binding.
+  const owners = new WeakMap<Cue, string>();
   const current = () => items.filter(item => item.expiresAt > now());
   const clean = (s:string) => redact(s.replace(/^(?:@(?:claude|codex|opencode|gemini|hermes):\s*)+/i,"")).replace(/[\p{Cc}]/gu," ");
   return {
     current,
-    spatial(agent: string, v: Spatial) {
+    spatialOwner(id: string) {
+      const cue = items.find(c => c.id === id && c.expiresAt > now());
+      const sessionId = cue && owners.get(cue);
+      return cue && sessionId ? {handle:cue.agent, sessionId} : undefined;
+    },
+    spatial(agent: string, v: Spatial, sessionId?: string) {
       const active = current();
       const prior = active.find(c => c.agent === agent && c.spatialId === v.id);
       if (v.action !== "clear" && !v.text && !v.shape) {
@@ -69,6 +76,7 @@ export function workspaceAnnotations(now: () => number, changed: (immediate?: bo
           if (v.shape === "arrow" || v.shape === "freehand") cue.points = v.points;
           else cue.rect = { x: v.x!, y: v.y!, width: v.width!, height: v.height! };
         }
+        if (sessionId) owners.set(cue, sessionId);
         next.push(cue);
       }
       items = next;

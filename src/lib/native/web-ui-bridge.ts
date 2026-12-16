@@ -1254,7 +1254,7 @@ export function createWebUiBridge(options: { ownerWorkMode?: () => OwnerWorkMode
       try { listener(snapshot()); } catch { /* initial delivery is best effort */ }
       return () => stateSubscribers.delete(listener);
     },
-    spatial: workspace.spatial, annotate: workspace.annotate,
+    spatial: workspace.spatial, spatialOwner: workspace.spatialOwner, annotate: workspace.annotate,
     cursorEmerged({ agent, color, offset }: CursorEmergence) {
       emergences = [...recentEmergences(), { id: `emerge-${randomUUID()}`, agent, color: `rgb(${color.join(", ")})`, offset, at: now() }].slice(-16);
       changed();

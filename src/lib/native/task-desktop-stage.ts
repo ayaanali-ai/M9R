@@ -771,6 +771,14 @@ export function createTaskDesktopStageService(input: {
     return `${normalizeHandle(identity.handle)}\0${identity.sessionId}`;
   }
 
+  async function spatialCursor(identity: CuaAgentCursorIdentity, x:number, y:number, start:boolean) {
+    const key = cursorIdentityKey(identity);
+    // Existing tasks own their marker. Standalone overlays use the same cleanup loop.
+    if (!activeAgentCursors.get(key)?.taskId)
+      activeAgentCursors.set(key,{identity, taskId:"", primedAt:Date.now()});
+    return driver.spatialCursor(identity,x,y,start);
+  }
+
   function cursorStageName(identity: CuaAgentCursorIdentity, mode: TaskStageMode = "owner-preview"): string {
     const prefix = mode === "owner-preview" ? "preview-agent" : "agent";
     return `${prefix}-${createHash("sha256").update(`${identity.handle}\0${identity.sessionId}`).digest("hex").slice(0, 24)}`;
@@ -2288,7 +2296,7 @@ export function createTaskDesktopStageService(input: {
    * passes it, since a task-ended event is never the thing the TTL backstop exists to guard against.
    */
   async function reapEndedCursorEntry(key: string, active: ActiveCursorEntry, expired: boolean): Promise<void> {
-    ownerWorkPolicy.revokeTask({ agent: active.identity.handle, provider: active.identity.handle,
+    if (active.taskId) ownerWorkPolicy.revokeTask({ agent: active.identity.handle, provider: active.identity.handle,
       sessionId: active.identity.sessionId, taskId: active.taskId });
     // A completed peer turn can temporarily own the marker while its recipient
     // still has an active owner assignment in the same provider session.
@@ -2345,6 +2353,10 @@ export function createTaskDesktopStageService(input: {
         // A task stuck forever in a non-terminal lifecycle state (never completed, never failed, never
         // canceled) would otherwise hold its cursor indefinitely -- taskActive() alone never goes false
         // for it. Force the same cleanup once the cursor has clearly outlived any legitimate task.
+        if (!active.taskId) {
+          if (Date.now()-active.primedAt >= 1500) await reapEndedCursorEntry(key, active, true);
+          continue;
+        }
         const expired = Date.now() - active.primedAt >= CURSOR_MAX_LIFETIME_MS;
         const inactive = !taskActive(active.taskId);
         // A definitive terminal lifecycle state (the task actually finished or
@@ -2453,5 +2465,5 @@ export function createTaskDesktopStageService(input: {
     revision:(window,surface)=>[observedSurfaceRevisions.get(window.stageName)?.get(surface),observedSurfaceMutationRevisions.get(window.stageName)?.get(surface)],
     approve:request=>input.approvals?.()?.requestApproval(request)??Promise.resolve(false),
   }):undefined;
-  return { eyes, prepare, primeCursor, primeCursorForOwner, act, launch, closeApp, close, hasObservedWindow, isWindowGone, inputStreamSnapshot: inputStreams.snapshot };
+  return { eyes, prepare, spatialCursor, primeCursor, primeCursorForOwner, act, launch, closeApp, close, hasObservedWindow, isWindowGone, inputStreamSnapshot: inputStreams.snapshot };
 }

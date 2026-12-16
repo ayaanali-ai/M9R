@@ -57,11 +57,6 @@ test("overlay types graphemes at the saved speed and keeps progress across redra
   assert.equal(createCueWriter("x".repeat(120), "slow", 0, 9000)(8300).length, 120);
 });
 
-test("cursor arrival, hold and fade are shared by text and strokes", async () => {
-  const { cursorPhase } = await import("../pill/src/handwriting.ts");
-  assert.ok(cursorPhase(-200).offset > cursorPhase(-100).offset);
-  assert.deepEqual(cursorPhase(0), {offset:0, opacity:1});
-  assert.equal(cursorPhase(1500).opacity,1);
-  assert.ok(cursorPhase(1600).opacity>0 && cursorPhase(1600).opacity<1);
-  assert.equal(cursorPhase(1800).opacity,0);
+test("spatial annotations never mount an SVG agent cursor", () => {
+  assert.doesNotMatch(source("pill/src/handwriting.ts")+source("pill/src/workspace-annotations.ts"), /trackNib|cueCursor|dataset\.nib|createElementNS\(ns, "circle"\)/);
 });

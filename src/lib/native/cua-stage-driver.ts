@@ -1496,6 +1496,12 @@ export function createCuaStageDriver(deps: CuaStageDriverDependencies = {}) {
     return { session: details };
   }
 
+  // Screen coordinates already measured by the overlay. Never attach or dispatch input.
+  async function spatialCursor(identity: CuaAgentCursorIdentity, x:number, y:number, start:boolean) {
+    const session = agentSessions.get(agentCursorDetails(identity).key) ?? (await ensureAgentSession(identity)).session;
+    return updateM9rCursorOverlay(session,x,y,undefined,start ? undefined : true);
+  }
+
   /** Seed the marker at the visible pill when geometry is available. */
   async function showAgentCursor(name: string, identity: CuaAgentCursorIdentity): Promise<{ label: string; visible: boolean }> {
     const { session } = await ensureAgentSession(identity, name);
@@ -4830,7 +4836,7 @@ async function driverInputAction(name: string, args: Record<string, unknown>, fa
   function cursorHostGeneration(): number {
     return cursorOverlayHost?.generation?.() ?? 0;
   }
-  return { capture, readStructure, inspectSubtree, readElementValue, readDesktopStructure, describeTarget, describeElementTarget, valueMutationRegion, observedValueMutationRegions, showAgentCursor, cursorHostGeneration, cueKeyboardActivity, moveCursor, listWindows, listVisibleWindows, click, typeText, scroll, scrollDelta, scrollElement, drag,
+  return { capture, readStructure, inspectSubtree, readElementValue, readDesktopStructure, describeTarget, describeElementTarget, valueMutationRegion, observedValueMutationRegions, showAgentCursor, spatialCursor, cursorHostGeneration, cueKeyboardActivity, moveCursor, listWindows, listVisibleWindows, click, typeText, scroll, scrollDelta, scrollElement, drag,
     clickElement, replaceElement, enterElement, appendElement, windowFrame, snapWindow, windowState, focusWindow, systemControl, invokeMenu, clipboardRead, clipboardWrite,
     captureDesktop, describeDesktopTarget, moveDesktopCursor, clickDesktop, typeTextDesktop, scrollDesktop, scrollDeltaDesktop, dragDesktop,
     clickPoints, pressKey, pressKeys, hotkey, pressKeyDesktop, hotkeyDesktop, closeAgentCursor, shutdown,

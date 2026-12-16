@@ -1,21 +1,52 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import type { Cue } from "../../src/lib/native/workspace-annotations";
-import { arrivalMs, cueCursor, handwriting, trackNib } from "./handwriting";
+import { arrivalMs, followStroke, handwriting, type StrokePoint } from "./handwriting";
 import { createCueWriter } from "./cue-writer";
 import { agentMark } from "./agent-mark";
 
-function reveal(svg: SVGSVGElement, path: SVGGeometryElement, c: Cue) {
+import { stablePresenceColor } from "./core/presence";
+import { PROVIDER_COLORS, type Provider } from "./core/state";
+
+// One outstanding owner-pipe call per animation. Collapse intermediate samples under backpressure.
+function nativeTrack(id:string) {
+  let busy = false, first = true, done = false;
+  let last: {x:number;y:number} | undefined;
+  let pending: typeof last;
+  async function flush() {
+    busy = true;
+    try {
+      while (pending) {
+        const point = pending;
+        pending = undefined;
+        try {
+          await invoke("spatial_cursor", {id, ...point, start:first});
+          first = false;
+        } catch { /* A retired cue or disconnected broker must not interrupt the drawing. */ }
+      }
+    } finally { busy = false; }
+  }
+  return (left:number, top:number, finished:boolean) => {
+    if (done) return;
+    done = finished;
+    const x = Math.round(left * devicePixelRatio), y = Math.round(top * devicePixelRatio);
+    if (last?.x === x && last.y === y) return;
+    last = pending = {x,y};
+    if (!busy) void flush().catch(()=>undefined);
+  };
+}
+
+function reveal(svg: SVGSVGElement, path: SVGGeometryElement, c: Cue, report?: StrokePoint) {
   path.setAttribute("pathLength","1");
   path.setAttribute("stroke-dasharray","1 1");
   path.animate([{strokeDashoffset:"1"},{strokeDashoffset:"0"}], {
     duration:650, delay: (c.startedAt ?? Date.now())-Date.now(), fill:"both", easing:"ease-in-out"
   });
   svg.append(path);
-  trackNib(svg,c.agent);
+  if (report) followStroke(svg,report);
 }
 
-export function stroke(c: Cue, scale: number) {
+export function stroke(c: Cue, scale: number, report?: StrokePoint) {
   const points = c.points!.map(p => [p.x / scale, p.y / scale]);
   const x = Math.min(...points.map(p => p[0])), y = Math.min(...points.map(p => p[1]));
   const box = document.createElement("div");
@@ -36,7 +67,7 @@ export function stroke(c: Cue, scale: number) {
     for (const t of [angle-.48, angle+.48]) d += ` l${14*Math.cos(t)} ${14*Math.sin(t)} L${u-x} ${v-y}`;
   }
   path.setAttribute("d", d);
-  reveal(svg,path,c);
+  reveal(svg,path,c,report);
   box.append(svg);
   return box;
 }
@@ -46,7 +77,7 @@ export async function startAnnotations() {
   document.body.append(layer);
   let cues: Cue[] = [], signature = "", timer = 0;
   const dismissed = new Set<string>();
-  const starts = new Map<string, number>();
+  const starts = new Map<string, { at:number; report?:StrokePoint }>();
   const writers = new Map<string, ReturnType<typeof createCueWriter>>();
   let frame = 0;
   const clamp = (n: number, max: number) => Math.max(10, Math.min(n, max - 10));
@@ -76,7 +107,7 @@ export async function startAnnotations() {
     cancelAnimationFrame(frame);
     for (const id of writers.keys()) if (!visible.some(c => c.id === id)) writers.delete(id);
     for (const id of starts.keys()) if (!visible.some(c => c.id === id)) starts.delete(id);
-    const lines: { id: string; node: Text; caret: HTMLElement; cursor: ReturnType<typeof cueCursor>; text: string; expiresAt: number }[] = [];
+    const lines: { id: string; node: Text; caret: HTMLElement; report?: StrokePoint; text: string; expiresAt: number }[] = [];
     clearTimeout(timer);
     layer.replaceChildren();
     void invoke("set_annotation_layer", { active: !!visible.length }).catch(() => { signature = ""; });
@@ -86,11 +117,12 @@ export async function startAnnotations() {
     const placed: DOMRect[] = [];
     for (const original of visible) {
       // Start at first presentation, not broker dispatch. Peer updates must not restart the glide.
-      const startedAt = starts.get(original.id) ?? now + arrivalMs;
-      starts.set(original.id, startedAt);
-      const c = { ...original, startedAt };
+      const playback = starts.get(original.id) ?? {at:now+arrivalMs, report:original.spatialId ? nativeTrack(original.id) : undefined};
+      starts.set(original.id, playback);
+      const c = { ...original, startedAt: playback.at };
+      const report = playback.report;
       const r = c.rect;
-      if (c.points) { mount(stroke(c, scale), c.id); continue; }
+      if (c.points) { mount(stroke(c, scale, report), c.id); continue; }
       const x = r ? r.x / scale : c.x === undefined ? innerWidth / 2 : c.x / scale;
       const y = r ? r.y / scale : c.y === undefined ? Math.max(110,innerHeight * .32) : c.y / scale;
       const bottom = r ? y + r.height / scale : y;
@@ -111,7 +143,7 @@ export async function startAnnotations() {
           outline.style.strokeWidth=String((c.strokeWidth??2)/scale);
           ring.style.outline=ring.style.boxShadow="none";
           ring.append(svg);
-          reveal(svg,outline,c);
+          reveal(svg,outline,c,report);
         }
         if (c.text) layer.append(ring); else mount(ring, c.id);
       }
@@ -127,7 +159,7 @@ export async function startAnnotations() {
       el.className = "cue-line";
       const text = c.text;
       // Reserve the final size before the first paint so typing never moves the anchor.
-      if (c.style) el.append(handwriting(text,c.style,(c.fontSize??28)/scale,now-(c.startedAt??now),c.agent));
+      if (c.style) el.append(handwriting(text,c.style,(c.fontSize??28)/scale,now-c.startedAt,report));
       else el.textContent = text;
       bubble.append(logo, el);
       {
@@ -145,12 +177,9 @@ export async function startAnnotations() {
         const caret = document.createElement("span");
         caret.className = "cue-caret";
         el.replaceChildren(node, caret);
-        const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
-        svg.style.cssText = "position:absolute;top:0;left:0;width:1px;height:1px;pointer-events:none";
-        bubble.append(svg);
-        const cursor = cueCursor(svg, c.agent);
-        caret.style.background = cursor.color;
-        lines.push({ id: c.id, node, caret, cursor, text, expiresAt: c.expiresAt });
+        const name = c.agent.toLowerCase().replace(/^agent-/, "").replace("open-code", "opencode").replace(/-code$/, "");
+        caret.style.background = Object.hasOwn(PROVIDER_COLORS,name) ? PROVIDER_COLORS[name as Provider] : stablePresenceColor(c.agent);
+        lines.push({ id: c.id, node, caret, report, text, expiresAt: c.expiresAt });
       }
       const left = clamp(r || c.x !== undefined ? x : x - w / 2, innerWidth - w);
       const preferred = clamp(r ? (y > h + 22 ? y - h - 12 : bottom + 12) : y, innerHeight - h);
@@ -170,9 +199,11 @@ export async function startAnnotations() {
         const next = write(at);
         if (line.node.data !== next) line.node.data = next;
         line.caret.style.visibility = next && next !== line.text ? "visible" : "hidden";
-        const rect = line.caret.getBoundingClientRect();
-        const phase = at < write.start ? at-write.start : Math.max(0, at-write.end);
-        if (line.cursor.move(rect.left, rect.top + rect.height/2, phase)) pending = true;
+        if (line.report) {
+          const rect = line.caret.getBoundingClientRect();
+          line.report(rect.left, rect.top + rect.height/2, next === line.text);
+        }
+        pending ||= next !== line.text;
       }
       if (pending) frame = requestAnimationFrame(type);
     }

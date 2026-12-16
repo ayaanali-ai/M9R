@@ -153,6 +153,7 @@ export interface WebBrokerServerOptions {
   /** Owner-hosted, task-authorized desktop preparation; absent means desktop access is unavailable. */
   taskStages?: { prepare(token: string, taskId: string, mode?: "background" | "owner-preview", options?: { bindForeground?: boolean }): Promise<unknown>; act?(token: string, taskId: string, action: unknown, mode?: "background" | "owner-preview", operationId?: string, expectedMutationRevision?: number, programDeadlineAt?: number, appWindowHandle?: string): Promise<unknown>;
     launch?(token: string, taskId: string, appId: string, mode?: "background" | "owner-preview", operationId?: string, options?: { selectExisting?: boolean; windowTitle?: string }): Promise<unknown>; closeApp?(token: string, taskId: string, mode?: "background" | "owner-preview", appWindowHandle?: string): Promise<unknown>;
+    spatialCursor?(identity: Pick<VerifiedIdentity,"handle"|"sessionId">, x:number, y:number, start:boolean): Promise<boolean>;
     primeCursor?(token: string, taskId: string): Promise<unknown>;
     hasObservedWindow?(identity: VerifiedIdentity, surfaceId: string): boolean;
     primeCursorForOwner?(taskId: string): Promise<unknown> };
@@ -271,7 +272,7 @@ export async function applyAgentMcpStoreMutation(
     }
     if (value.action === "spatial") {
       const parsed = spatialSchema.safeParse(value.overlay);
-      if (inRoom || !parsed.success || !spatial?.(ownHandle, parsed.data))
+      if (inRoom || !parsed.success || !spatial?.(ownHandle, parsed.data, identity.sessionId))
         return { status: 400, body: { ok: false, error: "Invalid or unavailable desktop overlay, or agent limit reached (16)." } };
       return { status: 200, body: { ok: true } };
     }
@@ -603,7 +604,7 @@ export async function startWebBroker(options: WebBrokerServerOptions): Promise<{
     "/web/actions/approve", "/web/actions/deny", "/web/aware/members/invite", "/web/aware/members/remove",
     "/web/aware/disclosures/decision", "/web/protocol",
     "/web/ui/command", "/web/ui/approve", "/web/ui/deny", "/web/ui/save-note", "/web/ui/model", "/web/ui/work-mode",
-    "/web/ui/dismiss", "/web/ui/undo", "/web/ui/reconnect", "/web/ui/update-check",
+    "/web/ui/spatial-cursor", "/web/ui/dismiss", "/web/ui/undo", "/web/ui/reconnect", "/web/ui/update-check",
   ]);
   const ownerPipeReadPaths = new Set(["/web/aware/members", "/web/aware/disclosures", "/web/diagnostics/latency", "/web/ui/state"]);
   const ownerReply = (ok: boolean, extra: Record<string, unknown> = {}): Record<string, unknown> => ({ ok, ...extra });
@@ -671,6 +672,14 @@ export async function startWebBroker(options: WebBrokerServerOptions): Promise<{
       const body = request.body as Record<string, unknown>;
       const keys = Object.keys(body);
       let message: unknown;
+      if (request.path === "/web/ui/spatial-cursor") {
+        const {id,x,y,start} = body;
+        const owner = typeof id === "string" && options.ui.spatialOwner(id);
+        if (!owner || !options.taskStages?.spatialCursor || keys.length !== 4 || typeof start !== "boolean"
+          || typeof x !== "number" || typeof y !== "number" || !Number.isSafeInteger(x) || !Number.isSafeInteger(y)
+          || Math.abs(x)>65536 || Math.abs(y)>65536) return ownerReply(false,{error:"Invalid or retired spatial cue"});
+        return ownerReply(await options.taskStages.spatialCursor(owner,x,y,start), {});
+      }
       if (request.path === "/web/ui/dismiss") {
         if (keys.length !== 1 || typeof body.id !== "string" || !/^T[0-9]{1,12}$/.test(body.id) || !options.pillActions) return ownerReply(false, { error: "desktop pill dismiss action is unavailable or invalid" });
         try { return ownerReply(true, { result: await options.pillActions.dismiss(body.id) }); }

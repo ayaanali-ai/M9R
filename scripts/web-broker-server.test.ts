@@ -1,6 +1,9 @@
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { createWebUiBridge } from "@/lib/native/web-ui-bridge";
+import { createCuaStageDriver } from "../src/lib/native/cua-stage-driver";
+import { createTaskDesktopStageService } from "../src/lib/native/task-desktop-stage";
+import type { AgentCursorOverlayHost, AgentCursorOverlayPoint } from "../src/lib/native/agent-cursor-overlay-host";
 import { createCueWriter } from "../pill/src/cue-writer";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
@@ -390,7 +393,10 @@ test("legacy authority snapshots migrate to a bounded v2 audit chain and persist
 
 test("spatial overlays share an id across agents and draw and clear without a stage or window-capture", async () => {
   const ui = createWebUiBridge();
-  const ctx = await setup({ ui });
+  const markers: AgentCursorOverlayPoint[] = [];
+  const ctx = await setup({ ui, cursorOverlayHost:{
+    upsert:async point=>{markers.push(point);return true;},hide:async()=>true,close:async()=>{}
+  } });
   const client = new Client({ name: "spatial", version: "1" });
   const [a,b] = InMemoryTransport.createLinkedPair();
   try {
@@ -414,6 +420,12 @@ test("spatial overlays share an id across agents and draw and clear without a st
     assert.ok(cues.every(c => c.x === 42 && c.y === 60));
     assert.deepEqual(cues.map(c => c.agent).sort(), ["claude", "codex"]);
     assert.equal(new Set(cues.map(c => c.id)).size, 2);
+    const point = (id:string, start=false) => requestOwnerPipe<{ok:boolean}>(ownerPipePath(ctx.root), {
+      method:"POST",path:"/web/ui/spatial-cursor",ownerKey:ctx.key,body:{id,x:222,y:333,start}
+    },2000);
+    for(const cue of cues) assert.equal((await point(cue.id,true))?.ok,true);
+    assert.equal(new Set(markers.map(m=>m.id)).size,2);
+    assert.deepEqual(markers.map(m=>[m.x,m.y]),[[222,333],[222,333]]);
     assert.deepEqual(cues.map(c => c.fontSize), [28,28]);
     await send(1, { action:"type", size:"large" });
     assert.equal(current().find(c=>c.agent==="codex")?.fontSize,42);
@@ -445,7 +457,14 @@ test("spatial overlays share an id across agents and draw and clear without a st
     assert.equal(current().find(c=>c.agent==="codex")?.text,"Welcome");
     for (const shape of ["arrow", "freehand"]) {
       await send(0, { action: "draw", shape, points: [{ x: 0, y: 0 }, { x: 60, y: 10 }] });
-      assert.equal(current().find(c => c.agent === "claude")?.points?.length, 2);
+      const draw=current().find(c => c.agent === "claude")!;
+      assert.equal(draw.points?.length, 2);
+      const count=markers.length;
+      await point(cues.find(c=>c.agent==="claude")!.id);
+      assert.equal(markers.length,count,"stale cue cannot drive a cursor");
+      await point(draw.id);
+      assert.equal(markers.at(-1)?.dragSample,true);
+      assert.equal(markers.at(-1)?.id,markers[cues.findIndex(c=>c.agent==="claude")].id);
     }
   } finally { await client.close(); await ctx.done(); }
 });
@@ -479,7 +498,7 @@ test("render MCP authenticates the host, commits before display and returns offs
   } finally {await client.close();await ctx.done();}
 });
 
-async function setup(options: { ui?: ReturnType<typeof createWebUiBridge>; authority?: ReturnType<typeof createWebAuthority>; approvalTimeoutMs?: number; ownerId?: string; requestTimeoutMs?: number; onShutdownRequested?: () => void | Promise<void> } = {}) {
+async function setup(options: { cursorOverlayHost?: AgentCursorOverlayHost; ui?: ReturnType<typeof createWebUiBridge>; authority?: ReturnType<typeof createWebAuthority>; approvalTimeoutMs?: number; ownerId?: string; requestTimeoutMs?: number; onShutdownRequested?: () => void | Promise<void> } = {}) {
   // Broker fixtures live in a managed OS-temp root, never in the repository.
   // The helper also sweeps only its own marked roots after an interrupted run.
   const root = createTestFixtureRoot();
@@ -488,7 +507,10 @@ async function setup(options: { ui?: ReturnType<typeof createWebUiBridge>; autho
   const authorityStore = createWebAuthorityStore(root);
   if (authorityStore && options.authority) authorityStore.save(options.authority.snapshot());
   const store = createLocalStore(root);
+  const taskStages = options.cursorOverlayHost && createTaskDesktopStageService({store,
+    driver:createCuaStageDriver({cursorOverlayHost:options.cursorOverlayHost,loadSdk:async()=>{throw Error("no capture");}})});
   const startBroker = () => startWebBroker({
+    taskStages,
     key,
     port: 0,
     agentMcpStore: store,
@@ -530,6 +552,7 @@ async function setup(options: { ui?: ReturnType<typeof createWebUiBridge>; autho
     },
     async done() {
       await broker.close();
+      await taskStages?.close();
       await store.close();
       removeTestFixtureRoot(root);
     },
