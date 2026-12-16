@@ -4,6 +4,8 @@ Read this at the start of every session; update it before ending every session.
 
 ## Current state
 
+- Phase 1 packaging follow-up to c10f2bfb. scripts/build-cli.mjs:316 omitted the four new modules. Isolated CLI build reproduced missing spatial-route.js, then passed with all four added. Root tsc passed, runner and Eyes tests 13/13, renderer tests 16/16.
+
 - Phase 1 — release-20261216-local-eyes authorized for local release. Rollback release-20261215-a2a-clean remains ed709cfe. See .workcache/phase1-release.json for local install evidence when available. Exact commands, file ranges, red tests and measurements in .workcache/phase1-report.md.
 - T982 managed Codex guidance (web-live-sessions.ts:278 before edits, managed-provider-adapters.ts:767) emphasized desktop input and omitted wallpaper overlays. scripts/mcp-inbox.test.ts:1872 failed /wallpaper/ before the shared route and drag guard.
 - Added approved single-window WGC, UIA summaries, room waits and fenced local batches. Native fixture measured 9.106 ms from frame wake to WM_LBUTTONUP, owner pipe 0.639 ms. UIA scan and cold start can exceed 20 ms. Still need installed managed agent and full approval path acceptance.
