@@ -45,8 +45,9 @@ test("saved cursor speed controls native pacing with a normal first-run default"
 test("overlay types graphemes at the saved speed and keeps progress across redraws", async () => {
   const { createCueWriter } = await import("../pill/src/cue-writer.ts");
   const text = "A👩‍💻é!";
-  for (const [speed, interval] of [["slow",95],["normal",48],["fast",15]]) {
+  for (const [speed, interval] of [["slow",95],["normal",30],["fast",15]]) {
     const write = createCueWriter(text, speed, 1000, 9000);
+    assert.equal(write(999), "");
     assert.equal(write(1000), "A");
     assert.equal(write(1000 + interval), "A👩‍💻");
     assert.equal(write(1000 + interval), "A👩‍💻");
@@ -54,4 +55,13 @@ test("overlay types graphemes at the saved speed and keeps progress across redra
     assert.equal(write(1000 + interval * 3), text);
   }
   assert.equal(createCueWriter("x".repeat(120), "slow", 0, 9000)(8300).length, 120);
+});
+
+test("cursor arrival, hold and fade are shared by text and strokes", async () => {
+  const { cursorPhase } = await import("../pill/src/handwriting.ts");
+  assert.ok(cursorPhase(-200).offset > cursorPhase(-100).offset);
+  assert.deepEqual(cursorPhase(0), {offset:0, opacity:1});
+  assert.equal(cursorPhase(1500).opacity,1);
+  assert.ok(cursorPhase(1600).opacity>0 && cursorPhase(1600).opacity<1);
+  assert.equal(cursorPhase(1800).opacity,0);
 });

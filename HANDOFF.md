@@ -4,6 +4,11 @@ Read this at the start of every session; update it before ending every session.
 
 ## Current state
 
+- Visual polish — release-20261216-cursor-polish authorized for local installation. Rollback release-20261216-local-eyes remains 98b9f509. See .workcache/cursor-polish-release.json for local verification when available. Nine files including this entry, +192/-57.
+- Before changes, pill/src/cue-writer.ts:8–9 revealed a character before start and used the native 48 ms default. pill/src/handwriting.ts:76–105 removed the marker immediately, pill/src/workspace-annotations.ts:160 had no typed cursor, src/lib/native/workspace-annotations.ts:64 defaulted only handwriting to 28 px.
+- Regression tests in scripts/notch-controls.test.mjs and scripts/web-broker-server.test.ts failed on early text, missing cursorPhase and two undefined typed sizes. The shared visual now glides for 220 ms, tracks the live caret or SVG stroke, holds 1500 ms and fades for 220 ms. Normal overlay cadence is 30 ms. Explicit speeds and font sizes remain supported.
+- npx tsc --noEmit -p . and npx tsc --noEmit -p pill passed. node --import ./scripts/register-alias.mjs --test scripts/notch-controls.test.mjs scripts/web-broker-server.test.ts passed 33/33 with zero skips. node --import ./scripts/register-alias.mjs scripts/spatial-render-browser.mjs --annotations-only passed 1/1 in headless Chrome with simulated Tauri events. git diff --check passed.
+
 - Phase 1 packaging follow-up to c10f2bfb. scripts/build-cli.mjs:316 omitted the four new modules. Isolated CLI build reproduced missing spatial-route.js, then passed with all four added. Root tsc passed, runner and Eyes tests 13/13, renderer tests 16/16.
 
 - Phase 1 — release-20261216-local-eyes authorized for local release. Rollback release-20261215-a2a-clean remains ed709cfe. See .workcache/phase1-release.json for local install evidence when available. Exact commands, file ranges, red tests and measurements in .workcache/phase1-report.md.

@@ -1,7 +1,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import type { Cue } from "../../src/lib/native/workspace-annotations";
-import { handwriting, trackNib } from "./handwriting";
+import { arrivalMs, cueCursor, handwriting, trackNib } from "./handwriting";
 import { createCueWriter } from "./cue-writer";
 import { agentMark } from "./agent-mark";
 
@@ -46,6 +46,7 @@ export async function startAnnotations() {
   document.body.append(layer);
   let cues: Cue[] = [], signature = "", timer = 0;
   const dismissed = new Set<string>();
+  const starts = new Map<string, number>();
   const writers = new Map<string, ReturnType<typeof createCueWriter>>();
   let frame = 0;
   const clamp = (n: number, max: number) => Math.max(10, Math.min(n, max - 10));
@@ -74,7 +75,8 @@ export async function startAnnotations() {
     signature = key;
     cancelAnimationFrame(frame);
     for (const id of writers.keys()) if (!visible.some(c => c.id === id)) writers.delete(id);
-    const lines: { id: string; el: HTMLElement; text: string; expiresAt: number }[] = [];
+    for (const id of starts.keys()) if (!visible.some(c => c.id === id)) starts.delete(id);
+    const lines: { id: string; node: Text; caret: HTMLElement; cursor: ReturnType<typeof cueCursor>; text: string; expiresAt: number }[] = [];
     clearTimeout(timer);
     layer.replaceChildren();
     void invoke("set_annotation_layer", { active: !!visible.length }).catch(() => { signature = ""; });
@@ -82,7 +84,11 @@ export async function startAnnotations() {
     timer = window.setTimeout(draw, Math.min(...visible.map(c => c.expiresAt)) - now + 1);
     const scale = devicePixelRatio;
     const placed: DOMRect[] = [];
-    for (const c of visible) {
+    for (const original of visible) {
+      // Start at first presentation, not broker dispatch. Peer updates must not restart the glide.
+      const startedAt = starts.get(original.id) ?? now + arrivalMs;
+      starts.set(original.id, startedAt);
+      const c = { ...original, startedAt };
       const r = c.rect;
       if (c.points) { mount(stroke(c, scale), c.id); continue; }
       const x = r ? r.x / scale : c.x === undefined ? innerWidth / 2 : c.x / scale;
@@ -113,7 +119,7 @@ export async function startAnnotations() {
       const bubble = document.createElement("div");
       bubble.className = "cue";
       if (c.color) bubble.style.color = c.color;
-      if (c.fontSize) bubble.style.fontSize = c.fontSize / scale + "px";
+      bubble.style.fontSize = (c.fontSize ?? 28) / scale + "px";
       const fonts = new Map(Object.entries({ sans: "Segoe UI", mono: "Consolas, monospace", monospace: "Consolas, monospace", serif: "Georgia, serif", display: "Bahnschrift, sans-serif" }));
       if (c.fontFamily) bubble.style.fontFamily = fonts.get(c.fontFamily) ?? JSON.stringify(c.fontFamily);
       const logo = agentMark(c.agent);
@@ -122,10 +128,7 @@ export async function startAnnotations() {
       const text = c.text;
       // Reserve the final size before the first paint so typing never moves the anchor.
       if (c.style) el.append(handwriting(text,c.style,(c.fontSize??28)/scale,now-(c.startedAt??now),c.agent));
-      else {
-        el.textContent = text;
-        lines.push({ id: c.id, el, text, expiresAt: c.expiresAt });
-      }
+      else el.textContent = text;
       bubble.append(logo, el);
       {
         const badge = document.createElement("span");
@@ -138,8 +141,16 @@ export async function startAnnotations() {
       bubble.style.width = w + "px";
       bubble.style.minHeight = h + "px";
       if (!c.style) {
-        el.textContent = createCueWriter(text, "normal", now, c.expiresAt)(now);
-        el.classList.add("typing");
+        const node = document.createTextNode("");
+        const caret = document.createElement("span");
+        caret.className = "cue-caret";
+        el.replaceChildren(node, caret);
+        const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+        svg.style.cssText = "position:absolute;top:0;left:0;width:1px;height:1px;pointer-events:none";
+        bubble.append(svg);
+        const cursor = cueCursor(svg, c.agent);
+        caret.style.background = cursor.color;
+        lines.push({ id: c.id, node, caret, cursor, text, expiresAt: c.expiresAt });
       }
       const left = clamp(r || c.x !== undefined ? x : x - w / 2, innerWidth - w);
       const preferred = clamp(r ? (y > h + 22 ? y - h - 12 : bottom + 12) : y, innerHeight - h);
@@ -157,18 +168,20 @@ export async function startAnnotations() {
         const write = writers.get(line.id);
         if (!write) continue;
         const next = write(at);
-        if (line.el.textContent !== next) line.el.textContent = next;
-        line.el.classList.toggle("typing", next !== line.text);
-        pending ||= next !== line.text;
+        if (line.node.data !== next) line.node.data = next;
+        line.caret.style.visibility = next && next !== line.text ? "visible" : "hidden";
+        const rect = line.caret.getBoundingClientRect();
+        const phase = at < write.start ? at-write.start : Math.max(0, at-write.end);
+        if (line.cursor.move(rect.left, rect.top + rect.height/2, phase)) pending = true;
       }
       if (pending) frame = requestAnimationFrame(type);
     }
     type();
     if (lines.some(line => !writers.has(line.id))) {
       void invoke<{ cursorSpeed?: string }>("load_settings").catch(() => ({ cursorSpeed: "normal" })).then(settings => {
-        if (signature !== key || !lines[0]?.el.isConnected) return;
+        if (signature !== key || !lines[0]?.node.isConnected) return;
         for (const line of lines) if (!writers.has(line.id))
-          writers.set(line.id, createCueWriter(line.text, settings.cursorSpeed, Date.now(), line.expiresAt));
+          writers.set(line.id, createCueWriter(line.text, settings.cursorSpeed, Date.now() + arrivalMs, line.expiresAt));
         cancelAnimationFrame(frame);
         type();
       });

@@ -20,6 +20,7 @@ document.querySelector("#dock").textContent="Detach";
 document.querySelector("small").textContent="23.3ms · 140%";
 slots({session:{authors:{scene:"codex",shader:"claude",timeline:"opencode"}},editing:"shader"});
 `}});
+const annotationsOnly=process.argv.includes("--annotations-only");
 const page=bundle({loader:{".svg":"dataurl"},stdin:{resolveDir:process.cwd(),contents:`
 import {handwriting} from "./pill/src/handwriting";
 import {openStage} from "./pill/src/render/client";
@@ -66,6 +67,55 @@ async function test(){
     }
     root.remove();
   }
+  const {startAnnotations}=await import("./pill/src/workspace-annotations");
+  const events={};
+  window.__TAURI_INTERNALS__={
+    transformCallback:fn=>fn,
+    invoke:async(cmd,args)=>{
+      if(cmd==="plugin:event|listen")events[args.event]=args.handler;
+      return {cursorSpeed:"normal"};
+    }
+  };
+  const style=document.createElement("style");
+  style.textContent=${JSON.stringify(readFileSync("pill/src/screen-glow.css","utf8"))};
+  document.head.append(style);
+  const realNow=Date.now;
+  let now=1000;
+  Date.now=()=>now;
+  await startAnnotations();
+  const show=annotations=>events["pill-state"]({payload:JSON.stringify({annotations})});
+  const paint=()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)));
+  const cue={agent:"claude",id:"a",text:"Hello",expiresAt:31000,x:120,y:120};
+  show([cue]);
+  await paint();
+  const line=()=>document.querySelector(".cue-line");
+  const tip=()=>document.querySelector("[data-nib=claude]");
+  if(getComputedStyle(line()).fontSize!=="28px" || getComputedStyle(line().querySelector(".cue-caret")).backgroundColor!=="rgb(217, 119, 87)")throw Error("Default size or caret color");
+  if(line().textContent || !tip() || getComputedStyle(tip()).visibility!=="visible")throw Error("Missing glide");
+  const origin=tip().getBoundingClientRect().x;
+  now+=280;
+  await paint();
+  const caret=line().querySelector(".cue-caret").getBoundingClientRect();
+  if(line().textContent!=="Hel" || Math.abs(tip().getBoundingClientRect().x+4-caret.left)>1 || origin>=caret.left-30)
+    throw Error("Typing cursor detached");
+  show([cue,{id:"b",agent:"codex",shape:"circle",rect:{x:80,y:70,width:120,height:70},expiresAt:31000}]);
+  await paint();
+  if(!document.querySelector("[data-nib=codex]") || line().textContent!=="Hel")throw Error("Peer interrupted typing");
+  now=2840;
+  await paint();
+  if(!tip() || line().textContent!=="Hello")throw Error("Cursor did not hold");
+  now+=250;
+  await paint();
+  if(tip())throw Error("Cursor did not retire");
+  for(const shape of ["rect","highlight","circle","arrow","freehand"]){
+    const geometry=["arrow","freehand"].includes(shape)?{points:[{x:80,y:120},{x:270,y:220}]}:{rect:{x:80,y:120,width:190,height:100}};
+    show([{id:shape,agent:"codex",shape,...geometry,expiresAt:31000}]);
+    await paint();
+    if(!document.querySelector("[data-nib=codex]"))throw Error("No cursor for "+shape);
+  }
+  show([]);
+  Date.now=realNow;
+  if(${annotationsOnly})return {annotations:true};
   let bytes=0,videoSize=[];
   const client={url:location.origin+"/render-stage/",api:async(_,buf)=>{
     if(new TextDecoder().decode(buf.slice(4,8))!=="ftyp")throw Error("missing MP4 header");
@@ -147,12 +197,15 @@ const timer=setTimeout(()=>done.reject(Error("Browser timeout")),90000);
 try {
   const result=await done.promise;
   console.log(result);
+  if(annotationsOnly)assert.equal(result.annotations,true,result.failure);
+  else {
   assert.ok(result.bright>1000 && result.bytes>1000);
   assert.match(result.errors[0],/0:2/);
   assert.match(result.errors[1],/scene-fault/);
   assert.match(result.errors[2],/webglcontextlost/);
   assert.deepEqual(result.threeSize,[1920,1080,60]);
   assert.deepEqual(result.videoSize,[1920,1080,60]);
+  }
 } finally {
   clearTimeout(timer);server.close();server.closeAllConnections();
   chrome.kill();
