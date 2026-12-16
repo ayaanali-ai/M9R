@@ -1,0 +1,77 @@
+import { desktopWindowMutationTarget, type MultiplayerDispatchFence } from "./multiplayer-dispatch-fence";
+import type { MultiplayerRuntime } from "./multiplayer-runtime";
+import type { StageApprovalRequest } from "./web-broker-core";
+import type { EyesHost } from "./eyes-host";
+import { worldSchema,reflexSchema } from "./eyes";
+import type { Task } from "./inbox-core";
+
+type Identity={handle:string;provider:string;sessionId:string};
+type Window={pid:number;windowId:string;processGeneration:string;stageName:string};
+export function eyesDispatch(deps:{
+ host:EyesHost; fence:MultiplayerDispatchFence; beginWrite:MultiplayerRuntime["beginWindowWrite"];
+ authorize:(token:string,id:string)=>{identity:Identity;task:Task};
+ attachment:(app:string,identity:Identity)=>Window|undefined;
+ revision:(window:Window,surface:string)=>[number|undefined,number|undefined];
+ approve:(approval:StageApprovalRequest)=>Promise<boolean>;
+ queue:<T>(key:string,work:()=>Promise<T>)=>Promise<T>;
+}){
+ return async (token:string,id:string,raw:unknown)=>{
+  const v=worldSchema.or(reflexSchema).parse(raw);
+  const {identity,task}=deps.authorize(token,id);
+  const {host,fence}=deps;
+  if("action" in v && v.action!=="start"){
+    const session=host.session(task);
+    if(v.action==="stop"){
+      if(id!==session.owner)throw Error("Only the capture owner can stop this session");
+      session.stop();return {ok:true};
+    }
+    const result=await session.world.read(v.after,v.action==="wait"?v.waitMs??5000:0);
+    deps.authorize(token,id);
+    return {ok:true,...result};
+  }
+  const start="action" in v;
+  const session=start?undefined:host.session(task);
+  if(session && session.owner!==id)throw Error("Only the originating task may send window input");
+  const app=start?v.appWindowHandle:session!.app;
+  const window=app && deps.attachment(app,identity);
+  if(!window || (session && session.target!==window))throw Error("Attach and observe the exact application first");
+  const target=desktopWindowMutationTarget(window);
+  const [revision,epoch]=deps.revision(window,target.surfaceId);
+  if(revision===undefined || epoch===undefined)throw Error("Observe this app window before capture or input");
+  const step=start?"Share live window changes and UI controls with this task’s agents":"Send targeted input "+JSON.stringify(v);
+  if(!await deps.approve({taskId:id,agent:identity.handle,provider:identity.provider,sessionId:identity.sessionId,
+    action:start?"capture":"input",risk:"desktop",targetLabel:"Window "+window.windowId+" PID "+window.pid,step,timeoutMs:40000}))
+    throw Error("Owner did not approve");
+  const recheck=()=>{
+    deps.authorize(token,id);
+    if(deps.attachment(app,identity)!==window)throw Error("Window binding changed");
+  };
+  recheck();
+  if(start){
+    const live=host.start(task,window,app);
+    const ready=await live.started;
+    if(!ready.ok)return ready;
+    return {ok:true,...await live.world.read()};
+  }
+  return deps.queue(target.surfaceId,async()=>{
+    recheck();
+    if(host.session(task)!==session)throw Error("Observation ended");
+    const writer=deps.beginWrite(identity,id,target.surfaceId);
+    if(!writer.ok)throw Error(writer.error);
+    try{
+      const begun=await fence.begin({agent:identity.handle,provider:identity.provider,sessionId:identity.sessionId,
+        operationId:v.operationId,target,expectedMutationRevision:revision,expectedSurfaceMutationRevision:epoch});
+      if(!begun.ok)throw Error(begun.error);
+      if(begun.duplicate)throw Error("Operation already claimed. Inspect before retrying.");
+      const tx=begun.transaction;
+      try{
+        recheck();
+        const reply=await session!.submit(v,id);
+        if(reply.ok)await tx.commit({status:"applied"});
+        else await tx.abort(String(reply.error),{status:"uncertain"});
+        return reply;
+      }catch(e){await tx.abort(String(e),{status:"uncertain"});throw e;}
+    }finally{writer.finish?.();}
+  });
+ };
+}

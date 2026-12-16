@@ -1868,3 +1868,37 @@ test("T985 incoming inbox lookup and incomplete owner report preserve the peer r
     assert.equal(lines.filter(l=>l.includes("handler-error")).length,0);
   } finally {t.done();}
 });
+
+test("Codex wallpaper write and draw use spatial overlay before any desktop drag", async () => {
+  const {CODEX_WEB_PREFACE,webAgentPrompt}=await import("../src/lib/native/web-live-sessions");
+  const t=await setup();
+  try {
+    const tools=(t.server as unknown as ToolServer)._registeredTools;
+    for (const prompt of [CODEX_WEB_PREFACE,webAgentPrompt("codex",["claude"]),tools.m9r_spatial_overlay.description,
+      tools.m9r_stage_action.description,tools.m9r_computer_action.description]) {
+      assert.ok(prompt);
+      assert.match(prompt.slice(0,500),/wallpaper/i);
+      assert.match(prompt.slice(0,500),/m9r_spatial_overlay/);
+    }
+    const task=(await t.store.addTask({from:"you",to:"codex",goal:"Draw on my wallpaper",origin:"human_typed",idempotencyKey:"ink"})).task;
+    const response=await tools.m9r_stage_action.handler({token:t.codex,taskId:task.id,
+      action:{kind:"drag",view:"desktop",fromX:1,fromY:2,toX:3,toY:4}}, {requestId:1});
+    assert.ok(response.isError);
+    assert.match(response.content[0].text,/m9r_spatial_overlay/);
+  } finally {t.done();}
+});
+
+test("world and reflex tools bind the delivered task before broker dispatch",async()=>{
+ const requests:unknown[]=[];
+ const t=await setup({web:{eyes:async (_token:string,id:string,request:unknown)=>{
+   requests.push([id,request]);return {ok:true,version:1};
+ }} as WebBrokerClient});
+ try {
+  const {task}=await t.store.addTask({from:"you",to:"codex",goal:"watch editor",origin:"human_typed",idempotencyKey:"eyes"});
+  await t.store.markDelivered([task.id],"x1");
+  await t.call("m9r_world",{token:t.codex,action:"wait",after:1,waitMs:40});
+  await t.call("m9r_reflex",{token:t.codex,operationId:"op1",control:"Next",steps:[{click:[5,5]}]});
+  assert.deepEqual(requests,[[task.id,{action:"wait",after:1,waitMs:40}],
+    [task.id,{operationId:"op1",control:"Next",timeoutMs:2000,steps:[{click:[5,5]}]}]]);
+ }finally{t.done();}
+});

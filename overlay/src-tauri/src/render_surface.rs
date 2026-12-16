@@ -30,6 +30,7 @@ pub fn render_window(window: WebviewWindow, mode: u8, dock: Option<bool>) -> Res
     unsafe {
         use windows::Win32::{Foundation::HWND, UI::WindowsAndMessaging::*};
         let hwnd = HWND(window.hwnd().map_err(err)?.0);
+        let _ = SetWindowDisplayAffinity(hwnd, WDA_EXCLUDEFROMCAPTURE);
         let flags = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
         SetWindowLongPtrW(
             hwnd,

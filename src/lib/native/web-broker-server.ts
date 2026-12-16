@@ -149,6 +149,7 @@ function readBody(req: IncomingMessage): Promise<string | null> {
 }
 
 export interface WebBrokerServerOptions {
+  eyes?: (token:string,id:string,request:unknown)=>Promise<Record<string,unknown>>;
   /** Owner-hosted, task-authorized desktop preparation; absent means desktop access is unavailable. */
   taskStages?: { prepare(token: string, taskId: string, mode?: "background" | "owner-preview", options?: { bindForeground?: boolean }): Promise<unknown>; act?(token: string, taskId: string, action: unknown, mode?: "background" | "owner-preview", operationId?: string, expectedMutationRevision?: number, programDeadlineAt?: number, appWindowHandle?: string): Promise<unknown>;
     launch?(token: string, taskId: string, appId: string, mode?: "background" | "owner-preview", operationId?: string, options?: { selectExisting?: boolean; windowTitle?: string }): Promise<unknown>; closeApp?(token: string, taskId: string, mode?: "background" | "owner-preview", appWindowHandle?: string): Promise<unknown>;
@@ -880,6 +881,7 @@ export async function startWebBroker(options: WebBrokerServerOptions): Promise<{
       return options.ui.subscribeState((state) => send({ ok: true, state }));
     },
     requestTimeoutMs: (request) => request.method === "POST" && agentStagePaths.has(request.path) ? (quickStagePath(request.path) ? 5_000 : 70_000)
+      : request.method === "POST" && request.path === "/web/mcp/eyes" ? 60_000
       : request.method === "POST" && request.path === "/web/mcp/store" ? 15_000
       : request.method === "POST" && request.path === ownerCursorPath ? 5_000
       : request.method === "POST" && request.path === "/web/provider-delivery" ? 70_000
@@ -908,6 +910,11 @@ export async function startWebBroker(options: WebBrokerServerOptions): Promise<{
         }
         if (request.path === "/web/render-access" && renders) return ownerReply(true,{result:JSON.stringify({port,token:renders.token})});
         return handleOwnerRequest(request);
+      }
+      if (request.method === "POST" && request.path === "/web/mcp/eyes" && options.eyes) {
+        const v=request.body as {token?:unknown;id?:unknown;request?:unknown};
+        if(typeof v?.token!=="string"||typeof v.id!=="string")return ownerReply(false,{error:"Missing session or task"});
+        return options.eyes(v.token,v.id,v.request).catch(e=>ownerReply(false,{error:String(e).slice(0,512)}));
       }
       if (request.method === "POST" && request.path === "/web/mcp/store") return callMonitor.run(request.callId, request.path, request.body, async () => {
         if (!options.agentMcpStore) return { status: 503, diagnosticCode: "store-unavailable", body: { ok: false, error: "Owner-brokered M9R task state writes are unavailable." } };

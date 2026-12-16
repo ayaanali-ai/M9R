@@ -1416,6 +1416,8 @@ fn apply_screen_glow_window(app: &AppHandle, desired: &ScreenGlowSnapshot) -> Re
     unsafe {
         use windows::Win32::{Foundation::HWND, UI::WindowsAndMessaging::*};
         let hwnd = HWND(glow.hwnd().map_err(|e| e.to_string())?.0);
+        let _ = SetWindowDisplayAffinity(hwnd, WDA_EXCLUDEFROMCAPTURE);
+        if let Ok(h) = pill.hwnd() { let _ = SetWindowDisplayAffinity(HWND(h.0), WDA_EXCLUDEFROMCAPTURE); }
         let style = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
         let required = (WS_EX_TRANSPARENT.0 | WS_EX_NOACTIVATE.0) as isize;
         SetWindowLongPtrW(hwnd, GWL_EXSTYLE, style | required);

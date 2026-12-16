@@ -16,6 +16,8 @@ import { createStageQueue, pointerRegionId, sharedWindowUse } from "./shared-win
 import { persistFinalReceipt } from "./receipt-persistence";
 import { createWindowsDesktopStageManager, type WindowsStageDependencies } from "./windows-desktop-stage";
 import { createCuaStageDriver, type CuaAgentCursorIdentity } from "./cua-stage-driver";
+import { eyesDispatch } from "./eyes-dispatch";
+import type { EyesHost } from "./eyes-host";
 import { parseTaskStageAction, runTaskStageAction, stageClickNeedsApproval, uncertainDragReceipt } from "./task-stage-actions";
 import type { StageApprovalRequest } from "./web-broker-core";
 import {
@@ -322,6 +324,7 @@ export function createTaskDesktopStageService(input: {
   readPolicy?: () => { handles: string[]; controlHandles?: string[]; modes?: Record<string, TaskStageAccessMode> };
   /** Presentation only: an agent's marker just left the notch. */
   onAnnotation?: (agent: string, annotation: Annotation) => void;
+  eyes?: EyesHost;
   onCursorEmerged?: (event: CursorEmergence) => void;
   /** Test seam: replaces the Cua driver (production always constructs the real one). */
   driver?: ReturnType<typeof createCuaStageDriver>;
@@ -455,6 +458,7 @@ export function createTaskDesktopStageService(input: {
   const driver = input.driver ?? createCuaStageDriver({
     stage: stageDeps,
     onCursorEmerged: input.onCursorEmerged,
+    onCursorPoint: input.eyes?.cursor,
     manager,
     isBrowserWindow: (stage, pid, windowId) => {
       const binding = browserSpaces.get(`space-${stage}`);
@@ -2438,5 +2442,16 @@ export function createTaskDesktopStageService(input: {
     }
   }
 
-  return { prepare, primeCursor, primeCursorForOwner, act, launch, closeApp, close, hasObservedWindow, isWindowGone, inputStreamSnapshot: inputStreams.snapshot };
+  const eyes=input.eyes && input.mutationFence && input.beginWindowWrite ? eyesDispatch({
+    host:input.eyes,fence:input.mutationFence,beginWrite:input.beginWindowWrite,queue:enqueueStage,
+    authorize(token,id){
+      const verified=authorize(token,id,"owner-preview");
+      if (!readPolicy().controlHandles?.includes(normalizeHandle(verified.identity.handle))) throw Error("Desktop control disabled");
+      return verified;
+    },
+    attachment:attachmentForIdentity,
+    revision:(window,surface)=>[observedSurfaceRevisions.get(window.stageName)?.get(surface),observedSurfaceMutationRevisions.get(window.stageName)?.get(surface)],
+    approve:request=>input.approvals?.()?.requestApproval(request)??Promise.resolve(false),
+  }):undefined;
+  return { eyes, prepare, primeCursor, primeCursorForOwner, act, launch, closeApp, close, hasObservedWindow, isWindowGone, inputStreamSnapshot: inputStreams.snapshot };
 }

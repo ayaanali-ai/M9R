@@ -1,0 +1,1 @@
+export const spatialRoute = "For wallpaper or on-screen writing, drawing and annotations use m9r_spatial_overlay first (write, type, draw or clear). Search deferred tools for mcp__m9r__m9r_spatial_overlay. Never attach a browser, capture or drag to make overlay marks. Use app input only to edit an actual app.";

@@ -7,7 +7,7 @@ export const NATIVE_TEST_FILES = Object.freeze([
   "test-suite-runner-core.test.mjs", "logical-task-context.test.ts", "native-front-door-core.test.ts",
   "task-desktop-stage.test.ts", "computer-execution-loop.test.ts", "computer-use-program.test.ts",
   "computer-use-recovery.test.ts", "multiplayer-task-context.test.ts", "multiplayer-a2a.test.ts",
-  "native-hook-server.test.ts", "live-session-core.test.ts", "mcp-inbox.test.ts",
+  "native-hook-server.test.ts", "live-session-core.test.ts", "mcp-inbox.test.ts", "eyes.test.ts",
   "multiplayer-runtime.test.ts", "multiplayer-dispatch-fence.test.ts",
   "cua-stage-driver.test.ts", "windows-desktop-stage.test.ts", "task-stage-actions.test.ts",
   "stage-popup-click-gate.test.ts", "uia-win11-fixtures.test.ts", "mcp-stage-text-cap-parity.test.ts",

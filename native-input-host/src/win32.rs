@@ -1032,6 +1032,11 @@ fn post_mouse_message(window: Hwnd, message: u32, wparam: usize, lparam: isize, 
     Ok(())
 }
 
+pub(crate) fn post_move(window: usize,pid:u32,x:i32,y:i32)->Result<(),InputDispatchError>{
+    let (target,local)=window_message_target(window,pid,x,y)?;
+    post_mouse_message(target,WM_MOUSEMOVE,0,packed_signed_point(local.x,local.y)?,&mut false)
+}
+
 /// Posts a single mouse click to a same-process child of the exact target
 /// window. Unlike SendInput, this queues messages to the target HWND and does
 /// not move, sample, or restore the owner's physical pointer. Queue acceptance

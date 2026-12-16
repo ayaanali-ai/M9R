@@ -18,6 +18,7 @@ import { runReconnectProvider, runUndoTask, type ApprovalIo } from "@/lib/native
 import { connectOneAgent, parseArgs } from "@/lib/oathlock-cli-core";
 import { createNodeCliDeps } from "@/lib/native/node-cli-deps";
 import { checkEngineUpdate, parseUpdateConfig } from "@/lib/native/update-lifecycle";
+import { createEyesHost } from "@/lib/native/eyes-host";
 import { createTaskDesktopStageService } from "@/lib/native/task-desktop-stage";
 import { killOrphanedAgentCursorOverlayHosts, killStaleAgentCursorOverlayHosts } from "@/lib/native/agent-cursor-overlay-host";
 import { createCappedLogStream, DEFAULT_MAX_LOG_BYTES } from "@/lib/native/capped-log";
@@ -229,7 +230,8 @@ async function main(): Promise<void> {
   // a second broker startup cannot terminate a helper owned by a live broker.
   await killStaleAgentCursorOverlayHosts(nativeInputHostPath);
   void refresh(false).catch(() => undefined);
-  const taskStages = createTaskDesktopStageService({ store, mutationFence, onAnnotation: ui.annotate, onCursorEmerged: (event) => ui.cursorEmerged(event), beginWindowWrite: multiplayer.beginWindowWrite,
+  const eyes = createEyesHost(nativeInputHostPath,store);
+  const taskStages = createTaskDesktopStageService({ eyes, store, mutationFence, onAnnotation: ui.annotate, onCursorEmerged: (event) => ui.cursorEmerged(event), beginWindowWrite: multiplayer.beginWindowWrite,
     approvals: () => stageApprovals.requestApproval ? { requestApproval: stageApprovals.requestApproval } : undefined });
   const pillActionIo = (output: string[], errors: string[]): ApprovalIo => ({
     env: { ...process.env, M9R_SEND_AS_HUMAN: "1" },
@@ -238,7 +240,7 @@ async function main(): Promise<void> {
     // The pill's explicit Undo click confirms the already-previewed operation.
     confirm: async () => true,
   });
-  const broker = await startWebBroker({ key, port, renderRoot: join(root, "renders"), taskStages, nativeDesktopRoute: true, agentMcpStore: store, mutationFence, multiplayerRuntime: multiplayer,
+  const broker = await startWebBroker({ eyes:taskStages.eyes, key, port, renderRoot: join(root, "renders"), taskStages, nativeDesktopRoute: true, agentMcpStore: store, mutationFence, multiplayerRuntime: multiplayer,
     onAgentTaskCreated: (token, taskId) => { void taskStages.primeCursor(token, taskId); },
     deliverOwnerTask: (taskId) => sessionOwner.current
       ? sessionOwner.current.deliverOwnerTask(taskId)
@@ -396,6 +398,7 @@ async function main(): Promise<void> {
     // shutdown caller uses listener closure as its signal that owned resources have drained.
     stopPromise = (async () => {
       await providerSessions.shutdown();
+      eyes.close();
       await taskStages.close();
       await broker.close();
       await store.flushStageTiming();

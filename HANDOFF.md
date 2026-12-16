@@ -3,6 +3,11 @@
 Read this at the start of every session; update it before ending every session.
 
 ## Current state
+
+- Phase 1 — release-20261216-local-eyes authorized for local release. Rollback release-20261215-a2a-clean remains ed709cfe. See .workcache/phase1-release.json for local install evidence when available. Exact commands, file ranges, red tests and measurements in .workcache/phase1-report.md.
+- T982 managed Codex guidance (web-live-sessions.ts:278 before edits, managed-provider-adapters.ts:767) emphasized desktop input and omitted wallpaper overlays. scripts/mcp-inbox.test.ts:1872 failed /wallpaper/ before the shared route and drag guard.
+- Added approved single-window WGC, UIA summaries, room waits and fenced local batches. Native fixture measured 9.106 ms from frame wake to WM_LBUTTONUP, owner pipe 0.639 ms. UIA scan and cold start can exceed 20 ms. Still need installed managed agent and full approval path acceptance.
+- npx tsc --noEmit -p . and both cargo checks passed. Node targeted 144/144, npm run check:native 866/866 with zero skips, Rust 2/2 plus separately run interactive fixture 1/1. Retired native-store-and-hook suite separately 2 pass, 44 fail on both source and rollback modules. git diff --check clean.
   - Pass B2.7 — dev-tested and approved for release-20261215-a2a-clean via npm run build:candidate and receipt-verified local installation. Compare /health with candidate.json for current deployment. Rollback release-20261215-a2a-cursor remains c6aa36ff. See .workcache/pass-b27-report.md for exact hunks.
     Codex provider outputs confirm mcp-calls.log:3184 incoming T985 treated as outgoing (mcp-server.ts:1481), 3190/3192/3195/3201 incomplete T982 companion rejected completed peer reports (:1704). Exact-session reread, explicit notice that incomplete owner subreport is unapplied, optional team task ID via delivery resolver.
     broker.log:18701 T981 409 after T986 settled. State shows completed context with same owner request still running. Old response body unavailable. T981 test reproduced 409/409 before, now 200/200 and one inbox task, no new work after closure. Runtime counts owner roots and router checks replay identity before terminal refusal.

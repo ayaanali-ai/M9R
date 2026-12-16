@@ -30,6 +30,7 @@ export interface StageClientResult extends Pick<Partial<SerializedStageFailure>,
 }
 
 export interface WebBrokerClient {
+  eyes?(token:string,id:string,request:import("./eyes").WorldRequest):Promise<{ok:boolean;error?:string}>;
   claimOwnerWorkflowEvidence?(token: string, taskId: string): Promise<{ ok: boolean; evidence?: import("./owner-workflow").OwnerWorkflowEvidence[] }>;
   /** Durable task/inbox mutations performed by the owner broker under its own M9R-home ACL. */
   submitAgentTask?(token: string, to: string, goal: string): Promise<{ ok: boolean; taskId?: string; created?: boolean; error?: string }>;
@@ -211,6 +212,12 @@ export function createWebBrokerClient(options: WebBrokerClientOptions): WebBroke
       return agentStoreRequest<{ ok: boolean; evidence?: import("./owner-workflow").OwnerWorkflowEvidence[] }>({
         ownerPipePath: options.ownerPipePath, body: { action: "claim_workflow_evidence", token, taskId },
       });
+    },
+    async eyes(token,id,request){
+      if(!options.ownerPipePath)throw Error("Owner pipe unavailable");
+      return await requestOwnerPipe<{ok:boolean;error?:string}>(options.ownerPipePath,
+        {method:"POST",path:"/web/mcp/eyes",body:{token,id,request}},61000)
+        ?? {ok:false,error:"Eyes connection lost. Inspect before retrying any input."};
     },
     async submitAgentTask(token, to, goal) {
       return agentStoreRequest({ ownerPipePath: options.ownerPipePath, body: { action: "send", token, to, goal } });

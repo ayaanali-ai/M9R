@@ -1,0 +1,163 @@
+use super::*;
+use windows::{
+    core::{factory, Interface, Result as WinResult},
+    Foundation::TypedEventHandler,
+    Graphics::{
+        Capture::*,
+        DirectX::{Direct3D11::IDirect3DDevice, DirectXPixelFormat},
+    },
+    Win32::{
+        Foundation::{HMODULE, HWND},
+        Graphics::{Direct3D::D3D_DRIVER_TYPE_HARDWARE, Direct3D11::*, Dxgi::IDXGIDevice},
+        System::WinRT::{Direct3D11::*, Graphics::Capture::IGraphicsCaptureItemInterop},
+    },
+};
+
+pub(super) struct Capture {
+    pool: Direct3D11CaptureFramePool,
+    session: GraphicsCaptureSession,
+    device: IDirect3DDevice,
+    gpu: ID3D11Device,
+    ctx: ID3D11DeviceContext,
+    staging: Option<ID3D11Texture2D>,
+    size: windows::Graphics::SizeInt32,
+    cached: Vec<u32>,
+    reports: bool,
+    token: i64,
+}
+impl Drop for Capture {
+    fn drop(&mut self) {
+        let _ = self.pool.RemoveFrameArrived(self.token);
+        let _ = self.session.Close();
+        let _ = self.pool.Close();
+    }
+}
+impl Capture {
+    pub(super) fn new(hwnd: HWND, tx: std::sync::mpsc::SyncSender<()>) -> WinResult<Self> {
+        let interop: IGraphicsCaptureItemInterop = factory::<GraphicsCaptureItem, _>()?;
+        let item: GraphicsCaptureItem = unsafe { interop.CreateForWindow(hwnd)? };
+        let (mut gpu, mut ctx) = (None, None);
+        unsafe {
+            D3D11CreateDevice(
+                None,
+                D3D_DRIVER_TYPE_HARDWARE,
+                HMODULE::default(),
+                D3D11_CREATE_DEVICE_BGRA_SUPPORT,
+                None,
+                D3D11_SDK_VERSION,
+                Some(&mut gpu),
+                None,
+                Some(&mut ctx),
+            )?
+        };
+        let gpu = gpu.unwrap();
+        let device: IDirect3DDevice =
+            unsafe { CreateDirect3D11DeviceFromDXGIDevice(&gpu.cast::<IDXGIDevice>()?)? }.cast()?;
+        let size = item.Size()?;
+        let pool = Direct3D11CaptureFramePool::CreateFreeThreaded(
+            &device,
+            DirectXPixelFormat::B8G8R8A8UIntNormalized,
+            2,
+            size,
+        )?;
+        let session = pool.CreateCaptureSession(&item)?;
+        let _ = session.SetIsCursorCaptureEnabled(false);
+        let reports = session.SetDirtyRegionMode(GraphicsCaptureDirtyRegionMode::ReportOnly).is_ok();
+        let token = pool.FrameArrived(&TypedEventHandler::new(move |_, _| {
+            let _ = tx.try_send(());
+            Ok(())
+        }))?;
+        session.StartCapture()?;
+        Ok(Self {
+            pool,
+            session,
+            device,
+            gpu,
+            ctx: ctx.unwrap(),
+            staging: None,
+            size,
+            cached: vec![],
+            reports,
+            token,
+        })
+    }
+    pub(super) fn matches(&self, [x, y, w, h, color]: Watch) -> bool {
+        let pitch = self.size.Width as usize;
+        self.cached
+            .chunks_exact(pitch.max(1))
+            .skip(y as usize)
+            .take(h as usize)
+            .any(|row| row.iter().skip(x as usize).take(w as usize).any(|v| *v & 0xffffff == color))
+    }
+    pub(super) fn read(&mut self, watch: Option<Watch>) -> WinResult<(Option<[usize; 4]>, bool)> {
+        let mut frame = match self.pool.TryGetNextFrame() {
+            Ok(frame) => frame,
+            // WinRT returns S_OK with a null frame if the notification was already drained.
+            Err(e) if e.code().0 == 0 => return Ok((None, false)),
+            Err(e) => return Err(e),
+        };
+        // Skipped frames invalidate dirty regions, but keep the previous pixels for comparison.
+        let mut skipped = false;
+        if let Ok(newer) = self.pool.TryGetNextFrame() {
+            frame.Close()?;
+            frame = newer;
+            skipped = true;
+        }
+        let size = frame.ContentSize()?;
+        if size.Width <= 0 || size.Height <= 0 || i64::from(size.Width) * i64::from(size.Height) > 16777216 {
+            return Err(windows::core::Error::from_thread());
+        }
+        if size != self.size {
+            frame.Close()?;
+            self.pool.Recreate(&self.device, DirectXPixelFormat::B8G8R8A8UIntNormalized, 2, size)?;
+            self.size = size;
+            self.staging = None;
+            self.cached.clear();
+            return Ok((None, false));
+        }
+        let (w, h) = (size.Width as usize, size.Height as usize);
+        let mut area = [0, 0, w, h];
+        if self.reports && !skipped && !self.cached.is_empty() {
+            if let Ok(rects) = frame.DirtyRegions() {
+                let mut b = [w, h, 0, 0];
+                for r in rects {
+                    b[0] = b[0].min(r.X.max(0) as usize);
+                    b[1] = b[1].min(r.Y.max(0) as usize);
+                    b[2] = b[2].max((r.X + r.Width).max(0) as usize).min(w);
+                    b[3] = b[3].max((r.Y + r.Height).max(0) as usize).min(h);
+                }
+                if b[0] >= b[2] || b[1] >= b[3] {
+                    frame.Close()?;
+                    return Ok((None, false));
+                }
+                area = b;
+            }
+        }
+        let [l, t, r, b] = area;
+        let access: IDirect3DDxgiInterfaceAccess = frame.Surface()?.cast()?;
+        unsafe {
+            let src: ID3D11Texture2D = access.GetInterface()?;
+            if self.staging.is_none() {
+                let mut desc = D3D11_TEXTURE2D_DESC::default();
+                src.GetDesc(&mut desc);
+                desc.Usage = D3D11_USAGE_STAGING;
+                desc.BindFlags = 0;
+                desc.MiscFlags = 0;
+                desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ.0 as u32;
+                self.gpu.CreateTexture2D(&desc, None, Some(&mut self.staging))?;
+            }
+            let dst = self.staging.as_ref().unwrap();
+            let region =
+                D3D11_BOX { left: l as _, top: t as _, right: r as _, bottom: b as _, front: 0, back: 1 };
+            self.ctx.CopySubresourceRegion(dst, 0, 0, 0, 0, &src, 0, Some(&region));
+            let mut map = D3D11_MAPPED_SUBRESOURCE::default();
+            self.ctx.Map(dst, 0, D3D11_MAP_READ, 0, Some(&mut map))?;
+            let pitch = map.RowPitch as usize;
+            let bytes = std::slice::from_raw_parts(map.pData as *const u8, pitch * (b - t));
+            let result = patch(&mut self.cached, bytes, pitch, w, h, area, watch);
+            self.ctx.Unmap(dst, 0);
+            frame.Close()?;
+            Ok(result)
+        }
+    }
+}

@@ -1041,6 +1041,8 @@ pub mod win {
                 screen.left, screen.top, 1, 1,
                 None, None, None, None,
             ).expect("creating the cursor-overlay window");
+            use windows::Win32::UI::WindowsAndMessaging::{SetWindowDisplayAffinity, WDA_EXCLUDEFROMCAPTURE};
+            let _ = SetWindowDisplayAffinity(hwnd, WDA_EXCLUDEFROMCAPTURE);
             let foreground_hook = SetWinEventHook(EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_FOREGROUND, None,
                 Some(foreground_changed), 0, 0, WINEVENT_OUTOFCONTEXT);
 

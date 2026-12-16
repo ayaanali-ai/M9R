@@ -1,0 +1,57 @@
+import { z } from "zod";
+
+const point = z.tuple([z.number().int().min(-32768).max(32767),z.number().int().min(-32768).max(32767)]);
+const extent = z.number().int().positive().max(4096);
+const step = z.union([z.object({click:point}).strict(),z.object({move:point}).strict(),
+  z.object({key:z.string().regex(/^(?:[a-zA-Z0-9]|Enter|Space|Tab|Escape|Left|Right|Up|Down|Backspace)$/)}).strict()]);
+export const reflexFields = {
+  operationId:z.string().regex(/^[a-zA-Z0-9_.:-]{1,96}$/),
+  steps:z.array(step).min(1).max(32),
+  pixel:z.tuple([z.number().int().min(0).max(16384),z.number().int().min(0).max(16384),extent,extent,z.string().regex(/^#[0-9a-fA-F]{6}$/)]).optional(),
+  control:z.string().trim().min(1).max(60).optional(),
+  timeoutMs:z.number().int().min(50).max(4000).default(2000)
+};
+export const reflexSchema=z.object(reflexFields).strict().refine(v=>!(v.pixel && v.control),"One trigger per batch");
+export const worldFields={
+  action:z.enum(["start","read","wait","stop"]),
+  appWindowHandle:z.string().min(1).max(128).optional(),
+  after:z.number().int().nonnegative().optional(),
+  waitMs:z.number().int().min(1).max(10000).optional()
+};
+export const worldSchema=z.object(worldFields).strict();
+export type Reflex=z.infer<typeof reflexSchema>;
+export type WorldRequest=z.infer<typeof worldSchema>|Reflex;
+
+type State = Record<string,unknown>;
+/** One current value per field. Only revisions, never images, accumulate. */
+export class LiveWorld {
+  private version=0;
+  private state:State={};
+  private changed=new Map<string,number>();
+  private waiting=new Set<()=>void>();
+  publish(delta:State) {
+    const keys=Object.keys(delta).filter(k=>k==="dirty" || JSON.stringify(delta[k])!==JSON.stringify(this.state[k]));
+    if (!keys.length) return;
+    this.version++;
+    for(const key of keys){this.state[key]=delta[key];this.changed.set(key,this.version);}
+    for(const notify of this.waiting) notify();
+  }
+  cursor(agent:string,point:[number,number]|null) {
+    const cursors={...this.state.cursors as Record<string,unknown>};
+    if(point)cursors[agent]=point;else delete cursors[agent];
+    this.publish({cursors});
+  }
+  async read(after=0,waitMs=0):Promise<State & {version:number}> {
+    if(waitMs && after===this.version){
+      if(this.waiting.size>=64) throw Error("Too many pending world reads");
+      await new Promise<void>(resolve=>{
+        const finish=()=>{clearTimeout(timer);this.waiting.delete(finish);resolve();};
+        const timer=setTimeout(finish,waitMs);
+        this.waiting.add(finish);
+      });
+    }
+    const result:State & {version:number}={version:this.version};
+    for(const [key,version] of this.changed) if(after>this.version || version>after) result[key]=this.state[key];
+    return result;
+  }
+}

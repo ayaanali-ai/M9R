@@ -440,6 +440,7 @@ export interface CuaStageDriverDependencies {
   /** Optional M9R-owned marker renderer; absence reports presentation unavailable without blocking native input. */
   cursorOverlayHost?: AgentCursorOverlayHost;
   /** Presentation only: a marker just left the notch, so the pill can light that spot. */
+  onCursorPoint?: (handle:string,session:string,xy:[number,number]|null)=>void;
   onCursorEmerged?: (event: CursorEmergence) => void;
 }
 // Best-effort cursor art may lead an action briefly, but a stalled compositor
@@ -1329,6 +1330,8 @@ export function createCuaStageDriver(deps: CuaStageDriverDependencies = {}) {
     let visible = false;
     try {
       visible = await cursorOverlayHost.upsert({ ...presentation, x, y, ...(cue ? { cue } : {}), ...(dragSample ? { dragSample } : {}) });
+      const agent=typeof session==="string"?[...agentSessions.values()].find(a=>a.session===session):session;
+      if(visible && agent)deps.onCursorPoint?.(agent.handle,agent.sessionId,[x,y]);
     } catch { /* presentation must never change the input action result */ }
     if (!dragSample) {
       const stageName = timingContext.getStore()?.stageName;
@@ -1504,6 +1507,7 @@ export function createCuaStageDriver(deps: CuaStageDriverDependencies = {}) {
         const { id, label, color, slot } = presentation;
         const point = spawnPoint(edge, slot);
         const visible = await cursorOverlayHost.upsert({ id, label, color, x: point.x, y: point.y, prime: true });
+        if (visible) deps.onCursorPoint?.(identity.handle,identity.sessionId,[point.x,point.y]);
         if (visible && !presentation.emerged) {
           presentation.emerged = true;
           deps.onCursorEmerged?.({ agent: identity.handle, color, offset: point.offset });
@@ -4806,6 +4810,7 @@ async function driverInputAction(name: string, args: Record<string, unknown>, fa
     // The input target registry is owned by the logical agent identity, not by
     // the optional cursor process. A target may have been remembered while the
     // cursor overlay was absent; revoking/closing that agent must clear it too.
+    deps.onCursorPoint?.(details.handle,details.sessionId,null);
     agentSessions.delete(details.key);
     cursorSessionNames.delete(details.key);
     cursorPresentationWork.delete(details.key);

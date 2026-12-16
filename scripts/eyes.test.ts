@@ -1,0 +1,91 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { LiveWorld, reflexSchema } from "../src/lib/native/eyes";
+
+test("two peer waits wake on a changed region, static state stays quiet", async () => {
+  const world=new LiveWorld();
+  world.publish({window:{title:"Editor",foreground:true},controls:[{role:"button",name:"OK"}]});
+  world.publish({tasks:[{agent:"codex",id:"T1"},{agent:"claude",id:"T2"}]});
+  world.cursor("codex",[5,7]);
+  world.cursor("claude",[10,9]);
+  const state=await world.read();
+  assert.deepEqual(state.cursors,{codex:[5,7],claude:[10,9]});
+  const waits=[world.read(state.version,500),world.read(state.version,500)];
+  world.cursor("claude",[10,9]);
+  const start=performance.now();
+  world.publish({dirty:[6,4,1,1]});
+  const peers=await Promise.all(waits);
+  const latency=performance.now()-start;
+  console.log("local publish to two waiters ms",latency);
+  assert.ok(latency<100);
+  for(const update of peers)assert.deepEqual(update,{version:state.version+1,dirty:[6,4,1,1]});
+  assert.deepEqual(await world.read(peers[0].version,5),{version:peers[0].version});
+  world.publish({dirty:[6,4,1,1]});
+  assert.equal((await world.read()).version,peers[0].version+1,"same rect can have new pixels");
+});
+test("reflex schema rejects ambiguous watches, unknown steps and oversized batches",()=>{
+ const batch={operationId:"test-001",steps:[{click:[10,20]}],pixel:[0,0,100,100,"#ff0000"]};
+ assert.ok(reflexSchema.safeParse(batch).success);
+ for(const bad of [{control:"OK"},{steps:[{shell:"open"}]},{steps:Array(33).fill({key:"Enter"})},{pixel:[0,0,-1,20,"#fff"]}])
+   assert.equal(reflexSchema.safeParse({...batch,...bad}).success,false);
+});
+
+import { createLocalStore } from "@/lib/native/local-store";
+import { createTestFixtureRoot,removeTestFixtureRoot } from "./test-fixture-temp.ts";
+import { createEyesHost } from "../src/lib/native/eyes-host";
+import { eyesDispatch } from "../src/lib/native/eyes-dispatch";
+import { createMultiplayerDispatchFence } from "../src/lib/native/multiplayer-dispatch-fence";
+import { createWebBrokerClient } from "../src/lib/native/web-broker-client";
+import { startWebBroker } from "../src/lib/native/web-broker-server";
+import { ownerPipePath,brokerKeyPath } from "../src/lib/native/web-broker-paths";
+import { spawn } from "node:child_process";
+
+test("owner pipe publishes peer cursor, isolates rooms, fences retries and stops on cancellation",async()=>{
+  const root=createTestFixtureRoot("m9r-eyes-");
+  const store=createLocalStore(root);
+  let approved=false;
+  const host=createEyesHost("fixture",store,()=>spawn(process.execPath,["-e",`
+    console.log(JSON.stringify({window:{title:'fixture'}}));
+    require('node:readline').createInterface({input:process.stdin}).on('line',line=>{
+      const {id,pixel,steps}=JSON.parse(line);
+      console.log(JSON.stringify({id,ok:pixel[4]===255,sent:steps.length}));
+    })`],{windowsHide:true}));
+  const target={pid:100,windowId:"100",stageName:"app",processGeneration:"test"};
+  const fence=createMultiplayerDispatchFence({store});
+  const eyes=eyesDispatch({host,fence,authorize(token,id){
+    const identity=store.verifyIdentity(token),task=store.getTask(id);
+    if(!identity || !task || task.to!==identity.handle)throw Error("invalid");
+    return {identity,task};
+  },attachment:()=>target,revision:(_,surface)=>[fence.surfaceRevision(surface),fence.surfaceMutationRevision(surface)],approve:async()=>approved,
+    queue:(_,run)=>run(),beginWrite:()=>({ok:true,finish(){}})});
+  let broker:Awaited<ReturnType<typeof startWebBroker>>|undefined;
+  try{
+    const add=async(to:string,ownerRequestId:string)=>{
+      const {token}=await store.issueIdentity(to,to,to+"-session");
+      const {task}=await store.addTask({to,from:"you",origin:"human_typed",goal:"observe",idempotencyKey:to,ownerRequestId});
+      await store.markDelivered([task.id],to+"-session");
+      return {token,id:task.id};
+    };
+    const a=await add("codex","r1"),b=await add("claude","r1"),c=await add("opencode","r2");
+    broker=await startWebBroker({key:"a".repeat(64),port:0,ownerPipePath:ownerPipePath(root),eyes});
+    const call=createWebBrokerClient({keyPath:brokerKeyPath(root),ownerPipePath:ownerPipePath(root)}).eyes!;
+    const start=()=>call(a.token,a.id,{action:"start",appWindowHandle:"test"});
+    assert.equal((await start()).ok,false);
+    approved=true;
+    const ready=await start();assert.ok(ready.ok,JSON.stringify(ready));
+    assert.equal((await call(c.token,c.id,{action:"read"})).ok,false);
+    const initial=await call(b.token,b.id,{action:"read"}) as {ok:boolean;version:number};
+    const wait=call(b.token,b.id,{action:"wait",after:initial.version,waitMs:2000});
+    await new Promise(resolve=>setTimeout(resolve,30));
+    const t=performance.now();
+    host.cursor("codex","codex-session",[102,103]);
+    const response=await wait;
+    console.log("owner pipe wake ms",performance.now()-t);
+    assert.deepEqual((response as any).cursors,{codex:[102,103]});
+    const reflex=()=>call(a.token,a.id,{operationId:"test-001",pixel:[0,0,2,2,"#0000FF"],steps:[{click:[10,20]}],timeoutMs:500});
+    const outcome=await reflex();assert.ok(outcome.ok,JSON.stringify(outcome));
+    assert.equal((await reflex()).ok,false);
+    await store.cancelTask(a.id,"stop fixture");
+    assert.equal((await call(b.token,b.id,{action:"read"})).ok,false);
+  } finally {host.close();await broker?.close();store.close();removeTestFixtureRoot(root);}
+});

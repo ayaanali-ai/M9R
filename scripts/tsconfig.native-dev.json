@@ -6,6 +6,7 @@
   },
   "include": [
     "../src/lib/native/**/*.ts",
+    "./eyes.test.ts",
     "./mcp-inbox.test.ts",
     "./managed-provider-owner-queue.test.ts",
     "./managed-provider-adapters.test.ts",
