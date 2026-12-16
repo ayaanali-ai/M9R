@@ -3,7 +3,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
-import { createMultiplayerRuntime, sharedBroadcastRoot } from "../src/lib/native/multiplayer-runtime";
+import { createMultiplayerRuntime, sharedBroadcastRoot, liveTasksForContext } from "../src/lib/native/multiplayer-runtime";
 import { createMultiplayerInboxDelivery } from "../src/lib/native/multiplayer-inbox-delivery";
 import { createLocalStore } from "../src/lib/native/local-store";
 import { renderA2AConversation } from "../src/lib/native/inbox-core";
@@ -127,7 +127,10 @@ test("both delivered broadcast recipients start one durable conversation without
     const secondSettled = await settledDelivery(runtime, second.message.messageId);
     assert.notEqual(firstSettled.taskId, secondSettled.taskId);
     const third = runtime.send(codexIdentity, { ...secondInput, summary: "Another unrelated root", idempotencyKey: "third" });
-    assert.equal(third.ok, false, "a participant cannot reset the thread by repeatedly starting roots");
+    assert.ok(third.ok);
+    assert.equal(third.message.replyToMessageId, second.message.messageId, "follow-ups cannot reset the thread");
+    assert.equal(third.message.replyDepth, second.message.replyDepth+1);
+    await settledDelivery(runtime,third.message.messageId);
     const restarted = makeRuntime();
     const retry = restarted.send(codexIdentity, secondInput);
     assert.ok(retry.ok && retry.duplicate);
@@ -870,4 +873,44 @@ test("internal A2A messages never appear on the desktop", async () => {
     now += 5000;
     assert.equal(ui.snapshot().annotations?.length ?? 0, 0);
   } finally { ui.close(); }
+});
+
+test("concurrent team messages queue mixed kinds and distinct peers once after a peer settles", async () => {
+  const root = mkdtempSync(join(tmpdir(), "m9r-peer-"));
+  const store = createLocalStore(root);
+  try {
+    const agents = [...roster.agents, {agentId:"agent-opencode", branchId:"branch-opencode", provider:"opencode", handle:"opencode"}];
+    const runtime = createMultiplayerRuntime({roster:{...roster, agents}, recipientActive:()=>false,
+      getTask:()=>({to:"claude",deliveredSession:"session-claude"}),
+      delivery:createMultiplayerInboxDelivery({store, agents})});
+    const {token} = await store.issueIdentity("claude","claude-code","session-claude");
+    const send = (to:string, kind:string) => applyAgentMcpStoreMutation(store, {action:"a2a", token, to, kind,
+      taskId:"T973", summary:kind+to, progressFingerprint:kind+to, progressKind:"observation"}, runtime);
+    const results = await Promise.all([send("codex","help-request"),send("opencode","update"),send("codex","update"),send("codex","update")]);
+    for(const m of runtime.snapshot().a2a) await settledDelivery(runtime,m.messageId);
+    assert.deepEqual(results.map(r=>r.status),[200,200,200,200]);
+    assert.equal(store.tasksFor("codex").length,2);
+    assert.equal(store.tasksFor("opencode").length,1);
+  } finally {store.close();rmSync(root,{recursive:true,force:true});}
+});
+
+test("ending a peer inbox task preserves a running owner root until it ends", async () => {
+  const root = mkdtempSync(join(tmpdir(), "m9r-live-root-"));
+  const store = createLocalStore(root);
+  try {
+    const taskId = (await store.addTask({from:"you",to:"claude",goal:"coordinate",origin:"human_typed",idempotencyKey:"owner"})).task.id;
+    const runtime = createMultiplayerRuntime({roster, lifecycleEvents:store.lifecycleEvents, getTask:store.getTask,
+      liveTasksForContext:(key,ended)=>liveTasksForContext(store.snapshot().tasks,key,ended),
+      delivery:createMultiplayerInboxDelivery({store,agents:roster.agents})});
+    const first = runtime.sendFromHandle("claude","claude-code",{taskId,to:"codex",summary:"check",kind:"help-request",
+      progressKind:"observation",progressFingerprint:"first"});
+    assert.ok(first.ok);
+    const peer = await settledDelivery(runtime,first.message.messageId);
+    await store.cancelTask(peer.taskId!,"end peer only");
+    await new Promise(resolve=>setImmediate(resolve));
+    assert.equal(runtime.snapshot().tasks[0]?.state,"active");
+    await store.cancelTask(taskId,"end root");
+    await new Promise(resolve=>setImmediate(resolve));
+    assert.equal(runtime.snapshot().tasks[0]?.state,"completed");
+  } finally {store.close();rmSync(root,{recursive:true,force:true});}
 });

@@ -20,7 +20,7 @@ document.querySelector("#dock").textContent="Detach";
 document.querySelector("small").textContent="23.3ms · 140%";
 slots({session:{authors:{scene:"codex",shader:"claude",timeline:"opencode"}},editing:"shader"});
 `}});
-const page=bundle({stdin:{resolveDir:process.cwd(),contents:`
+const page=bundle({loader:{".svg":"dataurl"},stdin:{resolveDir:process.cwd(),contents:`
 import {handwriting} from "./pill/src/handwriting";
 import {openStage} from "./pill/src/render/client";
 import {exportVideo} from "./pill/src/render/export";
@@ -43,6 +43,29 @@ async function test(){
   const strokes=[...ink.querySelectorAll("path")];
   if(strokes.length<10 || strokes.some(path=>!path.getTotalLength()||!path.getAnimations().length))throw Error("Missing pen strokes");
   ink.remove();
+  const wrapped=handwriting("aaaaaaaaaa hello...", "pen",42,0,"claude");
+  document.body.append(wrapped);
+  const rows=[...wrapped.querySelectorAll("path")].map(p=>Math.round(p.transform.baseVal[0].matrix.f/19));
+  if(!wrapped.querySelector("[data-nib=claude]"))throw Error("Missing handwriting cursor");
+  if(rows[9]===rows[10] || rows.at(-1)!==rows[10])throw Error("Split word or ellipsis");
+  const {stroke}=await import("./pill/src/workspace-annotations");
+  const box=stroke({points:[{x:0,y:0},{x:500,y:0}],shape:"freehand",agent:"codex",startedAt:Date.now()},1);
+  document.body.append(box);
+  for (const [root,agent] of [[wrapped,"claude"],[box,"codex"]]) {
+    const path=root.querySelector("path"), anim=path.getAnimations()[0];
+    if(!anim)throw Error("Missing draw animation");
+    anim.pause();
+    for(const fraction of [.25,.5,.75]){
+    anim.currentTime=anim.effect.getTiming().duration*fraction;
+    await new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)));
+    const tip=root.querySelector("[data-nib="+agent+"]");
+    const visible=1-parseFloat(getComputedStyle(path).strokeDashoffset);
+    const pt=path.getPointAtLength(path.getTotalLength()*visible).matrixTransform(path.getScreenCTM());
+    const r=tip?.getBoundingClientRect();
+    if(!r || Math.hypot(r.x+r.width/2-pt.x,r.y+r.height/2-pt.y)>1)throw Error("Wrong tip "+agent+JSON.stringify([r,pt,anim.currentTime,tip?.outerHTML]));
+    }
+    root.remove();
+  }
   let bytes=0,videoSize=[];
   const client={url:location.origin+"/render-stage/",api:async(_,buf)=>{
     if(new TextDecoder().decode(buf.slice(4,8))!=="ftyp")throw Error("missing MP4 header");

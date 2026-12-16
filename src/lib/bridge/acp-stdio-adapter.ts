@@ -1093,12 +1093,14 @@ export class AcpStdioProviderAdapter implements InteractiveProviderAdapter {
     // instead of being wedged forever. `close()` is idempotent (checks
     // `this.closed` first), so it's harmless if the real cancel does
     // complete a moment later.
+    const cancelledQueue = session.queue;
     const realCancel = this.connection(state).cancel({ sessionId: session.rawSessionId }).catch((error: unknown) => {
       console.error(`[acp-stdio-adapter] cancel() RPC failed for session ${session.handle.sessionId}:`, error instanceof Error ? error.message : error);
     });
     const forceUnblock = new Promise<void>((resolve) => {
       const t = setTimeout(() => {
-        if (session.queue) console.error(`[acp-stdio-adapter] session ${session.handle.sessionId} did not acknowledge cancel within 10s -- force-closing its event queue so the next turn is not blocked behind a dead provider.`);
+        if (!cancelledQueue || session.queue !== cancelledQueue) return resolve();
+        console.error(`[acp-stdio-adapter] session ${session.handle.sessionId} did not acknowledge cancel within 10s -- force-closing its event queue so the next turn is not blocked behind a dead provider.`);
         session.queue?.close();
         resolve();
       }, 10_000);

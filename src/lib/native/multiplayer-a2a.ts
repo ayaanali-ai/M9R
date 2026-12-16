@@ -272,7 +272,8 @@ export function createMultiplayerA2ARouter(
         }
         if (conversationMessages > 0 && !message.replyToMessageId) {
           const senderAlreadyOpened = [...references.values()].some(reference => reference.conversationId === message.conversationId
-            && reference.agentId === message.agentId && reference.replyDepth === 0);
+            && reference.agentId === message.agentId && reference.replyDepth === 0
+            && recipients.some(id => reference.recipientAgentIds.includes(id)));
           if (!sendOptions?.allowSharedRoot || senderAlreadyOpened) {
             return resultError("A2A follow-up must reply to an existing message in the same conversation; a new root would reset the loop bound.");
           }

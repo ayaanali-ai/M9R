@@ -378,3 +378,15 @@ test("ACP messages in one turn are separated by message id, or by the tool call 
   assert.equal(await speak([say("Half ", "a"), tool, say("sentence.", "a")]), "Half sentence.");
   assert.equal(await speak([say("One.\n"), tool, say("Two.")]), "One.\n\nTwo.", "an existing line break is completed, not doubled");
 });
+
+test("late ACP cancel watchdog cannot close the next OpenCode prompt", async t => {
+  t.mock.timers.enable({apis:["setTimeout"]});
+  const adapter = new AcpStdioProviderAdapter({id:"opencode",command:"unused",args:[]} as never);
+  let closed=false;
+  const session={handle:{sessionId:"one"},queue:{close(){}},rawSessionId:"one"};
+  Object.assign(adapter,{session:()=>({session,state:{}}),connection:()=>({cancel:async()=>undefined})});
+  await adapter.cancelTurn({session:{} as never});
+  session.queue={close(){closed=true;}};
+  t.mock.timers.tick(10001);
+  assert.equal(closed,false);
+});

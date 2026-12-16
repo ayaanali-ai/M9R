@@ -419,6 +419,10 @@ test("spatial overlays share an id across agents and draw and clear without a st
     assert.equal(current().length, 2);
     await send(0, { action: "clear" });
     assert.deepEqual(current().map(c => c.agent), ["codex"]);
+    for (const [size, px] of [[undefined,28],["small",18],["normal",28],["large",42]] as const) {
+      await send(0,{action:"write",text:"Hello...",size});
+      assert.equal(current().find(c=>c.agent==="claude")?.fontSize,px);
+    }
     await send(0, { action:"write", text:"@Claude: Hello!", style:"marker", fontSize:42, color:"red" });
     const ink = current().find(c=>c.agent==="claude")!;
     assert.deepEqual([ink.text,ink.style,ink.fontSize,ink.color],["Hello!","marker",42,"red"]);

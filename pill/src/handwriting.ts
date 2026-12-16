@@ -33,17 +33,23 @@ const glyphs: Record<string,string> = {
   "-":"M1 8L7 7",":":"M2 6l.2 0M2 11l.2 0","'":"M3 1L2 4","/":"M0 13L8 1","+":"M1 7L9 7M5 3L5 11"
 };
 const ns="http://www.w3.org/2000/svg";
-export function handwriting(text:string, style:"pen"|"pencil"|"marker", size:number, elapsed:number) {
+export function handwriting(text:string, style:"pen"|"pencil"|"marker", size:number, elapsed:number, agent="") {
   const svg=document.createElementNS(ns,"svg");
   const letters=Array.from(text);
   const step=Math.min(82,21000/letters.length);
   let x=3,y=1,width=0;
+  const advanceOf=(ch:string)=>"ijl.!,: '".includes(ch)?5:("mwMW".includes(ch)?12:10);
   for (const [i,ch] of letters.entries()) {
-    const advance="ijl.!,: '".includes(ch)?5:("mwMW".includes(ch)?12:10);
-    if ((x+advance)*size/16>Math.min(380,innerWidth*.8)) {x=3;y+=19;}
+    if(ch==="\n"){x=3;y+=19;continue;}
+    const advance=advanceOf(ch);
+    if(x>3 && /\s/u.test(letters[i-1]) && !/\s/u.test(ch)){
+      let end=x+2;
+      for(let j=i;j<letters.length && !/\s/u.test(letters[j]);j++)end+=advanceOf(letters[j]);
+      if(end*size/16>Math.min(380,innerWidth*.8)){x=3;y+=19;}
+    }
     const strokes=glyphs[ch]?.split("M").slice(1) ?? [""];
     for(const [n,d] of strokes.entries()){
-      if(ch===" ")continue;
+      if(/\s/u.test(ch))continue;
       const el=document.createElementNS(ns,d?"path":"text");
       el.setAttribute("transform",`translate(${x+1} ${y+.32*Math.sin(i*7)}) skewX(-8) rotate(${1.6*Math.sin(i*5)})`);
       if(d){
@@ -63,5 +69,40 @@ export function handwriting(text:string, style:"pen"|"pencil"|"marker", size:num
   }
   svg.setAttribute("viewBox",`0 0 ${width+2} ${y+18}`);
   svg.style.cssText=`display:block;width:${(width+2)*size/16}px;max-width:100%;fill:none;stroke:currentColor;stroke-linecap:round;stroke-linejoin:round;stroke-width:${style==="marker"?2.1:style==="pencil"?.69:1.1};opacity:${style==="pencil"?.82:1};filter:drop-shadow(0 1px 1px #0009)`;
+  trackNib(svg,agent);
   return svg;
+}
+
+/** Sample the reveal animation itself so easing, pauses and redraws stay in sync. */
+export function trackNib(svg:SVGSVGElement, agent:string) {
+  const strokes=Array.from(svg.querySelectorAll<SVGGeometryElement>("path,ellipse,rect"));
+  if(!agent || !strokes.length)return;
+  svg.style.overflow="visible";
+  const nib=document.createElementNS(ns,"circle");
+  nib.dataset.nib=agent;
+  nib.setAttribute("r","4");
+  nib.style.cssText="fill:#fff;stroke:#141416;stroke-width:1.5;visibility:hidden";
+  const label=document.createElementNS(ns,"text");
+  label.textContent=agent;
+  label.style.cssText="font:600 12px Segoe UI;fill:white;stroke:#141416;stroke-width:3;paint-order:stroke;visibility:hidden";
+  svg.append(nib,label);
+  let index=0;
+  function tick(){
+    if(!svg.isConnected)return;
+    while(index<strokes.length && strokes[index].getAnimations()[0]?.playState==="finished")index++;
+    if(index===strokes.length){nib.remove();label.remove();return;}
+    const path=strokes[index], anim=path.getAnimations()[0];
+    if(!anim){nib.remove();label.remove();return;}
+    const progress=anim.effect?.getComputedTiming().progress;
+    const root=svg.getScreenCTM(), matrix=path.getScreenCTM();
+    if(root && matrix && progress!=null && root.a>0){
+      const p=path.getPointAtLength(progress*path.getTotalLength()).matrixTransform(root.inverse().multiply(matrix));
+      const transform="translate("+p.x+" "+p.y+") scale("+1/root.a+")";
+      nib.setAttribute("transform",transform);
+      label.setAttribute("transform",transform+" translate(8 -6)");
+      nib.style.visibility=label.style.visibility="visible";
+    }
+    requestAnimationFrame(tick);
+  }
+  requestAnimationFrame(tick);
 }

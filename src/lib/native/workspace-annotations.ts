@@ -9,7 +9,9 @@ export const annotationSchema = z.union([
 ]);
 export type Annotation = z.infer<typeof annotationSchema>;
 const point = z.object({ x: pixel, y: pixel }).strict();
+const sizes = { small:18, normal:28, large:42 };
 const styles = {
+  size: z.enum(["small","normal","large"]).optional(),
   style: z.enum(["pen","pencil","marker"]).optional(),
   color: z.string().regex(/^(?:#[a-f\d]{3,4}|#[a-f\d]{6}(?:[a-f\d]{2})?|[a-z]{1,32})$/i).optional(),
   fontSize: z.number().min(6).max(320).optional(),
@@ -49,6 +51,7 @@ export function workspaceAnnotations(now: () => number, changed: (immediate?: bo
       if (v.action !== "clear" && !v.text && !v.shape) {
         if (!prior || !!prior.text !== (v.action !== "draw")) return false;
         Object.assign(prior, styleSchema.parse(v), { expiresAt: now() + 30000 });
+        if (v.action === "write" && v.size && v.fontSize === undefined) prior.fontSize = sizes[v.size];
         changed(true);
         return true;
       }
@@ -58,8 +61,10 @@ export function workspaceAnnotations(now: () => number, changed: (immediate?: bo
         // Stable replacement key is (agent, spatialId). Each revision gets its own animation lifetime.
         const cue: Cue = { ...styleSchema.parse(v), agent, spatialId: v.id, id: crypto.randomUUID(), expiresAt: now() + 30000 };
         if (v.action !== "draw") Object.assign(cue, { x:v.x, y:v.y, text:clean(v.text!), startedAt:now(),
+          fontSize:v.action === "write" ? v.fontSize ?? sizes[v.size ?? "normal"] : v.fontSize,
           style:v.action === "write" ? v.style ?? "pen" : undefined });
         else {
+          cue.startedAt = now();
           cue.shape = v.shape;
           if (v.shape === "arrow" || v.shape === "freehand") cue.points = v.points;
           else cue.rect = { x: v.x!, y: v.y!, width: v.width!, height: v.height! };

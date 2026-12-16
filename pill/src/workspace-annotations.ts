@@ -1,11 +1,21 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import type { Cue } from "../../src/lib/native/workspace-annotations";
-import { handwriting } from "./handwriting";
+import { handwriting, trackNib } from "./handwriting";
 import { createCueWriter } from "./cue-writer";
 import { agentMark } from "./agent-mark";
 
-function stroke(c: Cue, scale: number) {
+function reveal(svg: SVGSVGElement, path: SVGGeometryElement, c: Cue) {
+  path.setAttribute("pathLength","1");
+  path.setAttribute("stroke-dasharray","1 1");
+  path.animate([{strokeDashoffset:"1"},{strokeDashoffset:"0"}], {
+    duration:650, delay: (c.startedAt ?? Date.now())-Date.now(), fill:"both", easing:"ease-in-out"
+  });
+  svg.append(path);
+  trackNib(svg,c.agent);
+}
+
+export function stroke(c: Cue, scale: number) {
   const points = c.points!.map(p => [p.x / scale, p.y / scale]);
   const x = Math.min(...points.map(p => p[0])), y = Math.min(...points.map(p => p[1]));
   const box = document.createElement("div");
@@ -17,15 +27,16 @@ function stroke(c: Cue, scale: number) {
     height: Math.max(1, ...points.map(p => p[1] - y)) + "px" });
   const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
   svg.style.cssText = "width:100%;height:100%;overflow:visible";
-  const path = document.createElementNS(svg.namespaceURI, "path");
+  const path = document.createElementNS("http://www.w3.org/2000/svg", "path");
   let d = "M" + points.map(([a,b]) => [a-x,b-y].join(" ")).join(" L");
   if (c.shape === "arrow") {
     const [[a,b],[u,v]] = points;
     const angle = Math.atan2(b-v,a-u);
-    for (const t of [angle-.48, angle+.48]) d += ` M${u-x} ${v-y} l${14*Math.cos(t)} ${14*Math.sin(t)}`;
+    // One continuous subpath keeps the dash reveal and measured tip together.
+    for (const t of [angle-.48, angle+.48]) d += ` l${14*Math.cos(t)} ${14*Math.sin(t)} L${u-x} ${v-y}`;
   }
   path.setAttribute("d", d);
-  svg.append(path);
+  reveal(svg,path,c);
   box.append(svg);
   return box;
 }
@@ -83,6 +94,19 @@ export async function startAnnotations() {
         if (c.strokeWidth) ring.style.outlineWidth = c.strokeWidth / scale + "px";
         ring.className = "target-ring " + (c.shape ?? "");
         Object.assign(ring.style, { left: x + "px", top: y + "px", width: r.width / scale + "px", height: r.height / scale + "px" });
+        if (c.shape) {
+          const ns="http://www.w3.org/2000/svg";
+          const svg=document.createElementNS(ns,"svg");
+          svg.style.cssText="width:100%;height:100%;fill:none";
+          const outline=document.createElementNS(ns,c.shape==="circle"?"ellipse":"rect");
+          for(const attr of c.shape==="circle"?["cx","cy","rx","ry"]:["width","height"])
+            outline.setAttribute(attr,c.shape==="circle"?"50%":"100%");
+          outline.style.stroke=c.color??"#6ce3d9";
+          outline.style.strokeWidth=String((c.strokeWidth??2)/scale);
+          ring.style.outline=ring.style.boxShadow="none";
+          ring.append(svg);
+          reveal(svg,outline,c);
+        }
         if (c.text) layer.append(ring); else mount(ring, c.id);
       }
       if (!c.text) continue;
@@ -97,7 +121,7 @@ export async function startAnnotations() {
       el.className = "cue-line";
       const text = c.text;
       // Reserve the final size before the first paint so typing never moves the anchor.
-      if (c.style) el.append(handwriting(text,c.style,(c.fontSize??36)/scale,now-(c.startedAt??now)));
+      if (c.style) el.append(handwriting(text,c.style,(c.fontSize??28)/scale,now-(c.startedAt??now),c.agent));
       else {
         el.textContent = text;
         lines.push({ id: c.id, el, text, expiresAt: c.expiresAt });

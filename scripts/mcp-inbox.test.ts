@@ -1412,7 +1412,9 @@ test("team-message schema exposes informational updates without normalizing them
     await t.call("m9r_team_message", args);
     assert.equal(received?.kind, "update");
     assert.equal(received?.summary, args.summary);
-    await assert.rejects(t.call("m9r_team_message", { ...args, progressFingerprint: undefined }), /progressFingerprint/);
+    await t.call("m9r_team_message", { ...args, progressFingerprint: undefined, progressKind: undefined });
+    assert.equal(received?.progressKind, "observation");
+    assert.ok(received?.progressFingerprint);
   } finally { t.done(); }
 });
 

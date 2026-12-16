@@ -942,7 +942,7 @@ export function createM9rMcpServer(deps: McpServerDeps): McpServer {
   },async ({token,...input})=>render(token,input));
 
   server.registerTool("m9r_spatial_overlay", {
-    description: "When asked to type on screen, point, circle, highlight or draw directly on the desktop, use this visual overlay immediately without stage preparation or capture. Never edits an app or moves the mouse. Physical screen pixels. Show only user-facing content, never internal A2A chatter or @agent: prefixes. type and write take text and optional x,y. For handwriting use write and style pen, pencil or marker. draw takes shape and x,y,width,height or points [{x,y},...] for freehand or arrow (start,end). To restyle in place, repeat type, write or draw with the same id and only color (hex or named), fontSize (px), fontFamily (sans/mono/serif/display/custom), or strokeWidth. clear removes your id. Items expire after 30s.",
+    description: "When asked to type on screen, point, circle, highlight or draw directly on the desktop, use this visual overlay immediately without stage preparation or capture. Never edits an app or moves the mouse. Physical screen pixels. Show only user-facing content, never internal A2A chatter or @agent: prefixes. type and write take text and optional x,y. For handwriting use write and style pen, pencil or marker, size small (18px), normal (default 28px) or large (42px). Use fontSize only for explicit pixel requests. draw takes shape and x,y,width,height or points [{x,y},...] for freehand or arrow (start,end). To restyle in place, repeat type, write or draw with the same id and only color (hex or named), fontSize (px), fontFamily (sans/mono/serif/display/custom), or strokeWidth. clear removes your id. Items expire after 30s.",
     inputSchema: { ...AUTH_FIELD, ...spatialFields },
   }, async ({ token, ...input }) => {
     const { token: credential } = await authenticate(token);
@@ -1205,7 +1205,8 @@ export function createM9rMcpServer(deps: McpServerDeps): McpServer {
       }
       if (["update", "help-request", "help-result", "delegate", "blocker", "surface-handoff", "edit-confirmation", "verification-request"].includes(kind)
         && (!progressFingerprint || !progressKind)) {
-        throw new Error("A task-bound teammate message needs a progressFingerprint and progressKind so repeated no-progress turns can be held safely.");
+        progressKind ??= "observation";
+        progressFingerprint ||= createHash("sha256").update(threadText.trim()).digest("hex");
       }
       const normalizedDetails = details
         ? Object.fromEntries(Object.entries(details).map(([key, value]) => [key, value])) as Record<string, string | number | boolean | null>
