@@ -4,6 +4,8 @@ Read this at the start of every session; update it before ending every session.
 
 ## Current state
 
+- Stage 0 — main adopts the native-cursors trunk at cce74e7b (backup-pre-merge-20261216). Existing installation verified HTTP 200 and 183 hashes. origin/main dfc9c09c includes squash 2547a00e identical to 8f1e5918, then two patch-equivalent commits. git merge-tree --merge-base=8f1e5918 yielded exactly the release tree. Preserve both parents and use main for future builds.
+
 - Native-only spatial cursors — release-20261216-native-cursors authorized for local installation. Rollback release-20261216-cursor-polish remains 807a6ee1. See .workcache/native-cursors-release.json for local verification when available. 13 files +177/-124 including this entry.
 - Root cause in pill/src/handwriting.ts:79 and pill/src/workspace-annotations.ts:144 before edits. The WebView drew a separate SVG marker instead of forwarding measured positions to the native host. Now the screen-glow window sends coalesced physical points via /web/ui/spatial-cursor. Broker resolves live cue ownership and uses the existing CUA session and native overlay upsert. No native renderer changes.
 - “spatial annotations never mount an SVG agent cursor” and “spatial overlays share an id across agents and draw and clear without a stage or window-capture” failed before edits on the duplicate dot and missing owner route. They pass with separate native marker identities, stale cue rejection and stroke tracking. Chrome smoke stubs Tauri, broker test records host upserts. Installed acceptance pending.
