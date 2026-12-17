@@ -18,11 +18,13 @@ function rustFunction(name: string): string {
 }
 
 test("bulk UIA tree extraction uses one cache request and Cached* getters", () => {
-  for (const name of ["build_structure_cache_request", "desktop_structure", "window_structure", "walk_window_element", "walk_desktop_elements", "cached_scroll_state"]) {
+  for (const name of ["build_structure_cache_request", "desktop_structure", "window_structure", "window_structure_from", "walk_window_element", "walk_desktop_elements", "cached_scroll_state"]) {
     const body = rustFunction(name);
     assert.doesNotMatch(body, /\bCurrent[A-Z][A-Za-z0-9_]*\s*\(/, `${name} must not make a live per-property COM read`);
     if (name === "build_structure_cache_request") assert.match(body, /CreateCacheRequest\s*\(/);
-    if (["desktop_structure", "window_structure"].includes(name)) assert.match(body, /cache_request|BuildCache/);
+    if (name === "window_structure") assert.match(body, /window_structure_from\(value, false\)/);
+    if (["desktop_structure", "window_structure_from"].includes(name)) assert.match(body, /cache_request|BuildCache/);
+    if (name === "window_structure_from") assert.match(body, /visible_document\(&automation, &root, &cache_request,/);
     if (["walk_window_element", "walk_desktop_elements", "cached_scroll_state"].includes(name)) {
       assert.match(body, /Cached[A-Z][A-Za-z0-9_]*\s*\(/);
     }
