@@ -121,6 +121,7 @@ async function main(): Promise<void> {
     return "";
   };
   const ui = createWebUiBridge({
+    screen:()=>eyes.foreground.screen,
     elementRect: id => eyes.foreground.rect(id),
     ownerWorkMode: () => { try { return readOwnerWorkMode(root); } catch { return "working"; } },
     setOwnerWorkMode: (mode) => setOwnerWorkMode(root, mode),
@@ -241,7 +242,7 @@ async function main(): Promise<void> {
     // The pill's explicit Undo click confirms the already-previewed operation.
     confirm: async () => true,
   });
-  const broker = await startWebBroker({ eyes:taskStages.eyes, key, port, renderRoot: join(root, "renders"), taskStages, nativeDesktopRoute: true, agentMcpStore: store, mutationFence, multiplayerRuntime: multiplayer,
+  const broker = await startWebBroker({ canPresent:(h,s)=>sessionOwner.current?.canPresent(h,s)??false, board:()=>eyes.foreground.board(ui.currentAnnotations()), eyes:taskStages.eyes, key, port, renderRoot: join(root, "renders"), taskStages, nativeDesktopRoute: true, agentMcpStore: store, mutationFence, multiplayerRuntime: multiplayer,
     onAgentTaskCreated: (token, taskId) => { void taskStages.primeCursor(token, taskId); },
     deliverOwnerTask: (taskId) => sessionOwner.current
       ? sessionOwner.current.deliverOwnerTask(taskId)
@@ -303,6 +304,7 @@ async function main(): Promise<void> {
   const stopPillStartup = startDesktopOverlay(root);
   eyes.follow();
   const providerSessions = createManagedProviderOwner({
+    clearAnnotations:ui.clearAnnotations,
     worldHeader: () => eyes.foreground.header(ui.currentAnnotations()),
     agents: config.agents, storeRoot: root, repoRoot: projectRoot, brokerPort: broker.port,
     store, env: managedEnvironment, synthesizeOwnerWorkflow: workflowSynthesis, runtimeBuildFingerprint, verifiedRuntimeBuildId, onEvent: (event) => ui.onSessionEvent(event),

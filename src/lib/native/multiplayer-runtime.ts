@@ -135,7 +135,7 @@ function hasLiveTask(tasks: readonly Task[], key: string, ended: string, roots: 
  * Older broadcasts with conversations rooted on multiple tasks remain intact. */
 export function sharedBroadcastRoot(tasks: readonly Task[], taskId: string, identity: VerifiedIdentity, recipient: string): string | undefined {
   const own = tasks.find(task => task.id === taskId && task.from === "you" && task.origin === "human_typed"
-    && safeHandle(task.to) === safeHandle(identity.handle) && task.broadcastId
+    && safeHandle(task.to) === safeHandle(identity.handle) && (task.broadcastId || task.ownerRequestId)
     && (task.approval === "approved" || task.approval === "not_needed") && !task.retiredAt
     // A managed provider can call MCP after it starts consuming the prompt but
     // before its queued acknowledgement is committed. The durable claim pins
@@ -145,15 +145,16 @@ export function sharedBroadcastRoot(tasks: readonly Task[], taskId: string, iden
     && task.deliveredSession === identity.sessionId && (task.targetSession ?? identity.sessionId) === identity.sessionId);
   // An authenticated peer-handoff step that carries the workflow id (folded into the owner's step graph) resolves to the
   // same canonical root, so plain handoffs and structured m9r_team_message share one context (Section 4-3, audit #10).
-  const peerStep = own ? undefined : tasks.find(task => task.id === taskId && task.origin === "agent_initiated" && task.ownerWorkflowId
+  const peerStep = own ? undefined : tasks.find(task => task.id === taskId && task.origin === "agent_initiated" && (task.ownerWorkflowId || task.ownerRequestId)
     && safeHandle(task.to) === safeHandle(identity.handle) && (task.approval === "approved" || task.approval === "not_needed") && !task.retiredAt
     && task.deliveredSession === identity.sessionId && (task.targetSession ?? identity.sessionId) === identity.sessionId);
   const groupId = own?.broadcastId ?? peerStep?.ownerWorkflowId;
-  if (!groupId) return undefined;
+  const request=(own??peerStep)?.ownerRequestId;
+  if (!groupId && !request) return undefined;
   // Keep the original canonical ID stable even if another recipient's older
   // task is later retired; a retired recipient cannot start new sharing.
   const roots = tasks.filter(task => task.from === "you" && task.origin === "human_typed"
-    && (task.broadcastId === groupId || task.ownerWorkflowId === groupId));
+    && (request ? task.ownerRequestId===request : task.broadcastId === groupId || task.ownerWorkflowId === groupId));
   if (!roots.some(task => safeHandle(task.to) === safeHandle(recipient)
     && (task.approval === "approved" || task.approval === "not_needed") && !task.retiredAt)) return undefined;
   const canonical = [...roots].sort((a, b) => a.seq - b.seq || Number(a.id.slice(1)) - Number(b.id.slice(1)))[0];
@@ -466,7 +467,7 @@ export function createMultiplayerRuntime(input: {
     // message's values -- never the replier's own, structurally different,
     // task id, even if the caller happens to pass one. Only a thread's first
     // message (no parent) gets to establish that shared value.
-    const sharedRoot = !inputValue.replyToMessageId && !inputValue.conversationId && identity && inputValue.taskId
+    const sharedRoot = !inputValue.replyToMessageId && identity && inputValue.taskId
       ? input.resolveSharedBroadcastRoot?.(inputValue.taskId.trim(), identity, recipient.handle ?? recipient.agentId) : undefined;
     const taskId = parentReference?.taskId ?? sharedRoot ?? inputValue.taskId?.trim();
     // New conversations must be task-scoped. Continue a previously durable
@@ -484,6 +485,7 @@ export function createMultiplayerRuntime(input: {
     try { details = normalizeDetails(inputValue.details); }
     catch (error) { return { ok: false, error: error instanceof Error ? error.message : "Structured teammate details are invalid." }; }
     const conversationId = parentReference?.conversationId
+      ?? (sharedRoot && input.getTask?.(sharedRoot)?.ownerRequestId ? safeId("conversation",sharedRoot) : undefined)
       ?? (inputValue.conversationId?.trim() || (taskId ? safeId("conversation", taskId) : undefined));
     const progressFingerprint = inputValue.progressFingerprint ? storedProgressFingerprint(inputValue.progressFingerprint) : undefined;
     const canonicalDetails = details

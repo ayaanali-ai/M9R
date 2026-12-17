@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import {passiveRoomItem} from "../src/lib/native/teammate-delegation";
 import test from "node:test";
 import { createMultiplayerRuntime, sharedBroadcastRoot } from "../src/lib/native/multiplayer-runtime";
 import { createMultiplayerInboxDelivery } from "../src/lib/native/multiplayer-inbox-delivery";
@@ -91,6 +92,10 @@ test("both delivered broadcast recipients start one durable conversation without
     assert.equal(sharedBroadcastRoot([alreadyClaimed, codex], claude.id, { ...claudeIdentity, sessionId: "foreign" }, "codex"), undefined);
     await store.markDelivered([claude.id], claudeIdentity.sessionId);
     await store.markDelivered([codex.id], codexIdentity.sessionId);
+    const room=[store.getTask(claude.id)!,store.getTask(codex.id)!,{...store.getTask(codex.id)!,id:"T3",to:"opencode",deliveredSession:"ref"}]
+      .map(t=>({...t,broadcastId:undefined,ownerRequestId:"rps"}));
+    for(const t of room)assert.ok(passiveRoomItem({...t,origin:"agent_initiated",from:"peer",replyToTaskId:"T4"},room));
+    for(const [i,t] of room.entries())assert.equal(sharedBroadcastRoot(room,t.id,{handle:t.to,sessionId:t.deliveredSession!,provider:t.to},room[(i+1)%3].to),claude.id,"RPS room");
     const delivery = createMultiplayerInboxDelivery({ store, agents: roster.agents.map(agent => ({ handle: agent.handle!, agentId: agent.agentId })),
       sessionIdOf: handle => handle === "claude" ? claudeIdentity.sessionId : codexIdentity.sessionId });
     const makeRuntime = () => createMultiplayerRuntime({ roster, delivery,

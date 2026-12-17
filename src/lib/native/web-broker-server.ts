@@ -149,6 +149,8 @@ function readBody(req: IncomingMessage): Promise<string | null> {
 }
 
 export interface WebBrokerServerOptions {
+  canPresent?:(handle:string,sessionId:string)=>boolean;
+  board?:()=>unknown;
   eyes?: (token:string,id:string,request:unknown)=>Promise<Record<string,unknown>>;
   /** Owner-hosted, task-authorized desktop preparation; absent means desktop access is unavailable. */
   taskStages?: { prepare(token: string, taskId: string, mode?: "background" | "owner-preview", options?: { bindForeground?: boolean }): Promise<unknown>; act?(token: string, taskId: string, action: unknown, mode?: "background" | "owner-preview", operationId?: string, expectedMutationRevision?: number, programDeadlineAt?: number, appWindowHandle?: string): Promise<unknown>;
@@ -219,6 +221,7 @@ type AgentMcpStoreResult = {
   diagnosticCode?: "invalid-request" | "identity-state-unavailable" | "inactive-identity" | "shared-context-unavailable"
     | "shared-context-persistence" | "delegation-depth" | "existing-owner-assignment" | "store-unavailable";
   body: {
+    board?:unknown;
     ok: boolean;
     error?: string;
     image?: string;
@@ -271,6 +274,7 @@ export async function applyAgentMcpStoreMutation(
       try { return {status:200,body:{ok:true,image:await render(value.input,ownHandle)}}; }
       catch(e) { return {status:400,body:{ok:false,error:e instanceof Error ? e.message : String(e)}}; }
     }
+    if(value.action==="board" && !inRoom)return {status:200,body:{ok:true}};
     if (value.action === "spatial") {
       const parsed = spatialSchema.safeParse(value.overlay);
       if (inRoom || !parsed.success || !spatial?.(ownHandle, parsed.data, identity.sessionId))
@@ -604,7 +608,7 @@ export async function startWebBroker(options: WebBrokerServerOptions): Promise<{
     "/web/render-access", "/web/mode", "/web/approve", "/web/deny", "/web/revoke", "/web/revoke-all",
     "/web/actions/approve", "/web/actions/deny", "/web/aware/members/invite", "/web/aware/members/remove",
     "/web/aware/disclosures/decision", "/web/protocol",
-    "/web/ui/command", "/web/ui/approve", "/web/ui/deny", "/web/ui/save-note", "/web/ui/model", "/web/ui/work-mode",
+    "/web/ui/stop-all", "/web/ui/command", "/web/ui/approve", "/web/ui/deny", "/web/ui/save-note", "/web/ui/model", "/web/ui/work-mode",
     "/web/ui/spatial-cursor", "/web/ui/dismiss", "/web/ui/undo", "/web/ui/reconnect", "/web/ui/update-check",
   ]);
   const ownerPipeReadPaths = new Set(["/web/aware/members", "/web/aware/disclosures", "/web/diagnostics/latency", "/web/ui/state"]);
@@ -718,7 +722,8 @@ export async function startWebBroker(options: WebBrokerServerOptions): Promise<{
         try { return ownerReply(true, { result: await options.pillActions.checkForUpdate() }); }
         catch (error) { return ownerReply(false, { error: error instanceof Error ? error.message.slice(0, 500) : "desktop pill update check failed" }); }
       }
-      if (request.path === "/web/ui/command") {
+      if(request.path==="/web/ui/stop-all" && !keys.length)message={type:"ui-stop-all"};
+      else if (request.path === "/web/ui/command") {
         if (keys.some((key) => !["text", "context", "requestId", "recipients"].includes(key))
           || (body.requestId !== undefined && (typeof body.requestId !== "string" || !/^[a-zA-Z0-9._:-]{1,128}$/.test(body.requestId)))
           || (body.context !== undefined && (typeof body.context !== "object" || body.context === null || Array.isArray(body.context)))) {
@@ -931,9 +936,10 @@ export async function startWebBroker(options: WebBrokerServerOptions): Promise<{
       if (request.method === "POST" && request.path === "/web/mcp/store") return callMonitor.run(request.callId, request.path, request.body, async () => {
         if (!options.agentMcpStore) return { status: 503, diagnosticCode: "store-unavailable", body: { ok: false, error: "Owner-brokered M9R task state writes are unavailable." } };
         const result = await applyAgentMcpStoreMutation(options.agentMcpStore, request.body, options.multiplayerRuntime, options.taskStages?.hasObservedWindow,
-          (handle,overlay,sessionId)=>options.ui?.spatial(handle,overlay,sessionId,
+          (handle,overlay,sessionId)=>sessionId && overlay.action!=="clear" && options.canPresent?.(handle,sessionId)===false ? false : options.ui?.spatial(handle,overlay,sessionId,
             sessionId && overlay.action!=="clear" ? options.taskStages?.cursorColor?.({handle,sessionId}) : undefined) ?? false, renders?.run);
         const body = request.body && typeof request.body === "object" ? request.body as Record<string, unknown> : undefined;
+        if(result.body.ok && (body?.action==="board" || body?.action==="spatial"))result.body.board=options.board?.();
         if (result.body.ok && result.body.created === true && typeof result.body.taskId === "string"
           && body?.action === "send" && typeof body.token === "string") {
           void Promise.resolve(options.onAgentTaskCreated?.(body.token, result.body.taskId)).catch(() => undefined);

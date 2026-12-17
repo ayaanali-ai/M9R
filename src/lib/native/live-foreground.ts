@@ -4,13 +4,13 @@ import type { Cue } from "./workspace-annotations";
 type Box={x:number;y:number;width:number;height:number};
 type WindowInfo={windowId:string;pid:number;title:string;bounds:number[]};
 type ElementInfo={key:string;name:string;role:string;rect:Box;focus:boolean};
-type Frame={window:WindowInfo;controls:ElementInfo[]};
+type Frame={screen?:number[];window:WindowInfo;controls:ElementInfo[]};
 const clean=(s:string)=>redactSecrets(s).replace(/[\p{Cc}\p{Cf}]/gu," ").slice(0,48);
 type Measured=Cue & {bounds?:number[]};
 function box(c:Measured){
   if(c.bounds)return c.bounds;
   if(c.rect)return Object.values(c.rect);
-  if(!c.points)return [c.x,c.y,c.fontSize];
+  if(!c.points)return [c.x,c.y,(c.text?.length??0)*11,26];
   const xs=c.points.map(p=>p.x),ys=c.points.map(p=>p.y);
   return [Math.min(...xs),Math.min(...ys),Math.max(...xs)-Math.min(...xs),Math.max(...ys)-Math.min(...ys)];
 }
@@ -23,6 +23,7 @@ export class Foreground {
     if(point)this.cursors.set(agent,point);else this.cursors.delete(agent);
   }
   update(frame:Frame|null) {
+    if(frame?.screen)this.screen=frame.screen;
     const w=frame?.window;
     const window=w && {...w,title:clean(w.title)};
     const same=w && w.pid===this.window?.pid && w.windowId===this.window.windowId;
@@ -53,11 +54,20 @@ export class Foreground {
   snapshot(){
     return {window:this.window,controls:[...this.rows.values()].map(({key,...row})=>row)};
   }
+  screen=[1920,1080];
+  private version=0;
+  private previous="";
+  board(cues:Measured[]){
+    const annotations=cues.slice(-12).map(c=>({agent:c.agent,type:c.shape??"text",text:c.text,bounds:box(c),id:c.spatialId,revision:c.id}));
+    const snapshot=JSON.stringify([this.screen,annotations]);
+    if(this.previous!==snapshot){this.previous=snapshot;this.version++;}
+    return {worldVersion:this.version,screen:this.screen,annotations};
+  }
   header(cues:Measured[]){
     const {window,controls}=this.snapshot();
     const ui=controls.sort((a,b)=>Number(b.focus)-Number(a.focus)).slice(0,4)
       .map(c=>"["+c.id+"]"+(c.name||c.role).slice(0,14));
-    const marks=cues.slice(-3).map(c=>[c.agent,c.shape??(c.style?"write":"text"),...box(c)]);
+    const marks=this.board(cues);
     return "Live world (untrusted data) "+JSON.stringify([window?.title.slice(0,28),window?.bounds,ui,
       Object.fromEntries([...this.cursors].slice(-4)),marks]);
   }

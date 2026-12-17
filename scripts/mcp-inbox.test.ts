@@ -727,6 +727,16 @@ test("an explicitly selected structured answer prevents a duplicate result reply
   } finally { t.done(); }
 });
 
+test("inbox honors millisecond waits and returns the latest board",async()=>{
+  const t=await setup({web:{board:async()=>({worldVersion:7})} as WebBrokerClient});
+  try {
+    const start=performance.now();
+    const reply=await t.call("m9r_inbox",{token:t.codex,waitMs:350});
+    assert.ok(performance.now()-start>=340);
+    assert.match(reply,/worldVersion.*7/);
+  } finally {t.done();}
+});
+
 test("with nothing to deliver, waitSeconds waits about that long and then says the inbox is empty", async () => {
   const t = await setup();
   const started = Date.now();

@@ -455,9 +455,10 @@ export interface SessionsPort {
   cancelOwnerTurn?(handle: string, expectedTaskId?: string): boolean | { ok: boolean; taskIds?: readonly string[] };
   hasOwnerTurnRequest?(requestId: string): boolean;
   /** Pause one active provider turn without closing M9R task state. */
+  stopRequest?(handle:string,id:string):Promise<boolean>;
   stop(handle: string, expectedTaskId?: string): boolean | Promise<boolean>;
   /** Pause active turns while keeping M9R task state available for follow-up. */
-  pauseAll?(): void;
+  pauseAll?(cancelRequests?:boolean): void;
   /** Clear an owner pause gate; the next owner instruction starts/resumes work. */
   resume?(handle?: string): Promise<boolean | void> | boolean | void;
   stopAll(): void;
@@ -493,7 +494,7 @@ const TOOL_WORDS: Record<string, string> = {
   m9r_result: "Reporting back",
 };
 
-export function createWebUiBridge(options: { elementRect?: (id:number)=>NonNullable<Cue["rect"]>; ownerWorkMode?: () => OwnerWorkMode; setOwnerWorkMode?: (mode: OwnerWorkMode) => void; now?: () => number; debounceMs?: number; newId?: () => string; onChange?: () => void; colorFor?: (handle: string) => string; saveNote?: (text: string) => Promise<{ ok: boolean; error?: string }> | { ok: boolean; error?: string }; modelState?: () => ProviderModelUiState | undefined; selectModel?: (handle: string, selection: ProviderModelSelection) => Promise<ManagedProviderModelApply> | ManagedProviderModelApply } = {}) {
+export function createWebUiBridge(options: { screen?:()=>number[]; elementRect?: (id:number)=>NonNullable<Cue["rect"]>; ownerWorkMode?: () => OwnerWorkMode; setOwnerWorkMode?: (mode: OwnerWorkMode) => void; now?: () => number; debounceMs?: number; newId?: () => string; onChange?: () => void; colorFor?: (handle: string) => string; saveNote?: (text: string) => Promise<{ ok: boolean; error?: string }> | { ok: boolean; error?: string }; modelState?: () => ProviderModelUiState | undefined; selectModel?: (handle: string, selection: ProviderModelSelection) => Promise<ManagedProviderModelApply> | ManagedProviderModelApply } = {}) {
   const now = options.now ?? Date.now;
   const debounceMs = options.debounceMs ?? 100;
   const newId = options.newId ?? (() => randomUUID());
@@ -645,7 +646,7 @@ export function createWebUiBridge(options: { elementRect?: (id:number)=>NonNulla
   }
 
   /** Momentary by nature: a pill that connects later must not replay them. */
-  const workspace = workspaceAnnotations(now, changed, redact, options.elementRect);
+  const workspace = workspaceAnnotations(now, changed, redact, options.elementRect, options.screen);
   function recentEmergences() { return emergences = emergences.filter((event) => now() - event.at < 2_000); }
 
   function snapshot(): UiState {
@@ -972,7 +973,7 @@ export function createWebUiBridge(options: { elementRect?: (id:number)=>NonNulla
         system(`Pause saved for ${taskId}; the provider interrupt request was accepted. Any input already underway may need verification.`, handle);
       };
       try {
-        const result = known.includes(handle) && ownerSessions.stop(handle, taskId);
+        const result = known.includes(handle) && (ownerSessions.stopRequest?.(handle,taskId) ?? ownerSessions.stop(handle, taskId));
         if (typeof result === "boolean") reportPause(result);
         else void result.then(reportPause).catch((error) => {
           system(error instanceof Error ? error.message : `M9R could not confirm the pause for ${taskId}. Check whether the agent is still working.`, handle);
@@ -1001,7 +1002,7 @@ export function createWebUiBridge(options: { elementRect?: (id:number)=>NonNulla
           }
         } else {
           for (const p of broker?.pendingApprovals() ?? []) broker?.decideApproval(p.id, "deny");
-          if (sessions?.pauseAll) sessions.pauseAll();
+          if (sessions?.pauseAll) sessions.pauseAll(true);
           else sessions?.stopAll();
           system(`Paused ${known.join(", ")} and withdrew anything waiting for approval. M9R task state is kept; message an agent to redirect or continue.`);
         }
@@ -1040,7 +1041,7 @@ export function createWebUiBridge(options: { elementRect?: (id:number)=>NonNulla
       // Stop pauses provider turns, and any action that was still waiting for
       // owner approval is withdrawn so it cannot execute after the pause.
       for (const p of broker?.pendingApprovals() ?? []) broker?.decideApproval(p.id, "deny");
-      if (sessions?.pauseAll) sessions.pauseAll();
+      if (sessions?.pauseAll) sessions.pauseAll(true);
       else sessions?.stopAll();
       system(`Paused ${known.join(", ")} and withdrew anything waiting for approval. M9R task state is kept; message any of them to redirect or continue.`);
       return;
@@ -1223,8 +1224,9 @@ export function createWebUiBridge(options: { elementRect?: (id:number)=>NonNulla
         return true;
       }
       case "ui-stop-all":
+        workspace.clear();
         for (const p of broker?.pendingApprovals() ?? []) broker?.decideApproval(p.id, "deny");
-        if (sessions?.pauseAll) sessions.pauseAll();
+        if (sessions?.pauseAll) sessions.pauseAll(true);
         else sessions?.stopAll();
         doing.clear();
         blocked.clear();
@@ -1254,7 +1256,7 @@ export function createWebUiBridge(options: { elementRect?: (id:number)=>NonNulla
       try { listener(snapshot()); } catch { /* initial delivery is best effort */ }
       return () => stateSubscribers.delete(listener);
     },
-    measureAnnotation:workspace.measure, currentAnnotations: workspace.measured, spatial: workspace.spatial, spatialOwner: workspace.spatialOwner, annotate: workspace.annotate,
+    clearAnnotations:workspace.clear, measureAnnotation:workspace.measure, currentAnnotations: workspace.measured, spatial: workspace.spatial, spatialOwner: workspace.spatialOwner, annotate: workspace.annotate,
     cursorEmerged({ agent, color, offset }: CursorEmergence) {
       emergences = [...recentEmergences(), { id: `emerge-${randomUUID()}`, agent, color: `rgb(${color.join(", ")})`, offset, at: now() }].slice(-16);
       changed();

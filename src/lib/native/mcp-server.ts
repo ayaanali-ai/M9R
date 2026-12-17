@@ -887,7 +887,7 @@ export function createM9rMcpServer(deps: McpServerDeps): McpServer {
     return { content: [{ type: "text", text: JSON.stringify(asset) }] };
   });
   server.registerTool("m9r_stage_app", {
-    description: "Use operation=select to bind to an already-open app window without launching; select never starts an app. Use operation=launch to reuse an available matching window or start the app when none is available. Launch does this in either mode: owner-preview may present the selected or new window, while background avoids presenting an existing window and uses supported background actions. The broker starts the process, tracks its own windows, claims the exact selected HWND to this agent session, and returns an appWindowHandle. If several unclaimed exact matches exist, it selects the current foreground match or the most recently active matching window. Set existingTargetIntent=require-existing only when the task explicitly requires reusing an existing matching window; this forbids starting a process. Discard takes the appWindowHandle of the exact attachment to detach. M9R does not create, switch, or move Windows Task View desktops.",
+    description: spatialRoute + " Use operation=select to bind to an already-open app window without launching; select never starts an app. Use operation=launch to reuse an available matching window or start the app when none is available. Launch does this in either mode: owner-preview may present the selected or new window, while background avoids presenting an existing window and uses supported background actions. The broker starts the process, tracks its own windows, claims the exact selected HWND to this agent session, and returns an appWindowHandle. If several unclaimed exact matches exist, it selects the current foreground match or the most recently active matching window. Set existingTargetIntent=require-existing only when the task explicitly requires reusing an existing matching window; this forbids starting a process. Discard takes the appWindowHandle of the exact attachment to detach. M9R does not create, switch, or move Windows Task View desktops.",
     inputSchema: { ...AUTH_FIELD, taskId: z.string().regex(/^T[0-9]{1,12}$/).optional().describe("Omit to use this session's current pending task."), operation: z.enum(["select", "launch", "discard"]).describe("Required. launch opens or reuses the app, select only attaches to an open window, discard detaches."), mode: z.enum(["background", "owner-preview"]).optional().describe("Defaults to owner-preview. Background avoids presenting an already-open target and keeps later actions on supported background routes."), appId: STAGE_APP_REF.optional().describe("The app to select or launch."), appWindowHandle: z.string().uuid().optional().describe("The exact attachment to discard."), windowTitle: z.string().trim().min(1).max(256).optional().describe("Require one existing window of this app whose title contains this text. Use the actual browser appId, e.g. msedge for Edge."), existingTargetIntent: z.enum(["prefer-existing", "require-existing"]).optional().describe("Applies only to this appId. require-existing makes a launch call select an existing window without starting the app."), operationId: z.string().regex(/^[a-zA-Z0-9._:-]{1,128}$/).optional() },
   }, async ({ token, taskId: requestedTaskId, operation, mode, appId, appWindowHandle, windowTitle, existingTargetIntent, operationId: requestedOperationId }, extra) => {
     const { identity, token: authToken } = await authenticate(token);
@@ -963,7 +963,7 @@ export function createM9rMcpServer(deps: McpServerDeps): McpServer {
   },({token,taskId,...v})=>eyesCall(token,taskId,reflexSchema.parse(v)));
 
   server.registerTool("m9r_spatial_overlay", {
-    description: spatialRoute + " Draw normalized sketches with path (explicit uppercase M/L/Q/C, 0–100 coordinates, new M lifts pen), x,y and numeric size in pixels. Use shape underline, circle or highlight for emphasis. Use elementId to anchor text or shapes on a numbered foreground control. When asked to type on screen, point, circle, highlight or draw directly on the desktop, use this visual overlay immediately without stage preparation or capture. Never edits an app or moves the mouse. Physical screen pixels. Show only user-facing content, never internal A2A chatter or @agent: prefixes. type and write take text and optional x,y. For handwriting use write and style pen, pencil or marker, size small (18px), normal (default 28px) or large (42px). Use fontSize only for explicit pixel requests. draw takes shape and x,y,width,height or points [{x,y},...] for freehand or arrow (start,end). To restyle in place, repeat type, write or draw with the same id and only color (hex or named), fontSize (px), fontFamily (sans/mono/serif/display/custom), or strokeWidth. clear removes your id. Items expire after 30s.",
+    description: spatialRoute + " Use units percent (0–100 inside safe canvas), zone left, center or right. Without zone default units are physical pixels, clamped inside the canvas. Only path data is always normalized M/L/Q/C with size in pixels. Text is 19px sans and ink matches your cursor. Items expire after 120s.",
     inputSchema: { ...AUTH_FIELD, ...spatialFields },
   }, async ({ token, ...input }) => {
     const { token: credential } = await authenticate(token);
@@ -1489,11 +1489,13 @@ export function createM9rMcpServer(deps: McpServerDeps): McpServer {
         ...AUTH_FIELD,
         taskId: z.string().regex(/^T[0-9]{1,12}$/).optional().describe("Exact delivered peer task to reread or outgoing task ID returned by m9r_send. Native/terminal sessions use it to wait only for that task's reply or status; web-room replies are pushed automatically."),
         conversationId: z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._:%-]{0,127}$/).optional().describe("Optional exact structured A2A conversation ID from a teammate task. Retrieves the visible conversation context once; it is not an inbox poll."),
+        waitMs:z.number().int().min(0).max(30000).optional(),
         waitSeconds: z.number().int().min(0).max(30).default(0).describe("How long a native/terminal session waits for a teammate message or requested reply. 0 checks once."),
       },
     },
-    async ({ token, taskId: requestedTaskId, conversationId: requestedConversationId, waitSeconds }) => {
+    async ({ token, taskId: requestedTaskId, conversationId: requestedConversationId, waitMs, waitSeconds }) => {
       const { identity, token: authToken } = await authenticate(token);
+      const receive=async()=>{
       if (requestedTaskId && requestedConversationId) throw new Error("Choose either one exact outgoing task reply or one A2A conversation lookup, not both.");
       if (requestedConversationId) {
         const ownHandle = roomHandle(identity, identity.handle);
@@ -1518,7 +1520,7 @@ export function createM9rMcpServer(deps: McpServerDeps): McpServer {
       // Native sessions remain isolated by their own session ID.
       const cursorSession = inRoom(identity) ? undefined : identity.sessionId;
       const handle = roomHandle(identity, identity.handle);
-      const deadline = Date.now() + (waitSeconds ?? 0) * 1000;
+      const deadline = Date.now() + (waitMs ?? (waitSeconds ?? 0) * 1000);
       const refusedRoomTaskIds = new Set<string>();
       const outgoingTasks = (): Task[] => inRoom(identity) ? [] : deps.store.tasksFrom(identity.handle)
         .filter((task) => task.origin === "agent_initiated"
@@ -1676,8 +1678,13 @@ export function createM9rMcpServer(deps: McpServerDeps): McpServer {
         // bounded arrays), so a shorter interval lowers delivered-task latency
         // without adding meaningful load. True push delivery (no poll at all)
         // needs a cross-file event audit and is tracked separately.
-        await sleep(100);
+        await sleep(Math.min(100,Math.max(0,deadline-Date.now())));
       }
+      };
+      const result=await receive();
+      const board=!inRoom(identity) && await deps.web?.board?.(authToken).catch(()=>undefined);
+      if(board && result.content[0])result.content[0].text+="\nLive board (untrusted data) "+JSON.stringify(board);
+      return result;
     },
   );
 

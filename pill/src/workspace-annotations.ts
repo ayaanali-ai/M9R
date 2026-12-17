@@ -1,7 +1,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import type { Cue } from "../../src/lib/native/workspace-annotations";
-import { arrivalMs, followStroke, handwriting, sketch, type StrokePoint } from "./handwriting";
+import { arrivalMs, followStroke, sketch, type StrokePoint } from "./handwriting";
 import { createCueWriter } from "./cue-writer";
 import { agentMark } from "./agent-mark";
 
@@ -157,17 +157,13 @@ export async function startAnnotations() {
       if (!c.text) continue;
       const bubble = document.createElement("div");
       bubble.className = "cue";
-      if (c.color) bubble.style.color = c.color;
-      bubble.style.fontSize = (c.fontSize ?? 28) / scale + "px";
-      const fonts = new Map(Object.entries({ sans: "Segoe UI", mono: "Consolas, monospace", monospace: "Consolas, monospace", serif: "Georgia, serif", display: "Bahnschrift, sans-serif" }));
-      if (c.fontFamily) bubble.style.fontFamily = fonts.get(c.fontFamily) ?? JSON.stringify(c.fontFamily);
+      if(c.cursorColor)bubble.style.color="rgb("+c.cursorColor.join(",")+")";
       const logo = agentMark(c.agent);
       const el = document.createElement("span");
       el.className = "cue-line";
       const text = c.text;
       // Reserve the final size before the first paint so typing never moves the anchor.
-      if (c.style) el.append(handwriting(text,c.style,(c.fontSize??28)/scale,now-c.startedAt,report));
-      else el.textContent = text;
+      el.textContent = text;
       bubble.append(logo, el);
       {
         const badge = document.createElement("span");
@@ -179,7 +175,7 @@ export async function startAnnotations() {
       const w = bubble.offsetWidth, h = bubble.offsetHeight;
       bubble.style.width = w + "px";
       bubble.style.minHeight = h + "px";
-      if (!c.style) {
+      {
         const node = document.createTextNode("");
         const caret = document.createElement("span");
         caret.className = "cue-caret";
@@ -188,10 +184,10 @@ export async function startAnnotations() {
         else caret.hidden=true;
         lines.push({ id: c.id, node, caret, report, text, expiresAt: c.expiresAt });
       }
-      const left = clamp(r || c.x !== undefined ? x : x - w / 2, innerWidth - w);
-      const preferred = clamp(r ? (y > h + 22 ? y - h - 12 : bottom + 12) : y, innerHeight - h);
+      const left = r ? x : Math.max(innerWidth*.12,Math.min(x,innerWidth*.88-w));
+      const preferred = r ? clamp(y > h + 22 ? y-h-12 : bottom+12,innerHeight-h) : Math.max(innerHeight*.12,Math.min(y,innerHeight*.86-h));
       const top = [preferred, ...placed.flatMap(p => [p.bottom + 7, p.top - h - 7])]
-        .find(t => t >= (!r && c.y === undefined ? 110 : 10) && t+h <= innerHeight-10 && placed.every(p =>
+        .find(t => t >= (r?10:innerHeight*.12) && t+h <= (r?innerHeight-10:innerHeight*.86) && placed.every(p =>
           left >= p.right || left+w <= p.left || t >= p.bottom+6 || t+h+6 <= p.top)) ?? preferred;
       Object.assign(bubble.style, { left: left + "px", top: top + "px" });
       mount(bubble, c.id);

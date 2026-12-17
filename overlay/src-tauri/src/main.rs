@@ -1873,6 +1873,7 @@ fn has_open_app_argument(args: &[String]) -> bool {
 /// startDesktopOverlay's own retry loop (desktop-pill-presence.ts) checks this heartbeat removal and
 /// deliberately does not relaunch the pill after this call, so an intentional quit stays quit.
 fn shutdown_pill(app: &AppHandle) {
+    let _ = owner_pipe_request("/web/ui/stop-all", serde_json::json!({}));
     overlay_diagnostics::record("shutdown", serde_json::Value::Null);
     let _ = fs::remove_file(heartbeat_path());
     stop_engine();

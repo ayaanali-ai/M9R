@@ -1133,7 +1133,9 @@ export function createCuaStageDriver(deps: CuaStageDriverDependencies = {}) {
       [...agentSessions.keys()].map((key) => cursorColorAssignments.get(key)).filter(Boolean),
     );
     const reserved = new Set(cursorColorAssignments.values());
-    const color = CURSOR_COLOR_PALETTE.find(c=>!reserved.has(c)) ?? CURSOR_COLOR_PALETTE.find(c=>!used.has(c)) ?? CURSOR_COLOR_PALETTE[0]!;
+    const brand=["claude","codex","opencode","gemini","hermes"].indexOf(identityKey.split("\0")[0].replace("-code",""));
+    const preferred=CURSOR_COLOR_PALETTE[brand];
+    const color = preferred && !used.has(preferred) ? preferred : CURSOR_COLOR_PALETTE.find(c=>!reserved.has(c)) ?? CURSOR_COLOR_PALETTE.find(c=>!used.has(c)) ?? CURSOR_COLOR_PALETTE[0]!;
     cursorColorAssignments.set(identityKey, color);
     return color;
   }

@@ -8,12 +8,12 @@
   display: flex;
   align-items: flex-start;
   gap: 9px;
-  max-width: min(430px, 92vw);
+  max-width: min(430px, 76vw);
   color: white;
   --halo: #000;
 
   text-shadow: 0 0 1px var(--halo), 0 0 3px var(--halo), 0 1px 5px #0007;
-  font: 500 14px/1.35 "Segoe UI Variable Text", "Segoe UI", sans-serif;
+  font: 500 19px/1.35 "Segoe UI Variable Text", "Inter", system-ui, sans-serif;
   letter-spacing: -.12px;
 }
 @supports (color: contrast-color(red)) { .cue { --halo: contrast-color(currentColor); } }

@@ -95,7 +95,7 @@ async function test(){
   await paint();
   const line=()=>document.querySelector(".cue-line");
   const tip=()=>samples.findLast(p=>p.id==="a");
-  if(getComputedStyle(line()).fontSize!=="28px" || getComputedStyle(line().querySelector(".cue-caret")).backgroundColor!=="rgb(230, 60, 60)")throw Error("Default size or caret color");
+  if(getComputedStyle(line()).fontSize!=="19px" || getComputedStyle(line().querySelector(".cue-caret")).backgroundColor!=="rgb(230, 60, 60)")throw Error("Default size or caret color");
   noDuplicate();
   if(line().textContent || !tip()?.start)throw Error("Missing glide");
   const origin=tip().x;

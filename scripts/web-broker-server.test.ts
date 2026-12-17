@@ -417,7 +417,7 @@ test("spatial overlays share an id across agents and draw and clear without a st
     const timeout = setTimeout(() => published.reject(new Error("no overlay push")), 1500);
     try { console.info("Spatial pair to UI push ms", await published.promise - start); }
     finally { clearTimeout(timeout); unsubscribe(); }
-    assert.ok(cues.every(c => c.x === 42 && c.y === 60));
+    assert.ok(cues.every(c => c.x === 230 && c.y === 130));
     assert.deepEqual(cues.map(c => c.agent).sort(), ["claude", "codex"]);
     assert.equal(new Set(cues.map(c => c.id)).size, 2);
     const point = (id:string, start=false) => requestOwnerPipe<{ok:boolean}>(ownerPipePath(ctx.root), {
@@ -427,13 +427,13 @@ test("spatial overlays share an id across agents and draw and clear without a st
     assert.equal(new Set(markers.map(m=>m.id)).size,2);
     cues.forEach((cue,i)=>assert.deepEqual(cue.cursorColor,markers[i].color));
     assert.deepEqual(markers.map(m=>[m.x,m.y]),[[222,333],[222,333]]);
-    assert.deepEqual(cues.map(c => c.fontSize), [28,28]);
+    assert.deepEqual(cues.map(c => c.fontSize), [19,19]);
     await send(1, { action:"type", size:"large" });
-    assert.equal(current().find(c=>c.agent==="codex")?.fontSize,42);
+    assert.equal(current().find(c=>c.agent==="codex")?.fontSize,19);
     assert.deepEqual(cues.map(c => createCueWriter(c.text!, "normal", 0, 9000)(0)).sort(), ["a", "b"]);
     await send(0, { action: "type", color: "red", fontSize: 48, fontFamily: "mono" });
     const styled = current().find(c => c.agent === "claude")!;
-    assert.deepEqual([styled.text, styled.x, styled.color, styled.fontSize, styled.fontFamily], ["alpha", 42, "red", 48, "mono"]);
+    assert.deepEqual([styled.text, styled.x, styled.color, styled.fontSize, styled.fontFamily], ["alpha", 230, "rgb("+styled.cursorColor!.join(",")+")", 19, "sans"]);
     assert.equal(styled.id, cues.find(c => c.agent === "claude")?.id);
     for (const shape of ["circle", "highlight"]) {
       await send(0, { id: "mark", action: "draw", shape, x: 4, y: 6, width: 30, height: 40 });
@@ -446,20 +446,20 @@ test("spatial overlays share an id across agents and draw and clear without a st
     assert.equal(current().length, 2);
     await send(0, { action: "clear" });
     assert.deepEqual(current().map(c => c.agent), ["codex"]);
-    for (const [size, px] of [[undefined,28],["small",18],["normal",28],["large",42]] as const) {
+    for (const [size, px] of [[undefined,19],["small",19],["normal",19],["large",19]] as const) {
       await send(0,{action:"write",text:"Hello...",size});
       assert.equal(current().find(c=>c.agent==="claude")?.fontSize,px);
     }
     await send(0, { action:"write", text:"@Claude: Hello!", style:"marker", fontSize:42, color:"red" });
     const ink = current().find(c=>c.agent==="claude")!;
-    assert.deepEqual([ink.text,ink.style,ink.fontSize,ink.color],["Hello!","marker",42,"red"]);
+    assert.deepEqual([ink.text,ink.style,ink.fontSize,ink.color],["Hello!",undefined,19,"rgb("+ink.cursorColor!.join(",")+")"]);
     await send(1, {action:"text",text:"@codex: Welcome"});
-    assert.equal(current().find(c=>c.agent==="codex")?.fontSize,28);
+    assert.equal(current().find(c=>c.agent==="codex")?.fontSize,19);
     assert.equal(current().find(c=>c.agent==="codex")?.text,"Welcome");
     await send(0,{action:"draw",path:"M0 50 Q25 0 50 50 C65 90 80 40 100 50 M0 0 L100 100",x:120,y:130,size:240});
     const art=current().find(c=>c.agent==="claude")!;
     assert.equal(art.shape,"path");
-    assert.deepEqual(art.rect,{x:120,y:130,width:240,height:240});
+    assert.deepEqual(art.rect,{x:230,y:130,width:240,height:240});
     for (const shape of ["arrow", "freehand"]) {
       await send(0, { action: "draw", shape, points: [{ x: 0, y: 0 }, { x: 60, y: 10 }] });
       const draw=current().find(c => c.agent === "claude")!;

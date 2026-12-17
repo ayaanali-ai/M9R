@@ -20,6 +20,14 @@ export function isTeammateNote(task: Pick<Task, "coordination" | "a2a">): boolea
   return task.coordination?.intent === "message" && !task.a2a;
 }
 
+// Owner-assigned peers already hold the floor. Notes and receipts remain readable
+// via inbox. Only an explicit floor transfer may wake another provider turn.
+export function passiveRoomItem(task:Task, inbox:readonly Task[]){
+  return !!task.ownerRequestId && task.origin==="agent_initiated" && !task.ownerWorkflowId &&
+    (!!task.replyToTaskId || (task.a2a?.kind!=="surface-handoff" &&
+      inbox.some(root=>root.from==="you" && root.ownerRequestId===task.ownerRequestId && root.to===task.to)));
+}
+
 export interface Delegation {
   parent?: Task;
   approval: Pick<NewTaskInput, "standingRuleApplies" | "parentTaskId" | "coordinationIntent">;

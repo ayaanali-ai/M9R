@@ -31,7 +31,7 @@ function rmSync(path: Parameters<typeof removePath>[0], options: Parameters<type
   const root = String(path);
   for (const store of testStores.get(root) ?? []) store.close();
   testStores.delete(root);
-  removePath(path, options);
+  removePath(path, {maxRetries:5,retryDelay:100,...options});
 }
 
 /** A connection whose `send` blocks on a gate the test controls, so a turn can be held "active"
@@ -1673,4 +1673,32 @@ test("shutdown cancels a normal owner task and settles its provider work", async
     await owner.shutdown();
     assert.equal(store.getTask("T1")?.receipt?.state, "canceled");
   } finally { gated?.release(); rmSync(root, { recursive: true, force: true }); }
+});
+
+test("request stop interrupts sibling turns and fences deferred peer work",async()=>{
+  const root=mkdtempSync(join(tmpdir(),"m9r-stop-tree-")),store=createLocalStore(root);
+  const gates:ReturnType<typeof gatedConnection>[]=[], interrupted:string[]=[];
+  const owner=createManagedProviderOwner({agents:[{handle:"codex",provider:"codex",folder:root},{handle:"claude",provider:"claude-code",folder:root}],
+    storeRoot:root,repoRoot:root,brokerPort:0,store,env:{},createConnection(profile){
+      const gate=gatedConnection(profile);gates.push(gate);
+      gate.connection.interrupt=async id=>{interrupted.push(id);};return gate.connection;
+    }});
+  try{
+    for(const handle of ["codex","claude"])await owner.deliverOwnerTurn!({handle,text:"Draw once",intent:"work",requestId:"rps"});
+    await waitForOwnerTurn(()=>gates.filter(g=>g.sent.length).length===2);
+    const peer=(await store.addTask({from:"codex",to:"claude",goal:"redraw",origin:"agent_initiated",fromSession:owner.sessionIdOf("codex"),ownerRequestId:"rps",standingRuleApplies:true,idempotencyKey:"peer"})).task;
+    await store.setDelivery(peer.id,{state:"deferred"});
+    const at=performance.now();
+    const session=owner.sessionIdOf("codex")!;
+    assert.ok(owner.canPresent("codex",session));
+    await owner.stopRequest!("codex","T1");
+    assert.equal(owner.canPresent("codex",session),false);
+    console.info("Request stop ms",performance.now()-at);
+    assert.ok(performance.now()-at<200);
+    assert.equal(interrupted.length,2);
+    assert.ok(store.snapshot().tasks.every(t=>t.receipt?.state==="canceled"));
+    gates.forEach(g=>g.release());
+    await new Promise(resolve=>setTimeout(resolve,220));
+    assert.equal(gates.flatMap(g=>g.sent).length,2);
+  }finally{gates.forEach(g=>g.release());await owner.shutdown();store.close();rmSync(root,{recursive:true,force:true});}
 });

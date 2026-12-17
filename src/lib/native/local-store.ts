@@ -79,6 +79,7 @@ function setCoordinationCompletion(task: Task, completion: "pending" | "accepted
 
 function isLiveAssignment(task: Task, at: number): boolean {
   return canQueue(task) && isFreshInboxTask(task.createdAt, at)
+    && !(task.ownerRequestId && task.completion?.summary?.trim() && task.completion.status==="incomplete" && !task.ownerWorkflowId)
     && !task.resultSummary && !task.logicalContext?.supersededByTaskId
     && !["completed", "canceled", "failed", "paused"].includes(task.receipt?.state ?? "")
     && !["done", "failed"].includes(task.delivery?.state ?? "")
@@ -1976,6 +1977,9 @@ export function createLocalStore(root: string, deps: LocalStoreDeps = {}, integr
           && normalizeHandle(parent.to) === normalizeHandle(normalizedInput.from)
           && (parent.targetSession ?? parent.deliveredSession) === normalizedInput.fromSession
           && (!parent.ownerWorkflowId || parentWorkflow?.state === "collecting" || parentWorkflow?.state === "synthesizing");
+        const requestId=inheritsOwnerLineage?parent.ownerRequestId:normalizedInput.ownerRequestId;
+        if(requestId && s.tasks.some(t=>t.ownerRequestId===requestId && t.receipt?.state==="canceled" && t.receipt.error==="Owner stopped request"))
+          throw new Error("The owner stopped this request.");
         const task = newTask({ ...normalizedInput,
           ...(inheritsOwnerLineage ? { ownerRequestId: parent.ownerRequestId, ownerWorkflowId: parent.ownerWorkflowId } : {}),
           standingRuleApplies: normalizedInput.standingRuleApplies ?? (sameRoom || !!rule) }, { id, seq }, now().toISOString());
@@ -3949,6 +3953,17 @@ export function createLocalStore(root: string, deps: LocalStoreDeps = {}, integr
      * The canonical receipt is the cancellation fence used by every delivery
      * claimant and by the provider-neutral delivery pump.
      */
+    cancelRequest(requestId:string):Promise<void>{
+      return update(s=>{
+        const at=now().toISOString();
+        for(const task of s.tasks){
+          if(task.ownerRequestId!==requestId || task.resultSummary || ["completed","canceled","failed"].includes(task.receipt?.state??""))continue;
+          recordTaskReceipt(task,{state:"canceled",at,source:"owner-broker",error:"Owner stopped request"});
+          pushEvent(s,{kind:"task.canceled",taskId:task.id,handle:task.to,text:task.id+" stopped with owner request"});
+        }
+      });
+    },
+
     cancelTask(id: string, reason = "Task canceled by the owner."): Promise<Task | undefined> {
       return update((s) => {
         const task = s.tasks.find((candidate) => candidate.id === id);
@@ -4435,6 +4450,7 @@ const localStoreMutations = {
   bindConnectionClaim: true,
   bindConnectionForProcess: true,
   bindTaskToSession: true,
+  cancelRequest: true,
   cancelTask: true,
   claimCodexDelivery: true,
   claimComputerOperation: true,

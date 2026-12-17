@@ -71,7 +71,8 @@ fn snapshot() -> Value {
         if GetForegroundWindow() != hwnd {
             return Value::Null;
         }
-        json!({"window":{"windowId":(hwnd.0 as usize).to_string(),"pid":pid,"title":title,
+        use windows::Win32::UI::WindowsAndMessaging::{GetSystemMetrics, SM_CXSCREEN, SM_CYSCREEN};
+        json!({"screen":[GetSystemMetrics(SM_CXSCREEN),GetSystemMetrics(SM_CYSCREEN)],"window":{"windowId":(hwnd.0 as usize).to_string(),"pid":pid,"title":title,
           "bounds":[rect.left,rect.top,rect.right-rect.left,rect.bottom-rect.top]},"controls":controls})
     }
 }
