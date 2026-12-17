@@ -228,7 +228,7 @@ async function fixture(control = false, resolveStageAppForTest?: (root: string, 
       nativeOps.push(String(request.op));
       if (retiredDesktopOps.has(String(request.op))) { retiredDesktopOpCount++; return { ok: false, error: "Windows desktop operations are retired." }; }
       if (request.op === "currentForegroundWindow") return { ok: true, foregroundWindow: { ...foregroundWindow,
-        title: "Active window", className: "Chrome_WidgetWin_1", visible: true, minimized: false } };
+        title: foregroundWindow.pid===99001?"M9R Overlay":"Active window", className: "Chrome_WidgetWin_1", visible: true, minimized: false } };
       if (request.op === "listVisibleWindows") return { ok: true, windows: visibleWindows };
       if (request.op === "listOwnedWindows") return { ok: true, windows: visibleWindows.filter((window) => window.pid === Number(request.pid) || window.hostedProcessId === Number(request.pid)) };
       if (request.op === "windowStatus") return { ok: true, windowState: "visible" };
@@ -255,7 +255,8 @@ async function fixture(control = false, resolveStageAppForTest?: (root: string, 
     const closeInputStream = manager.closeInputStream.bind(manager);
     manager.closeInputStream = (streamId) => { managerHooks.onCloseInputStream!(streamId); closeInputStream(streamId); };
   }
-  const service = createTaskDesktopStageService({ store, ...(mutationFence ? { mutationFence } : {}), ...(manager ? { manager } : {}),
+  const eyes=(await import("../src/lib/native/eyes-host")).createEyesHost("",store);
+  const service = createTaskDesktopStageService({ store,eyes, ...(mutationFence ? { mutationFence } : {}), ...(manager ? { manager } : {}),
     onAnnotation: launchTestSeams?.onAnnotation,
     readPolicy: readPolicyOverride ?? (() => ({ handles: ["codex"], ...(control ? { controlHandles: ["codex"] } : {}) })), driver,
     ...(resolveStageAppForTest ? { resolveStageAppForTest: (appId: string) => resolveStageAppForTest(root, appId) } : {}),
@@ -264,7 +265,7 @@ async function fixture(control = false, resolveStageAppForTest?: (root: string, 
     ...(launchTestSeams?.activateInstalledAppForTest ? { activateInstalledAppForTest: launchTestSeams.activateInstalledAppForTest } : {}),
     ...(launchTestSeams?.launchDiscoveryBudgetMsForTest !== undefined ? { launchDiscoveryBudgetMsForTest: launchTestSeams.launchDiscoveryBudgetMsForTest } : {}),
     ...(cursorMaxLifetimeMsForTest !== undefined ? { cursorMaxLifetimeMsForTest } : {}), stage });
-  return { root, store, identity, task, service, driver, nativeOps, presentedWindows,
+  return { root, store, identity, task, service, eyes, driver, nativeOps, presentedWindows,
     cursorEvents,
     setForegroundWindow: (pid: number, windowId: string) => { foregroundWindow = { pid, windowId }; },
     setVisibleWindows: (windows: TestVisibleWindow[]) => { visibleWindows = windows; },
@@ -401,6 +402,19 @@ test("Section 6-5: an owner-preview launch asks the driver only to bring the win
     assert.deepEqual(options, [{ captureAfter: false }]);
     assert.equal(Object.hasOwn(launched, "capture"), false);
   } finally { await f.service.close(); f.cleanup(); }
+});
+
+test("Notch submit retains the deep viewport and revalidates the prior HWND",async()=>{
+  const f=await fixture(true,undefined,undefined,true);
+  try{
+    const win={pid:123,windowId:"456",title:"M9R project - Browser",width:1280,height:720,className:"Chrome_WidgetWin_1"};
+    const fg=f.eyes.foreground;
+    fg.update({window:{...win,bounds:[0,0,1280,720]},controls:Array.from({length:120},(_,i)=>({key:String(i),role:"edit",name:"field"+i,focus:false,rect:{x:5,y:i*20,width:70,height:18}}))});
+    f.setVisibleWindows([win]);f.setForegroundWindow(99001,"9999");
+    assert.ok((await f.service.prepare(f.identity.token,f.task.id,"background",{bindForeground:true})).hasAnchor);
+    assert.equal(fg.snapshot().controls.length,36);
+    assert.deepEqual(f.presentedWindows,[]);
+  }finally{await f.service.close();f.eyes.close();f.cleanup();}
 });
 
 test("explicit background foreground-binding only observes and shares the exact HWND under the real fence", async () => {

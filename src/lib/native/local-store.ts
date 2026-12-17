@@ -14,7 +14,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { basename, join, posix, win32 } from "node:path";
 import { isProtectedAction, lapsedPending, ruleCovers, type StandingRule } from "./approval-core";
-import { ALL_STAGE_TIMING_PHASES, MAX_AGENT_REPLY_DEPTH, MAX_GOAL_CHARS, MAX_RESULT_SUMMARY_CHARS, TRUNCATION_MARKER, addStageTimingToSummary, compareTaskDeliveryOrder, findByIdempotencyKey, hasActiveDeliveredAttempt, inboxMaxAgeMs, isFreshInboxTask, isTaskLifecycleActive, newTask, normalizeHandle, pruneTasks, redactSecrets, summarizeStageTimingEvents, transitionTaskReceipt, type Approval, type NewTaskInput, type StageTimingEvent, type Task, type TaskDelivery, type TaskLifecycle, type TaskReceiptSource, type TaskReceiptState } from "./inbox-core";
+import { ALL_STAGE_TIMING_PHASES, MAX_AGENT_REPLY_DEPTH, MAX_GOAL_CHARS, MAX_RESULT_SUMMARY_CHARS, TRUNCATION_MARKER, addStageTimingToSummary, compareTaskDeliveryOrder, findByIdempotencyKey, hasSessionClaim, hasActiveDeliveredAttempt, inboxMaxAgeMs, isFreshInboxTask, isTaskLifecycleActive, newTask, normalizeHandle, pruneTasks, redactSecrets, summarizeStageTimingEvents, transitionTaskReceipt, type Approval, type NewTaskInput, type StageTimingEvent, type Task, type TaskDelivery, type TaskLifecycle, type TaskReceiptSource, type TaskReceiptState } from "./inbox-core";
 import { canQueue, normCwd } from "./codex-delivery-core";
 import { issueIdentity, verifyToken, type IdentityToken, type VerifiedIdentity } from "./identity-core";
 import { CONNECTION_CLAIM_TTL_MS, MAX_CONNECTION_RECORDS, PROVIDER_SESSION_RECOVERY_TTL_MS, PROVIDER_TURN_TTL_MS, newConnectionId, sameConnectionCwd, sameConnectionProvider, usableConnectionClaim, validConnectionProcessId, type ConnectionBinding, type ConnectionClaim, type ConnectionClaimInput, type BindConnectionInput } from "./mcp-connection-core";
@@ -4267,11 +4267,7 @@ export function createLocalStore(root: string, deps: LocalStoreDeps = {}, integr
         }
         const owner = task.targetSession ?? task.deliveredSession;
         if (owner && owner !== identity.sessionId) return { ok: false, error: `Task ${id} belongs to another session of this agent.` };
-        const claimedOwnerAttempt = owner === identity.sessionId && task.deliveredSession === identity.sessionId
-          && !task.retiredAt && ["approved", "not_needed"].includes(task.approval)
-          && task.delivery?.threadId === identity.sessionId && task.delivery.correlation === "internal-context"
-          && task.delivery.attempts >= 1 && Boolean(task.delivery.claimedAt)
-          && (task.delivery.state === "sending" || task.delivery.state === "uncertain");
+        const claimedOwnerAttempt = hasSessionClaim(task,identity.sessionId);
         if (!identity.sessionId.startsWith("web-") && ((!task.deliveredAt && !claimedOwnerAttempt) || !owner)) {
           return { ok: false, error: `Task ${id} has not been delivered to this session.` };
         }

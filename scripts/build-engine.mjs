@@ -9,6 +9,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { basename, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { spawnSync } from "node:child_process";
+import { componentReceipt } from "./component-receipt.mjs";
 import { build } from "esbuild";
 import { publishRuntimeBuild, verifyRuntimeBuildManifest, writeRuntimeBuildManifest } from "./engine-build-transaction.mjs";
 import { CUA_DRIVER_ARCHIVE_ASSETS, CUA_DRIVER_RUNTIME_ASSETS } from "./cua-runtime-assets.mjs";
@@ -36,7 +37,7 @@ const stableCliOutput = join(engineDir, ".m9r-engine-cli-input");
 // that path stable across UUID-named staging directories so identical source
 // produces identical m9r-engine.exe bytes.
 const stableEngineBundle = join(engineDir, ".m9r-engine-bundle.cjs");
-// Flow guard 4A: the pill is built from source on every single build, with
+// Flow guard 4A: reuse only verified source-matched compiler outputs, with
 // no committed static binary and no separate manual "accept" step to forget.
 // (A prior design copied a committed release-assets/accepted-ui/m9r-overlay.exe
 // instead -- that exact gap is what let a real pill source fix sit committed
@@ -271,19 +272,34 @@ const brokerExe = join(out, brokerExeName);
 buildSeaExecutable(stableBrokerBundle, brokerExe, "web-broker");
 const cargoEnv = { ...process.env, PATH: `${process.env.PATH}${process.platform === "win32" ? ";" : ":"}${join(process.env.USERPROFILE ?? process.env.HOME ?? "", ".cargo", "bin")}` };
 // The visible-tab click path must use trusted OS input. Ship its Windows-only Native Messaging host beside the engine.
+let recordComponents;
 if (process.platform === "win32") {
-  const r = spawnSync("cargo", ["build", "--release"], { cwd: join(root, "native-input-host"), env: cargoEnv, stdio: "inherit" });
-  if (r.error || r.status !== 0) throw new Error("The native input host build failed.", { cause: r.error });
-  copyFileSync(join(root, "native-input-host", "target", "release", "m9r-native-input-host.exe"), join(out, "m9r-native-input-host.exe"));
+  const versions=["rustc","cargo"].map(tool=>{
+    const result=spawnSync(tool,["-Vv"],{env:cargoEnv,encoding:"utf8"});
+    if(result.status!==0)throw Error("Cannot identify "+tool);
+    return result.stdout;
+  });
+  const environment=Object.entries(cargoEnv).filter(([k])=>/^(RUST|CARGO|TAURI|VITE|CC$|CXX$|LINK$|M9R_PILL)/i.test(k)).sort();
+  const common=["scripts/build-engine.mjs","scripts/component-receipt.mjs","package-lock.json"];
+  const native=componentReceipt(root,"native",[...common,"native-input-host"],[versions,environment,process.arch]);
+  const overlay=componentReceipt(root,"overlay",[...common,"overlay","pill"],[versions,environment,process.arch,process.version]);
+  const hostName="m9r-native-input-host.exe";
+  const host=join(root,"native-input-host","target","release",hostName);
+  if(!native.matches([host])){
+    rmSync(host,{force:true});
+    const r = spawnSync("cargo", ["build", "--release"], { cwd: join(root, "native-input-host"), env: cargoEnv, stdio: "inherit" });
+    if (r.error || r.status !== 0) throw new Error("The native input host build failed.", { cause: r.error });
+  }
+  copyFileSync(host,join(out,hostName));
 
-  // Flow guard 4A: build the pill from its own source every time, same as
-  // every other binary in this pipeline -- no committed binary, no separate
-  // acceptance step that can silently fall out of sync with what's committed.
-  rmSync(overlayExe, { force: true });
-  for (const path of overlayPdbPaths) rmSync(path, { force: true });
-  const pillBuild = spawnSync("npm", ["run", "build"], { cwd: join(root, "overlay"), env: cargoEnv, stdio: "inherit", shell: true });
-  if (pillBuild.error || pillBuild.status !== 0) throw new Error("The pill (overlay) build failed.", { cause: pillBuild.error });
-  if (!existsSync(overlayExe)) throw new Error(`Pill build did not produce ${overlayExe}.`);
+  const symbols=overlayPdbPaths.filter(path=>existsSync(path));
+  if(symbols.length!==1 || !overlay.matches([overlayExe,...symbols])){
+    rmSync(overlayExe, { force: true });
+    for (const path of overlayPdbPaths) rmSync(path, { force: true });
+    const pillBuild = spawnSync("npm", ["run", "build"], { cwd: join(root, "overlay"), env: cargoEnv, stdio: "inherit", shell: true });
+    if (pillBuild.error || pillBuild.status !== 0) throw new Error("The pill (overlay) build failed.", { cause: pillBuild.error });
+    if (!existsSync(overlayExe)) throw new Error(`Pill build did not produce ${overlayExe}.`);
+  }
   copyFileSync(overlayExe, join(out, "m9r-overlay.exe"));
   const generated = overlayPdbPaths.filter((path) => existsSync(path));
   if (generated.length !== 1) throw new Error("The Windows overlay build must produce exactly one fresh PDB.");
@@ -294,6 +310,11 @@ if (process.platform === "win32") {
   if (verifiedSymbols.error || verifiedSymbols.status !== 0) {
     throw new Error("The Windows overlay PDB does not have a verified GUID and age match.", { cause: verifiedSymbols.error });
   }
+
+  recordComponents=()=>{
+    native.record([join(out,hostName)]);
+    overlay.record([join(out,"m9r-overlay.exe"),stagedOverlaySymbols]);
+  };
 
   // Keep the JavaScript SDK and native bindings beside the executable, and include
   // Cua's separately built DPI-aware Windows daemon. M9R must use the daemon path
@@ -364,6 +385,7 @@ if (process.platform === "win32") {
 
 writeRuntimeBuildManifest(out, undefined, provenance);
 const stagedIdentity = verifyRuntimeBuildManifest(out, { exact: true });
+recordComponents?.();
 const directSymbolsArchive = process.platform === "win32" && !archiveCandidateSymbols
   ? archiveDirectBuildOverlaySymbols(stagedIdentity)
   : undefined;
@@ -379,7 +401,7 @@ console.log(`Built ${join(output, exeName)} (${Math.round(readFileSync(join(outp
 console.log(`Built ${join(output, brokerExeName)} (${Math.round(readFileSync(join(output, brokerExeName)).length / 1e6)} MB)`);
 console.log(`Runtime build identity ${publishedIdentity.buildId} verified across ${Object.keys(publishedIdentity.artifacts).length} files.`);
 console.log(`Runtime source ${provenance.sourceCommit} (${provenance.sourceDirty ? "dirty" : "clean"}).`);
-if (process.platform === "win32") console.log(`Packaged ${join(output, "m9r-overlay.exe")}, built fresh from overlay/ source this run.`);
+if (process.platform === "win32") console.log(`Packaged ${join(output, "m9r-overlay.exe")}, verified against overlay and pill inputs.`);
 } finally {
   rmSync(buildRoot, { recursive: true, force: true });
     rmSync(stableEngineBundle, { force: true });

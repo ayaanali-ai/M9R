@@ -69,10 +69,11 @@ guard on a live build/install run.
 ## 2. The pill is always built from source (guard 4A)
 
 There is no committed, "owner-accepted" `m9r-overlay.exe` and no manual
-accept step. `scripts/build-engine.mjs` runs `npm run build` (a real Tauri
-build) in `overlay/` fresh on **every single build**, deletes any prior
-`overlay/src-tauri/target/release/m9r-overlay.exe` first, and fails loudly if
-the fresh binary isn't produced. `M9R_OVERLAY_EXE` as a build input is
+accept step. After exact manifest and symbol verification the engine builder records
+local SHA-256 receipts for the native host and overlay separately. Reuse requires
+matching source, toolchain, lockfile and output hashes. Pill changes invalidate
+the embedded overlay. A miss runs Cargo or the Tauri build from source and the
+overlay build removes prior EXE and PDB outputs first. `M9R_OVERLAY_EXE` as a build input is
 explicitly rejected.
 
 This replaced a design where a pre-built, manually-"accepted"

@@ -45,11 +45,12 @@ export function eyesDispatch(deps:{
     return v.steps.map(s=>{
       if(!("elementId" in s))return s;
       if(v.pixel || v.control)throw Error("Reobserve UIA before immediate input. Delayed triggers require explicit points.");
-      return {click:host.foreground.center(s.elementId,window!)};
+      const click=host.foreground.center(s.elementId,window!);
+      return s.text ? {click,text:s.text,runtime:host.foreground.editorKey(s.elementId)} : {click};
     });
   }
   const steps=resolveSteps();
-  const step=start?"Share live window changes and UI controls with this task’s agents":"Send targeted input "+JSON.stringify({...v,steps});
+  const step=start?"Share live window changes and UI controls with this task’s agents":"Send targeted input "+JSON.stringify({...v,steps},(k,x)=>k==="text" ? "[text length "+x.length+"]" : x);
   if(!await deps.approve({taskId:id,agent:identity.handle,provider:identity.provider,sessionId:identity.sessionId,
     action:start?"capture":"input",risk:"desktop",targetLabel:"Window "+window.windowId+" PID "+window.pid,step,timeoutMs:40000}))
     throw Error("Owner did not approve");

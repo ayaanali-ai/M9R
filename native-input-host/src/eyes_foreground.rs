@@ -60,16 +60,20 @@ fn snapshot() -> Value {
             || GetWindowThreadProcessId(hwnd, Some(&mut pid)) == 0
             || IsIconic(hwnd).as_bool()
             || GetWindowRect(hwnd, &mut rect).is_err()
-            || (GetWindowDisplayAffinity(hwnd, &mut affinity).is_ok() && affinity != 0)
         {
             return Value::Null;
+        }
+        if GetWindowDisplayAffinity(hwnd, &mut affinity).is_ok() && affinity != 0 {
+            return json!({"excluded":true});
         }
         let mut title = [0u16; 128];
         let n = GetWindowTextW(hwnd, &mut title);
         let title = String::from_utf16_lossy(&title[..n as usize]);
         let controls = super::controls(hwnd.0 as usize, true);
         if GetForegroundWindow() != hwnd {
-            return Value::Null;
+            // The foreground event queued the next scan. Don’t erase the last complete
+            // window if the Notch gained focus while UIA was walking the document.
+            return json!({"excluded":true});
         }
         use windows::Win32::UI::WindowsAndMessaging::{GetSystemMetrics, SM_CXSCREEN, SM_CYSCREEN};
         json!({"screen":[GetSystemMetrics(SM_CXSCREEN),GetSystemMetrics(SM_CYSCREEN)],"window":{"windowId":(hwnd.0 as usize).to_string(),"pid":pid,"title":title,
@@ -94,6 +98,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
             } else {
                 last.as_ref().and_then(focus_delta).unwrap_or_else(snapshot)
             };
+            if next["excluded"] == true { continue; }
             if last.as_ref() != Some(&next) {
                 println!("{}", next);
                 last = Some(next);

@@ -3543,3 +3543,17 @@ test("typing-caret follows the exact app after keys and text without pointer inp
     assert.equal(nativeFixture(root).calls.some(c => c.op === "sendClick" || c.op === "sendDrag"), false);
   } finally { await driver.shutdown(); }
 }));
+
+test("silent editor SetValue falls through to one approved sendText and requires readback",async()=>withRoot(async root=>{
+  await registerStage(root);
+  setNativeFixture(root,{responses:{listOwnedPopups:{ok:true,windows:[]}},state:{elementsComplete:true,valueConfirmed:false,elements:[
+    {role:"Edit",label:"Compose",runtimeId:[55],actions:["set_value","read_value"],value:"",accessibleValue:"",frame:{x:120,y:70,w:100,h:30}},
+  ]}});
+  const driver=createCuaStageDriver({stage:stageDependencies(root)});
+  const before=await driver.readStructure("stage",undefined,true);
+  const proof=await driver.replaceElement("stage",before.elements[0]!.ref,"hello",undefined,{deliveryMode:"owner-preview",confirmFocusForeground:true});
+  const calls=nativeFixture(root).calls;
+  assert.equal(calls.filter(c=>c.op==="sendText").length,1);
+  assert.equal(calls.filter(c=>c.action==="readValue").length,2);
+  assert.equal(proof.outcome.status,"unverified");
+}));

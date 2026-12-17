@@ -60,13 +60,23 @@ test("runtime update replaces changed files, skips identical files, and removes 
   writeFileSync(engine, "engine-v1");
   writeFileSync(broker, "broker-v1");
   writeFileSync(oldHook, "old-hook");
+  const orphan=join(bin,"m9r-abandoned.exe");
+  const manifest=join(bin,"m9r-build-info.json");
+  const fresh=join(home,"fresh.json");
+  writeFileSync(fresh,JSON.stringify({artifacts:{engine:"new",broker:"same"}}));
+  writeFileSync(orphan,"orphan");
+  writeFileSync(manifest,JSON.stringify({artifacts:{"m9r-abandoned.exe":createHash("sha256").update("orphan").digest("hex")}}));
+  for(const name of ["state.db","settings.json","broker.log"]) writeFileSync(join(bin,name),"keep");
   const replaced: string[] = [];
   try {
     const changed = installRuntimeTransaction(bin, [
       { from: engineSource, to: engine },
       { from: brokerSource, to: broker },
+      { from: fresh, to: manifest },
     ], (from, to) => { replaced.push(to); copyFileSync(from, to); return []; }, [oldHook]);
-    assert.deepEqual(replaced, [engine], "only the changed engine is replaced");
+    assert.equal(existsSync(orphan),false);
+    for(const name of ["state.db","settings.json","broker.log"]) assert.equal(readFileSync(join(bin,name),"utf8"),"keep");
+    assert.deepEqual(replaced, [engine,manifest], "unchanged broker is skipped");
     assert.equal(readFileSync(engine, "utf8"), "engine-v2");
     assert.equal(readFileSync(broker, "utf8"), "broker-v1");
     assert.equal(existsSync(oldHook), false, "obsolete owned runtime files are removed");
@@ -371,4 +381,30 @@ test("pruning discards a long-abandoned 'preparing' transaction but keeps a fres
     assert.equal(existsSync(stale), false, "an abandoned staging directory is removed");
     assert.equal(existsSync(fresh), true, "a concurrent install still staging is never raced");
   } finally { rmSync(home, { recursive: true, force: true }); }
+});
+
+import { nativePaths, runNativeCommand, type NativeIo } from "@/lib/native/native-commands";
+test("repeat setup reconciles an abandoned image without treating stdout as runtime code",async()=>{
+  const home=mkdtempSync(join(tmpdir(),"m9r-repeat-"));
+  try{
+    const engine=join(home,"m9r-engine.exe");
+    writeFileSync(engine,"fixture");
+    const io:NativeIo={homeDir:home,env:{M9R_HOME:join(home,".m9r"),M9R_ENGINE:engine,M9R_NO_DAEMON:"1",CLAUDE_CONFIG_DIR:join(home,".claude")},
+      out:()=>{},err:()=>{},autostart:{enable:()=>true,disable:()=>true,isOn:()=>false},
+      installLocalBrokerAutostart:async()=>({ok:true,message:"fixture"}),
+      removeLocalBrokerAutostart:async()=>({ok:true,message:"fixture"})};
+    const setup=()=>runNativeCommand("setup",["--yes"],io);
+    assert.equal(await setup(),0);
+    const paths=nativePaths(io);
+    const abandoned=join(paths.m9r,"bin","m9r-engine.exe.m9r-retired-lost");
+    const log=join(paths.m9r,"bin","engine-stdout.log");
+    writeFileSync(abandoned,"old");
+    writeFileSync(log,"keep");
+    const record=JSON.parse(readFileSync(paths.manifest,"utf8"));
+    record.runtimeFiles.push(log);
+    writeFileSync(paths.manifest,JSON.stringify(record));
+    assert.equal(await setup(),0);
+    assert.equal(existsSync(abandoned),false);
+    assert.equal(readFileSync(log,"utf8"),"keep");
+  }finally{rmSync(home,{recursive:true,force:true});}
 });

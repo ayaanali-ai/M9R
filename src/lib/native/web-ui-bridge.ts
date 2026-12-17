@@ -950,6 +950,11 @@ export function createWebUiBridge(options: { screen?:()=>number[]; elementRect?:
       while (seenCommandIds.size > 256) seenCommandIds.delete(seenCommandIds.keys().next().value!);
     }
     const known = sessions?.handles() ?? [];
+    const swap=/^@?([a-z][a-z0-9_.-]{0,39}),? step in for @?([a-z][a-z0-9_.-]{0,39})[!]?$/.exec(message.text.trim().toLowerCase());
+    if(swap && swap[1]!==swap[2] && known.includes(swap[1]) && known.includes(swap[2])){
+      workspace.swap(swap[1],swap[2]);
+      message={...message,text:"@"+swap[1]+" @"+swap[2]+" Adopt the updated room roles immediately. Continue your assigned role without negotiation."};
+    }
     const typedMentions = parseMentions(message.text);
     const selected = typedMentions.length ? [] : message.recipients ?? [];
     const mentioned = typedMentions.length ? typedMentions : selected;
@@ -1256,7 +1261,7 @@ export function createWebUiBridge(options: { screen?:()=>number[]; elementRect?:
       try { listener(snapshot()); } catch { /* initial delivery is best effort */ }
       return () => stateSubscribers.delete(listener);
     },
-    clearAnnotations:workspace.clear, measureAnnotation:workspace.measure, currentAnnotations: workspace.measured, spatial: workspace.spatial, spatialOwner: workspace.spatialOwner, annotate: workspace.annotate,
+    roles:workspace.roles, clearAnnotations:workspace.clear, measureAnnotation:workspace.measure, currentAnnotations: workspace.measured, spatial: workspace.spatial, spatialOwner: workspace.spatialOwner, annotate: workspace.annotate,
     cursorEmerged({ agent, color, offset }: CursorEmergence) {
       emergences = [...recentEmergences(), { id: `emerge-${randomUUID()}`, agent, color: `rgb(${color.join(", ")})`, offset, at: now() }].slice(-16);
       changed();

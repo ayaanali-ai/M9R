@@ -106,6 +106,7 @@ export type ManagedProviderOwner = SessionsPort & {
   shutdown(): Promise<void>;
   close(): void;
   agents(): WebAgentConfig[];
+  presentationRoom(handle:string,sessionId:string):string|undefined;
   canPresent(handle:string,sessionId:string):boolean;
   sessionIdOf(handle: string): string | undefined;
   /** Live, provider-reported model capabilities for the configured connections. */
@@ -2243,6 +2244,12 @@ export function createManagedProviderOwner(deps: ManagedProviderOwnerDeps): Mana
       void owner.shutdown();
     },
     agents: () => deps.agents.map((config) => ({ ...config })),
+    presentationRoom(handle,sessionId){
+      const profile=resolveProfile(handle);
+      if(!profile || contexts.get(profile.connectionId)?.sessionId!==sessionId)return;
+      const live=active.get(profile.connectionId);
+      if(live)return deps.store.getTask?.(live.taskId)?.ownerRequestId;
+    },
     canPresent(handle,sessionId){
       const profile=resolveProfile(handle);
       if(!profile || contexts.get(profile.connectionId)?.sessionId!==sessionId)return !sessionId.startsWith("m9r-owner-");

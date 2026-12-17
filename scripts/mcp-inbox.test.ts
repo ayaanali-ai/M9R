@@ -1912,3 +1912,15 @@ test("world and reflex tools bind the delivered task before broker dispatch",asy
     [task.id,{operationId:"op1",control:"Next",timeoutMs:2000,steps:[{click:[5,5]}]}]]);
  }finally{t.done();}
 });
+
+test("OpenCode null result signs off the pinned claim before provider acknowledgement",async()=>{
+  const t=await setup();
+  try{
+    const {token}=await t.store.issueIdentity("opencode","opencode","m9r-owner-opencode-test");
+    const {task}=await t.store.addTask({from:"you",to:"opencode",goal:"referee",origin:"human_typed",idempotencyKey:"ref"});
+    await t.store.setDelivery(task.id,{state:"deferred"});
+    assert.ok(await t.store.claimProviderDelivery(task.id,token,{handle:"opencode",provider:"opencode",cwd:process.cwd()}));
+    await t.call("m9r_result",{token,taskId:null,summary:"Paper won",completion:{status:"completed",remainingWork:[]}});
+    assert.equal(t.store.getTask(task.id)?.resultSummary,"Paper won");
+  }finally{t.store.close();t.done();}
+});

@@ -90,6 +90,10 @@ test("owner pipe publishes peer cursor, isolates rooms, fences retries and stops
       {key:"button",name:"Save",role:"button",focus:true,rect:{x:5,y:10,width:40,height:20}}]});
     const numeric=await call(a.token,a.id,{operationId:"uia1",timeoutMs:500,steps:[{elementId:1}]});
     assert.ok(numeric.ok,JSON.stringify(numeric));
+    host.foreground.update({window:{...target,title:"Test",bounds:[0,0,200,100]},controls:[
+      {key:"[42,9]",name:"Compose",role:"edit",focus:true,rect:{x:5,y:10,width:40,height:20}}]});
+    const typed=await call(a.token,a.id,{operationId:"uia2",timeoutMs:500,steps:[{elementId:2,text:"hello"}]});
+    assert.ok(typed.ok,JSON.stringify(typed));
     await store.cancelTask(a.id,"stop fixture");
     assert.equal((await call(b.token,b.id,{action:"read"})).ok,false);
   } finally {host.close();await broker?.close();store.close();removeTestFixtureRoot(root);}

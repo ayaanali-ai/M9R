@@ -25,14 +25,19 @@ export class Foreground {
   update(frame:Frame|null) {
     if(frame?.screen)this.screen=frame.screen;
     const w=frame?.window;
+    if(w && /^M9R(?: Overlay| Pill| Notch| Cursor)?$/i.test(w.title))return;
     const window=w && {...w,title:clean(w.title)};
     const same=w && w.pid===this.window?.pid && w.windowId===this.window.windowId;
     const next=new Map<string,ElementInfo & {id:number}>();
     const changed=[];
     for(const row of frame?.controls??[]){
       if(!row.key || next.has(row.key) || row.rect.width<=0 || row.rect.height<=0)continue;
+      const [x,y,width,height]=w!.bounds;
+      const r=row.rect,left=Math.max(r.x,x),top=Math.max(r.y,y);
+      const right=Math.min(r.x+r.width,x+width),bottom=Math.min(r.y+r.height,y+height);
+      if(right<=left||bottom<=top)continue;
       const old=same?this.rows.get(row.key):undefined;
-      const item={...row,name:clean(row.name),id:old?.id??this.next++};
+      const item={...row,rect:{x:left,y:top,width:right-left,height:bottom-top},name:clean(row.name),id:old?.id??this.next++};
       next.set(row.key,item);
       if(JSON.stringify(item)!==JSON.stringify(old))changed.push(item);
     }
@@ -46,6 +51,12 @@ export class Foreground {
     if(!row || !this.window || (target && (target.pid!==this.window.pid || BigInt(target.windowId)!==BigInt(this.window.windowId))))
       throw Error("UIA target expired or belongs to a different foreground window");
     return row.rect;
+  }
+  editorKey(id:number){
+    const row=[...this.rows.values()].find(r=>r.id===id);
+    if(!row || !row.key.startsWith("[") || !["edit","document","combobox"].includes(row.role))
+      throw Error("Observe an editable UIA control with a stable runtime ID first");
+    return row.key;
   }
   center(id:number,target:Pick<WindowInfo,"pid"|"windowId">){
     const r=this.rect(id,target);

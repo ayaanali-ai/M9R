@@ -9,7 +9,7 @@
 import { spawnSync } from "node:child_process";
 import { copyFileSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, rmdirSync, statSync, writeFileSync } from "node:fs";
 import { createHash, randomUUID } from "node:crypto";
-import { basename, dirname, join, resolve, sep } from "node:path";
+import { basename, dirname, join, relative, resolve, sep } from "node:path";
 import {
   UnparseableConfigError,
   decideUninstall,
@@ -22,7 +22,7 @@ import {
 } from "./install-core";
 import { createLocalStore, defaultStoreRoot, handleForProvider } from "./local-store";
 import { inboxMaxAgeMs } from "./inbox-core";
-import { hasPendingRuntimeTransaction, installRuntimeTransaction, pruneCompletedRuntimeTransactions, recoverRuntimeTransactions } from "./runtime-install-transaction";
+import { runtimeData, reservedRuntimePaths, hasPendingRuntimeTransaction, installRuntimeTransaction, pruneCompletedRuntimeTransactions, recoverRuntimeTransactions } from "./runtime-install-transaction";
 import { createPageNotesStore } from "./page-notes-store";
 import { projectRoomId } from "./project-room";
 import { planOpenCodeModelStateRepair, resolveOpenCodeModelFiles, type OpenCodeModelRepairResult } from "./opencode-model-core";
@@ -327,10 +327,13 @@ function obsoleteOwnedRuntimeEntries(
   const removeTargets: string[] = [];
   const preservedEntries: string[] = [];
   const staleEntries: string[] = [];
-  for (const entry of manifest?.runtimeFiles ?? []) {
+  const visited=new Set<string>();
+  for (const entry of [...(manifest?.runtimeFiles ?? []),...reservedRuntimePaths(root)]) {
     if (typeof entry !== "string" || !entry.trim()) throw new Error("The M9R runtime ownership manifest contains an invalid path; refusing to update or delete runtime files.");
     const absolute = resolve(entry);
     const key = normalize(absolute);
+    if(visited.has(key) || runtimeData(relative(root,absolute)))continue;
+    visited.add(key);
     if (!normalize(absolute).startsWith(normalize(rootPrefix))) {
       // A legacy manifest entry outside the M9R runtime directory is not safe to
       // purge as part of runtime reconciliation; preserve it for explicit audit.

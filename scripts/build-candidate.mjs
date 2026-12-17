@@ -162,7 +162,7 @@ if (!resumePath) {
 
 const runtimeIdentity = verifyRuntimeBuildManifest(runtimeOutput, { exact: true });
 const pillSha256 = runtimeIdentity.artifacts["m9r-overlay.exe"];
-// Flow guard 4A: the pill was just built from overlay/ source by build-engine.mjs,
+// Flow guard 4A: build-engine.mjs verified the pill against overlay/ and pill/ sources,
 // in this same run, with no separate "accepted" value to compare against -- a
 // fresh pill build IS the candidate's pill, unconditionally.
 if (!/^[a-f0-9]{64}$/.test(pillSha256 ?? "") || !existsSync(join(runtimeOutput, "m9r-overlay.exe"))) {

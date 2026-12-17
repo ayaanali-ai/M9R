@@ -149,6 +149,7 @@ function readBody(req: IncomingMessage): Promise<string | null> {
 }
 
 export interface WebBrokerServerOptions {
+  presentationRoom?:(handle:string,sessionId:string)=>string|undefined;
   canPresent?:(handle:string,sessionId:string)=>boolean;
   board?:()=>unknown;
   eyes?: (token:string,id:string,request:unknown)=>Promise<Record<string,unknown>>;
@@ -936,8 +937,14 @@ export async function startWebBroker(options: WebBrokerServerOptions): Promise<{
       if (request.method === "POST" && request.path === "/web/mcp/store") return callMonitor.run(request.callId, request.path, request.body, async () => {
         if (!options.agentMcpStore) return { status: 503, diagnosticCode: "store-unavailable", body: { ok: false, error: "Owner-brokered M9R task state writes are unavailable." } };
         const result = await applyAgentMcpStoreMutation(options.agentMcpStore, request.body, options.multiplayerRuntime, options.taskStages?.hasObservedWindow,
-          (handle,overlay,sessionId)=>sessionId && overlay.action!=="clear" && options.canPresent?.(handle,sessionId)===false ? false : options.ui?.spatial(handle,overlay,sessionId,
-            sessionId && overlay.action!=="clear" ? options.taskStages?.cursorColor?.({handle,sessionId}) : undefined) ?? false, renders?.run);
+          (handle,overlay,sessionId)=>{
+            if(!sessionId || !options.ui)return false;
+            if(overlay.action!=="clear" && options.canPresent?.(handle,sessionId)===false)return false;
+            const room=overlay.barrierId ? options.presentationRoom?.(handle,sessionId) : undefined;
+            if(overlay.expectedParticipants && (!room || overlay.expectedParticipants.some(h=>!options.ui?.roster().includes(h))))return false;
+            const color=overlay.action!=="clear" ? options.taskStages?.cursorColor?.({handle,sessionId}) : undefined;
+            return options.ui.spatial(handle,overlay,sessionId,color,room);
+          }, renders?.run);
         const body = request.body && typeof request.body === "object" ? request.body as Record<string, unknown> : undefined;
         if(result.body.ok && (body?.action==="board" || body?.action==="spatial"))result.body.board=options.board?.();
         if (result.body.ok && result.body.created === true && typeof result.body.taskId === "string"

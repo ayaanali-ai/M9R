@@ -55,6 +55,7 @@ use serde_json::{json, Value};
 use std::time::Instant;
 #[derive(Clone, Debug, PartialEq)]
 enum Step {
+    Type(i32,i32,String,String),
     Click(i32, i32),
     Move(i32, i32),
     Key(u16),
@@ -75,6 +76,10 @@ fn compile(v: &Value) -> Result<Vec<Step>, String> {
             }
             if let Some(p) = s.get("click") {
                 let (x, y) = point(p)?;
+                if let Some(text)=s.get("text") {
+                    return Ok(Step::Type(x,y,s["runtime"].as_str().ok_or("missing runtime")?.into(),
+                        text.as_str().filter(|t| !t.is_empty() && t.len()<=16384).ok_or("invalid text")?.into()));
+                }
                 return Ok(Step::Click(x, y));
             }
             if let Some(p) = s.get("move") {
@@ -191,6 +196,7 @@ fn focus(hwnd: HWND, pid: u32) -> Option<usize> {
 fn dispatch(hwnd: HWND, pid: u32, step: &Step) -> Result<(), String> {
     let focused = focus(hwnd, pid).ok_or("lost foreground")?;
     match *step {
+        Step::Type(x,y,ref key,ref text) => crate::shell_accessibility::editor::write(hwnd,x,y,key,text),
         Step::Click(x, y) => {
             crate::win32::post_click_to_window(hwnd.0 as _, pid, x, y, crate::MouseButton::Left)
                 .map_err(|e| e.message)
@@ -208,21 +214,32 @@ fn dispatch(hwnd: HWND, pid: u32, step: &Step) -> Result<(), String> {
 pub mod foreground;
 fn controls(handle: usize, passive:bool) -> Value {
     let Ok(tree) = crate::shell_accessibility::window_structure(
-        &json!({"windowId":handle.to_string(),"maxElements":96,"maxDepth":9,"maxDurationMs":65,"passive":passive}),
+        &json!({"windowId":handle.to_string(),"maxElements":1024,"maxDepth":64,"maxDurationMs":if passive {350} else {90},"passive":passive}),
     ) else {
         return Value::Array(vec![]);
     };
-    Value::Array(tree["elements"].as_array().into_iter().flatten().filter(|e|e["valueRedacted"]!=true && e["enabled"]==true &&
-  (e["focused"]==true || matches!(e["role"].as_str(),Some("button"|"edit"|"tabitem"|"hyperlink"|"menuitem"|"menu")) || ["invoke","select","toggle","setValue"].iter().any(|k|e["actions"][*k]==true)))
-  .take(32).map(|e|{
+    let mut viewport = RECT::default();
+    if unsafe { windows::Win32::UI::WindowsAndMessaging::GetWindowRect(HWND(handle as _), &mut viewport) }.is_err() {
+        return json!([]);
+    }
+    let visible = |r:&Value| {
+        let n = |key:&str| r[key].as_f64().unwrap_or_default();
+        n("x") < viewport.right as f64 && n("y") < viewport.bottom as f64
+            && n("x")+n("width") > viewport.left as f64 && n("y")+n("height") > viewport.top as f64
+    };
+    let mut rows:Vec<_>=tree["elements"].as_array().into_iter().flatten().filter(|e|visible(&e["rect"]) && e["valueRedacted"]!=true && e["enabled"]==true &&
+  (e["focused"]==true || matches!(e["role"].as_str(),Some("button"|"edit"|"document"|"combobox"|"checkbox"|"radiobutton"|"listitem"|"treeitem"|"tabitem"|"hyperlink"|"menuitem"|"menu")) || ["invoke","select","toggle","setValue"].iter().any(|k|e["actions"][*k]==true)))
+  .map(|e|{
       let mut row=json!({"name":e["label"].as_str().unwrap_or("").chars().take(60).collect::<String>(),"role":e["role"],"rect":e["rect"],"focus":e["focused"]});
       if passive {
         let runtime=&e["runtimeId"];
         row["key"]=if runtime.as_array().is_some_and(|v|!v.is_empty()) {json!(runtime.to_string())}
             else {json!(format!("{}:{}:{}",e["automationId"],e["role"],e["path"]))};
       }
-      row
-    }).collect())
+      (e["focused"]!=true, std::cmp::Reverse(e["depth"].as_u64().unwrap_or(0)),row)
+    }).collect();
+    rows.sort_by_key(|(blurred,depth,_)|(*blurred,*depth));
+    Value::Array(rows.into_iter().take(128).map(|(_,_,row)|row).collect())
 }
 fn ms() -> u128 {
     SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_millis()

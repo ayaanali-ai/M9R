@@ -301,6 +301,30 @@ export function pruneCompletedRuntimeTransactions(targetDir: string, keepCount =
   return pruned;
 }
 
+export function runtimeData(path:string){
+  return /(?:^|[/\\])(?:settings|memory|history|logs)(?:[./\\]|$)|\.(?:log|db|sqlite3?)($|[-.])/i.test(path);
+}
+
+// Only the package's reserved executable namespace and private dependency tree
+// are discoverable without an ownership record. Never walk user profile data.
+export function reservedRuntimePaths(root:string):string[]{
+  if(!existsSync(root))return [];
+  rejectRedirectedAncestors(root);
+  const paths:string[]=[];
+  function scan(dir:string){
+    for(const file of readdirSync(dir,{withFileTypes:true})){
+      const path=join(dir,file.name);
+      if(dir===root && !/^(?:cua-driver-runtime|m9r-[a-z0-9-]+\.(?:exe|dll|cjs|mjs|js|cmd|ps1)(?:\.m9r-retired-[\w.-]+)?)$/i.test(file.name))continue;
+      if(file.isSymbolicLink())throw Error("Refusing redirected runtime path "+path);
+      if(file.isDirectory()){
+        if(dir!==root || file.name==="cua-driver-runtime")scan(path);
+      }else if(file.isFile())paths.push(path);
+    }
+  }
+  scan(root);
+  return paths;
+}
+
 /** Stage and verify every file before replacing any; restore the entire prior set on failure.
  * Callers must quiesce their owned services first. This does not claim an atomic directory switch.
  */
@@ -328,7 +352,23 @@ export function installRuntimeTransaction(targetDir: string, files: readonly Run
     const previousSha256 = existed ? digest(file.to) : null;
     return { ...file, operation: "replace" as const, path, sha256, existed, previousSha256 };
   }).filter((file) => !file.existed || file.previousSha256 !== file.sha256);
-  const removals = removeTargets.flatMap((target) => {
+  // An interrupted older installer may have recorded only part of the package in runtimeFiles.
+  // Recover ownership from the last build hashes, never from file extensions alone.
+  const keyFor=(file:string)=>process.platform==="win32"?resolve(file).toLowerCase():resolve(file);
+  const orphanHashes=new Map<string,string>();
+  const previous=join(root,"m9r-build-info.json");
+  const fresh=files.find(f=>keyFor(f.to)===keyFor(previous));
+  if(fresh && existsSync(previous)){
+    const artifacts=(file:string):Record<string,string>=>JSON.parse(readFileSync(file,"utf8").replace(/^\uFEFF/,"")).artifacts;
+    const desired=new Set([...files.map(f=>keyFor(f.to)),...removeTargets.map(keyFor),
+      ...Object.keys(artifacts(fresh.from)??{}).map(path=>keyFor(join(root,path)))]);
+    for(const [path,hash] of Object.entries(artifacts(previous)??{})){
+      const target=keyFor(join(root,path));
+      if(!desired.has(target) && !runtimeData(path)
+        && /^[0-9a-f]{64}$/i.test(hash)) orphanHashes.set(target,hash);
+    }
+  }
+  const removals = [...removeTargets,...orphanHashes.keys()].flatMap((target) => {
     const absoluteTarget = resolve(target);
     const path = relative(root, absoluteTarget);
     if (!path || isAbsolute(path) || path === ".." || path.startsWith("..\\") || path.startsWith("../")) throw new Error("Runtime removal target is outside the installation directory.");
@@ -342,7 +382,9 @@ export function installRuntimeTransaction(targetDir: string, files: readonly Run
     if (!existsSync(absoluteTarget)) return [];
     const info = lstatSync(absoluteTarget);
     if (!info.isFile() || info.isSymbolicLink()) throw new Error("Runtime removal target must be a regular file.");
-    return [{ operation: "remove" as const, path, to: absoluteTarget, sha256: null, existed: true, previousSha256: digest(absoluteTarget) }];
+    const previousSha256=digest(absoluteTarget);
+    if(orphanHashes.has(target) && orphanHashes.get(target)!==previousSha256)throw Error("Retired runtime artifact changed. Review before update: "+path);
+    return [{ operation: "remove" as const, path, to: absoluteTarget, sha256: null, existed: true, previousSha256 }];
   });
   const plan = [...replacements, ...removals];
   if (plan.length === 0) return [];

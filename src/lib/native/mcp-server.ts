@@ -23,7 +23,7 @@ import { formatA2aThreadText } from "./a2a-thread-format";
 import { readRuntimeBuildIdentity } from "./runtime-build-identity";
 import { handleForProvider, type LocalStore } from "./local-store";
 import { isOwnerWorkflowBranch } from "./owner-workflow";
-import { compareTaskDeliveryOrder, hasActiveDeliveredAttempt, inboxMaxAgeMs, isReplyToTask, MAX_AGENT_REPLY_DEPTH, normalizeHandle, renderA2AConversation, renderInboxInjection, renderResultsInjection, type Task } from "./inbox-core";
+import { compareTaskDeliveryOrder, hasSessionClaim, hasActiveDeliveredAttempt, inboxMaxAgeMs, isReplyToTask, MAX_AGENT_REPLY_DEPTH, normalizeHandle, renderA2AConversation, renderInboxInjection, renderResultsInjection, type Task } from "./inbox-core";
 import { teammateOutcomes } from "./teammate-outcomes";
 import { canQueue, isThreadId, normCwd } from "./codex-delivery-core";
 import type { VerifiedIdentity } from "./identity-core";
@@ -778,7 +778,8 @@ export function createM9rMcpServer(deps: McpServerDeps): McpServer {
         && (task.approval === "approved" || task.approval === "not_needed")
         && !task.resultSummary
         && task.receipt?.state !== "canceled" && task.receipt?.state !== "paused"
-        && task.deliveredAt
+        && !task.retiredAt && task.receipt?.state!=="failed" && task.receipt?.state!=="completed"
+        && (task.deliveredAt || (!roomScoped && hasSessionClaim(task,identity.sessionId)))
         && (inRoom(identity) || (task.targetSession ?? task.deliveredSession ?? task.delivery?.threadId) === identity.sessionId));
     if (candidates.length === 0) throw new Error("No single open M9R work item is currently delivered to this session.");
     if (candidates.length > 1) {
@@ -792,7 +793,7 @@ export function createM9rMcpServer(deps: McpServerDeps): McpServer {
       // an isolated reproduction, 2026-11-14. Room-wide delivery is genuinely multi-agent, so it
       // remains explicit-only.
       if (roomScoped) throw new Error("This room has multiple open M9R work items; report the exact taskId for the result.");
-      candidates.sort((left, right) => compareTaskDeliveryOrder(right, left));
+      candidates.sort((left, right) => Number(!right.deliveredAt)-Number(!left.deliveredAt) || compareTaskDeliveryOrder(right, left));
     }
     return bindMcpTimingTask(candidates[0]!.id);
   }
@@ -958,12 +959,12 @@ export function createM9rMcpServer(deps: McpServerDeps): McpServer {
     inputSchema:{...AUTH_FIELD,taskId:z.string().optional(),...worldFields}
   },({token,taskId,...v})=>eyesCall(token,taskId,worldSchema.parse(v)));
   server.registerTool("m9r_reflex",{
-    description:"With owner approval, submit one bounded batch to your active m9r_world foreground app. Use unique operationId. Steps are {elementId:1} to click a current numbered foreground control, {click:[screenX,screenY]}, {move:[screenX,screenY]} or {key:'Enter'}. Optional one-shot pixel [windowX,windowY,width,height,'#RRGGBB'] or exact UIA control name. Queue acceptance only. Inspect partial or uncertain outcomes before retrying.",
+    description:"With owner approval, submit one bounded batch to your active m9r_world foreground app. Use unique operationId. Steps are {elementId:1} to click a current numbered foreground control, {elementId:1,text:...} for verified editor input (never use numbered IDs as stage element refs), {click:[screenX,screenY]}, {move:[screenX,screenY]} or {key:'Enter'}. Optional one-shot pixel [windowX,windowY,width,height,'#RRGGBB'] or exact UIA control name. Queue acceptance only. Inspect partial or uncertain outcomes before retrying.",
     inputSchema:{...AUTH_FIELD,taskId:z.string().optional(),...reflexFields}
   },({token,taskId,...v})=>eyesCall(token,taskId,reflexSchema.parse(v)));
 
   server.registerTool("m9r_spatial_overlay", {
-    description: spatialRoute + " Use units percent (0–100 inside safe canvas), zone left, center or right. Without zone default units are physical pixels, clamped inside the canvas. Only path data is always normalized M/L/Q/C with size in pixels. Text is 19px sans and ink matches your cursor. Items expire after 120s.",
+    description: spatialRoute + " For simultaneous private moves use one unique shared barrierId per round and identical expectedParticipants (lowercase handles including yourself). Submit once. Success means accepted, possibly waiting. Use units percent (0–100 inside safe canvas), zone left, center or right. Without zone default units are physical pixels, clamped inside the canvas. Only path data is always normalized M/L/Q/C with size in pixels. Text is 19px sans and ink matches your cursor. Items expire after 120s.",
     inputSchema: { ...AUTH_FIELD, ...spatialFields },
   }, async ({ token, ...input }) => {
     const { token: credential } = await authenticate(token);
@@ -1714,7 +1715,7 @@ export function createM9rMcpServer(deps: McpServerDeps): McpServer {
       description: "Report the concrete outcome of the assigned task. A task having many parts or steps is never by itself a reason to stop; keep working through every part of the request in this same turn. Report completed only when each requested outcome was observed or otherwise verified; a tool dispatch receipt, search ranking, or confident summary is not proof of the effect. Keep the summary and completion status consistent: if the summary says requested work remains unfinished, incomplete, unverified, or blocked, use status=incomplete and list that work. Use completion.status='incomplete' with a dynamic remainingWork list only when something genuinely prevents continuing right now -- an owner decision is needed, the next step is destructive or ambiguous, or a hard error blocks it -- and say exactly what that blocker is. M9R preserves incomplete work for continuation, but ending this turn is never itself evidence the task is done or that you were blocked.",
       inputSchema: {
         ...AUTH_FIELD,
-        taskId: z.string().regex(/^T[0-9]{1,12}$/).optional().describe("Optional legacy correlation field. Omit it for normal provider-bound delivery; M9R resolves the one current delivered work item automatically."),
+        taskId: z.string().regex(/^T[0-9]{1,12}$/).nullish().describe("Optional legacy correlation field. Omit it for normal provider-bound delivery; M9R resolves the one current delivered work item automatically."),
         summary: z.string().min(1).max(20_000).describe("What you actually did and found -- concrete, not a vague completion claim. Real structured evidence (an observation payload, a diff, a long error) is fine; prefer a focused excerpt over the entire raw object when it is this large."),
         completion: taskCompletionReportSchema,
         handledPeerTaskIds: z.array(z.string().regex(/^T[0-9]{1,12}$/)).max(20).optional()
@@ -1729,7 +1730,7 @@ export function createM9rMcpServer(deps: McpServerDeps): McpServer {
     async ({ token, taskId: requestedTaskId, summary, completion, handledPeerTaskIds, replyMessageId, ownerTaskResult }) => {
       const report = taskCompletionReport(summary, completion);
       const { identity, token: authToken } = await authenticate(token);
-      const taskId = resolveResultTaskId(identity, requestedTaskId);
+      const taskId = resolveResultTaskId(identity, requestedTaskId ?? undefined);
       const existing = deps.store.getTask?.(taskId);
       if (!existing) throw new Error(`No task ${taskId} found.`);
       if (existing.to !== identity.handle && existing.to !== roomHandle(identity, identity.handle)) throw new Error(`Task ${taskId} was not sent to you (@${identity.handle}), refusing to report a result for it.`);

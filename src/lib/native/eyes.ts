@@ -2,7 +2,7 @@ import { z } from "zod";
 
 const point = z.tuple([z.number().int().min(-32768).max(32767),z.number().int().min(-32768).max(32767)]);
 const extent = z.number().int().positive().max(4096);
-const step = z.union([z.object({elementId:z.number().int().positive()}).strict(),z.object({click:point}).strict(),z.object({move:point}).strict(),
+const step = z.union([z.object({elementId:z.number().int().positive(),text:z.string().min(1).max(4096).optional()}).strict(),z.object({click:point}).strict(),z.object({move:point}).strict(),
   z.object({key:z.string().regex(/^(?:[a-zA-Z0-9]|Enter|Space|Tab|Escape|Left|Right|Up|Down|Backspace)$/)}).strict()]);
 export const reflexFields = {
   operationId:z.string().regex(/^[a-zA-Z0-9_.:-]{1,96}$/),

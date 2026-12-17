@@ -601,6 +601,8 @@ pub fn desktop_structure(value: &Value) -> Result<Value, String> {
 /// Reads a control-view tree rooted at one already validated HWND.  Unlike the
 /// desktop snapshot this never walks sibling application windows, so a stage
 /// observation cannot spend its budget on unrelated surfaces.
+#[path="eyes_editor.rs"]
+pub(crate) mod editor;
 pub(crate) fn focused_runtime_key() -> Option<String> {
     unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) }.ok().ok()?;
     let _apartment = ComApartment;

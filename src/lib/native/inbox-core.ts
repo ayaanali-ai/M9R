@@ -762,6 +762,14 @@ export function isFreshInboxTask(createdAt: string, now = Date.now(), maxAge = i
 }
 
 /** A session-bound provider receipt keeps the current attempt eligible as it executes. */
+export function hasSessionClaim(task:Task,sessionId:string){
+  return (task.targetSession??task.deliveredSession)===sessionId && task.deliveredSession === sessionId
+          && !task.retiredAt && ["approved", "not_needed"].includes(task.approval)
+          && task.delivery?.threadId === sessionId && task.delivery.correlation === "internal-context"
+          && task.delivery.attempts >= 1 && Boolean(task.delivery.claimedAt)
+          && (task.delivery.state === "sending" || task.delivery.state === "uncertain");
+}
+
 export function hasActiveDeliveredAttempt(task: Task, now: number): boolean {
   const sessionId = task.deliveredSession;
   const receipt = task.receipt;

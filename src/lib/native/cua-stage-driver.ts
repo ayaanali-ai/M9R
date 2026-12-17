@@ -1,3 +1,4 @@
+import { editorReadback } from "./editor-readback";
 import { followCaret, typingDelay } from "./caret-presentation";
 import { freeSpawnSlot, readNotchEdge, spawnPoint, type CursorEmergence } from "./cursor-notch-spawn";
 import { appendFileSync, existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
@@ -4431,6 +4432,12 @@ async function driverInputAction(name: string, args: Record<string, unknown>, fa
       assertNotAbortedBeforeInput(options.signal);
       const selected = await elementByToken(ref, { role: options.expectedRole, label: options.expectedLabel });
       const identityUsable = Boolean(selected?.element.elementToken) && selected?.element.enabled !== false;
+      const probe=options.deliveryMode==="owner-preview" && !options.semanticOnly ? editorReadback(selected?.nativeElement) : undefined;
+      const readBack=async()=>{
+        if(!probe)return;
+        const value=await manager.invokeWindowElement(pid,windowId.toString(),probe).catch(()=>undefined);
+        if(value?.read && !value.redacted && !value.truncated)return value.value;
+      };
       if (identityUsable && selected!.nativeElement && typeof manager.invokeWindowElement === "function") {
         const semantic = await invokeWindowElementTimed(pid, windowId.toString(), {
           path: selected!.nativeElement.path,
@@ -4446,7 +4453,9 @@ async function driverInputAction(name: string, args: Record<string, unknown>, fa
           ...(options.deliveryMode === "background" ? {} : { moveFocus: true }),
           text,
         });
-        if (semantic.dispatched) {
+        const observed=semantic.dispatched && !semantic.valueConfirmed ? await readBack() : undefined;
+        const unchanged=observed!==undefined && observed!==text && (observed==="" || observed===selected!.nativeElement.value);
+        if (semantic.dispatched && !unchanged) {
           if (cursorIdentity && !options.signal?.aborted) {
             await showVerifiedEdit(session, selected!.screenRect, semantic.valueConfirmed ? semantic.editPoint : undefined);
           }
@@ -4481,7 +4490,11 @@ async function driverInputAction(name: string, args: Record<string, unknown>, fa
         { session, signal: options.signal, deliveryMode: options.deliveryMode,
           preferForeground: options.confirmFocusForeground, allowForegroundEscalation: options.allowForegroundEscalation });
       if (cursorIdentity && !options.signal?.aborted) await cueElementCursor(session, screen, "edit");
-      return { capture: stageCapture(await captureWindow(), now), outcome };
+      const capture=stageCapture(await captureWindow(),now);
+      if(probe)return {capture,outcome:await readBack()===text
+        ? {status:"confirmed" as const,valueConfirmed:true as const,summary:"Verified the editor text after keyboard input."}
+        : {status:"unverified" as const,summary:"Editor input could not be verified. Inspect before retrying."}};
+      return { capture, outcome };
     }, cursorIdentity);
   }
 

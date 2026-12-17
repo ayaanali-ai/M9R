@@ -488,3 +488,27 @@ test("standalone package consent, setup, integrity, and uninstall paths", { skip
   });
 
 });
+
+test("native receipt rejects changed pill sources, toolchain and tampered binaries", async t=>{
+  const {componentReceipt}=await import("./component-receipt.mjs");
+  const root=mkdtempSync(join(tmpdir(),"m9r-receipt-"));
+  t.after(()=>rmSync(root,{recursive:true,force:true}));
+  const file=join(root,"overlay.exe");
+  mkdirSync(join(root,"pill"));
+  const source=join(root,"pill","main.ts");
+  writeFileSync(source,"one");
+  writeFileSync(file,"verified");
+  mkdirSync(join(root,"overlay","src-tauri"),{recursive:true});
+  const receipt=(version="1")=>componentReceipt(root,"overlay",["pill","overlay"],version);
+  assert.equal(receipt().matches([file]),false);
+  receipt().record([file]);
+  mkdirSync(join(root,"overlay","src-tauri","gen"));
+  writeFileSync(join(root,"overlay","src-tauri","gen","schema.json"),"generated");
+  assert.ok(receipt().matches([file]));
+  assert.equal(receipt("2").matches([file]),false);
+  writeFileSync(source,"two");
+  assert.equal(receipt().matches([file]),false);
+  writeFileSync(source,"one");
+  writeFileSync(file,"tampered");
+  assert.equal(receipt().matches([file]),false);
+});

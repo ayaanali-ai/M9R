@@ -242,7 +242,7 @@ async function main(): Promise<void> {
     // The pill's explicit Undo click confirms the already-previewed operation.
     confirm: async () => true,
   });
-  const broker = await startWebBroker({ canPresent:(h,s)=>sessionOwner.current?.canPresent(h,s)??false, board:()=>eyes.foreground.board(ui.currentAnnotations()), eyes:taskStages.eyes, key, port, renderRoot: join(root, "renders"), taskStages, nativeDesktopRoute: true, agentMcpStore: store, mutationFence, multiplayerRuntime: multiplayer,
+  const broker = await startWebBroker({ presentationRoom:(h,s)=>sessionOwner.current?.presentationRoom(h,s), canPresent:(h,s)=>sessionOwner.current?.canPresent(h,s)??false, board:()=>({...eyes.foreground.board(ui.currentAnnotations()),roles:ui.roles()}), eyes:taskStages.eyes, key, port, renderRoot: join(root, "renders"), taskStages, nativeDesktopRoute: true, agentMcpStore: store, mutationFence, multiplayerRuntime: multiplayer,
     onAgentTaskCreated: (token, taskId) => { void taskStages.primeCursor(token, taskId); },
     deliverOwnerTask: (taskId) => sessionOwner.current
       ? sessionOwner.current.deliverOwnerTask(taskId)
@@ -305,7 +305,7 @@ async function main(): Promise<void> {
   eyes.follow();
   const providerSessions = createManagedProviderOwner({
     clearAnnotations:ui.clearAnnotations,
-    worldHeader: () => eyes.foreground.header(ui.currentAnnotations()),
+    worldHeader: () => "Owner role assignments (agent to role) "+JSON.stringify(ui.roles())+"\n"+eyes.foreground.header(ui.currentAnnotations()),
     agents: config.agents, storeRoot: root, repoRoot: projectRoot, brokerPort: broker.port,
     store, env: managedEnvironment, synthesizeOwnerWorkflow: workflowSynthesis, runtimeBuildFingerprint, verifiedRuntimeBuildId, onEvent: (event) => ui.onSessionEvent(event),
     onProviderStart: (line) => { process.stderr.write(`${line}\n`); },

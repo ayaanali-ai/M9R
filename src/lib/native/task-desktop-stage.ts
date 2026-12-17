@@ -1049,28 +1049,33 @@ export function createTaskDesktopStageService(input: {
       if (options.bindForeground) {
           if (typeof manager.currentForegroundWindow !== "function") throw new Error("The native stage helper cannot bind the current foreground window.");
           const foreground = await manager.currentForegroundWindow();
+          let target={pid:foreground.pid,windowId:foreground.windowId};
           // Never bind M9R's own overlay or a hidden/minimized window. This
           // keeps "look at my screen" from targeting the control surface that
           // is issuing the request.
           if (!foreground.visible || foreground.minimized) {
             throw new Error("The current foreground window is not visible.");
           }
-          if (/\bm9r\b|m9r[-_ ]?(?:overlay|pill|broker)/i.test(`${foreground.title} ${foreground.className}`)) {
-            throw new Error("The current foreground window is M9R's own overlay; focus the app you want the agent to inspect.");
+          if (/^M9R(?: Overlay| Pill| Notch| Cursor)?$/i.test(foreground.title) || /^m9r/i.test(foreground.className)) {
+            const prior=input.eyes?.foreground.snapshot().window;
+            const exact=prior && (await manager.listVisibleWindows()).find(w=>!w.minimized && w.pid===prior.pid &&
+              w.windowId===prior.windowId && w.pid!==foreground.pid && !/^m9r[-.]/i.test(w.processName??""));
+            if(!exact)throw new Error("No verified previous application window. Focus the target and retry.");
+            target={pid:exact.pid,windowId:exact.windowId};
           }
-          const stage = await attachmentStage(identity, mode, taskId, foreground);
+          const stage = await attachmentStage(identity, mode, taskId, target);
           name = stage.name;
           return enqueueStage(stage.windowKey, async () => {
             authorize(token, taskId, mode);
             const attached = input.mutationFence
-              ? await manager.attachSharedWindow(name, String(foreground.pid), foreground.windowId)
-              : await manager.attachWindow(name, String(foreground.pid), foreground.windowId);
-            if (!attached.window || attached.window.pid !== foreground.pid || attached.window.windowId !== foreground.windowId) {
+              ? await manager.attachSharedWindow(name, String(target.pid), target.windowId)
+              : await manager.attachWindow(name, String(target.pid), target.windowId);
+            if (!attached.window || attached.window.pid !== target.pid || attached.window.windowId !== target.windowId) {
               throw new Error("Windows did not confirm the current foreground window binding.");
             }
             const prior = ownedApps.get(name);
             ownedApps.set(name, prior ? { ...prior, taskId } : {
-              taskId, appId: "", pid: foreground.pid, windowId: foreground.windowId, ownsProcess: false,
+              taskId, appId: "", ...target, ownsProcess: false,
             });
             await ensureCursorPrimed(name, identity, taskId);
             const appWindowHandle = issueAppWindowHandle(name, identity, mode);

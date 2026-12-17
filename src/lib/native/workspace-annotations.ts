@@ -51,6 +51,8 @@ export function validSketch(d:string){
 }
 export const spatialFields = {
   ...styles,
+  barrierId:z.string().regex(/^[a-zA-Z0-9_.-]{1,64}$/).optional(),
+  expectedParticipants:z.array(z.string().regex(/^[a-z][a-z0-9_.-]{0,39}$/)).min(1).max(12).optional(),
   units:z.enum(["percent","pixels"]).optional(), zone:z.enum(["left","center","right"]).optional(),
   size:z.union([styles.size.unwrap(),z.number().int().min(1).max(4096)]).optional(),
   path:z.string().min(1).max(4096).refine(validSketch).optional(),
@@ -63,6 +65,8 @@ export const spatialFields = {
   points: z.array(point).min(2).max(256).optional(),
 };
 export const spatialSchema = z.object(spatialFields).strict().refine(v => {
+  if (!!v.barrierId !== !!v.expectedParticipants || (v.expectedParticipants &&
+    (new Set(v.expectedParticipants).size!==v.expectedParticipants.length || v.action==="clear" || (!v.text && !v.shape && !v.path)))) return false;
   if(v.path || v.shape==="path" || typeof v.size==="number")
     return v.action==="draw" && !!v.path && (!v.shape || v.shape==="path") && typeof v.size==="number"
       && v.x!==undefined && v.y!==undefined && !v.points && !v.elementId && !v.text;
@@ -84,20 +88,10 @@ export function workspaceAnnotations(now: () => number, changed: (immediate?: bo
   const measured = new WeakMap<Cue,[number,number,number,number]>();
   const current = () => items.filter(item => item.expiresAt > now());
   const clean = (s:string) => redact(s.replace(/^(?:@(?:claude|codex|opencode|gemini|hermes):\s*)+/i,"")).replace(/[\p{Cc}]/gu," ");
-  return {
-    current,
-    clear(handles?:string[]){items=handles?items.filter(c=>!handles.includes(c.agent)):[];changed(true);},
-    measured: () => current().map(c=>({...c, bounds:measured.get(c)})),
-    measure(id:string, bounds:[number,number,number,number]){
-      const cue=items.find(c=>c.id===id);
-      if(cue)measured.set(cue,bounds);
-    },
-    spatialOwner(id: string) {
-      const cue = items.find(c => c.id === id && c.expiresAt > now());
-      const sessionId = cue && owners.get(cue);
-      return cue && sessionId ? {handle:cue.agent, sessionId} : undefined;
-    },
-    spatial(agent: string, v: Spatial, sessionId?: string, cursorColor?: Cue["cursorColor"]) {
+  const roles=new Map<string,string>();
+  type Entry={agent:string,v:Spatial,sessionId:string,color?:Cue["cursorColor"]};
+  const rounds=new Map<string,{members:string[],until:number,entries:Map<string,Entry>,done:boolean}>();
+  function apply(agent:string,v:Spatial,sessionId:string|undefined,cursorColor:Cue["cursorColor"],time:number,publish:boolean){
       v=place(v,screen());
       const ink={strokeWidth:v.strokeWidth, color:cursorColor?"rgb("+cursorColor.join(",")+")":v.color,fontSize:19,fontFamily:"sans"};
       if(typeof v.size==="number"){
@@ -114,7 +108,7 @@ export function workspaceAnnotations(now: () => number, changed: (immediate?: bo
       if (v.action !== "clear" && !v.text && !v.shape) {
         if (!prior || !!prior.text !== (v.action !== "draw")) return false;
         Object.assign(prior, ink, { expiresAt: now() + 120000 });
-        changed(true);
+        if(publish)changed(true);
         return true;
       }
       const next = active.filter(c => c !== prior);
@@ -122,10 +116,10 @@ export function workspaceAnnotations(now: () => number, changed: (immediate?: bo
         if (next.filter(c => c.agent === agent && c.spatialId).length >= 16) return false;
         // Stable replacement key is (agent, spatialId). Each revision gets its own animation lifetime.
         const cue: Cue = { ...ink, agent, cursorColor, spatialId: v.id, id: crypto.randomUUID(), expiresAt: now() + 120000 };
-        if (v.action !== "draw") Object.assign(cue, { x:v.x, y:v.y, text:clean(v.text!), startedAt:now(),
+        if (v.action !== "draw") Object.assign(cue, { x:v.x, y:v.y, text:clean(v.text!), startedAt:time,
           fontSize:19 });
         else {
-          cue.startedAt = now();
+          cue.startedAt = time;
           cue.shape = v.shape;
           cue.path = v.path;
           if (v.shape === "arrow" || v.shape === "freehand") cue.points = v.points;
@@ -135,8 +129,58 @@ export function workspaceAnnotations(now: () => number, changed: (immediate?: bo
         next.push(cue);
       }
       items = next;
-      changed(true);
+      if(publish)changed(true);
       return true;
+  }
+  function submit(agent:string,v:Spatial,sessionId?:string,color?:Cue["cursorColor"],room="local"){
+    const time=now();
+    for(const [id,r] of rounds) if(r.until<=time || (v.action==="clear" && r.members.includes(agent)))rounds.delete(id);
+    if(!v.barrierId || !v.expectedParticipants)return apply(agent,v,sessionId,color,time,true);
+    const members=[...v.expectedParticipants].sort();
+    if(!sessionId || !members.includes(agent))return false;
+    const key=JSON.stringify([room,v.barrierId]);
+    const round=rounds.get(key)??{members,entries:new Map<string,Entry>(),until:time+120000,done:false};
+    if(round.done || members.join()!==round.members.join() || (!rounds.has(key) && rounds.size>=64))return false;
+    const prior=round.entries.get(agent);
+    if(prior)return prior.sessionId===sessionId && JSON.stringify(prior.v)===JSON.stringify(v);
+    rounds.set(key,round);
+    round.entries.set(agent,{agent,v,sessionId,color});
+    if(round.entries.size<members.length)return true;
+    const previous=items;
+    try {
+      for(const e of round.entries.values()){
+        if(!apply(e.agent,e.v,e.sessionId,e.color,time,false))return false;
+      }
+      round.done=true;
+      round.entries.clear();
+    } finally {
+      if(!round.done){items=previous;rounds.delete(key);}
+    }
+    changed(true);
+    return true;
+  }
+  return {
+    current, spatial:submit,
+    roles:()=>Object.fromEntries(roles),
+    swap(a:string,b:string){
+      const old=roles.get(a)??a;
+      roles.set(a,roles.get(b)??b);
+      roles.set(b,old);
+      rounds.clear();
+      changed(true);
+    },
+    clear(handles?:string[]){
+      for(const [key,r] of rounds)if(!handles || handles.some(h=>r.members.includes(h)))rounds.delete(key);
+      items=handles?items.filter(c=>!handles.includes(c.agent)):[];changed(true);},
+    measured: () => current().map(c=>({...c, bounds:measured.get(c)})),
+    measure(id:string, bounds:[number,number,number,number]){
+      const cue=items.find(c=>c.id===id);
+      if(cue)measured.set(cue,bounds);
+    },
+    spatialOwner(id: string) {
+      const cue = items.find(c => c.id === id && c.expiresAt > now());
+      const sessionId = cue && owners.get(cue);
+      return cue && sessionId ? {handle:cue.agent, sessionId} : undefined;
     },
     annotate(agent: string, annotation: Annotation, cursorColor?: Cue["cursorColor"]) {
       items = current().filter(item => item.spatialId || item.agent !== agent);
