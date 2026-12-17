@@ -87,6 +87,7 @@ createInterface({ input: process.stdin }).on("line", (line) => {
   if (method === "initialize") return reply({ userAgent: "fake-codex/0.0.0", codexHome: "/tmp/codex", platformFamily: "unix", platformOs: "linux" });
   if (method === "model/list") return reply({data:[{model:"fake-model",displayName:"Fake model",isDefault:true,supportedReasoningEfforts:[{reasoningEffort:"low",description:"Low"},{reasoningEffort:"high",description:"High"}]}]});
   if (method === "thread/start") {
+    if (params.ephemeral !== true || !["fixture policy","M9R test preface"].includes(params.developerInstructions)) { reply({thread:null}); process.stdin.destroy(); return; }
     const threadId = "thread-" + (threads.size + 1);
     threads.set(threadId, { cwd: params.cwd, params });
     return reply({ thread: { id: threadId }, model: params.model ?? "fake-model", modelProvider: "fake", cwd: params.cwd });

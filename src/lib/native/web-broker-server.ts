@@ -69,10 +69,13 @@ export function tightenKeyFileAcl(path: string, options: KeyFileAclOptions = {})
     throw new Error("cannot secure the M9R broker key ACL; refusing to start with an exposed owner credential");
   }
   try {
-    run([path, "/deny", "CodexSandboxUsers:(R,W)"]);
+    run([path, "/remove:d", "CodexSandboxUsers"]);
   } catch {
-    // the group may not exist on this machine; the owner-only grant above is still the real protection
+    // The optional sandbox group may not exist on this machine.
+    return;
   }
+  // Once removed, failure to restore this deny must abort startup.
+  run([path, "/deny", "CodexSandboxUsers:(R,W)"]);
 }
 
 export function loadOrCreateBrokerKey(path: string, applyAcl: (path: string) => void = tightenKeyFileAcl): string {
@@ -167,6 +170,7 @@ export interface WebBrokerServerOptions {
   /** Production owner broker has a native desktop route; no extension handshake is required. */
   nativeDesktopRoute?: boolean;
   key: string;
+  ownerKey?: string;
   port?: number;
   host?: string;
   timeoutMs?: number;
@@ -532,7 +536,10 @@ export async function applyAgentMcpStoreMutation(
 }
 
 export async function startWebBroker(options: WebBrokerServerOptions): Promise<{ port: number; close: () => Promise<void>; requestStageApproval: (request: StageApprovalRequest) => Promise<boolean> }> {
-  const host = options.host ?? "127.0.0.1";
+  const host = "127.0.0.1";
+  if(options.host!==undefined && options.host!==host)throw Error("Broker requires IPv4 loopback");
+  if(options.ownerKey!==undefined && (options.ownerKey.length<32 || options.ownerKey===options.key))throw Error("Independent owner credential required");
+  const isOwner=(key?:string)=>!!options.ownerKey && sameSecret(key,options.ownerKey);
   const callMonitor = createBrokerCallMonitor();
   const authority = options.authority;
   if (authority && options.authorityStore) authority.restore(options.authorityStore.load());
@@ -606,12 +613,14 @@ export async function startWebBroker(options: WebBrokerServerOptions): Promise<{
 
   const renders = options.renderRoot ? createRenderHost(options.renderRoot) : undefined;
   const ownerOnlyPaths = new Set([
-    "/web/render-access", "/web/mode", "/web/approve", "/web/deny", "/web/revoke", "/web/revoke-all",
+    "/web/shutdown", "/web/provider-delivery", "/web/stage/prime-cursor-owner", "/web/render-access", "/web/mode", "/web/approve", "/web/deny", "/web/revoke", "/web/revoke-all",
     "/web/actions/approve", "/web/actions/deny", "/web/aware/members/invite", "/web/aware/members/remove",
     "/web/aware/disclosures/decision", "/web/protocol",
     "/web/ui/stop-all", "/web/ui/command", "/web/ui/approve", "/web/ui/deny", "/web/ui/save-note", "/web/ui/model", "/web/ui/work-mode",
     "/web/ui/spatial-cursor", "/web/ui/dismiss", "/web/ui/undo", "/web/ui/reconnect", "/web/ui/update-check",
   ]);
+  const needsOwner=(method:string,path:string)=>method==="POST" && ownerOnlyPaths.has(path)
+    || method==="GET" && path==="/web/ui/state";
   const ownerPipeReadPaths = new Set(["/web/aware/members", "/web/aware/disclosures", "/web/diagnostics/latency", "/web/ui/state"]);
   const ownerReply = (ok: boolean, extra: Record<string, unknown> = {}): Record<string, unknown> => ({ ok, ...extra });
   function memberPrincipal(body: Record<string, unknown>): string | null {
@@ -832,7 +841,7 @@ export async function startWebBroker(options: WebBrokerServerOptions): Promise<{
   const ownerCursorPath = "/web/stage/prime-cursor-owner";
   const quickStagePath = (path: string): boolean => path === "/web/stage/prime-cursor" || path === ownerCursorPath;
   // Both transports share validation and the task service's identity/approval checks.
-  // The local pipe does not grant access to owner approval or authority mutations.
+  // Owner mutations require the separate owner credential on both transports.
   const handleAgentStage = async (path: string, body: unknown) => {
     try {
       if (!body || typeof body !== "object" || Array.isArray(body)) throw new Error("Invalid stage request.");
@@ -895,7 +904,7 @@ export async function startWebBroker(options: WebBrokerServerOptions): Promise<{
   const ownerServer = options.ownerPipePath ? await startOwnerPipe({
     path: options.ownerPipePath,
     subscribe: (request, send) => {
-      if (request.method !== "GET" || request.path !== "/web/ui/state" || !sameSecret(request.ownerKey, options.key) || !options.ui) return null;
+      if (request.method !== "GET" || request.path !== "/web/ui/state" || !isOwner(request.ownerKey) || !options.ui) return null;
       return options.ui.subscribeState((state) => send({ ok: true, state }));
     },
     requestTimeoutMs: (request) => request.method === "POST" && agentStagePaths.has(request.path) ? (quickStagePath(request.path) ? 5_000 : 70_000)
@@ -906,7 +915,10 @@ export async function startWebBroker(options: WebBrokerServerOptions): Promise<{
       : request.method === "POST" && request.path.startsWith("/web/ui/") ? 15_000
       : 2_000,
     handle: (request) => {
-      if (request.method === "GET") return handleOwnerRequest(request);
+      if(needsOwner(request.method,request.path) && !isOwner(request.ownerKey))return ownerReply(false,{error:"owner credential is required"});
+      if(request.method==="GET")return ownerPipeReadPaths.has(request.path) || ["/web/mode","/web/protocol"].includes(request.path)
+        ? handleOwnerRequest(request) : ownerReply(false,{error:"invalid read route"});
+      if(request.method==="POST" && request.path===ownerCursorPath)return handleAgentStage(request.path,request.body).then(result=>result.body);
       if (request.method === "POST" && request.path === "/web/provider-delivery") {
         if (!request.body || typeof request.body !== "object" || Array.isArray(request.body)) return ownerReply(false, { error: "provider delivery body must be an object" });
         const body = request.body as Record<string, unknown>;
@@ -923,9 +935,6 @@ export async function startWebBroker(options: WebBrokerServerOptions): Promise<{
         });
       }
       if (request.method === "POST" && ownerOnlyPaths.has(request.path)) {
-        if (typeof request.ownerKey !== "string" || !sameSecret(request.ownerKey, options.key)) {
-          return ownerReply(false, { error: "owner credential is required for this mutation" });
-        }
         if (request.path === "/web/render-access" && renders) return ownerReply(true,{result:JSON.stringify({port,token:renders.token})});
         return handleOwnerRequest(request);
       }
@@ -954,7 +963,6 @@ export async function startWebBroker(options: WebBrokerServerOptions): Promise<{
         return result;
       }).then(result => request.callId && result.status >= 400
         ? {...result.body, brokerStatus:result.status} : result.body);
-      if (request.method === "POST" && request.path === ownerCursorPath) return handleAgentStage(request.path, request.body).then((result) => result.body);
       if (request.method === "POST" && agentStagePaths.has(request.path)) return callMonitor.run(request.callId, request.path, request.body,
         () => handleAgentStage(request.path, request.body).then((result) => result.body));
       return ownerReply(false, { error: "the local pipe only accepts read-only status and authenticated agent task-state operations" });
@@ -982,7 +990,10 @@ export async function startWebBroker(options: WebBrokerServerOptions): Promise<{
     }
     if (requestUrl.pathname.startsWith("/web/")) {
       if (req.headers.origin !== undefined) return reply(res, 403, { ok: false, error: "browser-originated requests are refused" });
-      if (!sameSecret(req.headers["x-m9r-key"] as string | undefined, options.key)) return reply(res, 401, { ok: false, error: "missing or wrong key" });
+      const credential=req.headers["x-m9r-key"] as string|undefined;
+      const owner=isOwner(credential);
+      if (!owner && !sameSecret(credential,options.key)) return reply(res, 401, { ok: false, error: "missing or wrong key" });
+      if(!owner && needsOwner(req.method??"",requestUrl.pathname))return reply(res,403,{ok:false,error:"owner credential is required"});
       if (req.method === "POST" && agentStagePaths.has(requestUrl.pathname)) {
         let body: unknown;
         try { body = JSON.parse(await readBody(req) || "null"); }

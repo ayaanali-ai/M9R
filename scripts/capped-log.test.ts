@@ -45,3 +45,8 @@ test("the broker stream tee trims queued writes after its flush fence under sust
     rmSync(root, { recursive: true, force: true });
   }
 });
+
+test("cursor diagnostics use the asynchronous capped stream", () => {
+  const driver = readFileSync("src/lib/native/cua-stage-driver.ts","utf8");
+  assert.match(driver.match(/.{0,100}cursor-dispatch-diagnostic\.log.*/)?.[0] ?? "", /createCappedLogStream/);
+});

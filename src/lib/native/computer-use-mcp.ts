@@ -1,3 +1,4 @@
+import { uniqueControl } from "./live-foreground";
 import { spatialRoute } from "./spatial-route";
 import { createHash, randomUUID } from "node:crypto";
 import { performance } from "node:perf_hooks";
@@ -2116,7 +2117,7 @@ export function registerComputerUseTools(server: McpServer, deps: ComputerUseMcp
           ? `Stopped after ${MAX_CONSECUTIVE_ACTION_FAILURES} consecutive refused or unverified input actions. No further input will be sent until a fresh state is checked against an explicit postcondition. ${message}`
           : message).slice(0, 2_000), retry },
     });
-    return toolResponse({ result, ...(breakerOpen
+    return toolResponse({ result, recovery: { reason: code, dispatchStatus: "not-dispatched", retry, revision: current?.revision, freshObservation: false }, ...(breakerOpen
       ? { nextStep: "Stop retrying this target. Observe it and verify a concrete state postcondition before planning a new action." }
       : nextStep ? { nextStep } : {}) }, undefined, true);
   }
@@ -2681,8 +2682,11 @@ export function registerComputerUseTools(server: McpServer, deps: ComputerUseMcp
           ? desktopContext.controls.get(action.locator.ref) : undefined;
       const refreshedContext = updated?.record.context;
       const refreshedControls = refreshedContext?.kind === "desktop" ? [...refreshedContext.controls.values()] : [];
-      const exactActionControl = actionControl
-        ? refreshedControls.find((control) => control.stageRef === actionControl.stageRef) : undefined;
+      const stableControl = refreshedContext?.kind==="desktop" && desktopContext.windowRef
+        && refreshedContext.windowRef===desktopContext.windowRef && updated?.record.target.revision!==action.targetRevision
+        ? uniqueControl(refreshedControls,actionControl?.stableIdentity,c=>c.stableIdentity) : undefined;
+      const exactActionControl = stableControl ?? (actionControl
+        ? refreshedControls.find((control) => control.stageRef === actionControl.stageRef) : undefined);
       const labelIdentityMatches = actionControl?.role?.trim() && actionControl.label?.trim()
         ? refreshedControls.filter((control) => control.role?.trim().toLowerCase() === actionControl.role!.trim().toLowerCase()
           && control.label?.trim().replace(/\s+/g, " ").toLowerCase() === actionControl.label!.trim().replace(/\s+/g, " ").toLowerCase())
@@ -2711,8 +2715,14 @@ export function registerComputerUseTools(server: McpServer, deps: ComputerUseMcp
         && (!action.postcondition || postconditionStatus === "verified")
         && ordinaryActionMayContinue({ dispatchStatus, responseOk: response.ok, hasFreshObservation: Boolean(updated),
           contradiction: stateVerificationMismatch, approvalGated });
+      const localEffect = response.ok && dispatchStatus==="dispatched" && !approvalGated && !action.postcondition
+        && !stateVerificationMismatch && batchOutcomeRecord?.status!=="partial" && stableControl?.enabled===true
+        && actionControl && stableControl.role===actionControl.role && stableControl.label===actionControl.label
+        && ((action.kind==="click" && actionControl.selected===false && stableControl.selected===true)
+          || (action.kind==="text" && action.mode==="replace" && !stableControl.valueRedacted
+            && stableControl.value===action.text && isTextInputControl(stableControl)));
       const actionReviewSatisfied = !stateVerificationMismatch
-        && (effectPostconditionStatus === "verified" || buttonReviewSatisfied || ordinaryContinuation || submitContinuation);
+        && (effectPostconditionStatus === "verified" || localEffect || buttonReviewSatisfied || ordinaryContinuation || submitContinuation);
       const postActionReviewRequired = dispatchStatus !== "not-dispatched" && requiresActionReview
         && !actionReviewSatisfied;
       const ordinaryDispatchRefused = dispatchStatus === "not-dispatched" && requiresActionReview;
@@ -2743,13 +2753,13 @@ export function registerComputerUseTools(server: McpServer, deps: ComputerUseMcp
         ? ordinaryActionEffectStatus({ dispatchStatus, hasFreshObservation: Boolean(updated),
           contradiction: postconditionStatus === "mismatch" || actionControlContradicted || stateVerificationMismatch,
           // A native read-back is proof of the edit, but only alongside the fresh observation the result contract requires.
-          verified: Boolean(updated) && (effectPostconditionStatus === "verified" || stateVerification?.status === "verified" || outcome?.valueConfirmed === true) })
+          verified: Boolean(updated) && (localEffect || effectPostconditionStatus === "verified" || stateVerification?.status === "verified" || outcome?.valueConfirmed === true) })
         : dispatchStatus === "not-dispatched"
         ? "not-checked"
         : targetClosed && !action.postcondition ? "verified"
           : systemControl?.verification === "readback" && !action.postcondition && action.kind === "system_control"
             ? action.action === "get" ? "observed" : "verified"
-            : (buttonReviewSatisfied ? postconditionStatus : effectPostconditionStatus)
+            : localEffect ? "verified" : (buttonReviewSatisfied ? postconditionStatus : effectPostconditionStatus)
               ?? (dispatchStatus === "dispatched" && updated ? "observed" : "unknown");
       const notDispatchedRetry = preDispatchRetry(response.gateCode ?? response.code ?? "desktop-action-failed");
       const partialBatch = batchOutcomeRecord?.status === "partial";
@@ -2834,7 +2844,11 @@ export function registerComputerUseTools(server: McpServer, deps: ComputerUseMcp
         : dispatchStatus === "dispatched" && !action.postcondition
           ? updated ? "Inspect the fresh desktop observation before reporting task success; the effect is observed, not verified." : "Reconcile with the same operation ID to obtain a fresh observation."
           : action.postcondition && effectStatus !== "verified" ? "The action was observed, but its requested postcondition was not verified; do not report task completion until the effect is checked." : undefined);
-      return toolResponse({ result, ...(nativePostcondition ? { nativePostcondition } : {}), ...(operationReceipt ? { operationReceipt: { status: operationReceipt.state, ...(operationReceipt.updatedAt ? { updatedAt: operationReceipt.updatedAt } : {}) } } : {}),
+      return toolResponse({ result,
+        ...(resultError ? { recovery: { reason: actionControlContradicted ? "control-changed" : resultError.code,
+          dispatchStatus, retry: resultError.retry, revision: updated?.record.target.revision ?? action.targetRevision,
+          freshObservation: Boolean(updated), postcondition: postconditionStatus ?? "not-checked" } } : {}),
+        ...(nativePostcondition ? { nativePostcondition } : {}), ...(operationReceipt ? { operationReceipt: { status: operationReceipt.state, ...(operationReceipt.updatedAt ? { updatedAt: operationReceipt.updatedAt } : {}) } } : {}),
         ...(changedAttachment ? { nextAppWindow: changedAttachment } : {}),
         ...(priorPopup ? { priorPopup: { ...publicStageCapture(priorPopup), scope: "prior-popup" } } : {}),
         ...(action.kind === "focus" || ("confirmFocusForeground" in action && action.confirmFocusForeground) ? { sharedInput: {

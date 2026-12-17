@@ -344,6 +344,7 @@ test("a button click still requires review if the control becomes disabled", asy
     const result = await f.call("m9r_computer_action", { action: click(observed.target, "button-review-disabled", observed.observation.controls[0]!.ref) });
     assert.equal(result.result.dispatchStatus, "dispatched");
     assert.equal(result.result.error?.code, "post-action-review-required");
+    assert.equal(Reflect.get(result,"recovery")?.reason,"control-changed");
   } finally { f.close(); }
 });
 
@@ -755,4 +756,17 @@ test("background sequence proceeds as observed when no specialized effect label 
     assert.equal(sequence.stepChanges[0]?.effectStatus, "observed");
     assert.equal(f.calls.filter(call => call.kind === "click_element").length, 1);
   } finally { f.close(); }
+});
+
+test("local selection proof follows stable identity across rotated refs",async()=>{
+  const f=await fixture();
+  try {
+    f.setControlType("TabItem",["select"]);
+    f.setSelected(false);
+    const before=await f.call("m9r_computer_observe",{target:"app-window",appWindowHandle});
+    f.setSelected(true);
+    const after=await f.call("m9r_computer_action",{action:{...click(before.target,"selection-local",before.observation.controls[0]!.ref),postcondition:undefined}});
+    assert.equal(after.result.effectStatus,"verified",JSON.stringify(after.result));
+    assert.equal(after.result.error,undefined);
+  }finally{f.close();}
 });

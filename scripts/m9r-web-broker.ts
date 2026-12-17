@@ -31,7 +31,7 @@ import { createWebUiBridge } from "@/lib/native/web-ui-bridge";
 import { createPageNotesStore } from "@/lib/native/page-notes-store";
 import { pullCloudNotes, pushCloudNote } from "@/lib/native/cloud-memory";
 import { startDesktopOverlay, desktopPillRunning, desktopPillHeartbeatPath } from "@/lib/native/desktop-pill-presence";
-import { DEFAULT_BROKER_PORT, brokerKeyPath, ownerPipePath } from "@/lib/native/web-broker-paths";
+import { DEFAULT_BROKER_PORT, brokerKeyPath, ownerKeyPath, ownerPipePath } from "@/lib/native/web-broker-paths";
 import { loadOrCreateBrokerKey, startWebBroker } from "@/lib/native/web-broker-server";
 import type { StageApprovalRequest } from "@/lib/native/web-broker-core";
 import { createWebAuthority } from "@/lib/native/web-authority-core";
@@ -242,7 +242,7 @@ async function main(): Promise<void> {
     // The pill's explicit Undo click confirms the already-previewed operation.
     confirm: async () => true,
   });
-  const broker = await startWebBroker({ presentationRoom:(h,s)=>sessionOwner.current?.presentationRoom(h,s), canPresent:(h,s)=>sessionOwner.current?.canPresent(h,s)??false, board:()=>({...eyes.foreground.board(ui.currentAnnotations()),roles:ui.roles()}), eyes:taskStages.eyes, key, port, renderRoot: join(root, "renders"), taskStages, nativeDesktopRoute: true, agentMcpStore: store, mutationFence, multiplayerRuntime: multiplayer,
+  const broker = await startWebBroker({ ownerKey:loadOrCreateBrokerKey(ownerKeyPath(root)), presentationRoom:(h,s)=>sessionOwner.current?.presentationRoom(h,s), canPresent:(h,s)=>sessionOwner.current?.canPresent(h,s)??false, board:()=>({...eyes.foreground.board(ui.currentAnnotations()),roles:ui.roles()}), eyes:taskStages.eyes, key, port, renderRoot: join(root, "renders"), taskStages, nativeDesktopRoute: true, agentMcpStore: store, mutationFence, multiplayerRuntime: multiplayer,
     onAgentTaskCreated: (token, taskId) => { void taskStages.primeCursor(token, taskId); },
     deliverOwnerTask: (taskId) => sessionOwner.current
       ? sessionOwner.current.deliverOwnerTask(taskId)

@@ -4,6 +4,16 @@ Read this at the start of every session; update it before ending every session.
 
 ## Current state
 
+- Stabilization Pass 2 (dev-tested) follows uncommitted Pass 1 on c857bbf4. No build, install or commit.
+- cua-stage-driver.ts:4521 now checks focused exact readback and retries a silent approved foreground edit once. computer-use-mcp.ts:2687 matches stable controls across revisions and reports recovery evidence.
+- Before the changes, delayed confirmation withheld Enter, a selection transition remained merely observed, and disabled-target recovery lacked evidence. Targeted tests 187/187 and native 880/880 passed with no skips. Both TypeScript checks and native host cargo check passed. Live editor behavior awaits acceptance.
+
+- Stabilization Pass 1 on main, dev-tested only. HEAD and rollback release-20261217-eyes-document remain c857bbf4. No build, install, commit or history deletion.
+- web-broker-server.ts:622 shares owner checks across both transports. Production provisions web-owner.key independently of web-broker.key. Existing installations lack this new credential until the updated broker starts. Preserve the previous runtime for rollback.
+- codex-app-server-adapter.ts:439 requests ephemeral threads and developer instructions. Installed Codex 0.153.4 schema confirmed both fields. Wire tests used a fake server. Sidebar behavior awaits live verification.
+- install-m9r.ps1:287 keeps current, two previous and dump-referenced symbols. candidate-retention.mjs:10 checks output safety and seven days of inactivity. cua-stage-driver.ts:1324 uses the capped async stream.
+- Initial failures reproduced shared-key mode access, duplicate ACL operations, missing ephemeral settings, prefix injection and absent retention/log bounds. Root and pill TypeScript passed. Targeted 154/154, native 878/878, no skips. ESLint 0 errors and 162 warnings, floating promise violations 0.
+
 - Local release release-20261217-eyes-document. Eyes ignored partial traversal at the toolbar. eyes.rs:276 now merges a separately budgeted visible document lookup with the window scan. Stage refs remain window-relative. document_controls_survive_exhausted_toolbar_budget failed on missing control 21 before the fix, then passed. Cargo check, root tsc, Eyes 4/4 and native 878/878 passed. The installed helper refused agent-context inspection, so live Gemini acceptance remains outstanding. Push main only.
 
 - Main 0f05be0e, rollback release-20261216-a2a-demo-fix at b75fff35. Approved release release-20261217-eyes-multiplayer. Verify candidate receipts, installed hashes, health build ID and push CI against the release commit. The first build seeds component receipts. See .workcache/eyes-review.md and .workcache/artifact-{audit,comparison}.csv for the local review. The installed runtime still has 183/183 matching hashes. Do not purge historical candidates, recovery assets, or inaccessible profiles.

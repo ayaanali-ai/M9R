@@ -94,6 +94,7 @@ export interface ManagedProviderOwnerConnectionContext {
   readonly mcpConfigPath: string;
   readonly launcher: string;
   readonly prompt: string;
+  readonly instructions?: string;
   readonly environment: Record<string, string | undefined>;
 }
 
@@ -231,8 +232,11 @@ async function contextForProfile(
   };
   // The MCP server is scoped to this exact M9R-owned session via its private
   // environment. Do not put the internal credential in model-visible context.
-  const prompt = `${webAgentPrompt(profile.handle, teammates, projectRoomId(deps.repoRoot))}\n\n${await sharedProjectMemory(deps.storeRoot, projectRoomId(deps.repoRoot))}`;
-  return { profile, sessionId, token, mcpConfigPath: configPath, launcher, prompt, environment };
+  const instructions = webAgentPrompt(profile.handle, teammates, projectRoomId(deps.repoRoot));
+  const memory = await sharedProjectMemory(deps.storeRoot, projectRoomId(deps.repoRoot));
+  // Never elevate shared memory into developer instructions.
+  const prompt = profile.provider==="codex" ? memory.slice(0,1200) : instructions+"\n\n"+memory;
+  return { profile, sessionId, instructions, token, mcpConfigPath: configPath, launcher, prompt, environment };
 }
 
 function tomlString(value: string): string {
@@ -432,7 +436,7 @@ export function createManagedProviderOwner(deps: ManagedProviderOwnerDeps): Mana
           M9R_PROVIDER: "codex",
         },
         missionId: projectRoomId(profile.cwd),
-        promptPrefix: CODEX_WEB_PREFACE,
+        promptPrefix: [CODEX_WEB_PREFACE,context.instructions].join("\n\n"),
       });
     } else if (profile.provider === "opencode") {
       const exe = (deps.opencodeExe ?? (() => opencodeExePath(env)))();
@@ -952,10 +956,7 @@ export function createManagedProviderOwner(deps: ManagedProviderOwnerDeps): Mana
         throw new Error("The owner-delivery window expired before the provider accepted the task; M9R did not send it.");
       }
       const generation = connection.status().generation;
-      // Claude receives the same bootstrap through its persistent system
-      // prompt at process creation. Codex/OpenCode do not expose an
-      // equivalent in the installed adapters, so they receive it once per
-      // M9R-owned process generation, never once per owner message.
+      // Codex receives only bounded memory here. Static policy goes to thread/start.
       const needsBootstrap = profile.provider !== "claude-code"
         && bootstrappedGenerations.get(profile.connectionId) !== generation;
       const workingContext = deps.store.renderWorkingContextForTask?.(taskId, context.sessionId);

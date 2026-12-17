@@ -61,7 +61,7 @@ import { createInterface } from "node:readline/promises";
 import { createLocalStore, defaultStoreRoot } from "@/lib/native/local-store";
 import { agentCredentialPath, agentCredentialRoot, migrateLegacyAgentCredentials, protectAgentCredentialFile, readOrCreateTerminalBridgeToken } from "@/lib/native/agent-credential-store";
 import { isAgentContext, isHumanContext } from "@/lib/native/approval-core";
-import { DEFAULT_BROKER_PORT, brokerKeyPath } from "@/lib/native/web-broker-paths";
+import { DEFAULT_BROKER_PORT, ownerKeyPath, brokerKeyPath } from "@/lib/native/web-broker-paths";
 import { standaloneWebBrokerRuntime } from "@/lib/native/web-broker-runtime";
 import { runWebAuthorityCli } from "@/lib/native/web-authority-cli";
 import { apiKeyLaunchBlock, buildVendorLaunchPlan, type M9rLaunchProfile, type M9rLaunchVendor } from "@/lib/native/vendor-launch-core";
@@ -1598,7 +1598,7 @@ async function stopAuthenticatedLocalBroker(
   // broker, just not so short they misread a slow-but-alive one.
   const health = await fetch(`${baseUrl}/health`, { signal: AbortSignal.timeout(2_000) }).catch(() => null);
   if (!health?.ok) return "already-stopped";
-  const keyBytes = await readOptional(brokerKeyPath(root));
+  const keyBytes = await readOptional(ownerKeyPath(root));
   if (!keyBytes) return "not-owned-or-unavailable";
   const key = keyBytes.toString("utf8").trim();
   const status = await fetch(`${baseUrl}/web/status`, { headers: { "x-m9r-key": key }, signal: AbortSignal.timeout(3_000) }).catch(() => null);
@@ -2669,7 +2669,7 @@ async function runWebCli(args: string[]): Promise<number> {
   const root = defaultStoreRoot(homedir(), process.env);
   let key: string;
   try {
-    key = (await readFile(brokerKeyPath(root), "utf8")).trim();
+    key = (await readFile(ownerKeyPath(root), "utf8")).trim();
   } catch {
     process.stderr.write("M9R web broker key is missing; start the local web broker first.\n");
     return 1;

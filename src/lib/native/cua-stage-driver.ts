@@ -1,7 +1,8 @@
-import { editorReadback } from "./editor-readback";
+import { editorReadback, unchangedEditor, confirmSubmission } from "./editor-readback";
 import { followCaret, typingDelay } from "./caret-presentation";
 import { freeSpawnSlot, readNotchEdge, spawnPoint, type CursorEmergence } from "./cursor-notch-spawn";
-import { appendFileSync, existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { createCappedLogStream } from "./capped-log";
+import { existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { setTimeout as delay } from "node:timers/promises";
 import { AsyncLocalStorage, AsyncResource } from "node:async_hooks";
 import { createHash, randomUUID } from "node:crypto";
@@ -1320,9 +1321,10 @@ export function createCuaStageDriver(deps: CuaStageDriverDependencies = {}) {
   // failures with no timing event when it short-circuits before dispatch
   // (e.g. no registered presentation for this session), so this logs the
   // decision point directly rather than relying on cursor-overlay/cursor-position events.
+  const diagnostics = createCappedLogStream(join(root, "cursor-dispatch-diagnostic.log"), 5 * 1024 * 1024 - 65536, 65536);
   function logCursorOverlayDiagnostic(site: string, detail: Record<string, unknown>): void {
     try {
-      appendFileSync(join(homedir(), ".m9r", "cursor-dispatch-diagnostic.log"),
+      if (!diagnostics.writableNeedDrain) diagnostics.write(
         `${JSON.stringify({ at: new Date().toISOString(), site, ...detail })}\n`);
     } catch { /* best-effort diagnostic only */ }
   }
@@ -4454,7 +4456,7 @@ async function driverInputAction(name: string, args: Record<string, unknown>, fa
           text,
         });
         const observed=semantic.dispatched && !semantic.valueConfirmed ? await readBack() : undefined;
-        const unchanged=observed!==undefined && observed!==text && (observed==="" || observed===selected!.nativeElement.value);
+        const unchanged=unchangedEditor(observed,text,selected!.nativeElement.value);
         if (semantic.dispatched && !unchanged) {
           if (cursorIdentity && !options.signal?.aborted) {
             await showVerifiedEdit(session, selected!.screenRect, semantic.valueConfirmed ? semantic.editPoint : undefined);
@@ -4466,7 +4468,7 @@ async function driverInputAction(name: string, args: Record<string, unknown>, fa
           const structureFirst = options.captureOnSuccess !== true;
           return {
             capture: structureFirst ? await captureWithStructure(() => readStructure(true, true), now) : stageCapture(await captureWindow(), now),
-            outcome: semantic.valueConfirmed
+            outcome: semantic.valueConfirmed || observed===text
               ? { status: "confirmed", valueConfirmed: true, summary: "Native UI Automation set the exact observed value and confirmed, by reading it back, that the field now holds exactly that text." }
               : { status: "unverified", summary: "Native UI Automation set the exact observed value; the refreshed window capture is the separate effect check." },
           };
@@ -4516,7 +4518,16 @@ async function driverInputAction(name: string, args: Record<string, unknown>, fa
             expectedRole: field.role, expectedLabel: field.label, expectedClassName: field.className, expectedAutomationId: field.automationId,
             ...(field.runtimeId?.length ? { expectedRuntimeId: field.runtimeId } : {}) });
           if (!set.dispatched) throw new DesktopInputNotDispatchedError("The field did not accept the text; neither the text nor Enter was sent.", "background-unavailable");
-          if (set.valueConfirmed !== true || set.focused !== true) {
+          const probe = options.deliveryMode === "owner-preview" && !set.valueConfirmed && set.focused && !options.semanticOnly
+            ? editorReadback(field) : undefined;
+          const confirmed = set.valueConfirmed || (probe && await confirmSubmission(text, field.value,
+            () => manager.invokeWindowElement(pid, windowId.toString(), probe), async () => {
+              const delay = await typingDelay(deps.stage?.env ?? process.env);
+              if (options.signal?.aborted) return;
+              await manager.sendKeyCombo(pid, windowId.toString(), ["CTRL", "A"]);
+              if (!options.signal?.aborted) await manager.sendText(pid, windowId.toString(), text, delay);
+            }));
+          if (!confirmed || set.focused !== true) {
             enterStopped = set.valueConfirmed !== true ? "The field did not confirm the exact text, so Enter was not sent."
               : "The text is in the field, but keyboard focus could not be confirmed there, so Enter was not sent.";
             return;

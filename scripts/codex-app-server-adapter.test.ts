@@ -19,7 +19,7 @@ function assignment(extra: Record<string, unknown> = {}) {
 }
 
 async function start(options: { deniedFilePatterns?: string[] } & Pick<CodexAppServerAdapterOptions, "promptTimeoutMs" | "permissionTimeoutMs" | "dynamicTools"> = {}) {
-  const adapter = new CodexAppServerAdapter({ id: "codex-app-server-test", command: process.execPath, args: [FIXTURE], promptTimeoutMs: options.promptTimeoutMs, permissionTimeoutMs: options.permissionTimeoutMs, dynamicTools: options.dynamicTools });
+  const adapter = new CodexAppServerAdapter({ id: "codex-app-server-test", developerInstructions:"fixture policy", command: process.execPath, args: [FIXTURE], promptTimeoutMs: options.promptTimeoutMs, permissionTimeoutMs: options.permissionTimeoutMs, dynamicTools: options.dynamicTools });
   const cwd = mkdtempSync(join(tmpdir(), "codex-adapter-"));
   const server = await adapter.launchServer({ assignment: assignment({ deniedFilePatterns: options.deniedFilePatterns ?? [] }), environment: { workingDirectory: cwd, kind: "disposable" } });
   await adapter.initialize(server);
@@ -51,7 +51,7 @@ test("live run settings validate the session's model and reasoning catalog", asy
   } finally { await stop(); }
 });
 
-test("a normal turn streams reply text, reports usage, and completes; the thread id is the provider session ref", async () => {
+test("an ephemeral thread with developer instructions streams reply text, reports usage, and completes; the thread id is the provider session ref", async () => {
   const { adapter, session, stop } = await start();
   try {
     assert.equal(session.providerSessionRef, "thread-1");

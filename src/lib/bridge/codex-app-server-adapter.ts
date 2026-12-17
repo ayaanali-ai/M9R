@@ -143,6 +143,7 @@ export interface CodexAppServerAdapterOptions {
   /** Needed for the Windows `codex.cmd` npm shim. */
   shell?: boolean;
   env?: NodeJS.ProcessEnv;
+  developerInstructions?: string;
   sandbox?: "read-only" | "workspace-write" | "danger-full-access";
   /** How often Codex asks before acting. `on-request` (default) lets Codex decide; `untrusted` asks for anything not known to be safe. */
   approvalPolicy?: "untrusted" | "on-request";
@@ -435,6 +436,8 @@ export class CodexAppServerAdapter implements InteractiveProviderAdapter {
       approvalPolicy: this.options.approvalPolicy ?? "on-request",
       sandbox: this.options.sandbox ?? "workspace-write",
       serviceName: "m9r",
+      ephemeral: true,
+      developerInstructions: this.options.developerInstructions,
       ...(this.options.dynamicTools?.length ? { dynamicTools: this.options.dynamicTools } : {}),
       ...(input.assignment.model ? { model: input.assignment.model } : {}),
     }));

@@ -763,9 +763,6 @@ function managedCodexAssignment(options: CodexAppServerManagedProviderConnection
   };
 }
 
-function managedCodexPrompt(options: CodexAppServerManagedProviderConnectionOptions, task: ManagedProviderTask, includePrefix: boolean): string {
-  return `${includePrefix ? `${options.promptPrefix}\n\n` : ""}The owner says:\n${task.prompt}`;
-}
 
 class CodexAppServerManagedProviderConnection extends ManagedProviderConnectionBase {
   private readonly options: CodexAppServerManagedProviderConnectionOptions;
@@ -775,7 +772,6 @@ class CodexAppServerManagedProviderConnection extends ManagedProviderConnectionB
   private startup?: Promise<ManagedProviderReady>;
   private cancelledTask?: string;
   private interruptedTask?: string;
-  private promptPrefixGeneration?: number;
 
   constructor(options: CodexAppServerManagedProviderConnectionOptions) {
     super(options.profile);
@@ -837,6 +833,7 @@ class CodexAppServerManagedProviderConnection extends ManagedProviderConnectionB
       args: this.options.args ?? ["app-server"],
       shell: this.options.shell ?? false,
       env: this.options.environment as NodeJS.ProcessEnv,
+      developerInstructions: this.options.promptPrefix,
       sandbox: "read-only",
       approvalPolicy: "on-request",
     };
@@ -862,7 +859,6 @@ class CodexAppServerManagedProviderConnection extends ManagedProviderConnectionB
     if (this.startup) return this.startup;
     await this.closeRuntime();
     const generation = this.beginStart();
-    this.promptPrefixGeneration = undefined;
     const adapter = this.createAdapter();
     const assignment = this.assignment();
     const promise = (async () => {
@@ -911,7 +907,6 @@ class CodexAppServerManagedProviderConnection extends ManagedProviderConnectionB
       throw new Error(reason);
     }
     const generation = this.generationValue;
-    const includePromptPrefix = this.promptPrefixGeneration !== generation;
     this.beginTask(task.taskId);
     this.cancelledTask = undefined;
     yield { kind: "status", status: "working", doing: "Working" };
@@ -919,10 +914,9 @@ class CodexAppServerManagedProviderConnection extends ManagedProviderConnectionB
     let completed = false;
     let failure: string | undefined;
     try {
-      const iterator = adapter.prompt({ session, text: managedCodexPrompt(this.options, task, includePromptPrefix) })[Symbol.asyncIterator]();
+      const iterator = adapter.prompt({ session, text: task.prompt })[Symbol.asyncIterator]();
       const first = iterator.next();
       yield { kind: "accepted" };
-      if (includePromptPrefix) this.promptPrefixGeneration = generation;
       let next = await first;
       while (!next.done) {
         if (generation !== this.generationValue || this.stopping) return;

@@ -13,6 +13,8 @@ export function rootTag(root: string): string {
   return hash.toString(16).padStart(8, "0");
 }
 
+export function ownerKeyPath(root:string):string { return join(root,"web-owner.key"); }
+
 export function brokerKeyPath(root: string): string {
   return join(root, "web-broker.key");
 }

@@ -187,7 +187,7 @@ test("the managed Codex app-server preserves its live connection across turns", 
   };
   const managed = createCodexAppServerManagedProviderConnection({
     profile: profile(), command: "codex", environment: {}, missionId: "room-1", promptPrefix: "M9R",
-    adapterFactory: () => fake as never,
+    adapterFactory: options => { assert.equal(options.developerInstructions,"M9R"); return fake as never; },
   });
   await managed.start();
   const task = (id: string) => ({ taskId: id, connectionId: profile().connectionId, handle: profile().handle, provider: profile().provider, cwd: profile().cwd, generation: managed.status().generation, prompt: "say ok" });
@@ -197,8 +197,7 @@ test("the managed Codex app-server preserves its live connection across turns", 
   assert.equal(launches, 1);
   assert.equal(sessions, 1);
   assert.equal(prompts, 2);
-  assert.match(promptTexts[0], /^M9R\n\nThe owner says:/);
-  assert.doesNotMatch(promptTexts[1], /^M9R\n\n/);
+  assert.deepEqual(promptTexts,["say ok","say ok"]);
   await managed.stop();
 });
 

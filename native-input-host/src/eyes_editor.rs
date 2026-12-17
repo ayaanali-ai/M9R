@@ -2,29 +2,12 @@ use super::*;
 use windows::Win32::{
     Foundation::{HWND, POINT},
     UI::{
-        Accessibility::{IUIAutomationTextPattern, UIA_TextPatternId},
         WindowsAndMessaging::GetForegroundWindow,
     },
 };
 
 fn read(element: &IUIAutomationElement) -> Option<String> {
-    unsafe {
-        element
-            .GetCurrentPattern(UIA_TextPatternId)
-            .and_then(|p| {
-                p.cast::<IUIAutomationTextPattern>()?
-                    .DocumentRange()?
-                    .GetText(32768)
-            })
-            .or_else(|_| {
-                element
-                    .GetCurrentPattern(UIA_ValuePatternId)?
-                    .cast::<IUIAutomationValuePattern>()?
-                    .CurrentValue()
-            })
-            .ok()
-            .map(|s| s.to_string())
-    }
+    super::editor_text(element, 32768)
 }
 
 pub(crate) fn write(hwnd: HWND, x: i32, y: i32, key: &str, text: &str) -> Result<(), String> {

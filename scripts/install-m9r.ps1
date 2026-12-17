@@ -284,6 +284,34 @@ function Assert-LocalCandidateReceipt($Runtime, [string]$PayloadRoot) {
     }
 }
 
+function Remove-OldOverlaySymbols([string]$Current) {
+    $ErrorActionPreference = 'Stop'
+    $base = Join-Path $env:M9R_HOME 'overlay-diagnostics'
+    $root = Join-Path $base 'symbols'
+    foreach ($path in @($base, $root)) {
+        if ((Get-Item -LiteralPath $path -Force).Attributes -band [IO.FileAttributes]::ReparsePoint) { return }
+    }
+    $reports = Join-Path $env:M9R_HOME 'overlay-dumps'
+    $keep = @($Current)
+    if (Test-Path -LiteralPath $reports) {
+        foreach ($report in Get-ChildItem -LiteralPath $reports -Force) {
+            if ($report.Name -match '^overlay-\d{13}-([0-9a-f]{64})-') { $keep += $Matches[1] }
+        }
+    }
+    $prior = Get-ChildItem -LiteralPath $root -Directory -Force |
+        Where-Object { $_.Name -match '^[0-9a-f]{64}$' -and $_.Name -ne $Current } |
+        Sort-Object LastWriteTimeUtc -Descending | Select-Object -Skip 2
+    foreach ($dir in $prior) {
+        if ($dir.Name -in $keep -or ($dir.Attributes -band [IO.FileAttributes]::ReparsePoint)) { continue }
+        foreach ($file in Get-ChildItem -LiteralPath $dir.FullName -File -Force) {
+            if ($file.Name -in @('m9r_overlay.pdb','overlay-symbols.json') -and !($file.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+                Remove-Item -LiteralPath $file.FullName
+            }
+        }
+        if (!(Get-ChildItem -LiteralPath $dir.FullName -Force)) { [IO.Directory]::Delete($dir.FullName) }
+    }
+}
+
 function Install-OverlayDiagnosticSymbols {
     if (-not $AllowLocalCandidate -or -not $script:VerifiedCandidateSymbolsPath) { return }
     $buildId = [string]$script:CandidateReceipt.runtimeBuildId
@@ -305,6 +333,7 @@ function Install-OverlayDiagnosticSymbols {
     $symbolReceipt = [ordered]@{ schemaVersion = 1; runtimeBuildId = $buildId; pillSha256 = $pillHash; file = 'm9r_overlay.pdb'; pdbSha256 = $pdbHash }
     $json = $symbolReceipt | ConvertTo-Json -Depth 4
     [IO.File]::WriteAllText((Join-Path $destinationRoot 'overlay-symbols.json'), $json + [Environment]::NewLine, [Text.UTF8Encoding]::new($false))
+    try { Remove-OldOverlaySymbols $buildId } catch { Write-Warning "Symbol retention skipped: $_" }
     Write-Host "Installed verified M9R overlay symbols for future hang diagnostics at $destinationRoot" -ForegroundColor Green
 }
 

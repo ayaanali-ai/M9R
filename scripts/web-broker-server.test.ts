@@ -518,7 +518,8 @@ async function setup(options: { cursorOverlayHost?: AgentCursorOverlayHost; ui?:
   // The helper also sweeps only its own marked roots after an interrupted run.
   const root = createTestFixtureRoot();
   const key = randomBytes(32).toString("hex");
-  writeFileSync(brokerKeyPath(root), `${key}\n`, "utf8");
+  const agentKey=randomBytes(32).toString("hex");
+  writeFileSync(brokerKeyPath(root),agentKey);
   const authorityStore = createWebAuthorityStore(root);
   if (authorityStore && options.authority) authorityStore.save(options.authority.snapshot());
   const store = createLocalStore(root);
@@ -526,7 +527,7 @@ async function setup(options: { cursorOverlayHost?: AgentCursorOverlayHost; ui?:
     driver:createCuaStageDriver({cursorOverlayHost:options.cursorOverlayHost,loadSdk:async()=>{throw Error("no capture");}})});
   const startBroker = () => startWebBroker({
     taskStages,
-    key,
+    ownerKey:key,key:agentKey,
     port: 0,
     agentMcpStore: store,
     renderRoot: join(root,"renders"),
@@ -875,4 +876,48 @@ test("sketch grammar rejects malformed and out-of-range coordinates",async()=>{
   for(const path of ["M1 1","M0 0L101 2","M0 0Z","L0 0","M0 0 Q1 2","M0 0 L2 3<script>"])
     assert.equal(spatialSchema.safeParse({action:"draw",x:0,y:0,size:100,path}).success,false);
   assert.ok(spatialSchema.safeParse({action:"draw",shape:"underline",x:0,y:0,width:200,height:20}).success);
+});
+
+test("owner route matrix rejects shared, expired and missing credentials",async()=>{
+  const t=await setup({authority:createWebAuthority({ownerId:"local-machine"}),ownerId:"local-machine"});
+  try{
+    const agent=readFileSync(brokerKeyPath(t.root),"utf8").trim();
+    const expired=(await t.store.issueIdentity("codex","codex","retired-matrix")).token;
+    await t.store.revokeIdentity("retired-matrix");
+    const reads="status agents mode feed multiplayer protocol aware/members aware/disclosures pending grants actions/pending audit diagnostics/latency ui/state".split(" ");
+    const posts="message agent-done aware/messages/authorize stage/launch stage/action stage/close stage/prepare stage/prime-cursor mcp/store mcp/eyes ui/connect".split(" ");
+    for(const path of [...reads,...posts]){
+      const method=reads.includes(path)?"GET":"POST";
+      const body=method==="POST"?{token:expired,taskId:"T1"}:undefined;
+      for(const key of [undefined,expired,agent,t.key]){
+        const route="/web/"+path;
+        const response=await ownerRequest(t.broker.port,key,route,method,body);
+        if(!key || key===expired)assert.equal(response.status,401,path);
+        else if(method==="GET" && !path.includes("/latency") && path!=="ui/state")assert.equal(response.status,200,path);
+        else assert.ok(response.status>=400,path);
+        const pipe=await requestOwnerPipe<{ok:boolean}>(ownerPipePath(t.root),{method,path:route,ownerKey:key,body});
+        const readable=["mode","protocol","aware/members","aware/disclosures","diagnostics/latency"].includes(path);
+        assert.equal(pipe?.ok,readable,path);
+      }
+    }
+    for(const path of ["mode","approve","deny","revoke","revoke-all","actions/approve","actions/deny","protocol","aware/members/invite","aware/members/remove","aware/disclosures/decision","provider-delivery","stage/prime-cursor-owner","render-access","ui/command","ui/stop-all","ui/approve","ui/deny","ui/save-note","ui/model","ui/work-mode","ui/spatial-cursor","ui/dismiss","ui/undo","ui/reconnect","ui/update-check","shutdown"]){
+      for(const key of [agent,undefined,expired,t.key]){
+        const route="/web/"+path;
+        const response=await ownerRequest(t.broker.port,key,route,"POST",{});
+        if(key===t.key){
+          assert.notEqual(response.status,401,route);
+          assert.notEqual((response.body as {error?:string}).error,"owner credential is required",route);
+          if(path==="shutdown")continue;
+        }else assert.equal(response.status,key===agent?403:401,route);
+        const denied=await requestOwnerPipe<{ok:boolean;error?:string}>(ownerPipePath(t.root),{method:"POST",path:route,ownerKey:key,body:{}});
+        if(key===t.key)assert.notEqual(denied?.error,"owner credential is required",route);
+        else assert.equal(denied?.ok,false,route);
+      }
+    }
+  }finally{await t.done();}
+});
+test("broker ACL replaces the sandbox deny on each application",()=>{
+  const actions:string[]=[];
+  for(let i=0;i<2;i++)tightenKeyFileAcl("key",{platform:"win32",username:"owner",run:args=>{actions.push(args[1]);}});
+  assert.deepEqual(actions.filter(a=>a.includes("remove")||a==="/deny"),["/remove:d","/deny","/remove:d","/deny"]);
 });

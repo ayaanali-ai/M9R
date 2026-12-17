@@ -14,6 +14,22 @@ function box(c:Measured){
   const xs=c.points.map(p=>p.x),ys=c.points.map(p=>p.y);
   return [Math.min(...xs),Math.min(...ys),Math.max(...xs)-Math.min(...xs),Math.max(...ys)-Math.min(...ys)];
 }
+// Only match an unambiguous provider key inside an already validated window.
+export function uniqueControl<T>(rows:Iterable<T>, key:string|undefined, identify:(row:T)=>string|undefined){
+  if(!key)return;
+  let match:T|undefined;
+  for(const row of rows){
+    if(identify(row)!==key)continue;
+    if(match!==undefined)return;
+    match=row;
+  }
+  return match;
+}
+type WindowTarget=Pick<WindowInfo,"pid"|"windowId">;
+function sameWindow(a:WindowTarget,b?:WindowTarget){
+  if(!b || a.pid!==b.pid || !a.windowId || !b.windowId)return false;
+  try{return BigInt(a.windowId)===BigInt(b.windowId);}catch{return false;}
+}
 export class Foreground {
   private window?:WindowInfo;
   private rows=new Map<string,ElementInfo & {id:number}>();
@@ -27,7 +43,7 @@ export class Foreground {
     const w=frame?.window;
     if(w && /^M9R(?: Overlay| Pill| Notch| Cursor)?$/i.test(w.title))return;
     const window=w && {...w,title:clean(w.title)};
-    const same=w && w.pid===this.window?.pid && w.windowId===this.window.windowId;
+    const same=w && sameWindow(w,this.window);
     const next=new Map<string,ElementInfo & {id:number}>();
     const changed=[];
     for(const row of frame?.controls??[]){
@@ -47,8 +63,8 @@ export class Foreground {
     if(moved||changed.length||removed.length)return {window,changed,removed};
   }
   rect(id:number,target?:Pick<WindowInfo,"pid"|"windowId">){
-    const row=[...this.rows.values()].find(r=>r.id===id);
-    if(!row || !this.window || (target && (target.pid!==this.window.pid || BigInt(target.windowId)!==BigInt(this.window.windowId))))
+    const row=uniqueControl(this.rows.values(),String(id),r=>String(r.id));
+    if(!row || !this.window || (target && !sameWindow(target,this.window)))
       throw Error("UIA target expired or belongs to a different foreground window");
     return row.rect;
   }

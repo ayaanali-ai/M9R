@@ -10,7 +10,7 @@ import { createWindowsDesktopStageManager } from "../src/lib/native/windows-desk
 import { createWebUiBridge } from "../src/lib/native/web-ui-bridge";
 import { startWebBroker } from "../src/lib/native/web-broker-server";
 import { requestOwnerPipe } from "../src/lib/native/owner-pipe";
-import { brokerKeyPath, ownerPipePath } from "../src/lib/native/web-broker-paths";
+import { ownerKeyPath, brokerKeyPath, ownerPipePath } from "../src/lib/native/web-broker-paths";
 import { createDesktopTransport } from "../pill/src/shells/desktop";
 import { fromUiState } from "../pill/src/shells/convert";
 import { createWebBroker } from "../src/lib/native/web-broker-core";
@@ -231,7 +231,9 @@ test("owner pill mode transport is authenticated, persisted and reflected after 
   // The pill-work-mode CLI authenticates to the owner pipe with the owner's key file, exactly as the installed broker provisions it.
   mkdirSync(dirname(brokerKeyPath(root)), { recursive: true });
   writeFileSync(brokerKeyPath(root), `${key}\n`);
-  const broker = await startWebBroker({ key, port: 0, ownerPipePath: ownerPipePath(root), ui });
+  const ownerKey = randomBytes(32).toString("hex");
+  writeFileSync(ownerKeyPath(root), ownerKey);
+  const broker = await startWebBroker({ key, ownerKey, port: 0, ownerPipePath: ownerPipePath(root), ui });
   try {
     const desktop = createDesktopTransport(async (command, args) => {
       assert.equal(command, "set_owner_work_mode");

@@ -8,3 +8,22 @@ export function editorReadback(field?:NativeWindowStructureElement){
     expectedClassName:field.className,expectedAutomationId:field.automationId,
     expectedRuntimeId:field.runtimeId,maxChars:4096};
 }
+
+export function unchangedEditor(observed:string|undefined, text:string, previous?:string){
+  return observed!==undefined && observed!==text && (observed==="" || observed===previous);
+}
+
+export async function confirmSubmission(
+  text:string, previous:string|undefined,
+  read:()=>Promise<{read?:boolean;focused?:boolean;redacted?:boolean;truncated?:boolean;value?:string}>,
+  replace:()=>Promise<void>,
+){
+  const current = async ()=>{
+    const result = await read().catch(()=>undefined);
+    return result?.read && result.focused && !result.redacted && !result.truncated ? result.value : undefined;
+  };
+  const observed = await current();
+  if (!unchangedEditor(observed,text,previous)) return observed===text;
+  await replace();
+  return await current()===text;
+}

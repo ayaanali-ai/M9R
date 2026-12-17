@@ -8,7 +8,7 @@ import { connect } from "node:net";
 import { createInterface } from "node:readline";
 import { performance } from "node:perf_hooks";
 import { requestOwnerPipe, startOwnerPipe } from "@/lib/native/owner-pipe";
-import { brokerKeyPath, ownerPipePath } from "@/lib/native/web-broker-paths";
+import { ownerKeyPath, ownerPipePath } from "@/lib/native/web-broker-paths";
 import { runNativeCommand, type NativeIo } from "@/lib/native/native-commands";
 import { createWebUiBridge, type WebUiBridge } from "@/lib/native/web-ui-bridge";
 import { createWebAuthority } from "@/lib/native/web-authority-core";
@@ -99,7 +99,7 @@ test("broker pushes desktop pill state over the authenticated owner pipe", async
   const root = mkdtempSync(join(tmpdir(), "m9r-pipe-pill-push-"));
   const key = "push-test-owner-key-012345678901234567890123";
   const ui = createWebUiBridge();
-  const broker = await startWebBroker({ key, port: 0, ownerPipePath: ownerPipePath(root), ui });
+  const broker = await startWebBroker({ ownerKey:key,key:"agent".repeat(8), port: 0, ownerPipePath: ownerPipePath(root), ui });
   const socket = connect(ownerPipePath(root));
   const lines = createInterface({ input: socket });
   const iterator = lines[Symbol.asyncIterator]();
@@ -121,7 +121,7 @@ test("broker shutdown closes persistent pill state subscriptions", async () => {
   const root = mkdtempSync(join(tmpdir(), "m9r-pipe-close-push-"));
   const key = "close-test-owner-key-012345678901234567890123";
   const ui = createWebUiBridge();
-  const broker = await startWebBroker({ key, port: 0, ownerPipePath: ownerPipePath(root), ui });
+  const broker = await startWebBroker({ ownerKey:key,key:"agent".repeat(8), port: 0, ownerPipePath: ownerPipePath(root), ui });
   const socket = connect(ownerPipePath(root));
   const lines = createInterface({ input: socket });
   const iterator = lines[Symbol.asyncIterator]();
@@ -140,7 +140,7 @@ test("persistent owner-pipe pill acknowledgements stay below 25ms p95", async ()
   const root = mkdtempSync(join(tmpdir(), "m9r-pipe-ack-bench-"));
   const key = "ack-test-owner-key-012345678901234567890123";
   const ui = createWebUiBridge();
-  const broker = await startWebBroker({ key, port: 0, ownerPipePath: ownerPipePath(root), ui });
+  const broker = await startWebBroker({ ownerKey:key,key:"agent".repeat(8), port: 0, ownerPipePath: ownerPipePath(root), ui });
   const socket = connect(ownerPipePath(root));
   const lines = createInterface({ input: socket });
   const iterator = lines[Symbol.asyncIterator]();
@@ -208,7 +208,7 @@ test("owner mutations require the protected owner credential over HTTP or the lo
   const authority = createWebAuthority({ ownerId: "alice" });
   try {
     const key = "k".repeat(32);
-    const broker = await startWebBroker({ key, port: 0, ownerPipePath: ownerPipePath(root), authority });
+    const broker = await startWebBroker({ ownerKey:key,key:"agent".repeat(8), port: 0, ownerPipePath: ownerPipePath(root), authority });
     try {
       assert.equal((await http(broker.port, key, "/web/mode", "POST", { mode: "hands-off" })).status, 200);
       const mode = await requestOwnerPipe<{ ok: boolean; error?: string }>(ownerPipePath(root), { method: "POST", path: "/web/mode", body: { mode: "watch" } });
@@ -236,7 +236,7 @@ test("AWARE membership and disclosure mutations require the authenticated owner 
   const root = mkdtempSync(join(tmpdir(), "m9r-owner-pipe-aware-"));
   try {
     const key = "k".repeat(32);
-    const broker = await startWebBroker({ key, port: 0, ownerPipePath: ownerPipePath(root), ownerId: "alice" });
+    const broker = await startWebBroker({ ownerKey:key,key:"agent".repeat(8), port: 0, ownerPipePath: ownerPipePath(root), ownerId: "alice" });
     try {
       const directInvite = await requestOwnerPipe<{ ok: boolean }>(ownerPipePath(root), {
         method: "POST", path: "/web/aware/members/invite", body: { agent: "codex" },
@@ -266,19 +266,19 @@ test("the pill CLI authenticates all owner mutations without putting the credent
   const messages: unknown[] = [], output: string[] = [];
   const ui = { attachBroker: () => undefined, onActivity: () => undefined,
     handleExtensionMessage: (message: unknown) => { messages.push(message); return true; } } as unknown as WebUiBridge;
-  const broker = await startWebBroker({ key, port: 0, ownerPipePath: ownerPipePath(root), ui });
+  const broker = await startWebBroker({ ownerKey:key,key:"agent".repeat(8), port: 0, ownerPipePath: ownerPipePath(root), ui });
   const io: NativeIo = { homeDir: root, env: { M9R_HOME: root }, out: line => output.push(line), err: line => output.push(line) };
   try {
     assert.equal(await runNativeCommand("pill-send", ["hello"], io), 1, "missing credentials fail before dispatch");
     assert.equal(messages.length, 0);
-    writeFileSync(brokerKeyPath(root), key);
+    writeFileSync(ownerKeyPath(root), key);
     for (const [command, args] of [["pill-send", ["hello"]], ["pill-decide", ["approval-1", "allow"]],
       ["pill-note", ["a useful note"]], ["pill-model", ["codex", "reported-model"]], ["pill-work-mode", ["working"]]] as const) {
       assert.equal(await runNativeCommand(command, [...args], io), 0, command);
     }
     assert.equal(messages.length, 5);
     assert.doesNotMatch(JSON.stringify({ messages, output }), /owner-test-secret/);
-    writeFileSync(brokerKeyPath(root), "wrong-key");
+    writeFileSync(ownerKeyPath(root), "wrong-key");
     assert.equal(await runNativeCommand("pill-send", ["must not dispatch"], io), 1);
     assert.equal(messages.length, 5);
   } finally { await broker.close(); rmSync(root, { recursive: true, force: true }); }
@@ -288,7 +288,7 @@ test("latency diagnostics are readable through the local owner pipe and not the 
   const root = mkdtempSync(join(tmpdir(), "m9r-owner-pipe-latency-"));
   const key = "k".repeat(32);
   const authority = createWebAuthority({ ownerId: "alice" });
-  const broker = await startWebBroker({ key, port: 0, ownerPipePath: ownerPipePath(root), authority });
+  const broker = await startWebBroker({ ownerKey:key,key:"agent".repeat(8), port: 0, ownerPipePath: ownerPipePath(root), authority });
   try {
     const local = await requestOwnerPipe<{ ok: boolean; summary?: { sampleCount: number; phases: Record<string, unknown> } }>(ownerPipePath(root), {
       method: "GET", path: "/web/diagnostics/latency",

@@ -31,7 +31,7 @@ import type { DeliveryDeps } from "./codex-delivery";
 import { renameStateFile } from "./atomic-file";
 import { DEFAULT_CLOUD_URL, clearCloudConfig, cloudUrlProblem, loadCloudConfig, pullCloudNotes, pushCloudNote, saveCloudConfig } from "./cloud-memory";
 import { requestOwnerPipe } from "./owner-pipe";
-import { brokerKeyPath, ownerPipePath } from "./web-broker-paths";
+import { ownerKeyPath, ownerPipePath } from "./web-broker-paths";
 import { canQueue, isWindowsSystemCwd, normCwd } from "./codex-delivery-core";
 import { isAgentContext, isHumanContext, isProtectedAction } from "./approval-core";
 import { runAllow, runDecision, runLink, runObservationStats, runPurgeStaleApprovals, runReconnectProvider, runRevoke, runRules, runSessions, runSessionsJson, runTaskLog, runTasks, runUndoTask, runUnlink } from "./approval-commands";
@@ -846,6 +846,7 @@ export async function runSend(io: NativeIo, input: { to: string; text: string; f
     await store.setDelivery(task.id, { state: "deferred" });
   }
   const ownerTask = created && task.origin === "human_typed" && task.from === "you";
+  const deliveryKey=()=>{try{return readFileSync(ownerKeyPath(nativePaths(io).m9r),"utf8").trim();}catch{return undefined;}};
   const ownerPipe = ownerTask ? ownerPipePath(nativePaths(io).m9r) : undefined;
   // `existsSync` does not reliably report a Windows named pipe. Probe the
   // authenticated owner-only read route when the path is not visible, but
@@ -865,7 +866,7 @@ export async function runSend(io: NativeIo, input: { to: string; text: string; f
     // broker is not running; do not leave a five-second named-pipe probe
     // behind every standalone send.
     if (ownerPipeReady && ownerPipe) void requestOwnerPipe(ownerPipe, {
-      method: "POST", path: "/web/stage/prime-cursor-owner", body: { taskId: task.id },
+      ownerKey:deliveryKey(), method: "POST", path: "/web/stage/prime-cursor-owner", body: { taskId: task.id },
     }, 5_000);
   }
   // Once the M9R owner broker is running, an owner task must enter the
@@ -876,7 +877,7 @@ export async function runSend(io: NativeIo, input: { to: string; text: string; f
   // session; normal owner sends intentionally have no session selector.
   if (ownerTask && ownerPipeReady && ownerPipe) {
     const result = await requestOwnerPipe<{ ok?: unknown; sessionId?: unknown; delivery?: unknown; error?: unknown }>(ownerPipe, {
-      method: "POST", path: "/web/provider-delivery", body: { taskId: task.id },
+      ownerKey:deliveryKey(), method: "POST", path: "/web/provider-delivery", body: { taskId: task.id },
     }, 70_000);
     if (!result) {
       io.err(`M9R owner delivery did not answer for task ${task.id}; the task was not sent through a provider inbox fallback.`);
@@ -905,7 +906,7 @@ type DesktopPillOwnerResponse = { ok: boolean; error?: string };
 async function runDesktopPillOwnerRequest(io: NativeIo, path: string, body: Record<string, unknown>, label: string): Promise<number> {
   let ownerKey: string;
   try {
-    ownerKey = readFileSync(brokerKeyPath(nativePaths(io).m9r), "utf8").trim();
+    ownerKey = readFileSync(ownerKeyPath(nativePaths(io).m9r), "utf8").trim();
     if (!ownerKey) throw new Error("missing owner credential");
   } catch {
     io.err("The desktop pill owner credential is unavailable; no owner mutation was sent.");

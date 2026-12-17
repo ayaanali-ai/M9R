@@ -749,16 +749,21 @@ fn is_value_field_role(role: &str) -> bool {
 
 /// TextPattern first because its read is length-bounded inside the provider; a
 /// ValuePattern read always marshals the whole value across processes.
-fn bounded_field_value(element: &IUIAutomationElement) -> Option<String> {
+fn editor_text(element: &IUIAutomationElement, units: i32) -> Option<String> {
     use windows::Win32::UI::Accessibility::{IUIAutomationTextPattern, UIA_TextPatternId};
     let text = unsafe { element.GetCurrentPattern(UIA_TextPatternId) }
         .and_then(|pattern| pattern.cast::<IUIAutomationTextPattern>())
-        .and_then(|pattern| unsafe { pattern.DocumentRange()?.GetText((MAX_FIELD_VALUE_CHARS * 2) as i32) })
+        .and_then(|pattern| unsafe { pattern.DocumentRange()?.GetText(units) })
         .or_else(|_| unsafe { element.GetCurrentPattern(UIA_ValuePatternId) }
             .and_then(|pattern| pattern.cast::<IUIAutomationValuePattern>())
             .and_then(|pattern| unsafe { pattern.CurrentValue() }))
         .ok()?
         .to_string();
+    Some(text)
+}
+
+fn bounded_field_value(element: &IUIAutomationElement) -> Option<String> {
+    let text = editor_text(element, (MAX_FIELD_VALUE_CHARS * 2) as i32)?;
     Some(truncate_text(text.trim_end_matches(['\r', '\n']), MAX_FIELD_VALUE_CHARS))
 }
 
@@ -1294,7 +1299,8 @@ pub fn invoke_window_element(value: &Value) -> Result<Value, crate::InputDispatc
         let mut characters = current.chars();
         let value: String = characters.by_ref().take(max_chars).collect();
         let truncated = characters.next().is_some();
-        let mut result = json!({"dispatched":false,"read":true,"value":value,"truncated":truncated});
+        let focused = unsafe { element.CurrentHasKeyboardFocus() }.is_ok_and(|v| v.as_bool());
+        let mut result = json!({"dispatched":false,"read":true,"value":value,"truncated":truncated,"focused":focused});
         if let Some(caret) = caret { result["caret"] = caret; }
         if let Some(point) = edit_point { result["editPoint"] = point; }
         return Ok(result);

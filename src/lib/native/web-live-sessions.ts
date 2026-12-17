@@ -247,6 +247,7 @@ const toml = (value: string) => JSON.stringify(value);
 const inBackground = (work: Promise<unknown> | undefined): void => { void work?.catch(() => undefined); };
 
 export function codexWorkerArgs(options: {
+  instructions?: string;
   prompt: string;
   folder: string;
   launcher: string;
@@ -274,7 +275,7 @@ export function codexWorkerArgs(options: {
   const noOwnControl = ["computer_use", "browser_use", "browser_use_external", "browser_use_full_cdp_access", "in_app_browser", "in_app_local_automation", "apps", "plugins", "remote_plugin", "multi_agent", "image_generation", "view_image", "tool_suggest", "skill_search"].flatMap((feature) => ["-c", `features.${feature}=false`]);
   const common = ["--skip-git-repo-check", "--ignore-user-config", "--json", "-c", mcp, "-c", 'web_search="disabled"', "-c", 'sandbox_mode="read-only"', ...noOwnControl, ...(options.model ? ["--model", options.model] : []), ...(options.effort ? ["-c", `model_reasoning_effort=${toml(options.effort)}`] : [])];
   // A legacy caller may still supply threadId; it is never a resume selector.
-  return ["exec", options.prompt, "--cd", options.folder, ...common];
+  return ["exec", options.prompt, "--cd", options.folder, "--ephemeral", "-c", "developer_instructions="+toml([CODEX_WEB_PREFACE, options.instructions].filter(Boolean).join("\n\n")), ...common];
 }
 
 export const CODEX_WEB_PREFACE = "M9R tools may only be reachable as deferred tools through your exec/code gateway. " + spatialRoute + " For application input (the `tools` object, named like mcp__m9r__m9r_computer_observe or mcp__m9r__m9r_computer_action): use it only to call M9R tools. Do not run shell commands, read or write files, or reach the network any other way. For browser tasks use m9r_stage_app to select or restore the exact owner-visible browser, then use the native observation/action tools on that window. The retired browser-extension route is not available. If the M9R tools are absent, report that blocker once and stop; do not claim to have acted, ask a teammate to wait, or keep probing for missing tools.";
@@ -848,12 +849,14 @@ export function createWebLiveSessions(deps: WebLiveSessionsDeps) {
     const generation = beginGeneration(slot);
     claimRuntimeTask(slot);
     const { launcher } = mcpFor(slot);
-    const prompt = `${CODEX_WEB_PREFACE}\n\n${await promptFor(slot)}\n\nThe owner says:\n${text}`;
+    const memory = (await sharedProjectMemory(deps.storeRoot, roomId)).slice(0, 1200);
+    const prompt = memory ? `${memory}\n\nThe owner says:\n${text}` : text;
     const spawnWorker = deps.spawnWorker ?? defaultSpawnWorker;
     const cli = (deps.codexCli ?? (() => codexCliPath(env)))();
     if (!cli) throw new Error("the Codex CLI was not found (set M9R_CODEX_CLI_JS)");
     const command = nodeForCodex(process.execPath, (env.PATH ?? env.Path ?? "").split(delimiter).filter(Boolean), existsSync);
     const args = [cli, ...codexWorkerArgs({
+      instructions: webAgentPrompt(slot.config.handle, teammates(slot), roomId),
       prompt,
       folder: slot.config.folder,
       launcher,

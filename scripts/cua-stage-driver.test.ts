@@ -846,7 +846,7 @@ function stageDependencies(root: string): NonNullable<CuaStageDriverDependencies
         if (!sameIdentity) return { ok: false, dispatchState: "not-dispatched", error: "The native semantic target changed; no semantic input was sent." };
         const caret = element.caret as { x?: unknown; y?: unknown } | undefined;
         if (canRun && input.action === "readValue") return { ok: true, semanticAction: {
-          dispatched: false, read: true, value: String(element?.accessibleValue ?? ""), truncated: false,
+          dispatched: false, read: true, focused: fixture.state?.focusConfirmed === true, value: String(element?.accessibleValue ?? ""), truncated: false,
           ...(input.includeCaret === true && typeof caret?.x === "number" && typeof caret.y === "number"
             ? { caret: { x: caret.x, y: caret.y } } : {}),
           ...(typeof input.appendedText === "string" && typeof caret?.x === "number" && typeof caret.y === "number"
@@ -3556,4 +3556,19 @@ test("silent editor SetValue falls through to one approved sendText and requires
   assert.equal(calls.filter(c=>c.op==="sendText").length,1);
   assert.equal(calls.filter(c=>c.action==="readValue").length,2);
   assert.equal(proof.outcome.status,"unverified");
+}));
+
+test("enterElement confirms delayed exact readback and retries only a focused silent write",async()=>withRoot(async root=>{
+  await registerStage(root);
+  for(const [value,retries,enters] of [["hello",0,1],["",1,0],["other",0,0]] as const){
+    setNativeFixture(root,{calls:[],responses:{listOwnedPopups:{ok:true,windows:[]}},state:{elementsComplete:true,focusConfirmed:true,valueConfirmed:false,elements:[
+      {role:"Edit",label:"Compose",runtimeId:[55],actions:["set_value","read_value"],value:"",accessibleValue:value,frame:{x:120,y:70,w:100,h:30}},
+    ]}});
+    const driver=createCuaStageDriver({stage:stageDependencies(root)});
+    const before=await driver.readStructure("stage",undefined,true);
+    const result=await driver.enterElement("stage",before.elements[0]!.ref,"hello",undefined,{deliveryMode:"owner-preview"});
+    assert.equal(Number(!result.enterStopped),enters);
+    assert.equal(nativeFixture(root).calls.filter(c=>c.op==="sendText").length,retries);
+    await driver.shutdown();
+  }
 }));

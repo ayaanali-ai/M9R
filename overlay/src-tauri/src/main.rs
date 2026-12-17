@@ -1015,7 +1015,7 @@ fn owner_pipe_path() -> PathBuf {
 }
 
 fn read_owner_key() -> Result<String, OwnerPipeCallError> {
-    let path = m9r_home().join("web-broker.key");
+    let path = m9r_home().join("web-owner.key");
     let value = fs::read_to_string(path).map_err(|error| OwnerPipeCallError::Request(format!("owner credential is unavailable: {error}")))?;
     let key = value.trim().to_string();
     if key.len() < 32 {

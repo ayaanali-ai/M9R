@@ -462,6 +462,8 @@ test("helpers: codex JSONL parsing, cold-start args, and the agent prompt", () =
   assert.deepEqual(fresh.slice(0, 4), ["exec", "p", "--cd", "C:/f"]);
   assert.match(fresh.join(" "), /M9R_ROOM_STARTED_AT="1"/);
   assert.match(fresh.join(" "), /M9R_SESSION_ID="m9r-session-1"/);
+  assert.ok(fresh.includes('--ephemeral'));
+  assert.ok(fresh.some(arg => arg.startsWith('developer_instructions="M9R tools')));
   assert.ok(fresh.includes('sandbox_mode="read-only"'));
   assert.match(webAgentPrompt("claude", ["codex"]), /@codex/);
   const prompt = webAgentPrompt("claude", ["codex"], "project-test");
