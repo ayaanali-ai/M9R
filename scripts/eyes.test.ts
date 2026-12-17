@@ -81,7 +81,8 @@ test("owner pipe publishes peer cursor, isolates rooms, fences retries and stops
     host.cursor("codex","codex-session",[102,103]);
     const response=await wait;
     console.log("owner pipe wake ms",performance.now()-t);
-    assert.deepEqual((response as any).cursors,{codex:[102,103]});
+    assert.ok("cursors" in response);
+    assert.deepEqual(response.cursors,{codex:[102,103]});
     const reflex=()=>call(a.token,a.id,{operationId:"test-001",pixel:[0,0,2,2,"#0000FF"],steps:[{click:[10,20]}],timeoutMs:500});
     const outcome=await reflex();assert.ok(outcome.ok,JSON.stringify(outcome));
     assert.equal((await reflex()).ok,false);

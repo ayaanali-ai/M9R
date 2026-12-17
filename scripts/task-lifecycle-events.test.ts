@@ -45,19 +45,19 @@ test("direct LocalStore publishes a committed task-started/task-ended pair synch
   try {
     const seen: string[] = [];
     let sawCommittedStateInListener = false;
-    let taskId: string | undefined;
     store.lifecycleEvents.subscribe({
       committed(batch) {
         for (const event of batch.events) seen.push(event.kind);
         // The defining property: by the time the listener runs, store.getTask() must already
         // reflect the write that produced this batch -- not a pending or about-to-be-rolled-back one.
-        if (batch.events.some((event) => event.kind === "task-ended")) {
-          sawCommittedStateInListener = store.getTask(taskId!)?.receipt?.state === "canceled";
+        const ended = batch.events.find((event) => event.kind === "task-ended");
+        if (ended) {
+          sawCommittedStateInListener = store.getTask(ended.taskId)?.receipt?.state === "canceled";
         }
       },
     });
     const { task } = await store.addTask(taskInput);
-    taskId = task.id;
+    const taskId = task.id;
     await store.setApproval(taskId, "approved");
     await store.cancelTask(taskId, "it worked");
     assert.ok(seen.includes("task-started"), `expected a task-started event, got: ${seen.join(",")}`);

@@ -474,12 +474,11 @@ test("scenario 8: durable desktop|physical vs desktop-window fence blocks across
 
 test("4-3 #18: a failed durable context write is surfaced on the next operation, not swallowed", async () => {
   const delivered: string[] = [];
-  let failing = true;
   const runtime = createMultiplayerRuntime({ roster: { runId: "run-persist", agents: [
       { agentId: "agent-codex", branchId: "b-codex", provider: "codex", handle: "codex" },
       { agentId: "agent-claude", branchId: "b-claude", provider: "claude-code", handle: "claude" }] },
     delivery: (message) => { delivered.push(message.messageId); return { ok: true, taskId: `T${delivered.length}` }; },
-    persistTaskContext: async () => { if (failing) throw new Error("disk full"); } });
+    persistTaskContext: async () => { throw new Error("disk full"); } });
   const send = (key: string, replyToMessageId?: string) => runtime.sendFromHandle("codex", "codex", { to: "claude", taskId: "persist-work", kind: "update", summary: `update ${key}`,
     progressKind: "observation", progressFingerprint: `state-${key}`, idempotencyKey: key, ...(replyToMessageId ? { replyToMessageId } : {}) });
   const firstSend = send("one");

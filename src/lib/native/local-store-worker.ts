@@ -62,7 +62,11 @@ export async function createWorkerLocalStore(root: string, options: {
   let committed: CommittedLocalStoreState | undefined;
   let draft: Draft | undefined;
   let failed: Error | undefined;
-  let mirror: LocalStore | undefined;
+  const mirror: LocalStore = createLocalStore(root, {}, { readCommitted: () => {
+    if (failed) throw failed;
+    if (!committed) throw new Error("The LocalStore worker is closed.");
+    return committed;
+  } });
   let closing: Promise<void> | undefined;
   let closeId: number | undefined;
   let closeAcknowledged = false;
@@ -122,11 +126,11 @@ export async function createWorkerLocalStore(root: string, options: {
         // makes a subscriber's view always current by the time the writer's own promise resolves --
         // the production-topology constraint from the 2026-12-08 audit §6/§7. The very first
         // state-commit is this mirror's startup baseline, not a transition: there is no prior
-        // `committed` to diff against, and `mirror` itself does not exist yet at that point.
+        // `committed` to diff against.
         const previous = committed;
         committed = { revision: message.revision, state };
         draft = undefined;
-        if (previous && mirror) mirror.lifecycleEvents.publishCommitted(previous.state.tasks, state.tasks);
+        if (previous) mirror.lifecycleEvents.publishCommitted(previous.state.tasks, state.tasks);
       } else if (message.type === "ready") {
         if (!committed || draft) throw new Error("The LocalStore worker marked an incomplete snapshot ready.");
         ready.resolve();
@@ -193,11 +197,6 @@ export async function createWorkerLocalStore(root: string, options: {
   } finally {
     clearTimeout(startupTimer);
   }
-  mirror = createLocalStore(root, {}, { readCommitted: () => {
-    if (failed) throw failed;
-    if (!committed) throw new Error("The LocalStore worker is closed.");
-    return committed;
-  } });
   const recordStageTiming = (taskId: string, event: StageTimingEvent): boolean => {
     if (failed || closeId !== undefined || pending.size >= MAX_PENDING || !validStageTimingInput(taskId, event)) return false;
     // This API stays synchronous. The worker journals accepted timing in the

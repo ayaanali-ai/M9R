@@ -44,6 +44,12 @@ const eslintConfig = defineConfig([
     "launch-site/**",
     "engine/**",
     ".workcache/**",
+    // Local runtime state, generated bundles and temporary workspaces outside CI.
+    ".oathlock/**", ".playwright-mcp/**", ".vercel/**", "scratchpad_local/**",
+    ".agents/**", ".grok/**", ".gstack/**", ".hermes/**",
+    ".m9r/**", ".m9r-coordinator-worker-*/**", ".test-tmp/**",
+    "diagnostics/**", "**/.wrangler/**", ".open-next/**", "dist/**", "pill/dist/**",
+    ".artifact-scratch/**", ".release-excluded/**", ".worktrees/**",
   ]),
 ]);
 
