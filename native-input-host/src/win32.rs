@@ -303,6 +303,12 @@ pub fn vk_for_key_name(name: &str) -> Option<(u16, bool)> {
         "shift" => (0x10, false),
         "meta" | "win" => (0x5B, true),
         "enter" | "return" => (0x0D, false),
+        "volume_up" => (0xAF, true),
+        "volume_down" => (0xAE, true),
+        "volume_mute" => (0xAD, true),
+        "media_play_pause" => (0xB3, true),
+        "media_next" => (0xB0, true),
+        "media_prev" => (0xB1, true),
         "escape" | "esc" => (0x1B, false),
         "tab" => (0x09, false),
         "space" => (0x20, false),
@@ -746,6 +752,14 @@ pub fn post_text_to_window(window: usize, text: &str, pace: u32) -> Result<(), I
 #[cfg(test)]
 mod key_name_tests {
     use super::{key_specs_for_names, KeySpec};
+
+    #[test]
+    fn windows_media_keys_are_extended() {
+        for (name, code) in [("volume_up",0xaf),("volume_down",0xae),("volume_mute",0xad),
+            ("media_play_pause",0xb3),("media_next",0xb0),("media_prev",0xb1)] {
+            assert_eq!(super::vk_for_key_name(name), Some((code,true)));
+        }
+    }
 
     fn codes(names: &[&str]) -> Option<Vec<u16>> {
         key_specs_for_names(names).ok().map(|specs| {

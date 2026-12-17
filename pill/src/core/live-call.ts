@@ -1,0 +1,207 @@
+import { endDelay, interruptAudio } from "./call-audio";
+import { stopSpeaking } from "./voice";
+
+type Mode="solo"|"huddle";
+type Seat={id:string;agent:string;text:string};
+type Room={activeSpeaker:string|null;turn?:Seat;floorQueue:string[];callMode:Mode};
+type Invoke=(name:string,args?:Record<string,unknown>)=>Promise<unknown>;
+export const voiceTelemetry=new EventTarget();
+let live:Call|undefined;
+export function syncVoice(room?:Room){live?.update(room);}
+export function disconnectVoice(){live?.close();}
+export function calling(){return Boolean(live);}
+const voiceFor=(name:string)=>({claude:"af_heart",codex:"am_adam",opencode:"bm_george"}[name]??"af_heart");
+const spoken=(s:string)=>s.replace(/```[^]*?```|`[^`]+`|(?:https?:\/\/|[A-Za-z]:[\\/]|[./~]+\/|\b\w+[\\/])\S+/g,"")
+  .replace(/^[\s>*#•-]+/gm,"").replace(/[*_#`]/g,"").split(/(?<=[.!?])\s+/).slice(0,3).join(" ").trim().slice(0,500);
+const rms=(samples:Float32Array)=>Math.sqrt(samples.reduce((sum,v)=>sum+v*v,0)/samples.length);
+class Call {
+  audio=new AudioContext({sampleRate:16000});
+  stream?:MediaStream;
+  tap?:AudioWorkletNode;
+  workers=new Map<string,Worker>();
+  playing=new Set<AudioBufferSourceNode>();
+  bus=this.audio.createGain();
+  meter=this.audio.createAnalyser();
+  next=0;
+  room?:Room;
+  current?:string;
+  last?:string;
+  ready=false;
+  muted=false;
+  speaking=false;
+  frames:Float32Array[]=[];
+  quiet=0;
+  version=0;
+  decoding=false;
+  timer?:number;
+  watch?:number;
+  meterTimer?:number;
+  micLevel=0;
+  pendingFrames=0;
+  readonly mode:Mode;
+  readonly members:string[];
+  readonly invoke:Invoke;
+  readonly send:(text:string,to:string[])=>Promise<unknown>;
+  readonly ended:(message?:string)=>void;
+  constructor(mode:Mode,members:string[],invoke:Invoke,send:Call["send"],ended:Call["ended"]){
+    this.mode=mode;this.members=members;this.invoke=invoke;this.send=send;this.ended=ended;
+    this.bus.connect(this.meter).connect(this.audio.destination);
+  }
+  control(body:Record<string,unknown>){return this.invoke("voice_control",{body});}
+  chime(hz:number){
+    const osc=this.audio.createOscillator(),gain=this.audio.createGain(),t=this.audio.currentTime;
+    osc.frequency.value=hz;gain.gain.setValueAtTime(0,t).linearRampToValueAtTime(.036,t+.014).linearRampToValueAtTime(0,t+.14);
+    osc.connect(gain).connect(this.audio.destination);osc.start();osc.stop(t+.15);
+  }
+  worker(kind:string){
+    const worker=new Worker(new URL("./call-worker.js",import.meta.url),{type:"module"});
+    this.workers.set(kind,worker);
+    return new Promise<void>((resolve,reject)=>{
+      const fail=(why:string)=>{reject(Error(why));if(live===this)this.close("Local voice unavailable. "+why.slice(0,110));};
+      worker.onerror=e=>fail(e.message||"Worker could not load");
+      worker.onmessage=({data:m})=>{
+        if(live!==this || worker!==this.workers.get(kind))return;
+        if(m.error)return fail(m.error);
+        if(m.ready){resolve();return;}
+        if(kind==="vad"){this.pendingFrames--;if(!this.muted)this.frame(m.audio,m.score);}
+        else if(m.id===this.current){
+          if(m.pcm)this.play(m.pcm);
+          if(m.done)this.timer=window.setTimeout(()=>this.release(m.id),Math.max(0,(this.next-this.audio.currentTime)*1000)+20);
+        }
+      };
+      worker.postMessage({init:kind});
+    });
+  }
+  async start(){
+    stopSpeaking();
+    await this.audio.resume();
+    await Promise.all([this.worker("vad"),this.worker("tts"),
+      this.audio.audioWorklet.addModule(new URL("./mic-worklet.js?no-inline",import.meta.url))]);
+    if(live!==this)return;
+    const stream=await navigator.mediaDevices.getUserMedia({audio:{echoCancellation:{exact:true},noiseSuppression:true,channelCount:1}});
+    if(live!==this){stream.getTracks().forEach(t=>t.stop());return;}
+    this.stream=stream;
+    this.tap=new AudioWorkletNode(this.audio,"m9r-frame");
+    this.tap.port.onmessage=({data})=>{
+      if(this.muted||live!==this||this.pendingFrames>=3)return;
+      this.pendingFrames++;
+      this.workers.get("vad")!.postMessage({audio:data},[data.buffer]);
+    };
+    await this.control({mode:this.mode,members:this.members});
+    if(live!==this)return;
+    this.ready=true;
+    this.audio.createMediaStreamSource(stream).connect(this.tap).connect(this.audio.destination);
+    this.chime(260);
+    const levels=new Float32Array(this.meter.fftSize);
+    this.meterTimer=window.setInterval(()=>{
+      this.meter.getFloatTimeDomainData(levels);
+      const speaker=this.room?.activeSpeaker;
+      const amplitudes=Object.fromEntries(this.members.map(m=>[m,m===speaker?rms(levels):0]));
+      voiceTelemetry.dispatchEvent(new CustomEvent("frame",{detail:{callMode:this.mode,activeSpeaker:speaker??null,
+        floorQueue:this.room?.floorQueue??[],speakingState:this.speaking?"user":this.playing.size?"agent":"listening",
+        rms:{...amplitudes,you:this.muted?0:this.micLevel}}}));
+    },50);
+    if(this.room)this.update(this.room);
+  }
+  update(room?:Room){
+    this.room=room;
+    if(!this.ready)return;
+    if(!room){this.close();return;}
+    const turn=room.turn;
+    if(this.speaking||!turn||turn.id===this.last||this.current)return;
+    this.current=this.last=turn.id;
+    this.watch=window.setTimeout(()=>this.close("Voice playback timed out"),90000);
+    const text=spoken(turn.text);
+    if(!text){this.release(turn.id);return;}
+    this.chime(190);
+    this.workers.get("tts")!.postMessage({id:turn.id,text,voice:voiceFor(turn.agent)});
+  }
+  release(id:string){
+    if(this.current!==id)return;
+    clearTimeout(this.watch);
+    this.current=undefined;
+    void this.control({release:id}).catch(()=>this.close("Voice floor disconnected"));
+  }
+  play(pcm:Float32Array){
+    const source=this.audio.createBufferSource();
+    const buffer=this.audio.createBuffer(1,pcm.length,24000);
+    buffer.getChannelData(0).set(pcm);
+    source.buffer=buffer;source.connect(this.bus);
+    this.playing.add(source);
+    source.onended=()=>this.playing.delete(source);
+    this.next=Math.max(this.next,this.audio.currentTime+.008);
+    source.start(this.next);this.next+=buffer.duration;
+  }
+  cut(){
+    clearTimeout(this.watch);clearTimeout(this.timer);
+    this.current=undefined;
+    interruptAudio(()=>this.workers.get("tts")?.postMessage({cancel:true}),ms=>{
+      const t=this.audio.currentTime;
+      this.bus.gain.cancelScheduledValues(t);
+      this.bus.gain.setValueAtTime(1,t).linearRampToValueAtTime(0,t+ms/1000);
+      for(const source of this.playing)source.stop(t+ms/1000);
+      this.playing.clear();
+      this.bus=this.audio.createGain();this.bus.connect(this.meter);
+      this.next=0;
+    });
+  }
+  frame(audio:Float32Array,score:number){
+    this.micLevel=rms(audio);
+    this.frames.push(audio);
+    if(score>.6){
+      if(!this.speaking){
+        this.speaking=true;
+        this.cut();
+        void this.control({user:true}).catch(()=>this.close("Floor unavailable"));
+      }
+      this.version++;clearTimeout(this.timer);this.timer=undefined;this.quiet=0;
+    }else if(!this.speaking){
+      if(this.frames.length>6)this.frames.shift();
+      return;
+    }else this.quiet++;
+    if(this.quiet>=4 && !this.timer && !this.decoding){
+      const pcm=new Float32Array(this.frames.length*512);
+      this.frames.forEach((f,i)=>pcm.set(f,i*512));
+      this.decoding=true;
+      const id=this.version;
+      const bytes=Int16Array.from(pcm,v=>Math.max(-32768,Math.min(32767,v*32767)));
+      void this.invoke("voice_transcribe",new Uint8Array(bytes.buffer) as unknown as Record<string,unknown>).then(value=>{
+        this.decoding=false;
+        if(live!==this || id!==this.version || this.muted || !this.speaking)return;
+        const text=String(value??"").trim();
+        this.timer=window.setTimeout(()=>this.finishSpeech(text),endDelay(text));
+      }).catch(()=>this.close("Local dictation unavailable"));
+    }
+    if(this.frames.length>900)this.close("Voice turn exceeded 28 seconds");
+  }
+  finishSpeech(text:string){
+    this.timer=undefined;this.frames=[];this.speaking=false;this.quiet=0;
+    void this.control({user:false}).then(async()=>{
+      if(text && live===this && !this.muted)await this.send(text,this.members);
+    }).catch(()=>this.close("Could not deliver speech"));
+  }
+  mute(){
+    this.muted=!this.muted;
+    for(const track of this.stream?.getTracks()??[])track.enabled=!this.muted;
+    if(this.muted){this.frames=[];this.version++;if(this.speaking){clearTimeout(this.timer);this.timer=undefined;this.speaking=false;}}
+    void this.control({muted:this.muted}).catch(()=>this.close("Mute failed"));
+  }
+  close(message?:string){
+    if(live!==this)return;
+    live=undefined;this.cut();clearInterval(this.meterTimer);
+    this.tap?.disconnect();
+    this.stream?.getTracks().forEach(t=>t.stop());
+    this.workers.forEach(w=>w.terminate());
+    void this.control({mode:"off"}).catch(()=>{});
+    this.chime(155);
+    window.setTimeout(()=>{void this.audio.close().catch(()=>{});},160);
+    voiceTelemetry.dispatchEvent(new CustomEvent("frame",{detail:{callMode:"off",activeSpeaker:null,floorQueue:[],speakingState:"off",rms:{}}}));
+    this.ended(message);
+  }
+}
+export function startCall(mode:Mode,members:string[],invoke:Invoke,send:Call["send"],ended:Call["ended"]){
+  if(live)return;
+  const call=live=new Call(mode,members,invoke,send,ended);
+  void call.start().catch(e=>call.close(String(e)));
+}
+export function muteCall(){live?.mute();return live?.muted;}

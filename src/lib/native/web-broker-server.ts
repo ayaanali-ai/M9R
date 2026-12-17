@@ -616,7 +616,7 @@ export async function startWebBroker(options: WebBrokerServerOptions): Promise<{
     "/web/shutdown", "/web/provider-delivery", "/web/stage/prime-cursor-owner", "/web/render-access", "/web/mode", "/web/approve", "/web/deny", "/web/revoke", "/web/revoke-all",
     "/web/actions/approve", "/web/actions/deny", "/web/aware/members/invite", "/web/aware/members/remove",
     "/web/aware/disclosures/decision", "/web/protocol",
-    "/web/ui/stop-all", "/web/ui/command", "/web/ui/approve", "/web/ui/deny", "/web/ui/save-note", "/web/ui/model", "/web/ui/work-mode",
+    "/web/ui/voice", "/web/ui/stop-all", "/web/ui/command", "/web/ui/approve", "/web/ui/deny", "/web/ui/save-note", "/web/ui/model", "/web/ui/work-mode",
     "/web/ui/spatial-cursor", "/web/ui/dismiss", "/web/ui/undo", "/web/ui/reconnect", "/web/ui/update-check",
   ]);
   const needsOwner=(method:string,path:string)=>method==="POST" && ownerOnlyPaths.has(path)
@@ -687,6 +687,7 @@ export async function startWebBroker(options: WebBrokerServerOptions): Promise<{
       const body = request.body as Record<string, unknown>;
       const keys = Object.keys(body);
       let message: unknown;
+      if (request.path === "/web/ui/voice") return options.ui.voice(body) ? ownerReply(true,{result:"ok"}) : ownerReply(false,{error:"Invalid or stale voice request"});
       if (request.path === "/web/ui/spatial-cursor") {
         const {id,x,y,start,bounds} = body;
         const owner = typeof id === "string" && options.ui.spatialOwner(id);

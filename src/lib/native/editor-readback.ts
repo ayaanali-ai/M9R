@@ -25,5 +25,11 @@ export async function confirmSubmission(
   const observed = await current();
   if (!unchangedEditor(observed,text,previous)) return observed===text;
   await replace();
-  return await current()===text;
+  for (const delay of [0, 32, 64, 96]) {
+    if (delay) await new Promise(resolve=>setTimeout(resolve,delay));
+    const value=await current();
+    if (value===text) return true;
+    if (!unchangedEditor(value,text,previous)) return false;
+  }
+  return false;
 }

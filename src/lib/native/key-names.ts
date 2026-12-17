@@ -4,6 +4,7 @@
  * dropped by the next (T827/T834: no layer knew "+" or "Plus", so 1067+1323+8835 lost its operators).
  */
 const NAMED_KEYS = [
+  "volume_up", "volume_down", "volume_mute", "media_play_pause", "media_next", "media_prev",
   "Ctrl", "Control", "Alt", "Shift", "Meta", "Win", "Enter", "Return", "Escape", "Esc", "Tab", "Space",
   "Backspace", "Delete", "Insert", "Home", "End", "PageUp", "PageDown", "ArrowUp", "ArrowDown", "ArrowLeft",
   "ArrowRight", "Up", "Down", "Left", "Right", "CapsLock", "PrintScreen", "Multiply", "NumpadMultiply",

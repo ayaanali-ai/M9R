@@ -1589,7 +1589,8 @@ export function createLocalStore(root: string, deps: LocalStoreDeps = {}, integr
 
     /** Read a provider-neutral receipt without claiming or repeating the remote/desktop action. */
     inspectComputerOperation(input: ComputerOperationInput): StageOperationClaim | undefined {
-      const record = readState().computerOperations.find((candidate) => candidate.key === computerOperationKey(input));
+      const key = computerOperationKey(input);
+      const record = readState().computerOperations.find((candidate) => candidate.key === key);
       if (!record) return undefined;
       if (record.fingerprint !== input.fingerprint) return { state: "conflict" };
       return { state: record.state === "running" ? "in_progress" : record.state, updatedAt: record.updatedAt };

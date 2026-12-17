@@ -1,3 +1,4 @@
+import { createVoiceFloor, type VoiceSnapshot } from "./voice-floor";
 import { workspaceAnnotations, type Cue } from "./workspace-annotations";
 import type { CursorEmergence } from "./cursor-notch-spawn";
 import { ownerWorkflowExecution } from "./owner-workflow";
@@ -208,7 +209,7 @@ export interface UiCollaboration {
   overflowCount: number;
   headline: string;
 }
-export interface UiState { type: "ui-state"; agents: UiAgent[]; thread: UiThreadEntry[]; approvals: UiApproval[]; collaboration?: UiCollaboration; models?: ProviderModelUiState; desktopPill?: true; ownerWorkMode?: OwnerWorkMode; annotations?: Cue[]; emergences?: UiCursorEmergence[] }
+export interface UiState { voice?: VoiceSnapshot; type: "ui-state"; agents: UiAgent[]; thread: UiThreadEntry[]; approvals: UiApproval[]; collaboration?: UiCollaboration; models?: ProviderModelUiState; desktopPill?: true; ownerWorkMode?: OwnerWorkMode; annotations?: Cue[]; emergences?: UiCursorEmergence[] }
 
 /** An agent's cursor just left the notch; `offset` is logical pixels right of the notch's centre. */
 export interface UiCursorEmergence { id: string; agent: string; color: string; offset: number }
@@ -646,6 +647,7 @@ export function createWebUiBridge(options: { screen?:()=>number[]; elementRect?:
   }
 
   /** Momentary by nature: a pill that connects later must not replay them. */
+  const floor = createVoiceFloor(()=>changed(true));
   const workspace = workspaceAnnotations(now, changed, redact, options.elementRect, options.screen);
   function recentEmergences() { return emergences = emergences.filter((event) => now() - event.at < 2_000); }
 
@@ -705,7 +707,7 @@ export function createWebUiBridge(options: { screen?:()=>number[]; elementRect?:
     const ownerThread = workflowAnswers.length
       ? [...thread, ...workflowAnswers].sort((left, right) => left.at.localeCompare(right.at)).slice(-THREAD_LIMIT) : thread;
     const annotations = workspace.current();
-    return { type: "ui-state", ...(annotations.length ? { annotations } : {}), agents, thread: ownerThread.map((e) => ({ ...e })), approvals, collaboration, ...(options.ownerWorkMode ? { ownerWorkMode: options.ownerWorkMode() } : {}), ...(models ? { models } : {}), ...(desktopPill ? { desktopPill: true as const } : {}),
+    return { type: "ui-state", voice:floor.snapshot(), ...(annotations.length ? { annotations } : {}), agents, thread: ownerThread.map((e) => ({ ...e })), approvals, collaboration, ...(options.ownerWorkMode ? { ownerWorkMode: options.ownerWorkMode() } : {}), ...(models ? { models } : {}), ...(desktopPill ? { desktopPill: true as const } : {}),
       ...(recentEmergences().length ? { emergences: recentEmergences().map(({ id, agent, color, offset }) => ({ id, agent, color, offset })) } : {}) };
   }
 
@@ -912,10 +914,12 @@ export function createWebUiBridge(options: { screen?:()=>number[]; elementRect?:
             streamed.lastFragment = text;
             streamed.lastAt = now();
             const entry = flushLiveSay(runKey);
+            if(entry) floor.finish(entry,event.runId?runKey:entry.id);
             if (entry && completedTaskId) { entry.completedTaskId = completedTaskId; changed(); }
           } else if (text && (event.runId || !lastOwn || redact(text).trim() !== lastOwn.text.trim())) {
-            push({ kind: "say", agent: event.handle, provider: event.provider, to: "you", text: text.slice(0, SAY_CHARS),
+            const entry=push({ kind: "say", agent: event.handle, provider: event.provider, to: "you", text: text.slice(0, SAY_CHARS),
               ...(completedTaskId ? { completedTaskId } : {}) });
+            floor.finish(entry,event.runId?runKey:entry.id);
           } else changed();
           liveSay.delete(runKey);
         }
@@ -1133,7 +1137,7 @@ export function createWebUiBridge(options: { screen?:()=>number[]; elementRect?:
     if (execution && sessions?.deliverOwnerWorkflow) {
       void sessions.deliverOwnerWorkflow({
         agents: targets,
-        text: composeAgentMessage(message.text, message.context, targets, targets[0]!, known),
+        text: floor.prompt(composeAgentMessage(message.text, message.context, targets, targets[0]!, known),targets),
         requestId, execution,
       }).catch(() => { if (message.requestId) seenCommandIds.delete(message.requestId); system("M9R could not start the shared work."); });
       return;
@@ -1142,7 +1146,7 @@ export function createWebUiBridge(options: { screen?:()=>number[]; elementRect?:
     // signal before the managed owner should create a workflow.
     const broadcastId = !sessions?.deliverOwnerTurn && targets.length > 1 ? requestId : undefined;
     for (const handle of targets) {
-      const text = composeAgentMessage(message.text, message.context, targets, handle, known);
+      const text = floor.prompt(composeAgentMessage(message.text, message.context, targets, handle, known),handle);
       if (sessions?.deliverOwnerTurn) {
         void Promise.resolve(sessions.deliverOwnerTurn({ handle, text, intent, requestId, broadcastId,
           ...(broadcastId ? { broadcastRecipients: targets } : {}), ...(exactSteer ? { expectedTaskId: exactSteer[2]!.toUpperCase() } : {}) })).then((outcome) => {
@@ -1247,6 +1251,7 @@ export function createWebUiBridge(options: { screen?:()=>number[]; elementRect?:
     onSessionEvent,
     handleExtensionMessage,
     /** Every agent handle configured in this room, for m9r_agents (a plain web-* endpoint lookup finds nobody). */
+    voice: (body:Record<string,unknown>)=>floor.command(body,sessions?.handles()??[]),
     roster: (): string[] => sessions?.handles() ?? [],
     /** The socket that subscribed went away. */
     unsubscribe(reply?: (message: UiState) => boolean) {

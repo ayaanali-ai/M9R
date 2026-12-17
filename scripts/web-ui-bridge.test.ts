@@ -500,3 +500,33 @@ test("stop phrasing and task-id cancel are classified correctly, and a steer wit
   await new Promise((resolve) => setImmediate(resolve));
   assert.deepEqual(turns.map((turn) => turn.intent), ["steer"], "the bridge asks for a steer; the owner degrades it to new work when nothing is active (see managed-provider-owner-queue)");
 });
+
+test("huddle serializes finalized replies, rejects stale releases and yields to user",()=>{
+  const {ui}=bridgeWith();
+  assert.ok(ui.voice({mode:"huddle",members:["claude","codex"]}));
+  for(const handle of ["claude","codex","claude"])ui.onSessionEvent({kind:"result",handle,provider:handle,text:"Ready.",isError:false,runId:handle});
+  const first=ui.snapshot().voice!;
+  assert.equal(first.activeSpeaker,"claude");
+  assert.deepEqual(first.floorQueue,["codex"]);
+  assert.equal(ui.voice({release:"stale"}),false);
+  assert.ok(ui.voice({release:first.turn!.id}));
+  assert.equal(ui.snapshot().voice?.activeSpeaker,"codex");
+  assert.ok(ui.voice({user:true}));
+  assert.equal(ui.snapshot().voice?.activeSpeaker,"you");
+  assert.equal(ui.snapshot().voice?.floorQueue.length,0);
+  assert.ok(ui.voice({mode:"off"}));
+  assert.equal(ui.snapshot().voice,undefined);
+});
+test("huddle carries completed speech into the next peer turn without autonomous dispatch",async()=>{
+ const {ui,sessions}=bridgeWith();
+ const turns:string[]=[];
+ sessions.port.deliverOwnerTurn=async input=>{turns.push(input.text);return {ok:true,mode:"started",taskId:"T1"};};
+ ui.voice({mode:"huddle",members:["claude","codex"]});
+ ui.onSessionEvent({kind:"result",handle:"claude",provider:"claude",text:"Green square.",isError:false,runId:"A"});
+ assert.equal(turns.length,0);
+ ui.voice({release:ui.snapshot().voice!.turn!.id});
+ ui.handleExtensionMessage({type:"ui-command",text:"@codex describe that",context:{}});
+ await new Promise(resolve=>setImmediate(resolve));
+ assert.equal(turns.length,1);
+ assert.match(turns[0]!,/Green square/);
+});

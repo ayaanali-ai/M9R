@@ -2268,6 +2268,7 @@ async function driverInputAction(name: string, args: Record<string, unknown>, fa
       seenTabs.delete(observationKey);
       if (tab) seenTabs.set(observationKey, tab);
       while (seenTabs.size > 64) seenTabs.delete(seenTabs.keys().next().value!);
+      const documents = tab ? structure.elements.filter(e=>e.role.toLowerCase()==="document") : [];
       const refs = new Map(elements.map(({ native, mapped }) => [mapped.elementIndex, native.ref]));
       return {
         status: structure.status === "partial" || structure.truncated ? "partial" : "complete",
@@ -2277,6 +2278,9 @@ async function driverInputAction(name: string, args: Record<string, unknown>, fa
         ...(stage.roomWindowId ? { windowRef: stage.roomWindowId } : {}),
         elements: elements.map(({ native, mapped, resolvedLabel, labelSource }) => ({
           ref: native.ref,
+          ...(tab && documents.length && native.runtimeId?.length && native.actions?.setValue &&
+            (native.className==="Chrome_OmniboxView" || native.automationId==="urlbar-input") &&
+            !documents.some(doc=>doc.path.every((v,i)=>native.path[i]===v)) ? {browserAddress:true} : {}),
           ...(native.runtimeId?.length && anchor.processGeneration ? { stableIdentity: createHash("sha256")
             .update(`${nativeControlIdentitySalt}\0${anchor.processGeneration}\0${pid}\0${windowId}\0${JSON.stringify(native.runtimeId)}`).digest("hex") } : {}),
           depth: native.depth, role: native.role, label: resolvedLabel ?? "", labelSource, enabled: native.enabled, focused: native.focused,
@@ -4518,16 +4522,16 @@ async function driverInputAction(name: string, args: Record<string, unknown>, fa
             expectedRole: field.role, expectedLabel: field.label, expectedClassName: field.className, expectedAutomationId: field.automationId,
             ...(field.runtimeId?.length ? { expectedRuntimeId: field.runtimeId } : {}) });
           if (!set.dispatched) throw new DesktopInputNotDispatchedError("The field did not accept the text; neither the text nor Enter was sent.", "background-unavailable");
-          const probe = options.deliveryMode === "owner-preview" && !set.valueConfirmed && set.focused && !options.semanticOnly
+          const probe = options.deliveryMode === "owner-preview" && (!set.valueConfirmed || !set.focused) && !options.semanticOnly
             ? editorReadback(field) : undefined;
-          const confirmed = set.valueConfirmed || (probe && await confirmSubmission(text, field.value,
+          const confirmed = (set.valueConfirmed && set.focused) || (probe && await confirmSubmission(text, field.value,
             () => manager.invokeWindowElement(pid, windowId.toString(), probe), async () => {
               const delay = await typingDelay(deps.stage?.env ?? process.env);
               if (options.signal?.aborted) return;
               await manager.sendKeyCombo(pid, windowId.toString(), ["CTRL", "A"]);
               if (!options.signal?.aborted) await manager.sendText(pid, windowId.toString(), text, delay);
             }));
-          if (!confirmed || set.focused !== true) {
+          if (!confirmed) {
             enterStopped = set.valueConfirmed !== true ? "The field did not confirm the exact text, so Enter was not sent."
               : "The text is in the field, but keyboard focus could not be confirmed there, so Enter was not sent.";
             return;

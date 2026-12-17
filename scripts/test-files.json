@@ -265,6 +265,7 @@
   "mcp-call-overhead.test.ts",
   "multiplayer-coordination-invariants.test.ts",
   "connection-dispatcher.test.ts",
+  "voice.test.ts",
   "web-ui-bridge.test.ts",
   "web-broker-server.test.ts",
   "spatial-render.test.ts",

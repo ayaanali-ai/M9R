@@ -44,6 +44,7 @@ async function fixture() {
   let structureScreenRect: Record<string, number> | undefined;
   let stageWindowFrame: { requested: { x: number; y: number; width: number; height: number }; actual: { x: number; y: number; width: number; height: number }; verified: boolean } | undefined;
   let activeTaskId = "T1";
+  let browserAddress=false;
   let nativeFocus: boolean | undefined;
   let controlRole: string | undefined;
   let controlActions = ["invoke"];
@@ -88,7 +89,7 @@ async function fixture() {
         ...(structureCoverage ? { coverage: structureCoverage } : {}),
         ...(structureScreenRect ? { screenRect: structureScreenRect } : {}),
         ...(desktopWindows ? { scope: "desktop", windows: desktopWindows } : {}),
-        elements: [{ ref: `uia:${++structureReadCount}`, stableIdentity: "a".repeat(64), label: unlabeled ? "" : observedLabel,
+        elements: [{ canReplaceValue: controlActions?.includes('setValue'), browserAddress, ref: `uia:${++structureReadCount}`, stableIdentity: "a".repeat(64), label: unlabeled ? "" : observedLabel,
           role: controlRole ?? (nativeFocus === undefined ? "Button" : "Edit"), focused: nativeFocus,
           enabled: controlEnabled, ...(selectedState === undefined ? {} : { selected: selectedState }), actions: controlActions, rect: { x: 1, y: 2, width: 50, height: 20 } }], fallbackCapture: capture() } };
       if (failure === "before") return { ok: false, error: "Owner pointer is active", dispatchState: "not-dispatched", gateCode: "foreground-lease" };
@@ -113,7 +114,7 @@ async function fixture() {
       recordStageTiming: (_id, event) => { imageDelivery.push(event); return true; },
       resolveWorkIdentity: () => ({ workId: "work-original", planRevision: activeTaskId === "T1" ? 0 : 1 }),
       now: () => new Date(clockMs ?? Date.now()) });
-  return { calls, actionsSent, imageDelivery, holdNextStructureRead: () => { const entered = Promise.withResolvers<void>(); const released = Promise.withResolvers<void>(); heldStructureRead = { entered, released }; return { entered: entered.promise, release: () => released.resolve() }; }, startCalculator: (fromOperand = false, expressionDelay = 1) => { calculatorStep = fromOperand ? -1 : 0; delayedExpressionReads = fromOperand ? expressionDelay : 0; }, setNativeFocus: (value: boolean) => { nativeFocus = value; }, setTask: (taskId: string) => { activeTaskId = taskId; }, setFailure: (value: typeof failure) => { failure = value; }, setUnlabeled: () => { unlabeled = true; }, setObservedLabel: (value: string) => { observedLabel = value; },
+  return { markAddress:()=>{browserAddress=true;}, calls, actionsSent, imageDelivery, holdNextStructureRead: () => { const entered = Promise.withResolvers<void>(); const released = Promise.withResolvers<void>(); heldStructureRead = { entered, released }; return { entered: entered.promise, release: () => released.resolve() }; }, startCalculator: (fromOperand = false, expressionDelay = 1) => { calculatorStep = fromOperand ? -1 : 0; delayedExpressionReads = fromOperand ? expressionDelay : 0; }, setNativeFocus: (value: boolean) => { nativeFocus = value; }, setTask: (taskId: string) => { activeTaskId = taskId; }, setFailure: (value: typeof failure) => { failure = value; }, setUnlabeled: () => { unlabeled = true; }, setObservedLabel: (value: string) => { observedLabel = value; },
     setCompleteStructure: () => { completeStructure = true; },
     showPopup: () => { ownedPopup = true; },
     setOwnerGoal: (goal: string) => { ownerGoal = goal; },
@@ -345,6 +346,7 @@ test("a button click still requires review if the control becomes disabled", asy
     assert.equal(result.result.dispatchStatus, "dispatched");
     assert.equal(result.result.error?.code, "post-action-review-required");
     assert.equal(Reflect.get(result,"recovery")?.reason,"control-changed");
+    assert.equal(Reflect.get(result,"review")?.revision,result.target.revision);
   } finally { f.close(); }
 });
 
@@ -769,4 +771,18 @@ test("local selection proof follows stable identity across rotated refs",async()
     assert.equal(after.result.effectStatus,"verified",JSON.stringify(after.result));
     assert.equal(after.result.error,undefined);
   }finally{f.close();}
+});
+
+test("navigation uses only the identified owner-preview address field",async()=>{
+ for(const address of [false,true]){
+   const f=await fixture();
+   try{
+     if(address)f.markAddress();
+     f.setNativeFocus(true);
+     f.setControlType("Edit",["setValue"]);
+     const {target}=await f.call("m9r_computer_observe",{target:"app-window",appWindowHandle,mode:"owner-preview"});
+     const r=await f.call("m9r_computer_action",{action:{kind:"navigate",url:"https://example.org/",targetId:target.targetId,targetRevision:target.revision,operationId:"url"}});
+     assert.equal(f.calls.some(c=>c.kind==="type_then_enter"),address,JSON.stringify(r.result.error));
+   }finally{f.close();}
+ }
 });

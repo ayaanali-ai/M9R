@@ -154,7 +154,7 @@ function computerUseDeliveryProfile(action: ComputerUseAction): {
  */
 const [observeAction, ...otherActions] = computerUseActionSchema.options;
 const nativeComputerUseActionSchema = z.discriminatedUnion("kind", [observeAction,
-  ...otherActions.filter((option) => option.shape.kind.value !== "navigate" && option.shape.kind.value !== "browser_tab")]);
+  ...otherActions.filter((option) => option.shape.kind.value !== "browser_tab")]);
 export const computerUseActionWireSchema = z.preprocess(normalizeComputerUseActionWire, z.union([
   nativeComputerUseActionSchema,
   z.string().min(2).max(32_768),
@@ -180,7 +180,7 @@ function buildInputSchemas(authField: ComputerUseMcpDeps["authField"]) {
       appWindowHandle: z.string().uuid().optional().describe("Required for app-window. Use the handle returned by m9r_stage_app or an explicit foreground attachment."),
       tab: z.string().min(1).max(40).optional(),
     },
-    action: { ...tokenField, action: computerUseActionWireSchema },
+    action: { ...tokenField, reviewedRevision:z.string().max(128).optional(), action: computerUseActionWireSchema },
     program: {
       ...tokenField,
       code: z.string().min(1).max(64 * 1024),
@@ -208,6 +208,7 @@ interface BrowserElement {
 interface DesktopControl {
   ref: string;
   stageRef?: string;
+  browserAddress?: boolean;
   stableIdentity?: string;
   parentRef?: string;
   depth?: number;
@@ -382,7 +383,7 @@ type ComputerUseObserveArgs = {
   appWindowHandle?: string;
   tab?: string;
 };
-type ComputerUseActionArgs = { token?: unknown; action: ComputerUseAction | string };
+type ComputerUseActionArgs = { reviewedRevision?:string; token?: unknown; action: ComputerUseAction | string };
 
 function identityKey(identity: VerifiedIdentity): string {
   return JSON.stringify([identity.handle, identity.provider, identity.sessionId]);
@@ -929,7 +930,7 @@ export function registerComputerUseTools(server: McpServer, deps: ComputerUseMcp
   // A returned post-action capture is useful evidence, but must not itself
   // authorize another mutation. Require an explicit fresh observe call (or a
   // verified postcondition) before the next action can dispatch.
-  const pendingActionReview = new Set<string>();
+  const pendingActionReview = new Map<string,string | undefined>();
   const consecutiveVerificationFailures = new Map<string, number>();
   const lastContradictingPostcondition = new Map<string, ComputerUsePostcondition>();
   const consecutiveFailureCount = (key: string) => consecutiveVerificationFailures.get(key) ?? 0;
@@ -1287,7 +1288,7 @@ export function registerComputerUseTools(server: McpServer, deps: ComputerUseMcp
       const scroll = recordOf(element.scroll);
       controls.push({
         ref,
-        stageRef: element.ref,
+        stageRef: element.ref, browserAddress: element.browserAddress===true,
         ...(typeof element.stableIdentity === "string" && /^[a-f0-9]{64}$/i.test(element.stableIdentity)
           ? { stableIdentity: element.stableIdentity.toLowerCase() } : {}),
         ...(typeof element.parentRef === "string" && stageRefMap.has(element.parentRef) ? { parentRef: stageRefMap.get(element.parentRef)! } : {}),
@@ -2329,7 +2330,7 @@ export function registerComputerUseTools(server: McpServer, deps: ComputerUseMcp
     }
   });
 
-  async function executeComputerAction({ token, action: actionValue }: ComputerUseActionArgs, timing: ComputerUseTimingRecorder,
+  async function executeComputerAction({ token, action: actionValue, reviewedRevision }: ComputerUseActionArgs, timing: ComputerUseTimingRecorder,
     observationParent: DesktopObservationParent = "action",
     exactButtonEffect?: { expected: string; windowRef: string },
     deadline?: { signal: AbortSignal; expiresAt: number }): Promise<ToolResponse> {
@@ -2342,6 +2343,15 @@ export function registerComputerUseTools(server: McpServer, deps: ComputerUseMcp
       // A short number from the numbered list resolves against the observation it was issued for; an unknown number is a typed stale target.
       const issued = records.get(action.targetId);
       const desktop = issued && issued.identityKey === identityKey(identity) && issued.context.kind === "desktop" ? issued.context : undefined;
+      if (action.kind==="navigate" && desktop?.view==="app") {
+        const fields=[...desktop.controls.values()].filter(c=>c.browserAddress && c.enabled!==false && c.stableIdentity);
+        if(fields.length!==1 || issued?.target.revision!==action.targetRevision || desktop.mode!=="owner-preview")
+          return refusal(action,action.targetId,"browser-address-unavailable","No unique current browser address field in owner preview.","refresh-target");
+        const {url,...rest}=action;
+        try { action=parseComputerUseAction({...rest,kind:"text_then_enter",text:new URL(url).href,
+          locator:{kind:"element",ref:fields[0]!.ref,snapshotId:action.targetRevision}}); }
+        catch {return refusal(action,action.targetId,"invalid-navigation","URL exceeds the bounded address field input contract.");}
+      }
       const resolved = resolveNumberedActionRefs(action, desktop?.numbered, issued?.target.revision,
         (number) => desktop && recallNumber(desktop.numbering, number, desktop.controls.values()));
       if ("unresolved" in resolved) {
@@ -2396,7 +2406,7 @@ export function registerComputerUseTools(server: McpServer, deps: ComputerUseMcp
         "Repeated post-dispatch effect failures exhausted this task attempt's safety retry budget.",
         "refresh-target", "Verify a concrete current-state postcondition before taking another action.");
     }
-    if (pendingActionReview.has(actionReviewKey) && action.kind !== "observe") {
+    if (pendingActionReview.has(actionReviewKey) && action.kind !== "observe" && !(reviewedRevision && reviewedRevision===record.target.revision && reviewedRevision===pendingActionReview.get(actionReviewKey))) {
       return refusal(action, action.targetId, "post-action-review-required",
         "The prior input was dispatched but has not been explicitly reviewed. Observe this target and verify its current state before sending another action.",
         "refresh-target", "No input was sent. Call m9r_computer_observe for this target, inspect the fresh evidence, and then plan one new action.");
@@ -2726,7 +2736,8 @@ export function registerComputerUseTools(server: McpServer, deps: ComputerUseMcp
       const postActionReviewRequired = dispatchStatus !== "not-dispatched" && requiresActionReview
         && !actionReviewSatisfied;
       const ordinaryDispatchRefused = dispatchStatus === "not-dispatched" && requiresActionReview;
-      if (postActionReviewRequired) pendingActionReview.add(actionReviewKey);
+      const inlineReview = postActionReviewRequired && dispatchStatus==="dispatched" && response.ok && !approvalGated && (!action.postcondition || (!isEffectPostcondition(action.postcondition) && postconditionStatus==="verified")) && !stateVerificationMismatch && updated && refreshedContext?.kind==="desktop" && refreshedContext.windowRef===desktopContext.windowRef && updated.observation.controls;
+      if (postActionReviewRequired) pendingActionReview.set(actionReviewKey,inlineReview ? updated?.record.target.revision : undefined);
       else if (dispatchStatus === "dispatched" && actionReviewSatisfied) pendingActionReview.delete(actionReviewKey);
       const postconditionFailed = (isEffectPostcondition(action.postcondition) && effectPostconditionStatus === "mismatch")
         || stateVerificationMismatch;
@@ -2741,7 +2752,7 @@ export function registerComputerUseTools(server: McpServer, deps: ComputerUseMcp
         // A missing read-back must retire the old actionable revision. Keep the
         // operation receipt for reconciliation, but require a new observation.
         removeTarget(action.targetId);
-        pendingActionReview.add(actionReviewKey);
+        pendingActionReview.set(actionReviewKey,undefined);
       }
       if (updated && dispatchStatus !== "not-dispatched") {
         if (action.kind === "text" && action.mode === "replace" && actionControl) updated.record.lastEdited = actionControl;
@@ -2782,7 +2793,7 @@ export function registerComputerUseTools(server: McpServer, deps: ComputerUseMcp
             : postActionReviewRequired
               ? { code: effectPostconditionStatus === "mismatch" ? "postcondition-mismatch" : "post-action-review-required",
                   message: effectPostconditionStatus === "mismatch" ? "The fresh desktop observation did not match the requested postcondition. Replan before any further input."
-                    : "Input was dispatched, but the supplied postcondition did not verify an effect. Inspect the fresh target in a separate observation before sending another action.",
+                    : "Input was dispatched, but the supplied postcondition did not verify an effect. Inspect the inline evidence and follow nextStep before further input.",
                   retry: "refresh-target" as const }
             : action.postcondition && effectStatus !== "verified" && !ordinaryContinuation && !submitContinuation
               ? { code: effectStatus === "mismatch" ? "postcondition-mismatch" : "postcondition-unverified",
@@ -2837,7 +2848,7 @@ export function registerComputerUseTools(server: McpServer, deps: ComputerUseMcp
         : response.nextStep ?? (targetClosed ? "The exact window is verified closed; observe a new target before further input." : dispatchStatus === "unknown"
         ? "Reconcile with the same operation ID; do not send a second input."
         : postActionReviewRequired
-          ? "No further input is allowed on this target until you observe and inspect its current state."
+          ? inlineReview ? "Inspect review.controls and pass reviewedRevision with your next action. Do not repeat this input." : "Observe and inspect this target before further input."
         : systemControl && !action.postcondition ? undefined
         : action.kind === "clipboard" && action.mode === "write" && dispatchStatus === "dispatched" && !updated
           ? "Clipboard text was written. The destination application effect was not verified; observe that app after pasting if needed."
@@ -2845,6 +2856,7 @@ export function registerComputerUseTools(server: McpServer, deps: ComputerUseMcp
           ? updated ? "Inspect the fresh desktop observation before reporting task success; the effect is observed, not verified." : "Reconcile with the same operation ID to obtain a fresh observation."
           : action.postcondition && effectStatus !== "verified" ? "The action was observed, but its requested postcondition was not verified; do not report task completion until the effect is checked." : undefined);
       return toolResponse({ result,
+        ...(postActionReviewRequired && updated ? {review:{revision:updated.record.target.revision,canAcknowledge:Boolean(inlineReview),controls:updated.observation.controls}} : {}),
         ...(resultError ? { recovery: { reason: actionControlContradicted ? "control-changed" : resultError.code,
           dispatchStatus, retry: resultError.retry, revision: updated?.record.target.revision ?? action.targetRevision,
           freshObservation: Boolean(updated), postcondition: postconditionStatus ?? "not-checked" } } : {}),
@@ -2865,7 +2877,7 @@ export function registerComputerUseTools(server: McpServer, deps: ComputerUseMcp
   }
 
   server.registerTool("m9r_computer_action", {
-    description: spatialRoute + " Execute one action against an observed desktop targetId and targetRevision with a stable operationId. Element locators carry ref and snapshotId from the same observation; when the observation is a numbered list, ref is just the short number (for example \"4\"). A bare ref (locator:\"4\") or the list's role as kind (kind:\"edit\") also works, and snapshotId defaults to targetRevision. Fewer round trips: fill a field and press Enter in one action with kind:'text', mode:'replace', submit:true (or text_then_enter), kind:'keys' for up to eight keys or shortcuts in a row (keys:[\"Ctrl+A\",\"Delete\"], never Enter or Space), and m9r_background_buttons for a run of exact named buttons instead of one click per turn. Field names: the action and every locator use kind, not type; modifiers are Control, Alt, Shift, Meta or Win; clipboard takes mode:'read' or mode:'write' plus confirmSharedClipboard:true for its text. Inspect the refreshed observation after an input. A successfully dispatched element click on an ordinary button can proceed from the returned revision when the same button remains enabled. If the result requires post-action review, call m9r_computer_observe and inspect the fresh state before another action. When possible, attach a postcondition so M9R can verify it and stop on mismatch. The extension-backed browser-tab route is retired; use M9R's native app-window tools. Select the action surface from the target's current observation, mode, and advertised capabilities; do not probe overlapping routes. Use this tool for one-off or dynamic actions. A short exact named-button sequence on a compatible already-observed background target may use m9r_background_buttons; a short mixed sequence needing branching/checkpoints may use m9r_computer_program. Neither is mandatory when the target or mode does not fit. A successful action returns the fresh control list and no screenshot when that list is complete. Pass includeScreenshot: true when you must see the effect, such as on a canvas, or need another point click. A refused action may be replanned once only when its receipt proves no dispatch and a compatible alternate capability is independently advertised; never retry an uncertain or dispatched mutation. On editable fields, use an observed element locator with kind:'text' and mode:'replace' instead of click-then-type when supported. A raw drawing surface has no semantic child controls; use a point locator grounded in a visual capture, and for several known points use m9r_stage_action click_points with the same appWindowHandle instead of one click per call. Reuse operationId to reconcile a lost response. Background work never takes global focus. Before text input, verify the field is empty or already contains the expected value; inspect before correcting unexpected content.",
+    description: spatialRoute + " Execute one action against an observed desktop targetId and targetRevision with a stable operationId. Element locators carry ref and snapshotId from the same observation; when the observation is a numbered list, ref is just the short number (for example \"4\"). A bare ref (locator:\"4\") or the list's role as kind (kind:\"edit\") also works, and snapshotId defaults to targetRevision. Fewer round trips: fill a field and press Enter in one action with kind:'text', mode:'replace', submit:true (or text_then_enter), kind:'keys' for up to eight keys or shortcuts in a row (keys:[\"Ctrl+A\",\"Delete\"], never Enter or Space), and m9r_background_buttons for a run of exact named buttons instead of one click per turn. Field names: the action and every locator use kind, not type; modifiers are Control, Alt, Shift, Meta or Win; clipboard takes mode:'read' or mode:'write' plus confirmSharedClipboard:true for its text. Inspect the refreshed observation after an input. A successfully dispatched element click on an ordinary button can proceed from the returned revision when the same button remains enabled. Use navigate with an HTTP(S) url for the active owner-preview browser. For Windows keys use volume_up, volume_down, volume_mute, media_next, media_prev or media_play_pause. Inspect inline review.controls and pass reviewedRevision on the next action, otherwise observe when review is required. When possible, attach a postcondition so M9R can verify it and stop on mismatch. The extension-backed browser-tab route is retired; use M9R's native app-window tools. Select the action surface from the target's current observation, mode, and advertised capabilities; do not probe overlapping routes. Use this tool for one-off or dynamic actions. A short exact named-button sequence on a compatible already-observed background target may use m9r_background_buttons; a short mixed sequence needing branching/checkpoints may use m9r_computer_program. Neither is mandatory when the target or mode does not fit. A successful action returns the fresh control list and no screenshot when that list is complete. Pass includeScreenshot: true when you must see the effect, such as on a canvas, or need another point click. A refused action may be replanned once only when its receipt proves no dispatch and a compatible alternate capability is independently advertised; never retry an uncertain or dispatched mutation. On editable fields, use an observed element locator with kind:'text' and mode:'replace' instead of click-then-type when supported. A raw drawing surface has no semantic child controls; use a point locator grounded in a visual capture, and for several known points use m9r_stage_action click_points with the same appWindowHandle instead of one click per call. Reuse operationId to reconcile a lost response. Background work never takes global focus. Before text input, verify the field is empty or already contains the expected value; inspect before correcting unexpected content.",
     inputSchema: inputSchemas.action, outputSchema: COMPUTER_USE_OUTPUT_SCHEMA,
   }, withComputerUseTelemetry(executeComputerAction, monotonicNow, deps.recordStageTiming, "action", flushStageTiming));
 

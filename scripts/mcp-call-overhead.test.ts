@@ -9,10 +9,10 @@ import { createM9rMcpServer } from "@/lib/native/mcp-server";
 // Section 6-3A: every MCP tool call used to run ensureManagedIdentityCredential -- a BEGIN IMMEDIATE write
 // transaction that re-parses the whole state -- twice (handler + afterTool). Live that cost ~0.3 s per call
 // each while the broker was writing (jointly the ~3 s/call tax). A read-only lookup must serve the hot path.
-async function harness() {
+async function harness(sessionId = "overhead-session-1") {
   const root = mkdtempSync(join(tmpdir(), "m9r-overhead-"));
   const real = createLocalStore(root);
-  const sessionId = "overhead-session-1";
+
   await real.issueIdentity("codex", "codex", sessionId);
   const counts = new Map<string, number>();
   const store = new Proxy(real, { get(target, prop, receiver) {
@@ -58,4 +58,22 @@ test("a revoked managed credential is still refused (a read-only hit never resur
     await h.real.revokeIdentity(h.sessionId);
     await assert.rejects(h.tools.m9r_agents!.handler({}, {}), /could not authorize/);
   } finally { h.done(); }
+});
+
+test("managed web room does not rehydrate credentials in afterTool",async()=>{
+ const h=await harness("web-overhead");
+ try {
+   await h.tools.m9r_agents!.handler({}, {});
+   assert.equal(h.counts.get("identityCredentialForSession"),1);
+ } finally {h.done();}
+});
+test("owner computer replay lookup derives one key regardless of prior action count",async()=>{
+ const h=await harness("m9r-owner-overhead");
+ try {
+   const input={handle:"codex",sessionId:h.sessionId,targetId:"desktop",fingerprint:"a".repeat(64)};
+   for(let i=0;i<12;i++)await h.real.claimComputerOperation({...input,operationId:"action"+i});
+   let reads=0;
+   assert.equal(h.real.inspectComputerOperation({...input,get operationId(){reads++;return "next";}}),undefined);
+   assert.equal(reads,1);
+ } finally {h.done();}
 });

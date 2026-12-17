@@ -8,6 +8,7 @@ const projectRoot = fileURLToPath(new URL(".", import.meta.url));
 export default defineConfig({
   base: "./",
   clearScreen: false,
+  worker: { format: "es" },
   server: { port: 1431, strictPort: true, host: "127.0.0.1" },
   build: {
     target: "chrome110",

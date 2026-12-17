@@ -670,7 +670,8 @@ function withRoot(run: (root: string) => Promise<void>): Promise<void> {
   const root = mkdtempSync(join(fixtureRoot, "m9r-cua-stage-"));
   return run(root).finally(() => {
     nativeStageFixtures.delete(root);
-    rmSync(root, { recursive: true, force: true });
+    // Async cursor diagnostics can finish between directory enumeration and removal.
+    rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 30 });
   });
 }
 
@@ -846,7 +847,7 @@ function stageDependencies(root: string): NonNullable<CuaStageDriverDependencies
         if (!sameIdentity) return { ok: false, dispatchState: "not-dispatched", error: "The native semantic target changed; no semantic input was sent." };
         const caret = element.caret as { x?: unknown; y?: unknown } | undefined;
         if (canRun && input.action === "readValue") return { ok: true, semanticAction: {
-          dispatched: false, read: true, focused: fixture.state?.focusConfirmed === true, value: String(element?.accessibleValue ?? ""), truncated: false,
+          dispatched: false, read: true, focused: element?.focused===true || fixture.state?.focusConfirmed === true, value: String(element?.accessibleValue ?? ""), truncated: false,
           ...(input.includeCaret === true && typeof caret?.x === "number" && typeof caret.y === "number"
             ? { caret: { x: caret.x, y: caret.y } } : {}),
           ...(typeof input.appendedText === "string" && typeof caret?.x === "number" && typeof caret.y === "number"
@@ -3561,8 +3562,8 @@ test("silent editor SetValue falls through to one approved sendText and requires
 test("enterElement confirms delayed exact readback and retries only a focused silent write",async()=>withRoot(async root=>{
   await registerStage(root);
   for(const [value,retries,enters] of [["hello",0,1],["",1,0],["other",0,0]] as const){
-    setNativeFixture(root,{calls:[],responses:{listOwnedPopups:{ok:true,windows:[]}},state:{elementsComplete:true,focusConfirmed:true,valueConfirmed:false,elements:[
-      {role:"Edit",label:"Compose",runtimeId:[55],actions:["set_value","read_value"],value:"",accessibleValue:value,frame:{x:120,y:70,w:100,h:30}},
+    setNativeFixture(root,{calls:[],responses:{listOwnedPopups:{ok:true,windows:[]}},state:{elementsComplete:true,focusConfirmed:false,valueConfirmed:false,elements:[
+      {role:"Edit",focused:true,label:"Compose",runtimeId:[55],actions:["set_value","read_value"],value:"",accessibleValue:value,frame:{x:120,y:70,w:100,h:30}},
     ]}});
     const driver=createCuaStageDriver({stage:stageDependencies(root)});
     const before=await driver.readStructure("stage",undefined,true);

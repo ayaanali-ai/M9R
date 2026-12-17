@@ -4,6 +4,23 @@ Read this at the start of every session; update it before ending every session.
 
 ## Current state
 
+### Dec 17 · Speed and Stage 6A release preparation
+
+- Supersedes the previous provisioning status. Installed pill dependencies and verified 96,255,360 bytes of model weights plus config/tokenizer files twice. The first run failed at scripts/prepare-local-voice.mjs:25 because the remote Silero name differs from the local digest key. Lookup now uses the destination basename.
+- Both TypeScript projects and all three voice unit tests passed after provisioning. Live microphone and speaker latency remain unmeasured. Release target is release-20261217-speed-stage6a. Keep release-20261217-stabilization at 6c48ef9d.
+
+### Dec 17 · T1053 and Stage 6A · dev-tested on main at 6c48ef9d
+
+- No commit, candidate, dependency installation, model provisioning or runtime install. Rollback tag release-20261217-stabilization unchanged.
+- T1053 averaged 1122.8 ms outside broker across ten timed calls. mcp-server.ts:225/719 repeated credential or pending-task reads and local-store.ts:1592 hashed the same key per receipt. The web-room shortcut does not cover T1053's managed owner. No live after measurement. Cold store reads took 82–192 ms.
+- cua-stage-driver.ts:4525 and editor-readback.ts:28 allow delayed exact focus/value confirmation. computer-use-mcp.ts:2346/2859 adds guarded address dispatch and revision-bound inline review. win32.rs:306 adds six extended media keys.
+- Voice floor, controls, mic worklet, worker, Whisper bridge and pinned asset preparer are source-only for live use. Check WASM, WebView2 AEC, VAD, first clause, cutoff and peer handoff on device before release. Cancellation signals TTS and fades output, not provider work. Peer context is delivered on the next addressed turn.
+- Red evidence included 3 vs 1 web credential reads, 12 vs 1 owner replay key reads, missing inline revision and missing Green square peer context. Audio tests simulate inference. Node strip-only rejected parameter properties and asynchronous cursor log creation raced fixture removal. Replaced shorthand and bounded fixture deletion retries.
+- node --import ./scripts/register-alias.mjs --test scripts/mcp-call-overhead.test.ts scripts/computer-execution-loop.test.ts scripts/cua-stage-driver.test.ts scripts/mcp-schema-contract.test.ts passed 190/190.
+- node --import ./scripts/register-alias.mjs --test scripts/voice.test.ts scripts/web-ui-bridge.test.ts scripts/web-broker-server.test.ts passed 68/68. node --import ./scripts/register-alias.mjs --test scripts/owner-work-mode.test.ts passed 6/6. No skips.
+- cargo test --manifest-path native-input-host/Cargo.toml windows_media_keys_are_extended passed 1 with 72 filtered. cargo check --manifest-path native-input-host/Cargo.toml and cargo check --manifest-path overlay/src-tauri/Cargo.toml passed.
+- npx tsc --noEmit -p . and npx tsc --noEmit -p pill passed. npm run lint had 0 errors and 162 warnings. npm run lint:floating-promises had 0 violations. npm run check:native passed 888, failed 0, skipped 0 after the two isolated fixes. git diff --check passed.
+
 - Stabilization Pass 2 (dev-tested) follows uncommitted Pass 1 on c857bbf4. No build, install or commit.
 - cua-stage-driver.ts:4521 now checks focused exact readback and retries a silent approved foreground edit once. computer-use-mcp.ts:2687 matches stable controls across revisions and reports recovery evidence.
 - Before the changes, delayed confirmation withheld Enter, a selection transition remained merely observed, and disabled-target recovery lacked evidence. Targeted tests 187/187 and native 880/880 passed with no skips. Both TypeScript checks and native host cargo check passed. Live editor behavior awaits acceptance.

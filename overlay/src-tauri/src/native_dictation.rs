@@ -57,6 +57,7 @@ const MAX_CAPTURE_SECONDS: usize = 46;
 const STOP_REPLY_TIMEOUT: Duration = Duration::from_secs(60);
 
 enum Command_ {
+    Voice { samples: Vec<f32>, reply: Sender<Result<String, String>> },
     Start { session_id: String, reply: Sender<Result<(), String>> },
     Stop { session_id: String, reply: Sender<Result<String, String>> },
 }
@@ -421,6 +422,9 @@ fn run(app: AppHandle, rx: std::sync::mpsc::Receiver<Command_>) {
                 }
             }
             Err(RecvTimeoutError::Disconnected) => break,
+            Ok(Command_::Voice { samples, reply }) => {
+                let _ = reply.send(transcribe(&mut state, &samples));
+            }
             Ok(Command_::Start { session_id, reply }) => {
                 if capture.is_some() {
                     let _ = reply.send(Err("Windows dictation is already recording or transcribing.".to_string()));
@@ -464,6 +468,14 @@ fn run(app: AppHandle, rx: std::sync::mpsc::Receiver<Command_>) {
     }
 }
 
+pub fn voice(samples: Vec<f32>) -> Result<String,String> {
+    let (reply, receive)=channel();
+    COMMANDS.get().ok_or("Local recognizer unavailable")?.send(Command_::Voice {samples,reply})
+        .map_err(|_| recognizer_stopped())?;
+    receive.recv_timeout(std::time::Duration::from_secs(15)).map_err(|_| "Local recognition timeout".to_string())?
+}
 } // mod enabled
+#[cfg(not(feature = "dictation"))]
+pub fn voice(_: Vec<f32>) -> Result<String,String> { Err("Local dictation unavailable".into()) }
 #[cfg(feature = "dictation")]
-pub use enabled::{init, start, stop};
+pub use enabled::{init, start, stop, voice};

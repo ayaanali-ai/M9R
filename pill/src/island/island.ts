@@ -8,6 +8,7 @@ import {
   type IslandMode, type IslandViewName,
 } from "../core/layout";
 import { Sound } from "../core/sound";
+import { calling } from "../core/live-call";
 import { brief, speak, stopSpeaking } from "../core/voice";
 import { displayName, plainStep } from "../core/humanize";
 import { browserSpeechEnv } from "../core/speech";
@@ -509,7 +510,7 @@ export class Island {
       // Approvals fold into the one main chat as inline cards; open straight into it.
       this.alert("prompt");
       const who = State.tasks.find((t) => t.id === asking?.agent);
-      if (asking && who) {
+      if (asking && who && !calling()) {
         const what = asking.title.trim().replace(/[.!]+$/, "");
         speak(`${displayName(who)} needs your OK${what ? ` to ${what.charAt(0).toLowerCase()}${what.slice(1)}` : ""}.`);
       }
@@ -525,7 +526,7 @@ export class Island {
       Sound.play("approve");
       this.alert("finished");
       const done = State.focusTask;
-      if (done) {
+      if (done && !calling()) {
         const what = plainStep(done, done.task ?? done.steps.at(-1));
         speak(`${displayName(done)} is done. ${brief(what)}.`);
       }

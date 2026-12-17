@@ -900,7 +900,7 @@ test("owner route matrix rejects shared, expired and missing credentials",async(
         assert.equal(pipe?.ok,readable,path);
       }
     }
-    for(const path of ["mode","approve","deny","revoke","revoke-all","actions/approve","actions/deny","protocol","aware/members/invite","aware/members/remove","aware/disclosures/decision","provider-delivery","stage/prime-cursor-owner","render-access","ui/command","ui/stop-all","ui/approve","ui/deny","ui/save-note","ui/model","ui/work-mode","ui/spatial-cursor","ui/dismiss","ui/undo","ui/reconnect","ui/update-check","shutdown"]){
+    for(const path of ["mode","approve","deny","revoke","revoke-all","actions/approve","actions/deny","protocol","aware/members/invite","aware/members/remove","aware/disclosures/decision","provider-delivery","stage/prime-cursor-owner","render-access","ui/voice","ui/command","ui/stop-all","ui/approve","ui/deny","ui/save-note","ui/model","ui/work-mode","ui/spatial-cursor","ui/dismiss","ui/undo","ui/reconnect","ui/update-check","shutdown"]){
       for(const key of [agent,undefined,expired,t.key]){
         const route="/web/"+path;
         const response=await ownerRequest(t.broker.port,key,route,"POST",{});

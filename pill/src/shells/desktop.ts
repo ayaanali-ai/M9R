@@ -1,3 +1,4 @@
+import {syncVoice,disconnectVoice} from "../core/live-call";
 // Desktop shell: the pill running in the Tauri window. State is the engine's feed (read by the Rust side, which already
 // merges feed.json and web-activity.json); owner decisions go to the same commands the current overlay uses. No npm
 // dependency: Tauri's invoke is on the window object.
@@ -91,6 +92,7 @@ export function createDesktopTransport(invoke: Invoke, eventListen: typeof liste
       const transitionDisconnected = () => {
         if (!active || connection === "disconnected") return;
         connection = "disconnected";
+        disconnectVoice();
         lastPillState = "";
         listener({ agents: [], approvals: [], thread: [], connection, connectionOnly: true });
       };
@@ -99,7 +101,9 @@ export function createDesktopTransport(invoke: Invoke, eventListen: typeof liste
         lastPillState = pillState;
         connection = "connected";
         try {
-          const snapshot = fromUiState(JSON.parse(pillState) as UiState);
+          const parsed = JSON.parse(pillState);
+          syncVoice(parsed.voice);
+          const snapshot = fromUiState(parsed as UiState);
           listener({ ...snapshot, connection });
         } catch { transitionDisconnected(); }
       };

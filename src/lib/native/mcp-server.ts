@@ -110,6 +110,7 @@ const runtimeIdentityAtProcessStart = readRuntimeBuildIdentity();
 type ProviderReconciliationResult = { healthy: boolean; detail: string; binding?: ConnectionBinding };
 
 interface ProviderCallMetadata {
+  managed?: { identity: VerifiedIdentity; token: string };
   /** Codex supplies the current conversation thread on each tools/call request. */
   codexThreadId?: string;
   codexThreadIdSupplied: boolean;
@@ -222,7 +223,7 @@ export function createM9rMcpServer(deps: McpServerDeps): McpServer {
     "m9r_stage_prepare", "m9r_stage_app", "m9r_stage_action", "m9r_team_message",
     "m9r_agents", "m9r_task_state", "m9r_task_update", "m9r_claim_work", "m9r_note"]);
   server.afterTool = async (name, args, result) => {
-    if (!conversationBoundaries.has(name) || result.isError) return result;
+    if (!conversationBoundaries.has(name) || result.isError || deps.connectionSessionId?.startsWith('web-')) return result;
     const token = args && typeof args === "object" && "token" in args ? (args as { token?: string }).token : undefined;
     const { identity, token: authToken } = await authenticate(token);
     // Browser rooms have their own admitted-member push transport. Never
@@ -233,7 +234,7 @@ export function createM9rMcpServer(deps: McpServerDeps): McpServer {
     const additions: Array<{ type: "text"; text: string }> = [];
     const pending = pendingTasksFor(identity);
     if (pending.length) {
-      const id = resolveTaskId(identity);
+      const id = resolveTaskId(identity, undefined, pending);
       // Gate on real step membership (the store's claim checks it), not on human_typed origin, which missed folded
       // peer steps. The claim returns only never-offered evidence, so a boundary read never repeats a report.
       if (pending.some((task) => task.id === id && task.ownerWorkflowId)) {
@@ -618,7 +619,11 @@ export function createM9rMcpServer(deps: McpServerDeps): McpServer {
       // Revoked or ambiguous credentials return null from both paths, so the repair path is only for a missing one.
       const managedIdentity = deps.store.identityCredentialForSession(deps.connectionProvider, deps.connectionSessionId)
         ?? await deps.store.ensureManagedIdentityCredential(deps.connectionProvider, deps.connectionSessionId);
-      if (managedIdentity) return managedIdentity.identity;
+      if (managedIdentity) {
+        const request = providerCallContext.getStore();
+        if (request) request.managed = managedIdentity;
+        return managedIdentity.identity;
+      }
       throw new Error("M9R could not authorize this connected agent. No action was sent.");
     }
     // Always try connection-mode resolution fresh when this process has any connection-mode
@@ -686,6 +691,8 @@ export function createM9rMcpServer(deps: McpServerDeps): McpServer {
     // Always resolve the canonical active M9R credential for the identity that
     // was just authenticated. A stale optional credential supplied alongside
     // an already-trusted provider binding must never replace it.
+    const managed = providerCallContext.getStore()?.managed;
+    if (managed?.identity === identity) return managed.token;
     const credential = deps.store.identityCredentialForSession(identity.provider, identity.sessionId);
     if (!credential
       || normalizeHandle(credential.identity.handle) !== normalizeHandle(identity.handle)
@@ -709,7 +716,7 @@ export function createM9rMcpServer(deps: McpServerDeps): McpServer {
   const selectedTaskBySession = new Map<string, string>();
   // Native stage refs use the owner's per-stage, per-surface observation ledger.
   // Structured refs retain their exact observation's explicit revision below.
-  function resolveTaskId(identity: VerifiedIdentity, taskId?: string): string {
+  function resolveTaskId(identity: VerifiedIdentity, taskId?: string, snapshot?: ReturnType<typeof pendingTasksFor>): string {
     const sessionKey = `${identity.handle}\0${identity.sessionId}`;
     if (taskId) {
       const named = deps.store.getTask(taskId);
@@ -725,7 +732,7 @@ export function createM9rMcpServer(deps: McpServerDeps): McpServer {
       return bindMcpTimingTask(successors[0].id);
     }
     // A teammate's note that lands mid-task must never become the task an action belongs to.
-    const pending = pendingTasksFor(identity).filter((task) => !isTeammateNote(task));
+    const pending = (snapshot ?? pendingTasksFor(identity)).filter((task) => !isTeammateNote(task));
     const selected = selectedTaskBySession.get(sessionKey);
     if (selected && pending.some((task) => task.id === selected)) return bindMcpTimingTask(selected);
     selectedTaskBySession.delete(sessionKey);

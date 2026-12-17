@@ -1,3 +1,5 @@
+import {callControls} from "./call-controls";
+import {calling} from "../core/live-call";
 // Message view: one line, your connected providers' logos inside it. Tap logos to choose who gets the message; with none
 // chosen it goes to whoever is centred on the drum. Replies from agents appear above.
 
@@ -562,6 +564,10 @@ export function buildPrompt(actions: ViewActions, onHeightChange: () => void): V
     State.notify();
     onHeightChange();
   };
+  if (speechEnv?.native) {
+    const controls=callControls(()=>recipients().map(t=>t.name),()=>State.tasks.map(t=>t.name),(text,to)=>actions.send(text,to),showNotice);
+    if(controls)line.insertBefore(controls,mic);
+  }
   if (mic && speechEnv) {
     const bars = [...wave.children] as HTMLElement[];
     dictation = createDictation(speechEnv, {
@@ -696,7 +702,7 @@ export function buildPrompt(actions: ViewActions, onHeightChange: () => void): V
       syncFiles();
       modelChip.sync();
       input.disabled = sending;
-      if (mic) mic.disabled = sending;
+      if (mic) mic.disabled = sending || calling();
       send.disabled = sending || !input.value.trim() || !!dictation?.listening;
     },
     activate() { requestAnimationFrame(resizeDraft); },
@@ -708,7 +714,7 @@ export function buildPrompt(actions: ViewActions, onHeightChange: () => void): V
     },
     talk(active) {
       void debugLog(`composer.talk(${active}) dictation=${dictation ? "present" : "null"}`);
-      if (!dictation) return;
+      if (!dictation || calling()) return;
       if (active) void dictation.start(); else dictation.stop();
     },
   };

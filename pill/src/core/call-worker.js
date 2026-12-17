@@ -1,0 +1,57 @@
+// One worker per job. Slow clause synthesis can never queue ahead of VAD.
+import { clauseStream, vadFrame } from "./call-audio";
+const root=new URL("/voice/",self.location.origin).href;
+const kokoro="onnx-community/Kokoro-82M-v1.0-ONNX";
+const localFetch=self.fetch.bind(self);
+self.fetch=(resource,init)=>{
+  let url=new URL(resource.url??resource,root);
+  // kokoro-js resolves voice embeddings against a fixed repository URL.
+  if(url.href.startsWith("https://huggingface.co/"+kokoro+"/resolve/main/voices/"))
+    url=new URL(kokoro+"/voices/"+url.pathname.split("/").pop(),root);
+  if(!url.href.startsWith(root))throw Error("Voice assets must be local");
+  return localFetch(url.href,init);
+};
+let model,ort,job,state,decoder,chain=Promise.resolve();
+const context=new Float32Array(64);
+async function initialize(kind){
+  job=kind;
+  if(kind==="vad"){
+    ort=await import("onnxruntime-web/wasm");
+    ort.env.wasm.numThreads=1;
+    ort.env.wasm.wasmPaths=root;
+    model=await ort.InferenceSession.create(root+"silero.onnx",{executionProviders:["wasm"]});
+    state=new ort.Tensor("float32",new Float32Array(256),[2,1,128]);
+  }else{
+    const {env}=await import("@huggingface/transformers");
+    env.allowRemoteModels=false;
+    env.localModelPath=root;
+    env.backends.onnx.wasm.wasmPaths=root;
+    env.backends.onnx.wasm.numThreads=1;
+    {
+      const {KokoroTTS}=await import("kokoro-js");
+      model=await KokoroTTS.from_pretrained(kokoro,{dtype:"q8",device:"wasm"});
+    }
+  }
+  self.postMessage({ready:true});
+}
+async function handle(msg){
+  if(msg.init)return initialize(msg.init);
+  const {id,audio,text,voice}=msg;
+  if(job==="vad"){
+    const start=performance.now();
+    const score=await vadFrame(audio,async input=>{
+      const out=await model.run({input:new ort.Tensor("float32",input,[1,576]),state,sr:new ort.Tensor("int64",BigInt64Array.of(16000n),[])});
+      state=out.stateN;
+      return out.output.data[0];
+    },context);
+    self.postMessage({score,audio,ms:performance.now()-start},[audio.buffer]);
+  }else{
+    decoder=new AbortController();
+    await clauseStream(model,text,voice,decoder.signal,pcm=>self.postMessage({id,pcm},[pcm.buffer]));
+    self.postMessage({id,done:true});
+  }
+}
+self.onmessage=({data})=>{
+  if(data.cancel){decoder?.abort();return;}
+  chain=chain.then(()=>handle(data)).catch(e=>self.postMessage({error:String(e)}));
+};
