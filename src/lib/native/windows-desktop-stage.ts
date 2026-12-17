@@ -1571,11 +1571,11 @@ export function createWindowsDesktopStageManager(deps: WindowsStageDependencies 
       || !["get", "set", "increase", "decrease", "mute", "unmute", "play_pause", "next", "previous"].includes(request.action)
       || (request.value !== undefined && (!Number.isSafeInteger(request.value) || request.value < 0 || request.value > 100))
       || (request.step !== undefined && (!Number.isSafeInteger(request.step) || request.step < 1 || request.step > 50))) {
-      throw new Error("Invalid system-control request.");
+      throw new DesktopInputNotDispatchedError("Invalid system-control request.");
     }
     const result = await invokeNative({ op: "systemControl", ...request });
     if (!result.ok || !result.result || typeof result.result !== "object" || Array.isArray(result.result)) {
-      throw new Error(result.error ?? "Windows returned no system-control result.");
+      throwNativeInputFailure(result, "Windows returned no system-control result.");
     }
     const value = result.result as Record<string, unknown>;
     if (value.control !== request.control) throw new Error("Windows returned a result for a different system control.");

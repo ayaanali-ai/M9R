@@ -4,6 +4,15 @@ Read this at the start of every session; update it before ending every session.
 
 ## Current state
 
+### Dec 17 · T1054 · release-20261217-t1054-voice-fix from main
+
+- At 22:19:04.623Z windows-desktop-stage.ts:2403 added requestId, rejected by system_controls.rs:313 and category allowlists. windows_stage.rs:249 omitted dispatch certainty and windows-desktop-stage.ts:1578 threw a generic error, bypassing task-desktop-stage.ts:1581 release. Central validation now accepts string requestId and sends typed preflight refusals. Actual dispatch failures remain uncertain.
+- Rust system_control_envelope failed with null dispatchState before the fix. The CUA system control regression received a generic Error. Both now pass. No real media input was sent.
+- call-worker.js:26 disabled remote loading with local loading already off. The offline-only Transformers loader reproduced the exact error before configuration and read the staged weights afterward via a file-backed fetch adapter. The new voice configuration test initially failed for missing configureLocalVoice. call-controls.ts:16 now uses a phone SVG with an accessible Start a call label.
+- node --import ./scripts/register-alias.mjs --test scripts/cua-stage-driver.test.ts scripts/computer-execution-loop.test.ts scripts/voice.test.ts scripts/multiplayer-dispatch-fence.test.ts scripts/task-desktop-stage.test.ts passed 291/291 with zero skips. cargo test --manifest-path native-input-host/Cargo.toml system_control_envelope passed 1, filtered 73.
+- npx tsc --noEmit -p . and npx tsc --noEmit -p pill passed. cargo check --manifest-path native-input-host/Cargo.toml passed with one unused unsafe warning. npm run lint passed with 307 warnings. npm run lint:floating-promises found zero violations in 1036 files. git diff --check passed.
+- Approved for candidate build, installation and publication. Verify on-device media, icon and live synthesis separately from release hash and health checks. Keep release-20261217-speed-stage6a unchanged at 64894134.
+
 ### Dec 17 · Speed and Stage 6A release preparation
 
 - Supersedes the previous provisioning status. Installed pill dependencies and verified 96,255,360 bytes of model weights plus config/tokenizer files twice. The first run failed at scripts/prepare-local-voice.mjs:25 because the remote Silero name differs from the local digest key. Lookup now uses the destination basename.

@@ -1,6 +1,6 @@
 import { tauriInvoke } from "../shells/desktop";
 import { calling, startCall, disconnectVoice, muteCall } from "../core/live-call";
-import { h } from "./dom";
+import { h, svg } from "./dom";
 
 export function callControls(selected:()=>string[],all:()=>string[],send:(text:string,to:string[])=>Promise<unknown>,notice:(text:string,bad:boolean)=>void){
  const host=tauriInvoke();
@@ -13,8 +13,11 @@ export function callControls(selected:()=>string[],all:()=>string[],send:(text:s
    return b;
  };
  const reset=()=>{
-   const open=button("Call",()=>row.replaceChildren(button("Solo call",()=>begin(false)),
+   const open=button("Start a call",()=>row.replaceChildren(button("Solo call",()=>begin(false)),
      button("Group huddle",()=>begin(true)),button("Cancel",reset)));
+   const phone = svg("M6.5 3H4.8A1.8 1.8 0 0 0 3 5c.9 8.4 7.6 15.1 16 16a1.8 1.8 0 0 0 2-1.8v-2.1c0-.8-.5-1.5-1.3-1.7l-3.3-1a1.8 1.8 0 0 0-1.8.5l-1.2 1.2a15 15 0 0 1-5.5-5.5l1.2-1.2a1.8 1.8 0 0 0 .5-1.8l-1-3.3A1.8 1.8 0 0 0 6.5 3Z",16,{stroke:1.8});
+   phone.style.display="block";
+   open.replaceChildren(phone);
    row.replaceChildren(open);
  };
  function begin(group:boolean){

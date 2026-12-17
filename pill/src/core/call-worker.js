@@ -1,6 +1,6 @@
 // One worker per job. Slow clause synthesis can never queue ahead of VAD.
-import { clauseStream, vadFrame } from "./call-audio";
-const root=new URL("/voice/",self.location.origin).href;
+import { clauseStream, configureLocalVoice, vadFrame, voiceAssetRoot } from "./call-audio";
+const root=voiceAssetRoot(self.location.origin);
 const kokoro="onnx-community/Kokoro-82M-v1.0-ONNX";
 const localFetch=self.fetch.bind(self);
 self.fetch=(resource,init)=>{
@@ -23,8 +23,7 @@ async function initialize(kind){
     state=new ort.Tensor("float32",new Float32Array(256),[2,1,128]);
   }else{
     const {env}=await import("@huggingface/transformers");
-    env.allowRemoteModels=false;
-    env.localModelPath=root;
+    configureLocalVoice(env, self.location.origin);
     env.backends.onnx.wasm.wasmPaths=root;
     env.backends.onnx.wasm.numThreads=1;
     {

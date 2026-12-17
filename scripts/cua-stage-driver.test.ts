@@ -3573,3 +3573,20 @@ test("enterElement confirms delayed exact readback and retries only a focused si
     await driver.shutdown();
   }
 }));
+
+test("system control rejects preflight without poisoning subsequent audio and media actions",()=>withRoot(async root=>{
+  const driver=createCuaStageDriver({stage:stageDependencies(root)});
+  const requests = [
+    {control:"output_audio",action:"increase"},{control:"output_audio",action:"decrease"},
+    {control:"output_audio",action:"mute"},{control:"media",action:"play_pause"},
+    {control:"media",action:"next"},{control:"media",action:"previous"},
+  ] as const;
+  setNativeFixture(root,{calls:[],responseSequences:{systemControl:[
+    {ok:false,error:"invalid system-control fields",dispatchState:"not-dispatched"},
+    ...requests.map(r=>({ok:true,result:r.control==="media"?{...r,dispatched:true,effect:"sent"}:{...r,level:20,muted:false}}))
+  ]}});
+  await assert.rejects(driver.systemControl(requests[0]),error=>
+    error instanceof DesktopInputNotDispatchedError && error.dispatchState==="not-dispatched");
+  for(const r of requests)await driver.systemControl(r);
+  assert.deepEqual(nativeFixture(root).calls.slice(1),requests.map(r=>({op:"systemControl",...r})));
+}));

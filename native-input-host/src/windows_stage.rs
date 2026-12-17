@@ -246,7 +246,7 @@ pub fn handle_desktop_stage_request_with_drag_progress(value: &Value, _progress:
         },
         Some("systemControl") => match crate::system_controls::handle(value) {
             Ok(result) => json!({"ok":true,"requestId":request_id,"result":result}),
-            Err(error) => json!({"ok":false,"requestId":request_id,"error":error}),
+            Err(error) => input_dispatch_failure(request_id, error),
         },
         #[cfg(windows)]
         Some("clipboardRead") => match platform::clipboard_read() {

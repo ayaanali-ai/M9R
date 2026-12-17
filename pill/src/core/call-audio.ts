@@ -1,3 +1,15 @@
+export function voiceAssetRoot(origin: string) {
+  return new URL("/voice/", origin).href;
+}
+
+export function configureLocalVoice(env: {
+  allowLocalModels: boolean; allowRemoteModels: boolean; localModelPath: string;
+}, origin: string) {
+  env.allowLocalModels = true;
+  env.allowRemoteModels = false;
+  env.localModelPath = voiceAssetRoot(origin);
+}
+
 export function interruptAudio(cancel:()=>void,flush:(ms:number)=>void){
   cancel();
   flush(40);

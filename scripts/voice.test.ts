@@ -18,3 +18,10 @@ test("Kokoro yields first clause before later audio and honors cancellation",asy
  await clauseStream(tts,"One. Two.","af_heart",controller.signal,pcm=>{played.push(pcm[0]!);controller.abort();});
  assert.deepEqual(played,[1]);
 });
+
+test("voice worker enables only installed models from the pill origin",async()=>{
+  const audio=await import("../pill/src/core/call-audio.ts");
+  const env={allowLocalModels:false,allowRemoteModels:true,localModelPath:"/models/"};
+  audio.configureLocalVoice(env,"http://tauri.localhost");
+  assert.deepEqual(env,{allowLocalModels:true,allowRemoteModels:false,localModelPath:"http://tauri.localhost/voice/"});
+});

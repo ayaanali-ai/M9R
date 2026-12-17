@@ -34,15 +34,37 @@ fn requested_level(action: &str, current: u8, request: &Value) -> Result<u8, &'s
     }
 }
 
-fn unsupported_extra_fields(request: &Value, allowed: &[&str]) -> bool {
-    request
-        .as_object()
-        .is_some_and(|object| object.keys().any(|key| !allowed.contains(&key.as_str())))
+fn validate(request: &Value) -> Result<(), &'static str> {
+    let fields = request.as_object().ok_or("invalid system-control fields")?;
+    if fields.get("requestId").is_some_and(|id| !id.is_string()) {
+        return Err("invalid system-control requestId");
+    }
+    let control = request["control"].as_str().ok_or("system-control category is required")?;
+    let action = request["action"].as_str().ok_or("system-control action is required")?;
+    let optional = match (control, action) {
+        ("media", "play_pause" | "next" | "previous")
+        | ("output_audio" | "microphone", "mute" | "unmute")
+        | ("display_brightness" | "output_audio" | "microphone", "get") => None,
+        ("display_brightness" | "output_audio" | "microphone", "set") => {
+            parse_level(request)?;
+            Some("value")
+        }
+        ("display_brightness" | "output_audio" | "microphone", "increase" | "decrease") => {
+            parse_step(request)?;
+            Some("step")
+        }
+        _ => return Err("unsupported system-control action"),
+    };
+    if fields.keys().any(|k| !matches!(k.as_str(), "requestId" | "op" | "control" | "action")
+        && Some(k.as_str()) != optional) {
+        return Err("invalid system-control fields");
+    }
+    Ok(())
 }
 
 #[cfg(windows)]
 mod windows_impl {
-    use super::{json, requested_level, unsupported_extra_fields, Value};
+    use super::{json, requested_level, Value};
     use std::{
         os::windows::process::CommandExt,
         path::PathBuf,
@@ -223,9 +245,6 @@ mod windows_impl {
     }
 
     fn brightness(action: &str, request: &Value) -> Result<Value, &'static str> {
-        if unsupported_extra_fields(request, &["op", "control", "action", "value", "step"]) {
-            return Err("invalid display-brightness fields");
-        }
         match action {
             "get" => Ok(json!({"control":"display_brightness","level":brightness_read()?})),
             "set" | "increase" | "decrease" => {
@@ -242,9 +261,6 @@ mod windows_impl {
     }
 
     fn audio(control: &str, action: &str, request: &Value) -> Result<Value, &'static str> {
-        if unsupported_extra_fields(request, &["op", "control", "action", "value", "step"]) {
-            return Err("invalid audio-control fields");
-        }
         let capture = control == "microphone";
         with_default_endpoint(capture, |endpoint| match action {
             "get" => Ok(
@@ -267,10 +283,7 @@ mod windows_impl {
         })
     }
 
-    fn media(action: &str, request: &Value) -> Result<Value, &'static str> {
-        if unsupported_extra_fields(request, &["op", "control", "action"]) {
-            return Err("invalid media-control fields");
-        }
+    fn media(action: &str) -> Result<Value, &'static str> {
         let key = match action {
             "play_pause" => 0xB3,
             "next" => 0xB0,
@@ -302,21 +315,35 @@ mod windows_impl {
         match control {
             "display_brightness" => brightness(action, request),
             "output_audio" | "microphone" => audio(control, action, request),
-            "media" => media(action, request),
+            "media" => media(action),
             _ => Err("unsupported system-control category"),
         }
     }
 }
 
-#[cfg(windows)]
-pub fn handle(request: &Value) -> Result<Value, &'static str> {
-    if unsupported_extra_fields(request, &["op", "control", "action", "value", "step"]) {
-        return Err("invalid system-control fields");
-    }
-    windows_impl::handle(request)
+pub fn handle(request: &Value) -> Result<Value, crate::InputDispatchError> {
+    validate(request).map_err(crate::InputDispatchError::not_dispatched)?;
+    #[cfg(windows)]
+    return windows_impl::handle(request).map_err(crate::InputDispatchError::uncertain);
+    #[cfg(not(windows))]
+    Err(crate::InputDispatchError::not_dispatched("Windows system controls are available only on Windows"))
 }
 
-#[cfg(not(windows))]
-pub fn handle(_request: &Value) -> Result<Value, &'static str> {
-    Err("Windows system controls are available only on Windows")
+#[cfg(all(test, windows))]
+#[test]
+fn system_control_envelope() {
+    let mut request = json!({"op":"systemControl","requestId":"req-1","control":"media","action":"next","unexpected":true});
+    let rejected = crate::windows_stage::handle_desktop_stage_request(&request);
+    assert_eq!(rejected["dispatchState"], "not-dispatched");
+    request.as_object_mut().unwrap().remove("unexpected");
+    for (control, actions) in [
+        ("media", ["play_pause", "next", "previous"]),
+        ("output_audio", ["increase", "decrease", "mute"]),
+    ] {
+        for action in actions {
+            request["control"] = json!(control);
+            request["action"] = json!(action);
+            validate(&request).unwrap();
+        }
+    }
 }
