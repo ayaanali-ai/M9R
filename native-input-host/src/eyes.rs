@@ -2,6 +2,53 @@
 mod tests {
     use super::*;
     #[test]
+    fn document_controls_survive_exhausted_toolbar_budget() {
+        let viewport = RECT {
+            left: 0,
+            top: 0,
+            right: 1280,
+            bottom: 800,
+        };
+        for passive in [true, false] {
+            let result = controls_in(viewport, passive, |document, _| {
+                let row = |i, role: &str, y| {
+                    json!({"runtimeId":[42,i],"label":format!("control-{i}"),"role":role,
+                        "depth":i,"enabled":true,"rect":{"x":20,"y":y,"width":32,"height":15}})
+                };
+                let mut rows: Vec<_> = if document {
+                    vec![
+                        row(20, "document", 100),
+                        row(21, "edit", 120),
+                        row(22, "hyperlink", 160),
+                        row(23, "button", 220),
+                        row(24, "button", 900),
+                        row(25, "edit", 250),
+                    ]
+                } else {
+                    (1..20).map(|i| row(i, "button", 10)).collect()
+                };
+                if document {
+                    rows.push(row(1, "button", 10));
+                    rows[5]["valueRedacted"] = json!(true);
+                    rows.extend((30..220).map(|i| row(i, "button", 300)));
+                }
+                Ok(json!({"budgetExceeded":!document,"elements":rows}))
+            });
+            let rows = result.as_array().unwrap();
+            for id in [1, 21, 22, 23] {
+                assert!(
+                    rows.iter().any(|r| r["name"] == format!("control-{id}")),
+                    "missing control {id}"
+                );
+            }
+            assert_eq!(rows.len(), 128);
+            assert_eq!(rows.iter().filter(|r| r["name"] == "control-1").count(), 1);
+            assert!(!rows
+                .iter()
+                .any(|r| r["name"] == "control-24" || r["name"] == "control-25"));
+        }
+    }
+    #[test]
     fn dirty_rect_ignores_pitch_and_repeats() {
         let mut old = Vec::new();
         let mut bgra = [0u8; 24];
@@ -212,34 +259,79 @@ fn dispatch(hwnd: HWND, pid: u32, step: &Step) -> Result<(), String> {
 }
 #[path="eyes_foreground.rs"]
 pub mod foreground;
-fn controls(handle: usize, passive:bool) -> Value {
-    let Ok(tree) = crate::shell_accessibility::window_structure(
-        &json!({"windowId":handle.to_string(),"maxElements":1024,"maxDepth":64,"maxDurationMs":if passive {350} else {90},"passive":passive}),
-    ) else {
-        return Value::Array(vec![]);
-    };
+fn controls(handle: usize, passive: bool) -> Value {
     let mut viewport = RECT::default();
-    if unsafe { windows::Win32::UI::WindowsAndMessaging::GetWindowRect(HWND(handle as _), &mut viewport) }.is_err() {
+    if unsafe { windows::Win32::UI::WindowsAndMessaging::GetWindowRect(HWND(handle as _), &mut viewport) }
+        .is_err()
+    {
         return json!([]);
     }
-    let visible = |r:&Value| {
-        let n = |key:&str| r[key].as_f64().unwrap_or_default();
-        n("x") < viewport.right as f64 && n("y") < viewport.bottom as f64
-            && n("x")+n("width") > viewport.left as f64 && n("y")+n("height") > viewport.top as f64
+    controls_in(viewport, passive, |document, ms| {
+        crate::shell_accessibility::window_structure_from(
+            &json!({"windowId":handle.to_string(),"maxElements":1024,"maxDepth":64,"maxDurationMs":ms,"passive":passive}),
+            document,
+        )
+    })
+}
+fn controls_in(viewport: RECT, passive: bool, scan: impl Fn(bool, u32) -> Result<Value, String>) -> Value {
+    let budget = if passive { 350 } else { 90 };
+    let Ok(tree) = scan(false, budget) else {
+        return json!([]);
     };
-    let mut rows:Vec<_>=tree["elements"].as_array().into_iter().flatten().filter(|e|visible(&e["rect"]) && e["valueRedacted"]!=true && e["enabled"]==true &&
-  (e["focused"]==true || matches!(e["role"].as_str(),Some("button"|"edit"|"document"|"combobox"|"checkbox"|"radiobutton"|"listitem"|"treeitem"|"tabitem"|"hyperlink"|"menuitem"|"menu")) || ["invoke","select","toggle","setValue"].iter().any(|k|e["actions"][*k]==true)))
+    let partial = tree["budgetExceeded"] == true || tree["truncated"] == true;
+    let page = if partial { scan(true, budget).ok() } else { None };
+    let mut seen = std::collections::HashSet::new();
+    let mut output = Vec::new();
+    let mut spare = Vec::new();
+    for (document, tree) in [(false, Some(&tree)), (true, page.as_ref())] {
+        let Some(tree) = tree else { continue };
+        let visible = |r: &Value| {
+            let n = |key: &str| r[key].as_f64().unwrap_or_default();
+            n("x") < viewport.right as f64
+                && n("y") < viewport.bottom as f64
+                && n("x") + n("width") > viewport.left as f64
+                && n("y") + n("height") > viewport.top as f64
+        };
+        let mut rows:Vec<_>=tree["elements"].as_array().into_iter().flatten().filter(|e|visible(&e["rect"]) && e["valueRedacted"]!=true && e["enabled"]==true &&
+  (e["focused"]==true || matches!(e["role"].as_str(),Some("button"|"edit"|"document"|"combo box"|"combobox"|"checkbox"|"radio button"|"list item"|"tree item"|"tab item"|"menu item"|"radiobutton"|"listitem"|"treeitem"|"tabitem"|"hyperlink"|"menuitem"|"menu")) || ["invoke","select","toggle","setValue"].iter().any(|k|e["actions"][*k]==true)))
   .map(|e|{
       let mut row=json!({"name":e["label"].as_str().unwrap_or("").chars().take(60).collect::<String>(),"role":e["role"],"rect":e["rect"],"focus":e["focused"]});
+      let runtime=&e["runtimeId"];
+      let identity=if runtime.as_array().is_some_and(|v|!v.is_empty()) {runtime.to_string()}
+        else {format!("{}:{}:{}:{}",e["automationId"],e["role"],e["label"],e["rect"])};
       if passive {
-        let runtime=&e["runtimeId"];
         row["key"]=if runtime.as_array().is_some_and(|v|!v.is_empty()) {json!(runtime.to_string())}
-            else {json!(format!("{}:{}:{}",e["automationId"],e["role"],e["path"]))};
+            else {json!(format!("{document}:{}:{}:{}",e["automationId"],e["role"],e["path"]))};
       }
-      (e["focused"]!=true, std::cmp::Reverse(e["depth"].as_u64().unwrap_or(0)),row)
+      let priority=match e["role"].as_str(){
+        Some("edit"|"combo box"|"combobox")=>0,
+        Some("hyperlink"|"document")=>1,
+        _=>2,
+      };
+      ((e["focused"]!=true,priority),identity,row)
     }).collect();
-    rows.sort_by_key(|(blurred,depth,_)|(*blurred,*depth));
-    Value::Array(rows.into_iter().take(128).map(|(_,_,row)|row).collect())
+        rows.sort_by_key(|r| r.0);
+        let limit = if !document && page.is_some() { 32 } else { 128 };
+        for (_, key, row) in rows {
+            if output.len() >= 128 {
+                break;
+            }
+            if output.len() >= limit {
+                spare.push((key, row));
+            } else if seen.insert(key) {
+                output.push(row);
+            }
+        }
+    }
+    for (key, row) in spare {
+        if output.len() >= 128 {
+            break;
+        }
+        if seen.insert(key) {
+            output.push(row);
+        }
+    }
+    Value::Array(output)
 }
 fn ms() -> u128 {
     SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_millis()

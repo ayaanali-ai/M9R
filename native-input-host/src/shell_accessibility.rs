@@ -612,6 +612,10 @@ pub(crate) fn focused_runtime_key() -> Option<String> {
 }
 
 pub fn window_structure(value: &Value) -> Result<Value, String> {
+    window_structure_from(value, false)
+}
+
+pub(crate) fn window_structure_from(value: &Value, document: bool) -> Result<Value, String> {
     let handle = value
         .get("windowId")
         .and_then(Value::as_str)
@@ -668,6 +672,10 @@ pub fn window_structure(value: &Value) -> Result<Value, String> {
     let cache_request = build_structure_cache_request(&automation, identity_only).map_err(|e| e.to_string())?;
     let mut root = unsafe { automation.ElementFromHandleBuildCache(hwnd, &cache_request) }
         .map_err(|e| e.to_string())?;
+    if document {
+        root = super::eyes::foreground::visible_document(&automation, &root, &cache_request, max_duration)
+            .map_err(|e|e.to_string())?;
+    }
     let mut path = Vec::new();
     if let Some(requested_root) = value.get("root") {
         path = serde_json::from_value::<Vec<usize>>(requested_root["path"].clone())

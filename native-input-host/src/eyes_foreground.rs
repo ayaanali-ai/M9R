@@ -7,6 +7,29 @@ use std::sync::{
 static RESCAN: AtomicBool = AtomicBool::new(true);
 use windows::Win32::UI::Accessibility::{SetWinEventHook, HWINEVENTHOOK};
 
+// Search inside the verified HWND, letting the provider cross anonymous panes.
+// Only Eyes consumes these relative paths. Stage action paths stay window-rooted.
+pub(crate) fn visible_document(
+    automation: &windows::Win32::UI::Accessibility::IUIAutomation,
+    root: &windows::Win32::UI::Accessibility::IUIAutomationElement,
+    cache: &windows::Win32::UI::Accessibility::IUIAutomationCacheRequest,
+    budget: Option<Duration>,
+) -> windows::core::Result<windows::Win32::UI::Accessibility::IUIAutomationElement> {
+    use windows::core::Interface;
+    use windows::Win32::{System::Variant::VARIANT, UI::Accessibility::*};
+    unsafe {
+        let client: IUIAutomation2 = automation.cast()?;
+        client.SetTransactionTimeout(budget.unwrap_or(Duration::from_millis(350)).as_millis() as u32)?;
+        let kind = automation.CreatePropertyCondition(
+            UIA_ControlTypePropertyId,
+            &VARIANT::from(UIA_DocumentControlTypeId.0),
+        )?;
+        let visible = automation.CreatePropertyCondition(UIA_IsOffscreenPropertyId, &VARIANT::from(false))?;
+        let condition = automation.CreateAndCondition(&kind, &visible)?;
+        root.FindFirstBuildCache(TreeScope_Descendants, &condition, cache)
+    }
+}
+
 static WAKE: OnceLock<mpsc::SyncSender<()>> = OnceLock::new();
 unsafe extern "system" fn event(
     _: HWINEVENTHOOK,
