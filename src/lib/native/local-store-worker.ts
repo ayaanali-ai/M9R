@@ -7,7 +7,10 @@ import type { StageTimingEvent } from "./inbox-core";
 const MAX_PENDING = 256;
 const STARTUP_TIMEOUT_MS = 30_000;
 
-export type WorkerLocalStore = Omit<LocalStore, "close"> & { close(): Promise<void> };
+export type WorkerLocalStore = Omit<LocalStore, "close"> & {
+  close(): Promise<void>;
+  workerStatus(): "ready" | "recovering" | "unavailable" | "closing";
+};
 type Pending = { resolve(value: unknown): void; reject(error: Error): void };
 type Draft = { revision: number; fields: Record<string, unknown>; arrays: Map<string, unknown[]> };
 type Command =
@@ -39,19 +42,66 @@ function applyEdit(draft: Draft, edit: StoreStateEdit): void {
   }
 }
 
-/**
- * Owns one LocalStore writer and serves synchronous reads from a committed
- * in-memory snapshot. The runtime must route all other writers to this owner
- * before using this facade on a shared store root.
- */
+/** Keep the broker's read facade and subscriptions stable across writer failures. */
 export async function createWorkerLocalStore(root: string, options: {
   /** A self-contained CommonJS entry built into the broker bundle. */
   workerSource: string;
   lockWaitMs?: number;
   maxStateBytes?: number;
+  responseTimeoutMs?: number;
 }): Promise<WorkerLocalStore> {
   const workerData: LocalStoreWorkerData = { root, lockWaitMs: options.lockWaitMs ?? 400, maxStateBytes: options.maxStateBytes };
-  const worker = new Worker(options.workerSource, { eval: true, workerData, execArgv: [],
+  let writer: Awaited<ReturnType<typeof openWriter>>;
+  let recovery: Promise<void> | undefined;
+  let closing: Promise<void> | undefined;
+  let retryAfter = 0;
+  const mirror = createLocalStore(root, {}, { readCommitted() {
+    if (writer.failure) { recover(); throw writer.failure; }
+    if (!writer.snapshot) throw new Error("The LocalStore worker is closed.");
+    return writer.snapshot;
+  } });
+  const connect = (floor = 0) => openWriter(options.workerSource, workerData, mirror, recover, floor, options.responseTimeoutMs);
+
+  async function replace() {
+    // No second owner, no resubmission of unacknowledged commands, no stale reads.
+    await writer.exited;
+    if (closing) return;
+    const previous = writer.snapshot!;
+    const next = await connect(previous.revision);
+    if (closing) return next.close();
+    writer = next;
+    mirror.lifecycleEvents.publishCommitted(previous.state.tasks, next.snapshot!.state.tasks);
+    console.error("[store-worker] restored committed revision", next.snapshot!.revision);
+  }
+  function recover() {
+    if (!writer?.failure || closing || recovery || performance.now() < retryAfter) return;
+    recovery = replace().catch((error: unknown) => {
+      // Retry only on later demand. A persistent lock must not cause a respawn loop.
+      retryAfter = performance.now() + 1000;
+      console.error("[store-worker] recovery refused", error instanceof Error ? error.name : "Error");
+    }).finally(() => { recovery = undefined; });
+  }
+  writer = await connect();
+  return new Proxy(mirror as WorkerLocalStore, {
+    get(target, key, receiver) {
+      if (key === "close") return () => closing ??= Promise.all([writer.close(), recovery]).then(() => undefined);
+      if (key === "workerStatus") return () => closing ? "closing" : !writer.failure ? "ready" : recovery ? "recovering" : "unavailable";
+      if (key === "recordStageTiming") return (taskId: string, event: StageTimingEvent) => {
+        if (writer.failure) recover();
+        return writer.recordStageTiming(taskId, event);
+      };
+      if (isStoreWorkerMethod(key)) return (...args: unknown[]) => {
+        if (writer.failure) recover();
+        return writer.send({ type: "run", method: key, args });
+      };
+      return Reflect.get(target, key, receiver);
+    },
+  });
+}
+
+async function openWriter(source: string, workerData: LocalStoreWorkerData, mirror: LocalStore,
+  onFailure: () => void, floor: number, responseTimeoutMs = STARTUP_TIMEOUT_MS) {
+  const worker = new Worker(source, { eval: true, workerData, execArgv: [],
     // Reclaim transaction scratch objects frequently without capping the durable mirror.
     resourceLimits: { maxYoungGenerationSizeMb: 8 },
   });
@@ -62,11 +112,7 @@ export async function createWorkerLocalStore(root: string, options: {
   let committed: CommittedLocalStoreState | undefined;
   let draft: Draft | undefined;
   let failed: Error | undefined;
-  const mirror: LocalStore = createLocalStore(root, {}, { readCommitted: () => {
-    if (failed) throw failed;
-    if (!committed) throw new Error("The LocalStore worker is closed.");
-    return committed;
-  } });
+  let responseTimer: NodeJS.Timeout | undefined;
   let closing: Promise<void> | undefined;
   let closeId: number | undefined;
   let closeAcknowledged = false;
@@ -77,10 +123,13 @@ export async function createWorkerLocalStore(root: string, options: {
     failed = pending.size > 0 && !(reason instanceof LocalStoreWriteUncertainError)
       ? new LocalStoreWriteUncertainError(`LocalStore worker failed. Verify unacknowledged writes before retrying. ${reason.message}`, { cause: reason })
       : reason;
-    committed = undefined;
+    clearTimeout(responseTimer);
     draft = undefined;
     ready.reject(failed);
     for (const request of pending.values()) request.reject(failed);
+    // An idle replacement may itself exit. Only outstanding work warrants
+    // eager recovery, otherwise wait for demand on the stable facade.
+    if (pending.size) onFailure();
     pending.clear();
     void worker.terminate().catch(() => undefined);
   }
@@ -132,11 +181,13 @@ export async function createWorkerLocalStore(root: string, options: {
         draft = undefined;
         if (previous) mirror.lifecycleEvents.publishCommitted(previous.state.tasks, state.tasks);
       } else if (message.type === "ready") {
-        if (!committed || draft) throw new Error("The LocalStore worker marked an incomplete snapshot ready.");
+        if (!committed || draft || committed.revision < floor) throw new Error("The LocalStore worker returned an incomplete or regressed snapshot.");
         ready.resolve();
       } else {
         const request = pending.get(message.id);
-        if (!request) throw new Error("The LocalStore worker sent an unexpected response.");
+        if (!request || pending.keys().next().value !== message.id) throw new Error("The LocalStore worker sent an out-of-order response.");
+        if (pending.size === 1) clearTimeout(responseTimer);
+        else responseTimer?.refresh();
         if (message.type === "result") {
           if (!committed || committed.revision < message.revision) {
             throw new Error("The LocalStore worker acknowledged a write before its committed revision.");
@@ -168,12 +219,10 @@ export async function createWorkerLocalStore(root: string, options: {
     const id = ++nextId;
     if (command.type === "close") closeId = id;
     return new Promise((resolve, reject) => {
-      pending.set(id, { resolve, reject });
       try { worker.postMessage({ ...command, id, sentAt: performance.now() } satisfies StoreWorkerRequest); }
-      catch (error) {
-        pending.delete(id);
-        reject(error);
-      }
+      catch (error) { reject(error); return; }
+      pending.set(id, { resolve, reject });
+      if (pending.size === 1) responseTimer = setTimeout(() => fail(new Error("LocalStore reply timed out.")), responseTimeoutMs).unref();
     });
   }
 
@@ -204,12 +253,6 @@ export async function createWorkerLocalStore(root: string, options: {
     void send({ type: "run", method: "recordStageTiming", args: [taskId, event] }).catch(() => undefined);
     return true;
   };
-  return new Proxy(mirror as WorkerLocalStore, {
-    get(target, key, receiver) {
-      if (key === "close") return close;
-      if (key === "recordStageTiming") return recordStageTiming;
-      if (isStoreWorkerMethod(key)) return (...args: unknown[]) => send({ type: "run", method: key, args });
-      return Reflect.get(target, key, receiver);
-    },
-  });
+  return { send, close, recordStageTiming, exited: exited.promise,
+    get failure() { return failed; }, get snapshot() { return committed; } };
 }

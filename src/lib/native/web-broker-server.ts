@@ -20,6 +20,7 @@ import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import type { VerifiedIdentity } from "./identity-core";
 import type { LocalStore } from "./local-store";
+import type { WorkerLocalStore } from "./local-store-worker";
 import { readManagedWebBrokerIdentity, type RuntimeBuildIdentity } from "./runtime-build-identity";
 import { dirname } from "node:path";
 import { platform } from "node:os";
@@ -166,7 +167,8 @@ export interface WebBrokerServerOptions {
     primeCursorForOwner?(taskId: string): Promise<unknown> };
   /** The owner process applies narrowly scoped MCP mutations after verifying the per-session token. */
   agentMcpStore?: Pick<LocalStore, "verifyIdentity" | "addTask" | "delegationParentFor" | "setCursor" | "getTask" | "setResult" | "setDelivery" | "claimInboxTasks" | "recordTaskResult" | "markResultShown">
-    & Partial<Pick<LocalStore, "broadcastParentFor" | "claimOwnerWorkflowEvidence" | "recordOwnerProviderActivity">>;
+    & Partial<Pick<LocalStore, "broadcastParentFor" | "claimOwnerWorkflowEvidence" | "recordOwnerProviderActivity">>
+    & Partial<Pick<WorkerLocalStore, "workerStatus">>;
   /** Production owner broker has a native desktop route; no extension handshake is required. */
   nativeDesktopRoute?: boolean;
   key: string;
@@ -980,6 +982,7 @@ export async function startWebBroker(options: WebBrokerServerOptions): Promise<{
         ok: true,
         broker: "alive",
         desktopStage: "not-probed",
+        storeWorker: options.agentMcpStore?.workerStatus?.(),
         ...(options.mutationFence && { mutations: options.mutationFence.health() }),
         buildId: healthIdentity.status === "verified" ? healthIdentity.buildId ?? null : null,
         runtimeIdentity: healthIdentity,

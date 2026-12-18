@@ -3,7 +3,10 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
+import { setTimeout as delay } from "node:timers/promises";
 import test from "node:test";
+import { createMultiplayerDispatchFence, desktopWindowMutationTarget } from "@/lib/native/multiplayer-dispatch-fence";
+import { startWebBroker } from "@/lib/native/web-broker-server";
 import { createLocalStore, LocalStateCapacityError } from "@/lib/native/local-store";
 import { isSqliteBusy } from "@/lib/native/local-store-sqlite";
 import { createWorkerLocalStore } from "@/lib/native/local-store-worker";
@@ -217,6 +220,116 @@ test("a worker exit after SQLite commit but before its reply refuses unacknowled
     await store.close();
     rmSync(root, { recursive: true, force: true });
   }
+});
+
+// Keep the real bundled worker and SQLite. Interrupt only the outbound message at the fault boundary.
+function interrupted(root: string, fault: "claim" | "snapshot" | "stall" | "idle") {
+  return `{
+    const fs = require("node:fs"), port = require("node:worker_threads").parentPort;
+    const starts = ${JSON.stringify(join(root, "starts"))}, mode = ${JSON.stringify(fault)};
+    fs.appendFileSync(starts, "x");
+    const boot = fs.statSync(starts).size;
+    if (mode === "snapshot" && boot === 2) process.exit(24);
+    const send = port.postMessage.bind(port);
+    let ready = false;
+    port.postMessage = message => {
+      if (boot === 1 && ready) {
+        if (mode === "snapshot" && message.type === "state-chunk") process.exit(23);
+        if (message.type === "result" && (mode === "claim" ? message.value?.record?.operationId === "lost" : message.id === 1)) {
+          if (mode === "stall") return;
+          process.exit(23);
+        }
+      }
+      if (message.type === "ready") ready = true;
+      send(message);
+      if (mode === "idle" && boot === 2 && message.type === "ready") process.exit(25);
+    };
+  }` + workerSource;
+}
+
+async function waitForSnapshot(store: Awaited<ReturnType<typeof createWorkerLocalStore>>) {
+  const deadline = Date.now() + 6000;
+  for (;;) {
+    try { return store.snapshot(); }
+    catch (error) { if (Date.now() > deadline) throw error; }
+    await delay(25);
+  }
+}
+
+test("lost claim reply recovers one broker writer and keeps the same fence closed to replay", async () => {
+  const root = mkdtempSync(join(tmpdir(), "m9r-claim-recover-"));
+  const store = await createWorkerLocalStore(root, { workerSource: interrupted(root,"claim") });
+  const fence = createMultiplayerDispatchFence({ store, recoverDesktop:true });
+  const target = desktopWindowMutationTarget({pid:321, windowId:"123"});
+  const input = { agent:"codex", provider:"codex", sessionId:"c", operationId:"lost", target };
+  let broker: Awaited<ReturnType<typeof startWebBroker>> | undefined;
+  try {
+    broker = await startWebBroker({ key:"a".repeat(64), port:0, agentMcpStore:store, mutationFence:fence });
+    const other = await fence.begin({agent:"claude",provider:"claude",sessionId:"a",operationId:"peer",
+      target:desktopWindowMutationTarget({pid:654,windowId:"456"})});
+    assert.ok(other.ok && !other.duplicate);
+    const lost = await fence.begin(input);
+    assert.ok(!lost.ok && lost.code === "receipt-store-unavailable");
+    assert.throws(() => store.snapshot(), LocalStoreWriteUncertainError);
+    await Promise.all(Array.from({length:8}, () => waitForSnapshot(store)));
+    assert.equal(readFileSync(join(root,"starts"),"utf8"),"xx");
+    assert.equal(store.listMutationReceipts().length,2);
+    const health = await (await fetch(`http://127.0.0.1:${broker.port}/health`)).json();
+    assert.equal(health.storeWorker,"ready");
+    assert.equal(health.mutations.unresolved,1);
+    assert.equal(health.mutations.inFlight,1);
+    assert.equal((await other.transaction.commit({status:"applied"})).durable,true);
+    const blocked = await fence.begin({...input,operationId:"next"});
+    assert.ok(!blocked.ok && blocked.code === "surface-unresolved");
+    await fence.observeSurface(target.surfaceId);
+    const replay = await fence.begin(input);
+    assert.ok(!replay.ok && replay.code === "already-terminal");
+    const next = await fence.begin({...input,operationId:"next"});
+    assert.ok(next.ok && !next.duplicate);
+    await next.transaction.release("fixture");
+  } finally { await broker?.close(); await store.close(); rmSync(root,{recursive:true,force:true}); }
+});
+
+test("an idle replacement exit cannot start a respawn loop or latch the store", async () => {
+  const root = mkdtempSync(join(tmpdir(), "m9r-idle-exit-"));
+  const store = await createWorkerLocalStore(root, {workerSource:interrupted(root,"idle")});
+  try {
+    await assert.rejects(store.addTask(taskInput), LocalStoreWriteUncertainError);
+    const deadline = Date.now() + 4000;
+    while (store.workerStatus() !== "unavailable" && Date.now() < deadline) await delay(25);
+    assert.equal(readFileSync(join(root,"starts"),"utf8"),"xx","no third boot without demand");
+    assert.equal((await waitForSnapshot(store)).tasks.length,1);
+  } finally { await store.close(); rmSync(root,{recursive:true,force:true}); }
+});
+
+test("lost snapshot survives a failed first recovery, preserves subscribers and never resends writes", async () => {
+  const root = mkdtempSync(join(tmpdir(), "m9r-snapshot-recover-"));
+  const store = await createWorkerLocalStore(root, {workerSource:interrupted(root,"snapshot")});
+  const events: string[] = [];
+  try {
+    store.lifecycleEvents.subscribe({ committed(batch) { events.push(...batch.events.map(e=>e.kind)); } });
+    const pause = store.pauseTask;
+    await assert.rejects(store.addTask(taskInput), LocalStoreWriteUncertainError);
+    const {tasks} = await waitForSnapshot(store);
+    assert.equal(tasks.length,1);
+    assert.equal(readFileSync(join(root,"starts"),"utf8"),"xxx");
+    await pause(tasks[0].id);
+    assert.equal(store.getTask(tasks[0].id)?.receipt?.state,"paused");
+    assert.deepEqual(events,["task-created","task-started","task-ended"]);
+  } finally { await store.close(); rmSync(root,{recursive:true,force:true}); }
+});
+
+test("a stalled reply expires as uncertain without blocking future work", {timeout:10000}, async () => {
+  const root = mkdtempSync(join(tmpdir(), "m9r-stall-recover-"));
+  const store = await createWorkerLocalStore(root, {workerSource:interrupted(root,"stall"), responseTimeoutMs:800});
+  try {
+    const guard = AbortSignal.timeout(4000);
+    await assert.rejects(Promise.race([store.noteEvent("task.created","once"),new Promise((_,reject) =>
+      guard.addEventListener("abort",() => reject(Error("pending request never settled"))))]), LocalStoreWriteUncertainError);
+    assert.equal((await waitForSnapshot(store)).events.length,1);
+    await store.noteEvent("task.created","after");
+    assert.deepEqual(store.snapshot().events.map(e=>e.text),["once","after"]);
+  } finally { await store.close(); rmSync(root,{recursive:true,force:true}); }
 });
 
 test("worker resyncs after external SQLite commits and accepts Pause without losing either writer", async () => {

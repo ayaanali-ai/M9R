@@ -4,6 +4,9 @@ Read this at the start of every session; update it before ending every session.
 
 ## Current state
 
+### Phase 01B recovery (dev-tested) · [temporary build order](BUILD_ORDER.md)
+- Read and update the 00–14 tracker each session until final acceptance. The broker now recovers from writer failure without replaying uncertain actions. [Checks](.workcache/phase01b-report.md) passed, including 3,885 tests. Approved for release as release-20261217-phase01b. Check installed identity and recovery before 02. Rollback e0da95b1.
+
 ### Dec 17 · Phase 00 + 01A · dev-tested on main at fc388540
 
 - T1072/T1073. HEAD local-store-worker-entry.ts:170 confused another connection's commit with the current command. The historical SQLite exception was lost. Track COMMIT in command context, exclude timing flushes, preserve cause and log redacted failure/slow phases. In multiplayer-dispatch-fence.ts:529,651 the 2eec9acc guard latched one exception globally. Keep atomic reservations, restore startup epochs on retry, inspect exact receipts, and require observation on affected scopes. Failed persistence and failed removal no longer report success.
