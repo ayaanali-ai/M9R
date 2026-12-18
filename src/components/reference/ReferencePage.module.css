@@ -80,3 +80,4 @@
 
 @media(max-width:900px){.content{grid-template-columns:1fr;margin-top:48px;gap:28px}.body .heading{font-size:42px;line-height:44px}.steps{grid-template-columns:1fr}}
 @media(max-width:639px){.content{margin-top:36px}.body .heading{font-size:36px;line-height:38px}.faq summary{font-size:26px;line-height:31px;padding:16px 0}.command{grid-template-columns:1fr;padding:12px}.command code{font-size:16px;line-height:24px}.command .copy{justify-self:start}.pre{font-size:16px;line-height:25px;padding:12px}.body>p.small{font-size:17px;line-height:24px}}
+.archiveArt{display:block;width:clamp(64px,8vw,108px);height:70px;object-fit:cover;margin:0 auto 26px;border:5px solid #fffcf3;box-shadow:1px 4px 9px #39373132;transform:rotate(-7deg);transition:transform .2s}.archiveArt:hover{transform:rotate(0deg)}.panel:focus-within{outline:2px solid #859eae;outline-offset:4px}@media(prefers-reduced-motion:reduce){.archiveArt{transition:none}}

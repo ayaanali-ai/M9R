@@ -35,3 +35,4 @@
 @media(max-width:1023px){.intro h1{font-size:80px;line-height:75px}}
 @media(max-width:639px){.main{padding:132px 16px 90px}.intro h1{font-size:49px;line-height:44px}.intro p{font-size:26px;line-height:34px}.toggleRow{flex-direction:column;gap:10px;margin:40px 0 28px;font-size:19px}.planName{font-size:42px;line-height:44px}.amount{font-size:60px}.note{font-size:17px;line-height:24px}}
 @media(prefers-reduced-motion:reduce){.intro h1,.intro p{animation:none}}
+.single{grid-column:1/-1;max-width:520px;width:100%;margin:auto}.single .planName{min-height:0}.single .planBody{color:#25241f}

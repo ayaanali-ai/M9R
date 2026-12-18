@@ -1,0 +1,218 @@
+.stage {
+  position: relative;
+  height: 36svh;
+  min-height: 190px;
+  max-height: 300px;
+  overflow: visible;
+  background: #fff;
+}
+
+.field {
+  position: relative;
+  width: min(100%, 1500px);
+  height: 100%;
+  margin: 0 auto;
+}
+
+.folder {
+  position: absolute;
+  z-index: var(--folder-order);
+  left: var(--folder-x);
+  top: var(--folder-y);
+  width: clamp(112px, 14vw, 178px);
+  aspect-ratio: 340 / 272;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  transform: translateX(-50%) rotate(var(--folder-rotation));
+  cursor: pointer;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.folder:focus-visible {
+  z-index: 30;
+  outline: 3px solid #111;
+  outline-offset: 4px;
+  border-radius: 18px;
+}
+
+.folder[data-open] {
+  z-index: 40;
+}
+
+.folderGraphic {
+  position: absolute;
+  inset: 0;
+  display: block;
+  filter: drop-shadow(0 9px 13px rgba(44, 89, 151, .16));
+  transform: translateY(0);
+  transition: transform .3s cubic-bezier(.2,.8,.2,1), filter .3s ease;
+}
+
+.back {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  overflow: visible;
+}
+
+.back path {
+  fill: #b9d9ff;
+  fill-opacity: .82;
+  stroke: rgba(91, 143, 207, .68);
+  stroke-width: 1.5;
+}
+
+.sheets {
+  position: absolute;
+  inset: 13% 8% 18%;
+  z-index: 2;
+  display: block;
+  pointer-events: none;
+}
+
+.sheet {
+  position: absolute;
+  left: 10%;
+  top: 13%;
+  width: 80%;
+  height: 82%;
+  overflow: hidden;
+  border: 1px solid rgba(14, 54, 137, .14);
+  border-radius: 10px 10px 5px 5px;
+  background: linear-gradient(180deg, rgba(255,255,255,.78) 0%, rgba(235,244,255,.66) 100%);
+  box-shadow: 0 4px 11px rgba(62, 104, 163, .1), inset 0 1px 0 rgba(255,255,255,.86);
+  backdrop-filter: blur(7px) saturate(1.2);
+  transform-origin: 50% 100%;
+  transform: translateY(calc(22px + var(--sheet) * -8px)) rotate(calc((var(--sheet) - 1) * 2deg));
+  transition: transform .38s cubic-bezier(.2,.8,.2,1), box-shadow .35s ease;
+}
+
+.sheet:nth-child(2) { z-index: 2; }
+.sheet:nth-child(3) { z-index: 3; }
+
+.paperMarks {
+  position: absolute;
+  inset: 17% 13% auto;
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+  opacity: .36;
+}
+
+.paperMarks i {
+  display: block;
+  width: 78%;
+  height: 4px;
+  border-radius: 4px;
+  background: #c6d7f5;
+}
+
+.paperMarks i:nth-child(2) { width: 91%; }
+.paperMarks i:nth-child(3) { width: 56%; }
+
+.front {
+  position: absolute;
+  z-index: 5;
+  left: 0;
+  top: 27.2%;
+  width: 100%;
+  height: 72.8%;
+  overflow: visible;
+  transform-origin: 50% 100%;
+  transition: transform .42s cubic-bezier(.2,.8,.2,1), filter .35s ease;
+}
+
+.front path {
+  fill: rgba(159, 202, 255, .74);
+  stroke: rgba(83, 137, 204, .7);
+  stroke-width: 1.6;
+}
+
+.highlight {
+  position: absolute;
+  z-index: 6;
+  inset: 31% 4% 4%;
+  border-radius: 10px 12px 16px 16px;
+  pointer-events: none;
+  background: linear-gradient(145deg, rgba(255,255,255,.54), rgba(255,255,255,.08) 46%, rgba(81,137,204,.12));
+  border: 1px solid rgba(255,255,255,.34);
+  box-shadow: inset 0 1px 0 rgba(255,255,255,.45);
+  mix-blend-mode: normal;
+}
+
+.folder[data-open] .folderGraphic {
+  filter: drop-shadow(0 22px 20px rgba(6, 28, 80, .22));
+}
+
+.folder[data-open] .sheet:nth-child(1) {
+  transform: translate(-18px, -64px) rotate(-8deg);
+  box-shadow: 0 13px 24px rgba(14, 45, 112, .2);
+}
+
+.folder[data-open] .sheet:nth-child(2) {
+  transform: translate(0, -82px) rotate(1deg);
+  box-shadow: 0 13px 24px rgba(14, 45, 112, .2);
+}
+
+.folder[data-open] .sheet:nth-child(3) {
+  transform: translate(18px, -60px) rotate(8deg);
+  box-shadow: 0 13px 24px rgba(14, 45, 112, .2);
+}
+
+.folder[data-open] .front {
+  transform: perspective(760px) rotateX(-22deg);
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .folder:hover:not([data-open]) .folderGraphic {
+    transform: translateY(-5px);
+    filter: drop-shadow(0 20px 18px rgba(6, 28, 80, .22));
+  }
+
+  .folder:hover:not([data-open]) .sheet {
+    transform: translateY(calc(6px + var(--sheet) * -8px)) rotate(calc((var(--sheet) - 1) * 2deg));
+  }
+}
+
+.srOnly {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
+}
+
+@media (max-width: 680px) {
+  .stage {
+    height: 38svh;
+    min-height: 220px;
+    overflow: visible;
+  }
+
+  .field {
+    width: 100%;
+    height: 100%;
+  }
+
+  .folder {
+    width: clamp(70px, 20vw, 92px);
+  }
+
+  .folder:nth-of-type(1) { --folder-x: 12%; --folder-y: 24px; }
+  .folder:nth-of-type(2) { --folder-x: 37%; --folder-y: 2px; }
+  .folder:nth-of-type(3) { --folder-x: 62%; --folder-y: 38px; }
+  .folder:nth-of-type(4) { --folder-x: 87%; --folder-y: 12px; }
+  .folder:nth-of-type(5) { --folder-x: 24%; --folder-y: 136px; }
+  .folder:nth-of-type(6) { --folder-x: 50%; --folder-y: 154px; }
+  .folder:nth-of-type(7) { --folder-x: 76%; --folder-y: 130px; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .folderGraphic, .sheet, .front { transition: none; }
+}
