@@ -112,6 +112,30 @@ export interface SqliteStateEngine extends SqliteStateReader {
   transactAsync<T>(fn: SqliteWrite<T>): Promise<T>;
 }
 
+// Receipt writers replace changed rows. Shared frozen rows cost no JSON work under BEGIN IMMEDIATE.
+export function receiptDelta(before: readonly { key: string }[], after: readonly { key: string }[], partitioned: boolean) {
+  const remaining = new Map(before.map(row => [row.key, row]));
+  if (!partitioned && (remaining.size !== before.length || before.some(row => typeof row.key !== "string" || !row.key))) {
+    throw new Error("M9R local state has duplicate or missing mutation receipt keys. The original state was preserved.");
+  }
+  const receiptRows = new Map<string, string | null>();
+  let byteDelta = Math.max(0, after.length - 1) - Math.max(0, before.length - 1); // array commas
+  for (const row of after) {
+    const prior = remaining.get(row.key);
+    remaining.delete(row.key);
+    if (partitioned && prior === row) continue;
+    const value = JSON.stringify(row);
+    const old = partitioned && prior ? JSON.stringify(prior) : "";
+    if (value !== old) receiptRows.set(row.key, value);
+    byteDelta += Buffer.byteLength(value) - Buffer.byteLength(old);
+  }
+  if (partitioned) for (const [key, row] of remaining) {
+    receiptRows.set(key, null);
+    byteDelta -= Buffer.byteLength(JSON.stringify(row));
+  }
+  return { receiptRows, byteDelta };
+}
+
 type SqliteLayout = { receipts: boolean; timing: boolean; events: boolean };
 type SqliteWrite<T> = (revision: number, readStored: () => StoredState | null, layout: SqliteLayout) => {
   nextRaw?: string;

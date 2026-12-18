@@ -354,3 +354,54 @@ test("worker resyncs after external SQLite commits and accepts Pause without los
     } finally { await cli.close(); }
   } finally { await store.close(); rmSync(root,{recursive:true,force:true}); }
 });
+
+test("receipt replay retains the durable revision and never rewrites detached history", async () => {
+  const root = mkdtempSync(join(tmpdir(), "m9r-replay-"));
+  const store = await createWorkerLocalStore(root, { workerSource });
+  const db = new DatabaseSync(join(root, "state.db"));
+  try {
+    const { task } = await store.addTask(taskInput);
+    await store.noteEvent("task.created", "preserve history", task.id);
+    db.exec("CREATE TABLE writes(n); CREATE TRIGGER history_write AFTER UPDATE OF value ON event_history BEGIN INSERT INTO writes VALUES(1); END");
+    const input = { handle:"codex", sessionId:"s", targetId:"desktop", taskId:task.id, operationId:"op", fingerprint:"a".repeat(64) };
+    const other = { ...input, fingerprint:"b".repeat(64) };
+    const start = Number(store.revision());
+    await store.claimStageOperation(input);
+    await store.claimComputerOperation(input);
+    assert.equal((await store.claimStageOperation(input)).state, "in_progress");
+    assert.equal((await store.claimComputerOperation(other)).state, "conflict");
+    assert.equal(await store.releaseStageOperation(other), false);
+    assert.equal(await store.releaseComputerOperation(other), false);
+    for (let i = 0; i < 2; i++) {
+      assert.equal(await store.settleStageOperation({ ...input, state:"applied" }), true);
+      assert.equal(await store.settleComputerOperation({ ...input, state:"uncertain" }), true);
+    }
+    assert.deepEqual([db.prepare("SELECT rev FROM meta").get()?.rev, store.revision(),
+      db.prepare("SELECT count(*) AS n FROM writes").get()?.n], [start + 4, start + 4, 0]);
+    assert.equal(store.inspectComputerOperation(input)?.state, "uncertain");
+    assert.equal(store.inspectStageOperation(input)?.state, "applied");
+  } finally { db.close(); await store.close(); rmSync(root, { recursive:true, force:true }); }
+});
+
+test("partitioned mutation writes serialize only changed receipt rows", async () => {
+  const root = mkdtempSync(join(tmpdir(), "m9r-receipt-delta-"));
+  const probe = `{
+    const stringify = JSON.stringify;
+    JSON.stringify = function(value, ...args) {
+      if (value?.operationId === "retained" && value?.key && require("node:fs").existsSync(${JSON.stringify(join(root, "armed"))}))
+        throw Error("serialized untouched receipt");
+      return stringify(value, ...args);
+    };
+  }`;
+  const store = await createWorkerLocalStore(root, { workerSource: probe + workerSource });
+  try {
+    const input = { runId:"owner", branchId:"b", agentId:"codex", handle:"codex", provider:"codex",
+      surfaceId:"desktop", targetKey:"desktop|physical", surfaceRevision:0, operationId:"next" };
+    await store.recordMutationReceipt({ ...input, operationId:"retained", status:"committed" });
+    writeFileSync(join(root, "armed"), "");
+    await store.claimMutationReceipt(input);
+    await store.recordMutationReceipt({ ...input, status:"uncertain", detail:"確認" });
+    assert.equal(await store.reconcileMutationSurface(input.surfaceId, 1), 1);
+    assert.deepEqual(store.listMutationReceipts().map(r => r.status), ["committed", "reconciled"]);
+  } finally { await store.close(); rmSync(root, { recursive:true, force:true }); }
+});

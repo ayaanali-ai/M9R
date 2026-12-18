@@ -20,7 +20,7 @@ import { issueIdentity, verifyToken, type IdentityToken, type VerifiedIdentity }
 import { CONNECTION_CLAIM_TTL_MS, MAX_CONNECTION_RECORDS, PROVIDER_SESSION_RECOVERY_TTL_MS, PROVIDER_TURN_TTL_MS, newConnectionId, sameConnectionCwd, sameConnectionProvider, usableConnectionClaim, validConnectionProcessId, type ConnectionBinding, type ConnectionClaim, type ConnectionClaimInput, type BindConnectionInput } from "./mcp-connection-core";
 import { createInitialProviderUpdateState, normalizeProviderUpdateState, type ProviderUpdateState } from "./provider-update-lifecycle-core";
 import { taskContextSchema, type TaskContext } from "./multiplayer-task-context";
-import { createReadOnlySqliteStateReader, createSqliteStateEngine, sqliteCommand, type SqliteStateEngine, type StoredState } from "./local-store-sqlite";
+import { createReadOnlySqliteStateReader, createSqliteStateEngine, receiptDelta, sqliteCommand, type SqliteStateEngine, type StoredState } from "./local-store-sqlite";
 import { createTaskLifecycleBus, type TaskLifecycleBus } from "./task-lifecycle-events";
 import { isExplicitWorkflowHandoff, isOwnerWorkflowBranch, ownerWorkflowSteps, syncOwnerWorkflowBranches, ownerWorkflowVisibleText, workflowEvidence, type OwnerWorkflow, type OwnerWorkflowStep } from "./owner-workflow";
 
@@ -1136,11 +1136,16 @@ export function createLocalStore(root: string, deps: LocalStoreDeps = {}, integr
       const current = readStateSqlite(revision, readStored);
       const timingOnly = scope === "timing";
       const state = timingOnly ? current
-        : scope ? { ...current, [scope]: commitObserver ? cloneStoreJson(current[scope]) : structuredClone(current[scope]) }
+        : scope ? { ...current, [scope]: scope === "events" ? cloneStoreJson(current.events) : current[scope].slice() }
           : commitObserver && layout.timing ? cloneForWorkerUpdate(current)
           : structuredClone(current);
       const out = fn(state);
       if (shouldPersist && !shouldPersist(out)) return { result: out };
+      // Check replay under the writer lock, after refreshing the revision. Successful settles can be no-ops.
+      if ((scope === "stageOperations" || scope === "computerOperations") && !pendingStageTiming.length
+        && state[scope].length === current[scope].length && state[scope].every((row, i) => row === current[scope][i])) {
+        return { result: out };
+      }
       if (scope === "events" && pendingStageTiming.length === 0 && layout.events) {
         const eventRaw = JSON.stringify(state.events);
         const bytes = cachedSqliteBytes + Buffer.byteLength(eventRaw)
@@ -1151,24 +1156,9 @@ export function createLocalStore(root: string, deps: LocalStoreDeps = {}, integr
         return { eventRaw, result: out };
       }
       if (scope === "mutationReceipts") {
-        const previous = new Map(current.mutationReceipts.map((receipt) => [receipt.key, JSON.stringify(receipt)]));
-        if (!receiptsPartitioned && (previous.size !== current.mutationReceipts.length
-          || current.mutationReceipts.some((receipt) => typeof receipt.key !== "string" || !receipt.key))) {
-          throw new Error("M9R local state has duplicate or missing mutation receipt keys. The original state was preserved.");
-        }
-        const receiptRows = new Map<string, string | null>();
-        let receiptBytes = 2 + Math.max(0, state.mutationReceipts.length - 1);
-        let previousBytes = 2 + Math.max(0, current.mutationReceipts.length - 1);
-        for (const value of previous.values()) previousBytes += Buffer.byteLength(value, "utf8");
-        for (const receipt of state.mutationReceipts) {
-          const value = JSON.stringify(receipt);
-          receiptBytes += Buffer.byteLength(value, "utf8");
-          if (!receiptsPartitioned || value !== previous.get(receipt.key)) receiptRows.set(receipt.key, value);
-          previous.delete(receipt.key);
-        }
+        const { receiptRows, byteDelta } = receiptDelta(current.mutationReceipts, state.mutationReceipts, receiptsPartitioned);
         if (receiptsPartitioned) {
-          for (const key of previous.keys()) receiptRows.set(key, null);
-          const bytes = cachedSqliteBytes - previousBytes + receiptBytes;
+          const bytes = cachedSqliteBytes + byteDelta;
           if (bytes > maxStateBytes) throw new LocalStateCapacityError(bytes, maxStateBytes);
           if (receiptRows.size) {
             freezeSnapshot(state.mutationReceipts);
@@ -1254,7 +1244,7 @@ export function createLocalStore(root: string, deps: LocalStoreDeps = {}, integr
       const persistedState = includesTiming ? timedState : state;
       return {
         nextRaw: serialized,
-        ...(eventRaw === undefined ? {} : { eventRaw }),
+        ...(eventRaw === undefined || (layout.events && state.events === current.events) ? {} : { eventRaw }),
         ...(partitionTiming ? { timingRows: stageTimingRows(persistedState).rows } : {}),
         result: out,
         afterCommit: () => {
@@ -1640,12 +1630,12 @@ export function createLocalStore(root: string, deps: LocalStoreDeps = {}, integr
     settleComputerOperation(input: ComputerOperationInput & { state: "applied" | "uncertain" }): Promise<boolean> {
       const key = computerOperationKey(input);
       return updateReceipts("computerOperations", (s) => {
-        const record = s.computerOperations.find((candidate) => candidate.key === key);
+        const index = s.computerOperations.findIndex((candidate) => candidate.key === key);
+        const record = s.computerOperations[index];
         if (!record || record.fingerprint !== input.fingerprint) return false;
         if (record.state === input.state) return true;
         if (record.state !== "running") return false;
-        record.state = input.state;
-        record.updatedAt = now().toISOString();
+        s.computerOperations[index] = { ...record, state: input.state, updatedAt: now().toISOString() };
         return true;
       });
     },
@@ -1685,7 +1675,8 @@ export function createLocalStore(root: string, deps: LocalStoreDeps = {}, integr
       }
       const key = mutationReceiptKey({ runId, branchId, agentId, surfaceId, operationId });
       return updateReceipts("mutationReceipts", (s) => {
-        const existing = s.mutationReceipts.find((record) => record.key === key);
+        const index = s.mutationReceipts.findIndex((record) => record.key === key);
+        const existing = s.mutationReceipts[index];
         if (existing) {
           // Receipts move forward only. A timed-out/uncertain operation may be
           // reconciled by a fresh observation, but never silently replayed.
@@ -1693,12 +1684,10 @@ export function createLocalStore(root: string, deps: LocalStoreDeps = {}, integr
             ? input.status !== "claimed"
             : existing.status === "uncertain" && input.status === "reconciled";
           if (!allowed) return { ...existing };
-          existing.status = input.status;
-          existing.surfaceRevision = input.surfaceRevision;
-          existing.targetRevision = input.targetRevision;
-          existing.detail = input.detail;
-          existing.updatedAt = now().toISOString();
-          return { ...existing };
+          const updated = { ...existing, status: input.status, surfaceRevision: input.surfaceRevision,
+            targetRevision: input.targetRevision, detail: input.detail, updatedAt: now().toISOString() };
+          s.mutationReceipts[index] = updated;
+          return { ...updated };
         }
         s.mutationReceipts = pruneTerminalMutationReceipts(s.mutationReceipts, now().getTime());
         if (s.mutationReceipts.length >= MAX_MUTATION_RECEIPTS) {
@@ -1777,12 +1766,10 @@ export function createLocalStore(root: string, deps: LocalStoreDeps = {}, integr
       }
       return updateReceipts("mutationReceipts", (s) => {
         let reconciled = 0;
-        for (const receipt of s.mutationReceipts) {
+        for (const [index, receipt] of s.mutationReceipts.entries()) {
           if (receipt.surfaceId !== normalizedSurfaceId || (receipt.status !== "claimed" && receipt.status !== "uncertain")) continue;
-          receipt.status = "reconciled";
-          receipt.surfaceRevision = surfaceRevision;
-          receipt.detail = "Reconciled after a fresh observation of the target surface.";
-          receipt.updatedAt = now().toISOString();
+          s.mutationReceipts[index] = { ...receipt, status: "reconciled", surfaceRevision,
+            detail: "Reconciled after a fresh observation of the target surface.", updatedAt: now().toISOString() };
           reconciled += 1;
         }
         return reconciled;
@@ -1854,12 +1841,12 @@ export function createLocalStore(root: string, deps: LocalStoreDeps = {}, integr
     settleStageOperation(input: StageOperationInput & { state: "applied" | "uncertain" }): Promise<boolean> {
       const key = stageOperationKey(input);
       return updateReceipts("stageOperations", (s) => {
-        const record = s.stageOperations.find((candidate) => candidate.key === key);
+        const index = s.stageOperations.findIndex((candidate) => candidate.key === key);
+        const record = s.stageOperations[index];
         if (!record || record.fingerprint !== input.fingerprint) return false;
         if (record.state === input.state) return true;
         if (record.state !== "running") return false;
-        record.state = input.state;
-        record.updatedAt = now().toISOString();
+        s.stageOperations[index] = { ...record, state: input.state, updatedAt: now().toISOString() };
         return true;
       });
     },
