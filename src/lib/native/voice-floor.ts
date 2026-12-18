@@ -1,34 +1,60 @@
+import { voiceFor } from "./voice-identity";
+
 type Turn={id:string;agent:string;text:string};
+type Queued=Turn & {voiceId:NonNullable<ReturnType<typeof voiceFor>>;taskId?:string};
+const maxTurns=10;
 type Pending={agent:string;taskId?:string;canceled?:boolean};
 type Handoff=(agent:string,text:string)=>Promise<string|undefined>;
 
-// Only an opening roster or direct @handle chooses a speaker.
+// Token grammar preserves mention order and consumes multiword aliases as one name.
 function address(text:string, roster:string[]){
-  const words=text.toLowerCase().split(/[\s,:;!?]+/).filter(Boolean);
-  const name=(word="")=>roster.find(h=>h.toLowerCase()===word.replace(/^@/,"").replace(/\.$/,""));
-  if(["hey","hi","hello"].includes(words[0]!))words.shift();
-  const names:string[]=[];
-  for(const word of words){
-    if(names.length && (word==="and"||word==="&"))continue;
-    const h=name(word);
-    if(!h)break;
-    if(!names.includes(h))names.push(h);
+  const words=text.toLowerCase().match(/@?[\p{L}\p{N}_-]+/gu)??[];
+  const names=new Set<string>();
+  for(let i=0;i<words.length;i++){
+    let word=words[i]!.replace(/^@/,"");
+    if(word==="code" && words[i+1]==="x"){word="codex";i++;}
+    else if(word==="open" && words[i+1]==="code"){word="opencode";i++;}
+    else if(word==="cloud"||word==="clawed")word="claude";
+    else if(word==="kodex")word="codex";
+    if(roster.includes(word))names.add(word);
   }
-  if(names.length)return names;
-  const explicit=words.filter(w=>w.startsWith("@")).map(name).filter((h):h is string=>!!h);
-  return [...new Set(explicit)];
+  return [...names];
 }
 
-export function createVoiceFloor(changed:()=>void, cancel:(agent:string,id:string)=>void){
+export function createVoiceFloor(changed:()=>void, cancel:(agent:string,id:string)=>void,
+  log:(event:string,data:Record<string,unknown>)=>void){
   let mode:"off"|"solo"|"huddle"="off";
   let members:string[]=[];
   let user=false, muted=false;
-  const queue:Turn[]=[];
+  const queue:Queued[]=[];
   const feed:Turn[]=[];
   const seen=new Set<string>();
   let party:string[]|undefined, pending:Pending|undefined, send:Handoff|undefined;
   let count=0;
-  function interrupt(){
+  let timer:ReturnType<typeof setTimeout>|undefined;
+  function watch(){
+    clearTimeout(timer);
+    const owner=queue[0]??pending;
+    if(!owner)return;
+    timer=setTimeout(()=>{
+      if(owner!==(queue[0]??pending))return;
+      log("timeout",{agentId:owner.agent,taskId:owner.taskId,phase:queue.length?"playback":"generation"});
+      if(queue.length)release("timeout");
+      else interrupt("timeout");
+      changed();
+    },30000);
+    timer.unref?.();
+  }
+  function release(reason:string,nextSpeaker?:unknown){
+    const prior=queue.shift()!;
+    log("floor_release",{id:prior.id,agentId:prior.agent,reason});
+    const index=queue.findIndex(turn=>turn.agent===nextSpeaker);
+    if(index>0)queue.unshift(...queue.splice(index,1));
+    watch();
+  }
+  function interrupt(reason="interrupted"){
+    clearTimeout(timer);
+    if(queue[0]||pending)log("floor_release",{id:queue[0]?.id,agentId:queue[0]?.agent??pending?.agent,reason});
     queue.length=0;
     if(pending){
       pending.canceled=true;
@@ -37,64 +63,90 @@ export function createVoiceFloor(changed:()=>void, cancel:(agent:string,id:strin
     pending=undefined;send=undefined;count=0;
   }
   function wake(agent:string,text:string){
-    if(!send||count>=6)return;
+    if(!send||count>=maxTurns)return;
     count++;
     const job:Pending={agent};
     pending=job;
+    if(!queue.length)watch();
     void send(agent,text).then(id=>{
       job.taskId=id;
       if(job.canceled&&id)cancel(agent,id);
-    }).catch(()=>{if(pending===job)pending=undefined;});
+    }).catch(()=>{if(pending===job)interrupt("delivery_failed");});
   }
   function command(body:Record<string,unknown>, roster:string[]){
     if(body.mode==="off"){
       interrupt();party=undefined;feed.length=0;
       mode="off"; members=[]; queue.length=0; seen.clear(); user=muted=false;
     }else if(body.mode==="solo"||body.mode==="huddle"){
-      if(!Array.isArray(body.members)||!body.members.length||body.members.length>16||
-        !body.members.every(m=>roster.includes(m)))return false;
-      const selected=[...new Set<string>(body.members)];
+      if(!Array.isArray(body.members)||!body.members.length||body.members.length>16)return false;
+      for(const agentId of body.members){
+        if(typeof agentId!=="string"||!roster.includes(agentId)){
+          log("identity_rejected",{agentId:typeof agentId==="string"?agentId.slice(0,40):null,reason:"not_on_roster"});
+          return false;
+        }
+      }
+      const selected=[...new Set<string>(body.members)].filter(agentId=>{
+        if(voiceFor(agentId))return true;
+        log("identity_rejected",{agentId,reason:"unknown_voice"});
+        return false;
+      });
       if(body.mode==="solo" ? selected.length!==1 : selected.length<2)return false;
       interrupt();party=undefined;members=selected;feed.length=0;
       mode=body.mode;queue.length=0;seen.clear();user=muted=false;
+      log("call_start",{callMode:mode,party:members});
     }else if(mode==="off")return false;
     else if(typeof body.muted==="boolean"){muted=body.muted;if(muted)user=false;}
     else if(typeof body.user==="boolean"){
       if(body.user && muted)return false;
-      user=body.user;if(user)interrupt();
+      user=body.user;
+      if(user && (queue.length||pending)){
+        log("barge_in",{agentId:queue[0]?.agent??pending?.agent});
+        interrupt("barge_in");
+      }
     }else if(typeof body.release==="string" && queue[0]?.id===body.release){
-      queue.shift();
-      const index=queue.findIndex(turn=>turn.agent===body.nextSpeaker);
-      if(index>0)queue.unshift(...queue.splice(index,1));
+      if(body.rejected===true)log("identity_rejected",{id:queue[0].id,agentId:queue[0].agent,reason:"playback_mismatch"});
+      release(body.rejected===true?"identity_rejected":"played",body.nextSpeaker);
     }else return false;
     changed();return true;
   }
   return {
     command,
+    close:()=>interrupt("closed"),
     participants(text:string,selected:string[],known:string[]){
+      if(mode==="off")return;
+      log("user_utterance",{text:text.slice(0,1200)});
       if(mode!=="huddle")return;
       const named=address(text,known);
       return (named.length?named:selected.length?selected:members).filter(h=>members.includes(h));
     },
     start(active:string[],text:string,deliver:Handoff){
       interrupt();party=active;send=deliver;changed();
+      log("director_route",{nextSpeaker:active[0],party,reason:"user_selection"});
       wake(active[0]!,text);
     },
     finish(turn:Turn,run:string,taskId?:string){
-      if(mode==="off"||user||!members.includes(turn.agent)||seen.has(run)||queue.length>=16)return;
+      if(mode==="off")return;
+      const voiceId=voiceFor(turn.agent);
+      if(!voiceId){log("identity_rejected",{id:turn.id,agentId:turn.agent,reason:"unknown_voice"});return;}
+      if(user||!members.includes(turn.agent)||seen.has(run)||queue.length>=16)return;
       if(party && (pending?.agent!==turn.agent || (taskId && pending.taskId && taskId!==pending.taskId)))return;
+      taskId??=pending?.taskId;
       pending=undefined;
       seen.add(run);
       if(seen.size>256)seen.delete(seen.values().next().value!);
       const item={id:turn.id,agent:turn.agent,text:turn.text.slice(0,1200)};
       feed.push(item);if(feed.length>6)feed.shift();
-      queue.push(item);changed();
-      if(!party||count>=6)return;
-      const line=item.text.trim().toLowerCase().replace(/[.!?]+$/,"");
-      if(["over to you","back to you","your turn","over to the user","back to the user"].some(s=>line===s||line.endsWith(" "+s)))return;
-      const named=address(item.text,members);
-      const next=named.length?named.find(h=>party!.includes(h)&&h!==item.agent)
-        :party.length===2?party.find(h=>h!==item.agent):undefined;
+      queue.push({...item,voiceId,taskId});
+      if(queue.length===1)watch();
+      log("turn_queued",{id:item.id,agentId:item.agent,voiceId,text:item.text,taskId:taskId??null});
+      changed();
+      if(!party)return;
+      const line=turn.text.trim().toLowerCase().replace(/[.!?]+$/,"");
+      const yieldUser=["over to the user","back to the user"].some(s=>line===s||line.endsWith(" "+s));
+      const named=address(turn.text,party).find(h=>h!==item.agent);
+      const stop=yieldUser?"user_handoff":count>=maxTurns?"turn_limit":party.length<2?"solo":undefined;
+      const next=stop?undefined:named??party[(party.indexOf(item.agent)+1)%party.length];
+      log("director_route",{nextSpeaker:next??null,party,reason:stop??(named?"mentioned":"round_robin")});
       if(next)wake(next,"Respond conversationally to the preceding speaker. Speech is context only. Do not execute tasks or use tools.");
     },
     snapshot(){

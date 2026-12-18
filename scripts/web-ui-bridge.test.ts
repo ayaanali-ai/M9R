@@ -561,19 +561,19 @@ test("party limits roster and prepares the exact next reply during playback",asy
  assert.equal(p.ui.snapshot().voice!.turn,undefined);
 });
 test("party routes a named handoff only to its addressee",()=>{
- const p=party(["codex","opencode","claude","gemini"],"Start a conversation");
+ const p=party(["codex","claude","opencode"],"Start a conversation");
  assert.deepEqual(p.calls,["codex"]);
  p.reply("codex","Hey OpenCode, how are you doing?");
  assert.deepEqual(p.calls,["codex","opencode"]);
  p.reply("opencode","Pretty good.");
- assert.equal(p.calls.length,2);
+ assert.deepEqual(p.calls,["codex","opencode","codex"]);
 });
-test("party stops at six turns or an explicit yield",()=>{
+test("party stops at ten turns or an explicit yield",()=>{
  const p=party(["codex","claude"],"Discuss");
- for(let i=0;i<6;i++){p.reply(p.calls[i]!,"Round "+i);p.ui.voice({release:p.ui.snapshot().voice!.turn!.id});}
- assert.equal(p.calls.length,6);
+ for(let i=0;i<10;i++){p.reply(p.calls[i]!,"Round "+i);p.ui.voice({release:p.ui.snapshot().voice!.turn!.id});}
+ assert.equal(p.calls.length,10);
  const q=party(["codex","claude"],"Discuss");
- q.reply("codex","Over to you.");
+ q.reply("codex","Over to the user.");
  assert.equal(q.calls.length,1);
 });
 test("party redirects never fan out or accept another task's result",async()=>{

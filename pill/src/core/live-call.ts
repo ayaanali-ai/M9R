@@ -1,8 +1,9 @@
+import { voiceFor } from "../../../src/lib/native/voice-identity";
 import { endDelay, interruptAudio } from "./call-audio";
 import { stopSpeaking } from "./voice";
 
 type Mode="solo"|"huddle";
-type Seat={id:string;agent:string;text:string};
+type Seat={id:string;agent:string;voiceId:string;text:string};
 type Room={activeSpeaker:string|null;turn?:Seat;upcoming?:Seat;floorQueue:string[];callMode:Mode};
 type Invoke=(name:string,args?:Record<string,unknown>)=>Promise<unknown>;
 export const voiceTelemetry=new EventTarget();
@@ -10,7 +11,10 @@ let live:Call|undefined;
 export function syncVoice(room?:Room){live?.update(room);}
 export function disconnectVoice(){live?.close();}
 export function calling(){return Boolean(live);}
-const voiceFor=(name:string)=>({claude:"af_heart",codex:"am_adam",opencode:"bm_george"}[name]??"af_heart");
+export function playbackVoice(agentId:unknown, voiceId:unknown){
+  const expected=voiceFor(agentId);
+  return expected && expected===voiceId ? expected : undefined;
+}
 const spoken=(s:string)=>s.replace(/```[^]*?```|`[^`]+`|(?:https?:\/\/|[A-Za-z]:[\\/]|[./~]+\/|\b\w+[\\/])\S+/g,"")
   .replace(/^[\s>*#•-]+/gm,"").replace(/[*_#`]/g,"").split(/(?<=[.!?])\s+/).slice(0,3).join(" ").trim().slice(0,500);
 const rms=(samples:Float32Array)=>Math.sqrt(samples.reduce((sum,v)=>sum+v*v,0)/samples.length);
@@ -35,7 +39,6 @@ class Call {
   version=0;
   decoding=false;
   timer?:number;
-  watch?:number;
   meterTimer?:number;
   micLevel=0;
   pendingFrames=0;
@@ -114,10 +117,16 @@ class Call {
     const turn=room.turn;
     if(this.current && this.current!==turn?.id)this.cut();
     if(this.speaking||!turn)return;
-    const synthesize=(seat:Seat)=>this.workers.get("tts")!.postMessage({id:seat.id,text:spoken(seat.text),voice:voiceFor(seat.agent)});
+    const synthesize=(seat:Seat,voice:string)=>this.workers.get("tts")!.postMessage({id:seat.id,text:spoken(seat.text),voice});
     if(!this.current && turn.id!==this.last){
       this.current=this.last=turn.id;
-      this.watch=window.setTimeout(()=>this.close("Voice playback timed out"),90000);
+      const voice=playbackVoice(turn.agent,turn.voiceId);
+      if(!voice){
+        console.error("[voice-director] "+JSON.stringify({event:"identity_rejected",agentId:turn.agent,id:turn.id}));
+        this.staged=undefined;
+        this.release(turn.id,true);
+        return;
+      }
       if(!spoken(turn.text)){this.release(turn.id);return;}
       this.chime(190);
       const staged=this.staged;
@@ -125,22 +134,22 @@ class Call {
       if(staged?.id===turn.id){
         for(const pcm of staged.audio)this.play(pcm);
         if(staged.done)this.finishAudio(turn.id);
-      }else synthesize(turn);
+      }else synthesize(turn,voice);
     }
     const next=room.upcoming;
-    if(next && !this.staged && spoken(next.text)){
+    const nextVoice=next && playbackVoice(next.agent,next.voiceId);
+    if(next && nextVoice && !this.staged && spoken(next.text)){
       this.staged={id:next.id,audio:[],done:false};
-      synthesize(next);
+      synthesize(next,nextVoice);
     }
   }
   finishAudio(id:string){
     this.timer=window.setTimeout(()=>this.release(id),Math.max(0,(this.next-this.audio.currentTime)*1000)+20);
   }
-  release(id:string){
+  release(id:string,rejected=false){
     if(this.current!==id)return;
-    clearTimeout(this.watch);
     this.current=undefined;
-    void this.control({release:id}).catch(()=>this.close("Voice floor disconnected"));
+    void this.control({release:id,rejected}).catch(()=>this.close("Voice floor disconnected"));
   }
   play(pcm:Float32Array){
     const source=this.audio.createBufferSource();
@@ -153,7 +162,7 @@ class Call {
     source.start(this.next);this.next+=buffer.duration;
   }
   cut(){
-    clearTimeout(this.watch);clearTimeout(this.timer);
+    clearTimeout(this.timer);
     this.current=undefined;
     this.staged=undefined;
     interruptAudio(()=>this.workers.get("tts")?.postMessage({cancel:true}),ms=>{

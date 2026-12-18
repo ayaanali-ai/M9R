@@ -4,6 +4,14 @@ Read this at the start of every session; update it before ending every session.
 
 ## Current state
 
+### Path B Step 1 · voice director · dev-tested on main at fab94d75
+
+- voice-floor.ts:10/148 replaces opening-only addressing and two-agent fallback with full utterance roster tokens, STT aliases, named-peer priority and round-robin. Ten turns per prompt replaces the six-turn cap for the requested continuous test. Only explicit handoffs to the user yield early.
+- voice-floor.ts:35 owns the 30-second floor timer. live-call.ts:14 and the broker use voice-identity.ts to reject unknown or mismatched voices. web-ui-bridge.ts:651 emits redacted [voice-director] JSON via the broker stderr tee. Logs include bounded conversation text.
+- Before fixes, the new director tests failed on missing voice identity, missing three-way handoff, absent event logs and stalled timeout. The playback test failed without playbackVoice. Idle speech counted as two interruptions instead of one and invalid setup lacked a rejection log.
+- node --import ./scripts/register-alias.mjs --test scripts/voice.test.ts scripts/web-ui-bridge.test.ts passed 49, failed 0, skipped 0. npx tsc --noEmit -p . and npx tsc --noEmit -p pill passed. npm run lint passed with 307 warnings. npm run lint:floating-promises had zero violations in 1037 files. git diff --check passed.
+- Approved for release-20261217-voice-director on main. Verify audible routing and broker.log separately from runtime health and hashes. Preserve release-20261217-ps-party-fix at fab94d75.
+
 ### Dec 17 · T1064, huddles and pause · release-20261217-ps-party-fix
 
 - task-desktop-stage.ts:1514 reconciled the app only, leaving the conflicting physical receipt restored by multiplayer-dispatch-fence.ts:356. T1064 failed at 23:17:44 and 23:17:57 UTC around the successful 23:17:48 observe. Both T1064 tests failed before recovery. Now app observation covers physical uncertainty, and the owning broker retires abandoned desktop scopes on first dispatch without reopening old operation IDs. Live input stays fenced.

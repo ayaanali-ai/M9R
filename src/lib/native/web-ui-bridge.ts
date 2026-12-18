@@ -496,7 +496,7 @@ const TOOL_WORDS: Record<string, string> = {
   m9r_result: "Reporting back",
 };
 
-export function createWebUiBridge(options: { screen?:()=>number[]; elementRect?: (id:number)=>NonNullable<Cue["rect"]>; ownerWorkMode?: () => OwnerWorkMode; setOwnerWorkMode?: (mode: OwnerWorkMode) => void; now?: () => number; debounceMs?: number; newId?: () => string; onChange?: () => void; colorFor?: (handle: string) => string; saveNote?: (text: string) => Promise<{ ok: boolean; error?: string }> | { ok: boolean; error?: string }; modelState?: () => ProviderModelUiState | undefined; selectModel?: (handle: string, selection: ProviderModelSelection) => Promise<ManagedProviderModelApply> | ManagedProviderModelApply } = {}) {
+export function createWebUiBridge(options: { voiceLog?:(line:string)=>void; screen?:()=>number[]; elementRect?: (id:number)=>NonNullable<Cue["rect"]>; ownerWorkMode?: () => OwnerWorkMode; setOwnerWorkMode?: (mode: OwnerWorkMode) => void; now?: () => number; debounceMs?: number; newId?: () => string; onChange?: () => void; colorFor?: (handle: string) => string; saveNote?: (text: string) => Promise<{ ok: boolean; error?: string }> | { ok: boolean; error?: string }; modelState?: () => ProviderModelUiState | undefined; selectModel?: (handle: string, selection: ProviderModelSelection) => Promise<ManagedProviderModelApply> | ManagedProviderModelApply } = {}) {
   const now = options.now ?? Date.now;
   const debounceMs = options.debounceMs ?? 100;
   const newId = options.newId ?? (() => randomUUID());
@@ -648,7 +648,12 @@ export function createWebUiBridge(options: { screen?:()=>number[]; elementRect?:
   }
 
   /** Momentary by nature: a pill that connects later must not replay them. */
-  const floor = createVoiceFloor(()=>changed(true),(agent,id)=>sessions?.cancelOwnerTurn?.(agent,id));
+  const floor = createVoiceFloor(()=>changed(true),(agent,id)=>sessions?.cancelOwnerTurn?.(agent,id),(event,data)=>{
+    const line="[voice-director] "+JSON.stringify({at:new Date(now()).toISOString(),event,...data,
+      ...(typeof data.text==="string"?{text:redact(data.text)}:{})});
+    if(options.voiceLog)options.voiceLog(line);
+    else process.stderr.write(line+"\n");
+  });
   const workspace = workspaceAnnotations(now, changed, redact, options.elementRect, options.screen);
   function recentEmergences() { return emergences = emergences.filter((event) => now() - event.at < 2_000); }
 
@@ -1305,6 +1310,7 @@ export function createWebUiBridge(options: { screen?:()=>number[]; elementRect?:
     /** Phase 9 diagnostics: counters contain no message text or provider data. */
     uiMetrics: () => ({ changeSignals, deliveredStates, coalescedStates }),
     close() {
+      floor.close();
       if (timer) clearTimeout(timer);
       if (statePushTimer) clearTimeout(statePushTimer);
       for (const pending of liveSay.values()) if (pending.flushTimer) clearTimeout(pending.flushTimer);
