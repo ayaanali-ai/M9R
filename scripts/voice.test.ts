@@ -150,7 +150,7 @@ function director(text:string, roster=["claude","codex","opencode"]){
     logs.push(JSON.parse(line.slice(17)));
   }});
   ui.attachSessions({
-    handles:()=>roster, snapshot:()=>[], secrets:()=>["secret-value"],
+    handles:()=>roster, snapshot:()=>[],stop:()=>true, secrets:()=>["secret-value"],
     cancelOwnerTurn:(_agent:string,id:string)=>{canceled.push(id);return true;},
     deliverOwnerTurn:({handle}:{handle:string})=>{
       calls.push(handle);return {ok:true,mode:"started",taskId:"T"+calls.length};
@@ -204,10 +204,10 @@ test("director scopes Cloud and Codex and caps explicitly named handoffs at ten"
   }finally{d.ui.close();}
 });
 
-test("director honors mid-sentence peers and STT boundaries without implicit rotation",()=>{
+test("director honors explicit peer requests and STT boundaries without implicit rotation",()=>{
   const d=director("Let's play",["claude","opencode","codex"]);
   try{
-    for(const line of ["I'm in, Codex. I'm throwing rock","Go ahead @Claude!","Next up, code x.","Try Open Code.","Hey Clawed.","Now Kodex.","cloudy codexical"]){
+    for(const line of ["I'm in. Codex, what do you think?","Go ahead @Claude!","Next up, code x.","Your turn, Open Code.","Hey Clawed, ready?","Over to Kodex.","cloudy codexical"]){
       d.ui.voice({release:d.finish(line)!.id});
     }
     assert.deepEqual(d.calls,["claude","codex","claude","codex","opencode","claude","codex"]);
@@ -233,11 +233,11 @@ test("failed playback withdraws the queued handoff and cancels speculation",asyn
   const d=director("Claude and Codex");
   try{
     const first=d.finish("Hello")!;
-    d.finish("Hi, Claude");
+    d.finish("Your turn, Claude.");
     assert.ok(d.ui.voice({release:first.id,failed:true}));
     assert.equal(d.ui.snapshot().voice?.activeSpeaker,null);
     await new Promise(resolve=>setImmediate(resolve));
-    assert.deepEqual(d.canceled,["T3"]);
+    assert.deepEqual(d.calls,["claude","codex"]);
   }finally{d.ui.close();}
 });
 
@@ -246,7 +246,7 @@ test("director times out stalled playback and pending generation without closing
   const d=director("Cloud and Kodex, talk");
   try{
     const first=d.finish("Hello")!;
-    const second=d.finish("Hi, Claude");
+    const second=d.finish("Your turn, Claude.");
     await new Promise(resolve=>setImmediate(resolve));
     t.mock.timers.tick(30000);
     assert.equal(d.ui.snapshot().voice?.activeSpeaker,null);
@@ -254,7 +254,7 @@ test("director times out stalled playback and pending generation without closing
     assert.equal(second?.id,first.id);
     t.mock.timers.tick(30000);
     t.mock.timers.tick(30000);
-    assert.deepEqual(d.canceled,["T3"]);
+    assert.deepEqual(d.calls,["claude","codex"]);
     assert.equal(d.ui.snapshot().voice?.activeSpeaker,null);
     assert.equal(d.logs.filter(l=>l.event==="timeout").length,1);
   }finally{d.ui.close();}
@@ -278,5 +278,62 @@ test("idle speech is not a barge-in and an invalid call identity is logged",()=>
     assert.equal(d.logs.filter(l=>l.event==="barge_in").length,1);
     assert.equal(d.ui.voice({mode:"solo",members:[""]}),false);
     assert.ok(d.logs.some(l=>l.event==="identity_rejected"&&l.agentId===""));
+  }finally{d.ui.close();}
+});
+
+test("an incidental peer name grants no turn and no second answer after 65 seconds",t=>{
+  t.mock.timers.enable({apis:["setTimeout"]});
+  for(const [text,line] of [["Claude, what did Codex build?","Codex built the UI."],["Hello","I agree with @codex."],["Hello","Codex is ready."]]){
+    const d=director(text!);
+    try{
+      d.ui.voice({release:d.finish(line!)!.id});
+      t.mock.timers.tick(65000);
+      assert.deepEqual(d.calls,["claude"]);
+      assert.equal(d.ui.snapshot().voice?.activeSpeaker,null);
+      assert.ok(!d.logs.some(e=>e.event==="timeout"));
+    }finally{d.ui.close();}
+  }
+});
+test("one prepared peer at a time and no automatic repeat after a greeting",()=>{
+  const d=director("Claude, Codex and Open Code, say hi");
+  try{
+    const first=d.finish("Hello")!;
+    d.finish("Hi there!");
+    assert.deepEqual(d.calls,["claude","codex"]);
+    d.ui.voice({release:first.id});
+    assert.deepEqual(d.calls,["claude","codex","opencode"]);
+    d.finish("I agree with Claude.");
+    d.ui.voice({release:d.ui.snapshot().voice!.turn!.id});
+    d.ui.voice({release:d.ui.snapshot().voice!.turn!.id});
+    assert.equal(d.calls.length,3);
+  }finally{d.ui.close();}
+});
+test("named peer question gets one answer, a courtesy question does not restart the chain",()=>{
+  const d=director("Hello");
+  try{
+    d.ui.voice({release:d.finish("Codex, what did you pick?")!.id});
+    d.ui.voice({release:d.finish("Paper. Claude, how about you?")!.id});
+    assert.deepEqual(d.calls,["claude","codex"]);
+  }finally{d.ui.close();}
+});
+
+test("pause clears a pending handoff immediately and late results stay silent",async()=>{
+  const d=director("Claude and Codex, talk");
+  try{
+    d.finish("Hello");
+    await new Promise(resolve=>setImmediate(resolve));
+    d.ui.handleExtensionMessage({type:"ui-stop",agent:"claude"});
+    assert.equal(d.ui.snapshot().voice?.activeSpeaker,null);
+    assert.equal(d.ui.snapshot().voice?.thinking,undefined);
+    assert.equal(d.finish("Late answer","codex"),undefined);
+    assert.deepEqual(d.canceled,["T2"]);
+  }finally{d.ui.close();}
+});
+test("a failed result before its delivery receipt clears the requested speaker",async()=>{
+  const d=director("Claude and Codex");
+  try{
+    d.ui.onSessionEvent({kind:"result",handle:"claude",provider:"claude",text:"",isError:true,sourceTaskId:"T1"});
+    await new Promise(resolve=>setImmediate(resolve));
+    assert.equal(d.ui.snapshot().voice?.thinking,undefined);
   }finally{d.ui.close();}
 });

@@ -474,7 +474,7 @@ export type SessionEvent =
   | { kind: "tool"; handle: string; provider: string; name: string; runId?: string }
   | { kind: "result"; handle: string; provider: string; text: string; isError: boolean; runId?: string; sourceTaskId?:string; completedTaskId?: string }
   | { kind: "system"; handle: string; provider: string; text: string; runId?: string }
-  | { kind: "state"; handle: string; status?: SessionStatus; doing?: string };
+  | { kind: "state"; handle: string; status?: SessionStatus; doing?: string; endedTaskId?:string };
 
 export interface BrokerPort {
   pendingApprovals(): Array<{ id: string; actor: string; taskId?: string; action: string; tab?: string; selector?: string; targetLabel?: string; origin?: string }>;
@@ -636,6 +636,7 @@ export function createWebUiBridge(options: { voiceLog?:(line:string)=>void; scre
   // The UI handlers that pause an agent are synchronous, so a rejected stop cannot be awaited
   // there. Surface it to the owner instead of leaving an unhandled rejection or a silent success.
   function pauseAgent(handle: string): void {
+    floor.withdraw(handle);
     const settle = (error: unknown) => system(`M9R could not confirm the pause for @${handle}: ${error instanceof Error ? error.message : String(error)}`, handle);
     try { void Promise.resolve(sessions?.stop(handle)).catch(settle); } catch (error) { settle(error); }
   }
@@ -941,6 +942,7 @@ export function createWebUiBridge(options: { voiceLog?:(line:string)=>void; scre
         pushWeb({ agent: event.handle, provider: event.provider, kind: "worker", text: event.text });
         return;
       case "state":
+        floor.reject(event.handle,event.endedTaskId);
         if (event.status === "starting" || event.status === "working") {
           // A new turn starts: publish whatever was buffered (it is the previous turn's text) before dropping the buffer.
           for (const [key, pending] of [...liveSay]) if (key === event.handle || key.startsWith(`${event.handle}\0`)) {
@@ -988,6 +990,7 @@ export function createWebUiBridge(options: { voiceLog?:(line:string)=>void; scre
           system(`Pause did not apply because ${taskId} is no longer the active owner work item for @${handle}.`, handle);
           return;
         }
+        floor.withdraw(handle,taskId);
         for (const id of approvalIds) broker?.decideApproval(id, "deny");
         system(`Pause saved for ${taskId}; the provider interrupt request was accepted. Any input already underway may need verification.`, handle);
       };
@@ -1020,6 +1023,7 @@ export function createWebUiBridge(options: { voiceLog?:(line:string)=>void; scre
           }
         } else {
           for (const p of broker?.pendingApprovals() ?? []) broker?.decideApproval(p.id, "deny");
+          floor.withdraw();
           if (sessions?.pauseAll) sessions.pauseAll(true);
           else sessions?.stopAll();
           system(`Paused ${known.join(", ")} and withdrew anything waiting for approval. M9R task state is kept; message an agent to redirect or continue.`);
@@ -1058,6 +1062,7 @@ export function createWebUiBridge(options: { voiceLog?:(line:string)=>void; scre
       // Stop pauses provider turns, and any action that was still waiting for
       // owner approval is withdrawn so it cannot execute after the pause.
       for (const p of broker?.pendingApprovals() ?? []) broker?.decideApproval(p.id, "deny");
+      floor.withdraw();
       if (sessions?.pauseAll) sessions.pauseAll(true);
       else sessions?.stopAll();
       system(`Paused ${known.join(", ")} and withdrew anything waiting for approval. M9R task state is kept; message any of them to redirect or continue.`);
@@ -1117,6 +1122,7 @@ export function createWebUiBridge(options: { voiceLog?:(line:string)=>void; scre
           const taskIds = receipt?.taskIds ?? [];
           const canceledAgents = receipt?.agents ?? canceled as readonly string[];
           if (!canceledAgents.length) { system("The shared request has already settled."); return; }
+          for(const handle of canceledAgents)floor.withdraw(handle,cancel[1]?.toUpperCase());
           const taskIdSet = new Set(taskIds);
           for (const approval of broker?.pendingApprovals() ?? []) if (approval.taskId && taskIdSet.has(approval.taskId)) broker?.decideApproval(approval.id, "deny");
           system("Canceled the shared request. An action already underway may need verification.");
@@ -1128,6 +1134,7 @@ export function createWebUiBridge(options: { voiceLog?:(line:string)=>void; scre
         const canceled = sessions.cancelOwnerTurn(handle, taskId);
         const canceledOk = typeof canceled === "boolean" ? canceled : canceled.ok;
         if (canceledOk) {
+          floor.withdraw(handle,taskId);
           const taskIds = new Set(typeof canceled === "boolean" ? [] : canceled.taskIds ?? []);
           for (const p of broker?.pendingApprovals() ?? []) if (p.taskId && taskIds.has(p.taskId)) broker?.decideApproval(p.id, "deny");
           system(`Canceled @${handle}'s work item. An action already underway may need verification.`, handle);
@@ -1152,6 +1159,7 @@ export function createWebUiBridge(options: { voiceLog?:(line:string)=>void; scre
       let first=true;
       floor.start(selection,intent === "conversation" ? replyText : composeAgentMessage(message.text,message.context,party,party[0]!,known),async(handle,text)=>{
         const initial=first;
+        if(!initial&&intent==="conversation")text+="\nOwner request for this conversation: "+replyText;
         const id=initial?requestId:newId();
         first=false;
         try{

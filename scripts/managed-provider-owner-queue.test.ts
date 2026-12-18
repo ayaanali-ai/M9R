@@ -229,6 +229,8 @@ test("single speaker per conversation keeps group scripts out of the Notch and h
     "I'm in! Back to the user.",
     "**@codex:** This is an invented answer.",
     "**Claude** — I got feedback from Claude and Codex.\n**Codex** — I never said this.",
+    "Claude: Hello there! **Codex:** I never said this.",
+    "I'm happy to be here. We both agree. Codex and I are excited.",
   ];
   const owner = createManagedProviderOwner({
     agents: [{ handle: "claude", provider: "claude-code", folder: root }, { handle: "codex", provider: "codex", folder: root }],
@@ -243,6 +245,7 @@ test("single speaker per conversation keeps group scripts out of the Notch and h
       connection.send = async function* (task) {
         const idx = prompts.length;
         prompts.push(task.prompt);
+        if(idx===8){yield {kind:"accepted"};yield {kind:"error",error:"connection lost",retryable:false};return;}
         yield { kind: "accepted" };
         const text = replies[idx < 2 ? Number(profile.handle === "codex") : idx]!;
         yield { kind: "text", text: text.slice(0, 12), delta: true };
@@ -277,6 +280,16 @@ test("single speaker per conversation keeps group scripts out of the Notch and h
     await waitForOwnerTurn(() => !!ui.snapshot().voice?.turn);
     assert.equal(ui.snapshot().voice?.turn?.text, "I got feedback from Claude and Codex.");
     assert.equal(ui.snapshot().voice?.upcoming, undefined);
+    for(const expected of ["Hello there!", "I'm happy to be here."]){
+      const before=prompts.length;
+      send("@claude what do you think?");
+      await waitForOwnerTurn(()=>prompts.length===before+1 && !!ui.snapshot().voice?.turn);
+      assert.equal(ui.snapshot().voice?.turn?.text,expected);
+      assert.ok(said().some(([,text])=>text===expected));
+    }
+    send("@claude what happened?");
+    await waitForOwnerTurn(()=>prompts.length===9 && ui.snapshot().thread.some(m=>m.text.includes("connection lost")));
+    assert.equal(ui.snapshot().voice?.thinking,undefined);
     assert.deepEqual(drafts, []);
     assert.equal(store.snapshot().tasks.length, 0);
   } finally {

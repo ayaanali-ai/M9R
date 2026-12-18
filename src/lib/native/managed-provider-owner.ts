@@ -388,9 +388,9 @@ export function createManagedProviderOwner(deps: ManagedProviderOwnerDeps): Mana
   const emit = (event: SessionEvent): void => {
     try { deps.onEvent?.(event); } catch { /* UI listeners never own provider lifecycle. */ }
   };
-  const emitState = (profile: ManagedProviderConnectionProfile): void => {
+  const emitState = (profile: ManagedProviderConnectionProfile, endedTaskId?:string): void => {
     const snapshot = connections.get(profile.connectionId)?.status();
-    emit({ kind: "state", handle: profile.handle, ...(snapshot ? { status: sessionStatus(snapshot.status), doing: snapshot.doing } : {}) });
+    emit({ kind: "state", handle: profile.handle, ...(endedTaskId?{endedTaskId}:{}), ...(snapshot ? { status: sessionStatus(snapshot.status), doing: snapshot.doing } : {}) });
   };
   const teammates = (profile: ManagedProviderConnectionProfile): string[] => profiles.filter((candidate) => candidate.handle !== profile.handle).map((candidate) => candidate.handle);
 
@@ -1246,7 +1246,7 @@ export function createManagedProviderOwner(deps: ManagedProviderOwnerDeps): Mana
         fenced.has(taskId) ? "task was fenced before completion" : terminalObserved ? undefined : "provider ended without a terminal event");
       if (active.get(profile.connectionId) === running) active.delete(profile.connectionId);
       fenced.delete(taskId);
-      emitState(profile);
+      emitState(profile,taskId);
       await startNextOwnerPrompt(profile);
       // A queued peer (A2A) message for this now-idle profile would otherwise
       // wait up to one full bridgeTimer tick (150ms) to be noticed, for no

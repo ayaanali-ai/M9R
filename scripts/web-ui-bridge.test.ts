@@ -517,8 +517,12 @@ test("stop phrasing and task-id cancel are classified correctly, and a steer wit
 });
 
 test("huddle serializes finalized replies, rejects stale releases and yields to user",()=>{
-  const {ui}=bridgeWith();
+  const {ui,sessions}=bridgeWith();
   assert.ok(ui.voice({mode:"huddle",members:["claude","codex"]}));
+  ui.onSessionEvent({kind:"result",handle:"codex",provider:"codex",text:"Late.",isError:false,sourceTaskId:"T90"});
+  assert.equal(ui.snapshot().voice?.turn,undefined);
+  sessions.port.deliverOwnerTurn=()=>({ok:true,mode:"started",taskId:"T1"});
+  ui.handleExtensionMessage({type:"ui-command",text:"Claude and Codex, say hello",context:{}});
   for(const handle of ["claude","codex","claude"])ui.onSessionEvent({kind:"result",handle,provider:handle,text:"Ready.",isError:false,runId:handle});
   const first=ui.snapshot().voice!;
   assert.equal(first.activeSpeaker,"claude");
@@ -537,13 +541,14 @@ test("huddle carries completed speech into the next peer turn without autonomous
  const turns:string[]=[];
  sessions.port.deliverOwnerTurn=async input=>{turns.push(input.text);return {ok:true,mode:"started",taskId:"T1"};};
  ui.voice({mode:"huddle",members:["claude","codex"]});
+ ui.handleExtensionMessage({type:"ui-command",text:"@claude what shape?",context:{}});
  ui.onSessionEvent({kind:"result",handle:"claude",provider:"claude",text:"Green square.",isError:false,runId:"A"});
- assert.equal(turns.length,0);
+ assert.equal(turns.length,1);
  ui.voice({release:ui.snapshot().voice!.turn!.id});
  ui.handleExtensionMessage({type:"ui-command",text:"@codex describe that",context:{}});
  await new Promise(resolve=>setImmediate(resolve));
- assert.equal(turns.length,1);
- assert.match(turns[0]!,/Green square/);
+ assert.equal(turns.length,2);
+ assert.match(turns[1]!,/Green square/);
 });
 
 function party(names:string[],text:string) {
@@ -595,4 +600,39 @@ test("party redirects never fan out or accept another task's result",async()=>{
  p.ui.onSessionEvent({kind:"result",handle:"codex",provider:"codex",text:"Hey Claude!",isError:false,runId:"prior",sourceTaskId:"T99"});
  assert.equal(p.ui.snapshot().voice!.turn,undefined);
  assert.equal(p.calls.length,1);
+});
+
+test("an interrupted prepared answer never enters the next spoken context",()=>{
+  const p=party(["claude","codex"],"Claude and Codex, say hi");
+  p.reply("claude","Hello.");
+  p.reply("codex","Unplayed remark.");
+  p.ui.voice({user:true});p.ui.voice({user:false});
+  p.ui.handleExtensionMessage({type:"ui-command",text:"@claude what was said?",context:{}});
+  assert.doesNotMatch(p.prompts.at(-1)!,/Unplayed remark/);
+  p.ui.close();
+});
+
+test("solo call ignores previous work and reads only the requested reply",()=>{
+  const {ui,sessions}=bridgeWith();
+  sessions.port.deliverOwnerTurn=()=>({ok:true,mode:"started",taskId:"T2"});
+  assert.ok(ui.voice({mode:"solo",members:["codex"]}));
+  const result=(id:string)=>ui.onSessionEvent({kind:"result",handle:"codex",provider:"codex",sourceTaskId:id,runId:id,isError:false,text:id});
+  result("T1");
+  assert.equal(ui.snapshot().voice?.turn,undefined);
+  ui.handleExtensionMessage({type:"ui-command",text:"@codex hello",context:{}});
+  result("T2");
+  assert.equal(ui.snapshot().voice?.turn?.text,"T2");
+  ui.close();
+});
+
+test("the second invited speaker receives the owner's request and the real first reply",()=>{
+  const p=party(["claude","codex","opencode","gemini","hermes","other"],"Claude and Codex, say hi to Product Hunt.");
+  try{
+    p.reply("claude","Hi from me.");
+    assert.deepEqual(p.calls,["claude","codex"]);
+    assert.match(p.prompts[1]!,/Product Hunt/);
+    assert.match(p.prompts[1]!,/Hi from me/);
+    p.reply("codex","Hey there!");
+    assert.equal(p.ui.snapshot().voice?.upcoming?.agent,"codex");
+  }finally{p.ui.close();}
 });
