@@ -1,0 +1,332 @@
+@font-face {
+  font-family: DesktopMono;
+  src: url("/reference-innerwebs/9f9a5ae37038c539.otf") format("opentype");
+  font-display: swap;
+}
+
+.desktop {
+  --desk-blue-deep: #397dbd;
+  position: relative;
+  isolation: isolate;
+  min-height: 100svh;
+  overflow: hidden;
+  color: #111;
+  background: #fff;
+  font-family: Arial, Helvetica, sans-serif;
+}
+
+.desktop *, .desktop *::before, .desktop *::after { box-sizing: border-box; }
+.desktop button { font: inherit; }
+
+.menuBar {
+  position: absolute;
+  z-index: 20;
+  top: 0;
+  left: 0;
+  display: flex;
+  width: 100%;
+  height: 37px;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 0 clamp(22px, 3vw, 44px);
+  border-bottom: 1px solid rgb(20 24 32 / 12%);
+  background: rgb(250 250 250 / 88%);
+  color: #25272a;
+  backdrop-filter: blur(12px);
+  font-size: 11px;
+  line-height: 1;
+}
+
+.desktopMenus, .menuRight, .systemStatus, .battery {
+  display: flex;
+  align-items: center;
+}
+.desktopMenus { min-width: 0; gap: clamp(9px, 1.25vw, 18px); white-space: nowrap; }
+.appleMark { font-family: "Arial Unicode MS", "Segoe UI Symbol", sans-serif; font-size: 17px; }
+.finderName { font-weight: 700; }
+.menuRight { flex: none; gap: clamp(10px, 1.5vw, 20px); }
+.systemStatus { gap: clamp(8px, 1.1vw, 15px); white-space: nowrap; }
+.statusIcon { color: #4d5259; font-size: 14px; }
+.userName { letter-spacing: .06em; font-size: 9px; }
+.battery { gap: 5px; }
+.batteryCell { position: relative; width: 19px; height: 9px; padding: 1px; border: 1px solid #555b62; border-radius: 2px; }
+.batteryCell::after { position: absolute; top: 2px; right: -3px; width: 2px; height: 3px; content: ""; background: #555b62; }
+.batteryCell i { display: block; height: 100%; background: #4e5964; }
+.joinTop { border: 0; padding: 5px 0 5px 5px; background: none; color: #222; font-size: 11px; font-weight: 650; cursor: pointer; }
+.joinTop span { margin-left: 3px; color: var(--desk-blue-deep); }
+.joinTop:focus-visible, .cardButton:focus-visible, .readerEject:focus-visible {
+  outline: 2px solid #4387c8;
+  outline-offset: 4px;
+}
+
+.workspace {
+  --desktop-edge: clamp(24px, 5vw, 88px);
+  --sd-width: clamp(56px, 9.6svh, 96px);
+  --waitlist-width: clamp(105px, 15vw, 140px);
+  position: relative;
+  display: grid;
+  grid-template:
+    "rail window action" 1fr
+    "reader reader reader" auto
+    / max-content minmax(0, 1fr) var(--waitlist-width);
+  gap: clamp(12px, 2.5vw, 32px);
+  min-height: 100svh;
+  padding: clamp(56px, 11.2svh, 120px) var(--desktop-edge) clamp(42px, 7svh, 72px);
+}
+
+.cardRail {
+  grid-area: rail;
+  display: grid;
+  grid-template-columns: repeat(var(--rail-columns, 1), var(--sd-width));
+  align-self: start;
+  gap: clamp(7px, 1.5svh, 16px) 12px;
+}
+
+.cardButton {
+  display: grid;
+  justify-items: center;
+  align-content: start;
+  gap: 6px;
+  min-width: 0;
+  border: 0;
+  border-radius: 6px;
+  padding: 0;
+  background: transparent;
+  color: #202125;
+  cursor: pointer;
+}
+.cardLabel {
+  font: 11px/1.15 DesktopMono, ui-monospace, monospace;
+  letter-spacing: -.015em;
+  text-align: center;
+  text-wrap: balance;
+}
+.cardOrigin {
+  position: relative;
+  display: block;
+  width: 100%;
+  aspect-ratio: 4 / 3;
+}
+.cardOrigin::before {
+  position: absolute;
+  inset: 2px;
+  border: 1px dashed #b9bec5;
+  border-radius: 5px;
+  background: #f6f7f8;
+  content: "";
+  opacity: 0;
+  transition: opacity 150ms ease-out;
+}
+.cardButton[aria-pressed="true"] .cardOrigin::before { opacity: 1; }
+.cardTraveler {
+  position: absolute;
+  z-index: 3;
+  inset: 0;
+  pointer-events: none;
+  clip-path: inset(-22px);
+  transition: transform 250ms ease-in, clip-path 55ms ease-out;
+}
+.cardTraveler[data-inserted] {
+  z-index: 4;
+  transform: translate(var(--slot-x), var(--slot-y));
+  clip-path: inset(-22px -22px calc(50% - 2px));
+  transition: transform 300ms cubic-bezier(.22, 1, .36, 1), clip-path 45ms linear 255ms;
+}
+
+.sdCard {
+  --sd-color: #111111;
+  --sd-ink: #f3f3f5;
+  --sd-outline: polygon(0 0, 82% 0, 100% 22%, 100% 100%, 0 100%, 0 63%, 5% 63%, 5% 38%, 0 38%);
+  position: absolute;
+  inset: 0;
+  color: var(--sd-ink);
+  filter: drop-shadow(0 3px 4px rgb(17 23 34 / 25%));
+  transition: transform 150ms ease-out, filter 150ms ease-out;
+}
+.sdCard::before {
+  position: absolute;
+  inset: 0;
+  border-radius: 6px;
+  background: linear-gradient(145deg, #4a4c50, #202124 39%, #101114 83%, #393a3d);
+  clip-path: var(--sd-outline);
+  content: "";
+}
+.sdFace {
+  position: absolute;
+  inset: 7% 6% 16% 9%;
+  display: flex;
+  align-items: flex-start;
+  justify-content: flex-start;
+  border-radius: 3px;
+  padding: clamp(5px, 10%, 9px);
+  background: linear-gradient(145deg, rgb(255 255 255 / 18%), transparent 46%, rgb(0 0 0 / 13%)), var(--sd-color);
+  box-shadow: inset 0 1px 0 rgb(255 255 255 / 32%);
+  clip-path: polygon(0 0, 81% 0, 100% 25%, 100% 100%, 0 100%);
+}
+.sdFace span { font: 9px/1 DesktopMono, ui-monospace, monospace; letter-spacing: .025em; }
+.sdCard::after {
+  position: absolute;
+  right: 27%;
+  bottom: 3%;
+  left: 27%;
+  height: 8%;
+  border-radius: 6px 6px 1px 1px;
+  background: linear-gradient(0deg, rgb(255 255 255 / 27%), transparent 52%);
+  box-shadow: inset 0 1px 2px rgb(0 0 0 / 80%);
+  content: "";
+}
+.sdCard[data-color="white"] { --sd-color: #ffffff; --sd-ink: #24252a; }
+.sdCard[data-color="blue"] { --sd-color: #2563eb; }
+.sdCard[data-color="yellow"] { --sd-color: #facc15; --sd-ink: #2b2106; }
+.sdCard[data-color="green"] { --sd-color: #22c55e; --sd-ink: #0f2517; }
+.sdCard[data-color="grey"] { --sd-color: #9ca3af; --sd-ink: #17191d; }
+
+@media (hover: hover) and (pointer: fine) {
+  .cardButton:not([aria-pressed="true"]):hover .sdCard {
+    transform: translateY(-4px) rotate(-2deg);
+    filter: drop-shadow(0 7px 10px rgb(17 23 34 / 26%));
+  }
+}
+
+.waitlistCard {
+  grid-area: action;
+  align-self: center;
+  justify-self: center;
+  width: min(var(--waitlist-width), 100%);
+  gap: 9px;
+}
+.waitlistCard .cardLabel { font-size: 12px; }
+.sdCard[data-color="glass"] {
+  --sd-ink: #202630;
+  filter: drop-shadow(0 5px 11px rgb(60 74 94 / 14%));
+}
+.sdCard[data-color="glass"]::before {
+  border: 1px solid rgb(126 140 157 / 58%);
+  border-radius: 9px;
+  background: linear-gradient(136deg, #bac5d2, #fff 19%, #eff2f8a3 47%, #e3ddd8a8 71%, #aeb9c7);
+  backdrop-filter: blur(14px);
+  box-shadow: inset 0 0 0 2px rgb(255 255 255 / 90%);
+}
+.sdCard[data-color="glass"] .sdFace {
+  align-items: center;
+  justify-content: center;
+  border: 1px solid rgb(255 255 255 / 85%);
+  border-radius: 6px;
+  padding: 0;
+  background: radial-gradient(ellipse at 11% -8%, #fff 0%, transparent 68%),
+    linear-gradient(150deg, #d6e0ec66, #fdfdffb3 52%, #afbed071);
+  box-shadow: inset 0 1px 5px rgb(255 255 255 / 88%), inset 0 -1px 3px rgb(99 114 135 / 32%);
+}
+.sdCard[data-color="glass"] .sdFace span { font: 32px/1 system-ui, sans-serif; }
+.sdCard[data-color="glass"]::after {
+  background: linear-gradient(0deg, #fff, #afb9c840);
+  box-shadow: inset 0 1px 2px #8090a687;
+}
+
+.cardReader {
+  position: relative;
+  grid-area: reader;
+  justify-self: center;
+  width: min(200px, 100%);
+  height: 24px;
+}
+.readerRecess {
+  position: absolute;
+  z-index: 5;
+  inset: 0;
+  border: 1px solid #17191c;
+  border-radius: 7px;
+  background: linear-gradient(#51545a, #313439 34%, #1d2024 35%, #17191d 63%, #43464d 64%, #272a2f);
+  box-shadow: inset 0 1px 0 #ffffff45, 0 4px 8px #11131a33;
+  pointer-events: none;
+}
+.readerRecess::before {
+  position: absolute;
+  top: 27%;
+  right: 8%;
+  bottom: 25%;
+  left: 8%;
+  border-radius: 3px;
+  background: #101114;
+  box-shadow: inset 0 3px 5px #000d, 0 1px 0 #ffffff4d;
+  content: "";
+}
+.readerRecess::after {
+  position: absolute;
+  top: 43%;
+  right: 4%;
+  width: 4px;
+  height: 4px;
+  border-radius: 50%;
+  background: #777c82;
+  content: "";
+}
+.cardReader[data-occupied] .readerRecess::after { background: #82bd82; box-shadow: 0 0 6px #82bd82; }
+.readerEject {
+  position: absolute;
+  z-index: 6;
+  inset: calc(var(--sd-width) * -.375) 0 0;
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
+  cursor: pointer;
+}
+
+.desktopReadout { position: absolute; right: clamp(32px, 6vw, 90px); bottom: 31px; display: flex; align-items: center; gap: 9px; color: #737a82; font: 8px/1 DesktopMono, monospace; letter-spacing: .13em; }
+.desktopReadout i { width: 5px; height: 5px; border-radius: 50%; background: #83b98a; box-shadow: 0 0 7px #83b98a; }
+
+.folderWindow { position: relative; z-index: 9; grid-area: window; align-self: center; justify-self: center; width: min(390px, 100%); max-height: min(420px, calc(100svh - 32px)); margin: 0; border: 1px solid #bfc5cc; border-radius: 9px; padding: 0; background: #fff; color: #17191d; box-shadow: 0 18px 48px rgb(25 36 53 / 22%); }
+.folderTitle { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 11px 14px; border-bottom: 1px solid #d8dce1; background: linear-gradient(#f6f7f9, #ebedf0); }
+.folderTitle h2 { margin: 0; font-size: 14px; font-weight: 650; }
+.folderTitle button, .folderActions button { border: 1px solid #a9b5c2; border-radius: 5px; padding: 4px 8px; background: #f5f9ff; color: #172b3e; font: inherit; cursor: pointer; }
+.folderBody { padding: 18px; font-size: 13px; }
+.folderBody p { margin: 0 0 18px; line-height: 1.5; }
+.folderActions { display: flex; justify-content: flex-end; }
+
+.crtTop, .crtBottom { position: fixed; z-index: 1000; left: 0; width: 100%; height: 50dvh; pointer-events: none; }
+.crtTop { top: 0; }
+.crtBottom { bottom: 0; }
+.crtTop img, .crtBottom img { display: block; width: 100%; height: 100%; object-fit: fill; }
+.bezel { position: fixed; z-index: 999; inset: 0; border: 1px solid rgb(24 26 30 / 12%); border-radius: clamp(12px, 2.2vw, 30px); box-shadow: inset 0 0 28px rgb(14 17 22 / 7%); pointer-events: none; }
+
+@media (max-height: 590px) {
+  .cardRail { --rail-columns: 2; }
+}
+
+@media (max-width: 760px) {
+  .menuBar { height: 34px; padding-inline: 14px; }
+  .desktopMenus { gap: 9px; }
+  .desktopMenus > span:nth-of-type(n + 5) { display: none; }
+  .menuRight, .systemStatus { gap: 8px; }
+  .statusIcon:nth-of-type(2), .userName { display: none; }
+  .desktopReadout { right: 18px; bottom: 22px; font-size: 7px; }
+}
+
+@media (max-width: 560px) {
+  .workspace {
+    --desktop-edge: clamp(21px, 6vw, 34px);
+    --waitlist-width: clamp(100px, 27vw, 124px);
+    grid-template:
+      "rail action" minmax(114px, 1fr)
+      "rail window" 1fr
+      "reader reader" auto
+      / max-content minmax(0, 1fr);
+    padding-bottom: 56px;
+  }
+  .folderTitle { padding: 8px 10px; }
+  .folderBody { padding: 12px; }
+  .desktopReadout { right: auto; left: 50%; bottom: 27px; translate: -50%; white-space: nowrap; }
+}
+
+@media (max-width: 390px) {
+  .desktopMenus { gap: 7px; font-size: 10px; }
+  .desktopMenus > span:nth-of-type(n + 4) { display: none; }
+  .systemStatus .statusIcon { display: none; }
+  .menuBar { padding-inline: 10px; }
+  .joinTop { font-size: 10px; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .cardOrigin::before, .cardTraveler, .sdCard { transition: none; }
+}
