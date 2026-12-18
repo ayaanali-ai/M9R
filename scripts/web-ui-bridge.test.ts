@@ -367,6 +367,9 @@ test("approvals appear with plain words and are decided from the pill; stop and 
   ui.handleExtensionMessage({ type: "ui-stop", agent: "@codex" });
   assert.deepEqual(sessions.stopped, ["codex"]);
   ui.handleExtensionMessage({ type: "ui-stop-all" });
+  ui.handleExtensionMessage({ type: "ui-stop-all", source:"shutdown" });
+  assert.deepEqual(sessions.stopped, ["codex"], "shutdown must never pause agents");
+  ui.handleExtensionMessage({ type: "ui-stop-all", source:"user-pause" });
   assert.deepEqual(sessions.stopped, ["codex", "claude", "codex"]);
 });
 
@@ -529,4 +532,55 @@ test("huddle carries completed speech into the next peer turn without autonomous
  await new Promise(resolve=>setImmediate(resolve));
  assert.equal(turns.length,1);
  assert.match(turns[0]!,/Green square/);
+});
+
+function party(names:string[],text:string) {
+ const {ui,sessions}=bridgeWith(names);
+ const calls:string[]=[],prompts:string[]=[],canceled:string[]=[];
+ sessions.port.deliverOwnerTurn=input=>{calls.push(input.handle);prompts.push(input.text);return {ok:true,mode:"started",taskId:"T"+calls.length};};
+ sessions.port.cancelOwnerTurn=(h,id)=>{canceled.push(h+":"+id);return true;};
+ ui.voice({mode:"huddle",members:names});
+ ui.handleExtensionMessage({type:"ui-command",text,recipients:names,context:{}});
+ const reply=(handle:string,line:string)=>ui.onSessionEvent({kind:"result",handle,provider:handle,text:line,isError:false,runId:String(calls.length),completedTaskId:"T"+calls.length});
+ return {ui,calls,prompts,canceled,reply};
+}
+test("party limits roster and prepares the exact next reply during playback",async()=>{
+ const p=party(["opencode","claude","codex"],"Claude and Codex, talk.");
+ assert.deepEqual(p.calls,["claude"]);
+ p.reply("claude","Green square.");
+ assert.deepEqual(p.calls,["claude","codex"]);
+ assert.match(p.prompts[1]!,/Green square\./);
+ const first=p.ui.snapshot().voice!;
+ p.reply("codex","Blue circle.");
+ assert.equal(p.ui.snapshot().voice!.activeSpeaker,"claude");
+ p.ui.voice({release:first.turn!.id});
+ assert.equal(p.ui.snapshot().voice!.activeSpeaker,"codex");
+ p.ui.voice({user:true});
+ await new Promise(resolve=>setImmediate(resolve));
+ assert.deepEqual(p.canceled,["claude:T3"]);
+ assert.equal(p.ui.snapshot().voice!.turn,undefined);
+});
+test("party routes a named handoff only to its addressee",()=>{
+ const p=party(["codex","opencode","claude","gemini"],"Start a conversation");
+ assert.deepEqual(p.calls,["codex"]);
+ p.reply("codex","Hey OpenCode, how are you doing?");
+ assert.deepEqual(p.calls,["codex","opencode"]);
+ p.reply("opencode","Pretty good.");
+ assert.equal(p.calls.length,2);
+});
+test("party stops at six turns or an explicit yield",()=>{
+ const p=party(["codex","claude"],"Discuss");
+ for(let i=0;i<6;i++){p.reply(p.calls[i]!,"Round "+i);p.ui.voice({release:p.ui.snapshot().voice!.turn!.id});}
+ assert.equal(p.calls.length,6);
+ const q=party(["codex","claude"],"Discuss");
+ q.reply("codex","Over to you.");
+ assert.equal(q.calls.length,1);
+});
+test("party redirects never fan out or accept another task's result",async()=>{
+ const p=party(["codex","opencode","claude"],"Instead, use the other option");
+ assert.deepEqual(p.calls,["codex"]);
+ await new Promise(resolve=>setImmediate(resolve));
+ p.ui.onSessionEvent({kind:"result",handle:"codex",provider:"codex",text:"Hey Claude!",isError:false,runId:"prior",sourceTaskId:"T99"});
+ assert.equal(p.ui.snapshot().voice!.turn,undefined);
+ assert.equal(p.calls.length,1);
 });

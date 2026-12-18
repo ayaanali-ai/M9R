@@ -1346,7 +1346,7 @@ export function createTaskDesktopStageService(input: {
       let mutationSurfaceId: string | undefined;
       let mutationRegionId: string | undefined;
       let fenceTransaction: MutationFenceTransaction | undefined;
-      const desktopEpoch = input.mutationFence?.surfaceRevision(physicalSurfaceId);
+      let desktopEpoch = input.mutationFence?.surfaceRevision(physicalSurfaceId);
       if (input.mutationFence) {
         if ((effectiveAction.kind === "replace_element" || effectiveAction.kind === "append_element") && effectiveAction.view === "app" && selected
           && typeof driver.valueMutationRegion === "function") {
@@ -1511,6 +1511,10 @@ export function createTaskDesktopStageService(input: {
           }
         } else if (mutationSurfaceId && input.mutationFence
           && effectiveAction.view !== "popup" && (effectiveAction.kind === "capture" || effectiveAction.kind === "read_structure")) {
+          // App observations cover their shared desktop fence, never sibling window leases.
+          if (mutationSurfaceId !== physicalSurfaceId && effectiveAction.view === "app") {
+            desktopEpoch = await input.mutationFence.observeSurface(physicalSurfaceId);
+          }
           mutationRevision = await input.mutationFence.observeSurface(mutationSurfaceId);
           rememberSurfaceMutationRevision(name, mutationSurfaceId, input.mutationFence.surfaceMutationRevision(mutationSurfaceId));
         }

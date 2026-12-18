@@ -14,7 +14,7 @@ import { resolveUnlistedStageApp, isStageAppReference, stageAppLaunchCwd, stageW
 import { WINDOWS_APP_DISCOVERY_SCRIPT, discoverInstalledWindowsApp } from "../src/lib/native/windows-installed-apps";
 import type { createCuaStageDriver } from "../src/lib/native/cua-stage-driver";
 import type { StageApprovalRequest } from "../src/lib/native/web-broker-core";
-import { createMultiplayerDispatchFence } from "../src/lib/native/multiplayer-dispatch-fence";
+import { createMultiplayerDispatchFence, desktopMutationTarget } from "../src/lib/native/multiplayer-dispatch-fence";
 import { setOwnerWorkMode } from "../src/lib/native/owner-work-mode";
 import { applyAgentMcpStoreMutation } from "../src/lib/native/web-broker-server";
 import { DatabaseSync } from "node:sqlite";
@@ -265,7 +265,7 @@ async function fixture(control = false, resolveStageAppForTest?: (root: string, 
     ...(launchTestSeams?.activateInstalledAppForTest ? { activateInstalledAppForTest: launchTestSeams.activateInstalledAppForTest } : {}),
     ...(launchTestSeams?.launchDiscoveryBudgetMsForTest !== undefined ? { launchDiscoveryBudgetMsForTest: launchTestSeams.launchDiscoveryBudgetMsForTest } : {}),
     ...(cursorMaxLifetimeMsForTest !== undefined ? { cursorMaxLifetimeMsForTest } : {}), stage });
-  return { root, store, identity, task, service, eyes, driver, nativeOps, presentedWindows,
+  return { root, store, identity, task, service, eyes, driver, mutationFence, nativeOps, presentedWindows,
     cursorEvents,
     setForegroundWindow: (pid: number, windowId: string) => { foregroundWindow = { pid, windowId }; },
     setVisibleWindows: (windows: TestVisibleWindow[]) => { visibleWindows = windows; },
@@ -1859,4 +1859,32 @@ test("workspace-cue dispatches an app-relative ring, callout and clear on the sa
     await show({ clear: true });
     assert.equal(ui.snapshot().annotations?.length ?? 0, 0);
   } finally { ui.close(); await f.service.close(); f.cleanup(); }
+});
+
+test("T1064 app observe releases the physical refusal and permits a fresh stage action",async()=>{
+  const f=await fixture(true,undefined,undefined,true,{processAlive:()=>true});
+  try {
+    const attached=await f.service.prepare(f.identity.token,f.task.id,"owner-preview",{bindForeground:true});
+    let edits=0;
+    f.driver.typeText=async()=>{edits++;return {capture:{dataUrl:"data:image/png;base64,eA==",width:1280,height:720,capturedAt:new Date().toISOString()},outcome:{status:"confirmed" as const}};};
+    const {createM9rMcpServer}=await import("../src/lib/native/mcp-server");
+    const server=createM9rMcpServer({store:f.store,logMcpCall:()=>{},web:{
+      taskStageAction:async(...args:Parameters<typeof f.service.act>)=>{
+        try{return {ok:true,result:await f.service.act(...args)};}
+        catch(error){return {ok:false,error:String(error)};}
+      },
+    } as never});
+    const tools=(server as unknown as {_registeredTools:Record<string,{handler(args:unknown,extra:unknown):Promise<{isError?:boolean;content:{text:string}[]}>}>})._registeredTools;
+    const args={token:f.identity.token,taskId:f.task.id,mode:"owner-preview",appWindowHandle:attached.appWindowHandle};
+    const edit=(operationId:string)=>tools.m9r_stage_action!.handler({...args,operationId,action:{kind:"type",view:"app",text:"x"}},{});
+    const prior=await f.mutationFence!.begin({agent:"codex",provider:"codex",sessionId:"old",operationId:"prior",target:desktopMutationTarget()});
+    assert.ok(prior.ok&&!prior.duplicate);
+    await prior.transaction.abort("lost",{status:"uncertain"});
+    assert.match(JSON.stringify(await edit("blocked")),/unresolved outcome/);
+    const observed=await tools.m9r_computer_observe!.handler({...args,target:"app-window",representation:"visual"},{});
+    assert.ok(!observed.isError,JSON.stringify(observed));
+    const next=await edit("fresh");
+    assert.ok(!next.isError,JSON.stringify(next));
+    assert.equal(edits,1);
+  }finally{await f.service.close();f.cleanup();}
 });

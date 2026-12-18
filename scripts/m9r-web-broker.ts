@@ -226,7 +226,7 @@ async function main(): Promise<void> {
   // One broker-owned mutation fence is shared by the browser route and the
   // desktop stage service. Both dispatch real input from this process, so this
   // is the only place a shared lease can arbitrate same-target contention.
-  const mutationFence = createMultiplayerDispatchFence({ store, isWindowGone: (identity): Promise<boolean> => taskStages.isWindowGone(identity) });
+  const mutationFence = createMultiplayerDispatchFence({ store, recoverDesktop:true, isWindowGone: (identity): Promise<boolean> => taskStages.isWindowGone(identity) });
   const nativeInputHostPath = join(root, "bin", "m9r-native-input-host.exe");
   // Sweeps only exact-path helper instances whose recorded parent has exited;
   // a second broker startup cannot terminate a helper owned by a live broker.

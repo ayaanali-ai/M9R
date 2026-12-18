@@ -733,7 +733,8 @@ export async function startWebBroker(options: WebBrokerServerOptions): Promise<{
         try { return ownerReply(true, { result: await options.pillActions.checkForUpdate() }); }
         catch (error) { return ownerReply(false, { error: error instanceof Error ? error.message.slice(0, 500) : "desktop pill update check failed" }); }
       }
-      if(request.path==="/web/ui/stop-all" && !keys.length)message={type:"ui-stop-all"};
+      if(request.path==="/web/ui/stop-all" && keys.length===1 && body.source==="user-pause")
+        message={type:"ui-stop-all",source:"user-pause"};
       else if (request.path === "/web/ui/command") {
         if (keys.some((key) => !["text", "context", "requestId", "recipients"].includes(key))
           || (body.requestId !== undefined && (typeof body.requestId !== "string" || !/^[a-zA-Z0-9._:-]{1,128}$/.test(body.requestId)))

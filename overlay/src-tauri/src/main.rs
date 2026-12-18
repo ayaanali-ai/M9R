@@ -1893,7 +1893,7 @@ fn has_open_app_argument(args: &[String]) -> bool {
 /// startDesktopOverlay's own retry loop (desktop-pill-presence.ts) checks this heartbeat removal and
 /// deliberately does not relaunch the pill after this call, so an intentional quit stays quit.
 fn shutdown_pill(app: &AppHandle) {
-    let _ = owner_pipe_request("/web/ui/stop-all", serde_json::json!({}));
+    // Overlay shutdown also runs during updates. It must never pause the broker.
     overlay_diagnostics::record("shutdown", serde_json::Value::Null);
     let _ = fs::remove_file(heartbeat_path());
     stop_engine();
@@ -2052,7 +2052,8 @@ fn main() {
             // broker/engine background service keeps running for other agent sessions by design
             // (see shutdown_pill's own comment) -- "Quit" would wrongly imply it stops everything.
             let quit = MenuItem::with_id(app, "quit", "Close Pill", true, None::<&str>)?;
-            let menu = Menu::with_items(app, &[&open, &show, &dnd, &quit])?;
+            let pause = MenuItem::with_id(app, "pause", "Pause all agents", true, None::<&str>)?;
+            let menu = Menu::with_items(app, &[&open, &show, &dnd, &pause, &quit])?;
             let mut tray = TrayIconBuilder::new().tooltip("M9R").menu(&menu);
             if let Some(icon) = app.default_window_icon() {
                 tray = tray.icon(icon.clone());
@@ -2062,6 +2063,9 @@ fn main() {
                 "open-app" => { let _ = open_app_window(app.clone()); }
                 "dnd" => {
                     let _ = app.emit("dnd", dnd.is_checked().unwrap_or(false));
+                }
+                "pause" => {
+                    let _ = owner_pipe_request("/web/ui/stop-all", serde_json::json!({"source":"user-pause"}));
                 }
                 "quit" => shutdown_pill(app),
                 _ => {}

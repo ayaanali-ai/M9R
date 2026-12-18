@@ -1157,7 +1157,7 @@ export function createManagedProviderOwner(deps: ManagedProviderOwnerDeps): Mana
               text: verifiedBranch ? `@${profile.handle} recorded findings.` : `@${profile.handle} ended with work still unresolved.` });
           } else emit({ kind: "result", handle: profile.handle, provider: profile.provider,
             text: `${event.text}${advisory}`,
-            isError: event.isError, runId,
+            isError: event.isError, runId, sourceTaskId:taskId,
             ...(freshTask?.receipt?.state === "completed" && freshTask.resultSummary && !completionSuspect ? { completedTaskId: freshTask.id } : {}) });
           if (freshTask?.receipt?.state === "completed" && !completionSuspect && !isOwnerWorkflowBranch(freshTask)) {
             const workflow = broadcastProgress(freshTask);

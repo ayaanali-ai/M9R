@@ -3,7 +3,7 @@ import { stopSpeaking } from "./voice";
 
 type Mode="solo"|"huddle";
 type Seat={id:string;agent:string;text:string};
-type Room={activeSpeaker:string|null;turn?:Seat;floorQueue:string[];callMode:Mode};
+type Room={activeSpeaker:string|null;turn?:Seat;upcoming?:Seat;floorQueue:string[];callMode:Mode};
 type Invoke=(name:string,args?:Record<string,unknown>)=>Promise<unknown>;
 export const voiceTelemetry=new EventTarget();
 let live:Call|undefined;
@@ -25,6 +25,7 @@ class Call {
   next=0;
   room?:Room;
   current?:string;
+  staged?:{id:string;audio:Float32Array[];done:boolean};
   last?:string;
   ready=false;
   muted=false;
@@ -64,9 +65,12 @@ class Call {
         if(m.error)return fail(m.error);
         if(m.ready){resolve();return;}
         if(kind==="vad"){this.pendingFrames--;if(!this.muted)this.frame(m.audio,m.score);}
-        else if(m.id===this.current){
+        else if(this.staged?.id===m.id && this.staged){
+          if(m.pcm)this.staged.audio.push(m.pcm);
+          if(m.done)this.staged.done=true;
+        }else if(m.id===this.current){
           if(m.pcm)this.play(m.pcm);
-          if(m.done)this.timer=window.setTimeout(()=>this.release(m.id),Math.max(0,(this.next-this.audio.currentTime)*1000)+20);
+          if(m.done)this.finishAudio(m.id);
         }
       };
       worker.postMessage({init:kind});
@@ -108,13 +112,29 @@ class Call {
     if(!this.ready)return;
     if(!room){this.close();return;}
     const turn=room.turn;
-    if(this.speaking||!turn||turn.id===this.last||this.current)return;
-    this.current=this.last=turn.id;
-    this.watch=window.setTimeout(()=>this.close("Voice playback timed out"),90000);
-    const text=spoken(turn.text);
-    if(!text){this.release(turn.id);return;}
-    this.chime(190);
-    this.workers.get("tts")!.postMessage({id:turn.id,text,voice:voiceFor(turn.agent)});
+    if(this.current && this.current!==turn?.id)this.cut();
+    if(this.speaking||!turn)return;
+    const synthesize=(seat:Seat)=>this.workers.get("tts")!.postMessage({id:seat.id,text:spoken(seat.text),voice:voiceFor(seat.agent)});
+    if(!this.current && turn.id!==this.last){
+      this.current=this.last=turn.id;
+      this.watch=window.setTimeout(()=>this.close("Voice playback timed out"),90000);
+      if(!spoken(turn.text)){this.release(turn.id);return;}
+      this.chime(190);
+      const staged=this.staged;
+      this.staged=undefined;
+      if(staged?.id===turn.id){
+        for(const pcm of staged.audio)this.play(pcm);
+        if(staged.done)this.finishAudio(turn.id);
+      }else synthesize(turn);
+    }
+    const next=room.upcoming;
+    if(next && !this.staged && spoken(next.text)){
+      this.staged={id:next.id,audio:[],done:false};
+      synthesize(next);
+    }
+  }
+  finishAudio(id:string){
+    this.timer=window.setTimeout(()=>this.release(id),Math.max(0,(this.next-this.audio.currentTime)*1000)+20);
   }
   release(id:string){
     if(this.current!==id)return;
@@ -135,6 +155,7 @@ class Call {
   cut(){
     clearTimeout(this.watch);clearTimeout(this.timer);
     this.current=undefined;
+    this.staged=undefined;
     interruptAudio(()=>this.workers.get("tts")?.postMessage({cancel:true}),ms=>{
       const t=this.audio.currentTime;
       this.bus.gain.cancelScheduledValues(t);

@@ -302,3 +302,19 @@ test("Section 4-1: agent B can mutate the same shared window right after agent A
     rmSync(root, { recursive: true, force: true });
   }
 });
+
+test("T1064 broker restart retires stale desktop locks without replaying old operation IDs",async()=>{
+ const root=mkdtempSync(join(tmpdir(),"m9r-restart-"));
+ try{
+   const store=createLocalStore(root);
+   const request={agent:"codex",provider:"codex",sessionId:"old",operationId:"lost",target:desktopMutationTarget()};
+   const first=await createMultiplayerDispatchFence({store}).begin(request);
+   assert.ok(first.ok&&!first.duplicate);
+   await first.transaction.abort("lost",{status:"uncertain"});
+   const restarted=createMultiplayerDispatchFence({store,recoverDesktop:true});
+   const next=await restarted.begin({...request,sessionId:"new",operationId:"fresh",target:desktopWindowMutationTarget({pid:123,windowId:"456"})});
+   assert.ok(next.ok&&!next.duplicate);
+   await next.transaction.release("test");
+   assert.equal((await restarted.begin(request)).ok,false);
+ }finally{rmSync(root,{recursive:true,force:true});}
+});

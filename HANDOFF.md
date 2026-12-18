@@ -4,6 +4,14 @@ Read this at the start of every session; update it before ending every session.
 
 ## Current state
 
+### Dec 17 · T1064, huddles and pause · release-20261217-ps-party-fix
+
+- task-desktop-stage.ts:1514 reconciled the app only, leaving the conflicting physical receipt restored by multiplayer-dispatch-fence.ts:356. T1064 failed at 23:17:44 and 23:17:57 UTC around the successful 23:17:48 observe. Both T1064 tests failed before recovery. Now app observation covers physical uncertainty, and the owning broker retires abandoned desktop scopes on first dispatch without reopening old operation IDs. Live input stays fenced.
+- web-ui-bridge.ts:1147 previously sent all recipients in parallel. voice-floor.ts:24 withheld context until release. Party tests reproduced fan-out, including redirects. Now the addressed roster, six-turn cap, exact task cancellation, finalized text feed and one staged audio turn govern playback. Measure speaker handoff latency on device.
+- overlay/src-tauri/src/main.rs:1896 unconditionally sent stop-all on shutdown. overlay.log recorded shutdown at 23:14:12.394 and 23:18:17.542 UTC, without the specific caller. Empty and shutdown payloads paused everyone before the fix. Only explicit user-pause reaches this handler now.
+- node --import ./scripts/register-alias.mjs --test scripts/voice.test.ts scripts/multiplayer-dispatch-fence.test.ts scripts/cua-stage-driver.test.ts scripts/task-desktop-stage.test.ts scripts/web-ui-bridge.test.ts scripts/web-broker-server.test.ts scripts/computer-execution-loop.test.ts passed 362, failed 0, skipped 0. npx tsc --noEmit -p . and npx tsc --noEmit -p pill passed. cargo check --manifest-path overlay/src-tauri/Cargo.toml passed.
+- npm run lint passed with 307 warnings. npm run lint:floating-promises reported zero violations in 1036 files. git diff --check passed. Approved for release from main. Preserve release-20261217-t1054-voice-fix at 7c37fc44. Live speaker timing needs separate on-device acceptance.
+
 ### Dec 17 · T1054 · release-20261217-t1054-voice-fix from main
 
 - At 22:19:04.623Z windows-desktop-stage.ts:2403 added requestId, rejected by system_controls.rs:313 and category allowlists. windows_stage.rs:249 omitted dispatch certainty and windows-desktop-stage.ts:1578 threw a generic error, bypassing task-desktop-stage.ts:1581 release. Central validation now accepts string requestId and sends typed preflight refusals. Actual dispatch failures remain uncertain.

@@ -146,6 +146,8 @@ export interface MultiplayerDispatchFence {
 }
 
 export interface MultiplayerDispatchFenceOptions {
+  /** Only the sole broker can retire abandoned desktop leases on its first dispatch. */
+  recoverDesktop?: boolean;
   readonly store: Pick<LocalStore,
     "recordMutationReceipt" | "inspectMutationReceipt" | "removeMutationReceipt" | "listMutationReceipts"
     | "claimMutationReceipt" | "reconcileMutationSurface">;
@@ -487,8 +489,43 @@ export function createMultiplayerDispatchFence(options: MultiplayerDispatchFence
     }
   }
 
+  async function observeSurface(surfaceId: string) {
+    const current = currentRevision(surfaceId);
+    if (surfaceId === desktopMutationTarget().surfaceId) await reconcileClosedWindows();
+    if (!hasUnresolvedSurface(surfaceId)) return current;
+    for (const [operationId, candidate] of inFlightScopeByOperation) {
+      if (candidate.surfaceId !== surfaceId) continue;
+      const key = mutationScopeKey(candidate);
+      const uncertainSince = inFlightUncertainSince.get(key);
+      if (uncertainSince !== undefined && now() - uncertainSince >= staleInFlightTimeoutMs) {
+        inFlightScopeByOperation.delete(operationId); inFlightUncertainSince.delete(key);
+      }
+    }
+    if (hasInFlightSurface(surfaceId)) return current;
+    const next = scheduler.advanceSurfaceRevision(surfaceId);
+    if (next === undefined) return current;
+    try {
+      await store.reconcileMutationSurface(surfaceId, next);
+      clearUnresolvedSurface(surfaceId);
+      return next;
+    } catch (error) {
+      if (!isRetryableReceiptStoreError(error)) storeError = error instanceof Error ? error.message : "The mutation receipt could not be reconciled.";
+      return current;
+    }
+  }
+
+  const inherited = options.recoverDesktop ? [...unresolvedScopes.values()].filter(s=>s.desktop) : [];
+  let recovery: Promise<void> | undefined;
+  async function recover() {
+    for (const scope of inherited) {
+      if (unresolvedScopes.get(mutationScopeKey(scope)) === scope) await observeSurface(scope.surfaceId);
+    }
+    inherited.length = 0;
+  }
+
   return {
     async begin(input) {
+      if (inherited.length) await (recovery ??= recover().finally(()=>{ recovery=undefined; }));
       if (storeError) {
         return refusal("receipt-store-unavailable",
           `The owner broker cannot read its durable mutation receipts; no input was sent. ${storeError}`.slice(0, 240), "inspect-receipt");
@@ -807,30 +844,7 @@ export function createMultiplayerDispatchFence(options: MultiplayerDispatchFence
       targetRegistry.forget({ runId, branchId: "forget", agentId: "forget", surfaceId: target.surfaceId, target: targetForBinding(target, now()) });
     },
 
-    async observeSurface(surfaceId) {
-      const current = currentRevision(surfaceId);
-      if (surfaceId === desktopMutationTarget().surfaceId) await reconcileClosedWindows();
-      if (!hasUnresolvedSurface(surfaceId)) return current;
-      for (const [operationId, candidate] of inFlightScopeByOperation) {
-        if (candidate.surfaceId !== surfaceId) continue;
-        const key = mutationScopeKey(candidate);
-        const uncertainSince = inFlightUncertainSince.get(key);
-        if (uncertainSince !== undefined && now() - uncertainSince >= staleInFlightTimeoutMs) {
-          inFlightScopeByOperation.delete(operationId); inFlightUncertainSince.delete(key);
-        }
-      }
-      if (hasInFlightSurface(surfaceId)) return current;
-      const next = scheduler.advanceSurfaceRevision(surfaceId);
-      if (next === undefined) return current;
-      try {
-        await store.reconcileMutationSurface(surfaceId, next);
-        clearUnresolvedSurface(surfaceId);
-        return next;
-      } catch (error) {
-        if (!isRetryableReceiptStoreError(error)) storeError = error instanceof Error ? error.message : "The mutation receipt could not be reconciled.";
-        return current;
-      }
-    },
+    observeSurface,
 
     browserSurfaceRevision(ownerId, tab) {
       return currentRevision(browserMutationTarget({ ownerId, tab }).surfaceId);

@@ -220,7 +220,7 @@ export type UiInbound =
   | { type: "ui-command"; text: string; context: UiPageContext; requestId?: string; recipients?: string[] }
   | { type: "ui-approve" | "ui-deny"; id: string }
   | { type: "ui-stop"; agent: string }
-  | { type: "ui-stop-all" }
+  | { type: "ui-stop-all"; source:"user-pause" }
   | { type: "ui-save-note"; text: string }
   | { type: "ui-select-model"; handle: string; model?: string | null; effort?: string | null }
   | { type: "ui-subscribe" };
@@ -247,8 +247,9 @@ export function parseUiMessage(raw: unknown): UiInbound | null {
   const m = raw as Record<string, unknown>;
   switch (m.type) {
     case "ui-subscribe":
-    case "ui-stop-all":
       return { type: m.type };
+    case "ui-stop-all":
+      return m.source==="user-pause" ? {type:m.type,source:m.source} : null;
     case "ui-stop":
       return typeof m.agent === "string" && /^@?[A-Za-z0-9][A-Za-z0-9_.-]{0,39}$/.test(m.agent) ? { type: "ui-stop", agent: m.agent.replace(/^@/, "").toLowerCase() } : null;
     case "ui-approve":
@@ -470,7 +471,7 @@ export interface SessionsPort {
 export type SessionEvent =
   | { kind: "say"; handle: string; provider: string; text: string; /** M9R-owned turn fence; absent for legacy activity. */ runId?: string; /** A raw stream chunk that must be appended verbatim. */ delta?: boolean }
   | { kind: "tool"; handle: string; provider: string; name: string; runId?: string }
-  | { kind: "result"; handle: string; provider: string; text: string; isError: boolean; runId?: string; completedTaskId?: string }
+  | { kind: "result"; handle: string; provider: string; text: string; isError: boolean; runId?: string; sourceTaskId?:string; completedTaskId?: string }
   | { kind: "system"; handle: string; provider: string; text: string; runId?: string }
   | { kind: "state"; handle: string; status?: SessionStatus; doing?: string };
 
@@ -647,7 +648,7 @@ export function createWebUiBridge(options: { screen?:()=>number[]; elementRect?:
   }
 
   /** Momentary by nature: a pill that connects later must not replay them. */
-  const floor = createVoiceFloor(()=>changed(true));
+  const floor = createVoiceFloor(()=>changed(true),(agent,id)=>sessions?.cancelOwnerTurn?.(agent,id));
   const workspace = workspaceAnnotations(now, changed, redact, options.elementRect, options.screen);
   function recentEmergences() { return emergences = emergences.filter((event) => now() - event.at < 2_000); }
 
@@ -914,12 +915,12 @@ export function createWebUiBridge(options: { screen?:()=>number[]; elementRect?:
             streamed.lastFragment = text;
             streamed.lastAt = now();
             const entry = flushLiveSay(runKey);
-            if(entry) floor.finish(entry,event.runId?runKey:entry.id);
+            if(entry) floor.finish(entry,event.runId?runKey:entry.id,event.sourceTaskId??completedTaskId);
             if (entry && completedTaskId) { entry.completedTaskId = completedTaskId; changed(); }
           } else if (text && (event.runId || !lastOwn || redact(text).trim() !== lastOwn.text.trim())) {
             const entry=push({ kind: "say", agent: event.handle, provider: event.provider, to: "you", text: text.slice(0, SAY_CHARS),
               ...(completedTaskId ? { completedTaskId } : {}) });
-            floor.finish(entry,event.runId?runKey:entry.id);
+            floor.finish(entry,event.runId?runKey:entry.id,event.sourceTaskId??completedTaskId);
           } else changed();
           liveSay.delete(runKey);
         }
@@ -1077,6 +1078,8 @@ export function createWebUiBridge(options: { screen?:()=>number[]; elementRect?:
       targets = lastLive.length === 1 ? lastLive : running.length === 1 ? [running[0].handle]
         : exact && known.length > 1 ? [] : lastLive.length ? lastLive : known.slice(0, 1);
     }
+    const party=!cancel ? floor.participants(message.text,selected,known) : undefined;
+    if(party)targets=party;
     push({ kind: "say", agent: "you", provider: "you", to: targets.join(",") || undefined, text: message.text });
     for (const handle of unknown) {
       system(`There is no agent called @${handle} here. ${known.length ? `You can talk to ${known.map((h) => `@${h}`).join(", ")}.` : "No agents are set up."} Add more in agents.json in your M9R folder.`);
@@ -1133,6 +1136,25 @@ export function createWebUiBridge(options: { screen?:()=>number[]; elementRect?:
       failedDeliveries += 1;
       if (message.requestId && failedDeliveries >= targets.length) seenCommandIds.delete(message.requestId);
     };
+    const port=sessions;
+    if(party){
+      if(!port?.deliverOwnerTurn){system("Huddle delivery is unavailable.");return;}
+      let first=true;
+      floor.start(party,composeAgentMessage(message.text,message.context,party,party[0]!,known),async(handle,text)=>{
+        const initial=first;
+        const id=initial?requestId:newId();
+        first=false;
+        try{
+          const result=await port.deliverOwnerTurn!({handle,text:floor.prompt(text,handle),intent:initial?intent:"work",requestId:id,
+            ...(initial && exactSteer ? {expectedTaskId:exactSteer[2]!.toUpperCase()}: {})});
+          if(result.ok)return result.taskId;
+          system(result.error,handle);
+        }catch{system("Voice handoff failed.",handle);}
+        seenCommandIds.delete(id);
+        throw Error("Voice handoff failed");
+      });
+      return;
+    }
     const execution = intent === "work" && targets.length > 1 ? ownerWorkflowExecution(message.text, targets) : undefined;
     if (execution && sessions?.deliverOwnerWorkflow) {
       void sessions.deliverOwnerWorkflow({
@@ -1233,6 +1255,7 @@ export function createWebUiBridge(options: { screen?:()=>number[]; elementRect?:
         return true;
       }
       case "ui-stop-all":
+        floor.command({mode:"off"},[]);
         workspace.clear();
         for (const p of broker?.pendingApprovals() ?? []) broker?.decideApproval(p.id, "deny");
         if (sessions?.pauseAll) sessions.pauseAll(true);

@@ -11,6 +11,7 @@ self.fetch=(resource,init)=>{
   if(!url.href.startsWith(root))throw Error("Voice assets must be local");
   return localFetch(url.href,init);
 };
+let generation=0;
 let model,ort,job,state,decoder,chain=Promise.resolve();
 const context=new Float32Array(64);
 async function initialize(kind){
@@ -51,6 +52,7 @@ async function handle(msg){
   }
 }
 self.onmessage=({data})=>{
-  if(data.cancel){decoder?.abort();return;}
-  chain=chain.then(()=>handle(data)).catch(e=>self.postMessage({error:String(e)}));
+  if(data.cancel){generation++;decoder?.abort();return;}
+  const token=generation;
+  chain=chain.then(()=>token===generation?handle(data):undefined).catch(e=>self.postMessage({error:String(e)}));
 };
