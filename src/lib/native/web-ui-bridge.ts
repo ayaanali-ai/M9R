@@ -24,7 +24,7 @@ import type { ManagedProviderModelApply } from "./managed-provider-contract";
 import type { ProviderModelSelection } from "./provider-model-core";
 import type { ProviderModelUiState } from "./provider-model-picker";
 import { isOwnerWorkMode, type OwnerWorkMode } from "./owner-work-mode";
-import { ownerTurnIntent, type OwnerTurnIntent } from "./logical-task-context";
+import { ownerInstruction, ownerTurnIntent, type OwnerTurnIntent } from "./logical-task-context";
 
 // ---------------------------------------------------------------------------------------------------------------
 // Plain-words narration
@@ -470,7 +470,7 @@ export interface SessionsPort {
 }
 
 export type SessionEvent =
-  | { kind: "say"; handle: string; provider: string; text: string; /** M9R-owned turn fence; absent for legacy activity. */ runId?: string; /** A raw stream chunk that must be appended verbatim. */ delta?: boolean }
+  | { kind: "say"; handle: string; provider: string; text: string; /** M9R-owned turn fence; absent for legacy activity. */ runId?: string; /** A raw stream chunk that must be appended verbatim. */ delta?: boolean; draft?: true }
   | { kind: "tool"; handle: string; provider: string; name: string; runId?: string }
   | { kind: "result"; handle: string; provider: string; text: string; isError: boolean; runId?: string; sourceTaskId?:string; completedTaskId?: string }
   | { kind: "system"; handle: string; provider: string; text: string; runId?: string }
@@ -799,6 +799,8 @@ export function createWebUiBridge(options: { voiceLog?:(line:string)=>void; scre
     if (event.kind !== "state") providers.set(event.handle, event.provider);
     switch (event.kind) {
       case "say": {
+        // Keep conversation drafts out of both immediate and idle-flushed bubbles.
+        if (event.draft) return;
         const runKey = event.runId ? `${event.handle}\0${event.runId}` : event.handle;
         if (event.delta) {
           // Raw stream chunks carry their own spacing and may be a single
@@ -894,6 +896,7 @@ export function createWebUiBridge(options: { voiceLog?:(line:string)=>void; scre
         doing.delete(event.handle);
         blocked.delete(event.handle);
         if (event.isError) {
+          floor.reject(event.handle,event.sourceTaskId);
           for (const [key, pending] of liveSay) {
             if (key === event.handle || key.startsWith(`${event.handle}\0`)) {
               if (pending.flushTimer) clearTimeout(pending.flushTimer);
@@ -1066,7 +1069,9 @@ export function createWebUiBridge(options: { voiceLog?:(line:string)=>void; scre
     // ("Codex, open Calculator...") -- that leading address is still routing clutter for intent
     // classification. Gate on typedMentions (actual @-syntax in the text), not mentioned, so a
     // chip-selected send doesn't suppress stripping a plain-name prefix the owner actually typed.
-    const intent = ownerTurnIntent((!typedMentions.length && plainAddress(message.text, known)?.instruction) || message.text);
+    const addressed = (!typedMentions.length && plainAddress(message.text, known)?.instruction) || message.text;
+    const intent = ownerTurnIntent(addressed);
+    const replyText = ownerInstruction(addressed) || message.text;
     const steer = /^\s*(?:@([\w-]+)\s+)?(?:update|change) task (T[0-9]{1,12}):/i.exec(message.text);
     const exactSteer = steer && (steer[1] || oneSelected) ? steer : null;
     const cancel = /^(?:@[\w-]+[\s,:]*)*(?:please\s+)?cancel(?: (?:the |this |current )?(?:task|work(?: item)?)|\s+(T[0-9]{1,12}))?(?:\s+@[\w-]+)?[.!\s]*$/i.exec(message.text);
@@ -1144,7 +1149,7 @@ export function createWebUiBridge(options: { voiceLog?:(line:string)=>void; scre
     if(party){
       if(!port?.deliverOwnerTurn){system("Huddle delivery is unavailable.");return;}
       let first=true;
-      floor.start(party,intent === "conversation" ? message.text : composeAgentMessage(message.text,message.context,party,party[0]!,known),async(handle,text)=>{
+      floor.start(party,intent === "conversation" ? replyText : composeAgentMessage(message.text,message.context,party,party[0]!,known),async(handle,text)=>{
         const initial=first;
         const id=initial?requestId:newId();
         first=false;
@@ -1172,7 +1177,7 @@ export function createWebUiBridge(options: { voiceLog?:(line:string)=>void; scre
     // signal before the managed owner should create a workflow.
     const broadcastId = !sessions?.deliverOwnerTurn && targets.length > 1 ? requestId : undefined;
     for (const handle of targets) {
-      const text = floor.prompt(intent === "conversation" && sessions?.deliverOwnerTurn ? message.text : composeAgentMessage(message.text, message.context, targets, handle, known),handle);
+      const text = floor.prompt(intent === "conversation" && sessions?.deliverOwnerTurn ? replyText : composeAgentMessage(message.text, message.context, targets, handle, known),handle);
       if (sessions?.deliverOwnerTurn) {
         void Promise.resolve(sessions.deliverOwnerTurn({ handle, text, intent, requestId, broadcastId,
           ...(broadcastId ? { broadcastRecipients: targets } : {}), ...(exactSteer ? { expectedTaskId: exactSteer[2]!.toUpperCase() } : {}) })).then((outcome) => {

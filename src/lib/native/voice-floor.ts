@@ -131,6 +131,13 @@ export function createVoiceFloor(changed:()=>void, cancel:(agent:string,id:strin
       log("director_route",{nextSpeaker:active[0],party,reason:"user_selection"});
       wake(active[0]!,text);
     },
+    reject(agent:string,taskId?:string){
+      if(!taskId||pending?.agent!==agent||pending.taskId!==taskId)return;
+      log("floor_release",{agentId:agent,taskId,reason:"generation_failed"});
+      pending=undefined;send=undefined;
+      if(!queue.length)clearTimeout(timer);
+      changed();
+    },
     finish(turn:Turn,run:string,taskId?:string){
       if(mode==="off")return;
       const voiceId=voiceFor(turn.agent);

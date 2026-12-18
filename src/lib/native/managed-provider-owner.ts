@@ -19,6 +19,7 @@ import {
   type ManagedProviderModelApply,
   type ManagedProviderStatus,
 } from "./managed-provider-contract";
+import { conversationPrompt, conversationReply } from "./conversation-reply";
 import { createManagedProviderSupervisor } from "./managed-provider-supervisor";
 import { createFileManagedProviderModelSelectionStore, type ManagedProviderModelSelectionStore } from "./provider-model-selection-store";
 import { validateProviderModelSelection, type ProviderModelSelection } from "./provider-model-core";
@@ -801,7 +802,7 @@ export function createManagedProviderOwner(deps: ManagedProviderOwnerDeps): Mana
       return false;
     }
     pausedConnections.delete(profile.connectionId);
-    void runTask(profile, turn.taskId, "This is an owner conversation message. Reply in text here only. A named audience is not a destination. Do not use tools, contact peers, publish, or resume previous work. Ask if an action is unclear.\n\n" + turn.text, "conversation", context)
+    void runTask(profile, turn.taskId, conversationPrompt(profile.handle, turn.text), "conversation", context)
       .catch(async (error) => {
         emit({ kind: "system", handle: profile.handle, provider: profile.provider, text: errorText(error) });
         await deps.store.setOwnerConversationTurn?.(turn.taskId, "uncertain");
@@ -985,7 +986,8 @@ export function createManagedProviderOwner(deps: ManagedProviderOwnerDeps): Mana
       const dispatchStartTick = performance.now();
       dispatchStartedMs = dispatchStart;
       dispatchStartedTick = dispatchStartTick;
-      for await (const event of supervisor.dispatch(task)) {
+      const reply = kind === "conversation" ? conversationReply(profile.handle, teammates(profile)) : undefined;
+      for await (let event of supervisor.dispatch(task)) {
         // A stopped/replaced turn may still yield one queued provider event
         // while its transport is shutting down. Only the currently fenced
         // task may publish state, text, tools, or results into the pill.
@@ -1050,9 +1052,12 @@ export function createManagedProviderOwner(deps: ManagedProviderOwnerDeps): Mana
           if (needsBootstrap) bootstrappedGenerations.set(profile.connectionId, generation);
         }
         if (event.kind === "accepted") continue;
+        if (reply && event.kind === "result" && !event.isError) event = reply.finish(event);
         if (event.kind === "status") emitState(profile);
         else if (event.kind === "text") {
-          if (!desktopTurn && !isWorkflowBranch) emit({ kind: "say", handle: profile.handle, provider: profile.provider, text: event.text, runId, ...(event.delta ? { delta: true } : {}) });
+          reply?.append(event);
+          if (!desktopTurn && !isWorkflowBranch) emit({ kind: "say", handle: profile.handle, provider: profile.provider, text: event.text, runId,
+            ...(reply ? { draft: true } : {}), ...(event.delta ? { delta: true } : {}) });
         } else if (event.kind === "tool") {
           if (/(?:^|__)m9r_(?:computer_|stage_|background_buttons)/.test(event.name)) desktopTurn = true;
           if (lastToolEventMs === undefined || lastToolEventTick === undefined) {

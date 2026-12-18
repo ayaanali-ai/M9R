@@ -4,6 +4,13 @@ Read this at the start of every session; update it before ending every session.
 
 ## Current state
 
+### Conversational identity · Dec 18 · dev-tested
+
+- Root cause at 5c0c595d — web-ui-bridge.ts:1069,1147,1175 passed the group address to each agent. managed-provider-owner.ts:804,1054,1160 used a generic prompt and published unchecked drafts and replies. The two providers were separate.
+- conversation-reply.ts binds the speaker and checks known speaker labels and joint greeting signatures. Conversation drafts stay private until the final reply. Real peer mentions and work streams remain intact. Only the matching failed voice turn releases its floor.
+- Regression — single speaker per conversation keeps group scripts out of the Notch and huddle and the T1088 greeting test both failed first. The saved live replies replayed cleanly. No fresh provider call or live audio test. Unlabelled prose still relies on the model following the instruction.
+- Seven files, +153 / -10 including this note. [Exact commands, diff, failures and results](.workcache/identity-report.md). Passed 201 focused, 3,890 full, 924 native, 73 host and 24 overlay tests. Zero final failures. Cargo ignored two opt-in desktop tests. TypeScript, both Cargo checks, lint, floating promises and whitespace passed. No stage, commit, build candidate, install or push.
+
 ### T1088 stabilization · Dec 18 · dev-tested
 
 - Root cause — 952d6700 routed even greetings to work. logical-task-context.ts:51, managed-provider-owner.ts:796,1301, mcp-server.ts:221 and web-live-sessions.ts:119 now separate reply-only turns from explicit work. No work, world header or M9R tools for chat. The worker queries the existing bounded conversation records.

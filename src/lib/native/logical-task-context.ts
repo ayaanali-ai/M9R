@@ -47,12 +47,15 @@ export function shouldReusePausedTask(text: string): boolean {
 
 export type OwnerTurnIntent = "work" | "steer" | "conversation";
 
+export function ownerInstruction(text: string): string {
+  return directiveText(text).replace(/^(?:(?:and|&)\s+@[\w.-]+[\s,:]*)+/i, "");
+}
+
 /** Local routing handles explicit work and control phrases before questions. */
 export function ownerTurnIntent(text: string): OwnerTurnIntent {
   // An affirmative lead-in can introduce a command or a question.
   // Remove it before applying the existing intent rules to the instruction.
-  const body = directiveText(text)
-    .replace(/^(?:(?:and|&)\s+@[\w.-]+[\s,:]*)+/i, "")
+  const body = ownerInstruction(text)
     .replace(/^ok(?:ay)?[\s,]+/i, "")
     .replace(/^(?:ok(?:ay)?[\s,]+)?(?:now[\s,]+)?go ahead(?:\s+and\s+|[,:]\s*)/i, "")
     .replace(/^please\s+/i, "");

@@ -216,6 +216,74 @@ for (const initiallyBusy of [false, true]) {
   });
 }
 
+test("single speaker per conversation keeps group scripts out of the Notch and huddle", async () => {
+  const root = mkdtempSync(join(tmpdir(), "m9r-speaker-"));
+  const store = createLocalStore(root);
+  const ui = createWebUiBridge();
+  const group = "Claude and Codex say hi to Product Hunt";
+  const prompts: string[] = [], drafts: string[] = [];
+  const replies = [
+    "Here's a joint hello you could use:\n\n**Claude:** Hi Product Hunt! 👋 I'm Claude.\n\n**Codex:** Hey PH! Codex here.\n\nI wrote Codex's line myself.",
+    "Hi Product Hunt from Claude and Codex! 👋",
+    "Codex, I agree. How about you?",
+    "I'm in! Back to the user.",
+    "**@codex:** This is an invented answer.",
+    "**Claude** — I got feedback from Claude and Codex.\n**Codex** — I never said this.",
+  ];
+  const owner = createManagedProviderOwner({
+    agents: [{ handle: "claude", provider: "claude-code", folder: root }, { handle: "codex", provider: "codex", folder: root }],
+    storeRoot: root, repoRoot: root, brokerPort: 0, store, env: {},
+    onEvent(event) {
+      const before = event.kind === "say" && JSON.stringify(ui.snapshot().thread);
+      ui.onSessionEvent(event);
+      if (event.kind === "say" && before !== JSON.stringify(ui.snapshot().thread)) drafts.push(event.text);
+    },
+    createConnection(profile) {
+      const { connection } = gatedConnection(profile);
+      connection.send = async function* (task) {
+        const idx = prompts.length;
+        prompts.push(task.prompt);
+        yield { kind: "accepted" };
+        const text = replies[idx < 2 ? Number(profile.handle === "codex") : idx]!;
+        yield { kind: "text", text: text.slice(0, 12), delta: true };
+        if (idx === 5) yield { kind: "text", text: text.slice(12), delta: true };
+        else yield { kind: "text", text };
+        yield { kind: "result", text: idx === 5 ? "" : text, isError: false };
+      };
+      return connection;
+    },
+  });
+  ui.attachSessions(owner);
+  const send = (text: string) => ui.handleExtensionMessage({ type: "ui-command", text, recipients: ["claude", "codex"], context: {} });
+  const said = () => ui.snapshot().thread.filter(m => m.kind === "say" && m.agent !== "you").map(m => [m.agent, m.text]).sort();
+  try {
+    send(group);
+    await waitForOwnerTurn(() => said().length >= 2);
+    assert.deepEqual(said(), [["claude", "Hi Product Hunt! 👋 I'm Claude."], ["codex", "Hi Product Hunt! 👋"]]);
+    assert.deepEqual(drafts, [], "unverified fragments must never reach a bubble");
+    assert.equal(ui.snapshot().thread.find(e => e.agent === "you")?.text, group);
+    assert.ok(ui.voice({ mode: "huddle", members: ["claude", "codex"] }));
+    send("@claude and @codex, say hello");
+    await waitForOwnerTurn(() => !!ui.snapshot().voice?.upcoming);
+    const first = ui.snapshot().voice!.turn!;
+    assert.deepEqual([first.agent, first.text], ["claude", replies[2]]);
+    assert.equal(ui.snapshot().voice!.upcoming?.agent, "codex");
+    assert.ok(prompts[3]!.includes(replies[2]!));
+    send("@claude what do you think?");
+    await waitForOwnerTurn(() => prompts.length === 5 && !ui.snapshot().voice?.thinking);
+    assert.equal(ui.snapshot().voice?.turn, undefined);
+    assert.equal(said().length, 4);
+    send("@claude what feedback did you get?");
+    await waitForOwnerTurn(() => !!ui.snapshot().voice?.turn);
+    assert.equal(ui.snapshot().voice?.turn?.text, "I got feedback from Claude and Codex.");
+    assert.equal(ui.snapshot().voice?.upcoming, undefined);
+    assert.deepEqual(drafts, []);
+    assert.equal(store.snapshot().tasks.length, 0);
+  } finally {
+    ui.close(); await owner.shutdown(); store.close(); rmSync(root, { recursive: true, force: true });
+  }
+});
+
 test("T1088 greetings reach both managed agents without desktop, peer, or posting authority", async () => {
   const root = mkdtempSync(join(tmpdir(), "m9r-greeting-"));
   const store = createLocalStore(root);
@@ -241,6 +309,9 @@ test("T1088 greetings reach both managed agents without desktop, peer, or postin
     await waitForOwnerTurn(() => !!peers.get("codex")?.sent.length);
     for (const [handle, peer] of peers) {
       assert.match(peer.sent[0].prompt, /Reply in text[\s\S]*say hi to Product Hunt/);
+      assert.ok(peer.sent[0].prompt.includes("@" + handle), "each turn identifies its own speaker");
+      assert.doesNotMatch(peer.sent[0].prompt, /Claude and Codex/i);
+      assert.match(peer.sent[0].prompt, /first person/i);
       assert.doesNotMatch(peer.sent[0].prompt, /Chrome: Product Hunt|work-turn boundary/);
       assert.equal(store.isOwnerConversationSession(peer.session), true);
       const reads: number[] = [];
