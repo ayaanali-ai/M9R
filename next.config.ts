@@ -9,11 +9,7 @@ const localRuntimeFrameSources = " http://127.0.0.1:43117 http://localhost:43117
 const configuredMissionRelaySource = missionRelayConnectSource(process.env.MISSION_RELAY_PUBLIC_URL);
 const missionRelayConnectSources = configuredMissionRelaySource ? ` ${configuredMissionRelaySource}` : "";
 
-const isCloudflareBuild = process.env.CLOUDFLARE_BUILD === "true";
-
-// Public values inlined into the browser bundle at build time. Cloudflare Workers Builds has no .env file, so these
-// defaults (the same public values as wrangler.jsonc) keep that build from shipping an app with an empty Supabase URL.
-// A value set in the build environment still wins.
+// Public browser defaults. Values set in the build environment take precedence.
 const publicBuildDefaults = {
   NEXT_PUBLIC_SITE_URL: "https://m9r.dev",
   NEXT_PUBLIC_SUPABASE_URL: "https://eymtshaxpkmojsggdtkh.supabase.co",
@@ -31,9 +27,6 @@ const nextConfig: NextConfig = {
     resolveAlias: {
       "monaco-editor/editor/editor.api": "monaco-editor/esm/vs/editor/editor.api.js",
     },
-  },
-  typescript: {
-    ignoreBuildErrors: isCloudflareBuild,
   },
   outputFileTracingExcludes: {
     "*": [".claude/skills/**/*", ".claude/skills"],
