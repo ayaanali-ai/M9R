@@ -80,8 +80,10 @@ export function eyesDispatch(deps:{
       try{
         recheck();
         const reply=await session!.submit({...v,steps},id);
-        if(reply.ok)await tx.commit({status:"applied"});
-        else await tx.abort(String(reply.error),{status:"uncertain"});
+        if(reply.ok){
+          const receipt=await tx.commit({status:"applied"});
+          if(receipt.status!=="committed")return {ok:false,error:"Input outcome unresolved. Observe the target before another action.",dispatchState:"uncertain"};
+        }else await tx.abort(String(reply.error),{status:"uncertain"});
         return reply;
       }catch(e){await tx.abort(String(e),{status:"uncertain"});throw e;}
     }finally{writer.finish?.();}

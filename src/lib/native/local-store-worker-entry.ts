@@ -2,8 +2,9 @@ import { mkdirSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { isMainThread, parentPort, workerData } from "node:worker_threads";
+import { redactSecrets } from "./inbox-core";
 import { createLocalStore, prepareLocalStoreWorkerLayout, readCommittedLocalStoreState, type CommittedLocalStoreState, type LocalStore, type StoreState } from "./local-store";
-import { isSqliteBusy } from "./local-store-sqlite";
+import { isSqliteBusy, sqliteCommand } from "./local-store-sqlite";
 import { isStoreWorkerMethod, LocalStoreWriteUncertainError, serializeWorkerError, type StoreStateEdit, type StoreWorkerReply, type StoreWorkerRequest } from "./local-store-worker-protocol";
 
 export interface LocalStoreWorkerData {
@@ -152,33 +153,48 @@ function start(data: LocalStoreWorkerData): void {
 
   async function run(request: Exclude<StoreWorkerRequest, { type: "continue-state" }>): Promise<void> {
     if (stopped) return;
-    const before = store.revision();
+    const trace = { committed: false, phase: "request", lockMs: 0, prepareMs: 0 };
+    const started = performance.now();
+    const method = request.type === "run" ? request.method : "close";
     let value: unknown;
+    let failure: ReturnType<typeof serializeWorkerError> | undefined;
     try {
       if (request.type === "close") {
         await store.flushStageTiming();
       } else {
         if (!isStoreWorkerMethod(request.method)) throw new Error("Unknown LocalStore worker method.");
         // The typed caller supplies the argument tuple for this exact method.
-        const method = store[request.method] as (...args: unknown[]) => unknown;
-        value = await method.apply(store, request.args);
+        const execute = store[request.method] as (...args: unknown[]) => unknown;
+        value = await sqliteCommand.run(trace, () => execute.apply(store, request.args));
       }
     } catch (error) {
       if (stopped) return;
-      schedulePublication(store[readCommittedLocalStoreState]());
-      await publications;
-      if (store.revision() !== before) {
-        // Some LocalStore methods compose more than one transaction. A
-        // rejection after the first one has already committed is uncertain.
-        error = new LocalStoreWriteUncertainError("The LocalStore operation failed after a commit. Verify the operation before retrying.");
+      if (trace.committed || trace.phase === "commit-unknown") {
+        error = new LocalStoreWriteUncertainError("The LocalStore operation failed after a possible commit. Verify before retrying.", { cause: error });
       }
-      if (!stopped) send({ type: "refused", id: request.id, error: serializeWorkerError(error) });
-      return;
+      failure = { ...serializeWorkerError(error), method, phase: trace.phase };
     }
-    const snapshot = store[readCommittedLocalStoreState]();
-    schedulePublication(snapshot);
-    await publications;
+    const publishing = performance.now();
+    let snapshot: CommittedLocalStoreState;
+    try {
+      snapshot = store[readCommittedLocalStoreState]();
+      schedulePublication(snapshot);
+      await publications;
+    } finally {
+      const end = performance.now();
+      if (failure || end - request.sentAt >= 100) {
+        const arg = request.type === "run" ? request.args[0] as Record<string, unknown> | undefined : undefined;
+        const id = (v: unknown) => typeof v === "string" ? redactSecrets(v).slice(0, 128) : undefined;
+        const cause = failure?.cause ?? failure;
+        console.error("[store-command]", JSON.stringify({ id: request.id, method, ...trace,
+          operationId: id(arg?.operationId), taskId: id(arg?.taskId), branchId: id(arg?.branchId), agentId: id(arg?.agentId),
+          queueMs: started - request.sentAt, publishMs: end - publishing, totalMs: end - request.sentAt,
+          message: cause && redactSecrets(cause.message).slice(0, 240),
+          uncertain: failure?.name === "LocalStoreWriteUncertainError", name: cause?.name, code: cause?.code, errcode: cause?.errcode }));
+      }
+    }
     if (stopped) return;
+    if (failure) return send({ type: "refused", id: request.id, error: failure });
     if (request.type === "close") closeWriter();
     send({ type: "result", id: request.id, revision: snapshot.revision, value });
     if (request.type === "close") {

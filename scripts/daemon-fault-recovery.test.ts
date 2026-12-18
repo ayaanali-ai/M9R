@@ -181,7 +181,11 @@ test("fence: a transient SQLITE_BUSY while recording a terminal receipt is not d
     competing.exec("BEGIN IMMEDIATE");
     const settled = await first.transaction.commit({ status: "applied" });
     assert.equal(settled.durable, false, "the receipt could not be persisted while the database was write-locked");
+    assert.equal(settled.status, "uncertain");
     competing.exec("ROLLBACK"); // fault cleared
+    await fence.observeSurface(settled.surfaceId);
+    assert.equal(store.listMutationReceipts()[0]?.status, "reconciled");
+    assert.equal((await fence.begin(beginInput("record-while-busy"))).ok, false);
     const other = await fence.begin(beginInput("other-surface", desktopWindowMutationTarget({ pid: 654, windowId: "456" })));
     assert.equal(other.ok, true, "a different surface is unaffected: the busy write did not latch a global store error");
     if (other.ok && !other.duplicate) await other.transaction.release("test finished before input");

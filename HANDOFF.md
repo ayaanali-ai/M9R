@@ -4,6 +4,13 @@ Read this at the start of every session; update it before ending every session.
 
 ## Current state
 
+### Dec 17 · Phase 00 + 01A · dev-tested on main at fc388540
+
+- T1072/T1073. HEAD local-store-worker-entry.ts:170 confused another connection's commit with the current command. The historical SQLite exception was lost. Track COMMIT in command context, exclude timing flushes, preserve cause and log redacted failure/slow phases. In multiplayer-dispatch-fence.ts:529,651 the 2eec9acc guard latched one exception globally. Keep atomic reservations, restore startup epochs on retry, inspect exact receipts, and require observation on affected scopes. Failed persistence and failed removal no longer report success.
+- Red before fix using disposable SQLite and fixture input. Overlap hid the error, lost acknowledgment stopped a peer, failed settlement reported committed, Eyes reported success, and HTTP returned dispatch-gate. Added the worker suite to check:native. No automatic input replay. Fatal worker death stays fail-closed.
+- Source and tests +312/-117 including +30 net production. Verification commands, timings and reproducer in ignored .workcache/phase01a-report.md. Targeted 175 passed, native 916 passed, zero failures/skips. Both TypeScript and Cargo checks, lint, floating promises and diff check passed.
+- Native q8 CPU median first PCM 2954 ms Claude, 5319 ms Codex. DirectML failed twice on ConvTranspose (0x80070057), only Intel UHD present. No voice engine switch. No release, install, live call or live desktop acceptance.
+
 ### Path B Step 1 · voice director · dev-tested on main at fab94d75
 
 - voice-floor.ts:10/148 replaces opening-only addressing and two-agent fallback with full utterance roster tokens, STT aliases, named-peer priority and round-robin. Ten turns per prompt replaces the six-turn cap for the requested continuous test. Only explicit handoffs to the user yield early.

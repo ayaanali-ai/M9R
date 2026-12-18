@@ -20,7 +20,7 @@ import { issueIdentity, verifyToken, type IdentityToken, type VerifiedIdentity }
 import { CONNECTION_CLAIM_TTL_MS, MAX_CONNECTION_RECORDS, PROVIDER_SESSION_RECOVERY_TTL_MS, PROVIDER_TURN_TTL_MS, newConnectionId, sameConnectionCwd, sameConnectionProvider, usableConnectionClaim, validConnectionProcessId, type ConnectionBinding, type ConnectionClaim, type ConnectionClaimInput, type BindConnectionInput } from "./mcp-connection-core";
 import { createInitialProviderUpdateState, normalizeProviderUpdateState, type ProviderUpdateState } from "./provider-update-lifecycle-core";
 import { taskContextSchema, type TaskContext } from "./multiplayer-task-context";
-import { createReadOnlySqliteStateReader, createSqliteStateEngine, type SqliteStateEngine, type StoredState } from "./local-store-sqlite";
+import { createReadOnlySqliteStateReader, createSqliteStateEngine, sqliteCommand, type SqliteStateEngine, type StoredState } from "./local-store-sqlite";
 import { createTaskLifecycleBus, type TaskLifecycleBus } from "./task-lifecycle-events";
 import { isExplicitWorkflowHandoff, isOwnerWorkflowBranch, ownerWorkflowSteps, syncOwnerWorkflowBranches, ownerWorkflowVisibleText, workflowEvidence, type OwnerWorkflow, type OwnerWorkflowStep } from "./owner-workflow";
 
@@ -667,7 +667,8 @@ export function createLocalStore(root: string, deps: LocalStoreDeps = {}, integr
     if (count === 0) return;
     const submitted = sqliteEngine ? new Set(pendingStageTiming) : undefined;
     try {
-      await update(() => undefined, undefined, "timing");
+      // A timer can inherit a worker command's async context.
+      await sqliteCommand.exit(() => update(() => undefined, undefined, "timing"));
     } catch {
       // Timing evidence is best-effort. Only an explicit or timer-driven
       // flush drops a failed batch. An ordinary write leaves it for retry.

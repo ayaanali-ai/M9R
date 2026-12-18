@@ -3,8 +3,8 @@ import { LocalStateCapacityError, LocalTaskCapacityError, MutationReceiptCapacit
 export { isLocalStoreWriteMethod as isStoreWorkerMethod } from "./local-store";
 export type StoreWorkerMethod = LocalStoreWriteMethod;
 export type StoreWorkerRequest =
-  | { type: "run"; id: number; method: StoreWorkerMethod; args: unknown[] }
-  | { type: "close"; id: number }
+  | { type: "run"; id: number; sentAt: number; method: StoreWorkerMethod; args: unknown[] }
+  | { type: "close"; id: number; sentAt: number }
   | { type: "continue-state"; revision: number };
 
 export type StoreStateEdit =
@@ -26,6 +26,9 @@ interface WorkerError {
   message: string;
   code?: string;
   errcode?: number;
+  method?: string;
+  phase?: string;
+  cause?: WorkerError;
 }
 
 export class LocalStoreWriteUncertainError extends Error {
@@ -42,11 +45,13 @@ export function serializeWorkerError(value: unknown): WorkerError {
     message: error.message,
     ...(typeof error.code === "string" && { code: error.code }),
     ...(typeof error.errcode === "number" && { errcode: error.errcode }),
+    ...(error instanceof LocalStoreWriteUncertainError && error.cause instanceof Error && { cause: serializeWorkerError(error.cause) }),
   };
 }
 
 export function deserializeWorkerError(value: WorkerError): Error {
   const error = Object.assign(new Error(value.message), value);
+  if (value.cause) Object.defineProperty(error, "cause", { value: deserializeWorkerError(value.cause) });
   const prototype = value.name === "MutationReceiptCapacityError" ? MutationReceiptCapacityError.prototype
     : value.name === "LocalStateCapacityError" ? LocalStateCapacityError.prototype
     : value.name === "LocalTaskCapacityError" ? LocalTaskCapacityError.prototype

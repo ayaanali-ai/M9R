@@ -9,6 +9,7 @@ export type DesktopInputGateCode =
   | "native-dispatch-unavailable"
   | "driver-refused"
   | "mutation-lease"
+  | "mutation-receipt-store-unavailable"
   | "mutation-revision";
 
 /** Only throw before target input has been dispatched. Never infer this from message text. */

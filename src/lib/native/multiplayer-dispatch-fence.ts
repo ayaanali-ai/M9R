@@ -1,9 +1,6 @@
 import { createHash } from "node:crypto";
-import { isSqliteBusy } from "./local-store-sqlite";
 import type { ComputerUseCapability, ComputerUseTarget } from "./computer-use-contract";
 import {
-  LocalStateCapacityError,
-  MutationReceiptCapacityError,
   type LocalStore,
   type MutationReceiptRecord,
   type MutationReceiptStatus,
@@ -142,6 +139,7 @@ export interface MultiplayerDispatchFence {
   forgetTarget(target: MutationFenceTarget): void;
   /** Current epoch for the broker's canonical browser tab identity. */
   browserSurfaceRevision(ownerId: string | undefined, tab: string): number;
+  health(): { restored: boolean; unresolved: number; inFlight: number; lastReservation: string };
   snapshot(): { readonly activeSurfaceRevisions: Readonly<Record<string, number>> };
 }
 
@@ -180,10 +178,6 @@ function agentIdentityKey(handle: string): string {
 
 function validIdentifier(value: string): boolean {
   return value.length > 0 && value.length <= MAX_IDENTIFIER && /^[A-Za-z0-9][A-Za-z0-9._:%-]*$/.test(value);
-}
-
-function isRetryableReceiptStoreError(error: unknown): boolean {
-  return isSqliteBusy(error) || error instanceof MutationReceiptCapacityError || error instanceof LocalStateCapacityError;
 }
 
 function regionScopeKey(surfaceId: string, regionId: string): string {
@@ -337,40 +331,39 @@ export function createMultiplayerDispatchFence(options: MultiplayerDispatchFence
   if (!validIdentifier(runId)) throw new Error("The multiplayer dispatch fence run ID is invalid.");
   const leaseTtlMs = options.leaseTtlMs ?? 60_000;
 
-  // Restore committed epochs before accepting any new lease. A store read failure
-  // is fail-closed: the broker refuses mutations rather than silently resetting
-  // every surface to epoch zero.
-  let storeError: string | undefined;
-  let prior: MutationReceiptRecord[] = [];
-  try {
-    prior = store.listMutationReceipts();
-  } catch (error) {
-    storeError = error instanceof Error ? error.message : "The multiplayer mutation receipt store could not be read.";
-  }
-  const initialSurfaceRevisions: Record<string, number> = {};
-  // P1-02: region revisions have no dedicated durable column (MutationReceiptRecord persists one
-  // `surfaceRevision`, not a per-region counter), so resetting to 0 on every restart would let a
-  // post-restart agent race a region another agent already committed past epoch 0. Reconstruct the
-  // best available signal from receipt history instead: each committed region receipt represents
-  // exactly one accepted mutation of that region, so counting them recovers the true epoch as long
-  // as the receipt-pruning window (P0-04, 24h) hasn't already dropped the older ones.
-  const initialRegionRevisions: Record<string, number> = {};
   const unresolvedScopes = new Map<string, MutationScope>();
-  for (const receipt of prior) {
-    if (receipt.status === "claimed" || receipt.status === "uncertain") {
-      const scope = receiptScope(receipt); const key = mutationScopeKey(scope);
-      unresolvedScopes.set(key, scope);
-    }
-    if (receipt.status === "committed") {
-      const regionId = receiptScope(receipt).regionId;
-      if (regionId !== undefined) {
+  const inherited: MutationScope[] = [];
+  const targetRegistry = options.targetRegistry ?? createTargetIdentityRegistry();
+  let scheduler: MultiplayerMutationScheduler;
+  let lastReservation = "unprobed";
+
+  // Only retry bootstrap before the first lease. Never replace a live scheduler.
+  function restore(): boolean {
+    let prior: MutationReceiptRecord[];
+    try { prior = store.listMutationReceipts(); } catch { return false; }
+    const initialSurfaceRevisions: Record<string, number> = {};
+    const initialRegionRevisions: Record<string, number> = {};
+    for (const receipt of prior) {
+      const scope = receiptScope(receipt);
+      if (receipt.status === "claimed" || receipt.status === "uncertain") {
+        unresolvedScopes.set(mutationScopeKey(scope), scope);
+        if (options.recoverDesktop && scope.desktop) inherited.push(scope);
+      }
+      // P1-02: one region epoch per retained committed receipt.
+      const regionId = scope.regionId;
+      if (receipt.status === "committed" && regionId !== undefined) {
         const key = regionScopeKey(receipt.surfaceId, regionId);
         initialRegionRevisions[key] = (initialRegionRevisions[key] ?? 0) + 1;
       }
+      if (!Number.isSafeInteger(receipt.surfaceRevision) || receipt.surfaceRevision < 0) continue;
+      initialSurfaceRevisions[receipt.surfaceId] = Math.max(initialSurfaceRevisions[receipt.surfaceId] ?? 0, receipt.surfaceRevision);
     }
-    if (!Number.isSafeInteger(receipt.surfaceRevision) || receipt.surfaceRevision < 0) continue;
-    initialSurfaceRevisions[receipt.surfaceId] = Math.max(initialSurfaceRevisions[receipt.surfaceId] ?? 0, receipt.surfaceRevision);
+    scheduler = createMultiplayerMutationScheduler(
+      { runId, agents: [{ agentId: "bootstrap", branchId: "bootstrap", provider: "m9r-owner" }] },
+      { now, leaseTtlMs, initialSurfaceRevisions, initialRegionRevisions, targetRegistry });
+    return true;
   }
+  restore();
   const inFlightScopeByOperation = new Map<string, MutationScope>();
   // A lease expiring (heartbeat renew failure) marks a surface uncertain without releasing its
   // in-flight guard, deliberately: the underlying OS dispatch call that the lease was tracking
@@ -391,23 +384,8 @@ export function createMultiplayerDispatchFence(options: MultiplayerDispatchFence
     }
   };
 
-  const targetRegistry = options.targetRegistry ?? createTargetIdentityRegistry();
-  const scheduler: MultiplayerMutationScheduler = createMultiplayerMutationScheduler(
-    {
-      runId,
-      agents: [{ agentId: "bootstrap", branchId: "bootstrap", provider: "m9r-owner" }],
-    },
-    {
-      now,
-      leaseTtlMs,
-      initialSurfaceRevisions,
-      initialRegionRevisions,
-      targetRegistry,
-    },
-  );
-
   function currentRevision(surfaceId: string): number {
-    return scheduler.snapshot().surfaceRevisions[surfaceId] ?? 0;
+    return scheduler?.snapshot().surfaceRevisions[surfaceId] ?? 0;
   }
 
   async function reconcileClosedWindows(): Promise<void> {
@@ -456,7 +434,6 @@ export function createMultiplayerDispatchFence(options: MultiplayerDispatchFence
     targetRevision?: string;
     detail?: string;
   }): Promise<boolean> {
-    if (storeError) return false;
     try {
       const record = await store.recordMutationReceipt({
         runId,
@@ -472,24 +449,23 @@ export function createMultiplayerDispatchFence(options: MultiplayerDispatchFence
         ...(input.targetRevision === undefined ? {} : { targetRevision: input.targetRevision }),
         ...(input.detail === undefined ? {} : { detail: input.detail.slice(0, 240) }),
       });
-      if (record.status !== input.status) {
-        // Another writer (the heartbeat's markUncertain, or a reconciliation pass) already
-        // recorded a different forward/terminal status for this exact receipt -- local-store's
-        // forward-only guard did its job, it did not fail. This is a lost race for this one
-        // operation, not a store malfunction: never latch the global storeError over it, or a
-        // single ordinary race on one surface would permanently refuse every other agent on
-        // every other surface until the broker is restarted. The caller already treats a
-        // non-durable persist as "not durably confirmed" via the `durable: false` readback.
-        return false;
-      }
-      return true;
-    } catch (error) {
-      if (!isRetryableReceiptStoreError(error)) storeError = error instanceof Error ? error.message : "The multiplayer mutation receipt could not be persisted.";
+      return record.status === input.status;
+    } catch {
       return false;
     }
   }
 
-  async function observeSurface(surfaceId: string) {
+  const observations = new Map<string, Promise<number>>();
+  function observeSurface(surfaceId: string) {
+    const pending = observations.get(surfaceId);
+    if (pending) return pending;
+    const work = reconcile(surfaceId).finally(() => observations.delete(surfaceId));
+    observations.set(surfaceId, work);
+    return work;
+  }
+
+  async function reconcile(surfaceId: string) {
+    if (!scheduler && !restore()) throw new Error("Cannot verify durable mutation receipts.");
     const current = currentRevision(surfaceId);
     if (surfaceId === desktopMutationTarget().surfaceId) await reconcileClosedWindows();
     if (!hasUnresolvedSurface(surfaceId)) return current;
@@ -508,13 +484,11 @@ export function createMultiplayerDispatchFence(options: MultiplayerDispatchFence
       await store.reconcileMutationSurface(surfaceId, next);
       clearUnresolvedSurface(surfaceId);
       return next;
-    } catch (error) {
-      if (!isRetryableReceiptStoreError(error)) storeError = error instanceof Error ? error.message : "The mutation receipt could not be reconciled.";
+    } catch {
       return current;
     }
   }
 
-  const inherited = options.recoverDesktop ? [...unresolvedScopes.values()].filter(s=>s.desktop) : [];
   let recovery: Promise<void> | undefined;
   async function recover() {
     for (const scope of inherited) {
@@ -524,12 +498,12 @@ export function createMultiplayerDispatchFence(options: MultiplayerDispatchFence
   }
 
   return {
+    health: () => ({ restored: Boolean(scheduler), unresolved: unresolvedScopes.size, inFlight: inFlightScopeByOperation.size, lastReservation }),
     async begin(input) {
-      if (inherited.length) await (recovery ??= recover().finally(()=>{ recovery=undefined; }));
-      if (storeError) {
-        return refusal("receipt-store-unavailable",
-          `The owner broker cannot read its durable mutation receipts; no input was sent. ${storeError}`.slice(0, 240), "inspect-receipt");
+      if (!scheduler && !restore()) {
+        return refusal("receipt-store-unavailable", "Cannot load durable mutation receipts; no input was sent.", "inspect-receipt");
       }
+      if (inherited.length) await (recovery ??= recover().finally(()=>{ recovery=undefined; }));
       if (!validIdentifier(input.operationId) || !input.target.surfaceId.trim() || !input.sessionId.trim()) {
         return refusal("invalid", "The mutation operation identity is invalid.", "never");
       }
@@ -560,8 +534,7 @@ export function createMultiplayerDispatchFence(options: MultiplayerDispatchFence
       let priorReceipt: MutationReceiptRecord | undefined;
       try {
         priorReceipt = store.inspectMutationReceipt(receiptKey);
-      } catch (error) {
-        if (!isRetryableReceiptStoreError(error)) storeError = error instanceof Error ? error.message : "The multiplayer mutation receipt could not be read.";
+      } catch {
         return refusal("receipt-store-unavailable", "The owner broker cannot verify the action receipt; no input was sent.", "inspect-receipt", surfaceRevision);
       }
       if (priorReceipt) {
@@ -647,8 +620,15 @@ export function createMultiplayerDispatchFence(options: MultiplayerDispatchFence
           operationId: input.operationId, surfaceId, targetKey: input.target.targetKey,
           surfaceRevision, targetRevision: input.target.revision,
         });
-      } catch (error) {
-        if (!isRetryableReceiptStoreError(error)) storeError = error instanceof Error ? error.message : "The multiplayer mutation receipt could not be persisted.";
+        lastReservation = durableClaim.claimed ? "claimed" : "conflict";
+      } catch {
+        lastReservation = "failed";
+        // Worker refusals follow snapshot publication. If the claim landed (or
+        // cannot be inspected), require observation before touching this target.
+        try {
+          const receipt = store.inspectMutationReceipt(receiptKey);
+          if (receipt?.status === "claimed" || receipt?.status === "uncertain") unresolvedScopes.set(scopeKey, scope);
+        } catch { unresolvedScopes.set(scopeKey, scope); }
         // scheduler.release() already clears the target-identity claim (see its own implementation);
         // forget()-ing the binding here too would wipe the agent's persistent target ownership over
         // a transient receipt-store failure that has nothing to do with the target itself (P1-02).
@@ -684,6 +664,10 @@ export function createMultiplayerDispatchFence(options: MultiplayerDispatchFence
       // for ownership that should span a sequence of related actions. forget() should only run once
       // the caller has actually confirmed the target is gone, which reconcileClosedWindows() does.
       const finish = (result: MutationFenceReadback): MutationFenceReadback => {
+        if (!result.durable || result.status === "uncertain") {
+          unresolvedScopes.set(scopeKey, scope);
+          result = { ...result, status: "uncertain" };
+        } else unresolvedScopes.delete(scopeKey);
         terminal = result;
         clearHeartbeat();
         return result;
@@ -774,7 +758,6 @@ export function createMultiplayerDispatchFence(options: MultiplayerDispatchFence
             durable: persisted,
             surfaceMutationRevision: receipt.resultingSurfaceMutationRevision,
           }));
-          unresolvedScopes.delete(scopeKey);
           releaseInFlight();
           return result;
         },
@@ -801,7 +784,6 @@ export function createMultiplayerDispatchFence(options: MultiplayerDispatchFence
             operationId: input.operationId, surfaceId, status, surfaceRevision: revision,
             targetRevision: input.target.revision, detail, durable: persisted,
           }));
-          unresolvedScopes.delete(scopeKey);
           releaseInFlight();
           return result;
         },
@@ -810,19 +792,13 @@ export function createMultiplayerDispatchFence(options: MultiplayerDispatchFence
           const released = scheduler.release(schedulerOperationId);
           if (!released) return false;
           beginSettling();
-          try {
-            await store.removeMutationReceipt({
-              runId, branchId, agentId, surfaceId, operationId: input.operationId,
-            });
-          } catch {
-            // A claimed receipt left behind still blocks replay; it is not a reason to dispatch again.
-          }
+          const durable = await store.removeMutationReceipt(receiptKey).catch(() => false);
           finish(readback({
             operationId: input.operationId, surfaceId, status: "aborted", surfaceRevision,
-            targetRevision: input.target.revision, detail: reason, durable: true,
+            targetRevision: input.target.revision, detail: reason, durable,
           }));
           releaseInFlight();
-          return true;
+          return durable;
         },
       };
       return { ok: true, duplicate: false, transaction, surfaceRevision };
@@ -832,10 +808,10 @@ export function createMultiplayerDispatchFence(options: MultiplayerDispatchFence
       return currentRevision(surfaceId);
     },
     regionRevision(surfaceId, regionId) {
-      return scheduler.snapshot().regionRevisions[regionScopeKey(surfaceId, regionId)] ?? 0;
+      return scheduler?.snapshot().regionRevisions[regionScopeKey(surfaceId, regionId)] ?? 0;
     },
     surfaceMutationRevision(surfaceId) {
-      return scheduler.snapshot().surfaceMutationRevisions[surfaceId] ?? 0;
+      return scheduler?.snapshot().surfaceMutationRevisions[surfaceId] ?? 0;
     },
 
     forgetTarget(target) {
@@ -851,7 +827,7 @@ export function createMultiplayerDispatchFence(options: MultiplayerDispatchFence
     },
 
     snapshot() {
-      return { activeSurfaceRevisions: { ...scheduler.snapshot().surfaceRevisions } };
+      return { activeSurfaceRevisions: { ...scheduler?.snapshot().surfaceRevisions } };
     },
   };
 }

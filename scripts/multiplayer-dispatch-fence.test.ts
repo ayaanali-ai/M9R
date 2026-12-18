@@ -6,6 +6,7 @@ import test from "node:test";
 import { DatabaseSync } from "node:sqlite";
 import { createMultiplayerDispatchFence, desktopMutationTarget, desktopWindowMutationTarget } from "@/lib/native/multiplayer-dispatch-fence";
 import { createLocalStore as createLocalStoreBase } from "@/lib/native/local-store";
+import { LocalStoreWriteUncertainError } from "@/lib/native/local-store-worker-protocol";
 
 const testStores = new Map<string, ReturnType<typeof createLocalStoreBase>[]>();
 function createLocalStore(root: string, deps?: Parameters<typeof createLocalStoreBase>[1]) {
@@ -42,6 +43,66 @@ test("independent app windows overlap, while desktop-wide input serializes with 
     assert.equal((await begin("codex", "click-calculator", calculator)).ok, false);
     if (global.ok && !global.duplicate) await global.transaction.release("test finished before input");
   } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test("a lost reservation ack fences only its surface and coalesces fresh observations without replay", async () => {
+  const root = mkdtempSync(join(tmpdir(), "m9r-fence-lost-"));
+  const store = createLocalStore(root);
+  const input = { agent:"codex", provider:"codex", sessionId:"s", operationId:"lost",
+    target:desktopWindowMutationTarget({pid:321,windowId:"123"}) };
+  let reconciles = 0;
+  const fence = createMultiplayerDispatchFence({ store: { ...store,
+    async claimMutationReceipt(arg) {
+      const claim = await store.claimMutationReceipt(arg);
+      if (arg.operationId === "lost") throw new LocalStoreWriteUncertainError("lost acknowledgement");
+      return claim;
+    },
+    reconcileMutationSurface(...args) { reconciles++; return store.reconcileMutationSurface(...args); },
+  } });
+  try {
+    const refused = await fence.begin(input);
+    assert.ok(!refused.ok && refused.code === "receipt-store-unavailable");
+    const peer = await fence.begin({ agent:"claude", provider:"claude", sessionId:"claude-s", operationId:"peer",
+      target:desktopWindowMutationTarget({pid:654,windowId:"456"}) });
+    assert.ok(peer.ok && !peer.duplicate, JSON.stringify(peer));
+    await peer.transaction.release("not sent");
+    const blocked = await fence.begin({ ...input, operationId:"new" });
+    assert.ok(!blocked.ok && blocked.code === "surface-unresolved");
+    await Promise.all([1,2].map(() => fence.observeSurface(input.target.surfaceId)));
+    assert.equal(reconciles, 1);
+    const replay = await fence.begin(input);
+    assert.ok(!replay.ok && replay.code === "already-terminal");
+    const fresh = await fence.begin({ ...input, operationId:"fresh" });
+    assert.ok(fresh.ok && !fresh.duplicate);
+    await fresh.transaction.release("not sent");
+  } finally { rmSync(root,{ recursive:true,force:true }); }
+});
+
+test("failed startup read restores epochs and failed release keeps a replay barrier", async () => {
+  const root = mkdtempSync(join(tmpdir(), "m9r-fence-release-"));
+  const store = createLocalStore(root, {lockWaitMs:0});
+  const db = new DatabaseSync(join(root,"state.db"));
+  const input = { agent:"codex", provider:"codex", sessionId:"s", operationId:"first", target:desktopMutationTarget() };
+  try {
+    const first = await createMultiplayerDispatchFence({store}).begin(input);
+    assert.ok(first.ok && !first.duplicate);
+    const saved = await first.transaction.commit({status:"applied"});
+    let reads = 0;
+    const fence = createMultiplayerDispatchFence({ store: { ...store, listMutationReceipts() {
+      if (++reads < 3) throw Error("read outage");
+      return store.listMutationReceipts();
+    } } });
+    const fresh = { ...input, operationId:"second" };
+    assert.equal((await fence.begin(fresh)).ok,false);
+    const second = await fence.begin(fresh);
+    assert.ok(second.ok && !second.duplicate);
+    assert.equal(second.surfaceRevision,saved.surfaceRevision);
+    db.exec("BEGIN IMMEDIATE");
+    assert.equal(await second.transaction.release("not sent"),false);
+    db.exec("ROLLBACK");
+    await fence.observeSurface(input.target.surfaceId);
+    assert.equal(store.listMutationReceipts().find(r=>r.operationId === "second")?.status,"reconciled");
+  } finally { db.close(); rmSync(root,{ recursive:true,force:true }); }
 });
 
 test("a real SQLite write lock refuses a claim without permanently stopping the broker", async () => {

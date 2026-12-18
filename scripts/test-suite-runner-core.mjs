@@ -13,7 +13,7 @@ export const NATIVE_TEST_FILES = Object.freeze([
   "stage-popup-click-gate.test.ts", "uia-win11-fixtures.test.ts", "mcp-stage-text-cap-parity.test.ts",
   "owner-work-mode.test.ts", "task-stage-notice.test.ts", "native-dismiss-command.test.ts",
   "page-notes-store.test.ts", "process-tree-termination.test.ts", "local-store-sqlite.test.ts", "local-store-perf.test.ts",
-  "local-store-performance-gate.test.ts", "process-liveness.test.ts", "daemon-fault-recovery.test.ts", "test-manifest-completeness.test.ts",
+  "local-store-worker.test.ts", "local-store-performance-gate.test.ts", "process-liveness.test.ts", "daemon-fault-recovery.test.ts", "test-manifest-completeness.test.ts",
   "approval-commands.test.ts", "foreground-input-lease.test.ts",
   "runtime-install-transaction.test.ts", "native-codex-watch.test.ts", "owner-workflow-coordination.e2e.test.ts", "workflow-store-invariants.test.ts", "owner-dispatch-invariants.test.ts", "numbered-observation.test.ts", "execution-accuracy.test.ts", "mcp-call-overhead.test.ts", "multiplayer-coordination-invariants.test.ts", "connection-dispatcher.test.ts", "voice.test.ts", "web-ui-bridge.test.ts", "multiplayer-mutation-scheduler.test.ts", "local-store-mutation-receipts.test.ts",
 ]);

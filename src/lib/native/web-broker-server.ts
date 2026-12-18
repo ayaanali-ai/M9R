@@ -980,6 +980,7 @@ export async function startWebBroker(options: WebBrokerServerOptions): Promise<{
         ok: true,
         broker: "alive",
         desktopStage: "not-probed",
+        ...(options.mutationFence && { mutations: options.mutationFence.health() }),
         buildId: healthIdentity.status === "verified" ? healthIdentity.buildId ?? null : null,
         runtimeIdentity: healthIdentity,
       });

@@ -1413,6 +1413,7 @@ export function createTaskDesktopStageService(input: {
               begun.code === "stale-revision" || begun.code === "surface-unresolved" || begun.code === "already-claimed" ? "mutation-revision"
                 : begun.code === "lease-unavailable" ? "mutation-lease"
                   : begun.code === "target-identity-conflict" ? "mutation-lease"
+                    : begun.code === "receipt-store-unavailable" ? "mutation-receipt-store-unavailable"
                     : "dispatch-gate",
             );
           }

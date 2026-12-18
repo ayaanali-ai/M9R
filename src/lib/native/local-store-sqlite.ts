@@ -11,10 +11,14 @@
  * Uses node:sqlite (built into Node 24, no native dependency to add to the bundled executable). It is
  * still marked experimental by Node itself; that is a property of the runtime, not of this file.
  */
+import { AsyncLocalStorage } from "node:async_hooks";
 import { DatabaseSync } from "node:sqlite";
 import { existsSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
+
+// A database revision includes other connections. Only this command's transactions count.
+export const sqliteCommand = new AsyncLocalStorage<{ phase: string; committed: boolean; lockMs: number; prepareMs: number }>();
 
 // Whole-state commits append several MiB. Batch their checkpoints so the default 1,000-page threshold does not force
 // one on almost every commit. 16 MiB, not the earlier 64: measured on a real 3 MB state, the larger batch made the
@@ -286,6 +290,9 @@ export function createSqliteStateEngine(root: string, options: {
   }
 
   function finishTransaction<T>(fn: SqliteWrite<T>): T {
+    const trace = sqliteCommand.getStore();
+    if (trace) trace.phase = "prepare";
+    const started = performance.now();
     let write: ReturnType<SqliteWrite<T>>;
     try {
       const layout = readLayout.get()!;
@@ -293,6 +300,7 @@ export function createSqliteStateEngine(root: string, options: {
         receipts: Boolean(layout.receipts), timing: Boolean(layout.timing), events: Boolean(layout.events),
       });
       const { nextRaw, receiptRows, timingRows, eventRaw } = write;
+      if (trace) { trace.prepareMs += performance.now() - started; trace.phase = "write"; }
       if (nextRaw !== undefined) writeStatement.run(nextRaw);
       if (receiptRows) {
         if (!layout.receipts) enableReceiptLayout.run();
@@ -314,9 +322,19 @@ export function createSqliteStateEngine(root: string, options: {
         bumpRevision.run();
         if (baseChanged) markBaseRevision.run();
       }
+      const changed = baseChanged || eventRaw !== undefined;
+      if (trace && changed) trace.phase = "commit";
       db.exec("COMMIT");
+      if (trace) {
+        trace.committed ||= changed;
+        trace.phase = "after-commit";
+      }
     } catch (error) {
-      try { db.exec("ROLLBACK"); } catch { /* the failed transaction already released its lock */ }
+      if (trace?.phase === "prepare") trace.prepareMs += performance.now() - started;
+      try { db.exec("ROLLBACK"); } catch {
+        // A failed COMMIT with no provable rollback cannot be safely retried.
+        if (trace?.phase === "commit") trace.phase = "commit-unknown";
+      }
       throw error;
     }
     write.afterCommit?.();
@@ -329,7 +347,10 @@ export function createSqliteStateEngine(root: string, options: {
   }
 
   async function transactAsync<T>(fn: SqliteWrite<T>): Promise<T> {
-    const deadline = performance.now() + busyTimeoutMs;
+    const trace = sqliteCommand.getStore();
+    if (trace) trace.phase = "begin";
+    const started = performance.now();
+    const deadline = started + busyTimeoutMs;
     for (;;) {
       let retryDelay: number;
       // Keep SQLite's native busy handler out of the broker event loop.
@@ -341,10 +362,16 @@ export function createSqliteStateEngine(root: string, options: {
           retryDelay = 0;
         } catch (error) {
           const remaining = deadline - performance.now();
-          if (!isSqliteBusy(error) || remaining <= 0) throw error;
+          if (!isSqliteBusy(error) || remaining <= 0) {
+            if (trace) trace.lockMs += performance.now() - started;
+            throw error;
+          }
           retryDelay = Math.min(10, remaining);
         }
-        if (retryDelay === 0) return finishTransaction(fn);
+        if (retryDelay === 0) {
+          if (trace) trace.lockMs += performance.now() - started;
+          return finishTransaction(fn);
+        }
       } finally {
         db.exec(`PRAGMA busy_timeout = ${busyTimeoutMs}`);
       }

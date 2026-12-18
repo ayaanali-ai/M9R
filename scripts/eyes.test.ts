@@ -94,6 +94,14 @@ test("owner pipe publishes peer cursor, isolates rooms, fences retries and stops
       {key:"[42,9]",name:"Compose",role:"edit",focus:true,rect:{x:5,y:10,width:40,height:20}}]});
     const typed=await call(a.token,a.id,{operationId:"uia2",timeoutMs:500,steps:[{elementId:2,text:"hello"}]});
     assert.ok(typed.ok,JSON.stringify(typed));
+    const {DatabaseSync}=await import("node:sqlite");
+    const db=new DatabaseSync(root+"/state.db");
+    try {
+      db.exec("CREATE TRIGGER block_settle BEFORE UPDATE ON mutation_receipts BEGIN SELECT RAISE(ABORT,'refused'); END");
+      const lost=await call(a.token,a.id,{operationId:"lost",timeoutMs:500,steps:[{click:[25,20]}]});
+      assert.equal(lost.ok,false,JSON.stringify(lost));
+      assert.match(JSON.stringify(lost),/unresolved/);
+    } finally {db.close();}
     await store.cancelTask(a.id,"stop fixture");
     assert.equal((await call(b.token,b.id,{action:"read"})).ok,false);
   } finally {host.close();await broker?.close();store.close();removeTestFixtureRoot(root);}

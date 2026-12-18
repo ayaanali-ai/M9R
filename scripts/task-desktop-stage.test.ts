@@ -1861,6 +1861,35 @@ test("workspace-cue dispatches an app-relative ring, callout and clear on the sa
   } finally { ui.close(); await f.service.close(); f.cleanup(); }
 });
 
+test("a failed reservation reaches HTTP as a typed refusal and recovers without restarting", async () => {
+  const f = await fixture(true, undefined, undefined, true, {processAlive:()=>true});
+  const { startWebBroker } = await import("../src/lib/native/web-broker-server");
+  const key = "a".repeat(64);
+  const broker = await startWebBroker({key,port:0,taskStages:f.service,mutationFence:f.mutationFence});
+  const db = new DatabaseSync(join(f.root,"state.db"));
+  try {
+    const {appWindowHandle} = await f.service.prepare(f.identity.token,f.task.id,"owner-preview",{bindForeground:true});
+    let edits = 0;
+    f.driver.typeText = async () => { edits++; return {capture:await f.driver.capture("",undefined),outcome:{status:"confirmed" as const}}; };
+    const send = (operationId:string) => fetch(`http://127.0.0.1:${broker.port}/web/stage/action`, {
+      method:"POST", headers:{"content-type":"application/json","x-m9r-key":key},
+      body:JSON.stringify({token:f.identity.token, taskId:f.task.id, operationId, mode:"owner-preview", appWindowHandle,
+        action:{kind:"type",view:"app",text:"x"}}),
+    }).then(r=>r.json());
+    db.exec("CREATE TRIGGER reject_claim BEFORE INSERT ON mutation_receipts BEGIN SELECT RAISE(ABORT,'refused'); END");
+    const refusal = await send("refused");
+    assert.equal(edits,0);
+    const health = async () => (await fetch(`http://127.0.0.1:${broker.port}/health`)).json();
+    assert.equal((await health()).mutations?.lastReservation,"failed");
+    assert.equal(refusal.gateCode,"mutation-receipt-store-unavailable",JSON.stringify(refusal));
+    db.exec("DROP TRIGGER reject_claim");
+    const next = await send("next");
+    assert.equal(next.ok,true,JSON.stringify(next));
+    assert.equal((await health()).mutations.lastReservation,"claimed");
+    assert.equal(edits,1);
+  } finally { db.close(); await broker.close(); await f.service.close(); f.cleanup(); }
+});
+
 test("T1064 app observe releases the physical refusal and permits a fresh stage action",async()=>{
   const f=await fixture(true,undefined,undefined,true,{processAlive:()=>true});
   try {

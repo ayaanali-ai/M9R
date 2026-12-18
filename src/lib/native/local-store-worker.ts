@@ -169,7 +169,7 @@ export async function createWorkerLocalStore(root: string, options: {
     if (command.type === "close") closeId = id;
     return new Promise((resolve, reject) => {
       pending.set(id, { resolve, reject });
-      try { worker.postMessage({ ...command, id } satisfies StoreWorkerRequest); }
+      try { worker.postMessage({ ...command, id, sentAt: performance.now() } satisfies StoreWorkerRequest); }
       catch (error) {
         pending.delete(id);
         reject(error);
