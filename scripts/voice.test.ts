@@ -33,12 +33,14 @@ test("Kokoro 1.2 finalized strings flush the last clause and complete",async()=>
   }
 });
 
-test("live huddle survives STT timeout, serializes retries and replaces stuck TTS",async t=>{
+test("live huddle survives STT timeout, serializes retries and recovers native speech and releases only after actual playback",async t=>{
   t.mock.timers.enable({apis:["setTimeout","setInterval"]});
   const saved=new Map<string,PropertyDescriptor|undefined>(), commands:unknown[]=[], states:string[]=[];
   const node={connect:()=>node,start(){},stop(){},disconnect(){},frequency:{},getFloatTimeDomainData(){},
     gain:{cancelScheduledValues(){},setValueAtTime:()=>node.gain,linearRampToValueAtTime:()=>node.gain}};
-  const workers:FakeWorker[]=[];
+  const workers:FakeWorker[]=[], sources:{onended?:()=>void}[]=[], clauses:string[]=[];
+  let fail=true;
+  const warmed:string[]=[];
   class FakeWorker {
     onmessage!:(e:{data:unknown})=>void;
     postMessage(m:{init:string;id?:string}){if(m.init){workers.push(this);this.onmessage({data:{ready:true}});}
@@ -53,7 +55,7 @@ test("live huddle survives STT timeout, serializes retries and replaces stuck TT
     for(const [key,value] of Object.entries({window:globalThis,Worker:FakeWorker,AudioWorkletNode:class{port={};disconnect(){}},
       navigator:{mediaDevices:{getUserMedia:async()=>({getTracks:()=>[]})}},
       AudioContext:class{currentTime=0;audioWorklet={addModule:async()=>{}};async resume(){}async close(){}
-        createBufferSource=()=>({...node});createBuffer=()=>({duration:1,getChannelData:()=>new Float32Array(1)});
+        createBufferSource=()=>{const source={...node,onended:undefined};sources.push(source);return source;};createBuffer=()=>({duration:1,getChannelData:()=>new Float32Array(1)});
         createGain=()=>node;createAnalyser=()=>node;createMediaStreamSource=()=>node;createOscillator=()=>node;}})){
       saved.set(key,Object.getOwnPropertyDescriptor(globalThis,key));
       Object.defineProperty(globalThis,key,{value,configurable:true});
@@ -61,6 +63,12 @@ test("live huddle survives STT timeout, serializes retries and replaces stuck TT
     voiceTelemetry.addEventListener("frame",observe);
     startCall("huddle",["claude","codex"],async(name,args)=>{
       if(name==="voice_transcribe"){if(++decodes===1)throw Error("Local recognition timeout");return "Hello.";}
+      if(name==="voice_synthesize"){
+        if(args?.text==="Ready.")warmed.push(String(args.voice));
+        if(args?.text==="Hi."&&fail){fail=false;throw Error("engine failed");}
+        clauses.push(String(args?.text));
+        return new Int16Array([1200]).buffer;
+      }
       commands.push(args?.body);
     },async text=>{commands.push(text);},()=>{});
     await tick();
@@ -74,16 +82,38 @@ test("live huddle survives STT timeout, serializes retries and replaces stuck TT
     assert.equal(decodes,2);
     await tick(50);await tick();
     assert.ok(commands.includes("Hello."));
-    syncVoice({callMode:"huddle",activeSpeaker:"claude",floorQueue:[],turn:{id:"a",agent:"claude",voiceId:"af_heart",text:"Hi."}});
-    await tick(26000);
-    assert.equal(workers.length,3);
-    assert.ok(states.includes("thinking"));
+    syncVoice({callMode:"huddle",activeSpeaker:"claude",floorQueue:[],turn:{id:"a",agent:"claude",voiceId:"zira",text:"Hi."}});
+    await tick();await tick(50);
+    assert.ok(commands.some(c=>(c as {failed?:boolean})?.failed));
+    assert.equal(workers.length,1);
+    assert.deepEqual(warmed,["zira","david"]);
+
     assert.ok(states.includes("transcribing"));
     assert.ok(states.includes("listening"));
-    syncVoice({callMode:"huddle",activeSpeaker:"codex",floorQueue:[],turn:{id:"b",agent:"codex",voiceId:"am_adam",text:"Hello."}});
-    workers[2]!.onmessage({data:{id:"b",pcm:new Float32Array([1]),done:true}});
+    syncVoice({callMode:"huddle",activeSpeaker:"codex",floorQueue:[],turn:{id:"b",agent:"codex",voiceId:"david",text:"Hello, how are you?"}});
+    await tick();
     await tick(50);
     assert.equal(states.at(-1),"speaking");
+    assert.deepEqual(clauses.slice(-2),["Hello,","how are you?"]);
+    await tick(3000);
+    const played=()=>commands.filter(c=>(c as {release?:string})?.release==="b").length;
+    assert.equal(played(),0);
+    sources[0]!.onended!();assert.equal(played(),0);
+    sources[1]!.onended!();assert.equal(played(),1);
+    syncVoice({callMode:"huddle",activeSpeaker:"claude",floorQueue:[],turn:{id:"stall",agent:"claude",voiceId:"zira",text:"Hello."}});
+    await tick();await tick(7000);
+    assert.ok(commands.some(c=>(c as {release?:string})?.release==="stall"&&(c as {failed?:boolean}).failed));
+    syncVoice({callMode:"huddle",activeSpeaker:"codex",floorQueue:[],turn:{id:"c",agent:"codex",voiceId:"david",text:"Stop."}});
+    await tick();sample(1);sources[3]!.onended!();
+    assert.ok(!commands.some(c=>(c as {release?:string})?.release==="c"));
+    assert.ok(calling());
+    disconnectVoice();await tick(200);
+    startCall("solo",["opencode"],async(_name,args)=>{commands.push(args?.body);},async()=>{},()=>{});
+    await tick();
+    syncVoice({callMode:"solo",activeSpeaker:"opencode",floorQueue:[],turn:{id:"stuck",agent:"opencode",voiceId:"bm_george",text:"Hi."}});
+    await tick(26000);
+    assert.equal(workers.length,4,"stalled Kokoro worker must be replaced");
+    assert.ok(commands.some(c=>(c as {release?:string})?.release==="stuck"));
     assert.ok(calling());
   }finally{
     disconnectVoice();await tick(200);
@@ -165,7 +195,7 @@ test("director scopes Cloud and Codex and caps explicitly named handoffs at ten"
     for(let i=0;i<10;i++){
       assert.equal(d.calls[i],i%2?"codex":"claude");
       const turn=d.finish(i%2?"Your turn, Claude":"Your turn, Codex")!;
-      assert.equal(turn.voiceId,i%2?"am_adam":"af_heart");
+      assert.equal(turn.voiceId,i%2?"david":"zira");
       assert.ok(d.ui.voice({release:turn.id}));
     }
     assert.equal(d.calls.length,10);
@@ -199,6 +229,18 @@ test("director rejects unknown or blank identities and logs redacted lifecycle",
   }finally{d.ui.close();}
 });
 
+test("failed playback withdraws the queued handoff and cancels speculation",async()=>{
+  const d=director("Claude and Codex");
+  try{
+    const first=d.finish("Hello")!;
+    d.finish("Hi, Claude");
+    assert.ok(d.ui.voice({release:first.id,failed:true}));
+    assert.equal(d.ui.snapshot().voice?.activeSpeaker,null);
+    await new Promise(resolve=>setImmediate(resolve));
+    assert.deepEqual(d.canceled,["T3"]);
+  }finally{d.ui.close();}
+});
+
 test("director times out stalled playback and pending generation without closing the call",async t=>{
   t.mock.timers.enable({apis:["setTimeout"]});
   const d=director("Cloud and Kodex, talk");
@@ -207,24 +249,24 @@ test("director times out stalled playback and pending generation without closing
     const second=d.finish("Hi, Claude");
     await new Promise(resolve=>setImmediate(resolve));
     t.mock.timers.tick(30000);
-    assert.equal(d.ui.snapshot().voice?.activeSpeaker,"codex");
+    assert.equal(d.ui.snapshot().voice?.activeSpeaker,null);
     assert.equal(d.ui.voice({release:first.id}),false);
     assert.equal(second?.id,first.id);
     t.mock.timers.tick(30000);
     t.mock.timers.tick(30000);
     assert.deepEqual(d.canceled,["T3"]);
     assert.equal(d.ui.snapshot().voice?.activeSpeaker,null);
-    assert.equal(d.logs.filter(l=>l.event==="timeout").length,3);
+    assert.equal(d.logs.filter(l=>l.event==="timeout").length,1);
   }finally{d.ui.close();}
 });
 
 test("Pill rejects blank, unknown and mismatched voices before synthesis",async()=>{
   const {playbackVoice}=await import("../pill/src/core/live-call.ts");
-  assert.equal(playbackVoice("claude","af_heart"),"af_heart");
-  assert.equal(playbackVoice("codex","am_adam"),"am_adam");
+  assert.equal(playbackVoice("claude","zira"),"zira");
+  assert.equal(playbackVoice("codex","david"),"david");
   assert.equal(playbackVoice("opencode","bm_george"),"bm_george");
   for(const agent of [""," ",undefined,"unknown","toString","codex"])
-    assert.equal(playbackVoice(agent,"af_heart"),undefined);
+    assert.equal(playbackVoice(agent,"zira"),undefined);
 });
 
 test("idle speech is not a barge-in and an invalid call identity is logged",()=>{

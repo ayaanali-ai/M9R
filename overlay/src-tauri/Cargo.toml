@@ -48,10 +48,8 @@ dictation = ["dep:whisper-rs", "dep:cpal"]
 # hold-to-talk; see allow_microphone_permission in main.rs for why this is needed. Versions match what tauri/wry
 # already resolve (see Cargo.lock) so this does not pull in a second copy.
 webview2-com = "0.38"
-# native_dictation.rs now runs a local whisper-rs model instead of classic SAPI5, so the SAPI/COM features
-# (Win32_Media_Speech, Win32_System_Com/Ole/Threading) are gone; this crate is kept only for ctrl_alt_hold.rs's
-# raw-key-state hook below.
 windows = { version = "0.61", features = [
+    "Win32_Media_Speech", "Win32_Media_Audio", "Win32_System_Com_StructuredStorage",
     # A bare Ctrl+Alt (no letter) hold-to-talk hotkey cannot be registered through Win32's
     # RegisterHotKey (which tauri-plugin-global-shortcut wraps) -- it requires a non-modifier
     # virtual key. ctrl_alt_hold.rs instead tracks raw key state through a WH_KEYBOARD_LL hook.

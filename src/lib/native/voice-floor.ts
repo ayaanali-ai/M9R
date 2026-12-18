@@ -40,8 +40,7 @@ export function createVoiceFloor(changed:()=>void, cancel:(agent:string,id:strin
     timer=setTimeout(()=>{
       if(owner!==(queue[0]??pending))return;
       log("timeout",{agentId:owner.agent,taskId:owner.taskId,phase:queue.length?"playback":"generation"});
-      if(queue.length)release("timeout");
-      else interrupt("timeout");
+      interrupt("timeout");
       changed();
     },30000);
     timer.unref?.();
@@ -113,7 +112,8 @@ export function createVoiceFloor(changed:()=>void, cancel:(agent:string,id:strin
       }
     }else if(typeof body.release==="string" && queue[0]?.id===body.release){
       if(body.rejected===true)log("identity_rejected",{id:queue[0].id,agentId:queue[0].agent,reason:"playback_mismatch"});
-      release(body.failed===true?"synthesis_failed":body.rejected===true?"identity_rejected":"played",body.nextSpeaker);
+      if(body.failed===true||body.rejected===true)interrupt(body.failed?"synthesis_failed":"identity_rejected");
+      else release("played",body.nextSpeaker);
     }else return false;
     changed();return true;
   }
