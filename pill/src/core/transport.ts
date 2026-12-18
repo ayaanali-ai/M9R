@@ -60,7 +60,7 @@ export interface PillTransport {
   /** The other pill is showing; hide this one (browser shell). Called only when the answer changes. */
   setSuppressed?(suppressed: boolean): void;
   focusWindow?(focused: boolean): void;
-  saveSettings?(settings: Settings): void;
+  saveSettings?(settings: Settings, includeNotch?: boolean): void;
   /** Reads back the last saved settings, if the host can persist them. Called once at boot. */
   loadSettings?(): Promise<Partial<Settings> | void>;
   /** Asks whether a newer, signed release exists. Resolves to the new version, or null when

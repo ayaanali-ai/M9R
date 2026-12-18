@@ -1087,7 +1087,8 @@ export function createWebUiBridge(options: { voiceLog?:(line:string)=>void; scre
       targets = lastLive.length === 1 ? lastLive : running.length === 1 ? [running[0].handle]
         : exact && known.length > 1 ? [] : lastLive.length ? lastLive : known.slice(0, 1);
     }
-    const party=!cancel ? floor.participants(message.text,selected,known) : undefined;
+    const selection=!cancel ? floor.participants(message.text,selected,known) : undefined;
+    const party=selection?.active;
     if(party)targets=party;
     if (!cancel) push({ kind: "say", agent: "you", provider: "you", to: targets.join(",") || undefined, text: message.text });
     for (const handle of unknown) {
@@ -1146,10 +1147,10 @@ export function createWebUiBridge(options: { voiceLog?:(line:string)=>void; scre
       if (message.requestId && failedDeliveries >= targets.length) seenCommandIds.delete(message.requestId);
     };
     const port=sessions;
-    if(party){
+    if(selection && party){
       if(!port?.deliverOwnerTurn){system("Huddle delivery is unavailable.");return;}
       let first=true;
-      floor.start(party,intent === "conversation" ? replyText : composeAgentMessage(message.text,message.context,party,party[0]!,known),async(handle,text)=>{
+      floor.start(selection,intent === "conversation" ? replyText : composeAgentMessage(message.text,message.context,party,party[0]!,known),async(handle,text)=>{
         const initial=first;
         const id=initial?requestId:newId();
         first=false;

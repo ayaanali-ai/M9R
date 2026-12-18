@@ -235,6 +235,22 @@ test("the desktop transport forwards the island's window hooks to the overlay co
   ], "a rejected rectangle does not throw into the UI");
 });
 
+test("Notch loads the native screenshot preference and ignores non-booleans", async () => {
+  for (const includeNotch of [true, false, "true", null]) {
+    const shell = createDesktopTransport(async () => ({ includeNotch }));
+    assert.deepEqual(await shell.loadSettings!(), typeof includeNotch === "boolean" ? { includeNotch } : {});
+  }
+});
+
+test("only an explicit Notch toggle can change the tray screenshot preference", () => {
+  const sent: unknown[] = [];
+  const shell = createDesktopTransport(async (_, args) => { sent.push(args?.includeNotch); });
+  shell.saveSettings!(DEFAULT_SETTINGS, true);
+  shell.saveSettings!(DEFAULT_SETTINGS);
+  shell.saveSettings!(DEFAULT_SETTINGS, false);
+  assert.deepEqual(sent, [true, undefined, false]);
+});
+
 test("the desktop transport persists settings through the overlay commands and reads them back, so speed, sound and auto-close survive a restart", async () => {
   const calls: Array<[string, Record<string, unknown> | undefined]> = [];
   const stored: Record<string, unknown> = {};

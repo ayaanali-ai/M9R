@@ -613,6 +613,7 @@ function settingsCard(title: string, control: HTMLElement): HTMLElement {
 /** Settings, Muse's own way: a modal over whatever chat is open, not a page that replaces it. */
 export function buildSettings(actions: ViewActions, onClose: () => void): ViewHost {
   const ONOFF = ["Off", "On"];
+  const capture = dotSlider(ONOFF, "Include Notch in screenshots", (i) => actions.updateSettings({ includeNotch: i === 1 }));
   const sound = dotSlider(ONOFF, "Sound", (i) => { if (State.settings.soundEnabled !== (i === 1)) actions.toggleSound(); });
   const voice = dotSlider(ONOFF, "Spoken updates", (i) => actions.updateSettings({ voiceEnabled: i === 1 }));
   const RATES = [{ label: "Slower", rate: 0.85 }, { label: "Normal", rate: 1 }, { label: "Faster", rate: 1.2 }];
@@ -634,7 +635,8 @@ export function buildSettings(actions: ViewActions, onClose: () => void): ViewHo
   // The controls stay built (and synced) so the category returns by re-adding this one line:
   //   { id: "sound", label: "Sound and voice", icon: ICONS.railSoundOn, cards: [settingsCard("Sound", sound.el), settingsCard("Spoken updates", voice.el), settingsCard("Speed", rate.el)] },
   const CATEGORIES: { id: string; label: string; icon: string; cards: HTMLElement[] }[] = [
-    { id: "general", label: "General", icon: ICONS.gear, cards: [settingsCard("Auto-close", autoClose.el)] },
+    { id: "general", label: "General", icon: ICONS.gear, cards: [
+      settingsCard("Auto-close", autoClose.el), settingsCard("Include Notch in screenshots", capture.el)] },
     { id: "appearance", label: "Appearance", icon: ICONS.display, cards: [
       settingsCard("Edge glow", glow.el),
       settingsCard("Custom color", h("div", { class: "settings-color" }, glowColorButton, glowColorReset, glowColorInput))] },
@@ -671,6 +673,7 @@ export function buildSettings(actions: ViewActions, onClose: () => void): ViewHo
     el,
     sync() {
       const s = State.settings;
+      capture.sync(s.includeNotch ? 1 : 0);
       sound.sync(s.soundEnabled ? 1 : 0);
       voice.sync(s.voiceEnabled ? 1 : 0);
       rate.sync(nearest(RATES.map((r) => r.rate), s.voiceRate));

@@ -563,7 +563,7 @@ test("party limits roster and prepares the exact next reply during playback",asy
  assert.deepEqual(p.calls,["claude","codex"]);
  assert.match(p.prompts[1]!,/Green square\./);
  const first=p.ui.snapshot().voice!;
- p.reply("codex","Blue circle.");
+ p.reply("codex","Blue circle. Claude, your turn.");
  assert.equal(p.ui.snapshot().voice!.activeSpeaker,"claude");
  p.ui.voice({release:first.turn!.id});
  assert.equal(p.ui.snapshot().voice!.activeSpeaker,"codex");
@@ -578,11 +578,11 @@ test("party routes a named handoff only to its addressee",()=>{
  p.reply("codex","Hey OpenCode, how are you doing?");
  assert.deepEqual(p.calls,["codex","opencode"]);
  p.reply("opencode","Pretty good.");
- assert.deepEqual(p.calls,["codex","opencode","codex"]);
+ assert.deepEqual(p.calls,["codex","opencode"]);
 });
 test("party stops at ten turns or an explicit yield",()=>{
  const p=party(["codex","claude"],"Discuss");
- for(let i=0;i<10;i++){p.reply(p.calls[i]!,"Round "+i);p.ui.voice({release:p.ui.snapshot().voice!.turn!.id});}
+ for(let i=0;i<10;i++){p.reply(p.calls[i]!,i%2?"@codex":"@claude");p.ui.voice({release:p.ui.snapshot().voice!.turn!.id});}
  assert.equal(p.calls.length,10);
  const q=party(["codex","claude"],"Discuss");
  q.reply("codex","Over to the user.");

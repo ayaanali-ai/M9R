@@ -347,7 +347,7 @@ export class Island {
       updateSettings: (patch) => {
         Object.assign(State.settings, patch);
         if (patch.voiceEnabled === false) stopSpeaking();
-        this.transport.saveSettings?.(State.settings);
+        this.transport.saveSettings?.(State.settings, patch.includeNotch);
         State.notify();
       },
       setAutoClose: (s) => {

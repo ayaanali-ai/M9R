@@ -48,6 +48,10 @@ async function main() {
   State.view = "prompt";
   const island = new Island(root, transport);
   if (invoke) {
+    await listen<boolean>("notch-capture", ({ payload }) => {
+      State.settings.includeNotch = payload;
+      State.notify();
+    }).catch(console.error);
     try {
       await listen<string>("hold-to-talk", ({ payload }) => {
         void invoke("log_debug", { msg: `hold-to-talk listener received: ${payload}` }).catch(() => {});

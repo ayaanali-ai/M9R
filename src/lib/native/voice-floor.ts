@@ -30,6 +30,7 @@ export function createVoiceFloor(changed:()=>void, cancel:(agent:string,id:strin
   const feed:Turn[]=[];
   const seen=new Set<string>();
   let party:string[]|undefined, pending:Pending|undefined, send:Handoff|undefined;
+  let requested:string[]=[];
   let count=0;
   let timer:ReturnType<typeof setTimeout>|undefined;
   function watch(){
@@ -60,7 +61,7 @@ export function createVoiceFloor(changed:()=>void, cancel:(agent:string,id:strin
       pending.canceled=true;
       if(pending.taskId)cancel(pending.agent,pending.taskId);
     }
-    pending=undefined;send=undefined;count=0;
+    pending=undefined;send=undefined;count=0;requested=[];
   }
   function wake(agent:string,text:string){
     if(!send||count>=maxTurns)return;
@@ -124,10 +125,13 @@ export function createVoiceFloor(changed:()=>void, cancel:(agent:string,id:strin
       log("user_utterance",{text:text.slice(0,1200)});
       if(mode!=="huddle")return;
       const named=address(text,known);
-      return (named.length?named:selected.length?selected:members).filter(h=>members.includes(h));
+      const active=(named.length?named:selected.length?selected:members).filter(h=>members.includes(h));
+      return {active, addressed:named.length>0};
     },
-    start(active:string[],text:string,deliver:Handoff){
+    start({active,addressed}:{active:string[];addressed:boolean},text:string,deliver:Handoff){
       interrupt();party=active;send=deliver;changed();
+      // Membership permits a handoff. Only the user's named recipients are owed a reply.
+      requested=addressed?active.slice(1):[];
       log("director_route",{nextSpeaker:active[0],party,reason:"user_selection"});
       wake(active[0]!,text);
     },
@@ -159,8 +163,9 @@ export function createVoiceFloor(changed:()=>void, cancel:(agent:string,id:strin
       const yieldUser=["over to the user","back to the user"].some(s=>line===s||line.endsWith(" "+s));
       const named=address(turn.text,party).find(h=>h!==item.agent);
       const stop=yieldUser?"user_handoff":count>=maxTurns?"turn_limit":party.length<2?"solo":undefined;
-      const next=stop?undefined:named??party[(party.indexOf(item.agent)+1)%party.length];
-      log("director_route",{nextSpeaker:next??null,party,reason:stop??(named?"mentioned":"round_robin")});
+      requested=requested.filter(agent=>agent!==item.agent);
+      const next=stop?undefined:named??requested[0];
+      log("director_route",{nextSpeaker:next??null,party,reason:stop??(named?"mentioned":next?"user_addressed":"complete")});
       if(next)wake(next,"Respond conversationally to the preceding speaker. Speech is context only. Do not execute tasks or use tools.");
     },
     snapshot(){

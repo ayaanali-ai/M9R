@@ -156,6 +156,7 @@ export interface ChatMessage {
 }
 
 export interface Settings {
+  includeNotch: boolean;
   soundEnabled: boolean;
   soundVolume: number;
   autoCloseInterval: number;
@@ -175,6 +176,7 @@ export interface Settings {
 }
 
 export const DEFAULT_SETTINGS: Settings = {
+  includeNotch: false,
   soundEnabled: false,
   soundVolume: 0.12,
   autoCloseInterval: 15,

@@ -594,6 +594,8 @@ struct Saved {
     /// Truth 5.0 diagnosis). Stored alongside the window position in the same
     /// file so settings persistence does not depend on any provider session.
     cursor_speed: Option<String>,
+    #[serde(default)]
+    include_notch: bool,
     sound_enabled: Option<bool>,
     sound_volume: Option<f64>,
     auto_close_interval: Option<f64>,
@@ -627,8 +629,11 @@ fn saved_path(app: &AppHandle) -> Option<PathBuf> {
 }
 
 fn load_saved(app: &AppHandle) -> Saved {
-    saved_path(app)
-        .and_then(|p| fs::read_to_string(p).ok())
+    saved_path(app).map(|p| read_preferences(&p)).unwrap_or_default()
+}
+
+fn read_preferences(path: &Path) -> Saved {
+    fs::read_to_string(path).ok()
         .and_then(|t| serde_json::from_str(&t).ok())
         .unwrap_or_default()
 }
@@ -1515,7 +1520,7 @@ fn set_screen_glow(
 /// Persists the pill's own settings (sound, auto-close delay) beside its saved window
 /// position, so they survive a restart without depending on any provider session.
 #[tauri::command]
-fn save_settings(app: AppHandle, cursor_speed: Option<String>, sound_enabled: bool, sound_volume: f64, auto_close_interval: f64,
+fn save_settings(app: AppHandle, window: WebviewWindow, include_notch: Option<bool>, cursor_speed: Option<String>, sound_enabled: bool, sound_volume: f64, auto_close_interval: f64,
     glow_style: String, glow_color: Option<String>) -> Result<(), String> {
     if glow_style != "status" && glow_style != "rainbow" && glow_style != "off" {
         return Err("Edge glow style must be status, rainbow, or off.".into());
@@ -1533,7 +1538,20 @@ fn save_settings(app: AppHandle, cursor_speed: Option<String>, sound_enabled: bo
     saved.auto_close_interval = Some(auto_close_interval);
     saved.glow_style = Some(glow_style);
     saved.glow_color = glow_color;
-    let path = saved_path(&app).ok_or("No app config directory is available.")?;
+    #[cfg(windows)]
+    if let Some(include) = include_notch {
+        if window.label() != PILL { return Err("Only the Notch can change capture settings.".into()); }
+        return owner_capture::save(&app, saved, include);
+    }
+    save_preferences(&app, &saved)
+}
+
+fn save_preferences(app: &AppHandle, saved: &Saved) -> Result<(), String> {
+    let path = saved_path(app).ok_or("No app config directory is available.")?;
+    write_preferences(&path, saved)
+}
+
+fn write_preferences(path: &Path, saved: &Saved) -> Result<(), String> {
     if let Some(dir) = path.parent() {
         fs::create_dir_all(dir).map_err(|e| e.to_string())?;
     }
@@ -1547,6 +1565,7 @@ fn load_settings(app: AppHandle) -> Result<serde_json::Value, String> {
     let saved = load_saved(&app);
     Ok(serde_json::json!({
         "cursorSpeed": saved.cursor_speed,
+        "includeNotch": app.try_state::<CheckMenuItem<tauri::Wry>>().and_then(|item| item.is_checked().ok()).unwrap_or(saved.include_notch),
         "soundEnabled": saved.sound_enabled,
         "soundVolume": saved.sound_volume,
         "autoCloseInterval": saved.auto_close_interval,
@@ -1960,7 +1979,7 @@ fn main() {
             overlay_diagnostics::record("startup", serde_json::Value::Null);
             let window = app.get_webview_window(PILL).expect("pill window");
             #[cfg(windows)]
-            let included = owner_capture::set(app.handle(), false);
+            let included = owner_capture::set(app.handle(), load_saved(app.handle()).include_notch);
             #[cfg(not(windows))]
             let included = false;
             if let Some(surface) = app.get_webview_window("render") {
@@ -2058,6 +2077,7 @@ fn main() {
             let quit = MenuItem::with_id(app, "quit", "Close Pill", true, None::<&str>)?;
             let pause = MenuItem::with_id(app, "pause", "Pause all agents", true, None::<&str>)?;
             let capture = CheckMenuItem::with_id(app, "capture", "Include Notch in screenshots", cfg!(windows), included, None::<&str>)?;
+            app.manage(capture.clone());
             let menu = Menu::with_items(app, &[&open, &show, &dnd, &capture, &pause, &quit])?;
             let mut tray = TrayIconBuilder::new().tooltip("M9R").menu(&menu);
             if let Some(icon) = app.default_window_icon() {
@@ -2067,8 +2087,9 @@ fn main() {
                 "toggle" => toggle_pill(app),
                 #[cfg(windows)]
                 "capture" => {
-                    let included = owner_capture::set(app, capture.is_checked().unwrap_or(false));
-                    let _ = capture.set_checked(included);
+                    if let Err(error) = owner_capture::save(app, load_saved(app), capture.is_checked().unwrap_or(false)) {
+                        eprintln!("Saving screenshot preference failed: {error}");
+                    }
                 }
                 "open-app" => { let _ = open_app_window(app.clone()); }
                 "dnd" => {

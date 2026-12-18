@@ -135,12 +135,36 @@ function director(text:string, roster=["claude","codex","opencode"]){
   return {ui,calls,logs,canceled,finish};
 }
 
-test("director scopes Cloud and Codex and alternates ten distinct voices",()=>{
+test("huddle stops after the requested replies without rotating through the room", t=>{
+  t.mock.timers.enable({apis:["setTimeout"]});
+  for(const [text,expected] of [
+    ["Hello",["claude"]],
+    ["Claude, hello",["claude"]],
+    ["Cloud and Codex, say hi",["claude","codex"]],
+    ["Claude, Codex and Open Code, say hi",["claude","codex","opencode"]],
+  ] as const){
+    const d=director(text);
+    try{
+      for(const agent of expected){
+        assert.equal(d.calls.at(-1),agent);
+        const turn=d.finish("Hello there!")!;
+        assert.ok(d.ui.voice({release:turn.id}));
+      }
+      t.mock.timers.tick(61000);
+      assert.deepEqual(d.calls,expected);
+      assert.equal(d.ui.snapshot().voice?.thinking,undefined);
+      assert.equal(d.ui.snapshot().voice?.activeSpeaker,null);
+      assert.ok(!d.logs.some(l=>l.event==="timeout"));
+    }finally{d.ui.close();}
+  }
+});
+
+test("director scopes Cloud and Codex and caps explicitly named handoffs at ten",()=>{
   const d=director("Cloud and Codex, talk");
   try{
     for(let i=0;i<10;i++){
       assert.equal(d.calls[i],i%2?"codex":"claude");
-      const turn=d.finish("Your turn")!;
+      const turn=d.finish(i%2?"Your turn, Claude":"Your turn, Codex")!;
       assert.equal(turn.voiceId,i%2?"am_adam":"af_heart");
       assert.ok(d.ui.voice({release:turn.id}));
     }
@@ -150,13 +174,13 @@ test("director scopes Cloud and Codex and alternates ten distinct voices",()=>{
   }finally{d.ui.close();}
 });
 
-test("director honors mid-sentence peers, STT boundaries and three-way rotation",()=>{
+test("director honors mid-sentence peers and STT boundaries without implicit rotation",()=>{
   const d=director("Let's play",["claude","opencode","codex"]);
   try{
-    for(const line of ["I'm in, Codex. I'm throwing rock","cloudy codexical","Hello there","Go ahead @Claude!","Next up, code x.","Try Open Code.","Hey Clawed.","Now Kodex.","Back to the user."]){
+    for(const line of ["I'm in, Codex. I'm throwing rock","Go ahead @Claude!","Next up, code x.","Try Open Code.","Hey Clawed.","Now Kodex.","cloudy codexical"]){
       d.ui.voice({release:d.finish(line)!.id});
     }
-    assert.deepEqual(d.calls,["claude","codex","claude","opencode","claude","codex","opencode","claude","codex"]);
+    assert.deepEqual(d.calls,["claude","codex","claude","codex","opencode","claude","codex"]);
   }finally{d.ui.close();}
 });
 
@@ -180,7 +204,7 @@ test("director times out stalled playback and pending generation without closing
   const d=director("Cloud and Kodex, talk");
   try{
     const first=d.finish("Hello")!;
-    const second=d.finish("Hi");
+    const second=d.finish("Hi, Claude");
     await new Promise(resolve=>setImmediate(resolve));
     t.mock.timers.tick(30000);
     assert.equal(d.ui.snapshot().voice?.activeSpeaker,"codex");
