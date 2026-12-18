@@ -71,7 +71,7 @@ export function createVoiceFloor(changed:()=>void, cancel:(agent:string,id:strin
     void send(agent,text).then(id=>{
       job.taskId=id;
       if(job.canceled&&id)cancel(agent,id);
-    }).catch(()=>{if(pending===job)interrupt("delivery_failed");});
+    }).catch(()=>{if(pending===job){interrupt("delivery_failed");changed();}});
   }
   function command(body:Record<string,unknown>, roster:string[]){
     if(body.mode==="off"){
@@ -95,6 +95,13 @@ export function createVoiceFloor(changed:()=>void, cancel:(agent:string,id:strin
       mode=body.mode;queue.length=0;seen.clear();user=muted=false;
       log("call_start",{callMode:mode,party:members});
     }else if(mode==="off")return false;
+    else if(body.stt && typeof body.stt==="object"){
+      const {audioMs,elapsedMs,error}=body.stt as Record<string,unknown>;
+      if(!Number.isFinite(audioMs)||!Number.isFinite(elapsedMs))return false;
+      log(typeof error==="string"?"stt_failed":"stt_completed",{audioMs,elapsedMs,
+        ...(typeof error==="string"?{error:error.slice(0,300)}:{})});
+      return true;
+    }
     else if(typeof body.muted==="boolean"){muted=body.muted;if(muted)user=false;}
     else if(typeof body.user==="boolean"){
       if(body.user && muted)return false;
@@ -105,7 +112,7 @@ export function createVoiceFloor(changed:()=>void, cancel:(agent:string,id:strin
       }
     }else if(typeof body.release==="string" && queue[0]?.id===body.release){
       if(body.rejected===true)log("identity_rejected",{id:queue[0].id,agentId:queue[0].agent,reason:"playback_mismatch"});
-      release(body.rejected===true?"identity_rejected":"played",body.nextSpeaker);
+      release(body.failed===true?"synthesis_failed":body.rejected===true?"identity_rejected":"played",body.nextSpeaker);
     }else return false;
     changed();return true;
   }
@@ -151,7 +158,7 @@ export function createVoiceFloor(changed:()=>void, cancel:(agent:string,id:strin
     },
     snapshot(){
       if(mode==="off")return;
-      return {callMode:mode,activeSpeaker:user?"you":queue[0]?.agent??null,
+      return {callMode:mode,activeSpeaker:user?"you":queue[0]?.agent??null,thinking:pending?.agent,
         upcoming:queue[1]&&{...queue[1]},floorQueue:queue.slice(1).map(t=>t.agent),turn:queue[0]&&{...queue[0]},muted,members:[...members]};
     },
     prompt(text:string,agent:string|string[]){

@@ -57,7 +57,7 @@ const MAX_CAPTURE_SECONDS: usize = 46;
 const STOP_REPLY_TIMEOUT: Duration = Duration::from_secs(60);
 
 enum Command_ {
-    Voice { samples: Vec<f32>, reply: Sender<Result<String, String>> },
+    Voice { samples: Vec<f32>, reply: Sender<Result<String, String>>, slot: VoiceSlot },
     Start { session_id: String, reply: Sender<Result<(), String>> },
     Stop { session_id: String, reply: Sender<Result<String, String>> },
 }
@@ -71,6 +71,12 @@ struct Session {
 static COMMANDS: OnceLock<Sender<Command_>> = OnceLock::new();
 static MODEL_READY: Mutex<Option<Result<(), String>>> = Mutex::new(None);
 static ACTIVE_SESSION: Mutex<Option<Session>> = Mutex::new(None);
+// A client timeout doesn't stop whisper.cpp. Hold the slot until inference really exits.
+static VOICE_BUSY: AtomicBool = AtomicBool::new(false);
+struct VoiceSlot;
+impl Drop for VoiceSlot {
+    fn drop(&mut self) { VOICE_BUSY.store(false, Ordering::Release); }
+}
 
 fn model_status(status: Result<(), String>) {
     *MODEL_READY.lock().unwrap_or_else(|e| e.into_inner()) = Some(status);
@@ -100,10 +106,13 @@ pub fn init(app: AppHandle) {
     thread::spawn(move || run(app, rx));
 }
 
+fn ready() -> Result<(), String> {
+    MODEL_READY.lock().unwrap_or_else(|e| e.into_inner()).clone()
+        .unwrap_or_else(|| Err("The speech model is getting ready. Try again shortly.".to_string()))
+}
 pub fn start(session_id: String) -> Result<(), String> {
     let tx = COMMANDS.get().ok_or("Windows dictation is not initialized")?;
-    MODEL_READY.lock().unwrap_or_else(|e| e.into_inner()).clone()
-        .unwrap_or_else(|| Err("The speech model is getting ready. Try again shortly.".to_string()))?;
+    ready()?;
     if ACTIVE_SESSION.lock().unwrap_or_else(|e| e.into_inner()).is_some() {
         return Err("Windows dictation is already recording or transcribing.".to_string());
     }
@@ -329,7 +338,7 @@ fn transcribe(state: &mut whisper_rs::WhisperState, samples: &[f32]) -> Result<S
     params.set_print_realtime(false);
     params.set_print_timestamps(false);
     let threads = std::thread::available_parallelism().map(|n| n.get() as i32).unwrap_or(4);
-    params.set_n_threads(threads);
+    params.set_n_threads(threads.min(4));
     state.full(params, samples).map_err(|e| e.to_string())?;
     let n = state.full_n_segments();
     let mut text = String::new();
@@ -422,8 +431,10 @@ fn run(app: AppHandle, rx: std::sync::mpsc::Receiver<Command_>) {
                 }
             }
             Err(RecvTimeoutError::Disconnected) => break,
-            Ok(Command_::Voice { samples, reply }) => {
-                let _ = reply.send(transcribe(&mut state, &samples));
+            Ok(Command_::Voice { samples, reply, slot }) => {
+                let result = transcribe(&mut state, &samples);
+                drop(slot);
+                let _ = reply.send(result);
             }
             Ok(Command_::Start { session_id, reply }) => {
                 if capture.is_some() {
@@ -469,10 +480,16 @@ fn run(app: AppHandle, rx: std::sync::mpsc::Receiver<Command_>) {
 }
 
 pub fn voice(samples: Vec<f32>) -> Result<String,String> {
+    ready()?;
+    let tx = COMMANDS.get().ok_or("Local recognizer unavailable")?;
+    if VOICE_BUSY.swap(true, Ordering::AcqRel) { return Err("Previous recognition still finishing".into()); }
     let (reply, receive)=channel();
-    COMMANDS.get().ok_or("Local recognizer unavailable")?.send(Command_::Voice {samples,reply})
+    tx.send(Command_::Voice {samples,reply,slot:VoiceSlot})
         .map_err(|_| recognizer_stopped())?;
-    receive.recv_timeout(std::time::Duration::from_secs(15)).map_err(|_| "Local recognition timeout".to_string())?
+    receive.recv_timeout(Duration::from_secs(25)).map_err(|err| match err {
+        RecvTimeoutError::Timeout => "Local recognition timeout".to_string(),
+        RecvTimeoutError::Disconnected => recognizer_stopped(),
+    })?
 }
 } // mod enabled
 #[cfg(not(feature = "dictation"))]

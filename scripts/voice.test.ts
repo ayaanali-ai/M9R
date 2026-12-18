@@ -1,5 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { calling, disconnectVoice, startCall, syncVoice, voiceTelemetry } from "../pill/src/core/live-call.ts";
 import { interruptAudio, clauseStream, endDelay, vadFrame } from "../pill/src/core/call-audio.ts";
 test("Silero frame and barge-in cancel before bounded fade",async()=>{
  const events:string[]=[];
@@ -17,6 +18,90 @@ test("Kokoro yields first clause before later audio and honors cancellation",asy
  const tts={async *stream(){yield {audio:{audio:new Float32Array([1])}};yield {audio:{audio:new Float32Array([2])}};}};
  await clauseStream(tts,"One. Two.","af_heart",controller.signal,pcm=>{played.push(pcm[0]!);controller.abort();});
  assert.deepEqual(played,[1]);
+});
+
+test("Kokoro 1.2 finalized strings flush the last clause and complete",async()=>{
+  const {KokoroTTS}=await import(new URL("../pill/node_modules/kokoro-js/dist/kokoro.js",import.meta.url).href);
+  const tts=new KokoroTTS(null,()=>({input_ids:null}));
+  tts.generate_from_ids=async()=>({audio:new Float32Array([1])});
+  for(const [line,count] of [["Hello.",1],["One. Two.",2],["No punctuation",1]] as const){
+    let chunks=0;
+    const deadline=AbortSignal.timeout(3000);
+    await Promise.race([clauseStream(tts,line,"af_heart",new AbortController().signal,()=>chunks++),
+      new Promise((_,reject)=>deadline.addEventListener("abort",()=>reject(Error("stuck stream"))))]);
+    assert.equal(chunks,count);
+  }
+});
+
+test("live huddle survives STT timeout, serializes retries and replaces stuck TTS",async t=>{
+  t.mock.timers.enable({apis:["setTimeout","setInterval"]});
+  const saved=new Map<string,PropertyDescriptor|undefined>(), commands:unknown[]=[], states:string[]=[];
+  const node={connect:()=>node,start(){},stop(){},disconnect(){},frequency:{},getFloatTimeDomainData(){},
+    gain:{cancelScheduledValues(){},setValueAtTime:()=>node.gain,linearRampToValueAtTime:()=>node.gain}};
+  const workers:FakeWorker[]=[];
+  class FakeWorker {
+    onmessage!:(e:{data:unknown})=>void;
+    postMessage(m:{init:string;id?:string}){if(m.init){workers.push(this);this.onmessage({data:{ready:true}});}
+      else if(m.id)this.onmessage({data:{started:true,id:m.id}});}
+    terminate(){}
+  }
+  const tick=async(ms=0)=>{t.mock.timers.tick(ms);await new Promise(resolve=>setImmediate(resolve));};
+  const sample=(score:number)=>workers[0]!.onmessage({data:{score,audio:new Float32Array(512)}});
+  const observe=(e:Event)=>states.push((e as CustomEvent).detail.speakingState);
+  let decodes=0;
+  try{
+    for(const [key,value] of Object.entries({window:globalThis,Worker:FakeWorker,AudioWorkletNode:class{port={};disconnect(){}},
+      navigator:{mediaDevices:{getUserMedia:async()=>({getTracks:()=>[]})}},
+      AudioContext:class{currentTime=0;audioWorklet={addModule:async()=>{}};async resume(){}async close(){}
+        createBufferSource=()=>({...node});createBuffer=()=>({duration:1,getChannelData:()=>new Float32Array(1)});
+        createGain=()=>node;createAnalyser=()=>node;createMediaStreamSource=()=>node;createOscillator=()=>node;}})){
+      saved.set(key,Object.getOwnPropertyDescriptor(globalThis,key));
+      Object.defineProperty(globalThis,key,{value,configurable:true});
+    }
+    voiceTelemetry.addEventListener("frame",observe);
+    startCall("huddle",["claude","codex"],async(name,args)=>{
+      if(name==="voice_transcribe"){if(++decodes===1)throw Error("Local recognition timeout");return "Hello.";}
+      commands.push(args?.body);
+    },async text=>{commands.push(text);},()=>{});
+    await tick();
+    sample(1);for(let i=0;i<13;i++)sample(0);
+    await tick();
+    assert.ok(calling(),"STT rejection disconnected the huddle");
+    assert.match(JSON.stringify(commands),/Local recognition timeout/);
+    sample(1);for(let i=0;i<12;i++)sample(0);
+    assert.equal(decodes,1);
+    for(let i=0;i<8;i++)sample(0);
+    assert.equal(decodes,2);
+    await tick(50);await tick();
+    assert.ok(commands.includes("Hello."));
+    syncVoice({callMode:"huddle",activeSpeaker:"claude",floorQueue:[],turn:{id:"a",agent:"claude",voiceId:"af_heart",text:"Hi."}});
+    await tick(26000);
+    assert.equal(workers.length,3);
+    assert.ok(states.includes("thinking"));
+    assert.ok(states.includes("transcribing"));
+    assert.ok(states.includes("listening"));
+    syncVoice({callMode:"huddle",activeSpeaker:"codex",floorQueue:[],turn:{id:"b",agent:"codex",voiceId:"am_adam",text:"Hello."}});
+    workers[2]!.onmessage({data:{id:"b",pcm:new Float32Array([1]),done:true}});
+    await tick(50);
+    assert.equal(states.at(-1),"speaking");
+    assert.ok(calling());
+  }finally{
+    disconnectVoice();await tick(200);
+    voiceTelemetry.removeEventListener("frame",observe);
+    for(const [key,d] of saved)if(d)Object.defineProperty(globalThis,key,d);else Reflect.deleteProperty(globalThis,key);
+  }
+});
+
+test("STT timings reach the director without leaking secrets or changing the pending speaker",()=>{
+  const d=director("Claude and Codex");
+  try{
+    assert.equal(d.ui.snapshot().voice?.thinking,"claude");
+    assert.ok(d.ui.voice({stt:{audioMs:640,elapsedMs:25000,error:"timeout secret-value"}}));
+    assert.ok(d.ui.voice({stt:{audioMs:960,elapsedMs:1000}}));
+    assert.deepEqual(d.logs.slice(-2).map(e=>e.event),["stt_failed","stt_completed"]);
+    assert.doesNotMatch(JSON.stringify(d.logs),/secret-value/);
+    assert.equal(d.ui.snapshot().voice?.thinking,"claude");
+  }finally{d.ui.close();}
 });
 
 test("voice worker enables only installed models from the pill origin",async()=>{

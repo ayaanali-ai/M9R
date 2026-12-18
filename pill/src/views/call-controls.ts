@@ -1,5 +1,5 @@
 import { tauriInvoke } from "../shells/desktop";
-import { calling, startCall, disconnectVoice, muteCall } from "../core/live-call";
+import { calling, startCall, disconnectVoice, muteCall, voiceTelemetry } from "../core/live-call";
 import { h, svg } from "./dom";
 
 export function callControls(selected:()=>string[],all:()=>string[],send:(text:string,to:string[])=>Promise<unknown>,notice:(text:string,bad:boolean)=>void){
@@ -25,8 +25,17 @@ export function callControls(selected:()=>string[],all:()=>string[],send:(text:s
    if(members.length<(group?2:1)){notice("Choose "+(group?"two agents":"an agent")+" first.",true);return;}
    const started=Date.now();
    const mute=button("Mute",()=>{mute.textContent=muteCall()?"Unmute":"Mute";mute.setAttribute("aria-label",mute.textContent);});
-   row.replaceChildren(mute,button("End",disconnectVoice));
+   const status=h("span",{class:"call-state",role:"status",text:"Warming up…"});
+   const update=(event:Event)=>{
+     const {speakingState:state,activeSpeaker,retry}=(event as CustomEvent).detail;
+     const label=state==="speaking"?`Speaking · ${activeSpeaker??"agent"}`:state==="transcribing"?"Transcribing":
+       state==="thinking"?"Thinking":retry?"Please repeat":mute.textContent==="Unmute"?"Muted":"Listening";
+     if(status.textContent!==label)status.textContent=label;
+   };
+   voiceTelemetry.addEventListener("frame",update);
+   row.replaceChildren(status,mute,button("End",disconnectVoice));
    startCall(group?"huddle":"solo",members,invoke,send,error=>{
+     voiceTelemetry.removeEventListener("frame",update);
      reset();
      if(error){notice(error,true);return;}
      const s=Math.floor((Date.now()-started)/1000);

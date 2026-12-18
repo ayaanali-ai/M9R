@@ -650,6 +650,7 @@ export function createWebUiBridge(options: { voiceLog?:(line:string)=>void; scre
   /** Momentary by nature: a pill that connects later must not replay them. */
   const floor = createVoiceFloor(()=>changed(true),(agent,id)=>sessions?.cancelOwnerTurn?.(agent,id),(event,data)=>{
     const line="[voice-director] "+JSON.stringify({at:new Date(now()).toISOString(),event,...data,
+      ...(typeof data.error==="string"?{error:redact(data.error)}:{}),
       ...(typeof data.text==="string"?{text:redact(data.text)}:{})});
     if(options.voiceLog)options.voiceLog(line);
     else process.stderr.write(line+"\n");

@@ -24,9 +24,14 @@ export async function vadFrame(frame:Float32Array,run:(audio:Float32Array)=>Prom
   audio.set(context);audio.set(frame,64);context.set(frame.subarray(448));
   return run(audio);
 }
-export async function clauseStream(tts:{stream(text:string,opts:{voice:string}):AsyncIterable<{audio:{audio:Float32Array}}>},
+export async function clauseStream(tts:{stream(text:import("kokoro-js").TextSplitterStream,opts:{voice:string}):AsyncIterable<{audio:{audio:Float32Array}}>},
  text:string,voice:string,signal:AbortSignal,play:(pcm:Float32Array)=>void){
- for await(const part of tts.stream(text,{voice})){
+ const {TextSplitterStream}=await import("kokoro-js");
+ if(signal.aborted)return;
+ const input=new TextSplitterStream();
+ input.push(text);
+ input.close();
+ for await(const part of tts.stream(input,{voice})){
    if(signal.aborted)return;
    play(part.audio.audio);
    if(signal.aborted)return;
