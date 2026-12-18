@@ -14,6 +14,7 @@ import { isTaskLifecycleActive, normalizeHandle, type StageTimingPhase } from ".
 import type { LocalStore } from "./local-store";
 import { createStageQueue, pointerRegionId, sharedWindowUse } from "./shared-window-input";
 import { persistFinalReceipt } from "./receipt-persistence";
+import { stageRecoveryBudget } from "./computer-use-recovery";
 import { createWindowsDesktopStageManager, type WindowsStageDependencies } from "./windows-desktop-stage";
 import { createCuaStageDriver, type CuaAgentCursorIdentity } from "./cua-stage-driver";
 import { eyesDispatch } from "./eyes-dispatch";
@@ -495,6 +496,7 @@ export function createTaskDesktopStageService(input: {
   const activeInputs = new Map<string, { controller: AbortController; taskId: string; ownerKey: string }>();
   const inputStreams = createAgentInputStreams();
   const stoppedTaskInputs = new Set<string>();
+  const recovery = stageRecoveryBudget();
   const listVisibleWindows = async (options: { includeMinimized?: boolean } = {}) => {
     try {
       const native = await manager.listVisibleWindows(options);
@@ -1181,6 +1183,7 @@ export function createTaskDesktopStageService(input: {
     };
     assertProgramDeadline();
     if (action.kind === "stop") {
+      recovery.end(taskId);
       const startedMs = Date.now();
       stoppedTaskInputs.add(`${stageName}\0${taskId}`);
       ownerWorkPolicy.revokeTask({ agent: streamIdentity.handle, provider: streamIdentity.provider ?? streamIdentity.handle,
@@ -1210,11 +1213,15 @@ export function createTaskDesktopStageService(input: {
       await input.store.pauseTask(taskId);
       return { stopped: active.length > 0, paused: true, cancellationRequested: false };
     }
+    const recoveryScope = [taskId, cursorIdentityKey(streamIdentity), authorized.task.delivery?.attempts, queueName].join("\0");
+    const recoveryKey = ["capture", "read_structure", "read_value", "window_status"].includes(action.kind) ? undefined
+      : createHash("sha256").update(JSON.stringify({ ...action, view: action.view ?? (attachment ? "app" : "desktop"),
+        observationParent: undefined, observationReason: undefined, captureOnSuccess: undefined, visualFrameId: undefined })).digest("hex");
     let dispatchStarted = false;
     const run = async () => {
       const { identity, task } = authorize(token, taskId, mode);
       const name = stageName;
-      if (stoppedTaskInputs.has(`${name}\0${taskId}`)) throw new DesktopInputNotDispatchedError("This task was explicitly stopped; no input was sent.");
+      if (stoppedTaskInputs.has(`${name}\0${taskId}`)) throw new DesktopInputNotDispatchedError("This task was explicitly stopped; no input was sent.", "task-canceled");
       if (!readPolicy().controlHandles?.includes(normalizeHandle(identity.handle))) throw new Error("The owner has not enabled stage computer control for this agent.");
       const selected = attachment ? ownedApps.get(name) : undefined;
       if (attachment) {
@@ -1450,9 +1457,11 @@ export function createTaskDesktopStageService(input: {
           ...(mutationRevision === undefined ? {} : { mutationRevision }), ...(windowSurfaceId ? { surfaceId: windowSurfaceId } : {}) };
       const controller = new AbortController();
       let programNativeInputSent = false;
-      const deadlineTimer = programDeadlineAt === undefined ? undefined : setTimeout(
-        () => controller.abort(new Error("The computer-use program deadline expired.")),
-        Math.max(0, programDeadlineAt - Date.now()));
+      // Bound native dispatch separately from the owner's approval wait.
+      const dispatchDeadline = Math.min(programDeadlineAt ?? Infinity, Date.now() + 20_000);
+      const deadlineTimer = setTimeout(
+        () => controller.abort(new Error("The computer-use action deadline expired.")),
+        Math.max(0, dispatchDeadline - Date.now()));
       deadlineTimer?.unref();
       const streamAborted = () => controller.abort(streamSignal?.reason);
       if (streamSignal?.aborted) streamAborted();
@@ -1492,11 +1501,11 @@ export function createTaskDesktopStageService(input: {
           if (writer && !writer.ok) throw new DesktopInputNotDispatchedError(writer.error, "mutation-lease");
           finishWindowWrite = writer?.finish;
         }
+        if (controller.signal.aborted) throw new DesktopInputNotDispatchedError("Action canceled before dispatch.", "task-canceled");
         dispatchStarted = mutating;
         const runAction = () => runTaskStageAction(driver, name, effectiveAction, identity, mode, controller.signal,
           { semanticOnly: Boolean(mutationRegionId) && !sharedPointer });
-        result = programDeadlineAt === undefined ? await runAction()
-          : await manager.withProgramDeadline(programDeadlineAt, controller.signal, runAction, () => { programNativeInputSent = true; });
+        result = await manager.withProgramDeadline(dispatchDeadline, controller.signal, runAction, () => { programNativeInputSent = true; });
         if (fenceTransaction) {
           const committed = await fenceTransaction.commit({ status: "applied" });
           mutationRevision = committed.surfaceRevision;
@@ -1535,8 +1544,9 @@ export function createTaskDesktopStageService(input: {
           for (let attempt = 0; attempt < 4; attempt++) {
             const windows = await manager.listOwnedWindowsForProcess(selected.pid).catch(() => []);
             newWindows = windows.filter((window) => !previousIds.has(window.windowId));
-            if (newWindows.length > 0 || attempt === 3) break;
-            await new Promise((resolve) => setTimeout(resolve, 40));
+            if (newWindows.length > 0 || attempt === 3 || controller.signal.aborted) break;
+            await delay(40, undefined, { signal: controller.signal }).catch(() => undefined);
+            if (controller.signal.aborted) break;
           }
           if (newWindows.length === 1) {
             const sibling = await manager.inspectWindow(String(selected.pid), newWindows[0]!.windowId).catch(() => undefined);
@@ -1584,7 +1594,7 @@ export function createTaskDesktopStageService(input: {
         }
       } catch (error) {
         if ((error instanceof StageInputNotDispatchedError || error instanceof DesktopInputNotDispatchedError)
-          && !(programNativeInputSent && (controller.signal.aborted || (programDeadlineAt !== undefined && Date.now() >= programDeadlineAt)))) {
+          && !(programNativeInputSent && (controller.signal.aborted || Date.now() >= dispatchDeadline))) {
           // This typed gate proves the OS input driver was never called. Remove
           // the claim so the exact same operation ID can retry after the gate is fixed.
           await fenceTransaction?.release(error.message);
@@ -1631,7 +1641,10 @@ export function createTaskDesktopStageService(input: {
     const guardedRun = async () => {
       try {
         assertProgramDeadline();
-        return await run();
+        streamSignal?.throwIfAborted();
+        // Moving the virtual pointer is neither new evidence nor progress on a refused action.
+        if (action.kind === "cursor") return await run();
+        return await recovery.run(recoveryScope, recoveryKey, streamSignal, run);
       }
       catch (error) {
         if (!dispatchStarted && !(error instanceof StageInputNotDispatchedError) && !(error instanceof DesktopInputNotDispatchedError)) {
@@ -1738,7 +1751,8 @@ export function createTaskDesktopStageService(input: {
     // Every provider in the same resolved task lineage shares a queue for this
     // app, while unrelated apps and tasks remain able to launch independently.
     const queueName = ownerPreviewLaunchQueueKey(coordinationRootKey(initial.task, id => input.store.getTask(id)), appId);
-    const run = async () => {
+    const run = async (signal: AbortSignal) => {
+      signal.throwIfAborted();
       const { name, identity, task } = authorize(token, taskId, mode);
       const windowTitle = options?.windowTitle?.trim().toLowerCase();
       const selectExisting = !!windowTitle || options?.selectExisting === true;
@@ -1771,8 +1785,10 @@ export function createTaskDesktopStageService(input: {
       };
       const attachAfterSelection = async (target: { pid: number; windowId: string }, executable: string,
         options: { launched?: boolean } = {}) => {
+        signal.throwIfAborted();
         const stage = await attachmentStage(identity, mode, taskId, target);
         return enqueueStage(stage.windowKey, async () => {
+          signal.throwIfAborted();
           authorize(token, taskId, mode);
           if (!readPolicy().controlHandles?.includes(normalizeHandle(identity.handle))) throw new Error("Desktop computer control was revoked.");
           if (manager.list().find((item) => item.name === stage.name)?.fencedBinding && !input.mutationFence) {
@@ -1791,6 +1807,7 @@ export function createTaskDesktopStageService(input: {
             throw new DesktopInputNotDispatchedError(`The selected window could not be claimed before input dispatch. Refresh the window inventory and retry. ${error instanceof Error ? error.message : String(error)}`, "target-identity");
           }
           if (mode === "owner-preview") {
+            signal.throwIfAborted();
             launchAttempted = true;
             await manager.presentOwnerWindow(stage.name, target.pid, target.windowId, coordinationKey);
           }
@@ -2015,6 +2032,7 @@ export function createTaskDesktopStageService(input: {
         const authorizeStartedAt = Date.now();
         await ownerWorkPolicy.authorize({ op: "launch", windowId: `app:${appId}` });
         const authorizeMs = Date.now() - authorizeStartedAt;
+        signal.throwIfAborted();
         launchAttempted = true;
         const child = launchSpec.launchRoute ? undefined
           : (input.launchStageAppForTest ?? launchStageApp)(launchSpec, { windowsHide: false, cwd: stageAppLaunchCwd(task.cwd) });
@@ -2031,8 +2049,8 @@ export function createTaskDesktopStageService(input: {
           // elapsed-time budget rather than a fixed number of probes, and leave
           // a small margin below the broker mutation/transport deadlines. The
           // budget is shared by every app; no app-specific timeout is needed.
-          const LAUNCH_POLL_BUDGET_MS = input.launchDiscoveryBudgetMsForTest ?? 55_000;
-          const LAUNCH_POLL_ATTEMPTS = 120;
+          const LAUNCH_POLL_BUDGET_MS = input.launchDiscoveryBudgetMsForTest ?? 15_000;
+          const LAUNCH_POLL_ATTEMPTS = 60;
           const normalizeWindowId = (windowId: string) => {
             try { return BigInt(windowId).toString(10); } catch { return windowId.toLowerCase(); }
           };
@@ -2065,6 +2083,7 @@ export function createTaskDesktopStageService(input: {
           try {
           for (let attempt = 0; attempt < LAUNCH_POLL_ATTEMPTS && Date.now() - pollStartedAt < LAUNCH_POLL_BUDGET_MS; attempt++) {
             discoveryAttempts = attempt + 1;
+            signal.throwIfAborted();
             authorize(token, taskId, mode);
             if (!readPolicy().controlHandles?.includes(normalizeHandle(identity.handle))) throw new Error("Desktop computer control was revoked.");
             if (launchError) throw launchError;
@@ -2142,7 +2161,7 @@ export function createTaskDesktopStageService(input: {
                 // candidates on a miss (see the window-match diagnostic above); this launch-
                 // poll path had no equivalent, so a stale AUMID/path mismatch or a window
                 // that genuinely never appears was indistinguishable from "it just hasn't
-                // shown up yet" across the whole 55s budget. Log once, not per attempt.
+                // shown up yet" across the discovery budget. Log once, not per attempt.
                 if (!loggedNoMatchDiagnostic) {
                   loggedNoMatchDiagnostic = true;
                   console.error(`[window-match] launch-poll no new match for appId=${appId} attempt=${attempt} approved=${JSON.stringify({
@@ -2157,7 +2176,7 @@ export function createTaskDesktopStageService(input: {
             }
             // Start responsive, then back off slightly under a busy desktop so
             // polling does not starve the window-creation work it is waiting for.
-            await delay(Math.min(400, 100 + attempt * 5));
+            await delay(Math.min(400, 100 + attempt * 5), undefined, { signal });
           }
           if (lastAmbiguousCandidateCount > 1) {
             throw new Error(`The launch produced ${lastAmbiguousCandidateCount} new unclaimed windows with the requested exact identity; M9R did not guess which one to bind.`);
@@ -2222,8 +2241,8 @@ export function createTaskDesktopStageService(input: {
         throw error;
       }
       };
-    const pending = inInputStream(initial.identity, taskId, "launch", () =>
-      enqueueTimedStage(queueName, taskId, "launch", operationId, run, initial.name));
+    const pending = inInputStream(initial.identity, taskId, "launch", ({signal}) =>
+      enqueueTimedStage(queueName, taskId, "launch", operationId, () => run(signal), initial.name));
     return pending;
   }
 
@@ -2339,6 +2358,7 @@ export function createTaskDesktopStageService(input: {
    * this can never race the 250ms poll's own pass over the same entries.
    */
   function reapEndedTaskCursorsNow(taskId: string): void {
+    recovery.end(taskId);
     const entries = Array.from(activeAgentCursors.entries()).filter(([, active]) => active.taskId === taskId);
     if (entries.length === 0) return;
     const run = async () => {
@@ -2351,7 +2371,10 @@ export function createTaskDesktopStageService(input: {
 
   const unsubscribeLifecycleCursorReap = input.store.lifecycleEvents.subscribe({
     committed(batch) {
-      for (const event of batch.events) if (event.kind === "task-ended") reapEndedTaskCursorsNow(event.taskId);
+      for (const event of batch.events) if (event.kind === "task-ended") {
+        inputStreams.cancelTask(null, event.taskId, new Error(`Task ${event.reason}; no longer active.`));
+        reapEndedTaskCursorsNow(event.taskId);
+      }
     },
   });
 

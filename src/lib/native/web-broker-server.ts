@@ -8,6 +8,7 @@
  *   websocket and isolated-browser transports are retired and are not started
  *   by production code.
  */
+import { recoveryDecision } from "./computer-use-recovery";
 import { createRenderHost } from "./render-host";
 import { spatialSchema } from "./workspace-annotations";
 import { resolveDelegation } from "./teammate-delegation";
@@ -117,8 +118,11 @@ function reply(res: ServerResponse, status: number, body: unknown): void {
 }
 
 function stageFailure(error: unknown, fallback: string): Record<string, unknown> {
+  const failure = serializeStageFailure(error, fallback);
+  const reason = error instanceof DesktopInputNotDispatchedError ? error.code : failure.code ?? failure.failureKind;
   return {
-    ...serializeStageFailure(error, fallback),
+    ...failure,
+    recoveryDecision: recoveryDecision(reason, failure.dispatchState ?? "unknown"),
     ...(error instanceof StageInputNotDispatchedError || error instanceof DesktopInputNotDispatchedError
       ? { code: "desktop-input-not-dispatched" } : {}),
     ...(error instanceof DesktopInputNotDispatchedError ? { gateCode: error.code } : {}),

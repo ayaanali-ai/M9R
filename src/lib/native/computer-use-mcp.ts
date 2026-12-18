@@ -22,7 +22,7 @@ import {
 } from "./computer-use-contract";
 import { resolveUniversalIntent, type IntentObservationHint } from "./universal-intent-resolver";
 import { DesktopInputNotDispatchedError } from "./desktop-input-errors";
-import { preDispatchRetry, type ComputerUseRetry } from "./computer-use-recovery";
+import { preDispatchRetry, recoveryDecision, type ComputerUseRetry } from "./computer-use-recovery";
 import { bindMcpTimingTask, currentMcpCallId, recordComputerUseLatency, recordMcpRefusal } from "./computer-use-latency";
 import { runComputerUseProgram } from "./computer-use-program";
 import { compactObservationPayload } from "./observation-payload";
@@ -245,6 +245,7 @@ type TargetContext =
   | { kind: "browser"; taskId: string; tab?: string; browserInstanceId?: string; tabId?: string; structureStatus?: string; url?: string; title?: string; text?: string; elements: Map<string, BrowserElement> };
 
 interface TargetRecord {
+  staleRefreshUsed?: boolean;
   target: ComputerUseTarget;
   identityKey: string;
   logicalKey: string;
@@ -2118,7 +2119,8 @@ export function registerComputerUseTools(server: McpServer, deps: ComputerUseMcp
           ? `Stopped after ${MAX_CONSECUTIVE_ACTION_FAILURES} consecutive refused or unverified input actions. No further input will be sent until a fresh state is checked against an explicit postcondition. ${message}`
           : message).slice(0, 2_000), retry },
     });
-    return toolResponse({ result, recovery: { reason: code, dispatchStatus: "not-dispatched", retry, revision: current?.revision, freshObservation: false }, ...(breakerOpen
+    return toolResponse({ result, recovery: { reason: code, dispatchStatus: "not-dispatched", retry, revision: current?.revision, freshObservation: false,
+      ...recoveryDecision(code, "not-dispatched", retry) }, ...(breakerOpen
       ? { nextStep: "Stop retrying this target. Observe it and verify a concrete state postcondition before planning a new action." }
       : nextStep ? { nextStep } : {}) }, undefined, true);
   }
@@ -2133,7 +2135,7 @@ export function registerComputerUseTools(server: McpServer, deps: ComputerUseMcp
       effectStatus: "unknown",
       error: { code, message: message.slice(0, 2_000), retry },
     });
-    return toolResponse({ result }, undefined, true);
+    return toolResponse({ result, recovery: recoveryDecision(code, "unknown", retry) }, undefined, true);
   }
 
   function operationInput(identity: VerifiedIdentity, action: ComputerUseAction): ComputerOperationInput {
@@ -2224,6 +2226,7 @@ export function registerComputerUseTools(server: McpServer, deps: ComputerUseMcp
       result,
       operationReceipt: { status: receiptStatus, ...(receipt.updatedAt ? { updatedAt: receipt.updatedAt } : {}) },
       ...(refreshed ? { target: refreshed.record.target, observation: refreshed.observation } : {}),
+      ...(errorCode ? { recovery: recoveryDecision(errorCode, dispatchStatus) } : {}),
       ...(message ? { nextStep: message } : {}),
     }, refreshed?.image, Boolean(errorCode));
   }
@@ -2249,8 +2252,12 @@ export function registerComputerUseTools(server: McpServer, deps: ComputerUseMcp
   async function refreshStaleTarget(action: ComputerUseAction, identity: VerifiedIdentity, record: TargetRecord, token: string,
     timing: ComputerUseTimingRecorder, reason: string, currentCode?: string) {
     const previouslyIssued = traceStaleRevision(record, action.targetRevision, currentCode);
+    if (record.staleRefreshUsed) return refusal(action, action.targetId, "recovery-budget-exhausted",
+      "Stale target already refreshed. Use the returned revision and controls or report the blocker.", "never");
+    record.staleRefreshUsed = true;
     try {
       const refreshed = await timing.measure("observationMs", () => refreshRecord(record, token, identity, "stale-target", undefined, action.operationId));
+      refreshed.record.staleRefreshUsed = true;
       const result = createComputerUseResult({
         operationId: action.operationId,
         targetId: action.targetId,
@@ -2266,6 +2273,7 @@ export function registerComputerUseTools(server: McpServer, deps: ComputerUseMcp
         target: refreshed.record.target,
         observation: { ...refreshed.observation, targetId: refreshed.record.target.targetId,
           revision: refreshed.record.target.revision },
+        recovery: { ...recoveryDecision("stale-observation", "not-dispatched"), freshObservation: true },
         nextStep: "The action was not sent. Re-plan it against this fresh observation and use a new operation ID.",
       }, refreshed.image, true);
     } catch (error) {
@@ -2586,7 +2594,7 @@ export function registerComputerUseTools(server: McpServer, deps: ComputerUseMcp
         // an error from the RPC itself leaves a genuinely unknown outcome.
         if (error instanceof DesktopInputNotDispatchedError) {
           if (receiptInput) { try { await persistFinalReceipt(() => deps.store.releaseComputerOperation(receiptInput)); } catch { /* the running receipt still blocks replay */ } }
-          return refusal(action, action.targetId, "not-dispatched", error.message);
+          return refusal(action, action.targetId, error.code, error.message);
         }
         const receipt = receiptInput ? await settleReceipt(receiptInput, "uncertain") : undefined;
         return reconcileOperation({ action, identity, receipt: receipt ?? { state: "uncertain" }, record, token: authToken,
@@ -2858,6 +2866,7 @@ export function registerComputerUseTools(server: McpServer, deps: ComputerUseMcp
       return toolResponse({ result,
         ...(postActionReviewRequired && updated ? {review:{revision:updated.record.target.revision,canAcknowledge:Boolean(inlineReview),controls:updated.observation.controls}} : {}),
         ...(resultError ? { recovery: { reason: actionControlContradicted ? "control-changed" : resultError.code,
+          ...(response.recoveryDecision ?? recoveryDecision(resultError.code, dispatchStatus, resultError.retry)),
           dispatchStatus, retry: resultError.retry, revision: updated?.record.target.revision ?? action.targetRevision,
           freshObservation: Boolean(updated), postcondition: postconditionStatus ?? "not-checked" } } : {}),
         ...(nativePostcondition ? { nativePostcondition } : {}), ...(operationReceipt ? { operationReceipt: { status: operationReceipt.state, ...(operationReceipt.updatedAt ? { updatedAt: operationReceipt.updatedAt } : {}) } } : {}),

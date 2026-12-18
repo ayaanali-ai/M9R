@@ -934,6 +934,31 @@ test("app launches use the task project cwd and never inherit Windows System32",
   assert.equal(stageAppLaunchCwd(undefined, { env: {}, fallback: home, isDirectory }), home);
 });
 
+test("blocked clicks and transient retries have a shared stage budget across operation IDs", async () => {
+  const f = await fixture(true);
+  try {
+    await f.service.prepare(f.identity.token, f.task.id, "owner-preview");
+    const calls: number[] = [];
+    f.driver.describeDesktopTarget = async () => {
+      calls.push(1);
+      throw new DesktopInputNotDispatchedError("fixture", calls.length === 1 ? "driver-refused" : "foreground-lease");
+    };
+    const click = (x: number, id: string) => f.service.act(f.identity.token, f.task.id,
+      { kind: "click", x, y: 10 }, "owner-preview", id);
+    await assert.rejects(click(10,"one"), DesktopInputNotDispatchedError);
+    await assert.rejects(click(10,"new-id"), /recovery budget/i);
+    assert.equal(calls.length, 1);
+    await assert.rejects(click(11,"busy"), DesktopInputNotDispatchedError);
+    await assert.rejects(click(11,"retry"), /recovery budget/i);
+    await assert.rejects(click(11,"again"), /recovery budget/i);
+    assert.equal(calls.length, 3);
+    assert.ok(await f.service.act(f.identity.token, f.task.id, {kind:"capture",view:"desktop"}, "owner-preview"));
+    await f.service.act(f.identity.token, f.task.id, {kind:"cursor",x:40,y:40}, "owner-preview");
+    await assert.rejects(click(10,"after-cursor"), /recovery budget/i);
+    assert.equal(calls.length, 3, "a cosmetic cursor move cannot reset a blocked click");
+  } finally { await f.service.close(); f.cleanup(); }
+});
+
 test("a native target inspection failure is returned immediately instead of becoming an approval wait", async () => {
   const f = await fixture(true);
   const failure = new Error("get_window_state: native inspection failed");
@@ -1682,6 +1707,38 @@ test("launch discovery refuses to guess between multiple new exact-identity wind
   } finally { await f.service.close(); f.cleanup(); }
 });
 
+for (const termination of ["stop","pause"] as const) test(`${termination} cancels launch discovery before any late window claim`, async () => {
+  const executable = "C:\\Apps\\Orchid\\Canvas.exe";
+  let activated!: () => void, resume!: () => void;
+  const started = new Promise<void>(r => { activated = r; });
+  const hold = new Promise<void>(r => { resume = r; });
+  const f = await fixture(true, () => ({ executable:"C:\\Windows\\explorer.exe", args:["C:\\Shortcuts\\Orchid Canvas.lnk"],
+    launchRoute:"shortcut", windowExecutablePath:executable }), undefined,false,undefined,undefined,"Open the canvas.",undefined,undefined,{
+    activateInstalledAppForTest: async () => { activated(); await hold; return undefined; },
+    launchDiscoveryBudgetMsForTest: 1500,
+  });
+  try {
+    const launch = f.service.launch(f.identity.token, f.task.id, "canvas", "owner-preview").catch(error => error);
+    await Promise.race([started,launch.then(() => {throw Error("launch did not reach activation");})]);
+    const followup = (await f.store.addTask({ from:"you",to:"codex",goal:"Next",origin:"human_typed",
+      idempotencyKey:"after-stop",targetSession:f.identity.sessionId })).task;
+    // A newer task can already own the cursor while the original launch is still waiting.
+    const next = f.service.prepare(f.identity.token,followup.id,"owner-preview");
+    await new Promise<void>(resolve => setImmediate(resolve));
+    if (termination === "stop") await f.service.act(f.identity.token, f.task.id,{kind:"stop"},"owner-preview");
+    else await f.store.pauseTask(f.task.id);
+    const interrupted = await Promise.race([launch, new Promise<void>(resolve => setImmediate(resolve))]);
+    const polls = f.nativeOps.filter(op => op === "listVisibleWindows").length;
+    f.setVisibleWindows([{pid:5400,windowId:"9010",processName:"Canvas.exe",processPath:executable,title:"Canvas",width:900,height:600}]);
+    resume();
+    assert.ok(await launch instanceof Error);
+    await next;
+    assert.ok(interrupted instanceof Error, "caller must be released before activation returns");
+    assert.equal(f.nativeOps.filter(op => op === "listVisibleWindows").length, polls);
+    assert.deepEqual(f.presentedWindows,[]);
+  } finally { resume(); await f.service.close(); f.cleanup(); }
+});
+
 test("an accepted shortcut activation without a PID binds the new exact-identity window", async () => {
   const executable = "C:\\Apps\\Orchid\\Canvas.exe";
   const app: StageAppLaunchSpec = { executable: "C:\\Windows\\explorer.exe", args: ["C:\\Shortcuts\\Orchid Canvas.lnk"],
@@ -1882,6 +1939,7 @@ test("a failed reservation reaches HTTP as a typed refusal and recovers without 
     const health = async () => (await fetch(`http://127.0.0.1:${broker.port}/health`)).json();
     assert.equal((await health()).mutations?.lastReservation,"failed");
     assert.equal(refusal.gateCode,"mutation-receipt-store-unavailable",JSON.stringify(refusal));
+    assert.equal(refusal.recoveryDecision.next,"await_storage");
     db.exec("DROP TRIGGER reject_claim");
     const next = await send("next");
     assert.equal(next.ok,true,JSON.stringify(next));

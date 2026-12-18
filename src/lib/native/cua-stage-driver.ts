@@ -3911,7 +3911,7 @@ async function driverInputAction(name: string, args: Record<string, unknown>, fa
         // dispatched. Never click that same prompt twice while waiting for it
         // to close and for the file system effect to become observable.
         if (conflict && conflict.windowId === handledConflictWindowId) {
-          await delay(100);
+          await delay(100, undefined, { signal: options.signal });
           continue;
         }
         if (conflict?.structure) {
@@ -3967,7 +3967,7 @@ async function driverInputAction(name: string, args: Record<string, unknown>, fa
         const replacedConfidently = conflictHandled || (options.replaceExisting === true && !sameVersion);
         if (targetStat?.isFile() && (!beforeVersion || replacedConfidently) && !originalDialogOpen
           && !latestPopups.some((popup) => popup.windowId !== popupWindowId && popup.structure === undefined)) break;
-        await delay(100);
+        await delay(100, undefined, { signal: options.signal });
       }
       const targetStat = targetResolved?.stat;
       const sameVersion = Boolean(beforeVersion && targetStat

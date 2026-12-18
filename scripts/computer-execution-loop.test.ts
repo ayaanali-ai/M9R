@@ -395,6 +395,21 @@ test("ordinary text field and toggle clicks continue from a fresh non-contradict
   }
 });
 
+test("repeating a stale handle gets one observation and no blind click", async () => {
+  const f = await fixture(); try {
+    const observed = await f.call("m9r_computer_observe", { target:"app-window", appWindowHandle });
+    const stale = { ...observed.target, revision: "never-issued" };
+    const first = await f.call("m9r_computer_action", { action: click(stale,"first-stale") });
+    assert.ok(first.observation);
+    const calls = f.calls.length;
+    const repeated = await f.call("m9r_computer_action", { action: click(stale,"second-stale") });
+    assert.equal(f.calls.length, calls);
+    assert.equal(f.calls.some(call => call.kind === "click_element"), false);
+    assert.equal(Reflect.get(first,"recovery")?.decision, "re_observe_and_replan");
+    assert.equal(Reflect.get(repeated,"recovery")?.decision, "fail_fast_and_report");
+  } finally { f.close(); }
+});
+
 test("repeated pre-dispatch resource waits do not exhaust the action failure breaker", async () => {
   const f = await fixture(); try {
     const observed = await f.call("m9r_computer_observe", { target: "app-window", appWindowHandle });

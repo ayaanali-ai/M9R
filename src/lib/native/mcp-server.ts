@@ -930,6 +930,7 @@ export function createM9rMcpServer(deps: McpServerDeps): McpServer {
       .filter((key) => stageResult[key] !== undefined).map((key) => [key, stageResult[key]])) : undefined;
     const response = { ok: result.ok, ...(result.error ? { error: result.error } : {}),
       ...(result.code ? { code: result.code } : {}), ...(result.gateCode ? { gateCode: result.gateCode } : {}),
+      ...(result.recoveryDecision ? { recoveryDecision: result.recoveryDecision } : {}),
       ...(result.dispatchState ? { dispatchState: result.dispatchState } : {}),
       ...(result.failureKind ? { failureKind: result.failureKind } : {}),
       ...(result.driverError ? { driverError: result.driverError } : {}),

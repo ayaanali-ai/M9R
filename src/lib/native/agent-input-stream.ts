@@ -19,7 +19,8 @@ export interface InputStreamSnapshot {
 }
 export interface AgentInputStreams {
   run<T>(identity: InputStreamIdentity, request: { taskId: string; kind: string; windowKey?: string }, operation: (context: InputStreamContext) => Promise<T>): Promise<T>;
-  cancelTask(identity: InputStreamIdentity, taskId: string, reason?: unknown): boolean;
+  /** A committed task-end event covers every lane, even after its cursor moved to new work. */
+  cancelTask(identity: InputStreamIdentity | null, taskId: string, reason?: unknown): boolean;
   snapshot(): readonly InputStreamSnapshot[];
   close(): Promise<void>;
 }
@@ -99,10 +100,10 @@ export function createAgentInputStreams(now: () => number = Date.now): AgentInpu
       });
     },
     cancelTask(identity, taskId, reason = new Error("The owner paused this task's input stream.")) {
-      const sessionStreamId = agentInputStreamId(identity);
+      const sessionStreamId = identity && agentInputStreamId(identity);
       let canceled = false;
       for (const stream of streams.values()) {
-        if (stream.sessionStreamId !== sessionStreamId) continue;
+        if (sessionStreamId && stream.sessionStreamId !== sessionStreamId) continue;
         for (const entry of [stream.active, ...stream.pending]) {
           if (entry?.context.taskId !== taskId) continue;
           cancel(entry, reason); canceled = true;

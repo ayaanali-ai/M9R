@@ -1,10 +1,24 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { preDispatchRetry } from "../src/lib/native/computer-use-recovery";
+import { preDispatchRetry, recoveryDecision } from "../src/lib/native/computer-use-recovery";
 import { selectActionDelivery } from "../src/lib/native/multiplayer-action-policy";
 import { computerUseLatencySummary, recordComputerUseLatency, computerUseLatencySnapshot } from "../src/lib/native/computer-use-latency";
 import { createWebBroker } from "../src/lib/native/web-broker-core";
 import { desktopWindowMutationTarget } from "../src/lib/native/multiplayer-dispatch-fence";
+
+test("recovery advice never replays dispatched, ambiguous or policy-blocked inputs", () => {
+  for (const code of ["foreground-lease","target-identity","background-unavailable","driver-refused"]) {
+    for (const status of ["unknown","dispatched"]) {
+      assert.equal(recoveryDecision(code,status).decision,"fail_fast_and_report");
+      assert.equal(recoveryDecision(code,status).retriesLeft,0);
+    }
+  }
+  assert.equal(recoveryDecision("foreground-lease","not-dispatched").decision,"retry_once_transient");
+  assert.equal(recoveryDecision("target-identity","not-dispatched").decision,"re_observe_and_replan");
+  assert.equal(recoveryDecision("background-unavailable","not-dispatched").decision,"fallback_path");
+  assert.equal(recoveryDecision("foreground-approval","not-dispatched").next,"await_approval");
+  assert.equal(recoveryDecision("task-canceled","not-dispatched").decision,"fail_fast_and_report");
+});
 
 test("pre-dispatch refusals preserve a safe way to continue work", () => {
   assert.equal(preDispatchRetry("foreground-lease"), "wait", "a temporary foreground lease is a resource wait");

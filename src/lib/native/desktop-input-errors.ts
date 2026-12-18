@@ -1,4 +1,6 @@
 export type DesktopInputGateCode =
+  | "recovery-budget-exhausted"
+  | "task-canceled"
   | "dispatch-gate"
   | "target-identity"
   | "position-unconfirmed"

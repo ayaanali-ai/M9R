@@ -24,6 +24,7 @@ export interface StageClientResult extends Pick<Partial<SerializedStageFailure>,
   code?: string;
   /** Specific pre-dispatch gate that stopped delivery, when the broker reported one. */
   gateCode?: string;
+  recoveryDecision?: ReturnType<typeof import("./computer-use-recovery").recoveryDecision>;
   dispatchState?: "not-dispatched" | "dispatched" | "unknown" | string;
   nextStep?: string;
   recovery?: unknown;
