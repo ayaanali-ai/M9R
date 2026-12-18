@@ -216,7 +216,62 @@ for (const initiallyBusy of [false, true]) {
   });
 }
 
-test("the pill routes ordinary questions and status as owner turns while preserving host controls", async () => {
+test("T1088 greetings reach both managed agents without desktop, peer, or posting authority", async () => {
+  const root = mkdtempSync(join(tmpdir(), "m9r-greeting-"));
+  const store = createLocalStore(root);
+  const worker = createLocalStore(root);
+  const ui = createWebUiBridge();
+  const agents = [{ handle: "claude", provider: "claude-code", folder: root }, { handle: "codex", provider: "codex", folder: root }] as const;
+  const peers = new Map<string, ReturnType<typeof gatedConnection> & { session: string }>();
+  const owner = createManagedProviderOwner({
+    agents: [...agents], storeRoot: root, repoRoot: root, brokerPort: 0, store, env: {}, onEvent: ui.onSessionEvent,
+    worldHeader: () => "Chrome: Product Hunt",
+    createConnection(profile, context) {
+      const gated = gatedConnection(profile);
+      peers.set(profile.handle, { ...gated, session: context.sessionId });
+      return gated.connection;
+    },
+  });
+  ui.attachSessions(owner);
+  const send = (text: string) => ui.handleExtensionMessage({ type: "ui-command", text, requestId: text, context: {} });
+  try {
+    send("Claude and Codex say hi to Product Hunt");
+    await waitForOwnerTurn(() => !!peers.get("claude")?.sent.length);
+    assert.deepEqual(store.snapshot().tasks.map(t => t.goal), []);
+    await waitForOwnerTurn(() => !!peers.get("codex")?.sent.length);
+    for (const [handle, peer] of peers) {
+      assert.match(peer.sent[0].prompt, /Reply in text[\s\S]*say hi to Product Hunt/);
+      assert.doesNotMatch(peer.sent[0].prompt, /Chrome: Product Hunt|work-turn boundary/);
+      assert.equal(store.isOwnerConversationSession(peer.session), true);
+      const reads: number[] = [];
+      const parse = JSON.parse;
+      try {
+        JSON.parse = (raw, reviver) => { if (raw.includes('"ownerConversationTurns"')) reads.push(raw.length); return parse(raw, reviver); };
+        assert.equal(worker.isOwnerConversationSession(peer.session), true);
+      } finally { JSON.parse = parse; }
+      assert.deepEqual(reads, [], "a tool guard must not rehydrate the full task history");
+      const mcp = createM9rMcpServer({ store: worker, connectionProvider: handle, connectionSessionId: peer.session });
+      try {
+        const tools = (mcp as unknown as { _registeredTools: Record<string, { handler(args: unknown): Promise<unknown> }> })._registeredTools;
+        for (const name of ["m9r_stage_app","m9r_computer_action","m9r_team_message","m9r_spatial_overlay"])
+          await assert.rejects(tools[name].handler({}), /reply.only/i);
+      } finally { await mcp.close(); }
+    }
+    send("@codex say hi");
+    send("@codex Open Chrome and navigate to Product Hunt");
+    for (const peer of peers.values()) peer.release();
+    await waitForOwnerTurn(() => peers.get("codex")!.sent.length === 3);
+    const next = peers.get("codex")!;
+    assert.match(next.sent[1].prompt, /Reply in text/);
+    assert.match(next.sent[2].prompt, /work-turn boundary/);
+    assert.equal(worker.isOwnerConversationSession(next.session), false);
+  } finally {
+    for (const peer of peers.values()) peer.release();
+    ui.close(); await owner.shutdown(); worker.close(); store.close(); rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("the pill routes ordinary mixed requests and status as owner turns while preserving host controls", async () => {
   const root = mkdtempSync(join(tmpdir(), "m9r-owner-turn-routing-"));
   const store = createLocalStore(root);
   const ui = createWebUiBridge();
@@ -245,9 +300,9 @@ test("the pill routes ordinary questions and status as owner turns while preserv
     command("@codex stop T99", "stale-stop");
     command("@codex Update task T99: use Calculator and mention @claude", "stale-steer");
     command("@codex status?", "status-one");
-    command("@codex what is an editor?", "ask-one");
+    command("@codex what is an editor? Also inspect the current window.", "ask-one");
     command("@codex @missing open Calculator", "bad-target");
-    command("@codex what is an editor?", "ask-one");
+    command("@codex what is an editor? Also inspect the current window.", "ask-one");
     await waitForOwnerTurn(() => store.snapshot().tasks.length === 3);
     assert.equal(store.snapshot().tasks.length, 3, "questions and status messages are normal owner work turns");
     assert.equal(codex.sent.length, 1);
@@ -261,18 +316,18 @@ test("the pill routes ordinary questions and status as owner turns while preserv
     await waitForOwnerTurn(() => codex.sent.length === 2 && store.getTask("T2")?.origin === "human_typed");
     assert.match(codex.sent[1].prompt, /M9R work-turn boundary for task T2[\s\S]*status/);
     assert.equal(store.isOwnerConversationSession(sessions.get("codex")!), false,
-      "ordinary questions now use the normal owner task/authorization path");
+      "explicit tasks use the normal owner task/authorization path");
     server = createM9rMcpServer({ store, connectionProvider: "codex", connectionSessionId: sessions.get("codex")! });
     const tools = (server as unknown as { _registeredTools: Record<string, { handler(args: unknown): Promise<unknown> }> })._registeredTools;
     await assert.rejects(tools.m9r_stage_action.handler({ taskId: "T1", action: { kind: "cursor", x: 1, y: 1 } }),
       (error: Error) => !/owner conversation turn/.test(error.message),
-      "the obsolete conversation gate must not reject the agent before normal task authorization runs");
+      "the conversation gate must not reject the agent before normal task authorization runs");
     codex.release();
     await waitForOwnerTurn(() => codex.sent.length === 3 && !ui.snapshot().agents.find((agent) => agent.id === "codex")?.activeTaskId);
     const reconnectedUi = createWebUiBridge();
     reconnectedUi.attachSessions(owner);
     reconnectedUi.handleExtensionMessage({ type: "ui-command", text: "open Notepad", requestId: "work-one", context: {} });
-    reconnectedUi.handleExtensionMessage({ type: "ui-command", text: "what is an editor?", requestId: "ask-one", context: {} });
+    reconnectedUi.handleExtensionMessage({ type: "ui-command", text: "what is an editor? Also inspect the current window.", requestId: "ask-one", context: {} });
     assert.equal(codex.sent.length, 3);
     assert.equal(store.snapshot().tasks.length, 3);
     const followUp = '@codex Okay now go ahead and open the notepad go and write "im codex" and note down how many tries it took you to do the whole thing end to end noting down each step and where you struggled.';

@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -8,6 +8,16 @@ import { createWebUiBridge, type UiState } from "@/lib/native/web-ui-bridge";
 
 const beat = (at: number, visible = true) => JSON.stringify({
   pid: 1, at, uiAt: at, rendererAt: at, frameAt: visible ? at : null, windowVisible: visible,
+});
+
+test("ordinary Notch close preserves the heartbeat and only explicit exits log shutdown reasons", () => {
+  const main = readFileSync("overlay/src-tauri/src/main.rs", "utf8");
+  const close = main.slice(main.indexOf("WindowEvent::CloseRequested")).split("else if")[0];
+  assert.doesNotMatch(close, /shutdown_pill|app\.exit/);
+  assert.match(close, /prevent_close/);
+  assert.match(main, /record\("shutdown", .*"reason"/);
+  assert.match(main, /"quit" => shutdown_pill\(app, "tray-quit"\)/);
+  assert.match(main, /shutdown_pill\(app, "update-request"\)/);
 });
 
 test("startup distinguishes the canonical pill, other generations, and unreadable process identities", () => {

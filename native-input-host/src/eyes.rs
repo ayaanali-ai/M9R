@@ -349,6 +349,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
     if unsafe { GetWindowThreadProcessId(hwnd, Some(&mut actual)) } == 0 || actual != pid {
         return Err("window identity changed".into());
     }
+    if crate::native_screenshot::owner_capture_mode(hwnd) != 0 { return Err("The Notch is private to the owner.".into()); }
     let (wake, rx) = mpsc::sync_channel(1);
     let mut capture = capture::Capture::new(hwnd, wake)?;
     let (commands, cmd) = mpsc::sync_channel(1);

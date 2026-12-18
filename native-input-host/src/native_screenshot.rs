@@ -117,12 +117,20 @@ fn window_capture_dimensions(rect: &RECT) -> Result<(i32, i32), String> {
     Ok((width, height))
 }
 
+// The Notch is never an agent target, even when explicitly included in owner screenshots.
+#[cfg(windows)]
+pub(crate) fn owner_capture_mode(hwnd: HWND) -> usize {
+    use windows::{core::w, Win32::UI::WindowsAndMessaging::{GetAncestor, GetPropW, GA_ROOT}};
+    unsafe { GetPropW(GetAncestor(hwnd, GA_ROOT), w!("M9R.OwnerCapture")).0 as usize }
+}
+
 #[cfg(windows)]
 pub fn capture_window(window: usize) -> Result<NativeWindowCapture, String> {
     let hwnd = HWND(window as *mut core::ffi::c_void);
     if hwnd.0.is_null() {
         return Err("no window handle was supplied for capture".into());
     }
+    if owner_capture_mode(hwnd) != 0 { return Err("The Notch is private to the owner.".into()); }
     let mut rect = RECT::default();
     unsafe { GetWindowRect(hwnd, &mut rect) }.map_err(|error| error.to_string())?;
     let (width, height) = window_capture_dimensions(&rect)?;

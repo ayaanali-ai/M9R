@@ -4,6 +4,14 @@ Read this at the start of every session; update it before ending every session.
 
 ## Current state
 
+### T1088 stabilization · Dec 18 · dev-tested
+
+- Root cause — 952d6700 routed even greetings to work. logical-task-context.ts:51, managed-provider-owner.ts:796,1301, mcp-server.ts:221 and web-live-sessions.ts:119 now separate reply-only turns from explicit work. No work, world header or M9R tools for chat. The worker queries the existing bounded conversation records.
+- Stop no longer echoes a control as owner speech (web-ui-bridge.ts:976). Owner bubble space is reserved once (style.css:3240). T1088, Stop and layout regressions first reproduced the wrong task, extra say event and five-line short text. Verified mixed questions, queues, controls and one-line text at 360 and 520 px.
+- Capture stays private on launch. The tray offers Include Notch in screenshots. While checked, Windows recorders can see the Notch and glow, M9R full-desktop capture declines and app-window work remains available. Native HWND tests reproduced a missing guard and verified recovery. Ordinary close hides and Ctrl+Shift+M restores. main.rs:1895,2112 distinguishes updates, tray exit and window close. Old shutdown records cannot identify the caller.
+- Results — 3,889 full, 923 native, 189 targeted Node, 24 overlay and 5 targeted host tests passed with zero failures or skips on final runs. Both tsc and Cargo checks, lint (310 warnings, 0 errors), floating promises and diff checks passed. Commands, before/after proof and per-file changes are in the local .workcache/t1088-report.md.
+- Source only on main at 03204a90. Preserve the pre-existing 84 HANDOFF lines and marketing files separately. No candidate, install or push. Before resuming the roadmap, verify the installed greeting, explicit action, Stop, screenshot toggle and close/restore after release approval.
+
 ### Phase 01B recovery (dev-tested) · [temporary build order](BUILD_ORDER.md)
 - Read and update the 00–14 tracker each session until final acceptance. The broker now recovers from writer failure without replaying uncertain actions. [Checks](.workcache/phase01b-report.md) passed, including 3,885 tests. Approved for release as release-20261217-phase01b. Check installed identity and recovery before 02. Rollback e0da95b1.
 

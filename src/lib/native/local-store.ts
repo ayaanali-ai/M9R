@@ -4001,7 +4001,9 @@ export function createLocalStore(root: string, deps: LocalStoreDeps = {}, integr
     },
 
     isOwnerConversationSession(sessionId: string): boolean {
-      return readState().ownerConversationTurns.some((turn) => turn.sessionId === sessionId
+      // Managed MCP workers need only this bounded list, never task history or receipts.
+      const turns: OwnerConversationTurn[] = sqliteReader ? JSON.parse(sqliteReader.readConversationTurns()) : readState().ownerConversationTurns;
+      return turns.some((turn) => turn.sessionId === sessionId
         && (turn.state === "dispatching" || turn.state === "received"));
     },
 

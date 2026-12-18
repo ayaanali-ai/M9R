@@ -86,7 +86,8 @@ fn snapshot() -> Value {
         {
             return Value::Null;
         }
-        if GetWindowDisplayAffinity(hwnd, &mut affinity).is_ok() && affinity != 0 {
+        if crate::native_screenshot::owner_capture_mode(hwnd) != 0
+            || GetWindowDisplayAffinity(hwnd, &mut affinity).is_ok() && affinity != 0 {
             return json!({"excluded":true});
         }
         let mut title = [0u16; 128];

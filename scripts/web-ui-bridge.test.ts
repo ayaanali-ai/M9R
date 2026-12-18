@@ -489,6 +489,18 @@ test("a command whose delivery failed can be retried with the same request id (S
   assert.equal(sessions.delivered.length, 1);
 });
 
+test("Notch Stop targets the exact task without echoing control text into owner chat", async () => {
+  const { ui, sessions } = bridgeWith(["claude"]);
+  const stops: string[] = [];
+  sessions.port.deliverOwnerTurn = () => assert.fail("Stop is never provider work");
+  sessions.port.stopRequest = async (handle, id) => { stops.push(handle + ":" + id); return true; };
+  ui.handleExtensionMessage({ type: "ui-command", text: "@claude stop T1088", context: {} });
+  await Promise.resolve();
+  assert.deepEqual(stops, ["claude:T1088"]);
+  assert.ok(ui.snapshot().thread.some(e => e.kind === "system" && e.text.includes("Pause saved for T1088")));
+  assert.equal(ui.snapshot().thread.some(e => e.kind === "say" && e.agent === "you"), false);
+});
+
 test("stop phrasing and task-id cancel are classified correctly, and a steer with nothing to steer is just work (Section 3B-1 guard)", async () => {
   assert.equal(isStopCommand("Can you stop"), true);
   assert.equal(isStopCommand("could you please stop"), true);

@@ -45,13 +45,14 @@ export function shouldReusePausedTask(text: string): boolean {
     || /\b(?:instead of|change the plan to|replace that with|do this instead)\b/i.test(trimmed);
 }
 
-export type OwnerTurnIntent = "work" | "steer";
+export type OwnerTurnIntent = "work" | "steer" | "conversation";
 
 /** Local routing handles explicit work and control phrases before questions. */
 export function ownerTurnIntent(text: string): OwnerTurnIntent {
   // An affirmative lead-in can introduce a command or a question.
   // Remove it before applying the existing intent rules to the instruction.
   const body = directiveText(text)
+    .replace(/^(?:(?:and|&)\s+@[\w.-]+[\s,:]*)+/i, "")
     .replace(/^ok(?:ay)?[\s,]+/i, "")
     .replace(/^(?:ok(?:ay)?[\s,]+)?(?:now[\s,]+)?go ahead(?:\s+and\s+|[,:]\s*)/i, "")
     .replace(/^please\s+/i, "");
@@ -60,37 +61,18 @@ export function ownerTurnIntent(text: string): OwnerTurnIntent {
   const opensWithQuestion = /^(?:(?:actually|no|nope|instead)[,\s]*)?(?:who|what|when|where|why|how)\b/i.test(body) && !isLogicalContinuation(body);
   if (/^(?:no|nope|actually|instead|rather)[.!?\s]*$/i.test(body)) return "work";
   if (!opensWithQuestion && (shouldReusePausedTask(body) || /^(?:only\b|use (?:that|this|the same)\b|skip (?:that|this|the first|the last)\b|make sure\b|before you continue\b|(?:update|change) (?:the current task|task T[0-9]{1,12}):|for (?:that|this|the current) (?:task|work)\b)/i.test(body))) return "steer";
-  // Requests often follow a question, acknowledgement, or a chunk of context.
-  // Detect an actionable clause across the message before the question fallback
-  // so an opening "why/how" cannot turn later requested work into text-only chat.
-  // Clause boundaries keep explanatory phrases such as "how to use Calculator"
-  // conversational unless the owner actually asks for an action.
-  if (/(?:^|[.!?;]\s+|\b(?:and|then|also|next)\s+)(?:(?:please|go ahead and|go and|can you|could you|would you|will you|could you help me|can you help me|i need you to|i want you to|we need to|we have to)\s+)*(?:work together|work on|implement|improve|refactor|debug|troubleshoot|finish|research|investigate|audit|look (?:up|at|into)|go look|go check|find out|check|inspect|open|launch|search|compare|verify|read|click|type|fix|run|build|install|create|update|change|send|calculate|compute|close|delete|scroll|press)\b/i.test(body)) return "work";
-  // A message sent to an agent is a provider turn, including questions and
-  // conversational wording. The host owns explicit controls (status, stop,
-  // cancel, steer); prose classification must never silently downgrade a
-  // message into a text-only, no-tools turn.
-  if (opensWithQuestion) return "work";
-  // "Can you please open..." has "please" AFTER "can you", not before it, so the leading
-  // please-strip above never reaches it; strip it again once the "can/could/would/will
-  // you" lead-in is gone, or the verb check below never sees "open" at the start (P0-11).
-  // Natural requests are often phrased as "I need you to open...", "I want you to go to...",
-  // "I'd like you to..." rather than a bare imperative. Without stripping this lead-in too,
-  // the verb check below never sees the verb at the start and the message falls through to
-  // "conversation", which wraps it in the reply-only owner-conversation instruction -- so a
-  // brand-new, unambiguous work request gets refused as if it were small talk (confirmed live).
-  const request = body.replace(/^(?:can|could|would|will) you\s+/i, "").replace(/^please\s+/i, "")
-    .replace(/^i(?:'d|\s+would)?\s+(?:like|want|need)(?:\s+you)?\s+to\s+/i, "").replace(/^please\s+/i, "");
-  // `use` is a common imperative for computer tasks (“use the Calculator
-  // window”, “use the existing Chrome tab”). Restricting it to computer /
-  // desktop / browser misrouted ordinary app tasks into owner chat, where MCP
-  // intentionally refuses computer-use tools. Questions have already been
-  // classified above, and “use this/that” steering is handled earlier.
-  // "Close"/"delete"/"scroll"/"press" are plain, structured desktop/browser actions just
-  // like "open"/"click"/"type" above -- they were missing from this list and fell all the
-  // way through to "conversation" (P0-11).
-  if (/^(?:work together\b|work on\b|implement\b|improve\b|refactor\b|debug\b|troubleshoot\b|finish\b|research\b|investigate\b|audit\b|look at\b|find out\b|open|launch|find|search|look up|check|compare|verify|inspect|read|go(?: to)?|click|type|copy|paste|save|create|edit|update|change|fix|run|build|install|make|write|prepare|sort|move|add|remove|download|play|take|stop|pause|send|switch|set|turn|start|show me|use|calculate|compute|close|delete|scroll|press)\b/i.test(request)) return "work";
-  return "work";
+  // Choose a reply format, never approve an action. Keep explicit requests (including
+  // second clauses and polite lead-ins, P0-11) in the normal task/approval pipeline.
+  if (isLogicalContinuation(body)) return "work";
+  // In "how do I open and close a tab", both verbs belong to the question.
+  const explanation = opensWithQuestion || /^(?:(?:can|could|would) you )?(?:explain|describe|tell me)\b/i.test(body);
+  const clauses = body.split(explanation ? /[.!?;]\s+|\s+and\s+(?=(?:please|can you|could you|would you|also)\b)/i
+    : /[.!?;]\s+|\s+(?:and|then|also|next)\s+/i);
+  for (const clause of clauses) {
+    const request = clause.replace(/^(?:(?:on (?:my |the )?(?:wallpaper|desktop|screen),?|now|also|then|next|please|go ahead and|go and|(?:can|could|would|will) you(?: help me)?|i(?:'d| would)? (?:like|want|need)(?: you)? to|we (?:need|have) to)\s+)*/i, "");
+    if (/^(?:work together|work on|implement|improve|refactor|debug|troubleshoot|finish|research|investigate|audit|look (?:at|up|into)|find|open|launch|search|check|review|compare|verify|inspect|read|go|click|type|copy|paste|save|create|edit|update|change|fix|run|build|install|make|write|prepare|sort|move|add|remove|download|play|take|stop|pause|send|switch|set|turn|start|show me|use|calculate|compute|close|delete|scroll|press|draw|circle|highlight|render|sketch|annotate|clear|erase|drag|navigate|publish|post|upload)\b/i.test(request)) return "work";
+  }
+  return "conversation";
 }
 
 export function nextLogicalTaskContext(task: Task, previous?: Task, continuation = false): LogicalTaskContext {

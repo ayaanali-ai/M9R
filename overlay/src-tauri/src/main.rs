@@ -10,6 +10,8 @@ mod ctrl_alt_hold;
 #[cfg(windows)]
 mod suppress_alt_menu;
 mod overlay_diagnostics;
+#[cfg(windows)]
+mod owner_capture;
 mod render_surface;
 #[cfg(windows)]
 mod submit_focus;
@@ -1436,8 +1438,6 @@ fn apply_screen_glow_window(app: &AppHandle, desired: &ScreenGlowSnapshot) -> Re
     unsafe {
         use windows::Win32::{Foundation::HWND, UI::WindowsAndMessaging::*};
         let hwnd = HWND(glow.hwnd().map_err(|e| e.to_string())?.0);
-        let _ = SetWindowDisplayAffinity(hwnd, WDA_EXCLUDEFROMCAPTURE);
-        if let Ok(h) = pill.hwnd() { let _ = SetWindowDisplayAffinity(HWND(h.0), WDA_EXCLUDEFROMCAPTURE); }
         let style = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
         let required = (WS_EX_TRANSPARENT.0 | WS_EX_NOACTIVATE.0) as isize;
         SetWindowLongPtrW(hwnd, GWL_EXSTYLE, style | required);
@@ -1892,9 +1892,9 @@ fn has_open_app_argument(args: &[String]) -> bool {
 /// agent sessions -- that is intentional, not a bug (see BROKER_WATCHDOG_STOPPING's own comment) -- and
 /// startDesktopOverlay's own retry loop (desktop-pill-presence.ts) checks this heartbeat removal and
 /// deliberately does not relaunch the pill after this call, so an intentional quit stays quit.
-fn shutdown_pill(app: &AppHandle) {
+fn shutdown_pill(app: &AppHandle, reason: &'static str) {
     // Overlay shutdown also runs during updates. It must never pause the broker.
-    overlay_diagnostics::record("shutdown", serde_json::Value::Null);
+    overlay_diagnostics::record("shutdown", serde_json::json!({"reason":reason}));
     let _ = fs::remove_file(heartbeat_path());
     stop_engine();
     app.exit(0);
@@ -1930,7 +1930,7 @@ fn main() {
         // heartbeat writer, tray, hotkey handler, or engine supervisor.
         .plugin(tauri_plugin_single_instance::init(|app, args, _| {
             if has_update_shutdown_argument(&args) {
-                shutdown_pill(app);
+                shutdown_pill(app, "update-request");
             } else if has_open_app_argument(&args) {
                 let _ = open_app_window(app.clone());
             }
@@ -1954,11 +1954,15 @@ fn main() {
             // If no pill instance exists, the installer handoff can start this process. Exit
             // before creating the tray, heartbeat, feed watcher, or engine supervisor.
             if has_update_shutdown_argument(&std::env::args().collect::<Vec<_>>()) {
-                shutdown_pill(app.handle());
+                shutdown_pill(app.handle(), "update-launch");
                 return Ok(());
             }
             overlay_diagnostics::record("startup", serde_json::Value::Null);
             let window = app.get_webview_window(PILL).expect("pill window");
+            #[cfg(windows)]
+            let included = owner_capture::set(app.handle(), false);
+            #[cfg(not(windows))]
+            let included = false;
             if let Some(surface) = app.get_webview_window("render") {
                 surface.set_background_color(Some(tauri::window::Color(0,0,0,0)))?;
                 surface.set_focusable(false)?;
@@ -2053,13 +2057,19 @@ fn main() {
             // (see shutdown_pill's own comment) -- "Quit" would wrongly imply it stops everything.
             let quit = MenuItem::with_id(app, "quit", "Close Pill", true, None::<&str>)?;
             let pause = MenuItem::with_id(app, "pause", "Pause all agents", true, None::<&str>)?;
-            let menu = Menu::with_items(app, &[&open, &show, &dnd, &pause, &quit])?;
+            let capture = CheckMenuItem::with_id(app, "capture", "Include Notch in screenshots", cfg!(windows), included, None::<&str>)?;
+            let menu = Menu::with_items(app, &[&open, &show, &dnd, &capture, &pause, &quit])?;
             let mut tray = TrayIconBuilder::new().tooltip("M9R").menu(&menu);
             if let Some(icon) = app.default_window_icon() {
                 tray = tray.icon(icon.clone());
             }
             tray.on_menu_event(move |app, event| match event.id.as_ref() {
                 "toggle" => toggle_pill(app),
+                #[cfg(windows)]
+                "capture" => {
+                    let included = owner_capture::set(app, capture.is_checked().unwrap_or(false));
+                    let _ = capture.set_checked(included);
+                }
                 "open-app" => { let _ = open_app_window(app.clone()); }
                 "dnd" => {
                     let _ = app.emit("dnd", dnd.is_checked().unwrap_or(false));
@@ -2067,7 +2077,7 @@ fn main() {
                 "pause" => {
                     let _ = owner_pipe_request("/web/ui/stop-all", serde_json::json!({"source":"user-pause"}));
                 }
-                "quit" => shutdown_pill(app),
+                "quit" => shutdown_pill(app, "tray-quit"),
                 _ => {}
             })
             .build(app)?;
@@ -2099,7 +2109,9 @@ fn main() {
                 }
                 WindowEvent::CloseRequested { api, .. } => {
                     if window.label() == PILL {
-                        shutdown_pill(window.app_handle());
+                        api.prevent_close();
+                        overlay_diagnostics::record("pill-hidden", serde_json::json!({"reason":"window-close-request"}));
+                        if window.is_visible().unwrap_or(false) { toggle_pill(window.app_handle()); }
                     } else if window.label() == APP_WINDOW {
                         // Closing the optional full app destroys its renderer;
                         // the tray or a later explicit launch can recreate it.

@@ -24,7 +24,7 @@ import type { ManagedProviderModelApply } from "./managed-provider-contract";
 import type { ProviderModelSelection } from "./provider-model-core";
 import type { ProviderModelUiState } from "./provider-model-picker";
 import { isOwnerWorkMode, type OwnerWorkMode } from "./owner-work-mode";
-import { ownerTurnIntent } from "./logical-task-context";
+import { ownerTurnIntent, type OwnerTurnIntent } from "./logical-task-context";
 
 // ---------------------------------------------------------------------------------------------------------------
 // Plain-words narration
@@ -373,7 +373,8 @@ function plainAddress(text: string, known: readonly string[]): { handles: string
   const namePattern = names.map((name) => name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("|");
   if (names.length) {
     const name = `(${namePattern})`;
-    const list = new RegExp(`^\\s*${name}(?:\\s*(?:,\\s*(?:(?:and|&)\\s*)?|(?:and|&)\\s*)${name})*\\s*[:,]\\s*`, "i").exec(text);
+    const list = new RegExp(`^\\s*${name}(?:\\s*(?:,\\s*(?:(?:and|&)\\s*)?|(?:and|&)\\s*)${name})*\\s*[:,]\\s*`, "i").exec(text)
+      ?? new RegExp(`^\\s*${name}(?:\\s+(?:and|&)\\s+${name})+\\s+`, "i").exec(text);
     if (list) {
       // Extract whole roster tokens only. A known short handle such as "an"
       // must not be rediscovered inside the separator word "and" (or inside
@@ -447,7 +448,7 @@ export interface SessionsPort {
   /** broadcastId: shared across every recipient of one multi-agent owner message, so a later teammate
    * delegation can recognize the recipient already has equivalent work in flight. */
   deliver(handle: string, text: string, taskId?: string, broadcastId?: string): Promise<{ ok: true; mode: "sent" | "interrupted" | "started" | "restarted-worker" } | { ok: false; error: string }> | { ok: true; mode: "sent" | "interrupted" | "started" | "restarted-worker" } | { ok: false; error: string };
-  deliverOwnerTurn?(input: { handle: string; text: string; intent: "work" | "steer"; requestId: string;
+  deliverOwnerTurn?(input: { handle: string; text: string; intent: OwnerTurnIntent; requestId: string;
     broadcastId?: string; broadcastRecipients?: readonly string[]; expectedTaskId?: string }): Promise<OwnerTurnDelivery> | OwnerTurnDelivery;
   deliverOwnerWorkflow?(input: { agents: string[]; text: string; requestId: string; execution?: "parallel" | "ordered" }): Promise<void>;
   ownerWorkflowAnswers?(): UiThreadEntry[];
@@ -978,7 +979,6 @@ export function createWebUiBridge(options: { voiceLog?:(line:string)=>void; scre
     if (exactStop && exactStopHandle && ownerSessions?.deliverOwnerTurn) {
       const handle = exactStopHandle;
       const taskId = exactStop[2]!.toUpperCase();
-      push({ kind: "say", agent: "you", provider: "you", to: handle, text: message.text });
       const approvalIds = (broker?.pendingApprovals() ?? []).filter((p) => p.taskId === taskId).map((p) => p.id);
       const reportPause = (paused: boolean) => {
         if (!paused) {
@@ -1001,7 +1001,6 @@ export function createWebUiBridge(options: { voiceLog?:(line:string)=>void; scre
     }
     const control = parseOwnerControl(message.text, known);
     if (control && known.length && !unknown.length) {
-      push({ kind: "say", agent: "you", provider: "you", text: message.text });
       // An explicit handle named in the typed text ("pause codex") must win over whichever
       // agent happens to be selected in the UI -- the UI selection is only a fallback for a
       // bare "pause"/"resume" with no named target. Checking control.handle first here used
@@ -1043,7 +1042,6 @@ export function createWebUiBridge(options: { voiceLog?:(line:string)=>void; scre
     const named = mentioned.filter((handle) => known.includes(handle));
     const targetedStop = mentioned.length === 1 && /^\s*(?:please\s+)?(?:stop|halt)\s+@[\w-]+[.!\s]*$/i.test(message.text);
     if ((isStopCommand(message.text) || targetedStop) && known.length) {
-      push({ kind: "say", agent: "you", provider: "you", text: message.text });
       if (unknown.length) { system(`There is no agent called @${unknown[0]} here.`); return; }
       if (named.length && !everyone) {
         for (const handle of named) {
@@ -1086,7 +1084,7 @@ export function createWebUiBridge(options: { voiceLog?:(line:string)=>void; scre
     }
     const party=!cancel ? floor.participants(message.text,selected,known) : undefined;
     if(party)targets=party;
-    push({ kind: "say", agent: "you", provider: "you", to: targets.join(",") || undefined, text: message.text });
+    if (!cancel) push({ kind: "say", agent: "you", provider: "you", to: targets.join(",") || undefined, text: message.text });
     for (const handle of unknown) {
       system(`There is no agent called @${handle} here. ${known.length ? `You can talk to ${known.map((h) => `@${h}`).join(", ")}.` : "No agents are set up."} Add more in agents.json in your M9R folder.`);
     }
@@ -1146,12 +1144,12 @@ export function createWebUiBridge(options: { voiceLog?:(line:string)=>void; scre
     if(party){
       if(!port?.deliverOwnerTurn){system("Huddle delivery is unavailable.");return;}
       let first=true;
-      floor.start(party,composeAgentMessage(message.text,message.context,party,party[0]!,known),async(handle,text)=>{
+      floor.start(party,intent === "conversation" ? message.text : composeAgentMessage(message.text,message.context,party,party[0]!,known),async(handle,text)=>{
         const initial=first;
         const id=initial?requestId:newId();
         first=false;
         try{
-          const result=await port.deliverOwnerTurn!({handle,text:floor.prompt(text,handle),intent:initial?intent:"work",requestId:id,
+          const result=await port.deliverOwnerTurn!({handle,text:floor.prompt(text,handle),intent:initial?intent:"conversation",requestId:id,
             ...(initial && exactSteer ? {expectedTaskId:exactSteer[2]!.toUpperCase()}: {})});
           if(result.ok)return result.taskId;
           system(result.error,handle);
@@ -1174,12 +1172,12 @@ export function createWebUiBridge(options: { voiceLog?:(line:string)=>void; scre
     // signal before the managed owner should create a workflow.
     const broadcastId = !sessions?.deliverOwnerTurn && targets.length > 1 ? requestId : undefined;
     for (const handle of targets) {
-      const text = floor.prompt(composeAgentMessage(message.text, message.context, targets, handle, known),handle);
+      const text = floor.prompt(intent === "conversation" && sessions?.deliverOwnerTurn ? message.text : composeAgentMessage(message.text, message.context, targets, handle, known),handle);
       if (sessions?.deliverOwnerTurn) {
         void Promise.resolve(sessions.deliverOwnerTurn({ handle, text, intent, requestId, broadcastId,
           ...(broadcastId ? { broadcastRecipients: targets } : {}), ...(exactSteer ? { expectedTaskId: exactSteer[2]!.toUpperCase() } : {}) })).then((outcome) => {
           if (!outcome.ok) { deliveryFailed(); system(`Couldn't reach @${handle}: ${outcome.error}`, handle); }
-          else if (outcome.mode === "queued") system(outcome.taskId
+          else if (outcome.mode === "queued") system(outcome.taskId && intent !== "conversation"
             ? `Queued work item ${outcome.taskId} for @${handle}.`
             : `@${handle} will answer this message after the current turn.`, handle);
           else if (outcome.mode === "redirecting") system(`Recorded the change as ${outcome.taskId}. @${handle}'s current turn is stopping before the change starts.`, handle);

@@ -226,11 +226,13 @@ pub fn handle_desktop_stage_request_with_drag_progress(value: &Value, _progress:
         }
         #[cfg(windows)]
         Some("captureDesktop") => {
-            let before = platform::capture_layout();
+            let private = || json!({"ok":false,"requestId":request_id,
+                "error":"Cannot safely capture the full desktop. Use a single app window or disable Include Notch in screenshots."});
+            let Some(before) = platform::capture_layout() else { return private(); };
             match crate::native_screenshot::capture_desktop() {
                 Ok(capture) => {
-                    let after = platform::capture_layout();
-                    let layout = if before == after { before } else { None };
+                    let Some(after) = platform::capture_layout() else { return private(); };
+                    let layout = (before == after).then_some(before);
                     json!({"ok":true,"requestId":request_id,"capture":{
                         "dataUrl":capture.data_url,"width":capture.width,"height":capture.height,
                         "originX":capture.origin_x,"originY":capture.origin_y,"layout":layout
@@ -1601,7 +1603,9 @@ pub(crate) mod platform {
     pub(super) fn capture_layout() -> Option<Vec<serde_json::Value>> {
         unsafe extern "system" fn visit(window: Hwnd, parameter: isize) -> i32 {
             let layout = unsafe { &mut *(parameter as *mut Vec<serde_json::Value>) };
-            if layout.len() >= 512 { return 0; }
+            // Check before filtering transparent windows, on both sides of BitBlt.
+            if crate::native_screenshot::owner_capture_mode(windows::Win32::Foundation::HWND(window)) == 2
+                || layout.len() >= 512 { return 0; }
             if unsafe { IsWindowVisible(window) } == 0 || unsafe { IsIconic(window) } != 0
                 || is_dwm_cloaked(window) || (unsafe { GetWindowLongW(window, -20) } & 0x20) != 0
             {
@@ -2185,6 +2189,25 @@ mod tests {
         assert_eq!(first["processGeneration"], second["processGeneration"]);
         assert_eq!(first["processGeneration"].as_str().unwrap().len(), 16);
     }
+    #[cfg(windows)]
+    #[test]
+    fn desktop_capture_refuses_owner_screenshot_mode_until_it_is_disabled() {
+        use windows::{core::w, Win32::{Foundation::HANDLE, UI::WindowsAndMessaging::*}};
+        unsafe {
+            // Hidden fixture. Inspect the real pre/post capture gate without copying any pixels.
+            let hwnd = CreateWindowExW(WS_EX_NOACTIVATE, w!("STATIC"), w!(""), WS_POPUP, 0, 0, 1, 1,
+                None, None, None, None).unwrap();
+            let mark = w!("M9R.OwnerCapture");
+            SetPropW(hwnd, mark, Some(HANDLE(2 as _))).unwrap();
+            let guarded = super::platform::capture_layout().is_none();
+            assert_eq!(crate::native_screenshot::owner_capture_mode(hwnd), 2);
+            SetPropW(hwnd, mark, Some(HANDLE(1 as _))).unwrap();
+            let recovered = super::platform::capture_layout().is_some();
+            DestroyWindow(hwnd).unwrap();
+            assert!(guarded && recovered);
+        }
+    }
+
     #[test]
     fn popup_scope_requires_exact_root_owner_pid_and_visibility() {
         assert!(super::popup_candidate_is_owned(1, 2, 1, 100, 100, true));

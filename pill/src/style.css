@@ -3237,7 +3237,8 @@ body.pill-preview { background: radial-gradient(ellipse at 13% 78%, #ddc9b8, tra
 .prompt-view .chat-row { align-items: flex-start; gap: 8px; }
 .prompt-view .chat-row.user { padding-left: 40px; }
 .prompt-view .bubble { position: relative; width: max-content; max-width: calc(100% - 96px); padding: 8px 12px; border-radius: 17px; background: #29292d; color: #fff; font-size: 15px; line-height: 1.4; }
-.prompt-view .chat-row.user .bubble { background: #205ebc; color: #fff; }
+.prompt-view .chat-row.user .sent-message { max-width: calc(100% - 64px); }
+.prompt-view .chat-row.user .bubble { max-width: 100%; background: #205ebc; color: #fff; }
 .prompt-view .conversation-speaker { margin: 0 0 4px; color: #c3c0c6; font-size: 11px; font-weight: 500; }
 
 /* React / Reply / More -- Muse's own hover row, vertically centred beside the bubble: to the left

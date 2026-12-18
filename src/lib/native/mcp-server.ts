@@ -127,6 +127,7 @@ type M9rRequestExtra = RequestHandlerExtra<ServerRequest, ServerNotification>;
  * to whichever conversation happened to call first.
  */
 class ProviderContextMcpServer extends McpServer {
+  beforeTool?: () => void;
   afterTool?: (name: string, args: unknown, result: CallToolResult) => Promise<CallToolResult>;
   private readonly providerCallContext: AsyncLocalStorage<ProviderCallMetadata>;
   private readonly logMcpCall?: (line: string) => void;
@@ -167,6 +168,7 @@ class ProviderContextMcpServer extends McpServer {
         ...(validCodexThreadId ? { codexThreadId: rawCodexThreadId } : {}),
       };
       return this.providerCallContext.run(context, () => traceMcpCall(name, args[0], async () => {
+        this.beforeTool?.();
         const result = await Reflect.apply(callback, undefined, args);
         if (!this.afterTool) return result;
         try { return await this.afterTool(name, args[0], result); }
@@ -215,6 +217,10 @@ function runtimeServerVersion(): string {
 export function createM9rMcpServer(deps: McpServerDeps): McpServer {
   const providerCallContext = new AsyncLocalStorage<ProviderCallMetadata>();
   const server = new ProviderContextMcpServer(providerCallContext, { name: "m9r-mcp", version: runtimeServerVersion() }, deps.logMcpCall);
+  const sessionId = deps.connectionSessionId;
+  if (sessionId) server.beforeTool = () => {
+    if (deps.store.isOwnerConversationSession(sessionId)) throw new Error("Reply-only owner conversation turn. Answer here without tools.");
+  };
   // Conversation context rides on normal tool boundaries. It neither interrupts
   // native input nor claims/finishes an inbox task or changes the current turn.
   const shownPeerMessages = new Set<string>();

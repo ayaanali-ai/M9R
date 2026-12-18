@@ -87,6 +87,7 @@ function composeState(baseRaw: string, parts: readonly StoredPart[]): StoredStat
 }
 
 export interface SqliteStateReader {
+  readConversationTurns(): string;
   /** The committed document, parsed once; null when the caller's cached revision is current or nothing was ever written. */
   readStored(cachedRevision?: number): { revision: number; stored: StoredState | null };
   /** Database-wide revision for the last committed snapshot. */
@@ -164,9 +165,14 @@ function prepareStateReads(db: DatabaseSync, checkReady = () => {}): SqliteState
   };
   const text = (stored: StoredState | null) => stored === null ? null : stored.raw ?? JSON.stringify(stored.value);
   const readRevision = db.prepare("SELECT rev FROM meta WHERE id = 1");
+  const turns = db.prepare("SELECT json_extract(value, '$.ownerConversationTurns') AS turns FROM kv WHERE id = 1");
   const readEventDelta = db.prepare("SELECT meta.rev AS revision, event_history.value AS raw FROM meta JOIN event_history ON event_history.id = 1 WHERE meta.id = 1 AND meta.rev > ? AND event_history.base_revision <= ?");
   let closed = false;
   return {
+    readConversationTurns() {
+      checkReady();
+      return (turns.get() as { turns: string | null } | undefined)?.turns ?? "[]";
+    },
     revision() {
       checkReady();
       return (readRevision.get() as { rev: number }).rev;
