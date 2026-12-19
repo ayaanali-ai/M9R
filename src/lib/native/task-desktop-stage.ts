@@ -326,6 +326,7 @@ export function createTaskDesktopStageService(input: {
   /** Presentation only: an agent's marker just left the notch. */
   onAnnotation?: (agent: string, annotation: Annotation, color?:readonly [number,number,number]) => void;
   eyes?: EyesHost;
+  onStageProgress?: (taskId:string,running:boolean)=>void;
   onCursorEmerged?: (event: CursorEmergence) => void;
   /** Test seam: replaces the Cua driver (production always constructs the real one). */
   driver?: ReturnType<typeof createCuaStageDriver>;
@@ -560,6 +561,7 @@ export function createTaskDesktopStageService(input: {
     const startedMs = Date.now();
     const startedTick = performance.now();
     const startedAt = new Date(startedMs).toISOString();
+    input.onStageProgress?.(taskId,true);
     try {
       const result = await run();
       const endedMs = Date.now();
@@ -571,7 +573,7 @@ export function createTaskDesktopStageService(input: {
       recordStageTiming(taskId, { phase, operationId, startedAt, endedAt: new Date(endedMs).toISOString(), durationMs: performance.now() - startedTick,
         status: "error", detail: detail ?? (error instanceof Error ? error.message : String(error)) });
       throw error;
-    }
+    } finally { input.onStageProgress?.(taskId,false); }
   }
 
   async function timedOperationStore<T>(taskId: string, operationId: string | undefined, purpose: "claim" | "settle", run: () => Promise<T>): Promise<T> {

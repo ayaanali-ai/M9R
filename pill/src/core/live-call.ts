@@ -1,5 +1,5 @@
 import { flash, scribe } from "./eleven";
-import { voiceFor } from "../../../src/lib/native/voice-identity";
+import { spoken, voiceFor } from "../../../src/lib/native/voice-identity";
 import { endDelay, interruptAudio } from "./call-audio";
 import { stopSpeaking } from "./voice";
 
@@ -11,13 +11,16 @@ export const voiceTelemetry=new EventTarget();
 let live:Call|undefined;
 export function syncVoice(room?:Room){live?.update(room);}
 export function disconnectVoice(){live?.close();}
+export function preemptTyped(){
+  if(!live)return;
+  live.version++;live.frames=[];live.speaking=false;live.quiet=0;
+  live.cut();
+}
 export function calling(){return Boolean(live);}
 export function playbackVoice(agentId:unknown, voiceId:unknown){
   const expected=voiceFor(agentId);
   return expected && expected===voiceId ? expected : undefined;
 }
-const spoken=(s:string)=>s.replace(/```[^]*?```|`[^`]+`|(?:https?:\/\/|[A-Za-z]:[\\/]|[./~]+\/|\b\w+[\\/])\S+/g,"")
-  .replace(/^[\s>*#•-]+/gm,"").replace(/[*_#`]/g,"").split(/(?<=[.!?])\s+/).slice(0,3).join(" ").trim().slice(0,500);
 type Level={agent:string;id:string;rms:number;low:number;mid:number;high:number;at:number};
 export const voiceMotion:{level?:Level;thinking?:string;interrupted?:string;until:number}={until:0};
 class Call {

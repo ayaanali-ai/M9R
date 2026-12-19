@@ -123,6 +123,7 @@ async function main(): Promise<void> {
     return "";
   };
   const ui = createWebUiBridge({
+    activeWindow:()=>eyes.foreground.title,
     screen:()=>eyes.foreground.screen,
     elementRect: id => eyes.foreground.rect(id),
     ownerWorkMode: () => { try { return readOwnerWorkMode(root); } catch { return "working"; } },
@@ -235,7 +236,7 @@ async function main(): Promise<void> {
   await killStaleAgentCursorOverlayHosts(nativeInputHostPath);
   void refresh(false).catch(() => undefined);
   const eyes = createEyesHost(nativeInputHostPath,store);
-  const taskStages = createTaskDesktopStageService({ eyes, store, mutationFence, onAnnotation: ui.annotate, onCursorEmerged: (event) => ui.cursorEmerged(event), beginWindowWrite: multiplayer.beginWindowWrite,
+  const taskStages = createTaskDesktopStageService({ onStageProgress:ui.stageProgress, eyes, store, mutationFence, onAnnotation: ui.annotate, onCursorEmerged: (event) => ui.cursorEmerged(event), beginWindowWrite: multiplayer.beginWindowWrite,
     approvals: () => stageApprovals.requestApproval ? { requestApproval: stageApprovals.requestApproval } : undefined });
   const pillActionIo = (output: string[], errors: string[]): ApprovalIo => ({
     env: { ...process.env, M9R_SEND_AS_HUMAN: "1" },

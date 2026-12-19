@@ -1,4 +1,4 @@
-import { createVoiceFloor, type VoiceSnapshot } from "./voice-floor";
+import { createVoiceFloor, voiceResult, type VoiceSnapshot } from "./voice-floor";
 import { workspaceAnnotations, type Cue } from "./workspace-annotations";
 import type { CursorEmergence } from "./cursor-notch-spawn";
 import { ownerWorkflowExecution } from "./owner-workflow";
@@ -471,8 +471,8 @@ export interface SessionsPort {
 
 export type SessionEvent =
   | { kind: "say"; handle: string; provider: string; text: string; /** M9R-owned turn fence; absent for legacy activity. */ runId?: string; /** A raw stream chunk that must be appended verbatim. */ delta?: boolean; draft?: true }
-  | { kind: "tool"; handle: string; provider: string; name: string; runId?: string }
-  | { kind: "result"; handle: string; provider: string; text: string; isError: boolean; runId?: string; sourceTaskId?:string; completedTaskId?: string }
+  | { kind: "tool"; handle: string; provider: string; name: string; runId?: string; sourceTaskId?:string }
+  | { kind: "result"; handle: string; provider: string; text: string; isError: boolean; runId?: string; nextSpeaker?:"claude"|"codex"|"opencode"|"user"; sourceTaskId?:string; completedTaskId?: string }
   | { kind: "system"; handle: string; provider: string; text: string; runId?: string }
   | { kind: "state"; handle: string; status?: SessionStatus; doing?: string; endedTaskId?:string };
 
@@ -497,7 +497,7 @@ const TOOL_WORDS: Record<string, string> = {
   m9r_result: "Reporting back",
 };
 
-export function createWebUiBridge(options: { voiceLog?:(line:string)=>void; screen?:()=>number[]; elementRect?: (id:number)=>NonNullable<Cue["rect"]>; ownerWorkMode?: () => OwnerWorkMode; setOwnerWorkMode?: (mode: OwnerWorkMode) => void; now?: () => number; debounceMs?: number; newId?: () => string; onChange?: () => void; colorFor?: (handle: string) => string; saveNote?: (text: string) => Promise<{ ok: boolean; error?: string }> | { ok: boolean; error?: string }; modelState?: () => ProviderModelUiState | undefined; selectModel?: (handle: string, selection: ProviderModelSelection) => Promise<ManagedProviderModelApply> | ManagedProviderModelApply } = {}) {
+export function createWebUiBridge(options: { activeWindow?:()=>string|undefined; voiceLog?:(line:string)=>void; screen?:()=>number[]; elementRect?: (id:number)=>NonNullable<Cue["rect"]>; ownerWorkMode?: () => OwnerWorkMode; setOwnerWorkMode?: (mode: OwnerWorkMode) => void; now?: () => number; debounceMs?: number; newId?: () => string; onChange?: () => void; colorFor?: (handle: string) => string; saveNote?: (text: string) => Promise<{ ok: boolean; error?: string }> | { ok: boolean; error?: string }; modelState?: () => ProviderModelUiState | undefined; selectModel?: (handle: string, selection: ProviderModelSelection) => Promise<ManagedProviderModelApply> | ManagedProviderModelApply } = {}) {
   const now = options.now ?? Date.now;
   const debounceMs = options.debounceMs ?? 100;
   const newId = options.newId ?? (() => randomUUID());
@@ -656,7 +656,7 @@ export function createWebUiBridge(options: { voiceLog?:(line:string)=>void; scre
       ...(typeof data.text==="string"?{text:redact(data.text)}:{})});
     if(options.voiceLog)options.voiceLog(line);
     else process.stderr.write(line+"\n");
-  });
+  },()=>redact(options.activeWindow?.()??"")||undefined);
   const workspace = workspaceAnnotations(now, changed, redact, options.elementRect, options.screen);
   function recentEmergences() { return emergences = emergences.filter((event) => now() - event.at < 2_000); }
 
@@ -887,6 +887,7 @@ export function createWebUiBridge(options: { voiceLog?:(line:string)=>void; scre
         return;
       }
       case "tool": {
+        if(event.sourceTaskId)floor.progress(event.sourceTaskId);
         const short = event.name.replace(/^mcp__m9r__/, "");
         if (WEB_TOOL.test(short)) return; // the broker narrates web actions itself, with the real target
         doing.set(event.handle, TOOL_WORDS[short] ?? "Thinking");
@@ -908,7 +909,8 @@ export function createWebUiBridge(options: { voiceLog?:(line:string)=>void; scre
             ?? `@${event.handle} stopped with an error: ${event.text.slice(0, 300) || "no details"}`, event.handle);
         }
         else {
-          const text = event.text.trim();
+          const raw = event.text.trim();
+          const {text,nextSpeaker}=floor.awaiting(event.handle)?voiceResult(raw):{text:raw,nextSpeaker:undefined};
           const completedTaskId = event.completedTaskId && /^T[0-9]{1,12}$/.test(event.completedTaskId) ? event.completedTaskId : undefined;
           const runKey = event.runId ? `${event.handle}\0${event.runId}` : event.handle;
           const streamed = liveSay.get(runKey);
@@ -926,12 +928,12 @@ export function createWebUiBridge(options: { voiceLog?:(line:string)=>void; scre
             streamed.lastFragment = text;
             streamed.lastAt = now();
             const entry = flushLiveSay(runKey);
-            if(entry) floor.finish(entry,event.runId?runKey:entry.id,event.sourceTaskId??completedTaskId);
+            if(entry) floor.finish(entry,event.runId?runKey:entry.id,event.sourceTaskId??completedTaskId,event.nextSpeaker??nextSpeaker);
             if (entry && completedTaskId) { entry.completedTaskId = completedTaskId; changed(); }
           } else if (text && (event.runId || !lastOwn || redact(text).trim() !== lastOwn.text.trim())) {
             const entry=push({ kind: "say", agent: event.handle, provider: event.provider, to: "you", text: text.slice(0, SAY_CHARS),
               ...(completedTaskId ? { completedTaskId } : {}) });
-            floor.finish(entry,event.runId?runKey:entry.id,event.sourceTaskId??completedTaskId);
+            floor.finish(entry,event.runId?runKey:entry.id,event.sourceTaskId??completedTaskId,event.nextSpeaker??nextSpeaker);
           } else changed();
           liveSay.delete(runKey);
         }
@@ -1292,6 +1294,7 @@ export function createWebUiBridge(options: { voiceLog?:(line:string)=>void; scre
     onSessionEvent,
     handleExtensionMessage,
     /** Every agent handle configured in this room, for m9r_agents (a plain web-* endpoint lookup finds nobody). */
+    stageProgress:floor.progress,
     voice: (body:Record<string,unknown>)=>floor.command(body,sessions?.handles()??[]),
     roster: (): string[] => sessions?.handles() ?? [],
     /** The socket that subscribed went away. */

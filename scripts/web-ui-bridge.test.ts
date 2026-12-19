@@ -585,10 +585,10 @@ test("party routes a named handoff only to its addressee",()=>{
  p.reply("opencode","Pretty good.");
  assert.deepEqual(p.calls,["codex","opencode"]);
 });
-test("party stops at ten turns or an explicit yield",()=>{
+test("party stops after four passes or an explicit yield",()=>{
  const p=party(["codex","claude"],"Discuss");
- for(let i=0;i<10;i++){p.reply(p.calls[i]!,i%2?"@codex":"@claude");p.ui.voice({release:p.ui.snapshot().voice!.turn!.id});}
- assert.equal(p.calls.length,10);
+ for(let i=0;i<5;i++){p.reply(p.calls[i]!,i%2?"@codex":"@claude");p.ui.voice({release:p.ui.snapshot().voice!.turn!.id});}
+ assert.equal(p.calls.length,5);
  const q=party(["codex","claude"],"Discuss");
  q.reply("codex","Over to the user.");
  assert.equal(q.calls.length,1);

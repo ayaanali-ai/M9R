@@ -1,5 +1,5 @@
 import {callControls} from "./call-controls";
-import {calling} from "../core/live-call";
+import {calling,preemptTyped} from "../core/live-call";
 // Message view: one line, your connected providers' logos inside it. Tap logos to choose who gets the message; with none
 // chosen it goes to whoever is centred on the drum. Replies from agents appear above.
 
@@ -537,6 +537,7 @@ export function buildPrompt(actions: ViewActions, onHeightChange: () => void): V
     State.notify();
     onHeightChange();
     try {
+      preemptTyped();
       await actions.send(text, to);
       outgoing.delivery = "accepted";
     } catch (err) {

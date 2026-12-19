@@ -1071,7 +1071,7 @@ export function createManagedProviderOwner(deps: ManagedProviderOwnerDeps): Mana
           lastToolEventTick = eventTick;
           // A tool event is only evidence that a dispatch-capable tool was called.
           if (/(?:^|__)m9r_(?:stage_(?:action|app)|computer_(?:action|program)|background_buttons)$/.test(event.name)) desktopDispatchToolObserved = true;
-          emit({ kind: "tool", handle: profile.handle, provider: profile.provider, name: event.name, runId });
+          emit({ kind: "tool", handle: profile.handle, provider: profile.provider, name: event.name, runId, sourceTaskId:taskId });
         }
         else if (event.kind === "result") {
           if (kind === "conversation" && !event.isError) conversationAnswered = true;

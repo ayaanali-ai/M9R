@@ -78,6 +78,7 @@ export class Foreground {
     const r=this.rect(id,target);
     return [Math.floor(r.x+r.width/2),Math.floor(r.y+r.height/2)] as [number,number];
   }
+  get title(){return this.window?.title;}
   snapshot(){
     return {window:this.window,controls:[...this.rows.values()].map(({key,...row})=>row)};
   }

@@ -209,6 +209,9 @@ test("live huddle survives STT timeout, serializes retries and recovers native s
     for(let i=0;i<13;i++)sample(0);
     mic.emit({message_type:"committed_transcript",text:"Hello."});
     await tick();await tick();assert.deepEqual(sent,["Hello."]);
+    turn("typed");await tick();
+    const typed=sockets.at(-1)!;typed.emit({audio:"AEA="});
+    call.preemptTyped();assert.ok(typed.closed);assert.equal(call.voiceMotion.level,undefined);
     turn("fallback");await tick();sockets.at(-1)!.close();await tick();
     assert.ok(local.includes("Fallback."));
     sample(1);await tick();sockets.at(-1)!.emit({message_type:"quota_exceeded"});
@@ -242,16 +245,17 @@ test("voice worker enables only installed models from the pill origin",async()=>
 
 import {createWebUiBridge, type SessionsPort} from "../src/lib/native/web-ui-bridge.ts";
 
-function director(text:string, roster=["claude","codex","opencode"]){
-  const calls:string[]=[], logs:Record<string,unknown>[]=[], canceled:string[]=[];
-  const ui=createWebUiBridge({voiceLog:(line:string)=>{
+function director(text:string, roster=["claude","codex","opencode"],activeWindow:()=>string|undefined=()=>"Chrome"){
+  const prompts:string[]=[], calls:string[]=[], logs:Record<string,unknown>[]=[], canceled:string[]=[];
+  const ui=createWebUiBridge({activeWindow,voiceLog:(line:string)=>{
     assert.ok(line.startsWith("[voice-director] "));
     logs.push(JSON.parse(line.slice(17)));
   }});
   ui.attachSessions({
     handles:()=>roster, snapshot:()=>[],stop:()=>true, secrets:()=>["secret-value"],
     cancelOwnerTurn:(_agent:string,id:string)=>{canceled.push(id);return true;},
-    deliverOwnerTurn:({handle}:{handle:string})=>{
+    deliverOwnerTurn:({handle,text}:{handle:string;text:string})=>{
+      prompts.push(text);
       calls.push(handle);return {ok:true,mode:"started",taskId:"T"+calls.length};
     },
   } as unknown as SessionsPort);
@@ -261,7 +265,7 @@ function director(text:string, roster=["claude","codex","opencode"]){
     ui.onSessionEvent({kind:"result",handle:agent,provider:agent,text:line,isError:false,runId:String(calls.length),sourceTaskId:"T"+calls.length});
     return ui.snapshot().voice?.turn;
   }
-  return {ui,calls,logs,canceled,finish};
+  return {ui,calls,logs,canceled,finish,prompts};
 }
 
 test("huddle stops after the requested replies without rotating through the room", t=>{
@@ -288,16 +292,16 @@ test("huddle stops after the requested replies without rotating through the room
   }
 });
 
-test("director scopes Cloud and Codex and caps explicitly named handoffs at ten",()=>{
+test("director scopes Cloud and Codex and caps explicitly named handoffs at four passes",()=>{
   const d=director("Cloud and Codex, talk");
   try{
-    for(let i=0;i<10;i++){
+    for(let i=0;i<5;i++){
       assert.equal(d.calls[i],i%2?"codex":"claude");
       const turn=d.finish(i%2?"Your turn, Claude":"Your turn, Codex")!;
       assert.equal(turn.voiceId,i%2?"david":"zira");
       assert.ok(d.ui.voice({release:turn.id}));
     }
-    assert.equal(d.calls.length,10);
+    assert.equal(d.calls.length,5);
     assert.equal(d.ui.snapshot().voice?.activeSpeaker,null);
     assert.ok(!d.calls.includes("opencode"));
   }finally{d.ui.close();}
@@ -306,10 +310,13 @@ test("director scopes Cloud and Codex and caps explicitly named handoffs at ten"
 test("director honors explicit peer requests and STT boundaries without implicit rotation",()=>{
   const d=director("Let's play",["claude","opencode","codex"]);
   try{
-    for(const line of ["I'm in. Codex, what do you think?","Go ahead @Claude!","Next up, code x.","Your turn, Open Code.","Hey Clawed, ready?","Over to Kodex.","cloudy codexical"]){
+    for(const line of ["I'm in. Codex, what do you think?","Go ahead @Claude!","Next up, code x.", "Your turn, Open Code.","End."]){
       d.ui.voice({release:d.finish(line)!.id});
     }
-    assert.deepEqual(d.calls,["claude","codex","claude","codex","opencode","claude","codex"]);
+    assert.deepEqual(d.calls,["claude","codex","claude","codex","opencode"]);
+    d.ui.handleExtensionMessage({type:"ui-command",text:"OpenCode and Claude and Codex, talk",context:{}});
+    for(const line of ["Hey Clawed, ready?","Over to Kodex.","cloudy codexical"])d.ui.voice({release:d.finish(line)!.id});
+    assert.deepEqual(d.calls.slice(5),["opencode","claude","codex"]);
   }finally{d.ui.close();}
 });
 
@@ -487,4 +494,87 @@ test("Flash streams PCM before final, ignores late chunks on barge-in and Scribe
     await tick();sockets[3]!.emit({error:"rate_limit"});
     assert.equal(await bad,false);
   }finally{Object.defineProperty(globalThis,"WebSocket",saved);}
+});
+
+test("voice generation follows matching tool progress and still expires after real inactivity",async t=>{
+  t.mock.timers.enable({apis:["setTimeout"]});
+  const d=director("Claude, open YouTube");
+  try{
+    await new Promise(r=>setImmediate(r));
+    const tool=(sourceTaskId:string)=>d.ui.onSessionEvent({kind:"tool",name:"m9r_computer_action",handle:"claude",provider:"claude",sourceTaskId});
+    t.mock.timers.tick(25000);tool("T1");t.mock.timers.tick(24000);
+    assert.deepEqual(d.canceled,[]);
+    d.ui.stageProgress("T1",true);t.mock.timers.tick(40000);d.ui.stageProgress("T1",false);
+    assert.deepEqual(d.canceled,[]);
+    t.mock.timers.tick(25000);tool("T99");t.mock.timers.tick(5001);
+    assert.deepEqual(d.canceled,["T1"]);
+  }finally{d.ui.close();}
+});
+
+test("T1094 opening vocative routes the second-sentence question only to Codex",()=>{
+  const d=director("Hello");
+  try{
+    d.finish("Hey Codex, let's talk about debugging. When you hit a bug you can't reproduce, what's the first thing you reach for, more logging or a minimal repro?");
+    assert.deepEqual(d.calls,["claude","codex"]);
+  }finally{d.ui.close();}
+});
+
+test("floor.pass queues one scoped peer and floor.preempt cancels it for speech and typed redirects",async()=>{
+  for(const typed of [false,true]){
+    const d=director("Claude, hello");
+    try{
+      const turn=d.finish('Green square. Blue circle. Skip me.\n{"nextSpeaker":"codex"}')!;
+      assert.deepEqual(d.calls,["claude","codex"]);
+      assert.equal(turn.text,"Green square. Blue circle.");
+      assert.match(d.prompts[1]!,/"floorHolder":"codex"/);
+      assert.match(d.prompts[1]!,/"activeWindow":"Chrome"/);
+      assert.match(d.prompts[1]!,/Green square. Blue circle./);
+      if(typed)d.ui.handleExtensionMessage({type:"ui-command",text:"Claude, change topic",context:{}});
+      else d.ui.voice({user:true});
+      await new Promise(r=>setImmediate(r));
+      assert.deepEqual(d.canceled,["T2"]);
+      assert.equal(d.ui.voice({release:turn.id}),false);
+      assert.equal(d.ui.snapshot().voice?.upcoming,undefined);
+    }finally{d.ui.close();}
+  }
+});
+
+test("four explicit peer passes maximum, with only three recent spoken lines",()=>{
+  const d=director("Hello");
+  try{
+    for(let i=0;i<5;i++){
+      const turn=d.finish("Line "+i+".\n@"+(i%2?"claude":"codex"))!;
+      assert.ok(d.ui.voice({release:turn.id}));
+    }
+    assert.equal(d.calls.length,5);
+    assert.doesNotMatch(d.prompts[4]!,/Line 0/);
+    assert.match(d.prompts[4]!,/last3SpokenTurns.*Line 1.*Line 2.*Line 3/);
+  }finally{d.ui.close();}
+});
+
+test("a fresh foreground replaces previous visual material in the next voice prompt",async()=>{
+  const {Foreground}=await import("../src/lib/native/live-foreground.ts");
+  const eyes=new Foreground();
+  const observe=(title:string)=>eyes.update({window:{windowId:"1",pid:3,title,bounds:[0,0,600,400]},controls:[]});
+  observe("Old site");
+  const d=director("Hello",["claude","codex"],()=>eyes.title);
+  try{
+    assert.match(d.prompts[0]!,/Old site/);
+    observe("YouTube");
+    d.finish('Loaded.\n{"observation":{"elements":[{"name":"stale UIA"}]},"screenshot":"data:image/png;base64,AAAA"}\n@codex');
+    assert.match(d.prompts[1]!,/YouTube/);
+    assert.doesNotMatch(d.prompts[1]!,/Old site|stale UIA|screenshot|image\/png/);
+    assert.match(d.prompts[1]!,/Loaded\./);
+  }finally{d.ui.close();}
+});
+
+test("control-only user yield and observation payloads never become spoken text",async()=>{
+  const {spoken}=await import("../src/lib/native/voice-identity.ts");
+  assert.equal(spoken('{"elements":[{"label":"stale tree"}]}'),"");
+  const d=director("Claude and Codex, talk");
+  try{
+    const turn=d.finish('Back to you.\n{"nextSpeaker":"user"}')!;
+    assert.equal(turn.text,"Back to you.");
+    assert.deepEqual(d.calls,["claude"]);
+  }finally{d.ui.close();}
 });
