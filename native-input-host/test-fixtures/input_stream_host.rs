@@ -144,10 +144,12 @@ mod fixture {
         let op = value["op"].as_str().unwrap_or("");
         if matches!(op, "ping" | "getCursorPosition" | "currentForegroundWindow") { return true; }
         if !scoped_target(value) { return false; }
-        matches!(op, "inspect" | "inspectWindowStructure" | "captureWindow" | "windowRect" | "windowStatus" | "listChildWindowClasses")
+        matches!(op, "inspect" | "inspectWindowStructureChecked" | "captureWindowChecked" | "windowRect" | "windowStatus" | "listOwnedPopups" | "listChildWindowClasses")
             || (op == "invokeWindowElement" && matches!(value["action"].as_str(), Some("setValue" | "readValue")))
     }
     pub fn server() -> Result<(), String> {
+        #[cfg(windows)]
+        let _session = m9r_native_input_host::stage_automation_session();
         let mut input = stdin().lock(); let mut output = stdout().lock();
         while let Some(raw) = read_frame(&mut input).map_err(|e| e.to_string())? {
             let mut value: Value = serde_json::from_slice(&raw).map_err(|e| e.to_string())?;

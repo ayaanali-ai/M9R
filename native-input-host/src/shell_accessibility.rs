@@ -36,11 +36,36 @@ use windows::Win32::{
 const MAX_DESKTOP_STRUCTURE_ELEMENTS: usize = 4096;
 const MAX_DESKTOP_STRUCTURE_DEPTH: usize = 64;
 
+thread_local! {
+    static STAGE_CLIENT: std::cell::RefCell<Option<IUIAutomation>> = const { std::cell::RefCell::new(None) };
+}
+
+// Only the serial stage worker retains a client. No elements, trees or target identities survive a read.
+// Release the interface on this thread before uninitializing COM, never inside a Windows TLS destructor.
+pub fn stage_automation_session() -> Option<impl Drop> {
+    struct Session(ComApartment, std::marker::PhantomData<*mut ()>);
+    impl Drop for Session {
+        fn drop(&mut self) { STAGE_CLIENT.take(); }
+    }
+    unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) }.ok().ok()?;
+    let apartment = ComApartment;
+    let client = new_non_focusing_automation().ok()?;
+    STAGE_CLIENT.set(Some(client));
+    Some(Session(apartment, std::marker::PhantomData))
+}
+
+fn create_non_focusing_automation() -> windows::core::Result<IUIAutomation> {
+    match STAGE_CLIENT.with_borrow(Clone::clone) {
+        Some(client) => Ok(client),
+        None => new_non_focusing_automation(),
+    }
+}
+
 /// Create one UI Automation client with implicit target focusing disabled.
 /// Explicitly foregrounded input remains in its separate dispatch path; this
 /// setting only prevents UIA patterns from activating a background target as
 /// a side effect before invoking the requested semantic action.
-fn create_non_focusing_automation() -> windows::core::Result<IUIAutomation> {
+fn new_non_focusing_automation() -> windows::core::Result<IUIAutomation> {
     let automation: IUIAutomation =
         unsafe { CoCreateInstance(&CUIAutomation8, None, CLSCTX_INPROC_SERVER) }?;
     let automation2: IUIAutomation2 = automation.cast()?;
@@ -1596,6 +1621,20 @@ mod tests {
         assert_eq!(uia_control_type_name(Some(UIA_DocumentControlTypeId), Some("document".into())), "document");
         assert_eq!(uia_control_type_name(Some(UIA_PaneControlTypeId), Some("pane".into())), "pane");
         assert_eq!(uia_control_type_name(Some(UIA_ButtonControlTypeId), Some("bouton".into())), "button");
+    }
+
+    #[test]
+    fn stage_worker_reuses_non_focusing_client_between_fresh_reads() {
+        unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) }.ok().unwrap();
+        let _apartment = ComApartment;
+        let session = stage_automation_session().unwrap();
+        let first = create_non_focusing_automation().unwrap();
+        let second = create_non_focusing_automation().unwrap();
+        assert_eq!(first.as_raw(), second.as_raw());
+        let config: IUIAutomation2 = second.cast().unwrap();
+        assert!(!unsafe { config.AutoSetFocus() }.unwrap().as_bool());
+        drop(session);
+        assert_ne!(first.as_raw(), create_non_focusing_automation().unwrap().as_raw());
     }
 
     #[test]

@@ -109,6 +109,8 @@ fn start_stage_worker() -> Result<(mpsc::Sender<Value>, mpsc::Receiver<StageWork
     std::thread::Builder::new()
         .name("m9r-stage-uia".into())
         .spawn(move || {
+            #[cfg(windows)]
+            let _session = m9r_native_input_host::stage_automation_session();
             while let Ok(parsed) = pending.recv() {
                 let drag_progress = parsed.get("dragProgress").and_then(Value::as_bool) == Some(true);
                 let response = m9r_native_input_host::handle_desktop_stage_request_with_drag_progress(

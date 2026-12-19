@@ -747,3 +747,18 @@ test("cursor-speed reaches both native text routes without splitting the input r
     assert.deepEqual(delays, [80, 32]);
   } finally { manager.close(); }
 }));
+
+test("UIA and pixel reads each use one HWND-validated native request", async () => withRoot(async root => {
+  const ops: unknown[] = [];
+  const manager = createManager({ platform: "win32", root, terminal: true, env: {}, invokeNative: async request => {
+    ops.push(request.op);
+    assert.equal(request.pid, 456);
+    assert.equal(request.windowId, "123");
+    return { ok: false, error: "window handle does not belong to the supplied process id" };
+  } });
+  try {
+    await assert.rejects(manager.windowStructure(456, "123"), /does not belong/);
+    await assert.rejects(manager.captureWindow(456, "123"), /does not belong/);
+    assert.deepEqual(ops, ["inspectWindowStructure", "captureWindow"]);
+  } finally { manager.close(); }
+}));

@@ -954,8 +954,6 @@ export function createWindowsDesktopStageManager(deps: WindowsStageDependencies 
   async function fetchWindowStructureUncached(pid: number, windowId: string, maxElements: number, maxDepth: number,
     root?: NativeWindowSubtreeRoot, identityOnly = false, maxDurationMs?: number): Promise<NativeWindowStructure> {
     const snapshotId = randomUUID();
-    const inspected = await invokeNative({ op: "inspect", pid, windowId });
-    if (!inspected.ok) throw new Error(inspected.error ?? "Windows could not inspect the target window.");
     const result = await invokeNative({ op: "inspectWindowStructure", pid, windowId, maxElements, maxDepth, snapshotId,
       ...(maxDurationMs === undefined ? {} : { maxDurationMs }),
       ...(root ? { root } : {}), ...(identityOnly ? { identityOnly: true } : {}) });
@@ -1092,8 +1090,6 @@ export function createWindowsDesktopStageManager(deps: WindowsStageDependencies 
     assertWindows();
     assertOwner();
     parsePid(String(pid)); parseWindowId(windowId);
-    const inspected = await invokeNative({ op: "inspect", pid, windowId });
-    if (!inspected.ok) throw new Error(inspected.error ?? "Windows could not inspect the target window.");
     const result = await invokeNative({ op: "captureWindow", pid, windowId });
     const capture = result.capture;
     if (!result.ok || !capture || typeof capture.dataUrl !== "string" || !/^data:image\/png;base64,/.test(capture.dataUrl)
@@ -2400,7 +2396,9 @@ function createPersistentWindowsStageHost(executable: string, recordProcess?: (p
     const operation = typeof request.op === "string" ? request.op : "unknown";
     const requestId = typeof request.requestId === "string" && request.requestId.length > 0 ? request.requestId : randomUUID();
     let payload: Buffer;
-    try { payload = Buffer.from(JSON.stringify({ ...request, requestId }), "utf8"); }
+    // Older helpers must refuse these reads rather than silently skipping native PID/HWND validation.
+    const op = operation === "inspectWindowStructure" || operation === "captureWindow" ? operation + "Checked" : operation;
+    try { payload = Buffer.from(JSON.stringify({ ...request, op, requestId }), "utf8"); }
     catch (error) {
       const reason = error instanceof Error ? error.message : String(error);
       return Promise.reject(notDispatchedError({ operation }, `Native Windows desktop-stage operation “${operation}” was not dispatched because its request could not be serialized: ${reason}.`));

@@ -6,6 +6,7 @@ import { basename, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { setTimeout as delay } from "node:timers/promises";
 import test from "node:test";
+import { agentInputStreamId } from "../src/lib/native/agent-input-stream";
 import { createCuaStageDriver, type CuaStageStructure } from "../src/lib/native/cua-stage-driver";
 import { createWindowsDesktopStageManager, type NativeDispatchEvidence } from "../src/lib/native/windows-desktop-stage";
 import { createTaskDesktopStageService } from "../src/lib/native/task-desktop-stage";
@@ -84,30 +85,49 @@ test("real native streams overlap SetValue calls to distinct controls of one HWN
   try {
     await assert.rejects(manager.inspectWindow(String(process.pid), "1"), /outside its own disposable form/,
       "the fixture protocol cannot target a user application");
-    const preparedOne = await service.prepare(one.token, taskOne.id, "background");
-    const preparedTwo = await service.prepare(two.token, taskTwo.id, "background");
-    await manager.attachSharedWindow(preparedOne.name, String(info.pid), info.windowId);
-    await manager.attachSharedWindow(preparedTwo.name, String(info.pid), info.windowId);
+    // Only discovery is synthetic. Bind each session through the service so it owns its exact app handle.
+    manager.currentForegroundWindow = async () => ({ pid: info.pid, windowId: info.windowId,
+      title: "Input stream acceptance form", className: "Fixture", visible: true, minimized: false });
+    const bind = async (token: string, id: string) => {
+      const stage = await service.prepare(token, id, "background", { bindForeground: true });
+      assert.ok("appWindowHandle" in stage && stage.appWindowHandle);
+      return (action: unknown, op?: string) => service.act(token, id, action, "background", op, undefined, undefined, stage.appWindowHandle);
+    };
+    const first = await bind(one.token, taskOne.id);
+    const second = await bind(two.token, taskTwo.id);
     await delay(250);
     const nativeStructure = await manager.windowStructure(info.pid, info.windowId, { maxElements: 256, maxDepth: 32 });
     assert.ok(nativeStructure.elements.some((element) => element.role === "edit"), `Native fixture tree: ${JSON.stringify(nativeStructure)}; fixture=${JSON.stringify(info)}; children=${JSON.stringify(await manager.listChildWindowClasses(info.pid, info.windowId))}`);
-    const observe = (token: string, taskId: string) => service.act(token, taskId, { kind: "read_structure", view: "app" }, "background") as Promise<CuaStageStructure>;
-    const [a, b] = await Promise.all([observe(one.token, taskOne.id), observe(two.token, taskTwo.id)]);
-    const title = fields(a)[0]!; const caption = fields(b)[1]!;
+    const observe = (act: typeof first) => act({ kind: "read_structure", view: "app" }) as Promise<CuaStageStructure>;
     // The desktop may foreground an unrelated elevated/system surface whose
     // process generation is intentionally unavailable to the fixture host.
     // This proof only needs the owner pointer baseline and the target's own
     // no-foreground/input counters.
     const beforeCursor = await manager.getOwnerCursorPosition();
     const inputBefore = await waitState(info.statePath, { title: "", caption: "" });
+    // The stage queue intentionally serializes keyboard edits on one HWND. Exercise the native
+    // overlap barrier below that queue, then check both service writes and the conflicting pair.
+    const edits = nativeStructure.elements.filter(field => field.role === "edit").sort((a,b) => a.rect.y - b.rect.y);
+    const set = (index: number, handle: string, sessionId: string) => {
+      const e = edits[index]!;
+      assert.ok(e.runtimeId?.length, "the edit must expose a stable UIA identity");
+      return manager.withInputStream(agentInputStreamId({handle, sessionId}), () =>
+        manager.invokeWindowElement(info.pid, info.windowId, { action: "setValue", text: handle, path: e.path,
+          expectedRole: e.role, expectedLabel: e.label, expectedClassName: e.className,
+          expectedAutomationId: e.automationId, expectedRuntimeId: e.runtimeId! }));
+    };
+    await Promise.all([set(0, "codex", "stream-one"), set(1, "claude", "stream-two")]);
+    await waitState(info.statePath, { title: "codex", caption: "claude" });
+    const [a, b] = await Promise.all([observe(first), observe(second)]);
+    const title = fields(a)[0]!; const caption = fields(b)[1]!;
     await Promise.all([
-      service.act(one.token, taskOne.id, { kind: "replace_element", ref: title.ref, text: "Title from Codex", view: "app" }, "background", "title-write"),
-      service.act(two.token, taskTwo.id, { kind: "replace_element", ref: caption.ref, text: "Caption from Claude", view: "app" }, "background", "caption-write"),
+      first({ kind: "replace_element", ref: title.ref, text: "Title from Codex", view: "app" }, "title-write"),
+      second({ kind: "replace_element", ref: caption.ref, text: "Caption from Claude", view: "app" }, "caption-write"),
     ]);
     await waitState(info.statePath, { title: "Title from Codex", caption: "Caption from Claude" });
     await delay(75); // let the independent hook and fixture publication settle
     const inputAfter = await waitState(info.statePath, { title: "Title from Codex", caption: "Caption from Claude" });
-    assert.equal(evidence.length, 2);
+    assert.equal(evidence.length, 4);
     assert.notEqual(evidence[0]!.helperPid, evidence[1]!.helperPid, "agents use independent real native helpers");
     assert.notEqual(evidence[0]!.streamId, evidence[1]!.streamId);
     const [x, y] = evidence;
@@ -123,14 +143,14 @@ test("real native streams overlap SetValue calls to distinct controls of one HWN
 
     // Both providers independently observe the same current title field. Their
     // snapshots have different refs, but must contend on one canonical region.
-    const [freshA, freshB] = await Promise.all([observe(one.token, taskOne.id), observe(two.token, taskTwo.id)]);
+    const [freshA, freshB] = await Promise.all([observe(first), observe(second)]);
     const same = await Promise.allSettled([
-      service.act(one.token, taskOne.id, { kind: "replace_element", ref: fields(freshA)[0]!.ref, text: "Title A", view: "app" }, "background", "same-a"),
-      service.act(two.token, taskTwo.id, { kind: "replace_element", ref: fields(freshB)[0]!.ref, text: "Title B", view: "app" }, "background", "same-b"),
+      first({ kind: "replace_element", ref: fields(freshA)[0]!.ref, text: "Title A", view: "app" }, "same-a"),
+      second({ kind: "replace_element", ref: fields(freshB)[0]!.ref, text: "Title B", view: "app" }, "same-b"),
     ]);
     assert.equal(same.filter((result) => result.status === "fulfilled").length, 1);
     assert.equal(same.filter((result) => result.status === "rejected").length, 1);
-    assert.equal(evidence.length, 3, "the conflicting writer never reaches the native mutation call");
+    assert.equal(evidence.length, 5, "the conflicting writer never reaches the native mutation call");
     await waitState(info.statePath, { title: same[0]?.status === "fulfilled" ? "Title A" : "Title B", caption: "Caption from Claude" });
     const retired = evidence[0]!; const remaining = evidence[1]!;
     manager.closeInputStream(retired.streamId!);
@@ -143,7 +163,7 @@ test("real native streams overlap SetValue calls to distinct controls of one HWN
     process.stderr.write(`Native same-window stream test failed before cleanup: ${error instanceof Error ? error.stack ?? error.message : String(error)}\n`);
     throw error;
   } finally {
-    await service.close(); manager.close();
+    await service.close(); manager.close(); store.close();
     await Promise.all([...new Set(evidence.map((event) => event.helperPid))].map(waitForExit));
     if (child.exitCode === null) child.kill();
     await waitForExit(info.pid);

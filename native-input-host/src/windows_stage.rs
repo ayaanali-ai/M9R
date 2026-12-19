@@ -105,6 +105,14 @@ fn parse_window_identity(value: &Value) -> Result<(u32, usize), &'static str> {
     Ok((pid, handle))
 }
 
+#[cfg(windows)]
+// Keep the process-generation check from inspect in the same request as the read.
+fn checked_observation_window(value: &Value) -> Result<usize, String> {
+    let (pid, handle) = parse_window_identity(value)?;
+    inspect_window(pid, handle)?;
+    Ok(handle)
+}
+
 /// Dispatches the local desktop-stage API. Stages bind to the owner's visible
 /// Windows desktop; no request can create, inspect, activate, or move desktops.
 pub fn handle_desktop_stage_request(value: &Value) -> Value {
@@ -173,10 +181,8 @@ pub fn handle_desktop_stage_request_with_drag_progress(value: &Value, _progress:
             }
         }
         #[cfg(windows)]
-        Some("inspectWindowStructure") => {
-            let result = parse_window_identity(value)
-                .map_err(|error| error.to_string())
-                .and_then(|(_, _)| crate::shell_accessibility::window_structure(value));
+        Some("inspectWindowStructure" | "inspectWindowStructureChecked") => {
+            let result = checked_observation_window(value).and_then(|_| crate::shell_accessibility::window_structure(value));
             match result {
                 Ok(structure) => {
                     json!({"ok":true,"requestId":request_id,"windowStructure":structure})
@@ -212,10 +218,8 @@ pub fn handle_desktop_stage_request_with_drag_progress(value: &Value, _progress:
             }
         }
         #[cfg(windows)]
-        Some("captureWindow") => {
-            let result = parse_window_identity(value)
-                .map_err(|error| error.to_string())
-                .and_then(|(_, handle)| crate::native_screenshot::capture_window(handle));
+        Some("captureWindow" | "captureWindowChecked") => {
+            let result = checked_observation_window(value).and_then(crate::native_screenshot::capture_window);
             match result {
                 Ok(capture) => json!({"ok":true,"requestId":request_id,"capture":{
                     "dataUrl":capture.data_url,"width":capture.width,"height":capture.height,
@@ -2189,6 +2193,23 @@ mod tests {
         assert_eq!(first["processGeneration"], second["processGeneration"]);
         assert_eq!(first["processGeneration"].as_str().unwrap().len(), 16);
     }
+    #[cfg(windows)]
+    #[test]
+    fn observation_requests_validate_the_hwnd_owner_in_the_native_handler() {
+        use windows::{core::w, Win32::UI::WindowsAndMessaging::*};
+        unsafe {
+            let hwnd = CreateWindowExW(WS_EX_NOACTIVATE, w!("STATIC"), w!(""), WS_POPUP, 0, 0, 1, 1,
+                None, None, None, None).unwrap();
+            for op in ["inspectWindowStructure", "captureWindow", "inspectWindowStructureChecked", "captureWindowChecked"] {
+                let reply = super::handle_desktop_stage_request(&serde_json::json!({
+                    "op":op, "pid":std::process::id()+1, "windowId":(hwnd.0 as usize).to_string()
+                }));
+                assert_eq!(reply["error"], "window handle does not belong to the supplied process id");
+            }
+            DestroyWindow(hwnd).unwrap();
+        }
+    }
+
     #[cfg(windows)]
     #[test]
     fn desktop_capture_refuses_owner_screenshot_mode_until_it_is_disabled() {

@@ -337,6 +337,23 @@ test("stage press_key with modifiers dispatches the same exact-window hotkey con
   } finally { t.done(); }
 });
 
+test("app structure reads request a tree first and retain popup and explicit pixel evidence", async () => {
+  const calls: unknown[] = [];
+  const t = await setup({ web: { taskStageAction: async (_token, _taskId, action) => {
+    calls.push(action);
+    return { ok: true, result: { status: "complete", elements: [] } };
+  } } });
+  try {
+    const work = (await t.store.addTask({ from: "you", to: "codex", goal: "Inspect", origin: "human_typed", idempotencyKey: "tree-choice" })).task;
+    await t.store.markDelivered([work.id], "x1");
+    const action = { kind: "read_structure", view: "app" };
+    const args = { token: t.codex, taskId: work.id, appWindowHandle, action, operationId: "tree-choice" };
+    await t.call("m9r_stage_action", args);
+    await t.call("m9r_stage_action", { ...args, includeScreenshot: true });
+    assert.deepEqual(calls, [{ ...action, preferStructureOnly: true, preservePopupEvidence: true }, action]);
+  } finally { t.done(); }
+});
+
 test("legacy stage images are optional without suppressing error recovery evidence", async () => {
   let ok = true;
   const t = await setup({ web: { taskStageAction: async () => ({ ok, result: { capture: { dataUrl: "data:image/png;base64,eA==", width: 10, height: 10,

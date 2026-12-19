@@ -3163,7 +3163,14 @@ export function createLocalStore(root: string, deps: LocalStoreDeps = {}, integr
     },
 
     getTask(id: string): Task | undefined {
-      return readState().tasks.find((t) => t.id === id);
+      // Repeated authorization reads scan frozen snapshots. Preserve first-match order without
+      // a predicate callback per historical task or another index to maintain across recovery.
+      const tasks = readState().tasks;
+      for (let i = 0; i < tasks.length; i++) {
+        const task = tasks[i]!;
+        if (task.id === id) return task;
+      }
+      return undefined;
     },
 
     /** Trusted provider adapter evidence, once per dispatch; never model-authored task text. */

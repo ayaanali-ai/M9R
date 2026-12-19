@@ -90,6 +90,8 @@ pub mod eyes;
 mod native_screenshot;
 #[cfg(windows)]
 mod shell_accessibility;
+#[cfg(windows)]
+pub use shell_accessibility::stage_automation_session;
 mod system_controls;
 mod windows_stage;
 #[cfg(windows)]
