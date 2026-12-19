@@ -1,8 +1,9 @@
 import { tauriInvoke } from "../shells/desktop";
-import { calling, startCall, disconnectVoice, muteCall, voiceTelemetry } from "../core/live-call";
+import { callCharacters } from "./call-characters";
+import { voiceMotion, calling, startCall, disconnectVoice, muteCall, voiceTelemetry } from "../core/live-call";
 import { h, svg } from "./dom";
 
-export function callControls(selected:()=>string[],all:()=>string[],send:(text:string,to:string[])=>Promise<unknown>,notice:(text:string,bad:boolean)=>void){
+export function callControls(bar:HTMLElement,onHeightChange:()=>void,selected:()=>string[],all:()=>string[],send:(text:string,to:string[])=>Promise<unknown>,notice:(text:string,bad:boolean)=>void){
  const host=tauriInvoke();
  if(!host || !location.pathname.endsWith("/") && !location.pathname.endsWith("index.html"))return null;
  const invoke=host;
@@ -33,10 +34,14 @@ export function callControls(selected:()=>string[],all:()=>string[],send:(text:s
      if(status.textContent!==label)status.textContent=label;
    };
    voiceTelemetry.addEventListener("frame",update);
-   row.replaceChildren(status,mute,button("End",disconnectVoice));
+   const cast=callCharacters(members,voiceMotion);
+   const panel=h("div",{class:"voice-bar call-panel"},cast.canvas,status,mute,button("End",disconnectVoice));
+   row.replaceChildren();
+   bar.before(panel);
+   onHeightChange();
    startCall(group?"huddle":"solo",members,invoke,send,error=>{
      voiceTelemetry.removeEventListener("frame",update);
-     reset();
+     cast.stop();panel.remove();reset();onHeightChange();
      if(error){notice(error,true);return;}
      const s=Math.floor((Date.now()-started)/1000);
      const summary=h("span",{class:"call-ended",role:"status",text:Math.floor(s/60)+":"+String(s%60).padStart(2,"0")+" · Call ended"});

@@ -2,6 +2,48 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { calling, disconnectVoice, startCall, syncVoice, voiceTelemetry } from "../pill/src/core/live-call.ts";
 import { interruptAudio, clauseStream, endDelay, vadFrame } from "../pill/src/core/call-audio.ts";
+import { readFileSync } from "node:fs";
+import { runInNewContext } from "node:vm";
+import * as call from "../pill/src/core/live-call.ts";
+
+test("playback worklet emits 60 speaker-tagged RMS and band frames per second without forwarding PCM",()=>{
+  type Level={id:string;agent:string;rms:number;low:number;mid:number;high:number};
+  type Meter=new(options:unknown)=>{process(inputs:Float32Array[][]):boolean};
+  const frames:Level[]=[], processors=new Map<string,Meter>();
+  runInNewContext(readFileSync(new URL("../pill/src/core/mic-worklet.js",import.meta.url),"utf8"),{
+    sampleRate:16000, AudioWorkletProcessor:class{port={postMessage:(v:Level)=>frames.push(v)};},
+    registerProcessor:(name:string,processor:Meter)=>processors.set(name,processor),
+  });
+  const Meter=processors.get("m9r-level");
+  assert.ok(Meter,"missing playback meter");
+  for(const [hz,band] of [[100,"low"],[1000,"mid"],[5500,"high"],[0,"low"]] as const){
+    const meter=new Meter({processorOptions:{agent:"codex",id:"b"}});
+    frames.length=0;
+    for(let n=0;n<125;n++)meter.process([[Float32Array.from({length:128},(_,i)=>.5*Math.sin((128*n+i)*hz*Math.PI/8000))]]);
+    assert.equal(frames.length,60);
+    for(const f of frames){
+      assert.equal(f.agent,"codex");assert.equal(f.id,"b");
+      assert.deepEqual(Object.keys(f).sort(),["agent","high","id","low","mid","rms"]);
+      assert.ok(hz?Math.abs(f.rms-.354)<.03:f.rms===0);
+      assert.equal(f[band],Math.max(f.low,f.mid,f.high));
+    }
+  }
+});
+
+test("Notch expressions follow playback, silence, barge-in and the pending speaker independently",async()=>{
+  const {expression}=await import("../pill/src/views/call-characters.ts");
+  const level={agent:"codex",id:"b",at:10,rms:.06,low:.08,mid:.04,high:.01};
+  const motion={level,thinking:"claude",interrupted:"codex",until:0};
+  assert.equal(expression("claude",motion,20),"thinking");
+  assert.equal(expression("opencode",motion,20),"idle");
+  assert.equal(expression("codex",motion,20),"speaking");
+  assert.equal(expression("codex",motion,150),"idle");
+  motion.until=90;
+  assert.equal(expression("codex",motion,30),"interrupted");
+  level.rms=.001;
+  assert.equal(expression("codex",motion,100),"idle");
+});
+
 test("Silero frame and barge-in cancel before bounded fade",async()=>{
  const events:string[]=[];
  const score=await vadFrame(new Float32Array(512),async input=>{assert.equal(input.length,576);return .94;},new Float32Array(64));
@@ -36,9 +78,16 @@ test("Kokoro 1.2 finalized strings flush the last clause and complete",async()=>
 test("live huddle survives STT timeout, serializes retries and recovers native speech and releases only after actual playback",async t=>{
   t.mock.timers.enable({apis:["setTimeout","setInterval"]});
   const saved=new Map<string,PropertyDescriptor|undefined>(), commands:unknown[]=[], states:string[]=[];
-  const node={connect:()=>node,start(){},stop(){},disconnect(){},frequency:{},getFloatTimeDomainData(){},
+  const node={connect:()=>node,start(){},stop(){},disconnect(){},frequency:{},
     gain:{cancelScheduledValues(){},setValueAtTime:()=>node.gain,linearRampToValueAtTime:()=>node.gain}};
   const workers:FakeWorker[]=[], sources:{onended?:()=>void}[]=[], clauses:string[]=[];
+  const meters:Worklet[]=[];
+  class Worklet {
+    port={onmessage:null as null|((e:{data:unknown})=>void),postMessage(){}};
+    constructor(_audio:unknown,name:string){if(name==="m9r-level")meters.push(this);}
+    connect(){} disconnect(){}
+  }
+  const level=(meter:Worklet,id:string)=>meter.port.onmessage?.({data:{agent:"codex",id,rms:.5,low:.2,mid:.3,high:.1}});
   let fail=true;
   const warmed:string[]=[];
   class FakeWorker {
@@ -52,11 +101,11 @@ test("live huddle survives STT timeout, serializes retries and recovers native s
   const observe=(e:Event)=>states.push((e as CustomEvent).detail.speakingState);
   let decodes=0;
   try{
-    for(const [key,value] of Object.entries({window:globalThis,Worker:FakeWorker,AudioWorkletNode:class{port={};disconnect(){}},
+    for(const [key,value] of Object.entries({window:globalThis,Worker:FakeWorker,AudioWorkletNode:Worklet,
       navigator:{mediaDevices:{getUserMedia:async()=>({getTracks:()=>[]})}},
       AudioContext:class{currentTime=0;audioWorklet={addModule:async()=>{}};async resume(){}async close(){}
         createBufferSource=()=>{const source={...node,onended:undefined};sources.push(source);return source;};createBuffer=()=>({duration:1,getChannelData:()=>new Float32Array(1)});
-        createGain=()=>node;createAnalyser=()=>node;createMediaStreamSource=()=>node;createOscillator=()=>node;}})){
+        createGain=()=>node;createMediaStreamSource=()=>node;createOscillator=()=>node;}})){
       saved.set(key,Object.getOwnPropertyDescriptor(globalThis,key));
       Object.defineProperty(globalThis,key,{value,configurable:true});
     }
@@ -90,11 +139,18 @@ test("live huddle survives STT timeout, serializes retries and recovers native s
 
     assert.ok(states.includes("transcribing"));
     assert.ok(states.includes("listening"));
+    syncVoice({callMode:"huddle",activeSpeaker:null,thinking:"codex",floorQueue:[]});
+    assert.equal(call.voiceMotion.thinking,"codex");
     syncVoice({callMode:"huddle",activeSpeaker:"codex",floorQueue:[],turn:{id:"b",agent:"codex",voiceId:"david",text:"Hello, how are you?"}});
     await tick();
     await tick(50);
     assert.equal(states.at(-1),"speaking");
     assert.deepEqual(clauses.slice(-2),["Hello,","how are you?"]);
+    assert.equal(meters.length,1,"both clauses must share one playback meter");
+    level(meters[0]!,"other");
+    assert.equal(call.voiceMotion.level?.rms,undefined);
+    level(meters[0]!,"b");
+    assert.equal(call.voiceMotion.level?.rms,.5);
     await tick(3000);
     const played=()=>commands.filter(c=>(c as {release?:string})?.release==="b").length;
     assert.equal(played(),0);
@@ -104,7 +160,14 @@ test("live huddle survives STT timeout, serializes retries and recovers native s
     await tick();await tick(7000);
     assert.ok(commands.some(c=>(c as {release?:string})?.release==="stall"&&(c as {failed?:boolean}).failed));
     syncVoice({callMode:"huddle",activeSpeaker:"codex",floorQueue:[],turn:{id:"c",agent:"codex",voiceId:"david",text:"Stop."}});
-    await tick();sample(1);sources[3]!.onended!();
+    await tick();
+    level(meters[0]!,"b");
+    assert.equal(call.voiceMotion.level,undefined);
+    level(meters[2]!,"c");
+    sample(1);sources[3]!.onended!();
+    level(meters[2]!,"c");
+    assert.equal(call.voiceMotion.interrupted,"codex");
+    assert.equal(call.voiceMotion.level,undefined);
     assert.ok(!commands.some(c=>(c as {release?:string})?.release==="c"));
     assert.ok(calling());
     disconnectVoice();await tick(200);

@@ -47,7 +47,7 @@ async function handle(msg){
       state=out.stateN;
       return out.output.data[0];
     },context);
-    if(!msg.warm)self.postMessage({score,audio,ms:performance.now()-start},[audio.buffer]);
+    if(!msg.warm)self.postMessage({score,audio,level:Math.sqrt(audio.reduce((sum,v)=>sum+v*v,0)/audio.length),ms:performance.now()-start},[audio.buffer]);
   }else{
     self.postMessage({id,started:true});
     decoder=new AbortController();

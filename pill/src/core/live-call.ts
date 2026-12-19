@@ -17,7 +17,8 @@ export function playbackVoice(agentId:unknown, voiceId:unknown){
 }
 const spoken=(s:string)=>s.replace(/```[^]*?```|`[^`]+`|(?:https?:\/\/|[A-Za-z]:[\\/]|[./~]+\/|\b\w+[\\/])\S+/g,"")
   .replace(/^[\s>*#•-]+/gm,"").replace(/[*_#`]/g,"").split(/(?<=[.!?])\s+/).slice(0,3).join(" ").trim().slice(0,500);
-const rms=(samples:Float32Array)=>Math.sqrt(samples.reduce((sum,v)=>sum+v*v,0)/samples.length);
+type Level={agent:string;id:string;rms:number;low:number;mid:number;high:number;at:number};
+export const voiceMotion:{level?:Level;thinking?:string;interrupted?:string;until:number}={until:0};
 class Call {
   audio=new AudioContext({sampleRate:16000});
   stream?:MediaStream;
@@ -25,7 +26,7 @@ class Call {
   workers=new Map<string,Worker>();
   playing=new Set<AudioBufferSourceNode>();
   bus=this.audio.createGain();
-  meter=this.audio.createAnalyser();
+  meter?:AudioWorkletNode;
   next=0;
   room?:Room;
   current?:string;
@@ -53,7 +54,7 @@ class Call {
   readonly ended:(message?:string)=>void;
   constructor(mode:Mode,members:string[],invoke:Invoke,send:Call["send"],ended:Call["ended"]){
     this.mode=mode;this.members=members;this.invoke=invoke;this.send=send;this.ended=ended;
-    this.bus.connect(this.meter).connect(this.audio.destination);
+    this.bus.connect(this.audio.destination);
   }
   control(body:Record<string,unknown>){return this.invoke("voice_control",{body});}
   chime(hz:number){
@@ -99,7 +100,7 @@ class Call {
           clearTimeout(this.synthesisTimer);
           if(!m.done)this.synthesisTimer=window.setTimeout(()=>fail("Synthesis stalled"),22000);
         }
-        if(kind==="vad"){this.pendingFrames--;if(!this.muted)this.frame(m.audio,m.score);}
+        if(kind==="vad"){this.pendingFrames--;this.micLevel=m.level;if(!this.muted)this.frame(m.audio,m.score);}
         else if(this.staged?.id===m.id && this.staged){
           if(m.pcm)this.staged.audio.push(m.pcm);
           if(m.done)this.staged.done=true;
@@ -135,11 +136,10 @@ class Call {
     this.ready=true;
     this.audio.createMediaStreamSource(stream).connect(this.tap).connect(this.audio.destination);
     this.chime(260);
-    const levels=new Float32Array(this.meter.fftSize);
     this.meterTimer=window.setInterval(()=>{
-      this.meter.getFloatTimeDomainData(levels);
+      const level=voiceMotion.level;
       const speaker=this.room?.activeSpeaker;
-      const amplitudes=Object.fromEntries(this.members.map(m=>[m,m===speaker?rms(levels):0]));
+      const amplitudes=Object.fromEntries(this.members.map(m=>[m,m===speaker&&level?.agent===m&&performance.now()-level.at<100?level.rms:0]));
       const speakingState=this.playing.size?"speaking":this.speaking&&this.decoding?"transcribing":
         this.speaking?"listening":this.current||this.room?.thinking?"thinking":"listening";
       voiceTelemetry.dispatchEvent(new CustomEvent("frame",{detail:{callMode:this.mode,activeSpeaker:speaker??null,
@@ -186,6 +186,7 @@ class Call {
     if(!room){this.close();return;}
     const turn=room.turn;
     if(this.current && this.current!==turn?.id)this.cut();
+    voiceMotion.thinking=this.speaking?undefined:room.thinking;
     if(this.speaking||!turn)return;
     if(!this.current && turn.id!==this.last){
       this.current=this.last=turn.id;
@@ -221,9 +222,18 @@ class Call {
   }
   release(id:string,rejected=false){
     if(this.current!==id)return;
+    this.stopMeter();
     this.current=this.complete=undefined;
     clearTimeout(this.playbackTimer);
     void this.control({release:id,rejected}).catch(()=>this.close("Voice floor disconnected"));
+  }
+  stopMeter(){
+    if(this.meter){
+      this.meter.port.onmessage=null;
+      this.meter.port.postMessage("stop");
+      this.meter=undefined;
+    }
+    voiceMotion.level=undefined;
   }
   play(pcm:Float32Array){
     const source=this.audio.createBufferSource();
@@ -237,6 +247,17 @@ class Call {
     };
     this.next=Math.max(this.next,this.audio.currentTime+.008);
     source.start(this.next);this.next+=buffer.duration;
+    // Keep visualization off the audible path, even if a worklet fails.
+    try{
+      if(!this.meter){
+        const agent=this.room!.turn!.agent;
+        const meter=this.meter=new AudioWorkletNode(this.audio,"m9r-level",{numberOfOutputs:0,processorOptions:{agent,id}});
+        meter.port.onmessage=({data})=>{
+          if(this.meter===meter&&data.id===id&&data.agent===agent)voiceMotion.level={...data,at:performance.now()};
+        };
+      }
+      source.connect(this.meter);
+    }catch(e){console.warn("Speech meter unavailable",e);}
     clearTimeout(this.playbackTimer);
     this.playbackTimer=window.setTimeout(()=>{
       if(this.current===id&&this.playing.size)this.failAudio(id,"Playback stalled");
@@ -245,7 +266,9 @@ class Call {
   cut(){
     clearTimeout(this.timer);
     clearTimeout(this.playbackTimer);
+    this.stopMeter();
     this.current=this.complete=undefined;
+    voiceMotion.thinking=undefined;
     this.staged=undefined;
     interruptAudio(()=>{
       this.workers.get("tts")?.postMessage({cancel:true});
@@ -256,16 +279,17 @@ class Call {
       this.bus.gain.setValueAtTime(1,t).linearRampToValueAtTime(0,t+ms/1000);
       for(const source of this.playing)source.stop(t+ms/1000);
       this.playing.clear();
-      this.bus=this.audio.createGain();this.bus.connect(this.meter);
+      this.bus=this.audio.createGain();this.bus.connect(this.audio.destination);
       this.next=0;
     });
   }
   frame(audio:Float32Array,score:number){
-    this.micLevel=rms(audio);
     this.frames.push(audio);
     if(score>.6){
       if(!this.speaking){
         this.speaking=true;
+        voiceMotion.interrupted=voiceMotion.level?.agent??this.room?.turn?.agent;
+        voiceMotion.until=performance.now()+150;
         this.cut();
         void this.control({user:true}).catch(()=>this.close("Floor unavailable"));
       }
@@ -315,6 +339,7 @@ class Call {
   }
   close(message?:string){
     if(live!==this)return;
+    voiceMotion.interrupted=undefined;voiceMotion.until=0;
     live=undefined;this.cut();clearInterval(this.meterTimer);clearTimeout(this.synthesisTimer);
     this.tap?.disconnect();
     this.stream?.getTracks().forEach(t=>t.stop());
