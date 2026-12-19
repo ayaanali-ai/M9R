@@ -1037,7 +1037,10 @@ fn read_owner_key() -> Result<String, OwnerPipeCallError> {
 /// executable is used only once if the broker pipe is absent during cold start.
 fn owner_pipe_request(path: &str, body: serde_json::Value) -> Result<String, OwnerPipeCallError> {
     let key = read_owner_key()?;
-    let mutex = OWNER_PIPE_SESSION.get_or_init(|| Mutex::new(None));
+    // A token request must never hold up pause, barge-in or other owner commands.
+    let temporary = Mutex::new(None);
+    let mutex = if path == "/web/ui/voice" && body.get("voiceToken").is_some() { &temporary }
+        else { OWNER_PIPE_SESSION.get_or_init(|| Mutex::new(None)) };
     let mut guard = mutex.lock().map_err(|_| OwnerPipeCallError::Request("owner broker connection lock was poisoned".into()))?;
     if guard.is_none() {
         let pipe = std::fs::OpenOptions::new().read(true).write(true).open(owner_pipe_path())
@@ -1202,10 +1205,10 @@ async fn voice_transcribe(window: tauri::WebviewWindow, request: tauri::ipc::Req
 }
 
 #[tauri::command]
-async fn voice_control(window: tauri::WebviewWindow, body: serde_json::Value) -> Result<(), String> {
+async fn voice_control(window: tauri::WebviewWindow, body: serde_json::Value) -> Result<String, String> {
     if window.label() != PILL { return Err("Pill only".into()); }
     tauri::async_runtime::spawn_blocking(move || {
-        owner_pipe_request("/web/ui/voice", body).map(|_| ()).map_err(|e| match e {
+        owner_pipe_request("/web/ui/voice", body).map_err(|e| match e {
             OwnerPipeCallError::Unavailable(message) | OwnerPipeCallError::Request(message) => message,
         })
     }).await.map_err(|e| e.to_string())?

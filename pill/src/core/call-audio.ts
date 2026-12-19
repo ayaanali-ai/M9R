@@ -12,7 +12,7 @@ export function configureLocalVoice(env: {
 
 export function interruptAudio(cancel:()=>void,flush:(ms:number)=>void){
   cancel();
-  flush(40);
+  flush(25);
 }
 export function endDelay(text:string){
   if(/\b(and|or|but|uh|um|wait|because|then|so|to)[\s.,!?…]*$/i.test(text))return 800;

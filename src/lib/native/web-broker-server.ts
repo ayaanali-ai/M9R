@@ -193,6 +193,7 @@ export interface WebBrokerServerOptions {
   };
   /** The broker-owned desktop pill bridge (web-ui-bridge.ts). */
   ui?: WebUiBridge;
+  eleven?: ReturnType<typeof import("./eleven-voice").elevenVoice>;
   /** Native pill actions executed in the resident owner process, never through an engine subprocess. */
   pillActions?: {
     dismiss(taskId: string): Promise<string> | string;
@@ -693,7 +694,11 @@ export async function startWebBroker(options: WebBrokerServerOptions): Promise<{
       const body = request.body as Record<string, unknown>;
       const keys = Object.keys(body);
       let message: unknown;
-      if (request.path === "/web/ui/voice") return options.ui.voice(body) ? ownerReply(true,{result:"ok"}) : ownerReply(false,{error:"Invalid or stale voice request"});
+      if (request.path === "/web/ui/voice") {
+        if(keys.length===1 && body.voiceToken && options.eleven && options.ui.snapshot().voice)
+          return ownerReply(true,{result:await options.eleven.token(body.voiceToken)});
+        return options.ui.voice(body) ? ownerReply(true,{result:body.mode && body.mode!=="off" ? options.eleven?.config??"ok":"ok"}) : ownerReply(false,{error:"Invalid or stale voice request"});
+      }
       if (request.path === "/web/ui/spatial-cursor") {
         const {id,x,y,start,bounds} = body;
         const owner = typeof id === "string" && options.ui.spatialOwner(id);

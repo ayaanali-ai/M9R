@@ -7,6 +7,7 @@
  * point. Browser automation goes through the native desktop/UIA route
  * (nativeDesktopRoute) against the owner's own signed-in window.
  */
+import { elevenVoice } from "../src/lib/native/eleven-voice";
 import { readFile } from "node:fs/promises";
 import { createBrokerHealthSampler } from "@/lib/native/broker-runtime-health";
 import { createOverlayHangCapture } from "@/lib/native/overlay-hang-capture";
@@ -63,6 +64,7 @@ async function main(): Promise<void> {
   const runtimeIdentity = readRuntimeBuildIdentity(process.execPath);
   const verifiedRuntimeBuildId = runtimeIdentity.status === "verified" ? runtimeIdentity.buildId : undefined;
   const runtimeBuildFingerprint = verifiedRuntimeBuildId;
+  const eleven = elevenVoice(process.env);
   const workflowSynthesis = createOwnerWorkflowSynthesis(process.env.M9R_TEAM_SYNTHESIS_OPENAI_KEY, process.env.M9R_TEAM_SYNTHESIS_MODEL);
   delete process.env.M9R_TEAM_SYNTHESIS_OPENAI_KEY;
   const managedEnvironment: Record<string, string | undefined> = { ...process.env };
@@ -242,7 +244,7 @@ async function main(): Promise<void> {
     // The pill's explicit Undo click confirms the already-previewed operation.
     confirm: async () => true,
   });
-  const broker = await startWebBroker({ ownerKey:loadOrCreateBrokerKey(ownerKeyPath(root)), presentationRoom:(h,s)=>sessionOwner.current?.presentationRoom(h,s), canPresent:(h,s)=>sessionOwner.current?.canPresent(h,s)??false, board:()=>({...eyes.foreground.board(ui.currentAnnotations()),roles:ui.roles()}), eyes:taskStages.eyes, key, port, renderRoot: join(root, "renders"), taskStages, nativeDesktopRoute: true, agentMcpStore: store, mutationFence, multiplayerRuntime: multiplayer,
+  const broker = await startWebBroker({ eleven, ownerKey:loadOrCreateBrokerKey(ownerKeyPath(root)), presentationRoom:(h,s)=>sessionOwner.current?.presentationRoom(h,s), canPresent:(h,s)=>sessionOwner.current?.canPresent(h,s)??false, board:()=>({...eyes.foreground.board(ui.currentAnnotations()),roles:ui.roles()}), eyes:taskStages.eyes, key, port, renderRoot: join(root, "renders"), taskStages, nativeDesktopRoute: true, agentMcpStore: store, mutationFence, multiplayerRuntime: multiplayer,
     onAgentTaskCreated: (token, taskId) => { void taskStages.primeCursor(token, taskId); },
     deliverOwnerTask: (taskId) => sessionOwner.current
       ? sessionOwner.current.deliverOwnerTask(taskId)

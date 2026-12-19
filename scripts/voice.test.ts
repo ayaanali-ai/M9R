@@ -47,7 +47,7 @@ test("Notch expressions follow playback, silence, barge-in and the pending speak
 test("Silero frame and barge-in cancel before bounded fade",async()=>{
  const events:string[]=[];
  const score=await vadFrame(new Float32Array(512),async input=>{assert.equal(input.length,576);return .94;},new Float32Array(64));
- if(score>.6)interruptAudio(()=>events.push("cancel"),ms=>{assert.ok(ms>=30&&ms<=50);events.push("flush");});
+ if(score>.6)interruptAudio(()=>events.push("cancel"),ms=>{assert.equal(ms,25);events.push("flush");});
  assert.deepEqual(events,["cancel","flush"]);
 });
 test("semantic endpoint holds incomplete speech",()=>{
@@ -74,6 +74,16 @@ test("Kokoro 1.2 finalized strings flush the last clause and complete",async()=>
     assert.equal(chunks,count);
   }
 });
+
+  const sockets:Socket[]=[];
+  class Socket{
+    sent:Record<string,unknown>[]=[];closed=false;readyState=1;
+    onopen?:()=>void;onmessage?:(event:{data:string})=>void;onclose?:()=>void;
+    readonly url:string; constructor(url:string){this.url=url;sockets.push(this);queueMicrotask(()=>this.onopen?.());}
+    send(body:string){this.sent.push(JSON.parse(body));}
+    emit(data:unknown){this.onmessage?.({data:JSON.stringify(data)});}
+    close(){this.closed=true;this.onclose?.();}
+  }
 
 test("live huddle survives STT timeout, serializes retries and recovers native speech and releases only after actual playback",async t=>{
   t.mock.timers.enable({apis:["setTimeout","setInterval"]});
@@ -178,6 +188,32 @@ test("live huddle survives STT timeout, serializes retries and recovers native s
     assert.equal(workers.length,4,"stalled Kokoro worker must be replaced");
     assert.ok(commands.some(c=>(c as {release?:string})?.release==="stuck"));
     assert.ok(calling());
+    disconnectVoice();await tick(200);
+    workers.length=0;const sent:string[]=[], local:string[]=[];
+    saved.set("WebSocket",Object.getOwnPropertyDescriptor(globalThis,"WebSocket"));
+    Object.defineProperty(globalThis,"WebSocket",{configurable:true,value:Socket});
+    startCall("solo",["claude"],async(name,args)=>{
+      const body=args?.body as Record<string,unknown>;
+      if(body?.mode==="solo")return JSON.stringify({voices:{claude:"testVoice"}});
+      if(body?.voiceToken)return "fake";
+      if(name==="voice_transcribe")return "Local.";
+      if(name==="voice_synthesize"){local.push(String(args?.text));return new Int16Array([999]).buffer;}
+    },async text=>{sent.push(text);},()=>{});
+    const turn=(id:string)=>syncVoice({callMode:"solo",activeSpeaker:"claude",floorQueue:[],turn:{id,agent:"claude",voiceId:"zira",text:"Fallback."}});
+    await tick();turn("paid");await tick();
+    const ws=sockets.at(-1)!;
+    ws.emit({audio:"AEA="});assert.equal(meters.length,4);
+    sample(1);assert.ok(ws.closed);await tick();
+    const mic=sockets.at(-1)!;
+    assert.equal(mic.sent[0]?.message_type,"input_audio_chunk");
+    for(let i=0;i<13;i++)sample(0);
+    mic.emit({message_type:"committed_transcript",text:"Hello."});
+    await tick();await tick();assert.deepEqual(sent,["Hello."]);
+    turn("fallback");await tick();sockets.at(-1)!.close();await tick();
+    assert.ok(local.includes("Fallback."));
+    sample(1);await tick();sockets.at(-1)!.emit({message_type:"quota_exceeded"});
+    for(let i=0;i<13;i++)sample(0);
+    await tick();await tick();assert.deepEqual(sent,["Hello.","Local."]);
   }finally{
     disconnectVoice();await tick(200);
     voiceTelemetry.removeEventListener("frame",observe);
@@ -399,4 +435,56 @@ test("a failed result before its delivery receipt clears the requested speaker",
     await new Promise(resolve=>setImmediate(resolve));
     assert.equal(d.ui.snapshot().voice?.thinking,undefined);
   }finally{d.ui.close();}
+});
+
+test("ElevenLabs is disabled in automated runs even with credentials",async()=>{
+  const {elevenVoice}=await import("../src/lib/native/eleven-voice.ts");
+  const env={NODE_ENV:"test" as const,ELEVENLABS_API_KEY:"fake",M9R_VOICE_CLAUDE:"fake"};
+  assert.equal(elevenVoice(env),undefined);
+  assert.equal("ELEVENLABS_API_KEY" in env,false);
+});
+
+test("typed Notch commands route through the floor and queue an audible turn",()=>{
+  const d=director("Codex, hello");
+  try{assert.deepEqual(d.calls,["codex"]);assert.equal(d.finish("Hey!")?.voiceId,"david");}
+  finally{d.ui.close();}
+});
+
+test("Flash streams PCM before final, ignores late chunks on barge-in and Scribe commits live mic frames",async()=>{
+  const {flash,scribe}=await import("../pill/src/core/eleven.ts");
+  sockets.length=0;
+  const tick=()=>new Promise(resolve=>setImmediate(resolve));
+  const saved=Object.getOwnPropertyDescriptor(globalThis,"WebSocket")!;
+  Object.defineProperty(globalThis,"WebSocket",{configurable:true,value:Socket});
+  try{
+    const pcm:number[]=[];
+    const token=async()=>"fake";
+    const abort=new AbortController();
+    const playing=flash(token,"testVoice","Hello.",abort.signal,b=>pcm.push(...b));
+    await tick();
+    const a=sockets[0]!;
+    assert.match(a.url,/testVoice\/stream-input\?model_id=eleven_flash_v2_5&output_format=pcm_24000/);
+    assert.equal(a.sent[1]?.text,"Hello. ");
+    a.emit({audio:"AEA="});
+    assert.deepEqual(pcm,[.5]);
+    abort.abort();assert.ok(a.closed);a.emit({audio:"AEA="});await playing;
+    assert.deepEqual(pcm,[.5]);
+    const mic=scribe(token);
+    mic.push(new Float32Array(512).fill(.25));
+    await tick();
+    const s=sockets[1]!;
+    assert.match(s.url,/scribe_v2_realtime/);
+    assert.equal(s.sent[0]?.message_type,"input_audio_chunk");
+    assert.equal(Buffer.from(String(s.sent[0]?.audio_base_64),"base64").readInt16LE(),8191);
+    s.emit({message_type:"partial_transcript",text:"wrong"});
+    const final=mic.finish();
+    assert.equal(s.sent.at(-1)?.commit,true);
+    s.emit({message_type:"committed_transcript",text:"Codex"});
+    assert.equal(await final,"Codex");assert.ok(s.closed);
+    const fail=scribe(token);await tick();sockets[2]!.emit({message_type:"quota_exceeded"});
+    assert.equal(await fail.finish(),undefined);
+    const bad=flash(token,"voice","Hi",new AbortController().signal,()=>assert.fail());
+    await tick();sockets[3]!.emit({error:"rate_limit"});
+    assert.equal(await bad,false);
+  }finally{Object.defineProperty(globalThis,"WebSocket",saved);}
 });
