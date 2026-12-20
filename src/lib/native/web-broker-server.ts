@@ -697,7 +697,8 @@ export async function startWebBroker(options: WebBrokerServerOptions): Promise<{
       if (request.path === "/web/ui/voice") {
         if(keys.length===1 && body.voiceToken && options.eleven && options.ui.snapshot().voice)
           return ownerReply(true,{result:await options.eleven.token(body.voiceToken)});
-        return options.ui.voice(body) ? ownerReply(true,{result:body.mode && body.mode!=="off" ? options.eleven?.config??"ok":"ok"}) : ownerReply(false,{error:"Invalid or stale voice request"});
+        const accepted=options.ui.voice(body);
+        return accepted ? ownerReply(true,{result:accepted==="handled"?"handled":body.mode && body.mode!=="off" ? (await options.eleven?.config())??"ok":"ok"}) : ownerReply(false,{error:"Invalid or stale voice request"});
       }
       if (request.path === "/web/ui/spatial-cursor") {
         const {id,x,y,start,bounds} = body;

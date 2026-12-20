@@ -212,7 +212,10 @@ test("live huddle survives STT timeout, serializes retries and recovers native s
     turn("typed");await tick();
     const typed=sockets.at(-1)!;typed.emit({audio:"AEA="});
     call.preemptTyped();assert.ok(typed.closed);assert.equal(call.voiceMotion.level,undefined);
+    let warned="";
+    voiceTelemetry.addEventListener("fallback",event=>{warned=(event as CustomEvent).detail;},{once:true});
     turn("fallback");await tick();sockets.at(-1)!.close();await tick();
+    assert.equal(warned,"claude");
     assert.ok(local.includes("Fallback."));
     sample(1);await tick();sockets.at(-1)!.emit({message_type:"quota_exceeded"});
     for(let i=0;i<13;i++)sample(0);
@@ -494,6 +497,38 @@ test("Flash streams PCM before final, ignores late chunks on barge-in and Scribe
     await tick();sockets[3]!.emit({error:"rate_limit"});
     assert.equal(await bad,false);
   }finally{Object.defineProperty(globalThis,"WebSocket",saved);}
+});
+
+test("T1100 desktop work survives ambient voice and still accepts typed preemption",async()=>{
+  const d=director("Claude, open YouTube");
+  try{
+    await new Promise(r=>setImmediate(r));
+    d.ui.stageProgress("T1",true);
+    d.ui.voice({user:true});d.ui.voice({user:false});
+    assert.deepEqual(d.canceled,[]);
+    assert.equal(d.ui.snapshot().voice?.thinking,"claude");
+    d.ui.handleExtensionMessage({type:"ui-command",text:"Claude, change topic",context:{}});
+    assert.deepEqual(d.canceled,["T1"]);
+  }finally{d.ui.close();}
+});
+
+test("T1100 only explicit committed stop cancels desktop work",async()=>{
+  const d=director("Claude, open YouTube");
+  try{
+    await new Promise(r=>setImmediate(r));
+    d.ui.stageProgress("T1",true);
+    for(const transcript of ["background noise","Stop."]){
+      d.ui.voice({user:true});
+      assert.equal(d.ui.voice({user:false,transcript}),"handled");
+      assert.deepEqual(d.canceled,transcript==="Stop."?["T1"]:[]);
+    }
+  }finally{d.ui.close();}
+});
+
+test("ElevenLabs resolves three distinct account voices and honors explicit picks",async()=>{
+  const {resolveVoices}=await import("../src/lib/native/eleven-voice.ts");
+  const list=["a","b","c"].map(voice_id=>({voice_id}));
+  assert.deepEqual(resolveVoices(list,{claude:"bad",codex:"a",opencode:"a"}),{claude:"b",codex:"a",opencode:"c"});
 });
 
 test("voice generation follows matching tool progress and still expires after real inactivity",async t=>{

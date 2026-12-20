@@ -1,3 +1,4 @@
+import { matchesSubmission, searchEditor } from "./editor-readback";
 import { uniqueControl } from "./live-foreground";
 import { spatialRoute } from "./spatial-route";
 import { createHash, randomUUID } from "node:crypto";
@@ -261,6 +262,7 @@ interface TargetRecord {
   fingerprintCompleteness: FingerprintCompleteness;
   issuingCallId?: string;
   /** The field the previous action edited; an Enter meant for it must not land in another input. */
+  searchRecovery?:{enter:boolean};
   lastEdited?: DesktopControl;
 }
 
@@ -2414,7 +2416,12 @@ export function registerComputerUseTools(server: McpServer, deps: ComputerUseMcp
         "Repeated post-dispatch effect failures exhausted this task attempt's safety retry budget.",
         "refresh-target", "Verify a concrete current-state postcondition before taking another action.");
     }
-    if (pendingActionReview.has(actionReviewKey) && action.kind !== "observe" && !(reviewedRevision && reviewedRevision===record.target.revision && reviewedRevision===pendingActionReview.get(actionReviewKey))) {
+    const recovery=record.searchRecovery;
+    const followUp=recovery && pendingActionReview.get(actionReviewKey)===record.target.revision &&
+      (action.kind==="scroll" || (action.kind==="click" && action.button==="left" && action.count===1 && action.locator.kind==="element")
+        || (action.kind==="key" && !action.modifiers?.length && !action.targetPopup &&
+          (action.key==="Escape" || (action.key==="Enter" && recovery.enter))));
+    if (pendingActionReview.has(actionReviewKey) && !followUp && action.kind !== "observe" && !(reviewedRevision && reviewedRevision===record.target.revision && reviewedRevision===pendingActionReview.get(actionReviewKey))) {
       return refusal(action, action.targetId, "post-action-review-required",
         "The prior input was dispatched but has not been explicitly reviewed. Observe this target and verify its current state before sending another action.",
         "refresh-target", "No input was sent. Call m9r_computer_observe for this target, inspect the fresh evidence, and then plan one new action.");
@@ -2744,8 +2751,18 @@ export function registerComputerUseTools(server: McpServer, deps: ComputerUseMcp
       const postActionReviewRequired = dispatchStatus !== "not-dispatched" && requiresActionReview
         && !actionReviewSatisfied;
       const ordinaryDispatchRefused = dispatchStatus === "not-dispatched" && requiresActionReview;
-      const inlineReview = postActionReviewRequired && dispatchStatus==="dispatched" && response.ok && !approvalGated && (!action.postcondition || (!isEffectPostcondition(action.postcondition) && postconditionStatus==="verified")) && !stateVerificationMismatch && updated && refreshedContext?.kind==="desktop" && refreshedContext.windowRef===desktopContext.windowRef && updated.observation.controls;
-      if (postActionReviewRequired) pendingActionReview.set(actionReviewKey,inlineReview ? updated?.record.target.revision : undefined);
+      const freshReview = postActionReviewRequired && dispatchStatus==="dispatched" && response.ok && !approvalGated && (!action.postcondition || (!isEffectPostcondition(action.postcondition) && postconditionStatus==="verified")) && !stateVerificationMismatch && updated && refreshedContext?.kind==="desktop" && refreshedContext.windowRef===desktopContext.windowRef;
+      const inlineReview=freshReview && updated?.observation.controls;
+      if(freshReview && updated && action.kind==="text_then_enter" && action.locator?.kind==="element"
+          && batchOutcomeRecord?.status==="partial" && batchOutcomeRecord.completedSteps===1 && batchOutcomeRecord.stoppedAt==="enter"){
+        const field=desktopContext.controls.get(action.locator.ref);
+        if(field && searchEditor(field)){
+          const current=uniqueControl(refreshedControls,field.stableIdentity,c=>c.stableIdentity);
+          updated.record.searchRecovery={enter:Boolean(current?.focused && current.enabled!==false && !current.valueRedacted &&
+            matchesSubmission(current.value,action.text,true,field.value))};
+        }
+      }
+      if (postActionReviewRequired) pendingActionReview.set(actionReviewKey,inlineReview || updated?.record.searchRecovery ? updated?.record.target.revision : undefined);
       else if (dispatchStatus === "dispatched" && actionReviewSatisfied) pendingActionReview.delete(actionReviewKey);
       const postconditionFailed = (isEffectPostcondition(action.postcondition) && effectPostconditionStatus === "mismatch")
         || stateVerificationMismatch;

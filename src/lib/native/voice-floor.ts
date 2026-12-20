@@ -3,7 +3,7 @@ import { spoken, voiceFor } from "./voice-identity";
 type Turn={id:string;agent:string;text:string};
 type Queued=Turn & {voiceId:NonNullable<ReturnType<typeof voiceFor>>;taskId?:string};
 const maxTurns=1+4; // owner reply, then at most four passes
-type Pending={agent:string;stages?:number;taskId?:string;earlyFailure?:string;canceled?:boolean};
+type Pending={agent:string;work?:boolean;stages?:number;taskId?:string;earlyFailure?:string;canceled?:boolean};
 type Handoff=(agent:string,text:string)=>Promise<string|undefined>;
 
 // Only consume a leading roster. Mentions inside the question are context.
@@ -116,10 +116,10 @@ export function createVoiceFloor(changed:()=>void, cancel:(agent:string,id:strin
     if(!queue.length)clearTimeout(timer);
     changed();
   }
-  function wake(agent:string,text:string){
+  function wake(agent:string,text:string,work=false){
     if(!send||count>=maxTurns)return;
     count++;
-    const job:Pending={agent};
+    const job:Pending={agent,work};
     pending=job;
     if(!queue.length)watch();
     void send(agent,text).then(id=>{
@@ -150,6 +150,10 @@ export function createVoiceFloor(changed:()=>void, cancel:(agent:string,id:strin
       mode=body.mode;queue.length=0;seen.clear();user=muted=false;
       log("call_start",{callMode:mode,party:members});
     }else if(mode==="off")return false;
+    else if(typeof body.localFallback==="string" && members.includes(body.localFallback)){
+      log("tts_fallback",{agentId:body.localFallback,reason:"ElevenLabs unavailable, using local voice"});
+      return true;
+    }
     else if(body.stt && typeof body.stt==="object"){
       const {audioMs,elapsedMs,error}=body.stt as Record<string,unknown>;
       if(!Number.isFinite(audioMs)||!Number.isFinite(elapsedMs))return false;
@@ -163,7 +167,8 @@ export function createVoiceFloor(changed:()=>void, cancel:(agent:string,id:strin
       user=body.user;
       if(user && (queue.length||pending)){
         log("barge_in",{agentId:queue[0]?.agent??pending?.agent});
-        interrupt("barge_in");
+        if(!pending?.work)interrupt("barge_in");
+        else if(queue.length){queue.length=0;requested=[];watch();}
       }
     }else if(typeof body.release==="string" && queue[0]?.id===body.release){
       if(body.rejected===true)log("identity_rejected",{id:queue[0].id,agentId:queue[0].agent,reason:"playback_mismatch"});
@@ -174,9 +179,12 @@ export function createVoiceFloor(changed:()=>void, cancel:(agent:string,id:strin
   }
   return {
     command,
+    working:()=>pending?.work ? pending.agent : undefined,
+    stopWork(){if(pending?.work){interrupt("explicit_stop");changed();}},
     awaiting:(agent:string)=>pending?.agent===agent,
     progress(taskId:string,running?:boolean){
       if(!pending||pending.taskId!==taskId)return;
+      if(running===true)pending.work=true;
       if(running!==undefined)pending.stages=Math.max(0,(pending.stages??0)+(running?1:-1));
       if(!queue.length)watch();
     },
@@ -191,13 +199,13 @@ export function createVoiceFloor(changed:()=>void, cancel:(agent:string,id:strin
       const discussion=["talk","discuss","debate","play"].includes(rest.split(" ")[0]!)||rest==="let's play";
       return {active, addressed:named.length>0,discussion};
     },
-    start({active,addressed,discussion}:{active:string[];addressed:boolean;discussion:boolean},text:string,deliver:Handoff){
+    start({active,addressed,discussion}:{active:string[];addressed:boolean;discussion:boolean},text:string,deliver:Handoff,work=false){
       interrupt();user=false;party=active;send=deliver;
       limit=discussion?maxTurns:addressed?active.length:2;
       // Membership permits a handoff. Only the user's named recipients are owed a reply.
       requested=addressed?active.slice(1):[];
       log("director_route",{nextSpeaker:active[0],party,reason:"user_selection"});
-      wake(active[0]!,text);changed();
+      wake(active[0]!,text,work);changed();
     },
     reject,
     withdraw(agent?:string,taskId?:string){
@@ -210,7 +218,7 @@ export function createVoiceFloor(changed:()=>void, cancel:(agent:string,id:strin
       if(mode==="off")return;
       const voiceId=voiceFor(turn.agent);
       if(!voiceId){log("identity_rejected",{id:turn.id,agentId:turn.agent,reason:"unknown_voice"});return;}
-      if(user||!members.includes(turn.agent)||seen.has(run)||queue.length>=2)return;
+      if(!members.includes(turn.agent)||seen.has(run)||queue.length>=2)return;
       if(!party||pending?.agent!==turn.agent||(taskId&&pending.taskId&&taskId!==pending.taskId))return;
       taskId??=pending?.taskId;
       pending=undefined;
@@ -240,7 +248,7 @@ export function createVoiceFloor(changed:()=>void, cancel:(agent:string,id:strin
     snapshot(){
       if(mode==="off")return;
       return {callMode:mode,activeSpeaker:user?"you":queue[0]?.agent??null,thinking:pending?.agent,
-        upcoming:queue[1]&&{...queue[1]},floorQueue:queue.slice(1).map(t=>t.agent),turn:queue[0]&&{...queue[0]},muted,members:[...members]};
+        upcoming:!user&&queue[1]?{...queue[1]}:undefined,floorQueue:queue.slice(1).map(t=>t.agent),turn:!user&&queue[0]?{...queue[0]}:undefined,muted,members:[...members]};
     },
     prompt(text:string,agent:string|string[]){
       const shared=Array.isArray(agent);

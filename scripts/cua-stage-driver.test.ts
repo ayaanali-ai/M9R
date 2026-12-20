@@ -3559,6 +3559,12 @@ test("silent editor SetValue falls through to one approved sendText and requires
   assert.equal(proof.outcome.status,"unverified");
 }));
 
+test("T1101 browser autocomplete accepts query extensions but rejects unrelated edits",async()=>{
+  const {confirmSubmission}=await import("../src/lib/native/editor-readback.ts");
+  for(const [value,ok] of [["Hello world",true],["unrelated",false],["hello.evil",false]] as const)
+    assert.equal(await confirmSubmission("hello","",async()=>({read:true,focused:true,value}),async()=>assert.fail(),true),ok);
+});
+
 test("enterElement confirms delayed exact readback and retries only a focused silent write",async()=>withRoot(async root=>{
   await registerStage(root);
   for(const [value,retries,enters] of [["hello",0,1],["",1,0],["other",0,0]] as const){

@@ -33,6 +33,8 @@ export function callControls(bar:HTMLElement,onHeightChange:()=>void,selected:()
        state==="thinking"?"Thinking":retry?"Please repeat":mute.textContent==="Unmute"?"Muted":"Listening";
      if(status.textContent!==label)status.textContent=label;
    };
+   const warn=(e:Event)=>notice("ElevenLabs unavailable for "+(e as CustomEvent).detail+" · Using local voice",true);
+   voiceTelemetry.addEventListener("fallback",warn);
    voiceTelemetry.addEventListener("frame",update);
    const cast=callCharacters(members,voiceMotion);
    const panel=h("div",{class:"voice-bar call-panel"},cast.canvas,status,mute,button("End",disconnectVoice));
@@ -40,6 +42,7 @@ export function callControls(bar:HTMLElement,onHeightChange:()=>void,selected:()
    bar.before(panel);
    onHeightChange();
    startCall(group?"huddle":"solo",members,invoke,send,error=>{
+     voiceTelemetry.removeEventListener("fallback",warn);
      voiceTelemetry.removeEventListener("frame",update);
      cast.stop();panel.remove();reset();onHeightChange();
      if(error){notice(error,true);return;}

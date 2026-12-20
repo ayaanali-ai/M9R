@@ -1172,7 +1172,7 @@ export function createWebUiBridge(options: { activeWindow?:()=>string|undefined;
         }catch{system("Voice handoff failed.",handle);}
         seenCommandIds.delete(id);
         throw Error("Voice handoff failed");
-      });
+      },intent!=="conversation");
       return;
     }
     const execution = intent === "work" && targets.length > 1 ? ownerWorkflowExecution(message.text, targets) : undefined;
@@ -1295,7 +1295,18 @@ export function createWebUiBridge(options: { activeWindow?:()=>string|undefined;
     handleExtensionMessage,
     /** Every agent handle configured in this room, for m9r_agents (a plain web-* endpoint lookup finds nobody). */
     stageProgress:floor.progress,
-    voice: (body:Record<string,unknown>)=>floor.command(body,sessions?.handles()??[]),
+    voice: (body:Record<string,unknown>)=>{
+      if(!floor.command(body,sessions?.handles()??[]))return false;
+      const agent=floor.working();
+      if(body.user===false && agent && typeof body.transcript==="string" && body.transcript.trim()){
+        const text=body.transcript.trim();
+        if(!/^(?:please )?(?:stop|cancel)(?: (?:the |this |current )?task)?[.!]?$/i.test(text)){
+          system("Desktop work continues. Say stop to cancel or type a new instruction.",agent);
+        }else floor.stopWork();
+        return "handled" as const;
+      }
+      return true;
+    },
     roster: (): string[] => sessions?.handles() ?? [],
     /** The socket that subscribed went away. */
     unsubscribe(reply?: (message: UiState) => boolean) {

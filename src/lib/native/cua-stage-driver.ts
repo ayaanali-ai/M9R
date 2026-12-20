@@ -1,4 +1,4 @@
-import { editorReadback, unchangedEditor, confirmSubmission } from "./editor-readback";
+import { editorReadback, unchangedEditor, confirmSubmission, searchEditor } from "./editor-readback";
 import { followCaret, typingDelay } from "./caret-presentation";
 import { freeSpawnSlot, readNotchEdge, spawnPoint, type CursorEmergence } from "./cursor-notch-spawn";
 import { createCappedLogStream } from "./capped-log";
@@ -4530,7 +4530,7 @@ async function driverInputAction(name: string, args: Record<string, unknown>, fa
               if (options.signal?.aborted) return;
               await manager.sendKeyCombo(pid, windowId.toString(), ["CTRL", "A"]);
               if (!options.signal?.aborted) await manager.sendText(pid, windowId.toString(), text, delay);
-            }));
+            }, Boolean(("browserAddress" in selected.element && selected.element.browserAddress) || (deps.isBrowserWindow?.(name,pid,windowId.toString()) && searchEditor(field)))));
           if (!confirmed) {
             enterStopped = set.valueConfirmed !== true ? "The field did not confirm the exact text, so Enter was not sent."
               : "The text is in the field, but keyboard focus could not be confirmed there, so Enter was not sent.";

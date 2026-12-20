@@ -176,6 +176,10 @@ class Call {
       console.warn("[voice-director] Flash unavailable, using local speech");
       if(this.playing.size)this.flush(25);
     }
+    if(this.voices && this.current===id){
+      void this.control({localFallback:seat.agent}).catch(e=>console.warn("[voice-director]",e));
+      voiceTelemetry.dispatchEvent(new CustomEvent("fallback",{detail:seat.agent}));
+    }
     if(voice==="bm_george"){
       this.workers.get("tts")!.postMessage({id,text,voice});
       return;
@@ -358,8 +362,8 @@ class Call {
   finishSpeech(text:string){
     this.recognition?.close();this.recognition=undefined;
     this.timer=undefined;this.frames=[];this.speaking=false;this.quiet=0;
-    void this.control({user:false}).then(async()=>{
-      if(text && live===this && !this.muted)await this.send(text,this.members);
+    void this.control({user:false,transcript:live===this && !this.muted?text:""}).then(async result=>{
+      if(result!=="handled" && text && live===this && !this.muted)await this.send(text,this.members);
     }).catch(()=>this.close("Could not deliver speech"));
   }
   mute(){
