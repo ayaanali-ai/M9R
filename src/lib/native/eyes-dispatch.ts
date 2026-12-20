@@ -1,8 +1,9 @@
+import { stageClickNeedsApproval } from "./task-stage-actions";
 import { desktopWindowMutationTarget, type MultiplayerDispatchFence } from "./multiplayer-dispatch-fence";
 import type { MultiplayerRuntime } from "./multiplayer-runtime";
 import type { StageApprovalRequest } from "./web-broker-core";
 import type { EyesHost } from "./eyes-host";
-import { worldSchema,reflexSchema } from "./eyes";
+import { worldSchema,reflexSchema,type Reflex } from "./eyes";
 import type { Task } from "./inbox-core";
 
 type Identity={handle:string;provider:string;sessionId:string};
@@ -10,6 +11,8 @@ type Window={pid:number;windowId:string;processGeneration:string;stageName:strin
 export function eyesDispatch(deps:{
  host:EyesHost; fence:MultiplayerDispatchFence; beginWrite:MultiplayerRuntime["beginWindowWrite"];
  authorize:(token:string,id:string)=>{identity:Identity;task:Task};
+ prepare?:(token:string,id:string,v:Reflex)=>Promise<string>;
+ cursor?:(identity:Identity,x:number,y:number)=>Promise<unknown>;
  attachment:(app:string,identity:Identity)=>Window|undefined;
  revision:(window:Window,surface:string)=>[number|undefined,number|undefined];
  approve:(approval:StageApprovalRequest)=>Promise<boolean>;
@@ -31,9 +34,11 @@ export function eyesDispatch(deps:{
     return {ok:true,...result};
   }
   const start="action" in v;
-  const session=start?undefined:host.session(task);
+  const once=!start && !!(v.appId || v.appWindowHandle);
+  const session=start||once?undefined:host.session(task);
   if(session && session.owner!==id)throw Error("Only the originating task may send window input");
-  const app=start?v.appWindowHandle:session!.app;
+  const app=start?v.appWindowHandle:once?await deps.prepare?.(token,id,v):session!.app;
+  deps.authorize(token,id);
   const window=app ? deps.attachment(app,identity) : undefined;
   if(!window || (session && session.target!==window))throw Error("Attach and observe the exact application first");
   if(!app)throw Error('Missing app handle');
@@ -50,9 +55,10 @@ export function eyesDispatch(deps:{
     });
   }
   const steps=resolveSteps();
-  const step=start?"Share live window changes and UI controls with this task’s agents":"Send targeted input "+JSON.stringify({...v,steps},(k,x)=>k==="text" ? "[text length "+x.length+"]" : x);
+  const step=start?"Share live window changes and UI controls with this task’s agents":(once?"Observe and send targeted input ":"Send targeted input ")+JSON.stringify({...v,steps},(k,x)=>k==="text" ? "[text length "+x.length+"]" : x);
+  const money=!start && v.steps.some(s=>"click" in s && !Array.isArray(s.click) && stageClickNeedsApproval(s.click).hold);
   if(!await deps.approve({taskId:id,agent:identity.handle,provider:identity.provider,sessionId:identity.sessionId,
-    action:start?"capture":"input",risk:"desktop",targetLabel:"Window "+window.windowId+" PID "+window.pid,step,timeoutMs:40000}))
+    action:start?"capture":"input",risk:money?"money":"desktop",targetLabel:"Window "+window.windowId+" PID "+window.pid,step,timeoutMs:40000}))
     throw Error("Owner did not approve");
   const recheck=()=>{
     deps.authorize(token,id);
@@ -66,9 +72,9 @@ export function eyesDispatch(deps:{
     if(!ready.ok)return ready;
     return {ok:true,...await live.world.read()};
   }
-  return deps.queue(target.surfaceId,async()=>{
+  return deps.queue(window.stageName,async()=>{
     recheck();
-    if(host.session(task)!==session)throw Error("Observation ended");
+    if(!once && host.session(task)!==session)throw Error("Observation ended");
     const writer=deps.beginWrite(identity,id,target.surfaceId);
     if(!writer.ok)throw Error(writer.error);
     try{
@@ -79,12 +85,21 @@ export function eyesDispatch(deps:{
       const tx=begun.transaction;
       try{
         recheck();
-        const reply=await session!.submit({...v,steps},id);
+        const live=session??host.start(task,window,app,true);
+        let reply;
+        try {
+          if(once){
+            const ready=await live.started;
+            if(!ready.ok)throw Error(String(ready.error));
+            recheck();
+          }
+          reply=await live.submit({...v,steps},id,(x,y)=>{void deps.cursor?.(identity,x,y).catch(()=>undefined);});
+        } finally {if(once)live.stop();}
         if(reply.ok){
           const receipt=await tx.commit({status:"applied"});
           if(receipt.status!=="committed")return {ok:false,error:"Input outcome unresolved. Observe the target before another action.",dispatchState:"uncertain"};
         }else await tx.abort(String(reply.error),{status:"uncertain"});
-        return reply;
+        return reply.ok?reply:{...reply,dispatchState:"uncertain"};
       }catch(e){await tx.abort(String(e),{status:"uncertain"});throw e;}
     }finally{writer.finish?.();}
   });

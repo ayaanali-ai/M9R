@@ -105,3 +105,49 @@ test("managed MCP owns no writer and only the authenticated broker can settle a 
     } finally { await broker.close(); }
   } finally { await owner.close(); rmSync(root, {recursive:true,force:true}); }
 });
+
+test("T1119 routine managed desktop action avoids state reconstruction, extra auth and image blocks",async()=>{
+  const root=mkdtempSync(join(tmpdir(),"m9r-action-"));
+  const owner=createLocalStore(root),sessionId="m9r-owner-t1119";
+  try{
+    await owner.issueIdentity("codex","codex",sessionId);
+    const {task}=await owner.addTask({to:"codex",from:"you",goal:"Check the window",origin:"human_typed",idempotencyKey:"test"});
+    await owner.markDelivered([task.id],sessionId);
+    const capture={dataUrl:"data:image/png;base64,"+"eHl6".repeat(25000),width:400,height:300,capturedAt:new Date().toISOString()};
+    const stage={
+      prepare:async()=>({}),
+      act:async(_token:string,_task:string,input:{kind:string})=>input.kind==="read_structure"
+        ? {status:"partial",windowRef:"chrome",capturedAt:new Date().toISOString(),fallbackCapture:capture,
+           elements:["Search","Menu","Back","Share"].map((label,i)=>({ref:"b"+i,role:"button",label,actions:["invoke"],enabled:true,
+             stableIdentity:String(i).repeat(64),rect:{x:i*60,y:0,width:50,height:30}}))}
+        : {capture,outcome:{status:"confirmed"},operationReceipt:{status:"applied"},actionExecuted:true}
+    };
+    const broker=await startWebBroker({key:"a".repeat(64),port:0,ownerPipePath:ownerPipePath(root),agentMcpStore:owner,taskStages:stage as never});
+    try{
+      const web=createWebBrokerClient({keyPath:brokerKeyPath(root),ownerPipePath:ownerPipePath(root),port:broker.port});
+      const reader=managedMcpStore(root,"codex",sessionId,web);
+      try{
+        const logs:string[]=[];
+        const server=createM9rMcpServer({store:reader,web,connectionProvider:"codex",connectionSessionId:sessionId,logMcpCall:l=>logs.push(l)});
+        const tools=(server as unknown as {_registeredTools:Record<string,{handler:(args:unknown,extra:unknown)=>Promise<{
+          content:{type:string}[];structuredContent:{target:{targetId:string;revision:string}};isError?:boolean}>}>})._registeredTools;
+        const observed=await tools.m9r_computer_observe!.handler({target:"app-window",taskId:task.id,appWindowHandle:"10c9f8a7-b654-4321-89ab-000000000001",mode:"owner-preview"},{});
+        assert.ok(!observed.isError,JSON.stringify(observed.content[0]).slice(0,400));
+        const target=observed.structuredContent.target;
+        let reads=0;
+        const get=reader.identityCredentialForSession;
+        reader.identityCredentialForSession=(...args)=>{reads++;return get(...args);};
+        const act=()=>tools.m9r_computer_action!.handler({action:{kind:"key",key:"Escape",operationId:"press",targetId:target.targetId,targetRevision:target.revision}},{});
+        const response=await act();
+        assert.ok(!response.isError,JSON.stringify(response.content[0]).slice(0,500));
+        assert.equal(response.content.filter(x=>x.type==="image").length,0);
+        const line=logs.at(-1)!;
+        const timing=JSON.parse(line.slice(line.indexOf("{")));
+        assert.equal(reads,0);
+        assert.ok(timing.preBrokerMs<75,line);
+        await owner.revokeIdentity(sessionId);
+        await assert.rejects(act);
+      }finally{await reader.close();}
+    }finally{await broker.close();}
+  }finally{await owner.close();rmSync(root,{recursive:true,force:true});}
+});

@@ -194,6 +194,7 @@ async function fixture(control = false, resolveStageAppForTest?: (root: string, 
     activateInstalledAppForTest?: (app: StageAppLaunchSpec) => Promise<number | undefined>;
     onAnnotation?: Parameters<typeof createTaskDesktopStageService>[0]["onAnnotation"];
     launchDiscoveryBudgetMsForTest?: number;
+    nativePlan?:boolean;
     lockWaitMs?: number;
   }) {
   const root = mkdtempSync(join(tmpdir(), "m9r-task-stage-"));
@@ -255,8 +256,19 @@ async function fixture(control = false, resolveStageAppForTest?: (root: string, 
     const closeInputStream = manager.closeInputStream.bind(manager);
     manager.closeInputStream = (streamId) => { managerHooks.onCloseInputStream!(streamId); closeInputStream(streamId); };
   }
-  const eyes=(await import("../src/lib/native/eyes-host")).createEyesHost("",store);
+  const {spawn}=await import("node:child_process");
+  const eyes=(await import("../src/lib/native/eyes-host")).createEyesHost("",store,launchTestSeams?.nativePlan ? args=>{
+    nativeOps.push(args.join(" "));
+    return spawn(process.execPath,["-e",`
+      console.log(JSON.stringify({window:{title:"Chrome"}}));
+      require("node:readline").createInterface({input:process.stdin}).on("line",line=>{
+        const {id,steps}=JSON.parse(line);
+        console.log(JSON.stringify({id,ok:steps[3]?.verify.value==="mars",sent:steps.length}));
+      });`],{windowsHide:true});
+  }:undefined);
   const service = createTaskDesktopStageService({ store,eyes, ...(mutationFence ? { mutationFence } : {}), ...(manager ? { manager } : {}),
+    ...(launchTestSeams?.nativePlan?{beginWindowWrite:()=>({ok:true as const,finish(){}}),
+      approvals:()=>({requestApproval:async()=>true})}:{}),
     onAnnotation: launchTestSeams?.onAnnotation,
     readPolicy: readPolicyOverride ?? (() => ({ handles: ["codex"], ...(control ? { controlHandles: ["codex"] } : {}) })), driver,
     ...(resolveStageAppForTest ? { resolveStageAppForTest: (appId: string) => resolveStageAppForTest(root, appId) } : {}),
@@ -366,6 +378,29 @@ test("production desktop lifecycle retains one input stream across tasks and del
     await f.store.flushStageTiming();
     assert.ok(f.store.getTask(followup.id)?.stageTiming?.some((event) => event.detail?.includes(`input-stream=${first?.streamId};sequence=2`)));
   } finally { await f.service.close(); f.cleanup(); }
+});
+
+test("T1119 one plan selects only a unique Chrome HWND, observes, fences and executes once",async()=>{
+  const f=await fixture(true,()=>({executable:"chrome.exe",args:[]}),undefined,true,undefined,undefined,
+    "Check the existing Chrome window",undefined,undefined,{nativePlan:true});
+  try {
+    let generation=1;
+    f.driver.cursorHostGeneration=()=>generation;
+    f.driver.readStructure=async()=>({status:"complete",elements:[],windowRef:"chrome",capturedAt:new Date().toISOString()} as never);
+    const chrome={pid:123,windowId:"456",title:"Chrome",width:900,height:600,processName:"chrome.exe",zOrder:0};
+    const q={role:"edit",label:"Search"};
+    const call=(operationId:string)=>f.service.eyes!(f.identity.token,f.task.id,{operationId,appId:"chrome",timeoutMs:4800,
+      steps:[{navigate:"https://www.youtube.com/"},{waitFor:q},{type:q,text:"mars"},{verify:{...q,value:"mars"}}]});
+    f.setVisibleWindows([chrome,{...chrome,windowId:"999"}]);
+    await assert.rejects(call("ambiguous"),/multiple windows/i);
+    f.setVisibleWindows([chrome]);
+    assert.ok((await call("chrome")).ok);
+    assert.deepEqual(f.nativeOps.filter(x=>x.startsWith("--eyes")),["--eyes 123 456 --plan"]);
+    const shown=f.cursorEvents.length;
+    generation++;
+    await new Promise(resolve=>setTimeout(resolve,650));
+    assert.deepEqual(f.cursorEvents.slice(shown),["show:session-one"]);
+  }finally{f.eyes.close();await f.service.close();f.cleanup();}
 });
 
 test("owner-preview existing selection prefers the matching foreground HWND, then the topmost matching window", async () => {

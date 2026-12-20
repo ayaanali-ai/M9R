@@ -31,6 +31,6 @@ export function shouldDeliverStageImage(input: StageImageDeliveryInput): boolean
  * it was addressed: a point click or a visually observed target used to attach 68-921 KB every time. An owned popup has
  * no tree of its own, so its pixels are its only evidence. Pass includeScreenshot to judge a canvas or visual effect.
  */
-export function shouldDeliverActionImage(input: { includeScreenshot: boolean; failed: boolean; popupOpen: boolean; effectVerified: boolean; structureStatus?: unknown }): boolean {
-  return input.includeScreenshot || input.failed || input.popupOpen || (!input.effectVerified && input.structureStatus !== "complete");
+export function shouldDeliverActionImage(input: { includeScreenshot: boolean; failed: boolean; popupOpen: boolean; effectVerified: boolean; partialUsable?: boolean; structureStatus?: unknown }): boolean {
+  return input.includeScreenshot || input.failed || input.popupOpen || (!input.effectVerified && input.structureStatus !== "complete" && !(input.structureStatus === "partial" && input.partialUsable));
 }

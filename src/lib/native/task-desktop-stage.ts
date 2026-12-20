@@ -1193,6 +1193,7 @@ export function createTaskDesktopStageService(input: {
       const ownerKey = cursorIdentityKey(streamIdentity);
       const active = [...activeInputs.values()].filter((entry) => entry.taskId === taskId && entry.ownerKey === ownerKey);
       for (const entry of active) entry.controller.abort(new Error("Explicit desktop stop requested."));
+      input.eyes?.stopTask(taskId);
       inputStreams.cancelTask(streamIdentity, taskId, new Error("Explicit desktop stop requested."));
       let cursorClosed = true;
       try { await driver.closeAgentCursor(streamIdentity); } catch { cursorClosed = false; /* stop remains effective even if marker cleanup fails */ }
@@ -1735,7 +1736,7 @@ export function createTaskDesktopStageService(input: {
   }
 
   async function launch(token: string, taskId: string, appId: string, requestedMode?: TaskStageMode, operationId?: string,
-    options?: { selectExisting?: boolean; windowTitle?: string }): Promise<StageLaunchResult> {
+    options?: { selectExisting?: boolean; windowTitle?: string; unique?:boolean }): Promise<StageLaunchResult> {
     const requestedStageMode = stageMode(requestedMode);
     // An agent must not downgrade an explicit "use the existing window" task
     // into background mode merely because that window is minimized. Unless the
@@ -1875,7 +1876,7 @@ export function createTaskDesktopStageService(input: {
       if (windowTitle || (requiresExisting && mode === "owner-preview")) {
         const visibleWindows = await listVisibleWindows({ includeMinimized: true });
         const matches = (await matchesLaunchedWindows(visibleWindows)).filter(w => !windowTitle || w.title?.toLowerCase().includes(windowTitle));
-        if (windowTitle && matches.length > 1) throw new DesktopInputNotDispatchedError("Multiple windows match. Supply a more specific window title.", "target-identity");
+        if ((windowTitle || options?.unique) && matches.length > 1) throw new DesktopInputNotDispatchedError("Multiple windows match. Supply a more specific window title.", "target-identity");
         const foreground = matches.length > 1 ? await manager.currentForegroundWindow().catch(() => undefined) : undefined;
         const selected = selectTargetAppWindow(matches, foreground);
         if (!selected) {
@@ -2424,6 +2425,7 @@ export function createTaskDesktopStageService(input: {
         } catch { /* policy or identity storage failure counts as a failed tick below */ }
         if (authorized) {
           cursorAuthFailures.delete(key);
+          if(active.taskId)await ensureCursorPrimed(cursorStageName(active.identity),active.identity,active.taskId);
           continue;
         }
         const failures = (cursorAuthFailures.get(key) ?? 0) + 1;
@@ -2496,6 +2498,15 @@ export function createTaskDesktopStageService(input: {
       if (!readPolicy().controlHandles?.includes(normalizeHandle(verified.identity.handle))) throw Error("Desktop control disabled");
       return verified;
     },
+    async prepare(token,id,v){
+      const selected=v.appId ? await launch(token,id,v.appId,"owner-preview",v.operationId+".select",
+        {selectExisting:true,windowTitle:v.windowTitle,unique:true}) : undefined;
+      const app=selected?.appWindowHandle ?? v.appWindowHandle;
+      if(!app || (selected && selected.operationReceipt?.status!=="applied"))throw Error("Select one verified foreground window");
+      await act(token,id,{kind:"read_structure",view:"app",preferStructureOnly:true},"owner-preview",undefined,undefined,undefined,app);
+      return app;
+    },
+    cursor:(identity,x,y)=>spatialCursor(identity,x,y,false),
     attachment:attachmentForIdentity,
     revision:(window,surface)=>[observedSurfaceRevisions.get(window.stageName)?.get(surface),observedSurfaceMutationRevisions.get(window.stageName)?.get(surface)],
     approve:request=>input.approvals?.()?.requestApproval(request)??Promise.resolve(false),

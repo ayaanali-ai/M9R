@@ -48,11 +48,11 @@ test("owner pipe publishes peer cursor, isolates rooms, fences retries and stops
     console.log(JSON.stringify({window:{title:'fixture'}}));
     require('node:readline').createInterface({input:process.stdin}).on('line',line=>{
       const {id,pixel,steps}=JSON.parse(line);
-      console.log(JSON.stringify({id,ok:pixel ? pixel[4]===255 : steps[0].click.join(",")==="25,20",sent:steps.length}));
+      console.log(JSON.stringify({id,ok:pixel ? pixel[4]===255 : steps[0].navigate ? steps[3]?.verify?.value==="mars" : steps[0].click.join(",")==="25,20",sent:steps.length}));
     })`],{windowsHide:true}));
   const target={pid:100,windowId:"100",stageName:"app",processGeneration:"test"};
   const fence=createMultiplayerDispatchFence({store});
-  const eyes=eyesDispatch({host,fence,authorize(token,id){
+  const eyes=eyesDispatch({host,fence,prepare:async()=>"test",authorize(token,id){
     const identity=store.verifyIdentity(token),task=store.getTask(id);
     if(!identity || !task || task.to!==identity.handle)throw Error("invalid");
     return {identity,task};
@@ -71,7 +71,15 @@ test("owner pipe publishes peer cursor, isolates rooms, fences retries and stops
     const call=createWebBrokerClient({keyPath:brokerKeyPath(root),ownerPipePath:ownerPipePath(root)}).eyes!;
     const start=()=>call(a.token,a.id,{action:"start",appWindowHandle:"test"});
     assert.equal((await start()).ok,false);
+    const search={role:"edit",label:"Search"};
+    const plan=()=>call(a.token,a.id,{appId:"chrome",operationId:"one",timeoutMs:4800,
+      steps:[{navigate:"https://www.youtube.com/"},{waitFor:search},{type:search,text:"mars"},{verify:{...search,value:"mars"}}]});
+    assert.equal((await plan()).ok,false);
     approved=true;
+    const result=await plan();
+    assert.ok(result.ok && "sent" in result && result.sent===4,JSON.stringify(result));
+    assert.equal((await plan()).ok,false);
+    assert.throws(()=>host.session(store.getTask(a.id)!));
     const ready=await start();assert.ok(ready.ok,JSON.stringify(ready));
     assert.equal((await call(c.token,c.id,{action:"read"})).ok,false);
     const initial=await call(b.token,b.id,{action:"read"}) as {ok:boolean;version:number};

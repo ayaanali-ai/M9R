@@ -55,12 +55,12 @@ export function createEyesHost(executable:string,store:LocalStore,
       update();
     }
   });
-  function connect(task:Task,target:{pid:number;windowId:string;processGeneration:string},app:string){
+  function connect(task:Task,target:{pid:number;windowId:string;processGeneration:string},app:string,once:boolean){
     const world=new LiveWorld();
-    const child=launch(["--eyes",String(target.pid),target.windowId]);
+    const child=launch(["--eyes",String(target.pid),target.windowId,...(once?["--plan"]:[])]);
     const lines=createInterface({input:child.stdout});
     const room=roomOf(task);
-    let pending:{id:string;task:string;finish:(reply:Reply)=>void}|undefined;
+    let pending:{id:string;task:string;point?:(x:number,y:number)=>void;finish:(reply:Reply)=>void}|undefined;
     let ended=false;
     let ready!:(result:Reply)=>void;
     const started=new Promise<Reply>(resolve=>{ready=resolve;});
@@ -81,18 +81,19 @@ export function createEyesHost(executable:string,store:LocalStore,
       if(ended)return;
       try{
         const event=JSON.parse(line);
+        if(event.point){pending?.point?.(event.point[0],event.point[1]);return;}
         if(event.id){if(event.id===pending?.id)pending?.finish(event);return;}
         if(event.window){clearTimeout(startup);ready({ok:true});}
         world.publish(event);
       }catch{stop();}
     });
-    function submit(v:Reflex,taskId:string){
+    function submit(v:Reflex,taskId:string,point?:(x:number,y:number)=>void){
       if(ended||pending)throw Error("Capture inactive or reflex already armed");
       const pixel=v.pixel && [...v.pixel.slice(0,4),parseInt(v.pixel[4].slice(1),16)];
       const id=randomUUID();
       return new Promise<Reply>(resolve=>{
         const timer=setTimeout(stop,v.timeoutMs+1000);
-        pending={id,task:taskId,finish(reply){clearTimeout(timer);pending=undefined;resolve(reply);}};
+        pending={id,task:taskId,point,finish(reply){clearTimeout(timer);pending=undefined;resolve(reply);}};
         child.stdin.write(JSON.stringify({...v,id,pixel})+"\n");
       });
     }
@@ -100,9 +101,10 @@ export function createEyesHost(executable:string,store:LocalStore,
   }
   return {
     foreground,follow,
-    start(task:Task,target:Parameters<typeof connect>[1],app:string){
+    stopTask(id:string){if(current?.owner===id)current.stop();},
+    start(task:Task,target:Parameters<typeof connect>[1],app:string,once=false){
       if(current)throw Error("A live window is already being observed");
-      current=connect(task,target,app);if(monitor)current.world.publish({foreground:foreground.snapshot()});update();return current;
+      current=connect(task,target,app,once);if(monitor)current.world.publish({foreground:foreground.snapshot()});update();return current;
     },
     session(task:Task){
       if(!current||roomOf(task)!==current.room)throw Error("Start an authorized world for this owner request first");

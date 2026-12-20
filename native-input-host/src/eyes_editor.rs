@@ -1,16 +1,90 @@
 use super::*;
 use windows::Win32::{
     Foundation::{HWND, POINT},
-    UI::{
-        WindowsAndMessaging::GetForegroundWindow,
-    },
+    UI::WindowsAndMessaging::GetForegroundWindow,
 };
 
 fn read(element: &IUIAutomationElement) -> Option<String> {
     super::editor_text(element, 32768)
 }
 
-pub(crate) fn write(hwnd: HWND, x: i32, y: i32, key: &str, text: &str) -> Result<(), String> {
+pub(crate) fn write(
+    hwnd: HWND,
+    x: i32,
+    y: i32,
+    key: &str,
+    text: &str,
+    navigation: bool,
+    expected: Option<&str>,
+) -> Result<(), String> {
+    checked(hwnd, x, y, key, |element| unsafe {
+        let err = |e: windows::core::Error| e.to_string();
+        if navigation && !focus_within_foreground(hwnd, element) {
+            return Err("address focus refused".into());
+        }
+        let before = read(element);
+        if expected.is_some() && before.as_deref() != expected {
+            return Err("field changed".into());
+        }
+        let confirmed = || {
+            for _ in 0..10 {
+                std::thread::sleep(std::time::Duration::from_millis(15));
+                if read(element).is_some_and(|v| {
+                    if navigation {
+                        return v == text
+                            && element.CurrentHasKeyboardFocus().is_ok_and(|v| v.as_bool());
+                    }
+                    v.trim_end_matches(['\r', '\n']) == text
+                        || (Some(&v) != before.as_ref()
+                            && v.contains(text)
+                            && !before.as_ref().is_some_and(|s| s.contains(text)))
+                }) {
+                    return true;
+                }
+            }
+            false
+        };
+        if let Ok(pattern) = element
+            .GetCurrentPattern(UIA_ValuePatternId)
+            .and_then(|p| p.cast::<IUIAutomationValuePattern>())
+        {
+            if pattern.CurrentIsReadOnly().map_err(err)?.as_bool() {
+                return Err("read only".into());
+            }
+            let sent = pattern.SetValue(&windows::core::BSTR::from(text)).is_ok();
+            if confirmed() {
+                return Ok(());
+            }
+            if read(element) != before || (sent && before.is_none()) {
+                return Err("uncertain value change".into());
+            }
+        }
+        if navigation || expected.is_some() {
+            return Err("verified replacement unavailable".into());
+        }
+        if !focus_within_foreground(hwnd, element) {
+            return Err("editor refused focus".into());
+        }
+        crate::win32::send_unicode_text(text, 0, || {
+            GetForegroundWindow() == hwnd
+                && element.CurrentHasKeyboardFocus().is_ok_and(|v| v.as_bool())
+        })
+        .map_err(|e| e.message)?;
+        if confirmed() {
+            Ok(())
+        } else {
+            Err("unverified text input; inspect before retry".into())
+        }
+    })
+}
+
+pub(crate) fn checked(
+    hwnd: HWND,
+    x: i32,
+    y: i32,
+    key: &str,
+    apply: impl FnOnce(&IUIAutomationElement) -> Result<(), String>,
+) -> Result<(), String> {
     let err = |e: windows::core::Error| e.to_string();
     unsafe {
         CoInitializeEx(None, COINIT_MULTITHREADED)
@@ -35,48 +109,6 @@ pub(crate) fn write(hwnd: HWND, x: i32, y: i32, key: &str, text: &str) -> Result
         if GetForegroundWindow() != hwnd || !element.CurrentIsEnabled().map_err(err)?.as_bool() {
             return Err("editor no longer active".into());
         }
-        let before = read(&element);
-        let confirmed = || {
-            for _ in 0..10 {
-                std::thread::sleep(std::time::Duration::from_millis(15));
-                if read(&element).is_some_and(|v| {
-                    v.trim_end_matches(['\r', '\n']) == text
-                        || (Some(&v) != before.as_ref()
-                            && v.contains(text)
-                            && !before.as_ref().is_some_and(|s| s.contains(text)))
-                }) {
-                    return true;
-                }
-            }
-            false
-        };
-        if let Ok(pattern) = element
-            .GetCurrentPattern(UIA_ValuePatternId)
-            .and_then(|p| p.cast::<IUIAutomationValuePattern>())
-        {
-            if pattern.CurrentIsReadOnly().map_err(err)?.as_bool() {
-                return Err("read only".into());
-            }
-            let sent = pattern.SetValue(&windows::core::BSTR::from(text)).is_ok();
-            if confirmed() {
-                return Ok(());
-            }
-            if read(&element) != before || (sent && before.is_none()) {
-                return Err("uncertain value change".into());
-            }
-        }
-        if !focus_within_foreground(hwnd, &element) {
-            return Err("editor refused focus".into());
-        }
-        crate::win32::send_unicode_text(text, 0, || {
-            GetForegroundWindow() == hwnd
-                && element.CurrentHasKeyboardFocus().is_ok_and(|v| v.as_bool())
-        })
-        .map_err(|e| e.message)?;
-        if confirmed() {
-            Ok(())
-        } else {
-            Err("unverified text input; inspect before retry".into())
-        }
+        apply(&element)
     }
 }

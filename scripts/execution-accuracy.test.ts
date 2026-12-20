@@ -58,6 +58,16 @@ const list: Json = { ref: "uia:list", stableIdentity: "b".repeat(64), label: "It
   scroll: { horizontal: { scrollable: false, percent: null, viewSize: null }, vertical: { scrollable: true, percent: 0, viewSize: 40 } } };
 const button = (label: string, id: string): Json => ({ ref: `uia:${label}`, stableIdentity: id.repeat(64), label, role: "Button", enabled: true, actions: ["invoke"], depth: 2, rect: { x: 10, y: 100, width: 40, height: 24 } });
 
+test("T1119 browser viewport scroll accepts pixel distance without a screenshot",async()=>{
+  const f=await harness({elements:[{...list,role:"Document",actions:[],scroll:undefined}]});
+  try{
+    const seen=await f.observe();
+    const reply=await f.act({kind:"scroll",unit:"pixel",deltaX:0,deltaY:480,operationId:"wheel",targetId:seen.targetId,targetRevision:seen.revision});
+    assert.equal(result(reply).dispatchStatus,"dispatched",JSON.stringify(result(reply).error));
+    assert.equal(f.sent.at(-1)?.kind,"scroll_delta");
+  }finally{f.close();}
+});
+
 test("Error A: a dispatched edit whose truncated post-action read carries pixels and a scrollable control still returns a fresh observation", async () => {
   const f = await harness({ elements: [field(), list], postStatus: "partial" });
   try {
@@ -95,7 +105,7 @@ test("a successful action whose window has a complete tree returns zero images: 
     assert.equal(images(await act({ kind: "key", key: "Escape", includeScreenshot: true })), 1, "an explicit request is honored");
     assert.equal(images(await act({ kind: "click", locator: { kind: "point", x: 20, y: 20, coordinateSpace: "target-local" } })), 0, "point click");
     state.capture = { ...complete(), structure: { ...(complete().structure as Json), status: "partial" } };
-    assert.equal(images(await act({ kind: "key", key: "Down" })), 1, "an incomplete tree still needs pixels");
+    assert.equal(images(await act({ kind: "key", key: "Down" })), 0, "a usable partial tree does not need pixels");
     state.capture = complete(popup);
     assert.equal(images(await act({ kind: "key", key: "Down" })), 2, "a popup has no tree of its own, so the window and popup pixels are its only evidence");
     state.capture = complete();

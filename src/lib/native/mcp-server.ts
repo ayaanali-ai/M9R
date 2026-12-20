@@ -51,8 +51,10 @@ import { CLICK_POINTS_LIMITS } from "./shared-window-input";
 import { normalizeStageActionWire } from "./action-wire-aliases";
 import { compactStageReply, stageActionTree } from "./stage-action-evidence";
 
+import type { ManagedDesktop } from "./managed-mcp-store";
+
 export interface McpServerDeps {
-  store: LocalStore;
+  store: LocalStore & Partial<ManagedDesktop>;
   web?: WebBrokerClient;
   pageNotes?: PageNotesStore;
   /** Optional adapter to the separate, provider-neutral Cloudflare Network Core. */
@@ -110,6 +112,7 @@ const runtimeIdentityAtProcessStart = readRuntimeBuildIdentity();
 type ProviderReconciliationResult = { healthy: boolean; detail: string; binding?: ConnectionBinding };
 
 interface ProviderCallMetadata {
+  desktopTasks?:Task[];
   managed?: { identity: VerifiedIdentity; token: string };
   /** Codex supplies the current conversation thread on each tools/call request. */
   codexThreadId?: string;
@@ -127,7 +130,7 @@ type M9rRequestExtra = RequestHandlerExtra<ServerRequest, ServerNotification>;
  * to whichever conversation happened to call first.
  */
 class ProviderContextMcpServer extends McpServer {
-  beforeTool?: () => void;
+  beforeTool?: (name:string) => Promise<void>;
   afterTool?: (name: string, args: unknown, result: CallToolResult) => Promise<CallToolResult>;
   private readonly providerCallContext: AsyncLocalStorage<ProviderCallMetadata>;
   private readonly logMcpCall?: (line: string) => void;
@@ -168,7 +171,7 @@ class ProviderContextMcpServer extends McpServer {
         ...(validCodexThreadId ? { codexThreadId: rawCodexThreadId } : {}),
       };
       return this.providerCallContext.run(context, () => traceMcpCall(name, args[0], async () => {
-        this.beforeTool?.();
+        await this.beforeTool?.(name);
         const result = await Reflect.apply(callback, undefined, args);
         if (!this.afterTool) return result;
         try { return await this.afterTool(name, args[0], result); }
@@ -218,7 +221,21 @@ export function createM9rMcpServer(deps: McpServerDeps): McpServer {
   const providerCallContext = new AsyncLocalStorage<ProviderCallMetadata>();
   const server = new ProviderContextMcpServer(providerCallContext, { name: "m9r-mcp", version: runtimeServerVersion() }, deps.logMcpCall);
   const sessionId = deps.connectionSessionId;
-  if (sessionId) server.beforeTool = () => {
+  const desktopCalls=new Set(["m9r_computer_observe","m9r_computer_action","m9r_computer_program","m9r_stage_action","m9r_stage_app"]);
+  const sessionTasks=(identity:VerifiedIdentity)=>providerCallContext.getStore()?.desktopTasks ?? deps.store.tasksForSession(identity.handle,identity.sessionId);
+  const desktopTask=(id:string)=>{
+    const tasks=providerCallContext.getStore()?.desktopTasks;
+    return tasks ? tasks.find(t=>t.id===id) : deps.store.getTask(id);
+  };
+  if (sessionId) server.beforeTool = async name => {
+    const call=providerCallContext.getStore();
+    if(call && desktopCalls.has(name) && deps.store.desktopContext){
+      const {identity,token,tasks}=await deps.store.desktopContext();
+      if(identity.sessionId!==sessionId)throw Error("Desktop session mismatch");
+      call.managed={identity,token};
+      call.desktopTasks=tasks;
+      return;
+    }
     if (deps.store.isOwnerConversationSession(sessionId)) throw new Error("Reply-only owner conversation turn. Answer here without tools.");
   };
   // Conversation context rides on normal tool boundaries. It neither interrupts
@@ -231,7 +248,7 @@ export function createM9rMcpServer(deps: McpServerDeps): McpServer {
   server.afterTool = async (name, args, result) => {
     if (!conversationBoundaries.has(name) || result.isError || deps.connectionSessionId?.startsWith('web-')) return result;
     const token = args && typeof args === "object" && "token" in args ? (args as { token?: string }).token : undefined;
-    const { identity, token: authToken } = await authenticate(token);
+    const { identity, token: authToken } = providerCallContext.getStore()?.managed ?? await authenticate(token);
     // Browser rooms have their own admitted-member push transport. Never
     // bypass its membership authorization using the native inbox reader.
     if (inRoom(identity)) return result;
@@ -256,7 +273,7 @@ export function createM9rMcpServer(deps: McpServerDeps): McpServer {
       if (pending.some(task => task.id === id && task.deliveredAt
         && (task.targetSession ?? task.deliveredSession) === identity.sessionId)) {
         try {
-          const view = deps.store.readWorkingContext(authToken, id);
+          const view = deps.store.desktopCheckpoint ? await deps.store.desktopCheckpoint(id) : deps.store.readWorkingContext(authToken, id);
           if ("checkpoints" in view && view.checkpoints.length) {
             // Live peer delivery has its own once-per-message path below.
             // Keep the checkpoint fingerprint independent of recent message
@@ -287,7 +304,7 @@ export function createM9rMcpServer(deps: McpServerDeps): McpServer {
     const isPeerReply = (task: Task): boolean =>
       Boolean(task.a2a) || (task.origin === "agent_initiated" && Boolean(task.replyToTaskId));
     const peerMessageKey = (task: Task): string => task.a2a ? task.a2a.messageId : task.id;
-    const messages = deps.store.tasksForSession(identity.handle, identity.sessionId)
+    const messages = sessionTasks(identity)
       .filter(task => isPeerReply(task) && !task.deliveredAt && !task.dismissedAt && taskIsFreshForIdentity(identity, task)
         && (task.approval === "approved" || task.approval === "not_needed")
         && !shownPeerMessages.has(`${identity.sessionId}\0${peerMessageKey(task)}`))
@@ -616,6 +633,8 @@ export function createM9rMcpServer(deps: McpServerDeps): McpServer {
   }
 
   async function requireIdentity(token?: string): Promise<VerifiedIdentity> {
+    const managed=providerCallContext.getStore()?.managed;
+    if(managed)return managed.identity;
     if (deps.connectionProvider && deps.connectionSessionId) {
       // M9R owns this child process and the exact session selector in its
       // private environment. If an older runtime dropped an active credential,
@@ -725,7 +744,7 @@ export function createM9rMcpServer(deps: McpServerDeps): McpServer {
   function resolveTaskId(identity: VerifiedIdentity, taskId?: string, snapshot?: ReturnType<typeof pendingTasksFor>): string {
     const sessionKey = `${identity.handle}\0${identity.sessionId}`;
     if (taskId) {
-      const named = deps.store.getTask(taskId);
+      const named = desktopTask(taskId);
       if (named?.receipt?.state !== "paused") {
         if (pendingTasksFor(identity).some((task) => task.id === taskId)) selectedTaskBySession.set(sessionKey, taskId);
         return bindMcpTimingTask(taskId);
@@ -750,12 +769,12 @@ export function createM9rMcpServer(deps: McpServerDeps): McpServer {
     // arrived mid-turn but has had no action taken against it yet must not silently steal an
     // in-progress multi-call operation away from the task it started on; only once nothing has
     // been acted on yet does "newest created" decide.
-    const active = deps.store.mostRecentlyActiveTaskId(identity.handle, identity.sessionId, pending.map((task) => task.id));
+    const active = pending.length===1 ? undefined : deps.store.mostRecentlyActiveTaskId(identity.handle, identity.sessionId, pending.map((task) => task.id));
     return bindMcpTimingTask(active ?? pending[0].id);
   }
 
   function pendingTasksFor(identity: VerifiedIdentity) {
-    return deps.store.tasksForSession(identity.handle, identity.sessionId)
+    return sessionTasks(identity)
       .filter((task) => taskCanResolveCurrentAttempt(identity, task)
         && !task.resultSummary
         // A paused or explicitly canceled turn must not claim tools from a
@@ -823,11 +842,11 @@ export function createM9rMcpServer(deps: McpServerDeps): McpServer {
     identityToken: async (identity) => credentialForIdentity(identity),
     resolveTaskId,
     ownerTaskGoal: (taskId) => {
-      const task = deps.store.getTask(taskId);
+      const task = desktopTask(taskId);
       return task?.origin === "human_typed" && task.from === "you" ? task.goal : undefined;
     },
     resolveWorkIdentity: (taskId) => {
-      const context = deps.store.getTask(taskId)?.logicalContext;
+      const context = desktopTask(taskId)?.logicalContext;
       return { workId: context?.workId ?? taskId, planRevision: context?.planRevision ?? 0 };
     },
     now: deps.now,
@@ -964,7 +983,7 @@ export function createM9rMcpServer(deps: McpServerDeps): McpServer {
 
   async function eyesCall(token:string|undefined,id:string|undefined,request:WorldRequest){
     const auth=await authenticate(token);
-    const response=await deps.web?.eyes?.(auth.token,resolveResultTaskId(auth.identity,id),request)
+    const response=await deps.web?.eyes?.(auth.token,("steps" in request ? resolveTaskId : resolveResultTaskId)(auth.identity,id),request)
       ?? {ok:false,error:"Eyes unavailable"};
     return {isError:!response.ok,content:[{type:"text" as const,text:JSON.stringify(response)}]};
   }
@@ -972,8 +991,8 @@ export function createM9rMcpServer(deps: McpServerDeps): McpServer {
     description:"Use foreground for current numbered UIA controls and screen rectangles. For live app monitoring, start on a previously observed appWindowHandle with owner approval. Read shared window, UI controls, dirty region, tasks and cursor points. Use wait with after=version for event-driven deltas. Stop when done. Window-relative dirty pixels, screen-space controls. No screenshots.",
     inputSchema:{...AUTH_FIELD,taskId:z.string().optional(),...worldFields}
   },({token,taskId,...v})=>eyesCall(token,taskId,worldSchema.parse(v)));
-  server.registerTool("m9r_reflex",{
-    description:"With owner approval, submit one bounded batch to your active m9r_world foreground app. Use unique operationId. Steps are {elementId:1} to click a current numbered foreground control, {elementId:1,text:...} for verified editor input (never use numbered IDs as stage element refs), {click:[screenX,screenY]}, {move:[screenX,screenY]} or {key:'Enter'}. Optional one-shot pixel [windowX,windowY,width,height,'#RRGGBB'] or exact UIA control name. Queue acceptance only. Inspect partial or uncertain outcomes before retrying.",
+  server.registerTool("m9r_computer_program",{
+    description:"Default for predictable multi-step desktop work. Submit one owner-approved foreground plan with appId (optionally windowTitle) for an existing window or appWindowHandle or an active m9r_world. Up to 32 steps, timeoutMs up to 10000. Optional navigate first (canonical HTTP(S) URL), then waitFor, click, type plus text, scroll plus lines (positive down), finish with verify. Each uses an exact fresh {role,label,value?} selector. Stop on ambiguity or unexpected navigation. For raw input on an active m9r_world only, use the following separate step format. Use unique operationId. Steps are {elementId:1} to click a current numbered foreground control, {elementId:1,text:...} for verified editor input (never use numbered IDs as stage element refs), {click:[screenX,screenY]}, {move:[screenX,screenY]} or {key:'Enter'}. Optional one-shot pixel [windowX,windowY,width,height,'#RRGGBB'] or exact UIA control name. Do not mix raw and selector steps. Inspect partial or uncertain outcomes before retrying.",
     inputSchema:{...AUTH_FIELD,taskId:z.string().optional(),...reflexFields}
   },({token,taskId,...v})=>eyesCall(token,taskId,reflexSchema.parse(v)));
 

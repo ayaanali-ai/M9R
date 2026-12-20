@@ -15,7 +15,7 @@ type Payload = { target: ComputerUseTarget; result: ComputerUseResult; observati
   trustBoundary?: { trust: string; instructionAuthority: string };
   structure?: { status: string };
   capture?: unknown;
-}; error?: string; program?: { value: unknown }; imageEvidence?: Array<{ imageIndex: number; call: number; source: string; revision: string }>;
+}; error?: string; imageEvidence?: Array<{ imageIndex: number; call: number; source: string; revision: string }>;
   imageDelivery?: { delivered: number; omitted: number }; content?: unknown };
 type Handler = (input: Record<string, unknown>) => Promise<{ structuredContent: Payload; content?: { type: string }[] }>;
 const appWindowHandle = "10c9f8a7-b654-4321-89ab-000000000001";
@@ -300,7 +300,7 @@ test("post-action pixel captures are paired with a fresh accessibility structure
     assert.equal(result.observation.structure?.status, "partial");
     assert.equal(result.observation.controls.some((control: { label?: string }) => control.label === "Action"), true,
       "fresh semantic controls remain available for the next decision");
-    assert.ok(result.observation.capture, "the refreshed tree retains its same-read screenshot fallback");
+    assert.equal(result.observation.capture, undefined, "usable refreshed controls do not attach a routine screenshot");
   } finally { f.close(); }
 });
 
@@ -507,42 +507,6 @@ test("popup-local fallback pixels are never reused as a fresh app observation", 
     assert.equal(f.calls.filter((call) => call.kind === "read_structure").length, structureReadsBefore,
       "popup-local pixels must not trigger an app-window UIA reread using the wrong coordinate frame");
     assert.equal(result.observation, undefined, "no popup-scoped pixels are presented as the app target's latest observation");
-  } finally { f.close(); }
-});
-
-test("program observations return bounded image attachments and keep bytes out of the VM data", async () => {
-  const f = await fixture(); try {
-    f.showPopup();
-    const { content, structuredContent } = await f.callRaw("m9r_computer_program", { code: `
-      const first = await m9r.observe({ target: "app-window", appWindowHandle: "${appWindowHandle}", representation: "visual" });
-      await m9r.sleep(0);
-      const second = await m9r.observe({ target: "app-window", appWindowHandle: "${appWindowHandle}", representation: "visual" });
-      await m9r.observe({ target: "app-window", appWindowHandle: "${appWindowHandle}", representation: "visual" });
-      return { first, second };
-    ` });
-    assert.equal(content?.filter((block) => block.type === "image").length, 4);
-    assert.deepEqual(structuredContent.imageEvidence?.map(({ imageIndex, call, source }) => [imageIndex, call, source]),
-      [[1, 1, "observe"], [2, 1, "observe"], [3, 2, "observe"], [4, 2, "observe"]]);
-    assert.deepEqual({ delivered: structuredContent.imageDelivery?.delivered, omitted: structuredContent.imageDelivery?.omitted }, { delivered: 4, omitted: 2 });
-    assert.doesNotMatch(JSON.stringify(structuredContent.program?.value), /data:image|dataUrl/);
-    assert.deepEqual(f.imageDelivery.filter(({ phase }) => phase === "image-delivery").map(({ images }) => images),
-      [{ count: 4, decodedBytes: 4, base64Bytes: 16, omitted: 2 }]);
-  } finally { f.close(); }
-});
-
-test("a visual action reuses its returned read-back image and a program delivers it", async () => {
-  const f = await fixture(); try {
-    const { content, structuredContent } = await f.callRaw("m9r_computer_program", { code: `
-      const observed = await m9r.observe({target: "app-window", appWindowHandle: "${appWindowHandle}", representation: "visual"});
-      const outcome = await m9r.act({ kind: "click", operationId: "program-pixel-click",
-        targetId: observed.target.targetId, targetRevision: observed.target.revision,
-        locator: { kind: "point", x: 46, y: 18, coordinateSpace: "target-local" } });
-      return outcome.result.dispatchStatus;
-    ` });
-    assert.equal(structuredContent.program?.value, "dispatched");
-    assert.deepEqual(f.calls.map(({ kind }) => kind), ["capture", "click"]);
-    assert.equal(content?.filter((block) => block.type === "image").length, 2);
-    assert.deepEqual(structuredContent.imageEvidence?.map(({ source }) => source), ["observe", "act"]);
   } finally { f.close(); }
 });
 

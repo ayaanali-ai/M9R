@@ -63,9 +63,44 @@ mod tests {
     #[test]
     fn editor_batch_decodes_broker_payload() {
         let batch = compile(&json!([{"click":[4,5],"text":"Hello","runtime":"[1,2]"}])).unwrap();
-        assert!(matches!(&batch[0], Step::Type(4, 5, id, text) if id == "[1,2]" && text == "Hello"));
+        assert!(matches!(&batch[0], Step::Type(4, 5, id, text,None) if id == "[1,2]" && text == "Hello"));
         assert!(compile(&json!([{"click":[4,5],"text":"Hello"}])).is_err());
         assert!(compile(&json!([{"click":[4,5],"key":"Enter"}])).is_err());
+    }
+
+    #[test]
+    fn chrome_plan_resolves_fresh_after_navigation() {
+        let plan = compile(&json!([
+            {"navigate":"https://www.youtube.com/"},
+            {"waitFor":{"role":"edit","label":"Search"}},
+            {"type":{"role":"edit","label":"Search"},"text":"mars"},
+            {"verify":{"role":"edit","label":"Search","value":"mars"}}
+        ])).unwrap();
+        let page=|doc:i32, x:i32,value:&str|json!({"status":"complete","elements":[
+            {"role":"tab item","selected":true,"runtimeId":[7]},
+            {"role":"edit","label":"Address","className":"Chrome_OmniboxView","path":[0,1],"runtimeId":[1],
+             "enabled":true,"actions":{"setValue":true},"rect":{"x":50,"y":0,"width":400,"height":40},
+             "value":if doc==2 {"about:blank"} else {"https://www.youtube.com/"}},
+            {"role":"document","label":"YouTube","path":[1],"runtimeId":[doc]},
+            {"role":"button","label":"Search","runtimeId":[4]},
+            {"role":"edit","label":"Search","value":value,"enabled":true,"runtimeId":[doc,x],
+             "actions":{"setValue":true},"rect":{"x":x,"y":100,"width":80,"height":30}}
+        ]});
+        let mut pages=[page(2,10,""),page(3,70,""),page(3,90,""),page(3,90,"mars")].into_iter();
+        let mut guard=plan::Guard::default();
+        let until=Instant::now()+Duration::from_secs(2);
+        let mut actions=vec![];
+        fire(&mut Some(plan.clone()),true,|s|{
+            if let Some(action)=guard.resolve(s,until,||Ok(pages.next().unwrap()))? {actions.push(action);}
+            Ok(())
+        }).unwrap();
+        assert!(pages.next().is_none());
+        assert!(matches!(&actions[..],[Step::Navigate(250,20,..),Step::Type(130,115,key,text,Some(_))] if key=="[3,90]" && text=="mars"));
+        let mut duplicate=page(3,90,"");
+        let editor=duplicate["elements"][4].clone();
+        duplicate["elements"].as_array_mut().unwrap().push(editor);
+        assert_eq!(guard.resolve(&plan[2],until,||Ok(duplicate.clone())).unwrap_err(),"ambiguous control");
+        assert_eq!(guard.resolve(&plan[2],until,||Ok(page(4,90,""))).unwrap_err(),"unexpected navigation");
     }
 
     #[test]
@@ -110,7 +145,10 @@ use serde_json::{json, Value};
 use std::time::Instant;
 #[derive(Clone, Debug, PartialEq)]
 enum Step {
-    Type(i32,i32,String,String),
+    Resolve(Value),
+    Target(i32,i32,String,i32),
+    Navigate(i32,i32,String,String),
+    Type(i32,i32,String,String,Option<String>),
     Click(i32, i32),
     Move(i32, i32),
     Key(u16),
@@ -126,6 +164,10 @@ fn compile(v: &Value) -> Result<Vec<Step>, String> {
     items
         .iter()
         .map(|s| {
+            if ["navigate","waitFor","verify","type","scroll"].iter().any(|k| s.get(k).is_some()) || s["click"].is_object() {
+                plan::validate(s)?;
+                return Ok(Step::Resolve(s.clone()));
+            }
             let editor = s.get("click").is_some() && s.get("text").is_some() && s.get("runtime").is_some();
             if s.as_object().map(|o| o.len()) != Some(if editor { 3 } else { 1 }) {
                 return Err("one action per step".into());
@@ -134,7 +176,7 @@ fn compile(v: &Value) -> Result<Vec<Step>, String> {
                 let (x, y) = point(p)?;
                 if let Some(text)=s.get("text") {
                     return Ok(Step::Type(x,y,s["runtime"].as_str().filter(|id| !id.is_empty()).ok_or("missing runtime")?.into(),
-                        text.as_str().filter(|t| !t.is_empty() && t.len()<=16384).ok_or("invalid text")?.into()));
+                        text.as_str().filter(|t| !t.is_empty() && t.len()<=16384).ok_or("invalid text")?.into(),None));
                 }
                 return Ok(Step::Click(x, y));
             }
@@ -249,10 +291,21 @@ fn focus(hwnd: HWND, pid: u32) -> Option<usize> {
         Some(info.hwndFocus.0 as usize)
     }
 }
+#[path="eyes_plan.rs"]
+mod plan;
 fn dispatch(hwnd: HWND, pid: u32, step: &Step) -> Result<(), String> {
     let focused = focus(hwnd, pid).ok_or("lost foreground")?;
     match *step {
-        Step::Type(x,y,ref key,ref text) => crate::shell_accessibility::editor::write(hwnd,x,y,key,text),
+        Step::Resolve(_) => Err("unresolved step".into()),
+        Step::Target(x,y,ref key,lines) => crate::shell_accessibility::editor::checked(hwnd,x,y,key,|_| {
+            if lines==0 {dispatch(hwnd,pid,&Step::Click(x,y))}
+            else {crate::win32::post_scroll_to_window(hwnd.0 as _,pid,x,y,-lines,false).map_err(|e|e.message)}
+        }),
+        Step::Navigate(x,y,ref key,ref url) => {
+            crate::shell_accessibility::editor::write(hwnd,x,y,key,url,true,None)?;
+            dispatch(hwnd,pid,&Step::Key(13))
+        }
+        Step::Type(x,y,ref key,ref text,ref expected) => crate::shell_accessibility::editor::write(hwnd,x,y,key,text,false,expected.as_deref()),
         Step::Click(x, y) => {
             crate::win32::post_click_to_window(hwnd.0 as _, pid, x, y, crate::MouseButton::Left)
                 .map_err(|e| e.message)
@@ -360,7 +413,10 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
     }
     if crate::native_screenshot::owner_capture_mode(hwnd) != 0 { return Err("The Notch is private to the owner.".into()); }
     let (wake, rx) = mpsc::sync_channel(1);
-    let mut capture = capture::Capture::new(hwnd, wake)?;
+    let once=std::env::args().nth(4).as_deref()==Some("--plan");
+    // A one-shot semantic plan reads UIA on demand and never subscribes to pixels.
+    let mut capture=if once {None} else {Some(capture::Capture::new(hwnd,wake.clone())?)};
+    crate::win32::start_physical_input_monitor()?;
     let (commands, cmd) = mpsc::sync_channel(1);
     std::thread::spawn(move || {
         for line in std::io::stdin().lock().lines().map_while(Result::ok) {
@@ -421,11 +477,11 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
         let watch =
             pending.as_ref().and_then(|(v, _, _)| serde_json::from_value::<Watch>(v["pixel"].clone()).ok());
         let tick = Instant::now();
-        let (dirty, hit) = if frame { capture.read(watch)? } else { (None, false) };
+        let (dirty, hit) = if let (true,Some(c)) = (frame,capture.as_mut()) { c.read(watch)? } else { (None, false) };
         let tree = trees.try_recv().ok();
         if let Some((v, batch, start)) = &mut pending {
             let matched = if let Some(w) = watch {
-                hit || fresh && capture.matches(w)
+                hit || fresh && capture.as_ref().is_some_and(|c|c.matches(w))
             } else if let Some(name) = v["control"].as_str() {
                 tree.as_ref()
                     .and_then(Value::as_array)
@@ -442,8 +498,26 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
                 } else if focused.is_none() {
                     Err("lost foreground".to_string())
                 } else {
+                    let deadline = *start + Duration::from_millis(v["timeoutMs"].as_u64().unwrap_or(2000).min(10000));
+                    let mut guard = plan::Guard::default();
+                    let epoch=crate::win32::physical_input_epoch()?;
                     fire(batch, matched, |s| {
-                        dispatch(hwnd, pid, s)?;
+                        let action = guard.resolve(s,deadline,|| {
+                            focus(hwnd,pid).ok_or("lost foreground")?;
+                            crate::shell_accessibility::window_structure_from(
+                                &json!({"windowId":raw,"maxElements":2048,"maxDepth":64,"maxDurationMs":650}),false)
+                        })?;
+                        if Instant::now() >= deadline { return Err("plan expired".into()); }
+                        if crate::win32::physical_input_epoch()?!=epoch {return Err("owner input".into());}
+                        focus(hwnd,pid).ok_or("lost foreground")?;
+                        if let Some(action)=action {
+                            match &action {
+                                Step::Target(x,y,..)|Step::Navigate(x,y,..)|Step::Type(x,y,..)|Step::Click(x,y)|Step::Move(x,y)
+                                    =>println!("{}",json!({"point":[x,y]})),
+                                _=>()
+                            }
+                            dispatch(hwnd,pid,&action)?;
+                        }
                         sent += 1;
                         Ok(())
                     })
@@ -465,7 +539,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
                 last_tree = els;
             }
         }
-        if (changed || fresh)
+        if !once && (changed || fresh)
             && last_refresh.elapsed() >= Duration::from_millis(50)
             && refresh.try_send(()).is_ok()
         {

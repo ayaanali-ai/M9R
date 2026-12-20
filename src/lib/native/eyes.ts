@@ -2,16 +2,35 @@ import { z } from "zod";
 
 const point = z.tuple([z.number().int().min(-32768).max(32767),z.number().int().min(-32768).max(32767)]);
 const extent = z.number().int().positive().max(4096);
-const step = z.union([z.object({elementId:z.number().int().positive(),text:z.string().min(1).max(4096).optional()}).strict(),z.object({click:point}).strict(),z.object({move:point}).strict(),
+const selector=z.object({role:z.string().min(1).max(80),label:z.string().max(160),value:z.string().max(4096).optional()}).strict();
+const semantic=z.union([
+  z.object({navigate:z.string().max(2048).url().refine(raw=>{
+    const url=URL.parse(raw);
+    return !!url && ["https:","http:"].includes(url.protocol) && !url.username && !url.password && url.href===raw;
+  },"Use a canonical HTTP(S) URL without credentials")}).strict(),
+  z.object({click:selector}).strict(),z.object({type:selector,text:z.string().min(1).max(4096)}).strict(),
+  z.object({scroll:selector,lines:z.number().int().min(-50).max(50).refine(n=>n!==0)}).strict(),
+  z.object({waitFor:selector}).strict(),z.object({verify:selector}).strict()
+]);
+const step = z.union([semantic,z.object({elementId:z.number().int().positive(),text:z.string().min(1).max(4096).optional()}).strict(),z.object({click:point}).strict(),z.object({move:point}).strict(),
   z.object({key:z.string().regex(/^(?:[a-zA-Z0-9]|Enter|Space|Tab|Escape|Left|Right|Up|Down|Backspace)$/)}).strict()]);
 export const reflexFields = {
+  appId:z.string().trim().min(1).max(128).optional(),
+  windowTitle:z.string().trim().min(1).max(256).optional(),
+  appWindowHandle:z.string().uuid().optional(),
   operationId:z.string().regex(/^[a-zA-Z0-9_.:-]{1,96}$/),
   steps:z.array(step).min(1).max(32),
   pixel:z.tuple([z.number().int().min(0).max(16384),z.number().int().min(0).max(16384),extent,extent,z.string().regex(/^#[0-9a-fA-F]{6}$/)]).optional(),
   control:z.string().trim().min(1).max(60).optional(),
-  timeoutMs:z.number().int().min(50).max(4000).default(2000)
+  timeoutMs:z.number().int().min(50).max(10000).default(2000)
 };
-export const reflexSchema=z.object(reflexFields).strict().refine(v=>!(v.pixel && v.control),"One trigger per batch");
+export const reflexSchema=z.object(reflexFields).strict().refine(v=>!(v.pixel && v.control),"One trigger per batch").refine(v=>{
+  if((v.appId && v.appWindowHandle) || (v.windowTitle && !v.appId))return false;
+  const local=v.steps.map(s=>semantic.safeParse(s).success);
+  if(!local.some(Boolean))return !v.appId && !v.appWindowHandle;
+  return !v.control && !v.pixel && local.every(Boolean) && "verify" in v.steps.at(-1)!
+    && v.steps.every((s,i)=>i===0 || !("navigate" in s));
+},"Use one exact window, selectors throughout, navigation first and verification last");
 export const worldFields={
   action:z.enum(["start","read","wait","stop","foreground"]),
   appWindowHandle:z.string().min(1).max(128).optional(),

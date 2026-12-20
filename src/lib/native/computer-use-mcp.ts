@@ -25,7 +25,6 @@ import { resolveUniversalIntent, type IntentObservationHint } from "./universal-
 import { DesktopInputNotDispatchedError } from "./desktop-input-errors";
 import { preDispatchRetry, recoveryDecision, type ComputerUseRetry } from "./computer-use-recovery";
 import { bindMcpTimingTask, currentMcpCallId, recordComputerUseLatency, recordMcpRefusal } from "./computer-use-latency";
-import { runComputerUseProgram } from "./computer-use-program";
 import { compactObservationPayload } from "./observation-payload";
 import { persistFinalReceipt } from "./receipt-persistence";
 import { buildNumberedList, createWindowNumbering, isNumberedRef, recallNumber, resolveNumberedActionRefs, type WindowNumbering } from "./observation-numbered-list";
@@ -182,12 +181,6 @@ function buildInputSchemas(authField: ComputerUseMcpDeps["authField"]) {
       tab: z.string().min(1).max(40).optional(),
     },
     action: { ...tokenField, reviewedRevision:z.string().max(128).optional(), action: computerUseActionWireSchema },
-    program: {
-      ...tokenField,
-      code: z.string().min(1).max(64 * 1024),
-      timeoutMs: z.number().int().min(1).max(120_000).optional(),
-      maxCalls: z.number().int().min(1).max(512).optional(),
-    },
   };
 }
 
@@ -346,6 +339,7 @@ interface ComputerUseMcpDeps {
   numberedObservations?: boolean;
   web?: WebBrokerClient;
   store: Pick<LocalStore, "claimComputerOperation" | "inspectComputerOperation" | "releaseComputerOperation" | "settleComputerOperation">
+    & Partial<Pick<import("./managed-mcp-store").ManagedDesktop,"desktopReceipt">>
     & Partial<Pick<LocalStore, "flushStageTiming" | "lifecycleEvents">>;
   recordStageTiming?: (taskId: string, event: StageTimingEvent) => boolean;
   requireIdentity(token?: unknown): Promise<VerifiedIdentity>;
@@ -716,7 +710,7 @@ function withComputerUseTelemetry<Args>(
   handler: (args: Args, timing: ComputerUseTimingRecorder) => Promise<ToolResponse>,
   monotonicNow: () => number,
   recordStageTiming?: ComputerUseMcpDeps["recordStageTiming"],
-  deliveryParent: "observe" | "action" | "button-action" | "program" = "action",
+  deliveryParent: "observe" | "action" | "button-action" = "action",
   flushStageTiming?: () => Promise<void> | void,
 ): (args: Args) => Promise<ToolResponse> {
   return async (args) => {
@@ -726,7 +720,6 @@ function withComputerUseTelemetry<Args>(
     const taskId = timing.taskId();
     const body = recordOf(response.structuredContent);
     const result = deliveryParent === "action" ? recordOf(body?.result)
-      : deliveryParent === "program" ? recordOf(body?.lastActionReceipt)
         : deliveryParent === "button-action" ? recordOf(recordOf(body?.sequence)?.receipt) : undefined;
     const resultError = recordOf(result?.error);
     const actionFailed = Boolean(result && (resultError || result.dispatchStatus === "not-dispatched"
@@ -738,10 +731,7 @@ function withComputerUseTelemetry<Args>(
         const recorded = recordStageTiming?.(taskId, { phase: "action", startedAt: at, endedAt: at, durationMs: 0, status: "error",
           ...(operationId ? { operationId } : {}),
           detail: `computer-use: dispatch=${String(result.dispatchStatus ?? "unknown")}; effect=${String(result.effectStatus ?? "unknown")}; code=${String(resultError?.code ?? "unverified")}` });
-        // Persist before returning the refusal so an immediate m9r_result can
-        // see it. This remains advisory evidence; a failed action does not
-        // disable the current task's recovery path or any later task.
-        if (recorded) await flushStageTiming?.();
+        if (recorded) void Promise.resolve(flushStageTiming?.()).catch(() => undefined);
       } catch { /* evidence persistence must not change the action response */ }
     }
     const images = response.content.filter((block): block is ImageBlock => block.type === "image");
@@ -799,16 +789,13 @@ function capabilitiesForDesktop(controls: readonly DesktopControl[], view: "desk
     ...(controls.some((control) => control.enabled !== false && control.canReplaceValue && Boolean(control.role?.trim())
       && (view === "app" ? Boolean(control.stageRef) : coordinateRoute && Boolean(control.rect)))
       ? ["input.text.replace" as const] : []),
-    ...(coordinateRoute ? [
+    // The attached driver converts pixels to bounded wheel ticks and can target the viewport
+    // using fresh window geometry. Absolute point locators still require a visual frame.
+    ...(view === "app" || coordinateRoute ? [
+      "input.scroll.pixel.horizontal" as const, "input.scroll.pixel.vertical" as const,
       "input.scroll.line.horizontal" as const, "input.scroll.line.vertical" as const,
       "input.scroll.page.horizontal" as const, "input.scroll.page.vertical" as const,
     ] : []),
-    ...(view === "app" && controls.some((control) => control.enabled !== false && control.stageRef
-      && control.actions?.includes("scroll") && control.scrollAxes?.horizontal !== false)
-      ? ["input.scroll.line.horizontal" as const, "input.scroll.page.horizontal" as const] : []),
-    ...(view === "app" && controls.some((control) => control.enabled !== false && control.stageRef
-      && control.actions?.includes("scroll") && control.scrollAxes?.vertical !== false)
-      ? ["input.scroll.line.vertical" as const, "input.scroll.page.vertical" as const] : []),
   ])];
 }
 
@@ -1236,7 +1223,10 @@ export function registerComputerUseTools(server: McpServer, deps: ComputerUseMcp
     if (structureStatus === "complete" && unlabeledInteractive) structureStatus = "partial";
     let visibleCapture = input.representation === "visual" || popupEvidenceNeeded
       || (input.retainActionPixels && typeof capture?.dataUrl === "string" && capture.dataUrl.length > 0) ? capture : undefined;
-    if (input.representation === "structured" && structureStatus !== "complete" && !visibleCapture && !exactButtonEvidence) {
+    const usablePartial = input.observationParent === "action" && structureStatus === "partial"
+      && !(capture?.dataUrl && (!capture.width || !capture.height))
+      && !unlabeledInteractive && structureElements.some(el => el.enabled !== false && el.label && el.ref);
+    if (input.representation === "structured" && structureStatus !== "complete" && !usablePartial && !visibleCapture && !exactButtonEvidence) {
       const sameCallFallback = recordOf(structure?.fallbackCapture);
       if (sameCallFallback && typeof sameCallFallback.dataUrl === "string") visibleCapture = sameCallFallback;
       else if (capture && typeof capture.dataUrl === "string" && capture.dataUrl.length > 0) visibleCapture = capture;
@@ -1695,11 +1685,6 @@ export function registerComputerUseTools(server: McpServer, deps: ComputerUseMcp
       if (otherEditable.length) notes.push(`The observation also has ${otherEditable.length} uniquely identified editable control${otherEditable.length === 1 ? "" : "s"} with replacement support; use one only if it is the intended target.`);
       if (notes.length) return `No input was sent. I checked the same uniquely identified control and the current target for alternate capabilities. ${notes.join(" ")} Re-observe after any focus action, and preserve the requested replace-versus-insert behavior and current-value safeguards.`;
     }
-    if (action.kind === "scroll" && action.unit === "pixel" && desktopContext.view === "app") {
-      const supportedUnits = record.target.capabilities.filter((capability) => capability.startsWith("input.scroll.line.")
-        || capability.startsWith("input.scroll.page."));
-      if (supportedUnits.length) return `No input was sent. This exact app target advertises ${supportedUnits.join(", ")}; choose an appropriate supported scroll unit and re-observe before continuing.`;
-    }
     return undefined;
   }
 
@@ -1874,8 +1859,7 @@ export function registerComputerUseTools(server: McpServer, deps: ComputerUseMcp
     }
     if (action.kind === "scroll") {
       if (record.context.kind === "desktop") {
-        if (action.unit === "pixel") return "The desktop driver exposes line or page scroll units, not pixel-distance scrolling.";
-        if (Math.abs(action.deltaX || action.deltaY) > 50) return "The desktop driver supports at most 50 scroll ticks per operation; no input was sent.";
+        if (Math.abs(action.deltaX || action.deltaY) > (action.unit === "pixel" ? 1200 : 50)) return "The desktop driver supports at most 50 scroll ticks per operation; no input was sent.";
         if (!action.at) return record.context.view === "app" ? undefined : "Desktop-wide scrolling requires a point from a fresh visual observation.";
         return checkLocator(record, action.at) ?? (semanticScroll(record, action) ? undefined : desktopBoundsError(record, action.at));
       }
@@ -1988,7 +1972,7 @@ export function registerComputerUseTools(server: McpServer, deps: ComputerUseMcp
   }
 
   async function dispatchDesktop(record: TargetRecord, action: ComputerUseAction, token: string,
-    observationParent: DesktopObservationParent, deadline?: { signal: AbortSignal; expiresAt: number }): Promise<StageClientResult> {
+    observationParent: DesktopObservationParent): Promise<StageClientResult> {
     if (record.context.kind !== "desktop" || !deps.web?.taskStageAction) throw new DesktopInputNotDispatchedError("The owner-launched desktop stage broker is unavailable.");
     const visualFrame = record.context.visualFrameId ? { visualFrameId: record.context.visualFrameId } : {};
     const popupFrame = record.context.popupFrame ? { visualFrameId: record.context.popupFrame.id } : {};
@@ -2102,11 +2086,8 @@ export function registerComputerUseTools(server: McpServer, deps: ComputerUseMcp
     } else {
       throw new DesktopInputNotDispatchedError(`The desktop route does not support ${action.kind}.`);
     }
-    if (deadline && (deadline.signal.aborted || Date.now() >= deadline.expiresAt)) {
-      throw new DesktopInputNotDispatchedError("The program deadline expired before dispatch.");
-    }
     return deps.web.taskStageAction(token, record.context.taskId, { ...stageAction, observationParent }, record.context.mode, action.operationId,
-      record.mutationRevision, deadline?.expiresAt, record.context.appWindowHandle);
+      record.mutationRevision, undefined, record.context.appWindowHandle);
   }
 
   function refusal(action: ComputerUseAction, targetId: string, code: string, message: string,
@@ -2161,10 +2142,13 @@ export function registerComputerUseTools(server: McpServer, deps: ComputerUseMcp
     };
   }
 
+  const inspectReceipt=(input:ComputerOperationInput)=>deps.store.desktopReceipt
+    ? deps.store.desktopReceipt(input) : deps.store.inspectComputerOperation(input);
+
   async function settleReceipt(input: ComputerOperationInput, state: "applied" | "uncertain"): Promise<StageOperationClaim> {
     try {
       await persistFinalReceipt(() => deps.store.settleComputerOperation({ ...input, state }));
-      return deps.store.inspectComputerOperation(input) ?? { state: "in_progress" };
+      return await inspectReceipt(input) ?? { state: "in_progress" };
     } catch {
       // The running claim remains a replay barrier even when finalization itself fails.
       return { state: "in_progress" };
@@ -2351,8 +2335,7 @@ export function registerComputerUseTools(server: McpServer, deps: ComputerUseMcp
 
   async function executeComputerAction({ token, action: actionValue, reviewedRevision }: ComputerUseActionArgs, timing: ComputerUseTimingRecorder,
     observationParent: DesktopObservationParent = "action",
-    exactButtonEffect?: { expected: string; windowRef: string },
-    deadline?: { signal: AbortSignal; expiresAt: number }): Promise<ToolResponse> {
+    exactButtonEffect?: { expected: string; windowRef: string }): Promise<ToolResponse> {
     const identity = await deps.requireIdentity(token);
     const authToken = await deps.identityToken(identity, token);
     let action: ComputerUseAction;
@@ -2385,7 +2368,7 @@ export function registerComputerUseTools(server: McpServer, deps: ComputerUseMcp
     const receiptInput = action.kind === "observe" ? undefined : operationInput(identity, action);
     if (receiptInput) {
       let previous: StageOperationClaim | undefined;
-      try { previous = deps.store.inspectComputerOperation(receiptInput); }
+      try { previous = await inspectReceipt(receiptInput); }
       catch { return refusal(action, action.targetId, "operation-receipt-unavailable", "The durable operation receipt could not be read; no input was sent."); }
       if (previous) {
         timing.markPriorReceiptFound();
@@ -2604,7 +2587,7 @@ export function registerComputerUseTools(server: McpServer, deps: ComputerUseMcp
         || action.kind === "text" && action.mode === "replace" && action.locator?.kind === "element"
           && desktopContext.view === "app" && Boolean(desktopContext.controls.get(action.locator.ref)?.stageRef);
       let response: StageClientResult;
-      try { response = await timing.measure("actionMs", () => dispatchDesktop(record, action, authToken, observationParent, deadline)); }
+      try { response = await timing.measure("actionMs", () => dispatchDesktop(record, action, authToken, observationParent)); }
       catch (error) {
         // A DesktopInputNotDispatchedError means dispatchDesktop's own
         // pre-RPC validation refused the action (a stale/unknown ref, an
@@ -2674,7 +2657,7 @@ export function registerComputerUseTools(server: McpServer, deps: ComputerUseMcp
         try {
           updated = await timing.measure("observationMs", () => observeDesktop({ token: authToken, identity, taskId: desktopContext.taskId, mode: desktopContext.mode, view: desktopContext.view,
             appWindowHandle: desktopContext.appWindowHandle,
-            representation: exactButtonEffect || structuredSemanticAction || recordOf(capture.structure)?.visualFallback==="on-request" ? "structured" : desktopContext.representation, logicalKey: record.scopeKey, captureOverride: capture, inputSelectionConfirmed,
+            representation: exactButtonEffect || structuredSemanticAction || recordOf(capture.structure) ? "structured" : desktopContext.representation, logicalKey: record.scopeKey, captureOverride: capture, inputSelectionConfirmed,
             observationParent, operationId: action.operationId, exactButtonEffect,
             retainActionPixels: action.includeScreenshot === true,
             confirmInputSelectionFromFocus: response.ok && action.kind === "click" && !action.targetPopup,
@@ -2701,7 +2684,7 @@ export function registerComputerUseTools(server: McpServer, deps: ComputerUseMcp
         if (dispatchStatus === "not-dispatched") {
           try {
             const released = await persistFinalReceipt(() => deps.store.releaseComputerOperation(receiptInput));
-            if (!released) operationReceipt = deps.store.inspectComputerOperation(receiptInput) ?? { state: "in_progress" };
+            if (!released) operationReceipt = await inspectReceipt(receiptInput) ?? { state: "in_progress" };
           } catch { operationReceipt = { state: "in_progress" }; }
         } else {
           operationReceipt = await settleReceipt(receiptInput, dispatchStatus === "dispatched" ? "applied" : "uncertain");
@@ -2868,7 +2851,8 @@ export function registerComputerUseTools(server: McpServer, deps: ComputerUseMcp
         failed: Boolean(resultError && resultError.code !== "post-action-review-required"),
         popupOpen: (updatedContext?.kind === "desktop" && updatedContext.popupFrame !== undefined)
           || (Array.isArray(capture?.ownedPopups) && capture.ownedPopups.length > 0),
-        effectVerified: Boolean(verifiedButtonEffect), structureStatus: updatedStructure?.status });
+        effectVerified: Boolean(verifiedButtonEffect), structureStatus: updatedStructure?.status,
+        partialUsable: updatedContext?.kind === "desktop" && updatedContext.controls.size > 0 && !updated?.image });
       if (!deliveryNeedsPixels && updated && updatedContext?.kind === "desktop") {
         updated.record.target.capabilities = capabilitiesForDesktop([...updatedContext.controls.values()], updatedContext.view,
           updatedContext.inputSelectionConfirmed, false, updatedContext.structureStatus);
@@ -2915,7 +2899,7 @@ export function registerComputerUseTools(server: McpServer, deps: ComputerUseMcp
   }
 
   server.registerTool("m9r_computer_action", {
-    description: spatialRoute + " Execute one action against an observed desktop targetId and targetRevision with a stable operationId. Element locators carry ref and snapshotId from the same observation; when the observation is a numbered list, ref is just the short number (for example \"4\"). A bare ref (locator:\"4\") or the list's role as kind (kind:\"edit\") also works, and snapshotId defaults to targetRevision. Fewer round trips: fill a field and press Enter in one action with kind:'text', mode:'replace', submit:true (or text_then_enter), kind:'keys' for up to eight keys or shortcuts in a row (keys:[\"Ctrl+A\",\"Delete\"], never Enter or Space), and m9r_background_buttons for a run of exact named buttons instead of one click per turn. Field names: the action and every locator use kind, not type; modifiers are Control, Alt, Shift, Meta or Win; clipboard takes mode:'read' or mode:'write' plus confirmSharedClipboard:true for its text. Inspect the refreshed observation after an input. A successfully dispatched element click on an ordinary button can proceed from the returned revision when the same button remains enabled. Use navigate with an HTTP(S) url for the active owner-preview browser. For Windows keys use volume_up, volume_down, volume_mute, media_next, media_prev or media_play_pause. Inspect inline review.controls and pass reviewedRevision on the next action, otherwise observe when review is required. When possible, attach a postcondition so M9R can verify it and stop on mismatch. The extension-backed browser-tab route is retired; use M9R's native app-window tools. Select the action surface from the target's current observation, mode, and advertised capabilities; do not probe overlapping routes. Use this tool for one-off or dynamic actions. A short exact named-button sequence on a compatible already-observed background target may use m9r_background_buttons; a short mixed sequence needing branching/checkpoints may use m9r_computer_program. Neither is mandatory when the target or mode does not fit. A successful action returns the fresh control list and no screenshot when that list is complete. Pass includeScreenshot: true when you must see the effect, such as on a canvas, or need another point click. A refused action may be replanned once only when its receipt proves no dispatch and a compatible alternate capability is independently advertised; never retry an uncertain or dispatched mutation. On editable fields, use an observed element locator with kind:'text' and mode:'replace' instead of click-then-type when supported. A raw drawing surface has no semantic child controls; use a point locator grounded in a visual capture, and for several known points use m9r_stage_action click_points with the same appWindowHandle instead of one click per call. Reuse operationId to reconcile a lost response. Background work never takes global focus. Before text input, verify the field is empty or already contains the expected value; inspect before correcting unexpected content.",
+    description: spatialRoute + " Execute one action against an observed desktop targetId and targetRevision with a stable operationId. Element locators carry ref and snapshotId from the same observation; when the observation is a numbered list, ref is just the short number (for example \"4\"). A bare ref (locator:\"4\") or the list's role as kind (kind:\"edit\") also works, and snapshotId defaults to targetRevision. Fewer round trips: fill a field and press Enter in one action with kind:'text', mode:'replace', submit:true (or text_then_enter), kind:'keys' for up to eight keys or shortcuts in a row (keys:[\"Ctrl+A\",\"Delete\"], never Enter or Space), and m9r_background_buttons for a run of exact named buttons instead of one click per turn. Field names: the action and every locator use kind, not type; modifiers are Control, Alt, Shift, Meta or Win; clipboard takes mode:'read' or mode:'write' plus confirmSharedClipboard:true for its text. Inspect the refreshed observation after an input. A successfully dispatched element click on an ordinary button can proceed from the returned revision when the same button remains enabled. Use navigate with an HTTP(S) url for the active owner-preview browser. For Windows keys use volume_up, volume_down, volume_mute, media_next, media_prev or media_play_pause. Inspect inline review.controls and pass reviewedRevision on the next action, otherwise observe when review is required. When possible, attach a postcondition so M9R can verify it and stop on mismatch. The extension-backed browser-tab route is retired; use M9R's native app-window tools. Select the action surface from the target's current observation, mode, and advertised capabilities; do not probe overlapping routes. Use this tool for one-off or dynamic actions. Default to one m9r_computer_program for predictable multi-step foreground workflows. A successful action returns the fresh control list and no screenshot when that list is usable. Pass includeScreenshot: true when you must see the effect, such as on a canvas, or need another point click. A refused action may be replanned once only when its receipt proves no dispatch and a compatible alternate capability is independently advertised; never retry an uncertain or dispatched mutation. On editable fields, use an observed element locator with kind:'text' and mode:'replace' instead of click-then-type when supported. A raw drawing surface has no semantic child controls; use a point locator grounded in a visual capture, and for several known points use m9r_stage_action click_points with the same appWindowHandle instead of one click per call. Reuse operationId to reconcile a lost response. Background work never takes global focus. Before text input, verify the field is empty or already contains the expected value; inspect before correcting unexpected content.",
     inputSchema: inputSchemas.action, outputSchema: COMPUTER_USE_OUTPUT_SCHEMA,
   }, withComputerUseTelemetry(executeComputerAction, monotonicNow, deps.recordStageTiming, "action", flushStageTiming));
 
@@ -3057,105 +3041,6 @@ export function registerComputerUseTools(server: McpServer, deps: ComputerUseMcp
       ...(lastAccepted ? { target: lastAccepted.record.target, lastEffect: { expectedLabel: lastAccepted.expectedLabel,
         effectStatus: lastAccepted.effectStatus, revision: lastAccepted.record.target.revision } } : {}) });
   }, monotonicNow, deps.recordStageTiming, "button-action", flushStageTiming));
-  server.registerTool("m9r_computer_program", {
-    description: "Use this optional path to batch a short, deterministic sequence on one exact, already-observed target when the next actions and their checks are known. It can reduce serialized model/tool turns for simple multi-step work. Do not use it when the target is ambiguous, the sequence needs human judgment, an approval boundary, or dynamic replanning; use one-off actions or another compatible surface instead. Provide a program in code. Branch on observed state and action receipts. Call observe/act sequentially; never overlap desktop mutations or probe semantic and visual routes in parallel. Keep visual fallback available when structure cannot answer the next decision. A route change is allowed only after a fresh, typed not-dispatched refusal and independent evidence that the same target supports the alternative; never replay after uncertain dispatch. Stop on ambiguity, stale revisions, uncertain dispatch/effect, or a missing expected outcome. Reuse each successful action's fresh observation; observe again only if the target changed or evidence is incomplete. Program logic uses structured evidence; MCP attachments are separately indexed by call and revision when pixels are returned.",
-    inputSchema: inputSchemas.program,
-    outputSchema: COMPUTER_USE_OUTPUT_SCHEMA,
-  }, withComputerUseTelemetry<{ token?: unknown; code: string; timeoutMs?: number; maxCalls?: number }>(async ({ token, code, timeoutMs, maxCalls }, timing) => {
-    const identity = await deps.requireIdentity(token);
-    const authToken = await deps.identityToken(identity, token);
-    const delivery = boundedImageDelivery();
-    const evidence: Array<{ imageIndex: number; call: number; source: "observe" | "act"; scope: ImageEvidenceScope;
-      targetId?: string; revision?: string; operationId?: string; decodedBytes: number; base64Bytes: number }> = [];
-    const imageOmissions: Array<{ call: number; source: "observe" | "act"; omitted: number }> = [];
-    let call = 0;
-    let lastActionReceipt: Record<string, unknown> | undefined;
-    function preserveImages(response: ToolResponse, source: "observe" | "act", callIndex: number, requestedAction?: Record<string, unknown>) {
-      const body = response.structuredContent;
-      const target = recordOf(body?.target);
-      const result = recordOf(body?.result);
-      const omitted = recordOf(body?.imageDelivery)?.omitted;
-      const previousOmitted = delivery.omitted;
-      if (typeof omitted === "number") delivery.addOmitted(omitted);
-      for (const block of response.content) if (block.type === "image") {
-        const imageIndex = delivery.append(block);
-        if (imageIndex === undefined) continue;
-        const scope = imageEvidenceScope.get(block) ?? "target";
-        const targetId = scope === "prior-popup" ? result?.targetId ?? requestedAction?.targetId : target?.targetId ?? result?.targetId;
-        const revision = scope === "prior-popup" ? requestedAction?.targetRevision : target?.revision;
-        evidence.push({ imageIndex, call: callIndex, source, scope,
-          ...(typeof targetId === "string" ? { targetId } : {}),
-          ...(typeof revision === "string" ? { revision } : {}),
-          ...(typeof result?.operationId === "string" ? { operationId: result.operationId } : {}),
-          decodedBytes: Buffer.byteLength(block.data, "base64"), base64Bytes: block.data.length });
-      }
-      if (delivery.omitted > previousOmitted) imageOmissions.push({ call: callIndex, source, omitted: delivery.omitted - previousOmitted });
-      return body;
-    }
-    try {
-      const input = { code, timeoutMs, maxCalls };
-      const program = await runComputerUseProgram(input, {
-        observe: async (input) => {
-          const callIndex = ++call;
-          const target = input.target;
-          if (target !== "desktop" && target !== "app-window") throw new Error("Program observations support desktop or app-window targets only; browser extension routes are retired.");
-          const resolvedTaskId = deps.resolveTaskId(identity, typeof input.taskId === "string" ? input.taskId : undefined);
-          timing.bindTask(resolvedTaskId);
-          const observed = await timing.measure("observationMs", () => observeDesktop({
-            token: authToken,
-            identity,
-            taskId: resolvedTaskId,
-            mode: input.mode === "background" ? "background" : "owner-preview",
-            view: target === "app-window" ? "app" : "desktop",
-            representation: input.representation === "visual" ? "visual" : "structured",
-            appWindowHandle: typeof input.appWindowHandle === "string" ? input.appWindowHandle : undefined,
-            observationParent: "program-observe",
-          }));
-          return preserveImages(toolResponse({ target: observed.record.target, observation: observed.observation }, observed.image), "observe", callIndex);
-        },
-        act: async (input, deadline) => {
-          const callIndex = ++call;
-          const response = await executeComputerAction({ token: authToken, action: input as unknown as ComputerUseAction }, timing, "program-action", undefined, deadline);
-          const body = preserveImages(response, "act", callIndex, input);
-          const result = recordOf(body?.result);
-          if (!body || !result) {
-            throw new Error("Action returned no structured dispatch receipt. Inspect the target before sending more input.");
-          }
-          lastActionReceipt = result;
-          return { ...body, result, target: body.target ?? null, observation: body.observation ?? null };
-        },
-        actionCanContinue: (value, actionValue) => {
-          const body = recordOf(value);
-          const result = recordOf(body?.result);
-          const action = recordOf(actionValue);
-          if (!result || result.error) return false;
-          if (action && isOrdinaryReversibleAction({ kind: String(action.kind ?? ""), intent: recordOf(action.intent) })) {
-            const target = recordOf(body?.target);
-            const observation = recordOf(body?.observation);
-            const effectObservation = recordOf(result.observation);
-            return ordinaryActionMayContinue({
-              dispatchStatus: result.dispatchStatus as ComputerUseResult["dispatchStatus"],
-              responseOk: true,
-              hasFreshObservation: Boolean(target && observation && typeof target.revision === "string"
-                && typeof target.targetId === "string" && effectObservation?.revision === target.revision),
-              contradiction: result.effectStatus === "mismatch",
-              approvalGated: result.approvalGated === true,
-            });
-          }
-          return result.dispatchStatus === "dispatched"
-            && (result.effectStatus === "observed" || result.effectStatus === "verified");
-        },
-        sleep: async (ms) => { await new Promise<void>((resolve) => setTimeout(resolve, ms)); },
-      });
-      return toolResponse({ program: { value: program.value, calls: program.calls, elapsedMs: program.elapsedMs },
-        ...(evidence.length ? { imageEvidence: evidence } : {}), ...(imageOmissions.length ? { imageOmissions } : {}) }, undefined, false, false, delivery);
-    } catch (error) {
-      return toolResponse({ error: error instanceof Error ? error.message : "The computer-use program failed.",
-        ...(lastActionReceipt ? { lastActionReceipt } : {}),
-        ...(evidence.length ? { imageEvidence: evidence } : {}), ...(imageOmissions.length ? { imageOmissions } : {}) }, undefined, true, false, delivery);
-    }
-  }, monotonicNow, deps.recordStageTiming, "program", flushStageTiming));
-
   server.registerTool("m9r_computer_inspect", {
     description: "Inspect a qualified observation by targetId and targetRevision, optionally filtered by rootRef or label/role query. Set live=true with an exact app-window rootRef to read that UI Automation subtree beyond the stored observation. Live inspection provides read-only evidence without issuing action refs. Partial or filtered evidence never proves a control is absent.",
     inputSchema: { ...(deps.authField ?? LEGACY_TOKEN_FIELD_FALLBACK), targetId: z.string().min(1).max(512), targetRevision: z.string().min(1).max(128),

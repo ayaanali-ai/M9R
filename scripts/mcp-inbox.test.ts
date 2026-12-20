@@ -1915,6 +1915,22 @@ test("Codex wallpaper write and draw use spatial overlay before any desktop drag
   } finally {t.done();}
 });
 
+test("T1119 one MCP program sends one bounded Chrome plan to the native broker",async()=>{
+  const requests:unknown[]=[];
+  const t=await setup({web:{eyes:async (_token:string,id:string,request:unknown)=>{
+    requests.push([id,request]);return {ok:true,sent:4};
+  }} as WebBrokerClient});
+  try {
+    const {task}=await t.store.addTask({from:"you",to:"codex",goal:"Search on YouTube",origin:"human_typed",idempotencyKey:"T1119"});
+    await t.store.markDelivered([task.id],"x1");
+    const search={role:"edit",label:"Search"};
+    const plan={appId:"chrome",operationId:"go",timeoutMs:4800,steps:[{navigate:"https://www.youtube.com/"},
+      {waitFor:search},{type:search,text:"mars"},{verify:{...search,value:"mars"}}]};
+    await t.call("m9r_computer_program",{token:t.codex,...plan});
+    assert.deepEqual(requests,[[task.id,plan]]);
+  }finally{t.done();}
+});
+
 test("world and reflex tools bind the delivered task before broker dispatch",async()=>{
  const requests:unknown[]=[];
  const t=await setup({web:{eyes:async (_token:string,id:string,request:unknown)=>{
@@ -1924,7 +1940,7 @@ test("world and reflex tools bind the delivered task before broker dispatch",asy
   const {task}=await t.store.addTask({from:"you",to:"codex",goal:"watch editor",origin:"human_typed",idempotencyKey:"eyes"});
   await t.store.markDelivered([task.id],"x1");
   await t.call("m9r_world",{token:t.codex,action:"wait",after:1,waitMs:40});
-  await t.call("m9r_reflex",{token:t.codex,operationId:"op1",control:"Next",steps:[{click:[5,5]}]});
+  await t.call("m9r_computer_program",{token:t.codex,operationId:"op1",control:"Next",steps:[{click:[5,5]}]});
   assert.deepEqual(requests,[[task.id,{action:"wait",after:1,waitMs:40}],
     [task.id,{operationId:"op1",control:"Next",timeoutMs:2000,steps:[{click:[5,5]}]}]]);
  }finally{t.done();}

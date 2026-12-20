@@ -67,6 +67,7 @@ export function createVoiceFloor(changed:()=>void, cancel:(agent:string,id:strin
   let mode:"off"|"solo"|"huddle"="off";
   let members:string[]=[];
   let user=false, muted=false;
+  let vocative:{agent:string;until:number}|undefined;
   const queue:Queued[]=[];
   const feed:Turn[]=[];
   const seen=new Set<string>();
@@ -148,7 +149,7 @@ export function createVoiceFloor(changed:()=>void, cancel:(agent:string,id:strin
         return false;
       });
       if(body.mode==="solo" ? selected.length!==1 : selected.length<2)return false;
-      interrupt();party=undefined;members=selected;feed.length=0;
+      vocative=undefined;interrupt();party=undefined;members=selected;feed.length=0;
       mode=body.mode;queue.length=0;seen.clear();user=muted=false;
       log("call_start",{callMode:mode,party:members});
     }else if(mode==="off")return false;
@@ -165,7 +166,7 @@ export function createVoiceFloor(changed:()=>void, cancel:(agent:string,id:strin
         ...(typeof error==="string"?{error:error.slice(0,300)}:{})});
       return true;
     }
-    else if(typeof body.muted==="boolean"){muted=body.muted;if(muted)user=false;}
+    else if(typeof body.muted==="boolean"){muted=body.muted;if(muted){user=false;vocative=undefined;}}
     else if(typeof body.user==="boolean"){
       if(body.user && muted)return false;
       user=body.user;
@@ -210,12 +211,22 @@ export function createVoiceFloor(changed:()=>void, cancel:(agent:string,id:strin
       if(pending||queue.length){interrupt("floor.preempt");changed();}
       log("user_utterance",{text:text.slice(0,1200)});
       const {names:named,rest}=address(text,known);
+      const held=vocative;
+      vocative=undefined;
+      if(!named.length && held && Date.now()<held.until && known.includes(held.agent)
+        && (!selected.length||selected.includes(held.agent)))named.push(held.agent);
       const active=(named.length?named:selected.length?selected:members).filter(h=>members.includes(h));
+      if(!rest && active.length===1 && named.length===1 && mode==="huddle"){
+        vocative={agent:active[0]!,until:Date.now()+3500};
+        user=false;changed();
+        return {active,addressed:true,discussion:false,held:true};
+      }
       if(mode==="solo"&&!active.length)return;
       const discussion=["talk","discuss","debate","play"].includes(rest.split(" ")[0]!)||rest==="let's play";
       return {active, addressed:named.length>0,discussion};
     },
-    start({active,addressed,discussion}:{active:string[];addressed:boolean;discussion:boolean},text:string,deliver:Handoff,work=false){
+    start({active,addressed,discussion,held}:{active:string[];addressed:boolean;discussion:boolean;held?:boolean},text:string,deliver:Handoff,work=false){
+      if(held)return;
       interrupt();user=false;party=active;send=deliver;
       limit=discussion?maxTurns:addressed?active.length:2;
       // Membership permits a handoff. Only the user's named recipients are owed a reply.
@@ -225,6 +236,7 @@ export function createVoiceFloor(changed:()=>void, cancel:(agent:string,id:strin
     },
     reject,
     withdraw(agent?:string,taskId?:string){
+      vocative=undefined;
       const matches=(turn:Pending)=>turn.agent===agent&&(!taskId||turn.taskId===taskId);
       if(agent&&!queue.some(matches)&&!(pending&&matches(pending)))return;
       if(pending&&(!agent||matches(pending)))pending=undefined; // the owner control already stops this task

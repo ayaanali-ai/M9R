@@ -279,9 +279,24 @@ function director(text:string, roster=["claude","codex","opencode"],activeWindow
   return {ui,calls,logs,canceled,finish,prompts};
 }
 
+test("T1119 standalone Codex keeps the next utterance for 3.5s across barge-in", t=>{
+  t.mock.timers.enable({apis:["Date","setTimeout"]});
+  for(const [first,gap,next,who] of [["Codex.",1500,"Gorut YouTube.","codex"],["OpenCode.",1500,"Gorut YouTube.","opencode"],
+    ["Codex.",4000,"Gorut YouTube.","claude"],["Codex.",1000,"OpenCode, go.","opencode"]] as const){
+    const d=director(first);
+    try{
+      assert.deepEqual(d.calls,[]);
+      t.mock.timers.tick(gap);d.ui.voice({user:true});
+      const say=(text:string)=>d.ui.handleExtensionMessage({type:"ui-command",text,context:{},recipients:["claude","codex","opencode"]});
+      say(next);assert.deepEqual(d.calls,[who]);
+      say("Next.");assert.equal(d.calls.at(-1),"claude");
+    }finally{d.ui.close();}
+  }
+});
+
 test("bounded spoken prefixes route codecs without recruiting incidental mentions",()=>{
   for(const [text,recipient] of [["No, no, no, don't worry about that. Okay, codecs, open Gemini then open code.","codex"],
-    ["Okay, Code X.","codex"],["What do you think of codecs?","claude"],["No, no, no, no, Codex","claude"]] as const){
+    ["Okay, Code X, go.","codex"],["What do you think of codecs?","claude"],["No, no, no, no, Codex","claude"]] as const){
     const d=director(text);
     try{assert.deepEqual(d.calls,[recipient]);}finally{d.ui.close();}
   }
