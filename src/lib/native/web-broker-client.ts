@@ -32,6 +32,7 @@ export interface StageClientResult extends Pick<Partial<SerializedStageFailure>,
 
 export interface WebBrokerClient {
   eyes?(token:string,id:string,request:import("./eyes").WorldRequest):Promise<{ok:boolean;error?:string}>;
+  managedWrite?<T>(token: string, request: Record<string, unknown>): Promise<T>;
   claimOwnerWorkflowEvidence?(token: string, taskId: string): Promise<{ ok: boolean; evidence?: import("./owner-workflow").OwnerWorkflowEvidence[] }>;
   /** Durable task/inbox mutations performed by the owner broker under its own M9R-home ACL. */
   submitAgentTask?(token: string, to: string, goal: string): Promise<{ ok: boolean; taskId?: string; created?: boolean; error?: string }>;
@@ -210,6 +211,13 @@ export function createWebBrokerClient(options: WebBrokerClientOptions): WebBroke
   const doFetch = options.fetchImpl ?? fetch;
   const baseUrl = `http://127.0.0.1:${options.port ?? DEFAULT_BROKER_PORT}`;
   return {
+    async managedWrite<T>(token: string, request: Record<string, unknown>) {
+      const reply = await agentStoreRequest<{ ok: boolean; error?: string; result: T }>({
+        ownerPipePath: options.ownerPipePath, body: { ...request, token, action: "managed_write" },
+      });
+      if (!reply.ok) throw new Error(reply.error ?? "Owner did not confirm the operation.");
+      return reply.result;
+    },
     async claimOwnerWorkflowEvidence(token, taskId) {
       return agentStoreRequest<{ ok: boolean; evidence?: import("./owner-workflow").OwnerWorkflowEvidence[] }>({
         ownerPipePath: options.ownerPipePath, body: { action: "claim_workflow_evidence", token, taskId },

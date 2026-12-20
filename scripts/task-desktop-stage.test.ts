@@ -870,8 +870,7 @@ for (const [outcome, dispatch, receiptState] of [
         .catch((error: Error) => error) as { operationReceipt?: { status?: string } };
       assert.ok(unlocked, "the action must reach the driver");
       await unlocked;
-      const receipts = () => (JSON.parse((competing.prepare("SELECT value FROM kv").get() as { value: string }).value) as
-        { stageOperations: Array<{ state: string }> }).stageOperations.map((operation) => operation.state);
+      const receipts = () => competing.prepare("SELECT json_extract(value,'$.state') AS state FROM operation_receipts WHERE kind='stageOperations'").all().map(row => row.state);
       const result = await applyAgentMcpStoreMutation(f.store, { action: "result", token: f.identity.token, taskId: f.task.id,
         summary: "Verdict written.", completion: { status: "completed" } });
       assert.equal(result.status, 200, JSON.stringify(result.body));

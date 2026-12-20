@@ -71,6 +71,13 @@ function composeState(baseRaw: string, parts: readonly StoredPart[]): StoredStat
       return mergePatch(task, JSON.parse(raw));
     });
   }
+  // Null markers make older readers reject detached operations instead of allowing replay.
+  if (has("operation-layout")) for (const kind of operationKinds) {
+    const rows = parts.filter(row => row.kind === kind).sort((a,b) => a.ord - b.ord);
+    value.version = 1;
+    value[kind] = rows.map(row => JSON.parse(row.value!));
+    bytes += rows.reduce((sum,row) => sum + Buffer.byteLength(row.value!), Math.max(0, rows.length - 1) - 2);
+  }
   if (has("receipt-layout")) {
     const receipts = parts.filter((part) => part.kind === "receipt").sort((left, right) => left.ord - right.ord).map((part) => part.value!);
     value.version = 1;
@@ -86,6 +93,7 @@ function composeState(baseRaw: string, parts: readonly StoredPart[]): StoredStat
   return { value, bytes };
 }
 
+type DetachedRefresh = { revision: number; raw: string; stageOperations: string | null; computerOperations: string | null };
 export interface SqliteStateReader {
   readConversationTurns(): string;
   /** The committed document, parsed once; null when the caller's cached revision is current or nothing was ever written. */
@@ -94,7 +102,7 @@ export interface SqliteStateReader {
   revision(): number;
   /** Read the cache revision and, only when it changed, the payload in one statement snapshot. */
   readSnapshot(cachedRevision?: number): { revision: number; raw: string | null };
-  readEventRefresh(cachedRevision: number): { revision: number; raw: string } | undefined;
+  readEventRefresh(cachedRevision: number): DetachedRefresh | undefined;
   /** A plain read of the stored value, or null if it has never been written. */
   readRaw(): string | null;
   close(): void;
@@ -136,9 +144,11 @@ export function receiptDelta(before: readonly { key: string }[], after: readonly
   return { receiptRows, byteDelta };
 }
 
-type SqliteLayout = { receipts: boolean; timing: boolean; events: boolean };
+export const operationKinds = ["stageOperations", "computerOperations"] as const;
+type SqliteLayout = { operations: boolean; receipts: boolean; timing: boolean; events: boolean };
 type SqliteWrite<T> = (revision: number, readStored: () => StoredState | null, layout: SqliteLayout) => {
   nextRaw?: string;
+  operationRows?: Partial<Record<typeof operationKinds[number], ReadonlyMap<string, string | null>>>;
   receiptRows?: ReadonlyMap<string, string | null>;
   timingRows?: ReadonlyMap<string, string | null>;
   eventRaw?: string;
@@ -164,9 +174,9 @@ function migrateLegacyStateJson(db: InstanceType<typeof DatabaseSync>, statePath
 
 function isInitialized(db: DatabaseSync, statePath: string): boolean {
   const { tables } = db.prepare(
-    "SELECT count(*) AS tables FROM sqlite_schema WHERE type = 'table' AND name IN ('kv', 'meta', 'mutation_receipts', 'receipt_layout', 'stage_timing', 'timing_layout', 'event_history')",
+    "SELECT count(*) AS tables FROM sqlite_schema WHERE type = 'table' AND name IN ('kv', 'meta', 'mutation_receipts', 'receipt_layout', 'stage_timing', 'timing_layout', 'event_history', 'operation_receipts', 'operation_layout')",
   ).get() as { tables: number };
-  return tables === 7 && Boolean(db.prepare("SELECT 1 FROM meta WHERE id = 1").get())
+  return tables === 9 && Boolean(db.prepare("SELECT 1 FROM meta WHERE id = 1").get())
     && (!existsSync(statePath) || Boolean(db.prepare("SELECT 1 FROM kv WHERE id = 1").get()));
 }
 
@@ -178,6 +188,8 @@ function prepareStateReads(db: DatabaseSync, checkReady = () => {}): SqliteState
   const readParts = db.prepare(`SELECT 'base' AS kind, meta.rev AS ord, CASE WHEN meta.rev = ?1 THEN NULL ELSE kv.value END AS value
       FROM meta LEFT JOIN kv ON kv.id = 1 WHERE meta.id = 1
     UNION ALL SELECT 'timing-layout', 0, NULL FROM timing_layout WHERE id = 1
+    UNION ALL SELECT 'operation-layout', 0, NULL FROM operation_layout
+    UNION ALL SELECT kind, rowid, value FROM operation_receipts WHERE (SELECT rev FROM meta WHERE id = 1) IS NOT ?1
     UNION ALL SELECT 'receipt-layout', 0, NULL FROM receipt_layout WHERE id = 1
     UNION ALL SELECT 'timing:' || task_id, 0, value FROM stage_timing WHERE (SELECT rev FROM meta WHERE id = 1) IS NOT ?1
     UNION ALL SELECT 'receipt', rowid, value FROM mutation_receipts WHERE (SELECT rev FROM meta WHERE id = 1) IS NOT ?1
@@ -190,7 +202,13 @@ function prepareStateReads(db: DatabaseSync, checkReady = () => {}): SqliteState
   const text = (stored: StoredState | null) => stored === null ? null : stored.raw ?? JSON.stringify(stored.value);
   const readRevision = db.prepare("SELECT rev FROM meta WHERE id = 1");
   const turns = db.prepare("SELECT json_extract(value, '$.ownerConversationTurns') AS turns FROM kv WHERE id = 1");
-  const readEventDelta = db.prepare("SELECT meta.rev AS revision, event_history.value AS raw FROM meta JOIN event_history ON event_history.id = 1 WHERE meta.id = 1 AND meta.rev > ? AND event_history.base_revision <= ?");
+  // Events and operations must come from the same WAL snapshot, including deletes.
+  const readEventDelta = db.prepare(`SELECT meta.rev AS revision, event_history.value AS raw,
+    ${operationKinds.map(kind => `CASE WHEN operation_layout.rev > ?1 THEN
+      (SELECT '[' || coalesce(group_concat(value ORDER BY rowid),'') || ']' FROM operation_receipts WHERE kind='${kind}')
+      END AS ${kind}`).join(",")}
+    FROM meta JOIN event_history ON event_history.id=1 LEFT JOIN operation_layout ON operation_layout.id=1
+    WHERE meta.id=1 AND meta.rev > ?1 AND event_history.base_revision <= ?1`);
   let closed = false;
   return {
     readConversationTurns() {
@@ -216,7 +234,7 @@ function prepareStateReads(db: DatabaseSync, checkReady = () => {}): SqliteState
     },
     readEventRefresh(cachedRevision) {
       checkReady();
-      return readEventDelta.get(cachedRevision, cachedRevision) as { revision: number; raw: string } | undefined;
+      return readEventDelta.get(cachedRevision) as DetachedRefresh | undefined;
     },
     close() {
       if (closed) return;
@@ -265,6 +283,8 @@ export function createSqliteStateEngine(root: string, options: {
   let writeStatement: ReturnType<DatabaseSync["prepare"]>;
   let bumpRevision: ReturnType<DatabaseSync["prepare"]>;
   let readLayout: ReturnType<DatabaseSync["prepare"]>;
+  let upsertOperation: ReturnType<DatabaseSync["prepare"]>;
+  let deleteOperation: ReturnType<DatabaseSync["prepare"]>;
   let enableReceiptLayout: ReturnType<DatabaseSync["prepare"]>;
   let upsertReceipt: ReturnType<DatabaseSync["prepare"]>;
   let deleteReceipt: ReturnType<DatabaseSync["prepare"]>;
@@ -289,6 +309,8 @@ export function createSqliteStateEngine(root: string, options: {
       try {
         db.exec("CREATE TABLE IF NOT EXISTS kv (id INTEGER PRIMARY KEY, value TEXT NOT NULL)");
         db.exec("CREATE TABLE IF NOT EXISTS meta (id INTEGER PRIMARY KEY CHECK (id = 1), rev INTEGER NOT NULL)");
+        db.exec("CREATE TABLE IF NOT EXISTS operation_receipts (kind TEXT NOT NULL, key TEXT NOT NULL, value TEXT NOT NULL, PRIMARY KEY(kind,key))");
+        db.exec("CREATE TABLE IF NOT EXISTS operation_layout (id INTEGER PRIMARY KEY CHECK(id=1), rev INTEGER NOT NULL)");
         db.exec("CREATE TABLE IF NOT EXISTS mutation_receipts (key TEXT PRIMARY KEY, value TEXT NOT NULL)");
         db.exec("CREATE TABLE IF NOT EXISTS receipt_layout (id INTEGER PRIMARY KEY CHECK (id = 1))");
         db.exec("CREATE TABLE IF NOT EXISTS stage_timing (task_id TEXT PRIMARY KEY, value TEXT NOT NULL)");
@@ -305,7 +327,9 @@ export function createSqliteStateEngine(root: string, options: {
     reader = prepareStateReads(db);
     writeStatement = db.prepare("INSERT INTO kv (id, value) VALUES (1, ?) ON CONFLICT(id) DO UPDATE SET value = excluded.value");
     bumpRevision = db.prepare("UPDATE meta SET rev = rev + 1 WHERE id = 1");
-    readLayout = db.prepare("SELECT EXISTS (SELECT 1 FROM receipt_layout) AS receipts, EXISTS (SELECT 1 FROM timing_layout) AS timing, EXISTS (SELECT 1 FROM event_history) AS events");
+    upsertOperation = db.prepare("INSERT INTO operation_receipts VALUES (?,?,?) ON CONFLICT(kind,key) DO UPDATE SET value=excluded.value");
+    deleteOperation = db.prepare("DELETE FROM operation_receipts WHERE kind=? AND key=?");
+    readLayout = db.prepare("SELECT EXISTS (SELECT 1 FROM operation_layout) AS operations, EXISTS (SELECT 1 FROM receipt_layout) AS receipts, EXISTS (SELECT 1 FROM timing_layout) AS timing, EXISTS (SELECT 1 FROM event_history) AS events");
     enableReceiptLayout = db.prepare("INSERT OR IGNORE INTO receipt_layout (id) VALUES (1)");
     upsertReceipt = db.prepare("INSERT INTO mutation_receipts (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value");
     deleteReceipt = db.prepare("DELETE FROM mutation_receipts WHERE key = ?");
@@ -327,11 +351,18 @@ export function createSqliteStateEngine(root: string, options: {
     try {
       const layout = readLayout.get()!;
       write = fn(reader.revision(), () => reader.readStored().stored, {
-        receipts: Boolean(layout.receipts), timing: Boolean(layout.timing), events: Boolean(layout.events),
+        operations: Boolean(layout.operations), receipts: Boolean(layout.receipts), timing: Boolean(layout.timing), events: Boolean(layout.events),
       });
-      const { nextRaw, receiptRows, timingRows, eventRaw } = write;
+      const { nextRaw, operationRows, receiptRows, timingRows, eventRaw } = write;
       if (trace) { trace.prepareMs += performance.now() - started; trace.phase = "write"; }
       if (nextRaw !== undefined) writeStatement.run(nextRaw);
+      if (operationRows) {
+        db.exec("INSERT OR REPLACE INTO operation_layout SELECT 1,rev+1 FROM meta WHERE id=1");
+        for (const kind of operationKinds) for (const [key,value] of operationRows[kind] ?? []) {
+          if (value === null) deleteOperation.run(kind,key);
+          else upsertOperation.run(kind,key,value);
+        }
+      }
       if (receiptRows) {
         if (!layout.receipts) enableReceiptLayout.run();
         for (const [key, value] of receiptRows) {
@@ -348,11 +379,11 @@ export function createSqliteStateEngine(root: string, options: {
       }
       if (eventRaw !== undefined) writeEvents.run(eventRaw);
       const baseChanged = nextRaw !== undefined || Boolean(receiptRows?.size || timingRows?.size);
-      if (baseChanged || eventRaw !== undefined) {
+      const changed = baseChanged || !!operationRows || eventRaw !== undefined;
+      if (changed) {
         bumpRevision.run();
         if (baseChanged) markBaseRevision.run();
       }
-      const changed = baseChanged || eventRaw !== undefined;
       if (trace && changed) trace.phase = "commit";
       db.exec("COMMIT");
       if (trace) {

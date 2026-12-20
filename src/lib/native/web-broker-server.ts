@@ -8,6 +8,7 @@
  *   websocket and isolated-browser transports are retired and are not started
  *   by production code.
  */
+import { applyManagedWrite, type ManagedWriter } from "./managed-mcp-store";
 import { recoveryDecision } from "./computer-use-recovery";
 import { createRenderHost } from "./render-host";
 import { spatialSchema } from "./workspace-annotations";
@@ -170,7 +171,7 @@ export interface WebBrokerServerOptions {
     hasObservedWindow?(identity: VerifiedIdentity, surfaceId: string): boolean;
     primeCursorForOwner?(taskId: string): Promise<unknown> };
   /** The owner process applies narrowly scoped MCP mutations after verifying the per-session token. */
-  agentMcpStore?: Pick<LocalStore, "verifyIdentity" | "addTask" | "delegationParentFor" | "setCursor" | "getTask" | "setResult" | "setDelivery" | "claimInboxTasks" | "recordTaskResult" | "markResultShown">
+  agentMcpStore?: Partial<ManagedWriter> & Pick<LocalStore, "verifyIdentity" | "addTask" | "delegationParentFor" | "setCursor" | "getTask" | "setResult" | "setDelivery" | "claimInboxTasks" | "recordTaskResult" | "markResultShown">
     & Partial<Pick<LocalStore, "broadcastParentFor" | "claimOwnerWorkflowEvidence" | "recordOwnerProviderActivity">>
     & Partial<Pick<WorkerLocalStore, "workerStatus">>;
   /** Production owner broker has a native desktop route; no extension handshake is required. */
@@ -233,6 +234,7 @@ type AgentMcpStoreResult = {
   diagnosticCode?: "invalid-request" | "identity-state-unavailable" | "inactive-identity" | "shared-context-unavailable"
     | "shared-context-persistence" | "delegation-depth" | "existing-owner-assignment" | "store-unavailable";
   body: {
+    result?: unknown;
     board?:unknown;
     ok: boolean;
     error?: string;
@@ -281,6 +283,10 @@ export async function applyAgentMcpStoreMutation(
   const inboxHandle = inRoom ? `web-${ownHandle}` : ownHandle;
 
   try {
+    if (value.action === "managed_write") {
+      const result = await applyManagedWrite(store, identity, value.token, value);
+      return { status: 200, body: { ok:true, result } };
+    }
     if (value.action === "render") {
       if (inRoom || !render) return {status:403,body:{ok:false,error:"Desktop renderer unavailable"}};
       try { return {status:200,body:{ok:true,image:await render(value.input,ownHandle)}}; }

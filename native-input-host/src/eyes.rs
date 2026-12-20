@@ -61,6 +61,14 @@ mod tests {
         assert_eq!(diff(&mut old, &bgra, 12, 2, 2, Some([0, 0, 1, 1, 0xff0000])), (None, false));
     }
     #[test]
+    fn editor_batch_decodes_broker_payload() {
+        let batch = compile(&json!([{"click":[4,5],"text":"Hello","runtime":"[1,2]"}])).unwrap();
+        assert!(matches!(&batch[0], Step::Type(4, 5, id, text) if id == "[1,2]" && text == "Hello"));
+        assert!(compile(&json!([{"click":[4,5],"text":"Hello"}])).is_err());
+        assert!(compile(&json!([{"click":[4,5],"key":"Enter"}])).is_err());
+    }
+
+    #[test]
     fn batch_validation_and_one_shot_latency() {
         assert!(compile(&json!([{"click":[2,3]},{"key":"INVALID"}])).is_err());
         let batch = compile(&json!([{"move":[4,5]},{"key":"Enter"},{"click":[4,5]}])).unwrap();
@@ -118,13 +126,14 @@ fn compile(v: &Value) -> Result<Vec<Step>, String> {
     items
         .iter()
         .map(|s| {
-            if s.as_object().map(|o| o.len()) != Some(1) {
+            let editor = s.get("click").is_some() && s.get("text").is_some() && s.get("runtime").is_some();
+            if s.as_object().map(|o| o.len()) != Some(if editor { 3 } else { 1 }) {
                 return Err("one action per step".into());
             }
             if let Some(p) = s.get("click") {
                 let (x, y) = point(p)?;
                 if let Some(text)=s.get("text") {
-                    return Ok(Step::Type(x,y,s["runtime"].as_str().ok_or("missing runtime")?.into(),
+                    return Ok(Step::Type(x,y,s["runtime"].as_str().filter(|id| !id.is_empty()).ok_or("missing runtime")?.into(),
                         text.as_str().filter(|t| !t.is_empty() && t.len()<=16384).ok_or("invalid text")?.into()));
                 }
                 return Ok(Step::Click(x, y));

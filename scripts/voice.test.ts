@@ -85,7 +85,7 @@ test("Kokoro 1.2 finalized strings flush the last clause and complete",async()=>
     close(){this.closed=true;this.onclose?.();}
   }
 
-test("live huddle survives STT timeout, serializes retries and recovers native speech and releases only after actual playback",async t=>{
+test("resumed speech maintains Scribe continuity, live huddle survives STT timeout, serializes retries and recovers native speech and releases only after actual playback",async t=>{
   t.mock.timers.enable({apis:["setTimeout","setInterval"]});
   const saved=new Map<string,PropertyDescriptor|undefined>(), commands:unknown[]=[], states:string[]=[];
   const node={connect:()=>node,start(){},stop(){},disconnect(){},frequency:{},
@@ -196,6 +196,7 @@ test("live huddle survives STT timeout, serializes retries and recovers native s
       const body=args?.body as Record<string,unknown>;
       if(body?.mode==="solo")return JSON.stringify({voices:{claude:"testVoice"}});
       if(body?.voiceToken)return "fake";
+      if(body?.stt)commands.push(body.stt);
       if(name==="voice_transcribe")return "Local.";
       if(name==="voice_synthesize"){local.push(String(args?.text));return new Int16Array([999]).buffer;}
     },async text=>{sent.push(text);},()=>{});
@@ -207,8 +208,14 @@ test("live huddle survives STT timeout, serializes retries and recovers native s
     const mic=sockets.at(-1)!;
     assert.equal(mic.sent[0]?.message_type,"input_audio_chunk");
     for(let i=0;i<13;i++)sample(0);
-    mic.emit({message_type:"committed_transcript",text:"Hello."});
-    await tick();await tick();assert.deepEqual(sent,["Hello."]);
+    sample(1);
+    assert.equal(mic.sent.at(-1)?.commit,false,"resumed audio was sent before the first commit returned");
+    mic.emit({message_type:"committed_transcript",text:"Hello"});
+    await tick();
+    for(let i=0;i<13;i++)sample(0);
+    mic.emit({message_type:"committed_transcript",text:"again."});
+    await tick();await tick();assert.deepEqual(sent,["Hello again."]);
+    assert.equal((commands.at(-1) as {backend:string}).backend,"scribe");
     turn("typed");await tick();
     const typed=sockets.at(-1)!;typed.emit({audio:"AEA="});
     call.preemptTyped();assert.ok(typed.closed);assert.equal(call.voiceMotion.level,undefined);
@@ -219,7 +226,8 @@ test("live huddle survives STT timeout, serializes retries and recovers native s
     assert.ok(local.includes("Fallback."));
     sample(1);await tick();sockets.at(-1)!.emit({message_type:"quota_exceeded"});
     for(let i=0;i<13;i++)sample(0);
-    await tick();await tick();assert.deepEqual(sent,["Hello.","Local."]);
+    await tick();await tick();assert.deepEqual(sent,["Hello again.","Local."]);
+    assert.equal((commands.at(-1) as {fallbackReason:string}).fallbackReason,"remote-error");
   }finally{
     disconnectVoice();await tick(200);
     voiceTelemetry.removeEventListener("frame",observe);
@@ -270,6 +278,14 @@ function director(text:string, roster=["claude","codex","opencode"],activeWindow
   }
   return {ui,calls,logs,canceled,finish,prompts};
 }
+
+test("bounded spoken prefixes route codecs without recruiting incidental mentions",()=>{
+  for(const [text,recipient] of [["No, no, no, don't worry about that. Okay, codecs, open Gemini then open code.","codex"],
+    ["Okay, Code X.","codex"],["What do you think of codecs?","claude"],["No, no, no, no, Codex","claude"]] as const){
+    const d=director(text);
+    try{assert.deepEqual(d.calls,[recipient]);}finally{d.ui.close();}
+  }
+});
 
 test("huddle stops after the requested replies without rotating through the room", t=>{
   t.mock.timers.enable({apis:["setTimeout"]});
@@ -490,7 +506,7 @@ test("Flash streams PCM before final, ignores late chunks on barge-in and Scribe
     const final=mic.finish();
     assert.equal(s.sent.at(-1)?.commit,true);
     s.emit({message_type:"committed_transcript",text:"Codex"});
-    assert.equal(await final,"Codex");assert.ok(s.closed);
+    assert.equal(await final,"Codex");assert.ok(!s.closed);mic.close();assert.ok(s.closed);
     const fail=scribe(token);await tick();sockets[2]!.emit({message_type:"quota_exceeded"});
     assert.equal(await fail.finish(),undefined);
     const bad=flash(token,"voice","Hi",new AbortController().signal,()=>assert.fail());

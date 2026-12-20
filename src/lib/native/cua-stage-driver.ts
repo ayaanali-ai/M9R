@@ -23,7 +23,7 @@ import type { StageImageCounters } from "./inbox-core";
 import { CLICK_POINTS_LIMITS, runClickPoints } from "./shared-window-input";
 import { createForegroundInputLease, ForegroundInputLeaseError, type ForegroundInputLease } from "./foreground-input-lease";
 import { classifySaveAsConflict, findDialogButton, findSaveAsButton, findSaveAsNameField, resolveSaveAsTarget } from "./stage-save-as";
-import { nativeDocumentAncestor, nativeElementActions, nativeValueControlRegion, readObservedControl, sameNativeControlEpoch } from "./native-control-region";
+import { checkClickIdentity, nativeDocumentAncestor, nativeElementActions, nativeValueControlRegion, readObservedControl, sameNativeControlEpoch } from "./native-control-region";
 import { createAgentCursorOverlayHost, type AgentCursorOverlayHost } from "./agent-cursor-overlay-host";
 
 const CUA_PACKAGE = "@trycua/cua-driver";
@@ -2082,7 +2082,7 @@ async function driverInputAction(name: string, args: Record<string, unknown>, fa
     observedElementByToken: (token: string, expected?: { role?: string; label?: string }) => CuaWindowElement | undefined;
     observedNativeElementByToken: (token: string, expected?: { role?: string; label?: string }) => NativeWindowStructureElement | undefined;
     observedNativeElements: () => readonly NativeWindowStructureElement[];
-    elementByToken: (token: string, expected?: { role?: string; label?: string; allowDisabled?: boolean; verifyDocument?: boolean }) => Promise<{
+    elementByToken: (token: string, expected?: { role?: string; label?: string; click?: boolean; allowDisabled?: boolean; verifyDocument?: boolean }) => Promise<{
       element: CuaWindowElement;
       /** Fresh UIA bounds are already in virtual-screen coordinates. */
       screenRect: NativeWindowStructureElement["rect"];
@@ -2431,13 +2431,16 @@ async function driverInputAction(name: string, args: Record<string, unknown>, fa
           : element.actions?.some((name) => /^(?:click|invoke|press|expand|toggle|select)$/i.test(name)) === true);
     }, { detail: `source=accessibility-tree;action=${action ?? "point"}` });
 
-    const elementByToken = async (token: string, expected?: { role?: string; label?: string; allowDisabled?: boolean; verifyDocument?: boolean }) => {
+    const elementByToken = async (token: string, expected?: { role?: string; label?: string; click?: boolean; allowDisabled?: boolean; verifyDocument?: boolean }) => {
       const generation = nativeObservedElements.get(observationKey)?.find((snapshot) => snapshot.has(token));
       const observed = generation?.get(token);
       if (!observed) return undefined;
       const normalizedLabel = normalizeAccessibleLabel(observed.label) ?? "";
       if ((expected?.role !== undefined && observed.role !== expected.role)
-        || (expected?.label !== undefined && normalizedLabel !== expected.label)) return undefined;
+        || (expected?.label !== undefined && normalizedLabel !== expected.label)) {
+        if (expected?.click) checkClickIdentity(observed);
+        return undefined;
+      }
       const generationTab = browserWindow && generation ? observedTabs.get(generation) : undefined;
       const mapped = observedElementByToken(token);
       if (generation && mapped && (!browserWindow || generationTab)) {
@@ -2448,6 +2451,7 @@ async function driverInputAction(name: string, args: Record<string, unknown>, fa
           generationTab ? readBrowserTab(generationTab) : undefined,
         ]);
         if (current && generationTab?.identity === currentTab?.identity) {
+          if (expected?.click) checkClickIdentity(observed, current);
           if (browserWindow) expectedBrowserTab = generationTab;
           return { element: { ...mapped, role: current.role, label: normalizeAccessibleLabel(current.label) ?? mapped.label, enabled: current.enabled,
             actions: nativeElementActions(current), frame: { x: current.rect.x, y: current.rect.y, w: current.rect.width, h: current.rect.height },
@@ -2456,11 +2460,16 @@ async function driverInputAction(name: string, args: Record<string, unknown>, fa
       }
       const { structure, elements } = await readNativeElements();
       if (browserWindow && generation) {
-        if (!generationTab || generationTab.identity !== observedBrowserTab(structure.elements)?.identity) return undefined;
+        if (!generationTab || generationTab.identity !== observedBrowserTab(structure.elements)?.identity) {
+          if (expected?.click) checkClickIdentity(observed);
+          return undefined;
+        }
         expectedBrowserTab = generationTab;
       }
       const candidates = structure.elements.filter((candidate) => sameNativeControlEpoch(observed, candidate));
       const current = candidates.length === 1 ? candidates[0] : undefined;
+      if (expected?.click && (candidates.length || structure.elements.some(e=>JSON.stringify(e.path)===JSON.stringify(observed.path))))
+        checkClickIdentity(observed, current);
       if (!current || (current.enabled === false && expected?.allowDisabled !== true)) return undefined;
       if (expected?.verifyDocument && generation) {
         const before = nativeDocumentAncestor(observed, generation.values());
@@ -2483,13 +2492,13 @@ async function driverInputAction(name: string, args: Record<string, unknown>, fa
     const observedElementByToken = (token: string, expected?: { role?: string; label?: string }) => {
       const observed = findInObservationHistory(observedElements, observationKey, token);
       if (!observed || (expected?.role !== undefined && observed.role !== expected.role)
-        || (expected?.label !== undefined && normalizeAccessibleLabel(observed.label) !== expected.label)) return undefined;
+        || (expected?.label !== undefined && (normalizeAccessibleLabel(observed.label) ?? "") !== expected.label)) return undefined;
       return observed;
     };
     const observedNativeElementByToken = (token: string, expected?: { role?: string; label?: string }) => {
       const observed = findInObservationHistory(nativeObservedElements, observationKey, token);
       if (!observed || (expected?.role !== undefined && observed.role !== expected.role)
-        || (expected?.label !== undefined && normalizeAccessibleLabel(observed.label) !== expected.label)) return undefined;
+        || (expected?.label !== undefined && (normalizeAccessibleLabel(observed.label) ?? "") !== expected.label)) return undefined;
       return observed;
     };
     const captureTarget = async (x: number, y: number): Promise<CuaStageTargetDescription | undefined> => {
@@ -3674,7 +3683,7 @@ async function driverInputAction(name: string, args: Record<string, unknown>, fa
           throw new DesktopInputNotDispatchedError("No accessible replaceable text field was found at that popup point; no text was sent.", "target-identity");
         }
         if ((options.expectedRole !== undefined && nativeElement.role !== options.expectedRole)
-          || (options.expectedLabel !== undefined && normalizeAccessibleLabel(nativeElement.label) !== options.expectedLabel)) {
+          || (options.expectedLabel !== undefined && (normalizeAccessibleLabel(nativeElement.label) ?? "") !== options.expectedLabel)) {
           throw new DesktopInputNotDispatchedError("The popup field at that point does not match the observed role and label; no text was sent.", "target-identity");
         }
         let semantic: Awaited<ReturnType<typeof manager.invokeWindowElement>>;
@@ -4297,12 +4306,9 @@ async function driverInputAction(name: string, args: Record<string, unknown>, fa
   async function clickElement(name: string, ref: string, cursorIdentity?: CuaAgentCursorIdentity,
     options: CuaStageInputOptions & { captureOnSuccess?: boolean; exactBackgroundButton?: boolean } = {}): Promise<CuaStageActionProof> {
     return withRegisteredWindow(name, async ({ driver, sdk, session, pid, windowId, processGeneration, captureFrame, readStructure, elementByToken }) => {
-      const selected = await elementByToken(ref, { role: options.expectedRole, label: options.expectedLabel });
-      if (!selected?.element.elementToken || selected.element.enabled === false) {
-        throw new DesktopInputNotDispatchedError(options.expectedRole !== undefined || options.expectedLabel !== undefined
-          ? "The accessibility element could not be confirmed as the same control you observed (role/label did not match); no click was sent."
-          : "The accessibility element is stale or disabled; no click was sent.");
-      }
+      const selected = await elementByToken(ref, { role: options.expectedRole, label: options.expectedLabel, click: true });
+      if (!selected?.element.elementToken)
+        throw new DesktopInputNotDispatchedError("The observed control is missing, no click was sent. Refresh before clicking.", "control-missing");
       // UIA action metadata describes which semantic patterns are available;
       // it is not a veto on a physical click at the exact, freshly revalidated
       // screen point. Some controls expose only focus/scroll or no patterns at

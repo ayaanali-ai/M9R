@@ -1685,7 +1685,7 @@ export function createTaskDesktopStageService(input: {
     // An element reference that no longer resolves is stale: the click itself would miss, so refuse
     // and let the provider look again. A point that cannot be described is simply unlabeled.
     if (!described && "ref" in clickTarget) throw new DesktopInputNotDispatchedError(
-      "The stage click target could not be resolved from the current observation; refresh the exact app structure or capture and try again. No input was sent.",
+      "The stage click target could not be resolved from the current observation; refresh the exact app structure or capture and try again. No input was sent.", "control-missing",
     );
     const gate = stageClickNeedsApproval(described);
     if (!gate.hold) return false;

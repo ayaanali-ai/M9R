@@ -46,46 +46,47 @@ export function flash(token:Token,voice:string,text:string,signal:AbortSignal,pl
 
 // One socket per VAD utterance. Keep local frames for Whisper until a final commit arrives.
 export function scribe(token:Token){
-  let socket:WebSocket|undefined,ready=false,closed=false,committed=false;
+  let socket:WebSocket|undefined,ready=false,closed=false,text="",reason="";
   const pending:string[]=[];
-  let resolve!:(text?:string)=>void;
-  const result=new Promise<string|undefined>(r=>{resolve=r;});
-  function close(text?:string){
+  let resolve:((text?:string)=>void)|undefined;
+  function close(failure=""){
     if(closed)return;
-    closed=true;clearTimeout(timer);pending.length=0;socket?.close();resolve(text);
+    closed=true;reason=failure;clearTimeout(timer);pending.length=0;socket?.close();resolve?.();
   }
-  let timer=setTimeout(()=>close(),5000);
+  let timer=setTimeout(()=>close("connect-timeout"),5000);
   function send(audio:string,commit=false){
     if(closed)return;
     const data=JSON.stringify({message_type:"input_audio_chunk",audio_base_64:audio,sample_rate:16000,commit});
     if(!ready)pending.push(data);
-    else if(socket!.readyState>1)close();
+    else if(socket!.readyState>1)close("disconnected");
     else socket!.send(data);
   }
   void token("realtime_scribe").then(key=>{
-    if(!key||closed)return close();
+    if(!key||closed)return close("token");
     const ws=socket=new WebSocket(root+"speech-to-text/realtime?model_id=scribe_v2_realtime&audio_format=pcm_16000&commit_strategy=manual&token="+encodeURIComponent(key));
     ws.onopen=()=>{
       if(closed)return;
-      ready=true;if(!committed)clearTimeout(timer);
+      ready=true;if(!resolve)clearTimeout(timer);
       for(const data of pending)ws.send(data);
       pending.length=0;
     };
-    ws.onerror=ws.onclose=()=>close();
+    ws.onerror=ws.onclose=()=>close("disconnected");
     ws.onmessage=e=>{
       try{
         const m=JSON.parse(e.data);
-        if(m.message_type==="committed_transcript")close(committed?m.text?.trim()||undefined:undefined);
-        else if(!["session_started","partial_transcript"].includes(m.message_type))close();
-      }catch{close();}
+        if(m.message_type==="committed_transcript" && typeof m.text==="string"){
+          text=(text+" "+m.text).trim();
+          if(resolve){clearTimeout(timer);resolve(text);resolve=undefined;}
+        }else if(!["session_started","partial_transcript"].includes(m.message_type))close("remote-error");
+      }catch{close("remote-error");}
     };
-  }).catch(()=>close());
-  return {push(frame:Float32Array){if(!closed&&!committed)send(encode(frame));},close,
-    finish(){
-      if(!closed){
-        committed=true;clearTimeout(timer);timer=setTimeout(()=>close(),3000);
-        send(encode(new Float32Array(512)),true);
-      }
-      return result;
+  }).catch(()=>close("token"));
+  return {push(frame:Float32Array){if(!closed)send(encode(frame));},close,get reason(){return reason;},
+    async finish(){
+      if(closed)return;
+      clearTimeout(timer);timer=setTimeout(()=>close("commit-timeout"),3000);
+      return new Promise<string|undefined>(r=>{
+        resolve=r;send(encode(new Float32Array(512)),true);
+      });
     }};
 }

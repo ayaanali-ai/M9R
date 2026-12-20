@@ -27,7 +27,7 @@ test("T1073: another writer's T1072 settlement is not evidence that a rejected c
       if (sql === "BEGIN IMMEDIATE" && require("node:fs").existsSync(${JSON.stringify(join(root, "armed"))})) {
         DatabaseSync.prototype.exec = exec;
         const other = new DatabaseSync(${JSON.stringify(file)});
-        try { other.exec("BEGIN IMMEDIATE; UPDATE kv SET value=json_set(value,'$.computerOperations[0].state','applied'); UPDATE meta SET rev=rev+1; COMMIT"); }
+        try { other.exec("BEGIN IMMEDIATE; UPDATE operation_receipts SET value=json_set(value,'$.state','applied') WHERE kind='computerOperations'; UPDATE operation_layout SET rev=(SELECT rev+1 FROM meta); UPDATE meta SET rev=rev+1; COMMIT"); }
         finally { other.close(); }
       }
       return exec.call(this,sql);
@@ -355,13 +355,23 @@ test("worker resyncs after external SQLite commits and accepts Pause without los
   } finally { await store.close(); rmSync(root,{recursive:true,force:true}); }
 });
 
-test("receipt replay retains the durable revision and never rewrites detached history", async () => {
+test("indexed operation claim, settle and replay never rewrite base state or detached history", async () => {
   const root = mkdtempSync(join(tmpdir(), "m9r-replay-"));
-  const store = await createWorkerLocalStore(root, { workerSource });
+  const probe = `{
+    const stringify = JSON.stringify;
+    JSON.stringify = function(value, ...args) {
+      if (value?.tasks && value?.version && require("node:fs").existsSync(${JSON.stringify(join(root, "armed"))}))
+        throw Error("serialized base during operation");
+      return stringify(value, ...args);
+    };
+  }`;
+  const store = await createWorkerLocalStore(root, { workerSource: probe + workerSource });
   const db = new DatabaseSync(join(root, "state.db"));
   try {
     const { task } = await store.addTask(taskInput);
     await store.noteEvent("task.created", "preserve history", task.id);
+    writeFileSync(join(root, "armed"), "");
+    db.exec("CREATE TRIGGER no_base BEFORE UPDATE ON kv BEGIN SELECT RAISE(ABORT,'base rewrite'); END");
     db.exec("CREATE TABLE writes(n); CREATE TRIGGER history_write AFTER UPDATE OF value ON event_history BEGIN INSERT INTO writes VALUES(1); END");
     const input = { handle:"codex", sessionId:"s", targetId:"desktop", taskId:task.id, operationId:"op", fingerprint:"a".repeat(64) };
     const other = { ...input, fingerprint:"b".repeat(64) };
@@ -380,6 +390,7 @@ test("receipt replay retains the durable revision and never rewrites detached hi
       db.prepare("SELECT count(*) AS n FROM writes").get()?.n], [start + 4, start + 4, 0]);
     assert.equal(store.inspectComputerOperation(input)?.state, "uncertain");
     assert.equal(store.inspectStageOperation(input)?.state, "applied");
+    assert.equal(db.prepare("SELECT count(*) AS n FROM operation_receipts").get()?.n, 2);
   } finally { db.close(); await store.close(); rmSync(root, { recursive:true, force:true }); }
 });
 

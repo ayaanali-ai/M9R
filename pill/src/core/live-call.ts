@@ -311,7 +311,7 @@ class Call {
   }
   frame(audio:Float32Array,score:number){
     this.frames.push(audio);
-    if(this.speaking && !this.decoding && this.quiet<13)this.recognition?.push(audio);
+    if(this.speaking && (score>.6 || this.quiet<13))this.recognition?.push(audio);
     if(score>.6){
       if(!this.speaking){
         this.speaking=true;
@@ -336,14 +336,18 @@ class Call {
       const id=this.version;
       const bytes=Int16Array.from(pcm,v=>Math.max(-32768,Math.min(32767,v*32767)));
       const started=performance.now();
+      let backend=this.recognition?"scribe":"whisper";
       const report=(error?:unknown)=>{
-        const stt={audioMs:pcm.length/16,elapsedMs:Math.round(performance.now()-started),
+        const stt={backend,fallbackReason:remote?.reason||null,audioMs:pcm.length/16,elapsedMs:Math.round(performance.now()-started),
           ...(error===undefined?{}:{error:String(error).slice(0,300)})};
         void this.control({stt}).catch(e=>console.error("[voice-director] STT report failed",e));
       };
       const local=()=>this.invoke("voice_transcribe",new Uint8Array(bytes.buffer) as unknown as Record<string,unknown>);
       const remote=this.recognition;
-      const transcript=remote?remote.finish().then(text=>text??(live===this&&id===this.version?local():"")):local();
+      const transcript=remote?remote.finish().then(text=>{
+        if(text!==undefined || !remote.reason || live!==this || id!==this.version)return text;
+        backend="whisper";return local();
+      }):local();
       void transcript.then(value=>{
         if(live===this)report();
         if(live!==this || id!==this.version || this.muted || !this.speaking)return;
@@ -355,7 +359,7 @@ class Call {
         if(id!==this.version||this.muted||!this.speaking)return;
         this.retryUntil=performance.now()+3000;
         this.finishSpeech("");
-      }).finally(()=>{if(this.recognition===remote)this.recognition=undefined;this.decoding=false;});
+      }).finally(()=>{this.decoding=false;});
     }
     if(this.frames.length>900){this.version++;this.retryUntil=performance.now()+3000;this.finishSpeech("");}
   }

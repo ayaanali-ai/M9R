@@ -10,12 +10,14 @@ type Handoff=(agent:string,text:string)=>Promise<string|undefined>;
 function address(text:string, roster:string[]){
   const words=text.trim().toLowerCase().replace(/\bcode x\b/g,"codex").replace(/\bopen code\b/g,"opencode")
     .split(/[\s,&:!?.]+/).filter(Boolean);
-  if(["hey","hi","hello"].includes(words[0]??""))words.shift();
+  for(let i=0;i<3 && words[0]==="no";i++)words.shift();
+  if(words.slice(0,4).join(" ").replace("’","'")==="don't worry about that")words.splice(0,4);
+  if(["hey","hi","hello","ok","okay"].includes(words[0]??""))words.shift();
   const names=new Set<string>();
   while(words.length){
     let word=words[0]!.replace(/^@/,"");
     if(word==="cloud"||word==="clawed")word="claude";
-    if(word==="kodex")word="codex";
+    if(["kodex","codecs","codexx","kodeks"].includes(word))word="codex";
     if(!roster.includes(word))break;
     names.add(word);words.shift();
     if(words[0]==="and")words.shift();
@@ -155,9 +157,11 @@ export function createVoiceFloor(changed:()=>void, cancel:(agent:string,id:strin
       return true;
     }
     else if(body.stt && typeof body.stt==="object"){
-      const {audioMs,elapsedMs,error}=body.stt as Record<string,unknown>;
+      const {audioMs,elapsedMs,error,backend,fallbackReason}=body.stt as Record<string,unknown>;
       if(!Number.isFinite(audioMs)||!Number.isFinite(elapsedMs))return false;
       log(typeof error==="string"?"stt_failed":"stt_completed",{audioMs,elapsedMs,
+        backend:backend==="scribe"?"scribe":"whisper",
+        fallbackReason:typeof fallbackReason==="string"&&["token","connect-timeout","commit-timeout","remote-error","disconnected"].includes(fallbackReason)?fallbackReason:null,
         ...(typeof error==="string"?{error:error.slice(0,300)}:{})});
       return true;
     }

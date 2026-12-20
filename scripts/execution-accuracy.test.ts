@@ -127,8 +127,8 @@ test("a database lock that outlasts one write cannot leave a finished computer a
     const reply = await f.act({ kind: "key", key: "Escape", operationId: "locked-receipt", targetId: seen.targetId, targetRevision: seen.revision });
     await unlocked;
     assert.equal(result(reply).dispatchStatus, "dispatched", JSON.stringify(result(reply).error));
-    const saved = JSON.parse((competing!.prepare("SELECT value FROM kv").get() as { value: string }).value) as { computerOperations: Array<{ state: string }> };
-    assert.deepEqual(saved.computerOperations.map((operation) => operation.state), ["applied"]);
+    const saved = competing!.prepare("SELECT json_extract(value,'$.state') AS state FROM operation_receipts WHERE kind='computerOperations'").all();
+    assert.deepEqual(saved.map(row => row.state), ["applied"]);
   } finally { await unlocked; competing?.close(); f.close(); }
 });
 

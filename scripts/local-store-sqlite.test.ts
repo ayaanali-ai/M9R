@@ -168,6 +168,11 @@ test("read-only LocalStore composes partitioned WAL state and refreshes its sync
     assert.equal(reader.snapshot().events.at(-1)?.text, "only the event changed");
     assert.equal(reader.getTask(task.id), initialTask);
     assert.equal(reader.revision(), (initialRevision ?? -1) + 1);
+    const input = {handle:"codex", sessionId:"s", taskId:task.id, operationId:"fast", fingerprint:"a".repeat(64)};
+    await writer.claimStageOperation(input);
+    await writer.settleStageOperation({...input, state:"applied"});
+    assert.equal(reader.inspectStageOperation(input)?.state, "applied");
+    assert.equal(reader.getTask(task.id), initialTask, "detached operations must not reload base tasks");
     await writer.recordMutationReceipt({ ...receipt, status: "committed" });
     assert.equal(writer.recordStageTiming(task.id, { ...event, operationId: "new-timing" }), true);
     await writer.flushStageTiming();
@@ -684,8 +689,7 @@ test("settled desktop receipts are retired with age or with their task, and ever
 function storedReceipts(root: string): number {
   const db = new DatabaseSync(join(root, "state.db"));
   try {
-    const state = JSON.parse(String(db.prepare("SELECT value FROM kv WHERE id = 1").get()!.value)) as { stageOperations: unknown[]; computerOperations: unknown[] };
-    return state.stageOperations.length + state.computerOperations.length;
+    return Number(db.prepare("SELECT count(*) AS n FROM operation_receipts").get()!.n);
   } finally { db.close(); }
 }
 

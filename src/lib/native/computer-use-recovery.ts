@@ -16,7 +16,7 @@ export function classifyComputerUseGate(code: string): ComputerUseGateClass {
   if (["operation-receipt-unavailable", "mutation-receipt-store-unavailable", "operation-in-progress",
     "mutation-already-claimed"].includes(code)) return "receipt-reconciliation";
   if (["mutation-stale-revision", "mutation-revision", "mutation-surface-unresolved", "stale-observation",
-    "target-identity", "position-unconfirmed"].includes(code)) return "stale-state";
+    "control-missing", "control-disabled", "control-changed", "target-identity", "position-unconfirmed"].includes(code)) return "stale-state";
   if (["operation-id-conflict", "mutation-operation-conflict"].includes(code)) return "new-operation";
   return "unknown";
 }

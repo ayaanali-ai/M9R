@@ -1,5 +1,12 @@
+import { DesktopInputNotDispatchedError } from "./desktop-input-errors";
 import { createHash } from "node:crypto";
 import type { NativeWindowStructureElement } from "./windows-desktop-stage";
+
+export function checkClickIdentity(before:NativeWindowStructureElement, current?:NativeWindowStructureElement) {
+  if (!current || before.role!==current.role || (before.label ?? "") !== (current.label ?? ""))
+    throw new DesktopInputNotDispatchedError("The observed control changed, no click was sent. Refresh the window before clicking.", "control-changed");
+  if (current.enabled === false) throw new DesktopInputNotDispatchedError("The observed control is disabled, no click was sent.", "control-disabled");
+}
 
 function canonicalIdentity(element: NativeWindowStructureElement): string {
   // Once automationId uniqueness within this generation is established below,
@@ -41,7 +48,7 @@ export function sameNativeControlEpoch(observed: NativeWindowStructureElement, c
   if (JSON.stringify(observed.path) !== JSON.stringify(current.path)
     || current.role !== observed.role || current.className !== observed.className) return false;
   if (observed.automationId.trim() && current.automationId.trim()) return observed.automationId === current.automationId;
-  return current.label === observed.label;
+  return (current.label ?? "") === (observed.label ?? "");
 }
 
 /**

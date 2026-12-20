@@ -2,6 +2,7 @@ export type DesktopInputGateCode =
   | "recovery-budget-exhausted"
   | "task-canceled"
   | "dispatch-gate"
+  | "control-missing" | "control-disabled" | "control-changed"
   | "target-identity"
   | "position-unconfirmed"
   | "overlay-not-visible"

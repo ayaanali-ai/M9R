@@ -4,6 +4,10 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import { createLocalStore } from "@/lib/native/local-store";
+import { managedMcpStore } from "@/lib/native/managed-mcp-store";
+import { createWebBrokerClient } from "@/lib/native/web-broker-client";
+import { startWebBroker } from "@/lib/native/web-broker-server";
+import { brokerKeyPath, ownerPipePath } from "@/lib/native/web-broker-paths";
 import { createM9rMcpServer } from "@/lib/native/mcp-server";
 
 // Section 6-3A: every MCP tool call used to run ensureManagedIdentityCredential -- a BEGIN IMMEDIATE write
@@ -76,4 +80,28 @@ test("owner computer replay lookup derives one key regardless of prior action co
    assert.equal(h.real.inspectComputerOperation({...input,get operationId(){reads++;return "next";}}),undefined);
    assert.equal(reads,1);
  } finally {h.done();}
+});
+
+test("managed MCP owns no writer and only the authenticated broker can settle a receipt", async () => {
+  const root = mkdtempSync(join(tmpdir(), "m9r-owner-only-"));
+  const owner = createLocalStore(root), sessionId = "m9r-owner-test";
+  try {
+    await owner.issueIdentity("codex", "codex", sessionId);
+    const broker = await startWebBroker({ key:"a".repeat(64), port:0, ownerPipePath:ownerPipePath(root), agentMcpStore:owner });
+    try {
+      const web = createWebBrokerClient({ keyPath:brokerKeyPath(root), ownerPipePath:ownerPipePath(root), port:broker.port });
+      const reader = managedMcpStore(root, "codex", sessionId, web);
+      try {
+        const input = { handle:"codex", sessionId, targetId:"desktop", operationId:"opaque", fingerprint:"b".repeat(64) };
+        await assert.rejects(reader.issueIdentity("claude", "claude", "foreign"), /read-only/);
+        await assert.rejects(reader.claimComputerOperation({...input,sessionId:"foreign"}));
+        assert.equal((await reader.claimComputerOperation(input)).state, "claimed");
+        assert.equal(owner.inspectComputerOperation(input)?.state, "in_progress");
+        await reader.settleComputerOperation({...input,state:"applied"});
+        assert.equal(reader.inspectComputerOperation(input)?.state, "applied");
+        await owner.revokeIdentity(sessionId);
+        await assert.rejects(reader.claimComputerOperation({...input,operationId:"revoked"}));
+      } finally { await reader.close(); }
+    } finally { await broker.close(); }
+  } finally { await owner.close(); rmSync(root, {recursive:true,force:true}); }
 });

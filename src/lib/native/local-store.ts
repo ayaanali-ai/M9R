@@ -20,7 +20,7 @@ import { issueIdentity, verifyToken, type IdentityToken, type VerifiedIdentity }
 import { CONNECTION_CLAIM_TTL_MS, MAX_CONNECTION_RECORDS, PROVIDER_SESSION_RECOVERY_TTL_MS, PROVIDER_TURN_TTL_MS, newConnectionId, sameConnectionCwd, sameConnectionProvider, usableConnectionClaim, validConnectionProcessId, type ConnectionBinding, type ConnectionClaim, type ConnectionClaimInput, type BindConnectionInput } from "./mcp-connection-core";
 import { createInitialProviderUpdateState, normalizeProviderUpdateState, type ProviderUpdateState } from "./provider-update-lifecycle-core";
 import { taskContextSchema, type TaskContext } from "./multiplayer-task-context";
-import { createReadOnlySqliteStateReader, createSqliteStateEngine, receiptDelta, sqliteCommand, type SqliteStateEngine, type StoredState } from "./local-store-sqlite";
+import { createReadOnlySqliteStateReader, createSqliteStateEngine, operationKinds, receiptDelta, sqliteCommand, type SqliteStateEngine, type StoredState } from "./local-store-sqlite";
 import { createTaskLifecycleBus, type TaskLifecycleBus } from "./task-lifecycle-events";
 import { isExplicitWorkflowHandoff, isOwnerWorkflowBranch, ownerWorkflowSteps, syncOwnerWorkflowBranches, ownerWorkflowVisibleText, workflowEvidence, type OwnerWorkflow, type OwnerWorkflowStep } from "./owner-workflow";
 
@@ -225,7 +225,7 @@ export const RESULT_RECONCILIATION_MAX_AGE_MS = 24 * 60 * 60_000;
  *  mostRecentlyActiveTaskId -- a real turn's calls happen seconds to low minutes apart. */
 const ACTIVE_TURN_WINDOW_MS = 5 * 60_000;
 
-function ownsWorkingTask(task: Task, identity: VerifiedIdentity): boolean {
+export function ownsWorkingTask(task: Task, identity: VerifiedIdentity): boolean {
   const handle = normalizeHandle(identity.handle);
   const target = normalizeHandle(task.to);
   const owner = task.targetSession ?? task.deliveredSession;
@@ -775,6 +775,7 @@ export function createLocalStore(root: string, deps: LocalStoreDeps = {}, integr
   function readState(): StoreState {
     if (mirror) return mirror().state;
     if (sqliteReader) {
+      if (cachedState && sqliteReader.revision() === cachedSqliteRevision) return cachedState;
       const refreshed = refreshSqliteEvents();
       if (refreshed) return refreshed;
       const snapshot = sqliteReader.readStored(cachedState ? cachedSqliteRevision : undefined);
@@ -826,11 +827,19 @@ export function createLocalStore(root: string, deps: LocalStoreDeps = {}, integr
     if (!snapshot) return undefined;
     const events: unknown = JSON.parse(snapshot.raw);
     if (!Array.isArray(events)) throw new Error("M9R SQLite event history is invalid.");
-    const bytes = cachedSqliteBytes + Buffer.byteLength(snapshot.raw)
+    const next = { ...cachedState, events };
+    let bytes = cachedSqliteBytes + Buffer.byteLength(snapshot.raw)
       - Buffer.byteLength(JSON.stringify(cachedState.events));
+    for (const kind of operationKinds) {
+      const raw = snapshot[kind];
+      if (raw === null) continue;
+      bytes += Buffer.byteLength(raw) - Buffer.byteLength(JSON.stringify(cachedState[kind]));
+      next[kind] = JSON.parse(raw);
+    }
     if (bytes > maxStateBytes) throw new LocalStateCapacityError(bytes, maxStateBytes);
-    freezeSnapshot(events);
-    cachedState = Object.freeze({ ...cachedState, events });
+    if (snapshot.stageOperations !== null) reconcileOperations(next);
+    freezeSnapshot(next);
+    cachedState = next;
     cachedSqliteRevision = snapshot.revision;
     cachedSqliteBytes = bytes;
     return cachedState;
@@ -865,6 +874,11 @@ export function createLocalStore(root: string, deps: LocalStoreDeps = {}, integr
       if (!valid) throw new Error(`M9R local state at ${path} is invalid (${key}); the original file was preserved.`);
     }
     const state = normalizeStoredScopes(root, { ...defaults, ...parsed } as StoreState);
+    reconcileOperations(state);
+    return state;
+  }
+
+  function reconcileOperations(state: StoreState) {
     // A provider turn can be paused or canceled while a native request is still
     // in flight. Such a request must remain non-replayable, but it must not stay
     // "running" forever and block later completion or claim reconciliation.
@@ -876,10 +890,7 @@ export function createLocalStore(root: string, deps: LocalStoreDeps = {}, integr
         operation.updatedAt = reconciledAt;
       }
     }
-    return state;
   }
-
-
 
   const pushEvent = (s: StoreState, event: Omit<EventRecord, "at">) => {
     s.events.push({ at: now().toISOString(), ...event });
@@ -1057,9 +1068,9 @@ export function createLocalStore(root: string, deps: LocalStoreDeps = {}, integr
   }>();
 
   function cloneForWorkerUpdate(current: StoreState): StoreState {
-    const { tasks, ...state } = current;
+    const { tasks, stageOperations, computerOperations, ...state } = current;
     return {
-      ...cloneStoreJson(state),
+      ...cloneStoreJson(state), stageOperations, computerOperations,
       // Task mutators replace timing fields. Keep committed timing arrays
       // frozen and shared so a task write doesn't copy megabytes of history.
       tasks: tasks.map((task) => {
@@ -1071,29 +1082,28 @@ export function createLocalStore(root: string, deps: LocalStoreDeps = {}, integr
   }
 
   function serializeSqliteBase(state: StoreState, receipts: boolean, timing: boolean, events: boolean): string {
-    return JSON.stringify(receipts || timing || events ? {
+    return JSON.stringify({
       ...state,
-      version: 2,
+      version: 2, stageOperations: null, computerOperations: null,
       mutationReceipts: receipts ? undefined : state.mutationReceipts,
       tasks: timing ? state.tasks.map((task) => splitTaskTiming(task).base) : state.tasks,
       events: events ? undefined : state.events,
-    } : state);
+    });
+  }
+
+  function operationChanges(before: StoreState, after: StoreState, partitioned: boolean) {
+    return Object.fromEntries(operationKinds.map(kind =>
+      [kind, receiptDelta(before[kind], after[kind], partitioned).receiptRows]));
   }
 
   function prepareWorkerLayout(): void {
     if (!sqliteEngine || !commitObserver) throw new Error("Preparing the worker layout requires its owned SQLite store.");
     sqliteEngine.transact((revision, readStored, layout) => {
-      if (layout.events && layout.receipts && layout.timing) return { result: undefined };
+      if (layout.operations && layout.events && layout.receipts && layout.timing) return { result: undefined };
       const stored = readStored();
       if (stored === null) return { result: undefined };
       const state = readStateSqlite(revision, () => stored);
-      const receiptRows = layout.receipts ? undefined : new Map<string, string>();
-      if (receiptRows) for (const receipt of state.mutationReceipts) {
-        if (typeof receipt.key !== "string" || !receipt.key || receiptRows.has(receipt.key)) {
-          throw new Error("M9R local state has duplicate or missing mutation receipt keys. The original state was preserved.");
-        }
-        receiptRows.set(receipt.key, JSON.stringify(receipt));
-      }
+      const receiptRows = layout.receipts ? undefined : receiptDelta(state.mutationReceipts, state.mutationReceipts, false).receiptRows;
       const timingRows = layout.timing ? undefined : new Map<string, string>();
       if (timingRows) {
         const ids = new Set<string>();
@@ -1110,8 +1120,8 @@ export function createLocalStore(root: string, deps: LocalStoreDeps = {}, integr
       if (bytes > maxStateBytes) throw new LocalStateCapacityError(bytes, maxStateBytes);
       return {
         nextRaw: serializeSqliteBase(state, true, true, true),
-        receiptRows,
-        timingRows,
+        operationRows: layout.operations ? undefined : operationChanges(state, state, false),
+        receiptRows, timingRows,
         eventRaw: layout.events ? undefined : JSON.stringify(state.events),
         result: undefined,
         afterCommit: () => {
@@ -1141,10 +1151,26 @@ export function createLocalStore(root: string, deps: LocalStoreDeps = {}, integr
           : structuredClone(current);
       const out = fn(state);
       if (shouldPersist && !shouldPersist(out)) return { result: out };
-      // Check replay under the writer lock, after refreshing the revision. Successful settles can be no-ops.
-      if ((scope === "stageOperations" || scope === "computerOperations") && !pendingStageTiming.length
-        && state[scope].length === current[scope].length && state[scope].every((row, i) => row === current[scope][i])) {
-        return { result: out };
+      // Recheck replay under BEGIN IMMEDIATE. Timing has its own flush and cannot force a base rewrite.
+      if (scope === "stageOperations" || scope === "computerOperations" || scope === "mutationReceipts") {
+        const mutation = scope === "mutationReceipts";
+        const partitioned = mutation ? receiptsPartitioned : layout.operations;
+        const { receiptRows, byteDelta } = receiptDelta(current[scope], state[scope], partitioned);
+        if (partitioned) {
+          if (!receiptRows.size) return { result: out };
+          const bytes = cachedSqliteBytes + byteDelta;
+          if (bytes > maxStateBytes) throw new LocalStateCapacityError(bytes, maxStateBytes);
+          freezeSnapshot(state[scope]);
+          changedCache = { state: Object.freeze(state), bytes, previousRevision: revision };
+          return mutation ? { receiptRows, result: out } : { operationRows: { [scope]: receiptRows }, result: out };
+        }
+        if (mutation) {
+          if (!receiptRows.size) return { result: out };
+          const bytes = Buffer.byteLength(JSON.stringify(state));
+          if (bytes > maxStateBytes) throw new LocalStateCapacityError(bytes, maxStateBytes);
+          const nextRaw = serializeSqliteBase(state, true, layout.timing, layout.events);
+          return { nextRaw, receiptRows, operationRows: operationChanges(current, state, layout.operations), result: out };
+        }
       }
       if (scope === "events" && pendingStageTiming.length === 0 && layout.events) {
         const eventRaw = JSON.stringify(state.events);
@@ -1154,24 +1180,6 @@ export function createLocalStore(root: string, deps: LocalStoreDeps = {}, integr
         freezeSnapshot(state.events);
         changedCache = { state: Object.freeze(state), bytes, previousRevision: revision };
         return { eventRaw, result: out };
-      }
-      if (scope === "mutationReceipts") {
-        const { receiptRows, byteDelta } = receiptDelta(current.mutationReceipts, state.mutationReceipts, receiptsPartitioned);
-        if (receiptsPartitioned) {
-          const bytes = cachedSqliteBytes + byteDelta;
-          if (bytes > maxStateBytes) throw new LocalStateCapacityError(bytes, maxStateBytes);
-          if (receiptRows.size) {
-            freezeSnapshot(state.mutationReceipts);
-            changedCache = { state: Object.freeze(state), bytes, previousRevision: revision };
-          }
-          return { receiptRows, result: out };
-        }
-        if (receiptRows.size === 0) return { result: out };
-        const bytes = Buffer.byteLength(JSON.stringify(state), "utf8");
-        if (bytes > maxStateBytes) throw new LocalStateCapacityError(bytes, maxStateBytes);
-        // An older engine must reject this physical format instead of losing the detached receipts.
-        const nextRaw = serializeSqliteBase(state, true, layout.timing, layout.events);
-        return { nextRaw, receiptRows, result: out };
       }
       const pendingCount = pendingStageTiming.length;
       const timedState = withPendingStageTiming(state);
@@ -1223,13 +1231,14 @@ export function createLocalStore(root: string, deps: LocalStoreDeps = {}, integr
       const receiptFieldBytes = receiptsPartitioned
         ? Buffer.byteLength(JSON.stringify(current.mutationReceipts), "utf8") + ',"mutationReceipts":'.length
         : 0;
+      const operationBytes = operationKinds.reduce((n, kind) => n + Buffer.byteLength(JSON.stringify(state[kind])) - 4, 0);
       const serialize = (snapshot: StoreState) => {
         const raw = serializeSqliteBase(snapshot, receiptsPartitioned, partitionTiming, partitionEvents);
         const timingBytes = partitionTiming ? snapshot.tasks.reduce((bytes, task) => {
           const timing = encodeTaskTiming(task);
           return bytes + (timing ? Buffer.byteLength(timing) - 1 : 0);
         }, 0) : 0;
-        return { raw, bytes: Buffer.byteLength(raw) + receiptFieldBytes + timingBytes + eventFieldBytes };
+        return { raw, bytes: Buffer.byteLength(raw) + operationBytes + receiptFieldBytes + timingBytes + eventFieldBytes };
       };
       let { raw: serialized, bytes: serializedBytes } = serialize(timedState);
       if (includesTiming && serializedBytes > maxStateBytes) {
@@ -1243,7 +1252,7 @@ export function createLocalStore(root: string, deps: LocalStoreDeps = {}, integr
       if (serializedBytes > maxStateBytes) throw new LocalStateCapacityError(serializedBytes, maxStateBytes);
       const persistedState = includesTiming ? timedState : state;
       return {
-        nextRaw: serialized,
+        nextRaw: serialized, operationRows: operationChanges(current, persistedState, layout.operations),
         ...(eventRaw === undefined || (layout.events && state.events === current.events) ? {} : { eventRaw }),
         ...(partitionTiming ? { timingRows: stageTimingRows(persistedState).rows } : {}),
         result: out,
@@ -4001,8 +4010,9 @@ export function createLocalStore(root: string, deps: LocalStoreDeps = {}, integr
     },
 
     isOwnerConversationSession(sessionId: string): boolean {
-      // Managed MCP workers need only this bounded list, never task history or receipts.
-      const turns: OwnerConversationTurn[] = sqliteReader ? JSON.parse(sqliteReader.readConversationTurns()) : readState().ownerConversationTurns;
+      // Never load task history just for a cold authorization check.
+      const turns: OwnerConversationTurn[] = sqliteReader && cachedSqliteRevision !== sqliteReader.revision()
+        ? JSON.parse(sqliteReader.readConversationTurns()) : readState().ownerConversationTurns;
       return turns.some((turn) => turn.sessionId === sessionId
         && (turn.state === "dispatching" || turn.state === "received"));
     },

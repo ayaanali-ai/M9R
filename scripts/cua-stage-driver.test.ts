@@ -77,7 +77,7 @@ test("native refs survive token-prefix rotation and revalidate changed control i
   assert.equal((await driver.describeElementTarget("stage", snapshot.elements[0]!.ref, {}))?.label, "Search",
     "the ref describes exactly what was observed; the action itself revalidates the live control before dispatch");
   await assert.rejects(() => driver.clickElement("stage", snapshot.elements[0]!.ref, undefined,
-    { expectedRole: "Button", expectedLabel: "Search" }), (error: unknown) => error instanceof DesktopInputNotDispatchedError,
+    { expectedRole: "Button", expectedLabel: "Search" }), (error: unknown) => error instanceof DesktopInputNotDispatchedError && error.code==="control-changed",
     "the actual click still revalidates the live control before dispatch");
   element.label = "Search"; element.frame.x += 100;
   const refreshed = await driver.readStructure("stage");
@@ -3184,6 +3184,27 @@ test("Unified partial UIA click avoids automatic pixels and bounds the delta",as
   assert.equal(f.calls.filter(c=>c.op==="captureWindow").length,0);
   assert.ok(wholeTreeReads(f.calls).every(c=>Number(c.maxElements)<=64));
  }finally{await driver.shutdown();}
+}));
+
+test("Chrome unlabeled thumbnail passes approval lookup and click, drift has typed refusals", async () => withRoot(async root => {
+  await registerStage(root);
+  const f=nativeFixture(root);
+  const button={role:"group",label:"",enabled:true,actions:["invoke"],runtimeId:[42,3],path:[2],depth:1};
+  const elements=[{role:"tab item",label:"YouTube",selected:true,runtimeId:[42,1],path:[0],depth:1},
+    {role:"document",label:"Videos",runtimeId:[42,2],path:[1],depth:1},button];
+  f.state={elementsComplete:true,elements};
+  const driver=createCuaStageDriver({stage:stageDependencies(root),isBrowserWindow:()=>true});
+  try{
+    const item=(await driver.readStructure("stage",undefined,true)).elements.find(e=>e.role==="group")!;
+    assert.ok(await driver.describeElementTarget("stage",item.ref,item));
+    const click=()=>driver.clickElement("stage",item.ref,undefined,{expectedRole:item.role,expectedLabel:item.label});
+    await click();
+    button.enabled=false;
+    await assert.rejects(click,{code:"control-disabled"});
+    elements.pop();
+    await assert.rejects(click,{code:"control-missing"});
+    assert.equal(f.calls.filter(c=>c.op==="postClickToWindow").length,1);
+  }finally{await driver.shutdown();}
 }));
 
 test("Section 6-5: an owner-preview element click on a page with a complete tree takes no screenshot and one bounded post-action walk", async () => withRoot(async root => {
