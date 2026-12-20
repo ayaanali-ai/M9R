@@ -40,6 +40,7 @@ export function conversationReply(handle: string, peers: string[]) {
   const roster = new Set([handle, ...peers].map(name => name.toLowerCase()));
   let draft = "";
   return {
+    preview:()=>ownWords(draft,handle.toLowerCase(),roster),
     append(event: Extract<ManagedProviderEvent, { kind: "text" }>) {
       draft = (event.delta ? draft + event.text : event.text).slice(0, 32_768);
     },

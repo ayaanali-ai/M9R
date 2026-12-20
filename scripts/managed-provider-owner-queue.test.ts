@@ -78,6 +78,36 @@ async function waitForOwnerTurn(predicate: () => boolean): Promise<void> {
   assert.ok(predicate(), "owner turn did not reach the expected state");
 }
 
+test("Unified cold voice dispatch durably prepares owner work and claims it in at most two startup writes",async()=>{
+ const root=mkdtempSync(join(tmpdir(),"m9r-start-")), store=createLocalStore(root),writes:string[]=[];
+ let gate:ReturnType<typeof gatedConnection>|undefined;
+ const ui=createWebUiBridge();let session="",token="";
+ const owner=createManagedProviderOwner({agents:[{handle:"codex",provider:"codex",folder:root}],storeRoot:root,repoRoot:root,brokerPort:0,
+  verifiedRuntimeBuildId:"b".repeat(64),env:{},store:new Proxy(store,{get(s,k){
+   const fn=Reflect.get(s,k);
+   return ["addTask","setDelivery","prepareLogicalTaskContext","claimProviderDelivery","recordTaskRuntimeBuild"].includes(String(k))?
+    (...args:unknown[])=>{writes.push(String(k));return Reflect.apply(fn,s,args);}:fn;
+  }}),onEvent:ui.onSessionEvent,createConnection:(p,c)=>{session=c.sessionId;token=c.token;return (gate=gatedConnection(p)).connection;}});
+ ui.attachSessions(owner);
+ try{
+  const start=performance.now();
+  ui.voice({mode:"solo",members:["codex"]});
+  ui.handleExtensionMessage({type:"ui-command",text:"@codex could you draw a circle?",context:{},requestId:"voice-origin"});
+  await waitForOwnerTurn(()=>!!gate?.sent.length);
+  console.log("Unified startup",performance.now()-start,writes);
+  assert.ok(store.getTask("T1")?.logicalContext);
+  assert.deepEqual(store.getTask("T1")?.runtimeBuildIds,["b".repeat(64)]);
+  assert.deepEqual(writes.filter(w=>w!=="setDelivery"||writes.indexOf(w)<writes.indexOf("claimProviderDelivery")),["addTask","claimProviderDelivery"]);
+  const mcp=createM9rMcpServer({store,connectionSessionId:session,connectionProvider:"codex",
+    web:{spatialOverlay:async(t:string,v:{shape:string})=>({ok:t===token && v.shape==="circle"})} as never});
+  try{
+    const tools=(mcp as unknown as {_registeredTools:Record<string,{handler(args:unknown):Promise<{isError:boolean}>}>})._registeredTools;
+    const reply=await tools.m9r_spatial_overlay!.handler({token,action:"draw",shape:"circle",x:10,y:100,width:80,height:80});
+    assert.equal(reply.isError,false);
+  }finally{await mcp.close();}
+ }finally{gate?.release();ui.close();await owner.shutdown();rmSync(root,{recursive:true,force:true});}
+});
+
 test("each fresh owner work turn reasserts its task boundary on the same provider generation", async () => {
   const root = mkdtempSync(join(tmpdir(), "m9r-owner-task-grounding-"));
   const store = createLocalStore(root);
@@ -291,7 +321,7 @@ test("single speaker per conversation keeps group scripts out of the Notch and h
     await waitForOwnerTurn(()=>prompts.length===9 && ui.snapshot().thread.some(m=>m.text.includes("connection lost")));
     assert.equal(ui.snapshot().voice?.thinking,undefined);
     assert.deepEqual(drafts, []);
-    assert.equal(store.snapshot().tasks.length, 0);
+    assert.equal(store.snapshot().tasks.length, 7,"only the seven live-call turns have tool-capable work items");
   } finally {
     ui.close(); await owner.shutdown(); store.close(); rmSync(root, { recursive: true, force: true });
   }

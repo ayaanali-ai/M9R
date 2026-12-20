@@ -122,7 +122,7 @@ export type ManagedProviderOwner = SessionsPort & {
 };
 
 type ActiveTask = { taskId: string; kind: "owner" | "room" | "internal" | "conversation"; sessionId: string };
-type QueuedOwnerPrompt = { taskId: string; text: string; conversation?: boolean; predecessor?: string | null;
+type QueuedOwnerPrompt = { voice?:boolean; taskId: string; text: string; conversation?: boolean; predecessor?: string | null;
   queuedAtMs?: number; queueReason?: "active-provider-turn" | "earlier-owner-prompt" };
 type ManagedOwnerDelivery = { ok: true; sessionId: string; delivery?: "submitted" } | { ok: false; error: string };
 type PendingAcceptance = {
@@ -505,7 +505,7 @@ export function createManagedProviderOwner(deps: ManagedProviderOwnerDeps): Mana
 
   async function makeOwnerTask(profile: ManagedProviderConnectionProfile, text: string, broadcastId?: string,
     idempotencyKey = `owner:${profile.connectionId}:${Date.now()}:${randomUUID()}`, broadcastRecipients?: readonly string[],
-    ownerRequestId?: string): Promise<string | undefined> {
+    ownerRequestId?: string, fresh=false): Promise<string | undefined> {
     if (!deps.store.addTask || !deps.store.setDelivery || !deps.store.claimProviderDelivery) return undefined;
     const created = await deps.store.addTask({
       from: "you",
@@ -517,9 +517,10 @@ export function createManagedProviderOwner(deps: ManagedProviderOwnerDeps): Mana
       ownerRequestId: ownerRequestId ?? randomUUID(),
       ...(broadcastId ? { broadcastId } : {}),
       ...(broadcastRecipients?.length ? { broadcastRecipients } : {}),
-    });
+    },{fresh,buildId:deps.verifiedRuntimeBuildId});
     if (!created.created) return undefined;
     const id = created.task.id;
+    if(created.task.delivery?.state==="deferred")return id;
     const deferred = await deps.store.setDelivery(id, { state: "deferred" });
     if (!deferred || deferred.delivery?.state !== "deferred") throw new Error("M9R could not preserve the owner task before provider delivery.");
     return id;
@@ -540,7 +541,8 @@ export function createManagedProviderOwner(deps: ManagedProviderOwnerDeps): Mana
 
   async function ownerTurnPrompt(profile: ManagedProviderConnectionProfile, taskId: string, text: string, predecessor?: string | null): Promise<string> {
     const previousId = predecessor === null ? undefined : predecessor ?? (shouldReusePausedTask(text) ? resumableOwnerTask(profile)?.id : undefined);
-    const task = await deps.store.prepareLogicalTaskContext?.(taskId, previousId, isLogicalContinuation(text));
+    const ready = predecessor===null ? deps.store.getTask?.(taskId) : undefined;
+    const task = ready?.logicalContext && !ready.retiredAt ? ready : await deps.store.prepareLogicalTaskContext?.(taskId, previousId, isLogicalContinuation(text));
     if (deps.store.prepareLogicalTaskContext && !task) throw new Error("M9R could not preserve the logical task handoff; no provider turn was started.");
     const workflow = isOwnerWorkflowTask(task) ? deps.store.listOwnerWorkflows?.(deps.repoRoot, "open")
       .find((item) => item.id === (task?.ownerWorkflowId ?? task?.broadcastId)) : undefined;
@@ -581,22 +583,22 @@ export function createManagedProviderOwner(deps: ManagedProviderOwnerDeps): Mana
   }
 
   async function startOwnerTask(profile: ManagedProviderConnectionProfile, taskId: string, text: string, predecessor?: string | null,
-    canStart?: () => boolean, held?: { release(): void }): Promise<boolean> {
+    canStart?: () => boolean, held?: { release(): void },voice=false): Promise<boolean> {
     // Reserve BEFORE any await. A losing source queues the prompt instead of failing the task.
     const reservation = held ?? dispatcher.reserve(profile.connectionId, "owner-turn");
     if (!reservation) {
       const queue = queuedOwnerPrompts.get(profile.connectionId) ?? [];
-      queue.push({ taskId, text, predecessor: predecessor ?? null, queuedAtMs: Date.now(), queueReason: "active-provider-turn" });
+      queue.push({ taskId, text, voice, predecessor: predecessor ?? null, queuedAtMs: Date.now(), queueReason: "active-provider-turn" });
       queuedOwnerPrompts.set(profile.connectionId, queue);
       return true;
     }
     try {
-      return await startOwnerTaskReserved(profile, taskId, text, predecessor, canStart);
+      return await startOwnerTaskReserved(profile, taskId, text, predecessor, canStart,voice);
     } finally { if (!held) reservation.release(); }
   }
 
   async function startOwnerTaskReserved(profile: ManagedProviderConnectionProfile, taskId: string, text: string, predecessor?: string | null,
-    canStart?: () => boolean): Promise<boolean> {
+    canStart?: () => boolean,voice=false): Promise<boolean> {
     let prompt: string;
     try { prompt = await ownerTurnPrompt(profile, taskId, text, predecessor); }
     catch (error) {
@@ -627,7 +629,7 @@ export function createManagedProviderOwner(deps: ManagedProviderOwnerDeps): Mana
     }
     void Promise.resolve(deps.onOwnerTaskCreated?.(taskId)).catch(() => undefined);
     pausedConnections.delete(profile.connectionId);
-    void runTask(profile, taskId, prompt, "owner", context).catch(async (error) => {
+    void runTask(profile, taskId, prompt, "owner", context,voice).catch(async (error) => {
       const reason = errorText(error);
       emit({ kind: "system", handle: profile.handle, provider: profile.provider, text: reason });
       await deps.store.setDelivery?.(taskId, { state: "failed", error: reason });
@@ -785,7 +787,7 @@ export function createManagedProviderOwner(deps: ManagedProviderOwnerDeps): Mana
     try {
       const started = next.conversation
         ? await startConversation(profile, next, canStart)
-        : await startOwnerTask(profile, next.taskId, next.text, next.predecessor, canStart, reservation);
+        : await startOwnerTask(profile, next.taskId, next.text, next.predecessor, canStart, reservation,next.voice);
       if (!started) queuedOwnerPromptTiming.delete(next.taskId);
       return !next.conversation && !started;
     } catch (error) {
@@ -861,7 +863,7 @@ export function createManagedProviderOwner(deps: ManagedProviderOwnerDeps): Mana
   }
 
   async function runTask(profile: ManagedProviderConnectionProfile, taskId: string, text: string, kind: ActiveTask["kind"],
-    resolvedContext?: ManagedProviderOwnerConnectionContext): Promise<void> {
+    resolvedContext?: ManagedProviderOwnerConnectionContext,voice=false): Promise<void> {
     const context = resolvedContext ?? await contextFor(profile);
     if (halted.value || closed) {
       if (kind === "room") await deps.store.setDelivery?.(taskId, { state: "deferred" });
@@ -878,7 +880,7 @@ export function createManagedProviderOwner(deps: ManagedProviderOwnerDeps): Mana
     }
     // Evidence only, and kept off the await path: a pause can land during an extra round trip here, and the
     // pausedConnections.delete below must not run after it.
-    if (deps.verifiedRuntimeBuildId) void deps.store.recordTaskRuntimeBuild?.(taskId, deps.verifiedRuntimeBuildId)?.catch(() => undefined);
+    if (deps.verifiedRuntimeBuildId && kind!=="conversation" && !deps.store.getTask?.(taskId)?.runtimeBuildIds?.includes(deps.verifiedRuntimeBuildId)) void deps.store.recordTaskRuntimeBuild?.(taskId, deps.verifiedRuntimeBuildId)?.catch(() => undefined);
     // Every provider turn gets a short-lived UI fence. The provider may emit
     // late events while a stop/restart is unwinding; tagging the live turn
     // prevents those fragments from being merged into a later turn from the
@@ -986,7 +988,7 @@ export function createManagedProviderOwner(deps: ManagedProviderOwnerDeps): Mana
       const dispatchStartTick = performance.now();
       dispatchStartedMs = dispatchStart;
       dispatchStartedTick = dispatchStartTick;
-      const reply = kind === "conversation" ? conversationReply(profile.handle, teammates(profile)) : undefined;
+      const reply = voice || kind === "conversation" ? conversationReply(profile.handle, teammates(profile)) : undefined;
       for await (let event of supervisor.dispatch(task)) {
         // A stopped/replaced turn may still yield one queued provider event
         // while its transport is shutting down. Only the currently fenced
@@ -1071,7 +1073,7 @@ export function createManagedProviderOwner(deps: ManagedProviderOwnerDeps): Mana
           lastToolEventTick = eventTick;
           // A tool event is only evidence that a dispatch-capable tool was called.
           if (/(?:^|__)m9r_(?:stage_(?:action|app)|computer_(?:action|program)|background_buttons)$/.test(event.name)) desktopDispatchToolObserved = true;
-          emit({ kind: "tool", handle: profile.handle, provider: profile.provider, name: event.name, runId, sourceTaskId:taskId });
+          emit({ kind: "tool", handle: profile.handle, provider: profile.provider, name: event.name, runId, sourceTaskId:taskId,...(voice?{acknowledgement:reply?.preview()}: {}) });
         }
         else if (event.kind === "result") {
           if (kind === "conversation" && !event.isError) conversationAnswered = true;
@@ -1304,7 +1306,7 @@ export function createManagedProviderOwner(deps: ManagedProviderOwnerDeps): Mana
         }
       }
       const taskId = conversation ? `conversation-${requestKey}-${recipientKey}`
-        : await makeOwnerTask(profile, input.text, broadcastId, taskKey, broadcastRecipients, input.requestId);
+        : await makeOwnerTask(profile, input.text, broadcastId, taskKey, broadcastRecipients, input.requestId, predecessor===null);
       if (!taskId) return { ok: false, error: "M9R could not preserve the owner work item." };
       if (conversation) {
         const recorded = await deps.store.addOwnerConversationTurn?.({ id: taskId, handle: profile.handle, fingerprint: safeHash(input.text) });
@@ -1318,11 +1320,11 @@ export function createManagedProviderOwner(deps: ManagedProviderOwnerDeps): Mana
       }
       const live = active.get(profile.connectionId);
       const queue = queuedOwnerPrompts.get(profile.connectionId) ?? [];
-      const entry: QueuedOwnerPrompt = { taskId, text: input.text, conversation, predecessor, queuedAtMs: Date.now(),
+      const entry: QueuedOwnerPrompt = { voice:input.voice, taskId, text: input.text, conversation, predecessor, queuedAtMs: Date.now(),
         queueReason: live ? "active-provider-turn" : "earlier-owner-prompt" };
       if (!live && queue.length === 0 && !dispatcher.busy(profile.connectionId)) {
         const started = conversation ? await startConversation(profile, entry, canStart)
-          : await startOwnerTask(profile, taskId, input.text, predecessor, canStart);
+          : await startOwnerTask(profile, taskId, input.text, predecessor, canStart,undefined,input.voice);
         return started ? { ok: true, mode: "started", taskId } : { ok: false, error: `M9R could not start ${taskId}.` };
       }
       if (predecessor) queue.unshift(entry);

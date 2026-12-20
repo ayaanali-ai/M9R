@@ -1915,7 +1915,7 @@ export function createLocalStore(root: string, deps: LocalStoreDeps = {}, integr
     },
 
     /** Same idempotency key for the same recipient returns the existing task, so a repeated send delivers once. */
-    addTask(input: NewTaskInput): Promise<{ task: Task; created: boolean }> {
+    addTask(input: NewTaskInput, startup?:{fresh:boolean;buildId?:string}): Promise<{ task: Task; created: boolean }> {
       const scopedCwd = projectCwd(root, input.cwd);
       const { cwd: _ignoredInstallCwd, ...inputWithoutCwd } = input;
       const normalizedInput = {
@@ -1972,6 +1972,12 @@ export function createLocalStore(root: string, deps: LocalStoreDeps = {}, integr
         const task = newTask({ ...normalizedInput,
           ...(inheritsOwnerLineage ? { ownerRequestId: parent.ownerRequestId, ownerWorkflowId: parent.ownerWorkflowId } : {}),
           standingRuleApplies: normalizedInput.standingRuleApplies ?? (sameRoom || !!rule) }, { id, seq }, now().toISOString());
+        if(startup && task.origin==="human_typed" && task.from==="you"){
+          task.delivery={state:"deferred",attempts:0};
+          recordTaskReceipt(task,{state:receiptStateForDelivery(task,"deferred"),at:task.createdAt,attempt:0,source:"provider-transport"});
+          if(startup.fresh)task.logicalContext=nextLogicalTaskContext(task);
+          if(startup.buildId && /^[a-f0-9]{64}$/.test(startup.buildId))task.runtimeBuildIds=[startup.buildId];
+        }
         s.tasks.push(task);
         if (inheritsOwnerLineage && parentWorkflow && task.ownerWorkflowId === parentWorkflow.id
           && isExplicitWorkflowHandoff(task)) {

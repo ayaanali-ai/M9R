@@ -356,13 +356,25 @@ test("T826/T831/T832: a completed text-and-Enter with a fresh observation is a s
   } finally { f.close(); }
 });
 
+test("Unified rebinds a stale search submission once on the same enabled field",async()=>{
+ const f=await harness({elements:[field({label:"Search"})]});
+ try{
+  const seen=await f.observe();
+  await f.observe();
+  const reply=await f.act({kind:"text_then_enter",text:"hello",operationId:"fresh-search",targetId:seen.targetId,targetRevision:seen.revision,
+    locator:{kind:"element",ref:numberOf(seen.tree,/Search/),snapshotId:seen.revision}});
+  assert.equal(result(reply).dispatchStatus,"dispatched",JSON.stringify(result(reply).error));
+ }finally{f.close();}
+});
+
 test("T1101 partial search accepts Escape using the refreshed same-window observation",async()=>{
   const f=await harness({elements:[field({label:"Search"})],batch:{status:"partial",completedSteps:1,totalSteps:2,stoppedAt:"enter",message:"Enter was not sent."}});
   try{
     const seen=await f.observe();
     const reply=await f.act({kind:"text_then_enter",text:"hello",operationId:"search1",targetId:seen.targetId,targetRevision:seen.revision,
       locator:{kind:"element",ref:numberOf(seen.tree,/Search/),snapshotId:seen.revision}});
-    assert.equal(result(reply).error?.code,"input-batch-partial");
+    assert.equal(result(reply).error,undefined);
+    assert.equal((Reflect.get(result(reply),"batchOutcome") as Json)?.status,"partial");
     const unsafe=await f.act({kind:"key",key:"Enter",operationId:"search-unsafe",targetId:seen.targetId,targetRevision:seen.revision});
     assert.equal(result(unsafe).dispatchStatus,"not-dispatched");
     const next=await f.act({kind:"key",key:"Escape",operationId:"search2",targetId:seen.targetId,targetRevision:seen.revision});

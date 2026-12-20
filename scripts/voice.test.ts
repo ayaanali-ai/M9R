@@ -499,6 +499,21 @@ test("Flash streams PCM before final, ignores late chunks on barge-in and Scribe
   }finally{Object.defineProperty(globalThis,"WebSocket",saved);}
 });
 
+test("Unified voice turns enable overlay work, speak a clean acknowledgement and leave the task running",async()=>{
+ const d=director("Claude, could you draw on my wallpaper?");
+ try{
+  await new Promise(r=>setImmediate(r));
+  assert.match(d.prompts[0]!,/m9r_spatial_overlay/);
+  d.ui.onSessionEvent({kind:"say",handle:"claude",provider:"claude",runId:"R",text:'Drawing now. m9r_spatial_overlay({"action":"draw"})'});
+  d.ui.onSessionEvent({kind:"tool",handle:"claude",provider:"claude",runId:"R",name:"m9r_spatial_overlay",sourceTaskId:"T1"});
+  const turn=d.ui.snapshot().voice?.turn;
+  assert.equal(turn?.text,"Drawing now.");
+  d.ui.voice({release:turn!.id});
+  assert.equal(d.finish("Done.")?.text,"Done.");
+  assert.deepEqual(d.canceled,[]);
+ }finally{d.ui.close();}
+});
+
 test("T1100 desktop work survives ambient voice and still accepts typed preemption",async()=>{
   const d=director("Claude, open YouTube");
   try{

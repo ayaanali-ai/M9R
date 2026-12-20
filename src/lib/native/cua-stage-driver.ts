@@ -252,6 +252,7 @@ export interface CuaStageCapture {
  * use layer remaps them before exposing an observation to an agent.
  */
 export interface CuaStageStructure {
+  visualFallback?: "on-request";
   status: "complete" | "partial" | "unavailable";
   /** Current viewport was observed; a complete UIA walk does not prove there is no offscreen content. */
   coverage: CuaContentCoverage;
@@ -2139,7 +2140,7 @@ async function driverInputAction(name: string, args: Record<string, unknown>, fa
       if (!expectedBrowserTab || expectedBrowserTab.identity !== (await readBrowserTab(expectedBrowserTab))?.identity) throw new StaleBrowserTab();
     } : undefined;
 
-    const readNativeElements = async () => {
+    const readNativeElements = async (delta=false) => {
       const timing = timingContext.getStore();
       // Item #21 (live, 2026-11-13): every action pays for a full UIA tree read
       // twice -- once pre-dispatch to resolve the click/type target, once
@@ -2155,7 +2156,7 @@ async function driverInputAction(name: string, args: Record<string, unknown>, fa
       let readOutcome = "";
       const structure = await timed("accessibility-read", async () => {
         const read = () => manager.windowStructure(pid, windowId.toString(),
-          afterDispatch ? { maxElements: 2048, maxDepth: 40, maxDurationMs: 500, fresh: true } : { maxElements: 4096, maxDepth: 64 });
+          delta ? {maxElements:64,maxDepth:32,maxDurationMs:100,fresh:true} : afterDispatch ? { maxElements: 2048, maxDepth: 40, maxDurationMs: 500, fresh: true } : { maxElements: 4096, maxDepth: 64 });
         const result = browserWindow ? await browserTabStrips.attribute(observationKey, pid, windowId.toString(), afterDispatch, read) : await read();
         readOutcome = `;result=${String(result.status).replace(/[^a-z-]/gi, "").slice(0, 24)};elements=${result.elements.length}${result.truncated ? ";truncated" : ""}${result.budgetExceeded ? ";budget-exceeded" : ""}`;
         return result;
@@ -2369,6 +2370,18 @@ async function driverInputAction(name: string, args: Record<string, unknown>, fa
     };
 
     const readStructure = async (preferStructureOnly = false, preservePopupEvidence = false): Promise<CuaStageStructure> => {
+      if(preferStructureOnly && timingContext.getStore()?.afterDispatch){
+        const [observed,bounds,popups]=await Promise.all([
+          readNativeElements(true).catch(()=>undefined), manager.windowRect(pid,windowId.toString()),
+          ownedPopupChain(pid,windowId.toString()).catch(()=>undefined),
+        ]);
+        const capturedAt=now().toISOString();
+        const frame={width:bounds.width,height:bounds.height,windowBounds:bounds,capturedAt};
+        const delta=observed ? projectStructure(frame,observed) :
+          {status:"unavailable" as const,coverage:contentCoverage("window"),capturedAt,screenRect:bounds,elements:[]};
+        return {...delta,visualFallback:"on-request",
+          ...(popups?.length===0 ? {ownedPopupsClear:true as const} : {status:"partial" as const})};
+      }
       const semantic = preferStructureOnly ? await readNativeElements().catch(() => undefined) : undefined;
       const bounds = semantic?.structure.status === "complete" && !semantic.structure.truncated
         && semantic.elements.length > 0 ? await manager.windowRect(pid, windowId.toString()).catch(() => undefined) : undefined;
@@ -4328,7 +4341,7 @@ async function driverInputAction(name: string, args: Record<string, unknown>, fa
         }
         if (semantic.dispatched) {
           if (cursorIdentity && screenPoint) await cueElementCursor(session, screenPoint, "click");
-          // Pixels are opt-in in every mode, as for scroll and replace; readStructure still captures when the tree is incomplete.
+          // Keep partial UIA evidence structured unless pixels were explicitly requested.
           const structureFirst = options.captureOnSuccess !== true;
           return {
             capture: await captureWithStructure(() => readStructure(structureFirst, structureFirst), now),
@@ -4507,7 +4520,7 @@ async function driverInputAction(name: string, args: Record<string, unknown>, fa
   /** Append to one observed ValuePattern field without moving focus or risking a replace-vs-insert guess. */
   /** Atomic field entry: one foreground turn sets the exact observed field, proves its value and keyboard focus, then presses Enter. */
   async function enterElement(name: string, ref: string, text: string, cursorIdentity?: CuaAgentCursorIdentity,
-    options: CuaStageInputOptions & { expectedRole?: string; expectedLabel?: string } = {}): Promise<CuaStageActionProof & { enterStopped?: string }> {
+    options: CuaStageInputOptions & { captureOnSuccess?:boolean; expectedRole?: string; expectedLabel?: string } = {}): Promise<CuaStageActionProof & { enterStopped?: string }> {
     return withRegisteredWindow(name, async ({ session, pid, windowId, readStructure, elementByToken }) => {
       const selected = await elementByToken(ref, { role: options.expectedRole, label: options.expectedLabel, verifyDocument: true });
       const field = selected?.nativeElement;
@@ -4545,7 +4558,7 @@ async function driverInputAction(name: string, args: Record<string, unknown>, fa
         }),
       });
       if (cursorIdentity && !options.signal?.aborted) await showVerifiedEdit(session, selected.screenRect, undefined);
-      return { capture: await captureWithStructure(() => readStructure(true, true), now), outcome: delivered, ...(enterStopped ? { enterStopped } : {}) };
+      return { capture: await captureWithStructure(() => readStructure(!options.captureOnSuccess, true), now), outcome: delivered, ...(enterStopped ? { enterStopped } : {}) };
     }, cursorIdentity);
   }
 

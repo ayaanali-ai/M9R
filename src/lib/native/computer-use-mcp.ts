@@ -288,6 +288,7 @@ interface IssuedTargetRevision {
   supersedingCallId?: string;
   /** Bounded locator-to-identity map retained only for safe stale-reference rebasing. */
   controlIdentities?: Map<string, string>;
+  numbered?:ReadonlyMap<string,string>;
   mutationRevision?: number;
 }
 
@@ -1043,7 +1044,9 @@ export function registerComputerUseTools(server: McpServer, deps: ComputerUseMcp
       revisions.push({ revision: previous.target.revision, fingerprintHash: previous.fingerprintHash,
         completeness: previous.fingerprintCompleteness, taskId: context.taskId, kind: context.kind,
         issuingCallId: previous.issuingCallId, supersedingCallId: issuingCallId,
-        ...(previous.context.kind === "desktop" ? { controlIdentities: new Map([...previous.context.controls]
+        ...(previous.context.kind === "desktop" ? { numbered:context.kind==="desktop" && context.numbered
+            ? new Map([...context.numbered].filter(([,ref])=>context.controls.get(ref)?.stableIdentity)) : undefined,
+          controlIdentities: new Map([...previous.context.controls]
           .flatMap(([ref, control]) => control.stableIdentity ? [[ref, control.stableIdentity] as const] : [])),
           ...(previous.mutationRevision === undefined ? {} : { mutationRevision: previous.mutationRevision }) } : {}),
         ...(context.kind === "desktop" ? { view: context.view, mode: context.mode, ...(context.windowRef ? { windowRef: context.windowRef } : {}) } : {}) });
@@ -1625,7 +1628,7 @@ export function registerComputerUseTools(server: McpServer, deps: ComputerUseMcp
   function rebaseStaleElementAction(action: ComputerUseAction, record: TargetRecord): ComputerUseAction | undefined {
     if (record.context.kind !== "desktop" || record.context.view !== "app") return undefined;
     const locators: ComputerUseLocator[] = action.kind === "click" ? [action.locator]
-      : action.kind === "text" && action.mode === "replace" && action.locator ? [action.locator]
+      : (action.kind==="text_then_enter" || (action.kind === "text" && action.mode === "replace")) && action.locator ? [action.locator]
         : action.kind === "scroll" && action.at ? [action.at]
           : action.kind === "drag" ? [action.from, action.to] : [];
     if (!locators.length || locators.some((locator) => locator.kind !== "element")) return undefined;
@@ -1648,6 +1651,11 @@ export function registerComputerUseTools(server: McpServer, deps: ComputerUseMcp
       if (locator.kind !== "element") return locator;
       return { ...locator, ref: currentRefs[index++]!, snapshotId: record.target.revision };
     };
+    if(action.kind==="text_then_enter" && action.locator){
+      const field=record.context.controls.get(currentRefs[0]!);
+      if(!field || !searchEditor(field) || field.valueRedacted)return;
+      return {...action,targetRevision:record.target.revision,locator:update(action.locator)};
+    }
     if (action.kind === "click") return { ...action, targetRevision: record.target.revision, locator: update(action.locator) };
     if (action.kind === "text" && action.mode === "replace" && action.locator) {
       return { ...action, targetRevision: record.target.revision, locator: update(action.locator) };
@@ -2051,6 +2059,7 @@ export function registerComputerUseTools(server: McpServer, deps: ComputerUseMcp
       const field = action.locator?.kind === "element" ? record.context.controls.get(action.locator.ref) : undefined;
       if (action.locator && !field?.stageRef) throw new DesktopInputNotDispatchedError("The desktop control reference is stale.");
       stageAction = { kind: "type_then_enter", text: action.text, view: "app",
+        ...(action.includeScreenshot?{captureOnSuccess:true}:{}),
         ...(field ? { ref: field.stageRef, ...(field.role !== undefined ? { expectedRole: field.role } : {}), ...(field.label !== undefined ? { expectedLabel: field.label } : {}) } : {}),
         ...(action.confirmFocusForeground ? { confirmFocusForeground: true } : {}) };
     } else if (action.kind === "text" && action.mode === "replace" && action.locator?.kind === "element") {
@@ -2362,8 +2371,11 @@ export function registerComputerUseTools(server: McpServer, deps: ComputerUseMcp
           locator:{kind:"element",ref:fields[0]!.ref,snapshotId:action.targetRevision}}); }
         catch {return refusal(action,action.targetId,"invalid-navigation","URL exceeds the bounded address field input contract.");}
       }
-      const resolved = resolveNumberedActionRefs(action, desktop?.numbered, issued?.target.revision,
-        (number) => desktop && recallNumber(desktop.numbering, number, desktop.controls.values()));
+      const requested=action.targetRevision;
+      const prior=desktop && requested!==issued?.target.revision && ["click","scroll","text_then_enter"].includes(action.kind)
+        ? issuedTargetRevisions.get(action.targetId)?.find(r=>r.revision===requested) : undefined;
+      const resolved = resolveNumberedActionRefs(action,prior?prior.numbered:desktop?.numbered,prior?.revision??issued?.target.revision,
+        prior?undefined:(number) => desktop && recallNumber(desktop.numbering, number, desktop.controls.values()));
       if ("unresolved" in resolved) {
         if (!desktop) return refusal(action, action.targetId, "target-not-found", "This target is unknown to the current M9R session. Observe it again in this session.", "refresh-target");
         return refusal(action, action.targetId, "stale-target", `Number ${resolved.unresolved} is not in the current numbered observation. Observe the target again and use a number from the fresh list. No input was sent.`);
@@ -2662,7 +2674,7 @@ export function registerComputerUseTools(server: McpServer, deps: ComputerUseMcp
         try {
           updated = await timing.measure("observationMs", () => observeDesktop({ token: authToken, identity, taskId: desktopContext.taskId, mode: desktopContext.mode, view: desktopContext.view,
             appWindowHandle: desktopContext.appWindowHandle,
-            representation: exactButtonEffect || structuredSemanticAction ? "structured" : desktopContext.representation, logicalKey: record.scopeKey, captureOverride: capture, inputSelectionConfirmed,
+            representation: exactButtonEffect || structuredSemanticAction || recordOf(capture.structure)?.visualFallback==="on-request" ? "structured" : desktopContext.representation, logicalKey: record.scopeKey, captureOverride: capture, inputSelectionConfirmed,
             observationParent, operationId: action.operationId, exactButtonEffect,
             retainActionPixels: action.includeScreenshot === true,
             confirmInputSelectionFromFocus: response.ok && action.kind === "click" && !action.targetPopup,
@@ -2800,7 +2812,7 @@ export function registerComputerUseTools(server: McpServer, deps: ComputerUseMcp
       const notDispatchedRetry = preDispatchRetry(response.gateCode ?? response.code ?? "desktop-action-failed");
       const partialBatch = batchOutcomeRecord?.status === "partial";
       const batchSteps = action.kind === "keys" ? action.keys.length : 2;
-      const resultError = partialBatch
+      const resultError = partialBatch && updated?.record.searchRecovery ? undefined : partialBatch
         ? { code: "input-batch-partial", message: typeof batchOutcomeRecord.message === "string"
             ? batchOutcomeRecord.message.slice(0, 2_000)
             : "Text was entered, but Enter was not sent. Inspect the current field before continuing.", retry: "never" as const }

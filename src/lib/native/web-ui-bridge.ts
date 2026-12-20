@@ -448,7 +448,7 @@ export interface SessionsPort {
   /** broadcastId: shared across every recipient of one multi-agent owner message, so a later teammate
    * delegation can recognize the recipient already has equivalent work in flight. */
   deliver(handle: string, text: string, taskId?: string, broadcastId?: string): Promise<{ ok: true; mode: "sent" | "interrupted" | "started" | "restarted-worker" } | { ok: false; error: string }> | { ok: true; mode: "sent" | "interrupted" | "started" | "restarted-worker" } | { ok: false; error: string };
-  deliverOwnerTurn?(input: { handle: string; text: string; intent: OwnerTurnIntent; requestId: string;
+  deliverOwnerTurn?(input: { voice?:boolean; handle: string; text: string; intent: OwnerTurnIntent; requestId: string;
     broadcastId?: string; broadcastRecipients?: readonly string[]; expectedTaskId?: string }): Promise<OwnerTurnDelivery> | OwnerTurnDelivery;
   deliverOwnerWorkflow?(input: { agents: string[]; text: string; requestId: string; execution?: "parallel" | "ordered" }): Promise<void>;
   ownerWorkflowAnswers?(): UiThreadEntry[];
@@ -471,7 +471,7 @@ export interface SessionsPort {
 
 export type SessionEvent =
   | { kind: "say"; handle: string; provider: string; text: string; /** M9R-owned turn fence; absent for legacy activity. */ runId?: string; /** A raw stream chunk that must be appended verbatim. */ delta?: boolean; draft?: true }
-  | { kind: "tool"; handle: string; provider: string; name: string; runId?: string; sourceTaskId?:string }
+  | { kind: "tool"; handle: string; provider: string; name: string; acknowledgement?:string; runId?: string; sourceTaskId?:string }
   | { kind: "result"; handle: string; provider: string; text: string; isError: boolean; runId?: string; nextSpeaker?:"claude"|"codex"|"opencode"|"user"; sourceTaskId?:string; completedTaskId?: string }
   | { kind: "system"; handle: string; provider: string; text: string; runId?: string }
   | { kind: "state"; handle: string; status?: SessionStatus; doing?: string; endedTaskId?:string };
@@ -887,7 +887,12 @@ export function createWebUiBridge(options: { activeWindow?:()=>string|undefined;
         return;
       }
       case "tool": {
-        if(event.sourceTaskId)floor.progress(event.sourceTaskId);
+        if(event.sourceTaskId){
+          floor.progress(event.sourceTaskId);
+          const draft=liveSay.get(event.runId?event.handle+"\0"+event.runId:event.handle);
+          const line=event.acknowledgement??draft?.raw;
+          if(line)floor.acknowledge(event.handle,event.sourceTaskId,redact(line));
+        }
         const short = event.name.replace(/^mcp__m9r__/, "");
         if (WEB_TOOL.test(short)) return; // the broker narrates web actions itself, with the real target
         doing.set(event.handle, TOOL_WORDS[short] ?? "Thinking");
@@ -1161,11 +1166,11 @@ export function createWebUiBridge(options: { activeWindow?:()=>string|undefined;
       let first=true;
       floor.start(selection,intent === "conversation" ? replyText : composeAgentMessage(message.text,message.context,party,party[0]!,known),async(handle,text)=>{
         const initial=first;
-        if(!initial&&intent==="conversation")text+="\nOwner request for this conversation: "+replyText;
+        if(!initial)text+="\nOwner request for this conversation: "+replyText;
         const id=initial?requestId:newId();
         first=false;
         try{
-          const result=await port.deliverOwnerTurn!({handle,text:floor.prompt(text,handle),intent:initial?intent:"conversation",requestId:id,
+          const result=await port.deliverOwnerTurn!({handle,voice:true,text:floor.prompt(text,handle),intent:initial && exactSteer?"steer":"work",requestId:id,
             ...(initial && exactSteer ? {expectedTaskId:exactSteer[2]!.toUpperCase()}: {})});
           if(result.ok)return result.taskId;
           system(result.error,handle);

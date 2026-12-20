@@ -23,6 +23,18 @@ function rmSync(path: Parameters<typeof removePath>[0], options: Parameters<type
   removePath(path, options);
 }
 
+test("Unified volume_up accepts the MCP epoch alone but rejects a stale explicit fence",async()=>{
+ const root=mkdtempSync(join(tmpdir(),"m9r-volume-"));
+ try{
+  const fence=createMultiplayerDispatchFence({store:createLocalStore(root)});
+  const input={target:desktopMutationTarget(),agent:"codex",provider:"codex",sessionId:"codex",operationId:"volume_up",expectedMutationRevision:0};
+  const first=await fence.begin(input);
+  assert.ok(first.ok&&!first.duplicate);
+  await first.transaction.commit({status:"applied"});
+  assert.equal((await fence.begin({...input,operationId:"stale",expectedMutationRevision:1,expectedSurfaceMutationRevision:0})).ok,false);
+ }finally{rmSync(root,{recursive:true,force:true});}
+});
+
 test("independent app windows overlap, while desktop-wide input serializes with both", async () => {
   const root = mkdtempSync(join(tmpdir(), "m9r-physical-fence-"));
   const fence = createMultiplayerDispatchFence({ store: createLocalStore(root) });

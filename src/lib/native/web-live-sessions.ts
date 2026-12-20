@@ -324,7 +324,7 @@ export interface WebLiveSessionsDeps {
       cwd?: string;
       broadcastId?: string;
       broadcastRecipients?: readonly string[];
-    }): Promise<{ task: Task; created: boolean }>;
+    }, startup?:{fresh:boolean;buildId?:string}): Promise<{ task: Task; created: boolean }>;
     /** The task methods let teammates in the room message each other directly; a store without them simply has no bridge. */
     tasksFor?(handle: string): Task[];
     tasksFrom?(handle: string): Task[];

@@ -2439,15 +2439,16 @@ test("background semantic clicks skip pixels for complete structure without an o
     setNativeFixture(root, { state });
     const partial = await driver.clickElement("stage", requested.capture.structure!.elements[0]!.ref, undefined, { deliveryMode: "background" });
     assert.equal(partial.capture.structure?.status, "partial");
-    assert.ok(partial.capture.dataUrl);
+    assert.equal(partial.capture.dataUrl,"");
+    assert.equal(partial.capture.structure?.visualFallback,"on-request");
     const calls = nativeFixture(root).calls;
-    assert.equal(calls.filter(call => call.op === "captureWindow").length, 2);
+    assert.equal(calls.filter(call => call.op === "captureWindow").length, 1);
     assert.equal(calls.filter(call => call.op === "invokeWindowElement").length, 3);
     assert.equal(calls.some(call => call.op === "bringToForeground"), false);
 
     state.elementsComplete = true;
     setNativeFixture(root, { state, responses: { listOwnedPopups: { ok: true, windows: [{ pid: 4321, windowId: "1234" }] } } });
-    const dialog = await driver.clickElement("stage", partial.capture.structure!.elements[0]!.ref, undefined, { deliveryMode: "background" });
+    const dialog = await driver.clickElement("stage", partial.capture.structure!.elements[0]!.ref, undefined, { deliveryMode: "background",captureOnSuccess:true });
     assert.ok(dialog.capture.dataUrl);
     assert.equal(dialog.capture.ownedPopups?.length, 1);
   } finally {
@@ -2508,7 +2509,7 @@ test("UIA refs position the M9R cursor from fresh screen bounds without a pre-ac
   const beforeCaptureCount = nativeFixture(root).calls.filter(call => call.op === "captureWindow").length;
 
   await driver.clickElement("stage", observation.elements[0]!.ref, identity,
-    { expectedRole: "Button", expectedLabel: "Multiply" });
+    { expectedRole: "Button", expectedLabel: "Multiply",captureOnSuccess:true });
 
   const afterCaptureCount = nativeFixture(root).calls.filter(call => call.op === "captureWindow").length;
   assert.equal(afterCaptureCount - beforeCaptureCount, 1,
@@ -3170,6 +3171,21 @@ test("Section 6-5: presenting a window for launch does no tree walk or screensho
   await driver.shutdown();
 }));
 
+test("Unified partial UIA click avoids automatic pixels and bounds the delta",async()=>withRoot(async root=>{
+ await registerStage(root);
+ const f=nativeFixture(root);
+ f.responses={listOwnedPopups:{ok:true,windows:[]}};
+ f.state={elementsComplete:true,elements:[{role:"button",label:"Archive",actions:["invoke"],runtimeId:[42,3],path:[0],depth:1}]};
+ const driver=createCuaStageDriver({stage:stageDependencies(root)});
+ try{
+  const ref=(await driver.readStructure("stage",undefined,true)).elements[0]!.ref;
+  f.calls.length=0;f.state.elementsComplete=false;
+  await driver.clickElement("stage",ref,undefined,{deliveryMode:"owner-preview",captureOnSuccess:false});
+  assert.equal(f.calls.filter(c=>c.op==="captureWindow").length,0);
+  assert.ok(wholeTreeReads(f.calls).every(c=>Number(c.maxElements)<=64));
+ }finally{await driver.shutdown();}
+}));
+
 test("Section 6-5: an owner-preview element click on a page with a complete tree takes no screenshot and one bounded post-action walk", async () => withRoot(async root => {
   await registerStage(root);
   const fixture = nativeFixture(root);
@@ -3182,7 +3198,7 @@ test("Section 6-5: an owner-preview element click on a page with a complete tree
   const proof = await driver.clickElement("stage", ref, undefined, { expectedRole: "button", expectedLabel: "Archive", deliveryMode: "owner-preview" });
   assert.equal(fixture.calls.filter((call) => call.op === "captureWindow").length, 0, "m9r_stage_action never asked for pixels");
   assert.equal(wholeTreeReads(fixture.calls).length, 1);
-  assert.equal(wholeTreeReads(fixture.calls)[0]!.maxElements, 2048, "and that one walk is the bounded post-action read");
+  assert.equal(wholeTreeReads(fixture.calls)[0]!.maxElements, 64, "and that one walk is the bounded post-action read");
   assert.equal(proof.capture.structure?.status, "complete");
   await driver.clickElement("stage", ref, undefined, { deliveryMode: "owner-preview", captureOnSuccess: true });
   assert.equal(fixture.calls.filter((call) => call.op === "captureWindow").length, 1, "an explicit request still gets them");

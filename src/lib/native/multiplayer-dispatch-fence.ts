@@ -567,14 +567,9 @@ export function createMultiplayerDispatchFence(options: MultiplayerDispatchFence
         createdAt: now(),
       };
 
-      // P1-02: this used to echo the scheduler's own live value straight back into itself, so the
-      // whole-surface staleness check always "matched" by construction and never caught a region
-      // edit that landed since the caller last observed the surface. Only take the live value when
-      // the caller genuinely has no prior observation (mirrors expectedMutationRevision's contract).
+      // MCP exposes the epoch only. Preserve any observed region fence, including zero.
       const expectedSurfaceMutationRevision = regionId === undefined
-        ? (input.expectedSurfaceMutationRevision ?? (input.expectedMutationRevision === undefined
-          ? scheduler.snapshot().surfaceMutationRevisions[surfaceId] ?? 0
-          : undefined))
+        ? input.expectedSurfaceMutationRevision ?? scheduler.snapshot().surfaceMutationRevisions[surfaceId] ?? 0
         : undefined;
       if (regionId === undefined && !Number.isSafeInteger(expectedSurfaceMutationRevision)) {
         return refusal("invalid", "A whole-surface mutation must supply expectedSurfaceMutationRevision after its first observation.", "refresh-target", surfaceRevision);
