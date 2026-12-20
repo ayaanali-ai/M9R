@@ -16,7 +16,7 @@ type Reply = { structuredContent: Json; content: Array<{ type: string; text?: st
 const appWindowHandle = "10c9f8a7-b654-4321-89ab-000000000001";
 const PNG = "data:image/png;base64,eA==";
 
-async function harness(state: { browserWindow?:boolean; elements: Json[]; postStatus?: "complete" | "partial"; postImage?: boolean; outcome?: Json; capture?: Json; batch?: Json; lockWaitMs?: number; onAction?: (action: Json, root: string) => void }) {
+async function harness(state: { chrome?:Json; browserWindow?:boolean; elements: Json[]; postStatus?: "complete" | "partial"; postImage?: boolean; outcome?: Json; capture?: Json; batch?: Json; lockWaitMs?: number; onAction?: (action: Json, root: string) => void }) {
   const temp = resolve(".test-tmp"); mkdirSync(temp, { recursive: true });
   const root = mkdtempSync(join(temp, "execution-accuracy-"));
   const store = createLocalStore(root, { lockWaitMs: state.lockWaitMs });
@@ -26,7 +26,7 @@ async function harness(state: { browserWindow?:boolean; elements: Json[]; postSt
   const sent: Json[] = [];
   const timings: StageTimingEvent[] = [];
   let generation = 0;
-  const structure = (status: string) => { generation += 1; return { status, browserWindow:state.browserWindow, appName: "fixture", windowRef: "fixture-window", capturedAt: new Date().toISOString(),
+  const structure = (status: string) => { generation += 1; return { status, chrome:state.chrome, browserWindow:state.browserWindow, appName: "fixture", windowRef: "fixture-window", capturedAt: new Date().toISOString(),
     screenRect: { x: 0, y: 0, width: 800, height: 600 }, elements: state.elements.map((element) => ({ ...element, ref: `${String(element.ref)}-g${generation}` })) }; };
   const web = {
     prepareTaskStage: async () => ({ ok: true }),
@@ -57,6 +57,16 @@ const field = (over: Json = {}): Json => ({ ref: "uia:field", stableIdentity: "a
 const list: Json = { ref: "uia:list", stableIdentity: "b".repeat(64), label: "Items View", role: "List", enabled: true, actions: ["scroll"], depth: 2, rect: { x: 10, y: 50, width: 300, height: 400 },
   scroll: { horizontal: { scrollable: false, percent: null, viewSize: null }, vertical: { scrollable: true, percent: 0, viewSize: 40 } } };
 const button = (label: string, id: string): Json => ({ ref: `uia:${label}`, stableIdentity: id.repeat(64), label, role: "Button", enabled: true, actions: ["invoke"], depth: 2, rect: { x: 10, y: 100, width: 40, height: 24 } });
+
+test("T1125 Chrome DOM links survive numbered MCP observation without images",async()=>{
+  const chrome={controls:[{role:"hyperlink",label:"Live music",value:"https://www.youtube.com/watch?v=1"}]};
+  const f=await harness({chrome,browserWindow:true,elements:[]});
+  try{
+    const r=await f.call("m9r_computer_observe",{target:"app-window",appWindowHandle});
+    assert.deepEqual(((r.structuredContent.observation as Json).structure as Json).chrome,chrome);
+    assert.equal(r.content.some(c=>c.type==="image"),false);
+  }finally{f.close();}
+});
 
 test("T1124 navigate with missing omnibox uses one broker batch on a browser only",async()=>{
   for(const browserWindow of [true,false]){

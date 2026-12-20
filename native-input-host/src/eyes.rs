@@ -98,6 +98,11 @@ mod tests {
         }).unwrap();
         assert!(pages.next().is_none());
         assert!(matches!(&actions[..],[Step::Navigate(250,20,..),Step::Type(130,115,key,text,Some(_))] if key=="[3,90]" && text=="mars"));
+        let mut partial=page(3,90,"");
+        partial["status"]=json!("partial");
+        let mut scans=[page(3,90,"transient"),partial].into_iter();
+        let exact=Step::Resolve(json!({"type":{"role":"edit","label":"Search","value":""},"text":"mars"}));
+        assert!(matches!(guard.resolve(&exact,until,||Ok(scans.next().unwrap())),Ok(Some(Step::Type(..)))));
         let mut duplicate=page(3,90,"");
         let editor=duplicate["elements"][4].clone();
         duplicate["elements"].as_array_mut().unwrap().push(editor);
@@ -170,8 +175,8 @@ fn compile(v: &Value) -> Result<Vec<Step>, String> {
                 plan::validate(s)?;
                 return Ok(Step::Resolve(s.clone()));
             }
-            let editor = s.get("click").is_some() && s.get("text").is_some() && s.get("runtime").is_some();
-            if s.as_object().map(|o| o.len()) != Some(if editor { 3 } else { 1 }) {
+            let bound = s.get("click").is_some() && s["runtime"].as_str().is_some_and(|v| !v.is_empty());
+            if s.as_object().map(|o| o.len()) != Some(if bound { 2 + usize::from(s.get("text").is_some()) } else { 1 }) {
                 return Err("one action per step".into());
             }
             if let Some(p) = s.get("click") {
@@ -179,6 +184,9 @@ fn compile(v: &Value) -> Result<Vec<Step>, String> {
                 if let Some(text)=s.get("text") {
                     return Ok(Step::Type(x,y,s["runtime"].as_str().filter(|id| !id.is_empty()).ok_or("missing runtime")?.into(),
                         text.as_str().filter(|t| !t.is_empty() && t.len()<=16384).ok_or("invalid text")?.into(),None));
+                }
+                if let Some(id) = s["runtime"].as_str() {
+                    return Ok(Step::Target(x,y,id.into(),0));
                 }
                 return Ok(Step::Click(x, y));
             }
@@ -452,7 +460,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
         if !unsafe { IsWindow(Some(hwnd)) }.as_bool() {
             return Ok(());
         }
-        let focused = focus(hwnd, pid);
+        let mut focused = focus(hwnd, pid);
         let mut rect = RECT::default();
         unsafe {
             DwmGetWindowAttribute(
@@ -494,6 +502,10 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
                 true
             };
             let expired = start.elapsed().as_millis() >= v["timeoutMs"].as_u64().unwrap_or(3000) as u128;
+            if focused.is_none() && unsafe { GetForegroundWindow() } == hwnd && !expired {
+                std::thread::sleep(Duration::from_millis(20));
+                focused = focus(hwnd, pid);
+            }
             if matched || expired || focused.is_none() {
                 let at = ms();
                 let mut sent = 0;

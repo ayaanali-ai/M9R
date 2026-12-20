@@ -380,6 +380,46 @@ test("production desktop lifecycle retains one input stream across tasks and del
   } finally { await f.service.close(); f.cleanup(); }
 });
 
+test("T1125 Chrome DOM observation, fenced input and wrong destination rollback use the selected tab",async t=>{
+  const f=await fixture(true,()=>({executable:"chrome.exe",args:[]}),undefined,true,undefined,undefined,
+    "Check the existing Chrome window",undefined,undefined,{nativePlan:true});
+  const url="https://www.youtube.com/", q={role:"edit",label:"Search"}, calls:string[]=[];
+  let current=url, pid=123, reads=0;
+  t.mock.method(globalThis,"fetch",async()=>Response.json({webSocketDebuggerUrl:"ws://127.0.0.1:9222/devtools/browser/test"}));
+  const original=globalThis.WebSocket;
+  class Socket {
+    onopen?:()=>void;onmessage?:(e:{data:string})=>void;
+    constructor(){queueMicrotask(()=>this.onopen?.());}
+    close(){}
+    send(data:string){
+      const {method,id,params}=JSON.parse(data);calls.push(method);
+      if(method==="Page.navigate")current="https://example.org/ad";
+      if(method==="Page.navigateToHistoryEntry"){assert.equal(params.entryId,7);current=url;}
+      const result:Record<string,unknown>={"SystemInfo.getProcessInfo":{processInfo:[{type:"browser",id:pid}]},
+        "Target.getTargets":{targetInfos:[{type:"page",title:"Active window",url:current,targetId:"page"}]},
+        "Target.attachToTarget":{sessionId:"session"},"Page.getFrameTree":{frameTree:{frame:{id:"root"}}},
+        "Page.createIsolatedWorld":{executionContextId:1},"Page.getNavigationHistory":{currentIndex:0,entries:[{id:current===url?7:8,url:current}]},
+        "Runtime.evaluate":{result:{value:{url:current,controls:[q,{role:"hyperlink",label:"Live music",value:url+"watch?v=1"},{role:"button",label:"Skip ad"}],ok:true}}}};
+      queueMicrotask(()=>this.onmessage?.({data:JSON.stringify({id,result:result[method]??{}})}));
+    }
+  }
+  try{
+    globalThis.WebSocket=Socket as unknown as typeof WebSocket;
+    f.driver.readStructure=async()=>{reads++;return {status:"complete",elements:[],windowRef:"chrome",capturedAt:new Date().toISOString()} as never;};
+    f.setVisibleWindows([{pid,windowId:"456",title:"Active window",width:900,height:600,processName:"chrome.exe",zOrder:0}]);
+    f.setForegroundWindow(pid,"456");
+    const app=(await f.service.launch(f.identity.token,f.task.id,"chrome","owner-preview","select",{selectExisting:true})).appWindowHandle!;
+    const read=()=>f.service.act(f.identity.token,f.task.id,{kind:"read_structure",view:"app",preferStructureOnly:true},"owner-preview",undefined,undefined,undefined,app);
+    assert.match(JSON.stringify(await read()),/Live music/);
+    const plan=(operationId:string,steps:unknown[])=>f.service.eyes!(f.identity.token,f.task.id,{operationId,appWindowHandle:app,steps,timeoutMs:2000});
+    assert.ok((await plan("edit",[{type:q,text:"mars"},{click:{role:"button",label:"Search"}}])).ok);
+    const failed=await plan("url",[{navigate:url+"watch?v=1"},{verify:q}]);
+    assert.equal(failed.ok,false);assert.ok(calls.includes("Page.navigateToHistoryEntry"),JSON.stringify(failed));assert.equal(reads,0);
+    pid=999;await read();assert.equal(reads,1);
+    assert.equal(f.nativeOps.some(s=>s.startsWith("--eyes")),false);
+  }finally{globalThis.WebSocket=original;f.eyes.close();await f.service.close();f.cleanup();}
+});
+
 test("T1119 one plan selects only a unique Chrome HWND, observes, fences and executes once",async()=>{
   const f=await fixture(true,()=>({executable:"chrome.exe",args:[]}),undefined,true,undefined,undefined,
     "Check the existing Chrome window",undefined,undefined,{nativePlan:true});

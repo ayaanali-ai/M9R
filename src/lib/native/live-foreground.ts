@@ -62,18 +62,15 @@ export class Foreground {
     this.window=window;this.rows=next;
     if(moved||changed.length||removed.length)return {window,changed,removed};
   }
-  rect(id:number,target?:Pick<WindowInfo,"pid"|"windowId">){
+  control(id:number,target?:WindowTarget,editor=false){
     const row=uniqueControl(this.rows.values(),String(id),r=>String(r.id));
     if(!row || !this.window || (target && !sameWindow(target,this.window)))
       throw Error("UIA target expired or belongs to a different foreground window");
-    return row.rect;
-  }
-  editorKey(id:number){
-    const row=[...this.rows.values()].find(r=>r.id===id);
-    if(!row || !row.key.startsWith("[") || !["edit","document","combobox"].includes(row.role))
+    if(editor && (!row.key.startsWith("[") || !["edit","document","combobox"].includes(row.role)))
       throw Error("Observe an editable UIA control with a stable runtime ID first");
-    return row.key;
+    return row;
   }
+  rect(id:number,target?:WindowTarget){return this.control(id,target).rect;}
   center(id:number,target:Pick<WindowInfo,"pid"|"windowId">){
     const r=this.rect(id,target);
     return [Math.floor(r.x+r.width/2),Math.floor(r.y+r.height/2)] as [number,number];

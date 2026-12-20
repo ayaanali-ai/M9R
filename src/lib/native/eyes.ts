@@ -24,12 +24,8 @@ export const reflexFields = {
   control:z.string().trim().min(1).max(60).optional(),
   timeoutMs:z.number().int().min(50).max(10000).default(2000)
 };
-export const reflexSchema=z.object(reflexFields).strict().refine(v=>!(v.pixel && v.control),"One trigger per batch").refine(v=>{
-  if((v.appId && v.appWindowHandle) || (v.windowTitle && !v.appId))return false;
-  if(!v.steps.some(s=>semantic.safeParse(s).success))return !v.appId && !v.appWindowHandle;
-  // Numbered controls resolve before execution and may be stale after a navigation.
-  return !v.control && !v.pixel && v.steps.every(s=>!("elementId" in s));
-},"Use one exact window. Numbered controls and delayed triggers require a separate active-world batch.");
+export const reflexSchema=z.object(reflexFields).strict().refine(v=>!(v.pixel && v.control),"One trigger per batch").refine(
+  v=>!(v.appId && v.appWindowHandle) && (!v.windowTitle || !!v.appId),"Select a single application or attached window.");
 export const worldFields={
   action:z.enum(["start","read","wait","stop","foreground"]),
   appWindowHandle:z.string().min(1).max(128).optional(),

@@ -19,6 +19,7 @@ import { createWindowsDesktopStageManager, type WindowsStageDependencies } from 
 import { createCuaStageDriver, type CuaAgentCursorIdentity } from "./cua-stage-driver";
 import { eyesDispatch } from "./eyes-dispatch";
 import type { EyesHost } from "./eyes-host";
+import { chromePlan } from "./chrome-plan";
 import { parseTaskStageAction, runTaskStageAction, stageClickNeedsApproval, uncertainDragReceipt } from "./task-stage-actions";
 import type { StageApprovalRequest } from "./web-broker-core";
 import {
@@ -1506,8 +1507,17 @@ export function createTaskDesktopStageService(input: {
         }
         if (controller.signal.aborted) throw new DesktopInputNotDispatchedError("Action canceled before dispatch.", "task-canceled");
         dispatchStarted = mutating;
-        const runAction = () => runTaskStageAction(driver, name, effectiveAction, identity, mode, controller.signal,
-          { semanticOnly: Boolean(mutationRegionId) && !sharedPointer });
+        const runAction = async () => {
+          const space=effectiveAction.kind==="read_structure"?browserSpaces.get(`space-${name}`):undefined;
+          if(mode==="owner-preview" && effectiveAction.kind==="read_structure" && effectiveAction.view==="app"
+            && effectiveAction.preferStructureOnly && !effectiveAction.preservePopupEvidence && selected
+            && space?.pid===selected.pid && space.windowId===selected.windowId){
+            const dom=await chromePlan(space,manager.currentForegroundWindow,()=>controller.signal.throwIfAborted());
+            if(dom?.ok)return dom;
+          }
+          return runTaskStageAction(driver, name, effectiveAction, identity, mode, controller.signal,
+            { semanticOnly: Boolean(mutationRegionId) && !sharedPointer });
+        };
         result = await manager.withProgramDeadline(dispatchDeadline, controller.signal, runAction, () => { programNativeInputSent = true; });
         if (fenceTransaction) {
           const committed = await fenceTransaction.commit({ status: "applied" });
@@ -2492,6 +2502,11 @@ export function createTaskDesktopStageService(input: {
   }
 
   const eyes=input.eyes && input.mutationFence && input.beginWindowWrite ? eyesDispatch({
+    chrome:(window,v,check)=>{
+      const space=browserSpaces.get(`space-${window.stageName}`);
+      return space?.pid===window.pid && space.windowId===window.windowId
+        ? chromePlan(space,manager.currentForegroundWindow,check,v) : Promise.resolve(undefined);
+    },
     host:input.eyes,fence:input.mutationFence,beginWrite:input.beginWindowWrite,queue:enqueueStage,
     authorize(token,id){
       const verified=authorize(token,id,"owner-preview");

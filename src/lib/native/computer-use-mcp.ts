@@ -1468,6 +1468,7 @@ export function registerComputerUseTools(server: McpServer, deps: ComputerUseMcp
     }).filter((value) => value !== undefined) : undefined;
     const publicShell = recordOf(structure?.shell);
     const structuredObservation = structure && structureStatus ? {
+      ...(structure.chrome ? {chrome:structure.chrome, hint:"Use m9r_computer_program with these exact role, label and optional link value selectors."} : {}),
       status: structureStatus,
       capturedAt: typeof structure.capturedAt === "string" ? structure.capturedAt : new Date(observedAt).toISOString(),
       ...(typeof structure.appName === "string" ? { appName: structure.appName.slice(0, 120) } : {}),

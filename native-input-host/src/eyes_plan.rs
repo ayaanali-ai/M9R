@@ -124,7 +124,7 @@ impl Guard {
                     q.get("value").is_some() && q["value"] != found.unwrap()["value"]
                 })
             {
-                if s.get("waitFor").is_some() {
+                if Instant::now() + Duration::from_millis(30) < deadline {
                     std::thread::sleep(Duration::from_millis(30));
                     continue;
                 }
@@ -137,8 +137,10 @@ impl Guard {
             if s.get("verify").is_some() || s.get("waitFor").is_some() {
                 return Ok(None);
             }
-            if tree["status"] != "complete" && nav.is_none() {
-                return Err("incomplete control scope".into());
+            // A partial scan can still identify a unique visible match. Dispatch
+            // rechecks its runtime ID at the hit point before issuing input.
+            if !matches!(tree["status"].as_str(), Some("complete" | "partial")) && nav.is_none() {
+                return Err("control scope unavailable".into());
             }
             let r = &e["rect"];
             let center = |a: &str, b: &str| -> Result<i32, String> {

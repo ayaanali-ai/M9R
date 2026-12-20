@@ -7,13 +7,14 @@ test("native program requires an unambiguous bounded plan with optional checks",
   const verify={verify:q};
   const plan={operationId:"one",appId:"chrome",steps:[{scroll:q,lines:3},{waitFor:q},verify]};
   assert.ok(reflexSchema.safeParse(plan).success);
-  for(const steps of [[{click:q}],[{click:[5,5]},verify],[verify,{navigate:"https://example.org/"},verify]])
+  for(const steps of [[{key:"Enter"}],[{elementId:1},{click:q}],[{click:q}],[{click:[5,5]},verify],[verify,{navigate:"https://example.org/"},verify]])
     assert.ok(reflexSchema.safeParse({...plan,steps}).success,JSON.stringify(steps));
+  assert.ok(reflexSchema.safeParse({...plan,control:"activate"}).success);
   for(const invalid of [
     {code:"return 1"}, {appWindowHandle:"f09253ab-34af-49c9-96e4-ca002fb9ef17"},
-    {control:"activate"}, {timeoutMs:10001}, {steps:[{key:"Enter"}]},
+    {timeoutMs:10001},
     {steps:[{click:[5,50000]},verify]}, {steps:[{scroll:q,lines:0},verify]},
     {steps:[{navigate:"file:///host"},verify]}, {steps:[{navigate:"https://user@example.com/"},verify]},
-    {steps:[{navigate:"https://example.org/"}],pixel:[0,0,1,1,"#000000"]}, {steps:Array(33).fill(verify)}
+    {control:"activate",pixel:[0,0,1,1,"#000000"]}, {steps:Array(33).fill(verify)}
   ])assert.equal(reflexSchema.safeParse({...plan,...invalid}).success,false,JSON.stringify(invalid));
 });

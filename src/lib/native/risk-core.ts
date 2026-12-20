@@ -135,7 +135,7 @@ export function classifyWebActionRisk(input: {
   if (input.action !== "click") return { risky: false };
   const surface = `${input.selector ?? ""} ${input.targetLabel ?? ""}`.replace(/\s+/g, " ").trim();
   const categories: Array<[RiskCategory, RegExp]> = [
-    ["money", /\b(?:buy|purchase|pay|checkout|place\s+order|subscribe|transfer|refund|charge)\b/i],
+    ["money", /\b(?:buy|purchase|pay|payment|checkout|place\s+order|subscribe|transfer|refund|charge)\b/i],
     ["outside", /\b(?:submit|send|publish|post|reply|email|message|share|invite)\b/i],
     ["destroy", /\b(?:delete|remove|destroy|cancel|erase|revoke)\b/i],
   ];

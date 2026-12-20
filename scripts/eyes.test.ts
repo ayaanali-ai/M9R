@@ -71,7 +71,7 @@ test("T1121 routes only complete owner commands to the warm host without a provi
 test("owner pipe publishes peer cursor, isolates rooms, fences retries and stops on cancellation",async()=>{
   const root=createTestFixtureRoot("m9r-eyes-");
   const store=createLocalStore(root);
-  let approved=false;
+  let approved=false, prompts=0;
   const host=createEyesHost("fixture",store,()=>spawn(process.execPath,["-e",`
     console.log(JSON.stringify({window:{title:'fixture'}}));
     require('node:readline').createInterface({input:process.stdin}).on('line',line=>{
@@ -84,7 +84,7 @@ test("owner pipe publishes peer cursor, isolates rooms, fences retries and stops
     const identity=store.verifyIdentity(token),task=store.getTask(id);
     if(!identity || !task || task.to!==identity.handle)throw Error("invalid");
     return {identity,task};
-  },attachment:()=>target,revision:(_,surface)=>[fence.surfaceRevision(surface),fence.surfaceMutationRevision(surface)],approve:async()=>approved,
+  },attachment:()=>target,revision:(_,surface)=>[fence.surfaceRevision(surface),fence.surfaceMutationRevision(surface)],approve:async()=>{prompts++;return approved;},
     queue:(_,run)=>run(),beginWrite:()=>({ok:true,finish(){}})});
   let broker:Awaited<ReturnType<typeof startWebBroker>>|undefined;
   try{
@@ -102,15 +102,18 @@ test("owner pipe publishes peer cursor, isolates rooms, fences retries and stops
     const search={role:"edit",label:"Search"};
     const plan=()=>call(a.token,a.id,{appId:"chrome",operationId:"one",timeoutMs:4800,
       steps:[{navigate:"https://www.youtube.com/"},{waitFor:search},{type:search,text:"mars"},{verify:{...search,value:"mars"}}]});
-    assert.equal((await plan()).ok,false);
-    approved=true;
+    for(const label of ["Send","Delete","Buy","Payment"]){
+      const refused=await call(a.token,a.id,{appId:"chrome",operationId:label,timeoutMs:500,steps:[{click:{role:"button",label}}]});
+      assert.match(JSON.stringify(refused),/Owner did not approve/);
+    }
+    assert.equal(prompts,5);
     const result=await plan();
     assert.ok(result.ok && "sent" in result && result.sent===4,JSON.stringify(result));
     assert.equal((await plan()).ok,false);
     const mixed=()=>call(a.token,a.id,{appId:"chrome",operationId:"mixed",timeoutMs:4800,
       steps:[{click:[25,20]},{verify:search},{navigate:"https://www.youtube.com/"},{waitFor:search}]});
-    approved=false;assert.equal((await mixed()).ok,false);
-    approved=true;assert.equal((await mixed()).ok,true);
+    assert.equal((await mixed()).ok,true);
+    assert.equal(prompts,5);approved=true;
     assert.equal((await mixed()).ok,false);
     assert.throws(()=>host.session(store.getTask(a.id)!));
     const ready=await start();assert.ok(ready.ok,JSON.stringify(ready));
