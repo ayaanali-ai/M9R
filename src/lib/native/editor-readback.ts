@@ -26,7 +26,8 @@ export function matchesSubmission(value:string|undefined,text:string,search:bool
   if(/[.:/]/.test(text))return false;
   const normalize=(s:string)=>s.trim().replace(/\s+/g," ").toLowerCase();
   const query=normalize(text), result=normalize(value);
-  return result===query || result.startsWith(query+" ");
+  // Browser autocomplete can complete a word without inserting a space.
+  return result===query || (result.startsWith(query) && /^[\p{L}\p{N}\s]/u.test(result.slice(query.length)));
 }
 
 export async function confirmSubmission(

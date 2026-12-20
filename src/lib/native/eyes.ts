@@ -26,11 +26,10 @@ export const reflexFields = {
 };
 export const reflexSchema=z.object(reflexFields).strict().refine(v=>!(v.pixel && v.control),"One trigger per batch").refine(v=>{
   if((v.appId && v.appWindowHandle) || (v.windowTitle && !v.appId))return false;
-  const local=v.steps.map(s=>semantic.safeParse(s).success);
-  if(!local.some(Boolean))return !v.appId && !v.appWindowHandle;
-  return !v.control && !v.pixel && local.every(Boolean) && "verify" in v.steps.at(-1)!
-    && v.steps.every((s,i)=>i===0 || !("navigate" in s));
-},"Use one exact window, selectors throughout, navigation first and verification last");
+  if(!v.steps.some(s=>semantic.safeParse(s).success))return !v.appId && !v.appWindowHandle;
+  // Numbered controls resolve before execution and may be stale after a navigation.
+  return !v.control && !v.pixel && v.steps.every(s=>!("elementId" in s));
+},"Use one exact window. Numbered controls and delayed triggers require a separate active-world batch.");
 export const worldFields={
   action:z.enum(["start","read","wait","stop","foreground"]),
   appWindowHandle:z.string().min(1).max(128).optional(),

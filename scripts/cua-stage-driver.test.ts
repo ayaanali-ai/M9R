@@ -5,7 +5,7 @@ import { join, resolve } from "node:path";
 import test from "node:test";
 import { createCuaStageDriver as createCuaStageDriverCore, topmostWindowAtScreenPoint, type CuaStageDriverDependencies } from "../src/lib/native/cua-stage-driver";
 import { createWindowsDesktopStageManager, type NativeDesktopLayoutWindow, type NativeWindowStructureElement } from "../src/lib/native/windows-desktop-stage";
-import { parseTaskStageAction } from "../src/lib/native/task-stage-actions";
+import { parseTaskStageAction, runTaskStageAction } from "../src/lib/native/task-stage-actions";
 import { DesktopInputNotDispatchedError, DesktopInputOutcomeUnknownError } from "../src/lib/native/desktop-input-errors";
 import { StageCaptureRefreshError } from "../src/lib/native/stage-errors";
 
@@ -3269,6 +3269,23 @@ test("a bounded control read never accepts a replaced control, a disabled contro
   await driver.shutdown();
 }));
 
+test("T1124 complete browser toolbar with sparse document children needs paired pixels",async()=>withRoot(async root=>{
+  await registerStage(root);
+  const fixture=nativeFixture(root);
+  const row=(role:string,label:string,path:number[])=>({role,label,path,depth:path.length,runtimeId:[42,...path],frame:{x:120,y:70,w:100,h:30},actions:["invoke"]});
+  const elements=[{...row("tab item","YouTube",[1]),selected:true},...["Back","Forward","Reload","Bookmark","Extensions","Profile"].map((s,i)=>row("Button",s,[2,i])),
+    row("Document","YouTube",[3]),row("Edit","Search",[3,0])];
+  fixture.state={elementsComplete:true,elements};
+  const driver=createCuaStageDriver({stage:stageDependencies(root),isBrowserWindow:()=>true});
+  try{
+    const seen=await driver.readStructure("stage",undefined,true);
+    assert.ok(seen.fallbackCapture?.dataUrl);
+    assert.equal(wholeTreeReads(fixture.calls).length,1);
+    elements.push(...Array.from({length:8},(_,i)=>row("Hyperlink","Card "+i,[3,i+1])));
+    assert.equal((await driver.readStructure("stage",undefined,true)).fallbackCapture,undefined);
+  }finally{await driver.shutdown();}
+}));
+
 test("an incomplete browser tree is paired with one screenshot instead of being walked a second time", async () => withRoot(async root => {
   await registerStage(root);
   const fixture = nativeFixture(root);
@@ -3456,6 +3473,27 @@ async function browserWithTruncatedReads(root: string, act: (kit: { driver: Retu
 const go = { expectedRole: "edit", expectedLabel: "Address and search bar", confirmFocusForeground: true, deliveryMode: "owner-preview" as const };
 const typed = (fixture: NativeStageFixture) => fixture.calls.filter((call) => call.op === "invokeWindowElement" && call.action === "setValue").length;
 
+test("T1124 Ctrl+L navigation checks foreground and selected tab before keyboard input",async()=>withRoot(root=>
+  browserWithTruncatedReads(root,async({driver,fixture,select})=>{
+    const identity={handle:"codex",sessionId:"T1124"};
+    await driver.readStructure("stage",identity);
+    const text="https://www.youtube.com/";
+    const action=parseTaskStageAction({kind:"type_then_enter",browserNavigate:true,view:"app",text});
+    assert.throws(()=>parseTaskStageAction({...action,text:"file:///not-http"}));
+    await assert.rejects(runTaskStageAction(driver,"stage",action,identity,"background"));
+    const send=()=>runTaskStageAction(driver,"stage",action,identity);
+    const sent=()=>fixture.calls.filter(c=>c.op==="sendKeyCombo"||c.op==="sendText").map(c=>c.keys??c.text);
+    fixture.foregroundWindow={pid:111,windowId:"33",title:"Elsewhere",className:"TestWindow",visible:true,minimized:false};
+    await assert.rejects(send);
+    assert.deepEqual(sent(),[]);
+    delete fixture.foregroundWindow;
+    await send();
+    assert.deepEqual(sent(),[["Ctrl","L"],text,["Enter"]]);
+    select(1);
+    await assert.rejects(send);
+    assert.equal(sent().length,3);
+  })));
+
 test("Chrome tab: a field seen in a cut-off read is still usable while its tab stays selected", async () => withRoot((root) =>
   browserWithTruncatedReads(root, async ({ driver, fixture, address, keys }) => {
     await address();
@@ -3594,6 +3632,23 @@ test("silent editor SetValue falls through to one approved sendText and requires
   assert.equal(calls.filter(c=>c.op==="sendText").length,1);
   assert.equal(calls.filter(c=>c.action==="readValue").length,2);
   assert.equal(proof.outcome.status,"unverified");
+}));
+
+test("T1124 focused search autocomplete confirms a non-space suffix before Enter",async()=>withRoot(async root=>{
+  await registerStage(root);
+  setNativeFixture(root,{calls:[],responses:{listOwnedPopups:{ok:true,windows:[]}},state:{elementsComplete:true,focusConfirmed:false,valueConfirmed:false,elements:[
+    {role:"tab item",selected:true,label:"YouTube",runtimeId:[42,1],path:[0],depth:1},
+    {role:"Document",label:"YouTube",runtimeId:[42,2],path:[1],depth:1},
+    {role:"Edit",focused:true,label:"Search",runtimeId:[42,3],path:[2],depth:1,actions:["set_value","read_value"],value:"",accessibleValue:"Strawberry Park",frame:{x:120,y:70,w:100,h:30}},
+    {role:"Button",label:"Search",path:[1,1],runtimeId:[42,4],depth:2}
+  ]}});
+  const driver=createCuaStageDriver({isBrowserWindow:()=>true,stage:stageDependencies(root)});
+  try{
+    const field=(await driver.readStructure("stage")).elements.find(e=>e.role?.toLowerCase()==="edit")!;
+    const result=await driver.enterElement("stage",field.ref,"Strawber",undefined,{deliveryMode:"owner-preview"});
+    assert.equal(result.enterStopped,undefined);
+    assert.equal(nativeFixture(root).calls.filter(c=>c.op==="sendKeyCombo").length,1);
+  }finally{await driver.shutdown();}
 }));
 
 test("T1101 browser autocomplete accepts query extensions but rejects unrelated edits",async()=>{

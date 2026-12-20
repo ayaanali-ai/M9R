@@ -16,7 +16,7 @@ type Reply = { structuredContent: Json; content: Array<{ type: string; text?: st
 const appWindowHandle = "10c9f8a7-b654-4321-89ab-000000000001";
 const PNG = "data:image/png;base64,eA==";
 
-async function harness(state: { elements: Json[]; postStatus?: "complete" | "partial"; postImage?: boolean; outcome?: Json; capture?: Json; batch?: Json; lockWaitMs?: number; onAction?: (action: Json, root: string) => void }) {
+async function harness(state: { browserWindow?:boolean; elements: Json[]; postStatus?: "complete" | "partial"; postImage?: boolean; outcome?: Json; capture?: Json; batch?: Json; lockWaitMs?: number; onAction?: (action: Json, root: string) => void }) {
   const temp = resolve(".test-tmp"); mkdirSync(temp, { recursive: true });
   const root = mkdtempSync(join(temp, "execution-accuracy-"));
   const store = createLocalStore(root, { lockWaitMs: state.lockWaitMs });
@@ -26,7 +26,7 @@ async function harness(state: { elements: Json[]; postStatus?: "complete" | "par
   const sent: Json[] = [];
   const timings: StageTimingEvent[] = [];
   let generation = 0;
-  const structure = (status: string) => { generation += 1; return { status, appName: "fixture", windowRef: "fixture-window", capturedAt: new Date().toISOString(),
+  const structure = (status: string) => { generation += 1; return { status, browserWindow:state.browserWindow, appName: "fixture", windowRef: "fixture-window", capturedAt: new Date().toISOString(),
     screenRect: { x: 0, y: 0, width: 800, height: 600 }, elements: state.elements.map((element) => ({ ...element, ref: `${String(element.ref)}-g${generation}` })) }; };
   const web = {
     prepareTaskStage: async () => ({ ok: true }),
@@ -49,7 +49,7 @@ async function harness(state: { elements: Json[]; postStatus?: "complete" | "par
     const target = reply.target as { targetId: string; revision: string };
     return { ...target, tree: String((reply.observation as Json).numberedTree).split("\n") }; };
   const act = (action: Json) => call("m9r_computer_action", { action });
-  return { sent, timings, observe, act, close: () => { store.close(); rmSync(root, { recursive: true, force: true }); } };
+  return { sent, timings, observe, act, call, close: () => { store.close(); rmSync(root, { recursive: true, force: true }); } };
 }
 const numberOf = (tree: string[], pattern: RegExp) => { const line = tree.find((item) => pattern.test(item)); assert.ok(line, `${pattern} in ${tree.join(" | ")}`); return line.split(".")[0]!; };
 const result = (reply: Reply) => reply.structuredContent.result as Json & { error?: { code: string; message: string }; observation?: { revision: string } };
@@ -57,6 +57,36 @@ const field = (over: Json = {}): Json => ({ ref: "uia:field", stableIdentity: "a
 const list: Json = { ref: "uia:list", stableIdentity: "b".repeat(64), label: "Items View", role: "List", enabled: true, actions: ["scroll"], depth: 2, rect: { x: 10, y: 50, width: 300, height: 400 },
   scroll: { horizontal: { scrollable: false, percent: null, viewSize: null }, vertical: { scrollable: true, percent: 0, viewSize: 40 } } };
 const button = (label: string, id: string): Json => ({ ref: `uia:${label}`, stableIdentity: id.repeat(64), label, role: "Button", enabled: true, actions: ["invoke"], depth: 2, rect: { x: 10, y: 100, width: 40, height: 24 } });
+
+test("T1124 navigate with missing omnibox uses one broker batch on a browser only",async()=>{
+  for(const browserWindow of [true,false]){
+    const f=await harness({browserWindow,elements:[field({label:"Search"}),list,button("Back","3"),button("Home","4")]});
+    try{
+      const seen=await f.observe();
+      const url="https://www.youtube.com/";
+      const input={kind:"navigate",url,operationId:"t1124",targetId:seen.targetId,targetRevision:seen.revision};
+      const response=result(await f.act(input));
+      if(browserWindow){
+        assert.equal(response.dispatchStatus,"dispatched",JSON.stringify(response.error));
+        await f.act(input);
+      }
+      assert.deepEqual(f.sent.filter(a=>a.kind!=="read_structure").map(a=>[a.kind,a.browserNavigate,a.text]),
+        browserWindow?[["type_then_enter",true,url]]:[]);
+    }finally{f.close();}
+  }
+});
+
+test("T1124 explicit observe includes a frame without attaching it to the next routine action",async()=>{
+  const f=await harness({elements:[field(),list,button("Back","3"),button("Home","4")],postImage:true});
+  try{
+    const seen=await f.call("m9r_computer_observe",{target:"app-window",appWindowHandle,includeScreenshot:true});
+    assert.equal(seen.content.filter(c=>c.type==="image").length,1);
+    const {targetId,revision}=seen.structuredContent.target as Json;
+    const reply=await f.act({kind:"key",key:"Escape",operationId:"esc",targetId,targetRevision:revision});
+    assert.equal(result(reply).dispatchStatus,"dispatched");
+    assert.equal(reply.content.filter(c=>c.type==="image").length,0);
+  }finally{f.close();}
+});
 
 test("T1119 browser viewport scroll accepts pixel distance without a screenshot",async()=>{
   const f=await harness({elements:[{...list,role:"Document",actions:[],scroll:undefined}]});

@@ -1933,6 +1933,9 @@ test("T1119 one MCP program sends one bounded Chrome plan to the native broker",
       {waitFor:search},{type:search,text:"mars"},{verify:{...search,value:"mars"}}]};
     await t.call("m9r_computer_program",{token:t.codex,...plan});
     assert.deepEqual(requests,[[task.id,plan]]);
+    const mixed={...plan,operationId:"T1124",steps:[{verify:search},{navigate:"https://www.youtube.com/"},{waitFor:search},{click:[400,320]}]};
+    await t.call("m9r_computer_program",{token:t.codex,...mixed});
+    assert.deepEqual(requests[1],[task.id,mixed]);
   }finally{t.done();}
 });
 

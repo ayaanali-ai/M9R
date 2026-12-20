@@ -107,6 +107,11 @@ test("owner pipe publishes peer cursor, isolates rooms, fences retries and stops
     const result=await plan();
     assert.ok(result.ok && "sent" in result && result.sent===4,JSON.stringify(result));
     assert.equal((await plan()).ok,false);
+    const mixed=()=>call(a.token,a.id,{appId:"chrome",operationId:"mixed",timeoutMs:4800,
+      steps:[{click:[25,20]},{verify:search},{navigate:"https://www.youtube.com/"},{waitFor:search}]});
+    approved=false;assert.equal((await mixed()).ok,false);
+    approved=true;assert.equal((await mixed()).ok,true);
+    assert.equal((await mixed()).ok,false);
     assert.throws(()=>host.session(store.getTask(a.id)!));
     const ready=await start();assert.ok(ready.ok,JSON.stringify(ready));
     assert.equal((await call(c.token,c.id,{action:"read"})).ok,false);

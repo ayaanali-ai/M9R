@@ -252,6 +252,7 @@ export interface CuaStageCapture {
  * use layer remaps them before exposing an observation to an agent.
  */
 export interface CuaStageStructure {
+  browserWindow?: true;
   visualFallback?: "on-request";
   status: "complete" | "partial" | "unavailable";
   /** Current viewport was observed; a complete UIA walk does not prove there is no offscreen content. */
@@ -2272,6 +2273,7 @@ async function driverInputAction(name: string, args: Record<string, unknown>, fa
       const documents = tab ? structure.elements.filter(e=>e.role.toLowerCase()==="document") : [];
       const refs = new Map(elements.map(({ native, mapped }) => [mapped.elementIndex, native.ref]));
       return {
+        ...(browserWindow ? {browserWindow:true as const} : {}),
         status: structure.status === "partial" || structure.truncated ? "partial" : "complete",
         coverage: contentCoverage("window", elements.map(({ mapped }) => mapped)),
         capturedAt: frame.capturedAt ?? now().toISOString(), screenRect: bounds,
@@ -2388,11 +2390,18 @@ async function driverInputAction(name: string, args: Record<string, unknown>, fa
       const usableBounds = bounds && bounds.width > 0 && bounds.height > 0;
       // A complete parent window tree may omit an owned dialog opened by the click.
       const popups = usableBounds && preservePopupEvidence ? await captureOwnedPopups() : undefined;
-      const structureOnly = usableBounds && (!popups || (popups.popupCaptureStatus === "complete" && popups.ownedPopups.length === 0));
+      // A full toolbar says nothing about coverage inside the browser document.
+      const document = browserWindow && semantic?.structure.elements.find(e=>e.role.toLowerCase()==="document");
+      const sparse = browserWindow && semantic && (!document || semantic.elements.filter(({native:e,mapped})=>
+        e.enabled!==false && e.path.length>document.path.length && document.path.every((v,i)=>e.path[i]===v)
+        && (mapped.actions?.length || ["button","hyperlink","edit","combobox"].includes(e.role.toLowerCase()))
+        && e.rect.width>0 && e.rect.height>0).length<4);
+      const structureOnly = !sparse && usableBounds && (!popups || (popups.popupCaptureStatus === "complete" && popups.ownedPopups.length === 0));
       // Diagnostic only (does not affect the decision below): name why this
       // read is falling back to pixels so broker.log shows a cause.
       const fallbackReason = !preferStructureOnly ? "capture-requested"
         : !semantic ? "tree-read-failed"
+          : sparse ? "sparse-browser-document"
           : semantic.structure.status !== "complete" ? "tree-incomplete"
             : semantic.structure.truncated ? "tree-truncated"
               : semantic.elements.length === 0 ? "tree-empty"
@@ -2409,6 +2418,7 @@ async function driverInputAction(name: string, args: Record<string, unknown>, fa
       if (observed) {
         return {
           ...projectStructure(frame, observed),
+          ...(sparse ? {status:"partial" as const} : {}),
           ...popupEvidence,
           ...("dataUrl" in frame ? { fallbackCapture: stageCapture(rememberVisualFrame({ ...frame, ...(popups ?? await captureOwnedPopups()) }, browserTab), now) } : {}),
         };
@@ -4525,9 +4535,32 @@ async function driverInputAction(name: string, args: Record<string, unknown>, fa
 
   /** Append to one observed ValuePattern field without moving focus or risking a replace-vs-insert guess. */
   /** Atomic field entry: one foreground turn sets the exact observed field, proves its value and keyboard focus, then presses Enter. */
-  async function enterElement(name: string, ref: string, text: string, cursorIdentity?: CuaAgentCursorIdentity,
-    options: CuaStageInputOptions & { captureOnSuccess?:boolean; expectedRole?: string; expectedLabel?: string } = {}): Promise<CuaStageActionProof & { enterStopped?: string }> {
+  async function enterElement(name: string, ref: string | undefined, text: string, cursorIdentity?: CuaAgentCursorIdentity,
+    options: CuaStageInputOptions & { browserNavigate?:true; captureOnSuccess?:boolean; expectedRole?: string; expectedLabel?: string } = {}): Promise<CuaStageActionProof & { enterStopped?: string }> {
     return withRegisteredWindow(name, async ({ session, pid, windowId, readStructure, elementByToken }) => {
+      if(ref===undefined){
+        const target=windowId.toString();
+        const active=await manager.currentForegroundWindow();
+        if(!options.browserNavigate || options.deliveryMode!=="owner-preview" || options.semanticOnly || !deps.isBrowserWindow?.(name,pid,target)
+          || active.pid!==pid || BigInt(active.windowId)!==windowId || !active.visible || active.minimized)
+          throw new DesktopInputNotDispatchedError("Navigation requires the focused browser window.","target-identity");
+        const delay=await typingDelay(deps.stage?.env ?? process.env);
+        const outcome=await driverInputAction("press_key",{pid,window_id:Number(windowId),key:"Enter",session},"Browser navigation failed.",{
+          preferForeground:true,deliveryMode:options.deliveryMode,signal:options.signal,allowForegroundEscalation:options.allowForegroundEscalation,
+          nativeForeground:nativeStageInput(pid,windowId,async()=>{
+            await manager.sendKeyCombo(pid,target,["Ctrl","L"]);
+            try{
+              await timingContext.getStore()?.verifyTarget?.();
+              options.signal?.throwIfAborted();
+              await manager.sendText(pid,target,text,delay);
+              await timingContext.getStore()?.verifyTarget?.();
+              options.signal?.throwIfAborted();
+              await manager.sendKeyCombo(pid,target,["Enter"]);
+            }catch(error){throw new Error("Navigation interrupted after Ctrl+L. Inspect before retrying.",{cause:error});}
+          })
+        });
+        return {capture:await captureWithStructure(()=>readStructure(!options.captureOnSuccess,true),now),outcome};
+      }
       const selected = await elementByToken(ref, { role: options.expectedRole, label: options.expectedLabel, verifyDocument: true });
       const field = selected?.nativeElement;
       if (!selected?.element.elementToken || selected.element.enabled === false || !field?.actions?.setValue) {

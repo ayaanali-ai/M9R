@@ -38,7 +38,7 @@ type TaskStageActionBody =
   | { kind: "double_click" | "middle_click" | "right_click"; x: number; y: number; confirmFocusForeground?: boolean }
   | { kind: "click_points"; points: Array<{ x: number; y: number }>; intervalMs?: number }
   | { kind: "type"; text: string; mode?: "insert" | "replace"; x?: number; y?: number; expectedRole?: string; expectedLabel?: string; confirmFocusForeground?: boolean }
-  | { kind: "type_then_enter"; captureOnSuccess?:boolean; text: string; ref?: string; expectedRole?: string; expectedLabel?: string; confirmFocusForeground?: boolean }
+  | { kind: "type_then_enter"; browserNavigate?:true; captureOnSuccess?:boolean; text: string; ref?: string; expectedRole?: string; expectedLabel?: string; confirmFocusForeground?: boolean }
   | { kind: "scroll"; x?: number; y?: number; direction: "up" | "down"; amount?: number; confirmFocusForeground?: boolean }
   | { kind: "drag"; fromX: number; fromY: number; toX: number; toY: number; durationMs?: number; confirmFocusForeground?: boolean }
   | { kind: "press_key"; key: string; confirmFocusForeground?: boolean }
@@ -121,7 +121,7 @@ export function parseTaskStageAction(value: unknown): TaskStageAction {
   if (!value || typeof value !== "object" || Array.isArray(value)) throw new Error("Invalid stage action.");
   const action = value as Record<string, unknown>;
   const fields: Record<string, string[]> = { capture: [], stop: [], read_structure: ["preferStructureOnly", "preservePopupEvidence"], inspect_subtree: ["ref", "limit"], window_status: [], click: ["x", "y"], double_click: ["x", "y"], middle_click: ["x", "y"], right_click: ["x", "y"], click_points: ["points", "intervalMs"], cursor: ["x", "y"],
-    type: ["text", "mode", "x", "y", "expectedRole", "expectedLabel"], type_then_enter: ["captureOnSuccess","text", "ref", "expectedRole", "expectedLabel"], scroll: ["x", "y", "direction", "amount"], drag: ["fromX", "fromY", "toX", "toY", "durationMs"], press_key: ["key"], press_keys: ["keys"], hotkey: ["keys"],
+    type: ["text", "mode", "x", "y", "expectedRole", "expectedLabel"], type_then_enter: ["browserNavigate","captureOnSuccess","text", "ref", "expectedRole", "expectedLabel"], scroll: ["x", "y", "direction", "amount"], drag: ["fromX", "fromY", "toX", "toY", "durationMs"], press_key: ["key"], press_keys: ["keys"], hotkey: ["keys"],
     // snapshotId rides along on every ref-based kind below, accepted and ignored: these refs are
     // already re-resolved by stable identity, not by snapshot generation (see mcp-server.ts's
     // matching schema fields), but a model primed by another M9R tool's ref+snapshotId locator
@@ -212,6 +212,11 @@ export function parseTaskStageAction(value: unknown): TaskStageAction {
     || /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/.test(action.text))) throw new Error("Invalid stage input text.");
   if (action.kind === "type_then_enter" && (typeof action.text !== "string" || !action.text.length || action.text.length > 5_000
     || /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/.test(action.text))) throw new Error("Invalid stage input text.");
+  if(action.kind==="type_then_enter" && action.browserNavigate!==undefined){
+    const url=URL.parse(String(action.text));
+    if(action.browserNavigate!==true || action.ref!==undefined || !url || !["https:","http:"].includes(url.protocol)
+      || url.username || url.password || url.href!==action.text)throw Error("Invalid browser navigation");
+  }
   if (action.kind === "type" && action.mode !== undefined && action.mode !== "insert" && action.mode !== "replace") throw new Error("Invalid text mode.");
   if (action.kind === "type" && action.mode === "replace" && (action.x === undefined || action.y === undefined)) throw new Error("Replace text requires an exact field point.");
   if ((action.kind === "type" || action.kind === "type_then_enter" || action.kind === "click_element" || action.kind === "read_value" || action.kind === "replace_element" || action.kind === "append_element")
@@ -371,9 +376,11 @@ export async function runTaskStageAction(driver: ReturnType<typeof createCuaStag
     case "type_then_enter": {
       if (action.view !== "app") throw new DesktopInputNotDispatchedError(
         "Type-then-Enter requires one exact app-window target; no input was sent.", "target-identity");
-      if (action.ref !== undefined) {
+      if(action.browserNavigate && (mode!=="owner-preview" || dispatchPolicy.semanticOnly))
+        throw new DesktopInputNotDispatchedError("Navigation requires foreground authorization.","foreground-lease");
+      if (action.ref !== undefined || action.browserNavigate) {
         const { enterStopped, ...entered } = await driver.enterElement(name, action.ref, action.text, identity,
-          stageOptions({ confirmFocusForeground, captureOnSuccess:action.captureOnSuccess, expectedRole: action.expectedRole, expectedLabel: action.expectedLabel }));
+          stageOptions({ confirmFocusForeground, browserNavigate:action.browserNavigate, captureOnSuccess:action.captureOnSuccess, expectedRole: action.expectedRole, expectedLabel: action.expectedLabel }));
         return { ...entered, batchOutcome: enterStopped
           ? { status: "partial", completedSteps: 1, totalSteps: 2, stoppedAt: "enter", message: enterStopped.slice(0, 500) }
           : { status: "complete", completedSteps: 2, totalSteps: 2 } };
