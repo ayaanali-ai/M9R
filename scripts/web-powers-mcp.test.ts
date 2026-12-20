@@ -11,7 +11,7 @@ test("MCP omits retired extension-backed browser tools and exposes native deskto
     root: "C:/tmp/m9r-retired-browser-tools-test",
     verifyIdentity: () => null,
   } as unknown as LocalStore;
-  const server = createM9rMcpServer({ store });
+  const server = createM9rMcpServer({ store,connectionProvider:"claude" });
   const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
   const client = new Client({ name: "retired-browser-tools-test", version: "1.0.0" });
   t.after(async () => { await client.close(); await server.close(); });
@@ -19,7 +19,7 @@ test("MCP omits retired extension-backed browser tools and exposes native deskto
 
   const names = (await client.listTools()).tools.map((tool) => tool.name);
   assert.equal(names.some((name) => name.startsWith("m9r_web_")), false, "retired extension tools must not be registered");
-  assert.ok(names.includes("m9r_stage_action"), "native desktop stage action remains available");
+  assert.ok(!names.includes("m9r_stage_action") && names.includes("m9r_computer_program"));
   assert.ok(names.includes("m9r_computer_observe"), "native computer observation remains available");
   assert.ok(names.includes("m9r_computer_action"), "native computer action remains available");
 });

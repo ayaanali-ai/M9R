@@ -279,6 +279,18 @@ function director(text:string, roster=["claude","codex","opencode"],activeWindow
   return {ui,calls,logs,canceled,finish,prompts};
 }
 
+test("T1120 holds Codex at speech onset across a 4800ms follow-up", t=>{
+  t.mock.timers.enable({apis:["Date","setTimeout"]});
+  const d=director("Codex.");
+  try{
+    t.mock.timers.tick(569); d.ui.voice({user:true});
+    const text="Go to YouTube, search Strawberry Park, and play their latest video.";
+    t.mock.timers.tick(4875);d.ui.voice({user:false,transcript:text});
+    d.ui.handleExtensionMessage({type:"ui-command",text,context:{},recipients:["claude","codex","opencode"]});
+    assert.deepEqual(d.calls,["codex"]);
+  }finally{d.ui.close();}
+});
+
 test("T1119 standalone Codex keeps the next utterance for 3.5s across barge-in", t=>{
   t.mock.timers.enable({apis:["Date","setTimeout"]});
   for(const [first,gap,next,who] of [["Codex.",1500,"Gorut YouTube.","codex"],["OpenCode.",1500,"Gorut YouTube.","opencode"],
@@ -510,7 +522,7 @@ test("Flash streams PCM before final, ignores late chunks on barge-in and Scribe
     assert.deepEqual(pcm,[.5]);
     abort.abort();assert.ok(a.closed);a.emit({audio:"AEA="});await playing;
     assert.deepEqual(pcm,[.5]);
-    const mic=scribe(token);
+    let prepared=0;const mic=scribe(token,()=>{prepared++;});
     mic.push(new Float32Array(512).fill(.25));
     await tick();
     const s=sockets[1]!;
@@ -518,6 +530,9 @@ test("Flash streams PCM before final, ignores late chunks on barge-in and Scribe
     assert.equal(s.sent[0]?.message_type,"input_audio_chunk");
     assert.equal(Buffer.from(String(s.sent[0]?.audio_base_64),"base64").readInt16LE(),8191);
     s.emit({message_type:"partial_transcript",text:"wrong"});
+    assert.equal(prepared,0);
+    for(const text of ["go to YouTube","go to YouTube now"])s.emit({message_type:"partial_transcript",text});
+    assert.equal(prepared,1);
     const final=mic.finish();
     assert.equal(s.sent.at(-1)?.commit,true);
     s.emit({message_type:"committed_transcript",text:"Codex"});

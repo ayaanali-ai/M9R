@@ -40,6 +40,34 @@ import { startWebBroker } from "../src/lib/native/web-broker-server";
 import { ownerPipePath,brokerKeyPath } from "../src/lib/native/web-broker-paths";
 import { spawn } from "node:child_process";
 
+test("T1121 routes only complete owner commands to the warm host without a provider turn",async()=>{
+  const root=createTestFixtureRoot("m9r-local-"),store=createLocalStore(root);
+  const host=createEyesHost("fixture",store,args=>{
+    assert.deepEqual(args,["--eyes-foreground"]);
+    return spawn(process.execPath,["-e",`
+      require('node:readline').createInterface({input:process.stdin}).on('line',line=>{
+        const {id,command}=JSON.parse(line);
+        console.log(JSON.stringify({id,ok:["skip ad","volume up"].includes(command)}));
+      })`],{windowsHide:true});
+  });
+  const events:Record<string,unknown>[]=[];
+  const {createWebUiBridge}=await import("../src/lib/native/web-ui-bridge");
+  const ui=createWebUiBridge({localCommand:c=>host.local(c),voiceLog:s=>events.push(JSON.parse(s.slice(17)))});
+  try{
+    ui.attachSessions({handles:()=>["claude"],snapshot:()=>[],secrets:()=>[]} as never);
+    host.follow();ui.voice({mode:"solo",members:["claude"]});
+    for(const transcript of ["delete","buy","send","skip ad and buy","Codex, pause","don't close tab","All right, skip the ad.","Volume up!"]){
+      ui.voice({user:true});
+      const local=["All right, skip the ad.","Volume up!"].includes(transcript);
+      assert.equal(ui.voice({user:false,transcript,speechEnd:Date.now()-416}),local?"handled":true);
+      if(local)for(let i=0;i<100&&!events.some(e=>e.command===(transcript.startsWith("All")?"skip ad":"volume up"));i++)await new Promise(r=>setTimeout(r,10));
+    }
+    assert.deepEqual(events.filter(e=>e.event==="local_command").map(e=>[e.command,e.ok]),[["skip ad",true],["volume up",true]]);
+    assert.ok(events.some(e=>e.event==="local_command" && Number(e.endToEndMs)>=416));
+    assert.equal(events.some(e=>e.event==="director_route"),false);
+  }finally{ui.close();host.close();store.close();removeTestFixtureRoot(root);}
+});
+
 test("owner pipe publishes peer cursor, isolates rooms, fences retries and stops on cancellation",async()=>{
   const root=createTestFixtureRoot("m9r-eyes-");
   const store=createLocalStore(root);
@@ -133,7 +161,7 @@ test("foreground numbering survives reorder, emits only changed controls and rej
   assert.equal(f.update({window:win,controls:[undo,save]}),undefined);
   const d=f.update({window:win,controls:[undo,{...save,focus:true}]});
   assert.deepEqual(d?.changed.map(c=>c.id),[1]);
-  assert.match(f.header([]),/\[1\].*Save/);
+  assert.match(f.header([]),/\[1\]button:Save/);
   assert.throws(()=>f.center(1,{...win,pid:6}));
   f.update({window:{...win,pid:8},controls:[save]});
   assert.throws(()=>f.center(1,win));

@@ -4,7 +4,7 @@ use windows::Win32::{
     UI::WindowsAndMessaging::GetForegroundWindow,
 };
 
-fn read(element: &IUIAutomationElement) -> Option<String> {
+pub(crate) fn read(element: &IUIAutomationElement) -> Option<String> {
     super::editor_text(element, 32768)
 }
 

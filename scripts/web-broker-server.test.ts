@@ -681,7 +681,7 @@ test("retired /cmd and /batch routes identify the native desktop replacement imm
       const body = await response.json() as { ok?: boolean; error?: string };
       assert.equal(response.status, 410);
       assert.equal(body.ok, false);
-      assert.match(body.error ?? "", /retired; use m9r_stage_action instead/i);
+      assert.match(body.error ?? "", /retired; use m9r_computer_program instead/i);
       assert.ok(Date.now() - started < 500, `${path} must not wait for a browser connection`);
     }
   } finally {

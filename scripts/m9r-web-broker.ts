@@ -123,6 +123,7 @@ async function main(): Promise<void> {
     return "";
   };
   const ui = createWebUiBridge({
+    localCommand:command=>eyes.local(command),
     activeWindow:()=>eyes.foreground.title,
     screen:()=>eyes.foreground.screen,
     elementRect: id => eyes.foreground.rect(id),
@@ -308,7 +309,7 @@ async function main(): Promise<void> {
   eyes.follow();
   const providerSessions = createManagedProviderOwner({
     clearAnnotations:ui.clearAnnotations,
-    worldHeader: () => "Owner role assignments (agent to role) "+JSON.stringify(ui.roles())+"\n"+eyes.foreground.header(ui.currentAnnotations()),
+    worldHeader: () => "Use live UIA labels directly in m9r_computer_program when sufficient. Owner role assignments (agent to role) "+JSON.stringify(ui.roles())+"\n"+eyes.foreground.header(ui.currentAnnotations()),
     agents: config.agents, storeRoot: root, repoRoot: projectRoot, brokerPort: broker.port,
     store, env: managedEnvironment, synthesizeOwnerWorkflow: workflowSynthesis, runtimeBuildFingerprint, verifiedRuntimeBuildId, onEvent: (event) => ui.onSessionEvent(event),
     onProviderStart: (line) => { process.stderr.write(`${line}\n`); },

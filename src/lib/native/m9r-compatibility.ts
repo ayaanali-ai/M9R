@@ -19,7 +19,7 @@ export interface M9rDirectoryMigrationResult {
 // user state. Copying them can carry stale binaries, locks, or protected files
 // into a new install and can make an otherwise valid upgrade fail on Windows.
 // The legacy tree is retained; these entries are simply not migrated.
-const LEGACY_GENERATED_DIRECTORIES = new Set(["bin", "capture", "runtime", "worktrees"]);
+const LEGACY_GENERATED_DIRECTORIES = new Set(["bin", "capture", "runtime", "worktrees", "opencode-data", "opencode-xdg", "memory/local/opencode"]);
 
 /**
  * Copy old project-local state to the M9R directory without deleting or
@@ -52,7 +52,7 @@ export function migrateLegacyM9rDirectory(rootPath: string): M9rDirectoryMigrati
     mkdirSync(m9rRoot, { recursive: true, mode: 0o700 });
   }
 
-  const copyDirectory = (source: string, destination: string, top = false): void => {
+  const copyDirectory = (source: string, destination: string, prefix = ""): void => {
     let entries;
     try {
       entries = readdirSync(source, { withFileTypes: true });
@@ -65,7 +65,7 @@ export function migrateLegacyM9rDirectory(rootPath: string): M9rDirectoryMigrati
       const to = join(destination, entry.name);
       // Generated runtime/evidence directories are disposable or tied to
       // absolute paths, and can be gigabytes: they are never copied.
-      if (top && entry.isDirectory() && LEGACY_GENERATED_DIRECTORIES.has(entry.name.toLowerCase())) {
+      if (entry.isDirectory() && LEGACY_GENERATED_DIRECTORIES.has(prefix + entry.name.toLowerCase())) {
         result.skippedGeneratedDirectories += 1;
         continue;
       }
@@ -82,7 +82,7 @@ export function migrateLegacyM9rDirectory(rootPath: string): M9rDirectoryMigrati
           try { mkdirSync(to, { recursive: true, mode: 0o700 }); }
           catch { result.skippedUnreadableEntries += 1; continue; }
         }
-        copyDirectory(from, to);
+        copyDirectory(from, to, prefix + entry.name.toLowerCase() + "/");
         continue;
       }
       if (!entry.isFile()) continue;
@@ -103,7 +103,7 @@ export function migrateLegacyM9rDirectory(rootPath: string): M9rDirectoryMigrati
     }
   };
 
-  copyDirectory(legacyRoot, m9rRoot, true);
+  copyDirectory(legacyRoot, m9rRoot);
   return result;
 }
 

@@ -497,7 +497,7 @@ const TOOL_WORDS: Record<string, string> = {
   m9r_result: "Reporting back",
 };
 
-export function createWebUiBridge(options: { activeWindow?:()=>string|undefined; voiceLog?:(line:string)=>void; screen?:()=>number[]; elementRect?: (id:number)=>NonNullable<Cue["rect"]>; ownerWorkMode?: () => OwnerWorkMode; setOwnerWorkMode?: (mode: OwnerWorkMode) => void; now?: () => number; debounceMs?: number; newId?: () => string; onChange?: () => void; colorFor?: (handle: string) => string; saveNote?: (text: string) => Promise<{ ok: boolean; error?: string }> | { ok: boolean; error?: string }; modelState?: () => ProviderModelUiState | undefined; selectModel?: (handle: string, selection: ProviderModelSelection) => Promise<ManagedProviderModelApply> | ManagedProviderModelApply } = {}) {
+export function createWebUiBridge(options: { localCommand?:(command:string)=>Promise<boolean>; activeWindow?:()=>string|undefined; voiceLog?:(line:string)=>void; screen?:()=>number[]; elementRect?: (id:number)=>NonNullable<Cue["rect"]>; ownerWorkMode?: () => OwnerWorkMode; setOwnerWorkMode?: (mode: OwnerWorkMode) => void; now?: () => number; debounceMs?: number; newId?: () => string; onChange?: () => void; colorFor?: (handle: string) => string; saveNote?: (text: string) => Promise<{ ok: boolean; error?: string }> | { ok: boolean; error?: string }; modelState?: () => ProviderModelUiState | undefined; selectModel?: (handle: string, selection: ProviderModelSelection) => Promise<ManagedProviderModelApply> | ManagedProviderModelApply } = {}) {
   const now = options.now ?? Date.now;
   const debounceMs = options.debounceMs ?? 100;
   const newId = options.newId ?? (() => randomUUID());
@@ -656,7 +656,11 @@ export function createWebUiBridge(options: { activeWindow?:()=>string|undefined;
       ...(typeof data.text==="string"?{text:redact(data.text)}:{})});
     if(options.voiceLog)options.voiceLog(line);
     else process.stderr.write(line+"\n");
-  },()=>redact(options.activeWindow?.()??"")||undefined);
+  },()=>redact(options.activeWindow?.()??"")||undefined,options.localCommand && (async command=>{
+    const ok=await options.localCommand!(command);
+    if(!ok && command!=="prep")system("Could not verify or execute the local command: "+command);
+    return ok;
+  }));
   const workspace = workspaceAnnotations(now, changed, redact, options.elementRect, options.screen);
   function recentEmergences() { return emergences = emergences.filter((event) => now() - event.at < 2_000); }
 
@@ -1301,7 +1305,8 @@ export function createWebUiBridge(options: { activeWindow?:()=>string|undefined;
     /** Every agent handle configured in this room, for m9r_agents (a plain web-* endpoint lookup finds nobody). */
     stageProgress:floor.progress,
     voice: (body:Record<string,unknown>)=>{
-      if(!floor.command(body,sessions?.handles()??[]))return false;
+      const accepted=floor.command(body,sessions?.handles()??[]);
+      if(accepted!==true)return accepted;
       const agent=floor.working();
       if(body.user===false && agent && typeof body.transcript==="string" && body.transcript.trim()){
         const text=body.transcript.trim();

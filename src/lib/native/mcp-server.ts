@@ -221,7 +221,7 @@ export function createM9rMcpServer(deps: McpServerDeps): McpServer {
   const providerCallContext = new AsyncLocalStorage<ProviderCallMetadata>();
   const server = new ProviderContextMcpServer(providerCallContext, { name: "m9r-mcp", version: runtimeServerVersion() }, deps.logMcpCall);
   const sessionId = deps.connectionSessionId;
-  const desktopCalls=new Set(["m9r_computer_observe","m9r_computer_action","m9r_computer_program","m9r_stage_action","m9r_stage_app"]);
+  const desktopCalls=new Set(["m9r_computer_observe","m9r_computer_action","m9r_computer_program","m9r_result","m9r_stage_app"]);
   const sessionTasks=(identity:VerifiedIdentity)=>providerCallContext.getStore()?.desktopTasks ?? deps.store.tasksForSession(identity.handle,identity.sessionId);
   const desktopTask=(id:string)=>{
     const tasks=providerCallContext.getStore()?.desktopTasks;
@@ -728,16 +728,7 @@ export function createM9rMcpServer(deps: McpServerDeps): McpServer {
     return credential.token;
   }
 
-  // Shared by every tool surface that takes an optional taskId (the provider-neutral
-  // computer-use tools below, and the legacy m9r_stage_app/m9r_stage_action tools further
-  // down): a session is one agent working on one thing at a time, so when a caller omits
-  // taskId, the newest pending task is almost always the one it means. Older "pending" entries
-  // are virtually always abandoned turns that errored out before ever calling m9r_result, not
-  // real concurrent work this call could be confused about -- refusing outright whenever more
-  // than one candidate existed used to block every ordinary follow-up prompt behind the first
-  // task in a session that ever failed to self-close, which is the common case, not an edge one.
-  // A provider action has no taskId field: it must retain the task explicitly
-  // selected by its observation instead of reverting to an older action receipt.
+  // Remember the task selected by observation for actions with no taskId.
   const selectedTaskBySession = new Map<string, string>();
   // Native stage refs use the owner's per-stage, per-surface observation ledger.
   // Structured refs retain their exact observation's explicit revision below.
@@ -764,11 +755,7 @@ export function createM9rMcpServer(deps: McpServerDeps): McpServer {
     if (pending.length === 0) {
       throw new Error("A taskId is required: this session has no currently pending task. Pass the exact taskId you were given.");
     }
-    // Prefer whichever pending task this session most recently dispatched a real stage
-    // operation against, if any -- that is the turn actually in progress. A newer task that
-    // arrived mid-turn but has had no action taken against it yet must not silently steal an
-    // in-progress multi-call operation away from the task it started on; only once nothing has
-    // been acted on yet does "newest created" decide.
+    // Prefer recent stage activity over arrivals during an in-flight turn.
     const active = pending.length===1 ? undefined : deps.store.mostRecentlyActiveTaskId(identity.handle, identity.sessionId, pending.map((task) => task.id));
     return bindMcpTimingTask(active ?? pending[0].id);
   }
@@ -777,19 +764,7 @@ export function createM9rMcpServer(deps: McpServerDeps): McpServer {
     return sessionTasks(identity)
       .filter((task) => taskCanResolveCurrentAttempt(identity, task)
         && !task.resultSummary
-        // A paused or explicitly canceled turn must not claim tools from a
-        // later owner instruction. M9R task context remains durable, but only
-        // the fresh follow-up task is eligible for desktop work. "uncertain"
-        // joins them here to line up with task-desktop-stage.ts's taskActive(),
-        // which already treats it as dead for window claims, the cursor
-        // reaper, and broadcast dedupe -- without this, action routing could
-        // disagree with every one of those about whether the same task is
-        // still live. Confirmed live: an owner turn ends with no completion
-        // report gets an automatic "uncertain" receipt to stay discoverable
-        // (189d0d34), and action routing then kept treating it as the pending
-        // task to dispatch against, misrouting a later agent's call into it.
-        // Only action routing changes here; resolveResultTaskId is separate,
-        // so a later m9r_result can still close the task out normally.
+        // Uncertain receipts (189d0d34) can be settled but cannot claim another action.
         && !["canceled", "paused", "uncertain", "failed", "completed"].includes(task.receipt?.state ?? "")
         && task.lifecycle?.state !== "completed" && task.lifecycle?.state !== "failed"
         && (task.approval === "approved" || task.approval === "not_needed")
@@ -805,7 +780,7 @@ export function createM9rMcpServer(deps: McpServerDeps): McpServer {
     if (requestedTaskId) return bindMcpTimingTask(requestedTaskId);
     const handle = roomHandle(identity, identity.handle);
     const roomScoped = inRoom(identity);
-    const candidates = (roomScoped ? deps.store.tasksFor(handle) : deps.store.tasksForSession(identity.handle, identity.sessionId))
+    const candidates = (roomScoped ? deps.store.tasksFor(handle) : sessionTasks(identity))
       .filter((task) => taskCanResolveCurrentAttempt(identity, task)
         && (task.approval === "approved" || task.approval === "not_needed")
         && !task.resultSummary
@@ -815,15 +790,7 @@ export function createM9rMcpServer(deps: McpServerDeps): McpServer {
         && (inRoom(identity) || (task.targetSession ?? task.deliveredSession ?? task.delivery?.threadId) === identity.sessionId));
     if (candidates.length === 0) throw new Error("No single open M9R work item is currently delivered to this session.");
     if (candidates.length > 1) {
-      // Unlike resolveTaskId (which defaults an *action* call, and is correctly biased toward
-      // "whichever task this session most recently dispatched a real stage operation against" --
-      // the turn actually in progress), a result call reports the outcome of the current turn,
-      // which is always whichever task was most recently *delivered* to this session, regardless
-      // of how much or little desktop activity that turn generated. Reusing the activity-recency
-      // heuristic here let a busy, older task "win" a completion that belonged to a newer,
-      // quieter one (e.g. a teammate-only turn with no desktop ops yet) -- confirmed live and in
-      // an isolated reproduction, 2026-11-14. Room-wide delivery is genuinely multi-agent, so it
-      // remains explicit-only.
+      // Result routing follows delivery order, independent of earlier desktop activity.
       if (roomScoped) throw new Error("This room has multiple open M9R work items; report the exact taskId for the result.");
       candidates.sort((left, right) => Number(!right.deliveredAt)-Number(!left.deliveredAt) || compareTaskDeliveryOrder(right, left));
     }
@@ -1006,7 +973,8 @@ export function createM9rMcpServer(deps: McpServerDeps): McpServer {
     return { content: [{ type: "text" as const, text: JSON.stringify(result) }], isError: !result.ok };
   });
 
-  server.registerTool("m9r_stage_action", {
+  // Only unbound, manual-token compatibility clients may use the raw stage contract.
+  if (!connectionConfigured) server.registerTool("m9r_stage_action", {
     description: spatialRoute + " For intentional Codex desktop drags without a window, set confirmFocusForeground:true. Capture, inspect, or control this task's desktop. An app-view answer carries the refreshed numbered control list and the new target: use those numbers as ref here, or as locator.ref in m9r_computer_action, instead of observing again first. For app and popup views, pass the appWindowHandle and mode returned by m9r_stage_app or an explicit foreground attachment. Set action.view to app or desktop to explicitly choose screenshot coordinates. Use view=popup to capture or act on the selected app's currently owned modal dialog (including its own UIA labels and coordinates); use that dialog's popup-local coordinates for clicks and replace-mode typing. Use read_structure with view=app for the selected window or view=desktop for one bounded composite of visible windows and controls; the same desktop capture remains the visual fallback for taskbar, Start, and shell-owned controls. Desktop structure includes screenshot-local rect bounds for coordinate input and absolute screenRect bounds for moving or sizing windows, including windows on monitors left of or above the primary monitor. Desktop icons, taskbar apps, Start, windows, and controls are supported. For long lists, inspect read_structure first; if a visible UIA element advertises actions.scroll, use scroll_element on that exact ref with small increments, inspect the updated scroll position and visible items after each step, and stop when the requested item is found. Use a large increment only when the task calls for a broad jump. Do not repeatedly jump between the top and bottom or traverse an already checked range without new evidence. Otherwise use ordinary scroll/scroll_delta as the visible fallback. In owner-preview, prefer current tree actions (click_element, replace_element, scroll_element): supported semantic UIA and WM_CHAR routes run in the background first. Use physical clicks or keys only when the tree cannot express the action or keyboard semantics are required. Those foreground actions may request approval in I'm Working; approval applies to the same task and target until owner input, mode, task, or session changes. M9R restores the owner's context after a foreground operation and yields when the owner interacts. In Agents Free, foreground input does not prompt. Explicit background mode never falls back to physical input or activates a window. M9R never creates or switches a Windows Task View desktop. Supports capture, structure read, cursor move, left/double/middle/right click, type, scroll, drag, key press, hotkeys, exact-window focus, window_frame (exact pixel bounds; the result reports the actual native frame), snap (dock the selected window left/right/top/bottom/maximize against its monitor's real taskbar-excluded work area), the owner's display brightness, output audio, media, and microphone controls, and a generic save_as action. The Save As dialog must already be open before save_as: open it first with Ctrl+Shift+S or File > Save As. For save_as, pass one absolute destination path; M9R separates parent folder and filename, optionally creates the explicitly requested parent folders, resolves the current app-owned Save As dialog, and confirms only an explicitly authorized replacement of that exact file. Its result proves exact-path persistence only; reopen and inspect the saved output for content correctness. window_status reports the selected window's state and current absolute outer-frame bounds when it is not minimized. Use window_frame or snap to resize or place the existing selected window; these actions do not launch another app instance. It never guesses by clicking the taskbar. If an observation is missing or expired, M9R returns a fresh capture with no input dispatched; inspect that capture and retry the intended action against its current coordinates. System controls use fixed native operations and accept their documented actions and levels. Mutating inputs carry a durable one-shot receipt: if the receipt says already_applied, in_progress, or uncertain, do not repeat the action; capture and inspect first. Capture before coordinate input and use the current coordinates, unless the immediately preceding result (this call's own prior response, or the m9r_stage_app/m9r_stage_prepare result that handed you this window) already reported fresh structure or a screenshot for this exact view -- reuse that evidence instead of re-capturing. Before a type action, confirm the field is empty or already holds exactly what you expect -- never type into a field that may still hold your own prior, unconfirmed attempt (an earlier type whose outcome you did not verify, or one you suspect landed wrong) -- but skip this check when the immediately preceding result already told you the field's current value (e.g. a fresh launch handed you an empty/known-value field, or your own last action's confirmation already reported what the field now holds). Retyping on top of unverified existing content duplicates or interleaves it instead of fixing it (confirmed live: this produced visibly garbled text). When the field's state isn't already known from the preceding result, capture/inspect it first; if it already has unexpected content, clear it (select-all then type, or start a fresh document/note) rather than typing again on top of it. Money-like clicks wait for owner approval. Each action's own result reports what changed (e.g. a control's new value or focus) when that can be determined from data already gathered for the action -- trust that over issuing a separate verification read, and only re-inspect when the result itself says the effect is unconfirmed.",
     inputSchema: { ...AUTH_FIELD, taskId: z.string().regex(/^T[0-9]{1,12}$/).optional().describe("Omit to use this session's current pending task."), mode: z.enum(["background", "owner-preview"]).optional(), operationId: z.string().regex(/^[a-zA-Z0-9._:-]{1,128}$/).optional().describe("Stable ID for one intended input. Reuse this ID when reconciling a lost response; never generate a new ID to retry an uncertain action."), appWindowHandle: z.string().uuid().optional().describe("Required for app and popup actions."), annotation: annotationSchema.optional().describe("Owner-preview cue: text and/or rect in physical pixels relative to the app or desktop screen. Use {clear:true} to dismiss. Use m9r_spatial_overlay for standalone visuals."), includeScreenshot: z.boolean().optional().describe("Semantic UIA actions default to structured post-action evidence without screenshot delivery; pixel/coordinate actions retain visual evidence. Set true when pixels are needed. Errors and incomplete-structure recovery images are still returned."), action: z.preprocess(normalizeStageActionWire, z.discriminatedUnion("kind", [
       z.object({ view: z.enum(["desktop", "app", "popup"]).optional(), kind: z.literal("capture") }).strict(),
@@ -1130,7 +1098,7 @@ export function createM9rMcpServer(deps: McpServerDeps): McpServer {
   });
 
   server.registerTool("m9r_stage_prepare", {
-    description: "Bind an unfinished owner-authorized or approved task to the desktop the owner is currently viewing; a direct task from the owner needs no extra approval. Mode defaults to owner-preview. Preparation never creates, switches, moves, or closes Windows desktops or windows. Pass mode \"background\" only when the task explicitly requests headless UI Automation; physical keyboard or pointer actions are not dispatched in that mode. Use the same mode on each m9r_stage_action call; preparation itself does not prove an action succeeded.",
+    description: "Bind an unfinished owner-authorized or approved task to the desktop the owner is currently viewing; a direct task from the owner needs no extra approval. Mode defaults to owner-preview. Preparation never creates, switches, moves, or closes Windows desktops or windows. Pass mode \"background\" only when the task explicitly requests headless UI Automation; physical keyboard or pointer actions are not dispatched in that mode. Use the same mode on subsequent observations; preparation itself does not prove an action succeeded.",
     inputSchema: { ...AUTH_FIELD, taskId: z.string().regex(/^T[0-9]{1,12}$/).optional().describe("Omit to use this session's current pending task."), mode: z.enum(["background", "owner-preview"]).default("owner-preview"), bindForeground: z.boolean().optional().describe("Attach the exact visible foreground window and return an appWindowHandle without activating it.") },
   }, async ({ token, taskId: requestedTaskId, mode, bindForeground }) => {
     const { identity, token: authToken } = await authenticate(token);
@@ -1766,11 +1734,12 @@ export function createM9rMcpServer(deps: McpServerDeps): McpServer {
       const report = taskCompletionReport(summary, completion);
       const { identity, token: authToken } = await authenticate(token);
       const taskId = resolveResultTaskId(identity, requestedTaskId ?? undefined);
-      const existing = deps.store.getTask?.(taskId);
+      // Explicit reconciliation of an already-settled result can require older history.
+      const existing = desktopTask(taskId) ?? deps.store.getTask(taskId);
       if (!existing) throw new Error(`No task ${taskId} found.`);
       if (existing.to !== identity.handle && existing.to !== roomHandle(identity, identity.handle)) throw new Error(`Task ${taskId} was not sent to you (@${identity.handle}), refusing to report a result for it.`);
       const linkedOwner = inRoom(identity) ? undefined : linkedOwnerTask(existing, identity.handle,
-        (id) => deps.store.getTask(id), deps.store.tasksForSession(identity.handle, identity.sessionId));
+        (id) => desktopTask(id) ?? deps.store.getTask(id), sessionTasks(identity));
       // The optional combined write is completion-only. An incomplete owner report leaves that task unchanged.
       const pendingOwner = ownerTaskResult?.completion.status === "incomplete";
       if (pendingOwner) ownerTaskResult = undefined;
@@ -1783,7 +1752,7 @@ export function createM9rMcpServer(deps: McpServerDeps): McpServer {
       // durable presentation evidence too, including after MCP reconnect.
       const peerIds = [...new Set(handledPeerTaskIds ?? [])].filter(id => id !== taskId);
       for (const id of peerIds) {
-        const peer = deps.store.getTask(id);
+        const peer = desktopTask(id) ?? deps.store.getTask(id);
         const key = peer?.a2a?.messageId ?? id;
         const deliveredHere = peer?.deliveredAt && peer.deliveredSession === identity.sessionId;
         if (!shownPeerMessages.has(`${identity.sessionId}\0${key}`) && !deliveredHere) throw new Error("Only peer messages shown in this session can be reported handled.");

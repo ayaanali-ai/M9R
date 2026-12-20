@@ -252,6 +252,20 @@ test("installer contains no Node/npm dependency and changes no saved PowerShell 
   assert.doesNotMatch(clickEntry, /Set-ExecutionPolicy/i);
 });
 
+test("source provenance ignores generated pill public assets but detects source", t=>{
+  const cwd=mkdtempSync(join(tmpdir(),"m9r-build-scan-"));
+  t.after(()=>rmSync(cwd,{recursive:true,force:true}));
+  const git=args=>{const r=spawnSync("git",args,{cwd,encoding:"utf8"});assert.equal(r.status,0,r.stderr);return r.stdout;};
+  git(["init","--quiet"]);
+  mkdirSync(join(cwd,"pill/public/voice"),{recursive:true});
+  writeFileSync(join(cwd,".gitignore"),readFileSync(resolve(".gitignore")));
+  writeFileSync(join(cwd,"pill/public/voice/model.bin"),"generated");
+  writeFileSync(join(cwd,"pill/tracked.ts"),"");git(["add","pill/tracked.ts"]);
+  writeFileSync(join(cwd,"pill/source.ts"),"source");
+  const paths=git(JSON.parse(readFileSync(engineBuilder,"utf8").match(/runGitCleanCheck\((\["ls-files".*?\])\)/)[1]));
+  assert.match(paths,/pill\/source.ts/);assert.doesNotMatch(paths,/pill\/public/);
+});
+
 test("standalone release packages runtime companions from the canonical engine distribution", () => {
   const packagerSource = readFileSync(releasePackager, "utf8");
   const installerSource = readFileSync(installer, "utf8");
@@ -314,7 +328,8 @@ test("stable release workflow signs the update manifest and refuses to publish w
     "the secret must be decoded from base64 without exposing its value in a command argument");
   assert.match(signingStep, /WriteAllBytes\(\$keyPath,\s*\$keyBytes\)/,
     "the decoded PEM must be written only to the runner temporary directory");
-  assert.match(signingStep, /node \.\/scripts\/sign-update-manifest\.mjs --version \$version --zip [^\r\n]+ --key \$keyPath --public-key \.\/release-assets\/update-public-key\.pem/,
+  assert.match(signingStep, /M9R_RELEASE_VERSION:\s*\$\{\{\s*steps\.release\.outputs\.version\s*\}\}/);
+  assert.match(signingStep, /node \.\/scripts\/sign-update-manifest\.mjs --version \$env:M9R_RELEASE_VERSION --zip [^\r\n]+ --key \$keyPath --public-key \.\/release-assets\/update-public-key\.pem/,
     "the existing signer must bind the stable tag version and packaged ZIP to the key file");
   assert.match(signingStep, /finally[\s\S]*?Remove-Item -LiteralPath \$keyPath -Force/,
     "the temporary private-key PEM must be removed even when signing fails");

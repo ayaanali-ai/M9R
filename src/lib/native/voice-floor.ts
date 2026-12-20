@@ -62,12 +62,21 @@ function handoff(text:string, peers:string[]){
   if(phrase.startsWith("@"))return peer(phrase);
 }
 
+const direct=new Set(["skip ad","pause","play","volume up","volume down","mute","close tab","go back","scroll down","scroll up","open chrome","open file explorer"]);
+function localIntent(text:string){
+  let words=text.toLowerCase().trim().replace(/[.!]+$/,"").replace(/\s+/g," ");
+  for(const prefix of ["all right, ","alright, ","okay, ","please "])if(words.startsWith(prefix)){words=words.slice(prefix.length);break;}
+  if(words==="skip the ad"||words==="skip ads")return "skip ad";
+  if(words==="volume mute")return "mute";
+  return direct.has(words)?words:undefined;
+}
+
 export function createVoiceFloor(changed:()=>void, cancel:(agent:string,id:string)=>void,
-  log:(event:string,data:Record<string,unknown>)=>void, activeWindow?:()=>string|undefined){
+  log:(event:string,data:Record<string,unknown>)=>void, activeWindow?:()=>string|undefined, local?:(command:string)=>Promise<boolean>){
   let mode:"off"|"solo"|"huddle"="off";
   let members:string[]=[];
   let user=false, muted=false;
-  let vocative:{agent:string;until:number}|undefined;
+  let vocative:{agent:string;until:number;started?:boolean}|undefined;
   const queue:Queued[]=[];
   const feed:Turn[]=[];
   const seen=new Set<string>();
@@ -153,6 +162,10 @@ export function createVoiceFloor(changed:()=>void, cancel:(agent:string,id:strin
       mode=body.mode;queue.length=0;seen.clear();user=muted=false;
       log("call_start",{callMode:mode,party:members});
     }else if(mode==="off")return false;
+    else if(body.prep===true && Object.keys(body).length===1){
+      if(user && !muted)void local?.("prep").catch(()=>{});
+      return true;
+    }
     else if(typeof body.localFallback==="string" && members.includes(body.localFallback)){
       log("tts_fallback",{agentId:body.localFallback,reason:"ElevenLabs unavailable, using local voice"});
       return true;
@@ -169,6 +182,21 @@ export function createVoiceFloor(changed:()=>void, cancel:(agent:string,id:strin
     else if(typeof body.muted==="boolean"){muted=body.muted;if(muted){user=false;vocative=undefined;}}
     else if(typeof body.user==="boolean"){
       if(body.user && muted)return false;
+      // The hold bounds the gap to speech onset. The pill can record 900 frames before commit.
+      if(body.user && !user && vocative) {
+        if(Date.now()>=vocative.until || vocative.started)vocative=undefined;
+        else vocative={...vocative,started:true,until:Date.now()+32000};
+      }
+      if(!body.user && !body.transcript && vocative?.started)vocative=undefined;
+      if(local && user && !body.user && !muted && !vocative && !pending && typeof body.transcript==="string"){
+        const command=localIntent(body.transcript);
+        if(command){
+          user=false;
+          const start=performance.now();
+          void local(command).catch(()=>false).then(ok=>log("local_command",{command,ok,endToEndMs:typeof body.speechEnd==="number"?Date.now()-body.speechEnd:null,elapsedMs:Math.round(performance.now()-start),turns:0})).catch(()=>{});
+          changed();return "handled" as const;
+        }
+      }
       user=body.user;
       if(user && (queue.length||pending)){
         log("barge_in",{agentId:queue[0]?.agent??pending?.agent});

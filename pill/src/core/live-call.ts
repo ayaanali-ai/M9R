@@ -45,6 +45,7 @@ class Call {
   speaking=false;
   frames:Float32Array[]=[];
   quiet=0;
+  speechEnd=0;
   version=0;
   decoding=false;
   retryUntil=0;
@@ -313,13 +314,16 @@ class Call {
     this.frames.push(audio);
     if(this.speaking && (score>.6 || this.quiet<13))this.recognition?.push(audio);
     if(score>.6){
+      this.speechEnd=Date.now();
       if(!this.speaking){
         this.speaking=true;
         voiceMotion.interrupted=voiceMotion.level?.agent??this.room?.turn?.agent;
         voiceMotion.until=performance.now()+150;
         this.cut();
         if(this.voices){
-          this.recognition=scribe(this.token);
+          this.recognition=scribe(this.token,()=>{
+            if(live===this && this.speaking && !this.muted)void this.control({prep:true}).catch(()=>{});
+          });
           this.frames.forEach(frame=>this.recognition!.push(frame));
         }
         void this.control({user:true}).catch(()=>this.close("Floor unavailable"));
@@ -366,7 +370,7 @@ class Call {
   finishSpeech(text:string){
     this.recognition?.close();this.recognition=undefined;
     this.timer=undefined;this.frames=[];this.speaking=false;this.quiet=0;
-    void this.control({user:false,transcript:live===this && !this.muted?text:""}).then(async result=>{
+    void this.control({user:false,speechEnd:this.speechEnd,transcript:live===this && !this.muted?text:""}).then(async result=>{
       if(result!=="handled" && text && live===this && !this.muted)await this.send(text,this.members);
     }).catch(()=>this.close("Could not deliver speech"));
   }

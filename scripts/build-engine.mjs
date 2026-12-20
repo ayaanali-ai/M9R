@@ -174,7 +174,7 @@ function sourceProvenance() {
   ];
   const worktreeDiff = runGitCleanCheck(["diff", "--quiet", "--no-ext-diff", "--ignore-submodules", "--", ".", ...privateTrackerExclusions]);
   const indexDiff = runGitCleanCheck(["diff", "--cached", "--quiet", "--no-ext-diff", "--ignore-submodules", "--", ".", ...privateTrackerExclusions]);
-  const untracked = runGitCleanCheck(["ls-files", "--others", "--exclude-standard", "--directory"]);
+  const untracked = runGitCleanCheck(["ls-files", "--others", "--exclude-standard", "--directory", "--no-empty-directory"]);
   const untrackedPaths = String(untracked.stdout).split(/\r?\n/g).map((path) => path.trim()).filter(Boolean);
   const heldLocalEvidence = untrackedPaths.filter(isHeldLocalProvenancePath);
   const untrackedSource = untrackedPaths.filter((path) => !isHeldLocalProvenancePath(path));

@@ -69,6 +69,8 @@ test("task delivery describes actual stage modes and typed dispatch recovery", a
     const hookOutput = JSON.parse(output) as { hookSpecificOutput?: { additionalContext?: string } };
     const context = hookOutput.hookSpecificOutput?.additionalContext ?? "";
     assert.match(context, new RegExp(task.id));
+    assert.doesNotMatch(context,/m9r_stage_action/);
+    assert.match(context,/m9r_computer_program/);
     assert.match(context, /owner-preview/);
     assert.match(context, /do not choose background merely because the window is minimized/);
     assert.match(context, /delivery has not started desktop work/);
@@ -95,7 +97,7 @@ test("task delivery describes actual stage modes and typed dispatch recovery", a
     assert.match(context, /an ad, preview, loading state, or unrelated queued item does not satisfy it/);
     assert.match(context, /Report the observed title\/date and distinguish verified results from missing evidence/);
     assert.match(context, /For an exact-path save[\s\S]*current app-owned Save As dialog/);
-    assert.match(context, /Set replaceExisting to true only when the user authorized replacing that exact file/);
+    assert.match(context, /replace an existing file only when the user authorized replacing that exact file/);
     assert.match(context, /After saving, reopen the exact requested file and compare its contents or visible output/);
     assert.doesNotMatch(context, /YouTube|Spotify/);
     assert.doesNotMatch(context, /isolated Windows desktop/);

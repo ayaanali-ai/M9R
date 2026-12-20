@@ -1,4 +1,4 @@
-//! Passive accessibility events only. No WGC, input or provider calls on this path.
+//! Event-driven UIA and owner-only voice commands on the existing broker pipe.
 use super::*;
 use std::sync::{
     atomic::{AtomicBool, Ordering},
@@ -105,27 +105,107 @@ fn snapshot() -> Value {
     }
 }
 
+pub(super) fn media(row: &Value) -> Option<&'static str> {
+    if row["role"]!="button" {return None;}
+    match row["name"].as_str()? {
+        "Skip"|"Skip ad"|"Skip ads"|"Skip Ad"|"Skip Ads"=>Some("skip ad"),
+        "Pause"|"Pause (k)"=>Some("pause"), "Play"|"Play (k)"=>Some("play"), _=>None
+    }
+}
+
+fn local(req:&Value, frame:&Value)->Option<()> {
+    use crate::shell_accessibility::editor;
+    let cmd=req["command"].as_str()?;
+    let fresh=|| req["until"].as_u64().is_some_and(|until| (until as u128)>=ms());
+    if !fresh(){return None;}
+    match cmd {
+        "volume up"|"volume down"|"mute"=>{
+            let mut request=json!({"control":"output_audio","action":match cmd {"volume up"=>"increase","volume down"=>"decrease",_=>"mute"}});
+            if cmd!="mute"{request["step"]=json!(2);}
+            return crate::system_controls::handle(&request).ok().map(drop);
+        }
+        "open chrome"|"open file explorer"=>{
+            let paths=if cmd=="open chrome"{vec![("ProgramFiles",r"Google\Chrome\Application\chrome.exe"),("LOCALAPPDATA",r"Google\Chrome\Application\chrome.exe"),("ProgramFiles(x86)",r"Google\Chrome\Application\chrome.exe")]}
+                else {vec![("SystemRoot","explorer.exe")]};
+            let exe=paths.into_iter().filter_map(|(root,name)|Some(std::path::PathBuf::from(std::env::var_os(root)?).join(name))).find(|p|p.is_absolute() && p.is_file())?;
+            return std::process::Command::new(exe).spawn().ok().map(drop);
+        }
+        _=>{}
+    }
+    let w=&frame["window"];
+    if w["pid"]!=req["pid"] || w["windowId"]!=req["windowId"] {return None;}
+    let hwnd=HWND(w["windowId"].as_str()?.parse::<usize>().ok()? as _);
+    let pid=u32::try_from(w["pid"].as_u64()?).ok()?;
+    focus(hwnd,pid)?;
+    if !crate::windows_stage::platform::chromium(pid) || crate::native_screenshot::owner_capture_mode(hwnd)!=0{return None;}
+    let rows=frame["controls"].as_array()?;
+    let unique=|test:&dyn Fn(&Value)->bool|{
+        let mut found=rows.iter().filter(|r|test(r));
+        let row=found.next()?;
+        if found.next().is_some(){return None;}
+        let r=&row["rect"];
+        let center=|k:&str,d:&str|Some((r[k].as_f64()?+r[d].as_f64()?*0.5) as i32);
+        Some((row,center("x","width")?,center("y","height")?,row["key"].as_str()?))
+    };
+    let (bar,x,y,key)=unique(&|r|r["address"]==true)?;
+    if bar["focus"]==true {return None;}
+    editor::checked(hwnd,x,y,key,|address|unsafe{
+        if address.CurrentClassName().ok().is_none_or(|c| c.to_string()!="Chrome_OmniboxView") ||
+            !address.CurrentHasKeyboardFocus().is_ok_and(|b|!b.as_bool()) || !fresh(){return Err("address changed".into());}
+        match cmd {
+            "go back"|"close tab"=>{
+                let keys=crate::win32::key_specs_for_names(if cmd=="go back"{&["Alt","Left"]}else{&["Ctrl","w"]})?;
+                focus(hwnd,pid).ok_or("lost foreground")?;
+                crate::win32::send_key_combo(&keys).map_err(|e|e.message)
+            }
+            "scroll up"|"scroll down"=>{
+                let (_,x,y,key)=unique(&|r|r["role"]=="document").ok_or("ambiguous document")?;
+                dispatch(hwnd,pid,&Step::Target(x,y,key.into(),if cmd=="scroll up"{-4}else{4}))
+            }
+            "skip ad"|"pause"|"play"=>{
+                let url=editor::read(address).ok_or("address unavailable")?;
+                let site=url.strip_prefix("https://").unwrap_or(&url).split('/').next();
+                if !matches!(site,Some("www.youtube.com"|"youtube.com"|"m.youtube.com")){return Err("wrong origin".into());}
+                let (row,x,y,key)=unique(&|r|media(r)==Some(cmd)).ok_or("no unique player control")?;
+                editor::checked(hwnd,x,y,key,|e|{
+                    if !fresh() || !e.CurrentName().is_ok_and(|n|row["name"]==n.to_string()){return Err("changed".into());}
+                    dispatch(hwnd,pid,&Step::Click(x,y))
+                })
+            }
+            _=>Err("unknown command".into())
+        }
+    }).ok()
+}
+
 pub fn run() -> Result<(), Box<dyn std::error::Error>> {
     let (tx, rx) = mpsc::sync_channel(1);
     WAKE.set(tx.clone())
         .map_err(|_| "duplicate foreground watcher")?;
-    std::thread::spawn(|| {
-        let mut s = String::new();
-        let _ = std::io::stdin().read_line(&mut s);
+    let last=std::sync::Arc::new(std::sync::Mutex::new(Value::Null));
+    let current=last.clone();
+    std::thread::spawn(move || {
+        for line in std::io::stdin().lock().lines().map_while(Result::ok){
+            let Ok(req)=serde_json::from_str::<Value>(&line) else {continue};
+            if req["id"].is_string(){
+                let frame=current.lock().unwrap().clone();
+                println!("{}",json!({"id":req["id"],"ok":local(&req,&frame).is_some()}));
+            } else if req["prep"]!=true {continue;}
+            RESCAN.store(true,Ordering::Release);
+            let _=WAKE.get().unwrap().try_send(());
+        }
         std::process::exit(0)
     });
     std::thread::spawn(move || {
-        let mut last = None;
         while rx.recv().is_ok() {
             let next = if RESCAN.swap(false, Ordering::AcqRel) {
                 snapshot()
             } else {
-                last.as_ref().and_then(focus_delta).unwrap_or_else(snapshot)
+                focus_delta(&last.lock().unwrap().clone()).unwrap_or_else(snapshot)
             };
             if next["excluded"] == true { continue; }
-            if last.as_ref() != Some(&next) {
+            if *last.lock().unwrap() != next {
+                *last.lock().unwrap()=next.clone();
                 println!("{}", next);
-                last = Some(next);
             }
             // A single queued refresh absorbs bursts. No timer wakes an idle watcher.
             std::thread::sleep(Duration::from_millis(60));

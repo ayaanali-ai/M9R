@@ -127,8 +127,8 @@ if (argv[0] !== "task-log" && argv[0] !== "observation-stats") {
   for (const stateRoot of new Set([process.cwd(), homedir()])) {
     try {
       const migration = migrateLegacyM9rDirectory(stateRoot);
-      if (migration.skippedGeneratedDirectories || migration.skippedUnreadableEntries) {
-        process.stderr.write(`M9R preserved ${migration.skippedGeneratedDirectories} generated legacy director${migration.skippedGeneratedDirectories === 1 ? "y" : "ies"} and skipped ${migration.skippedUnreadableEntries} unreadable legacy entr${migration.skippedUnreadableEntries === 1 ? "y" : "ies"} under ${stateRoot}.\n`);
+      if (migration.skippedUnreadableEntries) {
+        process.stderr.write(`M9R skipped ${migration.skippedUnreadableEntries} unreadable legacy entr${migration.skippedUnreadableEntries === 1 ? "y" : "ies"} under ${stateRoot}.\n`);
       }
     }
     catch (error) {

@@ -68,11 +68,11 @@ test("the built engine exe's `mcp` subcommand completes a real MCP handshake and
     const names = toolsResult.result!.tools!.map((t) => t.name);
     // The active browser/app route is the owner-visible native desktop surface. The retired browser-extension tools
     // must stay out of the provider tool list so an agent cannot silently select the wrong control plane.
-    for (const required of ["m9r_stage_prepare", "m9r_stage_app", "m9r_stage_action", "m9r_computer_observe", "m9r_computer_action", "m9r_send", "m9r_inbox", "m9r_git_read", "m9r_read_file"]) {
+    for (const required of ["m9r_stage_prepare", "m9r_stage_app", "m9r_computer_program", "m9r_computer_observe", "m9r_computer_action", "m9r_send", "m9r_inbox", "m9r_git_read", "m9r_read_file"]) {
       assert.ok(names.includes(required), `${required} missing from the engine's real tool list: [${names.join(", ")}]`);
     }
     assert.ok(!names.includes("m9r_web_open"), "the retired browser-extension route must not be registered in the active engine");
-    for (const toolName of ["m9r_stage_prepare", "m9r_stage_app", "m9r_stage_action"]) {
+    for (const toolName of ["m9r_stage_prepare", "m9r_stage_app"]) {
       const stageTool: ToolInfo | undefined = toolsResult.result!.tools!.find((tool: ToolInfo) => tool.name === toolName);
       assert.ok(stageTool, `${toolName} missing from the built engine's real tool list`);
       assert.deepEqual(

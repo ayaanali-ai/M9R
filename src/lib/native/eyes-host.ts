@@ -14,7 +14,7 @@ export function createEyesHost(executable:string,store:LocalStore,
   let current:ReturnType<typeof connect>|undefined;
   const foreground=new Foreground();
   let monitor:ChildProcessWithoutNullStreams|undefined, retry:NodeJS.Timeout|undefined;
-  let closed=false;
+  let closed=false, request:{id:string;finish:(ok:boolean)=>void}|undefined;
   function follow(){
     if(closed || monitor)return;
     const child=monitor=launch(["--eyes-foreground"]);
@@ -23,16 +23,19 @@ export function createEyesHost(executable:string,store:LocalStore,
     lines.on("line",line=>{
       if(child!==monitor)return;
       try{
-        const delta=foreground.update(JSON.parse(line));
+        const event=JSON.parse(line);
+        if(event?.id){if(request?.id===event.id)request?.finish(event.ok===true);return;}
+        const delta=foreground.update(event);
         if(delta)current?.world.publish({foreground:foreground.snapshot()});
       }catch{child.kill();}
     });
     function lost(){
       if(child!==monitor)return;
-      lines.close();monitor=undefined;foreground.update(null);
+      lines.close();monitor=undefined;request?.finish(false);foreground.update(null);
       current?.world.publish({foreground:null});
       if(!closed)retry=setTimeout(follow,5000).unref();
     }
+    child.stdin.on("error",()=>child.kill());
     child.once("error",lost).once("exit",lost);
   }
   const active=new Map<string,Task>();
@@ -101,6 +104,18 @@ export function createEyesHost(executable:string,store:LocalStore,
   }
   return {
     foreground,follow,
+    async local(command:string){
+      const child=monitor;
+      if(closed || !child || request || !child.stdin.writable)return false;
+      if(command==="prep")return child.stdin.write('{"prep":true}\n');
+      if(current?.pendingTask())return false;
+      const id=randomUUID(),{window}=foreground.snapshot();
+      return new Promise<boolean>(resolve=>{
+        const timer=setTimeout(()=>{child.kill();request?.finish(false);},1500);
+        request={id,finish(ok){clearTimeout(timer);request=undefined;resolve(ok);}};
+        child.stdin.write(JSON.stringify({command,id,windowId:window?.windowId,pid:window?.pid,until:Date.now()+500})+"\n");
+      });
+    },
     stopTask(id:string){if(current?.owner===id)current.stop();},
     start(task:Task,target:Parameters<typeof connect>[1],app:string,once=false){
       if(current)throw Error("A live window is already being observed");

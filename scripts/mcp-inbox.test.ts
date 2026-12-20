@@ -295,7 +295,12 @@ test("Section 6-5: m9r_stage_action answers with the numbered list, not the 40-6
     assert.equal(next.result.dispatchStatus, "dispatched", JSON.stringify(next.result));
     assert.match(String(sent.at(-1)!.ref), /^uia:11-g/, "and drives m9r_computer_action without another observe");
     status = "partial";
-    assert.equal((await stage({ kind: "click_element", ref: "uia:1-g1" })).images, 1, "an unverified click with an incomplete tree still carries its recovery pixels");
+    const frame=await stage({kind:"capture"});
+    assert.equal(frame.images,1);
+    const point=JSON.parse(await t.call("m9r_computer_action",{token:t.codex,action:{kind:"click",operationId:"t1120-click-latest",
+      targetId:frame.body.target.targetId,targetRevision:frame.body.target.revision,locator:{kind:"point",x:450,y:775,coordinateSpace:"target-local"}}}));
+    assert.equal(point.result.dispatchStatus,"dispatched",JSON.stringify(point.result.error));
+    assert.equal(sent.at(-1)?.kind,"click");
     outcome = { status: "confirmed", valueConfirmed: true };
     assert.equal((await stage({ kind: "replace_element", ref: "uia:1-g1", text: "x" })).images, 0, "an edit Windows read back as exact needs no picture of a half-loaded page");
   } finally { t.done(); }

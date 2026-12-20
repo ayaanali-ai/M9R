@@ -1223,7 +1223,7 @@ export async function startWebBroker(options: WebBrokerServerOptions): Promise<{
     // an explicit migration hint so stale clients cannot silently wait or
     // mistake the 404 for a transient broker failure.
     if (requestUrl.pathname === "/cmd" || requestUrl.pathname === "/batch") {
-      return reply(res, 410, { ok: false, error: "The browser-extension command route is retired; use m9r_stage_action instead." });
+      return reply(res, 410, { ok: false, error: "The browser-extension command route is retired; use m9r_computer_program instead." });
     }
     return reply(res, 404, { ok: false, error: "not found" });
   });

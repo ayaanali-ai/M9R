@@ -24,7 +24,7 @@ const MESSAGE_LIMIT = 1_500;
 
 function preface(input: PromptInput): string {
   return [
-    `You are agent ${input.role} in a small benchmark. Use M9R's native computer-use tools to work in the owner-visible browser: m9r_stage_app, m9r_computer_observe, m9r_computer_action, or m9r_stage_action.`,
+    `You are agent ${input.role} in a small benchmark. Use M9R's native computer-use tools to work in the owner-visible browser: prefer m9r_computer_program for predictable workflows. Use m9r_stage_app, m9r_computer_observe or m9r_computer_action for dynamic work.`,
     `Pass this session token as the token argument on EVERY M9R tool call: ${input.token}`,
     'Inspect the available tool schemas, observe the browser before acting, and use the page structure when it exposes the target. Re-observe after navigation or a meaningful change. Do not assume a result is correct without checking its visible content.',
     'The retired browser-extension action route is unavailable. Do not use a separate browser profile or a provider-owned browser to bypass the owner-visible desktop.',

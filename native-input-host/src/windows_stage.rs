@@ -628,6 +628,10 @@ pub(crate) mod platform {
         run()
     }
 
+    pub(crate) fn chromium(pid: u32) -> bool {
+        process_image_identity(pid).is_some_and(|p| matches!(p.name.to_ascii_lowercase().as_str(), "chrome.exe" | "msedge.exe"))
+    }
+
     fn process_image_identity(pid: u32) -> Option<ProcessImageIdentity> {
         let handle = unsafe { OpenProcess(0x1000, 0, pid) }; // PROCESS_QUERY_LIMITED_INFORMATION
         if handle.is_null() {

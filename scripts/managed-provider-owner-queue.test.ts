@@ -433,7 +433,7 @@ test("the pill routes ordinary mixed requests and status as owner turns while pr
       "explicit tasks use the normal owner task/authorization path");
     server = createM9rMcpServer({ store, connectionProvider: "codex", connectionSessionId: sessions.get("codex")! });
     const tools = (server as unknown as { _registeredTools: Record<string, { handler(args: unknown): Promise<unknown> }> })._registeredTools;
-    await assert.rejects(tools.m9r_stage_action.handler({ taskId: "T1", action: { kind: "cursor", x: 1, y: 1 } }),
+    await assert.rejects(tools.m9r_stage_app.handler({ taskId: "T1", operation:"select", appId:"chrome" }),
       (error: Error) => !/owner conversation turn/.test(error.message),
       "the conversation gate must not reject the agent before normal task authorization runs");
     codex.release();

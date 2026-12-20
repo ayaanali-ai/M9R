@@ -50,7 +50,12 @@ test("agent worktrees are not copied during the upgrade", () => {
     writeFileSync(join(root, ".oathlock", "worktrees", "claude-1", "big.bin"), "x", "utf8");
     mkdirSync(join(root, ".oathlock", "memory"), { recursive: true });
     writeFileSync(join(root, ".oathlock", "memory", "note.md"), "keep", "utf8");
+    for(const path of ["opencode-xdg","opencode-data","memory/local/opencode"]){
+      mkdirSync(join(root,".oathlock",path),{recursive:true});
+      writeFileSync(join(root,".oathlock",path,"lock"),"generated");
+    }
     const result = migrateLegacyM9rDirectory(root);
+    assert.equal(result.skippedGeneratedDirectories,4);
     assert.equal(result.copiedFiles, 1);
     assert.equal(readFileSync(join(root, ".m9r", "memory", "note.md"), "utf8"), "keep");
     assert.throws(() => readFileSync(join(root, ".m9r", "worktrees", "claude-1", "big.bin"), "utf8"));

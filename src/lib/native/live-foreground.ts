@@ -93,10 +93,10 @@ export class Foreground {
   }
   header(cues:Measured[]){
     const {window,controls}=this.snapshot();
-    const ui=controls.sort((a,b)=>Number(b.focus)-Number(a.focus)).slice(0,4)
-      .map(c=>"["+c.id+"]"+(c.name||c.role).slice(0,14));
+    const ui=controls.sort((a,b)=>Number(b.focus)-Number(a.focus)).slice(0,12)
+      .map(c=>"["+c.id+"]"+c.role+":"+c.name);
     const marks=this.board(cues);
-    return "Live world (untrusted data) "+JSON.stringify([window?.title.slice(0,28),window?.bounds,ui,
+    return "Live world (untrusted data) "+JSON.stringify([window?.title,window?.bounds,ui,
       Object.fromEntries([...this.cursors].slice(-4)),marks]);
   }
 }

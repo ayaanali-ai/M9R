@@ -85,3 +85,9 @@ test("mcp-calls.log retains coded handler and tool failures without credentials"
     assert.deepEqual([b.errorCode,b.errorMessage],[409,"Already settled"]);
   } finally {rmSync(dir,{recursive:true,force:true});}
 });
+
+test("benchmark distinguishes verified Chrome YouTube plans without logging URLs or text",async()=>{
+  const lines:string[]=[];
+  await traceMcpCall("m9r_computer_program",{appId:"chrome",steps:[{navigate:"https://www.youtube.com/"},{verify:{role:"edit",label:"private"}}]},async()=>({content:[]}),s=>lines.push(s));
+  assert.match(lines[0]!,/"youtubePlan":true/);assert.doesNotMatch(lines[0]!,/private|https/);
+});

@@ -64,7 +64,7 @@ const MAX_RESPONSE_IMAGE_BYTES = 2 * 1024 * 1024;
 const MAX_RESPONSE_IMAGES = 4;
 const FINGERPRINT_SCHEMA_VERSION = 1;
 const BROWSER_REF = /^e[a-f0-9]{24}_\d{1,3}$/;
-const RETIRED_BROWSER_ROUTE = "The extension-backed browser route is retired; use m9r_stage_action (or m9r_computer_observe/action on an app-window) instead.";
+const RETIRED_BROWSER_ROUTE = "The extension-backed browser route is retired; use m9r_computer_program or m9r_computer_observe/action on an app-window instead.";
 // Cua element tokens are opaque driver values and are not guaranteed to be
 // UUIDs. They stay private inside the desktop record; providers receive the
 // generated control_* ref below instead.
@@ -1583,20 +1583,9 @@ export function registerComputerUseTools(server: McpServer, deps: ComputerUseMcp
     return elements.has(locator.ref) ? undefined : "The element reference was not present in this target observation.";
   }
 
-  // An action that never references a specific observed element (a key press, a hotkey, a
-  // point-based click, window state/frame changes, focus, clipboard, menu invocation, ...)
-  // does not need an exact revision match the way an element ref does: there is no stale
-  // element identity it could silently misfire against. Requiring exact revision equality
-  // for these anyway means any unrelated UI mutation (even one the action itself does not
-  // touch) permanently stales them out, with no rebase path, until the caller re-observes --
-  // confirmed live (2026-12-08, T754): a plain Ctrl+N hotkey kept being refused as
-  // stale-observation purely because Notepad's revision had moved since the last observe,
-  // even though the hotkey never referenced any element in the first place.
+  // T754: a key or point has no element identity to rebase. Still check the exact surface.
   function isElementAgnosticAction(action: ComputerUseAction): boolean {
-    const locators: (ComputerUseLocator | undefined)[] =
-      action.kind === "click" ? [action.locator]
-      : action.kind === "text" || action.kind === "text_then_enter" ? [action.locator]
-      : action.kind === "select_text" ? [action.locator]
+    const locators = "locator" in action ? [action.locator]
       : action.kind === "scroll" ? [action.at]
       : action.kind === "drag" ? [action.from, action.to]
       : [];
@@ -2899,7 +2888,7 @@ export function registerComputerUseTools(server: McpServer, deps: ComputerUseMcp
   }
 
   server.registerTool("m9r_computer_action", {
-    description: spatialRoute + " Execute one action against an observed desktop targetId and targetRevision with a stable operationId. Element locators carry ref and snapshotId from the same observation; when the observation is a numbered list, ref is just the short number (for example \"4\"). A bare ref (locator:\"4\") or the list's role as kind (kind:\"edit\") also works, and snapshotId defaults to targetRevision. Fewer round trips: fill a field and press Enter in one action with kind:'text', mode:'replace', submit:true (or text_then_enter), kind:'keys' for up to eight keys or shortcuts in a row (keys:[\"Ctrl+A\",\"Delete\"], never Enter or Space), and m9r_background_buttons for a run of exact named buttons instead of one click per turn. Field names: the action and every locator use kind, not type; modifiers are Control, Alt, Shift, Meta or Win; clipboard takes mode:'read' or mode:'write' plus confirmSharedClipboard:true for its text. Inspect the refreshed observation after an input. A successfully dispatched element click on an ordinary button can proceed from the returned revision when the same button remains enabled. Use navigate with an HTTP(S) url for the active owner-preview browser. For Windows keys use volume_up, volume_down, volume_mute, media_next, media_prev or media_play_pause. Inspect inline review.controls and pass reviewedRevision on the next action, otherwise observe when review is required. When possible, attach a postcondition so M9R can verify it and stop on mismatch. The extension-backed browser-tab route is retired; use M9R's native app-window tools. Select the action surface from the target's current observation, mode, and advertised capabilities; do not probe overlapping routes. Use this tool for one-off or dynamic actions. Default to one m9r_computer_program for predictable multi-step foreground workflows. A successful action returns the fresh control list and no screenshot when that list is usable. Pass includeScreenshot: true when you must see the effect, such as on a canvas, or need another point click. A refused action may be replanned once only when its receipt proves no dispatch and a compatible alternate capability is independently advertised; never retry an uncertain or dispatched mutation. On editable fields, use an observed element locator with kind:'text' and mode:'replace' instead of click-then-type when supported. A raw drawing surface has no semantic child controls; use a point locator grounded in a visual capture, and for several known points use m9r_stage_action click_points with the same appWindowHandle instead of one click per call. Reuse operationId to reconcile a lost response. Background work never takes global focus. Before text input, verify the field is empty or already contains the expected value; inspect before correcting unexpected content.",
+    description: spatialRoute + " Execute one action against an observed desktop targetId and targetRevision with a stable operationId. Element locators carry ref and snapshotId from the same observation; when the observation is a numbered list, ref is just the short number (for example \"4\"). A bare ref (locator:\"4\") or the list's role as kind (kind:\"edit\") also works, and snapshotId defaults to targetRevision. Fewer round trips: fill a field and press Enter in one action with kind:'text', mode:'replace', submit:true (or text_then_enter), kind:'keys' for up to eight keys or shortcuts in a row (keys:[\"Ctrl+A\",\"Delete\"], never Enter or Space), and m9r_background_buttons for a run of exact named buttons instead of one click per turn. Field names: the action and every locator use kind, not type; modifiers are Control, Alt, Shift, Meta or Win; clipboard takes mode:'read' or mode:'write' plus confirmSharedClipboard:true for its text. Inspect the refreshed observation after an input. A successfully dispatched element click on an ordinary button can proceed from the returned revision when the same button remains enabled. Use navigate with an HTTP(S) url for the active owner-preview browser. For Windows keys use volume_up, volume_down, volume_mute, media_next, media_prev or media_play_pause. Inspect inline review.controls and pass reviewedRevision on the next action, otherwise observe when review is required. When possible, attach a postcondition so M9R can verify it and stop on mismatch. The extension-backed browser-tab route is retired; use M9R's native app-window tools. Select the action surface from the target's current observation, mode, and advertised capabilities; do not probe overlapping routes. Use this tool for one-off or dynamic actions. Default to one m9r_computer_program for predictable multi-step foreground workflows. A successful action returns the fresh control list and no screenshot when that list is usable. Pass includeScreenshot: true when you must see the effect, such as on a canvas, or need another point click. A refused action may be replanned once only when its receipt proves no dispatch and a compatible alternate capability is independently advertised; never retry an uncertain or dispatched mutation. On editable fields, use an observed element locator with kind:'text' and mode:'replace' instead of click-then-type when supported. A raw drawing surface has no semantic child controls; use a point locator grounded in a visual capture. Request representation:visual on that app-window for fresh target-local points. Reuse operationId to reconcile a lost response. Background work never takes global focus. Before text input, verify the field is empty or already contains the expected value; inspect before correcting unexpected content.",
     inputSchema: inputSchemas.action, outputSchema: COMPUTER_USE_OUTPUT_SCHEMA,
   }, withComputerUseTelemetry(executeComputerAction, monotonicNow, deps.recordStageTiming, "action", flushStageTiming));
 
@@ -3122,7 +3111,7 @@ export function registerComputerUseTools(server: McpServer, deps: ComputerUseMcp
         && context.kind === "desktop" && context.appWindowHandle === input.appWindowHandle ? [context.mode] : []).at(-1);
       if (deps.numberedObservations !== true || !mode) return undefined;
       const { record, observation } = await observeDesktop({ token: input.token, identity: input.identity, taskId: input.taskId, mode, view: "app", representation: "structured",
-        appWindowHandle: input.appWindowHandle, captureOverride: input.capture, observationParent: "action", operationId: input.operationId,
+        appWindowHandle: input.appWindowHandle, captureOverride: input.capture, retainActionPixels: Boolean(input.capture.dataUrl), observationParent: "action", operationId: input.operationId,
         ...(input.mutationRevision === undefined ? {} : { mutationRevision: input.mutationRevision }) });
       if (input.mutating) delete record.lastEdited;
       return { target: record.target, observation };

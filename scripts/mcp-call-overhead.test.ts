@@ -145,6 +145,11 @@ test("T1119 routine managed desktop action avoids state reconstruction, extra au
         const timing=JSON.parse(line.slice(line.indexOf("{")));
         assert.equal(reads,0);
         assert.ok(timing.preBrokerMs<75,line);
+        const result=await tools.m9r_result!.handler({summary:"Window checked",completion:{status:"completed",remainingWork:[]}},{});
+        assert.ok(!result.isError);
+        assert.equal(owner.getTask(task.id)?.resultSummary,"Window checked");
+        assert.equal(reads,0,"m9r_result must use broker-authenticated context");
+        assert.equal(tools.m9r_stage_action,undefined,"no legacy desktop input on managed providers");
         await owner.revokeIdentity(sessionId);
         await assert.rejects(act);
       }finally{await reader.close();}

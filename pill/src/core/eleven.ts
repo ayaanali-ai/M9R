@@ -45,7 +45,7 @@ export function flash(token:Token,voice:string,text:string,signal:AbortSignal,pl
 }
 
 // One socket per VAD utterance. Keep local frames for Whisper until a final commit arrives.
-export function scribe(token:Token){
+export function scribe(token:Token,prepare?:()=>void){
   let socket:WebSocket|undefined,ready=false,closed=false,text="",reason="";
   const pending:string[]=[];
   let resolve:((text?:string)=>void)|undefined;
@@ -74,10 +74,14 @@ export function scribe(token:Token){
     ws.onmessage=e=>{
       try{
         const m=JSON.parse(e.data);
-        if(m.message_type==="committed_transcript" && typeof m.text==="string"){
+        if(m.message_type==="partial_transcript"){
+          if(!closed && prepare && typeof m.text==="string" && m.text.toLowerCase().split(/[\s.,!?]+/).some((w:string)=>w==="chrome"||w==="youtube")){
+            prepare();prepare=undefined;
+          }
+        }else if(m.message_type==="committed_transcript" && typeof m.text==="string"){
           text=(text+" "+m.text).trim();
           if(resolve){clearTimeout(timer);resolve(text);resolve=undefined;}
-        }else if(!["session_started","partial_transcript"].includes(m.message_type))close("remote-error");
+        }else if(m.message_type!=="session_started")close("remote-error");
       }catch{close("remote-error");}
     };
   }).catch(()=>close("token"));

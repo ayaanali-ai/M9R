@@ -146,6 +146,8 @@ export async function traceMcpCall(tool: string, args: unknown, run: () => Promi
           && ["verified", "mismatch", "not-checked", "unknown"].includes(action.effectStatus) ? action.effectStatus : undefined;
         log?.(`[mcp-call] ${JSON.stringify({
           callId, tool, taskId: trace.taskId ?? null, receivedAt,
+          ...(tool==="m9r_computer_program" && input?.appId==="chrome" && Array.isArray(input.steps) &&
+            /^https:\/\/(?:www\.)?youtube\.com\//i.test(String(fields(input.steps[0])?.navigate)) && fields(input.steps.at(-1))?.verify ? {youtubePlan:true} : {}),
           firstBrokerRequestAt: trace.firstBrokerRequestAt ?? null, lastBrokerResponseAt: trace.lastBrokerResponseAt ?? null,
           respondedAt: stamp(), durationMs: milliseconds(performance.now() - tick),
           ...phaseSplit(receivedAt, trace.firstBrokerRequestAt, trace.lastBrokerResponseAt),
