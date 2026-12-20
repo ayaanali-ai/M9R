@@ -683,23 +683,21 @@ pub(crate) fn window_structure_from(value: &Value, document: bool) -> Result<Val
     }
     unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) }
         .ok()
-        .map_err(|e| e.to_string())?;
+        .map_err(|e|crate::eyes::plan_error("CoInitializeEx",e))?;
     let _apartment = ComApartment;
-    let automation = create_non_focusing_automation().map_err(|error| {
-        format!("UI Automation could not disable implicit target focus: {error}")
-    })?;
+    let automation = create_non_focusing_automation().map_err(|e|crate::eyes::plan_error("create_non_focusing_automation",e))?;
     let hwnd = HWND(handle as *mut core::ffi::c_void);
     let walker: IUIAutomationTreeWalker =
-        unsafe { automation.ControlViewWalker() }.map_err(|e| e.to_string())?;
+        unsafe { automation.ControlViewWalker() }.map_err(|e|crate::eyes::plan_error("ControlViewWalker",e))?;
     // Browser dispatch needs only the selected tab's role and RuntimeId. Avoid
     // asking Chrome's UIA provider for rich descriptions and unrelated patterns
     // on this hot safety-check path.
-    let cache_request = build_structure_cache_request(&automation, identity_only).map_err(|e| e.to_string())?;
+    let cache_request = build_structure_cache_request(&automation, identity_only).map_err(|e|crate::eyes::plan_error("build_structure_cache_request",e))?;
     let mut root = unsafe { automation.ElementFromHandleBuildCache(hwnd, &cache_request) }
-        .map_err(|e| e.to_string())?;
+        .map_err(|e|crate::eyes::plan_error("ElementFromHandleBuildCache",e))?;
     if document {
         root = super::eyes::foreground::visible_document(&automation, &root, &cache_request, max_duration)
-            .map_err(|e|e.to_string())?;
+            .map_err(|e|crate::eyes::plan_error("visible_document",e))?;
     }
     let mut path = Vec::new();
     if let Some(requested_root) = value.get("root") {

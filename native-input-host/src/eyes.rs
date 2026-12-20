@@ -89,25 +89,27 @@ mod tests {
              "actions":{"setValue":true},"rect":{"x":x,"y":100,"width":80,"height":30}}
         ]});
         let mut pages=[page(2,10,""),page(3,70,""),page(3,90,""),page(3,90,"mars")].into_iter();
-        let mut guard=plan::Guard::default();
         let until=Instant::now()+Duration::from_secs(2);
         let mut actions=vec![];
         fire(&mut Some(plan.clone()),true,|s|{
-            if let Some(action)=guard.resolve(s,until,||Ok(pages.next().unwrap()))? {actions.push(action);}
+            if let Some(action)=plan::resolve(s,until,||Ok(pages.next().unwrap()))? {actions.push(action);}
             Ok(())
         }).unwrap();
         assert!(pages.next().is_none());
-        assert!(matches!(&actions[..],[Step::Navigate(250,20,..),Step::Type(130,115,key,text,Some(_))] if key=="[3,90]" && text=="mars"));
+        assert!(matches!(&actions[..],[Step::Navigate(250,20,..),Step::Type(130,115,key,text,None)] if key=="[3,90]" && text=="mars"));
+        let code=windows::core::Error::empty();
+        assert_eq!(plan_error("ElementFromPoint",code), "ElementFromPoint returned no result (HRESULT 0)");
         let mut partial=page(3,90,"");
         partial["status"]=json!("partial");
-        let mut scans=[page(3,90,"transient"),partial].into_iter();
+        let mut scans=[page(3,90,"transient")].into_iter();
         let exact=Step::Resolve(json!({"type":{"role":"edit","label":"Search","value":""},"text":"mars"}));
-        assert!(matches!(guard.resolve(&exact,until,||Ok(scans.next().unwrap())),Ok(Some(Step::Type(..)))));
+        assert!(plan::resolve(&exact,until,||Ok(scans.next().unwrap())).is_err());
+        assert!(plan::resolve(&plan[2],until,||Ok(partial.clone())).is_ok());
         let mut duplicate=page(3,90,"");
         let editor=duplicate["elements"][4].clone();
         duplicate["elements"].as_array_mut().unwrap().push(editor);
-        assert_eq!(guard.resolve(&plan[2],until,||Ok(duplicate.clone())).unwrap_err(),"ambiguous control");
-        assert_eq!(guard.resolve(&plan[2],until,||Ok(page(4,90,""))).unwrap_err(),"unexpected navigation");
+        assert_eq!(plan::resolve(&plan[2],until,||Ok(duplicate.clone())).unwrap_err(),"ambiguous control");
+        assert!(plan::resolve(&plan[2],until,||Ok(page(4,90,"existing"))).is_ok());
     }
 
     #[test]
@@ -285,6 +287,9 @@ use windows::Win32::{
     UI::WindowsAndMessaging::*,
 };
 
+pub(crate) fn plan_error(op:&str,e:windows::core::Error)->String {
+    if e.code().0==0 {format!("{op} returned no result (HRESULT 0)")} else {format!("{op}: {e}")}
+}
 fn focus(hwnd: HWND, pid: u32) -> Option<usize> {
     unsafe {
         let mut actual = 0;
@@ -324,8 +329,9 @@ fn dispatch(hwnd: HWND, pid: u32, step: &Step) -> Result<(), String> {
         Step::Key(key) => unsafe {
             let target = Some(HWND(focused as _));
             PostMessageW(target, WM_KEYDOWN, WPARAM(key as _), LPARAM(1))
-                .and_then(|_| PostMessageW(target, WM_KEYUP, WPARAM(key as _), LPARAM(0xc0000001u32 as _)))
-                .map_err(|e| e.to_string())
+                .map_err(|e|plan_error("PostMessageW key down",e))?;
+            PostMessageW(target, WM_KEYUP, WPARAM(key as _), LPARAM(0xc0000001u32 as _))
+                .map_err(|e|plan_error("PostMessageW key up",e))
         },
     }
 }
@@ -509,16 +515,16 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
             if matched || expired || focused.is_none() {
                 let at = ms();
                 let mut sent = 0;
+                let mut attempted=false;
                 let result = if expired {
                     Err("watch expired".to_string())
                 } else if focused.is_none() {
                     Err("lost foreground".to_string())
                 } else {
                     let deadline = *start + Duration::from_millis(v["timeoutMs"].as_u64().unwrap_or(2000).min(10000));
-                    let mut guard = plan::Guard::default();
                     let epoch=crate::win32::physical_input_epoch()?;
                     fire(batch, matched, |s| {
-                        let action = guard.resolve(s,deadline,|| {
+                        let action = plan::resolve(s,deadline,|| {
                             focus(hwnd,pid).ok_or("lost foreground")?;
                             crate::shell_accessibility::window_structure_from(
                                 &json!({"windowId":raw,"maxElements":2048,"maxDepth":64,"maxDurationMs":650}),false)
@@ -532,6 +538,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
                                     =>println!("{}",json!({"point":[x,y]})),
                                 _=>()
                             }
+                            attempted=true;
                             dispatch(hwnd,pid,&action)?;
                         }
                         sent += 1;
@@ -540,7 +547,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
                 };
                 println!(
                     "{}",
-                    json!({"id":v["id"],"ok":result.is_ok(),"error":result.err(),"sent":sent,"triggerAt":if matched&&!expired{Some(at)}else{None},"latencyUs":tick.elapsed().as_micros(),"waitMs":start.elapsed().as_millis()})
+                    json!({"id":v["id"],"ok":result.is_ok(),"error":result.err(),"sent":sent,"attempted":attempted,"triggerAt":if matched&&!expired{Some(at)}else{None},"latencyUs":tick.elapsed().as_micros(),"waitMs":start.elapsed().as_millis()})
                 );
                 pending = None;
             }

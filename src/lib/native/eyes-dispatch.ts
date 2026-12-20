@@ -11,7 +11,7 @@ type Window={pid:number;windowId:string;processGeneration:string;stageName:strin
 export function eyesDispatch(deps:{
  host:EyesHost; fence:MultiplayerDispatchFence; beginWrite:MultiplayerRuntime["beginWindowWrite"];
  authorize:(token:string,id:string)=>{identity:Identity;task:Task};
- chrome?:(window:Window,v:Reflex,check:()=>void)=>Promise<({ok:boolean;error?:string})|undefined>;
+ chrome?:(window:Window,v:Reflex,check:()=>void,native:(steps:Reflex["steps"])=>Promise<{ok:boolean;error?:unknown}>)=>Promise<({ok:boolean;error?:string})|undefined>;
  prepare?:(token:string,id:string,v:Reflex)=>Promise<string>;
  cursor?:(identity:Identity,x:number,y:number)=>Promise<unknown>;
  attachment:(app:string,identity:Identity)=>Window|undefined;
@@ -44,23 +44,13 @@ export function eyesDispatch(deps:{
   if(!window || (session && session.target!==window))throw Error("Attach and observe the exact application first");
   if(!app)throw Error('Missing app handle');
   const target=desktopWindowMutationTarget(window);
-  const [revision,epoch]=deps.revision(window,target.surfaceId);
+  const [revision,epoch]=once ? [fence.surfaceRevision(target.surfaceId),fence.surfaceMutationRevision(target.surfaceId)] : deps.revision(window,target.surfaceId);
   if(revision===undefined || epoch===undefined)throw Error("Observe this app window before capture or input");
-  function resolveSteps(){
-    if("action" in v)return [];
-    return v.steps.map(s=>{
-      if(!("elementId" in s))return s;
-      const {key}=host.foreground.control(s.elementId,window!,!!s.text);
-      const click=host.foreground.center(s.elementId,window!);
-      return s.text ? {click,text:s.text,runtime:key} : key.startsWith("[") ? {click,runtime:key} : {click};
-    });
-  }
-  const steps=resolveSteps();
-  const step=start?"Share live window changes and UI controls with this task’s agents":(once?"Observe and send targeted input ":"Send targeted input ")+JSON.stringify({...v,steps},(k,x)=>k==="text" ? "[text length "+x.length+"]" : x);
+  const step=start?"Share live window changes and UI controls with this task’s agents":(once?"Observe and send targeted input ":"Send targeted input ")+JSON.stringify(v,(k,x)=>k==="text" ? "[text length "+x.length+"]" : x);
   const {controls,window:front}=host.foreground.snapshot();
   const visible=front?.pid===window.pid && BigInt(front.windowId)===BigInt(window.windowId) ? controls : [];
   const risk=start ? "desktop" : v.steps.flatMap(s=>{
-    if("elementId" in s)return [host.foreground.control(s.elementId,window).name];
+    if("elementId" in s)return visible.filter(c=>c.id===s.elementId).map(c=>c.name);
     if("key" in s && ["Enter","Space"].includes(s.key))return visible.filter(c=>c.focus).map(c=>c.name);
     if(!("click" in s))return [];
     if(!Array.isArray(s.click))return [s.click.label];
@@ -73,7 +63,6 @@ export function eyesDispatch(deps:{
     throw Error("Owner did not approve");
   const recheck=()=>{
     deps.authorize(token,id);
-    if(JSON.stringify(steps)!==JSON.stringify(resolveSteps()))throw Error("UIA target moved during approval");
     if(deps.attachment(app,identity)!==window)throw Error("Window binding changed");
   };
   recheck();
@@ -96,24 +85,47 @@ export function eyesDispatch(deps:{
       const tx=begun.transaction;
       try{
         recheck();
-        let reply=await deps.chrome?.(window,v,recheck);
-        if(!reply){
-          recheck();
-          const live=session??host.start(task,window,app,!v.pixel && !v.control);
-          try {
-            if(once){
-              const ready=await live.started;
-              if(!ready.ok)throw Error(String(ready.error));
-              recheck();
+        let live=session, attempted=false;
+        const end=Date.now()+v.timeoutMs;
+        const native=async (input:Reflex["steps"])=>{
+          live??=host.start(task,window,app,!v.pixel && !v.control);
+          const ready=await live.started;
+          if(!ready.ok)return ready;
+          let sent=0;
+          const parts=input.some(s=>"elementId" in s)?input.map(s=>[s]):[input];
+          for(let steps of parts){
+            recheck();
+            const s=steps[0]!;
+            if("elementId" in s){
+              try{
+                const {key,name}=host.foreground.control(s.elementId,window,!!s.text);
+                if(name!==visible.find(c=>c.id===s.elementId)?.name && classifyWebActionRisk({action:"click",targetLabel:name}).risky)
+                  throw Error("Approval target changed");
+                const click=host.foreground.center(s.elementId,window);
+                const bound=s.text?{click,text:s.text,runtime:key}:key.startsWith("[")?{click,runtime:key}:{click};
+                steps=[bound];
+              }catch(error){return {ok:false,error:String(error),attempted,sent};}
             }
-            reply=await live.submit({...v,steps},id,(x,y)=>{void deps.cursor?.(identity,x,y).catch(()=>undefined);});
-          } finally {if(once)live.stop();}
-        }
+            const part=await live.submit({...v,steps,pixel:sent?undefined:v.pixel,control:sent?undefined:v.control,timeoutMs:Math.max(0,end-Date.now())},id,
+              (x,y)=>{void deps.cursor?.(identity,x,y).catch(()=>undefined);});
+            attempted ||= part.attempted!==false;
+            if(parts.length===1)return part;
+            if(!part.ok)return {...part,sent,attempted};
+            sent++;
+          }
+          return {ok:true,sent,attempted};
+        };
+        let reply:Record<string,unknown>&{ok:boolean};
+        try {reply=await deps.chrome?.(window,v,recheck,native)??await native(v.steps);}
+        finally {if(once)live?.stop();}
         if(reply.ok){
           const receipt=await tx.commit({status:"applied"});
           if(receipt.status!=="committed")return {ok:false,error:"Input outcome unresolved. Observe the target before another action.",dispatchState:"uncertain"};
-        }else await tx.abort(String(reply.error),{status:"uncertain"});
-        return reply.ok?reply:{...reply,dispatchState:"uncertain"};
+          return reply;
+        }
+        const refused=reply.attempted===false;
+        await tx.abort(String(reply.error),{status:refused?"refused":"uncertain"});
+        return {...reply,dispatchState:refused?"not-dispatched":"uncertain"};
       }catch(e){await tx.abort(String(e),{status:"uncertain"});throw e;}
     }finally{writer.finish?.();}
   });

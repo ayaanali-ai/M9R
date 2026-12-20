@@ -33,7 +33,7 @@ function page(step?:Step,expected?:string){
     if(el instanceof HTMLAnchorElement && (!control.value || el.download || el.target==="_blank"))return {url,error:"Unsupported link"};
     el.click();
   }else if("type" in step){
-    if(!(el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement) || el.readOnly || el.value && q.value===undefined ||
+    if(!(el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement) || el.readOnly ||
        !["text","search","url","email","tel","textarea"].includes(el.type))return {url,error:"Unverified editor"};
     el.focus();el.value=step.text;el.dispatchEvent(new InputEvent("input",{bubbles:true,data:step.text,inputType:"insertText"}));
     if(el.value!==step.text)return {url,error:"Editor changed"};
@@ -43,8 +43,9 @@ function page(step?:Step,expected?:string){
 
 // Reuse the transport only for the same verified process. Recheck the foreground tab every time.
 let idle:{socket:WebSocket;timer:NodeJS.Timeout;pid:number;sessionId:string;targetId:string;frameId:string}|undefined;
-export async function chromePlan(space:BrowserSpaceRecord|undefined,front:Front,check:()=>void,v?:Reflex){
-  if(space?.browser!=="chrome" || v?.pixel || v?.control || v?.steps.some(s=>"key" in s || "elementId" in s || "move" in s || "click" in s && Array.isArray(s.click)))return;
+export async function chromePlan(space:BrowserSpaceRecord|undefined,front:Front,check:()=>void,v?:Reflex,native?:(steps:Step[])=>Promise<{ok:boolean;error?:unknown}>){
+  const raw=(s:Step)=>"key" in s || "elementId" in s || "move" in s || "click" in s && Array.isArray(s.click);
+  if(space?.browser!=="chrome" || v?.pixel || v?.control || v?.steps.every(raw))return;
   let socket:WebSocket|undefined,started=false,sent=0;
   const until=Date.now()+(v?.timeoutMs??650);
   async function active(){
@@ -80,30 +81,42 @@ export async function chromePlan(space:BrowserSpaceRecord|undefined,front:Front,
           let m;try{m=JSON.parse(e.data);}catch{return fail();}
           if(m.id===n){if(m.error)fail();else done(m.result);}
         };
-        ws.send(JSON.stringify({id:n,sessionId,method,params}));
+        ws.send(JSON.stringify({id:n,sessionId:method.startsWith("Target.")?undefined:sessionId,method,params}));
       });
     }
     if(ws.readyState!==1)await rpc();
     if(!warm && !(await rpc("SystemInfo.getProcessInfo")).processInfo.some((p:{type:string;id:number})=>p.type==="browser" && p.id===space.pid))throw Error("Different Chrome process");
+    const blank=/^(?:about:blank|chrome:\/\/(?:newtab|new-tab-page|new-tab-page-third-party|blank)\/?)(?:[?#].*)?$/;
     const pages=(await rpc("Target.getTargets")).targetInfos.filter((p:{type:string;title:string;url:string})=>
-      p.type==="page" && /^https?:/.test(p.url) && p.title && (w.title===p.title || w.title.startsWith(p.title+" - ")));
-    if(pages.length!==1)throw Error("No unique foreground Chrome tab");
-    targetId=pages[0].targetId;
-    if(warm && warm.targetId!==targetId)await rpc("Target.detachFromTarget",{sessionId:warm.sessionId});
-    sessionId=warm?.targetId===targetId?warm.sessionId:(await rpc("Target.attachToTarget",{targetId,flatten:true})).sessionId;
-    frameId=warm?.targetId===targetId?warm.frameId:(await rpc("Page.getFrameTree")).frameTree.frame.id;
+      p.type==="page" && (/^https?:/.test(p.url)||blank.test(p.url)) &&
+      (w.title===p.title || w.title.startsWith(p.title+" - ") || !p.title && blank.test(p.url)));
+    let selected;
+    for(const p of pages){
+      sessionId=warm && warm.targetId===p.targetId?warm.sessionId:(await rpc("Target.attachToTarget",{targetId:p.targetId,flatten:true})).sessionId;
+      if(!(await rpc("Runtime.evaluate",{expression:"!document.hidden",returnByValue:true})).result?.value)continue;
+      if(selected)throw Error("Multiple visible Chrome windows match");
+      selected={...p,sessionId};
+    }
+    if(!selected)throw Error("No visible Chrome page matches the window");
+    ({sessionId,targetId}=selected);
+    frameId=(await rpc("Page.getFrameTree")).frameTree.frame.id;
     async function inspect(step?:Step,expected?:string):Promise<View>{
       const contextId=(await rpc("Page.createIsolatedWorld",{frameId,worldName:"M9R"})).executionContextId;
       if(step)await active();
       const expression="("+page.toString()+")("+JSON.stringify(step??null)+","+JSON.stringify(expected??null)+")";
+      const priorAttempt=started;
+      if(step && !("verify" in step || "waitFor" in step))started=true;
       const view=(await rpc("Runtime.evaluate",{contextId,expression,returnByValue:true})).result?.value;
+      if(view && !view.ok && view.error!=="Editor changed")started=priorAttempt;
       if(!view || view.error)throw Error(view?.error??"Chrome observation unavailable");
       return view;
     }
-    const initial=await inspect(undefined,pages[0].url);
-    check();healthy=!v;
-    if(!v)return initial.controls.length>1?{ok:true,chrome:initial,status:"complete",elements:[],browserWindow:true,capturedAt:new Date().toISOString()}:undefined;
-    let url=initial.url;
+    let url:string=selected.url;
+    if(!v){
+      const initial=await inspect(undefined,url);
+      check();healthy=pages.length===1;
+      return initial.controls.length>1?{ok:true,chrome:initial,status:"complete",elements:[],browserWindow:true,capturedAt:new Date().toISOString()}:undefined;
+    }
     const history=async()=>{const h=await rpc("Page.getNavigationHistory");return h.entries[h.currentIndex];};
     let prior:number|undefined;
     async function wrongDestination(landed:string){
@@ -112,15 +125,24 @@ export async function chromePlan(space:BrowserSpaceRecord|undefined,front:Front,
       if(prior!==undefined && now.id!==prior && now.url===landed)await rpc("Page.navigateToHistoryEntry",{entryId:prior});
       throw Error("Unexpected destination or ad. Reobserve before retrying.");
     }
-    started=true;
     for(const s of v.steps){
       if(Date.now()>=until)throw Error("Chrome plan expired");
+      if(raw(s)){
+        await active();
+        if(!native || !(await rpc("Runtime.evaluate",{expression:"!document.hidden",returnByValue:true})).result?.value)throw Error("Chrome tab changed");
+        started=true;
+        const result=await native([s]);
+        if(!result.ok)throw Error(String(result.error));
+        sent++;continue;
+      }
       if("navigate" in s || "click" in s)prior=(await history()).id;
       let destination:string|undefined;
       if("navigate" in s){
         await active();
-        if((await history()).url!==url)throw Error("Unexpected navigation");
+        const current=(await history()).url;
+        if(current!==url && !(blank.test(current)&&blank.test(url)))throw Error("Unexpected navigation");
         check();
+        started=true;
         const result=await rpc("Page.navigate",{url:s.navigate});
         if(result.errorText)throw Error("Navigation failed");
         destination=s.navigate;
@@ -131,20 +153,20 @@ export async function chromePlan(space:BrowserSpaceRecord|undefined,front:Front,
         }
         let result=await inspect(s,url);
         while(!result.ok && "waitFor" in s && Date.now()+30<until){await delay(30);result=await inspect(s,url);}
-        if(!result.ok)throw Error("Control missing or value changed");
+        if(!result.ok)return {ok:false,sent,error:"Control missing or value changed",backend:"cdp",attempted:started};
         destination=result.link;
       }
       sent++;
       if(destination){
-        let next=await inspect();
-        while(next.url===url && url!==destination && Date.now()+30<until){await delay(30);next=await inspect();}
-        if(next.url!==destination || next.ad)await wrongDestination(next.url);
-        url=next.url;
+        let landed=(await history()).url;
+        while(landed===url && url!==destination && Date.now()+30<until){await delay(30);landed=(await history()).url;}
+        if(landed!==destination || (await inspect()).ad)await wrongDestination(landed);
+        url=landed;
       }
     }
-    return {ok:true,sent,backend:"cdp"};
+    return {ok:true,sent,backend:"cdp",attempted:started};
   }catch(e){
-    if(started)return {ok:false,sent,error:String(e),backend:"cdp"};
+    if(started || sent)return {ok:false,sent,error:String(e),backend:"cdp",attempted:started};
     console.warn("[chrome] CDP unavailable, using UIA",String(e).slice(0,120));
   }finally{
     const ws=socket;

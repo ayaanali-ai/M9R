@@ -107,6 +107,8 @@ test("owner pipe publishes peer cursor, isolates rooms, fences retries and stops
       assert.match(JSON.stringify(refused),/Owner did not approve/);
     }
     assert.equal(prompts,5);
+    const missing=await call(a.token,a.id,{appId:"chrome",operationId:"absent",timeoutMs:500,steps:[{elementId:99}]});
+    assert.equal(Reflect.get(missing,"dispatchState"),"not-dispatched");
     const result=await plan();
     assert.ok(result.ok && "sent" in result && result.sent===4,JSON.stringify(result));
     assert.equal((await plan()).ok,false);
@@ -170,6 +172,10 @@ test("foreground numbering survives reorder, emits only changed controls and rej
   const d=f.update({window:win,controls:[undo,{...save,focus:true}]});
   assert.deepEqual(d?.changed.map(c=>c.id),[1]);
   assert.match(f.header([]),/\[1\]button:Save/);
+  f.update({window:win,controls:[undo]});
+  assert.throws(()=>f.center(1,win));
+  f.update({window:win,controls:[undo,{...save,rect:{...save.rect,x:15}}]});
+  assert.deepEqual(f.center(1,win),[35,20]);
   assert.throws(()=>f.center(1,{...win,pid:6}));
   f.update({window:{...win,pid:8},controls:[save]});
   assert.throws(()=>f.center(1,win));

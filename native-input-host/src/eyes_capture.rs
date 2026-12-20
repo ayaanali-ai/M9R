@@ -105,7 +105,7 @@ impl Capture {
         }
         let size = frame.ContentSize()?;
         if size.Width <= 0 || size.Height <= 0 || i64::from(size.Width) * i64::from(size.Height) > 16777216 {
-            return Err(windows::core::Error::from_thread());
+            return Err(windows::core::Error::new(windows::Win32::Foundation::E_INVALIDARG,"Invalid capture dimensions or frame exceeds 16777216 pixels"));
         }
         if size != self.size {
             frame.Close()?;

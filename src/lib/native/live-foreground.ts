@@ -33,6 +33,7 @@ function sameWindow(a:WindowTarget,b?:WindowTarget){
 export class Foreground {
   private window?:WindowInfo;
   private rows=new Map<string,ElementInfo & {id:number}>();
+  private previousIds=new Map<string,number>();
   private next=1;
   private cursors=new Map<string,[number,number]>();
   cursor(agent:string,point:[number,number]|null){
@@ -53,12 +54,13 @@ export class Foreground {
       const right=Math.min(r.x+r.width,x+width),bottom=Math.min(r.y+r.height,y+height);
       if(right<=left||bottom<=top)continue;
       const old=same?this.rows.get(row.key):undefined;
-      const item={...row,rect:{x:left,y:top,width:right-left,height:bottom-top},name:clean(row.name),id:old?.id??this.next++};
+      const item={...row,rect:{x:left,y:top,width:right-left,height:bottom-top},name:clean(row.name),id:old?.id??(same?this.previousIds.get(row.key):undefined)??this.next++};
       next.set(row.key,item);
       if(JSON.stringify(item)!==JSON.stringify(old))changed.push(item);
     }
     const removed=[...this.rows.values()].filter(r=>!same||!next.has(r.key)).map(r=>r.id);
     const moved=JSON.stringify(window)!==JSON.stringify(this.window);
+    this.previousIds=new Map(same?[...this.rows].map(([key,row])=>[key,row.id]):[]);
     this.window=window;this.rows=next;
     if(moved||changed.length||removed.length)return {window,changed,removed};
   }

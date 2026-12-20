@@ -2502,10 +2502,10 @@ export function createTaskDesktopStageService(input: {
   }
 
   const eyes=input.eyes && input.mutationFence && input.beginWindowWrite ? eyesDispatch({
-    chrome:(window,v,check)=>{
+    chrome:(window,v,check,native)=>{
       const space=browserSpaces.get(`space-${window.stageName}`);
       return space?.pid===window.pid && space.windowId===window.windowId
-        ? chromePlan(space,manager.currentForegroundWindow,check,v) : Promise.resolve(undefined);
+        ? chromePlan(space,manager.currentForegroundWindow,check,v,native) : Promise.resolve(undefined);
     },
     host:input.eyes,fence:input.mutationFence,beginWrite:input.beginWindowWrite,queue:enqueueStage,
     authorize(token,id){
@@ -2518,7 +2518,6 @@ export function createTaskDesktopStageService(input: {
         {selectExisting:true,windowTitle:v.windowTitle,unique:true}) : undefined;
       const app=selected?.appWindowHandle ?? v.appWindowHandle;
       if(!app || (selected && selected.operationReceipt?.status!=="applied"))throw Error("Select one verified foreground window");
-      await act(token,id,{kind:"read_structure",view:"app",preferStructureOnly:true},"owner-preview",undefined,undefined,undefined,app);
       return app;
     },
     cursor:(identity,x,y)=>spatialCursor(identity,x,y,false),

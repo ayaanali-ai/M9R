@@ -384,7 +384,7 @@ test("T1125 Chrome DOM observation, fenced input and wrong destination rollback 
   const f=await fixture(true,()=>({executable:"chrome.exe",args:[]}),undefined,true,undefined,undefined,
     "Check the existing Chrome window",undefined,undefined,{nativePlan:true});
   const url="https://www.youtube.com/", q={role:"edit",label:"Search"}, calls:string[]=[];
-  let current=url, pid=123, reads=0;
+  let current="chrome://newtab/", pid=123, reads=0;
   t.mock.method(globalThis,"fetch",async()=>Response.json({webSocketDebuggerUrl:"ws://127.0.0.1:9222/devtools/browser/test"}));
   const original=globalThis.WebSocket;
   class Socket {
@@ -392,14 +392,14 @@ test("T1125 Chrome DOM observation, fenced input and wrong destination rollback 
     constructor(){queueMicrotask(()=>this.onopen?.());}
     close(){}
     send(data:string){
-      const {method,id,params}=JSON.parse(data);calls.push(method);
-      if(method==="Page.navigate")current="https://example.org/ad";
+      const {method,id,params,sessionId}=JSON.parse(data);calls.push(method);
+      if(method==="Page.navigate"){assert.equal(sessionId,"page");current=params.url===url?url:"https://example.org/ad";}
       if(method==="Page.navigateToHistoryEntry"){assert.equal(params.entryId,7);current=url;}
       const result:Record<string,unknown>={"SystemInfo.getProcessInfo":{processInfo:[{type:"browser",id:pid}]},
-        "Target.getTargets":{targetInfos:[{type:"page",title:"Active window",url:current,targetId:"page"}]},
-        "Target.attachToTarget":{sessionId:"session"},"Page.getFrameTree":{frameTree:{frame:{id:"root"}}},
+        "Target.getTargets":{targetInfos:["hidden","page"].map(targetId=>({type:"page",title:"Active window",url:current,targetId}))},
+        "Target.attachToTarget":{sessionId:params.targetId},"Page.getFrameTree":{frameTree:{frame:{id:"root"}}},
         "Page.createIsolatedWorld":{executionContextId:1},"Page.getNavigationHistory":{currentIndex:0,entries:[{id:current===url?7:8,url:current}]},
-        "Runtime.evaluate":{result:{value:{url:current,controls:[q,{role:"hyperlink",label:"Live music",value:url+"watch?v=1"},{role:"button",label:"Skip ad"}],ok:true}}}};
+        "Runtime.evaluate":{result:{value:params.expression==="!document.hidden"?sessionId==="page":{url:current,controls:[q,{role:"hyperlink",label:"Live music",value:url+"watch?v=1"},{role:"button",label:"Skip ad"}],ok:true}}}};
       queueMicrotask(()=>this.onmessage?.({data:JSON.stringify({id,result:result[method]??{}})}));
     }
   }
@@ -410,8 +410,9 @@ test("T1125 Chrome DOM observation, fenced input and wrong destination rollback 
     f.setForegroundWindow(pid,"456");
     const app=(await f.service.launch(f.identity.token,f.task.id,"chrome","owner-preview","select",{selectExisting:true})).appWindowHandle!;
     const read=()=>f.service.act(f.identity.token,f.task.id,{kind:"read_structure",view:"app",preferStructureOnly:true},"owner-preview",undefined,undefined,undefined,app);
-    assert.match(JSON.stringify(await read()),/Live music/);
     const plan=(operationId:string,steps:unknown[])=>f.service.eyes!(f.identity.token,f.task.id,{operationId,appWindowHandle:app,steps,timeoutMs:2000});
+    assert.equal(Reflect.get(await plan("newtab",[{navigate:url}]),"backend"),"cdp");
+    assert.match(JSON.stringify(await read()),/Live music/);
     assert.ok((await plan("edit",[{type:q,text:"mars"},{click:{role:"button",label:"Search"}}])).ok);
     const failed=await plan("url",[{navigate:url+"watch?v=1"},{verify:q}]);
     assert.equal(failed.ok,false);assert.ok(calls.includes("Page.navigateToHistoryEntry"),JSON.stringify(failed));assert.equal(reads,0);
@@ -426,7 +427,7 @@ test("T1119 one plan selects only a unique Chrome HWND, observes, fences and exe
   try {
     let generation=1;
     f.driver.cursorHostGeneration=()=>generation;
-    f.driver.readStructure=async()=>({status:"complete",elements:[],windowRef:"chrome",capturedAt:new Date().toISOString()} as never);
+    f.driver.readStructure=async()=>assert.fail("Unexpected pre-program tree walk");
     const chrome={pid:123,windowId:"456",title:"Chrome",width:900,height:600,processName:"chrome.exe",zOrder:0};
     const q={role:"edit",label:"Search"};
     const call=(operationId:string)=>f.service.eyes!(f.identity.token,f.task.id,{operationId,appId:"chrome",timeoutMs:4800,

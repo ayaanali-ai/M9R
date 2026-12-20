@@ -18,7 +18,7 @@ pub(crate) fn write(
     expected: Option<&str>,
 ) -> Result<(), String> {
     checked(hwnd, x, y, key, |element| unsafe {
-        let err = |e: windows::core::Error| e.to_string();
+        let err = |e| crate::eyes::plan_error("UIA editor",e);
         if navigation && !focus_within_foreground(hwnd, element) {
             return Err("address focus refused".into());
         }
@@ -85,7 +85,7 @@ pub(crate) fn checked(
     key: &str,
     apply: impl FnOnce(&IUIAutomationElement) -> Result<(), String>,
 ) -> Result<(), String> {
-    let err = |e: windows::core::Error| e.to_string();
+    let err = |e| crate::eyes::plan_error("UIA editor",e);
     unsafe {
         CoInitializeEx(None, COINIT_MULTITHREADED)
             .ok()
@@ -93,7 +93,7 @@ pub(crate) fn checked(
         let _apartment = ComApartment;
         let automation = create_non_focusing_automation().map_err(err)?;
         let walker = automation.ControlViewWalker().map_err(err)?;
-        let mut element = automation.ElementFromPoint(POINT { x, y }).map_err(err)?;
+        let mut element = automation.ElementFromPoint(POINT { x, y }).map_err(|e|crate::eyes::plan_error("ElementFromPoint",e))?;
         for depth in 0..=64 {
             if element.CurrentIsPassword().map_err(err)?.as_bool() {
                 return Err("protected field".into());
@@ -104,7 +104,7 @@ pub(crate) fn checked(
             if depth == 64 {
                 return Err("editor moved".into());
             }
-            element = walker.GetParentElement(&element).map_err(err)?;
+            element = walker.GetParentElement(&element).map_err(|e|crate::eyes::plan_error("GetParentElement",e))?;
         }
         if GetForegroundWindow() != hwnd || !element.CurrentIsEnabled().map_err(err)?.as_bool() {
             return Err("editor no longer active".into());
